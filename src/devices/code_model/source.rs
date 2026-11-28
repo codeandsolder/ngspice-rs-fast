@@ -223,7 +223,7 @@ impl SourceModel {
                 "ron" | "roff" | "vt" | "vh" | "ton" | "toff" | "td_on" | "td_off" | "timetol" => {
                     Some(Real)
                 }
-                "ic" => Some(Integer),
+                "ic" | "delay_policy" => Some(Integer),
                 "instantaneous" | "inclusive_rise" => Some(Boolean),
                 _ => None,
             },

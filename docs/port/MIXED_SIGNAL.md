@@ -146,7 +146,10 @@ floor is introduced. The frozen conducting branch contributes thermal
 current noise with spectral density `4 k T G` in either mode.
 
 The explicit Boolean model parameter `instantaneous=1` selects an abrupt
-inertial transition instead of a finite slew. `TD_ON` and `TD_OFF` remain
+transition instead of a finite slew. The optional integer `delay_policy`
+selects generic deadline-first inertial scheduling (1, the default) or
+exact zero-delay only (0). The latter rejects a nonzero bound TD rather
+than guessing an unqualified source cancellation law. `TD_ON` and `TD_OFF` remain
 the directional propagation delays; `TON` and `TOFF` must be omitted in
 this mode. Short requests cancel, but a pending deadline coincident with
 a reversing threshold crossing commits before the reversal is scheduled.

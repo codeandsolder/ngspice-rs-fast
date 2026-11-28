@@ -27,6 +27,9 @@ pub(super) struct Material {
 pub(super) enum Transition {
     Smooth([Real; 2]),
     InstantInertial,
+    /// Source specifies a jump but its nonzero-delay cancellation law has
+    /// not been qualified. Exact zero delay requires no such policy.
+    InstantNoDelay,
 }
 
 /// Source-selected comparison at the rising threshold. Falling transitions
@@ -68,6 +71,13 @@ impl Default for Parameters {
 
 impl Material {
     pub(super) fn compile(p: Parameters) -> SpiceResult<Self> {
+        if matches!(p.transition, Transition::InstantNoDelay)
+            && p.delay.into_iter().any(|delay| delay != 0.)
+        {
+            return Err(invalid(
+                "nonzero instantaneous delay requires a qualified cancellation policy",
+            ));
+        }
         let conductance = p.resistance.map(Real::recip);
         let threshold = [p.center - p.hysteresis, p.center + p.hysteresis];
         if p.resistance
@@ -101,7 +111,10 @@ impl Material {
     }
 
     pub(super) const fn instantaneous(self) -> bool {
-        matches!(self.transition, Transition::InstantInertial)
+        matches!(
+            self.transition,
+            Transition::InstantInertial | Transition::InstantNoDelay
+        )
     }
 
     fn receive(self, control: Real, previous: bool) -> bool {
@@ -315,7 +328,7 @@ impl State {
 
     fn ramp_end(self, material: Material) -> SpiceResult<Real> {
         match material.transition {
-            Transition::InstantInertial => Ok(self.anchor_time),
+            Transition::InstantInertial | Transition::InstantNoDelay => Ok(self.anchor_time),
             Transition::Smooth(duration) => {
                 let distance = (self.target_phase() - self.anchor_phase).abs();
                 future(

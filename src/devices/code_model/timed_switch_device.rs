@@ -21,6 +21,7 @@ pub(super) fn compile(card: &ModelCard) -> SpiceResult<Material> {
     };
     let mut explicit_duration = false;
     let mut instantaneous = false;
+    let mut delay_policy = None;
     for parameter in &card.parameters {
         let value = numeric_scalar(parameter)?;
         match parameter.name.as_str() {
@@ -35,6 +36,7 @@ pub(super) fn compile(card: &ModelCard) -> SpiceResult<Material> {
                 explicit_duration = true;
             }
             "instantaneous" => instantaneous = matches!(value, 1.),
+            "delay_policy" if matches!(value, 0. | 1.) => delay_policy = Some(matches!(value, 1.)),
             "inclusive_rise" => {
                 p.rising_boundary = if matches!(value, 1.) {
                     RisingBoundary::Inclusive
@@ -62,8 +64,16 @@ pub(super) fn compile(card: &ModelCard) -> SpiceResult<Material> {
                 "instantaneous timed switch must not specify TON or TOFF",
             ));
         }
-        Transition::InstantInertial
+        match delay_policy {
+            Some(false) => Transition::InstantNoDelay,
+            None | Some(true) => Transition::InstantInertial,
+        }
     } else {
+        if delay_policy.is_some() {
+            return Err(SpiceError::circuit(
+                "instantaneous delay policy requires an instantaneous transition",
+            ));
+        }
         Transition::Smooth(duration)
     };
     Material::compile(p)

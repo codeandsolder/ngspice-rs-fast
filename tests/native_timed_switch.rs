@@ -271,6 +271,10 @@ fn invalid_scoped_physics_and_ports_are_rejected() {
         "extra=1",
         "instantaneous=2",
         "inclusive_rise=2",
+        "instantaneous=1 delay_policy=2",
+        "delay_policy=0",
+        "instantaneous=1 delay_policy=0 td_on=1n",
+        "instantaneous=1 delay_policy=0 td_off=1n",
         "instantaneous=1 ton=1n",
         "instantaneous=1 toff=0",
     ] {
@@ -519,6 +523,44 @@ fn instantaneous_switch_dc_ac_and_thermal_noise() -> SpiceResult<()> {
                     1e-20,
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn zero_only_policy_binds_candidate_delay_without_assuming_cancellation() -> SpiceResult<()> {
+    for delay in ["0", "1n"] {
+        let source = format!(
+            "candidate delay\n\
+            .param td={delay}\n\
+            vcontrol c 0 0\n\
+            vin p 0 1\n\
+            rload out 0 1k\n\
+            a1 %vd(c 0) %gd(p out) m\n\
+            .model m preprocess_timed_switch(vt=0 vh=0 ron=10 roff=1Meg instantaneous=1 inclusive_rise=1 delay_policy=0 td_on={{td}} td_off={{td}})\n\
+            .end\n"
+        );
+        let candidate = deck(&source);
+        if delay == "0" {
+            let (mut c, config) = candidate?;
+            let result =
+                plan(&config, AnalysisKind::OperatingPoint, &[])?.run(&mut c, &config.context())?;
+            close(
+                "exact inclusive zero-delay threshold",
+                value(&result, "v(out)", 0),
+                1000. / 1010.,
+                1e-10,
+                1e-13,
+            );
+        } else {
+            assert!(
+                candidate
+                    .unwrap_err()
+                    .to_string()
+                    .contains("qualified cancellation policy"),
+                "nonzero candidate must not choose an event cancellation law"
+            );
         }
     }
     Ok(())
