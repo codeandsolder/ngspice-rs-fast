@@ -88,13 +88,13 @@ fn explicit_storage_matches_temperature_polynomial_witnesses() -> SpiceResult<()
             0.02648389604092536,
         ),
         (
-            "l1 p 0 3m pn_storage_tc=(.01 .0001) pn_storage_tnom=27",
+            "l1 p 0 3m pn_rseries=1m pn_storage_tc=(.01 .0001) pn_storage_tnom=27",
             ".temp 127",
             0.9996873468177956,
             0.01767835309071601,
         ),
         (
-            "l1 p 0 3m pn_storage_tc=.01 pn_storage_tnom=50",
+            "l1 p 0 3m pn_rseries=1m pn_storage_tc=.01 pn_storage_tnom=50",
             ".temp 127",
             0.9991023550498043,
             0.02994577479745143,
