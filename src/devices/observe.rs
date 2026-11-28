@@ -290,11 +290,10 @@ impl PointLoads<'_, '_> {
         slot: usize,
         name: &str,
     ) -> SpiceResult<Option<Real>> {
-        let currents = if let Some(trial) = self.previous {
-            trial.physical_currents()
-        } else {
-            self.request.history.physical_currents()
-        };
+        let currents = self.previous.map_or_else(
+            || self.request.history.physical_currents(),
+            TrialState::physical_currents,
+        );
         if let Some(values) = currents.and_then(|currents| currents.get(&layout.device)) {
             return values.get(slot).copied().map(Some).ok_or_else(|| gap(name));
         }

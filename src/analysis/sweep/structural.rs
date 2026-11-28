@@ -64,6 +64,14 @@ fn discover_columns(
     Ok(columns)
 }
 
+fn restart_solution(circuit: &Circuit, hints: &crate::analysis::initial::Hints) -> Vector {
+    let mut previous = Vector::zeros(circuit.unknown_count());
+    for hint in &hints.nodesets {
+        previous.as_mut_slice()[hint.row] = hint.value;
+    }
+    previous
+}
+
 fn pack_row(
     columns: &mut Columns,
     output: &crate::analysis::linear::LinearOutput,
@@ -145,10 +153,7 @@ pub(in crate::analysis) fn run(
             } else {
                 // Allocation or state interpretation changed. Do not copy
                 // unidentified positional values into the new physical layout.
-                previous = Vector::zeros(circuit.unknown_count());
-                for hint in hints.nodesets {
-                    previous.as_mut_slice()[hint.row] = hint.value;
-                }
+                previous = restart_solution(&circuit, &hints);
                 first = true;
                 circuit.independent_state_history()?
             };

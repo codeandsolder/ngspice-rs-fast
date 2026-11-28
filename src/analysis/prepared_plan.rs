@@ -540,7 +540,7 @@ struct CandidateCoordinates<'a> {
 }
 
 impl<'a> CandidateCoordinates<'a> {
-    fn new(values: Vec<Real>) -> Self {
+    const fn new(values: Vec<Real>) -> Self {
         Self {
             values,
             temperature: None,
