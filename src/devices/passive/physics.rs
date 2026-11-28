@@ -140,6 +140,14 @@ pub(in crate::devices) struct StorageTemperatureLaw {
     pub(in crate::devices) nominal_coupling: bool,
 }
 
+/// The aggregate primary storage in its two physical coordinates. The
+/// nominal basis retains copy and geometric scaling but excludes temperature.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::devices) struct StorageValues {
+    pub(in crate::devices) nominal: Real,
+    pub(in crate::devices) effective: Real,
+}
+
 /// C's separately rounded base, temperature factor and scale product.
 pub(in crate::devices) const fn scaled(base: Real, factor: Real, scale: Real) -> Real {
     base * factor * scale

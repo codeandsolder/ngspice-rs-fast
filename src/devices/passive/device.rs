@@ -1,5 +1,5 @@
 //! Contextual input wrapper delegates effective values to existing R/C/L stamps.
-use super::{PassiveKind, PassiveParameters};
+use super::{PassiveKind, PassiveParameters, physics::StorageValues};
 use crate::devices::models::{ModelContext, ResolvedModel};
 use crate::devices::noise::{DeviceNoise, NoiseContext, NoiseSource};
 use crate::devices::rlc::{
@@ -12,6 +12,7 @@ use crate::devices::{
 };
 use crate::netlist::ast::DeviceInstance;
 use crate::primitives::{NodeAppend, NodeId, Real, SpiceError, SpiceResult};
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 struct ModelPassive {
@@ -21,7 +22,8 @@ struct ModelPassive {
     // Programmatic literal resistors may carry an independent noise recipe.
     literal_noise: Option<Box<ResistorNoise>>,
     terminals: [NodeId; 2],
-    parameters: PassiveParameters,
+    parameters: Arc<PassiveParameters>,
+    derived_damping: Option<Arc<crate::devices::passive_network::StorageDampingSpec>>,
     bias: Option<Box<crate::devices::passive_bias::PassiveInitialization>>,
 }
 
@@ -32,7 +34,7 @@ impl ModelPassive {
             self.parameters.initial_condition(),
         )
     }
-    const fn storage_kind(&self) -> Option<StorageKind> {
+    fn storage_kind(&self) -> Option<StorageKind> {
         match self.parameters.kind {
             PassiveKind::Capacitor => Some(StorageKind::Capacitor),
             PassiveKind::Inductor => Some(StorageKind::Inductor),
@@ -113,7 +115,11 @@ impl Device for ModelPassive {
                 Some(p.effective_value(context)?)
             }
             "l" | "inductance" if p.kind == PassiveKind::Inductor => {
-                Some(p.checked_scaled(context)?)
+                Some(if p.storage_polynomial.is_some() {
+                    p.effective_value(context)?
+                } else {
+                    p.checked_scaled(context)?
+                })
             }
             "m" => Some(p.multiplicity),
             "scale" => Some(p.scale),
@@ -145,6 +151,9 @@ impl Device for ModelPassive {
             "resistance"
         } else if keyword.eq_ignore_ascii_case("c") || keyword.eq_ignore_ascii_case("cap") {
             "capacitance"
+        } else if self.parameters.kind == PassiveKind::Inductor && keyword.eq_ignore_ascii_case("l")
+        {
+            "inductance"
         } else {
             keyword
         };
@@ -175,7 +184,7 @@ impl Device for ModelPassive {
         context: &ModelContext,
     ) -> SpiceResult<Box<dyn Device>> {
         let mut replacement = self.clone();
-        replacement.parameters = self.parameters.swept(parameter, value, context)?;
+        replacement.parameters = Arc::new(self.parameters.swept(parameter, value, context)?);
         if let Some(noise) = replacement.literal_noise.as_deref_mut() {
             match parameter {
                 "temp" => noise.temperature = Some(value),
@@ -427,6 +436,7 @@ impl Device for ModelPassive {
                         self.parameters.storage_polynomial.as_ref(),
                         self.parameters.nominal_temperature,
                         self.parameters.nominal_coupling,
+                        self.derived_damping.as_ref(),
                     ),
                 ))
             }
@@ -460,7 +470,8 @@ pub(in crate::devices) fn instantiate(
         literal_noise: None,
         bias: None,
         terminals,
-        parameters,
+        parameters: Arc::new(parameters),
+        derived_damping: None,
     };
     Ok(Box::new(device))
 }
@@ -470,30 +481,30 @@ pub(in crate::devices) fn instantiate(
 pub(in crate::devices) fn contextual_storage(
     name: String,
     terminals: [NodeId; 2],
-    kind: StorageKind,
-    value: Real,
-    temperature: Option<Real>,
-    law: &super::physics::StorageTemperatureLaw,
-) -> SpiceResult<Box<dyn Device>> {
-    let kind = match kind {
-        StorageKind::Capacitor => PassiveKind::Capacitor,
-        StorageKind::Inductor => PassiveKind::Inductor,
-    };
-    Ok(Box::new(ModelPassive {
+    parameters: Arc<PassiveParameters>,
+    derived_damping: Option<Arc<crate::devices::passive_network::StorageDampingSpec>>,
+) -> Box<dyn Device> {
+    Box::new(ModelPassive {
         name,
         model: None,
         literal_noise: None,
         terminals,
-        parameters: PassiveParameters::explicit_storage(
-            kind,
-            value,
-            temperature,
-            law.nominal_temperature,
-            law.polynomial.clone(),
-            law.nominal_coupling,
-        )?,
+        parameters,
+        derived_damping,
         bias: None,
-    }))
+    })
+}
+
+/// Resolve the actual primary after its ordinary candidate setters have
+/// been applied. Derived shunts never read the original recipe in this path.
+pub(in crate::devices) fn contextual_storage_values(
+    device: &dyn Device,
+    context: &ModelContext,
+) -> SpiceResult<StorageValues> {
+    let primary = (device as &dyn std::any::Any)
+        .downcast_ref::<ModelPassive>()
+        .ok_or_else(|| SpiceError::circuit("invalid bound primary storage device"))?;
+    primary.parameters.storage_values(context)
 }
 
 /// Per-point literal R/C/L replacement, retaining temperature and multiplier setters.
@@ -512,8 +523,10 @@ pub(in crate::devices) fn swept_literal(
         literal_noise: None,
         bias: None,
         terminals,
-        parameters: PassiveParameters::literal(kind, value, ic)?
-            .swept(change.0, change.1, context)?,
+        derived_damping: None,
+        parameters: Arc::new(
+            PassiveParameters::literal(kind, value, ic)?.swept(change.0, change.1, context)?,
+        ),
     }))
 }
 
@@ -539,7 +552,10 @@ pub(in crate::devices) fn swept_resistor(
         literal_noise: Some(Box::new(noise)),
         bias: None,
         terminals: [*positive, *negative],
-        parameters: PassiveParameters::literal(PassiveKind::Resistor, resistor.resistance(), None)?
-            .swept(change.0, change.1, context)?,
+        derived_damping: None,
+        parameters: Arc::new(
+            PassiveParameters::literal(PassiveKind::Resistor, resistor.resistance(), None)?
+                .swept(change.0, change.1, context)?,
+        ),
     }))
 }

@@ -10,12 +10,13 @@ use super::{
     ParameterScope, PassiveInputs, RecordPair, SensitivityFamily, SensitivityKernel,
     SensitivityParameter as P, SensitivityRecord,
 };
-use crate::devices::LinearContext;
 use crate::devices::passive::physics::{
     CapacitorGeometry, CapacitorSetup, Coefficients, CoilGeometry, CoilSetup, StoragePolynomial,
-    TemperaturePoint, scaled,
+    StorageValues, TemperaturePoint, scaled,
 };
+use crate::devices::{Device, LinearContext, StampContext, passive_network::StorageDampingSpec};
 use crate::primitives::{NodeId, Real, SpiceError, SpiceResult};
+use std::sync::Arc;
 
 /// `CAPmPTable` entries `set_param()` accepts.
 const CAP_MODEL: &[P] = &[
@@ -72,6 +73,21 @@ const IND_INSTANCE: &[P] = &[
     P::dc("nt"),
 ];
 
+const EXPLICIT_CAP_INSTANCE: &[P] = &[
+    P::principal("capacitance", false),
+    P::ac("ic"),
+    P::dc("temp"),
+    P::dc("m"),
+    P::dc("scale"),
+];
+const EXPLICIT_IND_INSTANCE: &[P] = &[
+    P::principal("inductance", false),
+    P::ac("ic"),
+    P::dc("temp"),
+    P::dc("m"),
+    P::dc("scale"),
+];
+
 /// Which reactive element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::devices) enum ReactiveKind {
@@ -94,6 +110,7 @@ pub(in crate::devices) struct ReactiveSensitivity<'a> {
     storage_polynomial: Option<&'a StoragePolynomial>,
     storage_nominal_kelvin: Option<Real>,
     nominal_coupling: bool,
+    derived_damping: Option<&'a Arc<StorageDampingSpec>>,
 }
 
 impl<'a> ReactiveSensitivity<'a> {
@@ -116,6 +133,7 @@ impl<'a> ReactiveSensitivity<'a> {
             storage_polynomial: None,
             storage_nominal_kelvin: None,
             nominal_coupling: false,
+            derived_damping: None,
         }
     }
 
@@ -124,12 +142,43 @@ impl<'a> ReactiveSensitivity<'a> {
         polynomial: Option<&'a StoragePolynomial>,
         nominal_temperature: Option<Real>,
         nominal_coupling: bool,
+        derived_damping: Option<&'a Arc<StorageDampingSpec>>,
     ) -> Self {
         self.storage_polynomial = polynomial;
         self.storage_nominal_kelvin =
             nominal_temperature.map(|nominal| nominal + CELSIUS_TO_KELVIN);
         self.nominal_coupling = nominal_coupling;
+        self.derived_damping = derived_damping;
         self
+    }
+
+    fn derived_load(
+        &self,
+        records: RecordPair<'_>,
+    ) -> SpiceResult<Option<DerivedSensitivityStamp>> {
+        let Some(spec) = self.derived_damping else {
+            return Ok(None);
+        };
+        let i = records.instance;
+        let m = i.value("m")?;
+        let (principal, effective) = match self.kind {
+            ReactiveKind::Capacitor => ("capacitance", i.value("capac")? * m),
+            ReactiveKind::Inductor => ("inductance", i.value("induct")? / m),
+        };
+        let nominal = i.value(principal)? * i.value("scale")?;
+        let nominal = match self.kind {
+            ReactiveKind::Capacitor => nominal * m,
+            ReactiveKind::Inductor => nominal / m,
+        };
+        if !nominal.is_finite() || !effective.is_finite() {
+            return Err(SpiceError::circuit("nonfinite perturbed storage basis"));
+        }
+        Ok(Some(DerivedSensitivityStamp {
+            name: self.name.to_owned(),
+            terminals: spec.terminals(),
+            spec: Arc::clone(spec),
+            values: StorageValues { nominal, effective },
+        }))
     }
 
     const fn fields(&self) -> (&'static [&'static str], &'static [&'static str]) {
@@ -201,20 +250,8 @@ impl SensitivityKernel for ReactiveSensitivity<'_> {
     fn instance_parameters(&self) -> &'static [P] {
         if self.storage_polynomial.is_some() {
             return match self.kind {
-                ReactiveKind::Capacitor => &[
-                    P::principal("capacitance", true),
-                    P::ac("ic"),
-                    P::dc("temp"),
-                    P::dc("m"),
-                    P::dc("scale"),
-                ],
-                ReactiveKind::Inductor => &[
-                    P::principal("inductance", true),
-                    P::ac("ic"),
-                    P::dc("temp"),
-                    P::dc("m"),
-                    P::dc("scale"),
-                ],
+                ReactiveKind::Capacitor => EXPLICIT_CAP_INSTANCE,
+                ReactiveKind::Inductor => EXPLICIT_IND_INSTANCE,
             };
         }
         match self.kind {
@@ -478,6 +515,11 @@ impl SensitivityKernel for ReactiveSensitivity<'_> {
                 } else {
                     value
                 };
+                let coupling = if self.storage_polynomial.is_some() {
+                    coupling / instance.value("m")?
+                } else {
+                    coupling
+                };
                 instance.store("coupling_base", coupling)?;
                 instance.store("induct", value)
             }
@@ -490,9 +532,14 @@ impl SensitivityKernel for ReactiveSensitivity<'_> {
     fn dc_load(
         &self,
         _setup: RecordPair<'_>,
-        _current: RecordPair<'_>,
+        current: RecordPair<'_>,
     ) -> SpiceResult<DcSensitivityLoad> {
-        Ok(DcSensitivityLoad::Original)
+        // Primary C/L DC equations are independent of their storage
+        // coefficient. Only the derived shunt contributes a nonzero delta;
+        // the unchanged primary equation cancels before adjoint projection.
+        Ok(self
+            .derived_load(current)?
+            .map_or(DcSensitivityLoad::Original, DcSensitivityLoad::replacement))
     }
 
     fn ac_load(
@@ -523,6 +570,7 @@ impl SensitivityKernel for ReactiveSensitivity<'_> {
             value,
             m,
             hard_branch: self.hard_branch,
+            derived: self.derived_load(current)?,
         }))
     }
 }
@@ -537,6 +585,7 @@ struct ReactiveStandIn {
     /// The instance multiplier.
     m: Real,
     hard_branch: bool,
+    derived: Option<DerivedSensitivityStamp>,
 }
 
 impl AcSensitivityStamp for ReactiveStandIn {
@@ -557,6 +606,39 @@ impl AcSensitivityStamp for ReactiveStandIn {
                 self.m,
                 context,
             ),
+        }?;
+        if let Some(derived) = &self.derived {
+            derived.spec.assemble(context, derived.values, true)?;
         }
+        Ok(())
+    }
+}
+
+/// A dependent shunt contribution of a single storage perturbation. The
+/// ordinary shunt retains its own physical current identity, but the
+/// sensitivity replay stamps it with the primary's perturbed coefficient.
+#[derive(Debug)]
+struct DerivedSensitivityStamp {
+    name: String,
+    terminals: [NodeId; 2],
+    spec: Arc<StorageDampingSpec>,
+    values: StorageValues,
+}
+
+impl Device for DerivedSensitivityStamp {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn designator(&self) -> char {
+        'r'
+    }
+
+    fn terminals(&self) -> &[NodeId] {
+        &self.terminals
+    }
+
+    fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
+        self.spec.stamp(context, self.values)
     }
 }

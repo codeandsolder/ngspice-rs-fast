@@ -104,6 +104,9 @@ pub enum SensitivityFamily {
     Vcvs,
     /// `vsrc`: independent voltage sources.
     VoltageSource,
+    /// Native prepared linear contributions with no independent scalar
+    /// sensitivity setters. They participate in the solved equations.
+    PreparedFixed,
 }
 
 /// Whether a parameter belongs to the model or to the instance.
@@ -852,6 +855,70 @@ pub(in crate::devices) trait SensitivityKernel: fmt::Debug {
 
     fn coupled_inductors(&self) -> Option<[&str; 2]> {
         None
+    }
+}
+
+/// Fixed prepared linear device. Derived storage shunts delegate their AC
+/// contribution to the owning storage's replay, so the perturbation includes
+/// the whole dependent equation exactly once.
+#[derive(Debug)]
+pub(in crate::devices) struct FixedLinearSensitivity<'a, D> {
+    device: &'a D,
+    delegated: bool,
+}
+
+impl<'a, D> FixedLinearSensitivity<'a, D> {
+    pub(in crate::devices) const fn new(device: &'a D, delegated: bool) -> Self {
+        Self { device, delegated }
+    }
+}
+
+impl<D: Device + Clone> SensitivityKernel for FixedLinearSensitivity<'_, D> {
+    fn family(&self) -> SensitivityFamily {
+        SensitivityFamily::PreparedFixed
+    }
+
+    fn model(&self) -> Option<&str> {
+        None
+    }
+
+    fn model_parameters(&self) -> &'static [SensitivityParameter] {
+        &[]
+    }
+
+    fn instance_parameters(&self) -> &'static [SensitivityParameter] {
+        &[]
+    }
+
+    fn records(&self) -> SpiceResult<(SensitivityRecord, SensitivityRecord)> {
+        Ok((
+            SensitivityRecord::new(self.family(), ParameterScope::Model),
+            SensitivityRecord::new(self.family(), ParameterScope::Instance),
+        ))
+    }
+
+    fn dc_load(
+        &self,
+        _setup: RecordPair<'_>,
+        _current: RecordPair<'_>,
+    ) -> SpiceResult<DcSensitivityLoad> {
+        Ok(DcSensitivityLoad::Original)
+    }
+
+    fn ac_load(
+        &self,
+        _setup: RecordPair<'_>,
+        _reset: AcReset<'_>,
+        _current: RecordPair<'_>,
+    ) -> SpiceResult<AcSensitivityLoad> {
+        if self.delegated {
+            Ok(AcSensitivityLoad::stamp(ResetStamps::<0>::new(
+                self.device.name(),
+                [],
+            )?))
+        } else {
+            Ok(AcSensitivityLoad::Device(Box::new(self.device.clone())))
+        }
     }
 }
 

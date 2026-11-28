@@ -25,10 +25,12 @@
 mod device;
 pub(super) mod physics;
 
-pub(super) use device::{contextual_storage, instantiate, swept_literal, swept_resistor};
+pub(super) use device::{
+    contextual_storage, contextual_storage_values, instantiate, swept_literal, swept_resistor,
+};
 use physics::{
     CapacitorGeometry, CapacitorSetup, Coefficients, CoilGeometry, CoilSetup, SheetGeometry,
-    StoragePolynomial, TemperaturePoint, conductance, scaled,
+    StoragePolynomial, StorageTemperatureLaw, StorageValues, TemperaturePoint, conductance, scaled,
 };
 
 use crate::devices::models::{ModelContext, ModelFamily, ResolvedModel};
@@ -289,20 +291,27 @@ impl PassiveParameters {
         })
     }
 
-    fn explicit_storage(
-        kind: PassiveKind,
+    pub(super) fn explicit_storage(
+        kind: crate::devices::StorageKind,
         value: Real,
         temperature: Option<Real>,
-        nominal_temperature: Option<Real>,
-        polynomial: StoragePolynomial,
-        nominal_coupling: bool,
+        law: StorageTemperatureLaw,
     ) -> SpiceResult<Self> {
+        let kind = match kind {
+            crate::devices::StorageKind::Capacitor => PassiveKind::Capacitor,
+            crate::devices::StorageKind::Inductor => PassiveKind::Inductor,
+        };
+        let StorageTemperatureLaw {
+            polynomial,
+            nominal_temperature,
+            nominal_coupling,
+        } = law;
         let mut recipe = Self::literal(kind, value, None)?;
         finite(value, &recipe.location, "nominal storage value")?;
         for temperature in [temperature, nominal_temperature].into_iter().flatten() {
             temperature_kelvin(temperature, &recipe.location)?;
         }
-        if kind == PassiveKind::Resistor || nominal_coupling && kind != PassiveKind::Inductor {
+        if nominal_coupling && kind != PassiveKind::Inductor {
             return Err(SpiceError::circuit(
                 "invalid explicit storage temperature law",
             ));
@@ -317,6 +326,18 @@ impl PassiveParameters {
         recipe.storage_polynomial = Some(polynomial);
         recipe.nominal_coupling = nominal_coupling;
         Ok(recipe)
+    }
+
+    pub(super) fn storage_values(&self, context: &ModelContext) -> SpiceResult<StorageValues> {
+        if self.storage_polynomial.is_none() {
+            return Err(SpiceError::circuit(
+                "derived conductance requires an explicit storage recipe",
+            ));
+        }
+        Ok(StorageValues {
+            nominal: self.effective_scaled(self.nominal_value * self.scale)?,
+            effective: self.effective_value(context)?,
+        })
     }
 
     fn validate_value(&self, value: Real) -> SpiceResult<()> {
@@ -348,7 +369,10 @@ impl PassiveParameters {
             parameter,
             value,
             match definition.domain {
-                D::Positive => value > 0.,
+                D::Positive => {
+                    value > 0.
+                        || self.storage_polynomial.is_some() && parameter == "m" && value != 0.
+                }
                 D::NonNegative => {
                     value >= 0. || self.storage_polynomial.is_some() && parameter == primary
                 }
@@ -543,8 +567,12 @@ impl PassiveParameters {
         } else {
             self.scaled_value(context)?
         };
-        self.validate_value(scaled)?;
-        Ok(scaled)
+        if self.storage_polynomial.is_some() {
+            self.effective_scaled(scaled)
+        } else {
+            self.validate_value(scaled)?;
+            Ok(scaled)
+        }
     }
 
     fn scaled_value(&self, context: &ModelContext) -> SpiceResult<Real> {
