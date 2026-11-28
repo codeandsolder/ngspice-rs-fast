@@ -6,12 +6,17 @@ use std::{fmt::Write as _, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use ngspice_rs::{
-    analysis::{AnalysisInput, Plot, RunConfig},
-    devices::{Circuit, ModelBackend, ModelFamily, ModelResolver},
+    analysis::{
+        AnalysisInput, Plot, RunConfig,
+        prepared_plan::{NativeTarget, PreparedAnalysisPlan},
+    },
+    devices::{Circuit, ModelBackend, ModelFamily, ModelResolver, subckt::PreparedDeclarations},
     netlist::{Parser, ast::Netlist, source::parse_deck_text, write_netlist},
-    primitives::AnalysisKind,
+    primitives::{AnalysisKind, SpiceError},
 };
-use ngspice_rs_preprocess::{Cancellation, InputFormat, Options, Request, SourceInput, prepare};
+use ngspice_rs_preprocess::{
+    Cancellation, InputFormat, Options, PreparedBundle, Request, SourceInput, prepare,
+};
 
 const TERMINALS: [&str; 4] = ["d", "g", "s", "b"];
 const CURRENTS: [&str; 4] = ["i(vd)", "i(vg)", "i(vs)", "i(vb)"];
@@ -21,6 +26,10 @@ const REFERENCE: &str = "cox=2m xj=300n tcv=1m gamma=.7 phi=.5 kp=150u ucrit=2Me
 const PARASITICS: &str = "js=.1 n=1.5 cbd=3e-14 cbs=4e-14 cjsw=1n pbsw=.7 tt=3n cgdo=1e-10 cgso=2e-10 cgbo=3e-10 rd=17 rg=29 rs=13 rb=43 rds=500k";
 
 fn project(body: &str) -> Result<Netlist> {
+    Ok(produce(body)?.2)
+}
+
+fn produce(body: &str) -> Result<(tempfile::TempDir, PreparedBundle, Netlist)> {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("source.cir");
     std::fs::write(&source, format!("EKV circuit witness\n{body}\n.end\n"))?;
@@ -37,7 +46,8 @@ fn project(body: &str) -> Result<Netlist> {
     for artifact in bundle.artifacts() {
         std::fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
     }
-    Ok(Parser::new().parse_file(&dir.path().join(&bundle.primary.filename))?)
+    let netlist = Parser::new().parse_file(&dir.path().join(&bundle.primary.filename))?;
+    Ok((dir, bundle, netlist))
 }
 
 fn number(row: &[&str], column: usize) -> Result<f64> {
@@ -332,5 +342,148 @@ fn explicit_family_isolated_from_native_selectors_and_invalid_inputs() -> Result
             "{text}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn ambient_and_instance_temperatures_rebind_without_double_application() -> Result<()> {
+    let netlist = project(&format!(
+        "va da 0 1.8\nvr dr 0 1.8\nvh dh 0 1.8\nvg g 0 1.2\nvb b 0 -.3\nma da g 0 b em l=.18u w=2u\nmr dr g 0 b em l=.18u w=2u dtemp=98\nmh dh g 0 b em l=.18u w=2u temp=125\n{}\n{TOLERANCES}",
+        model("nmos", 0.5, "tnom=25 is=0 e0=1e8"),
+    ))?;
+    let config = RunConfig::from_netlist(&netlist)?;
+    let mut circuit = config.circuit(&netlist)?;
+    circuit.set_observations(&["@ma[temp]".into(), "@mr[temp]".into(), "@mh[temp]".into()])?;
+    let plan = config.plan(AnalysisInput::with_arguments(
+        AnalysisKind::OperatingPoint,
+        [] as [&str; 0],
+    ))?;
+    let mut context = config.context();
+    let cold = plan.run(&mut circuit, &context)?;
+    let reference = include_str!("fixtures/ekv/ports.tsv")
+        .lines()
+        .skip(1)
+        .find(|line| line.starts_with("1\t125\tbare\t"))
+        .context("missing hot reference")?;
+    let values: Vec<_> = reference.split_whitespace().collect();
+    let expected = number(&values, 14)?;
+    close(
+        -scalar(&cold, "i(vr)", 0)?,
+        expected,
+        4e-6,
+        1e-19,
+        "relative",
+    );
+    close(
+        -scalar(&cold, "i(vh)", 0)?,
+        expected,
+        4e-6,
+        1e-19,
+        "absolute",
+    );
+    for (name, temperature) in [("@ma[temp]", 27.), ("@mr[temp]", 125.), ("@mh[temp]", 125.)] {
+        close(scalar(&cold, name, 0)?, temperature, 0., 1e-10, name);
+    }
+    context.temperature = 125.;
+    let hot = plan.run(&mut circuit, &context)?;
+    close(-scalar(&hot, "i(va)", 0)?, expected, 4e-6, 1e-19, "ambient");
+    close(
+        -scalar(&hot, "i(vh)", 0)?,
+        expected,
+        4e-6,
+        1e-19,
+        "absolute unchanged",
+    );
+    close(
+        scalar(&hot, "@mr[temp]", 0)?,
+        223.,
+        0.,
+        1e-10,
+        "relative follows ambient",
+    );
+    Ok(())
+}
+
+#[test]
+fn default_nominal_temperature_requires_reelaboration() -> Result<()> {
+    let netlist = project(
+        "vd d 0 1\nvg g 0 .75\nm1 d g 0 0 em l=1u w=10u\n.model em nmos(level=5 kp=150u vto=.5 is=0)",
+    )?;
+    let config = RunConfig::from_netlist(&netlist)?;
+    let mut circuit = config.circuit(&netlist)?;
+    let plan = config.plan(AnalysisInput::with_arguments(
+        AnalysisKind::OperatingPoint,
+        [] as [&str; 0],
+    ))?;
+    let mut context = config.context();
+    plan.run(&mut circuit, &context)?;
+    context.nominal_temperature += 10.;
+    let err = plan
+        .run(&mut circuit, &context)
+        .expect_err("stale nominal preparation");
+    assert!(
+        err.to_string().contains("nominal temperature changed"),
+        "{err}"
+    );
+    Ok(())
+}
+
+#[test]
+fn scoped_models_and_structural_sweeps_use_source_analysis_plan() -> Result<()> {
+    let (_dir, bundle, netlist) = produce(&format!(
+        ".param copies=1\nva a 0 1\nvb b 0 1\nvref r 0 1\nvg g 0 .75\n.subckt cell d g params: gain=1\n.model base nmos(level=5 {REFERENCE} kp={{gain*150u}} vto=.5 tnom=25 is=0 e0=0 theta=0)\n.model em AKO:base nmos(vto=.5)\nm1 d g 0 0 em l=1u w=10u np={{copies}}\n.ends cell\nxa a g cell gain=1\nxb b g cell gain=2\nmref r g 0 0 em l=1u w=10u\n{}\n.step param copies 1,3,1\n.dc vg LIST .75,.9\n{TOLERANCES}",
+        model("nmos", 0.5, "tnom=25 is=0 e0=0 theta=0"),
+    ))?;
+    let source = bundle
+        .analysis_plan
+        .as_ref()
+        .context("missing source analysis plan")?;
+    let work = model_preprocess_command::WorkBudget::default();
+    let plan = PreparedAnalysisPlan::bind(
+        netlist,
+        source,
+        PreparedDeclarations {
+            waveforms: &bundle.waveforms,
+            pwl_resistors: &bundle.pwl_resistors,
+        },
+        |_, target| match target {
+            model_analysis_plan::sweep::SweepTarget::Parameter { name } => {
+                Ok(NativeTarget::Parameter(name.clone()))
+            }
+            model_analysis_plan::sweep::SweepTarget::Source { name } => {
+                Ok(NativeTarget::Source(name.clone()))
+            }
+            _ => Err(SpiceError::circuit("unmapped test sweep target")),
+        },
+        &work,
+    )?;
+    let mut runs = 0;
+    plan.run(&work, |result| {
+        let copies = result.coordinates[0].value;
+        let plot = &result.plots[0];
+        assert_eq!(plot.point_count(), 2);
+        for i in 0..2 {
+            let current = |name| plot.value(name, i).unwrap().re;
+            let reference = current("i(vref)");
+            assert!(reference < -1e-9);
+            close(
+                current("i(va)"),
+                copies * reference,
+                1e-8,
+                1e-19,
+                "scoped geometry",
+            );
+            close(
+                current("i(vb)"),
+                2. * copies * reference,
+                1e-8,
+                1e-19,
+                "scoped model",
+            );
+        }
+        runs += 1;
+        Ok(())
+    })?;
+    assert_eq!(runs, 3);
     Ok(())
 }
