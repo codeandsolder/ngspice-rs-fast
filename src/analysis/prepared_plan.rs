@@ -681,7 +681,7 @@ fn bind_request(
                     if entry.disposition == Disposition::NativeRequest
                         && matches!(arguments.len(), 4 | 8) =>
                 {
-                    for axis in arguments.chunks_exact_mut(4) {
+                    for axis in arguments.as_chunks_mut::<4>().0 {
                         for argument in &mut axis[1..] {
                             *argument = scalar(argument)?.to_string();
                         }

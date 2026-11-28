@@ -125,6 +125,7 @@ pub(super) struct ObservationPlan {
     topology: Option<TopologyId>,
     queries: Vec<Observation>,
     loads: Vec<TerminalLayout>,
+    load_by_device: BTreeMap<usize, usize>,
 }
 
 /// Physical terminal rows in first-port order, with a separate lookup index
@@ -289,6 +290,14 @@ impl PointLoads<'_, '_> {
         slot: usize,
         name: &str,
     ) -> SpiceResult<Option<Real>> {
+        let currents = if let Some(trial) = self.previous {
+            trial.physical_currents()
+        } else {
+            self.request.history.physical_currents()
+        };
+        if let Some(values) = currents.and_then(|currents| currents.get(&layout.device)) {
+            return values.get(slot).copied().map(Some).ok_or_else(|| gap(name));
+        }
         let device = self.point.device(self.circuit, layout.device);
         let states = self
             .circuit
@@ -475,7 +484,6 @@ impl ObservationPlan {
             ..Self::default()
         };
         let mut seen = BTreeSet::new();
-        let mut load_by_device = BTreeMap::new();
         for name in names {
             let name = name.to_ascii_lowercase();
             let (instance, key) = query(&name)?;
@@ -536,7 +544,7 @@ impl ObservationPlan {
                 {
                     return Err(gap(&format!("{name}: coincident terminals")));
                 }
-                let load = *load_by_device.entry(index).or_insert_with(|| {
+                let load = *plan.load_by_device.entry(index).or_insert_with(|| {
                     let load = plan.loads.len();
                     plan.loads
                         .push(TerminalLayout::new(circuit, index, terminals));
@@ -570,6 +578,12 @@ impl ObservationPlan {
             });
         }
         Ok(plan)
+    }
+
+    pub(super) fn physical_rows(&self, device: usize) -> Option<&[usize]> {
+        self.load_by_device
+            .get(&device)
+            .map(|&load| self.loads[load].rows.as_slice())
     }
 
     fn validate(&self, circuit: &Circuit) -> SpiceResult<()> {

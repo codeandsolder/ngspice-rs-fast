@@ -33,6 +33,18 @@ impl LocalGuard {
         }
     }
 
+    /// Record the actual binary constitutive decision, including which
+    /// side owns an exactly stationary boundary.
+    pub(crate) fn comparison(slot: usize, argument: Jet, boundary: Real, selected: bool) -> Self {
+        Self {
+            slot,
+            operand: 0,
+            region: Region::Discrete(u64::from(selected)),
+            argument,
+            boundaries: [Some(boundary), None],
+        }
+    }
+
     pub(crate) fn interval(slot: usize, argument: Jet, boundaries: &[Real]) -> Self {
         let index = boundaries
             .partition_point(|&boundary| argument.compare(boundary) != Some(Ordering::Less));
@@ -76,7 +88,11 @@ impl LocalGuard {
 }
 
 impl BranchTrace {
-    pub(crate) fn extend(&mut self, device: usize, guards: Vec<LocalGuard>) -> SpiceResult<()> {
+    pub(crate) fn extend(
+        &mut self,
+        device: usize,
+        guards: impl IntoIterator<Item = LocalGuard>,
+    ) -> SpiceResult<()> {
         for local in guards {
             self.coefficients = self
                 .coefficients

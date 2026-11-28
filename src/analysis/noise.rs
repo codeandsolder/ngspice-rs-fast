@@ -678,11 +678,9 @@ pub(super) fn run(
     let mut last = card.start;
     let mut row = NoiseRow::new(representation, spectrum.variable_count());
     for (step, freq) in frequencies.values().enumerate() {
-        let gain_sq_inv = small.at_frequency(context, freq, |system| {
+        let gain_sq_inv = small.at_frequency(context, freq, |system, assembly| {
             solve.validate(system)?;
-            let matrix =
-                crate::analysis::ac::ac_matrix(circuit, system, 2. * std::f64::consts::PI * freq)?;
-            solve.evaluate(&matrix.factorize()?)
+            solve.evaluate(&assembly.factorize(2. * std::f64::consts::PI * freq)?)
         })?;
         // The laws can change with bias/frequency but the named history
         // slots cannot. Refresh transactionally before consuming the point.
