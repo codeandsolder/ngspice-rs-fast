@@ -190,9 +190,10 @@ impl CandidateDeckPlan {
     }
 }
 
-/// Shareable immutable optimizer preparation with a validated baseline and
-/// prebound numeric update routes. Independent analysis repetitions use
-/// [`CandidateDeckPlan`] directly, without constructing optimizer overlays.
+/// Immutable optimizer preparation with a validated baseline and numeric routes.
+///
+/// Independent analysis repetitions use [`CandidateDeckPlan`] directly,
+/// without constructing optimizer overlays.
 pub struct CircuitParameterPlan {
     deck: CandidateDeckPlan,
     config: RunConfig,

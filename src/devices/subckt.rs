@@ -217,12 +217,11 @@ fn expand_with_prepared_output(
     output: &OutputCards,
     measurements: &[MeasureCard],
     fourier: &[FourierCard],
-    bindings: ExpansionBindings<'_>,
-) -> SpiceResult<ExpandedNetlist> {
-    let ExpansionBindings {
+    ExpansionBindings {
         declarations,
         dependencies,
-    } = bindings;
+    }: ExpansionBindings<'_>,
+) -> SpiceResult<ExpandedNetlist> {
     let waveforms = PreparedIndex::new(netlist, declarations.waveforms)?;
     let resistors = super::pwl_resistor::Index::new(netlist, declarations.pwl_resistors)?;
     let sequence = expansion_plan(ScopeView::from(netlist), output, measurements)?;
