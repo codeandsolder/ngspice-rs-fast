@@ -547,6 +547,7 @@ struct IterateBuffers {
     current: Vector,
     next: Vector,
     correction: Vector,
+    nominal: Vector,
     linear: crate::maths::NiWorkspace,
 }
 
@@ -561,6 +562,7 @@ struct LoadStorage<T> {
     buffers: IterateBuffers,
     correction: Correction,
     late_recovery: bool,
+    probe_transient: bool,
     retain_linearization: bool,
 }
 
@@ -573,6 +575,7 @@ impl<T> Default for LoadStorage<T> {
             buffers: IterateBuffers::default(),
             correction: Correction::Absolute,
             late_recovery: false,
+            probe_transient: false,
             retain_linearization: false,
         }
     }
@@ -581,6 +584,7 @@ impl<T> Default for LoadStorage<T> {
 impl<T> LoadStorage<T> {
     fn configure_recovery(&mut self, bias: bool, options: &NewtonOptions) {
         self.late_recovery = bias && options.diag_gmin == 0.;
+        self.probe_transient = !bias;
         self.retain_linearization = bias && options.diag_gmin == 0. && options.retain_linearization;
     }
 
@@ -871,6 +875,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         let mut trial = load(&buffers.current, phase, previous.as_ref(), storage)?;
         let flagged = (phases.nonconvergent)(&trial);
         let linearization = storage.linearization();
+        let probe_transient = storage.probe_transient;
         let (matrix, rhs) = storage.checked_system(n)?;
         if phase == IterationPhase::Junction {
             reorder = true;
@@ -889,6 +894,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         let IterateBuffers {
             current: guess,
             next,
+            nominal,
             ..
         } = buffers;
         if phases.damped {
@@ -902,14 +908,26 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             !converged(next, guess, branch_rows, phases.coordinate_kinds, options)
                 || device_test(next, guess, &trial)?
         };
-        (storage.correction, noncon) =
-            linearization
-                .correction
-                .after_solve(noncon, phase, guess, next, || {
-                    phases.coordinate_kinds.is_some()
-                        && options.diag_gmin == 0.
-                        && correction_risk(matrix, rhs, next, options)
-                });
+        let decision = CorrectionCheck {
+            noncon,
+            phase,
+            probe_transient,
+            branch_rows,
+            coordinate_kinds: phases.coordinate_kinds,
+            options,
+        }
+        .decide(linearization.correction, guess, next, nominal, |values| {
+            phases.coordinate_kinds.is_some()
+                && options.diag_gmin == 0.
+                && correction_risk(matrix, rhs, values, options)
+        });
+        (storage.correction, noncon) = (decision.correction, decision.noncon);
+        if decision.replay {
+            // Retain the same iterate, phase and predecessor for the probe.
+            release_previous(&mut trial);
+            storage.spare_trial = Some(trial);
+            continue;
+        }
         if phase == IterationPhase::Float {
             if phases.nodesets {
                 noncon |= ipass;
@@ -964,6 +982,7 @@ struct Linearization {
 #[derive(Clone, Copy)]
 enum Correction {
     Absolute,
+    Probe,
     First,
     Subsequent,
 }
@@ -989,6 +1008,78 @@ impl Correction {
             }
             Self::First => (Self::Subsequent, noncon || next != guess),
             _ => (self, noncon),
+        }
+    }
+}
+
+struct CorrectionDecision {
+    correction: Correction,
+    noncon: bool,
+    replay: bool,
+}
+
+struct CorrectionCheck<'a> {
+    noncon: bool,
+    phase: IterationPhase,
+    probe_transient: bool,
+    branch_rows: &'a [bool],
+    coordinate_kinds: Option<&'a [crate::devices::ConvergenceKind]>,
+    options: &'a NewtonOptions,
+}
+
+impl CorrectionCheck<'_> {
+    fn decide(
+        self,
+        correction: Correction,
+        guess: &Vector,
+        next: &mut Vector,
+        nominal: &mut Vector,
+        risk: impl FnOnce(&Vector) -> bool,
+    ) -> CorrectionDecision {
+        let (correction, noncon) = match correction {
+            Correction::Probe => {
+                // A roundoff probe is not an extra nonlinear iteration.
+                // Compare the two solves of the same load at the absolute
+                // numerical tolerance, independent of the nonlinear step.
+                let absolute = NewtonOptions {
+                    reltol: 0.,
+                    ..*self.options
+                };
+                if !self.noncon
+                    && converged(
+                        next,
+                        nominal,
+                        self.branch_rows,
+                        self.coordinate_kinds,
+                        &absolute,
+                    )
+                {
+                    next.copy_values_from(nominal);
+                    (Correction::Absolute, false)
+                } else {
+                    // A materially different solution must own a new load.
+                    (Correction::First, true)
+                }
+            }
+            Correction::Absolute
+                if self.probe_transient && !self.noncon && self.phase == IterationPhase::Float =>
+            {
+                if risk(next) {
+                    nominal.copy_values_from(next);
+                    return CorrectionDecision {
+                        correction: Correction::Probe,
+                        noncon: true,
+                        replay: true,
+                    };
+                }
+                (Correction::Absolute, false)
+            }
+            _ => correction.after_solve(self.noncon, self.phase, guess, next, || risk(next)),
+        };
+        CorrectionDecision {
+            correction,
+            noncon,
+            replay: false,
         }
     }
 }
@@ -1092,6 +1183,7 @@ fn linearised_solve(
         next,
         correction,
         linear: workspace,
+        ..
     } = buffers;
     // A validated zero-dimensional MNA system has exactly one solution.
     // Keep ordinary load, phase, convergence and trial handling intact;
