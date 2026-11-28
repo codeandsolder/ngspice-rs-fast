@@ -228,16 +228,44 @@ fn every_allowlisted_function_has_its_documented_arity() {
             Function::from_name(&function.name().to_ascii_uppercase()),
             Some(*function)
         );
-        let wrong = vec!["1"; function.arity() + 1].join(",");
-        let error = expression(&format!("{}({wrong})", function.name())).unwrap_err();
-        assert!(error.to_string().contains("argument"), "{error}");
+        for arity in [function.arity() - 1, function.arity() + 1] {
+            let wrong = vec!["1"; arity].join(",");
+            let error = expression(&format!("{}({wrong})", function.name())).unwrap_err();
+            assert!(error.to_string().contains("argument"), "{error}");
+        }
     }
-    let pow2: Vec<_> = Function::ALL
-        .iter()
-        .filter(|f| f.arity() == 2)
-        .map(|f| f.name())
-        .collect();
-    assert_eq!(pow2, ["pow", "pwr", "max", "min"]);
+    // The native registry and explicitly prepared scalar operations share
+    // one grammar. Assert the complete admitted set, not just self-consistent
+    // round trips through Function::arity() and Function::from_name().
+    let expected: [&[&str]; 3] = [
+        &[
+            "sqr", "sqrt", "sin", "cos", "exp", "ln", "arctan", "abs", "int", "log", "log10",
+            "sinh", "cosh", "tanh", "sgn", "ceil", "floor", "asin", "acos", "atan", "asinh",
+            "acosh", "atanh", "tan", "nint",
+        ],
+        &[
+            "pow",
+            "pwr",
+            "max",
+            "min",
+            "simetrix_abs_pow",
+            "simetrix_caret_pow",
+            "simetrix_pow",
+        ],
+        &["ternary_fcn", "simetrix_abs_pow_product"],
+    ];
+    assert_eq!(
+        Function::ALL.len(),
+        expected.iter().map(|names| names.len()).sum::<usize>()
+    );
+    for (index, names) in expected.into_iter().enumerate() {
+        let actual: Vec<_> = Function::ALL
+            .iter()
+            .filter(|f| f.arity() == index + 1)
+            .map(|f| f.name())
+            .collect();
+        assert_eq!(actual, names);
+    }
 }
 
 #[test]
