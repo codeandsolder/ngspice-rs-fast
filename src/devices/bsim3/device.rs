@@ -889,8 +889,7 @@ impl Device for Bsim3 {
                 .enumerate()
                 .map(|(slot, comparison)| {
                     LocalGuard::sign(slot, 0, comparison.argument, comparison.boundary)
-                })
-                .collect();
+                });
             trace.extend(context.device, guards)?;
         }
         Ok(())
