@@ -518,7 +518,7 @@ mod tests {
 
     /// Independent full traversal of an adjacency list reconstructed from
     /// the inserted relations, not from production incidence links.
-    fn reference(graph: &ConstraintGraph<'_>, a: VoltageVertex, b: VoltageVertex) -> Real {
+    fn reference_adjacency(graph: &ConstraintGraph<'_>) -> Vec<Vec<(usize, Real, bool)>> {
         let vertices = graph.relations.heads.len();
         let mut adjacency = vec![Vec::new(); vertices];
         for link in &graph.relations.edges {
@@ -530,6 +530,15 @@ mod tests {
             adjacency[positive].push((negative, value, true));
             adjacency[negative].push((positive, value, false));
         }
+        adjacency
+    }
+
+    fn reference(
+        adjacency: &[Vec<(usize, Real, bool)>],
+        a: VoltageVertex,
+        b: VoltageVertex,
+    ) -> Real {
+        let vertices = adjacency.len();
         let mut potential = vec![0.; vertices];
         let mut seen = vec![false; vertices];
         seen[a.index()] = true;
@@ -573,9 +582,10 @@ mod tests {
             let vertices: Vec<_> = std::iter::once(VoltageVertex::Ground)
                 .chain((0..size).map(vertex))
                 .collect();
+            let adjacency = reference_adjacency(&graph);
             for &a in &vertices {
                 for &b in &vertices {
-                    let expected = reference(&graph, a, b);
+                    let expected = reference(&adjacency, a, b);
                     assert_eq!(
                         cycle(&mut graph, a, b).to_bits(),
                         expected.to_bits(),
@@ -584,6 +594,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn incidence_retains_directional_order_and_parallel_and_self_links() {
+        let mut relations = Relations::new(4).unwrap();
+        let a = vertex(0);
+        let b = vertex(1);
+        let c = vertex(2);
+        for (positive, negative) in [(a, b), (b, a), (a, c), (c, a), (a, a), (a, b)] {
+            relations
+                .add(Relation {
+                    positive,
+                    negative,
+                    voltage: Voltage::Controlled,
+                    origin: Origin::Device("controlled"),
+                })
+                .unwrap();
+        }
+        let links: Vec<_> = relations
+            .incident(a.index())
+            .map(|(neighbor, edge, _)| (neighbor, edge))
+            .collect();
+        assert_eq!(
+            links,
+            [
+                (b.index(), 5),
+                (a.index(), 4),
+                (c.index(), 2),
+                (b.index(), 0),
+                (c.index(), 3),
+                (b.index(), 1)
+            ]
+        );
     }
 
     #[test]
@@ -625,9 +668,13 @@ mod tests {
             visited += graph.path.len() + 1;
         }
         let local_time = started.elapsed();
+        let adjacency = reference_adjacency(&graph);
         let started = Instant::now();
         for row in 1..N {
-            assert_eq!(reference(&graph, vertex(row), vertex((row - 1) / 2)), 1.);
+            assert_eq!(
+                reference(&adjacency, vertex(row), vertex((row - 1) / 2)),
+                1.
+            );
         }
         let full_time = started.elapsed();
         println!(

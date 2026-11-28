@@ -114,11 +114,9 @@ fn dense_components(values: &[Vec<f64>]) -> Vec<usize> {
         labels[root] = label;
         let mut pending = vec![root];
         while let Some(row) = pending.pop() {
-            for other in 0..values.len() {
-                if labels[other] == usize::MAX
-                    && (values[row][other] != 0. || values[other][row] != 0.)
-                {
-                    labels[other] = label;
+            for (other, slot) in labels.iter_mut().enumerate() {
+                if *slot == usize::MAX && (values[row][other] != 0. || values[other][row] != 0.) {
+                    *slot = label;
                     pending.push(other);
                 }
             }

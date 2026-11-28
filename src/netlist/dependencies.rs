@@ -417,6 +417,101 @@ mod tests {
         assert!(cyclic.evaluation_order().is_err());
     }
 
+    // Enumerate simple paths independently of SCC or breadth-first traversal.
+    fn reference_cycles(
+        edges: &[[bool; 3]; 3],
+        active: &[bool],
+        path: &mut Vec<usize>,
+        best: &mut Option<Vec<usize>>,
+    ) {
+        let first = path[0];
+        let last = *path.last().unwrap();
+        for (next, &edge) in edges[last].iter().enumerate() {
+            if !edge || !active[next] {
+                continue;
+            }
+            if next == first {
+                path.push(next);
+                if best
+                    .as_ref()
+                    .is_none_or(|old| (path.len(), &*path) < (old.len(), old))
+                {
+                    *best = Some(path.clone());
+                }
+                path.pop();
+            } else if !path.contains(&next) {
+                path.push(next);
+                reference_cycles(edges, active, path, best);
+                path.pop();
+            }
+        }
+    }
+
+    fn reference_order(edges: &[[bool; 3]; 3]) -> Option<Vec<usize>> {
+        let mut order = Vec::new();
+        let mut done = [false; 3];
+        for _ in 0..3 {
+            let level: Vec<_> = (0..3)
+                .filter(|&node| {
+                    !done[node]
+                        && edges[node]
+                            .iter()
+                            .enumerate()
+                            .all(|(other, &edge)| !edge || done[other])
+                })
+                .collect();
+            for node in level {
+                done[node] = true;
+                order.push(node);
+            }
+        }
+        (order.len() == 3).then_some(order)
+    }
+
+    #[test]
+    fn exhaustive_three_vertex_dependencies_match_independent_paths_and_levels() {
+        for bits in 0..512_u16 {
+            let edges =
+                std::array::from_fn(|a| std::array::from_fn(|b| bits & (1 << (3 * a + b)) != 0));
+            let mut list = Vec::new();
+            for (a, row) in edges.iter().enumerate().rev() {
+                for (b, &edge) in row.iter().enumerate().rev() {
+                    if edge {
+                        list.extend([(a, b), (a, b)]);
+                    }
+                }
+            }
+            let graph = Dependencies::new(3, list);
+            assert_eq!(
+                graph.evaluation_order().ok(),
+                reference_order(&edges),
+                "{bits}"
+            );
+            for roots in 0..8_u8 {
+                let mut active = std::array::from_fn::<_, 3, _>(|a| roots & (1 << a) != 0);
+                for _ in 0..3 {
+                    for (a, row) in edges.iter().enumerate() {
+                        if active[a] {
+                            for (b, &edge) in row.iter().enumerate() {
+                                active[b] |= edge;
+                            }
+                        }
+                    }
+                }
+                assert_eq!(
+                    graph.reachable((0..3).filter(|a| roots & (1 << a) != 0)),
+                    active
+                );
+                let expected = (0..3).filter(|&a| active[a]).find_map(|start| {
+                    let mut best = None;
+                    reference_cycles(&edges, &active, &mut vec![start], &mut best);
+                    best
+                });
+                assert_eq!(graph.cycle(&active), expected, "{bits}, roots={roots}");
+            }
+        }
+    }
+
     #[test]
     fn long_chains_and_cycles_do_not_use_the_call_stack() {
         let n = 50_000;
