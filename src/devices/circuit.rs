@@ -5760,7 +5760,10 @@ impl Circuit {
             mutual_limits,
             elaboration_limits,
             scope,
-            declarations,
+            crate::devices::subckt::ExpansionBindings {
+                declarations,
+                dependencies: &crate::netlist::SubcircuitDependencies::new(netlist),
+            },
             &[],
         )
     }
@@ -5771,7 +5774,7 @@ impl Circuit {
         mutual_limits: MutualLimits,
         elaboration_limits: ElaborationLimits,
         scope: Option<std::sync::Arc<crate::netlist::eval::ParamScope>>,
-        declarations: crate::devices::subckt::PreparedDeclarations<'_>,
+        bindings: crate::devices::subckt::ExpansionBindings<'_>,
         edits: &[CandidateEdit<'_>],
     ) -> SpiceResult<Self> {
         let edited = candidate::edit_models(netlist, edits)?;
@@ -5803,7 +5806,7 @@ impl Circuit {
                 max_devices: elaboration_limits.devices,
                 ..Default::default()
             },
-            declarations,
+            bindings,
         )?;
         let sources = candidate::edit_instances(&mut expanded, edits)?;
         let models = crate::devices::models::ModelResolver::new(&expanded.models)?

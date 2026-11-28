@@ -460,7 +460,11 @@ impl RunConfig {
     /// and option expressions that fail to evaluate.
     pub fn from_netlist(netlist: &Netlist) -> SpiceResult<Self> {
         let scope = std::sync::Arc::new(ParamScope::for_netlist(netlist)?);
-        Self::from_netlist_with_scope(netlist, scope)
+        Self::from_netlist_with_scope(
+            netlist,
+            scope,
+            &crate::netlist::SubcircuitDependencies::new(netlist),
+        )
     }
 
     /// Resolve a candidate's options and node hints against an already
@@ -469,6 +473,7 @@ impl RunConfig {
     pub(crate) fn from_netlist_with_scope(
         netlist: &Netlist,
         scope: std::sync::Arc<ParamScope>,
+        dependencies: &crate::netlist::SubcircuitDependencies,
     ) -> SpiceResult<Self> {
         // Body front-end cards follow expanded instance/card order, not definition order.
         let expanded = if netlist.subcircuits.iter().any(has_frontend_directives) {
@@ -477,10 +482,14 @@ impl RunConfig {
                 std::sync::Arc::clone(&scope),
                 &mut EvalBudget::default(),
             )?;
-            Some(crate::devices::subckt::expand_subcircuits(
+            Some(crate::devices::subckt::expand_prepared(
                 &literal.netlist,
                 &literal.scope,
                 crate::devices::subckt::SubcircuitLimits::default(),
+                crate::devices::subckt::ExpansionBindings {
+                    declarations: crate::devices::subckt::PreparedDeclarations::default(),
+                    dependencies,
+                },
             )?)
         } else {
             None

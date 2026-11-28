@@ -317,10 +317,8 @@ impl Reachability {
 )]
 pub(crate) struct SubcircuitDependencies {
     definitions: std::collections::BTreeMap<String, usize>,
-    declarations: Vec<usize>,
-    graph: Dependencies,
-    reachable: Vec<bool>,
     active: Vec<bool>,
+    cycle: Option<Vec<usize>>,
 }
 
 impl SubcircuitDependencies {
@@ -353,12 +351,13 @@ impl SubcircuitDependencies {
         for (&declaration, &reached) in declarations.iter().zip(&reachable) {
             active[declaration] = reached;
         }
+        let cycle = graph
+            .cycle(&reachable)
+            .map(|path| path.into_iter().map(|node| declarations[node]).collect());
         Self {
             definitions,
-            declarations,
-            graph,
-            reachable,
             active,
+            cycle,
         }
     }
 
@@ -366,16 +365,12 @@ impl SubcircuitDependencies {
         &self.active
     }
 
-    pub(crate) fn cycle(&self) -> Option<Vec<usize>> {
-        self.graph.cycle(&self.reachable).map(|path| {
-            path.into_iter()
-                .map(|node| self.declarations[node])
-                .collect()
-        })
+    pub(crate) fn cycle(&self) -> Option<&[usize]> {
+        self.cycle.as_deref()
     }
 
-    pub(crate) fn into_definitions(self) -> std::collections::BTreeMap<String, usize> {
-        self.definitions
+    pub(crate) const fn definitions(&self) -> &std::collections::BTreeMap<String, usize> {
+        &self.definitions
     }
 }
 

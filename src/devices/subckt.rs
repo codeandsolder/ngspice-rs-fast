@@ -92,6 +92,14 @@ pub struct PreparedDeclarations<'a> {
     pub pwl_resistors: &'a [model_normalize_ngspice::pwl_resistor::PreparedPwlResistor],
 }
 
+/// Lexical topology and electrical declarations for an immutable source deck.
+/// Numeric lowering and candidate edits preserve declaration ordinals and X targets.
+#[derive(Clone, Copy)]
+pub(crate) struct ExpansionBindings<'a> {
+    pub(crate) declarations: PreparedDeclarations<'a>,
+    pub(crate) dependencies: &'a SubcircuitDependencies,
+}
+
 /// A deck with every `X` instance replaced by its definition's body.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExpandedNetlist {
@@ -174,7 +182,10 @@ pub fn expand_with_output(
         output,
         measurements,
         fourier,
-        PreparedDeclarations::default(),
+        ExpansionBindings {
+            declarations: PreparedDeclarations::default(),
+            dependencies: &SubcircuitDependencies::new(netlist),
+        },
     )
 }
 
@@ -182,11 +193,11 @@ pub fn expand_with_output(
 /// actual lexical occurrence scope before constructing the physical device.
 /// # Errors
 /// Invalid, duplicate or unbound source identity, scope or waveform.
-pub fn expand_prepared(
+pub(crate) fn expand_prepared(
     netlist: &Netlist,
     root: &Arc<ParamScope>,
     limits: SubcircuitLimits,
-    declarations: PreparedDeclarations<'_>,
+    bindings: ExpansionBindings<'_>,
 ) -> SpiceResult<ExpandedNetlist> {
     expand_with_prepared_output(
         netlist,
@@ -195,7 +206,7 @@ pub fn expand_prepared(
         &OutputCards::default(),
         &[],
         &[],
-        declarations,
+        bindings,
     )
 }
 
@@ -206,13 +217,16 @@ fn expand_with_prepared_output(
     output: &OutputCards,
     measurements: &[MeasureCard],
     fourier: &[FourierCard],
-    declarations: PreparedDeclarations<'_>,
+    bindings: ExpansionBindings<'_>,
 ) -> SpiceResult<ExpandedNetlist> {
+    let ExpansionBindings {
+        declarations,
+        dependencies,
+    } = bindings;
     let waveforms = PreparedIndex::new(netlist, declarations.waveforms)?;
     let resistors = super::pwl_resistor::Index::new(netlist, declarations.pwl_resistors)?;
     let sequence = expansion_plan(ScopeView::from(netlist), output, measurements)?;
-    let dependencies = SubcircuitDependencies::new(netlist);
-    check_acyclic(netlist, &dependencies)?;
+    check_acyclic(netlist, dependencies)?;
     let active = dependencies.active();
     let global_nodes = netlist
         .global_node_names_for(active)
@@ -246,7 +260,7 @@ fn expand_with_prepared_output(
     let mut expander = Expander {
         binder,
         netlist,
-        definitions: dependencies.into_definitions(),
+        definitions: dependencies.definitions(),
         limits,
         budget,
         devices: Vec::new(),
@@ -539,7 +553,7 @@ type DescendantIndex<'a> = BTreeMap<&'a str, Option<&'a DeviceInstance>>;
 struct Expander<'a> {
     binder: Option<crate::netlist::prepared_initialization::Binder<'a>>,
     netlist: &'a Netlist,
-    definitions: BTreeMap<String, usize>,
+    definitions: &'a BTreeMap<String, usize>,
     limits: SubcircuitLimits,
     budget: EvalBudget,
     devices: Vec<DeviceInstance>,
