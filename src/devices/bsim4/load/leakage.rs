@@ -232,6 +232,32 @@ struct EdgeLeakage {
     exponent: f64,
 }
 
+/// Condition the affine oxide-field numerator before selecting its active
+/// branch. The analytic slope is constant, including for a Taylor germ
+/// centered at a cancellation-sensitive zero-field boundary.
+fn edge_field<S: Constitutive>(
+    drain: &S,
+    gate: &S,
+    gate_factor: f64,
+    offset: f64,
+    material_shift: f64,
+    oxide: f64,
+) -> S {
+    let numerator = residual([
+        (drain.primal(), 1.),
+        (-gate_factor, gate.primal()),
+        (-offset, 1.),
+        (material_shift, 1.),
+    ]);
+    drain.constant(numerator / oxide).with_partials(
+        [drain, gate],
+        [
+            &drain.constant(oxide.recip()),
+            &gate.constant(-gate_factor / oxide),
+        ],
+    )
+}
+
 fn edge_leakage<S: Constitutive>(
     model: &Model,
     p: &SizeParam,
@@ -266,10 +292,7 @@ fn edge_leakage<S: Constitutive>(
     let gate = Local::new(gate, [gate_partial, 0., 0.]);
     let gate_factor = if old_model { 1. } else { gate_factor };
     let material_shift = if model.mtrlMod == 0 { 0. } else { p.vfbsd };
-    let drive = raw
-        .add(&gate.scale(-gate_factor))
-        .offset(material_shift - offset)
-        .scale(oxide.recip());
+    let drive = edge_field(&raw, &gate, gate_factor, offset, material_shift, oxide);
     if drive.compare(0.) != Some(Ordering::Greater) {
         return Ok(c(0.));
     }
@@ -697,6 +720,34 @@ mod tests {
         let (exponential, slope) = tunneling_barrier(f64::INFINITY, 1., 1., 0., 1.);
         assert!(exponential.is_nan());
         assert!(slope.unwrap().is_nan());
+    }
+
+    #[test]
+    fn edge_field_preserves_conditioned_primal_and_affine_germ() -> SpiceResult<()> {
+        use crate::maths::taylor::{Jet, differential::Differential};
+        let epsilon = f64::EPSILON;
+        let factor = 1. - epsilon;
+        let gate = 1. + epsilon;
+        for (offset, material) in [(0., 0.), (0.25, 0.25)] {
+            let expected = epsilon * epsilon * 0.5;
+            assert_eq!(
+                edge_field(&1., &gate, factor, offset, material, 2.),
+                expected
+            );
+            let drain = Differential::<2>::variable(0, Jet::affine(8, 1., 0.125))?;
+            let gate = Differential::<2>::variable(1, Jet::affine(8, gate, -0.25))?;
+            let field = edge_field(&drain, &gate, factor, offset, material, 2.);
+            let coefficients = field.value.coefficients();
+            assert_eq!(coefficients[0], expected);
+            assert_eq!(coefficients[1], 0.0625 + factor * 0.125);
+            assert!(coefficients[2..].iter().all(|&value| value == 0.));
+            for (gradient, expected) in field.gradient.iter().zip([0.5, -factor * 0.5]) {
+                let coefficients = gradient.as_ref().unwrap().coefficients();
+                assert_eq!(coefficients[0], expected);
+                assert!(coefficients[1..].iter().all(|&value| value == 0.));
+            }
+        }
+        Ok(())
     }
 
     #[test]
