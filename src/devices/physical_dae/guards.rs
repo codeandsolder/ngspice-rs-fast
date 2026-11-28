@@ -334,6 +334,57 @@ mod tests {
     }
 
     #[test]
+    fn constitutive_sites_survive_local_arithmetic_and_inactive_predecessors() -> SpiceResult<()> {
+        use crate::maths::taylor::{
+            Constitutive, Local, ObservedDifferential, differential::Differential,
+        };
+        use std::cell::RefCell;
+
+        fn first<S: Constitutive>(value: &S) {
+            assert_eq!(value.compare(0.), Some(Ordering::Greater));
+        }
+
+        fn second<S: Constitutive>(value: &S) {
+            assert_eq!(value.compare(0.), Some(Ordering::Greater));
+        }
+
+        let collect = |include_first: bool, repeat_second: usize| {
+            let comparisons = RefCell::new(Vec::new());
+            let value = Local::new(
+                ObservedDifferential::new(Differential::<1>::constant(4, 1.), Some(&comparisons)),
+                [1.],
+            );
+            if include_first {
+                first(&value);
+            }
+            for _ in 0..repeat_second {
+                second(&value);
+            }
+            comparisons
+                .into_inner()
+                .into_iter()
+                .map(LocalGuard::from_constitutive)
+                .collect::<Vec<_>>()
+        };
+        let with_first = collect(true, 2);
+        let without_first = collect(false, 2);
+        assert_ne!(with_first[0].site, with_first[1].site);
+        assert_ne!(with_first[1].site, with_first[2].site);
+        assert_eq!(with_first[1].site, without_first[0].site);
+        assert_eq!(with_first[2].site, without_first[1].site);
+
+        let mut a = BranchTrace::default();
+        let mut b = BranchTrace::default();
+        a.extend(0, collect(true, 0))?;
+        b.extend(0, collect(false, 1))?;
+        // Equal lengths, signs and boundaries do not identify the same
+        // physical comparison when different constitutive sites execute.
+        assert!(!a.same_regions(&b));
+        assert_eq!(a.changed_device(&b), Some(0));
+        Ok(())
+    }
+
+    #[test]
     fn prediction_budget_is_explicit() {
         assert!(first_root(&[0.1875, -1., 1.], 1., &mut RootWork(1)).is_err());
     }
