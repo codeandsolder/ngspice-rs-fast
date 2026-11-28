@@ -1185,21 +1185,32 @@ impl<'a> PreparedRun<'a> {
         for index in self.circuit.load_order() {
             let device = point.device(self.circuit, index);
             if device.is_nonlinear() {
+                let terminal_taylor = if output.guards.is_some() {
+                    self.circuit
+                        .runtime
+                        .observations
+                        .physical_rows(index)
+                        .map(crate::devices::physical_dae::TerminalTaylor::new)
+                } else {
+                    None
+                };
+                let mut context = crate::devices::physical_dae::TaylorContext {
+                    device: index,
+                    state_rows: self
+                        .circuit
+                        .state_rows(index)
+                        .ok_or_else(|| SpiceError::circuit("missing Taylor state range"))?,
+                    model,
+                    unknowns: &self.circuit.bindings.unknowns,
+                    branch: self.circuit.bindings.branch_rows[index].clone().next(),
+                    controls: self.circuit.controls(index)?,
+                    state,
+                    time,
+                    output,
+                    terminal_taylor,
+                };
                 device
-                    .assemble_nonlinear_taylor(&mut crate::devices::physical_dae::TaylorContext {
-                        device: index,
-                        state_rows: self
-                            .circuit
-                            .state_rows(index)
-                            .ok_or_else(|| SpiceError::circuit("missing Taylor state range"))?,
-                        model,
-                        unknowns: &self.circuit.bindings.unknowns,
-                        branch: self.circuit.bindings.branch_rows[index].clone().next(),
-                        controls: self.circuit.controls(index)?,
-                        state,
-                        time,
-                        output,
-                    })
+                    .assemble_nonlinear_taylor(&mut context)
                     .map_err(|error| match error {
                         SpiceError::Circuit { message } => SpiceError::circuit(format!(
                             "{}: physical Taylor evaluation at t = {:e}: {message}",
@@ -1208,6 +1219,13 @@ impl<'a> PreparedRun<'a> {
                         )),
                         other => other,
                     })?;
+                if let Some(terminal_taylor) = context.terminal_taylor.take() {
+                    let scale = time.coefficients().get(1).copied().ok_or_else(|| {
+                        SpiceError::circuit("missing physical observation time scale")
+                    })?;
+                    let currents = terminal_taylor.finish(scale)?;
+                    context.output.terminal_currents.insert(index, currents);
+                }
             }
         }
         Ok(())
@@ -1220,8 +1238,10 @@ impl<'a> PreparedRun<'a> {
         &self,
         request: &LoadRequest<'_>,
         canonical: &[(usize, Real)],
+        currents: crate::devices::physical_dae::PhysicalCurrents,
     ) -> SpiceResult<TrialState> {
         let mut trial = request.history.trial();
+        trial.set_physical_currents(currents);
         let mut covered = vec![false; trial.values().len()];
         for &(slot, value) in canonical {
             let flag = covered

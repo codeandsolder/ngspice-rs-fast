@@ -571,3 +571,49 @@ fn physical_taylor_matches_scalar_dae_for_doping_tail_and_series_nodes() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn channel_cutoff_saturation_and_direction_are_physical_events() -> Result<(), SpiceError> {
+    // Both gate and drain are ramped. The initial negative drain selects
+    // reverse direction; the linear law must switch direction at zero.
+    // Reverse cutoff is at 0.25us, direction at 0.5us. A second
+    // device with fixed drain independently crosses forward cutoff
+    // at 0.375us and saturation-to-linear at 0.625us.
+    for method in ["gear", "trap"] {
+        let n = deck(&format!(
+            "vd d 0 PWL(0 -0.4 1u 0.4)\nvg g 0 PWL(0 -2.6 1u -1)\nvd2 d2 0 0.4\nj1 d g 0 jm\nj2 d2 g 0 jm\n.model jm njf(vto=-2 beta=1m lambda=0.02 b=1 is=1e-15 n=10)\nvaux aux 0 PWL(0 0 2u 2)\nb1 first 0 v=1u*ddt(v(aux))\nb2 out 0 v=1u*ddt(v(first))\nr1 out 0 1k\n.options method={method} reltol=1e-8 vntol=1n\n.tran 50n .99u 0 50n uic"
+        ))?;
+        let config = RunConfig::from_netlist(&n)?;
+        let mut circuit = config.circuit(&n)?;
+        circuit.set_observations(&["@j1[i]".into(), "@j2[i]".into()])?;
+        let plot = config
+            .plan_for(&n.analyses[0])?
+            .run(&mut circuit, &config.context())?;
+        let mut seen = [false; 4];
+        let thermal = 10. * (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
+        for index in 0..plot.point_count() {
+            let at = |name| value(&plot, name, index);
+            let time = at("time");
+            let gate = at("v(g)");
+            let drain = at("v(d)");
+            for (hit, expected) in seen.iter_mut().zip([0.25e-6, 0.375e-6, 0.5e-6, 0.625e-6]) {
+                *hit |= (time - expected).abs() < 1e-13;
+            }
+            for (vds, source, observed) in [(drain, "i(vd)", "@j1[i]"), (0.4, "i(vd2)", "@j2[i]")] {
+                let vgd = gate - vds;
+                let junction = if vgd < -3. * thermal {
+                    -1e-15 * (1. + (3. * thermal / (std::f64::consts::E * vgd)).powi(3))
+                } else {
+                    1e-15 * (vgd / thermal).exp_m1()
+                };
+                let active = if vds < 0. { vgd } else { gate };
+                let channel = vds.signum() * square_law(1e-3, 0.02, -2., active, vds.abs());
+                let expected = channel - GMIN.mul_add(vgd, junction);
+                close(at(observed), -at(source), 1e-8, 1e-12);
+                close(at(observed), expected, 1e-6, 1e-12);
+            }
+        }
+        assert!(seen.into_iter().all(|hit| hit), "{method}: {seen:?}");
+    }
+    Ok(())
+}
