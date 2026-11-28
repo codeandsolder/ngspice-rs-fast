@@ -900,6 +900,18 @@ and each sample is projected using FMA-corrected compensated products
 `λ^T ΔF`. No new LU, no parameter-specific matrix inversion, no dependence
 on independent Newton convergence noise.
 
+For storage principal parameters the physical coordinate is the nominal
+input coefficient, before temperature and scale transforms; for K it is
+the coupling coefficient rather than the historical observed mutual
+inductance. Physical winding perturbations also assemble the off-diagonal
+contributions of every incident K device, using the candidate winding's
+selected coupling basis and the unchanged other winding's basis. The
+primal load still assembles each K once. This includes mutual dependence
+in the projected residual without perturbing the other winding or
+re-solving the primal system. Historical C replay retains its original
+per-device load and ask order. Explicit contextual storage additionally
+includes dependent terminal conductance in its primary perturbation.
+
 For each scalar coordinate, candidate scales use ±4%, ±2%, ±1%, ±0.5% and
 ±0.25% of the parameter's magnitude, or the same absolute scales for an
 exactly zero coordinate. Effective steps are taken from the actual binary64

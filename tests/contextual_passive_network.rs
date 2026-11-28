@@ -581,3 +581,28 @@ fn sensitivity_uses_occurrence_nominal_temperatures_and_correct_mutual_basis() -
     close(at(&sens, "v(r2)", 0)?, expected, 1e-6, 1e-10);
     Ok(())
 }
+
+#[test]
+fn physical_winding_sensitivity_tracks_both_self_and_mutual_terms() -> SpiceResult<()> {
+    for selector in [0, 1] {
+        let deck = |l: f64, k: f64| {
+            format!(
+                "v1 s 0 ac 1\nr1 s p 10\nl1 p 0 {l} pn_storage_tc=.01 pn_storage_tnom=27 pn_coupling_nominal={selector}\nl2 q 0 12m pn_storage_tc=.01 pn_storage_tnom=50 temp=50 pn_coupling_nominal={selector}\nk1 l1 l2 {k}\nr2 q 0 100\n.temp 127"
+            )
+        };
+        let sens = simulate(&format!(
+            "{}\n.sens v(q) l1 k1 physical ac lin 1 100 100",
+            deck(0.003, 0.5)
+        ))?;
+        for (name, positive, negative, step) in [
+            ("l1", deck(0.00300003, 0.5), deck(0.00299997, 0.5), 3e-8),
+            ("k1", deck(0.003, 0.50001), deck(0.003, 0.49999), 1e-5),
+        ] {
+            let up = simulate(&format!("{positive}\n.ac lin 1 100 100"))?;
+            let down = simulate(&format!("{negative}\n.ac lin 1 100 100"))?;
+            let expected = (at(&up, "v(q)", 0)? - at(&down, "v(q)", 0)?) / Complex::real(2. * step);
+            close(at(&sens, &format!("v({name})"), 0)?, expected, 1e-6, 1e-9);
+        }
+    }
+    Ok(())
+}

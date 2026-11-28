@@ -560,6 +560,13 @@ pub enum AcSensitivityLoad {
     Device(Box<dyn Device>),
     /// Specialized AC-only assembly.
     Stamp(Box<dyn AcSensitivityStamp>),
+    /// A physical device load and its dependent reactive contributions.
+    WithDependentStamps {
+        /// The original device load.
+        primary: Box<Self>,
+        /// Contributions owned by other devices that change with this one.
+        stamps: Vec<ResetStamp>,
+    },
 }
 
 impl AcSensitivityLoad {
@@ -589,6 +596,17 @@ impl AcSensitivityLoad {
         }))
     }
 
+    pub(crate) fn with_dependent_stamps(self, stamps: Vec<ResetStamp>) -> Self {
+        if stamps.is_empty() {
+            self
+        } else {
+            Self::WithDependentStamps {
+                primary: Box::new(self),
+                stamps,
+            }
+        }
+    }
+
     pub(super) fn assemble(
         &self,
         context: &mut LinearContext<'_>,
@@ -597,6 +615,10 @@ impl AcSensitivityLoad {
         match self {
             Self::Device(device) => device.assemble_small_signal(context, bias),
             Self::Stamp(stamp) => stamp.stamp_ac(context),
+            Self::WithDependentStamps { primary, stamps } => {
+                primary.assemble(context, bias)?;
+                stamp_reset("dependent sensitivity", stamps.iter().copied(), context)
+            }
         }
     }
 }
@@ -659,6 +681,18 @@ pub trait DeviceSensitivity: fmt::Debug + sealed::Sealed {
     /// # Errors
     /// An unknown field.
     fn ask(
+        &self,
+        scope: ParameterScope,
+        keyword: &str,
+        records: RecordPair<'_>,
+    ) -> SpiceResult<Real>;
+
+    /// Input coordinate for a smooth physical perturbation, rather than a
+    /// historical device observation returned by `DEVask`.
+    ///
+    /// # Errors
+    /// An unknown field or an incompatible record.
+    fn physical_ask(
         &self,
         scope: ParameterScope,
         keyword: &str,
@@ -792,6 +826,15 @@ pub(in crate::devices) trait SensitivityKernel: fmt::Debug {
             ParameterScope::Model => records.model.value(keyword),
             ParameterScope::Instance => records.instance.value(keyword),
         }
+    }
+
+    fn physical_ask(
+        &self,
+        scope: ParameterScope,
+        keyword: &str,
+        records: RecordPair<'_>,
+    ) -> SpiceResult<Real> {
+        self.ask(scope, keyword, records)
     }
 
     fn set(
@@ -960,6 +1003,16 @@ impl<T: SensitivityKernel + ?Sized> DeviceSensitivity for T {
     ) -> SpiceResult<Real> {
         records.validate(SensitivityKernel::family(self))?;
         SensitivityKernel::ask(self, scope, keyword, records)
+    }
+
+    fn physical_ask(
+        &self,
+        scope: ParameterScope,
+        keyword: &str,
+        records: RecordPair<'_>,
+    ) -> SpiceResult<Real> {
+        records.validate(SensitivityKernel::family(self))?;
+        SensitivityKernel::physical_ask(self, scope, keyword, records)
     }
 
     fn set(

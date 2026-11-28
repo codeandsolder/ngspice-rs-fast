@@ -202,6 +202,7 @@ impl<'a> ReactiveSensitivity<'a> {
                     "bv_max",
                     "scale",
                     "capac",
+                    "nominal_storage",
                 ],
             ),
             ReactiveKind::Inductor => (
@@ -220,6 +221,7 @@ impl<'a> ReactiveSensitivity<'a> {
                     "nt",
                     "induct",
                     "coupling_base",
+                    "nominal_storage",
                 ],
             ),
         }
@@ -310,6 +312,20 @@ impl SensitivityKernel for ReactiveSensitivity<'_> {
             (ParameterScope::Instance, "inductance") => i.value("induct"),
             (ParameterScope::Instance, "temp") => Ok(i.value("temp")? - CELSIUS_TO_KELVIN),
             (ParameterScope::Instance, _) => i.value(keyword),
+        }
+    }
+
+    fn physical_ask(
+        &self,
+        scope: ParameterScope,
+        keyword: &str,
+        records: RecordPair<'_>,
+    ) -> SpiceResult<Real> {
+        match (scope, keyword) {
+            (ParameterScope::Instance, "capacitance" | "inductance") => {
+                records.instance.value("nominal_storage")
+            }
+            _ => self.ask(scope, keyword, records),
         }
     }
 
@@ -507,6 +523,7 @@ impl SensitivityKernel for ReactiveSensitivity<'_> {
             Some(polynomial) => polynomial.factor(difference)?,
             None => coefficients.reactive(difference),
         };
+        instance.store("nominal_storage", base)?;
         let value = scaled(base, factor, instance.value("scale")?);
         match self.kind {
             ReactiveKind::Capacitor => instance.store("capac", value),
