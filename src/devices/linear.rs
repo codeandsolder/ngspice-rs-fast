@@ -846,6 +846,21 @@ impl LinearSystem {
         Ok(coefficients)
     }
 
+    /// Replay an invariant block at its original place in device load order.
+    pub(crate) fn append_raw(&mut self, source: &Self) -> SpiceResult<()> {
+        self.a.append_raw(&source.a)?;
+        self.e_groups
+            .append_operator(&mut self.e, &source.e, &source.e_groups)?;
+        self.sources
+            .try_reserve(source.sources.len())
+            .map_err(|error| {
+                SpiceError::circuit(format!("independent source collection allocation: {error}"))
+            })?;
+        self.sources.extend(source.sources.iter().cloned());
+        self.has_initial_conditions |= source.has_initial_conditions;
+        Ok(())
+    }
+
     /// Clear the assembled operators and forcing, retaining outer storage.
     pub(crate) fn clear(&mut self) {
         self.a.clear();

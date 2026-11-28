@@ -1477,6 +1477,14 @@ impl Device for Mesa {
     /// `mesaacl.c`: the bias conductances plus `j omega` times the gate
     /// capacitances (each a two-terminal element, as in C), every term scaled
     /// by `m`.
+    fn small_signal_depends_on_frequency(&self) -> bool {
+        self.model.delfo != 0.
+            && self
+                .model
+                .lambdahf
+                .is_some_and(|lambda| lambda != self.model.lambda)
+    }
+
     fn assemble_small_signal(
         &self,
         context: &mut LinearContext<'_>,

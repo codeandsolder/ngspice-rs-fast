@@ -330,10 +330,8 @@ pub(super) fn run(
     let reference = plan.ports[0].z0;
     let mut noise_plan: Option<NoisePlan<'_>> = None;
     for f in plan.grid.values() {
-        let factor = small_signal.at_frequency(context, f, |system| {
-            let factor =
-                crate::analysis::ac::ac_matrix(circuit, system, 2. * std::f64::consts::PI * f)?
-                    .factorize()?;
+        let factor = small_signal.at_frequency(context, f, |_, assembly| {
+            let factor = assembly.factorize(2. * std::f64::consts::PI * f)?;
             plan.budget.charge_factor(
                 factor.factor_storage().factor_entries,
                 plan.ports.len(),
