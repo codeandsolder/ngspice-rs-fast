@@ -329,6 +329,13 @@ impl SubcircuitDependencies {
                 .entry(sub.name.to_ascii_lowercase())
                 .or_insert(index);
         }
+        if definitions.is_empty() {
+            return Self {
+                definitions,
+                active: Vec::new(),
+                cycle: None,
+            };
+        }
         let declarations: Vec<_> = definitions.values().copied().collect();
         let mut dense = vec![0; netlist.subcircuits.len()];
         for (node, &declaration) in declarations.iter().enumerate() {

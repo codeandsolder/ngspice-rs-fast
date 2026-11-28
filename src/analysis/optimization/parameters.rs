@@ -233,8 +233,11 @@ impl CircuitParameterPlan {
         let root = deck.root;
         let scope = deck.baseline_scope()?;
         let elaborated = elaborate::literalize_with(source, Arc::clone(&scope), &mut budget)?;
-        let config =
-            RunConfig::from_netlist_with_scope(source, Arc::clone(&scope), &deck.dependencies)?;
+        let config = RunConfig::from_netlist_with_scope(
+            source,
+            Arc::clone(&scope),
+            Some(&deck.dependencies),
+        )?;
         let baseline =
             deck.elaborate(&config.context().model_context(), Arc::clone(&scope), &[])?;
         let mut sites = Vec::new();
@@ -501,7 +504,7 @@ impl<'a> IndependentCandidate<'a> {
         let mut config = RunConfig::from_netlist_with_scope(
             &self.plan.source,
             Arc::clone(&scope),
-            &self.plan.dependencies,
+            Some(&self.plan.dependencies),
         )?;
         if let Some(value) = temperature {
             config = config.at_temperature(value, &self.plan.source.location)?;
@@ -966,7 +969,7 @@ impl CircuitCandidate<'_> {
         let config = RunConfig::from_netlist_with_scope(
             &self.plan.deck.source,
             Arc::clone(&scope),
-            &self.plan.deck.dependencies,
+            Some(&self.plan.deck.dependencies),
         )?;
         let context = config.context().model_context();
         let circuit = self.plan.deck.elaborate(&context, scope, &[])?;
