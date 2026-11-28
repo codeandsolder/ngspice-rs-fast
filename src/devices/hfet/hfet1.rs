@@ -1444,6 +1444,10 @@ impl Device for Hfet1 {
     /// `hfetacl.c`: the bias conductances plus `j omega` times the gate
     /// capacitances and the fixed drain-source `CDS`, with C's
     /// `kappa`/`fgds`/`delf` correction on `gds`.
+    fn small_signal_depends_on_frequency(&self) -> bool {
+        self.model.kappa != 0. && self.model.delf != 0.
+    }
+
     fn assemble_small_signal(
         &self,
         context: &mut LinearContext<'_>,

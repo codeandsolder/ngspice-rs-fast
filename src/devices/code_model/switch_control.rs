@@ -80,7 +80,7 @@ impl SwitchControl {
         !matches!(self, Self::Voltage)
     }
 
-    pub(super) fn references(&self) -> &[ControlReference] {
+    pub(super) const fn references(&self) -> &[ControlReference] {
         match self {
             Self::Named(reference) => std::slice::from_ref(reference),
             _ => &[],

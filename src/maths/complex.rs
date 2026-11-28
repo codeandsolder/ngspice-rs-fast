@@ -12,7 +12,7 @@ use crate::maths::linear::{
     numerical, order_fresh, square,
 };
 use crate::maths::sparse13::{IndependentFactorTileWorkspace, Sparse, Status};
-use crate::maths::{FactorStorage, FactorWork, Pattern, SparseMatrix};
+use crate::maths::{ElementId, FactorStorage, FactorWork, Pattern, SparseMatrix, Triplet};
 use crate::primitives::{Complex, SpiceResult};
 
 /// One ordered capacitive stamp group projected from a shared arena.
@@ -199,6 +199,40 @@ impl DynamicGroups {
         Ok(())
     }
 
+    /// Replay a validated raw stamp block with its original group boundaries.
+    pub(crate) fn append_operator(
+        &mut self,
+        e: &mut SparseMatrix,
+        source_e: &SparseMatrix,
+        source: &Self,
+    ) -> SpiceResult<()> {
+        self.validate(e)?;
+        source.validate(source_e)?;
+        let stamp_start = e.triplets().len();
+        let term_start = self.terms.len();
+        self.groups
+            .try_reserve(source.groups.len())
+            .map_err(|_| crate::primitives::SpiceError::circuit("dynamic group limit"))?;
+        self.terms
+            .try_reserve(source.terms.len())
+            .map_err(|_| crate::primitives::SpiceError::circuit("dynamic term arena limit"))?;
+        e.append_raw(source_e)?;
+        if !source.is_empty() {
+            self.owner = e.bind_dynamic_owner()?;
+            self.terms.extend_from_slice(&source.terms);
+            self.groups
+                .extend(source.groups.iter().map(|group| GroupSpan {
+                    triplets: (stamp_start + group.triplets.start)
+                        ..(stamp_start + group.triplets.end),
+                    terms: (term_start + group.terms.start)..(term_start + group.terms.end),
+                    scale: group.scale,
+                    divisor: group.divisor,
+                    prescaled: group.prescaled,
+                }));
+        }
+        Ok(())
+    }
+
     /// Ordered immutable views into the term arena without allocations.
     pub fn iter(&self) -> impl Iterator<Item = DynamicGroup<'_>> {
         self.groups.iter().map(|group| DynamicGroup {
@@ -228,16 +262,14 @@ pub(crate) fn iter_dynamic_terms<'a>(
         let stamp = triplets.get(index)?;
         let value = match groups.peek() {
             Some(group) if group.range.start == index => {
-                let mut terms = group
-                    .terms
-                    .iter()
-                    .map(|term| if group.prescaled { *term } else { omega * term });
-                let mut sum = terms.next().unwrap_or(0.);
-                for term in terms {
-                    sum += term;
-                }
                 index = group.range.end;
-                let contribution = group.scale * sum / group.divisor;
+                let contribution = group_value(
+                    group.terms,
+                    group.scale,
+                    group.divisor,
+                    group.prescaled,
+                    omega,
+                );
                 groups.next();
                 contribution
             }
@@ -248,6 +280,262 @@ pub(crate) fn iter_dynamic_terms<'a>(
         };
         Some((stamp.row, stamp.col, value))
     }))
+}
+
+// Both one-shot assembly and sweep assembly use exactly the same group
+// arithmetic: multiply each source term, sum in original order, scale and
+// divide only after the sum. In particular, do not start a group at +0.
+fn group_value(terms: &[f64], scale: f64, divisor: f64, prescaled: bool, omega: f64) -> f64 {
+    let mut terms = terms
+        .iter()
+        .map(|term| if prescaled { *term } else { omega * term });
+    let mut sum = terms.next().unwrap_or(0.);
+    for term in terms {
+        sum += term;
+    }
+    scale * sum / divisor
+}
+
+fn add_real(value: &mut Complex, contribution: f64) -> SpiceResult<()> {
+    value.re += contribution;
+    check_coefficient(*value)
+}
+
+fn add_imaginary(value: &mut Complex, contribution: f64) -> SpiceResult<()> {
+    value.im += contribution;
+    check_coefficient(*value)
+}
+
+fn check_coefficient(value: Complex) -> SpiceResult<()> {
+    if !value.is_finite() {
+        return Err(numerical(
+            "complex assembly",
+            "non-finite coefficient/overflow",
+        ));
+    }
+    Ok(())
+}
+
+/// One compiled imaginary contribution; group indices address the retained
+/// ordered term arena, not the folded E coefficients.
+#[derive(Debug, Clone, Copy)]
+enum ImaginaryStamp {
+    Scalar(ElementId, f64),
+    Group(ElementId, usize),
+}
+
+/// Analysis-owned spectral assembly. Only an actual change in source
+/// coordinates invalidates the corresponding handles. A circuit pattern
+/// retains its real/complex pivot history; additional AC-only positions
+/// extend a run-local pattern without mutating the real operator.
+///
+/// An immutable small-signal load needs no coordinate lookup, A accumulation,
+/// allocation, or group ownership validation at subsequent frequencies.
+pub(crate) struct SpectralAssembly {
+    circuit_pattern: Option<Arc<Pattern>>,
+    pattern: Arc<Pattern>,
+    a_slots: Vec<Option<ElementId>>,
+    e_slots: Vec<Option<ElementId>>,
+    values: Vec<Complex>,
+    stamps: Vec<ImaginaryStamp>,
+    groups: Vec<GroupSpan>,
+    terms: Vec<f64>,
+    pivot: PivotTolerances,
+    names: Option<crate::maths::UnknownNames>,
+}
+
+impl SpectralAssembly {
+    pub(crate) fn bind(
+        pattern: Option<Arc<Pattern>>,
+        a: &SparseMatrix,
+        e: &SparseMatrix,
+        groups: &DynamicGroups,
+    ) -> SpiceResult<Self> {
+        let active = match &pattern {
+            Some(pattern) => Arc::clone(pattern),
+            None => Arc::new(Pattern::new(a.rows(), [])?),
+        };
+        let mut assembly = Self {
+            circuit_pattern: pattern.clone(),
+            pattern: active,
+            a_slots: Vec::new(),
+            e_slots: Vec::new(),
+            values: Vec::new(),
+            stamps: Vec::new(),
+            groups: Vec::new(),
+            terms: Vec::new(),
+            pivot: a.pivot_tolerances(),
+            names: a.unknown_names().cloned(),
+        };
+        assembly.refresh(pattern, a, e, groups)?;
+        Ok(assembly)
+    }
+
+    /// Refresh the numerical load after a genuine reassembly or rebias.
+    /// Existing handles remain valid on the same pattern or its extension.
+    pub(crate) fn refresh(
+        &mut self,
+        pattern: Option<Arc<Pattern>>,
+        a: &SparseMatrix,
+        e: &SparseMatrix,
+        groups: &DynamicGroups,
+    ) -> SpiceResult<()> {
+        if a.cols() != a.rows()
+            || e.rows() != a.rows()
+            || e.cols() != a.cols()
+            || pattern
+                .as_ref()
+                .is_some_and(|pattern| pattern.order() != a.rows())
+        {
+            return Err(numerical("complex assembly", "operator dimensions invalid"));
+        }
+        groups.validate(e)?;
+        let same_circuit = match (&self.circuit_pattern, &pattern) {
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+            (None, None) => self.pattern.order() == a.rows(),
+            _ => false,
+        };
+        if !same_circuit {
+            self.pattern = match &pattern {
+                Some(pattern) => Arc::clone(pattern),
+                None => Arc::new(Pattern::new(a.rows(), [])?),
+            };
+            self.circuit_pattern = pattern;
+            self.a_slots.clear();
+            self.e_slots.clear();
+        }
+        self.pivot = a.pivot_tolerances();
+        self.names = a.unknown_names().cloned();
+        let a = a.triplets();
+        let e = e.triplets();
+        let mut extra = Vec::new();
+        bind_slots(&self.pattern, a, &mut self.a_slots, &mut extra);
+        bind_slots(&self.pattern, e, &mut self.e_slots, &mut extra);
+        if !extra.is_empty() {
+            // Without a circuit pattern, standalone matrices were originally
+            // created row-major. New elements on a circuit retain its order.
+            if self.circuit_pattern.is_none() {
+                extra.sort_unstable();
+            }
+            self.pattern = Arc::new(self.pattern.extended(extra)?);
+            let mut missing = Vec::new();
+            bind_slots(&self.pattern, a, &mut self.a_slots, &mut missing);
+            bind_slots(&self.pattern, e, &mut self.e_slots, &mut missing);
+            if !missing.is_empty() {
+                return Err(numerical("complex assembly", "incomplete spectral pattern"));
+            }
+        }
+        self.values.resize(self.pattern.len(), Complex::ZERO);
+        self.values.fill(Complex::ZERO);
+        for (stamp, slot) in a.iter().zip(&self.a_slots) {
+            add_real(&mut self.values[bound_slot(*slot)?], stamp.value)?;
+        }
+        self.stamps.clear();
+        self.stamps.reserve(e.len());
+        let mut group_index = 0;
+        let mut index = 0;
+        while let Some(stamp) = e.get(index) {
+            let element = self.e_slots[index]
+                .ok_or_else(|| numerical("complex assembly", "unbound dynamic stamp"))?;
+            if let Some(group) = groups
+                .groups
+                .get(group_index)
+                .filter(|group| group.triplets.start == index)
+            {
+                self.stamps
+                    .push(ImaginaryStamp::Group(element, group_index));
+                index = group.triplets.end;
+                group_index += 1;
+            } else {
+                self.stamps
+                    .push(ImaginaryStamp::Scalar(element, stamp.value));
+                index += 1;
+            }
+        }
+        self.groups.clone_from(&groups.groups);
+        self.terms.clone_from(&groups.terms);
+        Ok(())
+    }
+
+    fn load(&mut self, omega: f64) -> SpiceResult<()> {
+        if !omega.is_finite() {
+            return Err(numerical("complex assembly", "frequency invalid"));
+        }
+        for value in &mut self.values {
+            value.im = 0.;
+        }
+        for &stamp in &self.stamps {
+            let (element, value) = match stamp {
+                ImaginaryStamp::Scalar(element, coefficient) => (element, omega * coefficient),
+                ImaginaryStamp::Group(element, index) => {
+                    let group = &self.groups[index];
+                    let value = group_value(
+                        &self.terms[group.terms.clone()],
+                        group.scale,
+                        group.divisor,
+                        group.prescaled,
+                        omega,
+                    );
+                    (element, value)
+                }
+            };
+            add_imaginary(&mut self.values[element.index()], value)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn order(&self) -> usize {
+        self.pattern.order()
+    }
+
+    pub(crate) fn uses_circuit_pattern(&self) -> bool {
+        self.circuit_pattern
+            .as_ref()
+            .is_some_and(|pattern| Arc::ptr_eq(pattern, &self.pattern))
+    }
+
+    /// Preserve `NIacIter`'s scalar reorder and zero-pivot retry policy.
+    pub(crate) fn factorize(&mut self, omega: f64) -> SpiceResult<ComplexLu> {
+        self.load(omega)?;
+        factor_bound(&self.pattern, &self.values, self.pivot, self.names.as_ref())
+    }
+}
+
+fn bound_slot(slot: Option<ElementId>) -> SpiceResult<usize> {
+    slot.map(ElementId::index)
+        .ok_or_else(|| numerical("complex assembly", "unbound static stamp"))
+}
+
+fn bind_slots(
+    pattern: &Pattern,
+    stamps: &[Triplet],
+    slots: &mut Vec<Option<ElementId>>,
+    missing: &mut Vec<(usize, usize)>,
+) {
+    slots.resize(stamps.len(), None);
+    for (stamp, slot) in stamps.iter().zip(slots) {
+        let position = (stamp.row, stamp.col);
+        if slot.and_then(|id| pattern.position(id)) != Some(position) {
+            *slot = pattern.find(stamp.row, stamp.col);
+            if slot.is_none() {
+                missing.push(position);
+            }
+        }
+    }
+}
+
+fn factor_bound(
+    pattern: &Arc<Pattern>,
+    values: &[Complex],
+    pivot: PivotTolerances,
+    names: Option<&crate::maths::UnknownNames>,
+) -> SpiceResult<ComplexLu> {
+    let factors = crate::maths::linear::factor_shared_complex(pattern, values, pivot, names)?;
+    Ok(ComplexLu {
+        n: pattern.order(),
+        order: ComplexOrder::Bound(Arc::clone(pattern)),
+        factors,
+    })
 }
 
 /// An assembled circuit matrix stores only coefficients in element-ID
@@ -487,14 +775,7 @@ impl ComplexMatrix {
                 let Some(id) = pattern.find(t.row, t.col) else {
                     return Ok(None);
                 };
-                let value = &mut values[id.index()];
-                value.re += t.value;
-                if !value.is_finite() {
-                    return Err(numerical(
-                        "complex assembly",
-                        "non-finite coefficient/overflow",
-                    ));
-                }
+                add_real(&mut values[id.index()], t.value)?;
             }
         }
         if groups.is_empty()
@@ -507,14 +788,7 @@ impl ComplexMatrix {
             // including the sign of an underflowed imaginary term.
             for (value, &coefficient) in values.iter_mut().zip(dynamic) {
                 if coefficient != 0.0 {
-                    let contribution = omega * coefficient;
-                    value.im += contribution;
-                    if !value.is_finite() {
-                        return Err(numerical(
-                            "complex assembly",
-                            "non-finite coefficient/overflow",
-                        ));
-                    }
+                    add_imaginary(value, omega * coefficient)?;
                 }
             }
         } else {
@@ -522,14 +796,7 @@ impl ComplexMatrix {
                 let Some(id) = pattern.find(row, col) else {
                     return Ok(None);
                 };
-                let value = &mut values[id.index()];
-                value.im += v;
-                if !value.is_finite() {
-                    return Err(numerical(
-                        "complex assembly",
-                        "non-finite coefficient/overflow",
-                    ));
-                }
+                add_imaginary(&mut values[id.index()], v)?;
             }
         }
         Ok(Some(Self {
@@ -576,17 +843,7 @@ impl ComplexMatrix {
     /// Structurally or numerically singular matrix.
     pub fn factorize(&self) -> SpiceResult<ComplexLu> {
         if let Assembly::Bound { pattern, values } = &self.assembly {
-            let factors = crate::maths::linear::factor_shared_complex(
-                pattern,
-                values,
-                self.pivot,
-                self.names.as_ref(),
-            )?;
-            return Ok(ComplexLu {
-                n: self.n,
-                order: self.order_key(),
-                factors,
-            });
+            return factor_bound(pattern, values, self.pivot, self.names.as_ref());
         }
         let mut sparse = self.fresh_frame()?;
         order_fresh(
@@ -1317,6 +1574,127 @@ mod tests {
         assert_eq!(from_singular.len(), 2);
         assert!(from_singular[0].is_err());
         assert!(from_singular[1].is_ok());
+    }
+
+    #[test]
+    fn spectral_load_matches_ordered_assembly_and_reuses_storage() {
+        let n = 3;
+        let pattern =
+            Arc::new(Pattern::new(n, [(2, 1), (0, 0), (1, 1), (2, 2), (0, 1), (1, 0)]).unwrap());
+        let mut a = SparseMatrix::new(n, n);
+        let mut e = SparseMatrix::new(n, n);
+        let mut groups = DynamicGroups::new();
+        for (r, c, v) in [
+            (0, 0, 4.),
+            (1, 1, 5.),
+            (2, 2, 6.),
+            (0, 1, -1.),
+            (1, 0, 2.),
+            (2, 1, 0.125),
+        ] {
+            a.add(r, c, v).unwrap();
+        }
+        for term in [1e16, -1e16, 0.125] {
+            e.add(0, 1, 3. * term / 2.).unwrap();
+        }
+        groups
+            .push(&mut e, 0..3, &[1e16, 0., -1e16, 0.125], 3., 2., false)
+            .unwrap();
+        e.add(1, 1, f64::MIN_POSITIVE).unwrap();
+        e.add(2, 1, -0.5).unwrap();
+        e.add(2, 2, -0.25).unwrap();
+        groups.push(&mut e, 5..6, &[-0.25], 1., 1., true).unwrap();
+        let mut plan = SpectralAssembly::bind(Some(Arc::clone(&pattern)), &a, &e, &groups).unwrap();
+        let pointer = plan.values.as_ptr();
+        let rhs = [
+            Complex::new(1., -2.),
+            Complex::real(3.),
+            Complex::imaginary(4.),
+        ];
+        let bits = |v: Complex| (v.re.to_bits(), v.im.to_bits());
+        for omega in [0., -0., f64::MIN_POSITIVE, -0.25, 0.25, 7.] {
+            plan.load(omega).unwrap();
+            let reference =
+                ComplexMatrix::from_operators_grouped_on(&pattern, &a, &e, &groups, omega)
+                    .unwrap()
+                    .unwrap();
+            let (_, expected) = reference.bound_coefficients().unwrap();
+            assert!(
+                plan.values
+                    .iter()
+                    .copied()
+                    .map(bits)
+                    .eq(expected.iter().copied().map(bits))
+            );
+            let solution = plan.factorize(omega).unwrap().solve(&rhs).unwrap();
+            let reference = reference.factorize().unwrap().solve(&rhs).unwrap();
+            assert!(
+                solution
+                    .iter()
+                    .copied()
+                    .map(bits)
+                    .eq(reference.iter().copied().map(bits))
+            );
+            assert_eq!(plan.values.as_ptr(), pointer);
+        }
+        assert!(plan.load(f64::NAN).is_err());
+        assert!(plan.load(f64::MAX).is_err());
+        plan.load(1.).unwrap();
+        let mut foreign = SparseMatrix::new(n, n);
+        foreign.add(0, 0, 1.).unwrap();
+        assert!(plan.refresh(Some(pattern), &a, &foreign, &groups).is_err());
+    }
+
+    #[test]
+    fn spectral_pattern_extends_once_and_refreshes_changing_coordinates() {
+        let pattern = Arc::new(Pattern::new(3, [(0, 0), (1, 1), (2, 2)]).unwrap());
+        let mut a = SparseMatrix::new(3, 3);
+        let mut e = SparseMatrix::new(3, 3);
+        let groups = DynamicGroups::new();
+        for row in 0..3 {
+            a.add(row, row, 4.).unwrap();
+        }
+        let mut plan = SpectralAssembly::bind(Some(Arc::clone(&pattern)), &a, &e, &groups).unwrap();
+        assert!(plan.uses_circuit_pattern());
+        let rhs = [Complex::real(1.), Complex::new(2., 3.), Complex::real(-4.)];
+        let mut previous = None;
+        for (row, col) in [(0, 1), (0, 1), (1, 2), (0, 1)] {
+            e.clear();
+            e.add(row, col, 0.25).unwrap();
+            plan.refresh(Some(Arc::clone(&pattern)), &a, &e, &groups)
+                .unwrap();
+            assert!(!plan.uses_circuit_pattern());
+            if let Some((old, contains)) = previous.take() {
+                if contains == (row, col) {
+                    assert!(Arc::ptr_eq(&old, &plan.pattern));
+                }
+            }
+            previous = Some((Arc::clone(&plan.pattern), (row, col)));
+            let omega = 2.;
+            let reference = ComplexMatrix::from_operators(&a, &e, omega)
+                .unwrap()
+                .factorize()
+                .unwrap();
+            let actual = plan.factorize(omega).unwrap();
+            for (solution, expected) in [
+                (actual.solve(&rhs).unwrap(), reference.solve(&rhs).unwrap()),
+                (
+                    actual.solve_transposed(&rhs).unwrap(),
+                    reference.solve_transposed(&rhs).unwrap(),
+                ),
+            ] {
+                for (got, want) in solution.into_iter().zip(expected) {
+                    assert!((got - want).magnitude() < 1e-14);
+                }
+            }
+        }
+        assert_eq!(pattern.len(), 3);
+        assert_eq!(plan.pattern.len(), 5);
+        // Missing and newly introduced coordinates never leave stale values.
+        e.clear();
+        plan.refresh(Some(pattern), &a, &e, &groups).unwrap();
+        let actual = plan.factorize(2.).unwrap().solve(&rhs).unwrap();
+        assert_eq!(actual, rhs.map(|v| v / Complex::real(4.)));
     }
 
     #[test]
