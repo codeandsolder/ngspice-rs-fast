@@ -384,3 +384,42 @@ fn structural_model_continuation_rebuilds_every_model_use() -> anyhow::Result<()
     })?;
     Ok(())
 }
+
+#[test]
+fn hspice_parameter_dc_continuation_inside_independent_sweeps() -> anyhow::Result<()> {
+    let (_dir, bundle, netlist) = produce(
+        "Nested DC\n.param drive=0 r=1k\nv1 in 0 {drive}\nr1 in 0 {r}\nr2 in 0 {r}\n.dc drive POI 5 0 1 2 1 0 SWEEP r LIN 2 1k 2k SWEEP TEMP 25 75 50\n.end\n",
+        InputFormat::HspiceDeck,
+    )?;
+    let work = WorkBudget::default();
+    let plan = PreparedAnalysisPlan::bind(
+        netlist,
+        bundle.analysis_plan.as_ref().unwrap(),
+        declarations(&bundle),
+        resolve,
+        &work,
+    )?;
+    let mut count = 0;
+    plan.run(&work, |result| {
+        assert_eq!(result.ordinal, count);
+        let resistance = 1000. * (1 + count % 2) as f64;
+        assert!((result.coordinates[0].value - resistance).abs() < 1e-12);
+        assert!((result.coordinates[1].value - (25. + 50. * (count / 2) as f64)).abs() < 1e-12);
+        assert_eq!(result.continuation_axes.len(), 1);
+        assert_eq!(
+            &*result.continuation_axes[0].coordinates,
+            &[0., 1., 2., 1., 0.]
+        );
+        let plot = &result.plots[0];
+        for (index, voltage) in [0., 1., 2., 1., 0.].into_iter().enumerate() {
+            assert!((plot.value("v(in)", index).unwrap().re - voltage).abs() < 1e-12);
+            assert!(
+                (plot.value("i(v1)", index).unwrap().re + 2. * voltage / resistance).abs() < 1e-12
+            );
+        }
+        count += 1;
+        Ok(())
+    })?;
+    assert_eq!(count, 4);
+    Ok(())
+}
