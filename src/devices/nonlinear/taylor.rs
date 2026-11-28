@@ -275,7 +275,11 @@ impl Thermal {
         };
         let charge = diffusion
             .add(&depletion(v, self.bottom, self.cjo)?)
-            .add(&depletion(v, self.sidewall, self.cjsw)?);
+            .add(&depletion(v, self.sidewall, self.cjsw)?)
+            .add(&Law {
+                value: v.clone().scale(self.overlap),
+                slope: Jet::constant(v.order(), self.overlap),
+            });
         Ok((current.checked()?, charge.checked()?))
     }
 }

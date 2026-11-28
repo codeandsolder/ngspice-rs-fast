@@ -113,10 +113,33 @@ relaxation time. The ngspice 47 reference does not recognize QPSCALE;
 coordinate scaling is independently qualified. Sensitivity replays retain the original recovery coordinate and equation
 normalization. Active recovery distortion is explicitly unsupported.
 
+Native diode LEVEL=3 shares the junction law with LEVEL=1 but selects
+different setup and breakdown scaling (#314). When W and L are both given,
+DIOsetup computes AREA=(W+XW)(L+XW) M SCALE² and PJ=2(W+L+2 XW) M SCALE;
+ordinary saturation, junction capacitance, series conductance and knee
+currents subsequently multiply by M again, matching C. A single dimension
+does not determine geometry; omitted AREA/PJ then default to 1/0 instead of
+the model defaults. For level 3, IBV scales with AREA*M (level 1 uses M only).
+Metal and poly overlap use EPS_SiO2 / oxide thickness times M and the
+offset-adjusted scaled rectangle. Explicit XOM/XOI are Angstrom values
+converted to metres by DIOmParam; absent thickness retains the C setup
+default of 1e4 in its stored coordinate. LM/WM/LP/WP can be supplied on
+either the model or the individual instance. The linear overlap charge
+contributes to the common transient, AC, noise-transfer, recovery and Taylor
+paths, independently of depletion and diffusion charge. Native scalar
+parameter perturbations retain setup-only overlap and knee quantities, as
+does C; an independently rebuilt candidate re-evaluates the complete geometry.
+Level 2 remains explicitly unsupported.
+
+C ngspice-47 reference measurements are embedded in
+`tests/diode_level3.rs`: geometry, three AC points, three breakdown
+temperatures and three noise frequencies; a ramp verifies the charge
+derivative analytically, and candidate A/B/A compares complete fresh setup.
+The producer integration exercises an actual prepared HSPICE diode deck.
+
 Not yet ported (`SpiceError::NotYetPorted`, naming the C file): separate
 sidewall resistance (`RSW`), self-heating
-(`RTH0`, `CTH0`, instance `THERMAL`), level-3 geometry (`LM`/`LP`/`WM`/`WP`,
-`XOM`/`XOI`/`XM`/`XP`/`XW`, instance `W`/`L`), SOA limits
+(`RTH0`, `CTH0`, instance `THERMAL`), SOA limits
 (`FV_MAX`, `BV_MAX`, `ID_MAX`, `TE_MAX`, `PD_MAX`), C's common-characteristic sidewall current in
 breakdown (JSW*PJ > 0 with BV and without NS: `dioload.c` evaluates it with an
 unassigned `vdsw`), and TM1/TM2 with sidewall capacitance (C mixes adjusted and

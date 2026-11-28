@@ -263,6 +263,9 @@ fn first_level_rounding_and_last_diode_integer_setter_are_separate() {
     assert_eq!(diode.first_raw, Some(3.0));
     assert_eq!(diode.selector, 1); // INPdomodel never scans diode level.
     assert_eq!(diode.applied, Some(1));
+    let level3 = selection('d', "d", "level=1 level=2.5").unwrap();
+    assert_eq!(level3.selector, 1);
+    assert_eq!(level3.applied, Some(3));
     let default = selection('d', "d", "").unwrap();
     assert_eq!(default.first_raw, None);
     assert_eq!(default.applied, Some(1));

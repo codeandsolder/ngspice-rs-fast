@@ -1,0 +1,56 @@
+//! Shared setup-only geometry of the native junction diode. Sensitivity
+//! replay retains the resulting overlap and knee currents during perturbation.
+use super::DiodeGeometry;
+use crate::primitives::{Real, SpiceResult};
+
+pub(super) const OVERLAP_DIMENSIONS: [&str; 4] = ["wm", "lm", "wp", "lp"];
+// C's vacuum permittivity definition uses the exact speed of light and
+// 4*pi*1e-7 permeability, multiplied by the SiO2 relative permittivity.
+const EPS_SIO2: Real = 3.9 / (4. * std::f64::consts::PI * 1e-7 * 299_792_458. * 299_792_458.);
+
+pub(super) struct GeometrySetup {
+    pub(super) geometry: DiodeGeometry,
+    pub(super) overlap: Real,
+}
+
+pub(super) fn prepare(
+    level: u8,
+    scale: Real,
+    model: impl Fn(&str) -> SpiceResult<Real>,
+    instance: impl Fn(&str) -> SpiceResult<Option<Real>>,
+) -> SpiceResult<GeometrySetup> {
+    let (width, length) = (instance("w")?, instance("l")?);
+    let defaults = if width.is_some() || length.is_some() {
+        [1., 0.]
+    } else {
+        [model("area")?, model("pj")?]
+    };
+    let mut geometry =
+        DiodeGeometry::setup(instance("area")?, instance("pj")?, instance("m")?, defaults);
+    let mut overlap = 0.;
+    if level == 3 {
+        if let (Some(w), Some(l)) = (width, length) {
+            let offset = model("xw")?;
+            let (w, l) = (w + offset, l + offset);
+            // Preserve C's intentional setup-time multiplier followed by
+            // the separate per-instance multiplier in temperature preparation.
+            geometry.area = w * l * geometry.multiplier * scale * scale;
+            geometry.perimeter = (2. * w + 2. * l) * geometry.multiplier * scale;
+        }
+        let dimension = |name| -> SpiceResult<Real> {
+            match instance(name)? {
+                Some(value) => Ok(value),
+                None => model(name),
+            }
+        };
+        for (width, length, oxide, offset) in [("wm", "lm", "xom", "xm"), ("wp", "lp", "xoi", "xp")]
+        {
+            let offset = model(offset)?;
+            overlap += EPS_SIO2 / model(oxide)?
+                * geometry.multiplier
+                * (dimension(width)? * scale + offset)
+                * (dimension(length)? * scale + offset);
+        }
+    }
+    Ok(GeometrySetup { geometry, overlap })
+}
