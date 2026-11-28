@@ -97,7 +97,7 @@ use crate::devices::{
     AnalysisMode, BreakTable, Circuit, Forcing, LinearSystem, LoadRequest, SourceBreaks,
     SourceKind, TransientTiming, TrialState,
 };
-use crate::maths::integrator::TruncationTolerances;
+use crate::maths::integrator::{PreparedTruncation, TruncationTolerances};
 use crate::maths::{Coefficients, IntegrationMethod, StepHistory, Vector};
 use crate::primitives::{Complex, Real, SpiceError, SpiceResult, almost_equal_ulps};
 
@@ -727,13 +727,108 @@ struct TruncationDevice<'a> {
     slots: &'a [crate::devices::circuit::TruncationSlot],
 }
 
+/// Step-bound charge LTE reduction. Bind the accepted vectors and validated
+/// scalar policy once; only actual physical charge slots enter the reduction.
+struct ChargeTruncation<'a> {
+    coefficients: &'a Coefficients,
+    tolerances: TruncationTolerances,
+    accepted: [&'a [Real]; IntegrationMethod::MAX_GEAR_ORDER as usize + 1],
+    trial: &'a [Real],
+    estimator: Option<PreparedTruncation<'a>>,
+    minimum: Real,
+}
+
+impl<'a> ChargeTruncation<'a> {
+    fn new(
+        coefficients: &'a Coefficients,
+        history: &'a crate::devices::StateHistory,
+        trial: &'a TrialState,
+        tolerances: TruncationTolerances,
+    ) -> Self {
+        Self {
+            coefficients,
+            tolerances,
+            accepted: std::array::from_fn(|index| history.accepted(index + 1).unwrap_or(&[])),
+            trial: trial.values(),
+            estimator: None,
+            minimum: Real::INFINITY,
+        }
+    }
+
+    fn observe(&mut self, base: usize, derivative_form: bool) -> SpiceResult<()> {
+        let order = usize::from(self.coefficients.order());
+        let at = |age: usize, offset: usize| {
+            self.accepted[age - 1]
+                .get(base + offset)
+                .copied()
+                .ok_or_else(|| failure("accepted state history is too short"))
+        };
+        let present = self.trial[base];
+        let derivative = [self.trial[base + 1], at(1, 1)?];
+        let mut storage = [0.; IntegrationMethod::MAX_GEAR_ORDER as usize + 2];
+        let values = if derivative_form {
+            let values = &mut storage[..=order];
+            values[0] = derivative[0];
+            values[1] = derivative[1];
+            for (age, value) in values.iter_mut().enumerate().skip(2) {
+                *value = at(age, 1)?;
+            }
+            values
+        } else {
+            let values = &mut storage[..order + 2];
+            values[0] = present;
+            for (age, value) in values.iter_mut().enumerate().skip(1) {
+                *value = at(age, 0)?;
+            }
+            values
+        };
+        let estimator = match &mut self.estimator {
+            Some(estimator) => estimator,
+            slot @ None => slot.insert(self.coefficients.prepare_truncation(&self.tolerances)?),
+        };
+        let ratio = if derivative_form {
+            estimator.derivative_ratio([present, at(1, 0)?], values)?
+        } else {
+            estimator.charge_ratio(values, derivative)?
+        };
+        // IEEE sqrt is monotone and correctly rounded: the minimum of the
+        // finite nonnegative ratios has the exact same root as reducing
+        // individual roots. Do not reassociate higher-order libm roots.
+        let bound = if order <= 2 {
+            ratio
+        } else {
+            estimator.bound(ratio)?
+        };
+        self.minimum = self.minimum.min(bound);
+        Ok(())
+    }
+
+    fn finish(self) -> SpiceResult<Real> {
+        if self.coefficients.order() <= 2
+            && let Some(estimator) = self.estimator
+        {
+            estimator.bound(self.minimum)
+        } else {
+            Ok(self.minimum)
+        }
+    }
+}
+
+const VOLTAGE_HISTORY_DEPTH: usize = IntegrationMethod::MAX_GEAR_ORDER as usize + 1;
+
+struct VoltageSamples {
+    row: usize,
+    values: [Real; VOLTAGE_HISTORY_DEPTH],
+}
+
 /// Accepted voltage history used only when newtrunc is requested. Rejected
 /// trials never enter this history. Breakpoint landings start a new predictor
 /// epoch; an algebraic jump must not force an arbitrarily small next step.
 struct VoltageHistory {
     options: crate::analysis::plan::VoltageLte,
-    rows: Vec<usize>,
-    accepted: std::collections::VecDeque<Vector>,
+    rows: Vec<VoltageSamples>,
+    next: usize,
+    len: usize,
 }
 
 impl VoltageHistory {
@@ -741,27 +836,35 @@ impl VoltageHistory {
         let rows = circuit
             .physical_voltage_nodes()
             .filter_map(|node| circuit.unknowns().node_row(node.id))
+            .map(|row| VoltageSamples {
+                row,
+                values: [0.; VOLTAGE_HISTORY_DEPTH],
+            })
             .collect();
         Self {
             options,
             rows,
-            accepted: std::collections::VecDeque::new(),
+            next: 0,
+            len: 0,
         }
     }
 
     fn accept(&mut self, solution: &Vector, acceptance: Acceptance<'_>) {
         if matches!(acceptance, Acceptance::Step(attempt) if attempt.boundary == Boundary::Forced) {
-            self.accepted.clear();
+            self.len = 0;
+            self.next = 0;
             return;
         }
-        self.accepted.push_front(solution.clone());
-        self.accepted
-            .truncate(usize::from(IntegrationMethod::MAX_GEAR_ORDER) + 1);
+        for samples in &mut self.rows {
+            samples.values[self.next] = solution.as_slice()[samples.row];
+        }
+        self.next = (self.next + 1) % VOLTAGE_HISTORY_DEPTH;
+        self.len = (self.len + 1).min(VOLTAGE_HISTORY_DEPTH);
     }
 
     fn limit(&self, coefficients: &Coefficients, solution: &Vector) -> SpiceResult<Real> {
         let order = usize::from(coefficients.order());
-        if self.accepted.len() <= order {
+        if self.len <= order {
             return Ok(Real::INFINITY);
         }
         let dt = coefficients.dt();
@@ -779,13 +882,22 @@ impl VoltageHistory {
             }
         };
         let mut bound = Real::INFINITY;
-        for &row in &self.rows {
-            let mut past = [0.; IntegrationMethod::MAX_GEAR_ORDER as usize + 1];
-            for (value, accepted) in past.iter_mut().zip(&self.accepted) {
-                *value = accepted.as_slice()[row];
+        if self.rows.is_empty() {
+            return Ok(bound);
+        }
+        let predictor = coefficients.prepare_predictor()?;
+        // Each physical voltage owns a compact bounded history. The same
+        // chronological ring indices are used by every coordinate.
+        let indices: [usize; VOLTAGE_HISTORY_DEPTH] = std::array::from_fn(|age| {
+            (self.next + VOLTAGE_HISTORY_DEPTH - 1 - age) % VOLTAGE_HISTORY_DEPTH
+        });
+        for samples in &self.rows {
+            let mut past = [0.; VOLTAGE_HISTORY_DEPTH];
+            for (value, &index) in past[..=order].iter_mut().zip(&indices[..=order]) {
+                *value = samples.values[index];
             }
-            let predicted = coefficients.predict(&past[..=order])?;
-            let corrected = solution.as_slice()[row];
+            let predicted = predictor.predict(&past[..=order])?;
+            let corrected = solution.as_slice()[samples.row];
             let error = (corrected - predicted).abs();
             if error > 0. {
                 let tolerance = self
@@ -2551,7 +2663,7 @@ impl Driver<'_> {
             chgtol: tolerances.chgtol,
             trtol: tolerances.trtol,
         };
-        let order = usize::from(coefficients.order());
+        let mut charge = ChargeTruncation::new(coefficients, &self.history, trial, tolerances);
         let mut limit = Real::INFINITY;
         for TruncationDevice {
             device,
@@ -2570,36 +2682,7 @@ impl Driver<'_> {
                 ..
             } in *bases
             {
-                let accepted = |age: usize, offset: usize| {
-                    self.history
-                        .accepted(age)
-                        .and_then(|vector| vector.get(base + offset))
-                        .copied()
-                        .ok_or_else(|| failure("accepted state history is too short"))
-                };
-                let mut storage = [0.0; IntegrationMethod::MAX_GEAR_ORDER as usize + 2];
-                let bound = if self.index_aware || explicit_derivative {
-                    let derivative = &mut storage[..=order];
-                    derivative[0] = trial.values()[base + 1];
-                    for (age, value) in derivative.iter_mut().enumerate().skip(1) {
-                        *value = accepted(age, 1)?;
-                    }
-                    coefficients.truncation_timestep_from_derivatives(
-                        [trial.values()[base], accepted(1, 0)?],
-                        derivative,
-                        &tolerances,
-                    )?
-                } else {
-                    // The trial charge, then order + 1 accepted ones.
-                    let charge = &mut storage[..order + 2];
-                    charge[0] = trial.values()[base];
-                    for (age, value) in charge.iter_mut().enumerate().skip(1) {
-                        *value = accepted(age, 0)?;
-                    }
-                    let derivative = [trial.values()[base + 1], accepted(1, 1)?];
-                    coefficients.truncation_timestep(charge, derivative, &tolerances)?
-                };
-                limit = limit.min(bound);
+                charge.observe(base, self.index_aware || explicit_derivative)?;
             }
             // Discrete-state bounds (`swtrunc.c`), from the same trial.
             if let Some(hook) = timestep {
@@ -2624,6 +2707,7 @@ impl Driver<'_> {
                 }
             }
         }
+        limit = limit.min(charge.finish()?);
         if let Some(history) = &self.voltage_history {
             limit = limit.min(history.limit(coefficients, solution)?);
         }
@@ -2709,6 +2793,111 @@ mod step_control_tests {
         NextStep {
             delta,
             order: Order::One,
+        }
+    }
+
+    #[test]
+    fn voltage_history_retains_only_selected_rows_and_reuses_ring_after_breaks() {
+        let options = crate::analysis::plan::VoltageLte {
+            relative: 1e-6,
+            absolute: 1e-8,
+            factor: 1.,
+        };
+        let mut history = VoltageHistory {
+            options,
+            rows: [0, 3]
+                .map(|row| VoltageSamples {
+                    row,
+                    values: [0.; VOLTAGE_HISTORY_DEPTH],
+                })
+                .into(),
+            next: 0,
+            len: 0,
+        };
+        let address = history.rows.as_ptr();
+        let mut steps = StepHistory::new();
+        let mut reference = std::collections::VecDeque::new();
+        for n in 0..36 {
+            let step = steps
+                .trial(IntegrationMethod::Trapezoidal, 1, 0.125, 0.5)
+                .unwrap();
+            let boundary = if n == 18 {
+                Boundary::Forced
+            } else {
+                Boundary::Retained
+            };
+            let attempt = AttemptedStep {
+                clock: ready().clock,
+                boundary,
+                coefficients: step.clone(),
+                event_start: None,
+            };
+            let x = Real::from(n);
+            let values = Vector::from_slice(&[x * x, f64::NAN, -x, x.sin()]);
+            history.accept(&values, Acceptance::Step(&attempt));
+            if boundary == Boundary::Forced {
+                reference.clear();
+            } else {
+                reference.push_front(values.clone());
+                reference.truncate(VOLTAGE_HISTORY_DEPTH);
+            }
+            steps.accept(&step);
+            assert_eq!(history.rows.as_ptr(), address);
+            assert_eq!(history.len, reference.len());
+            for (age, accepted) in reference.iter().enumerate() {
+                let index =
+                    (history.next + VOLTAGE_HISTORY_DEPTH - 1 - age) % VOLTAGE_HISTORY_DEPTH;
+                for sample in &history.rows {
+                    assert_eq!(
+                        sample.values[index].to_bits(),
+                        accepted.as_slice()[sample.row].to_bits()
+                    );
+                }
+            }
+            for method in [
+                IntegrationMethod::Trapezoidal,
+                IntegrationMethod::Gear { order: 6 },
+            ] {
+                for order in 1..=steps.available_order(method) {
+                    let c = steps.trial(method, order, 0.2, 0.5).unwrap();
+                    let mut expected = Real::INFINITY;
+                    let k = usize::from(order);
+                    if reference.len() > k {
+                        let (multiplier, exponent) = match method {
+                            IntegrationMethod::Trapezoidal => (2., 1. / Real::from(order)),
+                            IntegrationMethod::Gear { .. } => {
+                                let mut ratio = 0.;
+                                for age in 0..=k {
+                                    ratio += c.delta_old(age).unwrap() / c.dt();
+                                }
+                                (ratio, 1. / (Real::from(order) + 1.))
+                            }
+                        };
+                        for row in [0, 3] {
+                            let past: Vec<_> = reference
+                                .iter()
+                                .take(k + 1)
+                                .map(|vector| vector.as_slice()[row])
+                                .collect();
+                            let predicted = c.predict(&past).unwrap();
+                            let corrected = values.as_slice()[row];
+                            let error = (corrected - predicted).abs();
+                            if error > 0. {
+                                let tolerance = options.relative.mul_add(
+                                    corrected.abs().max(predicted.abs()),
+                                    options.absolute,
+                                );
+                                let ratio = (tolerance / error) * options.factor * multiplier;
+                                expected = expected.min(c.dt() * ratio.powf(exponent));
+                            }
+                        }
+                    }
+                    assert_eq!(
+                        history.limit(&c, &values).unwrap().to_bits(),
+                        expected.to_bits()
+                    );
+                }
+            }
         }
     }
 

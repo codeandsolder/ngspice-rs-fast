@@ -82,6 +82,18 @@ the run with an error; no partial plot is returned.
   voltage coordinates participate; current and private constitutive
   coordinates do not. These options resolve per transient, and request
   `newtrunc=0` disables the deck flag. No predictor state is kept when off.
+  The voltage history is a bounded ring of seven values per bound physical
+  row, reused across accepted points and breakpoint epochs. It does not
+  copy the full MNA vector. Predictor geometry (including the original
+  rounded Neville ratios with separated exponents) is prepared once per
+  LTE estimate, not per voltage coordinate (#304).
+  Charge LTE binds accepted vectors, tolerance validation and error
+  constants once per estimate. Each slot still validates its samples and
+  divided differences; every nonfinite ratio is rejected before reduction.
+  Order 1 reduces the individual bounds directly; order 2 reduces finite
+  nonnegative pre-root ratios and takes one correctly rounded square root.
+  Higher-order libm roots retain the per-slot sequence. Discrete and delay
+  bounds are unchanged.
   Devices without charge storage add their own bound through
   `DeviceTimestepControl::timestep_limit` (S switches: `swtrunc.c`, see
   [SWITCHES.md](SWITCHES.md#timestep-control)).
