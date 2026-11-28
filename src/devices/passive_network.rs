@@ -668,8 +668,7 @@ impl PreparedPassiveNetwork {
                 name,
                 primary.to_owned(),
                 self.contextual
-                    .as_ref()
-                    .cloned()
+                    .clone()
                     .ok_or_else(|| SpiceError::circuit("missing derived storage recipe"))?,
                 derived
                     .cloned()
@@ -680,8 +679,7 @@ impl PreparedPassiveNetwork {
                     name,
                     terminals,
                     self.contextual
-                        .as_ref()
-                        .cloned()
+                        .clone()
                         .ok_or_else(|| SpiceError::circuit("missing primary recipe"))?,
                     derived.cloned(),
                 )
@@ -918,6 +916,60 @@ pub(super) enum NetworkPlan {
     Voltage(Box<PreparedVoltageNetwork>),
 }
 
+struct StorageInput {
+    kind: StorageKind,
+    value: Real,
+    temperature: Option<Real>,
+    multiplicity: Real,
+    initial: Option<Real>,
+}
+
+impl StorageInput {
+    fn parse(instance: &crate::netlist::ast::DeviceInstance) -> SpiceResult<Self> {
+        use crate::netlist::ast::ParameterKind;
+
+        let invalid = |message| SpiceError::parse(instance.location.clone(), message);
+        let (kind, primary) = match instance.designator {
+            'c' => (StorageKind::Capacitor, "capacitance"),
+            'l' => (StorageKind::Inductor, "inductance"),
+            _ => return Err(invalid("invalid physical storage family")),
+        };
+        let mut value = None;
+        let mut temperature = None;
+        let mut multiplicity = 1.;
+        let mut initial = None;
+        for p in &instance.parameters {
+            if p.kind != ParameterKind::Scalar {
+                return Err(SpiceError::parse(
+                    p.location.clone(),
+                    "physical network requires resolved scalar storage",
+                ));
+            }
+            let scalar = super::factory::scalar_number(p)?;
+            match p.name.as_str() {
+                name if name == primary => value = Some(scalar),
+                "m" => multiplicity = scalar,
+                "temp" => temperature = Some(scalar),
+                "ic" => initial = Some(scalar),
+                _ => {
+                    return Err(SpiceError::parse(
+                        p.location.clone(),
+                        format!("unresolved physical network setter {}", p.name),
+                    ));
+                }
+            }
+        }
+        let value = value.ok_or_else(|| invalid("physical network requires main storage value"))?;
+        Ok(Self {
+            kind,
+            value,
+            temperature,
+            multiplicity,
+            initial,
+        })
+    }
+}
+
 impl NetworkPlan {
     pub(super) const fn conditional_selection(&self) -> Option<ConditionalNetworkSelection> {
         match self {
@@ -1062,42 +1114,16 @@ impl NetworkPlan {
         storage_coefficients: Option<Vec<Real>>,
         coupled: bool,
     ) -> SpiceResult<Self> {
-        use crate::netlist::ast::ParameterKind;
-
         let invalid = |message| SpiceError::parse(instance.location.clone(), message);
         let get = |key| values.get(key).copied();
         let zero = |key| get(key).unwrap_or(0.);
-        let (kind, primary) = match instance.designator {
-            'c' => (StorageKind::Capacitor, "capacitance"),
-            'l' => (StorageKind::Inductor, "inductance"),
-            _ => return Err(invalid("invalid physical storage family")),
-        };
-        let mut value = None;
-        let mut temperature = None;
-        let mut multiplicity = 1.;
-        let mut initial = None;
-        for p in &instance.parameters {
-            if p.kind != ParameterKind::Scalar {
-                return Err(SpiceError::parse(
-                    p.location.clone(),
-                    "physical network requires resolved scalar storage",
-                ));
-            }
-            let scalar = super::factory::scalar_number(p)?;
-            match p.name.as_str() {
-                name if name == primary => value = Some(scalar),
-                "m" => multiplicity = scalar,
-                "temp" => temperature = Some(scalar),
-                "ic" => initial = Some(scalar),
-                _ => {
-                    return Err(SpiceError::parse(
-                        p.location.clone(),
-                        format!("unresolved physical network setter {}", p.name),
-                    ));
-                }
-            }
-        }
-        let value = value.ok_or_else(|| invalid("physical network requires main storage value"))?;
+        let StorageInput {
+            kind,
+            value,
+            temperature,
+            multiplicity,
+            initial,
+        } = StorageInput::parse(instance)?;
         let uncoupled = get("pn_rseries_uncoupled");
         if uncoupled.is_some() && get("pn_rseries").is_some() {
             return Err(invalid("pn_rseries_uncoupled conflicts with pn_rseries"));

@@ -4310,6 +4310,9 @@ impl Circuit {
         overrides: &[CandidateNumericOverride],
     ) -> SpiceResult<Vec<(usize, Box<dyn Device>)>> {
         let mut replacements = self.ordinary_replacements(context, overrides)?;
+        if self.bindings.derived_storage_shunts.is_empty() {
+            return Ok(replacements);
+        }
         let mut dependent = Vec::with_capacity(self.bindings.derived_storage_shunts.len());
         for &(index, primary) in &self.bindings.derived_storage_shunts {
             let shunt = (self.devices[index].as_ref() as &dyn std::any::Any)

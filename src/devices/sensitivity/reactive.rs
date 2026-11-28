@@ -2,8 +2,9 @@
 //! setters of `capparam.c`/`capmpar.c`/`indparam.c`/`indmpar.c`, the defaults
 //! of `capsetup.c`/`indsetup.c`, `captemp.c`/`indtemp.c` and the AC loads
 //! `capacld.c`/`indacld.c`. Their DC loads do not depend on any parameter (a
-//! capacitor stamps nothing at the operating point, an inductor a short), so
-//! every DC sensitivity of theirs is exactly zero.
+//! capacitor stamps nothing at the operating point, an inductor a short).
+//! Explicit prepared storage may additionally own a dependent terminal
+//! conductance whose sensitivity is included in both DC and AC.
 
 use super::{
     AcReset, AcSensitivityLoad, AcSensitivityStamp, CELSIUS_TO_KELVIN, DcSensitivityLoad,
