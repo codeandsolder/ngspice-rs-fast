@@ -645,6 +645,30 @@ impl TaylorContext<'_> {
         Ok(())
     }
 
+    /// One prepared row already in physical residual/charge units.
+    /// Only electrical rows enter terminal current observations.
+    pub(crate) fn prepared_value(
+        &mut self,
+        row: Option<usize>,
+        current: &crate::maths::taylor::Jet,
+        charge: &crate::maths::taylor::Jet,
+        electrical: bool,
+    ) -> SpiceResult<()> {
+        if electrical {
+            self.observe_term(row, current, 1., false);
+            self.observe_term(row, charge, 1., true);
+        }
+        if let Some(row) = row {
+            for (vector, &value) in self.output.residual.iter_mut().zip(current.coefficients()) {
+                vector.add_to(row, value)?;
+            }
+            for (vector, &value) in self.output.charge.iter_mut().zip(charge.coefficients()) {
+                vector.add_to(row, value)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn static_gradient(
         &mut self,
         row: Option<usize>,
