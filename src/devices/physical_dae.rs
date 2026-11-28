@@ -519,6 +519,34 @@ pub struct TaylorContext<'a> {
     pub(crate) terminal_taylor: Option<TerminalTaylor<'a>>,
 }
 
+/// Run a device-local constitutive test without a circuit-level trace or
+/// MNA bindings. Use the same context and guard selection as the evaluator;
+/// tests of stamping or state access must instead construct a circuit.
+#[cfg(test)]
+pub(super) fn with_untraced_local_taylor_context<T>(
+    model: &ModelContext,
+    time: &crate::maths::taylor::Jet,
+    evaluate: impl FnOnce(&mut TaylorContext<'_>) -> SpiceResult<T>,
+) -> SpiceResult<T> {
+    let mut output = PhysicalDaeTaylor::linear(
+        &crate::devices::linear::LinearSystem::new(0),
+        &[],
+        Vec::new(),
+    )?;
+    evaluate(&mut TaylorContext {
+        device: 0,
+        state_rows: 0..0,
+        model,
+        unknowns: &crate::devices::MnaUnknowns::new(),
+        branch: None,
+        controls: &[],
+        state: &[],
+        time,
+        output: &mut output,
+        terminal_taylor: None,
+    })
+}
+
 impl TaylorContext<'_> {
     /// Evaluate and, for event tracing, record a strict comparison on the
     /// same one-sided jet used by the constitutive law. Equality belongs
