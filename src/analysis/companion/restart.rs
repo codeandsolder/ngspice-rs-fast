@@ -174,11 +174,11 @@ impl Driver<'_> {
             ratio = ratio.max(estimate);
         }
         if let Some(history) = &self.voltage_history
-            && let Some(initial) = history.accepted.front()
+            && let Some(initial) = history.latest()
         {
-            for &row in &history.rows {
+            for (row, initial_voltage) in initial {
                 let values = [
-                    initial.as_slice()[row],
+                    initial_voltage,
                     middle_x.as_slice()[row],
                     solution.as_slice()[row],
                 ];
