@@ -58,8 +58,8 @@ pub enum ModelFamily {
     Diode,
     /// Explicit source-selected `SIMetrix` level-1 diode.
     SimetrixDiodeLevel1,
-    /// Explicit source-selected `LTspice` idealized diode.
-    LtspiceIdealDiode,
+    /// Resolved `LTspice` source diode, with ordered family selection.
+    LtspiceDiode,
     /// NPN classic BJT.
     Npn,
     /// PNP classic BJT.
@@ -133,7 +133,7 @@ impl ModelFamily {
             }
             "d" => Some(Self::Diode),
             model_kernel_diode::MODEL_FAMILY => Some(Self::SimetrixDiodeLevel1),
-            super::ideal_diode::MODEL_FAMILY => Some(Self::LtspiceIdealDiode),
+            "ltspice_diode" => Some(Self::LtspiceDiode),
             "npn" => Some(Self::Npn),
             "pnp" => Some(Self::Pnp),
             "gummel_poon_legacy_npn" => Some(Self::GummelPoonLegacyNpn),
@@ -174,7 +174,7 @@ impl ModelFamily {
             Self::Resistor => 'r',
             Self::Capacitor | Self::PolynomialCapacitor => 'c',
             Self::Inductor | Self::PolynomialInductor => 'l',
-            Self::Diode | Self::SimetrixDiodeLevel1 | Self::LtspiceIdealDiode => 'd',
+            Self::Diode | Self::SimetrixDiodeLevel1 | Self::LtspiceDiode => 'd',
             Self::Npn | Self::Pnp | Self::GummelPoonLegacyNpn | Self::GummelPoonLegacyPnp => 'q',
             Self::Nmos | Self::Pmos | Self::EkvNmos | Self::EkvPmos => 'm',
             Self::Switch | Self::LtspiceSwitch => 's',
@@ -216,6 +216,10 @@ pub enum ModelBackend {
     SimetrixDiodeLevel1,
     /// Explicit source-selected `LTspice` idealized diode.
     LtspiceIdealDiode,
+    /// Prepared Fowler–Nordheim tunnelling and oxide storage.
+    LtspiceFowlerNordheim,
+    /// Prepared LTspice semiconductor junctions.
+    LtspiceSemiconductorDiode,
     /// Gummel-Poon.
     Bjt,
     /// MOS1.
@@ -321,8 +325,24 @@ impl ModelBackend {
                             &[1],
                         )
                         .for_family(ModelFamily::SimetrixDiodeLevel1),
-                        BackendSpec::new(Self::LtspiceIdealDiode, "LTspice idealized diode", &[1])
-                            .for_family(ModelFamily::LtspiceIdealDiode),
+                        BackendSpec::new(
+                            Self::LtspiceIdealDiode,
+                            "LTspice idealized diode (ideal selectors)",
+                            &[0],
+                        )
+                        .for_family(ModelFamily::LtspiceDiode),
+                        BackendSpec::new(
+                            Self::LtspiceSemiconductorDiode,
+                            "LTspice semiconductor diode",
+                            &[1],
+                        )
+                        .for_family(ModelFamily::LtspiceDiode),
+                        BackendSpec::new(
+                            Self::LtspiceFowlerNordheim,
+                            "LTspice Fowler–Nordheim diode",
+                            &[2],
+                        )
+                        .for_family(ModelFamily::LtspiceDiode),
                     ]
                 }
             }
@@ -505,6 +525,11 @@ pub(super) enum PreparationKey {
     LegacyBsimTopology {
         drain_series: bool,
         source_series: bool,
+    },
+    LtspiceJunctionTopology {
+        bulk: u8,
+        sidewall: u8,
+        absolute_temperature: bool,
     },
     PreparedTopology {
         series: bool,
@@ -1395,7 +1420,51 @@ fn level_setters(card: &ModelCard, family: ModelFamily) -> SpiceResult<LevelSett
     Ok(LevelSetters { first, last })
 }
 
+fn ltspice_diode_levels(card: &ModelCard) -> SpiceResult<LevelSelection> {
+    let mut first_raw = None;
+    let mut last = 1.;
+    let mut ideal = false;
+    for field in &card.parameters {
+        match field.name.as_str() {
+            "level" => {
+                let raw = finite_literal(field)?;
+                first_raw.get_or_insert(raw);
+                last = raw;
+            }
+            "ron" | "roff" | "vfwd" | "vrev" | "rrev" => ideal = true,
+            _ => {}
+        }
+    }
+    if card.level != first_raw {
+        return Err(SpiceError::parse(
+            card.location.clone(),
+            "raw level cache must equal the first ordered level setter",
+        ));
+    }
+    // LEVEL selects tunnelling only when its last value rounds to two.
+    // Outside this interval the presence of the ideal selector determines
+    // the base family, including negative and large LEVEL values.
+    let selector = if (1.5..2.5).contains(&last) {
+        2
+    } else if ideal {
+        0
+    } else {
+        1
+    };
+    let backend = ModelBackend::select(ModelFamily::LtspiceDiode, selector)
+        .ok_or_else(|| SpiceError::circuit("missing LTspice diode catalog backend"))?;
+    Ok(LevelSelection {
+        first_raw,
+        selector,
+        backend,
+        applied: crate::primitives::c_integer(last).and_then(|value| u8::try_from(value).ok()),
+    })
+}
+
 fn levels(card: &ModelCard, family: ModelFamily) -> SpiceResult<LevelSelection> {
+    if family == ModelFamily::LtspiceDiode {
+        return ltspice_diode_levels(card);
+    }
     let LevelSetters { first, last } = level_setters(card, family)?;
     let raw = first.map(|(raw, _, _)| raw);
     if card.level != raw {
@@ -1421,10 +1490,6 @@ fn levels(card: &ModelCard, family: ModelFamily) -> SpiceResult<LevelSelection> 
         | ModelFamily::Nmf
         | ModelFamily::Pmf => (first_integer, true, None),
         ModelFamily::Resistor if card.base.eq_ignore_ascii_case("r") => (first_integer, true, None),
-        ModelFamily::LtspiceIdealDiode => {
-            let applied = last.unwrap_or(1);
-            (1, applied <= 1, Some(applied))
-        }
         ModelFamily::Diode => {
             let applied = last.unwrap_or(1);
             (1, applied == 1, Some(applied))
@@ -1450,16 +1515,15 @@ fn levels(card: &ModelCard, family: ModelFamily) -> SpiceResult<LevelSelection> 
                 "src/spicelib/parser/inpdomod.c (only MESFET levels 1-4 and HFET levels 5-6 exist in C)",
             ));
         }
-        let setter_location =
-            if matches!(family, ModelFamily::Diode | ModelFamily::LtspiceIdealDiode) {
-                card.parameters
-                    .iter()
-                    .rev()
-                    .find(|p| p.name.eq_ignore_ascii_case("level"))
-                    .map_or(location, |p| &p.location)
-            } else {
-                location
-            };
+        let setter_location = if family == ModelFamily::Diode {
+            card.parameters
+                .iter()
+                .rev()
+                .find(|p| p.name.eq_ignore_ascii_case("level"))
+                .map_or(location, |p| &p.location)
+        } else {
+            location
+        };
         let reference = if matches!(family, ModelFamily::Nmos | ModelFamily::Pmos) {
             mos_level_reference(selector)
         } else {

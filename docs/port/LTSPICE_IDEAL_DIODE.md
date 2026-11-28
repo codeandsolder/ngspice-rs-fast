@@ -1,8 +1,10 @@
 # LTspice idealized diode
 
-The explicit model family `ltspice_ideal_diode` is selected by the
-LTspice dialect preprocessor. Native SPICE `D` model cards continue
-to select the ordinary semiconductor diode. This device implements a
+The LTspice dialect preprocessor retains the source identity as
+`ltspice_diode`. After scoped parameter resolution, the last LEVEL
+selects Fowler–Nordheim for values in [1.5, 2.5); otherwise the
+presence of an ideal selector selects this idealized diode. Native SPICE
+`D` cards continue to select the native semiconductor diode. This device implements a
 memoryless two-terminal conduction law, not a semiconductor charge
 or recovery model.
 
@@ -74,9 +76,9 @@ per series element, unaffected by M. For local voltage v=V/N,
 terminal current is M*I(v)+(Gmin/1000)*v, and differential conductance
 is (M*G(v)+Gmin/1000)/N. This floor is outside the smoothing and
 current-limiting law. Model values are resolved before elaboration.
-The last rounded LEVEL setter must be 0 or 1 for the ideal family;
-other levels require a distinct semiconductor model. Explicit
-parameter edits are validated.
+Outside the LEVEL=2 selection interval the ideal selectors choose this
+family, even for negative or large LEVEL values. Explicit parameter
+edits are validated.
 
 The DC Jacobian uses the derivative of the same current branch used in
 the residual, with the selected one-sided slope at a discontinuity. AC and pole-zero use this differential conductance.
