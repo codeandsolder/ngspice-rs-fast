@@ -235,7 +235,8 @@ impl CircuitParameterPlan {
         let elaborated = elaborate::literalize_with(source, Arc::clone(&scope), &mut budget)?;
         let config =
             RunConfig::from_netlist_with_scope(source, Arc::clone(&scope), &deck.dependencies)?;
-        let baseline = deck.elaborate(&config.context().model_context(), scope, &[])?;
+        let baseline =
+            deck.elaborate(&config.context().model_context(), Arc::clone(&scope), &[])?;
         let mut sites = Vec::new();
         for site in &elaborated.sites {
             let expression = &site.expression;
