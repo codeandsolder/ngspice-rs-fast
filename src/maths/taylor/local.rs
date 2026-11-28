@@ -7,6 +7,19 @@ use super::{Constitutive, Local, reference_product};
 use crate::primitives::{Real, SpiceResult};
 use std::cmp::Ordering;
 
+/// Reuse a single rounded reciprocal for ordinary finite denominators.
+/// Subnormal reciprocals or reciprocal overflow would lose range even
+/// when the individual quotient is representable, so divide directly there.
+#[inline]
+fn divide_partials<const N: usize>(numerators: [Real; N], denominator: Real) -> [Real; N] {
+    let inverse = denominator.recip();
+    if inverse.is_normal() {
+        numerators.map(|n| n * inverse)
+    } else {
+        numerators.map(|n| n / denominator)
+    }
+}
+
 impl<S: Constitutive, const N: usize> Local<S, N> {
     #[inline]
     pub(crate) const fn new(value: S, partials: [Real; N]) -> Self {
@@ -69,8 +82,9 @@ impl<S: Constitutive, const N: usize> Constitutive for Local<S, N> {
         let right = rhs.primal();
         let value = self.value.divide(&rhs.value)?;
         let result = value.primal();
-        let partials =
-            std::array::from_fn(|i| (-result).mul_add(rhs.partials[i], self.partials[i]) / right);
+        let numerator: [Real; N] =
+            std::array::from_fn(|i| (-result).mul_add(rhs.partials[i], self.partials[i]));
+        let partials = divide_partials(numerator, right);
         Ok(Self::new(value, partials))
     }
 
