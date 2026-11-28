@@ -205,11 +205,11 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
         );
         let overdrive = if model.cvchargeMod == 0 {
             vgst.offset(-p.voffcv)
-                .map_binary(slope.scale(p.noff), |voltage, factor| {
+                .map_binary(&slope.scale(p.noff), |voltage, factor| {
                     thermal_softplus(voltage, factor, electro.Vtm)
                 })?
         } else {
-            vgst.map_binary(slope, |voltage, factor| {
+            vgst.map_binary(&slope, |voltage, factor| {
                 effective_overdrive(
                     voltage,
                     factor,

@@ -7,11 +7,47 @@
 mod arithmetic;
 pub mod differential;
 mod local;
-pub(crate) use local::project_partials;
 
 use crate::primitives::{Real, SpiceError, SpiceResult};
 use differential::Differential;
 use std::cell::RefCell;
+
+/// A zero addend needs no fused dispatch; a zero product with a finite
+/// other factor is equally exact. Retain the fused operation for two
+/// active contributions, including cancellation.
+#[inline]
+fn accumulate(a: Real, b: Real, sum: Real) -> Real {
+    if sum == 0. {
+        let product = a * b;
+        // Exact zero products preserve the addition's signed-zero rule;
+        // nonzero factors may instead have rounded a tiny value to zero.
+        if a == 0. || b == 0. {
+            product + sum
+        } else {
+            product
+        }
+    } else if (a == 0. && b.is_finite()) || (b == 0. && a.is_finite()) {
+        sum
+    } else {
+        a.mul_add(b, sum)
+    }
+}
+
+/// Project an analytic local Jacobian into the outer coordinate basis.
+/// Sparse inactive coordinates do not need a fused multiply-add call.
+#[inline]
+pub(crate) fn project_partials<const M: usize, const N: usize>(
+    slopes: [Real; M],
+    coordinates: &[[Real; N]; M],
+) -> [Real; N] {
+    let mut result = [0.; N];
+    for (slope, direction) in slopes.into_iter().zip(coordinates) {
+        for (sum, &partial) in result.iter_mut().zip(direction) {
+            *sum = accumulate(slope, partial, *sum);
+        }
+    }
+    result
+}
 
 /// Shared physical constitutive arithmetic for scalar and differential jets.
 /// The first partial and every time coefficient follow the same value law.
