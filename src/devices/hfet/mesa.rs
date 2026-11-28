@@ -700,13 +700,16 @@ impl Mesa {
         );
         let gm1 = delidvsate * delvsatevgt;
         let g = delidgch.mul_add(p, gm1);
-        let (gm, gds) = if let Some(ac) = spectral {
-            let ac_gch = delidgch0 * ac.lambda.mul_add(ac.vds, 1.);
-            let ac_vds = delidvds0.mul_add((2. * ac.lambda).mul_add(ac.vds, 1.), -delidvds1);
-            (ac_gch.mul_add(p, gm1) * delvgtvgs, ac_vds + g * sigma)
-        } else {
-            (g * delvgtvgs, g.mul_add(sigma, delidvds))
-        };
+        let (gm, gds) = spectral.map_or_else(
+            || (g * delvgtvgs, g.mul_add(sigma, delidvds)),
+            |ac| {
+                let ac_gch = delidgch0 * ac.lambda.mul_add(ac.vds, 1.);
+                let ac_vds = delidvds0.mul_add((2. * ac.lambda).mul_add(ac.vds, 1.), -delidvds1);
+                // The DC load stores gds0 before the AC lambda substitution.
+                let gds0 = g * sigma;
+                (ac_gch.mul_add(p, gm1) * delvgtvgs, ac_vds + gds0)
+            },
+        );
         let values = [cdrain, gm, gds, capgs, capgd];
         if values.iter().any(|v| !v.is_finite()) {
             return Err(self.numerical("nonfinite mesa2 channel equations"));
@@ -937,20 +940,23 @@ impl Mesa {
         };
         let gm1 = delidvsate * dvsatevgt;
         let g = delidvsate.mul_add(dvsatevgt, delidgch * p);
-        let (gm, gds) = if let Some(ac) = spectral {
-            // The DC load records these terms before the lambda blend. The
-            // AC load only substitutes the two direct lambda factors and
-            // does not add the DC-only exponent derivative to gm.
-            let gds0 = delidvsate.mul_add(dvsatevds, delidgch * w) + gdsmadd;
-            let ac_gch = delidgch0 * ac.lambda.mul_add(ac.vds, 1.);
-            let ac_vds = delidvds0.mul_add((2. * ac.lambda).mul_add(ac.vds, 1.), -delidvds1);
-            (ac_gch.mul_add(p, gm1) * dvgtvgs, ac_vds + gds0)
-        } else {
-            (
-                (g + gmmadd) * dvgtvgs,
-                delidgch.mul_add(w, delidvsate.mul_add(dvsatevds, delidvds)) + gdsmadd,
-            )
-        };
+        let (gm, gds) = spectral.map_or_else(
+            || {
+                (
+                    (g + gmmadd) * dvgtvgs,
+                    delidgch.mul_add(w, delidvsate.mul_add(dvsatevds, delidvds)) + gdsmadd,
+                )
+            },
+            |ac| {
+                // The DC load records these terms before the lambda blend. The
+                // AC load only substitutes the two direct lambda factors and
+                // does not add the DC-only exponent derivative to gm.
+                let gds0 = delidvsate.mul_add(dvsatevds, delidgch * w) + gdsmadd;
+                let ac_gch = delidgch0 * ac.lambda.mul_add(ac.vds, 1.);
+                let ac_vds = delidvds0.mul_add((2. * ac.lambda).mul_add(ac.vds, 1.), -delidvds1);
+                (ac_gch.mul_add(p, gm1) * dvgtvgs, ac_vds + gds0)
+            },
+        );
         let values = [cdrain, gm, gds, capgs, capgd];
         if values.iter().any(|v| !v.is_finite()) {
             return Err(self.numerical("nonfinite mesa1 channel equations"));
