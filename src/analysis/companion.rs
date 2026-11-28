@@ -321,7 +321,7 @@ impl TransientPlan {
         self
     }
 
-    pub(super) fn with_max_steps(mut self, steps: usize) -> Self {
+    pub(super) const fn with_max_steps(mut self, steps: usize) -> Self {
         self.max_steps = steps;
         self
     }
@@ -1330,6 +1330,21 @@ pub(super) enum TransientRun<'a> {
 }
 
 impl TransientRun<'_> {
+    fn grid(self, settings: &TransientPlan) -> SpiceResult<Option<OutputGrid>> {
+        match self {
+            Self::Shooting { points, .. } => Ok(Some(OutputGrid::Orbit(SampleGrid::new(
+                points,
+                settings.stop,
+            )))),
+            _ => settings
+                .schedule
+                .as_ref()
+                .filter(|schedule| schedule.sampling() == OutputSampling::Land)
+                .map(|schedule| schedule.grid().map(OutputGrid::Scheduled))
+                .transpose(),
+        }
+    }
+
     fn output(self, circuit: &Circuit) -> SpiceResult<super::linear::LinearOutput> {
         let (name, title) = match self {
             TransientRun::Ordinary | TransientRun::Seed => ("tran1", "Transient Analysis"),
@@ -1468,6 +1483,31 @@ fn event_devices(circuit: &Circuit) -> SpiceResult<Vec<EventDevice<'_>>> {
         .collect()
 }
 
+fn validate_periodic_forcing(circuit: &Circuit, system: &LinearSystem) -> SpiceResult<()> {
+    if let Some(source) = system.sources.iter().find(|source| {
+        !matches!(
+            source.waveform.as_ref(),
+            crate::devices::Waveform::Constant(_)
+        )
+    }) {
+        return Err(unsupported(format!(
+            ".pss requires autonomous forcing; {} has a time-dependent waveform",
+            source.name
+        )));
+    }
+    if let Some(device) = circuit.devices().iter().find(|device| {
+        device.delay_line().is_some()
+            || device.depends_on_time()
+            || matches!(device.designator(), 's' | 'w')
+    }) {
+        return Err(unsupported(format!(
+            ".pss cannot restart the history or explicit time dependence of {}",
+            device.name()
+        )));
+    }
+    Ok(())
+}
+
 fn run_transient_inner(
     circuit: &mut Circuit,
     request: &AnalysisPlan,
@@ -1512,27 +1552,7 @@ fn run_transient_inner(
     let timing = TransientTiming::new(settings.step, settings.stop)?;
     system.bind_transient_timing(&timing)?;
     if !matches!(purpose, TransientRun::Ordinary) {
-        if let Some(source) = system.sources.iter().find(|source| {
-            !matches!(
-                source.waveform.as_ref(),
-                crate::devices::Waveform::Constant(_)
-            )
-        }) {
-            return Err(unsupported(format!(
-                ".pss requires autonomous forcing; {} has a time-dependent waveform",
-                source.name
-            )));
-        }
-        if let Some(device) = circuit.devices().iter().find(|device| {
-            device.delay_line().is_some()
-                || device.depends_on_time()
-                || matches!(device.designator(), 's' | 'w')
-        }) {
-            return Err(unsupported(format!(
-                ".pss cannot restart the history or explicit time dependence of {}",
-                device.name()
-            )));
-        }
+        validate_periodic_forcing(circuit, &system)?;
     }
     let circuit: &Circuit = circuit;
     let branch_row = crate::analysis::bias::branch_rows(circuit);
@@ -1705,18 +1725,7 @@ impl Driver<'_> {
         let mut charge_scales = initial_state
             .as_ref()
             .map(|values| vec![0.0_f64; values.len()]);
-        let mut sample = match purpose {
-            TransientRun::Shooting { points, .. } => {
-                Some(OutputGrid::Orbit(SampleGrid::new(points, stop)))
-            }
-            _ => self
-                .settings
-                .schedule
-                .as_ref()
-                .filter(|schedule| schedule.sampling() == OutputSampling::Land)
-                .map(|schedule| schedule.grid().map(OutputGrid::Scheduled))
-                .transpose()?,
-        };
+        let mut sample = purpose.grid(&self.settings)?;
         let capture_boundary = matches!(
             purpose,
             TransientRun::Shooting {
@@ -1740,9 +1749,7 @@ impl Driver<'_> {
                     &mut point,
                 )?;
             }
-            let exact_stop = self.settings.schedule.is_some()
-                || self.physical_events.is_some()
-                || sources.has_exact();
+            let exact_stop = self.requires_exact_stop(&sources);
             if (exact_stop && time >= stop) || (!exact_stop && almost_equal_ulps(time, stop, 100)) {
                 break;
             }
@@ -1786,6 +1793,10 @@ impl Driver<'_> {
             boundary: accepted.periodic_boundary,
             stats: self.stats,
         })
+    }
+
+    const fn requires_exact_stop(&self, sources: &SourceBreaks<'_>) -> bool {
+        self.settings.schedule.is_some() || self.physical_events.is_some() || sources.has_exact()
     }
 
     fn emit_accepted(

@@ -28,6 +28,7 @@ pub enum OutputSampling {
 }
 
 /// Validated, source-independent timing for a continuous transient.
+///
 /// Output is either accepted integration points or a lazy segment grid.
 /// Grid sampling retains each subsequent segment boundary and the final stop.
 #[derive(Debug, Clone, PartialEq)]

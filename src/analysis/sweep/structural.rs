@@ -12,14 +12,14 @@ use crate::analysis::results::{Plot, PlotFlags};
 type Candidate = (Circuit, AnalysisPlan, AnalysisContext);
 
 fn scale(circuit: &Circuit, target: &AxisTarget) -> SpiceResult<(&'static str, &'static str)> {
-    match target {
-        AxisTarget::Typed(DcAxisTarget::Parameter(_) | DcAxisTarget::Model { .. }) => {
-            Ok(("param-sweep", "notype"))
-        }
-        _ => {
-            let written = Written::classify(circuit, target)?;
-            Ok(resolve_target(circuit, &written)?.0.scale())
-        }
+    if matches!(
+        target,
+        AxisTarget::Typed(DcAxisTarget::Parameter(_) | DcAxisTarget::Model { .. })
+    ) {
+        Ok(("param-sweep", "notype"))
+    } else {
+        let written = Written::classify(circuit, target)?;
+        Ok(resolve_target(circuit, &written)?.0.scale())
     }
 }
 
@@ -50,6 +50,44 @@ fn validate(candidate: &mut Candidate) -> SpiceResult<()> {
         .validate_dc_inputs(&model(circuit, context))
 }
 
+fn discover_columns(
+    grids: &[super::Grid],
+    candidate: &mut impl FnMut([Real; 2]) -> SpiceResult<Candidate>,
+    header: &impl Fn(&Circuit) -> SpiceResult<crate::analysis::linear::LinearOutput>,
+) -> SpiceResult<Columns> {
+    let mut columns = Columns::default();
+    for coordinates in GridPair::new(grids).points() {
+        let mut next = candidate(coordinates)?;
+        validate(&mut next)?;
+        columns.map(&header(&next.0)?.header);
+    }
+    Ok(columns)
+}
+
+fn pack_row(
+    columns: &mut Columns,
+    output: &crate::analysis::linear::LinearOutput,
+    x: &Vector,
+    inner_value: Real,
+    observed: Vec<Complex>,
+    row: &mut [Complex],
+    values_row: &mut Vec<Complex>,
+) -> SpiceResult<()> {
+    let mapping = columns.map(&output.header);
+    row.fill(Complex::real(Real::NAN));
+    values_row.clear();
+    values_row.push(Complex::real(inner_value));
+    values_row.extend(x.as_slice().iter().map(|&v| Complex::real(v)));
+    output.append_reports(values_row);
+    values_row.extend(observed);
+    for (index, value) in mapping.into_iter().zip(values_row.iter().copied()) {
+        *row.get_mut(index)
+            .ok_or_else(|| unsupported("structural DC output schema changed after validation"))? =
+            value;
+    }
+    Ok(())
+}
+
 /// Re-elaborate one candidate per structural coordinate. A validation pass
 /// keeps failed coordinate preparation from leaking a partial result. The
 /// union of columns is established before publishing the first solved row.
@@ -63,7 +101,6 @@ pub(in crate::analysis) fn run(
     if !axes.structural() {
         return Err(unsupported("no structural continuation target"));
     }
-    let mut columns = Columns::default();
     let header = |circuit: &Circuit| {
         plot(
             circuit,
@@ -74,11 +111,7 @@ pub(in crate::analysis) fn run(
             crate::devices::passive_network::ReportPhase::Steady,
         )
     };
-    for coordinates in GridPair::new(&axes.grids).points() {
-        let mut next = candidate(coordinates)?;
-        validate(&mut next)?;
-        columns.map(&header(&next.0)?.header);
-    }
+    let mut columns = discover_columns(&axes.grids, &mut candidate, &header)?;
     let mut result = Plot::new(
         "dc1",
         "DC transfer characteristic",
@@ -150,18 +183,15 @@ pub(in crate::analysis) fn run(
                 next_history.retain_latest();
             }
             let output = header(&circuit)?;
-            let mapping = columns.map(&output.header);
-            row.fill(Complex::real(Real::NAN));
-            values_row.clear();
-            values_row.push(Complex::real(inner_value));
-            values_row.extend(x.as_slice().iter().map(|&v| Complex::real(v)));
-            output.append_reports(&mut values_row);
-            values_row.extend(observed);
-            for (index, value) in mapping.into_iter().zip(values_row.iter().copied()) {
-                *row.get_mut(index).ok_or_else(|| {
-                    unsupported("structural DC output schema changed after validation")
-                })? = value;
-            }
+            pack_row(
+                &mut columns,
+                &output,
+                &x,
+                inner_value,
+                observed,
+                &mut row,
+                &mut values_row,
+            )?;
             result.push_point(&row)?;
             workspace.recycle_current(std::mem::replace(&mut previous, x));
             history = Some(next_history);
