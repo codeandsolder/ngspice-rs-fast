@@ -146,7 +146,7 @@ fn unresolved_source_automatic_integration_is_not_replaced_by_native_guess() -> 
 #[test]
 fn hspice_nested_ac_binds_shared_device_parameters_and_temperature() -> anyhow::Result<()> {
     let (_dir, bundle, netlist) = produce(
-        "Nested AC\n.param r=1k\nv1 in 0 0 AC 1\nr1 in out {r}\nr2 out 0 {r}\nc1 out 0 1u\nvt bias 0 0.3 AC 1\nd1 bias 0 dm\n.model dm D(IS=1e-14 N=1)\n.option tnom=25\n.ac LIN 3 1k 3k SWEEP r LIN 2 1k 2k SWEEP TEMP 25 75 50\n.end\n",
+        "Nested AC\n.param r=1k\nv1 in 0 0 AC 1\nr1 in out {r}\nr2 out 0 {r}\nc1 out 0 1u\nvt bias 0 0.8 AC 1\nvg g 0 1\nm1 bias g 0 0 n L=1u W=2u\n.model n NMOS LEVEL=54 VERSION=4.64 VTH0=0.4\n.option tnom=25\n.ac LIN 3 1k 3k SWEEP r LIN 2 1k 2k SWEEP TEMP 25 75 50\n.end\n",
         InputFormat::HspiceDeck,
     )?;
     let work = WorkBudget::default();
@@ -164,7 +164,7 @@ fn hspice_nested_ac_binds_shared_device_parameters_and_temperature() -> anyhow::
         // A separate native deck independently verifies temperature rebinding.
         // The RC transfer also has a closed-form reference.
         let reference = native_deck(&format!(
-            "Thermal AC reference\nvt bias 0 0.3 AC 1\nd1 bias 0 dm\n.model dm D(IS=1e-14 N=1 TNOM=25)\n.temp {t}\n.option tnom=25\n.ac lin 3 1k 3k\n.end\n"
+            "Thermal AC reference\nvt bias 0 0.8 AC 1\nvg g 0 1\nm1 bias g 0 0 n L=1u W=2u\n.model n NMOS LEVEL=14 VERSION=4.64 VTH0=0.4\n.temp {t}\n.option tnom=25\n.ac lin 3 1k 3k\n.end\n"
         ))?;
         let config = ngspice_rs::analysis::RunConfig::from_netlist(&reference)?;
         let mut circuit = config.circuit(&reference)?;
