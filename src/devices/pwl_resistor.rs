@@ -365,24 +365,8 @@ impl Device for PwlResistor {
         self.stamp_matrix(context.matrix, context.unknowns, row, segment)?;
         context.rhs.add_to(row, segment.intercept)
     }
-    fn convergence_test(&self, context: &ConvergenceContext<'_>) -> SpiceResult<bool> {
-        let branch = context
-            .branch
-            .ok_or_else(|| SpiceError::circuit("missing prepared PWL resistor branch"))?;
-        let voltage = self.voltage(context.unknowns, context.solution);
-        let current = context
-            .solution
-            .get(branch)
-            .ok_or_else(|| SpiceError::circuit("missing prepared PWL resistor current"))?;
-        let (x, y) = self.curve.coordinates(voltage, current);
-        let segment = self.curve.segment(x);
-        let target = segment.slope.mul_add(x, segment.intercept);
-        let absolute = match self.curve.axis {
-            Axis::Voltage => context.abstol,
-            Axis::Current => context.vntol,
-        };
-        Ok(!target.is_finite()
-            || (target - y).abs() > context.reltol.mul_add(target.abs().max(y.abs()), absolute))
+    fn convergence_hook(&self) -> Option<&dyn crate::devices::DeviceConvergence> {
+        Some(self)
     }
     fn assemble_small_signal(
         &self,
@@ -431,7 +415,26 @@ impl Device for PwlResistor {
             .curve
             .segments
             .partition_point(|segment| independent.compare(segment.upper) != Some(Ordering::Less));
-        let segment = &self.curve.segments[index.min(self.curve.segments.len() - 1)];
+        let index = index.min(self.curve.segments.len() - 1);
+        let segment = &self.curve.segments[index];
+        context.candidate_state(0, independent.value())?;
+        if let Some(trace) = &mut context.output.guards {
+            use crate::devices::physical_dae::{LocalGuard, Region};
+            let lower = index
+                .checked_sub(1)
+                .map(|previous| self.curve.segments[previous].upper);
+            let upper = segment.upper.is_finite().then_some(segment.upper);
+            trace.extend(
+                context.device,
+                vec![LocalGuard {
+                    slot: 0,
+                    operand: 0,
+                    region: Region::Interval(index),
+                    argument: independent,
+                    boundaries: [lower, upper],
+                }],
+            )?;
+        }
         let (voltage, current) = self.curve.coefficients(segment);
         let row = Some(branch);
         for (node, sign) in [(p, 1.), (n, -1.)] {
@@ -451,6 +454,28 @@ impl Device for PwlResistor {
         _context: &mut crate::devices::traits::ChargeContext<'_>,
     ) -> SpiceResult<()> {
         Ok(())
+    }
+}
+
+impl crate::devices::DeviceConvergence for PwlResistor {
+    fn convergence_test(&self, context: &ConvergenceContext<'_>) -> SpiceResult<bool> {
+        let branch = context
+            .branch
+            .ok_or_else(|| SpiceError::circuit("missing prepared PWL resistor branch"))?;
+        let voltage = self.voltage(context.unknowns, context.solution);
+        let current = context
+            .solution
+            .get(branch)
+            .ok_or_else(|| SpiceError::circuit("missing prepared PWL resistor current"))?;
+        let (x, y) = self.curve.coordinates(voltage, current);
+        let segment = self.curve.segment(x);
+        let target = segment.slope.mul_add(x, segment.intercept);
+        let absolute = match self.curve.axis {
+            Axis::Voltage => context.abstol,
+            Axis::Current => context.vntol,
+        };
+        Ok(!target.is_finite()
+            || (target - y).abs() > context.reltol.mul_add(target.abs().max(y.abs()), absolute))
     }
 }
 

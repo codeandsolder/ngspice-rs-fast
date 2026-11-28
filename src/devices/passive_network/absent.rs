@@ -17,6 +17,7 @@ use super::NetworkPlan;
 #[derive(Default, Clone)]
 pub(in crate::devices) struct AbsentStorage {
     pub(in crate::devices) names: BTreeSet<String>,
+    pub(in crate::devices) windings: BTreeSet<String>,
     pub(in crate::devices) terminals: BTreeSet<String>,
     zero_voltage_reads: BTreeSet<String>,
 }
@@ -73,6 +74,9 @@ impl AbsentStorage {
                     format!("duplicate instance name '{}'", instance.name),
                 ));
             }
+            if instance.designator == 'l' {
+                self.windings.insert(instance.name.to_lowercase());
+            }
             self.terminals.extend(
                 instance
                     .nodes
@@ -113,8 +117,9 @@ impl AbsentStorage {
 
         let isolated: BTreeSet<String> = isolated.into_iter().map(str::to_owned).collect();
         let mut zero_voltage_reads = BTreeSet::new();
-        // Rewrite resolved behavioral reads before measurement expansion:
-        // no zero-volt sensor or artificial branch is allowed to be created.
+        // Rewrite only isolated voltage reads. Current policy is resolved by
+        // dynamic expansion, where the parent sampling operator can distinguish
+        // an absent observation from a required physical winding branch.
         let mut result = Vec::new();
         result
             .try_reserve_exact(instances.len() - removed.len())
@@ -128,14 +133,8 @@ impl AbsentStorage {
             let mut instance = instance.clone();
             for parameter in &mut instance.parameters {
                 if let ParameterKind::Behavioural(expression) = &mut parameter.kind {
-                    expression.root.visit_mut(&mut |expr| match &mut expr.kind {
-                        BExprKind::Current(name) if self.contains(name) => {
-                            expr.kind = BExprKind::Number {
-                                value: 0.,
-                                spelling: "0".into(),
-                            };
-                        }
-                        BExprKind::Voltage { positive, negative } => {
+                    expression.root.visit_mut(&mut |expr| {
+                        if let BExprKind::Voltage { positive, negative } = &mut expr.kind {
                             let mut zero = |name: &mut String| {
                                 let canonical = NodeTable::canonical_name(name, nodes.auto_gnd());
                                 if isolated.contains(&canonical) {
@@ -148,7 +147,6 @@ impl AbsentStorage {
                                 zero(negative);
                             }
                         }
-                        _ => {}
                     });
                 }
             }
