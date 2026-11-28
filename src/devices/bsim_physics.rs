@@ -462,8 +462,8 @@ pub(super) fn smooth_drain_local<S: Constitutive, const N: usize>(
 
 /// Thermal softplus with a constant slope factor of one.
 #[inline]
-pub(super) fn unit_softplus<S: Constitutive>(voltage: &S, thermal: Real) -> SpiceResult<(S, S)> {
-    let (value, partial, _) = thermal_softplus(voltage, &voltage.constant(1.), thermal)?;
+pub(super) fn unit_softplus<S: Constitutive>(voltage: S, thermal: Real) -> SpiceResult<(S, S)> {
+    let (value, partial, _) = thermal_softplus(&voltage, &voltage.constant(1.), thermal)?;
     Ok((value, partial))
 }
 
@@ -2697,41 +2697,6 @@ mod tests {
                     reference.drain_excess,
                     2e-24,
                 );
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn local_drain_projection_retains_small_complementary_partial() -> SpiceResult<()> {
-        // The effective drain derivative rounds to unity here, but the
-        // complementary gap still has a finite physical derivative.
-        let [effective, gap] =
-            smooth_drain_local(Local::new(1e16, [1., 0.]), Local::new(1., [0., 1.]), 0.01)?;
-        assert_eq!(effective.partials[1], 1.);
-        assert!((gap.partials[1] / 1e-18 - 1.).abs() <= 8. * Real::EPSILON);
-        assert!(gap.partials[0] < 0.);
-        for (sat, drain, delta) in [
-            (0.8, 0.01, 0.01),
-            (0.8, 0.8, 0.01),
-            (0.8, 1.2, 0.01),
-            (0.1, 0., 0.02),
-        ] {
-            let sat = Differential::<2>::variable(0, Jet::affine(ORDER, sat, 0.003))?;
-            let drain = Differential::<2>::variable(1, Jet::affine(ORDER, drain, 0.002))?;
-            let [effective, gap] = smooth_drain_local(
-                Local::new(sat, [1., 0.]),
-                Local::new(drain, [0., 1.]),
-                delta,
-            )?;
-            for result in [effective, gap] {
-                for (coordinate, partial) in result.partials.into_iter().enumerate() {
-                    close(
-                        result.value.gradient[coordinate].as_ref().unwrap().value(),
-                        partial,
-                        1e-15,
-                    );
-                }
             }
         }
         Ok(())

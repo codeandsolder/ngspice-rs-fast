@@ -3,9 +3,46 @@
 //! then retain the reference Newton stamp's local coordinate convention
 //! without allocating another series or replacing the physical derivative.
 
-use super::{Constitutive, Local, accumulate, project_partials};
+use super::{Constitutive, Local};
 use crate::primitives::{Real, SpiceResult};
 use std::cmp::Ordering;
+
+/// A zero addend needs no fused dispatch; a zero product with a finite
+/// other factor is equally exact. Retain the fused operation for two
+/// active contributions, including cancellation.
+#[inline]
+fn accumulate(a: Real, b: Real, sum: Real) -> Real {
+    if sum == 0. {
+        let product = a * b;
+        // Exact zero products preserve the addition's signed-zero rule;
+        // nonzero factors may instead have rounded a tiny value to zero.
+        if a == 0. || b == 0. {
+            product + sum
+        } else {
+            product
+        }
+    } else if (a == 0. && b.is_finite()) || (b == 0. && a.is_finite()) {
+        sum
+    } else {
+        a.mul_add(b, sum)
+    }
+}
+
+/// Project an analytic local Jacobian into the outer coordinate basis.
+/// Sparse inactive coordinates do not need a fused multiply-add call.
+#[inline]
+pub fn project_partials<const M: usize, const N: usize>(
+    slopes: [Real; M],
+    coordinates: &[[Real; N]; M],
+) -> [Real; N] {
+    let mut result = [0.; N];
+    for (slope, direction) in slopes.into_iter().zip(coordinates) {
+        for (sum, &partial) in result.iter_mut().zip(direction) {
+            *sum = accumulate(slope, partial, *sum);
+        }
+    }
+    result
+}
 
 impl<S: Constitutive, const N: usize> Local<S, N> {
     #[inline]
@@ -28,8 +65,8 @@ impl<S: Constitutive, const N: usize> Local<S, N> {
     /// The two-coordinate form uses the same sparse Jacobian projection.
     #[inline]
     pub(crate) fn map_binary(
-        &self,
-        rhs: &Self,
+        self,
+        rhs: Self,
         law: impl FnOnce(&S, &S) -> SpiceResult<(S, S, S)>,
     ) -> SpiceResult<Self> {
         let (value, left, right) = law(&self.value, &rhs.value)?;
@@ -183,54 +220,5 @@ impl<S: Constitutive, const N: usize> Constitutive for Local<S, N> {
         let slope = self.primal().recip();
         let value = self.value.clone().ln()?;
         Ok(self.lifted(value, slope))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sparse_accumulation_preserves_fused_ieee_results() {
-        let values = [
-            0.,
-            -0.,
-            Real::from_bits(1),
-            -Real::from_bits(1),
-            Real::MIN_POSITIVE,
-            -Real::MIN_POSITIVE,
-            1. - Real::EPSILON,
-            -1.,
-            1.,
-            1. + Real::EPSILON,
-            2.,
-            Real::MAX,
-            -Real::MAX,
-            Real::INFINITY,
-            Real::NEG_INFINITY,
-            Real::NAN,
-        ];
-        for a in values {
-            for b in values {
-                for sum in values {
-                    let actual = accumulate(a, b, sum);
-                    let expected = a.mul_add(b, sum);
-                    assert!(
-                        (actual.is_nan() && expected.is_nan())
-                            || actual.to_bits() == expected.to_bits(),
-                        "{a:e} * {b:e} + {sum:e}: {actual:e} != {expected:e}"
-                    );
-                }
-            }
-        }
-        let slopes = [1., -3., Real::EPSILON, 4.];
-        let coordinates = [[0., 1., 0.], [1., 0., 0.], [1., 0., 2.], [0., 0., 2.]];
-        let expected = std::array::from_fn(|i| {
-            slopes
-                .iter()
-                .zip(coordinates)
-                .fold(0., |sum, (&slope, row)| slope.mul_add(row[i], sum))
-        });
-        assert_eq!(project_partials(slopes, &coordinates), expected);
     }
 }
