@@ -1699,12 +1699,12 @@ reports three verified/five unsupported fixtures at this slice, naming
 subcircuit **flattening/elaboration**, not parsing, as the blocker; #18 later
 removed it (the fixture now verifies and `EXCLUDED` is empty).
 
-## Petgraph topology verification
+## Indexed topology verification
 
-`devices::Circuit::topology()` is exercised by nine additional circuit
+`devices::Circuit::incidence()` is exercised by nine additional circuit
 regressions: ground/unused nodes, separate node/device/row namespaces, port
 order and repeated multiport edges, disconnected structural components,
-zero-port devices, snapshot rebuilding after mutation, duplicate/dangling
+zero-port devices, fresh incidence binding after mutation, duplicate/dangling
 mutations with unchanged numbering on failure, and deterministic deck order.
 Existing device/container regressions remain in place.
 

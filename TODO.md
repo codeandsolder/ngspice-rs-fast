@@ -37,7 +37,7 @@ ported.
 | Model inputs | Top-level first-wins resolver, family/level checks, bounded passive factories and diode input schemas |
 | Passive models | R sheet/C area-perimeter geometry, scalar model L, TC1/TC2/TEMP/TNOM, scale and multiplicity |
 | Distributed lines | Lossless `T` (#84), lossy `O`/LTRA and URC expansion lines, and the `Y`/TXL single lossy line (#170-#173: Padé DC/`.tf`/transient plus `inp2y.c`'s three-pi fallback; AC/SP refused because C reuses the time-domain load): exact DC/AC for T/O/U, device-driven breakpoints and delayed-history transients ([TRANSMISSION_LINES.md](docs/port/TRANSMISSION_LINES.md), [TXL.md](docs/port/TXL.md)) |
-| Topology | Petgraph circuit incidence and matrix-row graphs, simulation branch-row binding |
+| Topology | Borrowed circuit incidence, indexed matrix-row components, simulation branch-row binding |
 | Linear equations | SPARSE 1.3 port (real/complex LU, `spsmp.c`/`niiter.c` driving; [NATIVE_SOLVER.md](docs/port/NATIVE_SOLVER.md)), scalar R/C/L/V/I elaboration and stamps; opt-in library equilibration wrappers with no production caller (#46, [EQUILIBRATION.md](docs/port/EQUILIBRATION.md)) |
 | Numerical follow-up | Native SPARSE 1.3 solver with C's error policy (M10 wave 0.5, [NATIVE_SOLVER.md](docs/port/NATIVE_SOLVER.md)); the #47 rank guard, #68 proof follow-up and the #29 constrained-RLC prototype (gates #69–#72) belonged to the removed faer/diffsol stack and are historical |
 | DC / AC | Linear and bounded nonlinear `.op`, typed/nested source/resistor/temperature/`@inst[param]` `.dc` (#97), bias-linearized `.ac` and `.pz` (#103) |
