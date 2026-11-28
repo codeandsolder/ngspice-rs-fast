@@ -299,3 +299,32 @@ fn native_geometry_sweep_rebuilds_setup() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn initialized_overlap_discharge_matches_physical_time_constant() -> anyhow::Result<()> {
+    // Both the diode initial voltage and its enclosing node hint are
+    // provided. The C reference's diode IC alone does not impose a node
+    // voltage in this isolated UIC deck.
+    let plot = simulate(
+        "r1 a 0 1k\nd1 a 0 dm ic=.1\n.ic v(a)=.1\n\
+         .model dm d(level=3 is=1e-30 wm=100u lm=100u xom=100)\n\
+         .options reltol=1e-9 abstol=1e-16 vntol=1e-13 method=gear\n\
+         .tran .1n 150n 0 .1n uic",
+        &[],
+    )?;
+    let capacitance = 3.9 / (4. * std::f64::consts::PI * 1e-7 * 299_792_458_f64.powi(2));
+    let tau = capacitance / (1e-3 + 1e-12);
+    for row in 0..plot.point_count() {
+        let t = plot.value("time", row).unwrap().re;
+        // The independent C Gear2 witness has max relative integration
+        // error 1.212e-5 against this analytic discharge, with .1 ns cap.
+        close(
+            plot.value("v(a)", row).unwrap().re,
+            0.1 * (-t / tau).exp(),
+            1.3e-5,
+            1e-15,
+        );
+    }
+    assert!(plot.point_count() > 1000);
+    Ok(())
+}

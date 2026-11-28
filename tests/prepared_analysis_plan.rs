@@ -468,3 +468,46 @@ fn hspice_parameter_dc_continuation_inside_independent_sweeps() -> anyhow::Resul
     assert_eq!(count, 4);
     Ok(())
 }
+
+#[test]
+fn hspice_nested_ac_uses_level_three_junction_temperature_and_model_rebind() -> anyhow::Result<()> {
+    let (_dir, bundle, netlist) = produce(
+        "Nested diode AC\n.param isat=1e-14\nv1 a 0 dc .6 ac 1\nd1 a 0 dm area=2\n.model dm D(IS='isat' N=1 CJO=1p)\n.ac LIN 3 1k 3k SWEEP isat LIN 2 1e-14 2e-14 SWEEP TEMP 25 75 50\n.option TNOM=25 RELTOL=1e-10\n.end\n",
+        InputFormat::HspiceDeck,
+    )?;
+    let work = WorkBudget::default();
+    let plan = PreparedAnalysisPlan::bind(
+        netlist,
+        bundle.analysis_plan.as_ref().unwrap(),
+        declarations(&bundle),
+        resolve,
+        &work,
+    )?;
+    // Independent ngspice-47 LEVEL=3 decks at each nominal/actual
+    // temperature and saturation-current pair; 1 kHz branch admittance.
+    let expected = [
+        (-1.079_754_939_368_119_4e-2, -1.954_868_492_789_680_8e-8),
+        (-2.159_509_878_636_238_5e-2, -1.954_868_492_789_680_8e-8),
+        (-2.547_261_813_395_175_2e-1, -2.075_766_155_192_447_6e-8),
+        (-5.094_523_626_780_351e-1, -2.075_766_155_192_447_6e-8),
+    ];
+    let mut count = 0;
+    plan.run(&work, |result| {
+        assert_eq!(result.ordinal, count);
+        let (g, b) = expected[count];
+        let plot = &result.plots[0];
+        assert_eq!(plot.point_count(), 3);
+        for (row, factor) in [1., 2., 3.].into_iter().enumerate() {
+            let actual = plot.value("i(v1)", row).unwrap();
+            assert!(
+                (actual.re - g).abs() <= 1e-9 * g.abs() + 1e-15,
+                "{actual:?} vs {g} at {count}/{row}"
+            );
+            assert!((actual.im - factor * b).abs() <= 1e-9 * (factor * b).abs() + 1e-20);
+        }
+        count += 1;
+        Ok(())
+    })?;
+    assert_eq!(count, expected.len());
+    Ok(())
+}

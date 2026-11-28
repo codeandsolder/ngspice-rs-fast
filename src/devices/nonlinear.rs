@@ -2431,6 +2431,10 @@ mod tests {
             ),
             ("ikf=1m ikr=1n is=1e-12", ""),
             (
+                "level=3 is=1e-14 n=1.1 bv=5.1 ibv=1m cjo=30p xom=100 xoi=200 xm=1u xp=2u",
+                "w=2 l=3 m=2 wm=10u lm=20u wp=20u lp=30u",
+            ),
+            (
                 "isr=1e-11 jtun=1e-12 ikf=1m ikr=1u bv=5.1 jsw=1e-15 ns=1.2",
                 "pj=4",
             ),
