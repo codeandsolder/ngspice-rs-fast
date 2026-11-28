@@ -47,7 +47,7 @@ impl Kernel for CountingConductance {
     }
 }
 
-fn counted_circuit() -> (Circuit, Arc<AtomicUsize>) {
+pub(super) fn counted_circuit() -> (Circuit, Arc<AtomicUsize>) {
     let count = Arc::new(AtomicUsize::new(0));
     let artifact = Artifact::new(
         Descriptor {

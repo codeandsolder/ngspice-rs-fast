@@ -1,0 +1,310 @@
+use std::sync::Arc;
+
+use model_kernel_api::{
+    Artifact, Binding, Capability, EquationKind, Kernel,
+    taylor::{TaylorBuffer, TaylorInput},
+};
+
+use super::{CELSIUS_TO_KELVIN, PreparedDevice};
+use crate::{
+    devices::{Circuit, Limit, ModelContext, TransientTiming, prepared_model::InstanceTemperature},
+    maths::Vector,
+    primitives::{NodeId, Real, SpiceResult},
+};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn close(actual: Real, expected: Real) {
+    assert!(
+        (actual - expected).abs() <= 2e-13_f64.mul_add(actual.abs().max(expected.abs()), 1e-25),
+        "{actual:.17e} != {expected:.17e}",
+    );
+}
+
+fn coefficients(name: &str, sign: Real) -> [Real; 3] {
+    match name {
+        "anode" => [0.35, 0.02, -0.003],
+        "anode_prime" => [0.31, 0.017, 0.002],
+        "cathode" | "source" => [0., 0., 0.],
+        "drain" => [2. * sign, 0.02 * sign, 0.001],
+        "gate" => [5.1 * sign, 0.03 * sign, -0.002],
+        "drain_prime" => [1.9 * sign, 0.017 * sign, 0.002],
+        "gate_prime" => [5. * sign, 0.025 * sign, -0.001],
+        "source_prime" => [0.1 * sign, 0.003, -0.002],
+        "body_prime" => [0.02 * sign, 0.007, 0.001],
+        "junction" => [340., 0.7, -0.1],
+        "case" => [320., 0.3, 0.05],
+        "recovery" => [1e-8, 2e-10, -1e-11],
+        _ => panic!("unexpected physical coordinate {name}"),
+    }
+}
+
+fn verify<K: Kernel>(
+    artifact: &Arc<Artifact<K>>,
+    edited_parameter: &str,
+    sign: Real,
+) -> TestResult {
+    let descriptor = artifact.descriptor();
+    let width = descriptor.equations.len();
+    let nominal: Vec<_> = descriptor.parameters.iter().map(|p| p.default).collect();
+    let changed_slot = descriptor
+        .parameters
+        .iter()
+        .position(|p| p.name == edited_parameter)
+        .unwrap();
+    let mut changed_values = nominal.clone();
+    changed_values[changed_slot] *= 1.7;
+    let mut circuit = Circuit::new();
+    let mut bindings = Vec::new();
+    for lane in 0..3 {
+        let mut terminals = Vec::new();
+        for equation in &descriptor.equations {
+            if equation.binding == Binding::Terminal {
+                let node = if matches!(equation.name.as_str(), "cathode" | "source") {
+                    NodeId::GROUND
+                } else if lane == 2 && equation.name == "gate" {
+                    // Short two external pins: their local derivatives and
+                    // residuals must accumulate at a shared global coordinate.
+                    terminals[0]
+                } else {
+                    circuit.add_node(&format!("n{lane}_{}", equation.name))?
+                };
+                terminals.push(node);
+            }
+        }
+        let name = format!("x{lane}");
+        PreparedDevice::bind(
+            &mut circuit,
+            artifact,
+            &name,
+            &terminals,
+            &nominal,
+            InstanceTemperature::circuit(27.),
+        )?;
+        let nodes = circuit.device(&name).unwrap().terminals().to_vec();
+        bindings.push(nodes);
+    }
+    circuit.finalize()?;
+    let n = circuit.unknown_count();
+    let rows: Vec<Vec<Option<usize>>> = bindings
+        .iter()
+        .map(|nodes| {
+            nodes
+                .iter()
+                .map(|&node| circuit.unknowns().node_row(node))
+                .collect()
+        })
+        .collect();
+    let history_ranges: Vec<_> = (0..3)
+        .map(|lane| circuit.state_rows(lane).unwrap())
+        .collect();
+    let nominal_context = ModelContext::default();
+    let changed = nominal_context.with_instance_override(
+        circuit
+            .bind_instance_target("x1", edited_parameter)?
+            .at(changed_values[changed_slot])?,
+    )?;
+    let run = circuit.prepare_run();
+    for (model, override_lane) in [
+        (&nominal_context, false),
+        (&changed, true),
+        (&nominal_context, false),
+    ] {
+        let dae = run.prepare_physical_dae(model, TransientTiming::new(1e-6, 1e-3)?)?;
+        for order in [1, 4, 64, 1] {
+            let mut state = vec![Vector::zeros(n); order + 1];
+            for lane_rows in &rows {
+                for (i, eq) in descriptor.equations.iter().enumerate() {
+                    if let Some(row) = lane_rows[i] {
+                        let mut values = coefficients(&eq.name, sign);
+                        if eq.kind == EquationKind::Thermal {
+                            values[0] -= 27. + CELSIUS_TO_KELVIN;
+                        }
+                        for (vector, value) in state.iter_mut().zip(values) {
+                            vector.set(row, value)?;
+                        }
+                    }
+                }
+            }
+            for side in [Limit::Right, Limit::Left] {
+                let actual = dae.evaluate_taylor_with_guards(&state, 0., 1e-6, side)?;
+                let mut expected_f = vec![vec![0.; n]; order + 1];
+                let mut expected_q = expected_f.clone();
+                let mut expected_g = vec![vec![vec![0.; n]; n]; order + 1];
+                let mut expected_c = expected_g.clone();
+                for (lane, lane_rows) in rows.iter().enumerate() {
+                    let values = if override_lane && lane == 1 {
+                        &changed_values
+                    } else {
+                        &nominal
+                    };
+                    let instance = artifact.prepare(values, 300.15)?;
+                    let mut input = vec![0.; width * (order + 1)];
+                    let orientation = |degree: usize| {
+                        if side == Limit::Left && degree % 2 == 1 {
+                            -1.
+                        } else {
+                            1.
+                        }
+                    };
+                    for (degree, vector) in state.iter().enumerate() {
+                        for (i, eq) in descriptor.equations.iter().enumerate() {
+                            input[degree * width + i] = lane_rows[i]
+                                .map_or(0., |r| vector.as_slice()[r])
+                                * orientation(degree);
+                            if degree == 0 && eq.kind == EquationKind::Thermal {
+                                input[i] += 27. + CELSIUS_TO_KELVIN;
+                            }
+                        }
+                    }
+                    let mut buffer = TaylorBuffer::new(width, order)?;
+                    artifact.evaluate_taylor(
+                        &instance,
+                        TaylorInput {
+                            order,
+                            coefficients: &input,
+                        },
+                        &mut buffer.point(),
+                    )?;
+                    let point = buffer.point();
+                    let range = &history_ranges[lane];
+                    for (i, &row) in lane_rows.iter().enumerate() {
+                        let slot = range.start + 2 * i;
+                        if descriptor.charge == Capability::Computed {
+                            let local = actual.storage.get(&slot).unwrap();
+                            assert_eq!(local.values.len(), order + 1);
+                            for degree in 0..=order {
+                                close(
+                                    local.values[degree],
+                                    point.charge[degree * width + i] * orientation(degree),
+                                );
+                                for column in 0..n {
+                                    let expected = lane_rows
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, r)| **r == Some(column))
+                                        .map(|(j, _)| {
+                                            point.capacitance[(degree * width + i) * width + j]
+                                        })
+                                        .sum::<Real>()
+                                        * orientation(degree);
+                                    let value = local
+                                        .gradients
+                                        .iter()
+                                        .find(|(col, _)| *col == column)
+                                        .map_or(0., |(_, values)| values[degree]);
+                                    close(value, expected);
+                                }
+                            }
+                        }
+                        if let Some(row) = row {
+                            for degree in 0..=order {
+                                let o = orientation(degree);
+                                expected_f[degree][row] += point.current[degree * width + i] * o;
+                                expected_q[degree][row] += point.charge[degree * width + i] * o;
+                                for (j, &column) in lane_rows.iter().enumerate() {
+                                    if let Some(column) = column {
+                                        let k = (degree * width + i) * width + j;
+                                        expected_g[degree][row][column] += point.conductance[k] * o;
+                                        expected_c[degree][row][column] += point.capacitance[k] * o;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if descriptor.trial != model_kernel_api::trial::TrialCapabilities::ENGINE {
+                        let offset = range.start + 2 * width;
+                        for (i, &value) in input[..width].iter().enumerate() {
+                            assert!(actual.candidate_states.contains(&(offset + i, value)));
+                        }
+                        assert!(actual.candidate_states.contains(&(offset + width, 1.)));
+                    }
+                }
+                for degree in 0..=order {
+                    for row in 0..n {
+                        close(
+                            actual.residual[degree].as_slice()[row],
+                            expected_f[degree][row],
+                        );
+                        close(
+                            actual.charge[degree].as_slice()[row],
+                            expected_q[degree][row],
+                        );
+                        for column in 0..n {
+                            close(
+                                actual.conductance[degree].get(row, column),
+                                expected_g[degree][row][column],
+                            );
+                            close(
+                                actual.capacitance[degree].get(row, column),
+                                expected_c[degree][row][column],
+                            );
+                        }
+                    }
+                }
+                assert_eq!(actual.storage.len(), 3 * width);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn diode_prepared_taylor_uses_exact_candidate_and_independent_storage() -> TestResult {
+    use model_kernel_diode::{Instance, artifact::artifact, compile_simetrix};
+    let model = compile_simetrix([("is", 1e-12), ("rs", 2.), ("cjo", 1e-9), ("tt", 2e-8)])?;
+    let artifact = artifact(model, Instance::default(), [0x81; 16])?;
+    verify(&artifact, "area", 1.)
+}
+
+#[test]
+fn vdmos_prepared_taylor_preserves_aliased_electrothermal_recovery_and_candidate_history()
+-> TestResult {
+    use model_kernel_vdmos::{Polarity, artifact::artifact, compile_ngspice};
+    for polarity in [Polarity::N, Polarity::P] {
+        let sign = polarity.sign();
+        for thermal in [false, true] {
+            let model = compile_ngspice(
+                polarity,
+                [
+                    ("vto", 3. * sign),
+                    ("kp", 2.),
+                    ("rd", 0.04),
+                    ("rs", 0.02),
+                    ("rg", 2.),
+                    ("rb", 0.015),
+                    ("tt", 80e-9),
+                    ("vp", 0.2),
+                    ("cgs", 1e-9),
+                    ("cgdmin", 2e-11),
+                    ("cgdmax", 8e-10),
+                    ("cjo", 1e-10),
+                    ("rthjc", 1.),
+                    ("rthca", 3.),
+                    ("cthj", 1e-3),
+                ],
+            )?;
+            let artifact = artifact(Arc::new(model), thermal, [0x82; 16])?;
+            verify(&artifact, "multiplier", sign)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unsupported_prepared_taylor_is_not_replaced_by_scalar_evaluation() -> SpiceResult<()> {
+    // A BSIM3 or polynomial artifact can support ordinary loads without
+    // advertising physical germs. The caller must receive the explicit error.
+    use crate::devices::prepared_model::ownership_tests::counted_circuit;
+    let (circuit, _) = counted_circuit();
+    let run = circuit.prepare_run();
+    let dae =
+        run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(1e-6, 1e-3)?)?;
+    let state = vec![Vector::zeros(circuit.unknown_count()); 2];
+    let result = dae.evaluate_taylor(&state, 0., 1e-6, Limit::Right);
+    assert!(matches!(
+        result,
+        Err(crate::primitives::SpiceError::Unsupported { .. })
+    ));
+    Ok(())
+}
