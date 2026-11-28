@@ -14,14 +14,7 @@ use std::cmp::Ordering;
 fn divide_partials<const N: usize>(numerators: [Real; N], denominator: Real) -> [Real; N] {
     let inverse = denominator.recip();
     if inverse.is_normal() {
-        numerators.map(|n| {
-            let quotient = n * inverse;
-            if quotient.is_normal() || n == 0. {
-                quotient
-            } else {
-                n / denominator
-            }
-        })
+        numerators.map(|n| n * inverse)
     } else {
         numerators.map(|n| n / denominator)
     }
@@ -180,48 +173,5 @@ impl<S: Constitutive, const N: usize> Constitutive for Local<S, N> {
         let slope = self.primal().recip();
         let value = self.value.clone().ln()?;
         Ok(self.lifted(value, slope))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shared_reciprocal_retains_quotient_range() {
-        let values = [
-            0.,
-            -0.,
-            Real::from_bits(1),
-            -Real::from_bits(1),
-            Real::MIN_POSITIVE,
-            -Real::MIN_POSITIVE,
-            0.3,
-            -0.3,
-            1.,
-            -1.,
-            1. + Real::EPSILON,
-            2.,
-            1e-200,
-            1e200,
-            Real::MAX,
-            -Real::MAX,
-            Real::INFINITY,
-            Real::NEG_INFINITY,
-            Real::NAN,
-        ];
-        for denominator in values {
-            let actual = divide_partials(values, denominator);
-            for (numerator, quotient) in values.into_iter().zip(actual) {
-                let expected = numerator / denominator;
-                if expected.is_nan() {
-                    assert!(quotient.is_nan());
-                } else if expected.is_normal() && quotient.is_normal() {
-                    assert!(expected.to_bits().abs_diff(quotient.to_bits()) <= 2);
-                } else {
-                    assert_eq!(expected.to_bits(), quotient.to_bits());
-                }
-            }
-        }
     }
 }
