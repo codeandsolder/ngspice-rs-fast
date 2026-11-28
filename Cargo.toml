@@ -108,6 +108,8 @@ petgraph = "0.8.3"
 [dependencies]
 winnow.workspace = true
 petgraph.workspace = true
+model-compact-intrinsic = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "a6ee1cc2dedd14d044410d060490e5d39e44820b" }
+model-kernel-bsim = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "a6ee1cc2dedd14d044410d060490e5d39e44820b" }
 model-kernel-api = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "a6ee1cc2dedd14d044410d060490e5d39e44820b" }
 model-analysis-plan = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "a6ee1cc2dedd14d044410d060490e5d39e44820b" }
 model-normalize-ngspice = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "a6ee1cc2dedd14d044410d060490e5d39e44820b" }

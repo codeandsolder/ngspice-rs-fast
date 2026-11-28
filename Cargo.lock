@@ -189,6 +189,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-compact-intrinsic"
+version = "0.1.0"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=a6ee1cc2dedd14d044410d060490e5d39e44820b#a6ee1cc2dedd14d044410d060490e5d39e44820b"
+
+[[package]]
 name = "model-import-ltspice"
 version = "0.1.0"
 source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=a6ee1cc2dedd14d044410d060490e5d39e44820b#a6ee1cc2dedd14d044410d060490e5d39e44820b"
@@ -201,6 +206,15 @@ dependencies = [
 name = "model-kernel-api"
 version = "0.1.0"
 source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=a6ee1cc2dedd14d044410d060490e5d39e44820b#a6ee1cc2dedd14d044410d060490e5d39e44820b"
+
+[[package]]
+name = "model-kernel-bsim"
+version = "0.1.0"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=a6ee1cc2dedd14d044410d060490e5d39e44820b#a6ee1cc2dedd14d044410d060490e5d39e44820b"
+dependencies = [
+ "model-compact-intrinsic",
+ "model-kernel-api",
+]
 
 [[package]]
 name = "model-kernel-diode"
@@ -292,7 +306,9 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "model-analysis-plan",
+ "model-compact-intrinsic",
  "model-kernel-api",
+ "model-kernel-bsim",
  "model-kernel-diode",
  "model-kernel-vdmos",
  "model-normalize-ngspice",
