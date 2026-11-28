@@ -14,4 +14,12 @@ model defaults, explicit instance overrides and invalid domains.
 The AC table measures current at the external voltage source, not a
 vendor internal diode current observation (which can use a different
 scale). The solver tests run the same source decks through the accepted
-LTspice source preprocessor and typed analysis plan.
+LTspice source preprocessor and explicit analysis requests.
+
+DC/AC source-analysis tests use the typed source-plan binder. Electrical
+witnesses with vendor-only output selection, noise operands or integration
+policy execute explicit native analysis requests on the unchanged prepared
+circuit. The transient witness selects Gear and an accepted-point schedule
+with the original 2 ms integration ceiling. This tests constitutive laws,
+not execution of the vendor's output-control language. The original source
+and numeric measurement files remain unchanged.

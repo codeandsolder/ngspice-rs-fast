@@ -163,6 +163,7 @@ pub(super) fn instantiate_fn(
         designator: 'd',
         parameters: FN_PARAMETERS,
         gmin_slot: None,
+        default_nominal_temperature: None,
         model_ambient: AmbientTemperature::Circuit,
         relative_temperature_slot: None,
         start: None,
@@ -263,6 +264,7 @@ pub(super) fn instantiate_semiconductor(
             JUNCTION_PARAMETERS
         },
         gmin_slot: Some(4),
+        default_nominal_temperature: None,
         model_ambient: AmbientTemperature::Circuit,
         relative_temperature_slot: None,
         start: None,
