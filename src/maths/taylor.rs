@@ -7,7 +7,6 @@
 mod arithmetic;
 pub mod differential;
 mod local;
-pub(crate) use local::project_partials;
 
 use crate::primitives::{Real, SpiceError, SpiceResult};
 use differential::Differential;

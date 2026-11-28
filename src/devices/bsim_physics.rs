@@ -3,7 +3,7 @@
 //! continuations select by the entire one-sided germ.
 use std::cmp::Ordering;
 
-use crate::maths::taylor::{Constitutive, Local, project_partials};
+use crate::maths::taylor::Constitutive;
 use crate::primitives::{Real, SpiceResult};
 
 const EXP_LIMIT: Real = 34.;
@@ -384,7 +384,6 @@ pub(super) struct DrainSmoothing<S> {
     pub(super) saturation_excess: S,
     pub(super) saturation_partial: S,
     pub(super) drain_partial: S,
-    root_primal: Real,
 }
 
 #[inline]
@@ -425,46 +424,12 @@ pub(super) fn smooth_drain<S: Constitutive>(
     )?;
     let saturation_excess = positive_half_sum(x, root.clone(), saturation.scale(delta))?;
     Ok(DrainSmoothing {
-        root_primal: root.primal(),
         effective,
         saturation_partial: drain_excess.clone().divide(&root)?,
         drain_partial: saturation_excess.clone().divide(&root)?,
         drain_excess,
         saturation_excess,
     })
-}
-
-/// Local reference derivatives of the effective drain voltage and its
-/// complementary drain gap. The latter uses the stable complementary
-/// partial rather than subtracting a nearly unit drain derivative.
-#[inline]
-pub(super) fn smooth_drain_local<S: Constitutive, const N: usize>(
-    saturation: Local<S, N>,
-    drain: Local<S, N>,
-    delta: Real,
-) -> SpiceResult<[Local<S, N>; 2]> {
-    let coordinates = [saturation.partials, drain.partials];
-    let law = smooth_drain(saturation.value, drain.value, delta)?;
-    let sat_partial = law.saturation_partial.primal();
-    let drain_partial = law.drain_partial.primal();
-    let gap_drain_partial = (law.drain_excess.primal() + delta) / law.root_primal;
-    Ok([
-        Local::new(
-            law.effective,
-            project_partials([sat_partial, drain_partial], &coordinates),
-        ),
-        Local::new(
-            law.drain_excess,
-            project_partials([-sat_partial, gap_drain_partial], &coordinates),
-        ),
-    ])
-}
-
-/// Thermal softplus with a constant slope factor of one.
-#[inline]
-pub(super) fn unit_softplus<S: Constitutive>(voltage: S, thermal: Real) -> SpiceResult<(S, S)> {
-    let (value, partial, _) = thermal_softplus(&voltage, &voltage.constant(1.), thermal)?;
-    Ok((value, partial))
 }
 
 /// Smooth lower body-bias limit and its exact differential. The conjugate
@@ -1335,12 +1300,15 @@ impl<S: Constitutive, const N: usize> LocalPart<S, N> {
 
 impl<S: Constitutive, const N: usize> LocalPart<S, N> {
     /// Project the independent constitutive partials onto terminal biases.
-    #[inline]
     pub(super) fn project<const M: usize>(&self, coordinates: &[[Real; M]; N]) -> [Real; M] {
-        project_partials(
-            self.partials.each_ref().map(Constitutive::primal),
-            coordinates,
-        )
+        std::array::from_fn(|column| {
+            self.partials
+                .iter()
+                .zip(coordinates)
+                .fold(0., |sum, (partial, direction)| {
+                    partial.primal().mul_add(direction[column], sum)
+                })
+        })
     }
 }
 
