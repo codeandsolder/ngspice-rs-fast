@@ -512,3 +512,61 @@ fn derivative_array_diode_observation_respects_ground_and_series_nodes() {
         }
     }
 }
+
+#[test]
+fn constitutive_crossings_localize_reverse_and_depletion_regions_in_both_directions() {
+    // Separate the differentiated input from the triangular junction
+    // drive: the latter changes its slope at the known source event.
+    // The four constitutive events are interior to the two affine spans.
+    let thermal = 2. * K_OVER_Q * 300.15;
+    let rate = 850_000.;
+    let cap = 20e-12;
+    let forward = 0.4;
+    let reverse = -3. * thermal;
+    let expected_times = [
+        (reverse + 0.25) / rate,
+        (forward + 0.25) / rate,
+        1e-6 + (0.6 - forward) / rate,
+        1e-6 + (0.6 - reverse) / rate,
+    ];
+    for method in ["gear", "trap"] {
+        let plot = simulate_observed(
+            &format!(
+                "v1 in 0 PWL(0 -0.25 1u 0.6 2u -0.25)\nd1 in 0 dm\n.model dm d(is=1e-12 n=2 cjo=20p vj=.8 m=.5 fc=.5)\nvaux aux 0 PWL(0 0 3u 3)\nb1 first 0 v=1u*ddt(v(aux))\nb2 out 0 v=1u*ddt(v(first))\nr1 out 0 1k\n.options method={method} reltol=1e-8 vntol=1n\n.tran 50n 1.99u 0 50n uic"
+            ),
+            &["@d1[i]".into(), "@d1[p]".into()],
+        );
+        let mut seen = [false; 4];
+        for index in 0..plot.point_count() {
+            let at = |name| real(&plot, name, index);
+            let time = at("time");
+            let voltage = at("v(in)");
+            for (hit, expected) in seen.iter_mut().zip(expected_times) {
+                *hit |= (time - expected).abs() < 1e-13;
+            }
+            assert!((at("@d1[i]") + at("i(v1)")).abs() < 1e-12);
+            assert!((at("@d1[p]") - voltage * at("@d1[i]")).abs() < 1e-14);
+            if (time - 1e-6).abs() < 1e-15 {
+                continue;
+            }
+            let slope = if time < 1e-6 { rate } else { -rate };
+            let current = if voltage < reverse {
+                -1e-12 * (1. + (3. * thermal / (std::f64::consts::E * voltage)).powi(3))
+            } else {
+                1e-12 * (voltage / thermal).exp_m1()
+            };
+            let capacitance = if voltage < forward {
+                cap / (1. - voltage / 0.8).sqrt()
+            } else {
+                cap * (0.625_f64.mul_add(voltage - forward, 0.5)) / 0.5_f64.powf(1.5)
+            };
+            let predicted = GMIN.mul_add(voltage, slope.mul_add(capacitance, current));
+            assert!(
+                (at("@d1[i]") - predicted).abs() < 1e-11,
+                "{method}: t={time:e} v={voltage:e} expected {predicted:e}, got {:e}",
+                at("@d1[i]")
+            );
+        }
+        assert!(seen.into_iter().all(|hit| hit), "{method}: {seen:?}");
+    }
+}
