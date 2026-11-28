@@ -42,7 +42,7 @@ therefore the central risk of this port — see
 | C | Lines | Rust module | Status |
 | --- | --- | --- | --- |
 | `src/maths/dense/` | 1,742 | `maths::dense` | row-major storage; owned pivoted LU through the SPARSE 1.3 port (`maths::sparse13`) |
-| `src/maths/sparse/` (SPARSE 1.3, MIT) | 10,465 | `maths::sparse` | triplet storage, petgraph row-coupling projection and bound element patterns; LU through `maths::sparse13` (row below) |
+| `src/maths/sparse/` (SPARSE 1.3, MIT) | 10,465 | `maths::sparse` | triplet storage, indexed row-coupling projection and bound element patterns; LU through `maths::sparse13` (row below) |
 | `src/maths/dense/`, `src/maths/sparse/` scaling (behavioral reference) | — | `maths::equilibration` | bounded opt-in dense/sparse/complex wrappers (#46); independent power-of-two policy, original-unit residuals, unchanged defaults ([EQUILIBRATION.md](EQUILIBRATION.md)) |
 | `src/maths/sparse/` diagnostics (behavioral reference) | — | `maths::linear`, `complex` | the faer-era #47 rank/residual guards are superseded by C's error policy (M10 0.5a, [SPARSE_RANK_DIAGNOSTICS.md](SPARSE_RANK_DIAGNOSTICS.md)) |
 | `src/maths/KLU/` (LGPLv2) | 18,353 | behavioral reference only | **not translated or linked**; the SPARSE 1.3 port supplies real/complex LU, see licensing below |
@@ -117,7 +117,7 @@ not absorb LGPL code:
 - **KLU** is a behavioral reference only: no LGPL algorithms are copied or
   linked. Production real/complex LU is the SPARSE 1.3 port below; no external
   solver crate, native solver or FFI is required (faer and diffsol were removed
-  in M10 wave 0.5). The only dependencies are winnow and petgraph.
+  in M10 wave 0.5).
 - **SPARSE 1.3** is MIT licensed, so translation is permitted with attribution,
   but it should still be reviewed before code is copied rather than reimplemented.
 - **SPARSE 1.3 is translated** on the native-solver line (`maths::sparse13`).

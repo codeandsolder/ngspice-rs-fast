@@ -49,7 +49,7 @@
 //! evaluated through lazily memoized actual arguments in the caller's
 //! environment. The body's free names resolve at the call site, as C's
 //! textual expansion (`inpcom.c` `inp_expand_macro_in_str()`) implies.
-//! Recursion is rejected with the cycle (iterative petgraph SCC) instead of C's
+//! Recursion is rejected with the cycle (iterative SCC) instead of C's
 //! unbounded expansion. [`ParamScope::for_netlist`] is the entry point for
 //! evaluating anything against a deck's top-level parameters and functions.
 
@@ -66,11 +66,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use super::dependencies::Dependencies;
 use crate::primitives::ascii::folded;
 use crate::primitives::{Real, SourceLoc, SpiceError, SpiceResult};
-use petgraph::Direction;
-use petgraph::algo::{kosaraju_scc, toposort};
-use petgraph::graph::{DiGraph, NodeIndex};
 
 use crate::netlist::ast::{FuncCard, Netlist, ParamCard};
 use crate::netlist::expr::{
@@ -489,23 +487,24 @@ fn collect_definitions<'a>(
 /// Dense, deck-ordered graph of live definitions. Edges point from a
 /// definition to its dependencies; callers add edges in source deck order.
 struct DependencyGraph {
-    graph: DiGraph<usize, ()>,
-    node_of: Vec<Option<NodeIndex>>,
+    entries: Vec<usize>,
+    node_of: Vec<Option<usize>>,
+    edges: Vec<(usize, usize)>,
     // Each source is visited once, so one dense stamp per target suppresses
     // duplicate references without hashing or scanning its adjacency list.
-    last_source: Vec<Option<NodeIndex>>,
+    last_source: Vec<Option<usize>>,
 }
 
 impl DependencyGraph {
     fn new(definitions: usize, live: &[usize]) -> Self {
-        let mut graph = DiGraph::new();
         let mut node_of = vec![None; definitions];
-        for &i in live {
-            node_of[i] = Some(graph.add_node(i));
+        for (node, &entry) in live.iter().enumerate() {
+            node_of[entry] = Some(node);
         }
         Self {
-            graph,
+            entries: live.to_vec(),
             node_of,
+            edges: Vec::new(),
             last_source: vec![None; live.len()],
         }
     }
@@ -514,66 +513,50 @@ impl DependencyGraph {
     /// moving to the next source.
     fn add_dependency(&mut self, source: usize, target: usize) {
         if let (Some(a), Some(b)) = (self.node_of[source], self.node_of[target])
-            && self.last_source[b.index()] != Some(a)
+            && self.last_source[b] != Some(a)
         {
-            self.last_source[b.index()] = Some(a);
-            self.graph.add_edge(a, b, ());
+            self.last_source[b] = Some(a);
+            self.edges.push((a, b));
         }
     }
 
-    /// Walk the earliest unseen dependent at each step for an undefined name.
-    fn dependent_chain(&self, entry: usize) -> Vec<usize> {
-        let Some(mut at) = self.node_of[entry] else {
-            return Vec::new();
-        };
-        let mut seen = vec![false; self.graph.node_count()];
-        seen[at.index()] = true;
-        let mut chain = Vec::new();
-        while let Some(next) = self
-            .graph
-            .neighbors_directed(at, Direction::Incoming)
-            .filter(|n| !seen[n.index()])
-            .min_by_key(|&n| self.graph[n])
-        {
-            seen[next.index()] = true;
-            chain.push(self.graph[next]);
-            at = next;
+    fn finish(self) -> ResolvedDependencies {
+        ResolvedDependencies {
+            graph: Dependencies::new(self.entries.len(), self.edges),
+            entries: self.entries,
+            node_of: self.node_of,
         }
-        chain
+    }
+}
+
+struct ResolvedDependencies {
+    graph: Dependencies,
+    entries: Vec<usize>,
+    node_of: Vec<Option<usize>>,
+}
+
+impl ResolvedDependencies {
+    fn dependent_chain(&self, entry: usize) -> Vec<usize> {
+        self.node_of[entry].map_or_else(Vec::new, |node| {
+            self.graph
+                .dependent_chain(node)
+                .into_iter()
+                .map(|n| self.entries[n])
+                .collect()
+        })
     }
 
     fn cycle(&self) -> Option<Vec<usize>> {
-        // Kosaraju uses iterative DFS, including for very long chains.
-        let (component, start) = kosaraju_scc(&self.graph)
-            .into_iter()
-            .filter_map(|component| {
-                let start = *component.iter().min_by_key(|&&n| self.graph[n])?;
-                (component.len() > 1 || self.graph.contains_edge(start, start))
-                    .then_some((component, start))
-            })
-            .min_by_key(|(_, start)| self.graph[*start])?;
-        let mut member = vec![false; self.graph.node_count()];
-        for n in component {
-            member[n.index()] = true;
-        }
-        shortest_cycle(&self.graph, &member, start)
-            .map(|path| path.into_iter().map(|n| self.graph[n]).collect())
+        self.graph
+            .all_cycle()
+            .map(|path| path.into_iter().map(|n| self.entries[n]).collect())
     }
 
     fn evaluation_order(&self) -> Result<Vec<usize>, usize> {
-        let order = toposort(&self.graph, None).map_err(|cycle| self.graph[cycle.node_id()])?;
-        let mut level = vec![0; self.graph.node_count()];
-        for &n in order.iter().rev() {
-            level[n.index()] = self
-                .graph
-                .neighbors(n)
-                .map(|m| level[m.index()] + 1)
-                .max()
-                .unwrap_or(0);
-        }
-        let mut order = order;
-        order.sort_unstable_by_key(|&n| (level[n.index()], self.graph[n]));
-        Ok(order.into_iter().map(|n| self.graph[n]).collect())
+        self.graph
+            .evaluation_order()
+            .map(|order| order.into_iter().map(|n| self.entries[n]).collect())
+            .map_err(|node| self.entries[node])
     }
 }
 
@@ -591,7 +574,7 @@ impl ScopeDefinitions<'_> {
         scope_functions: Option<&FunctionScope>,
         budget: &mut EvalBudget,
         mut reference: impl FnMut(usize, DependencyReference<'_>),
-    ) -> SpiceResult<DependencyGraph> {
+    ) -> SpiceResult<ResolvedDependencies> {
         let Self {
             entries,
             active,
@@ -636,6 +619,7 @@ impl ScopeDefinitions<'_> {
                 .into_error()
             })?;
         }
+        let graph = graph.finish();
         if let Some((i, name, loc)) = undefined {
             let mut message = format!(
                 "undefined parameter '{name}' (in the definition of '{}' at {})",
@@ -670,7 +654,12 @@ impl ScopeDefinitions<'_> {
             })
             .collect();
         let graph = self.dependency_graph(&live, parent, functions, budget, reference)?;
-        // Report the cycle containing the earliest definition.
+        // Acyclic graphs need only the dependency schedule; use SCCs for
+        // deterministic diagnostics on a cycle.
+        let blocked = match graph.evaluation_order() {
+            Ok(order) => return Ok(order),
+            Err(entry) => entry,
+        };
         if let Some(path) = graph.cycle() {
             let start = path[0];
             let chain: Vec<String> = path
@@ -682,13 +671,10 @@ impl ScopeDefinitions<'_> {
                 format!("circular parameter definition: {}", chain.join(" -> ")),
             ));
         }
-        // Evaluate by (dependency level, deck order) like inp_sort_params.
-        graph.evaluation_order().map_err(|entry| {
-            SpiceError::parse(
-                entries[entry].location.clone(),
-                "circular parameter definition",
-            )
-        })
+        Err(SpiceError::parse(
+            entries[blocked].location.clone(),
+            "circular parameter definition",
+        ))
     }
 }
 
@@ -1213,7 +1199,7 @@ impl FunctionScope {
                 }
             }
         }
-        let Some(path) = graph.cycle() else {
+        let Some(path) = graph.finish().cycle() else {
             return Ok(());
         };
         let start = path[0];
@@ -1522,40 +1508,6 @@ fn call_name(kind: &ExprKind) -> &str {
         ExprKind::UserCall { name, .. } => name,
         _ => "",
     }
-}
-
-/// Shortest cycle through the earliest member of a cyclic SCC, breaking
-/// equal-length ties by deck order.
-fn shortest_cycle(
-    graph: &DiGraph<usize, ()>,
-    member: &[bool],
-    start: NodeIndex,
-) -> Option<Vec<NodeIndex>> {
-    let mut parent = vec![None; graph.node_count()];
-    parent[start.index()] = Some(start);
-    let mut queue = std::collections::VecDeque::from([start]);
-    while let Some(n) = queue.pop_front() {
-        let mut next: Vec<NodeIndex> = graph.neighbors(n).filter(|m| member[m.index()]).collect();
-        next.sort_unstable_by_key(|&m| graph[m]);
-        for m in next {
-            if m == start {
-                let mut chain = vec![n];
-                let mut at = n;
-                while at != start {
-                    at = parent[at.index()]?;
-                    chain.push(at);
-                }
-                chain.reverse();
-                chain.push(start);
-                return Some(chain);
-            }
-            if parent[m.index()].is_none() {
-                parent[m.index()] = Some(n);
-                queue.push_back(m);
-            }
-        }
-    }
-    None
 }
 
 /// Depth units a `.func` call adds before its body, against

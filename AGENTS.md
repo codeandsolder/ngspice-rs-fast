@@ -77,7 +77,7 @@ numeric backend adapters or make lower-level modules depend on analysis/CLI code
   No separate stable or MSRV contract is maintained.
 - `unsafe_code` is forbidden. Do not add FFI, external native solver build
   requirements or solver crates casually: the linear algebra is a Rust port of
-  ngspice's SPARSE 1.3 and the only dependencies are winnow and petgraph.
+  ngspice's SPARSE 1.3; topology uses native indexed domain structures.
 - Use workspace dependencies and preserve `Cargo.lock`. Explain dependency or
   feature changes, including their compiler and licensing consequences.
 - Preserve `COPYING`, `AUTHORS` and `NOTICE`. Do not copy LGPL KLU algorithms
@@ -118,7 +118,9 @@ numeric backend adapters or make lower-level modules depend on analysis/CLI code
 - Allocate node rows before branch-current rows and preserve per-device branch
   ranges. Source/inductor current is positive from the first terminal to the
   second; document and test signs and plot names.
-- Prefer petgraph storage and algorithms over custom traversal implementations.
+- Use shared indexed declaration dependencies and dense component binding.
+  Derive circuit incidence directly from ordered terminal bindings, and matrix
+  coupling from assembled sparse values; do not introduce a generic graph facade.
   Circuit incidence and matrix-row coupling have different meanings. Generic
   connectedness is neither a conductive DC-path test nor proof of nonsingularity;
   disconnected blocks may be individually nonsingular.

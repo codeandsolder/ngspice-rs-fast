@@ -14,8 +14,8 @@
 # dependency order. Keep that layering intact in the source layout even though
 # the compiler can no longer enforce it.
 #
-# M0/M1a started dependency-free. Semantic parsing uses winnow and topology uses
-# petgraph; the linear algebra is a Rust port of ngspice's SPARSE 1.3, with no
+# M0/M1a started dependency-free. Semantic parsing uses winnow; indexed
+# topology is native, and linear algebra is a Rust port of SPARSE 1.3, with no
 # external solver crate. Cargo.lock pins the graph. Offline builds require
 # cached dependencies.
 
@@ -96,18 +96,8 @@ winnow = { version = "1.0.4", default-features = false, features = ["std", "pars
 # transient integrator is the companion trap/Gear driver and pole-zero uses the
 # ported ngspice root search. Nothing is translated from the LGPL KLU.
 
-# Prefer `petgraph` for graph representations/traversals instead of custom
-# adjacency lists, DFS, SCC or topological-sort implementations. `src/maths`
-# exposes matrix-row coupling graphs; `src/devices` exposes circuit incidence
-# graphs. These are different domains: MNA row 0 is not ground, structural
-# circuit connectivity need not be a DC path, and graph connectivity alone
-# does not establish solvability. Analysis-specific validation remains future
-# work.
-petgraph = "0.8.3"
-
 [dependencies]
 winnow.workspace = true
-petgraph.workspace = true
 model-compact-intrinsic = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "a6ee1cc2dedd14d044410d060490e5d39e44820b" }
 model-kernel-bsim = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "a6ee1cc2dedd14d044410d060490e5d39e44820b" }
 model-kernel-api = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "a6ee1cc2dedd14d044410d060490e5d39e44820b" }

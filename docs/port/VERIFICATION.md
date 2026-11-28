@@ -1699,26 +1699,27 @@ reports three verified/five unsupported fixtures at this slice, naming
 subcircuit **flattening/elaboration**, not parsing, as the blocker; #18 later
 removed it (the fixture now verifies and `EXCLUDED` is empty).
 
-## Petgraph topology verification
+## Indexed topology verification
 
-`devices::Circuit::topology()` is exercised by nine additional circuit
+`devices::Circuit::incidence()` is exercised by nine additional circuit
 regressions: ground/unused nodes, separate node/device/row namespaces, port
 order and repeated multiport edges, disconnected structural components,
-zero-port devices, snapshot rebuilding after mutation, duplicate/dangling
+zero-port devices, fresh incidence binding after mutation, duplicate/dangling
 mutations with unchanged numbering on failure, and deterministic deck order.
 Existing device/container regressions remain in place.
 
-`tests/mna_topology.rs` now calls the production
-`SparseMatrix::coupling_graph()` instead of a hardcoded test-only graph builder.
-Eight checks cover structural blocks, diagonal-only/empty rows, one ordinary
-row-0 unknown, the empty matrix, duplicate cancellations and input immutability,
-asymmetric/opposite-sign entries, fresh graphs after stamps/clear, and invalid
-rectangular shapes. Connectivity uses petgraph algorithms, not custom traversal.
+`tests/mna_topology.rs` exercises the production
+`SparseMatrix::coupled_components()` API: structural blocks, diagonal-only
+and empty rows, ordinary row zero, duplicate cancellations, asymmetric stamps,
+input immutability, stamp/clear changes and nonsquare rejection. Independent
+dense traversal also checks mixed bound/overflow matrices over generated
+stamp streams. Circuit incidence tests retain unused and ground nodes,
+multiport order, repeated terminals, zero-port devices, distinct namespaces
+and owned component partitions across edits.
 
-These tests prove structural projection correctness, **not** DC ground-path
-validity, model/analysis-specific topology rules or numerical nonsingularity.
-Graph extraction has no finite-value validation and does not implement a solver.
-The parser/C-oracle and golden checks remain unchanged.
+These checks prove structural partition correctness, not a DC ground path,
+model-specific topology rules or numerical nonsingularity. The parser/C-oracle
+and golden checks remain independent.
 
 ## Production linear-engine verification
 

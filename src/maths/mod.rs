@@ -3,7 +3,7 @@
 //! | Module | Job | State |
 //! | --- | --- | --- |
 //! | [`dense`] | dense row-major matrix and vector storage | LU through the SPARSE port; Jacobi symmetric eigenvalues |
-//! | [`sparse`] | sparse triplet storage and petgraph coupling topology | SPARSE 1.3 LU with pivot-order reuse |
+//! | [`sparse`] | sparse triplet storage and indexed coupling topology | SPARSE 1.3 LU with pivot-order reuse |
 //! | [`complex`] | complex sparse operators for AC | SPARSE 1.3 complex LU, pivot reuse across frequencies, determinant |
 //! | [`dense_complex`] | small dense complex port matrices for `.sp` S/Y/Z conversion | Gauss-Jordan inverse with a rounding-aware singularity test |
 //! | [`equilibration`] | explicit bounded row/column scaling | owned LU wrappers with original-unit residuals |

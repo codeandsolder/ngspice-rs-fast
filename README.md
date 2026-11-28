@@ -223,5 +223,5 @@ Modified BSD, the same license as ngspice. This is a **derivative work**: the Ru
 code reimplements behaviour defined by ngspice's C sources. [COPYING](COPYING) is
 reproduced verbatim from upstream and covers the few contributions with different
 terms; [AUTHORS](AUTHORS) is upstream's attribution. See [NOTICE](NOTICE). The
-Rust dependencies (winnow, petgraph) are permissively licensed, and no LGPL KLU
+Rust dependencies are permissively licensed, and no LGPL KLU
 code is used; the SPARSE 1.3 port carries its Berkeley notice.

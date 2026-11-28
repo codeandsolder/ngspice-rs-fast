@@ -163,8 +163,8 @@ undefined.
   overrides). `resolve_instance` is the subcircuit rule (#18): caller overrides
   win, a body `.param` redefining a bound name is kept as `ParamState::Superseded`
   and never evaluated, and precedence is instance override > body `.param` >
-  formal default. Dependencies use a petgraph `DiGraph` (SCC for cycles,
-  toposort levels for order). See [SUBCIRCUITS.md](SUBCIRCUITS.md).
+  formal default. Dependencies use compact forward/reverse adjacency (iterative SCC for cycles,
+  prerequisite levels in deck order for evaluation). See [SUBCIRCUITS.md](SUBCIRCUITS.md).
 - `eval::{EvalLimits, EvalBudget}` bound definitions (100 000), evaluated
   nodes (4 000 000) and tree depth (1 024); exceeding them is an error.
 - `elaborate::literalize(&Netlist) -> ElaboratedNetlist { netlist, scope,
@@ -256,7 +256,7 @@ reports a positioned parse error. Fixture: `conformance/cases/param_func.cir`.
 | undefined function | `Undefined parameter` error | `undefined function` error at the call |
 | `v(...)`/`i(...)` in a device value with no `.func` of that name | device rewritten to a behavioural one | `NotYetPorted` |
 | wrong argument count (at a site, or inside an unused top-level body) | fatal `parameter mismatch` | error at the call, naming the enclosing definition |
-| direct or mutual recursion, even unused at top level | crash (unbounded expansion) | error printing the cycle (petgraph SCC) |
+| direct or mutual recursion, even unused at top level | crash (unbounded expansion) | error printing the cycle (iterative SCC) |
 | recursion or wrong arity inside a `.subckt` body | fatal (mismatch or crash) only when the subcircuit is instantiated; an uninstantiated body is never checked | same: a body's `FunctionScope` is built and checked when an instance is expanded |
 | `.func f(x,x)` | silently binds the first `x` | `NotYetPorted` (duplicate formal) |
 | `.func f(max) {max*2}` (formal named like a built-in) | a bare use binds to the formal; calling that built-in in the body (`{max(1,5)}`) fails | same: bare uses bind to the formal, a call is a positioned parse error |

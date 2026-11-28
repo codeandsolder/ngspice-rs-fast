@@ -25,8 +25,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::maths::{Coefficients, SparseMatrix, Vector};
+use crate::primitives::DenseSets;
 use crate::primitives::{NodeId, NodeKind, NodeTable, Real, SpiceError, SpiceResult};
-use petgraph::graph::UnGraph;
 
 use crate::devices::elaboration::{
     ElaborationLimits, ElaborationSize, ExpansionKind, PlannedBatch, reserve, resource_error,
@@ -49,24 +49,87 @@ use crate::devices::traits::{
     StampRhs,
 };
 
-/// A vertex in the circuit's bipartite incidence graph.
+/// Validated borrowed incidence of elaborated devices and circuit nodes.
 ///
-/// Node IDs and device ordinals are separate namespaces. Neither is an MNA row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CircuitVertex {
-    /// A node in the circuit's node table, including ground.
-    Node(NodeId),
-    /// A device's position in [`Circuit::devices`], in insertion order.
-    Device(usize),
+/// The ordered terminal bindings already contain every incidence; no graph
+/// snapshot is constructed. Node IDs and device ordinals are separate
+/// namespaces, neither of which is an MNA row.
+#[derive(Debug)]
+pub struct CircuitIncidence<'a> {
+    nodes: usize,
+    devices: &'a [ElaboratedDevice],
 }
 
-/// Petgraph circuit incidence graph: node/device vertices and one edge per port.
-///
-/// Each edge's weight is the zero-based terminal ordinal. Parallel edges retain
-/// repeated terminals (e.g. a device whose two ports both connect to ground).
-/// Graph indices are snapshot-local handles, not SPICE node IDs or MNA rows.
-/// Connectivity is structural, not proof of a conductive DC path or solvability.
-pub type CircuitGraph = UnGraph<CircuitVertex, usize, usize>;
+impl CircuitIncidence<'_> {
+    /// Number of circuit nodes, including ground and unused nodes.
+    #[must_use = "the count defines the circuit node namespace"]
+    pub const fn node_count(&self) -> usize {
+        self.nodes
+    }
+
+    /// Number of elaborated devices, including devices with no terminals.
+    #[must_use = "the count defines the device ordinal namespace"]
+    pub const fn device_count(&self) -> usize {
+        self.devices.len()
+    }
+
+    /// Borrow the terminals of one device, retaining repeated ports and
+    /// zero-based terminal order.
+    #[must_use = "the slice is the device's exact port binding"]
+    pub fn terminals(&self, device: usize) -> Option<&[NodeId]> {
+        self.devices.get(device).map(|d| d.terminals())
+    }
+
+    /// Structural components, including isolated nodes and devices. This is
+    /// not a DC path or nonsingularity check.
+    ///
+    /// # Errors
+    /// The dense component workspace cannot be allocated.
+    pub fn components(&self) -> SpiceResult<CircuitComponents> {
+        let count = self
+            .nodes
+            .checked_add(self.devices.len())
+            .ok_or_else(|| SpiceError::circuit("incidence vertex count overflow"))?;
+        let mut sets = DenseSets::new(count)?;
+        for (index, device) in self.devices.iter().enumerate() {
+            for terminal in device.terminals() {
+                sets.union(self.nodes + index, terminal.index());
+            }
+        }
+        Ok(CircuitComponents {
+            nodes: self.nodes,
+            labels: sets.into_partition()?,
+        })
+    }
+}
+
+/// Owned structural partition. Labels are contiguous, in first-member order
+/// (nodes first, then devices), and shared across the two namespaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CircuitComponents {
+    nodes: usize,
+    labels: Vec<usize>,
+}
+
+impl CircuitComponents {
+    /// Component labels indexed by circuit node ID.
+    #[must_use = "the labels identify structural node connectivity"]
+    pub fn nodes(&self) -> &[usize] {
+        &self.labels[..self.nodes]
+    }
+
+    /// Component labels indexed by device ordinal.
+    #[must_use = "the labels identify structural device connectivity"]
+    pub fn devices(&self) -> &[usize] {
+        &self.labels[self.nodes..]
+    }
+
+    /// Number of distinct components, including isolated vertices.
+    #[must_use = "the count describes the structural partition"]
+    pub fn count(&self) -> usize {
+        self.labels.iter().copied().max().map_or(0, |n| n + 1)
+    }
+}
 
 // Test-only counters at the actual shared preparation operations, not a
 // synthetic estimate from point counts. Thread-local for parallel unit tests.
@@ -1416,14 +1479,14 @@ impl CouplingTopology {
             .enumerate()
             .map(|(position, device)| (device, position))
             .collect();
-        let mut systems = petgraph::unionfind::UnionFind::<usize>::new(positions.len());
+        let mut systems = DenseSets::new(positions.len())?;
         for card in cards {
             let first = positions[&card.inductors[0]];
             for second in &card.inductors[1..] {
                 systems.union(first, positions[second]);
             }
         }
-        let labels = systems.into_labeling();
+        let labels = systems.into_labels();
         let mut plans = BTreeMap::<usize, GroupPlan>::new();
         for card in cards {
             let label = labels[positions[&card.inductors[0]]];
@@ -2408,7 +2471,7 @@ impl Circuit {
     ///
     /// `M = k sqrt(|L1 L2|)` from the inductors' coupling inductances (C
     /// `MUTtemp`). Every inductive system (a connected group of coupled
-    /// inductors, found with petgraph) is checked: its inductance matrix must
+    /// inductors, found by dense component binding) is checked: its inductance matrix must
     /// be positive semidefinite. C only warns ("is not positive definite",
     /// `muttemp.c`) and then simulates a system that stores negative energy;
     /// the port rejects it. See [`crate::devices::mutual`].
@@ -3201,43 +3264,24 @@ impl Circuit {
         Ok(())
     }
 
-    /// Builds a validated petgraph incidence snapshot of the current circuit.
-    ///
-    /// Includes every node (even unused ones), every device, and one edge for
-    /// each terminal in `Device::terminals()` order. This follows the binding in
-    /// `src/spicelib/devices/cktbindnode.c::CKTbindNode`; C numbers ports from 1,
-    /// while edge weights here are zero-based. Device order remains deck order.
-    /// Use petgraph's connectivity/traversal algorithms on the returned graph.
-    ///
-    /// The snapshot is rebuilt on demand: an explicit device edit can change topology,
-    /// so a cached graph could silently become stale. A structural path through
-    /// a capacitor or multiport device need not be a DC conductive path. This
-    /// method never rejects a circuit for disconnectedness or claims a matrix
-    /// is nonsingular; analysis-specific checks belong to the eventual engine.
+    /// Borrow the validated incidence of the current circuit. Device
+    /// terminals already follow `CKTbindNode` order; no redundant adjacency
+    /// snapshot is needed. A borrow cannot survive a topology edit.
     ///
     /// # Errors
-    ///
-    /// [`SpiceError::Circuit`] for dangling terminals or duplicate names, as in
+    /// Dangling terminals or duplicate device names, as in
     /// [`Circuit::finalize`]. No circuit state is changed on failure.
-    pub fn topology(&self) -> SpiceResult<CircuitGraph> {
-        self.validate_topology()?;
-        let mut graph = CircuitGraph::default();
-        let node_vertices: Vec<_> = self
-            .nodes
-            .nodes()
-            .iter()
-            .map(|node| graph.add_node(CircuitVertex::Node(node.id)))
-            .collect();
-        for (index, device) in self.devices.iter().enumerate() {
-            let vertex = graph.add_node(CircuitVertex::Device(index));
-            for (port, terminal) in device.terminals().iter().enumerate() {
-                graph.add_edge(vertex, node_vertices[terminal.index()], port);
-            }
+    pub fn incidence(&self) -> SpiceResult<CircuitIncidence<'_>> {
+        if self.bindings.identity.is_none() {
+            self.validate_topology()?;
         }
-        Ok(graph)
+        Ok(CircuitIncidence {
+            nodes: self.nodes.len(),
+            devices: &self.devices,
+        })
     }
 
-    /// Validate exactly the incidence constraints enforced by `topology()`,
+    /// Validate exactly the incidence constraints enforced by `incidence()`,
     /// without constructing a graph just to discard it. Build the lookup index
     /// in the same pass. Keep the existing Unicode duplicate-name rule as
     /// well as ASCII case-insensitive reference resolution.
@@ -5957,7 +6001,10 @@ impl Circuit {
             mutual_limits,
             elaboration_limits,
             scope,
-            declarations,
+            crate::devices::subckt::ExpansionBindings {
+                declarations,
+                dependencies: &crate::netlist::SubcircuitDependencies::new(netlist),
+            },
             &[],
         )
     }
@@ -5968,7 +6015,7 @@ impl Circuit {
         mutual_limits: MutualLimits,
         elaboration_limits: ElaborationLimits,
         scope: Option<std::sync::Arc<crate::netlist::eval::ParamScope>>,
-        declarations: crate::devices::subckt::PreparedDeclarations<'_>,
+        bindings: crate::devices::subckt::ExpansionBindings<'_>,
         edits: &[CandidateEdit<'_>],
     ) -> SpiceResult<Self> {
         let edited = candidate::edit_models(netlist, edits)?;
@@ -6000,7 +6047,7 @@ impl Circuit {
                 max_devices: elaboration_limits.devices,
                 ..Default::default()
             },
-            declarations,
+            bindings,
         )?;
         let sources = candidate::edit_instances(&mut expanded, edits)?;
         let models = crate::devices::models::ModelResolver::new(&expanded.models)?
@@ -6224,12 +6271,9 @@ type PoleZeroRange = (
 
 #[cfg(test)]
 mod tests {
-    use super::{Circuit, CircuitGraph, CircuitVertex};
+    use super::Circuit;
     use crate::devices::traits::Device;
     use crate::primitives::{NodeId, SpiceError, SpiceResult};
-    use petgraph::algo::{connected_components, has_path_connecting};
-    use petgraph::graph::NodeIndex;
-    use petgraph::visit::EdgeRef;
 
     #[test]
     fn transient_lifecycle_visits_only_bound_devices() {
@@ -6865,40 +6909,21 @@ o7 m 0 n 0 rg
         assert!(text.contains("nodes: 3"), "{text}");
     }
 
-    fn vertex(graph: &CircuitGraph, weight: CircuitVertex) -> NodeIndex<usize> {
-        graph
-            .node_indices()
-            .find(|index| graph[*index] == weight)
-            .unwrap()
-    }
-
-    fn ports(graph: &CircuitGraph, device: usize) -> Vec<(usize, CircuitVertex)> {
-        let index = vertex(graph, CircuitVertex::Device(device));
-        let mut ports: Vec<_> = graph
-            .edges(index)
-            .map(|edge| (*edge.weight(), graph[edge.target()]))
-            .collect();
-        ports.sort_by_key(|(port, _)| *port);
-        ports
-    }
-
     #[test]
     fn topology_keeps_ground_and_unused_nodes() {
         let mut circuit = Circuit::new();
-        let empty = circuit.topology().unwrap();
+        let empty = circuit.incidence().unwrap();
         assert_eq!(empty.node_count(), 1);
-        assert_eq!(empty.edge_count(), 0);
-        assert_eq!(
-            empty.node_weights().copied().collect::<Vec<_>>(),
-            vec![CircuitVertex::Node(NodeId::GROUND)]
-        );
+        assert_eq!(empty.device_count(), 0);
+        assert_eq!(empty.components().unwrap().nodes(), [0]);
         let unused = circuit.add_node("unused").unwrap();
-        let graph = circuit.topology().unwrap();
-        assert_eq!(graph.node_count(), 2);
-        assert_eq!(connected_components(&graph), 2);
-        assert_eq!(
-            graph[vertex(&graph, CircuitVertex::Node(unused))],
-            CircuitVertex::Node(unused)
+        let incidence = circuit.incidence().unwrap();
+        assert_eq!(incidence.node_count(), 2);
+        let components = incidence.components().unwrap();
+        assert_eq!(components.count(), 2);
+        assert_ne!(
+            components.nodes()[NodeId::GROUND.index()],
+            components.nodes()[unused.index()]
         );
         // Connectivity alone is not grounds for rejecting a circuit here.
         circuit.finalize().unwrap();
@@ -6914,35 +6939,23 @@ o7 m 0 n 0 rg
         let source = stub(&mut circuit, "v1", "in", "GND", 1);
         circuit.add_device(Box::new(source)).unwrap();
         circuit.finalize().unwrap();
-        let graph = circuit.topology().unwrap();
-        assert_eq!(graph.node_count(), 5);
-        assert_eq!(graph.edge_count(), 4);
-        assert_eq!(connected_components(&graph), 1);
-        assert_eq!(
-            ports(&graph, 0),
-            vec![
-                (0, CircuitVertex::Node(input)),
-                (1, CircuitVertex::Node(output))
-            ]
-        );
-        assert_eq!(
-            ports(&graph, 1),
-            vec![
-                (0, CircuitVertex::Node(input)),
-                (1, CircuitVertex::Node(NodeId::GROUND))
-            ]
-        );
-        assert_ne!(
-            vertex(&graph, CircuitVertex::Device(0)),
-            vertex(&graph, CircuitVertex::Node(NodeId::GROUND))
-        );
+        let incidence = circuit.incidence().unwrap();
+        assert_eq!(incidence.node_count(), 3);
+        assert_eq!(incidence.device_count(), 2);
+        let components = incidence.components().unwrap();
+        assert_eq!(components.nodes(), [0, 0, 0]);
+        assert_eq!(components.devices(), [0, 0]);
+        assert_eq!(components.count(), 1);
+        assert_eq!(incidence.terminals(0).unwrap(), [input, output]);
+        assert_eq!(incidence.terminals(1).unwrap(), [input, NodeId::GROUND]);
+        assert_eq!(incidence.terminals(2), None);
         assert_eq!(circuit.unknowns().node_row(input), Some(0));
         assert_eq!(circuit.unknowns().node_row(NodeId::GROUND), None);
         assert_eq!(circuit.unknown_count(), 3);
     }
 
     #[test]
-    fn multiport_and_repeated_terminals_keep_parallel_edges_and_ordinals() {
+    fn multiport_and_repeated_terminals_keep_parallel_ports_and_ordinals() {
         let mut circuit = Circuit::new();
         let output = circuit.add_node("out").unwrap();
         let ground = circuit.add_node("gnd").unwrap();
@@ -6953,22 +6966,18 @@ o7 m 0 n 0 rg
                 branch_currents: 0,
             }))
             .unwrap();
-        let graph = circuit.topology().unwrap();
-        assert_eq!(graph.node_count(), 3);
-        assert_eq!(graph.edge_count(), 4);
+        let incidence = circuit.incidence().unwrap();
+        assert_eq!(incidence.node_count(), 2);
+        assert_eq!(incidence.device_count(), 1);
         assert_eq!(
-            ports(&graph, 0),
-            vec![
-                (0, CircuitVertex::Node(ground)),
-                (1, CircuitVertex::Node(output)),
-                (2, CircuitVertex::Node(output)),
-                (3, CircuitVertex::Node(ground)),
-            ]
+            incidence.terminals(0).unwrap(),
+            [ground, output, output, ground]
         );
+        assert_eq!(incidence.components().unwrap().count(), 1);
     }
 
     #[test]
-    fn petgraph_finds_structurally_separate_circuit_blocks() {
+    fn incidence_finds_structurally_separate_circuit_blocks() {
         let mut circuit = Circuit::new();
         let grounded = stub(&mut circuit, "c1", "out", "0", 0);
         let output = grounded.terminals[0];
@@ -6976,21 +6985,15 @@ o7 m 0 n 0 rg
         let isolated = stub(&mut circuit, "r2", "a", "b", 0);
         let island = isolated.terminals[0];
         circuit.add_device(Box::new(isolated)).unwrap();
-        let graph = circuit.topology().unwrap();
-        let ground = vertex(&graph, CircuitVertex::Node(NodeId::GROUND));
-        assert_eq!(connected_components(&graph), 2);
-        assert!(has_path_connecting(
-            &graph,
-            ground,
-            vertex(&graph, CircuitVertex::Node(output)),
-            None
-        ));
-        assert!(!has_path_connecting(
-            &graph,
-            ground,
-            vertex(&graph, CircuitVertex::Node(island)),
-            None
-        ));
+        let components = circuit.incidence().unwrap().components().unwrap();
+        let ground = components.nodes()[NodeId::GROUND.index()];
+        assert_eq!(components.count(), 2);
+        assert_eq!(ground, components.nodes()[output.index()]);
+        assert_ne!(ground, components.nodes()[island.index()]);
+        assert_eq!(
+            components.devices(),
+            [ground, components.nodes()[island.index()]]
+        );
         circuit.finalize().unwrap(); // structural islands are not numerical diagnostics
     }
 
@@ -7005,15 +7008,14 @@ o7 m 0 n 0 rg
             }))
             .unwrap();
         circuit.finalize().unwrap();
-        let graph = circuit.topology().unwrap();
-        assert_eq!(graph.node_count(), 2); // ground and the device, not its rows
-        assert_eq!(graph.edge_count(), 0);
-        assert_eq!(connected_components(&graph), 2);
+        let incidence = circuit.incidence().unwrap();
+        assert_eq!(incidence.node_count(), 1); // ground, not its branch rows
+        assert_eq!(incidence.device_count(), 1);
+        assert!(incidence.terminals(0).unwrap().is_empty());
+        let components = incidence.components().unwrap();
+        assert_eq!(components.count(), 2);
+        assert_ne!(components.nodes()[0], components.devices()[0]);
         assert_eq!(circuit.unknown_count(), 2);
-        assert_eq!(
-            graph[vertex(&graph, CircuitVertex::Device(0))],
-            CircuitVertex::Device(0)
-        );
     }
 
     #[test]
@@ -7022,7 +7024,7 @@ o7 m 0 n 0 rg
         let device = stub(&mut circuit, "r1", "a", "0", 0);
         let a = device.terminals[0];
         circuit.add_device(Box::new(device)).unwrap();
-        let before = circuit.topology().unwrap();
+        let before = circuit.incidence().unwrap().components().unwrap();
         circuit.add_node("late").unwrap();
         circuit
             .replace_device(
@@ -7034,19 +7036,15 @@ o7 m 0 n 0 rg
                 }),
             )
             .unwrap();
-        let after = circuit.topology().unwrap();
-        assert_eq!(connected_components(&before), 1);
-        assert_eq!(connected_components(&after), 3);
-        assert_eq!(before.node_count(), 3);
-        assert_eq!(after.node_count(), 4);
-        assert_ne!(
-            vertex(&before, CircuitVertex::Device(0)),
-            vertex(&after, CircuitVertex::Device(0))
-        );
-        assert_eq!(
-            ports(&after, 0),
-            vec![(0, CircuitVertex::Node(a)), (1, CircuitVertex::Node(a))]
-        );
+        let incidence = circuit.incidence().unwrap();
+        let after = incidence.components().unwrap();
+        assert_eq!(before.count(), 1);
+        assert_eq!(after.count(), 3);
+        assert_eq!(before.nodes(), [0, 0]);
+        assert_eq!(before.devices(), [0]);
+        assert_eq!(after.nodes(), [0, 1, 2]);
+        assert_eq!(after.devices(), [1]);
+        assert_eq!(incidence.terminals(0).unwrap(), [a, a]);
     }
 
     #[test]
@@ -7071,7 +7069,7 @@ o7 m 0 n 0 rg
             .unwrap();
         assert!(
             circuit
-                .topology()
+                .incidence()
                 .unwrap_err()
                 .to_string()
                 .contains("duplicate instance name")
@@ -7105,7 +7103,7 @@ o7 m 0 n 0 rg
                 }),
             )
             .unwrap();
-        let error = circuit.topology().unwrap_err();
+        let error = circuit.incidence().unwrap_err();
         assert!(matches!(error, SpiceError::Circuit { .. }));
         assert!(error.to_string().contains("node 99"));
         assert!(
@@ -7129,19 +7127,23 @@ o7 m 0 n 0 rg
         }
         let a = circuit.nodes().get("a").unwrap();
         let b = circuit.nodes().get("b").unwrap();
-        let first = circuit.topology().unwrap();
-        let second = circuit.topology().unwrap();
-        let expected = vec![
-            CircuitVertex::Node(NodeId::GROUND),
-            CircuitVertex::Node(a),
-            CircuitVertex::Node(b),
-            CircuitVertex::Device(0),
-            CircuitVertex::Device(1),
-        ];
-        assert_eq!(first.node_weights().copied().collect::<Vec<_>>(), expected);
-        assert_eq!(second.node_weights().copied().collect::<Vec<_>>(), expected);
+        let first = circuit.incidence().unwrap();
+        let second = circuit.incidence().unwrap();
+        assert_eq!(first.node_count(), 3);
+        assert_eq!(first.device_count(), 2);
+        assert_eq!(
+            circuit
+                .nodes()
+                .nodes()
+                .iter()
+                .map(|node| node.id)
+                .collect::<Vec<_>>(),
+            [NodeId::GROUND, a, b]
+        );
+        assert_eq!(first.components().unwrap(), second.components().unwrap());
         for device in 0..2 {
-            assert_eq!(ports(&first, device), ports(&second, device));
+            assert_eq!(first.terminals(device).unwrap(), [a, b]);
+            assert_eq!(first.terminals(device), second.terminals(device));
         }
         assert_eq!(circuit.devices()[0].name(), "z1");
         assert_eq!(circuit.devices()[1].name(), "a1");
