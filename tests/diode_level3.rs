@@ -109,6 +109,7 @@ fn overlap_charge_integrates_in_transient() -> anyhow::Result<()> {
     let eps = 3.9 / (4. * std::f64::consts::PI * 1e-7 * 299_792_458_f64.powi(2));
     let capacitance = eps * (200e-12 / 1e-8 + 150e-12 / 2e-8);
     let mut ramp_points = 0;
+    let mut ramp_residual = 0.;
     let mut plateau_points = 0;
     for row in 0..plot.point_count() {
         let t = plot.value("time", row).unwrap().re;
@@ -117,7 +118,11 @@ fn overlap_charge_integrates_in_transient() -> anyhow::Result<()> {
         let dc =
             1e-14 * (v / (1.380_648_52e-23 / 1.602_176_620_8e-19 * 300.15)).exp_m1() + 1e-12 * v;
         if (1.2e-6..1.8e-6).contains(&t) {
-            close(i, -(dc + capacitance * 1e5), 1e-8, 1e-15);
+            // The independent C trapezoidal waveform has a 3.0596 fA
+            // alternating residual about this exact ramp current. Check
+            // its envelope as well as the integrated mean below.
+            close(i, -(dc + capacitance * 1e5), 0., 3.1e-15);
+            ramp_residual += i + dc + capacitance * 1e5;
             ramp_points += 1;
         } else if (2.2e-6..2.8e-6).contains(&t) {
             close(i, -dc, 1e-5, 1e-15);
@@ -125,6 +130,8 @@ fn overlap_charge_integrates_in_transient() -> anyhow::Result<()> {
         }
     }
     assert!(ramp_points > 10 && plateau_points > 10);
+    // At most one uncompensated trapezoidal oscillation.
+    assert!(ramp_residual.abs() <= 3.2e-15);
     Ok(())
 }
 
@@ -232,6 +239,63 @@ fn candidate_geometry_and_model_rebinding_matches_fresh_setup() -> anyhow::Resul
             close(got.re, want.re, 1e-12, 1e-19);
             close(got.im, want.im, 1e-12, 1e-19);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn written_geometry_defaults_and_omitted_oxide_match_c() -> anyhow::Result<()> {
+    let deck = "v1 a 0 dc 0 ac 1\nv2 b 0 0\nv3 c 0 0\nv4 d 0 0\n\
+        d1 a 0 dm\nd2 b 0 dm w=4\nd3 c 0 dm l=6\nd4 d 0 dm w=4 l=6 area=99 pj=88\n\
+        .model dm d(level=3 area=3 pj=4 wm=1 lm=2 wp=3 lp=4 xw=.5)\n.option scale=.1";
+    let observations = (1..=4)
+        .flat_map(|d| ["area", "pj"].map(|p| format!("@d{d}[{p}]")))
+        .collect::<Vec<_>>();
+    let op = simulate(&format!("{deck}\n.op"), &observations)?;
+    for (name, expected) in observations
+        .iter()
+        .zip([3., 4., 1., 0., 1., 0., 0.2925, 2.2])
+    {
+        close(op.value(name, 0).unwrap().re, expected, 1e-14, 0.);
+    }
+    let ac = simulate(&format!("{deck}\n.ac lin 3 1k 3k"), &[])?;
+    close(
+        ac.value("i(v1)", 0).unwrap().im,
+        -3.037_534_653_026_377_7e-12,
+        1e-12,
+        1e-23,
+    );
+    Ok(())
+}
+
+#[test]
+fn native_geometry_sweep_rebuilds_setup() -> anyhow::Result<()> {
+    let deck = "V1 a 0 0.6\nD1 a 0 dm w=2 l=3 m=2\n.model dm d(level=3 is=1e-14 n=1 xw=.5)\n.option scale=.1 reltol=1e-10";
+    let sweep = simulate(&format!("{deck}\n.dc @d1[w] 2 4 2"), &[])?;
+    // ngspice-47 does not accept @device in .dc. These are independently
+    // measured OP currents before and after alter @d1[w] = 4.
+    for (row, want) in [-4.155_187_073_554_76e-5, -7.479_336_684_398_561e-5]
+        .into_iter()
+        .enumerate()
+    {
+        close(sweep.value("i(v1)", row).unwrap().re, want, 1e-9, 1e-15);
+    }
+    // Multiple setters on one device must retain the written recipe rather
+    // than apply the next geometry change to already-scaled AREA/PJ.
+    let sweep = simulate(&format!("{deck}\n.dc @d1[w] 2 4 2 @d1[m] 2 3 1"), &[])?;
+    for (row, (w, m)) in [(2, 2), (4, 2), (2, 3), (4, 3)].into_iter().enumerate() {
+        let fresh = simulate(
+            &format!(
+                "V1 a 0 0.6\nD1 a 0 dm w={w} l=3 m={m}\n.model dm d(level=3 is=1e-14 n=1 xw=.5)\n.option scale=.1 reltol=1e-10\n.op"
+            ),
+            &[],
+        )?;
+        close(
+            sweep.value("i(v1)", row).unwrap().re,
+            fresh.value("i(v1)", 0).unwrap().re,
+            1e-9,
+            1e-15,
+        );
     }
     Ok(())
 }

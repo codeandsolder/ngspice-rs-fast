@@ -1,12 +1,21 @@
 //! Shared setup-only geometry of the native junction diode. Sensitivity
 //! replay retains the resulting overlap and knee currents during perturbation.
-use super::DiodeGeometry;
+use super::{DiodeGeometry, ScalarValues, given, value};
 use crate::primitives::{Real, SpiceResult};
 
 pub(super) const OVERLAP_DIMENSIONS: [&str; 4] = ["wm", "lm", "wp", "lp"];
 // C's vacuum permittivity definition uses the exact speed of light and
 // 4*pi*1e-7 permeability, multiplied by the SiO2 relative permittivity.
 const EPS_SIO2: Real = 3.9 / (4. * std::f64::consts::PI * 1e-7 * 299_792_458. * 299_792_458.);
+
+pub(super) fn model_value(model: &ScalarValues, key: &str) -> SpiceResult<Real> {
+    match key {
+        // Explicit oxide thickness is in Angstrom; C's absent default
+        // is 1e4 in the stored coordinate, without setter conversion.
+        "xom" | "xoi" => Ok(given(model, key).map_or(1e4, |raw| raw * 1e-10)),
+        _ => value(model, key),
+    }
+}
 
 pub(super) struct GeometrySetup {
     pub(super) geometry: DiodeGeometry,

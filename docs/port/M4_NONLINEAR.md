@@ -126,9 +126,11 @@ converted to metres by DIOmParam; absent thickness retains the C setup
 default of 1e4 in its stored coordinate. LM/WM/LP/WP can be supplied on
 either the model or the individual instance. The linear overlap charge
 contributes to the common transient, AC, noise-transfer, recovery and Taylor
-paths, independently of depletion and diffusion charge. Native scalar
-parameter perturbations retain setup-only overlap and knee quantities, as
-does C; an independently rebuilt candidate re-evaluates the complete geometry.
+paths, independently of depletion and diffusion charge. Sensitivity
+perturbations retain setup-only overlap and knee quantities, as does C.
+Level-3 geometry edits and independent candidates re-evaluate complete
+geometry, matching C alter followed by a new analysis. Raw written dimensions
+and given flags remain separate from setup-derived area and perimeter.
 Level 2 remains explicitly unsupported.
 
 C ngspice-47 reference measurements are embedded in

@@ -362,8 +362,8 @@ impl DiodeGeometry {
 #[derive(Debug, Clone, Copy)]
 struct DiodeInstanceParameters {
     geometry: DiodeGeometry,
-    /// AREA, PJ and M given flags, in that order.
-    geometry_given: [bool; 3],
+    /// Written AREA, PJ and M, before setup overrides or scaling.
+    written_geometry: [Option<Real>; 3],
     temperature: Option<Real>,
     dtemp: Option<Real>,
     width: Option<Real>,
@@ -372,6 +372,20 @@ struct DiodeInstanceParameters {
 }
 
 impl DiodeInstanceParameters {
+    fn geometry_value(self, key: &str) -> Option<Real> {
+        match key {
+            "area" => self.written_geometry[0],
+            "pj" => self.written_geometry[1],
+            "m" => self.written_geometry[2],
+            "w" => self.width,
+            "l" => self.length,
+            _ => geometry::OVERLAP_DIMENSIONS
+                .iter()
+                .position(|&name| name == key)
+                .and_then(|index| self.overlap_dimensions[index]),
+        }
+    }
+
     fn kelvin(self, circuit_celsius: Real) -> Real {
         self.temperature
             .unwrap_or_else(|| circuit_celsius + 273.15 + self.dtemp.unwrap_or(0.))
@@ -826,17 +840,12 @@ impl DiodeParameters {
         let geometry = geometry::prepare(
             level,
             scale,
-            |key| match key {
-                // DIOmParam converts explicit Angstrom values to metres;
-                // DIOsetup's absent default is 1e4 in its stored coordinate.
-                "xom" | "xoi" => Ok(given(m, key).map_or(1e4, |raw| raw * 1e-10)),
-                _ => value(m, key),
-            },
+            |key| geometry::model_value(m, key),
             |key| Ok(given(i, key)),
         )?;
         let instance = DiodeInstanceParameters {
             geometry: geometry.geometry,
-            geometry_given: ["area", "pj", "m"].map(|key| given(i, key).is_some()),
+            written_geometry: ["area", "pj", "m"].map(|key| given(i, key)),
             temperature: given(i, "temp").map(|v| v + 273.15),
             dtemp: given(i, "dtemp"),
             width: given(i, "w"),
@@ -1955,17 +1964,17 @@ impl Device for Diode {
             "area" => {
                 domain(value > 0., "positive")?;
                 p.instance.geometry.area = value;
-                p.instance.geometry_given[0] = true;
+                p.instance.written_geometry[0] = Some(value);
             }
             "pj" => {
                 domain(value >= 0., "nonnegative")?;
                 p.instance.geometry.perimeter = value;
-                p.instance.geometry_given[1] = true;
+                p.instance.written_geometry[1] = Some(value);
             }
             "m" => {
                 domain(value > 0., "positive")?;
                 p.instance.geometry.multiplier = value;
-                p.instance.geometry_given[2] = true;
+                p.instance.written_geometry[2] = Some(value);
             }
             "temp" => {
                 domain(value + 273.15 > 0., "above absolute zero")?;
@@ -1990,6 +1999,25 @@ impl Device for Diode {
                     self.name
                 )));
             }
+        }
+        // A LEVEL=3 geometry edit is a fresh physical candidate, as with
+        // alter followed by analysis in C. Sensitivity perturbations use
+        // their separate saved-setup path and must not enter this branch.
+        if (p.setup.level == 3
+            && matches!(parameter, "area" | "pj" | "m" | "wm" | "lm" | "wp" | "lp"))
+            || matches!(parameter, "w" | "l")
+        {
+            let geometry = geometry::prepare(
+                p.setup.level,
+                context.geometry_scale,
+                |key| geometry::model_value(&self.written_model, key),
+                |key| Ok(p.instance.geometry_value(key)),
+            )?;
+            p.instance.geometry = geometry.geometry;
+            let knees =
+                ["ikf", "ikr", "ikp"].map(|key| given(&self.written_model, key).unwrap_or(0.));
+            p.setup.overlap = geometry.overlap;
+            p.setup.knees = DiodeSetup::scale_knees(knees, geometry.geometry);
         }
         p.check(&self.location)?;
         let thermal = p.thermal(context)?;
