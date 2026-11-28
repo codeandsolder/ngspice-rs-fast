@@ -1,6 +1,9 @@
 //! Bridge the accepted physical Taylor ABI to the actual bound MNA coordinates.
 //! No constitutive laws, limiting, integration or candidate preparation here.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::BTreeMap;
 
 use model_kernel_api::{
