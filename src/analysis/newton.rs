@@ -1382,6 +1382,85 @@ mod tests {
         assert!(addresses.iter().all(|address| expected.contains(address)));
     }
 
+    /// Exercise the correction policy through the actual Newton driver, not
+    /// just the decision enum. A large but exact load must replay the same
+    /// predecessor; a physically wrong rounded solution must advance and
+    /// acquire its own state before acceptance.
+    #[test]
+    fn transient_correction_probe_preserves_or_advances_trial_history() {
+        use crate::devices::ConvergenceKind;
+
+        for cancellation in [false, true] {
+            let options = NewtonOptions::default();
+            let mut storage = LoadStorage::default();
+            storage.configure_recovery(false, &options);
+            let mut loads = Vec::new();
+            let phases = Phases {
+                coordinate_kinds: Some(&[ConvergenceKind::Current]),
+                private_storage: &[],
+                first: IterationPhase::Predict,
+                previous: None,
+                nonconvergent: |_: &usize| false,
+                damped: false,
+                initial_transient: false,
+                nodesets: false,
+            };
+            let solution = iterate(
+                &Vector::zeros(1),
+                &[true],
+                None,
+                &options,
+                phases,
+                &mut storage,
+                |guess, phase, previous, storage| {
+                    let capture = storage.correction.capturing();
+                    loads.push((phase, guess.as_slice()[0], previous.copied(), capture));
+                    let mut a = SparseMatrix::new(1, 1);
+                    let mut b = Vector::zeros(1);
+                    a.record_original(capture);
+                    b.record_original(capture);
+                    if cancellation {
+                        // The sequentially assembled RHS loses one ampere.
+                        // Its exact original-stamp sum is one ampere.
+                        a.add(0, 0, 1.)?;
+                        b.add_to(0, 9_007_199_254_740_992.)?;
+                        b.add_to(0, 1.)?;
+                        b.add_to(0, -9_007_199_254_740_992.)?;
+                    } else {
+                        // The peak heuristic selects this load, but the
+                        // ordinary linear solution is already exact.
+                        a.add(0, 0, 1_099_511_627_776.)?;
+                        b.add_to(0, 1_099_511_627_776.)?;
+                    }
+                    storage.loaded(a, b);
+                    Ok(loads.len())
+                },
+                |_, _, _| Ok(false),
+                |_: &mut usize| {},
+            )
+            .unwrap();
+            assert_eq!(solution.values.as_slice(), &[1.]);
+            assert_eq!(solution.next, solution.values);
+            assert_eq!(solution.trial, loads.len());
+            assert_eq!(solution.iterations, loads.len());
+            let nominal = if cancellation { 0. } else { 1. };
+            assert_eq!(
+                loads[..3],
+                [
+                    (IterationPhase::Predict, 0., None, false),
+                    (IterationPhase::Float, nominal, Some(1), false),
+                    (IterationPhase::Float, nominal, Some(1), true),
+                ]
+            );
+            if cancellation {
+                // A genuine error may not publish the stale trial at zero.
+                assert_eq!(loads[3..], [(IterationPhase::Float, 1., Some(3), true)]);
+            } else {
+                assert_eq!(loads.len(), 3);
+            }
+        }
+    }
+
     #[test]
     fn solves_nonlinear_equation_and_returns_state_at_solution() {
         let initial = Vector::zeros(1);
