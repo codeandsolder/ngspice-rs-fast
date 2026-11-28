@@ -63,6 +63,7 @@ pub struct Ngspice {
 }
 
 /// Source provenance and advertised version required by a fixture family.
+///
 /// The banner is a necessary compatibility check, not proof of the revision:
 /// different commits and build configurations can advertise the same version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
