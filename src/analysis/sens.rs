@@ -837,8 +837,8 @@ fn mirror(couplings: &[Option<Coupling>], records: &mut Records, slot: usize) ->
         return Ok(());
     };
     let induct = [
-        records.instances[coupling.inductors[0]].value("induct")?,
-        records.instances[coupling.inductors[1]].value("induct")?,
+        records.instances[coupling.inductors[0]].value("coupling_base")?,
+        records.instances[coupling.inductors[1]].value("coupling_base")?,
     ];
     let instance = &mut records.instances[slot];
     instance.store("induct1", induct[0])?;

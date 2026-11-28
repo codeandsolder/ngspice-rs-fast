@@ -649,7 +649,7 @@ impl PortSetters {
 }
 
 /// Numeric text of a waveform field. `what` names the field in diagnostics.
-fn field(value: &NumericVectorEntry, what: &str) -> SpiceResult<f64> {
+pub(super) fn field(value: &NumericVectorEntry, what: &str) -> SpiceResult<f64> {
     value
         .expression
         .is_none()

@@ -20,6 +20,7 @@ use crate::devices::{
     Capacitor, Circuit, Device, IndependentSource, Inductor, Resistor, ResistorNoise, StorageKind,
     ThermalConductance,
     elaboration::{ElaborationSize, reserve},
+    passive::physics::{StoragePolynomial, StorageTemperatureLaw},
     passive_bias::PassiveInitialization,
     rlc::REACTIVE_STATE_COUNT,
     sources::{SourceExcitation, SourceInputs},
@@ -158,6 +159,7 @@ pub struct PreparedPassiveNetwork {
     edges: Vec<Edge>,
     nodes: usize,
     temperature: Option<Real>,
+    storage_temperature: Option<StorageTemperatureLaw>,
     noiseless: bool,
     parallel_noise_magnitude: bool,
     initialization: Option<PassiveInitialization>,
@@ -274,6 +276,7 @@ impl PreparedPassiveNetwork {
             edges,
             nodes,
             temperature: input.temperature,
+            storage_temperature: None,
             noiseless: false,
             parallel_noise_magnitude: false,
             initialization,
@@ -521,6 +524,21 @@ impl PreparedPassiveNetwork {
                     noise: self.resistor_noise(edge.role, damping.noisy),
                     excluded_bias: excluded,
                 }),
+                Element::Storage(kind, value)
+                    if edge.role == Role::Primary && self.storage_temperature.is_some() =>
+                {
+                    let law = self.storage_temperature.as_ref().ok_or_else(|| {
+                        SpiceError::circuit("missing primary storage temperature law")
+                    })?;
+                    super::passive::contextual_storage(
+                        name,
+                        terminals,
+                        kind,
+                        value,
+                        self.temperature,
+                        law,
+                    )?
+                }
                 Element::Storage(StorageKind::Capacitor, c) => {
                     Box::new(Capacitor::new(name, terminals, c, None)?)
                 }
@@ -817,13 +835,27 @@ impl NetworkPlan {
             ));
         }
 
-        // All network-specific setters are finite scalar coefficients after
-        // occurrence expansion. Duplicate setters keep normal last-wins order.
+        // Network setters are resolved coefficients after occurrence expansion.
+        // Duplicate setters (including a complete vector) keep last-wins order.
+        let mut storage_coefficients = None;
         let mut values = std::collections::BTreeMap::new();
         let mut ordinary = instance.clone();
         ordinary.parameters.clear();
         for p in &instance.parameters {
-            if crate::netlist::network_parameter(instance.designator, &p.name) {
+            if p.name == "pn_storage_tc" && matches!(instance.designator, 'c' | 'l') {
+                let ParameterKind::NumericVector(entries) = &p.kind else {
+                    return Err(SpiceError::parse(
+                        p.location.clone(),
+                        "storage temperature coefficients require a resolved numeric vector",
+                    ));
+                };
+                storage_coefficients = Some(
+                    entries
+                        .iter()
+                        .map(|entry| super::factory::field(entry, &p.name))
+                        .collect::<SpiceResult<Vec<_>>>()?,
+                );
+            } else if crate::netlist::network_parameter(instance.designator, &p.name) {
                 if p.kind != ParameterKind::Scalar {
                     return Err(SpiceError::parse(
                         p.location.clone(),
@@ -876,12 +908,13 @@ impl NetworkPlan {
             return Ok(Some(Self::Voltage(Box::new(network))));
         }
 
-        Self::storage(&ordinary, &values, coupled).map(Some)
+        Self::storage(&ordinary, &values, storage_coefficients, coupled).map(Some)
     }
 
     fn storage(
         instance: &crate::netlist::ast::DeviceInstance,
         values: &std::collections::BTreeMap<&str, Real>,
+        storage_coefficients: Option<Vec<Real>>,
         coupled: bool,
     ) -> SpiceResult<Self> {
         use crate::netlist::ast::ParameterKind;
@@ -941,6 +974,27 @@ impl NetworkPlan {
             storage_damping: Self::damping(values, "storage")?,
             terminal_damping: Self::damping(values, "terminal")?,
         };
+        let nominal_temperature = get("pn_storage_tnom");
+        if let Some(nominal) = nominal_temperature {
+            super::schema::temperature_kelvin(nominal, &instance.location)?;
+        }
+        let nominal_coupling = match get("pn_coupling_nominal").unwrap_or(0.) {
+            0. => false,
+            1. => true,
+            _ => return Err(invalid("pn_coupling_nominal must be 0 or 1")),
+        };
+        let storage_temperature = if storage_coefficients.is_some()
+            || nominal_temperature.is_some()
+            || nominal_coupling
+        {
+            Some(StorageTemperatureLaw {
+                polynomial: StoragePolynomial::new(storage_coefficients.unwrap_or_default())?,
+                nominal_temperature,
+                nominal_coupling,
+            })
+        } else {
+            None
+        };
         let initialization =
             Self::initialization(kind, initial, multiplicity, series_resistance, values)?;
         let Some(mut network) = PreparedPassiveNetwork::prepare(&coefficients, initialization)?
@@ -949,6 +1003,7 @@ impl NetworkPlan {
             report::parse_control(values)?;
             return Ok(Self::Storage(None));
         };
+        network.storage_temperature = storage_temperature;
         network.conditional_selection = uncoupled
             .filter(|r| *r != 0.)
             .map(|_| ConditionalNetworkSelection::Inductor { coupled });

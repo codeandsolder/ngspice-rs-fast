@@ -113,7 +113,7 @@ impl Device for ModelPassive {
                 Some(p.effective_value(context)?)
             }
             "l" | "inductance" if p.kind == PassiveKind::Inductor => {
-                Some(p.coupling_value(context)?)
+                Some(p.checked_scaled(context)?)
             }
             "m" => Some(p.multiplicity),
             "scale" => Some(p.scale),
@@ -148,6 +148,19 @@ impl Device for ModelPassive {
         } else {
             keyword
         };
+        if self.parameters.storage_polynomial.is_some()
+            && ![
+                self.parameters.kind.principal().name,
+                "temp",
+                "ic",
+                "m",
+                "scale",
+            ]
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(keyword))
+        {
+            return None;
+        }
         super::instance_schema(self.parameters.kind)
             .parameters()
             .iter()
@@ -401,14 +414,21 @@ impl Device for ModelPassive {
                 } else {
                     ReactiveKind::Inductor
                 };
-                Ok(Box::new(ReactiveSensitivity::new(
-                    kind,
-                    &self.name,
-                    self.terminals,
-                    inputs,
-                    context,
-                    crate::devices::passive_bias::needs_branch(self.bias.as_deref()),
-                )))
+                Ok(Box::new(
+                    ReactiveSensitivity::new(
+                        kind,
+                        &self.name,
+                        self.terminals,
+                        inputs,
+                        context,
+                        crate::devices::passive_bias::needs_branch(self.bias.as_deref()),
+                    )
+                    .with_storage_polynomial(
+                        self.parameters.storage_polynomial.as_ref(),
+                        self.parameters.nominal_temperature,
+                        self.parameters.nominal_coupling,
+                    ),
+                ))
             }
         }
     }
@@ -443,6 +463,37 @@ pub(in crate::devices) fn instantiate(
         parameters,
     };
     Ok(Box::new(device))
+}
+
+/// Build the main element of a physical network. Its aggregate nominal
+/// value has already been scaled by the network's copy multiplicity.
+pub(in crate::devices) fn contextual_storage(
+    name: String,
+    terminals: [NodeId; 2],
+    kind: StorageKind,
+    value: Real,
+    temperature: Option<Real>,
+    law: &super::physics::StorageTemperatureLaw,
+) -> SpiceResult<Box<dyn Device>> {
+    let kind = match kind {
+        StorageKind::Capacitor => PassiveKind::Capacitor,
+        StorageKind::Inductor => PassiveKind::Inductor,
+    };
+    Ok(Box::new(ModelPassive {
+        name,
+        model: None,
+        literal_noise: None,
+        terminals,
+        parameters: PassiveParameters::explicit_storage(
+            kind,
+            value,
+            temperature,
+            law.nominal_temperature,
+            law.polynomial.clone(),
+            law.nominal_coupling,
+        )?,
+        bias: None,
+    }))
 }
 
 /// Per-point literal R/C/L replacement, retaining temperature and multiplier setters.

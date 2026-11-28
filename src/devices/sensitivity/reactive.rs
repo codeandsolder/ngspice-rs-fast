@@ -12,8 +12,8 @@ use super::{
 };
 use crate::devices::LinearContext;
 use crate::devices::passive::physics::{
-    CapacitorGeometry, CapacitorSetup, Coefficients, CoilGeometry, CoilSetup, TemperaturePoint,
-    scaled,
+    CapacitorGeometry, CapacitorSetup, Coefficients, CoilGeometry, CoilSetup, StoragePolynomial,
+    TemperaturePoint, scaled,
 };
 use crate::primitives::{NodeId, Real, SpiceError, SpiceResult};
 
@@ -91,6 +91,9 @@ pub(in crate::devices) struct ReactiveSensitivity<'a> {
     nominal_kelvin: Real,
     inputs: PassiveInputs<'a>,
     hard_branch: bool,
+    storage_polynomial: Option<&'a StoragePolynomial>,
+    storage_nominal_kelvin: Option<Real>,
+    nominal_coupling: bool,
 }
 
 impl<'a> ReactiveSensitivity<'a> {
@@ -110,7 +113,23 @@ impl<'a> ReactiveSensitivity<'a> {
             nominal_kelvin: context.nominal_temperature + CELSIUS_TO_KELVIN,
             inputs,
             hard_branch,
+            storage_polynomial: None,
+            storage_nominal_kelvin: None,
+            nominal_coupling: false,
         }
+    }
+
+    pub(in crate::devices) fn with_storage_polynomial(
+        mut self,
+        polynomial: Option<&'a StoragePolynomial>,
+        nominal_temperature: Option<Real>,
+        nominal_coupling: bool,
+    ) -> Self {
+        self.storage_polynomial = polynomial;
+        self.storage_nominal_kelvin =
+            nominal_temperature.map(|nominal| nominal + CELSIUS_TO_KELVIN);
+        self.nominal_coupling = nominal_coupling;
+        self
     }
 
     const fn fields(&self) -> (&'static [&'static str], &'static [&'static str]) {
@@ -150,6 +169,7 @@ impl<'a> ReactiveSensitivity<'a> {
                     "scale",
                     "nt",
                     "induct",
+                    "coupling_base",
                 ],
             ),
         }
@@ -169,6 +189,9 @@ impl SensitivityKernel for ReactiveSensitivity<'_> {
     }
 
     fn model_parameters(&self) -> &'static [P] {
+        if self.storage_polynomial.is_some() {
+            return &[];
+        }
         match self.kind {
             ReactiveKind::Capacitor => CAP_MODEL,
             ReactiveKind::Inductor => IND_MODEL,
@@ -176,6 +199,24 @@ impl SensitivityKernel for ReactiveSensitivity<'_> {
     }
 
     fn instance_parameters(&self) -> &'static [P] {
+        if self.storage_polynomial.is_some() {
+            return match self.kind {
+                ReactiveKind::Capacitor => &[
+                    P::principal("capacitance", true),
+                    P::ac("ic"),
+                    P::dc("temp"),
+                    P::dc("m"),
+                    P::dc("scale"),
+                ],
+                ReactiveKind::Inductor => &[
+                    P::principal("inductance", true),
+                    P::ac("ic"),
+                    P::dc("temp"),
+                    P::dc("m"),
+                    P::dc("scale"),
+                ],
+            };
+        }
         match self.kind {
             ReactiveKind::Capacitor => CAP_INSTANCE,
             ReactiveKind::Inductor => IND_INSTANCE,
@@ -222,6 +263,11 @@ impl SensitivityKernel for ReactiveSensitivity<'_> {
         let i = records.instance;
         match (scope, keyword) {
             (ParameterScope::Model, _) => records.model.value(keyword),
+            (ParameterScope::Instance, "capacitance" | "inductance")
+                if self.storage_polynomial.is_some() =>
+            {
+                i.value(keyword)
+            }
             (ParameterScope::Instance, "capacitance") => Ok(i.value("capac")? * i.value("m")?),
             (ParameterScope::Instance, "inductance") => i.value("induct"),
             (ParameterScope::Instance, "temp") => Ok(i.value("temp")? - CELSIUS_TO_KELVIN),
@@ -402,7 +448,12 @@ impl SensitivityKernel for ReactiveSensitivity<'_> {
                 )
             }
         };
-        let difference = temperature.difference(model.value("tnom")?);
+        let nominal = if self.storage_polynomial.is_some() {
+            self.storage_nominal_kelvin.unwrap_or(self.nominal_kelvin)
+        } else {
+            model.value("tnom")?
+        };
+        let difference = temperature.difference(nominal);
         let pick = |keyword: &str| -> SpiceResult<Real> {
             if instance.given(keyword) {
                 instance.value(keyword)
@@ -414,11 +465,22 @@ impl SensitivityKernel for ReactiveSensitivity<'_> {
             linear: pick("tc1")?,
             quadratic: pick("tc2")?,
         };
-        let factor = coefficients.reactive(difference);
+        let factor = match self.storage_polynomial {
+            Some(polynomial) => polynomial.factor(difference)?,
+            None => coefficients.reactive(difference),
+        };
         let value = scaled(base, factor, instance.value("scale")?);
         match self.kind {
             ReactiveKind::Capacitor => instance.store("capac", value),
-            ReactiveKind::Inductor => instance.store("induct", value),
+            ReactiveKind::Inductor => {
+                let coupling = if self.nominal_coupling {
+                    base * instance.value("scale")?
+                } else {
+                    value
+                };
+                instance.store("coupling_base", coupling)?;
+                instance.store("induct", value)
+            }
         }
     }
 

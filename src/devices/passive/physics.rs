@@ -81,6 +81,65 @@ impl Coefficients {
     }
 }
 
+/// Arbitrary-order temperature factor of an explicit storage recipe.
+/// Coefficients begin at the linear term; the constant is always one.
+/// This law allows negative factors and exact zero crossings.
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::devices) struct StoragePolynomial {
+    coefficients: std::sync::Arc<[Real]>,
+}
+
+impl StoragePolynomial {
+    pub(in crate::devices) fn new(coefficients: Vec<Real>) -> crate::primitives::SpiceResult<Self> {
+        if coefficients.iter().any(|value| !value.is_finite()) {
+            return Err(crate::primitives::SpiceError::circuit(
+                "nonfinite storage temperature coefficient",
+            ));
+        }
+        Ok(Self {
+            coefficients: coefficients.into(),
+        })
+    }
+
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "separately rounded products preserve physical zero crossings"
+    )]
+    pub(in crate::devices) fn factor(
+        &self,
+        difference: Real,
+    ) -> crate::primitives::SpiceResult<Real> {
+        if !difference.is_finite() {
+            return Err(crate::primitives::SpiceError::circuit(
+                "nonfinite storage temperature difference",
+            ));
+        }
+        // Horner evaluation avoids explicitly forming powers of delta-T, which
+        // could overflow even when high-order coefficients are zero or tiny.
+        let factor = self
+            .coefficients
+            .iter()
+            .rev()
+            .fold(0., |acc: Real, coefficient| acc * difference + *coefficient)
+            * difference
+            + 1.;
+        if !factor.is_finite() {
+            return Err(crate::primitives::SpiceError::circuit(
+                "nonfinite storage temperature factor",
+            ));
+        }
+        Ok(factor)
+    }
+}
+
+/// The contextual policy selected by an explicit storage network.
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::devices) struct StorageTemperatureLaw {
+    pub(in crate::devices) polynomial: StoragePolynomial,
+    pub(in crate::devices) nominal_temperature: Option<Real>,
+    pub(in crate::devices) nominal_coupling: bool,
+}
+
 /// C's separately rounded base, temperature factor and scale product.
 pub(in crate::devices) const fn scaled(base: Real, factor: Real, scale: Real) -> Real {
     base * factor * scale
