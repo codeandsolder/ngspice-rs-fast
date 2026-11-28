@@ -341,7 +341,7 @@ impl ChargeModel<'_> {
         let dcoxeff_dvg = oxide_partial * dvgsteff_dvg / tox_cm;
         let dcoxeff_dvd = oxide_partial * dfield_dvd;
         let dcoxeff_dvb = oxide_partial * dfield_dvb;
-        let cox_wl_cen = coxeff.clone().scale(area);
+        let cox_wl_cen = coxeff.scale(area);
 
         // Effective drain voltage for C-V.
         let abulk_cv = cv.abulk0.clone().scale(p.thermal.abulkcvfactor);
