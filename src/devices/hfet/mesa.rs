@@ -164,6 +164,14 @@ struct AcValues {
     ggdpp: Real,
 }
 
+/// The frequency-dependent part of the C small-signal channel load.
+#[derive(Debug, Clone, Copy)]
+struct SpectralLambda {
+    lambda: Real,
+    /// `mesaacl.c` uses the signed bias voltage, even in inverse mode.
+    vds: Real,
+}
+
 /// One load's junction, channel and capacitance values (`mesaload.c`).
 #[derive(Debug, Clone, Copy)]
 struct Point {
@@ -557,17 +565,17 @@ impl Mesa {
     fn channel(
         &self,
         derived: &Derived,
-        lambda: Real,
+        spectral: Option<SpectralLambda>,
         vgs: Real,
         vds: Real,
         von: Real,
     ) -> SpiceResult<(Real, Real, Real, Real, Real)> {
         if self.level == 2. {
-            self.mesa1(derived, lambda, vgs, vds, von)
+            self.mesa1(derived, spectral, vgs, vds, von)
         } else if self.level == 3. {
-            self.mesa2(derived, lambda, vgs, vds, von)
+            self.mesa2(derived, spectral, vgs, vds, von)
         } else if self.level == 4. {
-            self.mesa3(derived, lambda, vgs, vds, von)
+            self.mesa3(derived, derived.tlambda, vgs, vds, von)
         } else {
             // C's chain has no `else`: the channel variables keep the zeros
             // they were initialized with, so only the gate junctions load.
@@ -581,12 +589,13 @@ impl Mesa {
     fn mesa2(
         &self,
         derived: &Derived,
-        lambda: Real,
+        spectral: Option<SpectralLambda>,
         vgs: Real,
         vds: Real,
         von: Real,
     ) -> SpiceResult<(Real, Real, Real, Real, Real)> {
         let model = &self.model;
+        let lambda = derived.tlambda;
         let vt = derived.vts;
         let etavth = derived.teta * vt;
         let rt = derived.trsi + derived.trdi;
@@ -691,8 +700,13 @@ impl Mesa {
         );
         let gm1 = delidvsate * delvsatevgt;
         let g = delidgch.mul_add(p, gm1);
-        let gm = g * delvgtvgs;
-        let gds = g.mul_add(sigma, delidvds);
+        let (gm, gds) = if let Some(ac) = spectral {
+            let ac_gch = delidgch0 * ac.lambda.mul_add(ac.vds, 1.);
+            let ac_vds = delidvds0.mul_add((2. * ac.lambda).mul_add(ac.vds, 1.), -delidvds1);
+            (ac_gch.mul_add(p, gm1) * delvgtvgs, ac_vds + g * sigma)
+        } else {
+            (g * delvgtvgs, g.mul_add(sigma, delidvds))
+        };
         let values = [cdrain, gm, gds, capgs, capgd];
         if values.iter().any(|v| !v.is_finite()) {
             return Err(self.numerical("nonfinite mesa2 channel equations"));
@@ -791,12 +805,13 @@ impl Mesa {
     fn mesa1(
         &self,
         derived: &Derived,
-        lambda: Real,
+        spectral: Option<SpectralLambda>,
         vgs: Real,
         vds: Real,
         von: Real,
     ) -> SpiceResult<(Real, Real, Real, Real, Real)> {
         let model = &self.model;
+        let lambda = derived.tlambda;
         let eta = derived.teta;
         let vt = derived.vts;
         let etavth = eta * vt;
@@ -920,9 +935,22 @@ impl Mesa {
             };
             (gmmadd, gmmadd * sigma)
         };
+        let gm1 = delidvsate * dvsatevgt;
         let g = delidvsate.mul_add(dvsatevgt, delidgch * p);
-        let gm = (g + gmmadd) * dvgtvgs;
-        let gds = delidgch.mul_add(w, delidvsate.mul_add(dvsatevds, delidvds)) + gdsmadd;
+        let (gm, gds) = if let Some(ac) = spectral {
+            // The DC load records these terms before the lambda blend. The
+            // AC load only substitutes the two direct lambda factors and
+            // does not add the DC-only exponent derivative to gm.
+            let gds0 = delidvsate.mul_add(dvsatevds, delidgch * w) + gdsmadd;
+            let ac_gch = delidgch0 * ac.lambda.mul_add(ac.vds, 1.);
+            let ac_vds = delidvds0.mul_add((2. * ac.lambda).mul_add(ac.vds, 1.), -delidvds1);
+            (ac_gch.mul_add(p, gm1) * dvgtvgs, ac_vds + gds0)
+        } else {
+            (
+                (g + gmmadd) * dvgtvgs,
+                delidgch.mul_add(w, delidvsate.mul_add(dvsatevds, delidvds)) + gdsmadd,
+            )
+        };
         let values = [cdrain, gm, gds, capgs, capgd];
         if values.iter().any(|v| !v.is_finite()) {
             return Err(self.numerical("nonfinite mesa1 channel equations"));
@@ -946,6 +974,18 @@ impl Mesa {
         von: Real,
         gmin: Real,
     ) -> SpiceResult<Point> {
+        self.point_with_spectral(derived, vgs, vgd, von, gmin, None)
+    }
+
+    fn point_with_spectral(
+        &self,
+        derived: &Derived,
+        vgs: Real,
+        vgd: Real,
+        von: Real,
+        gmin: Real,
+        spectral: Option<SpectralLambda>,
+    ) -> SpiceResult<Point> {
         let (cgs, ggs) = self.junction(
             derived,
             vgs,
@@ -964,13 +1004,8 @@ impl Mesa {
         );
         let vds = vgs - vgd;
         let (inverse, vds) = if vds < 0. { (true, -vds) } else { (false, vds) };
-        let (cdrain, gm, gds, capgs, capgd) = self.channel(
-            derived,
-            derived.tlambda,
-            if inverse { vgd } else { vgs },
-            vds,
-            von,
-        )?;
+        let (cdrain, gm, gds, capgs, capgd) =
+            self.channel(derived, spectral, if inverse { vgd } else { vgs }, vds, von)?;
         // `mesaload.c` negates the drain current and swaps the gate
         // capacitances in inverse mode (`mesaacl.c` reads them back from the
         // state as they are stored here).
@@ -1028,29 +1063,31 @@ impl Mesa {
         vgd: Real,
         von: Real,
         gmin: Real,
-        frequency: Real,
+        frequency: Option<Real>,
     ) -> SpiceResult<AcValues> {
-        let lambda = if derived.delf == 0. {
-            derived.tlambda
-        } else {
-            (0.5 * (derived.tlambdahf - derived.tlambda)).mul_add(
-                1. + ((frequency - derived.fl) / derived.delf).tanh(),
-                derived.tlambda,
-            )
-        };
-        if !lambda.is_finite() {
+        let spectral = frequency.map(|frequency| {
+            let lambda = if derived.delf == 0. {
+                derived.tlambda
+            } else {
+                (0.5 * (derived.tlambdahf - derived.tlambda)).mul_add(
+                    1. + ((frequency - derived.fl) / derived.delf).tanh(),
+                    derived.tlambda,
+                )
+            };
+            SpectralLambda {
+                lambda,
+                vds: vgs - vgd,
+            }
+        });
+        if spectral.is_some_and(|ac| !ac.lambda.is_finite()) {
             return Err(self.numerical("nonfinite mesaacl.c lambda blend"));
         }
-        let point = self.point(derived, vgs, vgd, von, gmin)?;
-        let vds = vgs - vgd;
-        let (inverse, vds) = if vds < 0. { (true, -vds) } else { (false, vds) };
-        let (_, gm, gds, _, _) =
-            self.channel(derived, lambda, if inverse { vgd } else { vgs }, vds, von)?;
+        let point = self.point_with_spectral(derived, vgs, vgd, von, gmin, spectral)?;
         // `ggspp`/`ggdpp` come from the charge integration, which only a
         // transient load fills; a DC or small-signal load leaves them zero.
         Ok(AcValues {
-            gm,
-            gds,
+            gm: point.gm,
+            gds: point.gds,
             capgs: point.capgs,
             capgd: point.capgd,
             ggs: point.ggs,
@@ -1542,7 +1579,10 @@ impl Device for Mesa {
             vgd,
             von,
             context.model_context.gmin,
-            context.model_context.frequency,
+            context
+                .states
+                .is_some()
+                .then_some(context.model_context.frequency),
         )?;
         let n = self.nodes;
         let [gdpr, gspr, ggate, tgi, tgf] = n.series(&derived);
