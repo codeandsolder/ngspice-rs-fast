@@ -1,6 +1,43 @@
 //! Conditioned finite reductions shared by constitutive derivatives and nonlinear stamps.
 
-pub(super) use crate::primitives::conditioned_product_sum as residual;
+/// Ordered finite product sum with recovery for severe cancellation or
+/// range loss. The Newton residual is the difference between a physical
+/// current and its linearization; losing the small remainder changes the
+/// RHS even when the individual branch current and slope are accurate.
+#[inline]
+pub(super) fn residual<const N: usize>(terms: [(f64, f64); N]) -> f64 {
+    let mut products = terms.into_iter().map(|(a, b)| a * b);
+    let Some(first) = products.next() else {
+        return 0.;
+    };
+    let (ordinary, magnitude) = products.fold((first, first.abs()), |(sum, magnitude), term| {
+        (sum + term, magnitude + term.abs())
+    });
+    if ordinary.is_normal() && ordinary.abs() > 0.125 * magnitude {
+        return ordinary;
+    }
+    if magnitude == 0. && terms.iter().all(|&(a, b)| a == 0. || b == 0.) {
+        return ordinary;
+    }
+    recover_residual(terms, ordinary)
+}
+
+#[cold]
+fn recover_residual<const N: usize>(terms: [(f64, f64); N], ordinary: f64) -> f64 {
+    if !terms.iter().all(|&(a, b)| a.is_finite() && b.is_finite()) {
+        return ordinary;
+    }
+    let mut accumulator = crate::primitives::ExactSum::new();
+    for (a, b) in terms {
+        accumulator.add_product(a, b);
+    }
+    let result = accumulator.rounded_sum();
+    if result == 0. && ordinary == 0. {
+        ordinary
+    } else {
+        result
+    }
+}
 
 pub(super) fn sum<const N: usize>(terms: [f64; N]) -> f64 {
     residual(terms.map(|term| (term, 1.)))

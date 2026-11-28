@@ -3,44 +3,6 @@ use super::numeric::{scale_power, split_power};
 use super::{ExactSum, Real};
 use std::cmp::Ordering;
 
-/// Ordered finite product sum with recovery for severe cancellation or
-/// range loss. Preserve small residuals without paying for fused or
-/// exact arithmetic in the ordinary well-conditioned product rule.
-#[inline]
-pub(crate) fn conditioned_product_sum<const N: usize>(terms: [(Real, Real); N]) -> Real {
-    let mut products = terms.into_iter().map(|(a, b)| a * b);
-    let Some(first) = products.next() else {
-        return 0.;
-    };
-    let (ordinary, magnitude) = products.fold((first, first.abs()), |(sum, magnitude), term| {
-        (sum + term, magnitude + term.abs())
-    });
-    if ordinary.is_normal() && ordinary.abs() > 0.125 * magnitude {
-        return ordinary;
-    }
-    if magnitude == 0. && terms.iter().all(|&(a, b)| a == 0. || b == 0.) {
-        return ordinary;
-    }
-    recover_product_sum(terms, ordinary)
-}
-
-#[cold]
-fn recover_product_sum<const N: usize>(terms: [(Real, Real); N], ordinary: Real) -> Real {
-    if !terms.iter().all(|&(a, b)| a.is_finite() && b.is_finite()) {
-        return ordinary;
-    }
-    let mut accumulator = ExactSum::new();
-    for (a, b) in terms {
-        accumulator.add_product(a, b);
-    }
-    let result = accumulator.rounded_sum();
-    if result == 0. && ordinary == 0. {
-        ordinary
-    } else {
-        result
-    }
-}
-
 /// A number represented outside the native binary64 exponent range.
 #[derive(Clone, Copy)]
 pub(super) struct ScaledNumber {

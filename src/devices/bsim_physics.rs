@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 
 use crate::maths::taylor::Constitutive;
-use crate::primitives::{Real, SpiceResult, conditioned_product_sum};
+use crate::primitives::{Real, SpiceResult};
 
 const EXP_LIMIT: Real = 34.;
 const MIN_EXP: Real = 1.713_908_431e-15;
@@ -1300,12 +1300,14 @@ impl<S: Constitutive, const N: usize> LocalPart<S, N> {
 
 impl<S: Constitutive, const N: usize> LocalPart<S, N> {
     /// Project the independent constitutive partials onto terminal biases.
-    #[inline]
     pub(super) fn project<const M: usize>(&self, coordinates: &[[Real; M]; N]) -> [Real; M] {
         std::array::from_fn(|column| {
-            conditioned_product_sum::<N>(std::array::from_fn(|i| {
-                (self.partials[i].primal(), coordinates[i][column])
-            }))
+            self.partials
+                .iter()
+                .zip(coordinates)
+                .fold(0., |sum, (partial, direction)| {
+                    partial.primal().mul_add(direction[column], sum)
+                })
         })
     }
 }
