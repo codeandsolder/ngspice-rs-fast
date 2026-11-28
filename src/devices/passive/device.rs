@@ -497,6 +497,19 @@ pub(in crate::devices) fn contextual_storage(
 
 /// Resolve the actual primary after its ordinary candidate setters have
 /// been applied. Derived shunts never read the original recipe in this path.
+/// A direct native edit of the aggregate primary does not change the
+/// generated network's topology or the other occurrence-level coefficients.
+pub(in crate::devices) fn contextual_primary_parameter(device: &dyn Device, keyword: &str) -> bool {
+    (device as &dyn std::any::Any)
+        .downcast_ref::<ModelPassive>()
+        .is_some_and(|passive| {
+            passive.parameters.storage_polynomial.is_some()
+                && passive.instance_parameter(keyword).is_some_and(|key| {
+                    key == passive.parameters.kind.principal().name || key == "scale"
+                })
+        })
+}
+
 pub(in crate::devices) fn contextual_storage_values(
     device: &dyn Device,
     context: &ModelContext,

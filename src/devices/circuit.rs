@@ -3810,7 +3810,9 @@ impl Circuit {
             });
         };
         let device = &self.devices[index];
-        if device.origin.prepared_network == Some(PreparedNetworkRole::StoragePrimary) {
+        if device.origin.prepared_network == Some(PreparedNetworkRole::StoragePrimary)
+            && !super::passive::contextual_primary_parameter(device.as_ref(), keyword)
+        {
             return Err(SpiceError::Unsupported {
                 feature: format!(
                     "prepared storage network {name}: re-elaborate the source occurrence to change {keyword}"
@@ -4308,20 +4310,25 @@ impl Circuit {
         overrides: &[CandidateNumericOverride],
     ) -> SpiceResult<Vec<(usize, Box<dyn Device>)>> {
         let mut replacements = self.ordinary_replacements(context, overrides)?;
+        let mut dependent = Vec::with_capacity(self.bindings.derived_storage_shunts.len());
         for &(index, primary) in &self.bindings.derived_storage_shunts {
             let shunt = (self.devices[index].as_ref() as &dyn std::any::Any)
                 .downcast_ref::<super::passive_network::DampingShunt>()
                 .ok_or_else(|| SpiceError::circuit("stale derived conductance binding"))?;
             let device =
                 shunt.bind_storage(effective_device(self, &replacements, primary), context)?;
-            let slot = replacements
+            if replacements
                 .binary_search_by_key(&index, |(ordinal, _)| *ordinal)
-                .err()
-                .ok_or_else(|| {
-                    SpiceError::circuit("derived shunt cannot be overridden independently")
-                })?;
-            replacements.insert(slot, (index, device));
+                .is_ok()
+            {
+                return Err(SpiceError::circuit(
+                    "derived shunt cannot be overridden independently",
+                ));
+            }
+            dependent.push((index, device));
         }
+        replacements.extend(dependent);
+        replacements.sort_unstable_by_key(|(ordinal, _)| *ordinal);
         Ok(replacements)
     }
 

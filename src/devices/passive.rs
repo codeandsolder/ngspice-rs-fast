@@ -26,7 +26,8 @@ mod device;
 pub(super) mod physics;
 
 pub(super) use device::{
-    contextual_storage, contextual_storage_values, instantiate, swept_literal, swept_resistor,
+    contextual_primary_parameter, contextual_storage, contextual_storage_values, instantiate,
+    swept_literal, swept_resistor,
 };
 use physics::{
     CapacitorGeometry, CapacitorSetup, Coefficients, CoilGeometry, CoilSetup, SheetGeometry,
