@@ -3170,6 +3170,7 @@ mod step_control_tests {
                 boundary,
                 coefficients: step.clone(),
                 event_start: None,
+                exact_start: None,
             };
             let x = Real::from(n);
             let values = Vector::from_slice(&[x * x, f64::NAN, -x, x.sin()]);
