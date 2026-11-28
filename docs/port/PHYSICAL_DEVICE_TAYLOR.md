@@ -162,12 +162,17 @@ include polarity and multiplicity, including the BSIM4 per-instance
 multipliers; finger scaling belongs to the underlying model laws.
 
 Bias-dependent piecewise laws observe comparisons of the active one-sided
-germ, not just its constant coefficient. The shared differential arithmetic
-carries the exact state-gradient jets alongside the values. The scalar
-reference load uses stack-local first derivatives, with no Taylor-series
-allocation. The instantaneous physical load uses order-zero differential
-arithmetic and independent storage constraints; the verified trajectory
-supplies accepted local charge rates. BSIM4's frequency-specific AC
+germ, not just its constant coefficient. Constitutive guards retain the
+compiled comparison site and occurrence at that site, rather than an ordinal
+shifted by unrelated inactive branches. Numerical rearrangements of the
+same analytic law do not emit physical branch events. The shared differential
+arithmetic carries the exact state-gradient jets alongside the values.
+The scalar reference load uses stack-local first derivatives, with no
+Taylor-series allocation. Model-constant operands avoid redundant tangent
+terms, and the shared effective-drain root evaluates only the outputs its
+consumer requires. The instantaneous physical load uses order-zero
+differential arithmetic and independent storage constraints; the verified
+trajectory supplies accepted local charge rates. BSIM4's frequency-specific AC
 reassembly does not imply time-domain memory. Transient NQS modes are
 explicitly outside this implementation.
 
