@@ -3,7 +3,7 @@
 //! then retain the reference Newton stamp's local coordinate convention
 //! without allocating another series or replacing the physical derivative.
 
-use super::{Constitutive, Local};
+use super::{Constitutive, Local, reference_product};
 use crate::primitives::{Real, SpiceResult};
 use std::cmp::Ordering;
 
@@ -58,8 +58,9 @@ impl<S: Constitutive, const N: usize> Constitutive for Local<S, N> {
     fn multiply(self, rhs: &Self) -> Self {
         let left = self.primal();
         let right = rhs.primal();
-        let partials =
-            std::array::from_fn(|i| self.partials[i].mul_add(right, rhs.partials[i] * left));
+        let partials = std::array::from_fn(|i| {
+            reference_product(self.partials[i], right, rhs.partials[i] * left)
+        });
         Self::new(self.value.multiply(&rhs.value), partials)
     }
 
@@ -88,7 +89,11 @@ impl<S: Constitutive, const N: usize> Constitutive for Local<S, N> {
         let left = self.primal();
         let right = rhs.primal();
         let partials = std::array::from_fn(|i| {
-            self.partials[i].mul_add(right, rhs.partials[i].mul_add(left, add.partials[i]))
+            reference_product(
+                self.partials[i],
+                right,
+                reference_product(rhs.partials[i], left, add.partials[i]),
+            )
         });
         Self::new(self.value.mul_add(&rhs.value, &add.value), partials)
     }
@@ -126,7 +131,7 @@ impl<S: Constitutive, const N: usize> Constitutive for Local<S, N> {
                 .iter()
                 .zip(partials)
                 .fold(0., |sum, (input, partial)| {
-                    partial.primal().mul_add(input.partials[i], sum)
+                    reference_product(partial.primal(), input.partials[i], sum)
                 })
         });
         let value = self

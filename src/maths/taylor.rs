@@ -53,6 +53,20 @@ pub(crate) struct ObservedDifferential<'a, const N: usize> {
     trace: Option<&'a RefCell<Vec<BranchComparison>>>,
 }
 
+/// Accumulate ordinary reference-local derivative product rules in their
+/// original arithmetic order. Generic x86-64 must not invoke a software
+/// FMA for every product term. The physical constitutive values and jets,
+/// and cancellation-sensitive quotient derivatives, retain explicit fusion.
+#[inline]
+pub(crate) fn reference_product(a: Real, b: Real, sum: Real) -> Real {
+    if cfg!(any(target_feature = "fma", target_arch = "aarch64")) {
+        a.mul_add(b, sum)
+    } else {
+        let product = a * b;
+        product + sum
+    }
+}
+
 /// Stack-only first partials in an independently chosen local basis.
 #[derive(Clone)]
 pub(crate) struct Local<S, const N: usize> {

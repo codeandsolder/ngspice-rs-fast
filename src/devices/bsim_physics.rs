@@ -3,7 +3,7 @@
 //! continuations select by the entire one-sided germ.
 use std::cmp::Ordering;
 
-use crate::maths::taylor::Constitutive;
+use crate::maths::taylor::{Constitutive, reference_product};
 use crate::primitives::{Real, SpiceResult};
 
 const EXP_LIMIT: Real = 34.;
@@ -1306,7 +1306,7 @@ impl<S: Constitutive, const N: usize> LocalPart<S, N> {
                 .iter()
                 .zip(coordinates)
                 .fold(0., |sum, (partial, direction)| {
-                    partial.primal().mul_add(direction[column], sum)
+                    reference_product(partial.primal(), direction[column], sum)
                 })
         })
     }
