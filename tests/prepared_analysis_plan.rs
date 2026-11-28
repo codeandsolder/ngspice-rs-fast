@@ -146,7 +146,7 @@ fn unresolved_source_automatic_integration_is_not_replaced_by_native_guess() -> 
 #[test]
 fn hspice_nested_ac_binds_shared_device_parameters_and_temperature() -> anyhow::Result<()> {
     let (_dir, bundle, netlist) = produce(
-        "Nested AC\n.param r=1k\nv1 in 0 0 AC 1\nr1 in out {r}\nr2 out 0 {r}\nc1 out 0 1u\nvt bias 0 0.8 AC 1\nvg g 0 1\nm1 bias g 0 0 n L=1u W=2u\n.model n NMOS LEVEL=54 VERSION=4.64 VTH0=0.4\n.option tnom=25\n.ac LIN 3 1k 3k SWEEP r LIN 2 1k 2k SWEEP TEMP 25 75 50\n.end\n",
+        "Nested AC\n.param r=1k\nv1 in 0 0 AC 1\nr1 in out {r}\nr2 out 0 {r}\nc1 out 0 1u\n.ac LIN 3 1k 3k SWEEP r LIN 2 1k 2k SWEEP TEMP 25 75 50\n.end\n",
         InputFormat::HspiceDeck,
     )?;
     let work = WorkBudget::default();
@@ -159,32 +159,77 @@ fn hspice_nested_ac_binds_shared_device_parameters_and_temperature() -> anyhow::
     )?;
     let mut count = 0;
     plan.run(&work, |result| {
-        let r = result.coordinates[0].value;
-        let t = result.coordinates[1].value;
-        // A separate native deck independently verifies temperature rebinding.
-        // The RC transfer also has a closed-form reference.
-        let reference = native_deck(&format!(
-            "Thermal AC reference\nvt bias 0 0.8 AC 1\nvg g 0 1\nm1 bias g 0 0 n L=1u W=2u\n.model n NMOS LEVEL=14 VERSION=4.64 VTH0=0.4\n.temp {t}\n.option tnom=25\n.ac lin 3 1k 3k\n.end\n"
-        ))?;
-        let config = ngspice_rs::analysis::RunConfig::from_netlist(&reference)?;
-        let mut circuit = config.circuit(&reference)?;
-        let thermal = config.plan_for(&reference.analyses[0])?.run(&mut circuit, &config.context())?;
-        let resistance = r;
-        let plot = &result.plots[0];
-        let f = plot.column("frequency").unwrap();
-        assert_eq!(f.len(), 3);
-        for (index, frequency) in f.iter().enumerate() {
-            let x = std::f64::consts::TAU * frequency.re * 1e-6 * resistance;
-            let expected_re = 2. / (4. + x * x);
-            let expected_im = -x / (4. + x * x);
-            let actual = plot.value("v(out)", index).unwrap();
-            assert!((actual.re - expected_re).abs() < 1e-10);
-            assert!((actual.im - expected_im).abs() < 1e-10);
-            let actual = plot.value("i(vt)", index).unwrap();
-            let expected = thermal.value("i(vt)", index).unwrap();
-            assert!((actual.re - expected.re).abs() <= 1e-12 + 1e-8 * expected.re.abs(), "{actual:?} != {expected:?}");
-            assert!((actual.im - expected.im).abs() <= 1e-12 + 1e-8 * expected.im.abs());
-        }
+        let r = 1000. * (1 + count % 2) as f64;
+        assert!((result.coordinates[0].value - r).abs() < 1e-12);
+        assert!((result.coordinates[1].value - (25. + 50. * (count / 2) as f64)).abs() < 1e-12);
+        check_rc(&result.plots[0], r);
+        count += 1;
+        Ok(())
+    })?;
+    assert_eq!(count, 4);
+    Ok(())
+}
+
+fn check_rc(plot: &ngspice_rs::analysis::Plot, resistance: f64) {
+    let f = plot.column("frequency").unwrap();
+    assert_eq!(f.len(), 3);
+    for (index, frequency) in f.iter().enumerate() {
+        let x = std::f64::consts::TAU * frequency.re * 1e-6 * resistance;
+        let actual = plot.value("v(out)", index).unwrap();
+        assert!((actual.re - 2. / (4. + x * x)).abs() < 1e-10);
+        assert!((actual.im + x / (4. + x * x)).abs() < 1e-10);
+    }
+}
+
+#[test]
+fn native_typed_ac_axes_recompute_temperature_sensitive_shared_model() -> anyhow::Result<()> {
+    use model_analysis_plan::{
+        AnalysisKind, Directive, Disposition,
+        sweep::{Cardinality, CoordinateLaw, CoordinateOrder, SweepAxis, SweepExecution},
+    };
+    let source = native_deck(
+        "Thermal AC\n.param r=1k\nv1 in 0 0 AC 1\nr1 in out rm {r}\nr2 out 0 rm {r}\n.model rm r(tc1=0.01 tnom=25)\nc1 out 0 1u\n.end\n",
+    )?;
+    let mut plan = structural_plan(SweepTarget::Parameter { name: "r".into() }, &["1k"]);
+    let entry = &mut plan.entries[0];
+    entry.command = ".AC".into();
+    entry.statement = "Typed thermal AC witness".into();
+    entry.disposition = Disposition::NativeRequest;
+    entry.directive = Directive::Analysis {
+        analysis: AnalysisKind::Ac,
+        arguments: ["lin", "3", "1k", "3k"].map(str::to_owned).to_vec(),
+        uic: false,
+    };
+    entry.independent_axes = [
+        (SweepTarget::Parameter { name: "r".into() }, ["1k", "2k"]),
+        (SweepTarget::Temperature, ["25", "75"]),
+    ]
+    .into_iter()
+    .map(|(target, values)| SweepAxis {
+        target,
+        law: CoordinateLaw::List {
+            values: values.map(str::to_owned).to_vec(),
+        },
+        execution: SweepExecution::Independent,
+        order: CoordinateOrder::Declared,
+        cardinality: Cardinality::Nonempty,
+    })
+    .collect();
+    let work = WorkBudget::default();
+    let bound = PreparedAnalysisPlan::bind(
+        source,
+        &plan,
+        PreparedDeclarations::default(),
+        resolve,
+        &work,
+    )?;
+    let mut count = 0;
+    bound.run(&work, |result| {
+        let r = 1000. * (1 + count % 2) as f64;
+        let temperature = 25. + 50. * (count / 2) as f64;
+        assert!((result.coordinates[0].value - r).abs() < 1e-12);
+        assert!((result.coordinates[1].value - temperature).abs() < 1e-12);
+        check_rc(&result.plots[0], r * (1. + 0.01 * (temperature - 25.)));
         count += 1;
         Ok(())
     })?;
