@@ -887,6 +887,16 @@ impl VoltageHistory {
         self.len = (self.len + 1).min(VOLTAGE_HISTORY_DEPTH);
     }
 
+    /// The latest accepted physical voltages, if this epoch has a sample.
+    fn latest(&self) -> Option<impl Iterator<Item = (usize, Real)> + '_> {
+        let index = (self.next + VOLTAGE_HISTORY_DEPTH - 1) % VOLTAGE_HISTORY_DEPTH;
+        (self.len != 0).then(|| {
+            self.rows
+                .iter()
+                .map(move |samples| (samples.row, samples.values[index]))
+        })
+    }
+
     fn limit(&self, coefficients: &Coefficients, solution: &Vector) -> SpiceResult<Real> {
         let order = usize::from(coefficients.order());
         if self.len <= order {
@@ -2946,6 +2956,13 @@ mod step_control_tests {
             steps.accept(&step);
             assert_eq!(history.rows.as_ptr(), address);
             assert_eq!(history.len, reference.len());
+            let expected_latest = reference
+                .front()
+                .map(|accepted| [0, 3].map(|row| (row, accepted.as_slice()[row])).to_vec());
+            assert_eq!(
+                history.latest().map(Iterator::collect::<Vec<_>>),
+                expected_latest
+            );
             for (age, accepted) in reference.iter().enumerate() {
                 let index =
                     (history.next + VOLTAGE_HISTORY_DEPTH - 1 - age) % VOLTAGE_HISTORY_DEPTH;
