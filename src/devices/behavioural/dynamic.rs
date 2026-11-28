@@ -215,12 +215,12 @@ fn measured_targets(
     references: &NetworkReferences<'_>,
     absent: &crate::devices::passive_network::AbsentStorage,
 ) -> SpiceResult<CurrentTargets> {
-    let referenced = &references.behavioural;
+    let reads = &references.behavioural;
     let mut targets = CurrentTargets::default();
-    if referenced.is_empty() {
+    if reads.is_empty() {
         return Ok(targets);
     }
-    for name in referenced.keys() {
+    for name in reads.keys() {
         if absent.names.contains(name) {
             targets.zero.insert(name.clone());
         }
@@ -230,7 +230,7 @@ fn measured_targets(
     }
     for device in references.existing {
         let name = device.name().to_ascii_lowercase();
-        if referenced.contains_key(&name)
+        if reads.contains_key(&name)
             && is_instantaneous_branch(device.designator(), device.findable_branch().is_some())
         {
             targets.instantaneous.insert(name);
@@ -238,7 +238,7 @@ fn measured_targets(
     }
     for (index, instance) in instances.iter().enumerate() {
         let name = instance.name.to_ascii_lowercase();
-        let Some(location) = referenced.get(&name) else {
+        let Some(location) = reads.get(&name) else {
             continue;
         };
         if is_instantaneous_branch(
