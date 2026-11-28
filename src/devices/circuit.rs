@@ -50,6 +50,7 @@ use crate::devices::traits::{
 };
 
 /// Validated borrowed incidence of elaborated devices and circuit nodes.
+///
 /// The ordered terminal bindings already contain every incidence; no graph
 /// snapshot is constructed. Node IDs and device ordinals are separate
 /// namespaces, neither of which is an MNA row.
@@ -3048,7 +3049,7 @@ impl Circuit {
     }
 
     /// Borrow the validated incidence of the current circuit. Device
-    /// terminals already follow CKTbindNode order; no redundant adjacency
+    /// terminals already follow `CKTbindNode` order; no redundant adjacency
     /// snapshot is needed. A borrow cannot survive a topology edit.
     ///
     /// # Errors

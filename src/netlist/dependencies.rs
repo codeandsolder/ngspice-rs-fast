@@ -80,7 +80,7 @@ fn prefix_offsets(offsets: &mut [usize]) {
 
 /// Compact immutable forward and reverse declaration dependencies. Duplicate
 /// references collapse; neighbors are ordered by dense declaration index.
-pub(crate) struct Dependencies {
+pub struct Dependencies {
     outgoing: Adjacency,
     incoming: Adjacency,
 }
@@ -118,7 +118,7 @@ impl Dependencies {
     }
 
     /// Evaluate prerequisites first, breaking equal-depth ties by declaration
-    /// order (inp_sort_params). Report a blocked index if the graph is cyclic.
+    /// order (`inp_sort_params`). Report a blocked index if the graph is cyclic.
     pub(crate) fn evaluation_order(&self) -> Result<Vec<usize>, usize> {
         let nodes = self.outgoing.len();
         if self.outgoing.targets.is_empty() {
@@ -311,7 +311,7 @@ impl Reachability {
 /// The first declaration of each subcircuit name, with lexical-name indexed
 /// dependencies. Reachability is computed once for recursion checking,
 /// hoisting declarations, and global-node collection.
-pub(crate) struct SubcircuitDependencies {
+pub struct SubcircuitDependencies {
     definitions: std::collections::BTreeMap<String, usize>,
     declarations: Vec<usize>,
     graph: Dependencies,
