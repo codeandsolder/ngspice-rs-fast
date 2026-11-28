@@ -700,10 +700,8 @@ fn winding_dependencies(
     for (slot, coupling) in couplings.iter().enumerate() {
         let Some(coupling) = coupling else { continue };
         let coefficient = reset.instances[slot].value("k")?;
-        for (winding, other) in [
-            (coupling.inductors[0], coupling.inductors[1]),
-            (coupling.inductors[1], coupling.inductors[0]),
-        ] {
+        let [first, second] = coupling.inductors;
+        for (winding, other) in [(first, second), (second, first)] {
             dependencies[winding].push(WindingDependency {
                 rows: coupling.rows,
                 coefficient,
