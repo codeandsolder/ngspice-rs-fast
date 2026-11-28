@@ -521,6 +521,14 @@ impl CompanionRetry {
     }
 }
 
+struct CompanionAttempt {
+    ready: ReadyStep,
+    iterate: Vector,
+    attempt: AttemptedStep,
+    preview: Option<super::digital::EventPreview>,
+    midpoint: RestartProbe,
+}
+
 enum CompanionDecision {
     Retry(CompanionRetry),
     Accept { next: NextStep, discontinuity: bool },
@@ -2166,28 +2174,15 @@ impl Driver<'_> {
             && ready.clock.phase == Phase::Continuing
             && !self.event_devices.is_empty();
         loop {
-            self.check_step_budget(ready.clock.time)?;
-            if let Some(event) = next_event {
-                ready.limit_to_event(event);
-            }
-            let preview = self.preview_events(&mut ready)?;
-            let midpoint = if restarting {
-                self.restart_probe(ready, &iterate)?
-            } else {
-                RestartProbe::Unneeded
-            };
-            let attempt = ready.begin(&self.steps, &self.settings)?;
-            let midpoint = match midpoint {
-                RestartProbe::Retry { next, last } => {
-                    iterate = last;
-                    self.stats.rejected += 1;
-                    let start = ready.clock.time;
-                    ready = attempt.retry(next, min_step)?;
-                    ready.clock.time = start;
-                    continue;
-                }
-                other => other,
-            };
+            let CompanionAttempt {
+                ready: trial_ready,
+                iterate: trial_iterate,
+                attempt,
+                preview,
+                midpoint,
+            } = self.prepare_companion_attempt(ready, iterate, next_event, restarting)?;
+            ready = trial_ready;
+            iterate = trial_iterate;
             let mut prepared = self.prepared.transient_attempt(
                 &self.history,
                 &self.model_context,
@@ -2267,6 +2262,48 @@ impl Driver<'_> {
                     }
                 }
             }
+        }
+    }
+
+    /// Restart probes may request retries before the Newton candidate is built.
+    fn prepare_companion_attempt(
+        &mut self,
+        mut ready: ReadyStep,
+        mut iterate: Vector,
+        next_event: Option<Real>,
+        restarting: bool,
+    ) -> SpiceResult<CompanionAttempt> {
+        let min_step = self.settings.min_step();
+        loop {
+            self.check_step_budget(ready.clock.time)?;
+            if let Some(event) = next_event {
+                ready.limit_to_event(event);
+            }
+            let preview = self.preview_events(&mut ready)?;
+            let midpoint = if restarting {
+                self.restart_probe(ready, &iterate)?
+            } else {
+                RestartProbe::Unneeded
+            };
+            let attempt = ready.begin(&self.steps, &self.settings)?;
+            let midpoint = match midpoint {
+                RestartProbe::Retry { next, last } => {
+                    iterate = last;
+                    self.stats.rejected += 1;
+                    let start = ready.clock.time;
+                    ready = attempt.retry(next, min_step)?;
+                    ready.clock.time = start;
+                    continue;
+                }
+                other => other,
+            };
+            return Ok(CompanionAttempt {
+                ready,
+                iterate,
+                attempt,
+                preview,
+                midpoint,
+            });
         }
     }
 
