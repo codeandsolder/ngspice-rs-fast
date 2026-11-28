@@ -16,7 +16,7 @@ use super::{
     channel::{Electrostatics, Transport},
     reduction::residual,
 };
-use crate::devices::bsim_physics::thermal_softplus;
+use crate::devices::bsim_physics::unit_softplus;
 use crate::maths::taylor::{Constitutive, Local};
 use crate::primitives::SpiceResult;
 use std::cmp::Ordering;
@@ -494,7 +494,8 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
             .clone()
             .add(&gate_effective.clone().scale(-1.))
             .offset(flatband - DELTA_3);
-        (acc, _) = super::smooth_positive(argument, DELTA_3 * flatband.abs())?;
+        acc =
+            argument.map_unary(|value| super::smooth_positive(value, DELTA_3 * flatband.abs()))?;
         if acc.compare(0.) == Some(Ordering::Less) {
             acc = c(0.);
         }
@@ -509,7 +510,7 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
         } else if argument.compare(0.) == Some(Ordering::Less) {
             argument.scale(-1.)
         } else {
-            super::depletion_charge(p.k1ox, argument)?.0
+            argument.map_unary(|value| super::depletion_charge(p.k1ox, value))?
         };
         inv = inv.add(&overdrive);
     }
@@ -525,7 +526,8 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
             );
             gate_effective.clone().add(&threshold.scale(-1.))
         };
-        let (auxiliary, _, _) = thermal_softplus(&auxiliary_argument, &c(1.), thermal * p.nigc)?;
+        let auxiliary =
+            auxiliary_argument.map_unary(|value| unit_softplus(value, thermal * p.nigc))?;
         let (barrier, _) = tunneling_barrier(inv.clone(), p.Bechvb, p.aigc, p.bigc, p.cigc);
         let igc = gate
             .clone()
@@ -597,8 +599,8 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
     let igb = if model.igbMod != 0 {
         let gate_bulk = gate.add(&raw_body.scale(-1.));
         let accumulation_argument = body.add(&gate_effective.scale(-1.)).offset(here.vfbzb);
-        let (acc_auxiliary, _, _) =
-            thermal_softplus(&accumulation_argument, &c(1.), thermal * p.nigbacc)?;
+        let acc_auxiliary =
+            accumulation_argument.map_unary(|value| unit_softplus(value, thermal * p.nigbacc))?;
         let prefactor = 4.97232e-7 * p.weff * p.leff * p.ToxRatio * nf;
         let exponent = -7.45669e11 * electro.toxe;
         let (barrier, _) = tunneling_barrier(acc, exponent, p.aigbacc, p.bigbacc, p.cigbacc);
@@ -608,8 +610,8 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
             .multiply(&barrier)
             .scale(prefactor);
         let inversion_argument = inv.clone().offset(-p.eigbinv);
-        let (inv_auxiliary, _, _) =
-            thermal_softplus(&inversion_argument, &c(1.), thermal * p.nigbinv)?;
+        let inv_auxiliary =
+            inversion_argument.map_unary(|value| unit_softplus(value, thermal * p.nigbinv))?;
         let (barrier, _) =
             tunneling_barrier(inv, exponent * 1.31724, p.aigbinv, p.bigbinv, p.cigbinv);
         accumulation.add(

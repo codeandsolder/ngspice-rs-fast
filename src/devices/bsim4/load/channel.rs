@@ -22,14 +22,15 @@
 use super::bias::LoadBias;
 use super::{
     CHARGE, Charge_q, DEXP, EPS0, EPSSI, EXP_THRESHOLD, Instance, LoadCkt, MAX_EXP, MIN_EXP, MM,
-    Model, SizeParam, smooth_drain, smooth_positive, sqrt,
+    Model, SizeParam, smooth_positive, sqrt,
 };
 
 use crate::devices::bsim_physics::{
     SlopeParameters, ThresholdParameters, ThresholdRollOff, bsim4_body_limit, channel_conductance,
     channel_rolloff, dibl_early_voltage, effective_overdrive, impact_ionization, poly_depletion,
     rational_floor, reciprocal_floor, saturation_early_voltage, saturation_shape,
-    saturation_voltage, series_conductance, substrate_early_voltage, surface_potential,
+    saturation_voltage, series_conductance, smooth_drain_local, substrate_early_voltage,
+    surface_potential,
 };
 use crate::maths::taylor::{Constitutive, Local};
 use crate::primitives::SpiceResult;
@@ -485,12 +486,14 @@ fn external_conductance<S: Constitutive>(
 ) -> SpiceResult<Local<S, 2>> {
     let gate = Local::new(gate, [1., 0.]);
     let body = Local::new(body, [0., 1.]);
-    let (effective, _) = smooth_positive(gate.offset(-p.vfbsd), 2.5e-5)?;
+    let effective = gate
+        .offset(-p.vfbsd)
+        .map_unary(|value| smooth_positive(value, 2.5e-5))?;
     let argument = effective
         .constant(1.)
         .divide(&effective.scale(p.prwg).offset(1.))?
         .add(&body.scale(-p.prwb));
-    let (positive, _) = smooth_positive(argument, 0.0025)?;
+    let positive = argument.map_unary(|value| smooth_positive(value, 0.0025))?;
     let r = positive.scale(resistance).offset(minimum);
     r.constant(conductance)
         .divide(&r.scale(conductance).offset(1.))
@@ -522,14 +525,14 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         .add(&root_shift.clone().scale(p.dwb))
         .scale(-2.)
         .offset(p.weff);
-    let (width, _) = rational_floor(width_argument, 2e-8, 0., 1e8)?;
+    let width = width_argument.map_unary(|value| rational_floor(value, 2e-8, 0., 1e8))?;
     let rds = if model.rdsMod == 1 {
         c(0.)
     } else {
         let argument = c(1.)
             .divide(&gate.clone().scale(p.prwg).offset(1.))?
             .add(&root_shift.scale(p.prwb));
-        let (positive, _) = smooth_positive(argument, 0.0025)?;
+        let positive = argument.map_unary(|value| smooth_positive(value, 0.0025))?;
         let r = positive.scale(p.rds0).offset(p.rdswmin);
         here.grdsw = if r.primal() > 0. {
             here.nf / r.primal()
@@ -551,15 +554,21 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         .multiply(&cubic)
         .scale(-p.ags * p.a0)
         .mul_add(&gate, &bulk0);
-    let (bulk0, _) = rational_floor(bulk0, 0.1, 0., 20.)?;
-    let (bulk, _) = rational_floor(bulk, 0.1, 0., 20.)?;
+    let bulk0 = bulk0.map_unary(|value| rational_floor(value, 0.1, 0., 20.))?;
+    let bulk = bulk.map_unary(|value| rational_floor(value, 0.1, 0., 20.))?;
     here.Abulk = bulk.primal();
-    let (bulk_scale, _) = reciprocal_floor(body.clone().scale(p.keta), -0.9, 20.)?;
+    let bulk_scale = body
+        .clone()
+        .scale(p.keta)
+        .map_unary(|value| reciprocal_floor(value, -0.9, 20.))?;
     let bulk = bulk.multiply(&bulk_scale);
     let bulk_cv = if p.ketac == p.keta {
         bulk0.multiply(&bulk_scale)
     } else {
-        let (factor, _) = reciprocal_floor(body.clone().scale(p.ketac), -0.9, 20.)?;
+        let factor = body
+            .clone()
+            .scale(p.ketac)
+            .map_unary(|value| reciprocal_floor(value, -0.9, 20.))?;
         bulk0.multiply(&factor)
     };
 
@@ -568,7 +577,7 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         degradation,
         [dg, dt * electro.dVth_dVd, dt.mul_add(electro.dVth_dVb, db)],
     );
-    let (denominator, _) = rational_floor(raw, -0.8, 1., 10.)?;
+    let denominator = raw.map_unary(|value| rational_floor(value, -0.8, 1., 10.))?;
     let mobility = c(here.u0temp).divide(&denominator)?;
     here.ueff = mobility.primal();
     let resistance_product = width
@@ -578,7 +587,9 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     let mut field = c(2. * here.vsattemp * leff).divide(&mobility)?;
     here.EsatL = field.primal();
     let drive = gate.clone().offset(2. * vtm);
-    let (shape, _) = saturation_shape(&gate, p.a1, p.a2)?;
+    let shape = gate
+        .clone()
+        .map_unary(|value| saturation_shape(&value, p.a1, p.a2))?;
     let saturation = saturation_voltage(
         &drive.value,
         &bulk.value,
@@ -588,9 +599,7 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     )?
     .into_local([&drive, &bulk, &field, &resistance_product, &shape]);
     here.vdsat = saturation.primal();
-    let smoothing = smooth_drain(saturation.clone(), drain.clone(), p.delta)?;
-    let effective = smoothing.effective;
-    let excess = smoothing.drain_excess;
+    let [effective, excess] = smooth_drain_local(saturation.clone(), drain.clone(), p.delta)?;
     here.Vdseff = effective.primal();
 
     if model.lambdaGiven && model.lambda > 0. {
@@ -652,7 +661,7 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         c(1.).divide(&c(p.fprout * sqrt(leff)).divide(&drive)?.offset(1.))?
     };
     let pvag_argument = gate.clone().scale(p.pvag).divide(&field)?;
-    let (pvag, _) = rational_floor(pvag_argument, -0.9, 1., 20.)?;
+    let pvag = pvag_argument.map_unary(|value| rational_floor(value, -0.9, 1., 20.))?;
     let (cclm, vaclm) = if p.pclm > MIN_EXP && excess.compare(1e-10) == Some(Ordering::Greater) {
         let length = saturation.clone().scale(leff).divide(&field)?.offset(leff);
         let resistance_factor = rds.clone().mul_add(&idl, &c(1.));
@@ -696,20 +705,24 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     } else {
         c(MAX_EXP)
     };
-    let (vascbe, _) = substrate_early_voltage(
-        &excess,
-        leff,
-        p.pscbe1 * p.litl,
-        p.pscbe2,
-        p.pscbe2 > 0. && p.pscbe1 >= 0.,
-    )?;
+    let vascbe = excess.clone().map_unary(|value| {
+        substrate_early_voltage(
+            &value,
+            leff,
+            p.pscbe1 * p.litl,
+            p.pscbe2,
+            p.pscbe2 > 0. && p.pscbe1 >= 0.,
+        )
+    })?;
     let idsa = idl
         .multiply(&excess.clone().divide(&vadibl)?.offset(1.))
         .multiply(&excess.clone().divide(&vadits)?.offset(1.));
     let clm = vaclm.divide(&vasat)?.ln_1p()?.divide(&cclm)?.offset(1.);
     let idsa = idsa.multiply(&clm);
     let alpha = p.alpha1.mul_add(leff, p.alpha0);
-    let (impact, _) = impact_ionization(&excess, alpha / leff, p.beta0)?;
+    let impact = excess
+        .clone()
+        .map_unary(|value| impact_ionization(&value, alpha / leff, p.beta0))?;
     let substrate = impact.multiply(&idsa.clone().multiply(&effective));
     [here.gbgs, here.gbds, here.gbbs] = terminal_partials(substrate.partials, electro);
     let ids = idsa.multiply(&excess.divide(&vascbe)?.offset(1.));

@@ -38,7 +38,7 @@
 #![expect(unused_parens, reason = "preserve C expression grouping")]
 use super::{
     DELTA_3, DELTA_4, EXP_THRESHOLD, Instance, LoadCkt, MAX_EXP, MIN_EXP, Model, SizeParam,
-    depletion_charge, fabs, mode, smooth_drain, smooth_positive, state,
+    depletion_charge, fabs, mode, smooth_positive, state,
 };
 use super::{
     bias::LoadBias,
@@ -46,7 +46,7 @@ use super::{
 };
 use crate::devices::bsim_physics::{
     CapZeroBias, CapZeroParameters, cap_zero, channel_inversion, charge_overdrive,
-    effective_overdrive, thermal_softplus,
+    effective_overdrive, smooth_drain_local, thermal_softplus,
 };
 use crate::maths::taylor::{Constitutive, Local};
 use crate::primitives::SpiceResult;
@@ -203,24 +203,30 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
             electro.n.clone(),
             [0., electro.dn_dVd, electro.dn_dVb * body_partial],
         );
-        let (overdrive, _, _) = if model.cvchargeMod == 0 {
-            thermal_softplus(&vgst.offset(-p.voffcv), &slope.scale(p.noff), electro.Vtm)?
+        let overdrive = if model.cvchargeMod == 0 {
+            vgst.offset(-p.voffcv)
+                .map_binary(slope.scale(p.noff), |voltage, factor| {
+                    thermal_softplus(voltage, factor, electro.Vtm)
+                })?
         } else {
-            effective_overdrive(
-                &vgst,
-                &slope,
-                electro.Vtm,
-                p.mstarcv,
-                p.voffcbncv,
-                model.coxe / p.cdep0,
-            )?
+            vgst.map_binary(slope, |voltage, factor| {
+                effective_overdrive(
+                    voltage,
+                    factor,
+                    electro.Vtm,
+                    p.mstarcv,
+                    p.voffcbncv,
+                    model.coxe / p.cdep0,
+                )
+            })?
         };
         let flatband_argument = gate
             .clone()
             .scale(-1.)
             .add(&body_cv)
             .offset(here.vfbzb - DELTA_3);
-        let (flatband_shift, _) = smooth_positive(flatband_argument, DELTA_3 * here.vfbzb.abs())?;
+        let flatband_shift = flatband_argument
+            .map_unary(|value| smooth_positive(value, DELTA_3 * here.vfbzb.abs()))?;
         let flatband = flatband_shift.clone().scale(-1.).offset(here.vfbzb);
         let effective_area = if model.capMod == 1 {
             c(area)
@@ -237,7 +243,7 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
             } else {
                 field.exp().scale(p.ldeb)
             };
-            let centroid = smooth_drain(c(p.ldeb), centroid, 1e-3 * here.toxp)?.effective;
+            let [centroid, _] = smooth_drain_local(c(p.ldeb), centroid, 1e-3 * here.toxp)?;
             let oxide = c(electro.epssub * here.coxp)
                 .divide(&centroid.scale(here.coxp).offset(electro.epssub))?;
             oxide.scale(area / model.coxe)
@@ -247,7 +253,7 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
             .add(&flatband.scale(-1.))
             .add(&body_cv.scale(-1.))
             .add(&overdrive.clone().scale(-1.));
-        let (depletion, _) = depletion_charge(p.k1ox, depletion_argument)?;
+        let depletion = depletion_argument.map_unary(|value| depletion_charge(p.k1ox, value))?;
         let depletion = effective_area.clone().multiply(&depletion);
         let (inversion_overdrive, inversion_area) = if model.capMod == 1 {
             (overdrive, effective_area)
@@ -260,12 +266,13 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
             let centroid = c(model.ados * 1.9e-9).divide(&power.offset(1.))?;
             let oxide = c(electro.epssub * here.coxp)
                 .divide(&centroid.scale(here.coxp).offset(electro.epssub))?;
-            let (adjusted, _) =
-                charge_overdrive(overdrive, p.k1ox, p.moin, electro.Vtm, p.sqrtPhi)?;
+            let adjusted = overdrive.map_unary(|value| {
+                charge_overdrive(value, p.k1ox, p.moin, electro.Vtm, p.sqrtPhi)
+            })?;
             (adjusted, oxide.scale(area / model.coxe))
         };
         let saturation = inversion_overdrive.clone().divide(&bulk)?;
-        let effective = smooth_drain(saturation, drain, DELTA_4)?.effective;
+        let [effective, _] = smooth_drain_local(saturation, drain, DELTA_4)?;
         let [inversion, bulk, source] = channel_inversion(
             &inversion_overdrive.value,
             &effective.value,
