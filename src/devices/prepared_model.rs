@@ -20,6 +20,7 @@ use crate::devices::{
 };
 
 pub mod batch;
+mod taylor;
 use crate::maths::Vector;
 use crate::primitives::{Complex, NodeAppend, NodeId, NodeKind, Real, SpiceError, SpiceResult};
 
@@ -288,6 +289,7 @@ pub struct PreparedDevice<K: Kernel> {
     voltage: RefCell<Vec<Real>>,
     output: RefCell<PointBuffer>,
     dynamic: RefCell<Vec<Real>>,
+    taylor_workspace: RefCell<Option<taylor::Workspace>>,
 }
 
 impl<K: Kernel> PreparedDevice<K> {
@@ -374,6 +376,7 @@ impl<K: Kernel> PreparedDevice<K> {
             voltage: RefCell::new(vec![0.; width]),
             output: RefCell::new(PointBuffer::new(width).map_err(kernel_error)?),
             dynamic: RefCell::new(vec![0.; width]),
+            taylor_workspace: RefCell::new(None),
         })
     }
 
@@ -1316,6 +1319,20 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         bias: &Vector,
     ) -> SpiceResult<()> {
         self.assemble_small_signal(context, bias)
+    }
+
+    fn physical_charge_histories(
+        &self,
+        visit: &mut dyn FnMut(crate::devices::traits::PhysicalChargeHistory) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        self.visit_physical_histories(visit)
+    }
+
+    fn assemble_nonlinear_taylor(
+        &self,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<()> {
+        self.stamp_physical_taylor(context)
     }
 
     fn assemble_nonlinear_charge(&self, context: &mut ChargeContext<'_>) -> SpiceResult<()> {
