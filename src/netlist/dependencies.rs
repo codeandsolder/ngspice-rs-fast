@@ -311,6 +311,10 @@ impl Reachability {
 /// The first declaration of each subcircuit name, with lexical-name indexed
 /// dependencies. Reachability is computed once for recursion checking,
 /// hoisting declarations, and global-node collection.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "crate-scoped re-export is necessary while unreachable_pub prohibits public visibility"
+)]
 pub(crate) struct SubcircuitDependencies {
     definitions: std::collections::BTreeMap<String, usize>,
     declarations: Vec<usize>,

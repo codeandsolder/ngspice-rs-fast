@@ -1,6 +1,10 @@
 //! Dense disjoint sets for topology binding, with no vertex hashing.
 use super::{SpiceResult, filled_vec};
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "crate-scoped re-export is necessary while unreachable_pub prohibits public visibility"
+)]
 pub(crate) struct DenseSets {
     parent: Vec<usize>,
     rank: Vec<u8>,
