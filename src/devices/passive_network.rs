@@ -154,6 +154,12 @@ struct Edge {
     nodes: [usize; 2],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TerminalDampingBias {
+    Excluded,
+    Retained,
+}
+
 /// Validated, occurrence-specific network. No source parsing or graph
 /// construction is required during analysis or device loading.
 #[derive(Debug, Clone, PartialEq)]
@@ -169,7 +175,7 @@ pub struct PreparedPassiveNetwork {
     control: Option<CurrentReference>,
     primary_probe: bool,
     contextual: Option<Arc<ContextualStorage>>,
-    terminal_damping_during_bias: bool,
+    terminal_damping_bias: TerminalDampingBias,
 }
 
 /// Stable names for the independently observable currents of a bound network.
@@ -286,7 +292,7 @@ impl PreparedPassiveNetwork {
             control: None,
             primary_probe: false,
             contextual: None,
-            terminal_damping_during_bias: false,
+            terminal_damping_bias: TerminalDampingBias::Excluded,
         }))
     }
 
@@ -489,7 +495,6 @@ impl PreparedPassiveNetwork {
             }));
         }
         for edge in &self.edges {
-            let name = edge.role.name(&binding.primary);
             let mut terminals = edge.nodes.map(|index| ids[index]);
             if self.primary_probe && edge.role == Role::Primary {
                 let sense = new_node(nodes, &binding.primary, self.nodes, NodeKind::ProbeAlias)?;
@@ -500,83 +505,97 @@ impl PreparedPassiveNetwork {
                 )?));
                 terminals[0] = sense;
             }
-            // The alternate terminal bias replaces shunt paths; the ordinary
-            // series chain remains connected, with the primary storage open
-            // (C) or carrying its prescribed winding current (L).
-            let excluded = terminal_bias
-                .as_ref()
-                .filter(|_| {
-                    edge.role != Role::SeriesResistance
-                        && !(self.terminal_damping_during_bias
-                            && matches!(
-                                edge.role,
-                                Role::TerminalDamping | Role::ContextualTerminalDamping
-                            ))
-                })
-                .cloned();
-            let mut device: Box<dyn Device> = match edge.element {
-                Element::Resistance(r) if excluded.is_some() => Box::new(DampingShunt::resistive(
-                    name,
-                    terminals,
-                    r,
-                    self.resistor_noise(edge.role, true),
-                    excluded,
-                )),
-                Element::Resistance(r) => Box::new(
-                    Resistor::new(name, terminals, r)?
-                        .with_noise(self.resistor_noise(edge.role, true)),
-                ),
-                Element::Damping(damping) => Box::new(DampingShunt {
-                    name,
-                    terminals,
-                    damping,
-                    derived_storage: (edge.role == Role::ContextualTerminalDamping)
-                        .then(|| self.contextual.clone())
-                        .flatten(),
-                    noise: self.resistor_noise(edge.role, damping.noisy),
-                    excluded_bias: excluded,
-                }),
-                Element::Storage(StorageKind::Capacitor, c) => {
-                    let device = Capacitor::new(name, terminals, c, None)?;
-                    Box::new(
-                        if let Some(recipe) = self
-                            .contextual
-                            .as_ref()
-                            .filter(|_| edge.role == Role::Primary)
-                        {
-                            device.with_contextual_storage(Arc::clone(recipe))
-                        } else {
-                            device
-                        },
-                    )
-                }
-                Element::Storage(StorageKind::Inductor, l) => {
-                    let device = Inductor::new(name, terminals, l, None)?;
-                    Box::new(
-                        if let Some(recipe) = self
-                            .contextual
-                            .as_ref()
-                            .filter(|_| edge.role == Role::Primary)
-                        {
-                            device.with_contextual_storage(Arc::clone(recipe))
-                        } else {
-                            device
-                        },
-                    )
-                }
-            };
-            if edge.role == Role::Primary
-                && let Some(policy) = &self.initialization
-            {
-                device.bind_passive_initialization(policy.primary_policy())?;
-            } else if edge.role == Role::ParallelCapacitance
-                && let Some(policy) = &self.parallel_initialization
-            {
-                device.bind_passive_initialization(policy.clone())?;
-            }
-            devices.push(device);
+            devices.push(self.build_edge(
+                edge,
+                &binding.primary,
+                terminals,
+                terminal_bias.as_ref(),
+            )?);
         }
         Ok(devices)
+    }
+
+    fn build_edge(
+        &self,
+        edge: &Edge,
+        primary: &str,
+        terminals: [NodeId; 2],
+        terminal_bias: Option<&Arc<PassiveInitialization>>,
+    ) -> SpiceResult<Box<dyn Device>> {
+        let name = edge.role.name(primary);
+        // The alternate terminal bias replaces shunt paths; the ordinary
+        // series chain remains connected, with the primary storage open
+        // (C) or carrying its prescribed winding current (L).
+        let excluded = terminal_bias
+            .filter(|_| {
+                edge.role != Role::SeriesResistance
+                    && !(self.terminal_damping_bias == TerminalDampingBias::Retained
+                        && matches!(
+                            edge.role,
+                            Role::TerminalDamping | Role::ContextualTerminalDamping
+                        ))
+            })
+            .cloned();
+        let mut device: Box<dyn Device> = match edge.element {
+            Element::Resistance(r) if excluded.is_some() => Box::new(DampingShunt::resistive(
+                name,
+                terminals,
+                r,
+                self.resistor_noise(edge.role, true),
+                excluded,
+            )),
+            Element::Resistance(r) => Box::new(
+                Resistor::new(name, terminals, r)?.with_noise(self.resistor_noise(edge.role, true)),
+            ),
+            Element::Damping(damping) => Box::new(DampingShunt {
+                name,
+                terminals,
+                damping,
+                derived_storage: (edge.role == Role::ContextualTerminalDamping)
+                    .then(|| self.contextual.clone())
+                    .flatten(),
+                noise: self.resistor_noise(edge.role, damping.noisy),
+                excluded_bias: excluded,
+            }),
+            Element::Storage(StorageKind::Capacitor, c) => {
+                let device = Capacitor::new(name, terminals, c, None)?;
+                Box::new(
+                    if let Some(recipe) = self
+                        .contextual
+                        .as_ref()
+                        .filter(|_| edge.role == Role::Primary)
+                    {
+                        device.with_contextual_storage(Arc::clone(recipe))
+                    } else {
+                        device
+                    },
+                )
+            }
+            Element::Storage(StorageKind::Inductor, l) => {
+                let device = Inductor::new(name, terminals, l, None)?;
+                Box::new(
+                    if let Some(recipe) = self
+                        .contextual
+                        .as_ref()
+                        .filter(|_| edge.role == Role::Primary)
+                    {
+                        device.with_contextual_storage(Arc::clone(recipe))
+                    } else {
+                        device
+                    },
+                )
+            }
+        };
+        if edge.role == Role::Primary
+            && let Some(policy) = &self.initialization
+        {
+            device.bind_passive_initialization(policy.primary_policy())?;
+        } else if edge.role == Role::ParallelCapacitance
+            && let Some(policy) = &self.parallel_initialization
+        {
+            device.bind_passive_initialization(policy.clone())?;
+        }
+        Ok(device)
     }
 }
 
@@ -783,6 +802,79 @@ pub(super) enum NetworkPlan {
     Voltage(Box<PreparedVoltageNetwork>),
 }
 
+struct ContextualNetworkPolicy {
+    storage: Option<Arc<ContextualStorage>>,
+    derived_damping: Option<AnalysisDamping>,
+}
+
+impl ContextualNetworkPolicy {
+    fn parse(
+        coefficients: &PassiveNetworkCoefficients,
+        values: &std::collections::BTreeMap<&str, Real>,
+        temperature_coefficients: Option<Vec<Real>>,
+        location: &crate::primitives::SourceLoc,
+    ) -> SpiceResult<Self> {
+        let invalid = |message| SpiceError::parse(location.clone(), message);
+        let get = |key| values.get(key).copied();
+        let zero = |key| get(key).unwrap_or(0.);
+        let nominal_coupling = match zero("pn_coupling_nominal") {
+            0. => false,
+            1. => true,
+            _ => return Err(invalid("pn_coupling_nominal must be 0 or 1")),
+        };
+        if coefficients.kind == StorageKind::Capacitor && nominal_coupling {
+            return Err(invalid("nominal coupling base requires an inductor"));
+        }
+        let nominal = get("pn_storage_tnom");
+        let positive_storage_damping = AnalysisDamping {
+            steady: ConductanceLaw {
+                constant: zero("pn_gterminal_positive_storage_dc"),
+                gmin_scale: 0.,
+            },
+            small_signal: ConductanceLaw {
+                constant: zero("pn_gterminal_positive_storage_ac"),
+                gmin_scale: 0.,
+            },
+            transient: ConductanceLaw {
+                constant: zero("pn_gterminal_positive_storage_tran"),
+                gmin_scale: 0.,
+            },
+            noisy: false,
+        };
+        let derived = positive_storage_damping != AnalysisDamping::default();
+        let contextual = if temperature_coefficients.is_some()
+            || nominal.is_some()
+            || nominal_coupling
+            || derived
+        {
+            let base = if coefficients.multiplicity == 0. {
+                0.
+            } else {
+                match Element::Storage(coefficients.kind, coefficients.value)
+                    .scaled(coefficients.multiplicity)?
+                {
+                    Element::Storage(_, value) => value,
+                    _ => return Err(invalid("invalid contextual storage base")),
+                }
+            };
+            Some(Arc::new(ContextualStorage::new(
+                base,
+                coefficients.temperature,
+                nominal,
+                temperature_coefficients.unwrap_or_default(),
+                nominal_coupling,
+                location.clone(),
+            )?))
+        } else {
+            None
+        };
+        Ok(Self {
+            storage: contextual,
+            derived_damping: derived.then_some(positive_storage_damping),
+        })
+    }
+}
+
 impl NetworkPlan {
     /// Detect a resolved zero-copy prepared network before dynamic expansion.
     pub(super) fn is_removed(instance: &crate::netlist::ast::DeviceInstance) -> SpiceResult<bool> {
@@ -952,53 +1044,18 @@ impl NetworkPlan {
             1. => Ok(true),
             _ => Err(SpiceError::circuit(format!("{key} must be 0 or 1"))),
         };
-        let nominal_coupling = flag("pn_coupling_nominal")?;
-        if kind == StorageKind::Capacitor && nominal_coupling {
-            return Err(invalid("nominal coupling base requires an inductor"));
-        }
-        let nominal = get("pn_storage_tnom");
-        let positive_storage_damping = AnalysisDamping {
-            steady: ConductanceLaw {
-                constant: zero("pn_gterminal_positive_storage_dc"),
-                gmin_scale: 0.,
-            },
-            small_signal: ConductanceLaw {
-                constant: zero("pn_gterminal_positive_storage_ac"),
-                gmin_scale: 0.,
-            },
-            transient: ConductanceLaw {
-                constant: zero("pn_gterminal_positive_storage_tran"),
-                gmin_scale: 0.,
-            },
-            noisy: false,
-        };
-        let derived = positive_storage_damping != AnalysisDamping::default();
-        let contextual = if temperature_coefficients.is_some()
-            || nominal.is_some()
-            || nominal_coupling
-            || derived
-        {
-            let base = if multiplicity == 0. {
-                0.
-            } else {
-                match Element::Storage(kind, value).scaled(multiplicity)? {
-                    Element::Storage(_, value) => value,
-                    _ => return Err(invalid("invalid contextual storage base")),
-                }
-            };
-            Some(Arc::new(ContextualStorage::new(
-                base,
-                temperature,
-                nominal,
-                temperature_coefficients.unwrap_or_default(),
-                nominal_coupling,
-                instance.location.clone(),
-            )?))
-        } else {
-            None
-        };
+        let contextual = ContextualNetworkPolicy::parse(
+            &coefficients,
+            values,
+            temperature_coefficients,
+            &instance.location,
+        )?;
         let initialization = Self::initialization(kind, initial, multiplicity, values)?;
-        let terminal_damping_during_bias = flag("pn_gterminal_during_bias")?;
+        let terminal_damping_bias = if flag("pn_gterminal_during_bias")? {
+            TerminalDampingBias::Retained
+        } else {
+            TerminalDampingBias::Excluded
+        };
         let noiseless = flag("pn_noiseless")?;
         let parallel_magnitude = flag("pn_rparallel_noise_abs")?;
         let Some(mut network) = PreparedPassiveNetwork::prepare(&coefficients, initialization)?
@@ -1007,9 +1064,9 @@ impl NetworkPlan {
             report::parse_control(values)?;
             return Ok(Self::Storage(None));
         };
-        network.contextual = contextual;
-        network.terminal_damping_during_bias = terminal_damping_during_bias;
-        if derived {
+        network.contextual = contextual.storage;
+        network.terminal_damping_bias = terminal_damping_bias;
+        if let Some(positive_storage_damping) = contextual.derived_damping {
             reserve(&mut network.edges, 1, Some(&instance.location))?;
             network.edges.push(Edge {
                 role: Role::ContextualTerminalDamping,

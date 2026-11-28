@@ -343,7 +343,7 @@ impl ContextualStorage {
         Ok(effective)
     }
 
-    pub(in crate::devices) fn coupling_base(&self, effective: Real) -> Real {
+    pub(in crate::devices) const fn coupling_base(&self, effective: Real) -> Real {
         if self.nominal_coupling {
             self.base
         } else {
