@@ -62,6 +62,23 @@ pub struct Ngspice {
     pub limits: ProcessLimits,
 }
 
+/// Source provenance and advertised version required by a fixture family.
+/// The banner is a necessary compatibility check, not proof of the revision:
+/// different commits and build configurations can advertise the same version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReferenceBuild {
+    /// Expected token from `ngspice --version`.
+    pub version: &'static str,
+    /// Exact upstream source revision used to qualify the fixtures.
+    pub revision: &'static str,
+}
+
+/// The development reference used by the version-sensitive batch suites.
+pub const BATCH_REFERENCE: ReferenceBuild = ReferenceBuild {
+    version: "ngspice-47+",
+    revision: "059066b532f7073fccf4173ef269309eafdc7f0c",
+};
+
 /// Explicit version-probe and simulation budgets.
 #[derive(Debug, Clone, Copy)]
 pub struct OracleLimits {
@@ -240,6 +257,30 @@ impl Ngspice {
     /// Missing/relative `NGSPICE_BIN`, or the executable/version probe fails.
     pub fn pinned() -> Result<Self, String> {
         Self::pinned_selection(std::env::var_os("NGSPICE_BIN"))
+    }
+
+    /// Select a pinned executable and reject an incompatible reference banner
+    /// before running fixtures. The caller must supply a build from the
+    /// specified source revision; the upstream banner does not prove that SHA.
+    ///
+    /// # Errors
+    /// Missing or unusable explicit selection, or a reference version mismatch.
+    pub fn pinned_for(reference: ReferenceBuild) -> Result<Self, String> {
+        Self::pinned()?.require_reference(reference)
+    }
+
+    fn require_reference(self, reference: ReferenceBuild) -> Result<Self, String> {
+        if self.version != reference.version {
+            return Err(format!(
+                "incompatible C reference {}: reports {}, expected {} from source revision {}; \
+                 select the qualified reference build with NGSPICE_BIN before comparing solver results",
+                self.path.display(),
+                self.version,
+                reference.version,
+                reference.revision,
+            ));
+        }
+        Ok(self)
     }
 
     fn pinned_selection(selected: Option<OsString>) -> Result<Self, String> {
@@ -709,6 +750,30 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn version_sensitive_selection_rejects_release_and_unrelated_banners() {
+        let scratch = super::Scratch::new("reference-version").unwrap();
+        let reference = super::BATCH_REFERENCE;
+        for version in ["ngspice-47", "ngspice-48", "ngspice-47+suffix"] {
+            let path = executable_fixture(scratch.path(), &format!("printf '{version}:\\n'"));
+            let error = super::Ngspice::pinned_selection(Some(path.into_os_string()))
+                .unwrap()
+                .require_reference(reference)
+                .unwrap_err();
+            assert!(error.contains("incompatible C reference"));
+            assert!(error.contains(version));
+            assert!(error.contains(reference.version));
+            assert!(error.contains(reference.revision));
+        }
+        let path = executable_fixture(scratch.path(), "printf 'ngspice-47+:\\n'");
+        let oracle = super::Ngspice::pinned_selection(Some(path.into_os_string()))
+            .unwrap()
+            .require_reference(reference)
+            .unwrap();
+        assert_eq!(oracle.version, reference.version);
     }
 
     #[cfg(unix)]
