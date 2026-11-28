@@ -265,6 +265,7 @@ fn reverse_tunneling<S: Constitutive>(
 }
 
 /// Evaluate the four load-owned junction conduction members.
+#[inline(never)]
 pub(super) fn current(
     model: &Model,
     here: &mut Instance,
@@ -379,6 +380,7 @@ pub(super) fn current_constitutive<S: Constitutive>(
 }
 
 /// Evaluate depletion charge and capacitance (C's finished label).
+#[inline(never)]
 pub(super) fn charge(
     model: &Model,
     here: &mut Instance,

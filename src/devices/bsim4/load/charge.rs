@@ -60,6 +60,7 @@ pub(super) struct IntrinsicCharges<S = f64> {
 }
 
 /// Evaluate the intrinsic C-V model and charge-deficit equilibrium.
+#[inline(never)]
 pub(super) fn intrinsic(
     model: &Model,
     here: &mut Instance,

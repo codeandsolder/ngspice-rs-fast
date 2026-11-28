@@ -93,6 +93,7 @@ pub(super) struct Transport<S = f64> {
 }
 
 /// Threshold and effective gate-voltage equations, in the reference orientation.
+#[inline(never)]
 pub(super) fn electrostatics(
     model: &Model,
     here: &mut Instance,
@@ -447,6 +448,7 @@ fn mobility_degradation<S: Constitutive>(
 }
 
 /// Channel mobility, saturation, current, substrate current and series resistances.
+#[inline(never)]
 pub(super) fn transport(
     model: &Model,
     here: &mut Instance,

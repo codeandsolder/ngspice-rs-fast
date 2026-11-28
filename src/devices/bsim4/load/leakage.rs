@@ -393,6 +393,7 @@ pub(super) struct Leakage<S> {
 
 /// Reference load wrapper; all physical current values come from the
 /// constitutive stage shared with Taylor evaluation.
+#[inline(never)]
 pub(super) fn evaluate(
     model: &Model,
     here: &mut Instance,
