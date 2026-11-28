@@ -297,6 +297,7 @@ pub(super) fn instantiate(
         designator: 'm',
         parameters: SOURCE_PARAMETERS,
         gmin_slot: Some(GMIN),
+        default_nominal_temperature: None,
         model_ambient: AmbientTemperature::Circuit,
         relative_temperature_slot: None,
         absolute_temperature_slot: None,
