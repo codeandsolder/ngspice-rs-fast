@@ -23,3 +23,10 @@ circuit. The transient witness selects Gear and an accepted-point schedule
 with the original 2 ms integration ceiling. This tests constitutive laws,
 not execution of the vendor's output-control language. The original source
 and numeric measurement files remain unchanged.
+
+The `noise-side-extra` tables retain the independent current-biased LTspice
+24.0.12 semiconductor witnesses from the earlier #258 checkpoint: dominant
+bulk or sidewall resistance, multiplicity, series count, and flicker noise.
+They include bias voltage, AC gain and total input/output noise; the VP case
+is retained as an explicit unsupported dynamic-state diagnostic, not silently
+interpreted as a static diode.

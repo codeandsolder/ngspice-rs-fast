@@ -469,3 +469,90 @@ fn fn_transient_charge_matches_vendor() -> Result<()> {
     ensure!(count > 100);
     Ok(())
 }
+
+#[test]
+fn independent_sidewall_noise_sources_reach_the_terminal() -> Result<()> {
+    fn measured_value(row: &str, name: &str) -> Result<f64> {
+        let (_, value) = row
+            .split('\t')
+            .filter_map(|field| field.split_once('='))
+            .find(|(key, _)| *key == name)
+            .with_context(|| format!("missing measured {name}"))?;
+        Ok(value.parse()?)
+    }
+    let measured = include_str!("fixtures/ltspice_diode/noise-side-extra.tsv");
+    for line in include_str!("fixtures/ltspice_diode/noise-side-extra-cases.tsv").lines() {
+        let fields: Vec<_> = line.split('|').collect();
+        let [name, model, instance] = fields.as_slice() else {
+            anyhow::bail!("invalid semiconductor noise case");
+        };
+        let source = format!(
+            "semiconductor noise {name}\nI1 0 out DC 5u AC 1\nD1 out 0 dm {instance}\n.model dm D({model})\n{OPTIONS}\n.op\n.ac lin 1 1k 1k\n.noise V(out) I1 lin 1 1k 1k\n.end\n"
+        );
+        let prepared = native_witness(&source, "");
+        if *name == "vp" {
+            // Dynamic VP is a separate state law owned by the producer.
+            let Err(error) = prepared else {
+                anyhow::bail!("unqualified dynamic recovery was admitted");
+            };
+            ensure!(
+                format!("{error:#}").contains("LTspice dynamic VP recovery"),
+                "unexpected diagnostic: {error:#}"
+            );
+            continue;
+        }
+        let (_dir, config, mut circuit) = prepared.with_context(|| (*name).to_owned())?;
+        let context = config.context();
+        let prefix = format!("noise-side-extra-{name}\t");
+        let mut rows = measured.lines().filter_map(|row| row.strip_prefix(&prefix));
+        let bias = rows.next().context("missing bias")?;
+        let noise = rows.next().context("missing noise measurement")?;
+        let op = config
+            .plan(AnalysisInput::new(AnalysisKind::OperatingPoint))?
+            .run(&mut circuit, &context)?;
+        close(
+            name,
+            op.value("v(out)", 0).context("bias")?.re,
+            measured_value(bias, "V(out)")?,
+            3e-7,
+            1e-10,
+        )?;
+        let ac = config
+            .plan(AnalysisInput::with_arguments(
+                AnalysisKind::Ac,
+                ["lin", "1", "1k", "1k"],
+            ))?
+            .run(&mut circuit, &context)?;
+        let response = ac.value("v(out)", 0).context("gain")?;
+        close(
+            name,
+            response.re.hypot(response.im),
+            measured_value(noise, "gain")?,
+            3e-7,
+            1e-18,
+        )?;
+        let spectrum = config
+            .plan(AnalysisInput::with_arguments(
+                AnalysisKind::Noise,
+                ["v(out)", "i1", "lin", "1", "1k", "1k"],
+            ))?
+            .run_plots(&mut circuit, &context)?;
+        for (column, field) in [
+            ("onoise_spectrum", "V(onoise)"),
+            ("inoise_spectrum", "inoise"),
+        ] {
+            close(
+                name,
+                spectrum[0]
+                    .value(column, 0)
+                    .with_context(|| column.to_owned())?
+                    .re,
+                measured_value(noise, field)?,
+                3e-7,
+                1e-22,
+            )?;
+        }
+        ensure!(rows.next().is_none(), "unexpected extra noise samples");
+    }
+    Ok(())
+}
