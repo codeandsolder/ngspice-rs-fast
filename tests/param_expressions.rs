@@ -231,7 +231,12 @@ fn every_allowlisted_function_has_its_documented_arity() {
         for arity in [function.arity() - 1, function.arity() + 1] {
             let wrong = vec!["1"; arity].join(",");
             let error = expression(&format!("{}({wrong})", function.name())).unwrap_err();
-            assert!(error.to_string().contains("argument"), "{error}");
+            let expected = if arity == 0 {
+                "expected an operand"
+            } else {
+                "argument"
+            };
+            assert!(error.to_string().contains(expected), "{error}");
         }
     }
     // The native registry and explicitly prepared scalar operations share
