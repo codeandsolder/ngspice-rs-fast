@@ -892,8 +892,8 @@ impl<D: Device + Clone> SensitivityKernel for FixedLinearSensitivity<'_, D> {
 
     fn records(&self) -> SpiceResult<(SensitivityRecord, SensitivityRecord)> {
         Ok((
-            SensitivityRecord::new(self.family(), ParameterScope::Model),
-            SensitivityRecord::new(self.family(), ParameterScope::Instance),
+            SensitivityRecord::new(SensitivityFamily::PreparedFixed, ParameterScope::Model),
+            SensitivityRecord::new(SensitivityFamily::PreparedFixed, ParameterScope::Instance),
         ))
     }
 
