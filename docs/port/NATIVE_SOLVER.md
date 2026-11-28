@@ -293,8 +293,18 @@ The reload retains individual contributions (including repeated entries,
 row replacement and RHS overwrites) before binary64 assembly. It evaluates
 `b - A*x` with exact binary64-product accumulation, rounds each row once, and
 solves for the update with the ordinary assembled Jacobian and existing pivot
-order. The corrected iterate is reloaded before acceptance so the device trial
-owns its actual state. This path uses the same convergence tolerances and
+order. For bias solves, the corrected iterate is reloaded before acceptance so
+the device trial owns its actual state. In transient solves, a nominally
+converged risky load is instead replayed at the same iterate, phase and
+previous trial before deciding whether to advance. Compare the original-stamp
+solution with the nominal solution using the physical absolute voltage/current
+tolerances, and run the ordinary device convergence check. If they agree,
+accept the nominal iterate and successor with its replayed trial; otherwise
+advance to the corrected iterate and require a state-owning reload. This
+distinguishes actual linear-solve error from merely large companion stamps
+without a diode-specific or timestep-dependent exception (#310).
+The replay uses the ordinary iteration budget and never commits history.
+This path uses the same convergence tolerances and
 iteration budget; it does not change singular classification or RESMIN warnings.
 Legacy nonzero internal pivot-diagonal gmin stages keep their ordinary solve;
 final zero-diagonal-gmin stages are eligible. Physical nodal regularization
@@ -310,6 +320,15 @@ not a blanket forward-error guarantee for arbitrary ill-conditioned systems.
 The robustness tests cover resistance ratios, common modes, explicit and
 model RESMIN clamps, controlled branch constraints, and cancellation within
 matrix/RHS entries, including an independent local-voltage resolution bound.
+
+The #244 integration (merge `6ca0fdd`, parent `fa93f22`) regressed the
+independent diode soft-recovery comparison: seven of eight trap/Gear cases
+failed, with a worst current error of 127.42 times the existing bound.
+The unchanged parent and the #310 replay policy both pass all eight cases
+with the same sample counts and worst-error ratios (maximum
+4.16e-5 of the bound). The risk envelope was triggering extra nonlinear
+loads during well-conditioned charge integration; the correction probe
+preserves the nominal acceptance when those additional loads are unnecessary.
 
 ## Prolonged bias recovery and retained real operators (#262)
 

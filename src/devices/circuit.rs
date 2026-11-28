@@ -15,7 +15,9 @@
 //! in one go.
 
 pub(crate) mod bin_sweep;
+mod candidate;
 pub(crate) use bin_sweep::{BinnedDeck, GeometryEdit};
+pub use candidate::CandidateEdit;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -137,8 +139,16 @@ struct DeviceOrigin {
     internal_nodes: Vec<NodeId>,
     /// The URC setup which generated this device and its model.
     generated_by: Option<usize>,
-    /// A source-level storage network is not an independently settable primitive.
-    prepared_storage: bool,
+    /// Source-level passive-network membership, independent of URC setup ordering.
+    prepared_network: Option<PreparedNetworkRole>,
+    /// The resolved occurrence-level choice is immutable with its network.
+    conditional_network_selection: Option<super::passive_network::ConditionalNetworkSelection>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreparedNetworkRole {
+    StoragePrimary,
+    Member,
 }
 
 /// One elaborated device together with its setup provenance.
@@ -1612,7 +1622,7 @@ impl Circuit {
             .get(index)
             .ok_or_else(|| SpiceError::circuit("device ordinal out of bounds"))?
             .origin;
-        if origin.prepared_storage
+        if origin.prepared_network.is_some()
             || !origin.internal_nodes.is_empty()
             || origin.generated_by.is_some()
             || self
@@ -1637,6 +1647,11 @@ impl Circuit {
             .and_then(|n| n.checked_add(device.state_count()))
             .ok_or_else(|| resource_error(None, "replacement state slots overflow"))?;
         self.elaboration_limits.check(size, None)?;
+        Self::validate_conditional_network_topology(
+            self.devices.iter(),
+            Some((index, device.as_ref())),
+            None,
+        )?;
         self.invalidate_topology();
         self.devices[index] = ElaboratedDevice {
             device,
@@ -2494,11 +2509,64 @@ impl Circuit {
         self.runtime.last_digital_stats = stats;
     }
 
+    fn validate_conditional_network_topology<'a>(
+        devices: impl Iterator<Item = &'a ElaboratedDevice> + Clone,
+        replacement: Option<(usize, &'a dyn Device)>,
+        addition: Option<&'a dyn Device>,
+    ) -> SpiceResult<()> {
+        use super::passive_network::ConditionalNetworkSelection;
+        if !devices
+            .clone()
+            .any(|entry| entry.origin.conditional_network_selection.is_some())
+        {
+            return Ok(());
+        }
+        let resolved = || {
+            devices
+                .clone()
+                .enumerate()
+                .map(|(index, entry)| {
+                    replacement
+                        .filter(|(ordinal, _)| *ordinal == index)
+                        .map_or_else(|| entry.device.as_ref(), |(_, device)| device)
+                })
+                .chain(addition)
+        };
+        let controls = resolved()
+            .flat_map(Device::controlling_sources)
+            .map(|control| control.name.to_ascii_lowercase())
+            .collect::<BTreeSet<_>>();
+        let coupled = resolved()
+            .filter_map(Device::mutual_coupling)
+            .flat_map(|coupling| coupling.inductors)
+            .map(|inductor| inductor.name.to_ascii_lowercase())
+            .collect::<BTreeSet<_>>();
+        for entry in devices {
+            let changed = match entry.origin.conditional_network_selection {
+                Some(ConditionalNetworkSelection::Voltage { referenced }) => {
+                    referenced != controls.contains(&entry.name().to_ascii_lowercase())
+                }
+                Some(ConditionalNetworkSelection::Inductor { coupled: selected }) => {
+                    selected != coupled.contains(&entry.name().to_ascii_lowercase())
+                }
+                None => false,
+            };
+            if changed {
+                return Err(SpiceError::circuit(format!(
+                    "electrical references to {} change its conditional network topology; re-elaborate the circuit",
+                    entry.name()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn prepare_topology(&mut self) -> SpiceResult<()> {
         // Validate graph before any predecessor binding or numbering mutation.
         self.elaboration_limits
             .check(self.elaboration_size()?, None)?;
         let names = self.validate_topology()?;
+        Self::validate_conditional_network_topology(self.devices.iter(), None, None)?;
         let mut previous = crate::devices::Waveform::Constant(0.);
         let mut previous_dc = 0.;
         for entry in self.devices.iter_mut().rev() {
@@ -3013,6 +3081,11 @@ impl Circuit {
             .elaboration_size()?
             .checked_add(ElaborationSize::new(1, 0, device.state_count()), None)?;
         self.elaboration_limits.check(size, None)?;
+        Self::validate_conditional_network_topology(
+            self.devices.iter(),
+            None,
+            Some(device.as_ref()),
+        )?;
         self.devices
             .try_reserve(1)
             .map_err(|error| resource_error(None, format!("cannot reserve device: {error}")))?;
@@ -3098,6 +3171,11 @@ impl Circuit {
                     .map(|node| node.id)
                     .collect();
             }
+            Self::validate_conditional_network_topology(
+                devices.iter().chain(staged.iter()),
+                None,
+                None,
+            )?;
             reserve(devices, staged.len(), None)?;
             Ok(staged)
         })?;
@@ -3511,7 +3589,7 @@ impl Circuit {
             });
         };
         let device = &self.devices[index];
-        if device.origin.prepared_storage {
+        if device.origin.prepared_network == Some(PreparedNetworkRole::StoragePrimary) {
             return Err(SpiceError::Unsupported {
                 feature: format!(
                     "prepared storage network {name}: re-elaborate the source occurrence to change {keyword}"
@@ -4365,6 +4443,23 @@ impl Circuit {
                     }))
     }
 
+    /// Rebind the accepted DC history of a structurally rebuilt candidate
+    /// only when the physical row and device state interpretation is unchanged.
+    /// The caller must not carry the preceding Newton vector otherwise.
+    pub(crate) fn continuation_history(
+        &self,
+        previous: &Self,
+        history: &StateHistory,
+    ) -> SpiceResult<Option<StateHistory>> {
+        previous.validate_history(history)?;
+        if !self.compatible_topology(previous) {
+            return Ok(None);
+        }
+        let mut next = self.independent_state_history()?;
+        next.inherit_dc_accepted(history)?;
+        Ok(Some(next))
+    }
+
     /// Takes over `previous`'s matrix (C's one `CKTmatrix`, with its pivot
     /// order and reorder flags), carried state vector (C's `CKTstate0`) and
     /// final transient load snapshot (instance fields such as MOS junction
@@ -5104,7 +5199,11 @@ impl Circuit {
         let existing = self.physical_elaboration_size()?;
         let limits = self.elaboration_limits;
         let mut absent = self.absent_storage.clone();
-        let present = absent.partition(instances, &self.nodes)?;
+        let network_references = crate::devices::behavioural::dynamic::NetworkReferences::collect(
+            instances,
+            &self.devices,
+        );
+        let present = absent.partition(instances, &self.nodes, &network_references)?;
         let mut seen: BTreeSet<String> = self
             .devices
             .iter()
@@ -5124,7 +5223,7 @@ impl Circuit {
             present.as_ref(),
             &self.nodes,
             models,
-            &self.devices,
+            &network_references,
             limits
                 .devices
                 .saturating_sub(existing.devices)
@@ -5136,8 +5235,15 @@ impl Circuit {
         let instances = instances.instances.as_ref();
         // All generated plans are parsed and budgeted before any of them
         // create a ladder. Ordinary factories keep their existing order.
-        let mut plan =
-            PlannedBatch::prepare(instances, models, context, &self.nodes, existing, limits)?;
+        let mut plan = PlannedBatch::prepare(
+            instances,
+            models,
+            context,
+            &self.nodes,
+            existing,
+            limits,
+            &network_references,
+        )?;
         plan.resistors = (!resistors.is_empty()).then_some(resistors);
         plan.deck_nodes.extend(absent.terminals.iter().cloned());
         let devices = &mut self.devices;
@@ -5151,6 +5257,11 @@ impl Circuit {
                 nodes.set_kind(id, NodeKind::ProbeAlias)?;
             }
             absent.validate_voltage_binding(nodes)?;
+            Self::validate_conditional_network_topology(
+                devices.iter().chain(staged.iter()),
+                None,
+                None,
+            )?;
             // Observation-only records consume the ordinary resource budget,
             // but never introduce a device, unknown, or state slot.
             limits.check(
@@ -5350,12 +5461,26 @@ impl Circuit {
                     device.name()
                 )));
             }
-            let prepared_storage = matches!(instance.designator, 'c' | 'l')
-                && device.name().eq_ignore_ascii_case(&instance.name);
+            let prepared_network = Some(
+                if matches!(instance.designator, 'c' | 'l')
+                    && device.name().eq_ignore_ascii_case(&instance.name)
+                {
+                    PreparedNetworkRole::StoragePrimary
+                } else {
+                    PreparedNetworkRole::Member
+                },
+            );
+            let conditional_network_selection =
+                if device.name().eq_ignore_ascii_case(&instance.name) {
+                    network.conditional_selection()
+                } else {
+                    None
+                };
             staged.push(ElaboratedDevice {
                 device,
                 origin: DeviceOrigin {
-                    prepared_storage,
+                    prepared_network,
+                    conditional_network_selection,
                     ..DeviceOrigin::default()
                 },
             });
@@ -5585,6 +5710,28 @@ impl Circuit {
         scope: Option<std::sync::Arc<crate::netlist::eval::ParamScope>>,
         declarations: crate::devices::subckt::PreparedDeclarations<'_>,
     ) -> SpiceResult<Self> {
+        Self::from_prepared_netlist_with_edits(
+            netlist,
+            context,
+            mutual_limits,
+            elaboration_limits,
+            scope,
+            declarations,
+            &[],
+        )
+    }
+
+    pub(crate) fn from_prepared_netlist_with_edits(
+        netlist: &crate::netlist::ast::Netlist,
+        context: &ModelContext,
+        mutual_limits: MutualLimits,
+        elaboration_limits: ElaborationLimits,
+        scope: Option<std::sync::Arc<crate::netlist::eval::ParamScope>>,
+        declarations: crate::devices::subckt::PreparedDeclarations<'_>,
+        edits: &[CandidateEdit<'_>],
+    ) -> SpiceResult<Self> {
+        let edited = candidate::edit_models(netlist, edits)?;
+        let netlist = edited.as_ref();
         context.validate(&netlist.location)?;
         // The nonlinear E/G/F/H forms become B sources and generated XSPICE
         // instances first, as inpcom.c rewrites them before numparam and
@@ -5605,7 +5752,7 @@ impl Circuit {
         // `X` instances are expanded into a fresh device/model list before any
         // device is built, so a deck that fails to elaborate never leaves a
         // partial circuit behind (#18).
-        let expanded = crate::devices::subckt::expand_prepared(
+        let mut expanded = crate::devices::subckt::expand_prepared(
             netlist,
             &elaborated.scope,
             crate::devices::subckt::SubcircuitLimits {
@@ -5614,6 +5761,7 @@ impl Circuit {
             },
             declarations,
         )?;
+        let sources = candidate::edit_instances(&mut expanded, edits)?;
         let models = crate::devices::models::ModelResolver::new(&expanded.models)?
             .with_bin_options(crate::devices::binning::BinOptions {
                 scale: context.geometry_scale,
@@ -5683,6 +5831,7 @@ impl Circuit {
         // Reject an invalid inductive system (K coupling) before any analysis.
         circuit.prepared_mutual_terms(context)?;
         circuit.binned_deck = binned_deck;
+        candidate::apply_sources(&mut circuit, context, &sources)?;
         Ok(circuit)
     }
 
