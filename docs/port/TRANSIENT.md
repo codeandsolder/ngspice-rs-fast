@@ -565,3 +565,39 @@ both limits of the single in-run breakpoint; worst error 0.000 of the bound).
 * No `gmin`/source stepping: a floating or source-looped DC bias is an error.
 * General DAE structure is not analysed (no index check); a singular trial
   matrix is an explicit error naming the unknown, as `NIiter` reports it.
+
+### Measured LTE preparation (#304)
+
+Compared release builds of `fc24ab89577cc419389cb5a3e2736c4825b12246`
+and `e55e901c917c4eb28a507223a7c5c06d0dd6c92c`, with the same pinned
+nightly compiler and managed cache. Six circuits (small, bank, ladder and
+stiff RC, BSIM4, diode recovery), both integration methods and both LTE modes
+produced identical binary payloads across all 24 cases (2,166,470 binary64
+values, including the accepted time grids). Seven paired CPU-time runs and
+five paired `perf stat` runs per case used the same pinned core. Sums of
+per-case medians:
+
+| Method / LTE | CPU base / prepared (ms) | Retired instructions base / prepared |
+| --- | ---: | ---: |
+| Gear / voltage | 455.451 / 396.837 | 4,210,205,876 / 3,773,458,162 |
+| Trap / voltage | 788.914 / 717.569 | 7,204,099,886 / 6,874,197,441 |
+| Gear / charge | 226.331 / 225.204 | 2,023,757,125 / 1,966,727,885 |
+| Trap / charge | 206.139 / 202.090 | 1,864,148,599 / 1,812,280,308 |
+
+All 24 retired-instruction counts decrease. Individual CPU measurements
+vary: diode Gear charge was 5.5% slower in CPU time despite 2.7% fewer
+instructions, while stiff RC Gear voltage was 1.24x faster. Do not infer a
+universal wall-time gain. DHAT cumulative allocation totals (blocks / bytes):
+
+| Case | Base | Prepared |
+| --- | ---: | ---: |
+| RC bank Gear charge | 22,237 / 2,493,191 | 22,237 / 2,493,198 |
+| RC bank Gear voltage | 22,567 / 2,784,349 | 22,335 / 2,572,932 |
+| RC bank Trap voltage | 22,862 / 3,092,173 | 22,532 / 2,778,836 |
+| RC ladder Gear voltage | 23,182 / 3,425,293 | 22,761 / 3,017,316 |
+
+The voltage ring allocates only during initialization, never on acceptance.
+These are cumulative allocation counts, not peak resident memory. The
+randomized scalar comparison covers nonuniform step lengths, all supported
+orders, extreme values and error cases; the ring regression covers forced
+breakpoint resets and wraparound.
