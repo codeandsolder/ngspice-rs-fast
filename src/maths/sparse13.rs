@@ -1380,7 +1380,13 @@ impl Topology {
         (last, NONE)
     }
 
-    fn create_element(&mut self, row: usize, col: usize, last: Slot, rows_linked: bool) -> usize {
+    fn create_element(
+        &mut self,
+        row: usize,
+        col: usize,
+        last: Slot,
+        row_start: Option<Slot>,
+    ) -> usize {
         let e = self.elements.len();
         self.elements.push(Element {
             row,
@@ -1392,20 +1398,14 @@ impl Topology {
             self.diag[row] = e;
         }
         self.col_set(last, e);
-        if rows_linked {
-            let mut previous = NONE;
-            let mut p = self.first_in_row[row];
-            while p != NONE && self.elements[p].col < col {
-                previous = p;
-                p = self.elements[p].next_in_row;
+        if let Some(mut slot) = row_start {
+            let mut next = self.row_get(slot);
+            while next != NONE && self.elements[next].col < col {
+                slot = Slot::After(next);
+                next = self.row_get(slot);
             }
-            if previous == NONE {
-                self.elements[e].next_in_row = self.first_in_row[row];
-                self.first_in_row[row] = e;
-            } else {
-                self.elements[e].next_in_row = self.elements[previous].next_in_row;
-                self.elements[previous].next_in_row = e;
-            }
+            self.elements[e].next_in_row = next;
+            self.row_set(slot, e);
         }
         e
     }
@@ -1417,18 +1417,18 @@ impl Topology {
         let tail = tails[col];
         let head = self.first_in_col[col];
         if head == NONE {
-            let handle = self.create_element(row, col, Slot::Head(col), false);
+            let handle = self.create_element(row, col, Slot::Head(col), None);
             tails[col] = handle;
             handle
         } else if tail != NONE && row > self.elements[tail].row {
-            let handle = self.create_element(row, col, Slot::After(tail), false);
+            let handle = self.create_element(row, col, Slot::After(tail), None);
             tails[col] = handle;
             handle
         } else {
             if row >= self.elements[head].row {
                 tails[col] = NONE;
             }
-            self.create_element(row, col, Slot::Head(col), false)
+            self.create_element(row, col, Slot::Head(col), None)
         }
     }
 
@@ -1917,9 +1917,9 @@ struct Markowitz {
     row: Vec<i64>,
     col: Vec<i64>,
     products: PivotProducts,
-    // Last eliminated element in each active linked list. Its successor
-    // is the current Schur complement head, even after active-axis swaps.
-    // Eliminated lists use NONE: their factor entries still need exchanges.
+    // Last element whose coordinate has been eliminated, in every linked
+    // list (including factor lists). Its successor is the first coordinate
+    // eligible for exchange or fill insertion.
     row_predecessors: Vec<usize>,
     col_predecessors: Vec<usize>,
     singletons: i64,
@@ -2085,7 +2085,7 @@ impl<T: Scalar> Sparse<T> {
         if found != NONE {
             return Ok(SolverElement(found));
         }
-        self.create_element(row, col, last, false)
+        self.create_element(row, col, last, false, NONE)
             .map(SolverElement)
     }
 
@@ -2145,10 +2145,15 @@ impl<T: Scalar> Sparse<T> {
         col: usize,
         last: Slot,
         fillin: bool,
+        row_predecessor: usize,
     ) -> SpiceResult<usize> {
         self.reserve_element_storage()?;
         let topology = std::sync::Arc::make_mut(&mut self.topology);
-        let e = topology.create_element(row, col, last, self.lifecycle.rows_linked());
+        let row_start = self
+            .lifecycle
+            .rows_linked()
+            .then(|| Slot::after_or_head(row, row_predecessor));
+        let e = topology.create_element(row, col, last, row_start);
         if !fillin {
             topology.original_entries += 1;
             self.note_numeric_write();
@@ -2450,7 +2455,7 @@ impl<T: Scalar> Sparse<T> {
                 acc = self.topology.elements[acc].next_in_col;
             }
             if acc == NONE || self.topology.elements[acc].row > row {
-                acc = self.create_element(row, accum, prev, false)?;
+                acc = self.create_element(row, accum, prev, false, NONE)?;
             }
             let value = self.values[next];
             self.add(SolverElement(acc), value);
@@ -2906,31 +2911,35 @@ impl<T: Scalar> Sparse<T> {
     fn count_markowitz(&self, scratch: &mut Markowitz, step: usize) {
         scratch.row_predecessors.fill(NONE);
         scratch.col_predecessors.fill(NONE);
-        for i in step..=self.size {
+        for i in 1..=self.size {
             let mut count = -1;
             let mut e = self.topology.first_in_row[i];
             while e != NONE && self.topology.elements[e].col < step {
                 scratch.row_predecessors[i] = e;
                 e = self.topology.elements[e].next_in_row;
             }
-            while e != NONE {
-                count += 1;
-                e = self.topology.elements[e].next_in_row;
+            if i >= step {
+                while e != NONE {
+                    count += 1;
+                    e = self.topology.elements[e].next_in_row;
+                }
+                scratch.row[i] = count;
             }
-            scratch.row[i] = count;
         }
-        for i in step..=self.size {
+        for i in 1..=self.size {
             let mut count = -1;
             let mut e = self.topology.first_in_col[i];
             while e != NONE && self.topology.elements[e].row < step {
                 scratch.col_predecessors[i] = e;
                 e = self.topology.elements[e].next_in_col;
             }
-            while e != NONE {
-                count += 1;
-                e = self.topology.elements[e].next_in_col;
+            if i >= step {
+                while e != NONE {
+                    count += 1;
+                    e = self.topology.elements[e].next_in_col;
+                }
+                scratch.col[i] = count;
             }
-            scratch.col[i] = count;
         }
     }
 
@@ -3360,8 +3369,23 @@ impl<T: Scalar> Sparse<T> {
             e = self.topology.elements[e].next_in_row;
         }
         let element = &self.topology.elements[pivot];
-        scratch.row_predecessors[element.row] = NONE;
-        scratch.col_predecessors[element.col] = NONE;
+        // The pivot row and column also contain entries in earlier factor
+        // lists. Advance those boundaries so exchanges never revisit the
+        // already eliminated prefix of any orthogonal list.
+        let mut e = self.topology.first_in_col[element.col];
+        while e != pivot {
+            let entry = &self.topology.elements[e];
+            scratch.row_predecessors[entry.row] = e;
+            e = entry.next_in_col;
+        }
+        let mut e = self.topology.first_in_row[element.row];
+        while e != pivot {
+            let entry = &self.topology.elements[e];
+            scratch.col_predecessors[entry.col] = e;
+            e = entry.next_in_row;
+        }
+        scratch.row_predecessors[element.row] = pivot;
+        scratch.col_predecessors[element.col] = pivot;
     }
 
     /// `CreateFillin`: the elimination merge has already located the
@@ -3378,7 +3402,8 @@ impl<T: Scalar> Sparse<T> {
             let next = self.topology.col_get(above);
             next == NONE || self.topology.elements[next].row > row
         });
-        let element = self.create_element(row, col, above, true)?;
+        let row_predecessor = scratch.as_ref().map_or(NONE, |m| m.row_predecessors[row]);
+        let element = self.create_element(row, col, above, true, row_predecessor)?;
         if let Some(scratch) = scratch {
             scratch.row[row] += 1;
             scratch.products.set(row, scratch.product_of(row));
@@ -4394,6 +4419,7 @@ mod tests {
                     }
                 }
                 let mut matrix = build(n, &entries);
+                matrix.rel_threshold = 0.1;
                 matrix.link_rows();
                 matrix.prepare_inverses().unwrap();
                 let originals = matrix.values.len();
@@ -4419,7 +4445,8 @@ mod tests {
                     rhs[row - 1] += value * if col % 2 == 0 { 0.5 } else { -0.25 };
                 }
                 let solution = matrix.solve(&rhs);
-                assert!(residual(&entries, &solution, &rhs) < 1e-10);
+                let error = residual(&entries, &solution, &rhs);
+                assert!(error < 1e-10, "n={n} shift={shift} residual={error:e}");
             }
         }
         assert!(off_diagonal > 0);
