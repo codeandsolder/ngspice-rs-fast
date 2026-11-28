@@ -339,6 +339,21 @@ fn literalize_device_models(
             sites.as_deref_mut(),
             (ParameterOwner::Model(mi), None),
         )?;
+        refresh_source_level(model)?;
+    }
+    Ok(())
+}
+
+// Native selector grammar remains literal-only. The LTspice marker retains
+// scoped expressions, so refresh its first-raw cache after literalization.
+fn refresh_source_level(model: &mut ModelCard) -> SpiceResult<()> {
+    if model.base == "ltspice_diode" {
+        model.level = model
+            .parameters
+            .iter()
+            .find(|field| field.name == "level")
+            .map(crate::devices::schema::finite_literal)
+            .transpose()?;
     }
     Ok(())
 }
@@ -390,6 +405,7 @@ pub(crate) fn realize_model(
         None,
         (ParameterOwner::Model(0), Some(site)),
     )?;
+    refresh_source_level(&mut bound)?;
     Ok(bound)
 }
 
