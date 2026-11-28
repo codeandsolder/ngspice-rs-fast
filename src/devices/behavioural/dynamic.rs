@@ -34,11 +34,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-use crate::netlist::ast::{DeviceInstance, ParameterAssignment, ParameterKind};
+use crate::netlist::ast::{CodePortKind, DeviceInstance, ParameterAssignment, ParameterKind};
 use crate::netlist::bexpr::{
     BExpr, BExprKind, BehaviouralExpression, CurrentPolicy, DynamicOperator,
 };
-use crate::primitives::NodeTable;
+use crate::primitives::{NodeTable, SourceLoc};
 
 pub(super) const DERIVATIVE: &str = "__dynamic_derivative";
 const SAMPLED_CURRENT: &str = "__dynamic_sampled_current";
@@ -82,6 +82,13 @@ fn dynamic_operator(expr: &BExpr) -> Option<DynamicOperator> {
         BExprKind::Call { name, .. } => DynamicOperator::from_name(name),
         _ => None,
     }
+}
+
+pub(in crate::devices) struct NetworkReferences<'a> {
+    existing: &'a [crate::devices::ElaboratedDevice],
+    behavioural: BTreeMap<String, SourceLoc>,
+    pub current: BTreeSet<String>,
+    pub coupled: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -133,28 +140,87 @@ fn has_native_current(
     })
 }
 
+impl<'a> NetworkReferences<'a> {
+    /// Electrical consumers before absent partition, dynamic lowering or
+    /// numerical simplification. Zero-copy storage has only scalar parameters;
+    /// absent partition never changes current reads in surviving expressions.
+    pub(in crate::devices) fn collect(
+        instances: &[DeviceInstance],
+        existing: &'a [crate::devices::ElaboratedDevice],
+    ) -> Self {
+        let mut behavioural = BTreeMap::new();
+        for expression in instances.iter().flat_map(expressions) {
+            expression.root.visit(&mut |node| {
+                if let BExprKind::Current(name) = &node.kind {
+                    behavioural
+                        .entry(name.to_ascii_lowercase())
+                        .or_insert_with(|| node.span.start.clone());
+                }
+            });
+        }
+        let current = behavioural
+            .keys()
+            .cloned()
+            .chain(
+                instances
+                    .iter()
+                    .flat_map(|instance| instance.parameters.iter())
+                    .filter(|parameter| {
+                        parameter.name == "control" && parameter.kind == ParameterKind::Instance
+                    })
+                    .map(|parameter| parameter.value.to_ascii_lowercase()),
+            )
+            .chain(
+                instances
+                    .iter()
+                    .flat_map(|instance| &instance.code_ports)
+                    .flat_map(|port| &port.terminals)
+                    .filter(|terminal| terminal.kind == CodePortKind::BranchCurrent)
+                    .map(|terminal| terminal.positive.to_ascii_lowercase()),
+            )
+            .chain(
+                existing
+                    .iter()
+                    .flat_map(|device| device.controlling_sources())
+                    .map(|control| control.name.to_ascii_lowercase()),
+            )
+            .collect();
+        let coupled = instances
+            .iter()
+            .filter(|instance| instance.designator == 'k')
+            .flat_map(|instance| &instance.parameters)
+            .filter(|parameter| parameter.kind == ParameterKind::Instance)
+            .map(|parameter| parameter.value.to_ascii_lowercase())
+            .chain(
+                existing
+                    .iter()
+                    .filter_map(|device| device.mutual_coupling())
+                    .flat_map(|coupling| coupling.inductors)
+                    .map(|inductor| inductor.name.to_ascii_lowercase()),
+            )
+            .collect();
+        Self {
+            existing,
+            behavioural,
+            current,
+            coupled,
+        }
+    }
+}
+
 fn measured_targets(
     instances: &[DeviceInstance],
     models: &crate::devices::models::ModelResolver<'_>,
     resistors: &crate::devices::pwl_resistor::BoundResistors,
-    existing: &[crate::devices::ElaboratedDevice],
+    references: &NetworkReferences<'_>,
     absent: &crate::devices::passive_network::AbsentStorage,
 ) -> SpiceResult<CurrentTargets> {
-    let mut referenced = BTreeMap::new();
-    for expression in instances.iter().flat_map(expressions) {
-        expression.root.visit(&mut |node| {
-            if let BExprKind::Current(name) = &node.kind {
-                referenced
-                    .entry(name.to_ascii_lowercase())
-                    .or_insert_with(|| node.span.start.clone());
-            }
-        });
-    }
-    if referenced.is_empty() {
-        return Ok(CurrentTargets::default());
-    }
+    let reads = &references.behavioural;
     let mut targets = CurrentTargets::default();
-    for name in referenced.keys() {
+    if reads.is_empty() {
+        return Ok(targets);
+    }
+    for name in reads.keys() {
         if absent.names.contains(name) {
             targets.zero.insert(name.clone());
         }
@@ -162,9 +228,9 @@ fn measured_targets(
             targets.instantaneous.insert(name.clone());
         }
     }
-    for device in existing {
+    for device in references.existing {
         let name = device.name().to_ascii_lowercase();
-        if referenced.contains_key(&name)
+        if reads.contains_key(&name)
             && is_instantaneous_branch(device.designator(), device.findable_branch().is_some())
         {
             targets.instantaneous.insert(name);
@@ -172,7 +238,7 @@ fn measured_targets(
     }
     for (index, instance) in instances.iter().enumerate() {
         let name = instance.name.to_ascii_lowercase();
-        let Some(location) = referenced.get(&name) else {
+        let Some(location) = reads.get(&name) else {
             continue;
         };
         if is_instantaneous_branch(
@@ -213,7 +279,7 @@ pub(in crate::devices) fn expand<'a>(
     instances: &'a [DeviceInstance],
     nodes: &NodeTable,
     models: &crate::devices::models::ModelResolver<'_>,
-    existing: &[crate::devices::ElaboratedDevice],
+    references: &NetworkReferences<'_>,
     capacity: usize,
     resistors: &crate::devices::pwl_resistor::BoundResistors,
     absent: &crate::devices::passive_network::AbsentStorage,
@@ -223,7 +289,7 @@ pub(in crate::devices) fn expand<'a>(
         probes: measured,
         zero,
         instantaneous,
-    } = measured_targets(instances, models, resistors, existing, absent)?;
+    } = measured_targets(instances, models, resistors, references, absent)?;
     if count == 0 && measured.is_empty() && zero.is_empty() {
         return Ok(ExpandedInstances {
             instances: Cow::Borrowed(instances),
@@ -241,7 +307,8 @@ pub(in crate::devices) fn expand<'a>(
     let (mut occupied_nodes, occupied_devices) = occupied_names(
         instances,
         nodes,
-        existing
+        references
+            .existing
             .iter()
             .map(|device| device.name())
             .chain(absent.names.iter().map(String::as_str)),
