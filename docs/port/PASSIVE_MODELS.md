@@ -320,6 +320,36 @@ An explicitly prepared storage network with resolved `m=0` has no electrical obj
 
 Source-language omission rules, source-dependent parasitic placement, and reporting/control choices belong to preprocessing, not to the native solver. The independent synthetic fixtures in `tests/fixtures/passive_network` cover the observed distinctions without embedding a vendor-specific compatibility mode.
 
+### Contextual storage coefficients
+
+The typed native vector `pn_storage_tc=(a1 a2 ...)` describes the main
+storage coefficient's temperature factor, 1 + a1*dT + a2*dT² + … .
+Its entries are occurrence-bound numeric expressions, not text interpreted
+during a load. An explicit `temp` replaces ambient temperature;
+`pn_storage_tnom` selects nominal temperature, otherwise the analysis
+nominal temperature applies. The factor acts on aggregate signed primary
+storage after copy scaling, never on auxiliary storage or resistances.
+A factor crossing zero does not change allocated topology. Nonfinite
+coefficients and nonfinite effective values are diagnosed, rather than
+clamping the storage to a positive value.
+
+For an inductor, `pn_coupling_nominal=1` selects the pre-temperature
+aggregate winding inductance for mutual coupling while the self term
+continues to use the contextual coefficient. Ordinary coupling uses the
+contextual coefficient for both. The assembled mutual system must still
+satisfy its physical matrix constraints.
+
+`pn_gterminal_positive_storage_{dc,ac,tran}` specifies aggregate terminal
+conductance as a coefficient times max(effective signed primary storage, 0).
+It is distinct from per-copy conductance and from an explicit parallel
+resistor, and is noiseless. Primary charge/flux and this derived shunt
+share the same immutable contextual law. `pn_gterminal_during_bias=1`
+keeps both explicit terminal damping and derived terminal damping active
+during a selected terminal-bias equation, without restoring other excluded
+shunt paths. Otherwise they retain the ordinary bias exclusion policy.
+Source adapters choose these selectors; the native solver does not infer
+a source dialect.
+
 ### Signed physical coefficients
 
 Explicit native networks accept finite signed primary and auxiliary storage,
