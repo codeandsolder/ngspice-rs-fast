@@ -547,6 +547,7 @@ struct IterateBuffers {
     current: Vector,
     next: Vector,
     correction: Vector,
+    nominal: Vector,
     linear: crate::maths::NiWorkspace,
 }
 
@@ -561,6 +562,7 @@ struct LoadStorage<T> {
     buffers: IterateBuffers,
     correction: Correction,
     late_recovery: bool,
+    probe_transient: bool,
     retain_linearization: bool,
 }
 
@@ -573,6 +575,7 @@ impl<T> Default for LoadStorage<T> {
             buffers: IterateBuffers::default(),
             correction: Correction::Absolute,
             late_recovery: false,
+            probe_transient: false,
             retain_linearization: false,
         }
     }
@@ -581,6 +584,7 @@ impl<T> Default for LoadStorage<T> {
 impl<T> LoadStorage<T> {
     fn configure_recovery(&mut self, bias: bool, options: &NewtonOptions) {
         self.late_recovery = bias && options.diag_gmin == 0.;
+        self.probe_transient = !bias;
         self.retain_linearization = bias && options.diag_gmin == 0. && options.retain_linearization;
     }
 
@@ -871,6 +875,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         let mut trial = load(&buffers.current, phase, previous.as_ref(), storage)?;
         let flagged = (phases.nonconvergent)(&trial);
         let linearization = storage.linearization();
+        let probe_transient = storage.probe_transient;
         let (matrix, rhs) = storage.checked_system(n)?;
         if phase == IterationPhase::Junction {
             reorder = true;
@@ -889,6 +894,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         let IterateBuffers {
             current: guess,
             next,
+            nominal,
             ..
         } = buffers;
         if phases.damped {
@@ -902,14 +908,26 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             !converged(next, guess, branch_rows, phases.coordinate_kinds, options)
                 || device_test(next, guess, &trial)?
         };
-        (storage.correction, noncon) =
-            linearization
-                .correction
-                .after_solve(noncon, phase, guess, next, || {
-                    phases.coordinate_kinds.is_some()
-                        && options.diag_gmin == 0.
-                        && correction_risk(matrix, rhs, next, options)
-                });
+        let decision = CorrectionCheck {
+            noncon,
+            phase,
+            probe_transient,
+            branch_rows,
+            coordinate_kinds: phases.coordinate_kinds,
+            options,
+        }
+        .decide(linearization.correction, guess, next, nominal, |values| {
+            phases.coordinate_kinds.is_some()
+                && options.diag_gmin == 0.
+                && correction_risk(matrix, rhs, values, options)
+        });
+        (storage.correction, noncon) = (decision.correction, decision.noncon);
+        if decision.replay {
+            // Retain the same iterate, phase and predecessor for the probe.
+            release_previous(&mut trial);
+            storage.spare_trial = Some(trial);
+            continue;
+        }
         if phase == IterationPhase::Float {
             if phases.nodesets {
                 noncon |= ipass;
@@ -964,6 +982,7 @@ struct Linearization {
 #[derive(Clone, Copy)]
 enum Correction {
     Absolute,
+    Probe,
     First,
     Subsequent,
 }
@@ -989,6 +1008,78 @@ impl Correction {
             }
             Self::First => (Self::Subsequent, noncon || next != guess),
             _ => (self, noncon),
+        }
+    }
+}
+
+struct CorrectionDecision {
+    correction: Correction,
+    noncon: bool,
+    replay: bool,
+}
+
+struct CorrectionCheck<'a> {
+    noncon: bool,
+    phase: IterationPhase,
+    probe_transient: bool,
+    branch_rows: &'a [bool],
+    coordinate_kinds: Option<&'a [crate::devices::ConvergenceKind]>,
+    options: &'a NewtonOptions,
+}
+
+impl CorrectionCheck<'_> {
+    fn decide(
+        self,
+        correction: Correction,
+        guess: &Vector,
+        next: &mut Vector,
+        nominal: &mut Vector,
+        risk: impl FnOnce(&Vector) -> bool,
+    ) -> CorrectionDecision {
+        let (correction, noncon) = match correction {
+            Correction::Probe => {
+                // A roundoff probe is not an extra nonlinear iteration.
+                // Compare the two solves of the same load at the absolute
+                // numerical tolerance, independent of the nonlinear step.
+                let absolute = NewtonOptions {
+                    reltol: 0.,
+                    ..*self.options
+                };
+                if !self.noncon
+                    && converged(
+                        next,
+                        nominal,
+                        self.branch_rows,
+                        self.coordinate_kinds,
+                        &absolute,
+                    )
+                {
+                    next.copy_values_from(nominal);
+                    (Correction::Absolute, false)
+                } else {
+                    // A materially different solution must own a new load.
+                    (Correction::First, true)
+                }
+            }
+            Correction::Absolute
+                if self.probe_transient && !self.noncon && self.phase == IterationPhase::Float =>
+            {
+                if risk(next) {
+                    nominal.copy_values_from(next);
+                    return CorrectionDecision {
+                        correction: Correction::Probe,
+                        noncon: true,
+                        replay: true,
+                    };
+                }
+                (Correction::Absolute, false)
+            }
+            _ => correction.after_solve(self.noncon, self.phase, guess, next, || risk(next)),
+        };
+        CorrectionDecision {
+            correction,
+            noncon,
+            replay: false,
         }
     }
 }
@@ -1092,6 +1183,7 @@ fn linearised_solve(
         next,
         correction,
         linear: workspace,
+        ..
     } = buffers;
     // A validated zero-dimensional MNA system has exactly one solution.
     // Keep ordinary load, phase, convergence and trial handling intact;
@@ -1288,6 +1380,85 @@ mod tests {
         let recovered = run(&initial, &mut storage, false).unwrap();
         assert_eq!(recovered.values.as_slice(), &[2., -2.]);
         assert!(addresses.iter().all(|address| expected.contains(address)));
+    }
+
+    /// Exercise the correction policy through the actual Newton driver, not
+    /// just the decision enum. A large but exact load must replay the same
+    /// predecessor; a physically wrong rounded solution must advance and
+    /// acquire its own state before acceptance.
+    #[test]
+    fn transient_correction_probe_preserves_or_advances_trial_history() {
+        use crate::devices::ConvergenceKind;
+
+        for cancellation in [false, true] {
+            let options = NewtonOptions::default();
+            let mut storage = LoadStorage::default();
+            storage.configure_recovery(false, &options);
+            let mut loads = Vec::new();
+            let phases = Phases {
+                coordinate_kinds: Some(&[ConvergenceKind::Current]),
+                private_storage: &[],
+                first: IterationPhase::Predict,
+                previous: None,
+                nonconvergent: |_: &usize| false,
+                damped: false,
+                initial_transient: false,
+                nodesets: false,
+            };
+            let solution = iterate(
+                &Vector::zeros(1),
+                &[true],
+                None,
+                &options,
+                phases,
+                &mut storage,
+                |guess, phase, previous, storage| {
+                    let capture = storage.correction.capturing();
+                    loads.push((phase, guess.as_slice()[0], previous.copied(), capture));
+                    let mut a = SparseMatrix::new(1, 1);
+                    let mut b = Vector::zeros(1);
+                    a.record_original(capture);
+                    b.record_original(capture);
+                    if cancellation {
+                        // The sequentially assembled RHS loses one ampere.
+                        // Its exact original-stamp sum is one ampere.
+                        a.add(0, 0, 1.)?;
+                        b.add_to(0, 9_007_199_254_740_992.)?;
+                        b.add_to(0, 1.)?;
+                        b.add_to(0, -9_007_199_254_740_992.)?;
+                    } else {
+                        // The peak heuristic selects this load, but the
+                        // ordinary linear solution is already exact.
+                        a.add(0, 0, 1_099_511_627_776.)?;
+                        b.add_to(0, 1_099_511_627_776.)?;
+                    }
+                    storage.loaded(a, b);
+                    Ok(loads.len())
+                },
+                |_, _, _| Ok(false),
+                |_: &mut usize| {},
+            )
+            .unwrap();
+            assert_eq!(solution.values.as_slice(), &[1.]);
+            assert_eq!(solution.next, solution.values);
+            assert_eq!(solution.trial, loads.len());
+            assert_eq!(solution.iterations, loads.len());
+            let nominal = if cancellation { 0. } else { 1. };
+            assert_eq!(
+                loads[..3],
+                [
+                    (IterationPhase::Predict, 0., None, false),
+                    (IterationPhase::Float, nominal, Some(1), false),
+                    (IterationPhase::Float, nominal, Some(1), true),
+                ]
+            );
+            if cancellation {
+                // A genuine error may not publish the stale trial at zero.
+                assert_eq!(loads[3..], [(IterationPhase::Float, 1., Some(3), true)]);
+            } else {
+                assert_eq!(loads.len(), 3);
+            }
+        }
     }
 
     #[test]
