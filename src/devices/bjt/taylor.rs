@@ -294,6 +294,14 @@ impl Bjt {
             controls[BB].input(BB, context)?,
         ];
         let point = thermal.taylor_point(&voltages, context.model.gmin, context)?;
+        for (index, slot) in [
+            (BE, slot::VBE),
+            (BC, slot::VBC),
+            (BX, slot::VBX),
+            (SUB, slot::VSUB),
+        ] {
+            context.candidate_state(slot, voltages[index].value.value())?;
+        }
         for (rows, law, scale) in [
             (
                 [collector_prime, emitter_prime],

@@ -1,5 +1,5 @@
 //! Analytic level-one channel and gate-junction Taylor equations.
-use super::{Jfet, Model, Operating, slot};
+use super::{Jfet, Model, Operating, lifecycle::Loaded, slot};
 use crate::devices::nonlinear::taylor::{depletion_differential, junction_differential};
 use crate::devices::physical_dae::{TaylorContext, TaylorControl};
 use crate::maths::taylor::differential::Differential;
@@ -76,10 +76,17 @@ impl Jfet {
             controls[0].input(0, context)?,
             controls[1].input(1, context)?,
         ];
+        let mut gate = [(0., 0.); 2];
         for (index, cap, charge_slot) in [(0, op.czgs, slot::QGS), (1, op.czgd, slot::QGD)] {
             let v = &voltage[index];
             let current = junction_differential(v, op.vt_n, op.csat, context, GATE_CURRENT[index])?
                 .add(&v.clone().scale(context.model.gmin));
+            gate[index] = (
+                current.value.value(),
+                current.gradient[index]
+                    .as_ref()
+                    .map_or(0., crate::maths::taylor::Jet::value),
+            );
             context.local_law(controls[index].rows, &current, &controls, pol * m, None)?;
             let charge =
                 depletion_differential(v, op.gate_law, cap, context, GATE_DEPLETION[index])?;
@@ -95,6 +102,29 @@ impl Jfet {
         let channel = self
             .model
             .channel_germ(&op, &voltage[0], &voltage[1], context)?;
+        let [dgs, dgd] = channel
+            .gradient
+            .each_ref()
+            .map(|g| g.as_ref().map_or(0., crate::maths::taylor::Jet::value));
+        let loaded = Loaded::from_currents(
+            voltage.each_ref().map(|v| v.value.value()),
+            (channel.value.value(), dgs + dgd, -dgd),
+            gate[0],
+            gate[1],
+        );
+        for (slot, value) in [
+            (slot::VGS, loaded.vgs),
+            (slot::VGD, loaded.vgd),
+            (slot::CG, loaded.cg),
+            (slot::CD, loaded.cd),
+            (slot::CGD, loaded.cgd),
+            (slot::GM, loaded.gm),
+            (slot::GDS, loaded.gds),
+            (slot::GGS, loaded.ggs),
+            (slot::GGD, loaded.ggd),
+        ] {
+            context.candidate_state(slot, value)?;
+        }
         context.local_law([drain, source], &channel, &controls, pol * m, None)?;
         for (outer, inner, conductance) in [
             (self.terminals[0], drain, op.gdpr),

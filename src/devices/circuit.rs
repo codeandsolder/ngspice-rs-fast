@@ -1027,9 +1027,8 @@ impl<'a> PreparedRun<'a> {
                     let scale = time.coefficients().get(1).copied().ok_or_else(|| {
                         SpiceError::circuit("missing physical observation time scale")
                     })?;
-                    output
-                        .terminal_currents
-                        .insert(index, terminal_taylor.finish(scale)?);
+                    let currents = terminal_taylor.finish(scale)?;
+                    context.output.terminal_currents.insert(index, currents);
                 }
             }
         }
