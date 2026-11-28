@@ -586,6 +586,13 @@ struct SpectralLoadSegment {
     invariant: Option<crate::devices::linear::LinearSystem>,
 }
 
+/// Destination and optional statement provenance for a single linearization.
+struct BiasLinearizedOutput<'a> {
+    system: &'a mut crate::devices::linear::LinearSystem,
+    pole_zero_setups: u32,
+    ranges: Option<&'a mut Vec<PoleZeroRange>>,
+}
+
 struct BiasLinearizedLoad<'a> {
     circuit: &'a Circuit,
     point: &'a PreparedPoint,
@@ -915,6 +922,28 @@ impl<'a> PreparedRun<'a> {
     ) -> SpiceResult<crate::devices::linear::LinearSystem> {
         self.circuit
             .bias_linearized_system(self, context, bias, state, 0, None)
+    }
+
+    /// Reassemble after a changed bias, retaining the complete operator and
+    /// source arenas. The nonlinear load itself must run at every new bias.
+    pub(crate) fn refresh_small_signal_system(
+        &self,
+        context: &ModelContext,
+        bias: &Vector,
+        state: &StateSnapshot,
+        system: &mut crate::devices::linear::LinearSystem,
+    ) -> SpiceResult<()> {
+        self.circuit.bias_linearized_system_into(
+            self,
+            context,
+            bias,
+            Some(state),
+            BiasLinearizedOutput {
+                system,
+                pole_zero_setups: 0,
+                ranges: None,
+            },
+        )
     }
 
     /// Discover dependencies of the effective (possibly overridden) devices.
@@ -5141,8 +5170,36 @@ impl Circuit {
         bias: &Vector,
         state: Option<&StateSnapshot>,
         pole_zero_setups: u32,
-        mut ranges: Option<&mut Vec<PoleZeroRange>>,
+        ranges: Option<&mut Vec<PoleZeroRange>>,
     ) -> SpiceResult<crate::devices::linear::LinearSystem> {
+        let mut system = crate::devices::linear::LinearSystem::new(self.unknown_count());
+        self.bias_linearized_system_into(
+            run,
+            context,
+            bias,
+            state,
+            BiasLinearizedOutput {
+                system: &mut system,
+                pole_zero_setups,
+                ranges,
+            },
+        )?;
+        Ok(system)
+    }
+
+    fn bias_linearized_system_into(
+        &self,
+        run: &PreparedRun<'_>,
+        context: &ModelContext,
+        bias: &Vector,
+        state: Option<&StateSnapshot>,
+        output: BiasLinearizedOutput<'_>,
+    ) -> SpiceResult<()> {
+        let BiasLinearizedOutput {
+            system,
+            pole_zero_setups,
+            mut ranges,
+        } = output;
         #[cfg(test)]
         preparation_metrics::record(|counts| counts.small_signal_assemblies += 1);
         let state = self.snapshot_values(state)?;
@@ -5154,17 +5211,31 @@ impl Circuit {
         }
         let point = run.point(context)?;
         let mutual = point.mutual(self)?;
-        let mut system = crate::devices::linear::LinearSystem::new(self.unknown_count());
-        // Source collection size comes from finalized source identities.
-        // Pre-size once per assembly, preserving the device load order.
-        let source_count = self
-            .devices
-            .iter()
-            .filter(|device| device.input_source().is_some())
-            .count();
-        system.sources.try_reserve(source_count).map_err(|error| {
-            SpiceError::circuit(format!("independent source collection allocation: {error}"))
-        })?;
+        let n = self.unknown_count();
+        if [
+            system.a.rows(),
+            system.a.cols(),
+            system.e.rows(),
+            system.e.cols(),
+        ] != [n; 4]
+        {
+            return Err(SpiceError::circuit(
+                "invalid reusable linearized operator dimensions",
+            ));
+        }
+        system.clear();
+        // Pre-size on the first load. Thereafter the source arena retains
+        // capacity; changed source counts are handled by ordinary stamping.
+        if system.sources.capacity() == 0 {
+            let source_count = self
+                .devices
+                .iter()
+                .filter(|device| device.input_source().is_some())
+                .count();
+            system.sources.try_reserve(source_count).map_err(|error| {
+                SpiceError::circuit(format!("independent source collection allocation: {error}"))
+            })?;
+        }
         system.a.set_pivot_tolerances(context.pivot);
         system.a.set_unknown_names(Some(self.unknown_names()));
         let mut load = BiasLinearizedLoad {
@@ -5182,7 +5253,7 @@ impl Circuit {
             let mut statements = Vec::new();
             load.stamp(
                 index,
-                &mut system,
+                system,
                 pole_zero_setups,
                 ranges.is_some().then_some(&mut statements),
             )?;
@@ -5196,13 +5267,13 @@ impl Circuit {
         }
         if ranges.is_some() {
             // The caller reads the unfolded stamps.
-            return Ok(system);
+            return Ok(());
         }
         system.a.fold_duplicates();
         // E stays unfolded: `CKTacLoad` scales every device term by
         // `omega` before adding it (`xc = cap * omega`), so the complex
         // assembly must scale each contribution, not their sum.
-        Ok(system)
+        Ok(())
     }
 
     /// Elaborate one AST instance atomically with explicit model context.

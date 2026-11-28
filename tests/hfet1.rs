@@ -406,3 +406,31 @@ fn sensitivity_runs_for_a_p_channel_card() {
         "the p-channel vt0 column collapsed: {value}"
     );
 }
+
+/// Live ngspice-47 reference, across the full temperature-adjusted `fgds`
+/// transition rather than only the low-frequency tail of the correction.
+#[test]
+fn frequency_dependent_output_conductance_is_reloaded() {
+    let mut c = circuit(
+        "vds 1 0 dc 2 ac 1\nvids 1 2 dc 0\nvgs 3 0 dc 0.6\n\
+         z1 2 3 0 hfem l=1u w=10u\n\
+         .model hfem nhfet level=5 gatemod=1 a1=0.02 a2=0.5 mv1=3 cm3=0.17 \
+         kappa=2 fgds=1e6 delf=1e5 rd=60 rs=60 vt0=0.3 js1s=1e-12 js1d=1e-12\n\
+         .options reltol=1e-9 vntol=1e-12 abstol=1e-15",
+    )
+    .unwrap();
+    let plot = run(&mut c, AnalysisKind::Ac, &["dec", "2", "100k", "10meg"]);
+    let expected = [
+        (-1.438876612652115e-4, -3.450265422416860e-10),
+        (-1.438876660199359e-4, -1.091069726976561e-9),
+        (-1.438885740754417e-4, -3.450265592757499e-9),
+        (-4.075364330722725e-4, -1.111580953519973e-8),
+        (-4.172539382356830e-4, -3.518116831657317e-8),
+    ];
+    assert_eq!(plot.point_count(), expected.len());
+    for (row, (re, im)) in expected.into_iter().enumerate() {
+        let actual = plot.value("i(vds)", row).unwrap();
+        close(actual.re, re, 1e-6, 1e-12);
+        close(actual.im, im, 1e-6, 1e-15);
+    }
+}

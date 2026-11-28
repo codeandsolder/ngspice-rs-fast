@@ -162,7 +162,8 @@ fn solve_at(
     conjugate: &mut [Complex],
     out: &mut Vec<Complex>,
 ) -> SpiceResult<()> {
-    if rhs.len() != assembly.order() || conjugate.len() != rhs.len() {
+    let order = assembly.order();
+    if rhs.len() != order || conjugate.len() != order {
         return Err(SpiceError::circuit("invalid distortion RHS"));
     }
     // Keep the historical standalone convention at negative mixing

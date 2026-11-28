@@ -908,3 +908,29 @@ fn aliased_series_resistances_have_no_sensitivity_response() {
         }
     }
 }
+
+/// Independent ngspice-47 witness crossing the `lambda`/`lambdahf` blend.
+#[test]
+fn frequency_dependent_lambda_is_reloaded() {
+    let mut c = circuit(
+        "vds 1 0 dc 0.5 ac 1\nvids 1 2 dc 0\nvgs 3 0 dc -1.2\n\
+         z1 2 3 0 zm l=1u w=20u\n\
+         .model zm nmf level=2 lambda=0.02 lambdahf=0.4 flo=1e6 delfo=1e5\n\
+         .options reltol=1e-9 vntol=1e-12 abstol=1e-15",
+    )
+    .unwrap();
+    let plot = run(&mut c, AnalysisKind::Ac, &["dec", "2", "100k", "10meg"]);
+    let expected = [
+        (-2.019521668040206e-5, -6.830638538097089e-10),
+        (-2.019521688748231e-5, -2.160037565370963e-9),
+        (-2.019525643634736e-5, -6.830638538097090e-9),
+        (-3.205998725742427e-5, -2.160037565370963e-8),
+        (-3.251239780921653e-5, -6.830638538097091e-8),
+    ];
+    assert_eq!(plot.point_count(), expected.len());
+    for (row, (re, im)) in expected.into_iter().enumerate() {
+        let actual = plot.value("i(vds)", row).unwrap();
+        close(actual.re, re, 1e-6, 1e-12);
+        close(actual.im, im, 1e-6, 1e-15);
+    }
+}

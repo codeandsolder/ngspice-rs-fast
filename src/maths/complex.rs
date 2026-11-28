@@ -494,7 +494,7 @@ impl SpectralAssembly {
             .is_some_and(|pattern| Arc::ptr_eq(pattern, &self.pattern))
     }
 
-    /// Preserve NIacIter's scalar reorder and zero-pivot retry policy.
+    /// Preserve `NIacIter`'s scalar reorder and zero-pivot retry policy.
     pub(crate) fn factorize(&mut self, omega: f64) -> SpiceResult<ComplexLu> {
         self.load(omega)?;
         factor_bound(&self.pattern, &self.values, self.pivot, self.names.as_ref())
@@ -1574,6 +1574,127 @@ mod tests {
         assert_eq!(from_singular.len(), 2);
         assert!(from_singular[0].is_err());
         assert!(from_singular[1].is_ok());
+    }
+
+    #[test]
+    fn spectral_load_matches_ordered_assembly_and_reuses_storage() {
+        let n = 3;
+        let pattern =
+            Arc::new(Pattern::new(n, [(2, 1), (0, 0), (1, 1), (2, 2), (0, 1), (1, 0)]).unwrap());
+        let mut a = SparseMatrix::new(n, n);
+        let mut e = SparseMatrix::new(n, n);
+        let mut groups = DynamicGroups::new();
+        for (r, c, v) in [
+            (0, 0, 4.),
+            (1, 1, 5.),
+            (2, 2, 6.),
+            (0, 1, -1.),
+            (1, 0, 2.),
+            (2, 1, 0.125),
+        ] {
+            a.add(r, c, v).unwrap();
+        }
+        for term in [1e16, -1e16, 0.125] {
+            e.add(0, 1, 3. * term / 2.).unwrap();
+        }
+        groups
+            .push(&mut e, 0..3, &[1e16, 0., -1e16, 0.125], 3., 2., false)
+            .unwrap();
+        e.add(1, 1, f64::MIN_POSITIVE).unwrap();
+        e.add(2, 1, -0.5).unwrap();
+        e.add(2, 2, -0.25).unwrap();
+        groups.push(&mut e, 5..6, &[-0.25], 1., 1., true).unwrap();
+        let mut plan = SpectralAssembly::bind(Some(Arc::clone(&pattern)), &a, &e, &groups).unwrap();
+        let pointer = plan.values.as_ptr();
+        let rhs = [
+            Complex::new(1., -2.),
+            Complex::real(3.),
+            Complex::imaginary(4.),
+        ];
+        let bits = |v: Complex| (v.re.to_bits(), v.im.to_bits());
+        for omega in [0., -0., f64::MIN_POSITIVE, -0.25, 0.25, 7.] {
+            plan.load(omega).unwrap();
+            let reference =
+                ComplexMatrix::from_operators_grouped_on(&pattern, &a, &e, &groups, omega)
+                    .unwrap()
+                    .unwrap();
+            let (_, expected) = reference.bound_coefficients().unwrap();
+            assert!(
+                plan.values
+                    .iter()
+                    .copied()
+                    .map(bits)
+                    .eq(expected.iter().copied().map(bits))
+            );
+            let solution = plan.factorize(omega).unwrap().solve(&rhs).unwrap();
+            let reference = reference.factorize().unwrap().solve(&rhs).unwrap();
+            assert!(
+                solution
+                    .iter()
+                    .copied()
+                    .map(bits)
+                    .eq(reference.iter().copied().map(bits))
+            );
+            assert_eq!(plan.values.as_ptr(), pointer);
+        }
+        assert!(plan.load(f64::NAN).is_err());
+        assert!(plan.load(f64::MAX).is_err());
+        plan.load(1.).unwrap();
+        let mut foreign = SparseMatrix::new(n, n);
+        foreign.add(0, 0, 1.).unwrap();
+        assert!(plan.refresh(Some(pattern), &a, &foreign, &groups).is_err());
+    }
+
+    #[test]
+    fn spectral_pattern_extends_once_and_refreshes_changing_coordinates() {
+        let pattern = Arc::new(Pattern::new(3, [(0, 0), (1, 1), (2, 2)]).unwrap());
+        let mut a = SparseMatrix::new(3, 3);
+        let mut e = SparseMatrix::new(3, 3);
+        let groups = DynamicGroups::new();
+        for row in 0..3 {
+            a.add(row, row, 4.).unwrap();
+        }
+        let mut plan = SpectralAssembly::bind(Some(Arc::clone(&pattern)), &a, &e, &groups).unwrap();
+        assert!(plan.uses_circuit_pattern());
+        let rhs = [Complex::real(1.), Complex::new(2., 3.), Complex::real(-4.)];
+        let mut previous = None;
+        for (row, col) in [(0, 1), (0, 1), (1, 2), (0, 1)] {
+            e.clear();
+            e.add(row, col, 0.25).unwrap();
+            plan.refresh(Some(Arc::clone(&pattern)), &a, &e, &groups)
+                .unwrap();
+            assert!(!plan.uses_circuit_pattern());
+            if let Some((old, contains)) = previous.take() {
+                if contains == (row, col) {
+                    assert!(Arc::ptr_eq(&old, &plan.pattern));
+                }
+            }
+            previous = Some((Arc::clone(&plan.pattern), (row, col)));
+            let omega = 2.;
+            let reference = ComplexMatrix::from_operators(&a, &e, omega)
+                .unwrap()
+                .factorize()
+                .unwrap();
+            let actual = plan.factorize(omega).unwrap();
+            for (solution, expected) in [
+                (actual.solve(&rhs).unwrap(), reference.solve(&rhs).unwrap()),
+                (
+                    actual.solve_transposed(&rhs).unwrap(),
+                    reference.solve_transposed(&rhs).unwrap(),
+                ),
+            ] {
+                for (got, want) in solution.into_iter().zip(expected) {
+                    assert!((got - want).magnitude() < 1e-14);
+                }
+            }
+        }
+        assert_eq!(pattern.len(), 3);
+        assert_eq!(plan.pattern.len(), 5);
+        // Missing and newly introduced coordinates never leave stale values.
+        e.clear();
+        plan.refresh(Some(pattern), &a, &e, &groups).unwrap();
+        let actual = plan.factorize(2.).unwrap().solve(&rhs).unwrap();
+        assert_eq!(actual, rhs.map(|v| v / Complex::real(4.)));
     }
 
     #[test]
