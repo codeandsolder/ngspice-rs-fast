@@ -11,7 +11,9 @@ use crate::analysis::{AnalysisPlan, Plot, PointSink};
 use crate::devices::linear::LinearSystem;
 use crate::devices::{Circuit, passive_network::ReportPhase};
 use crate::maths::Vector;
+#[cfg(test)]
 use crate::maths::complex::ComplexMatrix;
+use crate::maths::complex::SpectralAssembly;
 use crate::primitives::{Complex, Real, SpiceResult};
 
 pub(super) fn run(
@@ -42,17 +44,24 @@ pub(super) fn run(
     // NIacIter on the circuit's own matrix: the first AC solve of the
     // circuit reorders (`SMPcReorder`, starting from the real pivot order),
     // later frequencies refactor (`SMPcLUfac`) and reorder only after a zero
-    // pivot. See [`ac_matrix`].
-    let shared: &Circuit = circuit;
+    // pivot. The analysis retains its numeric assembly and solve storage;
+    // an immutable load also retains the already accumulated source RHS.
     let mut point = Vec::with_capacity(plot.variable_count());
+    let mut rhs = small_signal.system().ac_rhs();
+    let refresh_rhs = small_signal.varies() || small_signal.reassembles();
+    let mut x = Vec::new();
+    let mut scratch = Vec::new();
     for f in grid.values() {
-        let x = small_signal.at_frequency(context, f, |system| {
-            if shared.unknown_count() == 0 {
-                return Ok(Vec::new());
+        small_signal.at_frequency(context, f, |system, assembly| {
+            if assembly.order() == 0 {
+                return Ok(());
             }
-            ac_matrix(shared, system, 2. * std::f64::consts::PI * f)?
-                .factorize()?
-                .solve(&system.ac_rhs())
+            if refresh_rhs {
+                system.ac_rhs_into(&mut rhs);
+            }
+            assembly
+                .factorize(2. * std::f64::consts::PI * f)?
+                .solve_into(&rhs, &mut scratch, &mut x, false)
         })?;
         let model = context.model_context().with_frequency(f);
         let observed = if let Some(output) = selected.as_ref() {
@@ -67,7 +76,7 @@ pub(super) fn run(
         } else {
             point.clear();
             point.push(Complex::real(f));
-            point.extend(x);
+            point.extend_from_slice(&x);
             output.append_reports(&mut point);
             point.extend(observed);
             plot.check_point(&point)?;
@@ -165,11 +174,8 @@ pub(super) fn frequency_grid(
 ///
 /// # Errors
 /// Invalid assembly.
-pub(super) fn ac_matrix(
-    circuit: &Circuit,
-    system: &LinearSystem,
-    omega: Real,
-) -> SpiceResult<ComplexMatrix> {
+#[cfg(test)]
+fn ac_matrix(circuit: &Circuit, system: &LinearSystem, omega: Real) -> SpiceResult<ComplexMatrix> {
     if let Some(pattern) = circuit.matrix_pattern()
         && let Some(matrix) = ComplexMatrix::from_operators_grouped_on(
             &pattern,
@@ -193,6 +199,8 @@ pub(super) struct SmallSignal<'a> {
     workspace: crate::analysis::newton::CircuitNewtonWorkspace,
     state1: crate::devices::StateSnapshot,
     system: LinearSystem,
+    spectral: Option<SpectralAssembly>,
+    spectral_load: Option<crate::devices::circuit::SpectralLoadPlan>,
     /// A `hertz`-dependent device forces a new operating point per frequency.
     varies: bool,
     /// A device whose small-signal stamp depends on the frequency (a
@@ -238,14 +246,12 @@ impl<'a> SmallSignal<'a> {
         )?;
         // acan.c: with a `hertz`-dependent device (CKTvarHertz) the operating
         // point is re-solved at every frequency, warm-started from the previous.
-        let varies = circuit
-            .devices()
-            .iter()
-            .any(|device| device.depends_on_frequency());
-        let reassemble = circuit
-            .devices()
-            .iter()
-            .any(|device| device.small_signal_depends_on_frequency());
+        let (varies, reassemble) = prepared.spectral_dependencies(&context.model_context())?;
+        let spectral_load = if reassemble && !varies {
+            Some(prepared.bind_spectral_load(&context.model_context(), &solved.values, &state1)?)
+        } else {
+            None
+        };
         // A non-varying AC analysis does not need the DC stamp workspace
         // after its initial bias. Retain scratch only for repeated bias solves.
         if varies {
@@ -260,6 +266,8 @@ impl<'a> SmallSignal<'a> {
             workspace,
             state1,
             system,
+            spectral: None,
+            spectral_load,
             varies,
             reassemble,
             previous: solved.values,
@@ -329,12 +337,13 @@ impl<'a> SmallSignal<'a> {
         self.reassemble
     }
 
-    /// Calls `with` on the small-signal system valid at frequency `f`.
+    /// Calls `with` on the small-signal system and its bound spectral
+    /// assembly valid at frequency `f`. Only a new load refreshes the plan.
     pub(crate) fn at_frequency<R>(
         &mut self,
         context: &crate::analysis::AnalysisContext,
         f: Real,
-        with: impl FnOnce(&LinearSystem) -> SpiceResult<R>,
+        with: impl FnOnce(&LinearSystem, &mut SpectralAssembly) -> SpiceResult<R>,
     ) -> SpiceResult<R> {
         if self.varies {
             let model = context.model_context().with_frequency(f);
@@ -356,18 +365,46 @@ impl<'a> SmallSignal<'a> {
             // Preserve its carried device slots for the next bias and analysis.
             self.prepared
                 .record_small_signal_state(&model, &self.previous)?;
-            self.system =
-                self.prepared
-                    .small_signal_system_at(&model, &self.previous, Some(&self.state1))?;
-        } else if self.reassemble {
-            // traacld.c loads exp(-j omega TD) at every frequency; the
-            // operating point itself does not depend on it.
+            self.prepared.refresh_small_signal_system(
+                &model,
+                &self.previous,
+                &self.state1,
+                &mut self.system,
+            )?;
+        } else if let Some(load) = &self.spectral_load {
+            // Only frequency-dependent device laws are evaluated again.
             let model = context.model_context().with_frequency(f);
-            self.system =
-                self.prepared
-                    .small_signal_system_at(&model, &self.previous, Some(&self.state1))?;
+            self.prepared.refresh_spectral_load(
+                &model,
+                &self.previous,
+                &self.state1,
+                load,
+                &mut self.system,
+            )?;
         }
-        with(&self.system)
+        let pattern = || self.prepared.circuit().matrix_pattern();
+        if let Some(assembly) = &mut self.spectral {
+            if self.varies || self.reassemble {
+                assembly.refresh(
+                    pattern(),
+                    &self.system.a,
+                    &self.system.e,
+                    &self.system.e_groups,
+                )?;
+            }
+        } else {
+            self.spectral = Some(SpectralAssembly::bind(
+                pattern(),
+                &self.system.a,
+                &self.system.e,
+                &self.system.e_groups,
+            )?);
+        }
+        let assembly = self
+            .spectral
+            .as_mut()
+            .ok_or_else(|| crate::primitives::SpiceError::circuit("missing spectral assembly"))?;
+        with(&self.system, assembly)
     }
 }
 
@@ -412,6 +449,59 @@ mod tests {
             values.extend((0..state.len()).map(|slot| state.carried(slot)));
         }
         values
+    }
+
+    #[test]
+    fn mixed_spectral_load_replays_only_invariant_devices_in_order() {
+        let text = "mixed spectral load\nv1 in 0 dc 0.6 ac 1\nr1 in a 50\nt1 a 0 b 0 z0=50 td=3n\nr2 b 0 100\nc1 b 0 10p\nd1 b 0 dm\n.model dm d(is=1e-12 cjo=3p tt=1n)\nl1 b c 10n\nr3 c 0 50\n.end\n";
+        let netlist = Parser::new()
+            .parse_deck(&parse_deck_text(Path::new("mixed-spectral.cir"), text))
+            .unwrap();
+        let mut circuit = Circuit::from_netlist(&netlist).unwrap();
+        circuit.finalize().unwrap();
+        let context = AnalysisContext::default();
+        let request = AnalysisInput::with_arguments(AnalysisKind::Ac, ["lin", "5", "1k", "1g"])
+            .resolve()
+            .unwrap();
+        let mut small =
+            SmallSignal::prepare(&circuit, &request, &context, request.dc_settings().clone())
+                .unwrap();
+        assert!(!small.varies() && small.reassembles());
+        let metrics = crate::devices::circuit::preparation_metrics::take;
+        let _ = metrics();
+        let bits = |v: Complex| (v.re.to_bits(), v.im.to_bits());
+        for f in [1e3, 1e6, 12.5e6, 250e6, 1e9] {
+            let expected = small
+                .prepared()
+                .small_signal_system_at(
+                    &context.model_context().with_frequency(f),
+                    small.bias(),
+                    Some(small.state()),
+                )
+                .unwrap();
+            assert_eq!(metrics().small_signal_device_loads, circuit.device_count());
+            small
+                .at_frequency(&context, f, |system, assembly| {
+                    assert_eq!(system.a, expected.a);
+                    assert_eq!(system.e.triplets(), expected.e.triplets());
+                    assert_eq!(system.e_groups, expected.e_groups);
+                    assert_eq!(system.ac_rhs(), expected.ac_rhs());
+                    let omega = 2. * std::f64::consts::PI * f;
+                    let solution = assembly.factorize(omega)?.solve(&system.ac_rhs())?;
+                    let reference = ac_matrix(&circuit, &expected, omega)?
+                        .factorize()?
+                        .solve(&expected.ac_rhs())?;
+                    assert!(
+                        solution
+                            .into_iter()
+                            .map(bits)
+                            .eq(reference.into_iter().map(bits))
+                    );
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(metrics().small_signal_device_loads, 1);
+        }
     }
 
     #[test]
@@ -582,7 +672,7 @@ mod tests {
         let mut small = SmallSignal::prepare(&circuit, &request, &context, settings).unwrap();
         assert!(small.varies());
         let initial = carried(&circuit);
-        small.at_frequency(&context, 300., |_| Ok(())).unwrap();
+        small.at_frequency(&context, 300., |_, _| Ok(())).unwrap();
         let actual = carried(&circuit);
         circuit
             .record_small_signal_state(&context.model_context().with_frequency(300.), small.bias())

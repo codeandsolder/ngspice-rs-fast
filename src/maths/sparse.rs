@@ -1204,6 +1204,28 @@ impl SparseMatrix {
         bound.unwrap_or(0.0) + overflow
     }
 
+    /// Append the validated contributions of a raw linear operator, preserving
+    /// the order within each coordinate and any existing dynamic group owner.
+    pub(crate) fn append_raw(&mut self, source: &Self) -> SpiceResult<()> {
+        if self.rows != source.rows
+            || self.cols != source.cols
+            || self.bound.is_some()
+            || source.bound.is_some()
+            || self.original.is_some()
+            || source.original.is_some()
+            || !self.column_peaks.is_empty()
+            || !source.column_peaks.is_empty()
+        {
+            return Err(SpiceError::circuit("incompatible raw operator append"));
+        }
+        if !source.triplets.is_empty() {
+            reserve(&mut self.triplets, source.triplets.len())?;
+            self.triplets.extend_from_slice(&source.triplets);
+            self.folded = false;
+        }
+        Ok(())
+    }
+
     /// Sorts and sums duplicate positions.
     pub fn fold_duplicates(&mut self) {
         if self.folded {
