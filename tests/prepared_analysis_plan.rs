@@ -146,7 +146,7 @@ fn unresolved_source_automatic_integration_is_not_replaced_by_native_guess() -> 
 #[test]
 fn hspice_nested_ac_binds_shared_device_parameters_and_temperature() -> anyhow::Result<()> {
     let (_dir, bundle, netlist) = produce(
-        "Nested AC\n.param r=1k\nv1 in 0 0 AC 1\nr1 in out {r} tc1=0.01\nr2 out 0 {r} tc1=0.01\nc1 out 0 1u\n.option tnom=25\n.ac LIN 3 1k 3k SWEEP r LIN 2 1k 2k SWEEP TEMP 25 75 50\n.end\n",
+        "Nested AC\n.param r=1k\nv1 in 0 0 AC 1\nr1 in out {r}\nr2 out 0 {r}\nc1 out 0 1u\nvt bias 0 0.3 AC 1\nd1 bias 0 dm\n.model dm D(IS=1e-14 N=1)\n.option tnom=25\n.ac LIN 3 1k 3k SWEEP r LIN 2 1k 2k SWEEP TEMP 25 75 50\n.end\n",
         InputFormat::HspiceDeck,
     )?;
     let work = WorkBudget::default();
@@ -161,7 +161,15 @@ fn hspice_nested_ac_binds_shared_device_parameters_and_temperature() -> anyhow::
     plan.run(&work, |result| {
         let r = result.coordinates[0].value;
         let t = result.coordinates[1].value;
-        let resistance = r * (1. + 0.01 * (t - 25.));
+        // A separate native deck independently verifies temperature rebinding.
+        // The RC transfer also has a closed-form reference.
+        let reference = native_deck(&format!(
+            "Thermal AC reference\nvt bias 0 0.3 AC 1\nd1 bias 0 dm\n.model dm D(IS=1e-14 N=1 TNOM=25)\n.temp {t}\n.option tnom=25\n.ac lin 3 1k 3k\n.end\n"
+        ))?;
+        let config = ngspice_rs::analysis::RunConfig::from_netlist(&reference)?;
+        let mut circuit = config.circuit(&reference)?;
+        let thermal = config.plan_for(&reference.analyses[0])?.run(&mut circuit, &config.context())?;
+        let resistance = r;
         let plot = &result.plots[0];
         let f = plot.column("frequency").unwrap();
         assert_eq!(f.len(), 3);
@@ -172,6 +180,10 @@ fn hspice_nested_ac_binds_shared_device_parameters_and_temperature() -> anyhow::
             let actual = plot.value("v(out)", index).unwrap();
             assert!((actual.re - expected_re).abs() < 1e-10);
             assert!((actual.im - expected_im).abs() < 1e-10);
+            let actual = plot.value("i(vt)", index).unwrap();
+            let expected = thermal.value("i(vt)", index).unwrap();
+            assert!((actual.re - expected.re).abs() <= 1e-12 + 1e-8 * expected.re.abs(), "{actual:?} != {expected:?}");
+            assert!((actual.im - expected.im).abs() <= 1e-12 + 1e-8 * expected.im.abs());
         }
         count += 1;
         Ok(())
