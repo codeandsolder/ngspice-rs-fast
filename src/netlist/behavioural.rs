@@ -35,8 +35,8 @@ use crate::primitives::{Real, SourceLoc, SpiceError, SpiceResult};
 
 use crate::netlist::ast::{DeviceInstance, Netlist, ParameterAssignment, ParameterKind, ScopeView};
 use crate::netlist::bexpr::{
-    BExpr, BExprKind, BehaviouralExpression, SPECIAL_NAMES, STATISTICAL_FUNCTIONS, TableTransfer,
-    is_builtin_function, round_like_c_literal,
+    BExpr, BExprKind, BehaviouralExpression, DynamicOperator, SPECIAL_NAMES, STATISTICAL_FUNCTIONS,
+    TableTransfer, is_builtin_function, round_like_c_literal,
 };
 use crate::netlist::elaborate::format_literal;
 use crate::netlist::eval::statistics::PreparedSite;
@@ -542,7 +542,7 @@ fn statistical_argument(expr: &BExpr) -> SpiceResult<Real> {
             &node.kind,
             BExprKind::Voltage { .. } | BExprKind::Current(_)
         ) || matches!(&node.kind, BExprKind::Name(name) if !matches!(name.as_str(),"pi"|"e"))
-            || matches!(&node.kind, BExprKind::Call { name,.. } if name == "ddt");
+            || matches!(&node.kind, BExprKind::Call { name,.. } if DynamicOperator::from_name(name).is_some());
     });
     if dynamic {
         return Err(parse_error(
@@ -689,7 +689,7 @@ fn runtime_call(
             has_runtime(body, site, Some(&frame), depth + 1, budget)
         });
     }
-    if matches!(name, "v" | "i" | "ddt") {
+    if matches!(name, "v" | "i") || DynamicOperator::from_name(name).is_some() {
         return Ok(true);
     }
     for argument in arguments {
@@ -950,6 +950,56 @@ impl Resolver<'_> {
         })
     }
 
+    /// Prepared sampling binds an explicit i(formal) operand to the actual
+    /// device name without evaluating it as a numeric parameter. Follow the
+    /// caller frame through nested macro forwarding, including parentheses.
+    /// A shadowed `i()` remains an ordinary user macro.
+    fn sampled_operand(
+        &mut self,
+        operand: &BExpr,
+        depth: usize,
+        frame: Option<&MacroFrame<'_, BExpr>>,
+    ) -> SpiceResult<BExpr> {
+        let mut current = operand;
+        let mut level = depth;
+        while let BExprKind::Group(inner) = &current.kind {
+            current = inner;
+            level += 1;
+        }
+        if let BExprKind::Current(name) = &current.kind
+            && macro_definition(self.functions, frame, "i").is_none()
+            && let Some((mut actual, mut caller)) = macro_argument(frame, name)
+        {
+            self.expansion_budget
+                .charge(level, 1, &current.span.start)?;
+            loop {
+                level += 1;
+                self.expansion_budget.charge(level, 1, &actual.span.start)?;
+                match &actual.kind {
+                    BExprKind::Group(inner) => actual = inner,
+                    BExprKind::Name(name) => {
+                        if let Some((next, outer)) = macro_argument(caller, name) {
+                            actual = next;
+                            caller = outer;
+                        } else {
+                            return Ok(BExpr {
+                                kind: BExprKind::Current(name.clone()),
+                                span: actual.span.clone(),
+                            });
+                        }
+                    }
+                    _ => {
+                        return Err(parse_error(
+                            &actual.span,
+                            "prepared current reference formal requires a device name".into(),
+                        ));
+                    }
+                }
+            }
+        }
+        self.resolve(operand, depth, frame)
+    }
+
     fn call(
         &mut self,
         expr: &BExpr,
@@ -1013,7 +1063,16 @@ impl Resolver<'_> {
         }
         let mut resolved = Vec::with_capacity(arguments.len());
         for argument in arguments {
-            resolved.push(self.resolve(argument, depth + 1, frame)?);
+            let value = if matches!(
+                DynamicOperator::from_name(name),
+                Some(DynamicOperator::Current(_))
+            ) && arguments.len() == 1
+            {
+                self.sampled_operand(argument, depth + 1, frame)?
+            } else {
+                self.resolve(argument, depth + 1, frame)?
+            };
+            resolved.push(value);
         }
         Ok(BExpr {
             kind: BExprKind::Call {

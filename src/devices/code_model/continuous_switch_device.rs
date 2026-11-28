@@ -3,6 +3,7 @@
 use super::continuous_switch::{Material, Point};
 use super::source::SourceModel;
 use crate::devices::models::{PreparationKey, ResolvedModel};
+use crate::devices::physical_dae::{TaylorContext, TaylorControl};
 use crate::devices::setup::MatrixSetup;
 use crate::devices::traits::{ChargeContext, ControlReference, ConvergenceContext, MnaUnknowns};
 use crate::devices::{
@@ -254,22 +255,8 @@ impl Device for ContinuousSwitch {
         Ok(())
     }
 
-    fn convergence_test(&self, context: &ConvergenceContext<'_>) -> SpiceResult<bool> {
-        let coordinates =
-            self.mna_coordinates(context.unknowns, context.branch, context.controls)?;
-        let (voltage, control) = coordinates.sample(context.solution)?;
-        let (prior, gm, prior_control) = self.linearization(coordinates, context.previous)?;
-        let actual = self.material.point(control)?.g * voltage;
-        let predicted = gm.mul_add(control - prior_control, prior.g * voltage);
-        if !actual.is_finite() || !predicted.is_finite() {
-            return Err(SpiceError::circuit(
-                "nonfinite continuous switch convergence residual",
-            ));
-        }
-        let tolerance = context
-            .reltol
-            .mul_add(actual.abs().max(predicted.abs()), context.abstol);
-        Ok((actual - predicted).abs() > tolerance)
+    fn convergence_hook(&self) -> Option<&dyn crate::devices::DeviceConvergence> {
+        Some(self)
     }
 
     fn assemble_small_signal(
@@ -293,6 +280,37 @@ impl Device for ContinuousSwitch {
         self.assemble_small_signal(context, bias)
     }
 
+    fn assemble_nonlinear_taylor(&self, context: &mut TaylorContext<'_>) -> SpiceResult<()> {
+        let coordinates =
+            self.mna_coordinates(context.unknowns, context.branch, context.controls)?;
+        let controls = [
+            TaylorControl {
+                rows: coordinates.output,
+                polarity: 1.,
+            },
+            TaylorControl {
+                rows: coordinates.control,
+                polarity: 1.,
+            },
+        ];
+        let voltage = controls[0].input(0, context)?;
+        let control = controls[1].input(1, context)?;
+        let mut guards = context.output.guards.is_some().then(Vec::new);
+        let current = self
+            .material
+            .taylor(control, &mut guards)?
+            .multiply(&voltage);
+        context.local_law(coordinates.output, &current, &controls, 1., None)?;
+        if let (Some(trace), Some(guards)) = (&mut context.output.guards, guards) {
+            trace.extend(context.device, guards)?;
+        }
+        // Keep the existing linear incidence for input loading and the
+        // physical zero-voltage current sensor, without output duplicates.
+        coordinates.entries(0., 0., self.material.control_g, |row, col, value| {
+            context.linear_static(Some(row), Some(col), value)
+        })
+    }
+
     fn assemble_nonlinear_charge(&self, _context: &mut ChargeContext<'_>) -> SpiceResult<()> {
         // No physical storage; the current-sensing branch is algebraic.
         Ok(())
@@ -305,6 +323,26 @@ impl Device for ContinuousSwitch {
     ) -> SpiceResult<crate::devices::noise::DeviceNoise<'_>> {
         // XSPICE switch models declare no noise generator.
         Ok(crate::devices::noise::DeviceNoise::Noiseless)
+    }
+}
+
+impl crate::devices::DeviceConvergence for ContinuousSwitch {
+    fn convergence_test(&self, context: &ConvergenceContext<'_>) -> SpiceResult<bool> {
+        let coordinates =
+            self.mna_coordinates(context.unknowns, context.branch, context.controls)?;
+        let (voltage, control) = coordinates.sample(context.solution)?;
+        let (prior, gm, prior_control) = self.linearization(coordinates, context.previous)?;
+        let actual = self.material.point(control)?.g * voltage;
+        let predicted = gm.mul_add(control - prior_control, prior.g * voltage);
+        if !actual.is_finite() || !predicted.is_finite() {
+            return Err(SpiceError::circuit(
+                "nonfinite continuous switch convergence residual",
+            ));
+        }
+        let tolerance = context
+            .reltol
+            .mul_add(actual.abs().max(predicted.abs()), context.abstol);
+        Ok((actual - predicted).abs() > tolerance)
     }
 }
 

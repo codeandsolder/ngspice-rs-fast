@@ -271,9 +271,35 @@ pub const BUILTIN_FUNCTIONS: &[&str] = &[
     "min",
     "max",
     "ddt",
+    "sampled_current",
+    "branch_or_sampled_current",
     "ternary_fcn",
     "gauss",
 ];
+
+/// Operators lowered to solver-owned state after lexical resolution.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CurrentPolicy {
+    Sampled,
+    BranchOrSampled,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DynamicOperator {
+    Derivative,
+    Current(CurrentPolicy),
+}
+
+impl DynamicOperator {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "ddt" => Some(Self::Derivative),
+            "sampled_current" => Some(Self::Current(CurrentPolicy::Sampled)),
+            "branch_or_sampled_current" => Some(Self::Current(CurrentPolicy::BranchOrSampled)),
+            _ => None,
+        }
+    }
+}
 
 /// Statistical functions expanded by the ngspice netlist front end.
 ///
@@ -303,7 +329,7 @@ impl BExpr {
             runtime |= match &node.kind {
                 BExprKind::Voltage { .. } | BExprKind::Current(_) => true,
                 BExprKind::Name(name) => matches!(name.as_str(), "time" | "temper" | "hertz"),
-                BExprKind::Call { name, .. } => name == "ddt",
+                BExprKind::Call { name, .. } => DynamicOperator::from_name(name).is_some(),
                 _ => false,
             };
         });
