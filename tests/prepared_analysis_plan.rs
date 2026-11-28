@@ -485,12 +485,12 @@ fn hspice_nested_ac_uses_level_three_junction_temperature_and_model_rebind() -> 
     )?;
     // Independent ngspice-47 LEVEL=3 decks at each nominal/actual
     // temperature and saturation-current pair; 1 kHz branch admittance.
-    // Use the producer-emitted VJ=PHP=0.8 rather than native defaults.
+    // Use emitted VJ=PHP=0.8 and DCAP=2 (FC=FCS=0), not native defaults.
     let expected = [
-        (-1.079_754_939_368_119_4e-2, -2.221_441_469_079_182_7e-8),
-        (-2.159_509_878_636_238_5e-2, -2.221_441_469_079_182_7e-8),
-        (-2.547_261_813_395_175_2e-1, -2.515_973_279_817_156e-8),
-        (-5.094_523_626_780_351e-1, -2.515_973_279_817_156e-8),
+        (-1.079_754_939_368_119_4e-2, -1.727_875_959_474_386_1e-8),
+        (-2.159_509_878_636_238_5e-2, -1.727_875_959_474_386_1e-8),
+        (-2.547_261_813_395_175_2e-1, -1.889_437_189_278_249e-8),
+        (-5.094_523_626_780_351e-1, -1.889_437_189_278_249e-8),
     ];
     let mut count = 0;
     plan.run(&work, |result| {
