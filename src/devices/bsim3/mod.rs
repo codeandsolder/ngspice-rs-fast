@@ -7,6 +7,7 @@
 //! instance, with explicit errors for unsupported combinations.
 
 use crate::devices::ifparam::{Device, ParameterTable, version_text};
+use model_compact_intrinsic::BoundParameters;
 use std::sync::Arc;
 
 use crate::devices::bsim_model_inputs::{self, OrderedModelInputs};
@@ -71,6 +72,8 @@ pub mod device;
 pub mod noise;
 /// Generated `IFparm` order, identifiers and setter/given-field mappings.
 pub mod parameters;
+/// Source binding for the accepted native physical artifact.
+pub mod producer;
 /// Effective geometry and size-dependent parameters.
 ///
 /// Includes `b3check.c` diagnostics.
@@ -126,10 +129,21 @@ pub struct ModelParameters {
     /// Last effective polarity flag, initially the model family (+1 NMOS/-1 PMOS).
     pub polarity: i8,
     instance_defaults: Arc<[ParameterAssignment]>,
+    producer_model: Arc<BoundParameters>,
     location: SourceLoc,
 }
 
 impl ModelParameters {
+    /// Prepare a model-local context for compiling native physical occurrences.
+    /// # Errors
+    /// Invalid model or temperature context.
+    pub fn physical_model(
+        &self,
+        context: &crate::devices::ModelContext,
+    ) -> SpiceResult<producer::PhysicalModel<'_>> {
+        producer::PhysicalModel::new(self, context)
+    }
+
     /// Apply the model-only defaults from `b3set.c`, preserving given bits.
     /// This does not allocate instances or perform effective-size/temperature
     /// processing; only model-local TOX/TOXM/IJTH checks are included.
@@ -235,7 +249,9 @@ fn parse_model_parameters(model: &ResolvedModel<'_>) -> SpiceResult<ModelParamet
         polarity,
         instance_defaults,
     } = bsim_model_inputs::dispatch(&DEVICE, model)?;
+    let producer_model = Arc::new(producer::model_inputs(model, &inputs)?);
     Ok(ModelParameters {
+        producer_model,
         inputs,
         polarity,
         instance_defaults,
