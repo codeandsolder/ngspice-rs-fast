@@ -1721,6 +1721,52 @@ These checks prove structural partition correctness, not a DC ground path,
 model-specific topology rules or numerical nonsingularity. The parser/C-oracle
 and golden checks remain independent.
 
+### Indexed topology preparation measurements (#290)
+
+The opt-in `tests/topology_workloads_bench.rs` exercises the same public
+preparation interfaces on both revisions. Copy the unchanged benchmark
+source to the pre-change revision (2b429e5dd64a64c3cad7a2e418567bd9bea418be)
+for comparison. Run the four ignored release tests sequentially:
+
+```sh
+cargo test --release --locked --test topology_workloads_bench -- --ignored --nocapture --test-threads=1
+```
+
+The November 28, 2026 measurements used the pinned nightly and compared the
+indexed implementation before its final integration with the baseline above.
+Four alternating baseline/candidate runs contributed five samples each
+per configuration. All 14 configurations produced matching result signatures;
+the signatures are structural/parameter checks, not a substitute for the
+independent numerical tests. Selected ratios of median preparation times
+(baseline divided by candidate; above one is faster):
+
+| Workload | Size | Ratio |
+| --- | ---: | ---: |
+| Parameter DAG | 16 / 512 / 8192 | 1.04 / 1.07 / 1.25 |
+| Hierarchy preparation | 8 / 128 / 1024 | 1.03 / 1.09 / 1.00 |
+| Reused numeric candidates | 16 / 512 | 0.93 / 1.36 |
+| Structural candidate rebuilds | 16 / 512 | 1.20 / 1.31 |
+| Committed conformance decks | four decks | 0.93–1.04 |
+
+Aggregate process CPU time across the four runs was 10.72 s versus 9.71 s;
+peak process RSS ranges overlapped (36–37 MiB approximately). Concurrent
+activity makes small timing differences uncertain.
+
+Separate DHAT runs of each complete workload group counted allocations
+and peak live heap:
+
+| Workload | Allocation calls before / after | Peak live heap bytes before / after |
+| --- | ---: | ---: |
+| Parameter DAG | 2,632,947 / 2,310,408 | 26,024,323 / 26,024,324 |
+| Hierarchy preparation | 7,641,439 / 7,179,989 | 9,322,933 / 9,392,331 |
+| Conformance decks | 1,318,702 / 1,301,167 | 105,033 / 104,931 |
+| Repeated candidates | 8,939,648 / 8,339,420 | 5,732,976 / 5,767,614 |
+
+The measured benefit is fewer allocations and faster large candidate
+preparation, not lower peak memory or uniform speedup. The benchmark
+includes ordinary device preparation and parameter evaluation; it does not
+measure Newton-iteration throughput.
+
 ## Production linear-engine verification
 
 Main now contains a bounded linear engine. Production `.op` and complex `.ac`
