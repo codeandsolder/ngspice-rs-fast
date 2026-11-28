@@ -19,7 +19,7 @@
 pub mod ascii;
 pub mod error;
 mod exact;
-pub(crate) use exact::{positive_axis_span, rounded_product_ratio};
+pub(crate) use exact::{conditioned_product_sum, positive_axis_span, rounded_product_ratio};
 pub mod node;
 pub mod numeric;
 pub(crate) mod random;
