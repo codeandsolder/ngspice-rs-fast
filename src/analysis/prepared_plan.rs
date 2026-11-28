@@ -244,6 +244,9 @@ pub struct PreparedResult<'a> {
     pub ordinal: usize,
     /// Source-axis identities and physical coordinates.
     pub coordinates: Vec<BoundCoordinate<'a>>,
+    /// Bound DC continuation grids, in inner-to-outer order. Each axis
+    /// corresponds to the original typed declaration in `entry.directive`.
+    pub continuation_axes: Vec<DcSweepAxis>,
     /// Every plot produced by this one independent run, in driver order.
     pub plots: Vec<Plot>,
 }
@@ -454,58 +457,71 @@ impl<'a> PreparedAnalysisPlan<'a> {
                         }
                     }
                 }
-                let plots = if job.dc_targets.iter().any(NativeTarget::structural) {
-                    let nominal = session.resolve_config(&values, temperature, &mut budget)?;
-                    let axes = bind_dc_axes(job, &nominal, work, &mut budget)?;
-                    let request = dc_plan(job.entry, &nominal, axes.clone())?;
-                    total_points = charge_points(total_points, &request, job.entry)?;
-                    let plot = super::sweep::structural::run(&request, |point| {
-                        let mut candidate_values = values.clone();
-                        let mut candidate_temperature = temperature;
-                        let mut candidate_edits = edits.clone();
-                        for (target, value) in job.dc_targets.iter().zip(point) {
-                            match target {
-                                NativeTarget::Parameter(name) => {
-                                    let index = self
-                                        .circuit
-                                        .inputs()
-                                        .iter()
-                                        .position(|input| &input.name == name)
-                                        .ok_or_else(|| {
-                                            at(job.entry, "unbound continuation parameter")
-                                        })?;
-                                    candidate_values[index] = value;
-                                }
-                                NativeTarget::Temperature => candidate_temperature = Some(value),
-                                _ => {
-                                    if let Some(edit) = target.edit(value) {
-                                        candidate_edits.push(edit);
+                let (plots, continuation_axes) =
+                    if matches!(&job.entry.directive, Directive::DcSweep { .. }) {
+                        let nominal = session.resolve_config(&values, temperature, &mut budget)?;
+                        let axes = bind_dc_axes(job, &nominal, work, &mut budget)?;
+                        let request = dc_plan(job.entry, &nominal, axes.clone())?;
+                        total_points = charge_points(total_points, &request, job.entry)?;
+                        if job.dc_targets.iter().any(NativeTarget::structural) {
+                            let plot = super::sweep::structural::run(&request, |point| {
+                                let mut candidate_values = values.clone();
+                                let mut candidate_temperature = temperature;
+                                let mut candidate_edits = edits.clone();
+                                for (target, value) in job.dc_targets.iter().zip(point) {
+                                    match target {
+                                        NativeTarget::Parameter(name) => {
+                                            let index = self
+                                                .circuit
+                                                .inputs()
+                                                .iter()
+                                                .position(|input| &input.name == name)
+                                                .ok_or_else(|| {
+                                                    at(job.entry, "unbound continuation parameter")
+                                                })?;
+                                            candidate_values[index] = value;
+                                        }
+                                        NativeTarget::Temperature => {
+                                            candidate_temperature = Some(value)
+                                        }
+                                        _ => {
+                                            if let Some(edit) = target.edit(value) {
+                                                candidate_edits.push(edit);
+                                            }
+                                        }
                                     }
                                 }
-                            }
+                                let (circuit, config) = session.prepare(
+                                    &candidate_values,
+                                    candidate_temperature,
+                                    &candidate_edits,
+                                    &mut budget,
+                                )?;
+                                let plan = dc_plan(job.entry, &config, axes.clone())?;
+                                Ok((circuit, plan, config.context()))
+                            })?;
+                            (vec![plot], axes)
+                        } else {
+                            let (mut circuit, config) =
+                                session.prepare(&values, temperature, &edits, &mut budget)?;
+                            (request.run_plots(&mut circuit, &config.context())?, axes)
                         }
-                        let (circuit, config) = session.prepare(
-                            &candidate_values,
-                            candidate_temperature,
-                            &candidate_edits,
-                            &mut budget,
-                        )?;
-                        let plan = dc_plan(job.entry, &config, axes.clone())?;
-                        Ok((circuit, plan, config.context()))
-                    })?;
-                    vec![plot]
-                } else {
-                    let (mut circuit, config) =
-                        session.prepare(&values, temperature, &edits, &mut budget)?;
-                    let request = bind_request(job, &config, work, &mut budget)?;
-                    total_points = charge_points(total_points, &request, job.entry)?;
-                    request.run_plots(&mut circuit, &config.context())?
-                };
+                    } else {
+                        let (mut circuit, config) =
+                            session.prepare(&values, temperature, &edits, &mut budget)?;
+                        let request = bind_request(job, &config, &mut budget)?;
+                        total_points = charge_points(total_points, &request, job.entry)?;
+                        (
+                            request.run_plots(&mut circuit, &config.context())?,
+                            Vec::new(),
+                        )
+                    };
                 result(PreparedResult {
                     entry_index: job.entry_index,
                     entry: job.entry,
                     ordinal,
                     coordinates,
+                    continuation_axes,
                     plots,
                 })?;
             }
@@ -569,7 +585,6 @@ fn dc_plan(
 fn bind_request(
     job: &Job<'_>,
     config: &RunConfig,
-    work: &WorkBudget,
     budget: &mut EvalBudget,
 ) -> SpiceResult<AnalysisPlan> {
     let entry = job.entry;
@@ -643,9 +658,6 @@ fn bind_request(
             input.uic = bound.modes.contains(TransientModifier::Uic);
             input
         }
-        Directive::DcSweep { .. } => {
-            return dc_plan(entry, config, bind_dc_axes(job, config, work, budget)?);
-        }
         Directive::Analysis {
             analysis,
             arguments,
@@ -663,6 +675,16 @@ fn bind_request(
                 {
                     for argument in &mut arguments[1..] {
                         *argument = scalar(argument)?.to_string();
+                    }
+                }
+                AnalysisKind::DcSweep
+                    if entry.disposition == Disposition::NativeRequest
+                        && matches!(arguments.len(), 4 | 8) =>
+                {
+                    for axis in arguments.chunks_exact_mut(4) {
+                        for argument in &mut axis[1..] {
+                            *argument = scalar(argument)?.to_string();
+                        }
                     }
                 }
                 AnalysisKind::Transient if entry.disposition == Disposition::NativeRequest => {

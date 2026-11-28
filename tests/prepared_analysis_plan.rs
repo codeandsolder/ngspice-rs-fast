@@ -321,6 +321,11 @@ fn structural_parameter_continuation_retains_switch_hysteresis() -> anyhow::Resu
         let open = 1e6 / 1001000.;
         let closed = 10. / 1010.;
         assert_eq!(plot.point_count(), 8);
+        assert_eq!(result.continuation_axes.len(), 1);
+        assert_eq!(
+            &*result.continuation_axes[0].coordinates,
+            &[0., 1., 2., 1., 1., 0., 1., 2.]
+        );
         for (index, expected) in [open, open, closed, closed, closed, open, open, closed]
             .into_iter()
             .enumerate()
@@ -366,6 +371,11 @@ fn structural_model_continuation_rebuilds_every_model_use() -> anyhow::Result<()
     bound.run(&work, |result| {
         let plot = &result.plots[0];
         assert_eq!(plot.point_count(), 4);
+        assert_eq!(result.continuation_axes.len(), 1);
+        assert_eq!(
+            &*result.continuation_axes[0].coordinates,
+            &[1000., 2000., 500., 1000.]
+        );
         for (index, r) in [1000., 2000., 500., 1000.].into_iter().enumerate() {
             assert!((plot.value("i(v1)", index).unwrap().re + 2. / r).abs() < 1e-12);
             assert!((plot.value("param-sweep", index).unwrap().re - r).abs() < 1e-12);
