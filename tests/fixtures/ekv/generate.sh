@@ -19,20 +19,22 @@ while read -r type temp mode l w m n e0 theta vd vg vs vb; do
             drain='dp bp'; source='sp bp'
         fi
         network=$(cat <<NET
-.model dba D(IS=2e-13 N=1.5 CJO=6e-14 VJ=0.8 M=0.5 FC=0.5 TT=3e-9 TNOM=27 XTI=0)
-.model dsw D(IS=2e-13 N=1.5 CJO=1e-14 VJ=0.7 M=0.33 FC=0.5 TT=3e-9 TNOM=27 XTI=0)
-.model sba D(IS=3e-13 N=1.5 CJO=8e-14 VJ=0.8 M=0.5 FC=0.5 TT=3e-9 TNOM=27 XTI=0)
-.model ssw D(IS=3e-13 N=1.5 CJO=2e-14 VJ=0.7 M=0.33 FC=0.5 TT=3e-9 TNOM=27 XTI=0)
+.func ji(v,iss) {iss*(exp(v/(1.5*0.02586492315346030))-1)}
+.func dep(v,c,p,m) {ternary_fcn(v<0.5*p,c*p/(1-m)*(1-(1-v/p)^(1-m)),c*p/(1-m)*(1-0.5^(1-m))+c*0.5^(-m)*(v-0.5*p)+0.5*c*0.5^(-m)*m/(0.5*p)*(v-0.5*p)^2)}
+.subckt junction p n params: iss=1e-13 cb=1e-14 cs=1e-14
+Bi p n I={ji(v(p,n),iss)}
+Bq q 0 V={1e12*(dep(v(p,n),cb,0.8,0.5)+dep(v(p,n),cs,0.7,0.33)+3e-9*ji(v(p,n),iss))}
+Cq q 0 1p
+Fq p n Bq -1
+.ends junction
 N1 dp gp sp bp ekv
 Rd d dp 8.5
 Rg g gp 14.5
 Rs s sp 6.5
 Rb b bp 21.5
 Rds dp sp 250k
-Dda $drain dba
-Dds $drain dsw
-Dsa $source sba
-Dss $source ssw
+Xda $drain junction iss=4e-13 cb=6e-14 cs=1e-14
+Xsa $source junction iss=6e-13 cb=8e-14 cs=2e-14
 Cgd gp dp 8e-16
 Cgs gp sp 1.6e-15
 Cgb gp bp 1.8e-15

@@ -144,7 +144,16 @@ fn independent_four_port_dc_and_ac() -> Result<()> {
             // Full network witness includes the floating internal-node solve.
             // Compare the external complex port admittance, not the intrinsic
             // matrix with its hidden voltages artificially clamped.
-            close(dc, number(&row, 14 + i)?, 4e-6, 2e-19, &label);
+            // Full-network source currents subtract nearly equal voltages
+            // across resistances as small as 6.5 ohm. Allow the corresponding
+            // binary64 voltage roundoff, rather than a relative pA error.
+            close(
+                dc,
+                number(&row, 14 + i)?,
+                4e-6,
+                if full { 2e-16 } else { 2e-19 },
+                &label,
+            );
             close(g, number(&row, 18 + 2 * i)?, 5e-6, 2e-15, &label);
             close(c, number(&row, 19 + 2 * i)?, 5e-6, 1e-24, &label);
             sum[0] += dc;
@@ -291,6 +300,19 @@ fn explicit_family_isolated_from_native_selectors_and_invalid_inputs() -> Result
     assert_eq!(selected.family(), ModelFamily::EkvNmos);
     let text = write_netlist(&source)?;
     assert!(text.contains("pspice_ekv26_nmos"));
+    let roundtrip =
+        Parser::new().parse_deck(&parse_deck_text(Path::new("roundtrip.cir"), &text))?;
+    assert_eq!(
+        ngspice_rs::netlist::semantic_diff(&source, &roundtrip),
+        None
+    );
+    let config = RunConfig::from_netlist(&source)?;
+    let circuit = config.circuit(&source)?;
+    let device = circuit.device("m1").context("missing alias-bound EKV")?;
+    assert_eq!(device.external_terminals().len(), 4);
+    for field in ["l", "w", "m", "n", "np", "ns"] {
+        assert!(circuit.bind_instance_target("m1", field).is_err());
+    }
     for (card, instance) in [
         ("level=1", ""),
         ("level=5.1", ""),

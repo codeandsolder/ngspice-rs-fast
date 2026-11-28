@@ -188,6 +188,7 @@ pub(super) fn instantiate(
             RELATIVE_PARAMETERS
         },
         gmin_slot: Some(GMIN),
+        default_nominal_temperature: None,
         model_ambient,
         relative_temperature_slot: Some(RELATIVE_TEMPERATURE),
         absolute_temperature_slot: absolute.then_some(ABSOLUTE_TEMPERATURE),

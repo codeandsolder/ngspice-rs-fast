@@ -149,6 +149,10 @@ pub(super) fn instantiate(
         designator: 'm',
         parameters: PARAMETERS,
         gmin_slot: None,
+        default_nominal_temperature: (!model.card().parameters.iter().any(|field| {
+            field.name.eq_ignore_ascii_case("tnom") || field.name.eq_ignore_ascii_case("t_measured")
+        }))
+        .then_some(context.nominal_temperature),
         model_ambient,
         relative_temperature_slot: None,
         absolute_temperature_slot: None,
