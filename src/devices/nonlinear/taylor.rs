@@ -82,10 +82,11 @@ fn characteristic(
     if sat == 0. {
         return Ok(Law::zero(v));
     }
-    let reverse = context.guard_compare(slot, v, -3. * vt, Ordering::Less)?;
+    let reverse_edge = -3. * vt;
+    let reverse = context.guard_compare(slot, v, reverse_edge, Ordering::Less)?;
     if let Some((bv, vbr)) = breakdown
         && reverse
-        && context.guard_compare(slot + 1, v, -bv, Ordering::Less)?
+        && (-bv >= reverse_edge || context.guard_compare(slot + 1, v, -bv, Ordering::Less)?)
     {
         let arg = v.clone().offset(bv).scale(-vbr.recip());
         let value = -sat * (-(bv + v.value()) / vbr).exp();
@@ -316,9 +317,11 @@ impl Thermal {
         context: &mut TaylorContext<'_>,
     ) -> SpiceResult<(Law, Law)> {
         let edge = -3. * (self.n * self.vt);
-        let uses_direction = self.recombination.is_some_and(|(sat, _)| sat != 0.)
-            || self.ikf.is_some()
-            || self.ikr.is_some()
+        let recombination_active = self.recombination.is_some_and(|(sat, _)| sat != 0.);
+        let bottom_active =
+            self.csat != 0. || recombination_active || self.tunnel.is_some_and(|sat| sat != 0.);
+        let uses_direction = recombination_active
+            || (bottom_active && (self.ikf.is_some() || self.ikr.is_some()))
             || (self.csatsw.is_some_and(|sat| sat != 0.)
                 && self.ns.is_none()
                 && self.breakdown.is_some());

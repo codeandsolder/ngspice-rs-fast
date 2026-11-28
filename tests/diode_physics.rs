@@ -644,3 +644,41 @@ fn depletion_crossing_at_final_endpoint_keeps_consistent_terminal_rate() {
         assert!((real(&plot, "@d1[i]", i) + real(&plot, "i(v1)", i)).abs() < 1e-12);
     }
 }
+
+#[test]
+fn active_high_injection_current_jump_uses_the_right_hand_germ() {
+    // At the reference activation floor I=1e-18 A, a small configured
+    // knee makes the current law genuinely discontinuous. There is no
+    // storage in this device, so the current jump is admissible.
+    let thermal = K_OVER_Q * 300.15;
+    let rate = 40_000.;
+    let event = thermal * 2_f64.ln() / rate;
+    for method in ["gear", "trap"] {
+        let plot = simulate_observed(
+            &format!(
+                "v1 in 0 PWL(0 0 1u .04)\nd1 in 0 dm\n.model dm d(is=1e-18 ikf=1e-18)\nvaux aux 0 PWL(0 0 2u 2)\nb1 first 0 v=1u*ddt(v(aux))\nb2 out 0 v=1u*ddt(v(first))\nr1 out 0 1k\n.options method={method} gmin=0 reltol=1e-8 abstol=1e-25 vntol=1e-12\n.tran 40n .99u 0 40n uic"
+            ),
+            &["@d1[i]".into()],
+        );
+        let mut hit = false;
+        for i in 0..plot.point_count() {
+            let at = |name| real(&plot, name, i);
+            let time = at("time");
+            let intrinsic = 1e-18 * (at("v(in)") / thermal).exp_m1();
+            let limited = intrinsic / (1. + (intrinsic.max(0.) / 1e-18).sqrt());
+            assert!((at("@d1[i]") + at("i(v1)")).abs() < 1e-24);
+            let at_boundary = (time - event).abs() < 1e-14;
+            if at_boundary && (at("@d1[i]") - 0.5e-18).abs() < 1e-24 {
+                hit = true;
+            }
+            if !at_boundary {
+                let expected = if time < event { intrinsic } else { limited };
+                assert!((at("@d1[i]") - expected).abs() < 1e-24);
+            }
+        }
+        assert!(
+            hit,
+            "{method}: missing right-hand high injection event at {event:e}"
+        );
+    }
+}

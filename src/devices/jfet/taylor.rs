@@ -30,16 +30,19 @@ impl Model {
             return Ok(Law::constant(vgs.value.order(), 0.));
         }
         let vds = vgs.clone().add(&vgd.clone().scale(-1.));
-        let (gate, drain, direction) =
-            if context.guard_compare(DIRECTION, &vds.value, 0., Ordering::Less)? {
-                (vgd, vds.scale(-1.), -1.)
-            } else {
-                (vgs, vds, 1.)
-            };
+        let reverse = vds.value.sign() == Ordering::Less;
+        let (gate, drain, direction) = if reverse {
+            (vgd, vds.clone().scale(-1.), -1.)
+        } else {
+            (vgs, vds.clone(), 1.)
+        };
         let overdrive = gate.clone().offset(-op.vto);
         if !context.guard_compare(CUTOFF, &overdrive.value, 0., Ordering::Greater)? {
             return Ok(Law::constant(overdrive.value.order(), 0.));
         }
+        // Exchanging the source and drain while the channel is cut off
+        // does not change any constitutive current or charge law.
+        context.guard_compare(DIRECTION, &vds.value, 0., Ordering::Less)?;
         let beta = drain.clone().scale(self.lambda).offset(1.).scale(op.beta);
         let remaining = overdrive.clone().add(&drain.clone().scale(-1.));
         let part = if context.guard_compare(SATURATION, &remaining.value, 0., Ordering::Less)? {
