@@ -377,7 +377,14 @@ fn charge(budget: &mut usize, work: usize) -> SpiceResult<()> {
 // The exact accumulator contains sums of binary64 numbers, so any
 // nonzero residual is at least one smallest subnormal. Round outward
 // only when the nearest representable result lies inside the interval.
-fn round_outward(mut sum: ExactSum, upper: bool) -> SpiceResult<Real> {
+fn round_outward(sum: ExactSum, upper: bool) -> SpiceResult<Real> {
+    rounded_endpoint(sum, upper).map(|(value, _)| value)
+}
+
+// Return the outward endpoint and whether it is attained exactly.
+// A nonattained lower endpoint is strictly below the real minimum;
+// a nonattained upper endpoint is strictly above the real maximum.
+fn rounded_endpoint(mut sum: ExactSum, upper: bool) -> SpiceResult<(Real, bool)> {
     let rounded = sum.rounded_sum();
     if !rounded.is_finite() {
         return Err(SpiceError::circuit(
@@ -386,13 +393,45 @@ fn round_outward(mut sum: ExactSum, upper: bool) -> SpiceResult<Real> {
     }
     sum.add_product(rounded, -1.);
     let residual = sum.rounded_sum();
-    Ok(if upper && residual > 0. {
+    let value = if upper && residual > 0. {
         rounded.next_up()
     } else if !upper && residual < 0. {
         rounded.next_down()
     } else {
         rounded
-    })
+    };
+    Ok((value, residual == 0.))
+}
+
+#[derive(Clone, Copy)]
+struct RelativeRange {
+    bounds: Bounds,
+    // An affine expression over independent normalized origins covers
+    // its entire interval. Preserve exact endpoint comparisons even
+    // when an outward bound is not itself attainable.
+    affine_endpoints: Option<[bool; 2]>,
+}
+
+impl RelativeRange {
+    fn exact_orders(self, threshold: Real) -> Option<[std::cmp::Ordering; 2]> {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let [lo_exact, hi_exact] = self.affine_endpoints?;
+        let compare = |value: Real, exact, inside| {
+            if value < threshold {
+                Less
+            } else if value > threshold {
+                Greater
+            } else if exact {
+                Equal
+            } else {
+                inside
+            }
+        };
+        Some([
+            compare(self.bounds.minimum(), lo_exact, Greater),
+            compare(self.bounds.maximum(), hi_exact, Less),
+        ])
+    }
 }
 
 fn affine_difference(
@@ -401,7 +440,7 @@ fn affine_difference(
     lhs: &[Shift],
     rhs: &[Shift],
     budget: &mut usize,
-) -> SpiceResult<Bounds> {
+) -> SpiceResult<RelativeRange> {
     charge(budget, lhs.len().saturating_add(rhs.len()))?;
     // Each origin is one normalized variable in [0,1]. Subtract the
     // coefficients before bounding its contribution, including cases
@@ -441,10 +480,23 @@ fn affine_difference(
             upper.add_product(hi, sign);
         }
     }
-    Bounds::new(round_outward(lower, false)?, round_outward(upper, true)?)
+    let (lo, lo_exact) = rounded_endpoint(lower, false)?;
+    let (hi, hi_exact) = rounded_endpoint(upper, true)?;
+    Ok(RelativeRange {
+        bounds: Bounds::new(lo, hi)?,
+        affine_endpoints: Some([lo_exact, hi_exact]),
+    })
 }
 
 fn relative(left: &TimingWindow, right: &TimingWindow, budget: &mut usize) -> SpiceResult<Bounds> {
+    relative_range(left, right, budget).map(|range| range.bounds)
+}
+
+fn relative_range(
+    left: &TimingWindow,
+    right: &TimingWindow,
+    budget: &mut usize,
+) -> SpiceResult<RelativeRange> {
     let mut work = vec![Work::Compare(Compare {
         left,
         right,
@@ -464,8 +516,11 @@ fn relative(left: &TimingWindow, right: &TimingWindow, budget: &mut usize) -> Sp
                 let first = values
                     .next()
                     .ok_or_else(|| SpiceError::circuit("empty timing comparison"))?;
-                let value = values.fold(first, |a, b| kind.combine(a, b));
-                results.push(value);
+                let bounds = values.fold(first.bounds, |a, b| kind.combine(a, b.bounds));
+                results.push(RelativeRange {
+                    bounds,
+                    affine_endpoints: None,
+                });
             }
             Work::Compare(mut job) => loop {
                 charge(budget, 1)?;

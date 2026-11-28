@@ -2,7 +2,7 @@
 //! absolute arrival domain. Bounds may be sound enclosures, so a
 //! possible violation is not reported as a definite one.
 
-use super::{Bounds, GuardStatus, TimingGuard, TimingRelation, TimingWindow, relative};
+use super::{Bounds, GuardStatus, TimingGuard, TimingRelation, TimingWindow, relative_range};
 use crate::primitives::{Real, SpiceError, SpiceResult};
 
 /// Whether the enclosure proves that a timing condition is satisfied or
@@ -62,8 +62,17 @@ impl ConstraintResult {
         minimum: Real,
         mut budget: usize,
     ) -> SpiceResult<Self> {
-        let mut result = Self::from_bounds(relative(later, earlier, &mut budget)?, minimum)?;
-        if result.certainty == Certainty::PossibleViolation {
+        let range = relative_range(later, earlier, &mut budget)?;
+        let mut result = Self::from_bounds(range.bounds, minimum)?;
+        if let Some([lo, hi]) = range.exact_orders(minimum) {
+            result.certainty = if !lo.is_lt() {
+                Certainty::Satisfied
+            } else if hi.is_lt() {
+                Certainty::DefiniteViolation
+            } else {
+                Certainty::PossibleViolation
+            };
+        } else if result.certainty == Certainty::PossibleViolation {
             let comparison = |relation| {
                 TimingGuard::separation(later.clone(), earlier.clone(), relation, minimum)
             };
@@ -124,12 +133,30 @@ impl ApertureResult {
         data_first: bool,
         mut budget: usize,
     ) -> SpiceResult<Self> {
-        let mut result = Self::from_ordered_bounds(
-            relative(capture, data, &mut budget)?,
-            setup,
-            hold,
-            data_first,
-        )?;
+        let range = relative_range(capture, data, &mut budget)?;
+        let mut result = Self::from_ordered_bounds(range.bounds, setup, hold, data_first)?;
+        if let (Some(zero), Some(setup_end), Some(hold_end)) = (
+            range.exact_orders(0.),
+            range.exact_orders(setup),
+            range.exact_orders(-hold),
+        ) {
+            let after = |order: std::cmp::Ordering| order.is_lt() || (order.is_eq() && !data_first);
+            result.setup = if setup == 0. || after(zero[1]) || !setup_end[0].is_lt() {
+                Certainty::Satisfied
+            } else if !after(zero[0]) && setup_end[1].is_lt() {
+                Certainty::DefiniteViolation
+            } else {
+                Certainty::PossibleViolation
+            };
+            result.hold = if hold == 0. || !after(zero[0]) || !hold_end[1].is_gt() {
+                Certainty::Satisfied
+            } else if after(zero[1]) && hold_end[0].is_gt() {
+                Certainty::DefiniteViolation
+            } else {
+                Certainty::PossibleViolation
+            };
+            return Ok(result);
+        }
         if result.setup == Certainty::PossibleViolation {
             result.setup = exact_aperture(capture, data, setup, data_first, &mut budget)?;
         }
@@ -272,6 +299,22 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn affine_apertures_respect_nonrepresentable_endpoints() -> SpiceResult<()> {
+        let start = TimingWindow::exact(1.)?;
+        let a = start.after(DelayWindow::new(0.25, 0.25)?, Origin::shared(0))?;
+        let tiny = 2_f64.powi(-55);
+        let b = TimingWindow::exact(0.)?.after(DelayWindow::new(tiny, tiny)?, Origin::shared(1))?;
+        let result = ConstraintResult::minimum(&a, &b, 1.25, 100)?;
+        assert_eq!(result.separation.maximum(), 1.25);
+        assert_eq!(result.certainty, Certainty::DefiniteViolation);
+        let result = ApertureResult::check(&a, &b, 1.25, 0., 100)?;
+        assert_eq!(result.setup, Certainty::DefiniteViolation);
+        let result = ApertureResult::check(&b, &a, 0., 1.25, 100)?;
+        assert_eq!(result.hold, Certainty::DefiniteViolation);
+        Ok(())
+    }
+
     #[test]
     fn exact_extremum_constraints_refine_loose_relative_enclosures() -> SpiceResult<()> {
         let u = Origin::shared(0);
