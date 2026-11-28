@@ -37,6 +37,11 @@ temperature and gmin are prepared at a context boundary, never during a
 Newton evaluation. A candidate that changes the descriptor's topology must
 re-elaborate instead of reusing numerical rows or accepted state.
 
+Explicit `pspice_ekv26_nmos` and `pspice_ekv26_pmos` declarations
+select EKV 2.6. Source LEVEL=5 is rewritten by the PSpice producer, not
+guessed from a native MOS card: native LEVEL=5 remains BSIM2. See
+[EKV.md](EKV.md) for the numerical and source-binding contract.
+
 Legacy Berkeley BSIM1 and BSIM2 are selected by model levels 4 and 5. Their
 separate typed constitutive models, series-node resolution and numerical trial
 policies come from the shared producer; source OFF and initial differential

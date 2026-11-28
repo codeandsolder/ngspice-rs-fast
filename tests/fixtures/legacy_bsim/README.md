@@ -1,7 +1,9 @@
 # Independent BSIM1/2 circuit witnesses
 
 Generated from the checked-in decks by ngspice 47 with KLU, using the
-adjacent generator (uv run --no-project python generate.py --ngspice ngspice).
+adjacent generator (`bash generate.sh ngspice`). The generator consumes the
+checked-in circuit decks directly; an optional second argument selects an
+existing output directory for a non-destructive regeneration check.
 The script uses a temporary directory for intermediate decks.
 
 The direct deck covers both levels, both polarities and both orientations,
