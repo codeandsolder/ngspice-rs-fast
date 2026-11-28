@@ -23,6 +23,16 @@ pub(crate) trait Constitutive: Clone {
     fn midpoint(self, rhs: &Self) -> Self;
     fn multiply(self, rhs: &Self) -> Self;
     fn divide(self, rhs: &Self) -> SpiceResult<Self>;
+    /// Division by a model/geometry constant, not an independent bias.
+    fn divide_constant(self, denominator: Real) -> SpiceResult<Self> {
+        let denominator = self.constant(denominator);
+        self.divide(&denominator)
+    }
+    /// Constant numerator divided by the active constitutive coordinate.
+    fn scaled_reciprocal(&self, numerator: Real) -> SpiceResult<Self> {
+        self.constant(numerator).divide(self)
+    }
+
     fn scale(self, factor: Real) -> Self;
     fn offset(self, value: Real) -> Self;
     fn mul_add(self, rhs: &Self, add: &Self) -> Self;

@@ -77,7 +77,7 @@ impl JunctionDiode {
         if self.saturation <= 0. {
             return Ok(Some((voltage.clone().scale(gmin), voltage.constant(gmin))));
         }
-        let argument = voltage.clone().divide(&voltage.constant(self.thermal))?;
+        let argument = voltage.clone().divide_constant(self.thermal)?;
         let (current, slope) = match selector {
             0 => self.unclipped(voltage, &argument)?,
             1 => self.forward_limited(voltage, &argument),
@@ -94,13 +94,13 @@ impl JunctionDiode {
         let reverse_argument = voltage
             .clone()
             .offset(self.breakdown_voltage)
-            .divide(&voltage.constant(self.thermal))?;
+            .divide_constant(self.thermal)?;
         let reverse = reverse_argument.clone().scale(-1.).exp();
         let (forward, forward_slope) = exponential(argument, self.thermal, self.saturation);
         let difference = self.breakdown_difference(argument, &reverse_argument, &reverse, false);
         let reverse_slope = reverse
             .scale(self.breakdown_coefficient)
-            .divide(&voltage.constant(self.thermal))?;
+            .divide_constant(self.thermal)?;
         Ok((
             voltage
                 .constant(self.saturation)
@@ -157,15 +157,13 @@ impl JunctionDiode {
             let reverse_argument = voltage
                 .clone()
                 .offset(self.breakdown_voltage)
-                .divide(&voltage.constant(self.thermal))?;
+                .divide_constant(self.thermal)?;
             let clipped = reverse_argument.compare(EXP_THRESHOLD) == Some(Ordering::Greater);
             let (reverse, reverse_slope) = if clipped {
                 (voltage.constant(MIN_EXP), voltage.constant(0.))
             } else {
                 let exponential = reverse_argument.clone().scale(-1.).exp();
-                let slope = exponential
-                    .clone()
-                    .divide(&voltage.constant(self.thermal))?;
+                let slope = exponential.clone().divide_constant(self.thermal)?;
                 (exponential, slope)
             };
             let reverse_difference =
@@ -205,14 +203,11 @@ fn limited_forward<S: Constitutive>(argument: &S, thermal: f64) -> SpiceResult<(
         Ok((argument.constant(MIN_EXP - 1.), argument.constant(0.)))
     } else if argument.primal().abs() < 0.5 {
         let difference = argument.clone().exp_m1();
-        let slope = difference
-            .clone()
-            .offset(1.)
-            .divide(&argument.constant(thermal))?;
+        let slope = difference.clone().offset(1.).divide_constant(thermal)?;
         Ok((difference, slope))
     } else {
         let exponential = argument.clone().exp();
-        let slope = exponential.clone().divide(&argument.constant(thermal))?;
+        let slope = exponential.clone().divide_constant(thermal)?;
         Ok((exponential.offset(-1.), slope))
     }
 }
@@ -238,9 +233,7 @@ fn reverse_tunneling<S: Constitutive>(
             && voltage.primal().is_finite()
         {
             let factor = voltage.constant(threshold).divide(&distance)?;
-            factor
-                .clone()
-                .multiply(&factor.divide(&voltage.constant(thermal))?)
+            factor.clone().multiply(&factor.divide_constant(thermal)?)
         } else {
             // Keep the reference nonphysical argument propagation.
             voltage

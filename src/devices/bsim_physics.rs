@@ -47,7 +47,7 @@ fn thermal_softplus_interior<S: Constitutive>(
         let inverse = argument.clone().scale(-1.).exp();
         let divisor = inverse.clone().offset(1.);
         let tail = inverse.clone().divide(&divisor)?;
-        let sigmoid = voltage.constant(1.).divide(&divisor)?;
+        let sigmoid = divisor.scaled_reciprocal(1.)?;
         let logarithm = inverse.ln_1p()?;
         let entropy = argument.mul_add(&tail, &logarithm);
         let value = factor
@@ -191,11 +191,11 @@ pub(super) fn overlap<S: Constitutive>(
     // These are algebraically equivalent expressions, not separate
     // physical branches. Do not emit a constitutive event here.
     let half = if offset.primal() > 0. {
-        voltage.constant(-2. * DELTA).divide(&offset.add(&root))?
+        offset.add(&root).scaled_reciprocal(-2. * DELTA)?
     } else {
         offset.add(&root.clone().scale(-1.)).scale(0.5)
     };
-    let ratio = half.clone().scale(-4.).divide(&voltage.constant(kappa))?;
+    let ratio = half.clone().scale(-4.).divide_constant(kappa)?;
     let secondary = ratio.clone().offset(1.).sqrt()?;
     let secondary_offset = ratio.divide(&secondary.clone().offset(1.))?;
     let correction = secondary_offset
@@ -239,14 +239,11 @@ pub(super) fn depletion<S: Constitutive>(
         let mut cap = voltage.constant(0.);
         for (index, part) in parts.into_iter().enumerate() {
             if part.zero > 0. {
-                let relative = voltage
-                    .clone()
-                    .scale(-1.)
-                    .divide(&voltage.constant(part.potential))?;
+                let relative = voltage.clone().scale(-1.).divide_constant(part.potential)?;
                 let (factor, integral) = if part.grading.to_bits() == 0.5_f64.to_bits() {
                     let root = relative.clone().offset(1.).sqrt()?;
                     (
-                        voltage.constant(1.).divide(&root)?,
+                        root.scaled_reciprocal(1.)?,
                         relative.divide(&root.offset(1.))?.scale(-2.),
                     )
                 } else {
@@ -259,7 +256,7 @@ pub(super) fn depletion<S: Constitutive>(
                         log.scale(exponent)
                             .exp_m1()
                             .scale(-1.)
-                            .divide(&voltage.constant(exponent))?
+                            .divide_constant(exponent)?
                     };
                     (factor, integral)
                 };
@@ -325,7 +322,7 @@ pub(super) fn reciprocal_floor<S: Constitutive>(
     stiffness: Real,
 ) -> SpiceResult<(S, S)> {
     let (value, slope) = rational_floor(x, join, 1., stiffness)?;
-    let reciprocal = value.constant(1.).divide(&value)?;
+    let reciprocal = value.scaled_reciprocal(1.)?;
     let derivative = slope
         .scale(-1.)
         .multiply(&reciprocal.clone().multiply(&reciprocal));
@@ -572,7 +569,7 @@ pub(super) fn surface_potential<S: Constitutive>(
     if let Some(phis3) = forward_approximation
         && body.compare(0.) == Some(Ordering::Greater)
     {
-        let ratio = body.constant(phi).divide(&body.clone().offset(phi))?;
+        let ratio = body.clone().offset(phi).scaled_reciprocal(phi)?;
         let root = body
             .constant(phis3)
             .divide(&body.clone().scale(0.5).offset(phi))?;
@@ -586,7 +583,7 @@ pub(super) fn surface_potential<S: Constitutive>(
     } else {
         let potential = body.clone().scale(-1.).offset(phi);
         let root = potential.clone().sqrt()?;
-        let root_partial = body.constant(-0.5).divide(&root)?;
+        let root_partial = root.scaled_reciprocal(-0.5)?;
         Ok(SurfacePotential {
             potential,
             root,
@@ -673,7 +670,7 @@ pub(super) fn channel_rolloff<S: Constitutive>(
         .sqrt()?
         .multiply(&body_factor)
         .scale(length_factor);
-    let argument = body.constant(argument_scale).divide(&length)?;
+    let argument = length.scaled_reciprocal(argument_scale)?;
     let (value, exponent_partial) = generation.evaluate(&argument)?;
     let common = exponent_partial.multiply(&argument).scale(-1.);
     let body_partial = common
@@ -770,11 +767,11 @@ impl SlopeParameters {
                 .constant(body_coefficient)
                 .mul_add(body, &body.constant(constant)),
         );
-        let capacitance = body.constant(self.depletion).divide(depletion)?;
+        let capacitance = depletion.scaled_reciprocal(self.depletion)?;
         let raw = coupling
             .clone()
             .mul_add(theta, &capacitance.clone().offset(self.interface))
-            .divide(&body.constant(self.oxide))?;
+            .divide_constant(self.oxide)?;
         let (value, slope) = rational_floor(raw, -0.5, 1., 8.)?;
         let scale = slope.scale(self.oxide.recip());
         let body_partial = theta.clone().scale(body_coefficient).multiply(&scale);
@@ -840,7 +837,7 @@ pub(super) fn impact_ionization<S: Constitutive>(
         return Ok((excess.constant(0.), excess.constant(0.)));
     }
     if excess.compare(beta / EXP_LIMIT) == Some(Ordering::Greater) {
-        let argument = excess.constant(-beta).divide(excess)?;
+        let argument = excess.scaled_reciprocal(-beta)?;
         let coefficient = argument.clone().exp().scale(alpha);
         let slope = coefficient
             .clone()
@@ -866,7 +863,7 @@ pub(super) fn substrate_early_voltage<S: Constitutive>(
         return Ok((excess.constant(MAX_EXP), excess.constant(0.)));
     }
     if excess.compare(threshold / EXP_LIMIT) == Some(Ordering::Greater) {
-        let argument = excess.constant(threshold).divide(excess)?;
+        let argument = excess.scaled_reciprocal(threshold)?;
         let value = argument.clone().exp().scale(length / scale);
         let slope = argument.scale(-1.).divide(excess)?.multiply(&value);
         Ok((value, slope))
@@ -947,7 +944,7 @@ pub(super) fn series_conductance<S: Constitutive>(
     let denominator = conductance
         .clone()
         .mul_add(resistance, &conductance.constant(1.));
-    let inverse = conductance.constant(1.).divide(&denominator)?;
+    let inverse = denominator.scaled_reciprocal(1.)?;
     let value = conductance.clone().multiply(&inverse);
     let conductance_partial = inverse.clone().multiply(&inverse);
     let resistance_partial = value.clone().scale(-1.).multiply(&value);
@@ -1004,10 +1001,9 @@ pub(super) fn saturation_voltage<S: Constitutive>(
     resistance: &S,
     shape: &S,
 ) -> SpiceResult<LocalPart<S, 5>> {
-    let one = drive.constant(1.);
     let shape_delta = shape.clone().scale(-1.).offset(1.).divide(shape)?;
     let bulk_resistance = bulk.clone().multiply(resistance);
-    let inverse_shape = one.divide(shape)?;
+    let inverse_shape = shape.scaled_reciprocal(1.)?;
     let shape_term = inverse_shape.clone().scale(2.).offset(-1.);
     let mixed = bulk_resistance.clone().scale(3.).add(&shape_term);
     let quadratic = bulk
@@ -1067,7 +1063,7 @@ pub(super) fn saturation_early_voltage<S: Constitutive>(
         .clone()
         .scale(-1.)
         .mul_add(&half_saturation, &overdrive.constant(1.));
-    let inverse_shape = shape.constant(1.).divide(shape)?;
+    let inverse_shape = shape.scaled_reciprocal(1.)?;
     let denominator = bulk
         .clone()
         .mul_add(resistance, &inverse_shape.clone().scale(2.).offset(-1.));
@@ -1162,7 +1158,7 @@ pub(super) fn charge_overdrive<S: Constitutive>(
     let product = overdrive.clone().offset(2. * surface).multiply(&overdrive);
     let delta_phi = product
         .clone()
-        .divide(&overdrive.constant(denominator))?
+        .divide_constant(denominator)?
         .ln_1p()?
         .scale(thermal);
     let delta_phi_slope = overdrive
@@ -1202,7 +1198,7 @@ pub(super) fn depletion_charge<S: Constitutive>(k1: Real, increment: S) -> Spice
         .constant(base)
         .mul_add(&increment.constant(base), &increment)
         .sqrt()?;
-    let slope = increment.constant(base).divide(&root)?;
+    let slope = root.scaled_reciprocal(base)?;
     let difference = if base > 0. {
         increment.divide(&root.offset(base))?
     } else {
@@ -1543,7 +1539,7 @@ fn cap_zero_saturation<S: Constitutive>(
     let zero = bias.gate.constant(0.);
     let third = oxide_area / 3.;
     let two_thirds = 2. * third;
-    let saturation_slope = bias.gate.constant(third).divide(&bias.bulk_factor)?;
+    let saturation_slope = bias.bulk_factor.scaled_reciprocal(third)?;
     let gate = LocalPart {
         value: saturation.clone().scale(-third).add(
             &bias
@@ -1651,7 +1647,7 @@ pub(super) fn poly_depletion<S: Constitutive>(
     let root = overdrive
         .clone()
         .scale(2.)
-        .divide(&voltage.constant(scale))?
+        .divide_constant(scale)?
         .offset(1.)
         .sqrt()?;
     // Rationalize the two small square-root differences; the gate slope
@@ -1661,7 +1657,7 @@ pub(super) fn poly_depletion<S: Constitutive>(
         .clone()
         .scale(0.5)
         .multiply(&gate_drop)
-        .divide(&voltage.constant(scale))?;
+        .divide_constant(scale)?;
     let barrier = poly.clone().scale(-1.).offset(1.07);
     let band_root = barrier
         .clone()
@@ -1704,7 +1700,7 @@ pub(super) fn bsim3_junction<S: Constitutive>(
             conductance,
         ));
     }
-    let argument = voltage.clone().divide(&voltage.constant(thermal))?;
+    let argument = voltage.clone().divide_constant(thermal)?;
     // This is a cancellation-avoidance choice within one exponential law.
     let (ev, excess) = if argument.primal().abs() <= std::f64::consts::LN_2 {
         let excess = argument.exp_m1();
@@ -1713,10 +1709,7 @@ pub(super) fn bsim3_junction<S: Constitutive>(
         let ev = argument.exp();
         (ev.clone(), ev.offset(-1.))
     };
-    let conductance = ev
-        .scale(saturation)
-        .divide(&voltage.constant(thermal))?
-        .offset(gmin);
+    let conductance = ev.scale(saturation).divide_constant(thermal)?.offset(gmin);
     let current = voltage
         .constant(gmin)
         .mul_add(&voltage, &excess.scale(saturation));

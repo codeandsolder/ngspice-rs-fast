@@ -75,6 +75,29 @@ impl<S: Constitutive, const N: usize> Constitutive for Local<S, N> {
     }
 
     #[inline]
+    fn divide_constant(self, denominator: Real) -> SpiceResult<Self> {
+        let value = self.value.divide_constant(denominator)?;
+        // An invalid primal makes the old quotient rule indeterminate too.
+        let partials = if value.primal().is_finite() {
+            self.partials.map(|partial| partial / denominator)
+        } else {
+            [Real::NAN; N]
+        };
+        Ok(Self::new(value, partials))
+    }
+
+    #[inline]
+    fn scaled_reciprocal(&self, numerator: Real) -> SpiceResult<Self> {
+        let value = self.value.scaled_reciprocal(numerator)?;
+        let primal = value.primal();
+        let denominator = self.primal();
+        let partials = self
+            .partials
+            .map(|partial| reference_product(-primal, partial, 0.) / denominator);
+        Ok(Self::new(value, partials))
+    }
+
+    #[inline]
     fn scale(self, factor: Real) -> Self {
         Self::new(self.value.scale(factor), self.partials.map(|p| p * factor))
     }

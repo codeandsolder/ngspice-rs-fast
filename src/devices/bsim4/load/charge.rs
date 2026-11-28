@@ -239,8 +239,10 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
                 field.exp().scale(p.ldeb)
             };
             let centroid = smooth_drain(c(p.ldeb), centroid, 1e-3 * here.toxp)?.effective()?;
-            let oxide = c(electro.epssub * here.coxp)
-                .divide(&centroid.scale(here.coxp).offset(electro.epssub))?;
+            let oxide = centroid
+                .scale(here.coxp)
+                .offset(electro.epssub)
+                .scaled_reciprocal(electro.epssub * here.coxp)?;
             oxide.scale(area / model.coxe)
         };
         let accumulation = effective_area.clone().multiply(&flatband_shift).scale(-1.);
@@ -258,9 +260,11 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
                 .offset(here.vtfbphi2)
                 .scale(1. / (2e8 * here.toxp));
             let power = field.ln()?.scale(model.bdos * 0.7).exp();
-            let centroid = c(model.ados * 1.9e-9).divide(&power.offset(1.))?;
-            let oxide = c(electro.epssub * here.coxp)
-                .divide(&centroid.scale(here.coxp).offset(electro.epssub))?;
+            let centroid = power.offset(1.).scaled_reciprocal(model.ados * 1.9e-9)?;
+            let oxide = centroid
+                .scale(here.coxp)
+                .offset(electro.epssub)
+                .scaled_reciprocal(electro.epssub * here.coxp)?;
             let (adjusted, _) =
                 charge_overdrive(overdrive, p.k1ox, p.moin, electro.Vtm, p.sqrtPhi)?;
             (adjusted, oxide.scale(area / model.coxe))

@@ -489,13 +489,15 @@ fn external_conductance<S: Constitutive>(
     let body = Local::new(body, [0., 1.]);
     let (effective, _) = smooth_positive(gate.offset(-p.vfbsd), 2.5e-5)?;
     let argument = effective
-        .constant(1.)
-        .divide(&effective.scale(p.prwg).offset(1.))?
+        .scale(p.prwg)
+        .offset(1.)
+        .scaled_reciprocal(1.)?
         .add(&body.scale(-p.prwb));
     let (positive, _) = smooth_positive(argument, 0.0025)?;
     let r = positive.scale(resistance).offset(minimum);
-    r.constant(conductance)
-        .divide(&r.scale(conductance).offset(1.))
+    r.scale(conductance)
+        .offset(1.)
+        .scaled_reciprocal(conductance)
 }
 
 /// Reference and physical transport share the complete value sequence.
@@ -528,8 +530,11 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     let rds = if model.rdsMod == 1 {
         c(0.)
     } else {
-        let argument = c(1.)
-            .divide(&gate.clone().scale(p.prwg).offset(1.))?
+        let argument = gate
+            .clone()
+            .scale(p.prwg)
+            .offset(1.)
+            .scaled_reciprocal(1.)?
             .add(&root_shift.scale(p.prwb));
         let (positive, _) = smooth_positive(argument, 0.0025)?;
         let r = positive.scale(p.rds0).offset(p.rdswmin);
@@ -540,10 +545,15 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         };
         r
     };
-    let body_effect = c(0.5 * p.k1ox * electro.Lpe_Vb)
-        .divide(&root)?
+    let body_effect = root
+        .scaled_reciprocal(0.5 * p.k1ox * electro.Lpe_Vb)?
         .offset(here.k2ox - p.k3b * electro.Vth_NarrowW);
-    let geometry = c(leff).divide(&depth.scale(p.xj).sqrt()?.scale(2.).offset(leff))?;
+    let geometry = depth
+        .scale(p.xj)
+        .sqrt()?
+        .scale(2.)
+        .offset(leff)
+        .scaled_reciprocal(leff)?;
     let bulk0 = body_effect.clone().mul_add(
         &geometry.clone().scale(p.a0).offset(p.b0 / (p.weff + p.b1)),
         &c(1.),
@@ -571,13 +581,13 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         [dg, dt * electro.dVth_dVd, dt.mul_add(electro.dVth_dVb, db)],
     );
     let (denominator, _) = rational_floor(raw, -0.8, 1., 10.)?;
-    let mobility = c(here.u0temp).divide(&denominator)?;
+    let mobility = denominator.scaled_reciprocal(here.u0temp)?;
     here.ueff = mobility.primal();
     let resistance_product = width
         .clone()
         .scale(here.vsattemp * model.coxe)
         .multiply(&rds);
-    let mut field = c(2. * here.vsattemp * leff).divide(&mobility)?;
+    let mut field = mobility.scaled_reciprocal(2. * here.vsattemp * leff)?;
     here.EsatL = field.primal();
     let drive = gate.clone().offset(2. * vtm);
     let (shape, _) = saturation_shape(&gate, p.a1, p.a2)?;
@@ -596,11 +606,11 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     here.Vdseff = effective.primal();
 
     if model.lambdaGiven && model.lambda > 0. {
-        let correction = c(p.lambda / leff).divide(&mobility)?;
+        let correction = mobility.scaled_reciprocal(p.lambda / leff)?;
         let ratio = excess.clone().scale(leff / p.litl).divide(&field)?;
         let square = ratio.offset(1.);
         let square = square.clone().multiply(&square);
-        let overshoot = c(1.).add(&c(-2.).divide(&square.offset(1.))?);
+        let overshoot = c(1.).add(&square.offset(1.).scaled_reciprocal(-2.)?);
         let mut factor = correction.mul_add(&overshoot, &c(1.));
         // Reference Newton stamp discards the slope when the correction
         // rounds to unity; the physical value germ retains it.
@@ -632,8 +642,13 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         .offset(here.vtfbphi2)
         .scale(1. / (2e8 * here.toxp));
     let centroid_power = centroid_argument.ln()?.scale(model.bdos * 0.7).exp();
-    let centroid = c(model.ados * 1.9e-9).divide(&centroid_power.offset(1.))?;
-    let oxide = c(epssub * here.coxp).divide(&centroid.scale(here.coxp).offset(epssub))?;
+    let centroid = centroid_power
+        .offset(1.)
+        .scaled_reciprocal(model.ados * 1.9e-9)?;
+    let oxide = centroid
+        .scale(here.coxp)
+        .offset(epssub)
+        .scaled_reciprocal(epssub * here.coxp)?;
     here.Coxeff = oxide.primal();
     let oxide_width = oxide.clone().multiply(&width).scale(leff.recip());
     let beta = mobility.multiply(&oxide_width);
@@ -651,7 +666,10 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     let fp = if p.fprout <= 0. {
         c(1.)
     } else {
-        c(1.).divide(&c(p.fprout * sqrt(leff)).divide(&drive)?.offset(1.))?
+        drive
+            .scaled_reciprocal(p.fprout * sqrt(leff))?
+            .offset(1.)
+            .scaled_reciprocal(1.)?
     };
     let pvag_argument = gate.clone().scale(p.pvag).divide(&field)?;
     let (pvag, _) = rational_floor(pvag_argument, -0.9, 1., 20.)?;
@@ -720,7 +738,7 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     if model.vtlGiven && model.vtl > 0. {
         // Use the reference stamp's velocity derivative convention while
         // differentiating the actual velocity law in the physical germ.
-        let inverse = c(1. / leff).divide(&oxide_width)?.divide(&gate)?;
+        let inverse = oxide_width.scaled_reciprocal(1. / leff)?.divide(&gate)?;
         let velocity = current.value.clone().multiply(&inverse.value);
         let [gm, gd, gb] = current.partials;
         let t11 = inverse.primal();

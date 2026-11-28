@@ -32,7 +32,7 @@ fn gate_partition<S: Constitutive>(argument: S) -> SpiceResult<[S; 2]> {
         if argument.primal().is_finite() && (above || below) {
             let exponential = if above { MAX_EXP } else { MIN_EXP };
             let difference = exponential - 1.;
-            let inverse = c(1.).divide(&argument)?;
+            let inverse = argument.scaled_reciprocal(1.)?;
             let normalized = inverse
                 .clone()
                 .scale(2. * REGULARIZATION)
@@ -307,7 +307,7 @@ fn edge_leakage<S: Constitutive>(
         MIN_EXPL
     };
     let base = if drive.compare(field / limit) == Some(Ordering::Greater) {
-        let field_exponential = c(field).divide(&drive)?;
+        let field_exponential = drive.scaled_reciprocal(field)?;
         drive
             .multiply(&field_exponential.scale(-1.).exp())
             .scale(amplitude * p.weffCJ)
@@ -341,7 +341,7 @@ fn edge_leakage<S: Constitutive>(
             _ => c(MAX_EXPL),
         }
     } else {
-        let argument = c(exponent).divide(&body_argument)?;
+        let argument = body_argument.scaled_reciprocal(exponent)?;
         if argument.compare(EXPL_THRESHOLD) == Some(Ordering::Less) {
             argument.exp()
         } else {
@@ -549,7 +549,7 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
             c(p.pigcd)
         } else {
             let width = overdrive.offset(1e-20);
-            let coefficient = c(-p.Bechvb).divide(&width)?.divide(&width)?;
+            let coefficient = width.scaled_reciprocal(-p.Bechvb)?.divide(&width)?;
             coefficient.multiply(&effective.clone().scale(-0.5).divide(&width)?.offset(1.))
         };
         let [source_fraction, drain_fraction] =
