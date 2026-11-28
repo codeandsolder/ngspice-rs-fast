@@ -5,7 +5,9 @@
 //! jets; no finite differences or separately maintained value law are needed.
 use std::{cell::RefCell, cmp::Ordering};
 
-use super::{BranchComparison, Constitutive, ObservedDifferential, differential::Differential};
+use super::{
+    BranchComparison, BranchSite, Constitutive, ObservedDifferential, differential::Differential,
+};
 use crate::primitives::{Real, SpiceResult};
 
 impl Constitutive for Real {
@@ -213,7 +215,17 @@ impl<const N: usize> Constitutive for ObservedDifferential<'_, N> {
 
     fn compare(&self, boundary: Real) -> Option<Ordering> {
         if let Some(trace) = self.trace {
-            trace.borrow_mut().push(BranchComparison {
+            let location = std::panic::Location::caller();
+            let mut trace = trace.borrow_mut();
+            let occurrence = trace
+                .iter()
+                .filter(|comparison| comparison.site.location == location)
+                .count();
+            trace.push(BranchComparison {
+                site: BranchSite {
+                    location,
+                    occurrence,
+                },
                 argument: self.inner.value.clone(),
                 boundary,
             });

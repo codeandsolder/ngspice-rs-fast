@@ -17,6 +17,7 @@ use std::cell::RefCell;
 pub(crate) trait Constitutive: Clone {
     fn constant(&self, value: Real) -> Self;
     fn primal(&self) -> Real;
+    #[track_caller]
     fn compare(&self, boundary: Real) -> Option<std::cmp::Ordering>;
     fn add(self, rhs: &Self) -> Self;
     fn midpoint(self, rhs: &Self) -> Self;
@@ -37,9 +38,18 @@ pub(crate) trait Constitutive: Clone {
     fn ln(self) -> SpiceResult<Self>;
 }
 
+/// A constitutive comparison site within the compiled kernel. Repeated
+/// calls at the same site are distinguished in their executed order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BranchSite {
+    pub(crate) location: &'static std::panic::Location<'static>,
+    pub(crate) occurrence: usize,
+}
+
 /// An actual bias-dependent branch comparison in a constitutive evaluation.
-/// The caller publishes these in executed order as device-local guards.
+/// Its identity does not depend on other comparison sites being active.
 pub(crate) struct BranchComparison {
+    pub(crate) site: BranchSite,
     pub(crate) argument: Jet,
     pub(crate) boundary: Real,
 }

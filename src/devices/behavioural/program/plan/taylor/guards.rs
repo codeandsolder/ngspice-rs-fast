@@ -1,7 +1,7 @@
 //! Collect only guards reached by the lazy physical value evaluation.
 use super::{Binary, Evaluator, Instruction, Operator, Slot, Unary, discrete, discrete_limit};
 use crate::devices::behavioural::program::{EXP_LIMIT, PowerLaw, PowerPart, unary_value};
-use crate::devices::physical_dae::{LocalGuard, Region};
+use crate::devices::physical_dae::{GuardSite, LocalGuard, Region};
 use crate::maths::taylor::Jet;
 use crate::primitives::{Real, SpiceResult};
 use std::cmp::Ordering;
@@ -41,7 +41,7 @@ impl Evaluator<'_> {
                             _ => (value - 0.5, value + 0.5),
                         };
                         out.push(LocalGuard {
-                            slot,
+                            site: GuardSite::Indexed(slot),
                             operand: 0,
                             region: Region::Discrete(canonical_bits(value)),
                             argument: x.clone(),
@@ -166,7 +166,7 @@ fn integer_window(slot: Slot, exponent: &Jet) -> LocalGuard {
         (window(floor, true), window(floor + 1., false), u64::MAX)
     };
     LocalGuard {
-        slot,
+        site: GuardSite::Indexed(slot),
         operand: 1,
         region: Region::Discrete(region),
         argument: exponent.clone(),

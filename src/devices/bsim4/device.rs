@@ -1442,10 +1442,7 @@ impl Device for Bsim4 {
         {
             let guards = std::mem::take(&mut *comparisons.borrow_mut())
                 .into_iter()
-                .enumerate()
-                .map(|(slot, comparison)| {
-                    LocalGuard::sign(slot, 0, comparison.argument, comparison.boundary)
-                });
+                .map(LocalGuard::from_constitutive);
             trace.extend(context.device, guards)?;
         }
         Ok(())
