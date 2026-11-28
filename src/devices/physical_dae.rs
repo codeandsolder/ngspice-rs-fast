@@ -519,6 +519,36 @@ pub struct TaylorContext<'a> {
     pub(crate) terminal_taylor: Option<TerminalTaylor<'a>>,
 }
 
+/// Evaluate an isolated constitutive jet with the same guard comparison as
+/// the prepared physical DAE, without electrical rows or observation sinks.
+#[cfg(test)]
+pub(crate) fn with_constitutive_test_context<T>(
+    order: usize,
+    evaluate: impl FnOnce(&mut TaylorContext<'_>) -> SpiceResult<T>,
+) -> SpiceResult<T> {
+    let model = ModelContext::default();
+    let unknowns = crate::devices::MnaUnknowns::new();
+    let time = crate::maths::taylor::Jet::affine(order, 0., 1.);
+    let state = vec![Vector::zeros(0); order + 1];
+    let mut output = PhysicalDaeTaylor::linear(
+        &crate::devices::linear::LinearSystem::new(0),
+        &state,
+        state.clone(),
+    )?;
+    evaluate(&mut TaylorContext {
+        device: 0,
+        state_rows: 0..0,
+        model: &model,
+        unknowns: &unknowns,
+        branch: None,
+        controls: &[],
+        state: &state,
+        time: &time,
+        output: &mut output,
+        terminal_taylor: None,
+    })
+}
+
 impl TaylorContext<'_> {
     /// Evaluate and, for event tracing, record a strict comparison on the
     /// same one-sided jet used by the constitutive law. Equality belongs
