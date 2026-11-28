@@ -132,6 +132,7 @@ fn hash_inputs(hash: &mut Sha256, inputs: &Inputs) {
 impl Cached {
     fn compile(
         params: &ModelParameters,
+        physical: &mut producer::PhysicalModel,
         instance: &DeviceInstance,
         inputs: &Inputs,
         context: &ModelContext,
@@ -148,15 +149,17 @@ impl Cached {
         let digest = hash.finalize();
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&digest[..16]);
-        let artifact = params
-            .physical_model(context)?
-            .compile_occurrence(instance, fingerprint)?;
-        Self::prepare(
+        let (artifact, prepared) =
+            physical.compile_validated(inputs, &instance.location, fingerprint)?;
+        let metadata = artifact.metadata(&prepared).map_err(kernel_error)?;
+        Ok(Self {
+            temperature: context.temperature,
+            nominal: context.nominal_temperature,
+            gmin: context.gmin,
             artifact,
-            context.temperature,
-            context.nominal_temperature,
-            context.gmin,
-        )
+            prepared,
+            metadata,
+        })
     }
 
     fn prepare(
@@ -247,8 +250,11 @@ impl Bsim3 {
         nodes: &mut NodeAppend<'_>,
         model: &ResolvedModel<'_>,
         context: &ModelContext,
+        physical: &mut producer::PhysicalModel,
     ) -> SpiceResult<Box<dyn Device>> {
-        Ok(Box::new(Self::build(instance, nodes, model, context)?))
+        Ok(Box::new(Self::build(
+            instance, nodes, model, context, physical,
+        )?))
     }
 
     fn build(
@@ -256,6 +262,7 @@ impl Bsim3 {
         nodes: &mut NodeAppend<'_>,
         model: &ResolvedModel<'_>,
         context: &ModelContext,
+        physical: &mut producer::PhysicalModel,
     ) -> SpiceResult<Self> {
         if instance.nodes.len() != 4 {
             return Err(SpiceError::parse(
@@ -266,7 +273,10 @@ impl Bsim3 {
         let params = super::model_parameters(model)?;
         let inputs = params.instance_parameters(instance, context.geometry_scale)?;
         context.validate(&params.location)?;
-        let cached = Cached::compile(&params, instance, &inputs, context)?;
+        let mut next = physical.clone();
+        let cached = Cached::compile(&params, &mut next, instance, &inputs, context)?;
+        let output =
+            PointBuffer::new(cached.artifact.descriptor().equations.len()).map_err(kernel_error)?;
         let [drain, _, source, _] = cached.metadata.intrinsic_rows;
         let off = inputs
             .get("off")
@@ -311,10 +321,7 @@ impl Bsim3 {
             polarity: Real::from(cached.metadata.polarity),
             instance: instance.clone(),
             scale: context.geometry_scale,
-            output: RefCell::new(
-                PointBuffer::new(cached.artifact.descriptor().equations.len())
-                    .map_err(kernel_error)?,
-            ),
+            output: RefCell::new(output),
             params,
             inputs,
             location: instance.location.clone(),
@@ -322,6 +329,7 @@ impl Bsim3 {
             ic,
             cache: RefCell::new(Rc::new(cached)),
         };
+        *physical = next;
         Ok(device)
     }
 
@@ -342,7 +350,13 @@ impl Bsim3 {
             } else {
                 let mut context = ModelContext::new(temperature, nominal).with_junction_gmin(gmin);
                 context.geometry_scale = self.scale;
-                Cached::compile(&self.params, &self.instance, &self.inputs, &context)?
+                Cached::compile(
+                    &self.params,
+                    &mut self.params.physical_model(&context)?,
+                    &self.instance,
+                    &self.inputs,
+                    &context,
+                )?
             };
             if next.metadata.intrinsic_rows != cache.metadata.intrinsic_rows {
                 return Err(SpiceError::circuit(
@@ -830,53 +844,42 @@ impl Device for Bsim3 {
         self.assemble_small_signal(context, bias)
     }
 
-    fn noise_depends_on_frequency(&self) -> bool {
-        true
-    }
-
     fn noise(
         &self,
         context: &crate::devices::noise::NoiseContext<'_>,
         sources: &mut Vec<crate::devices::noise::NoiseSource>,
     ) -> SpiceResult<crate::devices::noise::DeviceNoise<'_>> {
-        use crate::devices::noise::{DeviceNoise, NoiseFamily, NoiseKind, NoiseSource};
+        use crate::devices::noise::{DeviceNoise, FlickerLaw, NoiseFamily, NoiseKind, NoiseSource};
         let model = context.model_context;
         let cached = self.ensure(model.temperature, model.nominal_temperature, model.gmin)?;
         cached.require_charge(&self.location)?;
         let coordinates = self.coordinates(|node| context.voltage(node));
         let [dp, _, sp, _] = cached.metadata.intrinsic_rows;
-        let mut sink = NativeNoiseSink::default();
-        cached
+        let densities = cached
             .artifact
-            .evaluate_noise(
-                &cached.prepared,
-                &coordinates[..self.terminals.len()],
-                model.frequency,
-                &mut sink,
-            )
+            .noise_observations(&cached.prepared, &coordinates[..self.terminals.len()])
             .map_err(kernel_error)?;
-        // Native reports include the two structurally absent series sources.
-        for (index, (suffix, a, b)) in [
-            (".rd", dp, 0),
-            (".rs", sp, 2),
-            (".id", dp, sp),
-            (".1overf", dp, sp),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let density = if a == b {
-                0.
-            } else {
-                sink.values[index]
-                    .ok_or_else(|| SpiceError::circuit("BSIM3 missing declared noise generator"))?
-            };
-            sources.push(NoiseSource::new(
-                suffix,
-                [self.terminals[a], self.terminals[b]],
-                NoiseKind::Gain { factor: density },
-            ));
-        }
+        let [d, s, dp, sp] = [0, 2, dp, sp].map(|index| self.terminals[index]);
+        let thermal = |conductance: Real| NoiseKind::Thermal {
+            conductance,
+            temperature: context.circuit_kelvin(),
+        };
+        sources.extend([
+            NoiseSource::new(".rd", [dp, d], thermal(densities.drain_conductance)),
+            NoiseSource::new(".rs", [sp, s], thermal(densities.source_conductance)),
+            NoiseSource::new(".id", [dp, sp], thermal(densities.channel)),
+            NoiseSource::new(
+                ".1overf",
+                [dp, sp],
+                NoiseKind::Flicker {
+                    numerator: densities.flicker_numerator,
+                    law: FlickerLaw::Channel {
+                        exponent: Some(densities.flicker_exponent),
+                        factors: densities.flicker_factors,
+                    },
+                },
+            ),
+        ]);
         Ok(DeviceNoise::Sources {
             family: NoiseFamily::Bsim3,
             model: Some(&self.model_name),
@@ -1067,33 +1070,6 @@ fn charge_history(
     Ok(dynamic)
 }
 
-#[derive(Default)]
-struct NativeNoiseSink {
-    values: [Option<Real>; 4],
-}
-impl model_kernel_api::noise::Sink for NativeNoiseSink {
-    fn push(
-        &mut self,
-        source: model_kernel_api::noise::Source<'_>,
-    ) -> model_kernel_api::Result<()> {
-        let index = match source.name {
-            "rd" => 0,
-            "rs" => 1,
-            "id" => 2,
-            "1overf" => 3,
-            _ => {
-                return Err(model_kernel_api::Error::Schema(
-                    "unexpected BSIM3 generator",
-                ));
-            }
-        };
-        if self.values[index].replace(source.density).is_some() {
-            return Err(model_kernel_api::Error::Schema("duplicate BSIM3 generator"));
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1113,7 +1089,16 @@ mod tests {
         let inst = &deck.devices[0];
         let resolved = resolver.resolve(inst).unwrap().unwrap();
         let device = crate::primitives::NodeTable::new()
-            .transaction(|nodes| Bsim3::build(inst, nodes, &resolved, &ModelContext::new(27., 27.)))
+            .transaction(|nodes| {
+                Bsim3::build(
+                    inst,
+                    nodes,
+                    &resolved,
+                    &ModelContext::new(27., 27.),
+                    &mut super::super::model_parameters(&resolved)?
+                        .physical_model(&ModelContext::new(27., 27.))?,
+                )
+            })
             .unwrap();
         let initial = device.ensure(27., 27., 1e-12).unwrap();
         assert!(Rc::ptr_eq(
@@ -1129,7 +1114,14 @@ mod tests {
         assert!(!Arc::ptr_eq(&hot.artifact, &new_nominal.artifact));
         let fresh = crate::primitives::NodeTable::new()
             .transaction(|nodes| {
-                Bsim3::build(inst, nodes, &resolved, &ModelContext::new(127., 42.))
+                Bsim3::build(
+                    inst,
+                    nodes,
+                    &resolved,
+                    &ModelContext::new(127., 42.),
+                    &mut super::super::model_parameters(&resolved)?
+                        .physical_model(&ModelContext::new(127., 42.))?,
+                )
             })
             .unwrap();
         let fresh = fresh.ensure(127., 42., 1e-12).unwrap();

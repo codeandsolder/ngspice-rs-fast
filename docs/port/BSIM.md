@@ -144,133 +144,17 @@ BSIM4 repeat the same shape.
   real bin selection and atomic factory refusal. Opt-in
   `c_bsim3_schema_reference` checks explicit fields against C on levels 8/49.
 
-#### Setup implementation
+#### Physical producer and native solver ownership
 
-`ModelParameters::model_defaults` (`b3set.c`), `ModelDefaults::at_temperature`
-(`b3temp.c`) and `ModelParameters::setup_instance` (instance defaults, effective
-geometry, size-dependent parameters and `b3check.c`) expose the setup stage:
+The accepted v3.3 physical implementation lives in `model-compact-intrinsic::bsim3v33` and `model-kernel-bsim::bsim3v33`, at the single pinned producer revision. The native solver retains the ordered source interface and maps validated raw model inputs and SI occurrence inputs to that implementation. The first VERSION selects the physical family; the last VERSION setter remains diagnostic data. Model defaults, temperature, size-dependent parameters, junctions and constitutive equations have one physical owner.
 
-- 376 literal model defaults are generated facts; ~46 dependent defaults
-  (TNOM→Kelvin, TOXM/DSUB/L-W copies, COX/CF/CGDO/CGSO/CGBO formulas, polarity
-  VTH0/U0/NOIA/NOIB/NOIC, MOBMOD-selected UC/UC1) are reimplemented in
-  `defaults.rs` with C's given-bit guards. Ungiven zero-allocated fields such as
-  K1/K2/VFB stay distinguishable via `ModelDefaults::is_given`.
-- `b3temp.c`'s model pass reproduces junction-potential clamps, saturation
-  current and junction-capacitance temperature scaling, VTcrit/factor1, and the
-  PN-junction potential clamps; its per-size pass reproduces the 83 generated
-  binning rows (L/W/reciprocal-area coefficients, `binUnit` scaling), the
-  mobility/temperature adjustments, U0 > 1 downscale, VSAT/RDS temperature
-  terms, Φ/Vbi/Xdep0/CDep0/Ldeb/ACDE derivations, K1/K2 either explicit or
-  derived from doping, VBSC/VFB/VTH0/VFBZB, K1OX/K2OX, θ0VB0/θRout, and the
-  COV overlap capacitances. C's recomputation of `tconst` with the surviving
-  `sqrt(1 + nlx/leff)` temporary rather than `leffCV²` is reproduced and
-  documented as a quirk.
-- `b3check.c` reports every fatal and warning check in C order (`Diagnostic`),
-  including the A2/RDSW/CGDO/CGSO/CGBO/CALCACM resets. Fatal checks fail setup;
-  warnings remain data. `Pb/Ps < W` warnings appear for default zero perimeters,
-  exactly as C emits them.
-- ACM geometry (`acm != 0`) is refused explicitly: `ACM_SourceDrainResistances`
-  is shared, unported C code. Nothing is approximated by the non-ACM path.
+`ModelParameters::physical_model` creates a model-local preparation context. The elaboration batch shares it across occurrences of the same selected declaration; model check resets advance only after successful preparation and node binding. `prepare_occurrence` exposes the physical setup and its diagnostics for reference tests. `ModelParameters::setup_instance` is the single-occurrence source convenience. The producer artifact returns its already prepared reference candidate; temperature and gmin changes reuse the immutable artifact when nominal temperature is unchanged.
 
-`b3check.c` resets live in C's single `BSIM3model` struct, so a reset made while
-setting up one instance changes the model every later instance sees.
-`ModelParameters::model_setup` returns a mutable `ModelSetup` that holds that
-state; `ModelSetup::setup_instance` applies CALCACM and CGDO/CGSO/CGBO resets in
-C order and keeps them, so a model with two instances warns once and then uses
-the corrected values. `ModelParameters::setup_instance` is the single-instance
-convenience over a fresh `ModelSetup`.
+`devices::bsim3::device::Bsim3` owns native limiting, initialization, convergence, topology and the 28 state/history slots. One observed physical evaluation supplies DC operating-point observations, physical terminal residuals and Jacobians, and optional charge/storage. The solver integrates charge histories and stamps the common F/Q/J outputs; small signal and pole-zero use the same physical matrices. Bias-dependent noise coefficients come from the artifact and retain the native frequency law, generator names and ordering. The solver contains no second constitutive implementation.
 
-#### DC core (`b3ld.c`), validated but not yet wired
+DC is available even for unqualified storage modes. CAPMOD 0/1/2 and NQS explicitly refuse charge-dependent analyses; ACM source/drain geometry remains unsupported. Sensitivity is unsupported. The device is linear for distortion, as in C.
 
-`devices::bsim3::dc` ports the bias-dependent physics of `b3ld.c` as a pure
-evaluation: `DcModel::evaluate(Bias, gmin)` returns the drain current and its
-`gm`/`gds`/`gmbs`, the substrate current and its derivatives, the source/drain
-junction currents and conductances, and C's observables (`von` for `@m1[vth]`,
-`Vdseff`, `Vdsat`, `Abulk`, `ueff`, `Rds`, `Vgsteff`). It reproduces:
-
-- source/drain junction diodes with the `ijth`/`vjsm` breakdown branch and gmin,
-- `Vbseff`/`Phis`/`Xdep`, the short/narrow-channel `Vth` terms (`dvt0/1/2`,
-  `dvt0w/1w/2w`, `k1ox`/`k2ox`, `k3`/`k3b`, temperature terms, DIBL shift),
-- subthreshold `n`, poly-gate depletion, the three `Vgsteff` regimes,
-  `Weff`/`Rds` bias dependence, `Abulk`, all three `mobMod` mobility branches,
-  the `a1`/`a2` lambda split for `Vdsat`, `Vdseff`, `Vasat`, `VACLM`, `VADIBL`,
-  `VASCBE`, `Ids`/`gm`/`gds`/`gmbs` and the substrate current.
-
-The core deliberately omits what belongs to the solver loop: voltage limiting
-(`DEVfetlim`, `DEVpnjlim`, `DEVlimvds`), bypass and convergence bookkeeping,
-matrix stamps, state slots and internal-node conductances. Charges (`capMod`),
-NQS, AC, noise and pole-zero are not evaluated, so `@m1[cbs]`/`@m1[cbd]`
-(capacitances in C) and every charge ask remain unavailable.
-
-#### The device (`device.rs`)
-
-`devices::bsim3::device::Bsim3` wires that core into the solver:
-
-- `b3set.c`/`b3temp.c` setup is cached per (temperature, nominal temperature),
-  as C re-runs `BSIM3temp` on changes; the effective geometry, junction
-  currents and diagnostics come from the setup stage.
-- `stamp` reproduces `b3ld.c`'s start conditions (`off`, `ic=`), its
-  `DEVfetlim`/`DEVlimvds`/`DEVpnjlim` limiting phases and its `line900` RHS and
-  matrix terms for the forward and inverse modes, including the substrate
-  current and both junction diodes. RSH/NRD/NRS create C's internal
-  `drain`/`source` prime nodes.
-- `observation_operating` serves C's `b3ask.c` DC keywords (`id`, `gm`, `gds`,
-  `gmbs`, `vth`, `vbs`, `vgs`, `vds`, `vdsat`, `ibs`, `ibd`, `gbs`, `gbd`) and
-  the charge asks (`qg`, `qb`, `qd`, `cgg`..`cbs`, `capbd`, `capbs`), times the
-  instance multiplicity. `cqg`/`cqb`/`cqd`, `qbs`/`qbd` and `qinv` are `b3ask.c`
-  cases without an instance-table row in `b3.c`, so they are not askable.
-- The device declares 28 state slots: the 19 DC slots plus C's charge slots
-  (`qg`/`cqg`, `qb`/`cqb`, `qd`/`cqd`, `qbs`, `qbd`, `qinv`), each integrated
-  charge immediately followed by its `NIintegrate` derivative slot.
-
-Verification is opt-in: `c_bsim3_dc_reference` compares the pure core with C at
-C's converged internal bias over 16 model/geometry/temperature/bias cases in
-both polarities to 1e-9 relative, and `c_bsim3_device_reference` compares the
-port's own `.op` solution with C's for eight decks (default and sub-micron
-geometry, PMOS, RSH internal nodes, junction areas, MOBMOD 2, 100 °C) to 1e-6
-on node voltages and source currents and 1e-9 on the asks.
-
-#### The charge model (`b3ld.c` C-V) and small signal (`b3acld.c`, `b3noi.c`)
-
-`charges::ChargeModel::evaluate` ports `b3ld.c`'s charge block at `capMod=3`:
-the C-V preamble (`VbseffCV`, `CoxWL`, the `noff`/`voffcv` `Vgsteff`), the
-charge-thickness block (`Vfbeff`, `Tcen`, `Coxeff`, `Qac0`/`Qsub0`,
-`DeltaPhi`, `VgDP`, `VdseffCV`, `qgate`/`qbulk`, all three `xpart` partitions
-and the nine `c*xb` derivatives), the bias-dependent `capMod >= 2` overlap
-capacitances and the source/drain junction C-V. It reuses the DC pass's
-intermediates (`DcEvaluation::cv`) rather than recomputing them. Two C quirks
-are reproduced deliberately: the junction gate-sidewall zero-bias capacitance
-reads `BSIM3unitLengthGateSidewallJctCap` (not the temperature-scaled field),
-and `VdseffCV`'s gate/body derivatives are zeroed at `Vds = 0` while the drain
-derivative is left alone.
-
-`Device::stamp` evaluates that block on every DC load where the model is
-`capMod=3` and QS (so `.op` state, asks and a later `.tran` start from C's
-values) and on every transient load, then follows `b3ld.c`: the `gc*`
-equivalent conductances from `ag0`, `NIintegrate` on `qb`/`qg`/`qd`, and the
-`ceqq` companion currents. `assemble_small_signal` ports `b3acld.c` (the DC
-conductances into `A`, the `j omega xc*` terms into `E`) and
-`assemble_pole_zero` is its `s`-domain twin (`b3pzld.c` is `b3acld.c` with `s`
-for `j omega`). `noise` ports `b3noi.c`.
-
-Verification is opt-in and differential:
-
-- `c_bsim3_charge_reference` compares `@m1[qg]`, `[qb]`, `[qd]` and
-  `[cgg]`..`[cbs]` with C at C's converged bias over 19 cases in both
-  polarities to 1e-9: all three `xpart` partitions, accumulation,
-  subthreshold, triode, saturation, inverse mode, overlap-only cards, junction
-  areas with and without temperature scaling and `mobmod=2`.
-- `c_bsim3_small_signal_reference` compares `.dc` sweeps and `.ac` sweeps with
-  C by variable name (1e-6 relative, 1e-12/1e-15 floors), and two `.tran`
-  waveforms on a common physical grid (1e-3 relative, 1 uV/1 pA) — a slow gate
-  charge through 1 MOhm and a drain step with the gate held high.
-- `c_noise_reference::bsim3_noise_sources_match_c_batch_mode` compares every
-  per-source noise column with C for `noiMod` 1..6, a series-resistance deck
-  and a PMOS instance.
-
-**Not available yet:** `capMod` 0/1/2, NQS, `.disto` and `.sens`. Those paths
-fail with `NotYetPorted` naming the C files rather than loading zero. BSIM4 and
-the other BSIM families are unchanged.
+The `bsim3_{defaults,setup,dc,device,schema}` tests cover source binding and native loading. Opt-in `c_bsim3_{schema,setup,dc,charge,device,small_signal}_reference` and `c_noise_reference::bsim3_noise_sources_match_c_batch_mode` compare against the C reference. Producer tests separately qualify physical derivatives and noise spectra; solver reference tests verify actual circuit behavior. Goldens under `m11_bsim3_{op,dc,ac,tran}` exercise end-to-end simulation.
 
 ### Slice status
 

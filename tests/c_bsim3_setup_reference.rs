@@ -152,16 +152,12 @@ fn model_resets_persist_across_instances_like_c() {
     let mut shared =
         bsim3::model_parameters(&resolver.resolve(&netlist.devices[0]).unwrap().unwrap())
             .unwrap()
-            .model_setup(&context, &netlist.devices[0].location)
+            .physical_model(&context)
             .unwrap();
     let mut actual = Vec::new();
     for device in &netlist.devices {
-        let resolved = resolver.resolve(device).unwrap().unwrap();
-        let inputs = bsim3::model_parameters(&resolved)
-            .unwrap()
-            .instance_parameters(device, 1.)
-            .unwrap();
-        let setup = shared.setup_instance(&inputs, &device.location).unwrap();
+        let prepared = shared.prepare_occurrence(device).unwrap();
+        let setup = prepared.setup();
         actual.extend(
             setup
                 .warnings

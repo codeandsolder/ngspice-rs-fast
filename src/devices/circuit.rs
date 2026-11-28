@@ -5317,6 +5317,7 @@ impl Circuit {
             plan.devices,
             plan.instances.first().map(|i| &i.location),
         )?;
+        let mut preparation = crate::devices::factory::Preparation::default();
         let mut expansions = plan.expansions.into_iter().peekable();
         for (ordinal, instance) in plan.instances.iter().enumerate() {
             let expansion = expansions.next_if(|prepared| prepared.ordinal == ordinal);
@@ -5382,7 +5383,11 @@ impl Circuit {
                         resistor.bind(instance, nodes)?
                     } else {
                         crate::devices::factory::instantiate_with_models(
-                            instance, nodes, models, context,
+                            instance,
+                            nodes,
+                            models,
+                            context,
+                            &mut preparation,
                         )?
                     };
                     Self::stage_single(instance, nodes, device, first_node, &mut staged)?;

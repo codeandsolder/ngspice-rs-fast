@@ -6,14 +6,11 @@
 //! reals must cross this boundary before the producer's setter conversions;
 //! occurrence reals are already in SI geometry units.
 
-use std::sync::Arc;
-
 use model_compact_intrinsic::{
-    BoundParameters, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
-    bsim3v33::{self, ModelDefaults, ModelSetup},
+    BoundParameters, ModelVariant, ParameterScope, ParameterValue,
+    bsim3v33::{self, InstanceSetup, ModelSetup, PreparedInstance},
 };
-use model_kernel_api::Artifact;
-use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, ChargeRequirement, artifact};
+use model_kernel_bsim::bsim3v33::{ChargeRequirement, CompileError, Compiled, artifact};
 
 use super::{DEVICE, Inputs, ModelParameters, Value};
 use crate::devices::models::{ModelContext, ResolvedModel};
@@ -98,32 +95,21 @@ pub(super) fn physical_error(error: &bsim3v33::Error, location: &SourceLoc) -> S
 /// Source-ordered, model-local producer preparation. Keep one value for the
 /// model's occurrence sequence; no mutable check state enters the immutable
 /// declaration cache or an already compiled artifact.
-#[derive(Debug)]
-pub struct PhysicalModel<'a> {
-    source: &'a ModelParameters,
+#[derive(Debug, Clone)]
+pub struct PhysicalModel {
+    source: ModelParameters,
     setup: ModelSetup,
     scale: Real,
     gmin: Real,
 }
 
-impl<'a> PhysicalModel<'a> {
-    pub(super) fn new(source: &'a ModelParameters, context: &ModelContext) -> SpiceResult<Self> {
-        context.validate(&source.location)?;
-        let polarity = if source.polarity > 0 {
-            MosPolarity::Nmos
-        } else {
-            MosPolarity::Pmos
-        };
-        let defaults = ModelDefaults::prepare(
-            &source.producer_model,
-            polarity,
-            context.nominal_temperature + 273.15,
-        )
-        .map_err(|error| physical_error(&error, &source.location))?;
+impl PhysicalModel {
+    pub(super) fn new(source: &ModelParameters, context: &ModelContext) -> SpiceResult<Self> {
+        let defaults = source.model_defaults(context)?;
         let setup = ModelSetup::new(defaults, context.temperature + 273.15)
             .map_err(|error| physical_error(&error, &source.location))?;
         Ok(Self {
-            source,
+            source: source.clone(),
             setup,
             scale: context.geometry_scale,
             gmin: context.gmin,
@@ -140,9 +126,18 @@ impl<'a> PhysicalModel<'a> {
         &mut self,
         instance: &DeviceInstance,
         fingerprint: [u8; 16],
-    ) -> SpiceResult<Arc<Artifact<Bsim3V33Kernel>>> {
+    ) -> SpiceResult<Compiled> {
         let inputs = self.source.instance_parameters(instance, self.scale)?;
-        let bound = occurrence_inputs(&inputs, &instance.location)?;
+        self.compile_validated(&inputs, &instance.location, fingerprint)
+    }
+
+    pub(super) fn compile_validated(
+        &mut self,
+        inputs: &Inputs,
+        location: &SourceLoc,
+        fingerprint: [u8; 16],
+    ) -> SpiceResult<Compiled> {
+        let bound = occurrence_inputs(inputs, location)?;
         artifact(
             &mut self.setup,
             &bound,
@@ -150,7 +145,37 @@ impl<'a> PhysicalModel<'a> {
             fingerprint,
             ChargeRequirement::StaticAllowed,
         )
-        .map_err(|error| SpiceError::parse(instance.location.clone(), error.to_string()))
+        .map_err(|error| match error {
+            CompileError::Physical(error) => physical_error(&error, location),
+            CompileError::Interface(error) => {
+                SpiceError::parse(location.clone(), error.to_string())
+            }
+        })
+    }
+
+    /// Prepare a source occurrence without allocating solver nodes.
+    /// # Errors
+    /// Invalid source parameters or physical setup.
+    pub fn prepare_occurrence(
+        &mut self,
+        instance: &DeviceInstance,
+    ) -> SpiceResult<PreparedInstance> {
+        let inputs = self.source.instance_parameters(instance, self.scale)?;
+        let bound = occurrence_inputs(&inputs, &instance.location)?;
+        self.setup
+            .prepare_instance(&bound)
+            .map_err(|error| physical_error(&error, &instance.location))
+    }
+
+    pub(super) fn setup_occurrence(
+        &mut self,
+        instance: &DeviceInstance,
+    ) -> SpiceResult<InstanceSetup> {
+        let mut result = self.prepare_occurrence(instance)?.setup().clone();
+        let mut warnings = self.setup.temperature().warnings.clone();
+        warnings.append(&mut result.warnings);
+        result.warnings = warnings;
+        Ok(result)
     }
 }
 

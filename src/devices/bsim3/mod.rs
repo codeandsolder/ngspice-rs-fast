@@ -7,7 +7,10 @@
 //! instance, with explicit errors for unsupported combinations.
 
 use crate::devices::ifparam::{Device, ParameterTable, version_text};
-use model_compact_intrinsic::BoundParameters;
+use model_compact_intrinsic::{
+    BoundParameters, MosPolarity,
+    bsim3v33::{InstanceSetup, ModelDefaults, SelectedVersion},
+};
 use std::sync::Arc;
 
 use crate::devices::bsim_model_inputs::{self, OrderedModelInputs};
@@ -56,32 +59,12 @@ fn bsim3_model_real(p: &Parameter, value: Real, location: &SourceLoc) -> SpiceRe
     }
 }
 
-/// DC channel and junction evaluation from `b3ld.c`.
-///
-/// The module retains the native charge and junction-capacitance equations.
-pub mod charges;
-pub mod dc;
-/// Model-only setup defaults.
-///
-/// Diagnostics precede geometry and temperature setup.
-pub mod defaults;
-mod defaults_data;
-/// The device: `b3ld.c`'s DC load wired into the solver.
+/// Native solver state and loading policy.
 pub mod device;
-/// BSIM3v3.3 noise generators from `b3noi.c`.
-pub mod noise;
 /// Generated `IFparm` order, identifiers and setter/given-field mappings.
 pub mod parameters;
 /// Source binding for the accepted native physical artifact.
 pub mod producer;
-/// Effective geometry and size-dependent parameters.
-///
-/// Includes `b3check.c` diagnostics.
-///
-/// The module validates setup without allocating state or matrix rows.
-pub mod setup;
-mod size_data;
-pub mod temperature;
 
 /// Select the BSIM3 version.
 ///
@@ -130,6 +113,7 @@ pub struct ModelParameters {
     pub polarity: i8,
     instance_defaults: Arc<[ParameterAssignment]>,
     producer_model: Arc<BoundParameters>,
+    selected: SelectedVersion,
     location: SourceLoc,
 }
 
@@ -140,7 +124,7 @@ impl ModelParameters {
     pub fn physical_model(
         &self,
         context: &crate::devices::ModelContext,
-    ) -> SpiceResult<producer::PhysicalModel<'_>> {
+    ) -> SpiceResult<producer::PhysicalModel> {
         producer::PhysicalModel::new(self, context)
     }
 
@@ -154,8 +138,20 @@ impl ModelParameters {
     pub fn model_defaults(
         &self,
         context: &crate::devices::ModelContext,
-    ) -> SpiceResult<defaults::ModelDefaults> {
-        defaults::ModelDefaults::from_parameters(self, context)
+    ) -> SpiceResult<ModelDefaults> {
+        context.validate(&self.location)?;
+        let polarity = if self.polarity > 0 {
+            MosPolarity::Nmos
+        } else {
+            MosPolarity::Pmos
+        };
+        ModelDefaults::prepare(
+            &self.producer_model,
+            polarity,
+            context.nominal_temperature + 273.15,
+            self.selected,
+        )
+        .map_err(|error| producer::physical_error(&error, &self.location))
     }
 
     /// Full setup for one instance: `b3set.c` model defaults, `b3temp.c`
@@ -170,32 +166,10 @@ impl ModelParameters {
         instance: &DeviceInstance,
         scale: Real,
         context: &crate::devices::ModelContext,
-    ) -> SpiceResult<setup::InstanceSetup> {
-        let inputs = self.instance_parameters(instance, scale)?;
-        let defaults = self.model_defaults(context)?;
-        let temperature = defaults.at_temperature(context.temperature, &instance.location)?;
-        let mut result =
-            setup::InstanceSetup::new(&defaults, &temperature, &inputs, &instance.location)?;
-        let mut warnings = temperature.warnings;
-        warnings.append(&mut result.warnings);
-        result.warnings = warnings;
-        Ok(result)
-    }
-
-    /// Shared, mutable model state for setting up several instances of one
-    /// model. `b3check.c` resets (CALCACM, CGDO/CGSO/CGBO) persist across
-    /// instances in C's single model struct, so reuse one value per model.
-    ///
-    /// # Errors
-    /// Invalid defaults/temperature processing.
-    pub fn model_setup(
-        &self,
-        context: &crate::devices::ModelContext,
-        location: &SourceLoc,
-    ) -> SpiceResult<setup::ModelSetup> {
-        let defaults = self.model_defaults(context)?;
-        let temperature = defaults.at_temperature(context.temperature, location)?;
-        Ok(setup::ModelSetup::new(defaults, temperature))
+    ) -> SpiceResult<InstanceSetup> {
+        let mut context = *context;
+        context.geometry_scale = scale;
+        self.physical_model(&context)?.setup_occurrence(instance)
     }
 
     /// Apply reversed model-level instance defaults, then instance setters
@@ -250,8 +224,11 @@ fn parse_model_parameters(model: &ResolvedModel<'_>) -> SpiceResult<ModelParamet
         instance_defaults,
     } = bsim_model_inputs::dispatch(&DEVICE, model)?;
     let producer_model = Arc::new(producer::model_inputs(model, &inputs)?);
+    let selected = SelectedVersion::select(Some(select_version(model.card())?))
+        .map_err(|error| producer::physical_error(&error, &model.card().location))?;
     Ok(ModelParameters {
         producer_model,
+        selected,
         inputs,
         polarity,
         instance_defaults,
@@ -266,8 +243,9 @@ pub(crate) fn instantiate(
     nodes: &mut crate::primitives::NodeAppend<'_>,
     model: &ResolvedModel<'_>,
     context: &crate::devices::ModelContext,
+    physical: &mut producer::PhysicalModel,
 ) -> SpiceResult<Box<dyn crate::devices::Device>> {
-    device::Bsim3::instantiate(instance, nodes, model, context)
+    device::Bsim3::instantiate(instance, nodes, model, context, physical)
 }
 
 #[cfg(test)]

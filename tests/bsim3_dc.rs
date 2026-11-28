@@ -2,19 +2,13 @@
 //! the opt-in `c_bsim3_dc_reference` suite.
 use std::path::Path;
 
-use ngspice_rs::devices::bsim3::{self, charges, dc, noise};
+use model_compact_intrinsic::bsim3v33::{Bias, DcEvaluation, PreparedInstance};
+use ngspice_rs::devices::bsim3;
 use ngspice_rs::devices::{ModelContext, ModelResolver};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
 
-fn prepared(
-    card: &str,
-    instance: &str,
-) -> (
-    bsim3::defaults::ModelDefaults,
-    bsim3::temperature::TemperatureModel,
-    bsim3::setup::InstanceSetup,
-) {
+fn prepared(card: &str, instance: &str) -> PreparedInstance {
     let text = format!("dc\nm1 d g 0 0 nn {instance}\n.model nn nmos level=8 {card}\n.end\n");
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(Path::new("dc.cir"), &text))
@@ -23,34 +17,22 @@ fn prepared(
     let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
     let params = bsim3::model_parameters(&resolved).unwrap();
     let context = ModelContext::new(27., 27.);
-    let defaults = params.model_defaults(&context).unwrap();
-    let temperature = defaults
-        .at_temperature(27., &netlist.devices[0].location)
-        .unwrap();
-    let inputs = params.instance_parameters(&netlist.devices[0], 1.).unwrap();
-    let setup = bsim3::setup::InstanceSetup::new(
-        &defaults,
-        &temperature,
-        &inputs,
-        &netlist.devices[0].location,
-    )
-    .unwrap();
-    (defaults, temperature, setup)
+    params
+        .physical_model(&context)
+        .unwrap()
+        .prepare_occurrence(&netlist.devices[0])
+        .unwrap()
 }
 
-fn evaluate(card: &str, instance: &str, bias: dc::Bias) -> dc::DcEvaluation {
-    let (defaults, temperature, setup) = prepared(card, instance);
-    dc::DcModel {
-        model: &defaults,
-        temperature: &temperature,
-        setup: &setup,
-    }
-    .evaluate(bias, ModelContext::new(27., 27.).gmin)
-    .unwrap()
+fn evaluate(card: &str, instance: &str, bias: Bias) -> DcEvaluation {
+    prepared(card, instance)
+        .evaluate(bias, ModelContext::new(27., 27.).gmin)
+        .unwrap()
+        .dc
 }
 
-fn at(vgs: f64, vds: f64) -> dc::Bias {
-    dc::Bias { vbs: 0., vgs, vds }
+fn at(vgs: f64, vds: f64) -> Bias {
+    Bias { vbs: 0., vgs, vds }
 }
 
 #[test]
@@ -89,7 +71,7 @@ fn inverse_mode_mirrors_the_terminals() {
     let mirror = evaluate(
         "",
         "l=1u w=10u",
-        dc::Bias {
+        Bias {
             vbs: 0.8,
             vgs: 3.0,
             vds: 0.8,
@@ -98,7 +80,7 @@ fn inverse_mode_mirrors_the_terminals() {
     let reverse = evaluate(
         "",
         "l=1u w=10u",
-        dc::Bias {
+        Bias {
             vbs: 0.,
             vgs: 2.2,
             vds: -0.8,
@@ -190,11 +172,8 @@ fn arithmetic_workload() {
         "capmod=3 xpart=0.4 noimod=2 tox=4.1n nch=2.3549e17 vth0=0.3694 mobmod=2 u0=268.7 rdsw=100 ngate=1e20",
         "capmod=3 xpart=0.6 noimod=6 tox=4.1n nch=2.3549e17 vth0=0.3694 mobmod=3 u0=268.7 rdsw=20 alpha0=1e-8 beta0=2",
     ].into_iter().enumerate() {
-        let (defaults, temperature, setup) = prepared(card, "l=0.18u w=2u ad=0.1p as=0.2p pd=2u ps=3u");
-        let dc_model = dc::DcModel {model:&defaults, temperature:&temperature, setup:&setup};
-        let charge_model = charges::ChargeModel {model:&defaults, temperature:&temperature, setup:&setup};
-        let noise_model = noise::NoiseModel {model:&defaults, setup:&setup};
-        let biases: Vec<_> = (0..32).flat_map(|gate| (0..16).flat_map(move |drain| (0..4).map(move |body| dc::Bias {
+        let physical = prepared(card, "l=0.18u w=2u ad=0.1p as=0.2p pd=2u ps=3u");
+        let biases: Vec<_> = (0..32).flat_map(|gate| (0..16).flat_map(move |drain| (0..4).map(move |body| Bias {
             vgs: f64::from(gate) / 10.,
             vds: f64::from(drain) / 10.,
             vbs: -f64::from(body) / 4.,
@@ -203,9 +182,10 @@ fn arithmetic_workload() {
         // Capture independent signatures off the timed path. The caller
         // compares each field against the same grid at the scalar baseline.
         for (j, &bias) in biases.iter().enumerate() {
-            let d = dc_model.evaluate(bias,gmin).unwrap();
-            let q = charge_model.evaluate(&d,bias).unwrap();
-            let n = noise_model.densities(&d,&q,300.15).unwrap();
+            let point = physical.evaluate(bias,gmin).unwrap();
+            let d = point.dc;
+            let q = point.charge.unwrap();
+            let n = physical.noise(bias,gmin).unwrap();
             let fields = [d.ids,d.gm,d.gds,d.gmbs,d.isub,d.vgsteff,d.vdseff,d.vdsat,d.cbs,d.cbd,q.qgate,q.qbulk,q.qdrn,q.qsrc,q.cggb,q.cgdb,q.cgsb,q.cdgb,q.cddb,q.cdsb,q.cbgb,q.cbdb,q.cbsb,q.capbs,q.capbd,q.qbs,q.qbd,n.channel,n.flicker_numerator];
             println!("bsim3_sample,{i},{j},{}",fields.map(|v| format!("{v:.17e}")).join(","));
         }
@@ -213,9 +193,7 @@ fn arithmetic_workload() {
             let started = Instant::now();
             for _ in 0..32 {
                 for &bias in &biases {
-                    let d = dc_model.evaluate(black_box(bias),gmin).unwrap();
-                    let q = charge_model.evaluate(&d,bias).unwrap();
-                    black_box(noise_model.densities(&d,&q,300.15).unwrap());
+                    black_box(physical.noise(black_box(bias),gmin).unwrap());
                 }
             }
             println!("bsim3_bench,{i},{},{}",biases.len()*32,started.elapsed().as_nanos());
@@ -225,33 +203,25 @@ fn arithmetic_workload() {
 
 #[test]
 fn tiny_bias_retains_first_order_current_and_charge() {
-    let (defaults, temperature, setup) = prepared(
+    let physical = prepared(
         "vth0=0.4 tox=4.1n nch=2.35e17 ijth=0 js=1e-4 jsw=1e-10 cj=1e-3 cjsw=1e-10 mj=0.4 mjsw=0.5",
         "l=0.18u w=2u ad=1p as=1p pd=3u ps=3u",
     );
-    let dc = dc::DcModel {
-        model: &defaults,
-        temperature: &temperature,
-        setup: &setup,
-    };
-    let cv = charges::ChargeModel {
-        model: &defaults,
-        temperature: &temperature,
-        setup: &setup,
-    };
-    let zero = dc.evaluate(at(1.5, 0.), 0.).unwrap();
-    let zero_charge = cv.evaluate(&zero, at(1.5, 0.)).unwrap();
+    let zero_point = physical.evaluate(at(1.5, 0.), 0.).unwrap();
+    let zero = zero_point.dc;
+    let zero_charge = zero_point.charge.unwrap();
     // Bias far below an ulp of the exponential's value at zero or the
     // saturation voltage. The first-order small-signal limits are exact
     // here to many more digits than the asserted relative tolerance.
     for v in [1e-18, 1e-22, 1e-26] {
-        let bias = dc::Bias {
+        let bias = Bias {
             vbs: -v,
             vgs: 1.5,
             vds: v,
         };
-        let d = dc.evaluate(bias, 0.).unwrap();
-        let q = cv.evaluate(&d, bias).unwrap();
+        let point = physical.evaluate(bias, 0.).unwrap();
+        let d = point.dc;
+        let q = point.charge.unwrap();
         assert!(d.vdseff > 0. && d.ids > 0. && d.cbs < 0. && q.qbs < 0.);
         for (got, want, name) in [
             (d.ids / v, zero.gds, "drain current slope"),
@@ -295,27 +265,16 @@ fn saturation_root_has_continuous_small_resistance_limit() {
 #[test]
 fn charge_conservation_and_gate_and_drain_derivatives() {
     for partition in ["0", "0.5", "1"] {
-        let (defaults, temperature, setup) = prepared(
+        let physical = prepared(
             &format!("vth0=0.45 tox=4.1n nch=2.35e17 xpart={partition}"),
             "l=0.5u w=4u",
         );
-        let dc = dc::DcModel {
-            model: &defaults,
-            temperature: &temperature,
-            setup: &setup,
-        };
-        let cv = charges::ChargeModel {
-            model: &defaults,
-            temperature: &temperature,
-            setup: &setup,
-        };
         let evaluate = |bias| {
-            let d = dc.evaluate(bias, 0.).unwrap();
-            let q = cv.evaluate(&d, bias).unwrap();
-            (d, q)
+            let point = physical.evaluate(bias, 0.).unwrap();
+            (point.dc, point.charge.unwrap())
         };
         for (gate, drain) in [(0.7, 0.1), (1.5, 0.2), (2.0, 1.0)] {
-            let bias = dc::Bias {
+            let bias = Bias {
                 vbs: -0.2,
                 vgs: gate,
                 vds: drain,
@@ -325,19 +284,19 @@ fn charge_conservation_and_gate_and_drain_derivatives() {
             let scale = q.qgate.abs() + q.qbulk.abs() + q.qdrn.abs() + q.qsrc.abs();
             assert!(sum.abs() <= 4. * f64::EPSILON * scale);
             let h = 1e-5;
-            let (gp, gqp) = evaluate(dc::Bias {
+            let (gp, gqp) = evaluate(Bias {
                 vgs: gate + h,
                 ..bias
             });
-            let (gm, gqm) = evaluate(dc::Bias {
+            let (gm, gqm) = evaluate(Bias {
                 vgs: gate - h,
                 ..bias
             });
-            let (dp, dqp) = evaluate(dc::Bias {
+            let (dp, dqp) = evaluate(Bias {
                 vds: drain + h,
                 ..bias
             });
-            let (dm, dqm) = evaluate(dc::Bias {
+            let (dm, dqm) = evaluate(Bias {
                 vds: drain - h,
                 ..bias
             });

@@ -22,22 +22,37 @@ fn producer_preserves_the_native_model_setter_catalog_and_values() {
         let resolved = resolver.resolve(&deck.devices[0]).unwrap().unwrap();
         let inputs = model_parameters(&resolved).unwrap();
         let context = ModelContext::new(27., 42.);
-        let old = inputs.model_defaults(&context).unwrap();
         let physical = inputs.physical_model(&context).unwrap();
-        let new = physical.setup.defaults();
-        assert_eq!(old.polarity, new.polarity, "{card}");
-        assert_eq!(old.version, new.version, "{card}");
+        let defaults = physical.setup.defaults();
+        assert_eq!(defaults.polarity, inputs.polarity);
         for parameter in parameters::MODEL
             .iter()
             .filter(|p| p.access != Access::Output)
         {
-            let name = parameter.name;
-            assert_eq!(
-                old.get(name).map(Real::to_bits),
-                new.get(name).map(Real::to_bits),
-                "{card}: {name}"
+            assert!(
+                ModelVariant::Bsim3V33
+                    .parameter(ParameterScope::Model, parameter.name)
+                    .is_some(),
+                "{}",
+                parameter.name
             );
-            assert_eq!(old.is_given(name), new.is_given(name), "{card}: {name}");
+        }
+        for applied in inputs.inputs.applied() {
+            if let Value::Real(value) = applied.value {
+                // The last alias/setter wins before physical defaults.
+                if inputs
+                    .inputs
+                    .get(applied.parameter.name)
+                    .is_some_and(|last| std::ptr::eq(last, applied))
+                {
+                    assert_eq!(
+                        defaults.get(applied.parameter.name).map(Real::to_bits),
+                        Some(value.to_bits()),
+                        "{card}: {}",
+                        applied.parameter.name
+                    );
+                }
+            }
         }
     }
 }
@@ -86,10 +101,10 @@ m2 d g s b m nrd=0 nrs=0 m=2\n\
         .unwrap()
         .slot;
     assert!(inputs.get_slot(m).is_none());
-    let first = physical
+    let (first, prepared) = physical
         .compile_occurrence(&deck.devices[0], [1; 16])
         .unwrap();
-    let second = physical
+    let (second, _) = physical
         .compile_occurrence(&deck.devices[1], [2; 16])
         .unwrap();
     assert_eq!(first.descriptor().equations.len(), 6);
@@ -111,15 +126,6 @@ m2 d g s b m nrd=0 nrs=0 m=2\n\
             .default,
         2.
     );
-    let defaults = first
-        .descriptor()
-        .parameters
-        .iter()
-        .map(|slot| slot.default)
-        .collect::<Vec<_>>();
-    let prepared = first
-        .prepare(&defaults, context.temperature + 273.15)
-        .unwrap();
     let mut point = model_kernel_api::PointBuffer::new(first.descriptor().equations.len()).unwrap();
     first
         .evaluate(

@@ -10,7 +10,8 @@ use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ngspice_rs::devices::bsim3::{self, charges, dc};
+use model_compact_intrinsic::bsim3v33::Bias;
+use ngspice_rs::devices::bsim3;
 use ngspice_rs::devices::{ModelContext, ModelResolver};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
@@ -232,37 +233,19 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
     let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
     let params = bsim3::model_parameters(&resolved).unwrap();
     let context = ModelContext::new(case.temp, 27.);
-    let defaults = params.model_defaults(&context).unwrap();
-    let temperature = defaults
-        .at_temperature(case.temp, &netlist.devices[0].location)
+    let prepared = params
+        .physical_model(&context)
+        .unwrap()
+        .prepare_occurrence(&netlist.devices[0])
         .unwrap();
-    let inputs = params.instance_parameters(&netlist.devices[0], 1.).unwrap();
-    let setup = bsim3::setup::InstanceSetup::new(
-        &defaults,
-        &temperature,
-        &inputs,
-        &netlist.devices[0].location,
-    )
-    .unwrap();
-    let bias = dc::Bias {
+    let bias = Bias {
         vbs: 0.0,
-        vgs: f64::from(setup.polarity) * vgs,
-        vds: f64::from(setup.polarity) * vds,
+        vgs: f64::from(prepared.setup().polarity) * vgs,
+        vds: f64::from(prepared.setup().polarity) * vds,
     };
-    let dc_result = dc::DcModel {
-        model: &defaults,
-        temperature: &temperature,
-        setup: &setup,
-    }
-    .evaluate(bias, context.gmin)
-    .unwrap();
-    let result = charges::ChargeModel {
-        model: &defaults,
-        temperature: &temperature,
-        setup: &setup,
-    }
-    .evaluate(&dc_result, bias)
-    .unwrap();
+    let point = prepared.evaluate(bias, context.gmin).unwrap();
+    let dc_result = point.dc;
+    let result = point.charge.unwrap();
     let vgb = bias.vgs - bias.vbs;
     let overlap = result.with_overlap(dc_result.mode, vgb);
 
