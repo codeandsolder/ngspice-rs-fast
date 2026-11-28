@@ -5125,6 +5125,63 @@ mod tests {
     }
 
     #[test]
+    fn reorder_rebuilds_boundaries_after_retaining_a_numeric_prefix() {
+        let n = 4;
+        let entries: Vec<_> = (1..=n)
+            .flat_map(|row| (1..=n).map(move |col| (row, col, if row == col { 8. } else { 1. })))
+            .collect();
+        let mut matrix = build(n, &entries);
+        assert_eq!(matrix.order_and_factor(0.1, 0.), Status::Okay);
+        let old_rows = matrix.topology.int_to_ext_row.clone();
+        let old_cols = matrix.topology.int_to_ext_col.clone();
+        // In the retained internal numbering, the first pivot is 8 and
+        // its Schur update is exactly 1/8 everywhere in the trailing block.
+        // The second old pivot becomes zero, while the trailing block is
+        // nonsingular and forces active-axis exchanges with a retained prefix.
+        let new_values: Vec<_> = entries
+            .iter()
+            .map(|&(row, col, _)| {
+                let r = matrix.topology.ext_to_int_row[row];
+                let c = matrix.topology.ext_to_int_col[col];
+                let v = match (r, c) {
+                    (1, 1) => 8.,
+                    (1, _) | (_, 1) => 1.,
+                    (2, 3) | (3, 2) => 2.125,
+                    (4, 4) => 8.125,
+                    _ => 0.125,
+                };
+                (row, col, v)
+            })
+            .collect();
+        matrix.reload_originals(&new_values.iter().map(|&(_, _, v)| v).collect::<Vec<_>>());
+        assert_eq!(matrix.order_and_factor(0.1, 0.), Status::Okay);
+        assert_eq!(matrix.last_attempt().pivot_searches, 1);
+        assert_eq!(matrix.topology.int_to_ext_row[1], old_rows[1]);
+        assert_eq!(matrix.topology.int_to_ext_col[1], old_cols[1]);
+        assert!(
+            matrix.topology.int_to_ext_row != old_rows
+                || matrix.topology.int_to_ext_col != old_cols
+        );
+        let mut fresh = build(n, &new_values);
+        assert_eq!(fresh.order_and_factor(0.1, 0.), Status::Okay);
+        let rhs = [1., -2., 3., -4.];
+        let transposed: Vec<_> = new_values.iter().map(|&(r, c, v)| (c, r, v)).collect();
+        for (got, expected, operator) in [
+            (matrix.solve(&rhs), fresh.solve(&rhs), &new_values),
+            (
+                matrix.solve_transposed(&rhs),
+                fresh.solve_transposed(&rhs),
+                &transposed,
+            ),
+        ] {
+            assert!(residual(operator, &got, &rhs) < 1e-13);
+            for (a, b) in got.into_iter().zip(expected) {
+                assert!((a - b).abs() < 1e-13);
+            }
+        }
+    }
+
+    #[test]
     fn failed_reorder_cannot_publish_a_partial_traversal() {
         let entries = [
             (1, 1, 4.),

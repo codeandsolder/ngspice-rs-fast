@@ -178,3 +178,77 @@ fn pivot_ordering_workloads() {
     workload("irregular_mna", 512, &irregular_mna(384), 16, 1e-3);
     workload("ill_conditioned", 256, &nonsymmetric(256, true), 16, 0.1);
 }
+
+fn phase_matrix() -> (SparseMatrix, Vector, Vector) {
+    let n = 1024_usize;
+    let mut stamps = Vec::new();
+    for i in 0..n {
+        stamps.push((i, i, 0.125));
+        for j in [
+            i.checked_add(32).filter(|&j| j < n),
+            (i % 32 < 31).then_some(i + 1),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            stamps.extend([(i, i, 1.), (j, j, 1.), (i, j, -1.), (j, i, -1.)]);
+        }
+    }
+    let matrix = matrix(n, &stamps);
+    let exact = Vector::from(
+        (0..n)
+            .map(|i| f64::from(u32::try_from(i % 17).unwrap()) / 16. - 0.5)
+            .collect::<Vec<_>>(),
+    );
+    let rhs = matrix.mul_vector(&exact).unwrap();
+    (matrix, exact, rhs)
+}
+
+#[test]
+#[ignore = "isolated fixed-factorization performance"]
+fn fixed_refactor_phase() {
+    let (original, exact, _) = phase_matrix();
+    let mut changed = original.clone();
+    changed.add(0, 0, 0.03125).unwrap();
+    changed.fold_duplicates();
+    let rhs = changed.mul_vector(&exact).unwrap();
+    let factors = SparseLu::new(&original, None).unwrap();
+    let start = Instant::now();
+    let mut last = None;
+    for _ in 0..1024 {
+        let factors = SparseLu::new(black_box(&changed), Some(factors.symbolic())).unwrap();
+        assert_eq!(factors.factor_work().fixed_refactors, 1);
+        last = Some(black_box(factors));
+    }
+    let elapsed = start.elapsed();
+    let last = last.unwrap();
+    let errors = qualify(&changed, &rhs, &exact, &last.solve(&rhs).unwrap());
+    println!(
+        "elapsed_ns={}, errors={errors:?}, fill={}",
+        elapsed.as_nanos(),
+        last.factor_storage().fill_entries()
+    );
+}
+
+#[test]
+#[ignore = "isolated retained-solve performance"]
+fn retained_solve_phase() {
+    let (matrix, exact, rhs) = phase_matrix();
+    let factors = SparseLu::new(&matrix, None).unwrap();
+    let mut workspace = Vec::new();
+    let mut result = Vector::default();
+    let start = Instant::now();
+    for _ in 0..8192 {
+        factors
+            .solve_into(black_box(&rhs), &mut workspace, &mut result, false)
+            .unwrap();
+        black_box(&result);
+    }
+    let elapsed = start.elapsed();
+    let errors = qualify(&matrix, &rhs, &exact, &result);
+    println!(
+        "elapsed_ns={}, errors={errors:?}, fill={}",
+        elapsed.as_nanos(),
+        factors.factor_storage().fill_entries()
+    );
+}
