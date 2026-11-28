@@ -8,23 +8,41 @@ use std::cmp::Ordering;
 
 type Law = Differential<2>;
 
+// Each junction characteristic reserves two slots; its depletion law has
+// a separate identity. Channel branch identities never depend on direction.
+const GATE_CURRENT: [usize; 2] = [0, 3];
+const GATE_DEPLETION: [usize; 2] = [2, 5];
+const DIRECTION: usize = 6;
+const CUTOFF: usize = 7;
+const SATURATION: usize = 8;
+
 impl Model {
     /// The Sydney channel polynomial, evaluated in the active direction.
     /// The same local differential arithmetic propagates its partials.
-    fn channel_germ(&self, op: &Operating, vgs: &Law, vgd: &Law) -> Law {
+    fn channel_germ(
+        &self,
+        op: &Operating,
+        vgs: &Law,
+        vgd: &Law,
+        context: &mut TaylorContext<'_>,
+    ) -> SpiceResult<Law> {
+        if op.beta == 0. {
+            return Ok(Law::constant(vgs.value.order(), 0.));
+        }
         let vds = vgs.clone().add(&vgd.clone().scale(-1.));
-        let (gate, drain, direction) = if vds.value.sign() == Ordering::Less {
-            (vgd, vds.scale(-1.), -1.)
-        } else {
-            (vgs, vds, 1.)
-        };
+        let (gate, drain, direction) =
+            if context.guard_compare(DIRECTION, &vds.value, 0., Ordering::Less)? {
+                (vgd, vds.scale(-1.), -1.)
+            } else {
+                (vgs, vds, 1.)
+            };
         let overdrive = gate.clone().offset(-op.vto);
-        if overdrive.value.sign() != Ordering::Greater {
-            return Law::constant(overdrive.value.order(), 0.);
+        if !context.guard_compare(CUTOFF, &overdrive.value, 0., Ordering::Greater)? {
+            return Ok(Law::constant(overdrive.value.order(), 0.));
         }
         let beta = drain.clone().scale(self.lambda).offset(1.).scale(op.beta);
         let remaining = overdrive.clone().add(&drain.clone().scale(-1.));
-        let part = if remaining.value.sign() == Ordering::Less {
+        let part = if context.guard_compare(SATURATION, &remaining.value, 0., Ordering::Less)? {
             let shape = overdrive.clone().scale(op.bfac).offset(self.b);
             overdrive.clone().multiply(&overdrive).multiply(&shape)
         } else {
@@ -34,7 +52,7 @@ impl Model {
                 .clone()
                 .multiply(&drain.multiply(&shape).add(&overdrive.multiply(&apart)))
         };
-        beta.multiply(&part).scale(direction)
+        Ok(beta.multiply(&part).scale(direction))
     }
 }
 
@@ -60,10 +78,11 @@ impl Jfet {
         ];
         for (index, cap, charge_slot) in [(0, op.czgs, slot::QGS), (1, op.czgd, slot::QGD)] {
             let v = &voltage[index];
-            let current = junction_differential(v, op.vt_n, op.csat)?
+            let current = junction_differential(v, op.vt_n, op.csat, context, GATE_CURRENT[index])?
                 .add(&v.clone().scale(context.model.gmin));
             context.local_law(controls[index].rows, &current, &controls, pol * m, None)?;
-            let charge = depletion_differential(v, op.gate_law, cap)?;
+            let charge =
+                depletion_differential(v, op.gate_law, cap, context, GATE_DEPLETION[index])?;
             // History is normalized and per-unit M, unlike physical KCL.
             context.local_law(
                 controls[index].rows,
@@ -73,7 +92,9 @@ impl Jfet {
                 Some(charge_slot),
             )?;
         }
-        let channel = self.model.channel_germ(&op, &voltage[0], &voltage[1]);
+        let channel = self
+            .model
+            .channel_germ(&op, &voltage[0], &voltage[1], context)?;
         context.local_law([drain, source], &channel, &controls, pol * m, None)?;
         for (outer, inner, conductance) in [
             (self.terminals[0], drain, op.gdpr),

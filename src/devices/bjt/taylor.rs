@@ -8,6 +8,7 @@ use crate::devices::nonlinear::{DepletionLaw, exponential_junction_at_argument};
 use crate::devices::physical_dae::{TaylorContext, TaylorControl};
 use crate::maths::taylor::differential::Differential;
 use crate::primitives::{Real, SpiceResult};
+use std::cmp::Ordering;
 
 const BE: usize = 0;
 const BC: usize = 1;
@@ -15,7 +16,28 @@ const BX: usize = 2;
 const SUB: usize = 3;
 const BB: usize = 4;
 type Law = Differential<5>;
-fn base_charge(t: &Thermal, v: &[Law; 5], be: &Law, bc: &Law) -> SpiceResult<Law> {
+// Two slots per shared characteristic; no IDs depend on the active region.
+const BE_CURRENT: usize = 0;
+const BC_CURRENT: usize = 2;
+const BE_LEAK: usize = 4;
+const BC_LEAK: usize = 6;
+const SUB_CURRENT: usize = 8;
+const SUB_CLAMP: usize = 10;
+const BASE_CHARGE_ROOT: usize = 11;
+const BASE_RESISTANCE_CLAMP: usize = 12;
+const DIFFUSION: usize = 13;
+const BE_DEPLETION: usize = 14;
+const BC_DEPLETION: usize = 15;
+const BX_DEPLETION: usize = 16;
+const SUB_DEPLETION: usize = 17;
+
+fn base_charge(
+    t: &Thermal,
+    v: &[Law; 5],
+    be: &Law,
+    bc: &Law,
+    context: &mut TaylorContext<'_>,
+) -> SpiceResult<Law> {
     let mut denominator = v[BE]
         .clone()
         .scale(-t.inv_var)
@@ -36,7 +58,7 @@ fn base_charge(t: &Thermal, v: &[Law; 5], be: &Law, bc: &Law) -> SpiceResult<Law
         .add(&bc.clone().scale(t.inv_ikr))
         .scale(4.)
         .offset(1.);
-    let root = if argument.value.sign().is_gt() {
+    let root = if context.guard_compare(BASE_CHARGE_ROOT, &argument.value, 0., Ordering::Greater)? {
         argument.power(t.nkf.unwrap_or(0.5))?
     } else {
         // C uses a unit root on the clamped nonpositive branch.
@@ -75,7 +97,12 @@ fn resistance_reduction(ratio: Law) -> SpiceResult<Law> {
     }
 }
 
-fn base_conductance(t: &Thermal, base: &Law, qb: &Law) -> SpiceResult<Law> {
+fn base_conductance(
+    t: &Thermal,
+    base: &Law,
+    qb: &Law,
+    context: &mut TaylorContext<'_>,
+) -> SpiceResult<Law> {
     let spread = t.rb - t.rbm;
     if spread == 0. {
         return Ok(Law::constant(
@@ -87,11 +114,12 @@ fn base_conductance(t: &Thermal, base: &Law, qb: &Law) -> SpiceResult<Law> {
         qb.clone().reciprocal()?.scale(spread).offset(t.rbm)
     } else {
         let ratio = base.clone().scale(t.irb.recip());
-        let ratio = if ratio
-            .value
-            .compare(1e-9)
-            .is_some_and(std::cmp::Ordering::is_gt)
-        {
+        let ratio = if context.guard_compare(
+            BASE_RESISTANCE_CLAMP,
+            &ratio.value,
+            1e-9,
+            Ordering::Greater,
+        )? {
             ratio
         } else {
             Law::constant(ratio.value.order(), 1e-9)
@@ -105,8 +133,19 @@ fn base_conductance(t: &Thermal, base: &Law, qb: &Law) -> SpiceResult<Law> {
     }
 }
 
-fn forward_diffusion(t: &Thermal, v: &[Law; 5], be: &Law, qb: &Law) -> SpiceResult<Law> {
-    if t.tf == 0. || !v[BE].value.sign().is_gt() {
+fn forward_diffusion(
+    t: &Thermal,
+    v: &[Law; 5],
+    be: &Law,
+    qb: &Law,
+    context: &mut TaylorContext<'_>,
+) -> SpiceResult<Law> {
+    // With no base-charge modulation or transit-time modulation both
+    // sides are exactly TF*Ibe; do not emit a fictitious event.
+    if t.tf == 0.
+        || (t.xtf == 0. && t.inv_var == 0. && t.inv_vaf == 0. && t.inv_ikf == 0. && t.inv_ikr == 0.)
+        || !context.guard_compare(DIFFUSION, &v[BE].value, 0., Ordering::Greater)?
+    {
         return Ok(be.clone().scale(t.tf));
     }
     let mut factor = if t.xtf == 0. {
@@ -124,21 +163,23 @@ fn forward_diffusion(t: &Thermal, v: &[Law; 5], be: &Law, qb: &Law) -> SpiceResu
         .map(|charge| charge.scale(t.tf))
 }
 
-fn substrate(t: &Thermal, v: &Law, gmin: Real) -> SpiceResult<Law> {
+fn substrate(
+    t: &Thermal,
+    v: &Law,
+    gmin: Real,
+    context: &mut TaylorContext<'_>,
+) -> SpiceResult<Law> {
     let mut current = v.clone().scale(gmin);
-    if let Some(sat) = t.iss {
+    if let Some(sat) = t.iss.filter(|&sat| sat != 0.) {
         let vt = t.ns * t.vt;
-        let intrinsic = if v
-            .value
-            .compare(709. * vt)
-            .is_some_and(std::cmp::Ordering::is_gt)
-        {
-            // The physical current is clamped, unlike C's retained Newton slope.
-            let (value, _) = exponential_junction_at_argument(709., vt, sat);
-            Law::constant(v.value.order(), value)
-        } else {
-            junction(v, vt, sat)?
-        };
+        let intrinsic =
+            if context.guard_compare(SUB_CLAMP, &v.value, 709. * vt, Ordering::Greater)? {
+                // The physical current is clamped, unlike C's retained Newton slope.
+                let (value, _) = exponential_junction_at_argument(709., vt, sat);
+                Law::constant(v.value.order(), value)
+            } else {
+                junction(v, vt, sat, context, SUB_CURRENT)?
+            };
         current = current.add(&intrinsic);
     }
     Ok(current)
@@ -153,14 +194,19 @@ struct Point {
 }
 
 impl Thermal {
-    fn taylor_point(&self, v: &[Law; 5], gmin: Real) -> SpiceResult<Point> {
-        let be = junction(&v[BE], self.nf * self.vt, self.is_be)?;
-        let bc = junction(&v[BC], self.nr * self.vt, self.is_bc)?;
-        let be_leak =
-            junction(&v[BE], self.ne * self.vt, self.ise)?.add(&v[BE].clone().scale(gmin));
-        let bc_leak =
-            junction(&v[BC], self.nc * self.vt, self.isc)?.add(&v[BC].clone().scale(gmin));
-        let qb = base_charge(self, v, &be, &bc)?;
+    fn taylor_point(
+        &self,
+        v: &[Law; 5],
+        gmin: Real,
+        context: &mut TaylorContext<'_>,
+    ) -> SpiceResult<Point> {
+        let be = junction(&v[BE], self.nf * self.vt, self.is_be, context, BE_CURRENT)?;
+        let bc = junction(&v[BC], self.nr * self.vt, self.is_bc, context, BC_CURRENT)?;
+        let be_leak = junction(&v[BE], self.ne * self.vt, self.ise, context, BE_LEAK)?
+            .add(&v[BE].clone().scale(gmin));
+        let bc_leak = junction(&v[BC], self.nc * self.vt, self.isc, context, BC_LEAK)?
+            .add(&v[BC].clone().scale(gmin));
+        let qb = base_charge(self, v, &be, &bc, context)?;
         let reverse = bc.clone().scale(self.br.recip()).add(&bc_leak);
         let base = be
             .clone()
@@ -172,14 +218,21 @@ impl Thermal {
             .add(&bc.clone().scale(-1.))
             .divide(&qb)?
             .add(&reverse.scale(-1.));
-        let spread = base_conductance(self, &base, &qb)?.multiply(&v[BB]);
-        let substrate = substrate(self, &v[SUB], gmin)?;
+        let spread = base_conductance(self, &base, &qb, context)?.multiply(&v[BB]);
+        let substrate = substrate(self, &v[SUB], gmin, context)?;
         let cap_bc = self.cjc * self.xcjc;
         let charges = [
-            depletion_law(&v[BE], self.be, self.cje)?.add(&forward_diffusion(self, v, &be, &qb)?),
-            depletion_law(&v[BC], self.bc, cap_bc)?.add(&bc.scale(self.tr)),
-            depletion_law(&v[BX], self.bc, self.cjc - cap_bc)?,
-            depletion_law(&v[SUB], DepletionLaw::new(self.vjs, self.mjs, 0.), self.cjs)?,
+            depletion_law(&v[BE], self.be, self.cje, context, BE_DEPLETION)?
+                .add(&forward_diffusion(self, v, &be, &qb, context)?),
+            depletion_law(&v[BC], self.bc, cap_bc, context, BC_DEPLETION)?.add(&bc.scale(self.tr)),
+            depletion_law(&v[BX], self.bc, self.cjc - cap_bc, context, BX_DEPLETION)?,
+            depletion_law(
+                &v[SUB],
+                DepletionLaw::new(self.vjs, self.mjs, 0.),
+                self.cjs,
+                context,
+                SUB_DEPLETION,
+            )?,
         ];
         Ok(Point {
             collector,
@@ -240,7 +293,7 @@ impl Bjt {
             controls[SUB].input(SUB, context)?,
             controls[BB].input(BB, context)?,
         ];
-        let point = thermal.taylor_point(&voltages, context.model.gmin)?;
+        let point = thermal.taylor_point(&voltages, context.model.gmin, context)?;
         for (rows, law, scale) in [
             (
                 [collector_prime, emitter_prime],

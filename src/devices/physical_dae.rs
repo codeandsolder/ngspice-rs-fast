@@ -48,6 +48,49 @@ pub(crate) struct BranchTrace {
     coefficients: usize,
 }
 
+/// Terminal currents selected for observation, indexed by device ordinal
+/// and the bound terminal layout (including its inferred ground slot).
+/// They come from the solved Taylor germ, never a new scalar load.
+pub(crate) type PhysicalCurrents = BTreeMap<usize, Vec<Real>>;
+
+pub(crate) struct TerminalTaylor<'a> {
+    rows: &'a [usize],
+    residual: Vec<Real>,
+    charge: Vec<Real>,
+}
+
+impl<'a> TerminalTaylor<'a> {
+    pub(crate) fn new(rows: &'a [usize]) -> Self {
+        Self {
+            rows,
+            residual: vec![0.; rows.len()],
+            charge: vec![0.; rows.len()],
+        }
+    }
+
+    fn add(&mut self, row: Option<usize>, value: Real, charge: bool) {
+        if let Some(slot) = row.and_then(|row| self.rows.iter().position(|&r| r == row)) {
+            let values = if charge {
+                &mut self.charge
+            } else {
+                &mut self.residual
+            };
+            values[slot] += value;
+        }
+    }
+
+    pub(crate) fn finish(mut self, scale: Real) -> SpiceResult<Vec<Real>> {
+        for (residual, charge) in self.residual.iter_mut().zip(self.charge) {
+            *residual += charge / scale;
+        }
+        self.residual.push(-self.residual.iter().sum::<Real>());
+        if self.residual.iter().any(|value| !value.is_finite()) {
+            return Err(SpiceError::circuit("nonfinite physical terminal current"));
+        }
+        Ok(self.residual)
+    }
+}
+
 /// Exact physical residuals and their Jacobians with respect to the state.
 pub struct PhysicalDaePoint {
     /// Static physical residual, including independent time forcing.
@@ -335,6 +378,7 @@ pub struct PhysicalDaeTaylor {
     pub capacitance: Vec<SparseMatrix>,
     pub(crate) guards: Option<BranchTrace>,
     pub(crate) candidate_states: Vec<(usize, Real)>,
+    pub(crate) terminal_currents: PhysicalCurrents,
     pub(crate) storage: BTreeMap<usize, LocalChargeTaylor>,
     storage_coefficients: usize,
 }
@@ -353,6 +397,7 @@ impl PhysicalDaeTaylor {
             capacitance: Vec::with_capacity(state.len()),
             guards: None,
             candidate_states: Vec::new(),
+            terminal_currents: BTreeMap::new(),
             storage: BTreeMap::new(),
             storage_coefficients: 0,
         };
@@ -471,9 +516,35 @@ pub struct TaylorContext<'a> {
     pub(crate) state: &'a [Vector],
     pub(crate) time: &'a crate::maths::taylor::Jet,
     pub(crate) output: &'a mut PhysicalDaeTaylor,
+    pub(crate) terminal_taylor: Option<TerminalTaylor<'a>>,
 }
 
 impl TaylorContext<'_> {
+    /// Evaluate and, for event tracing, record a strict comparison on the
+    /// same one-sided jet used by the constitutive law. Equality belongs
+    /// to the unselected branch, not an artificial third region.
+    pub(crate) fn guard_compare(
+        &mut self,
+        slot: usize,
+        argument: &crate::maths::taylor::Jet,
+        boundary: Real,
+        direction: std::cmp::Ordering,
+    ) -> SpiceResult<bool> {
+        let selected = argument.compare(boundary) == Some(direction);
+        if let Some(trace) = &mut self.output.guards {
+            trace.extend(
+                self.device,
+                [LocalGuard::comparison(
+                    slot,
+                    argument.clone(),
+                    boundary,
+                    selected,
+                )],
+            )?;
+        }
+        Ok(selected)
+    }
+
     /// Retain the value chosen by the physical germ, not the scalar value
     /// at an isolated branch boundary.
     pub(crate) fn candidate_state(&mut self, slot: usize, value: Real) -> SpiceResult<()> {
@@ -507,12 +578,37 @@ impl TaylorContext<'_> {
         )
     }
 
+    fn observe_term(
+        &mut self,
+        row: Option<usize>,
+        jet: &crate::maths::taylor::Jet,
+        scale: Real,
+        charge: bool,
+    ) {
+        if let Some(observation) = &mut self.terminal_taylor {
+            let degree = usize::from(charge);
+            let value = jet.coefficients().get(degree).copied().unwrap_or(0.);
+            observation.add(row, scale * value, charge);
+        }
+    }
+
+    fn observe_branch(
+        &mut self,
+        rows: [Option<usize>; 2],
+        jet: &crate::maths::taylor::Jet,
+        charge: bool,
+    ) {
+        self.observe_term(rows[0], jet, 1., charge);
+        self.observe_term(rows[1], jet, -1., charge);
+    }
+
     pub(crate) fn static_value(
         &mut self,
         row: Option<usize>,
         jet: &crate::maths::taylor::Jet,
         scale: Real,
     ) -> SpiceResult<()> {
+        self.observe_term(row, jet, scale, false);
         if let Some(row) = row {
             for (vector, &value) in self.output.residual.iter_mut().zip(jet.coefficients()) {
                 vector.add_to(row, scale * value)?;
@@ -604,6 +700,7 @@ impl TaylorContext<'_> {
         if rows[0] == rows[1] {
             return Ok(());
         }
+        self.observe_branch(rows, value, charge);
         let (values, jacobians) = if charge {
             (&mut self.output.charge, &mut self.output.capacitance)
         } else {
@@ -670,6 +767,7 @@ impl TaylorContext<'_> {
             return Ok(());
         }
         value.check()?;
+        self.observe_branch(rows, value, charge);
         let (values, jacobians) = if charge {
             (&mut self.output.charge, &mut self.output.capacitance)
         } else {
@@ -701,6 +799,13 @@ impl TaylorContext<'_> {
         if let (Some(row), Some(column)) = (row, column)
             && coefficient != 0.
         {
+            if let Some(observation) = &mut self.terminal_taylor {
+                observation.add(
+                    Some(row),
+                    coefficient * self.state[0].as_slice()[column],
+                    false,
+                );
+            }
             self.output.conductance[0].add(row, column, coefficient)?;
             for (vector, x) in self.output.residual.iter_mut().zip(self.state) {
                 vector.add_to(row, coefficient * x.as_slice()[column])?;
@@ -718,6 +823,13 @@ impl TaylorContext<'_> {
         if let (Some(row), Some(column)) = (row, column)
             && coefficient != 0.
         {
+            if let Some(observation) = &mut self.terminal_taylor {
+                let rate = self
+                    .state
+                    .get(1)
+                    .map_or(0., |state| state.as_slice()[column]);
+                observation.add(Some(row), coefficient * rate, true);
+            }
             self.output.capacitance[0].add(row, column, coefficient)?;
             for (vector, x) in self.output.charge.iter_mut().zip(self.state) {
                 vector.add_to(row, coefficient * x.as_slice()[column])?;
