@@ -2,9 +2,13 @@
 //! operating-point values (`b3ld.c`'s charge block at `capMod=3`).
 //!
 //! C supplies the converged internal bias, so this isolates the charge physics
-//! from the solver wiring. `@m1[qg]`/`[qb]`/`[qd]` are `CKTstate0` charges and
-//! `@m1[cgg]`..`[cbs]` are the nine `c*xb` derivatives after the overlap
-//! adjustment, exactly what `b3ld.c` leaves for a later `MODEINITSMSIG` load.
+//! from the solver wiring. Charge values and unaffected capacitance columns
+//! compare directly to C. The body derivative is independently differentiated
+//! from C charge values because its CTM product rule is incorrect; conservation
+//! gives the intrinsic source column in the selected conduction direction.
+#[path = "support/bsim3_reference.rs"]
+mod reference;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
@@ -264,14 +268,42 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
     for (name, value) in [
         ("cgg", result.cggb),
         ("cgd", result.cgdb),
-        ("cgs", result.cgsb),
         ("cdg", result.cdgb),
         ("cdd", result.cddb),
-        ("cds", result.cdsb),
         ("cbg", result.cbgb),
         ("cbd", result.cbdb),
-        ("cbs", result.cbsb),
     ] {
         compare(name, value);
+    }
+    let [gate_body, bulk_body, physical_drain_body] = reference::BodyProbe {
+        binary,
+        model: &model_card,
+        instance: case.instance,
+        temperature: case.temp,
+        polarity: prepared.setup().polarity,
+        bias,
+    }
+    .derivatives(["qg", "qb", "qd"]);
+    // The intrinsic drain is the physical source in reverse mode.
+    let drain_body = if dc_result.mode >= 0 {
+        physical_drain_body
+    } else {
+        -(gate_body + bulk_body + physical_drain_body)
+    };
+    for (name, actual, independent) in [
+        ("cgs", result.cgsb, -(asks["cgg"] + asks["cgd"] + gate_body)),
+        (
+            "cds",
+            result.cdsb,
+            -(asks["cdg"] + asks["cdd"] + drain_body),
+        ),
+        ("cbs", result.cbsb, -(asks["cbg"] + asks["cbd"] + bulk_body)),
+    ] {
+        let tolerance = 2e-6 * actual.abs().max(independent.abs()) + 2e-22;
+        assert!(
+            (actual - independent).abs() <= tolerance,
+            "case {index} {family} {name}: physical {actual:.12e}, independent C charge derivative {independent:.12e}, raw C ask {:.12e}",
+            asks[name]
+        );
     }
 }

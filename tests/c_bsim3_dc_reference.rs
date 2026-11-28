@@ -1,6 +1,9 @@
 //! Opt-in differential test of the BSIM3 DC core against C's `b3ask.c`
 //! operating-point values. C supplies the converged internal bias, so this
 //! isolates the load physics from solver wiring that does not exist yet.
+#[path = "support/bsim3_reference.rs"]
+mod reference;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
@@ -229,7 +232,24 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
     compare("id", result.ids);
     compare("gm", result.gm);
     compare("gds", result.gds);
-    compare("gmbs", result.gmbs);
+    // The native body clamp retains the derivative of a discarded smoothing
+    // branch. Independently differentiate the current at its intrinsic bias.
+    let [body] = reference::BodyProbe {
+        binary,
+        model: &model_card,
+        instance: case.instance,
+        temperature: case.temp,
+        polarity: prepared.setup().polarity,
+        bias,
+    }
+    .derivatives(["id"]);
+    let bound = 2e-6 * body.abs().max(result.gmbs.abs()) + 1e-15;
+    assert!(
+        (result.gmbs - body).abs() <= bound,
+        "case {index} {family}: gmbs physical {:.12e}, independent C current derivative {body:.12e}, raw C ask {:.12e}",
+        result.gmbs,
+        asks["gmbs"]
+    );
     compare("vdsat", result.vdsat);
     compare("ibs", result.cbs);
     compare("ibd", result.cbd);
