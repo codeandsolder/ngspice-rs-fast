@@ -113,6 +113,9 @@ model-normalize-ngspice = { git = "https://github.com/codeandsolder/ngspice-rs-p
 model-kernel-diode = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "156dcbed1c565a46222a8fd5c744e89774aafc54" }
 model-preprocess-command = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "156dcbed1c565a46222a8fd5c744e89774aafc54" }
 model-statistics = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "156dcbed1c565a46222a8fd5c744e89774aafc54" }
+# Exact integer coefficients for guarded affine timing feasibility.
+num-bigint = "0.5.1"
+num-integer = "0.1.46"
 sha2 = "0.11"
 anyhow = "1"
 
