@@ -56,6 +56,7 @@ pub mod cpl;
 pub mod delay;
 pub mod digital_bridge;
 pub mod distortion;
+mod ekv;
 mod elaboration;
 mod factory;
 pub mod functions;
