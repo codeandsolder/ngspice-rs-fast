@@ -242,7 +242,7 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
         polarity: prepared.setup().polarity,
         bias,
     }
-    .derivatives(["id"]);
+    .derivatives(["id"], 1e-17);
     let bound = 2e-6 * body.abs().max(result.gmbs.abs()) + 1e-15;
     assert!(
         (result.gmbs - body).abs() <= bound,

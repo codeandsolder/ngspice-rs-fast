@@ -283,7 +283,7 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
         polarity: prepared.setup().polarity,
         bias,
     }
-    .derivatives(["qg", "qb", "qd"]);
+    .derivatives(["qg", "qb", "qd"], 2e-24);
     // The intrinsic drain is the physical source in reverse mode.
     let drain_body = if dc_result.mode >= 0 {
         physical_drain_body

@@ -24,7 +24,11 @@ pub(super) struct BodyProbe<'a> {
 /// coordinates; CGBO is zeroed so body charge differences contain only
 /// intrinsic capacitance. Gate-source/drain overlap charge is constant.
 impl BodyProbe<'_> {
-    pub(super) fn derivatives<const N: usize>(&self, asks: [&str; N]) -> [f64; N] {
+    pub(super) fn derivatives<const N: usize>(
+        &self,
+        asks: [&str; N],
+        absolute_resolution: f64,
+    ) -> [f64; N] {
         let sign = f64::from(self.polarity);
         let body = self.bias.vbs - self.bias.vds.min(0.);
         let h: f64 = if body >= 0. { 1e-4 } else { -1e-4 };
@@ -96,10 +100,12 @@ impl BodyProbe<'_> {
             let fine: f64 = derivative(1, 2, 3, h * 0.5);
             let roundoff =
                 256. * f64::EPSILON * y.iter().map(|x| x.abs()).fold(0., f64::max) / h.abs();
+            // Reserve at most a small fraction of the comparison absolute floor for
+            // stencil resolution, including genuinely negligible derivatives.
             // Reject unresolved numerical differentiation, rather than enlarge
             // the physical comparison tolerance to accept a bad derivative.
             assert!(
-                (fine - coarse).abs() <= 2e-5 * fine.abs() + roundoff,
+                (fine - coarse).abs() <= 2e-5 * fine.abs() + roundoff + absolute_resolution,
                 "unresolved C derivative {}: {fine:e} vs {coarse:e}",
                 asks[column]
             );
