@@ -295,7 +295,7 @@ impl PointLoads<'_, '_> {
         } else {
             self.request.history.physical_currents()
         };
-        if let Some(values) = currents.get(&layout.device) {
+        if let Some(values) = currents.and_then(|currents| currents.get(&layout.device)) {
             return values.get(slot).copied().map(Some).ok_or_else(|| gap(name));
         }
         let device = self.point.device(self.circuit, layout.device);

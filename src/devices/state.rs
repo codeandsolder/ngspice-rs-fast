@@ -256,7 +256,7 @@ pub struct StateHistory {
     revision: Arc<()>,
     accepted: Vec<Arc<[Real]>>,
     /// Terminal observations from the latest accepted physical germ only.
-    physical_currents: super::physical_dae::PhysicalCurrents,
+    physical_currents: Option<Arc<super::physical_dae::PhysicalCurrents>>,
     /// C's `CKTstate0` as the previous analysis of the deck left it (C runs
     /// every analysis on the same state vectors), read through
     /// [`DeviceState::carried`].
@@ -282,7 +282,7 @@ impl StateHistory {
             binding: None,
             revision: Arc::new(()),
             accepted: Vec::new(),
-            physical_currents: BTreeMap::new(),
+            physical_currents: None,
             carried: None,
             delays: DelayHistories::default(),
         }
@@ -301,7 +301,7 @@ impl StateHistory {
             binding: Some(StateBinding { topology, rows }),
             revision,
             accepted: Vec::new(),
-            physical_currents: BTreeMap::new(),
+            physical_currents: None,
             carried,
             delays,
         }
@@ -333,7 +333,7 @@ impl StateHistory {
             return Err(state_error("incompatible DC state layout"));
         }
         self.accepted.clone_from(&previous.accepted);
-        self.physical_currents.clear();
+        self.physical_currents = None;
         self.carried.clone_from(&previous.carried);
         self.revision = Arc::new(());
         Ok(())
@@ -445,8 +445,8 @@ impl StateHistory {
             .map(AsRef::as_ref)
     }
 
-    pub(crate) const fn physical_currents(&self) -> &super::physical_dae::PhysicalCurrents {
-        &self.physical_currents
+    pub(crate) fn physical_currents(&self) -> Option<&super::physical_dae::PhysicalCurrents> {
+        self.physical_currents.as_deref()
     }
 
     /// A fresh trial in [`IterationPhase::Junction`] with no previous
@@ -515,7 +515,7 @@ impl StateHistory {
                 mode,
                 previous: previous.map(|previous| Arc::clone(&previous.values)),
                 nonconvergent: false,
-                physical_currents: BTreeMap::new(),
+                physical_currents: None,
                 patches: previous.map_or_default(|previous| previous.patches.clone()),
             };
         };
@@ -533,7 +533,7 @@ impl StateHistory {
         reused.mode = mode;
         reused.previous = previous.map(|previous| Arc::clone(&previous.values));
         reused.nonconvergent = false;
-        reused.physical_currents.clear();
+        reused.physical_currents = None;
         reused.patches = previous.map_or_default(|previous| previous.patches.clone());
         reused
     }
@@ -674,7 +674,7 @@ impl StateHistory {
     /// restarts.
     pub fn clear(&mut self) {
         self.accepted.clear();
-        self.physical_currents.clear();
+        self.physical_currents = None;
         self.revision = Arc::new(());
         self.delays.clear();
     }
@@ -889,7 +889,7 @@ pub struct TrialState {
     mode: LoadMode,
     previous: Option<Arc<[Real]>>,
     nonconvergent: bool,
-    physical_currents: super::physical_dae::PhysicalCurrents,
+    physical_currents: Option<Arc<super::physical_dae::PhysicalCurrents>>,
     /// `MODEINITTRAN` writes into `CKTstate1` (absolute slot, value), seen by
     /// the later loads of the same solve and applied when the trial is
     /// committed ([`DeviceState::patch_state1`]).
@@ -897,12 +897,12 @@ pub struct TrialState {
 }
 
 impl TrialState {
-    pub(crate) const fn physical_currents(&self) -> &super::physical_dae::PhysicalCurrents {
-        &self.physical_currents
+    pub(crate) fn physical_currents(&self) -> Option<&super::physical_dae::PhysicalCurrents> {
+        self.physical_currents.as_deref()
     }
 
     pub(crate) fn set_physical_currents(&mut self, values: super::physical_dae::PhysicalCurrents) {
-        self.physical_currents = values;
+        self.physical_currents = (!values.is_empty()).then(|| Arc::new(values));
     }
 
     /// Once this trial's load and device convergence check have completed,
