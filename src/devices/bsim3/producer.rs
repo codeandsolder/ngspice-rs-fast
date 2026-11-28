@@ -13,7 +13,7 @@ use model_compact_intrinsic::{
     bsim3v33::{self, ModelDefaults, ModelSetup},
 };
 use model_kernel_api::Artifact;
-use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, artifact};
+use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, ChargeRequirement, artifact};
 
 use super::{DEVICE, Inputs, ModelParameters, Value};
 use crate::devices::models::{ModelContext, ResolvedModel};
@@ -82,7 +82,7 @@ fn occurrence_inputs(validated: &Inputs, location: &SourceLoc) -> SpiceResult<Bo
     .map_err(|error| SpiceError::parse(location.clone(), error.to_string()))
 }
 
-fn physical_error(error: &bsim3v33::Error, location: &SourceLoc) -> SpiceError {
+pub(super) fn physical_error(error: &bsim3v33::Error, location: &SourceLoc) -> SpiceError {
     match error {
         bsim3v33::Error::Unsupported { message, reference } => {
             SpiceError::not_yet_ported(format!("{location}: {message}"), *reference)
@@ -143,8 +143,14 @@ impl<'a> PhysicalModel<'a> {
     ) -> SpiceResult<Arc<Artifact<Bsim3V33Kernel>>> {
         let inputs = self.source.instance_parameters(instance, self.scale)?;
         let bound = occurrence_inputs(&inputs, &instance.location)?;
-        artifact(&mut self.setup, &bound, self.gmin, fingerprint)
-            .map_err(|error| SpiceError::parse(instance.location.clone(), error.to_string()))
+        artifact(
+            &mut self.setup,
+            &bound,
+            self.gmin,
+            fingerprint,
+            ChargeRequirement::StaticAllowed,
+        )
+        .map_err(|error| SpiceError::parse(instance.location.clone(), error.to_string()))
     }
 }
 

@@ -179,7 +179,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "model-analysis-plan"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e#c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=e5704f5c4dc31971cdf37f46c2dcc1344af4f652#e5704f5c4dc31971cdf37f46c2dcc1344af4f652"
 dependencies = [
  "anyhow",
  "model-normalize-ngspice",
@@ -191,12 +191,12 @@ dependencies = [
 [[package]]
 name = "model-compact-intrinsic"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e#c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=e5704f5c4dc31971cdf37f46c2dcc1344af4f652#e5704f5c4dc31971cdf37f46c2dcc1344af4f652"
 
 [[package]]
 name = "model-import-ltspice"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e#c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=e5704f5c4dc31971cdf37f46c2dcc1344af4f652#e5704f5c4dc31971cdf37f46c2dcc1344af4f652"
 dependencies = [
  "anyhow",
  "model-preprocess-command",
@@ -205,12 +205,12 @@ dependencies = [
 [[package]]
 name = "model-kernel-api"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e#c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=e5704f5c4dc31971cdf37f46c2dcc1344af4f652#e5704f5c4dc31971cdf37f46c2dcc1344af4f652"
 
 [[package]]
 name = "model-kernel-bsim"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e#c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=e5704f5c4dc31971cdf37f46c2dcc1344af4f652#e5704f5c4dc31971cdf37f46c2dcc1344af4f652"
 dependencies = [
  "model-compact-intrinsic",
  "model-kernel-api",
@@ -219,7 +219,15 @@ dependencies = [
 [[package]]
 name = "model-kernel-diode"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e#c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=e5704f5c4dc31971cdf37f46c2dcc1344af4f652#e5704f5c4dc31971cdf37f46c2dcc1344af4f652"
+dependencies = [
+ "model-kernel-api",
+]
+
+[[package]]
+name = "model-kernel-ekv"
+version = "0.1.0"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=e5704f5c4dc31971cdf37f46c2dcc1344af4f652#e5704f5c4dc31971cdf37f46c2dcc1344af4f652"
 dependencies = [
  "model-kernel-api",
 ]
@@ -227,7 +235,7 @@ dependencies = [
 [[package]]
 name = "model-kernel-vdmos"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e#c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=e5704f5c4dc31971cdf37f46c2dcc1344af4f652#e5704f5c4dc31971cdf37f46c2dcc1344af4f652"
 dependencies = [
  "model-kernel-api",
 ]
@@ -235,9 +243,10 @@ dependencies = [
 [[package]]
 name = "model-normalize-ngspice"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e#c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=e5704f5c4dc31971cdf37f46c2dcc1344af4f652#e5704f5c4dc31971cdf37f46c2dcc1344af4f652"
 dependencies = [
  "anyhow",
+ "model-kernel-ekv",
  "model-preprocess-command",
  "regex",
  "serde",
@@ -247,7 +256,7 @@ dependencies = [
 [[package]]
 name = "model-preprocess-command"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e#c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=e5704f5c4dc31971cdf37f46c2dcc1344af4f652#e5704f5c4dc31971cdf37f46c2dcc1344af4f652"
 dependencies = [
  "anyhow",
  "libc",
@@ -259,9 +268,10 @@ dependencies = [
 [[package]]
 name = "model-preprocess-simplis"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e#c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=e5704f5c4dc31971cdf37f46c2dcc1344af4f652#e5704f5c4dc31971cdf37f46c2dcc1344af4f652"
 dependencies = [
  "anyhow",
+ "model-compact-intrinsic",
  "model-kernel-diode",
  "model-normalize-ngspice",
  "model-preprocess-command",
@@ -273,7 +283,7 @@ dependencies = [
 [[package]]
 name = "model-statistics"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e#c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=e5704f5c4dc31971cdf37f46c2dcc1344af4f652#e5704f5c4dc31971cdf37f46c2dcc1344af4f652"
 dependencies = [
  "anyhow",
  "serde",
@@ -283,7 +293,7 @@ dependencies = [
 [[package]]
 name = "model-translate-simplis"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e#c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=e5704f5c4dc31971cdf37f46c2dcc1344af4f652#e5704f5c4dc31971cdf37f46c2dcc1344af4f652"
 dependencies = [
  "anyhow",
  "model-normalize-ngspice",
@@ -325,7 +335,7 @@ dependencies = [
 [[package]]
 name = "ngspice-rs-preprocess"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e#c99186d6fd0dfa84ccd7e3d9b4b1b3925f26868e"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=e5704f5c4dc31971cdf37f46c2dcc1344af4f652#e5704f5c4dc31971cdf37f46c2dcc1344af4f652"
 dependencies = [
  "anyhow",
  "model-analysis-plan",
