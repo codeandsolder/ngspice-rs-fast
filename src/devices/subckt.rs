@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::devices::binning::{DeclarationIndex, bin_base};
+use crate::netlist::SubcircuitDependencies;
 use crate::netlist::ast::{
     CodePortKind, DeviceInstance, FourierCard, MeasureCard, ModelCard, Netlist, NodeHintCard,
     OptionCard, OutputCards, ParamAssignment, ParamCard, ParameterAssignment, ParameterKind,
@@ -51,7 +52,6 @@ use crate::netlist::ast::{
     VectorRequest,
 };
 use crate::netlist::bexpr::BExprKind;
-use crate::netlist::dependencies::SubcircuitDependencies;
 use crate::netlist::eval::{EvalBudget, FunctionScope, ParamBinding, ParamScope};
 use crate::netlist::expr::{Expr, ExprKind, ParameterExpression, SourceSpan};
 use crate::primitives::{NodeTable, Real, SourceLoc, SpiceError, SpiceResult};

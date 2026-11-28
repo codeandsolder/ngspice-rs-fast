@@ -25,7 +25,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::maths::{Coefficients, SparseMatrix, Vector};
-use crate::primitives::disjoint::DenseSets;
+use crate::primitives::DenseSets;
 use crate::primitives::{NodeId, NodeKind, NodeTable, Real, SpiceError, SpiceResult};
 
 use crate::devices::elaboration::{

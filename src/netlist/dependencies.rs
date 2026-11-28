@@ -80,7 +80,7 @@ fn prefix_offsets(offsets: &mut [usize]) {
 
 /// Compact immutable forward and reverse declaration dependencies. Duplicate
 /// references collapse; neighbors are ordered by dense declaration index.
-pub struct Dependencies {
+pub(super) struct Dependencies {
     outgoing: Adjacency,
     incoming: Adjacency,
 }
@@ -311,7 +311,7 @@ impl Reachability {
 /// The first declaration of each subcircuit name, with lexical-name indexed
 /// dependencies. Reachability is computed once for recursion checking,
 /// hoisting declarations, and global-node collection.
-pub struct SubcircuitDependencies {
+pub(crate) struct SubcircuitDependencies {
     definitions: std::collections::BTreeMap<String, usize>,
     declarations: Vec<usize>,
     graph: Dependencies,

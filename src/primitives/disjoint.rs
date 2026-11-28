@@ -1,7 +1,7 @@
 //! Dense disjoint sets for topology binding, with no vertex hashing.
 use super::{SpiceResult, filled_vec};
 
-pub struct DenseSets {
+pub(crate) struct DenseSets {
     parent: Vec<usize>,
     rank: Vec<u8>,
 }

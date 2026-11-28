@@ -2,7 +2,7 @@
 use super::{RowHint, failure};
 use crate::devices::Circuit;
 use crate::maths::Vector;
-use crate::primitives::disjoint::DenseSets;
+use crate::primitives::DenseSets;
 use crate::primitives::{NodeId, Real, SpiceResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

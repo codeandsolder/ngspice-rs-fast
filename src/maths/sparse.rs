@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 static NEXT_DYNAMIC_OWNER: AtomicU64 = AtomicU64::new(1);
 
-use crate::primitives::disjoint::DenseSets;
+use crate::primitives::DenseSets;
 use crate::primitives::{Complex, Real, SpiceError, SpiceResult};
 
 use crate::maths::dense::Vector;
