@@ -485,11 +485,12 @@ fn hspice_nested_ac_uses_level_three_junction_temperature_and_model_rebind() -> 
     )?;
     // Independent ngspice-47 LEVEL=3 decks at each nominal/actual
     // temperature and saturation-current pair; 1 kHz branch admittance.
+    // Use the producer-emitted VJ=PHP=0.8 rather than native defaults.
     let expected = [
-        (-1.079_754_939_368_119_4e-2, -1.954_868_492_789_680_8e-8),
-        (-2.159_509_878_636_238_5e-2, -1.954_868_492_789_680_8e-8),
-        (-2.547_261_813_395_175_2e-1, -2.075_766_155_192_447_6e-8),
-        (-5.094_523_626_780_351e-1, -2.075_766_155_192_447_6e-8),
+        (-1.079_754_939_368_119_4e-2, -2.221_441_469_079_182_7e-8),
+        (-2.159_509_878_636_238_5e-2, -2.221_441_469_079_182_7e-8),
+        (-2.547_261_813_395_175_2e-1, -2.515_973_279_817_156e-8),
+        (-5.094_523_626_780_351e-1, -2.515_973_279_817_156e-8),
     ];
     let mut count = 0;
     plan.run(&work, |result| {
@@ -503,7 +504,11 @@ fn hspice_nested_ac_uses_level_three_junction_temperature_and_model_rebind() -> 
                 (actual.re - g).abs() <= 1e-9 * g.abs() + 1e-15,
                 "{actual:?} vs {g} at {count}/{row}"
             );
-            assert!((actual.im - factor * b).abs() <= 1e-9 * (factor * b).abs() + 1e-20);
+            assert!(
+                (actual.im - factor * b).abs() <= 1e-9 * (factor * b).abs() + 1e-20,
+                "{actual:?} vs {} at {count}/{row}",
+                factor * b
+            );
         }
         count += 1;
         Ok(())
