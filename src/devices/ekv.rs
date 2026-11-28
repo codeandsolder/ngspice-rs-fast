@@ -156,6 +156,7 @@ pub(super) fn instantiate(
         model_ambient,
         relative_temperature_slot: None,
         absolute_temperature_slot: None,
+        start: None,
     };
     nodes.transaction(|nodes| {
         let terminals = nodes.intern_array::<4>(&instance.nodes)?;

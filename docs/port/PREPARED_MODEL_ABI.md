@@ -42,6 +42,11 @@ select EKV 2.6. Source LEVEL=5 is rewritten by the PSpice producer, not
 guessed from a native MOS card: native LEVEL=5 remains BSIM2. See
 [EKV.md](EKV.md) for the numerical and source-binding contract.
 
+Legacy Berkeley BSIM1 and BSIM2 are selected by model levels 4 and 5. Their
+separate typed constitutive models, series-node resolution and numerical trial
+policies come from the shared producer; source OFF and initial differential
+voltages are applied at the circuit boundary.
+
 Public terminal observations exclude hidden equations, while numerical
 coordinate bindings include them. ABI 4 independently declares ownership of
 cold-start initialization, limiting, and additional static convergence.

@@ -208,6 +208,15 @@ version = "0.1.0"
 source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=185d523f02022039e8a19023b36ff0b4a0f4e7f0#185d523f02022039e8a19023b36ff0b4a0f4e7f0"
 
 [[package]]
+name = "model-kernel-bsim"
+version = "0.1.0"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=185d523f02022039e8a19023b36ff0b4a0f4e7f0#185d523f02022039e8a19023b36ff0b4a0f4e7f0"
+dependencies = [
+ "model-compact-intrinsic",
+ "model-kernel-api",
+]
+
+[[package]]
 name = "model-kernel-diode"
 version = "0.1.0"
 source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=185d523f02022039e8a19023b36ff0b4a0f4e7f0#185d523f02022039e8a19023b36ff0b4a0f4e7f0"
@@ -307,7 +316,9 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "model-analysis-plan",
+ "model-compact-intrinsic",
  "model-kernel-api",
+ "model-kernel-bsim",
  "model-kernel-diode",
  "model-kernel-ekv",
  "model-kernel-vdmos",

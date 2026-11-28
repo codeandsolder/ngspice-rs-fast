@@ -46,7 +46,7 @@ fn produce(body: &str) -> Result<(tempfile::TempDir, PreparedBundle, Netlist)> {
     for artifact in bundle.artifacts() {
         std::fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
     }
-    let netlist = Parser::new().parse_file(&dir.path().join(&bundle.primary.filename))?;
+    let netlist = Parser::new().parse_file(dir.path().join(&bundle.primary.filename))?;
     Ok((dir, bundle, netlist))
 }
 
@@ -295,12 +295,12 @@ fn explicit_family_isolated_from_native_selectors_and_invalid_inputs() -> Result
         ModelFamily::from_base(&native.models[0].base),
         Some(ModelFamily::Nmos)
     );
-    // Native BSIM2 is unported in this consumer revision, never EKV.
-    assert!(
-        ModelResolver::new(&native.models)?
-            .resolve(&native.devices[0])
-            .is_err()
-    );
+    // Native LEVEL=5 selects Berkeley BSIM2, not the source-selected EKV.
+    let resolver = ModelResolver::new(&native.models)?;
+    let native_model = resolver
+        .resolve(&native.devices[0])?
+        .context("missing native model")?;
+    assert_eq!(native_model.levels().backend, ModelBackend::Bsim2);
     let source = project("m1 d g s b em l=1u w=2u np=2 ns=3 nrg=1 nrb=2\n.model em nmos(level=5)")?;
     let resolved = ModelResolver::new(&source.models)?;
     let selected = resolved

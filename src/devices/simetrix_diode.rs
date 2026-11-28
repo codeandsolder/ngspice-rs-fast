@@ -191,6 +191,7 @@ pub(super) fn instantiate(
         default_nominal_temperature: None,
         model_ambient,
         relative_temperature_slot: Some(RELATIVE_TEMPERATURE),
+        start: None,
         absolute_temperature_slot: absolute.then_some(ABSOLUTE_TEMPERATURE),
     };
     nodes.transaction(|nodes| {
