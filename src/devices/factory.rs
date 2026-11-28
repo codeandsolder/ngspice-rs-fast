@@ -102,6 +102,7 @@ pub(super) fn instantiate_with_models(
         }
         ModelBackend::Bsim3 => crate::devices::bsim3::instantiate(instance, nodes, &model, context),
         ModelBackend::Bsim4 => crate::devices::bsim4::instantiate(instance, nodes, &model, context),
+        ModelBackend::Ekv26 => crate::devices::ekv::instantiate(instance, nodes, &model, context),
         ModelBackend::Jfet => {
             crate::devices::jfet::Jfet::instantiate(instance, nodes, &model, context)
         }

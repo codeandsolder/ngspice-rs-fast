@@ -72,6 +72,10 @@ pub enum ModelFamily {
     Nmos,
     /// PMOS (classic, BSIM3 and BSIM4 backends).
     Pmos,
+    /// Explicit source-selected N-channel EKV 2.6.
+    EkvNmos,
+    /// Explicit source-selected P-channel EKV 2.6.
+    EkvPmos,
     /// Voltage-controlled switch (`sw`, `sw/sw.c`).
     Switch,
     /// Explicit prepared `LTspice` voltage-controlled switch.
@@ -136,6 +140,8 @@ impl ModelFamily {
             "gummel_poon_legacy_pnp" => Some(Self::GummelPoonLegacyPnp),
             "nmos" => Some(Self::Nmos),
             "pmos" => Some(Self::Pmos),
+            model_kernel_ekv::pspice::NMOS_FAMILY => Some(Self::EkvNmos),
+            model_kernel_ekv::pspice::PMOS_FAMILY => Some(Self::EkvPmos),
             "sw" => Some(Self::Switch),
             "ltspice_switch" => Some(Self::LtspiceSwitch),
             "csw" => Some(Self::CurrentSwitch),
@@ -170,7 +176,7 @@ impl ModelFamily {
             Self::Inductor | Self::PolynomialInductor => 'l',
             Self::Diode | Self::SimetrixDiodeLevel1 | Self::LtspiceIdealDiode => 'd',
             Self::Npn | Self::Pnp | Self::GummelPoonLegacyNpn | Self::GummelPoonLegacyPnp => 'q',
-            Self::Nmos | Self::Pmos => 'm',
+            Self::Nmos | Self::Pmos | Self::EkvNmos | Self::EkvPmos => 'm',
             Self::Switch | Self::LtspiceSwitch => 's',
             Self::CurrentSwitch => 'w',
             Self::Njf | Self::Pjf => 'j',
@@ -230,6 +236,8 @@ pub enum ModelBackend {
     Bsim3,
     /// BSIM4.8.
     Bsim4,
+    /// Prepared EKV 2.6.
+    Ekv26,
     /// JFET.
     Jfet,
     /// JFET2.
@@ -331,6 +339,10 @@ impl ModelBackend {
                         BackendSpec::new(Self::Bsim2, "BSIM2", &[5]),
                         BackendSpec::new(Self::Bsim3, "BSIM3v3.3", &[8, 49]),
                         BackendSpec::new(Self::Bsim4, "BSIM4.8", &[14, 54]),
+                        BackendSpec::new(Self::Ekv26, "EKV 2.6 NMOS", &[5])
+                            .for_family(ModelFamily::EkvNmos),
+                        BackendSpec::new(Self::Ekv26, "EKV 2.6 PMOS", &[5])
+                            .for_family(ModelFamily::EkvPmos),
                     ]
                 }
             }
@@ -1343,6 +1355,14 @@ fn level_setters(card: &ModelCard, family: ModelFamily) -> SpiceResult<LevelSett
     for p in &card.parameters {
         if p.name.eq_ignore_ascii_case("level") {
             let raw = finite_literal(p)?;
+            if matches!(family, ModelFamily::EkvNmos | ModelFamily::EkvPmos)
+                && raw.to_bits() != 5_f64.to_bits()
+            {
+                return Err(SpiceError::parse(
+                    p.location.clone(),
+                    format!("EKV 2.6 requires LEVEL=5, got {raw}"),
+                ));
+            }
             if family == ModelFamily::SimetrixDiodeLevel1 && raw.to_bits() != 1_f64.to_bits() {
                 return Err(SpiceError::parse(
                     p.location.clone(),
@@ -1391,6 +1411,7 @@ fn levels(card: &ModelCard, family: ModelFamily) -> SpiceResult<LevelSelection> 
     let (selector, valid_setter, applied) = match family {
         // LTspice applies ordered level setters, retaining the last one.
         ModelFamily::LtspiceSwitch => (last.unwrap_or(1), true, last),
+        ModelFamily::EkvNmos | ModelFamily::EkvPmos => (5, true, last),
         ModelFamily::Npn
         | ModelFamily::Pnp
         | ModelFamily::Nmos

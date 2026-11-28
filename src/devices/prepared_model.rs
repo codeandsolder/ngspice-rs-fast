@@ -187,6 +187,7 @@ pub(super) struct SourceBinding {
     pub designator: char,
     pub parameters: &'static [SourceParameter],
     pub gmin_slot: Option<usize>,
+    pub default_nominal_temperature: Option<Real>,
     pub model_ambient: AmbientTemperature,
     pub relative_temperature_slot: Option<usize>,
     pub start: Option<SourceStart>,
@@ -645,7 +646,23 @@ impl<K: Kernel> PreparedDevice<K> {
         self.with_parameter(slot, value)
     }
 
-    fn check_context(&self, temperature: Real, gmin: Real) -> SpiceResult<()> {
+    fn check_nominal_temperature(&self, nominal: Real) -> SpiceResult<()> {
+        if let Some(compiled) = self
+            .source
+            .as_ref()
+            .and_then(|source| source.default_nominal_temperature)
+            && compiled.to_bits() != nominal.to_bits()
+        {
+            return Err(SpiceError::circuit(format!(
+                "{}: nominal temperature changed; re-elaborate the prepared model",
+                self.name
+            )));
+        }
+        Ok(())
+    }
+
+    fn check_context(&self, temperature: Real, nominal: Real, gmin: Real) -> SpiceResult<()> {
+        self.check_nominal_temperature(nominal)?;
         if self.temperature.circuit_celsius.to_bits() != temperature.to_bits() {
             return Err(SpiceError::circuit(format!(
                 "{}: prepared model temperature changed; reprepare before solving",
@@ -966,12 +983,20 @@ impl<K: Kernel> Device for PreparedDevice<K> {
     }
 
     fn validate_dc_inputs(&self, context: &crate::devices::ModelContext) -> SpiceResult<()> {
-        self.check_context(context.temperature, context.gmin)?;
+        self.check_context(
+            context.temperature,
+            context.nominal_temperature,
+            context.gmin,
+        )?;
         self.ensure_physical()
     }
 
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
-        self.check_context(context.temperature, context.gmin)?;
+        self.check_context(
+            context.temperature,
+            context.nominal_temperature,
+            context.gmin,
+        )?;
         if context.mode.is_ac() {
             return Err(SpiceError::circuit(
                 "prepared model AC requires small-signal assembly",
@@ -994,6 +1019,9 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         if self.source.is_some() {
             return self
                 .source_parameter(name)
+                .filter(|parameter| {
+                    !self.artifact.descriptor().parameters[parameter.slot].changes_topology
+                })
                 .map(|parameter| crate::devices::sweep::ParameterKey::Native(parameter.name));
         }
         self.artifact
@@ -1071,6 +1099,7 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         value: Real,
         context: &crate::devices::ModelContext,
     ) -> SpiceResult<Box<dyn Device>> {
+        self.check_nominal_temperature(context.nominal_temperature)?;
         let (slot, value) = match key {
             crate::devices::sweep::ParameterKey::Native(name) => {
                 let parameter = self
@@ -1111,6 +1140,7 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         context: &crate::devices::ModelContext,
         previous: Option<&dyn Device>,
     ) -> SpiceResult<Box<dyn Device>> {
+        self.check_nominal_temperature(context.nominal_temperature)?;
         let mut candidate = self.recipe_rebound(
             &self.context_values(context),
             self.temperature.at(context.temperature),
@@ -1180,7 +1210,11 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         point: &Point<'_>,
         coordinates: &[Real],
     ) -> SpiceResult<()> {
-        self.check_context(context.temperature, context.gmin)?;
+        self.check_context(
+            context.temperature,
+            context.nominal_temperature,
+            context.gmin,
+        )?;
         self.stamp_point(context, point, coordinates)
     }
 
@@ -1191,6 +1225,7 @@ impl<K: Kernel> Device for PreparedDevice<K> {
     ) -> SpiceResult<()> {
         self.check_context(
             context.model_context.temperature,
+            context.model_context.nominal_temperature,
             context.model_context.gmin,
         )?;
         self.stamp_small_signal(context, point)
@@ -1203,6 +1238,7 @@ impl<K: Kernel> Device for PreparedDevice<K> {
     ) -> SpiceResult<DeviceNoise<'_>> {
         self.check_context(
             context.model_context.temperature,
+            context.model_context.nominal_temperature,
             context.model_context.gmin,
         )?;
         match self.artifact.descriptor().noise {
@@ -1256,6 +1292,7 @@ impl<K: Kernel> Device for PreparedDevice<K> {
     ) -> SpiceResult<()> {
         self.check_context(
             context.model_context.temperature,
+            context.model_context.nominal_temperature,
             context.model_context.gmin,
         )?;
         self.check_charge()?;
@@ -1282,7 +1319,11 @@ impl<K: Kernel> Device for PreparedDevice<K> {
     }
 
     fn assemble_nonlinear_charge(&self, context: &mut ChargeContext<'_>) -> SpiceResult<()> {
-        self.check_context(context.model.temperature, context.model.gmin)?;
+        self.check_context(
+            context.model.temperature,
+            context.model.nominal_temperature,
+            context.model.gmin,
+        )?;
         self.check_charge()?;
         let mut coordinates = self.voltage.borrow_mut();
         self.read_coordinates(&mut coordinates, |node| context.voltage(node));
