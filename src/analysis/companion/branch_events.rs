@@ -1,4 +1,4 @@
-//! Localize executed behavioural guard transitions using disposable physical
+//! Localize executed constitutive guard transitions using disposable physical
 //! derivative-array solves against the same accepted integration history.
 
 use super::{
@@ -260,7 +260,7 @@ impl Driver<'_> {
             .predicted_offset(duration, self.timing.step())
             .map_err(|error| {
                 failure(format!(
-                    "behavioural branch prediction at t = {start:e}: {error}"
+                    "constitutive branch prediction at t = {start:e}: {error}"
                 ))
             })?
         {
@@ -295,7 +295,7 @@ impl Driver<'_> {
             )
             .map_err(|error| {
                 failure(format!(
-                    "behavioural backward branch prediction at t = {end:e}: {error}"
+                    "constitutive backward branch prediction at t = {end:e}: {error}"
                 ))
             })?
         else {
@@ -356,7 +356,7 @@ impl Driver<'_> {
             .accepted_guards
             .changed_device(&endpoint.guards)
             .and_then(|index| self.circuit.devices().get(index))
-            .map_or("behavioural expression", |device| device.name())
+            .map_or("constitutive law", |device| device.name())
             .to_owned();
         // Fast path for a representable root: its left and right germs at
         // the same time select different branches. Taylor predictions are
@@ -390,7 +390,7 @@ impl Driver<'_> {
                     let retry = Real::midpoint(start.time, at);
                     if retry <= start.time || retry - start.time <= self.settings.min_step() {
                         return Err(failure(format!(
-                            "{device}: unresolved behavioural branch crossing at t = {at:e}"
+                            "{device}: unresolved constitutive branch crossing at t = {at:e}"
                         )));
                     }
                     return Ok(Localization::Retry(retry));
@@ -398,14 +398,14 @@ impl Driver<'_> {
             }
         }
         Err(failure(format!(
-            "{device}: behavioural branch isolation budget exhausted at t = {:e}..{:e}",
+            "{device}: constitutive branch isolation budget exhausted at t = {:e}..{:e}",
             bracket.left, bracket.right
         )))
     }
 
     fn count_branch_probe(&mut self) -> SpiceResult<()> {
         if self.stats.accepted + self.stats.rejected >= self.settings.max_steps {
-            return Err(failure("work limit during behavioural branch isolation"));
+            return Err(failure("work limit during constitutive branch isolation"));
         }
         self.stats.rejected += 1;
         Ok(())
@@ -424,7 +424,7 @@ impl Driver<'_> {
         // the new region's storage, for the continuity check.
         if bracket.left.next_up() < bracket.right {
             return Err(failure(
-                "behavioural branch left germ changed after localization",
+                "constitutive branch left germ changed after localization",
             ));
         }
         if bracket.left <= start.time {
@@ -453,7 +453,7 @@ impl Driver<'_> {
                 Ok(point)
             }
             _ => Err(failure(format!(
-                "could not reproduce behavioural left germ at t = {:e}",
+                "could not reproduce constitutive left germ at t = {:e}",
                 bracket.left
             ))),
         }

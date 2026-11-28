@@ -105,6 +105,9 @@ pub(super) fn instantiate_with_models(
         ModelBackend::Mos9 => {
             crate::devices::mos9::Mos9::instantiate(instance, nodes, &model, context)
         }
+        ModelBackend::Bsim1 | ModelBackend::Bsim2 => {
+            crate::devices::legacy_bsim::instantiate(instance, nodes, &model, context)
+        }
         ModelBackend::Bsim3 => {
             use std::collections::hash_map::Entry;
             let physical = match preparation
@@ -119,6 +122,7 @@ pub(super) fn instantiate_with_models(
             crate::devices::bsim3::instantiate(instance, nodes, &model, context, physical)
         }
         ModelBackend::Bsim4 => crate::devices::bsim4::instantiate(instance, nodes, &model, context),
+        ModelBackend::Ekv26 => crate::devices::ekv::instantiate(instance, nodes, &model, context),
         ModelBackend::Jfet => {
             crate::devices::jfet::Jfet::instantiate(instance, nodes, &model, context)
         }

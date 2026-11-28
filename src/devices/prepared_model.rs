@@ -187,9 +187,79 @@ pub(super) struct SourceBinding {
     pub designator: char,
     pub parameters: &'static [SourceParameter],
     pub gmin_slot: Option<usize>,
+    pub default_nominal_temperature: Option<Real>,
     pub model_ambient: AmbientTemperature,
-    pub relative_temperature_slot: usize,
+    pub relative_temperature_slot: Option<usize>,
+    pub start: Option<SourceStart>,
     pub absolute_temperature_slot: Option<usize>,
+}
+
+/// Explicit source-level differential initial coordinates, independent of
+/// the compact model's constitutive equations and numerical trial policy.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SourceStart {
+    /// Public and intrinsic [drain, gate, source, bulk] coordinate ordinals.
+    pub external: [usize; 4],
+    pub intrinsic: [usize; 4],
+    /// Source-supplied VDS, VGS, VBS; unset components retain source defaults.
+    pub voltages: [Option<Real>; 3],
+    pub off: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceStartOutcome {
+    InitialHistory,
+    Junction,
+    HeldOff,
+}
+
+impl SourceStart {
+    fn has_settings(self) -> bool {
+        self.off || self.voltages.iter().any(Option::is_some)
+    }
+
+    fn apply(
+        self,
+        states: &DeviceState<'_>,
+        coordinates: &mut [Real],
+    ) -> Option<SourceStartOutcome> {
+        if states.prepared_exact() {
+            return None;
+        }
+        let outcome = if states.initial_conditions() {
+            SourceStartOutcome::InitialHistory
+        } else if states.device_limiting() {
+            match states.phase() {
+                IterationPhase::Junction if self.has_settings() => {
+                    if !self.off && self.voltages.iter().all(|value| value.unwrap_or(0.) == 0.) {
+                        return None;
+                    }
+                    SourceStartOutcome::Junction
+                }
+                IterationPhase::Fix if self.off => SourceStartOutcome::HeldOff,
+                _ => return None,
+            }
+        } else {
+            return None;
+        };
+        let [d, g, s, b] = self.external.map(|row| coordinates[row]);
+        let supplied = if self.off {
+            [0.; 3]
+        } else {
+            let defaults = if outcome == SourceStartOutcome::InitialHistory {
+                [d - s, g - s, b - s]
+            } else {
+                [0.; 3]
+            };
+            std::array::from_fn(|index| self.voltages[index].unwrap_or(defaults[index]))
+        };
+        let [drain, gate, source, bulk] = self.intrinsic;
+        let reference = coordinates[source];
+        for (row, voltage) in [drain, gate, bulk].into_iter().zip(supplied) {
+            coordinates[row] = reference + voltage;
+        }
+        Some(outcome)
+    }
 }
 
 /// A circuit recipe may supply one validated initial seed. Each analysis
@@ -576,7 +646,23 @@ impl<K: Kernel> PreparedDevice<K> {
         self.with_parameter(slot, value)
     }
 
-    fn check_context(&self, temperature: Real, gmin: Real) -> SpiceResult<()> {
+    fn check_nominal_temperature(&self, nominal: Real) -> SpiceResult<()> {
+        if let Some(compiled) = self
+            .source
+            .as_ref()
+            .and_then(|source| source.default_nominal_temperature)
+            && compiled.to_bits() != nominal.to_bits()
+        {
+            return Err(SpiceError::circuit(format!(
+                "{}: nominal temperature changed; re-elaborate the prepared model",
+                self.name
+            )));
+        }
+        Ok(())
+    }
+
+    fn check_context(&self, temperature: Real, nominal: Real, gmin: Real) -> SpiceResult<()> {
+        self.check_nominal_temperature(nominal)?;
         if self.temperature.circuit_celsius.to_bits() != temperature.to_bits() {
             return Err(SpiceError::circuit(format!(
                 "{}: prepared model temperature changed; reprepare before solving",
@@ -769,8 +855,19 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         self.charge_state_count() + trial_state_count(self.artifact.descriptor())
     }
 
+    fn has_start_settings(&self) -> bool {
+        self.source
+            .as_ref()
+            .and_then(|source| source.start)
+            .is_some_and(SourceStart::has_settings)
+    }
+
     fn needs_prepared_linearization(&self) -> bool {
         self.trial_workspace.is_some()
+            || self
+                .source
+                .as_ref()
+                .is_some_and(|source| source.start.is_some())
     }
 
     fn linearize_prepared(
@@ -778,6 +875,33 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         states: &mut DeviceState<'_>,
         coordinates: &mut [Real],
     ) -> SpiceResult<()> {
+        if let Some(outcome) = self
+            .source
+            .as_ref()
+            .and_then(|source| source.start)
+            .and_then(|start| start.apply(states, coordinates))
+        {
+            if self.trial_workspace.is_some() {
+                let offset = self.charge_state_count();
+                for (index, &coordinate) in coordinates.iter().enumerate() {
+                    states.set(offset + index, coordinate)?;
+                }
+                // Initial history is seeded at the explicitly supplied
+                // physical coordinates, not accepted as a Newton iterate.
+                states.set(
+                    offset + coordinates.len(),
+                    if outcome == SourceStartOutcome::InitialHistory {
+                        1.
+                    } else {
+                        0.
+                    },
+                )?;
+            }
+            if outcome == SourceStartOutcome::Junction {
+                states.report_nonconvergence()?;
+            }
+            return Ok(());
+        }
         let Some(workspace) = &self.trial_workspace else {
             return Ok(());
         };
@@ -859,12 +983,20 @@ impl<K: Kernel> Device for PreparedDevice<K> {
     }
 
     fn validate_dc_inputs(&self, context: &crate::devices::ModelContext) -> SpiceResult<()> {
-        self.check_context(context.temperature, context.gmin)?;
+        self.check_context(
+            context.temperature,
+            context.nominal_temperature,
+            context.gmin,
+        )?;
         self.ensure_physical()
     }
 
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
-        self.check_context(context.temperature, context.gmin)?;
+        self.check_context(
+            context.temperature,
+            context.nominal_temperature,
+            context.gmin,
+        )?;
         if context.mode.is_ac() {
             return Err(SpiceError::circuit(
                 "prepared model AC requires small-signal assembly",
@@ -887,6 +1019,9 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         if self.source.is_some() {
             return self
                 .source_parameter(name)
+                .filter(|parameter| {
+                    !self.artifact.descriptor().parameters[parameter.slot].changes_topology
+                })
                 .map(|parameter| crate::devices::sweep::ParameterKey::Native(parameter.name));
         }
         self.artifact
@@ -925,7 +1060,11 @@ impl<K: Kernel> Device for PreparedDevice<K> {
                 }
                 .ambient_kelvin();
                 let effective = source.absolute_temperature_slot.map_or_else(
-                    || base + self.values[source.relative_temperature_slot],
+                    || {
+                        base + source
+                            .relative_temperature_slot
+                            .map_or(0., |slot| self.values[slot])
+                    },
                     |slot| self.values[slot],
                 );
                 return Ok(Some(effective - CELSIUS_TO_KELVIN));
@@ -960,6 +1099,7 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         value: Real,
         context: &crate::devices::ModelContext,
     ) -> SpiceResult<Box<dyn Device>> {
+        self.check_nominal_temperature(context.nominal_temperature)?;
         let (slot, value) = match key {
             crate::devices::sweep::ParameterKey::Native(name) => {
                 let parameter = self
@@ -1000,6 +1140,7 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         context: &crate::devices::ModelContext,
         previous: Option<&dyn Device>,
     ) -> SpiceResult<Box<dyn Device>> {
+        self.check_nominal_temperature(context.nominal_temperature)?;
         let mut candidate = self.recipe_rebound(
             &self.context_values(context),
             self.temperature.at(context.temperature),
@@ -1069,7 +1210,11 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         point: &Point<'_>,
         coordinates: &[Real],
     ) -> SpiceResult<()> {
-        self.check_context(context.temperature, context.gmin)?;
+        self.check_context(
+            context.temperature,
+            context.nominal_temperature,
+            context.gmin,
+        )?;
         self.stamp_point(context, point, coordinates)
     }
 
@@ -1080,6 +1225,7 @@ impl<K: Kernel> Device for PreparedDevice<K> {
     ) -> SpiceResult<()> {
         self.check_context(
             context.model_context.temperature,
+            context.model_context.nominal_temperature,
             context.model_context.gmin,
         )?;
         self.stamp_small_signal(context, point)
@@ -1092,6 +1238,7 @@ impl<K: Kernel> Device for PreparedDevice<K> {
     ) -> SpiceResult<DeviceNoise<'_>> {
         self.check_context(
             context.model_context.temperature,
+            context.model_context.nominal_temperature,
             context.model_context.gmin,
         )?;
         match self.artifact.descriptor().noise {
@@ -1145,6 +1292,7 @@ impl<K: Kernel> Device for PreparedDevice<K> {
     ) -> SpiceResult<()> {
         self.check_context(
             context.model_context.temperature,
+            context.model_context.nominal_temperature,
             context.model_context.gmin,
         )?;
         self.check_charge()?;
@@ -1171,7 +1319,11 @@ impl<K: Kernel> Device for PreparedDevice<K> {
     }
 
     fn assemble_nonlinear_charge(&self, context: &mut ChargeContext<'_>) -> SpiceResult<()> {
-        self.check_context(context.model.temperature, context.model.gmin)?;
+        self.check_context(
+            context.model.temperature,
+            context.model.nominal_temperature,
+            context.model.gmin,
+        )?;
         self.check_charge()?;
         let mut coordinates = self.voltage.borrow_mut();
         self.read_coordinates(&mut coordinates, |node| context.voltage(node));
@@ -1197,6 +1349,17 @@ impl<K: Kernel> Device for PreparedDevice<K> {
 
 impl<K: Kernel> crate::devices::DeviceConvergence for PreparedDevice<K> {
     fn convergence_test(&self, context: &ConvergenceContext<'_>) -> SpiceResult<bool> {
+        if context.phase == IterationPhase::Fix
+            && self
+                .source
+                .as_ref()
+                .and_then(|source| source.start)
+                .is_some_and(|start| start.off)
+        {
+            // Held-off devices do not veto leaving initialization. FLOAT
+            // must evaluate the actual circuit point.
+            return Ok(false);
+        }
         let Some(workspace) = &self.trial_workspace else {
             return Ok(false);
         };

@@ -908,3 +908,138 @@ fn aliased_series_resistances_have_no_sensitivity_response() {
         }
     }
 }
+
+/// Independent ngspice-47 witnesses crossing the `lambda`/`lambdahf` blend.
+/// Both channel equations, both voltage signs, the DC-only exponent correction,
+/// and independent gate/drain excitation are exercised.
+#[test]
+fn frequency_dependent_lambda_is_reloaded() {
+    let cases = [
+        (
+            "mesa",
+            2,
+            0.5,
+            false,
+            "",
+            [
+                (-2.019521668040206e-05, -6.830638538097089e-10),
+                (-2.019521688748231e-05, -2.160037565370963e-09),
+                (-2.019525643634736e-05, -6.830638538097090e-09),
+                (-3.205998725742427e-05, -2.160037565370963e-08),
+                (-3.251239780921653e-05, -6.830638538097091e-08),
+            ],
+        ),
+        (
+            "mesa-inverse",
+            2,
+            -0.5,
+            false,
+            "",
+            [
+                (-1.608590015680866e-04, -9.610965282836244e-09),
+                (-1.608589954983067e-04, -3.039254080656693e-08),
+                (-1.608578362718916e-04, -9.610965282836245e-08),
+                (1.869121784068795e-04, -3.039254080656693e-07),
+                (2.001728942722686e-04, -9.610965282836246e-07),
+            ],
+        ),
+        (
+            "mesa-inverse-gate",
+            2,
+            -0.5,
+            true,
+            "",
+            [
+                (-1.488341360912510e-03, 9.610965282836244e-09),
+                (-1.488341358229582e-03, 3.039254080656693e-08),
+                (-1.488340845835226e-03, 9.610965282836245e-08),
+                (-1.334621615346711e-03, 3.039254080656693e-07),
+                (-1.328760192703826e-03, 9.610965282836246e-07),
+            ],
+        ),
+        (
+            "mesa-level3",
+            3,
+            0.5,
+            false,
+            "",
+            [
+                (-1.461648312636689e-04, -8.202659714097062e-10),
+                (-1.461648329140718e-04, -2.593908756785229e-09),
+                (-1.461651481134262e-04, -8.202659714097063e-09),
+                (-2.407255227499467e-04, -2.593908756785229e-08),
+                (-2.443311765074676e-04, -8.202659714097064e-08),
+            ],
+        ),
+        (
+            "mesa-level3-gate",
+            3,
+            0.5,
+            true,
+            "",
+            [
+                (-1.696773118425916e-03, 8.202659714097062e-10),
+                (-1.696773122397231e-03, 2.593908756785229e-09),
+                (-1.696773880852102e-03, 8.202659714097063e-09),
+                (-1.924311709468819e-03, 2.593908756785229e-08),
+                (-1.932987887306350e-03, 8.202659714097064e-08),
+            ],
+        ),
+        (
+            "mesa-alpha",
+            2,
+            0.5,
+            false,
+            "alpha=0.2",
+            [
+                (-2.019384144492923e-05, -6.830638538097089e-10),
+                (-2.019384165201931e-05, -2.160037565370963e-09),
+                (-2.019388120276134e-05, -6.830638538097090e-09),
+                (-3.205917511970839e-05, -2.160037565370963e-08),
+                (-3.251160714274320e-05, -6.830638538097091e-08),
+            ],
+        ),
+        (
+            "mesa-alpha-gate",
+            2,
+            0.5,
+            true,
+            "alpha=0.2",
+            [
+                (-2.449903197293907e-04, 6.830638538097089e-10),
+                (-2.449903202325611e-04, 2.160037565370963e-09),
+                (-2.449904163296848e-04, 6.830638538097090e-09),
+                (-2.738197266961984e-04, 2.160037565370963e-08),
+                (-2.749190086274442e-04, 6.830638538097091e-08),
+            ],
+        ),
+    ];
+    for (name, level, vds, gate, extra, expected) in cases {
+        let (drain_ac, gate_ac) = if gate { (0, 1) } else { (1, 0) };
+        let netlist = deck(&format!(
+            "vds 1 0 dc {vds} ac {drain_ac}\nvids 1 2 dc 0\nvgs 3 0 dc -1.2 ac {gate_ac}\n\
+             z1 2 3 0 zm l=1u w=20u\n\
+             .model zm nmf level={level} lambda=0.02 lambdahf=0.4 flo=1e6 delfo=1e5 {extra}\n\
+             .options reltol=1e-9 vntol=1e-12 abstol=1e-15\n.ac dec 2 100k 10meg"
+        ))
+        .unwrap();
+        let config = RunConfig::from_netlist(&netlist).unwrap();
+        let mut c = config.circuit(&netlist).unwrap();
+        let plan = config.plan_for(&netlist.analyses[0]).unwrap();
+        let plot = plan.run(&mut c, &config.context()).unwrap();
+        assert_eq!(plot.point_count(), expected.len());
+        for (row, (re, im)) in expected.into_iter().enumerate() {
+            let actual = plot.value("i(vds)", row).unwrap();
+            assert!(
+                (actual.re - re).abs() <= 1e-6 * re.abs() + 1e-12,
+                "{name} row {row}: real {} != {re}",
+                actual.re
+            );
+            assert!(
+                (actual.im - im).abs() <= 1e-6 * im.abs() + 1e-15,
+                "{name} row {row}: imag {} != {im}",
+                actual.im
+            );
+        }
+    }
+}

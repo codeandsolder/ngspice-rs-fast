@@ -345,3 +345,57 @@ Independent reference tests revealed an existing soft-recovery diode failure
 (#310), reproduced bit-for-bit on the unmodified base and the candidate. The
 reference test and tolerance are unmodified; seven other companion reference
 comparisons and all other selected integration tests pass.
+
+## Bound small-signal spectral assembly (#294)
+
+AC, noise, S-parameter and distortion analyses bind the static and dynamic
+operator contributions to sparse element handles once. Each numeric load retains
+the original contribution order (including multiply-before-add dynamic groups),
+reuses the complex coefficient arena and preserves the circuit's pivot policy.
+New out-of-pattern stamps extend the analysis-local pattern; an unchanged
+structure does not rebuild symbolic metadata. The AC RHS and solve storage are
+reused. In mixed frequency-dependent systems, contiguous invariant device
+blocks are retained in load order and only the dependent device laws are
+reevaluated. A genuine `hertz` rebias still performs the full nonlinear solve
+and small-signal load, retaining the real/dynamic operator and source arenas.
+Pole-zero assembly shares device load dispatch but retains its separate pencil
+semantics and statement provenance.
+
+Reproduce the matched whole-analysis benchmark:
+
+```sh
+cargo +nightly test --release --locked --test spectral_sweep_bench \
+  spectral_sweeps -- --exact --ignored --nocapture --test-threads=1
+```
+
+The identical benchmark on base `b0ac2cbfe90c0c3eed17c4357ebc7286720fa463`
+and the workspace implementation (`0cb0df9e9b667f96aaef657e4e5892d087efa9fb`)
+gave matching binary64 output digests on all twenty interleaved release runs
+(ten per version, same compiler and cache, pinned to the same core of a
+Ryzen 7 4700U). The benchmark hashes every emitted complex sample.
+
+| Workload | Repeats | Rows per run | Digest (both versions) |
+| --- | ---: | ---: | --- |
+| 12×12 RC mesh | 3 | 401 | `4a32f0fea5ff5a79` |
+| Frequency-dependent line with 96-section RC ladder | 3 | 401 | `c31bc94fbcb0b277` |
+| Behavioral `hertz` rebias | 5 | 201 | `8cacabca8f2eb197` |
+| Eight-port RC network | 3 | 121 | `0a01b01b51a2e0c9` |
+| Small repeated RC candidate | 20 | 201 | `46eda9b513baab6a` |
+
+Across the complete five-case test process, `perf stat` recorded median
+1,704,035,118 versus 1,467,600,507 retired user instructions (13.9% fewer),
+490,121,020 versus 403,170,136 cycles and 179.99 versus 142.79 ms task-clock
+(20.7% less CPU time). DHAT recorded 199,789 versus 155,351 cumulative blocks
+(22.2% fewer), 95,059,885 versus 27,308,758 cumulative bytes (71.3% fewer), and
+1,700,992 versus 1,700,993 peak live bytes. These measurements include parsing,
+elaboration, operating-point solves, sparse factors and output processing.
+Other concurrent workloads make individual wall-clock observations noisy;
+the instruction and allocation counts are the reproducible work witnesses.
+
+Dedicated tests compare exact grouped arithmetic, signed zero, pattern
+extension and numeric refresh to independent one-shot assembly. A mixed
+line/diode/inductor circuit verifies both exact operator/solution equality and
+that only the frequency-dependent line reloads on later frequencies. HFET1
+and MESA frequency-dependent device laws are independently exercised across
+their conductance transitions; a frequency-dependent model must not be
+classified as an invariant stamp block.
