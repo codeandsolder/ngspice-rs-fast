@@ -51,8 +51,8 @@ examples, not a CLI simulation command.
 | --- | --- | --- |
 | `primitives` | `Real`, `Complex`, SPICE numeric literals with scale factors, node table and ground aliasing, error type, analysis taxonomy | `src/include/ngspice/`, parts of `src/spicelib/parser/inpeval.c`, `src/frontend/inpcom.c` |
 | `netlist` | Deck loading (title line, `+` continuations, comments), tokenizer, card classification, AST, incremental parser | `src/frontend/inp.c`, `src/frontend/inpcom.c`, `src/spicelib/parser/inp*.c`; future `.param` work: `src/frontend/numparam/` |
-| `maths` | Dense/sparse/complex storage, petgraph row-coupling topology, SPARSE 1.3 LU port (`sparse13`), trap/Gear coefficient/history/truncation APIs | `src/maths/dense/`, `src/maths/sparse/`, `src/maths/KLU/`, `src/maths/ni/` |
-| `devices` | `Device` trait, scalar R/C/L/V/I factories/stamps, branch and state-slot binding, trial-versus-accepted state (`StateHistory`/`TrialState`, `&self` stamping, atomic `Circuit::accept_point`; device delay histories and breakpoints in `devices::delay`, changed only by `Circuit::accept_transient_point`), immutable linear operators, `Circuit`, petgraph incidence topology, top-level model resolver, bounded passive geometry/temperature recipes and diode input schemas; nonlinear arithmetic pending | `src/spicelib/devices/` |
+| `maths` | Dense/sparse/complex storage, indexed row-coupling topology, SPARSE 1.3 LU port (`sparse13`), trap/Gear coefficient/history/truncation APIs | `src/maths/dense/`, `src/maths/sparse/`, `src/maths/KLU/`, `src/maths/ni/` |
+| `devices` | `Device` trait, scalar R/C/L/V/I factories/stamps, branch and state-slot binding, trial-versus-accepted state (`StateHistory`/`TrialState`, `&self` stamping, atomic `Circuit::accept_point`; device delay histories and breakpoints in `devices::delay`, changed only by `Circuit::accept_transient_point`), immutable linear operators, `Circuit`, borrowed incidence topology, top-level model resolver, bounded passive geometry/temperature recipes and diode input schemas; nonlinear arithmetic pending | `src/spicelib/devices/` |
 | `analysis` | Linear `.op`, single-source `.dc`, complex `.ac`, adaptive trap/Gear-2 companion `.tran` (the only transient backend), plots and ASCII rawfiles | `src/spicelib/analysis/`, `src/frontend/rawfile.c` |
 | `cli` | CLI argument parsing, dispatch and reporting; the `spice-rs` binary is `src/bin/spice-rs.rs` | `src/frontend/main.c`, `src/ngspice.c` |
 | `xtask` (separate package) | Automation: C golden capture/drift checks, Rust-engine numerical verify, CI | — |
@@ -103,47 +103,35 @@ The #29 higher-index DAE prototype (`maths::diffsol::higher_index`) was
 removed with diffsol in M10 wave 0.5; [HIGHER_INDEX_DAE_ADR.md](HIGHER_INDEX_DAE_ADR.md)
 is a historical record and the code is recoverable from git history.
 
-## Graph representations: prefer petgraph
+## Indexed topology and declaration dependencies
 
-Use petgraph 0.8.3 for graph storage and algorithms rather than maintaining
-custom adjacency lists, DFS/BFS, union-find, SCC or topological-sort code. It is
-already in the locked dependency graph; `maths` and `devices` now
-use it directly in production APIs, not just dependency smoke tests.
+Use domain-specific indexed representations rather than a generic graph facade.
 
-- `Circuit::topology()` returns a petgraph `UnGraph` incidence snapshot. Each
-  circuit node (including ground and unused nodes) and each device is a vertex;
-  edges carry zero-based terminal ordinals. Parallel edges preserve repeated
-  terminals and multiport devices without replacing them with terminal cliques.
-  Device vertices retain insertion ordinals, preserving deck/branch-current
-  order. `finalize()` validates this projection before rebuilding unknowns.
-- `SparseMatrix::coupling_graph()` returns an `UnGraphMap` whose vertices are
-  **matrix rows** and edges are assembled nonzero off-diagonal positions in
-  either direction. Duplicate stamps are folded before extracting edges, so
-  exact cancellation does not invent a coupling. Empty/diagonal-only rows stay
-  present. Extraction leaves numeric storage untouched; rectangular matrices
-  are rejected because rows/columns must describe the same unknown set.
-- Use petgraph algorithms such as `connected_components`, `has_path_connecting`
-  and its traversal types on these graphs. In M1c/M1d, use directed petgraph
-  graphs for dependencies rather than a custom graph implementation. M1c now
-  checks canonical file/section include cycles with `has_path_connecting` on a
-  `DiGraph`; subcircuit elaboration and parameter evaluation graphs remain pending.
+- `Circuit::incidence()` borrows validated node counts and ordered device
+  terminal bindings, including repeated ports, unused nodes and zero-port
+  devices. Finalized circuits already validate topology; edits invalidate
+  those bindings. Optional structural component labels are computed directly
+  from terminal incidences and have separate node and device namespaces.
+- `SparseMatrix::coupled_components()` labels all matrix rows. Either nonzero
+  off-diagonal coordinate joins two rows after duplicate stamps are summed.
+  Exact cancellation cannot invent a coupling, and opposite directions are
+  not combined. Bound coordinates and overflow are traversed directly without
+  allocating a separate graph or materializing bound triplets.
+- Parameter and function dependencies use shared forward/reverse CSR with
+  deterministic prerequisite levels and iterative SCC diagnostics; subcircuit
+  reachability, recursion checking and declaration hoisting share one index.
+  Canonical source/section edges use incremental reachability with reused
+  scratch.
+- Voltage constraints retain a rooted known-relation forest and ordered
+  positive/negative incident links, sharing dense disjoint sets with mutual
+  inductor grouping and structural partitioning. Numeric relation paths
+  retain the exact floating-point addition/subtraction order.
 
-These graphs have different semantics. `NodeId::GROUND` is a **circuit** node;
-MNA eliminates ground, so matrix row 0 is an ordinary unknown. Petgraph indices
-are snapshot-local handles, not domain IDs or matrix numbering. A structural
-path through a capacitor or multiport device does not prove a conductive DC
-path. Disconnected matrix blocks may all be nonsingular, and connected matrices
-may be singular. Do not reject circuits/blocks based on generic connectivity;
-analysis-specific topology rules remain bounded; production LU reports
-SPARSE's singular statuses as C does (see above). Graph construction does not validate
-finite matrix values.
-
-Snapshots rebuild on demand so mutations through `devices_mut()`, late nodes,
-new stamps or matrix clearing cannot leave a stale internal adjacency cache.
-Node-name interning, model-name sets, device-name lookup, ordered parameter
-vectors and numeric matrix entries are **not graph algorithms**: keep their
-purpose-built tables/order instead of forcing them into petgraph. `primitives`
-remains dependency-free and SPICE node IDs/ground aliasing remain unchanged.
+These domains have different semantics. MNA eliminates ground, so matrix row
+0 is an ordinary unknown. Structural connectivity proves neither DC ground
+paths nor nonsingularity; the numerical solver remains authoritative. No
+per-iteration graph reconstruction is used. Node-name interning, model-name
+sets and ordered numeric parameters retain their own representations.
 
 ## Winnow semantic parsing (`new-parsing`)
 
@@ -174,7 +162,7 @@ offline builds require the registry dependencies to have been cached first.
   indexing, including ancestors but excluding siblings/children/control scripts.
 - `parser.rs::prepare_cards` and `parser/resolution.rs`: cache positioned cards
   and replay failures in order; resolved sources use bounded readers and a
-  petgraph dependency graph. See [FRONTEND_STRUCTURE.md](FRONTEND_STRUCTURE.md).
+  compact dependency index. See [FRONTEND_STRUCTURE.md](FRONTEND_STRUCTURE.md).
 - `cut_err` commits after a recognised card, device or parameter prefix. A required
   missing value, numeric overflow or an unported expression must never be
   mistaken for a missing optional/repeated element.

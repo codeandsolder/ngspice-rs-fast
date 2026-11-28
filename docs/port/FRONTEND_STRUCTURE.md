@@ -94,13 +94,12 @@ remain explicit errors.
 
 ## Bounded dependencies and deliberate limits
 
-A directed **petgraph 0.8.3** dependency graph uses canonical `(file, section)`
-identities; incremental `has_path_connecting` checks reject reachable cycles,
+Canonical `(file, section)` identities index outgoing include dependencies.
+Incremental reachability checks with reusable traversal scratch reject cycles,
 including self-includes, symlink aliases and recursive library selections.
-Distinct sections of the same file are separate identities. This adds a direct
-use of the existing workspace MIT/Apache-2.0 dependency, not a new package or
-version; the project now uses the pinned nightly in `rust-toolchain.toml`. Subcircuit-reference and parameter graphs are future
-elaboration/evaluation work, not implemented by name indexing.
+Repeated edges need no new reachability query; distinct sections of the same
+file are separate identities. Declaration dependencies for parameter,
+function and subcircuit evaluation use compact immutable adjacency.
 
 Default limits per parse:
 

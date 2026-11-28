@@ -17,6 +17,7 @@
 //! that define it are named in each doc comment.
 
 pub mod ascii;
+pub(crate) mod disjoint;
 pub mod error;
 mod exact;
 pub(crate) use exact::{positive_axis_span, rounded_product_ratio};

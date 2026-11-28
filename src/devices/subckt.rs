@@ -51,12 +51,10 @@ use crate::netlist::ast::{
     VectorRequest,
 };
 use crate::netlist::bexpr::BExprKind;
+use crate::netlist::dependencies::SubcircuitDependencies;
 use crate::netlist::eval::{EvalBudget, FunctionScope, ParamBinding, ParamScope};
 use crate::netlist::expr::{Expr, ExprKind, ParameterExpression, SourceSpan};
 use crate::primitives::{NodeTable, Real, SourceLoc, SpiceError, SpiceResult};
-use petgraph::Direction;
-use petgraph::algo::tarjan_scc;
-use petgraph::graph::{DiGraph, NodeIndex};
 
 /// The C reference for expansion used in diagnostics.
 pub const C_REFERENCE: &str =
@@ -213,9 +211,15 @@ fn expand_with_prepared_output(
     let waveforms = PreparedIndex::new(netlist, declarations.waveforms)?;
     let resistors = super::pwl_resistor::Index::new(netlist, declarations.pwl_resistors)?;
     let sequence = expansion_plan(ScopeView::from(netlist), output, measurements)?;
-    let definitions = definitions(netlist);
-    check_acyclic(&definitions, &netlist.devices)?;
-    let active = netlist.active_subcircuit_indices();
+    let dependencies = SubcircuitDependencies::new(netlist);
+    check_acyclic(netlist, &dependencies)?;
+    let active = dependencies.active();
+    let global_nodes = netlist
+        .global_node_names_for(active)
+        .into_iter()
+        .map(str::to_ascii_lowercase)
+        .chain(["0".to_owned()])
+        .collect();
     let mut hoisted_fourier = Vec::new();
     let root_view = ScopeView::from(netlist);
     for card in &netlist.cards {
@@ -227,7 +231,7 @@ fn expand_with_prepared_output(
                 hoisted_fourier.extend(side_card(fourier, index, &card.source.location)?.cloned());
             }
             (ScopedCardKind::Subcircuit(index), ScopeEntry::Subcircuit(definition))
-                if active.contains(&index) =>
+                if active[index] =>
             {
                 hoisted_fourier.extend(definition.fourier.iter().cloned());
             }
@@ -242,7 +246,7 @@ fn expand_with_prepared_output(
     let mut expander = Expander {
         binder,
         netlist,
-        definitions,
+        definitions: dependencies.into_definitions(),
         limits,
         budget,
         devices: Vec::new(),
@@ -257,12 +261,7 @@ fn expand_with_prepared_output(
             fourier: hoisted_fourier,
             ..Frontend::default()
         },
-        global_nodes: netlist
-            .global_node_names()
-            .into_iter()
-            .map(str::to_ascii_lowercase)
-            .chain(["0".to_owned()])
-            .collect(),
+        global_nodes,
         emitted_locals: BTreeSet::new(),
         binned_bases: BTreeSet::new(),
         root_functions: root.functions().cloned(),
@@ -540,7 +539,7 @@ type DescendantIndex<'a> = BTreeMap<&'a str, Option<&'a DeviceInstance>>;
 struct Expander<'a> {
     binder: Option<crate::netlist::prepared_initialization::Binder<'a>>,
     netlist: &'a Netlist,
-    definitions: BTreeMap<String, &'a Subcircuit>,
+    definitions: BTreeMap<String, usize>,
     limits: SubcircuitLimits,
     budget: EvalBudget,
     devices: Vec<DeviceInstance>,
@@ -567,89 +566,17 @@ struct Expander<'a> {
 
 /// Definition lookup: first declaration wins, like `ModelResolver` and C's
 /// `INPmakeMod`-style duplicate policy. Names are case-insensitive.
-fn definitions(netlist: &Netlist) -> BTreeMap<String, &Subcircuit> {
-    let mut map: BTreeMap<String, &Subcircuit> = BTreeMap::new();
-    for definition in &netlist.subcircuits {
-        map.entry(definition.name.to_ascii_lowercase())
-            .or_insert(definition);
-    }
-    map
-}
-
-/// Reject recursion an instance can actually reach.
-///
-/// The definition graph is directed: an edge `a -> b` means `a`'s body
-/// instantiates `b`. A strongly connected component of more than one node, or a
-/// self-edge, is a cycle. Unknown targets are not reported here: expansion sees
-/// the invoking card and reports the instance location. Only definitions
-/// reachable from a top-level `X` are checked, so a cyclic definition that
-/// nothing instantiates is dead text exactly like any other unused definition.
-fn check_acyclic(
-    definitions: &BTreeMap<String, &Subcircuit>,
-    devices: &[DeviceInstance],
-) -> SpiceResult<()> {
-    let mut graph: DiGraph<String, ()> = DiGraph::new();
-    let mut index: BTreeMap<String, NodeIndex> = BTreeMap::new();
-    for name in definitions.keys() {
-        index.insert(name.clone(), graph.add_node(name.clone()));
-    }
-    for (name, body) in definitions {
-        for device in &body.devices {
-            if device.designator != 'x' {
-                continue;
-            }
-            let Some(target) = device.model.as_ref().map(|name| name.to_ascii_lowercase()) else {
-                continue;
-            };
-            if let Some(to) = index.get(&target)
-                && !graph.contains_edge(index[name], *to)
-            {
-                graph.add_edge(index[name], *to, ());
-            }
-        }
-    }
-    let mut cyclic: Vec<Vec<NodeIndex>> = {
-        // Breadth-first from every top-level `X` target; a strongly connected
-        // component is either wholly reachable or wholly unreachable.
-        let mut reachable: BTreeSet<NodeIndex> = BTreeSet::new();
-        let mut queue: std::collections::VecDeque<NodeIndex> = devices
-            .iter()
-            .filter(|device| device.designator == 'x')
-            .filter_map(|device| device.model.as_ref())
-            .filter_map(|name| index.get(&name.to_ascii_lowercase()).copied())
-            .collect();
-        while let Some(node) = queue.pop_front() {
-            if !reachable.insert(node) {
-                continue;
-            }
-            queue.extend(graph.neighbors_directed(node, Direction::Outgoing));
-        }
-        tarjan_scc(&graph)
-            .into_iter()
-            .filter(|component| component.iter().any(|node| reachable.contains(node)))
-            .filter(|component| {
-                component.len() > 1 || graph.find_edge(component[0], component[0]).is_some()
-            })
-            .collect()
-    };
-    if cyclic.is_empty() {
+/// Reject recursion only in definitions reachable from a root instance.
+fn check_acyclic(netlist: &Netlist, dependencies: &SubcircuitDependencies) -> SpiceResult<()> {
+    let Some(path) = dependencies.cycle() else {
         return Ok(());
-    }
-    cyclic.sort_by_key(|component| component.iter().map(|&node| graph[node].clone()).min());
-    let component = &cyclic[0];
-    let start = component
-        .iter()
-        .copied()
-        .min_by_key(|&node| graph[node].clone())
-        .ok_or_else(|| SpiceError::circuit("empty cyclic subcircuit component"))?;
-    let path = shortest_cycle(&graph, component, start);
+    };
     let chain: Vec<String> = path
         .iter()
-        .map(|&node| format!("'{}'", graph[node]))
+        .map(|&index| format!("'{}'", netlist.subcircuits[index].name.to_ascii_lowercase()))
         .collect();
-    let body = definitions[&graph[start]];
     Err(SpiceError::parse(
-        body.location.clone(),
+        netlist.subcircuits[path[0]].location.clone(),
         format!(
             "circular subcircuit definition: {}; expansion would not terminate",
             chain.join(" -> ")
@@ -721,41 +648,6 @@ fn check_flattened_model_names(
     Ok(())
 }
 
-/// Shortest cycle through `start` inside `component`, as `start .. start`.
-fn shortest_cycle(
-    graph: &DiGraph<String, ()>,
-    component: &[NodeIndex],
-    start: NodeIndex,
-) -> Vec<NodeIndex> {
-    let mut parent: BTreeMap<NodeIndex, NodeIndex> = BTreeMap::new();
-    let mut queue = std::collections::VecDeque::from([start]);
-    while let Some(node) = queue.pop_front() {
-        let mut next: Vec<NodeIndex> = graph
-            .neighbors_directed(node, Direction::Outgoing)
-            .filter(|target| component.contains(target))
-            .collect();
-        next.sort_by_key(|&node| graph[node].clone());
-        for target in next {
-            if target == start {
-                let mut chain = vec![node];
-                let mut at = node;
-                while at != start {
-                    at = parent[&at];
-                    chain.push(at);
-                }
-                chain.reverse();
-                chain.push(start);
-                return chain;
-            }
-            if let std::collections::btree_map::Entry::Vacant(slot) = parent.entry(target) {
-                slot.insert(node);
-                queue.push_back(target);
-            }
-        }
-    }
-    vec![start, start]
-}
-
 impl<'a> Expander<'a> {
     /// Index a lexical device scope lazily. Ambiguous source instance names
     /// cannot resolve an explicit path, even if they would flatten to a valid
@@ -764,7 +656,7 @@ impl<'a> Expander<'a> {
         let (key, devices) = if definition.is_empty() {
             ("", self.netlist.devices.as_slice())
         } else {
-            let body = self.definitions.get(definition).copied()?;
+            let body = &self.netlist.subcircuits[*self.definitions.get(definition)?];
             (body.name.as_str(), body.devices.as_slice())
         };
         let mut indices = self.descendant_indices.borrow_mut();
@@ -1037,7 +929,11 @@ impl<'a> Expander<'a> {
                     .as_deref()
                     .unwrap_or_default()
                     .to_ascii_lowercase();
-                let Some(definition) = self.definitions.get(&target).copied() else {
+                let Some(definition) = self
+                    .definitions
+                    .get(&target)
+                    .map(|&index| &self.netlist.subcircuits[index])
+                else {
                     return Err(SpiceError::parse(
                         instance.location.clone(),
                         format!(

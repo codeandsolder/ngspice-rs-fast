@@ -599,7 +599,7 @@ fn unavailable_factories_and_failures_leave_existing_circuit_state_unchanged() {
         .iter()
         .map(|device| device.name().to_owned())
         .collect();
-    let topology = circuit.topology().unwrap();
+    let topology = circuit.incidence().unwrap().components().unwrap();
     for body in [
         "d1 new 0 missing",
         "d1 new 0 mdl\n.model mdl r",
@@ -646,10 +646,7 @@ fn unavailable_factories_and_failures_leave_existing_circuit_state_unchanged() {
                 .collect::<Vec<_>>(),
             names
         );
-        assert_eq!(
-            circuit.topology().unwrap().node_count(),
-            topology.node_count()
-        );
+        assert_eq!(circuit.incidence().unwrap().components().unwrap(), topology);
     }
     for d in ['d', 'q', 'm'] {
         let registry = Registry::with_builtins();

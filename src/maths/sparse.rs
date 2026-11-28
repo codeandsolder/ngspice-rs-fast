@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 static NEXT_DYNAMIC_OWNER: AtomicU64 = AtomicU64::new(1);
 
+use crate::primitives::disjoint::DenseSets;
 use crate::primitives::{Complex, Real, SpiceError, SpiceResult};
-use petgraph::graphmap::UnGraphMap;
 
 use crate::maths::dense::Vector;
 use crate::maths::linear::SparseLu;
@@ -1376,53 +1376,52 @@ impl SparseMatrix {
         })
     }
 
-    /// Builds a petgraph graph of the assembled matrix's structural couplings.
+    /// Label structural components of the assembled matrix. Each row,
+    /// including an unstamped or diagonal-only row, receives a contiguous
+    /// component label ordered by the first row in that component.
     ///
-    /// Vertices are matrix row indices, including diagonal-only/empty rows.
-    /// An undirected edge exists when either off-diagonal entry is nonzero
-    /// after summing duplicate stamps (as in `cktload.c` assembly). Exact zero
-    /// cancellations disappear; asymmetric entries are not summed together.
-    /// The input matrix is left unchanged. Use petgraph algorithms for block
-    /// decomposition instead of maintaining a separate adjacency structure.
+    /// Either nonzero off-diagonal entry joins two rows after duplicate
+    /// contributions at that coordinate have been summed. Opposite directions
+    /// are independent; exact cancellations do not join rows. Bound
+    /// coordinates are traversed directly without materializing triplets;
+    /// only an unfolded overflow or unbound stamp list needs folding.
     ///
-    /// MNA eliminates ground, so row 0 is an ordinary unknown, **not** ground.
-    /// This graph has no physical ground-path information. Disconnected blocks
-    /// can all be nonsingular; even a connected matrix can be singular. No
-    /// solvability or finite-value checks are performed by this structural API.
+    /// MNA row zero is an ordinary unknown, not ground. This structural
+    /// partition does not prove a conductive DC path or solvability.
     ///
     /// # Errors
-    ///
-    /// [`SpiceError::Numerical`] if the matrix is not square: rows and columns
-    /// must refer to the same unknown set for this coupling interpretation.
-    pub fn coupling_graph(&self) -> SpiceResult<UnGraphMap<usize, ()>> {
+    /// A nonsquare matrix has no shared row/column namespace, or the dense
+    /// component workspace cannot be allocated.
+    pub fn coupled_components(&self) -> SpiceResult<Vec<usize>> {
         if self.rows != self.cols {
             return Err(SpiceError::Numerical {
-                context: "matrix coupling graph".to_owned(),
+                context: "matrix coupling components".to_owned(),
                 message: format!("expected a square matrix, got {}x{}", self.rows, self.cols),
             });
         }
-        let mut graph = UnGraphMap::new();
-        for row in 0..self.rows {
-            graph.add_node(row);
-        }
-        if let Some((pattern, values)) = self.bound_values() {
-            for (id, (row, col)) in pattern.sorted() {
-                if row != col && values[id.index()] != 0.0 {
-                    graph.add_edge(row, col, ());
+        let mut sets = DenseSets::new(self.rows)?;
+        if let Some(bound) = &self.bound {
+            for (id, (row, col)) in bound.pattern.sorted() {
+                if row != col && bound.values[id.index()] != 0.0 {
+                    sets.union(row, col);
                 }
             }
-            return Ok(graph);
         }
-        let mut assembled = Cow::Borrowed(self);
-        if !self.is_folded() {
-            assembled.to_mut().fold_duplicates();
-        }
-        for triplet in assembled.triplets() {
+        // Overflow positions are outside the bound pattern, so they can be
+        // folded independently using exactly the assembly arithmetic.
+        let entries = if self.folded {
+            Cow::Borrowed(self.triplets.as_slice())
+        } else {
+            let mut entries = self.triplets.clone();
+            fold_triplets(&mut entries);
+            Cow::Owned(entries)
+        };
+        for triplet in entries.iter() {
             if triplet.row != triplet.col && triplet.value != 0.0 {
-                graph.add_edge(triplet.row, triplet.col, ());
+                sets.union(triplet.row, triplet.col);
             }
         }
-        Ok(graph)
+        sets.into_partition()
     }
 
     /// Multiplies by a dense vector, for testing the assembled system.
@@ -1942,10 +1941,7 @@ mod tests {
             assert_eq!(matrix.get(1, 0), 0.);
             assert_eq!(matrix.get(1, 2), 0.);
             assert_eq!(matrix.get(2, 0), 7.);
-            let graph = matrix.coupling_graph().unwrap();
-            assert_eq!(graph.node_count(), 3);
-            assert_eq!(graph.edge_count(), 1);
-            assert!(graph.contains_edge(2, 0));
+            assert_eq!(matrix.coupled_components().unwrap(), [0, 1, 0]);
         }
         assert!(bound.bound.as_ref().unwrap().view.get().is_none());
     }
