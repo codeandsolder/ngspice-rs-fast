@@ -663,7 +663,7 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
         let effective = if drain == 0. {
             0.
         } else {
-            super::smooth_drain(saturation, drain, DELTA_4)?.effective
+            super::smooth_drain(saturation, drain, DELTA_4)?.effective()?
         };
         let weighted = bulk * effective;
         let width = 12. * ((-0.5_f64).mul_add(weighted, overdrive) + 1e-20);

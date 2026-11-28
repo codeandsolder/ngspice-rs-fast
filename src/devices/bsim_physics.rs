@@ -376,8 +376,17 @@ pub(super) fn smooth_positive<S: Constitutive>(
     Ok((value, slope))
 }
 
-/// Smaller root of y² - (sat + drain + delta)y + sat*drain = 0.
-/// Retain the complementary drain gap and both independent partials.
+/// A prepared quadratic drain root. Evaluate only the value, gaps and
+/// partials consumed by the caller; all evaluations use the same root.
+pub(super) struct DrainRoot<S> {
+    saturation: S,
+    drain: S,
+    difference: S,
+    root: S,
+    delta: Real,
+}
+
+/// Complete drain solution for reference stamps requiring both partials.
 pub(super) struct DrainSmoothing<S> {
     pub(super) effective: S,
     pub(super) drain_excess: S,
@@ -391,45 +400,93 @@ pub(super) fn smooth_drain<S: Constitutive>(
     saturation: S,
     drain: S,
     delta: Real,
-) -> SpiceResult<DrainSmoothing<S>> {
-    let x = saturation
+) -> SpiceResult<DrainRoot<S>> {
+    let difference = saturation
         .clone()
         .add(&drain.clone().scale(-1.))
         .offset(-delta);
-    let root = x
+    let root = difference
         .clone()
-        .mul_add(&x, &saturation.clone().scale(4. * delta))
+        .mul_add(&difference, &saturation.clone().scale(4. * delta))
         .sqrt()?;
-    let denominator = saturation.clone().add(&drain).offset(delta).add(&root);
-    // Use the conjugate where its denominator is nonzero. Outside that
-    // numerical region the direct quadratic root is still the same law.
-    let effective = if denominator.primal() > 0. && delta >= 0. {
-        saturation
-            .clone()
-            .divide(&denominator)?
-            .scale(2.)
-            .multiply(&drain)
-    } else {
-        saturation
-            .clone()
-            .add(&x.clone().midpoint(&root).scale(-1.))
-    };
-    let drain_excess = positive_half_sum(
-        drain
-            .clone()
-            .add(&saturation.clone().scale(-1.))
-            .offset(-delta),
-        root.clone(),
-        drain.scale(delta),
-    )?;
-    let saturation_excess = positive_half_sum(x, root.clone(), saturation.scale(delta))?;
-    Ok(DrainSmoothing {
-        effective,
-        saturation_partial: drain_excess.clone().divide(&root)?,
-        drain_partial: saturation_excess.clone().divide(&root)?,
-        drain_excess,
-        saturation_excess,
+    Ok(DrainRoot {
+        saturation,
+        drain,
+        difference,
+        root,
+        delta,
     })
+}
+
+impl<S: Constitutive> DrainRoot<S> {
+    /// Smaller root of y² - (sat + drain + delta)y + sat*drain = 0.
+    #[inline]
+    pub(super) fn effective(&self) -> SpiceResult<S> {
+        let denominator = self
+            .saturation
+            .clone()
+            .add(&self.drain)
+            .offset(self.delta)
+            .add(&self.root);
+        // Use the conjugate where its denominator is nonzero. Outside that
+        // numerical region the direct quadratic root is still the same law.
+        if denominator.primal() > 0. && self.delta >= 0. {
+            Ok(self
+                .saturation
+                .clone()
+                .divide(&denominator)?
+                .scale(2.)
+                .multiply(&self.drain))
+        } else {
+            Ok(self
+                .saturation
+                .clone()
+                .add(&self.difference.clone().midpoint(&self.root).scale(-1.)))
+        }
+    }
+
+    /// The small drain gap is evaluated directly, without subtracting the root.
+    #[inline]
+    pub(super) fn drain_excess(&self) -> SpiceResult<S> {
+        positive_half_sum(
+            self.drain
+                .clone()
+                .add(&self.saturation.clone().scale(-1.))
+                .offset(-self.delta),
+            self.root.clone(),
+            self.drain.clone().scale(self.delta),
+        )
+    }
+
+    #[inline]
+    fn saturation_excess(&self) -> SpiceResult<S> {
+        positive_half_sum(
+            self.difference.clone(),
+            self.root.clone(),
+            self.saturation.clone().scale(self.delta),
+        )
+    }
+
+    /// Partial in the drain coordinate, including its tiny-bias limit.
+    #[inline]
+    pub(super) fn drain_partial(&self) -> SpiceResult<S> {
+        self.saturation_excess()?.divide(&self.root)
+    }
+
+    /// Evaluate both gaps and independent local partials when required.
+    #[inline]
+    pub(super) fn evaluate(&self) -> SpiceResult<DrainSmoothing<S>> {
+        let effective = self.effective()?;
+        let drain_excess = self.drain_excess()?;
+        let saturation_excess = self.saturation_excess()?;
+        Ok(DrainSmoothing {
+            effective,
+            saturation_partial: drain_excess.clone().divide(&self.root)?,
+            drain_partial: saturation_excess.clone().divide(&self.root)?,
+            drain_excess,
+            saturation_excess,
+        })
+    }
 }
 
 /// Smooth lower body-bias limit and its exact differential. The conjugate
@@ -493,7 +550,7 @@ pub(super) fn bsim4_body_limit<S: Constitutive>(
     let (_, slope) = smooth_positive(argument, 0.001 * upper_limit)?;
     // The conjugate smaller root retains the value at near-zero body bias.
     let upper = smooth_drain(bias.constant(upper_limit), lower.clone(), 0.001)?;
-    let value = lower.compose_derivative(upper.effective.primal(), &slope);
+    let value = lower.compose_derivative(upper.effective()?.primal(), &slope);
     Ok((value, slope.multiply(&lower_partial)))
 }
 
@@ -2629,7 +2686,7 @@ mod tests {
         ] {
             let sat = Pair::variable(0, Jet::affine(ORDER, saturation, ds))?;
             let vds = Pair::variable(1, Jet::affine(ORDER, drain, dd))?;
-            let law = smooth_drain(sat, vds, delta)?;
+            let law = smooth_drain(sat, vds, delta)?.evaluate()?;
             for (index, partial) in [&law.saturation_partial, &law.drain_partial]
                 .into_iter()
                 .enumerate()
@@ -2654,7 +2711,8 @@ mod tests {
             }
             for time in [0.01, 0.02] {
                 let reference =
-                    smooth_drain(ds.mul_add(time, saturation), dd.mul_add(time, drain), delta)?;
+                    smooth_drain(ds.mul_add(time, saturation), dd.mul_add(time, drain), delta)?
+                        .evaluate()?;
                 close(
                     value_at(&law.effective.value, time),
                     reference.effective,

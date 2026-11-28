@@ -591,8 +591,8 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     .into_local([&drive, &bulk, &field, &resistance_product, &shape]);
     here.vdsat = saturation.primal();
     let smoothing = smooth_drain(saturation.clone(), drain.clone(), p.delta)?;
-    let effective = smoothing.effective;
-    let excess = smoothing.drain_excess;
+    let effective = smoothing.effective()?;
+    let excess = smoothing.drain_excess()?;
     here.Vdseff = effective.primal();
 
     if model.lambdaGiven && model.lambda > 0. {

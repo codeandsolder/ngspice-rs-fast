@@ -269,8 +269,8 @@ impl ChargeModel<'_> {
                 (value, partial)
             };
         let centroid = smooth_drain(vds.constant(ldeb), centroid, 1e-3 * tox)?;
-        let tcen = centroid.effective;
-        let centroid_partial = centroid_partial * centroid.drain_partial.primal();
+        let tcen = centroid.effective()?;
+        let centroid_partial = centroid_partial * centroid.drain_partial()?.primal();
         let dtcen_dvg = centroid_partial * cv.d_vgs_eff_dvg;
         let dtcen_dvb = -centroid_partial * dvbseff_cv_dvb;
         let coxeff = effective_oxide(&tcen, cox)?;
@@ -347,7 +347,7 @@ impl ChargeModel<'_> {
         let abulk_cv = cv.abulk0.clone().scale(p.thermal.abulkcvfactor);
         let dabulk_cv_dvb = p.thermal.abulkcvfactor * cv.d_abulk0_dvb;
         let vdsat_cv = vgdp.clone().divide(&abulk_cv)?;
-        let smoothing = smooth_drain(vdsat_cv.clone(), vds_mode.clone(), DELTA_4)?;
+        let smoothing = smooth_drain(vdsat_cv.clone(), vds_mode.clone(), DELTA_4)?.evaluate()?;
         let vdseff_cv = smoothing.effective;
         let dvdseff_cv_dvg = smoothing.saturation_partial.primal() * dvgdp_dvg / abulk_cv.primal();
         let dvdseff_cv_dvd = smoothing.drain_partial.primal();

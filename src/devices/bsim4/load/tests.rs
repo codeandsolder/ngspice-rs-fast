@@ -496,12 +496,18 @@ fn smoothed_drain_preserves_small_signal_and_saturation_limits() {
         (1e-15, 9.803_921_568_627_451e-16),
         (1e-18, 9.803_921_568_627_452e-19),
     ] {
-        let p = super::smooth_drain(sat, drain, delta).unwrap();
+        let p = super::smooth_drain(sat, drain, delta)
+            .unwrap()
+            .evaluate()
+            .unwrap();
         assert!((p.effective - expected).abs() <= 8. * f64::EPSILON * expected);
         assert!((p.effective + p.drain_excess - drain).abs() <= 8. * f64::EPSILON * drain);
         assert!(p.saturation_partial > 0. && p.drain_partial > 0.);
     }
-    let zero = super::smooth_drain(sat, 0., delta).unwrap();
+    let zero = super::smooth_drain(sat, 0., delta)
+        .unwrap()
+        .evaluate()
+        .unwrap();
     assert_eq!(zero.effective, 0.);
     assert_eq!(zero.drain_excess, 0.);
     assert_eq!(zero.saturation_partial, 0.);
@@ -514,14 +520,18 @@ fn smoothed_drain_preserves_small_signal_and_saturation_limits() {
         (1e-8, 1.),
         (1., 1e-8),
     ] {
-        let p = super::smooth_drain(sat, drain, delta).unwrap();
+        let p = super::smooth_drain(sat, drain, delta)
+            .unwrap()
+            .evaluate()
+            .unwrap();
         let h = 1e-5 * sat.min(drain);
         let steps = [-h, h, -h * 0.5, h * 0.5];
         let (ds, es) = richardson(
             steps.map(|d| {
                 super::smooth_drain(sat + d, drain, delta)
                     .unwrap()
-                    .effective
+                    .effective()
+                    .unwrap()
             }),
             h,
         );
@@ -529,7 +539,8 @@ fn smoothed_drain_preserves_small_signal_and_saturation_limits() {
             steps.map(|d| {
                 super::smooth_drain(sat, drain + d, delta)
                     .unwrap()
-                    .effective
+                    .effective()
+                    .unwrap()
             }),
             h,
         );

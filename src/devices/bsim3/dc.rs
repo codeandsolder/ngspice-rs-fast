@@ -616,7 +616,7 @@ impl DcModel<'_> {
         let [dvdsat_dvg, dvdsat_dvd, dvdsat_dvb] = saturation_slopes;
         let vdsat = saturation.value;
 
-        let smoothing = smooth_drain(vdsat.clone(), vds.clone(), p.binned.delta)?;
+        let smoothing = smooth_drain(vdsat.clone(), vds.clone(), p.binned.delta)?.evaluate()?;
         let vdseff = if smoothing.effective.primal() > vds.primal() {
             vds.clone()
         } else {
