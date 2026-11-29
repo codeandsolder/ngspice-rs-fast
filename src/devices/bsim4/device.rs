@@ -1365,8 +1365,10 @@ impl Device for Bsim4 {
         for (slot, nodes) in load::physical::charge_layout(here) {
             visit(PhysicalChargeHistory {
                 slot,
-                nodes: nodes.map(|local| self.node_id(local).unwrap_or(NodeId::GROUND)),
-                scale,
+                electrical: Some((
+                    nodes.map(|local| self.node_id(local).unwrap_or(NodeId::GROUND)),
+                    scale,
+                )),
             })?;
         }
         Ok(())

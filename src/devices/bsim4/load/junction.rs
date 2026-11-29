@@ -675,7 +675,7 @@ mod tests {
                         expected_guards += trace.into_inner().len();
                     }
                 }
-                assert_eq!(comparisons.into_inner().len(), expected_guards);
+                assert_eq!(comparisons.borrow().len(), expected_guards);
                 // Independent original exponential continuation and derivative,
                 // using actual terminal bias rather than the shared kernel.
                 for time in [0., 0.001, 0.02] {
