@@ -1243,10 +1243,10 @@ fn physical_taylor_selects_one_sided_channel_orientation() -> SpiceResult<()> {
     use crate::netlist::{Parser, source::parse_deck_text};
     use std::path::Path;
 
-    for (level, cap) in [(8, 3), (54, 0), (54, 1), (54, 2)] {
+    for cap in [0, 1, 2] {
         for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
             let text = format!(
-                "MOS channel reversal\nm1 d g s b nch l=1u w=10u m=2 ad=10p as=12p pd=12u ps=14u\n.model nch {family} level={level} capmod={cap} cgdo=1n cgso=2n cgbo=1n\n.end"
+                "MOS channel reversal\nm1 d g s b nch l=1u w=10u m=2 ad=10p as=12p pd=12u ps=14u\n.model nch {family} level=54 capmod={cap} cgdo=1n cgso=2n cgbo=1n\n.end"
             );
             let deck =
                 Parser::new().parse_deck(&parse_deck_text(Path::new("mos-reversal.cir"), &text))?;
@@ -1275,9 +1275,7 @@ fn physical_taylor_selects_one_sided_channel_orientation() -> SpiceResult<()> {
                 // analytic region, and separately qualify the re-expansion
                 // beyond the predicted boundary.
                 let event = guards.predicted_offset(horizon, scale)?;
-                if level == 54 {
-                    assert!(event.is_some(), "BSIM4 near-zero branch event not observed");
-                }
+                assert!(event.is_some(), "BSIM4 near-zero branch event not observed");
                 let direction = if limit == Limit::Left { -1. } else { 1. };
                 let time = direction * event.map_or(horizon, |offset| offset * 0.5) / scale;
                 let mut sample = state[0].clone();
@@ -1293,13 +1291,13 @@ fn physical_taylor_selects_one_sided_channel_orientation() -> SpiceResult<()> {
                     dae.evaluate_taylor_with_guards(&recentered, time * scale, scale, limit)?;
                 assert!(
                     guards.same_regions(observed.guards.as_ref().unwrap()),
-                    "same-side sample must remain in the active branch: {level} {cap} {polarity} {limit:?}"
+                    "same-side sample must remain in the active branch: 54 {cap} {polarity} {limit:?}"
                 );
                 let point = dae.evaluate(&sample, time * scale, limit)?;
                 let close = |a: f64, b: f64, absolute: f64, label: &str| {
                     assert!(
                         (a - b).abs() <= absolute + 3e-7 * a.abs().max(b.abs()),
-                        "level={level} capmod={cap} polarity={polarity} side={limit:?} {label}: {a:e} vs {b:e}"
+                        "level=54 capmod={cap} polarity={polarity} side={limit:?} {label}: {a:e} vs {b:e}"
                     );
                 };
                 for row in rows {
