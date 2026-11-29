@@ -81,7 +81,7 @@ impl Witness {
     fn circuit(self, name: &str, equivalent: bool, transient: bool) -> [String; 4] {
         let label = self.label();
         let (d, g, b, sign) = self.bias();
-        let initial = g - sign * 0.5;
+        let initial = sign.mul_add(-0.5, g);
         let gate = if transient {
             format!("PWL(0 {initial} 1u {initial} 1.1u {g} 3u {g})")
         } else {
