@@ -81,13 +81,7 @@ impl<K: Kernel> PreparedDevice<K> {
                 let electrical = equation.kind == EquationKind::Electrical;
                 visit(PhysicalChargeHistory {
                     slot: 2 * index,
-                    // Non-electrical charge/energy/auxiliary states remain
-                    // independent history pairs, not terminal displacement current.
-                    nodes: [
-                        if electrical { node } else { NodeId::GROUND },
-                        NodeId::GROUND,
-                    ],
-                    scale: 1.,
+                    electrical: electrical.then_some(([node, NodeId::GROUND], 1.)),
                 })?;
             }
         }
