@@ -1,8 +1,8 @@
 //! Branch observations of the executed compiled physical expression graph.
 //! A predicted Taylor root is a probe hint, never proof of an event.
 
-use super::{BranchTrace, Guard, LocalGuard, Region};
-use crate::maths::taylor::Jet;
+use super::{BranchTrace, Guard, GuardSite, LocalGuard, Region};
+use crate::maths::taylor::{BranchComparison, Jet};
 use crate::primitives::{Real, SpiceError, SpiceResult};
 use std::cmp::Ordering;
 
@@ -25,7 +25,7 @@ impl RootWork {
 impl LocalGuard {
     pub(crate) fn sign(slot: usize, operand: u8, argument: Jet, boundary: Real) -> Self {
         Self {
-            slot,
+            site: GuardSite::Indexed(slot),
             operand,
             region: Region::Sign(argument.compare(boundary).unwrap_or(Ordering::Equal)),
             argument,
@@ -33,11 +33,28 @@ impl LocalGuard {
         }
     }
 
+    /// Record a shared-kernel comparison by its source site rather than
+    /// its ordinal among unrelated active comparisons.
+    pub(crate) fn from_constitutive(comparison: BranchComparison) -> Self {
+        Self {
+            site: GuardSite::Constitutive(comparison.site),
+            operand: 0,
+            region: Region::Sign(
+                comparison
+                    .argument
+                    .compare(comparison.boundary)
+                    .unwrap_or(Ordering::Equal),
+            ),
+            argument: comparison.argument,
+            boundaries: [Some(comparison.boundary), None],
+        }
+    }
+
     /// Record the actual binary constitutive decision, including which
     /// side owns an exactly stationary boundary.
     pub(crate) fn comparison(slot: usize, argument: Jet, boundary: Real, selected: bool) -> Self {
         Self {
-            slot,
+            site: GuardSite::Indexed(slot),
             operand: 0,
             region: Region::Discrete(u64::from(selected)),
             argument,
@@ -49,7 +66,7 @@ impl LocalGuard {
         let index = boundaries
             .partition_point(|&boundary| argument.compare(boundary) != Some(Ordering::Less));
         Self {
-            slot,
+            site: GuardSite::Indexed(slot),
             operand: 0,
             region: Region::Interval(index),
             argument,
@@ -111,13 +128,13 @@ impl BranchTrace {
         self.guards.is_empty()
     }
 
-    /// Trace order is the fixed device load order, then compiled slot order.
+    /// Trace order is the fixed device load order, then executed comparison order.
     /// Missing guards mean a formerly lazy branch is now active or vice versa.
     pub(crate) fn same_regions(&self, other: &Self) -> bool {
         self.guards.len() == other.guards.len()
             && self.guards.iter().zip(&other.guards).all(|(a, b)| {
                 a.device == b.device
-                    && a.local.slot == b.local.slot
+                    && a.local.site == b.local.site
                     && a.local.operand == b.local.operand
                     && a.local.region == b.local.region
             })
@@ -126,7 +143,7 @@ impl BranchTrace {
     pub(crate) fn changed_device(&self, other: &Self) -> Option<usize> {
         for (a, b) in self.guards.iter().zip(&other.guards) {
             if a.device != b.device
-                || a.local.slot != b.local.slot
+                || a.local.site != b.local.site
                 || a.local.operand != b.local.operand
                 || a.local.region != b.local.region
             {
@@ -172,8 +189,8 @@ impl BranchTrace {
                 .predicted_root(horizon, reverse, &mut work)
                 .map_err(|error| {
                     SpiceError::circuit(format!(
-                        "physical branch guard device {} slot {}: {error}",
-                        guard.device, guard.local.slot
+                        "physical branch guard device {} site {:?}: {error}",
+                        guard.device, guard.local.site
                     ))
                 })?;
             if let Some(root) = root {
@@ -314,6 +331,57 @@ mod tests {
 
     fn root(coefficients: &[Real], horizon: Real) -> Option<Real> {
         first_root(coefficients, horizon, &mut RootWork(MAX_ROOT_WORK)).unwrap()
+    }
+
+    #[test]
+    fn constitutive_sites_survive_local_arithmetic_and_inactive_predecessors() -> SpiceResult<()> {
+        use crate::maths::taylor::{
+            Constitutive, Local, ObservedDifferential, differential::Differential,
+        };
+        use std::cell::RefCell;
+
+        fn first<S: Constitutive>(value: &S) {
+            assert_eq!(value.compare(0.), Some(Ordering::Greater));
+        }
+
+        fn second<S: Constitutive>(value: &S) {
+            assert_eq!(value.compare(0.), Some(Ordering::Greater));
+        }
+
+        let collect = |include_first: bool, repeat_second: usize| {
+            let comparisons = RefCell::new(Vec::new());
+            let value = Local::new(
+                ObservedDifferential::new(Differential::<1>::constant(4, 1.), Some(&comparisons)),
+                [1.],
+            );
+            if include_first {
+                first(&value);
+            }
+            for _ in 0..repeat_second {
+                second(&value);
+            }
+            comparisons
+                .into_inner()
+                .into_iter()
+                .map(LocalGuard::from_constitutive)
+                .collect::<Vec<_>>()
+        };
+        let with_first = collect(true, 2);
+        let without_first = collect(false, 2);
+        assert_ne!(with_first[0].site, with_first[1].site);
+        assert_ne!(with_first[1].site, with_first[2].site);
+        assert_eq!(with_first[1].site, without_first[0].site);
+        assert_eq!(with_first[2].site, without_first[1].site);
+
+        let mut a = BranchTrace::default();
+        let mut b = BranchTrace::default();
+        a.extend(0, collect(true, 0))?;
+        b.extend(0, collect(false, 1))?;
+        // Equal lengths, signs and boundaries do not identify the same
+        // physical comparison when different constitutive sites execute.
+        assert!(!a.same_regions(&b));
+        assert_eq!(a.changed_device(&b), Some(0));
+        Ok(())
     }
 
     #[test]
