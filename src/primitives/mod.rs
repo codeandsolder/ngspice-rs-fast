@@ -17,6 +17,8 @@
 //! that define it are named in each doc comment.
 
 pub mod ascii;
+mod disjoint;
+pub(crate) use disjoint::DenseSets;
 pub mod error;
 mod exact;
 pub(crate) use exact::{positive_axis_span, rounded_product_ratio};

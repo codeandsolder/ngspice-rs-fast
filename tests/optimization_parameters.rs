@@ -750,3 +750,54 @@ fn independent_sweeps_need_no_physically_valid_nominal_circuit() {
         close(plot.value("i(v1)", 0).unwrap().re, -width / (2e-6 * 100.));
     }
 }
+
+#[test]
+fn independent_rebuilds_share_lexical_bindings_across_lowering_and_frontend_cards() {
+    let source = |gain: f64| {
+        deck(&format!(
+            ".param gain={gain}\nv1 in 0 2\ne0 aux 0 value={{v(in)}}\n\
+             .subckt leaf a b\ne1 b 0 value={{v(a)*gain}}\n\
+             .ic v(b)={{gain}}\n.nodeset v(b)={{gain*2}}\n.ends\n\
+             .subckt outer a b\nx1 a b leaf\n.ends\n\
+             x1 aux out outer\nr1 out 0 1k\n\
+             .subckt unused a b\nx1 a b unused\n.ends"
+        ))
+    };
+    let plan =
+        CandidateDeckPlan::new(source(1.), &["gain"], PreparedDeclarations::default()).unwrap();
+    let mut session = plan.session();
+    for gain in [1., 3., -2., 1.] {
+        let (mut circuit, config) = session
+            .prepare(&[gain], None, &[], &mut EvalBudget::default())
+            .unwrap();
+        let fresh = source(gain);
+        let fresh_config = ngspice_rs::analysis::RunConfig::from_netlist(&fresh).unwrap();
+        let mut independent = fresh_config.circuit(&fresh).unwrap();
+        let request = config
+            .plan(AnalysisInput::new(AnalysisKind::OperatingPoint))
+            .unwrap();
+        let fresh_request = fresh_config
+            .plan(AnalysisInput::new(AnalysisKind::OperatingPoint))
+            .unwrap();
+        assert_eq!(
+            request.initial_conditions(),
+            fresh_request.initial_conditions()
+        );
+        assert_eq!(request.nodesets(), fresh_request.nodesets());
+        assert_eq!(request.initial_conditions()[0].node, "out");
+        close(request.initial_conditions()[0].value, gain);
+        close(request.nodesets()[0].value, gain * 2.);
+        let actual = request.run(&mut circuit, &config.context()).unwrap();
+        let expected = fresh_request
+            .run(&mut independent, &fresh_config.context())
+            .unwrap();
+        assert_eq!(actual.variables().len(), expected.variables().len());
+        for variable in expected.variables() {
+            close(
+                actual.value(&variable.name, 0).unwrap().re,
+                expected.value(&variable.name, 0).unwrap().re,
+            );
+        }
+        close(actual.value("v(out)", 0).unwrap().re, gain * 2.);
+    }
+}
