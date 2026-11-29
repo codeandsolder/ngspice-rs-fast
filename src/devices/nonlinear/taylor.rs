@@ -269,25 +269,19 @@ impl Thermal {
         context: &mut TaylorContext<'_>,
     ) -> SpiceResult<Law> {
         let mut sidewall = if let Some(sat) = self.csatsw.filter(|&sat| sat != 0.) {
-            match self.ns {
-                Some(ns) => characteristic(v, ns * self.vt, sat, breakdown, context, SIDEWALL)?,
-                None => {
-                    let suppressed = if let Some((bv, _)) = breakdown {
-                        !forward
-                            && context.guard_compare(
-                                SIDEWALL_SUPPRESSION,
-                                v,
-                                -bv,
-                                Ordering::Less,
-                            )?
-                    } else {
-                        false
-                    };
-                    if suppressed {
-                        Law::zero(v)
-                    } else {
-                        characteristic(v, self.n * self.vt, sat, None, context, SIDEWALL)?
-                    }
+            if let Some(ns) = self.ns {
+                characteristic(v, ns * self.vt, sat, breakdown, context, SIDEWALL)?
+            } else {
+                let suppressed = if let Some((bv, _)) = breakdown {
+                    !forward
+                        && context.guard_compare(SIDEWALL_SUPPRESSION, v, -bv, Ordering::Less)?
+                } else {
+                    false
+                };
+                if suppressed {
+                    Law::zero(v)
+                } else {
+                    characteristic(v, self.n * self.vt, sat, None, context, SIDEWALL)?
                 }
             }
         } else {

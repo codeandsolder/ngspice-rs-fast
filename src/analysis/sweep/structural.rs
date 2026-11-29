@@ -12,14 +12,11 @@ use crate::analysis::results::{Plot, PlotFlags};
 type Candidate = (Circuit, AnalysisPlan, AnalysisContext);
 
 fn scale(circuit: &Circuit, target: &AxisTarget) -> SpiceResult<(&'static str, &'static str)> {
-    match target {
-        AxisTarget::Typed(DcAxisTarget::Parameter(_) | DcAxisTarget::Model { .. }) => {
-            Ok(("param-sweep", "notype"))
-        }
-        _ => {
-            let written = Written::classify(circuit, target)?;
-            Ok(resolve_target(circuit, &written)?.0.scale())
-        }
+    if let AxisTarget::Typed(DcAxisTarget::Parameter(_) | DcAxisTarget::Model { .. }) = target {
+        Ok(("param-sweep", "notype"))
+    } else {
+        let written = Written::classify(circuit, target)?;
+        Ok(resolve_target(circuit, &written)?.0.scale())
     }
 }
 
@@ -50,6 +47,20 @@ fn validate(candidate: &mut Candidate) -> SpiceResult<()> {
         .validate_dc_inputs(&model(circuit, context))
 }
 
+fn structural_output(
+    circuit: &Circuit,
+    target: &AxisTarget,
+) -> SpiceResult<crate::analysis::linear::LinearOutput> {
+    plot(
+        circuit,
+        "dc1",
+        "DC transfer characteristic",
+        Some(scale(circuit, target)?),
+        false,
+        crate::devices::passive_network::ReportPhase::Steady,
+    )
+}
+
 /// Re-elaborate one candidate per structural coordinate. A validation pass
 /// keeps failed coordinate preparation from leaking a partial result. The
 /// union of columns is established before publishing the first solved row.
@@ -64,16 +75,7 @@ pub(in crate::analysis) fn run(
         return Err(unsupported("no structural continuation target"));
     }
     let mut columns = Columns::default();
-    let header = |circuit: &Circuit| {
-        plot(
-            circuit,
-            "dc1",
-            "DC transfer characteristic",
-            Some(scale(circuit, &axes.axes[0].target)?),
-            false,
-            crate::devices::passive_network::ReportPhase::Steady,
-        )
-    };
+    let header = |circuit: &Circuit| structural_output(circuit, &axes.axes[0].target);
     for coordinates in GridPair::new(&axes.grids).points() {
         let mut next = candidate(coordinates)?;
         validate(&mut next)?;
@@ -149,19 +151,15 @@ pub(in crate::analysis) fn run(
             if std::mem::replace(&mut first, false) {
                 next_history.retain_latest();
             }
-            let output = header(&circuit)?;
-            let mapping = columns.map(&output.header);
-            row.fill(Complex::real(Real::NAN));
-            values_row.clear();
-            values_row.push(Complex::real(inner_value));
-            values_row.extend(x.as_slice().iter().map(|&v| Complex::real(v)));
-            output.append_reports(&mut values_row);
-            values_row.extend(observed);
-            for (index, value) in mapping.into_iter().zip(values_row.iter().copied()) {
-                *row.get_mut(index).ok_or_else(|| {
-                    unsupported("structural DC output schema changed after validation")
-                })? = value;
-            }
+            write_row(
+                &mut columns,
+                &mut row,
+                &mut values_row,
+                &header(&circuit)?,
+                inner_value,
+                &x,
+                observed,
+            )?;
             result.push_point(&row)?;
             workspace.recycle_current(std::mem::replace(&mut previous, x));
             history = Some(next_history);
@@ -170,4 +168,28 @@ pub(in crate::analysis) fn run(
         }
     }
     Ok(result)
+}
+
+fn write_row(
+    columns: &mut Columns,
+    row: &mut [Complex],
+    values_row: &mut Vec<Complex>,
+    output: &crate::analysis::linear::LinearOutput,
+    inner_value: Real,
+    x: &Vector,
+    observed: Vec<Complex>,
+) -> SpiceResult<()> {
+    let mapping = columns.map(&output.header);
+    row.fill(Complex::real(Real::NAN));
+    values_row.clear();
+    values_row.push(Complex::real(inner_value));
+    values_row.extend(x.as_slice().iter().map(|&v| Complex::real(v)));
+    output.append_reports(values_row);
+    values_row.extend(observed);
+    for (index, value) in mapping.into_iter().zip(values_row.iter().copied()) {
+        *row.get_mut(index)
+            .ok_or_else(|| unsupported("structural DC output schema changed after validation"))? =
+            value;
+    }
+    Ok(())
 }

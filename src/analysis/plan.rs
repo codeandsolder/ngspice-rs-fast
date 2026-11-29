@@ -602,6 +602,30 @@ fn resolve_harmonic_balance(
     ))
 }
 
+fn resolve_dc(
+    explicit: Option<Vec<super::sweep::DcSweepAxis>>,
+    positional: &[String],
+    specific: SpecificOptions,
+) -> SpiceResult<PlanKind> {
+    let SpecificOptions::Dc { point_iterations } = specific else {
+        return Err(unsupported("missing DC sweep options"));
+    };
+    let axes = if let Some(axes) = explicit {
+        if !positional.is_empty() {
+            return Err(unsupported(
+                "typed continuation axes conflict with positional DC operands",
+            ));
+        }
+        super::sweep::DcSweepPlan::from_explicit(axes)?
+    } else {
+        super::sweep::parse_axes(positional)?
+    };
+    Ok(PlanKind::Dc {
+        axes,
+        point_iterations,
+    })
+}
+
 impl AnalysisPlan {
     pub(super) fn resolve(
         input: AnalysisInput,
@@ -609,7 +633,7 @@ impl AnalysisPlan {
         deck_noise: crate::analysis::NoiseOptions,
         deck_keep_op_info: bool,
     ) -> SpiceResult<Self> {
-        use crate::analysis::{ac, disto, noise, pz, sens, sparam, sweep, tf};
+        use crate::analysis::{ac, disto, noise, pz, sens, sparam, tf};
         let kind = input.kind;
         validate_input(&input)?;
         let retain_bias = input.keep_op_info.unwrap_or(deck_keep_op_info);
@@ -626,25 +650,7 @@ impl AnalysisPlan {
                 }
                 PlanKind::OperatingPoint
             }
-            AnalysisKind::DcSweep => {
-                let SpecificOptions::Dc { point_iterations } = specific else {
-                    return Err(unsupported("missing DC sweep options"));
-                };
-                let axes = if let Some(axes) = input.dc_axes {
-                    if !positional.is_empty() {
-                        return Err(unsupported(
-                            "typed continuation axes conflict with positional DC operands",
-                        ));
-                    }
-                    sweep::DcSweepPlan::from_explicit(axes)?
-                } else {
-                    sweep::parse_axes(&positional)?
-                };
-                PlanKind::Dc {
-                    axes,
-                    point_iterations,
-                }
-            }
+            AnalysisKind::DcSweep => resolve_dc(input.dc_axes, &positional, specific)?,
             AnalysisKind::Ac => {
                 if positional.len() != 4 {
                     return Err(unsupported(".ac lin|dec|oct points start stop"));
