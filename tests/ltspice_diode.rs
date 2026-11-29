@@ -9,7 +9,11 @@ use ngspice_rs::{
         prepared_plan::PreparedAnalysisPlan,
     },
     devices::{Circuit, subckt::PreparedDeclarations},
-    netlist::{Parser, ast::Netlist, source::parse_deck_text},
+    netlist::{
+        Parser,
+        ast::{Netlist, ScopedCardKind},
+        source::parse_deck_text,
+    },
     primitives::{AnalysisKind, SpiceError},
 };
 use ngspice_rs_preprocess::{
@@ -205,6 +209,54 @@ fn fn_external_dc_and_ac_match_vendor() -> Result<()> {
     Ok(())
 }
 
+fn intrinsic_cases() -> Result<Vec<model_kernel_diode::ltspice_semiconductor::PreparedInstance>> {
+    use model_kernel_diode::{compile_ltspice, ltspice_semiconductor::Instance};
+    fn assignments(text: &str) -> Result<Vec<(&str, f64)>> {
+        text.split_whitespace()
+            .map(|field| {
+                let (name, value) = field.split_once('=').context("missing assignment")?;
+                Ok((name, value.parse()?))
+            })
+            .collect()
+    }
+    include_str!("fixtures/ltspice_diode/junction-intrinsic-cases.tsv")
+        .lines()
+        .map(|row| {
+            let fields: Vec<_> = row.split('|').collect();
+            let [_, model, instance] = fields.as_slice() else {
+                anyhow::bail!("invalid junction case")
+            };
+            let model = compile_ltspice(assignments(model)?)?;
+            let mut input = Instance::default();
+            for (key, value) in assignments(instance)? {
+                match key {
+                    "area" => input.area = value,
+                    "m" => input.multiplier = value,
+                    "n" => input.series = value,
+                    "temp" => input.temperature = value + 273.15,
+                    _ => anyhow::bail!("unknown fixture input {key}"),
+                }
+            }
+            Ok(model.bind(input)?)
+        })
+        .collect()
+}
+
+fn intrinsic_current(
+    device: &model_kernel_diode::ltspice_semiconductor::PreparedInstance,
+    voltage: f64,
+) -> Result<(f64, f64)> {
+    let mut current = 0.;
+    let mut conductance = 0.;
+    for branch in [device.bulk, device.sidewall].into_iter().flatten() {
+        ensure!(branch.resistance().to_bits() == 0_f64.to_bits());
+        let value = branch.evaluate(voltage)?.total;
+        current += value.current;
+        conductance += value.conductance;
+    }
+    Ok((current, conductance))
+}
+
 #[test]
 fn semiconductor_intrinsic_dc_matches_vendor_sweep() -> Result<()> {
     let source = include_str!("fixtures/ltspice_diode/junction-intrinsic.cir");
@@ -215,27 +267,49 @@ fn semiconductor_intrinsic_dc_matches_vendor_sweep() -> Result<()> {
             ["vx", "-3.2", "1.5", ".02"],
         ))?
         .run_plots(&mut circuit, &config.context())?;
+    let cases = intrinsic_cases()?;
     let table = include_str!("fixtures/ltspice_diode/junction-intrinsic-dc.tsv");
     let rows = table.lines().skip(1);
     ensure!(result[0].point_count() == rows.clone().count());
+    let abstol = config
+        .transient()
+        .abstol
+        .context("missing explicit current tolerance")?;
+    let reltol = config.context().reltol;
     for (index, row) in rows.enumerate() {
         let fields = row
             .split('\t')
             .map(str::parse::<f64>)
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        for (probe, &expected) in fields[1..].iter().enumerate() {
-            let name = format!("i(v{probe})");
+        ensure!(fields.len() == cases.len() + 1);
+        let bias = result[0]
+            .value("v(x)", index)
+            .context("missing source voltage")?
+            .re;
+        close("sweep bias", bias, fields[0], 0., 2e-12)?;
+        for (probe, (device, &expected)) in cases.iter().zip(&fields[1..]).enumerate() {
+            let name = format!("i(v{probe}) at {}", fields[0]);
             let current = result[0]
-                .value(&name, index)
+                .value(&format!("i(v{probe})"), index)
                 .with_context(|| name.clone())?
                 .re;
+            // Compare the exact constitutive law to the independent witness,
+            // then qualify the converged circuit residual at its actual bias.
+            let (reference, conductance) = intrinsic_current(device, fields[0])?;
+            let bias_uncertainty = if fields[0].abs() < f64::EPSILON {
+                2. * f64::EPSILON * conductance.abs()
+            } else {
+                0.
+            };
             close(
-                &format!("{name} at {}", fields[0]),
-                current,
+                &format!("{name} law"),
+                reference,
                 expected,
-                5e-7,
-                1e-15,
+                3e-8,
+                2e-18 + bias_uncertainty,
             )?;
+            let (actual_law, _) = intrinsic_current(device, bias)?;
+            close(&format!("{name} KCL"), current, actual_law, reltol, abstol)?;
         }
     }
     Ok(())
@@ -283,6 +357,21 @@ fn native_witness(
             std::path::Path::new("witness-options.cir"),
             &format!("native witness options\n.options {native_options}\n.end\n"),
         ))?;
+        let offset = deck.options.len();
+        let end = deck
+            .cards
+            .iter()
+            .position(|card| card.kind == ScopedCardKind::End)
+            .unwrap_or(deck.cards.len());
+        let extra = options.cards.into_iter().filter_map(|mut card| {
+            if let ScopedCardKind::Options(index) = card.kind {
+                card.kind = ScopedCardKind::Options(offset + index);
+                Some(card)
+            } else {
+                None
+            }
+        });
+        deck.cards.splice(end..end, extra);
         deck.options.extend(options.options);
     }
     let config = RunConfig::from_netlist(&deck)?;
@@ -336,7 +425,8 @@ fn fn_current_bias_and_shot_noise_match_vendor() -> Result<()> {
         let context = config.context();
         let op = config
             .plan(AnalysisInput::new(AnalysisKind::OperatingPoint))?
-            .run(&mut circuit, &context)?;
+            .run(&mut circuit, &context)
+            .with_context(|| format!("{name}: current-biased operating point"))?;
         close(
             name,
             op.value("v(out)", 0).context("bias")?.re,
@@ -398,6 +488,7 @@ fn fn_transient_charge_matches_vendor() -> Result<()> {
         include_str!("fixtures/ltspice_diode/fn-transient.cir"),
         "method=gear",
     )?;
+    ensure!(config.method() == Some(ngspice_rs::analysis::IntegrationFamily::Gear));
     let mut request = AnalysisInput::new(AnalysisKind::Transient);
     // The source asks for accepted points and a maximum integration step
     // of 2 ms. Neither a fixed output grid nor interpolation is required.
@@ -553,6 +644,54 @@ fn independent_sidewall_noise_sources_reach_the_terminal() -> Result<()> {
             )?;
         }
         ensure!(rows.next().is_none(), "unexpected extra noise samples");
+    }
+    Ok(())
+}
+
+#[test]
+fn raw_output_options_preserve_scoped_validation_and_electrical_options() -> Result<()> {
+    let source = "Raw-file controls\n.param pw=0 nd=15\nV1 x 0 1\nR1 x 0 1k\n.options reltol=1m,PlotWinSize pw\n+ numdgt={nd} plotreltol=1m plotvntol=-1 plotabstol=1n\n.options plotwinsize={2**3}\n.options reltol=1e-4\n.op\n.end\n";
+    let (_, config, _) = native_witness(source, "")?;
+    plots(source)?;
+    let names = config
+        .ignored()
+        .iter()
+        .map(|option| option.name.as_str())
+        .collect::<Vec<_>>();
+    ensure!(
+        names
+            == [
+                "ltspice_output_plotwinsize",
+                "ltspice_output_numdgt",
+                "ltspice_output_plotreltol",
+                "ltspice_output_plotvntol",
+                "ltspice_output_plotabstol",
+                "ltspice_output_plotwinsize",
+            ]
+    );
+    ensure!(
+        config
+            .ignored()
+            .iter()
+            .all(|option| option.reason.contains("no electrical effect"))
+    );
+    close(
+        "electrical tolerance",
+        config.context().reltol,
+        1e-4,
+        0.,
+        0.,
+    )?;
+    for option in [
+        "plotwinsize={missing}",
+        "numdgt=garbage",
+        "plotwinsize",
+        "numdgt={1/0}",
+        "unknown=1",
+    ] {
+        let invalid =
+            format!("Invalid output control\nV1 x 0 1\nR1 x 0 1k\n.options {option}\n.op\n.end\n");
+        ensure!(plots(&invalid).is_err(), "{option} unexpectedly accepted");
     }
     Ok(())
 }

@@ -218,7 +218,7 @@ pub enum ModelBackend {
     LtspiceIdealDiode,
     /// Prepared Fowler–Nordheim tunnelling and oxide storage.
     LtspiceFowlerNordheim,
-    /// Prepared LTspice semiconductor junctions.
+    /// Prepared `LTspice` semiconductor junctions.
     LtspiceSemiconductorDiode,
     /// Gummel-Poon.
     Bjt,
@@ -527,6 +527,7 @@ pub(super) enum PreparationKey {
         source_series: bool,
     },
     LtspiceJunctionTopology {
+        nominal: u64,
         bulk: u8,
         sidewall: u8,
         absolute_temperature: bool,
@@ -1446,10 +1447,8 @@ fn ltspice_diode_levels(card: &ModelCard) -> SpiceResult<LevelSelection> {
     // the base family, including negative and large LEVEL values.
     let selector = if (1.5..2.5).contains(&last) {
         2
-    } else if ideal {
-        0
     } else {
-        1
+        u8::from(!ideal)
     };
     let backend = ModelBackend::select(ModelFamily::LtspiceDiode, selector)
         .ok_or_else(|| SpiceError::circuit("missing LTspice diode catalog backend"))?;

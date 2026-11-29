@@ -18,7 +18,7 @@ use super::{
     schema::finite_literal,
 };
 use crate::{
-    netlist::ast::{DeviceInstance, ParameterAssignment},
+    netlist::ast::{DeviceInstance, ParameterAssignment, ParameterKind},
     primitives::{NodeAppend, SpiceError, SpiceResult},
 };
 
@@ -36,13 +36,13 @@ const FN_PARAMETERS: &[SourceParameter] = &[
 ];
 const JUNCTION_PARAMETERS: &[SourceParameter] = &[
     parameter("area", 0, 0.),
-    parameter("pj", 1, 0.),
+    parameter("perim", 1, 0.),
     parameter("m", 2, 0.),
     parameter("n", 3, 0.),
 ];
 const JUNCTION_ABSOLUTE_PARAMETERS: &[SourceParameter] = &[
     parameter("area", 0, 0.),
-    parameter("pj", 1, 0.),
+    parameter("perim", 1, 0.),
     parameter("m", 2, 0.),
     parameter("n", 3, 0.),
     parameter("temp", 5, KELVIN_OFFSET),
@@ -82,7 +82,11 @@ fn fn_model(model: &ResolvedModel<'_>) -> SpiceResult<tunnelling::Model> {
             "w" => result.width = value,
             // Independently measured inert setters in this selected family.
             "level" | "ron" | "roff" | "vfwd" | "vrev" | "rrev" | "is" | "n" | "cjo" | "tt"
-            | "rs" | "bv" | "ibv" | "area" | "vj" | "m" | "d" | "tnom" | "kf" | "af" => {}
+            | "rs" | "bv" | "ibv" | "area" | "vj" | "m" | "d" | "tnom" | "kf" | "af" | "perim"
+            | "isw" | "ns" | "rsw" | "cjsw" | "vjsw" | "mjsw" | "fcs" | "vp" | "ilimit"
+            | "revilimit" | "epsilon" | "revepsilon" | "vpk" | "ipk" | "iave" | "irms" | "diss" => {
+            }
+            name if model_kernel_diode::SOURCE_PARAMETERS.contains(&name) => {}
             _ => return Err(unsupported(field)),
         }
     }
@@ -92,6 +96,9 @@ fn fn_model(model: &ResolvedModel<'_>) -> SpiceResult<tunnelling::Model> {
 fn fn_instance(instance: &DeviceInstance) -> SpiceResult<tunnelling::Instance> {
     let mut result = tunnelling::Instance::default();
     for field in &instance.parameters {
+        if field.name == "off" && field.kind == ParameterKind::Flag {
+            continue;
+        }
         let value = finite_literal(field)?;
         match field.name.as_str() {
             "l" => result.length = Some(value),
@@ -172,13 +179,17 @@ pub(super) fn instantiate_fn(
     bind(instance, nodes, artifact.as_ref(), &values, source, context)
 }
 
-fn junction_model(model: &ResolvedModel<'_>) -> SpiceResult<junction::SourceModel> {
-    let fields = model
+fn junction_model(
+    model: &ResolvedModel<'_>,
+    context: &ModelContext,
+) -> SpiceResult<junction::SourceModel> {
+    let mut fields = model
         .card()
         .parameters
         .iter()
         .map(|field| Ok((field.name.as_str(), finite_literal(field)?)))
         .collect::<SpiceResult<Vec<_>>>()?;
+    fields.insert(0, ("tnom", context.nominal_temperature));
     compile_ltspice(fields)
         .map_err(|error| SpiceError::parse(model.card().location.clone(), error.to_string()))
 }
@@ -194,10 +205,14 @@ fn junction_instance(
     };
     let mut absolute = false;
     for field in &instance.parameters {
+        if field.name == "off" && field.kind == ParameterKind::Flag {
+            continue;
+        }
         let value = finite_literal(field)?;
         match field.name.as_str() {
             "area" => result.area = value,
-            "pj" => result.perimeter = Some(value),
+            "perim" => result.perimeter = Some(value),
+            "pj" => {}
             "m" => result.multiplier = value,
             "n" => result.series = value,
             "temp" => {
@@ -225,7 +240,10 @@ pub(super) fn instantiate_semiconductor(
     context: &ModelContext,
 ) -> SpiceResult<Box<dyn Device>> {
     let (input, absolute) = junction_instance(instance, context)?;
-    let physical = model.prepare(PreparationKey::Inputs, || junction_model(model))?;
+    let nominal = context.nominal_temperature.to_bits();
+    let physical = model.prepare(PreparationKey::Nominal(nominal), || {
+        junction_model(model, context)
+    })?;
     // Check occurrence-specific domains before caching the immutable shape.
     let prepared = physical
         .bind(input)
@@ -234,12 +252,14 @@ pub(super) fn instantiate_semiconductor(
     let sidewall = topology(prepared.sidewall.as_ref());
     let artifact = model.prepare(
         PreparationKey::LtspiceJunctionTopology {
+            nominal,
             bulk,
             sidewall,
             absolute_temperature: absolute,
         },
         || {
             let mut hash = model_fingerprint(model, b"ltspice-junction/v1")?;
+            hash.update(nominal.to_le_bytes());
             hash.update([bulk, sidewall, u8::from(absolute)]);
             semiconductor_artifact::artifact(&physical, input, absolute, fingerprint(hash))
                 .map_err(|error| SpiceError::parse(instance.location.clone(), error.to_string()))
@@ -264,7 +284,12 @@ pub(super) fn instantiate_semiconductor(
             JUNCTION_PARAMETERS
         },
         gmin_slot: Some(4),
-        default_nominal_temperature: None,
+        default_nominal_temperature: (!model
+            .card()
+            .parameters
+            .iter()
+            .any(|field| field.name == "tnom"))
+        .then_some(context.nominal_temperature),
         model_ambient: AmbientTemperature::Circuit,
         relative_temperature_slot: None,
         start: None,
