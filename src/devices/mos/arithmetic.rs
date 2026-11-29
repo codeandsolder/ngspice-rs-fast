@@ -8,6 +8,7 @@ use std::convert::Infallible;
 pub(in crate::devices) trait Value: Clone {
     type Error;
     fn point(&self) -> Real;
+    fn is_zero(&self) -> bool;
     fn constant(&self, value: Real) -> Self;
     fn plus(&self, rhs: &Self) -> Self;
     fn times(&self, rhs: &Self) -> Self;
@@ -19,7 +20,13 @@ pub(in crate::devices) trait Value: Clone {
     fn positive_power(&self, exponent: Real) -> Result<Self, Self::Error>;
     fn offset(&self, offset: Real) -> Self;
     fn scaled_add(&self, scale: Real, rhs: &Self) -> Self;
-    fn scaled_product_add(&self, rhs: &Self, offset: Real) -> Self;
+    fn product_add(&self, rhs: &Self, sum: &Self) -> Self;
+    fn exponential(&self) -> Self;
+    fn midpoint(&self, rhs: &Self) -> Self;
+    fn hypot(&self, rhs: &Self) -> Result<Self, Self::Error>;
+    /// sqrt(self² + radicand), without requiring an analytic sqrt of the
+    /// radicand itself (which may vanish at a branch boundary).
+    fn hypot_root(&self, radicand: &Self) -> Result<Self, Self::Error>;
     fn minus(&self, rhs: &Self) -> Self {
         self.plus(&rhs.scaled(-1.))
     }
@@ -29,6 +36,9 @@ impl Value for Real {
     type Error = Infallible;
     fn point(&self) -> Real {
         *self
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0.
     }
     fn constant(&self, value: Real) -> Self {
         value
@@ -60,8 +70,20 @@ impl Value for Real {
     fn scaled_add(&self, scale: Real, rhs: &Self) -> Self {
         self.mul_add(scale, *rhs)
     }
-    fn scaled_product_add(&self, rhs: &Self, offset: Real) -> Self {
-        self.mul_add(*rhs, offset)
+    fn product_add(&self, rhs: &Self, sum: &Self) -> Self {
+        self.mul_add(*rhs, *sum)
+    }
+    fn exponential(&self) -> Self {
+        self.exp()
+    }
+    fn midpoint(&self, rhs: &Self) -> Self {
+        Self::midpoint(*self, *rhs)
+    }
+    fn hypot(&self, rhs: &Self) -> Result<Self, Self::Error> {
+        Ok(Self::hypot(*self, *rhs))
+    }
+    fn hypot_root(&self, radicand: &Self) -> Result<Self, Self::Error> {
+        Ok(Self::hypot(*self, radicand.sqrt()))
     }
 }
 
@@ -69,6 +91,10 @@ impl<const N: usize> Value for Differential<N> {
     type Error = SpiceError;
     fn point(&self) -> Real {
         self.value.value()
+    }
+    fn is_zero(&self) -> bool {
+        // A truncated zero gradient is not proof of structural zero.
+        self.value.is_constant() && self.point() == 0. && self.gradient.iter().all(Option::is_none)
     }
     fn constant(&self, value: Real) -> Self {
         Self::constant(self.value.order(), value)
@@ -91,7 +117,11 @@ impl<const N: usize> Value for Differential<N> {
         self.clone().divide(rhs)
     }
     fn root(&self) -> Result<Self, Self::Error> {
-        self.clone().sqrt()
+        if self.is_zero() {
+            Ok(self.constant(0.))
+        } else {
+            self.clone().sqrt()
+        }
     }
     fn positive_power(&self, exponent: Real) -> Result<Self, Self::Error> {
         let mut result = self.clone().power(exponent)?;
@@ -112,12 +142,52 @@ impl<const N: usize> Value for Differential<N> {
             .with_value(self.value.value().mul_add(scale, rhs.value.value()));
         result
     }
-    fn scaled_product_add(&self, rhs: &Self, offset: Real) -> Self {
-        let mut result = self.clone().multiply(rhs).offset(offset);
+    fn product_add(&self, rhs: &Self, sum: &Self) -> Self {
+        let mut result = self.clone().multiply(rhs).add(sum);
         result.value = result
             .value
-            .with_value(self.value.value().mul_add(rhs.value.value(), offset));
+            .with_value(self.point().mul_add(rhs.point(), sum.point()));
         result
+    }
+    fn exponential(&self) -> Self {
+        self.clone().exp()
+    }
+    fn midpoint(&self, rhs: &Self) -> Self {
+        let mut result = self.clone().scale(0.5).add(&rhs.clone().scale(0.5));
+        result.value = result
+            .value
+            .with_value(Real::midpoint(self.point(), rhs.point()));
+        result
+    }
+    fn hypot(&self, rhs: &Self) -> Result<Self, Self::Error> {
+        let scale = self
+            .point()
+            .abs()
+            .max(rhs.point().abs())
+            .max(Real::MIN_POSITIVE);
+        let lhs = self.divided_by(scale);
+        let rhs_scaled = rhs.divided_by(scale);
+        let mut result = lhs
+            .times(&lhs)
+            .plus(&rhs_scaled.times(&rhs_scaled))
+            .root()?
+            .scaled(scale);
+        result.value = result.value.with_value(self.point().hypot(rhs.point()));
+        Ok(result)
+    }
+    fn hypot_root(&self, radicand: &Self) -> Result<Self, Self::Error> {
+        let scale = self
+            .point()
+            .abs()
+            .max(radicand.point().abs().sqrt())
+            .max(Real::MIN_POSITIVE);
+        let lhs = self.divided_by(scale);
+        let scaled_radicand = radicand.divided_by(scale).divided_by(scale);
+        let mut result = lhs.times(&lhs).plus(&scaled_radicand).root()?.scaled(scale);
+        result.value = result
+            .value
+            .with_value(self.point().hypot(radicand.point().sqrt()));
+        Ok(result)
     }
 }
 

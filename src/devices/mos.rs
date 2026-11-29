@@ -703,7 +703,7 @@ pub(super) trait MosLevel:
     /// physical derivative formulation of Meyer storage.
     const PHYSICAL_RATES: bool = false;
 
-    fn gate_rate_present(&self, _branch: usize) -> bool {
+    fn has_meyer_storage(&self) -> bool {
         false
     }
 
@@ -1145,7 +1145,9 @@ impl<L: MosLevel> Mosfet<L> {
         };
         let (qbs, capbs) = op.source.charge(vbs);
         let (qbd, capbd) = op.drain.charge(vbd);
-        let half = if normal {
+        let half = if op.oxide == 0. {
+            [0.; 3]
+        } else if normal {
             meyer(vgs, vgd, von, vdsat, op.phi, op.oxide)
         } else {
             let [capgd, capgs, capgb] = meyer(vgd, vgs, von, vdsat, op.phi, op.oxide);
@@ -1521,7 +1523,7 @@ impl<L: MosLevel> Device for Mosfet<L> {
         self.initial.off || self.initial.values.iter().flatten().any(|v| *v != 0.)
     }
     fn state_count(&self) -> usize {
-        if L::PHYSICAL_RATES {
+        if L::PHYSICAL_RATES && self.model.has_meyer_storage() {
             slot::RATE_COUNT
         } else {
             slot::COUNT
@@ -1655,7 +1657,7 @@ impl<L: MosLevel> Device for Mosfet<L> {
         if !L::PHYSICAL_RATES {
             return Ok(());
         }
-        let [drain, _, source, bulk] = self.inner;
+        let [drain, gate, source, bulk] = self.inner;
         let scale = self.model.common().pol * L::MULTIPLICITY.stamp(self.geometry.m);
         for (slot, node) in [(slot::QBD, drain), (slot::QBS, source)] {
             visit(crate::devices::traits::PhysicalChargeHistory {
@@ -1663,26 +1665,59 @@ impl<L: MosLevel> Device for Mosfet<L> {
                 electrical: Some(([bulk, node], scale)),
             })?;
         }
+        if !self.model.has_meyer_storage() {
+            for (slot, node) in slot::QG.into_iter().zip([source, drain, bulk]) {
+                visit(crate::devices::traits::PhysicalChargeHistory {
+                    slot,
+                    electrical: Some(([gate, node], scale)),
+                })?;
+            }
+        }
         Ok(())
     }
     fn physical_rate_histories(
         &self,
         visit: &mut dyn FnMut(crate::devices::traits::PhysicalRateHistory) -> SpiceResult<()>,
     ) -> SpiceResult<()> {
-        if !L::PHYSICAL_RATES {
+        if !L::PHYSICAL_RATES || !self.model.has_meyer_storage() {
             return Ok(());
         }
         let [drain, gate, source, bulk] = self.inner;
         for (k, node) in [source, drain, bulk].into_iter().enumerate() {
-            if !self.model.gate_rate_present(k) {
-                continue;
-            }
             visit(crate::devices::traits::PhysicalRateHistory {
                 slot: slot::QG[k],
                 drive_slot: slot::DRIVE[k],
                 drive: [gate, node],
                 polarity: self.model.common().pol,
             })?;
+        }
+        Ok(())
+    }
+    fn assemble_nonlinear_charge(
+        &self,
+        context: &mut crate::devices::traits::ChargeContext<'_>,
+    ) -> SpiceResult<()> {
+        if !L::PHYSICAL_RATES || self.model.has_meyer_storage() {
+            return Err(SpiceError::Unsupported {
+                feature: format!("integrable physical storage for {}", self.name),
+                location: None,
+            });
+        }
+        let op = self.operating(context.model)?;
+        let [drain, gate, source, bulk] = self.inner;
+        let pol = self.model.common().pol;
+        let m = L::MULTIPLICITY.stamp(self.geometry.m);
+        for (node, junction) in [(drain, &op.drain), (source, &op.source)] {
+            let (q, c) = junction.charge(pol * (context.voltage(bulk) - context.voltage(node)));
+            context.branch([bulk, node], pol * m * q, m * c)?;
+        }
+        for (node, overlap) in [source, drain, bulk].into_iter().zip(op.overlap) {
+            let c = m * overlap;
+            context.branch(
+                [gate, node],
+                c * (context.voltage(gate) - context.voltage(node)),
+                c,
+            )?;
         }
         Ok(())
     }
@@ -1720,6 +1755,18 @@ impl<L: MosLevel> Device for Mosfet<L> {
         let xfact = integration.map_or(1., crate::maths::integrator::Coefficients::predictor_ratio);
         let (v, start, check) = self.select(op, &context.states, raw, ic, xfact);
         let mut e = self.evaluate(op, v, context.gmin, context.states.c_jacobian())?;
+        if matches!(
+            context.mode,
+            crate::devices::AnalysisMode::Instantaneous { .. }
+        ) {
+            // Differentiate the clamped current itself, not the reference Newton slope.
+            if e.vbs / op.vt > MAX_EXP_ARG {
+                e.gbs = context.gmin;
+            }
+            if e.vbd / op.vt > MAX_EXP_ARG {
+                e.gbd = context.gmin;
+            }
+        }
         charge::integrate_bulk(&mut e, &mut context.states, integration)?;
         let states = &mut context.states;
         // C: `if (off == 0 || !(MODEINITFIX | MODEINITSMSIG)) if (Check)
@@ -1749,7 +1796,7 @@ impl<L: MosLevel> Device for Mosfet<L> {
             equivalent: [ceqgs, ceqgd, ceqgb],
         } = charge::integrate_gates(&e, op.overlap, states, integration, &self.name, L::LABEL)?;
 
-        if L::PHYSICAL_RATES {
+        if L::PHYSICAL_RATES && self.model.has_meyer_storage() {
             charge::store_drives(&e, states, integration)?;
         }
 

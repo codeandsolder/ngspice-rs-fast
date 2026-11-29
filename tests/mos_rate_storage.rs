@@ -15,9 +15,10 @@ fn deck(body: &str) -> SpiceResult<Netlist> {
     ))
 }
 
-fn model(family: &str, sign: f64) -> String {
+fn model(level: u8, family: &str, sign: f64) -> String {
+    let gain = if level == 6 { "kc=50u" } else { "kp=50u" };
     format!(
-        "m1 d g 0 b mm w=1000u l=100u\n.model mm {family}(level=1 vto={sign} gamma=0 phi=0.6 kp=50u tox=20n)"
+        "m1 d g 0 b mm w=1000u l=100u\n.model mm {family}(level={level} vto={sign} gamma=0 phi=0.6 {gain} tox=20n)"
     )
 }
 
@@ -31,7 +32,7 @@ fn close(actual: f64, expected: f64, tolerance: f64) {
 #[test]
 fn meyer_nonexact_rate_has_distinct_state_and_velocity_partials() -> SpiceResult<()> {
     for (family, sign) in [("nmos", 1.), ("pmos", -1.)] {
-        let c = Circuit::from_netlist(&deck(&model(family, sign))?)?;
+        let c = Circuit::from_netlist(&deck(&model(1, family, sign))?)?;
         let run = c.prepare_run();
         let mut dae =
             run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(1e-6, 5e-6)?)?;
@@ -76,7 +77,7 @@ fn meyer_nonexact_rate_has_distinct_state_and_velocity_partials() -> SpiceResult
     Ok(())
 }
 
-fn closed_loop(family: &str, sign: f64, step: &str, method: &str) -> SpiceResult<f64> {
+fn closed_loop(level: u8, family: &str, sign: f64, step: &str, method: &str) -> SpiceResult<f64> {
     let body = format!(
         "vd d 0 {}\nvg g 0 PWL(0 {} 1u {} 2u {} 3u {} 4u {})\nvb b 0 PWL(0 {} 1u {} 2u {} 3u {} 4u {})\nb1 rate 0 v=1u*ddt(v(g))\nr1 rate 0 1k\n{}\n.options method={method} reltol=1e-7 abstol=1p vntol=1n chgtol=1e-16\n.tran {step} 4u 0 {step}",
         sign * 0.1,
@@ -90,7 +91,7 @@ fn closed_loop(family: &str, sign: f64, step: &str, method: &str) -> SpiceResult
         -sign * 0.4,
         -sign * 0.4,
         -sign * 0.3,
-        model(family, sign)
+        model(level, family, sign)
     );
     let netlist = deck(&body)?;
     let config = RunConfig::from_netlist(&netlist)?;
@@ -130,19 +131,21 @@ fn closed_loop(family: &str, sign: f64, step: &str, method: &str) -> SpiceResult
 #[test]
 fn closed_meyer_bias_loop_accumulates_nonzero_charge() -> SpiceResult<()> {
     let expected = -COX * 0.01 / 0.6;
-    for (family, sign) in [("nmos", 1.), ("pmos", -1.)] {
-        for method in ["trap", "gear"] {
-            let coarse = closed_loop(family, sign, "20n", method)?;
-            let fine = closed_loop(family, sign, "5n", method)?;
-            let error = (fine - expected).abs();
-            assert!(
-                error <= (coarse - expected).abs() + 1e-16,
-                "{family} {method}: {coarse:e}, {fine:e}, {expected:e}"
-            );
-            assert!(
-                error < expected.abs() * 0.02,
-                "{family} {method}: {fine:e}, {expected:e}"
-            );
+    for level in [1, 3, 6, 9] {
+        for (family, sign) in [("nmos", 1.), ("pmos", -1.)] {
+            for method in ["trap", "gear"] {
+                let coarse = closed_loop(level, family, sign, "20n", method)?;
+                let fine = closed_loop(level, family, sign, "5n", method)?;
+                let error = (fine - expected).abs();
+                assert!(
+                    error <= (coarse - expected).abs() + 1e-16,
+                    "level={level} {family} {method}: {coarse:e}, {fine:e}, {expected:e}"
+                );
+                assert!(
+                    error < expected.abs() * 0.02,
+                    "level={level} {family} {method}: {fine:e}, {expected:e}"
+                );
+            }
         }
     }
     Ok(())
@@ -163,7 +166,7 @@ fn mos6_fractional_saturation_voltage_does_not_obscure_analytic_cutoff_germ() ->
                 "m1 d g s b mm w=1000u l=100u m={MULTIPLIER}\n.model mm {family}(level=6 vto={polarity} gamma=0 gamma1=0 sigma=0 phi=0.6 kc=50u kv=2 nv=0.5 nc=1 tox=20n)"
             ))?)?;
             let run = c.prepare_run();
-            let mut dae = run.prepare_physical_dae(
+            let dae = run.prepare_physical_dae(
                 &ModelContext::default(),
                 TransientTiming::new(SCALE, 5e-6)?,
             )?;
@@ -217,6 +220,215 @@ fn mos6_fractional_saturation_voltage_does_not_obscure_analytic_cutoff_germ() ->
                     close(sum, 0., 1e-16);
                     if degree > 1 {
                         close(rates.residual[degree].get(gate).unwrap(), 0., 1e-16);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mos3_and_mos9_full_physical_rates_match_unintegrated_scalar_values() -> SpiceResult<()> {
+    use ngspice_rs::devices::{AnalysisMode, LoadRequest};
+    use ngspice_rs::maths::SparseMatrix;
+    // These are independent evaluations of scalar DC residual and AC
+    // capacitance, not finite differences of integrated companion stamps.
+    // The historical C load Jacobian is not used as the derivative oracle.
+    const SCALE: f64 = 1e-6;
+    const H: f64 = 2e-6;
+    let context = ModelContext::default();
+    for level in [3, 9] {
+        for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+            for effects in [
+                "gamma=0.4 theta=0.12",
+                "nsub=1e16 xj=0.25u nfs=2e11 delta=0.5 eta=0.3 theta=0.12 kappa=0.45",
+                "nsub=1e16 xj=0.25u nfs=2e11 delta=0.5 eta=0.3 theta=0.12 kappa=0.45 vmax=1.5e5",
+                "nsub=1e16 xj=0.25u nfs=2e11 delta=0.5 eta=0.3 theta=0.12 kappa=0 vmax=1.5e5",
+            ] {
+                let c = Circuit::from_netlist(&deck(&format!(
+                    "m1 d g s b mm w=10u l=2u m=2.3\n.model mm {family}(level={level} vto={} phi=0.6 kp=50u tox=20n rd=7 rs=3 cbd=12p cbs=8p cgso=0.4n cgdo=0.3n cgbo=0.2n {effects})",
+                    polarity * 0.8
+                ))?)?;
+                let run = c.prepare_run();
+                let dae = run.prepare_physical_dae(&context, TransientTiming::new(SCALE, 5e-6)?)?;
+                let row = |name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
+                let [d, g, s, b, dp, sp] = [
+                    "d",
+                    "g",
+                    "s",
+                    "b",
+                    "m1#internal#drain",
+                    "m1#internal#source",
+                ]
+                .map(row);
+                let n = c.unknown_count();
+                let history = c.state_history()?;
+                let static_residual = |x: &Vector| -> SpiceResult<Vector> {
+                    let mut a = SparseMatrix::new(n, n);
+                    let mut rhs = Vector::zeros(n);
+                    let mut trial = history.trial();
+                    c.load(
+                        &LoadRequest {
+                            mode: AnalysisMode::OperatingPoint,
+                            solution: x,
+                            model_context: &context,
+                            integration: None,
+                            history: &history,
+                            forcing: None,
+                        },
+                        &mut a,
+                        &mut rhs,
+                        &mut trial,
+                    )?;
+                    let mut result = a.mul_vector(x)?;
+                    for (value, b) in result.as_mut_slice().iter_mut().zip(rhs.as_slice()) {
+                        *value -= b;
+                    }
+                    Ok(result)
+                };
+                // Weak/strong inversion, normal/inverse, forward and reverse
+                // body bias, linear and saturated velocity-limited regions.
+                for (gate, drain, body) in [
+                    (0.15, 0.2_f64, -0.5),
+                    (0.5, 2., -0.8),
+                    (1.6, 0.15, -0.4),
+                    (2.2, 3., -0.5),
+                    (1.5, -0.25, 0.08),
+                    (2.1, -2., -0.2),
+                ] {
+                    let (low, high) = if drain > 0. { (sp, dp) } else { (dp, sp) };
+                    let mut state = vec![Vector::zeros(n); 4];
+                    for (index, value, slope) in [
+                        (low, 0., 0.015),
+                        (high, drain.abs(), -0.022),
+                        (g, gate, 0.031),
+                        (b, body, -0.018),
+                        (d, if drain > 0. { drain + 0.03 } else { -0.03 }, 0.01),
+                        (s, if drain > 0. { -0.02 } else { -drain + 0.02 }, -0.04),
+                    ] {
+                        state[0].set(index, polarity * value)?;
+                        state[1].set(index, polarity * slope)?;
+                    }
+                    let point = dae
+                        .evaluate_taylor(&state, 0., SCALE, Limit::Right)
+                        .unwrap_or_else(|err| {
+                            panic!("{level} {family} {effects} {gate} {drain} {body}: {err:?}")
+                        });
+                    let rates = point.rate.as_ref().unwrap();
+                    let scalar = static_residual(&state[0])?;
+                    let ss = c.small_signal_system(&context, &state[0])?;
+                    let scalar_rate = ss.e.mul_vector(&state[1])?;
+                    for r in 0..n {
+                        close(
+                            point.residual[0].get(r).unwrap(),
+                            scalar.get(r).unwrap(),
+                            2e-13,
+                        );
+                        close(
+                            rates.residual[0].get(r).unwrap()
+                                + point.charge[1].get(r).unwrap() / SCALE,
+                            scalar_rate.get(r).unwrap() / SCALE,
+                            2e-13,
+                        );
+                        for col in 0..n {
+                            close(
+                                rates.velocity_jacobian[0].get(r, col)
+                                    + point.capacitance[0].get(r, col),
+                                ss.e.get(r, col),
+                                2e-20,
+                            );
+                        }
+                    }
+                    for col in 0..n {
+                        let (mut lo, mut hi) = (state[0].clone(), state[0].clone());
+                        lo.as_mut_slice()[col] -= H;
+                        hi.as_mut_slice()[col] += H;
+                        let (fl, fh) = (static_residual(&lo)?, static_residual(&hi)?);
+                        let cl = c
+                            .small_signal_system(&context, &lo)?
+                            .e
+                            .mul_vector(&state[1])?;
+                        let ch = c
+                            .small_signal_system(&context, &hi)?
+                            .e
+                            .mul_vector(&state[1])?;
+                        for r in 0..n {
+                            let expected = (fh.get(r).unwrap() - fl.get(r).unwrap()) / (2. * H);
+                            let actual = point.conductance[0].get(r, col);
+                            assert!(
+                                (actual - expected).abs() <= 2e-6 * expected.abs() + 2e-11,
+                                "level={level} {family} {effects} gate={gate} drain={drain} row={r} col={col}: G {actual:e} != {expected:e}"
+                            );
+                            let expected =
+                                (ch.get(r).unwrap() - cl.get(r).unwrap()) / (2. * H * SCALE);
+                            let actual = rates.state_jacobian[0].get(r, col)
+                                + point.capacitance[1].get(r, col) / SCALE;
+                            assert!(
+                                (actual - expected).abs() <= 1e-5 * expected.abs() + 1e-12,
+                                "level={level} {family} {effects} gate={gate} drain={drain} row={r} col={col}: dI/dx {actual:e} != {expected:e}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn overlap_only_mos_storage_is_integrable() -> SpiceResult<()> {
+    for (level, gain) in [(1, "kp=50u"), (6, "kc=50u")] {
+        for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+            for overlaps in ["", "cgso=1n cgdo=2n cgbo=3n"] {
+                let c = Circuit::from_netlist(&deck(&format!(
+                    "m1 d g s b mm w=10u l=2u m=2\n.model mm {family}(level={level} vto={polarity} {gain} phi=0.6 cbd=12p cbs=8p {overlaps})"
+                ))?)?;
+                let run = c.prepare_run();
+                let mut dae = run.prepare_physical_dae(
+                    &ModelContext::default(),
+                    TransientTiming::new(1e-6, 5e-6)?,
+                )?;
+                let n = c.unknown_count();
+                let mut state = vec![Vector::zeros(n); 3];
+                for (name, value, slope) in [
+                    ("d", 1.5, 0.03),
+                    ("g", 2., 0.05),
+                    ("s", 0.1, 0.01),
+                    ("b", -0.3, -0.02),
+                ] {
+                    let row = c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
+                    state[0].set(row, polarity * value)?;
+                    state[1].set(row, polarity * slope)?;
+                }
+                let taylor = dae.evaluate_taylor(&state, 0., 1e-6, Limit::Right)?;
+                assert!(taylor.rate.is_none());
+                let scalar = dae.evaluate(&state[0], 0., Limit::Right)?;
+                let cq = scalar.capacitance.mul_vector(&state[1])?;
+                for r in 0..n {
+                    close(
+                        taylor.charge[0].get(r).unwrap(),
+                        scalar.charge.get(r).unwrap(),
+                        1e-23,
+                    );
+                    close(taylor.charge[1].get(r).unwrap(), cq.get(r).unwrap(), 1e-23);
+                    close(
+                        taylor.residual[0].get(r).unwrap(),
+                        scalar.residual.get(r).unwrap(),
+                        2e-15,
+                    );
+                    for col in 0..n {
+                        close(
+                            taylor.capacitance[0].get(r, col),
+                            scalar.capacitance.get(r, col),
+                            1e-23,
+                        );
+                        close(
+                            taylor.conductance[0].get(r, col),
+                            scalar.conductance.get(r, col),
+                            2e-15,
+                        );
                     }
                 }
             }

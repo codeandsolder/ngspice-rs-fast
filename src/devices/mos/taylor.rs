@@ -187,27 +187,27 @@ impl<L: MosLevel> Mosfet<L> {
         let channel = self
             .model
             .channel_germ(&op, vgx, &vds.clone().scale(mode), vbx, context)?;
-        let mut half = meyer_value(
-            vgx,
-            if reverse { &vgs } else { &vgd },
-            &channel.von,
-            &channel.meyer_vdsat,
-            op.phi,
-            op.oxide,
-            |slot, law, boundary, direction| {
-                context.guard_compare(20 + slot, &law.value, boundary, direction)
-            },
-        )?;
-        if reverse {
-            half.swap(0, 1);
-        }
-        for (index, node) in [source, drain, bulk].into_iter().enumerate() {
-            let coefficient = half[index].clone().scale(2.).offset(op.overlap[index]);
-            let drive = TaylorControl {
-                rows: [gate, node],
-                polarity: pol,
-            };
-            if self.model.gate_rate_present(index) {
+        if self.model.has_meyer_storage() {
+            let mut half = meyer_value(
+                vgx,
+                if reverse { &vgs } else { &vgd },
+                &channel.von,
+                &channel.meyer_vdsat,
+                op.phi,
+                op.oxide,
+                |slot, law, boundary, direction| {
+                    context.guard_compare(20 + slot, &law.value, boundary, direction)
+                },
+            )?;
+            if reverse {
+                half.swap(0, 1);
+            }
+            for (index, node) in [source, drain, bulk].into_iter().enumerate() {
+                let coefficient = half[index].clone().scale(2.).offset(op.overlap[index]);
+                let drive = TaylorControl {
+                    rows: [gate, node],
+                    polarity: pol,
+                };
                 context.rate_branch(
                     drive.rows,
                     &coefficient,
@@ -216,28 +216,19 @@ impl<L: MosLevel> Mosfet<L> {
                     scale,
                     slot::QG[index],
                 )?;
-            } else {
-                // No physical storage law exists for an identically zero
-                // branch. Do not constrain its voltage across an event.
-                let voltage = context
-                    .variable(drive.rows[0])?
-                    .add(&context.variable(drive.rows[1])?.scale(-1.))
-                    .scale(pol);
-                let rate = if voltage.order() > 0 {
-                    voltage.coefficients()[1] / context.time.coefficients()[1]
-                } else {
-                    0.
-                };
-                for (slot, value) in [
-                    (slot::QG[index], 0.),
-                    (slot::QG[index] + 1, 0.),
-                    (slot::DRIVE[index], voltage.value()),
-                    (slot::DRIVE[index] + 1, rate),
-                ] {
-                    context.candidate_state(slot, value)?;
-                }
+                context.candidate_state(slot::CAPG[index], half[index].value.value())?;
             }
-            context.candidate_state(slot::CAPG[index], half[index].value.value())?;
+        } else {
+            let vgb = vgs.clone().add(&vbs.clone().scale(-1.));
+            for (index, (node, voltage)) in [source, drain, bulk]
+                .into_iter()
+                .zip([&vgs, &vgd, &vgb])
+                .enumerate()
+            {
+                let q = voltage.clone().scale(op.overlap[index]);
+                context.local_law([gate, node], &q, &controls, scale, Some(slot::QG[index]))?;
+                context.candidate_state(slot::CAPG[index], 0.)?;
+            }
         }
         let drain_bulk = BulkBranch {
             junction: &op.drain,

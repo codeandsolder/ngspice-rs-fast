@@ -57,7 +57,7 @@ pub(super) fn evaluate<T: Value>(
     let idsat = overdrive.positive_power(p.nc)?.scaled(p.betac);
     let lambda = body.scaled_add(-p.lambda1, &gate.constant(p.lambda0));
     // Preserve the scalar fused multiplication at the saturation factor.
-    let saturation = idsat.times(&lambda.scaled_product_add(drain, 1.));
+    let saturation = idsat.times(&lambda.product_add(drain, &gate.constant(1.)));
     let linear = if let Some(voltage) = linear_voltage {
         let ratio = drain.ratio(&voltage)?;
         let factor = gate.constant(2.).minus(&ratio).times(&ratio);
@@ -106,9 +106,9 @@ fn saturation_voltage<T: Value>(
             // Both are strictly false in an infinitesimal neighbourhood
             // of this point. Their Taylor arguments also predict later
             // crossings of the actual voltage boundaries.
-            let linear = guard(3, &overdrive.minus(&threshold), 0., Greater)?;
-            let above_floor = guard(4, overdrive, floor, Greater)?;
-            if !linear && !above_floor {
+            if threshold.point() > 0. {
+                guard(3, &overdrive.minus(&threshold), 0., Greater)?;
+                guard(4, overdrive, floor, Greater)?;
                 return Ok((0., overdrive.constant(MEYER_MIN_VDSAT), None));
             }
         }
