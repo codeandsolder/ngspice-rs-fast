@@ -53,6 +53,24 @@ pub(super) struct Preparation {
     bsim3: std::collections::HashMap<String, crate::devices::bsim3::producer::PhysicalModel>,
 }
 
+impl Preparation {
+    fn instantiate_bsim3(
+        &mut self,
+        instance: &DeviceInstance,
+        nodes: &mut NodeAppend<'_>,
+        model: &crate::devices::models::ResolvedModel<'_>,
+        context: &crate::devices::ModelContext,
+    ) -> SpiceResult<Box<dyn Device>> {
+        use std::collections::hash_map::Entry;
+        let physical = match self.bsim3.entry(model.card().name.to_ascii_lowercase()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry
+                .insert(crate::devices::bsim3::model_parameters(model)?.physical_model(context)?),
+        };
+        crate::devices::bsim3::instantiate(instance, nodes, model, context, physical)
+    }
+}
+
 /// Resolve and validate before any node interning. Bounded R/C/L and M4 D/Q/M
 /// factories reject unsupported physics before committing staged nodes.
 /// The append-only capability permits interning nodes and changing only
@@ -108,19 +126,7 @@ pub(super) fn instantiate_with_models(
         ModelBackend::Bsim1 | ModelBackend::Bsim2 => {
             crate::devices::legacy_bsim::instantiate(instance, nodes, &model, context)
         }
-        ModelBackend::Bsim3 => {
-            use std::collections::hash_map::Entry;
-            let physical = match preparation
-                .bsim3
-                .entry(model.card().name.to_ascii_lowercase())
-            {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(
-                    crate::devices::bsim3::model_parameters(&model)?.physical_model(context)?,
-                ),
-            };
-            crate::devices::bsim3::instantiate(instance, nodes, &model, context, physical)
-        }
+        ModelBackend::Bsim3 => preparation.instantiate_bsim3(instance, nodes, &model, context),
         ModelBackend::Bsim4 => crate::devices::bsim4::instantiate(instance, nodes, &model, context),
         ModelBackend::Ekv26 => crate::devices::ekv::instantiate(instance, nodes, &model, context),
         ModelBackend::Jfet => {

@@ -1,4 +1,4 @@
-//! BSIM3v3.3 device: C-derived DC, charge, small-signal and noise loading.
+//! Native BSIM3v3.3 solver policy over the common physical producer.
 //!
 //! Conditional drain/source primes implement external sheet resistance.
 //! ACM geometry, NQS and unsupported analysis combinations are refused
@@ -6,10 +6,6 @@
 #![expect(
     clippy::similar_names,
     reason = "C-translated equation symbols keep their original distinct names for source-level audit"
-)]
-#![expect(
-    clippy::float_cmp,
-    reason = "C device branches compare floating-point values exactly, including nonfinite cases"
 )]
 #![expect(
     clippy::too_many_lines,
@@ -104,7 +100,10 @@ struct Cached {
 fn kernel_error(error: model_kernel_api::Error) -> SpiceError {
     SpiceError::Numerical {
         context: "BSIM3 prepared physical evaluation".into(),
-        message: error.to_string(),
+        message: match error {
+            model_kernel_api::Error::Domain(message) => message,
+            other => other.to_string(),
+        },
     }
 }
 
@@ -615,11 +614,17 @@ impl Device for Bsim3 {
                     .integration
                     .map_or(1., crate::maths::integrator::Coefficients::predictor_ratio)
             });
-        let mut coordinates = self.coordinates(voltage);
+        let mut coordinates = [0.; 6];
         let rows = cached.metadata.intrinsic_rows;
         for (row, value) in rows.into_iter().zip([vds, vgs, 0., vbs]) {
             coordinates[row] = pol * value;
         }
+        // A series resistor is exactly linear. Evaluate it at zero drop
+        // without changing the nonlinear intrinsic coordinates. Its Jacobian
+        // still stamps the two real circuit nodes, but no large g*V terms
+        // need cancel out of the nonlinear right hand side.
+        coordinates[0] = coordinates[rows[0]];
+        coordinates[2] = coordinates[rows[2]];
         let coordinates = &coordinates[..self.terminals.len()];
         let mut buffer = self.output.borrow_mut();
         let mut point = buffer.point();
@@ -700,7 +705,10 @@ impl Device for Bsim3 {
                     },
                 );
                 context.stamp(row, col, derivative)?;
-                rhs = derivative.mul_add(coordinates[j], rhs);
+                // Electrical row sums vanish (gauge invariance). Use each
+                // row's own reference voltage, so the linear series branch
+                // contributes exactly zero instead of a cancellation error.
+                rhs = derivative.mul_add(coordinates[j] - coordinates[i], rhs);
             }
             context.stamp_rhs(row, rhs)?;
         }
@@ -780,12 +788,12 @@ impl Device for Bsim3 {
             if let Some(row) = context.unknowns.node_row(node) {
                 context.charge.add_to(row, point.charge[i])?;
                 for (j, &node) in self.terminals.iter().enumerate() {
-                    if let Some(col) = context.unknowns.node_row(node) {
-                        if physical_entry(cached.metadata.intrinsic_rows, i, j) {
-                            context
-                                .jacobian
-                                .add(row, col, point.capacitance[i * width + j])?;
-                        }
+                    if let Some(col) = context.unknowns.node_row(node)
+                        && physical_entry(cached.metadata.intrinsic_rows, i, j)
+                    {
+                        context
+                            .jacobian
+                            .add(row, col, point.capacitance[i * width + j])?;
                     }
                 }
             }
