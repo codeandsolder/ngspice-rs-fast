@@ -145,6 +145,21 @@ impl MosLevel for Level9 {
         self.0.drain_current(op, vgs, vds, vbs)
     }
 
+    const PHYSICAL_RATES: bool = true;
+    fn has_meyer_storage(&self) -> bool {
+        self.0.has_meyer_storage()
+    }
+    fn channel_germ(
+        &self,
+        op: &Operating<Params>,
+        vgx: &crate::devices::mos::taylor::Law,
+        vdsm: &crate::devices::mos::taylor::Law,
+        vbx: &crate::devices::mos::taylor::Law,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<crate::devices::mos::taylor::ChannelGerm> {
+        self.0.channel_germ(op, vgx, vdsm, vbx, context)
+    }
+
     /// `mos9noi.c`: `mos3noi.c`'s factors for the same card.
     fn noise_shape(&self, geometry: &Geometry, op: &Operating<Params>) -> Option<NoiseShape> {
         MosLevel::noise_shape(&self.0, geometry, op)

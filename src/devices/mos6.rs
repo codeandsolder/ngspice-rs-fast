@@ -50,11 +50,7 @@
 //!   `L - 2 LD <= 0` or a nonpositive temperature-adjusted PHI/PB; here those
 //!   are errors.
 
-#![expect(
-    clippy::similar_names,
-    reason = "C-translated equation symbols keep their original distinct names for source-level audit"
-)]
-
+mod channel;
 mod sens;
 
 use crate::devices::ModelContext;
@@ -211,66 +207,57 @@ impl Level6 {
         vbs: Real,
         reference_jacobian: bool,
     ) -> DrainCurrent {
-        let pol = self.common.pol;
         let p = &op.params;
-        let gamma = op.gamma;
-        let root = op.phi.sqrt();
-        let sarg = if vbs <= 0. {
-            (op.phi - vbs).sqrt()
-        } else {
-            (root - vbs / (root + root)).max(0.)
+        let channel = match channel::evaluate(
+            op,
+            self.common.pol,
+            &vgs,
+            &vds,
+            &vbs,
+            |_, value, boundary, direction| Ok(value.partial_cmp(&boundary) == Some(direction)),
+        ) {
+            Ok(value) => value,
+            Err(never) => match never {},
         };
-        let von = p.sigma.mul_add(
-            -vds,
-            p.gamma1.mul_add(-vbs, gamma.mul_add(sarg, op.vbi * pol)),
-        );
-        let vgon = vgs - von;
-        if vgon <= 0. {
+        let Some(active) = channel.active else {
             return DrainCurrent {
                 cdrain: 0.,
                 gm: 0.,
                 gds: 0.,
                 gmbs: 0.,
-                von,
-                vdsat: 0.,
+                von: channel.von,
+                vdsat: channel.vdsat,
             };
-        }
+        };
         // C leaves vonbm at its initial zero on the clamped branch.
         // Exact differentiation retains GAMMA1, since von still uses it.
-        let vonbm = if sarg <= 0. {
+        let vonbm = if channel.sarg <= 0. {
             if reference_jacobian { 0. } else { p.gamma1 }
         } else if vbs <= 0. {
-            p.gamma1 + gamma / (sarg + sarg)
+            p.gamma1 + op.gamma / (channel.sarg + channel.sarg)
         } else {
-            p.gamma1 + gamma / 2. / root
+            p.gamma1 + op.gamma / 2. / op.phi.sqrt()
         };
-        let log = vgon.ln();
-        let vdsat = p.kv * (log * p.nv).exp();
-        let idsat = p.betac * (log * p.nc).exp();
-        let lambda = p.lambda1.mul_add(-vbs, p.lambda0);
-        // Saturation.
-        let mut current = idsat * lambda.mul_add(vds, 1.);
-        let mut gm = current * p.nc / vgon;
-        let mut gds = idsat.mul_add(lambda, gm * p.sigma);
-        let mut gmbs = (idsat * p.lambda1).mul_add(-vds, gm * vonbm);
-        if vdsat > vds {
-            // Linear region.
-            let vdst = vds / vdsat;
-            let vdst2 = (2. - vdst) * vdst;
-            let vdstg = -vdst * p.nv / vgon;
-            let ivdst1 = current * (2. - vdst - vdst);
-            current *= vdst2;
-            gm = ivdst1.mul_add(vdstg, gm * vdst2);
-            gds = ivdst1.mul_add(vdstg.mul_add(p.sigma, 1. / vdsat), gds * vdst2);
-            gmbs = (ivdst1 * vdstg).mul_add(vonbm, gmbs * vdst2);
+        let mut gm = active.saturation * p.nc / active.overdrive;
+        let mut gds = active.idsat.mul_add(active.lambda, gm * p.sigma);
+        let mut gmbs = (active.idsat * p.lambda1).mul_add(-vds, gm * vonbm);
+        if let Some((ratio, factor)) = active.linear {
+            let ratio_gate = -ratio * p.nv / active.overdrive;
+            let partial = active.saturation * (2. - ratio - ratio);
+            gm = partial.mul_add(ratio_gate, gm * factor);
+            gds = partial.mul_add(
+                ratio_gate.mul_add(p.sigma, 1. / channel.vdsat),
+                gds * factor,
+            );
+            gmbs = (partial * ratio_gate).mul_add(vonbm, gmbs * factor);
         }
         DrainCurrent {
-            cdrain: current,
+            cdrain: channel.current,
             gm,
             gds,
             gmbs,
-            von,
-            vdsat,
+            von: channel.von,
+            vdsat: channel.vdsat,
         }
     }
 }
@@ -490,6 +477,38 @@ impl MosLevel for Level6 {
         vbs: Real,
     ) -> DrainCurrent {
         self.channel(op, vgs, vds, vbs, true)
+    }
+
+    const PHYSICAL_RATES: bool = true;
+
+    fn has_meyer_storage(&self) -> bool {
+        self.tox.is_some_and(|tox| tox > 0.)
+    }
+
+    fn channel_germ(
+        &self,
+        op: &Operating<Params>,
+        vgx: &crate::devices::mos::taylor::Law,
+        vdsm: &crate::devices::mos::taylor::Law,
+        vbx: &crate::devices::mos::taylor::Law,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<crate::devices::mos::taylor::ChannelGerm> {
+        let result = channel::evaluate(
+            op,
+            self.common.pol,
+            vgx,
+            vdsm,
+            vbx,
+            |slot, law, boundary, direction| {
+                context.guard_compare(10 + slot, &law.value, boundary, direction)
+            },
+        )?;
+        Ok(crate::devices::mos::taylor::ChannelGerm {
+            current: result.current,
+            von: result.von,
+            vdsat: result.vdsat,
+            meyer_vdsat: result.meyer_vdsat,
+        })
     }
 
     /// `mos6init.c` registers neither `DEVacLoad` nor `DEVpzLoad`: C's level

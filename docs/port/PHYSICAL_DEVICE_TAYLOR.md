@@ -184,7 +184,7 @@ retain accepted charge and voltage. These models cannot in general be
 converted to memoryless F/Q kernels by integrating the AC capacitance at
 one bias or freezing a previous state.
 
-### Non-exact differential storage and MOS level 1
+### Non-exact differential storage and classic MOS levels 1, 3, 6, 9
 
 The derivative-array residual is now `F + dQ/dt + R(x, dx/dt, t)`.
 For a branch one-form `R = C(x,t) dv/dt`, the local differential jet
@@ -203,7 +203,7 @@ through a discontinuous bias change. Structurally absent capacitances
 impose no rate-history constraint. Canonical slots are bound and validated
 against the declared drive, without overlapping another storage pair.
 
-MOS1 supplies its normal/inverse channel and Meyer capacitance equations
+MOS1, MOS3, MOS6 and MOS9 supply normal/inverse channel and Meyer capacitance equations
 through common scalar and differential arithmetic, with physical junction
 charge and separate Meyer rates. The ordinary C-compatible companion
 remains unchanged; the physical derivative-array path uses the new law.
@@ -211,7 +211,14 @@ Qualification includes a closed bias loop with analytically nonzero
 accumulated charge, both polarities and trapezoidal/Gear integration, and
 independent higher-order rate and Jacobian witnesses.
 
-Other classic MOS channel models, Statz partition, Parker–Skellern delayed
+With no oxide capacitance, the MOS1/MOS6 gate overlaps are instead exact
+linear charges, with no rate-history slots or artificial drive constraints.
+MOS3/MOS9 share their channel value equations and preserve the original C
+scalar Jacobian while differentiating the physical value laws themselves.
+MOS6 handles analytic cutoff germs without differentiating an irrelevant
+fractional-power saturation voltage.
+
+MOS2, Statz partition, Parker–Skellern delayed
 gate/power coordinates and HFET incremental storage remain separate family
 qualification obligations. No memoryless substitute is provided.
 
