@@ -77,7 +77,7 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
         source: drop(sb, s),
         drain: drop(db, d),
     };
-    let [ibs, ibd] = junctions.current_constitutive(here, gmin, junction_bias.clone())?;
+    let [ibs, ibd] = junctions.current_constitutive(here, gmin, &junction_bias)?;
     let electro = channel::electrostatics_constitutive(
         model,
         here,
