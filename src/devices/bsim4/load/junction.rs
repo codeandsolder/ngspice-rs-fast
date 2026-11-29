@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 use super::{DEXP, EXP_THRESHOLD, Instance, LoadCkt, MIN_EXP, Model, SizeParam, state};
 use crate::devices::bsim_physics::{JunctionCapacitance, JunctionDepletion};
 use crate::devices::nonlinear::exponential_junction_at_argument;
-use crate::maths::taylor::Constitutive;
+use crate::maths::taylor::{Constitutive, branch_call};
 use crate::primitives::SpiceResult;
 
 /// Body-source and body-drain voltage, selecting bulk-resistance internal
@@ -142,7 +142,8 @@ impl JunctionDiode {
 
     fn both_limited<S: Constitutive>(&self, voltage: &S, argument: &S) -> SpiceResult<(S, S)> {
         if voltage.compare(self.reverse_voltage) == Some(Ordering::Less) {
-            let (difference, derivative) = limited_forward(argument, self.thermal)?;
+            let (difference, derivative) =
+                branch_call!(argument, limited_forward(argument, self.thermal))?;
             let edge = voltage.constant(self.reverse_slope).mul_add(
                 &voltage.clone().offset(-self.reverse_voltage),
                 &voltage.constant(self.reverse_current),
@@ -153,7 +154,8 @@ impl JunctionDiode {
             .compare(self.forward_voltage)
             .is_some_and(Ordering::is_le)
         {
-            let (difference, derivative) = limited_forward(argument, self.thermal)?;
+            let (difference, derivative) =
+                branch_call!(argument, limited_forward(argument, self.thermal))?;
             let reverse_argument = voltage
                 .clone()
                 .offset(self.breakdown_voltage)
@@ -286,7 +288,8 @@ impl Tunnels {
         let Some([area, sidewall, gate]) = self.0 else {
             return Ok((current, slope));
         };
-        let evaluate = |term: Option<Tunnel>| {
+        let evaluate = |ordinal, term: Option<Tunnel>| {
+            let _scope = voltage.branch_scope(ordinal);
             let Some(Tunnel {
                 density,
                 thermal,
@@ -301,9 +304,9 @@ impl Tunnels {
                 derivative.scale(density),
             ))
         };
-        let (area, area_slope) = evaluate(area)?;
-        let (sidewall, sidewall_slope) = evaluate(sidewall)?;
-        let (gate, gate_slope) = evaluate(gate)?;
+        let (area, area_slope) = evaluate(0, area)?;
+        let (sidewall, sidewall_slope) = evaluate(1, sidewall)?;
+        let (gate, gate_slope) = evaluate(2, gate)?;
         Ok((
             current.add(&area.add(&sidewall).add(&gate).scale(-1.)),
             slope.add(&area_slope.add(&sidewall_slope).add(&gate_slope)),
@@ -469,8 +472,14 @@ impl Junctions {
         bias: &JunctionBias<S>,
     ) -> SpiceResult<[S; 2]> {
         // Keep the reference source-before-drain order.
-        let (source, source_slope) = self.source.current(self.selector, &bias.source, gmin)?;
-        let (drain, drain_slope) = self.drain.current(self.selector, &bias.drain, gmin)?;
+        let (source, source_slope) = branch_call!(
+            bias.source,
+            self.source.current(self.selector, &bias.source, gmin)
+        )?;
+        let (drain, drain_slope) = branch_call!(
+            bias.drain,
+            self.drain.current(self.selector, &bias.drain, gmin)
+        )?;
         here.cbs = source.primal();
         here.gbs = source_slope.primal();
         here.cbd = drain.primal();
@@ -484,15 +493,19 @@ impl Junctions {
         bias: &JunctionBias<S>,
         mut record: impl FnMut(usize, &S),
     ) -> SpiceResult<[S; 2]> {
-        let (source_charge, source_capacitance) = self
-            .source
-            .capacitance
-            .evaluate(&bias.source, |charge| record(state::QBS, charge))?;
+        let (source_charge, source_capacitance) = branch_call!(
+            bias.source,
+            self.source
+                .capacitance
+                .evaluate(&bias.source, |charge| record(state::QBS, charge))
+        )?;
         here.capbs = source_capacitance.primal();
-        let (drain_charge, drain_capacitance) = self
-            .drain
-            .capacitance
-            .evaluate(&bias.drain, |charge| record(state::QBD, charge))?;
+        let (drain_charge, drain_capacitance) = branch_call!(
+            bias.drain,
+            self.drain
+                .capacitance
+                .evaluate(&bias.drain, |charge| record(state::QBD, charge))
+        )?;
         here.capbd = drain_capacitance.primal();
         Ok([source_charge, drain_charge])
     }
@@ -692,7 +705,9 @@ mod tests {
 
     #[test]
     fn active_tunneling_terms_preserve_exact_series_and_only_active_guards() -> SpiceResult<()> {
-        use crate::maths::taylor::{Jet, ObservedDifferential, differential::Differential};
+        use crate::maths::taylor::{
+            BranchCapture, Jet, ObservedDifferential, differential::Differential,
+        };
         use std::cell::RefCell;
 
         let thermal = 0.025;
@@ -708,7 +723,7 @@ mod tests {
             });
             for bias in [-5., -0.5, 0., 0.25, 2.1, 4.1, 8.1] {
                 let rate = 0.001;
-                let comparisons = RefCell::new(Vec::new());
+                let comparisons = RefCell::new(BranchCapture::default());
                 let voltage = Differential::<1>::variable(0, Jet::affine(8, bias, rate))?;
                 let observed = ObservedDifferential::new(voltage, Some(&comparisons));
                 let (current, slope) = Tunnels::new(thermal, terms).apply(
@@ -719,16 +734,21 @@ mod tests {
                 let mut expected_guards = 0;
                 for (density, emission, threshold) in terms {
                     if density != 0. {
-                        let trace = RefCell::new(Vec::new());
+                        let trace = RefCell::new(BranchCapture::default());
                         let local = ObservedDifferential::new(
                             Differential::<1>::variable(0, Jet::affine(8, bias, rate))?,
                             Some(&trace),
                         );
                         reverse_tunneling(local, thermal * emission, threshold)?;
-                        expected_guards += trace.into_inner().len();
+                        expected_guards += trace.into_inner().finish()?.len();
                     }
                 }
-                assert_eq!(comparisons.borrow().len(), expected_guards);
+                assert_eq!(
+                    std::mem::take(&mut *comparisons.borrow_mut())
+                        .finish()?
+                        .len(),
+                    expected_guards
+                );
                 // Independent original exponential continuation and derivative,
                 // using actual terminal bias rather than the shared kernel.
                 for time in [0., 0.001, 0.02] {

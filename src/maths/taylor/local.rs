@@ -23,6 +23,11 @@ impl<S: Constitutive, const N: usize> Local<S, N> {
 }
 
 impl<S: Constitutive, const N: usize> Constitutive for Local<S, N> {
+    type BranchScope = S::BranchScope;
+    #[inline]
+    fn branch_scope(&self, ordinal: usize) -> Self::BranchScope {
+        self.value.branch_scope(ordinal)
+    }
     #[inline]
     fn constant(&self, value: Real) -> Self {
         Self::new(self.value.constant(value), [0.; N])

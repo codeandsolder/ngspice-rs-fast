@@ -46,7 +46,7 @@ pub(crate) enum Region {
 }
 
 /// The actual comparison identity within an executed device kernel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum GuardSite {
     Indexed(usize),
     Constitutive(crate::maths::taylor::BranchSite),

@@ -336,7 +336,7 @@ mod tests {
     #[test]
     fn constitutive_sites_survive_local_arithmetic_and_inactive_predecessors() -> SpiceResult<()> {
         use crate::maths::taylor::{
-            Constitutive, Local, ObservedDifferential, differential::Differential,
+            BranchCapture, Constitutive, Local, ObservedDifferential, differential::Differential,
         };
         use std::cell::RefCell;
 
@@ -349,7 +349,7 @@ mod tests {
         }
 
         let collect = |include_first: bool, repeat_second: usize| {
-            let comparisons = RefCell::new(Vec::new());
+            let comparisons = RefCell::new(BranchCapture::default());
             let value = Local::new(
                 ObservedDifferential::new(Differential::<1>::constant(4, 1.), Some(&comparisons)),
                 [1.],
@@ -357,11 +357,14 @@ mod tests {
             if include_first {
                 first(&value);
             }
-            for _ in 0..repeat_second {
+            for ordinal in 0..repeat_second {
+                let _scope = value.branch_scope(ordinal);
                 second(&value);
             }
             comparisons
                 .into_inner()
+                .finish()
+                .unwrap()
                 .into_iter()
                 .map(LocalGuard::from_constitutive)
                 .collect::<Vec<_>>()
@@ -381,6 +384,38 @@ mod tests {
         // physical comparison when different constitutive sites execute.
         assert!(!a.same_regions(&b));
         assert_eq!(a.changed_device(&b), Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn shared_helper_identity_does_not_shift_when_an_operand_is_inactive() -> SpiceResult<()> {
+        use crate::maths::taylor::{
+            BranchCapture, Constitutive, Local, ObservedDifferential, differential::Differential,
+        };
+        use std::cell::RefCell;
+
+        fn helper<S: Constitutive>(value: &S) {
+            assert_eq!(value.compare(0.), Some(Ordering::Greater));
+        }
+
+        let collect = |active: [bool; 3]| -> SpiceResult<Vec<BranchComparison>> {
+            let capture = RefCell::new(BranchCapture::default());
+            let value = Local::new(
+                ObservedDifferential::new(Differential::<1>::constant(4, 1.), Some(&capture)),
+                [1.],
+            );
+            for (ordinal, active) in active.into_iter().enumerate() {
+                if active {
+                    let _scope = value.branch_scope(ordinal);
+                    helper(&value);
+                }
+            }
+            capture.into_inner().finish()
+        };
+        let all = collect([true, true, true])?;
+        let last = collect([false, false, true])?;
+        assert_eq!(all[2].site, last[0].site);
+        assert_ne!(all[0].site, last[0].site);
         Ok(())
     }
 

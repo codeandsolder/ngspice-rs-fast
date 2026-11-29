@@ -33,9 +33,7 @@ use crate::devices::state::IterationPhase;
 use crate::devices::traits::{
     AnalysisMode, ChargeContext, ConvergenceContext, Device, PhysicalChargeHistory, StampContext,
 };
-use crate::maths::taylor::{
-    BranchComparison, Jet, ObservedDifferential, differential::Differential,
-};
+use crate::maths::taylor::{BranchCapture, Jet, ObservedDifferential, differential::Differential};
 use crate::netlist::ast::DeviceInstance;
 use crate::primitives::{NodeAppend, NodeId, NodeKind, Real, SourceLoc, SpiceError, SpiceResult};
 
@@ -1407,7 +1405,7 @@ impl Device for Bsim4 {
             rows: [context.unknowns.node_row(node), source_row],
             polarity,
         });
-        let comparisons: Option<RefCell<Vec<BranchComparison>>> =
+        let comparisons: Option<RefCell<BranchCapture>> =
             context.output.guards.is_some().then(RefCell::default);
         let values = controls
             .iter()
@@ -1467,6 +1465,7 @@ impl Device for Bsim4 {
         if let (Some(trace), Some(comparisons)) = (&mut context.output.guards, comparisons.as_ref())
         {
             let guards = std::mem::take(&mut *comparisons.borrow_mut())
+                .finish()?
                 .into_iter()
                 .map(LocalGuard::from_constitutive);
             trace.extend(context.device, guards)?;

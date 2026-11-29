@@ -6,11 +6,15 @@
 use std::{cell::RefCell, cmp::Ordering};
 
 use super::{
-    BranchComparison, BranchSite, Constitutive, ObservedDifferential, differential::Differential,
+    BranchCapture, BranchComparison, BranchInvocation, BranchScope, BranchSite, Constitutive,
+    ObservedDifferential, differential::Differential,
 };
 use crate::primitives::{Real, SpiceResult};
 
 impl Constitutive for Real {
+    type BranchScope = ();
+    #[inline]
+    fn branch_scope(&self, _ordinal: usize) {}
     #[inline]
     fn constant(&self, value: Real) -> Self {
         value
@@ -103,6 +107,9 @@ impl Constitutive for Real {
 }
 
 impl<const N: usize> Constitutive for Differential<N> {
+    type BranchScope = ();
+    #[inline]
+    fn branch_scope(&self, _ordinal: usize) {}
     fn constant(&self, value: Real) -> Self {
         Self::constant(self.value.order(), value)
     }
@@ -198,13 +205,29 @@ impl<const N: usize> Constitutive for Differential<N> {
 impl<'a, const N: usize> ObservedDifferential<'a, N> {
     pub(crate) const fn new(
         inner: Differential<N>,
-        trace: Option<&'a RefCell<Vec<BranchComparison>>>,
+        trace: Option<&'a RefCell<BranchCapture>>,
     ) -> Self {
         Self { inner, trace }
     }
 }
 
-impl<const N: usize> Constitutive for ObservedDifferential<'_, N> {
+impl<'a, const N: usize> Constitutive for ObservedDifferential<'a, N> {
+    type BranchScope = BranchScope<'a>;
+    fn branch_scope(&self, ordinal: usize) -> Self::BranchScope {
+        let location = std::panic::Location::caller();
+        let depth = self.trace.map_or(0, |trace| {
+            let mut trace = trace.borrow_mut();
+            let depth = trace.invocations.len();
+            trace
+                .invocations
+                .push(BranchInvocation { location, ordinal });
+            depth
+        });
+        BranchScope {
+            trace: self.trace,
+            depth,
+        }
+    }
     fn constant(&self, value: Real) -> Self {
         Self::new(Constitutive::constant(&self.inner, value), self.trace)
     }
@@ -217,15 +240,12 @@ impl<const N: usize> Constitutive for ObservedDifferential<'_, N> {
         if let Some(trace) = self.trace {
             let location = std::panic::Location::caller();
             let mut trace = trace.borrow_mut();
-            let occurrence = trace
-                .iter()
-                .filter(|comparison| comparison.site.location == location)
-                .count();
-            trace.push(BranchComparison {
-                site: BranchSite {
-                    location,
-                    occurrence,
-                },
+            let site = BranchSite {
+                location,
+                invocations: trace.invocations.clone().into_boxed_slice(),
+            };
+            trace.comparisons.push(BranchComparison {
+                site,
                 argument: self.inner.value.clone(),
                 boundary,
             });

@@ -31,7 +31,7 @@ use crate::devices::bsim_physics::{
     reciprocal_floor, saturation_early_voltage, saturation_shape, saturation_voltage,
     series_conductance, substrate_early_voltage, surface_potential,
 };
-use crate::maths::taylor::{Constitutive, Local};
+use crate::maths::taylor::{Constitutive, Local, branch_call};
 use crate::primitives::SpiceResult;
 use std::cmp::Ordering;
 
@@ -152,19 +152,25 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
     let Vtm = model.vtm;
     let Vtm0 = model.vtm0;
     let V0 = pParam.vbi - pParam.phi;
-    let short = channel_rolloff(
-        &Vbseff,
-        &Xdep,
-        pParam.dvt2,
-        model.factor1,
-        pParam.dvt1 * Leff,
+    let short = branch_call!(
+        Vbseff,
+        channel_rolloff(
+            &Vbseff,
+            &Xdep,
+            pParam.dvt2,
+            model.factor1,
+            pParam.dvt1 * Leff,
+        )
     )?;
-    let narrow = channel_rolloff(
-        &Vbseff,
-        &Xdep,
-        pParam.dvt2w,
-        model.factor1,
-        pParam.dvt1w * pParam.weff * Leff,
+    let narrow = branch_call!(
+        Vbseff,
+        channel_rolloff(
+            &Vbseff,
+            &Xdep,
+            pParam.dvt2w,
+            model.factor1,
+            pParam.dvt1w * pParam.weff * Leff,
+        )
     )?;
     let body_depth = [[0., 0., 1.], [0., 0., dXdep_dVb]];
     let short_slopes = short.project(&body_depth);
@@ -237,7 +243,7 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         Vth = Vth.add(&n.clone().multiply(&shift).scale(-1.));
     }
     if pParam.dvtp4 != 0. && pParam.dvtp2factor != 0. {
-        let (factor, partial) = DEXP(Vds.clone().scale(2. * pParam.dvtp4));
+        let (factor, partial) = branch_call!(Vds, DEXP(Vds.clone().scale(2. * pParam.dvtp4)));
         let den = factor.clone().offset(1.);
         let shift = factor.offset(-1.).divide(&den)?.scale(pParam.dvtp2factor);
         dVth_dVd -=
@@ -251,21 +257,27 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
     } else {
         model.epsrgate * EPS0
     };
-    let (vgs_eff, dvgs_eff_dvg) = poly_depletion(
+    let (vgs_eff, dvgs_eff_dvg) = branch_call!(
         vgs,
-        poly_threshold,
-        pParam.ngate,
-        poly_permittivity,
-        model.coxe,
-        CHARGE,
+        poly_depletion(
+            vgs,
+            poly_threshold,
+            pParam.ngate,
+            poly_permittivity,
+            model.coxe,
+            CHARGE,
+        )
     )?;
-    let (vgd_eff, dvgd_eff_dvg) = poly_depletion(
+    let (vgd_eff, dvgd_eff_dvg) = branch_call!(
         vgd,
-        poly_threshold,
-        pParam.ngate,
-        poly_permittivity,
-        model.coxe,
-        CHARGE,
+        poly_depletion(
+            vgd,
+            poly_threshold,
+            pParam.ngate,
+            poly_permittivity,
+            model.coxe,
+            CHARGE,
+        )
     )?;
     here.vgs_eff = vgs_eff.primal();
     here.vgd_eff = vgd_eff.primal();
@@ -277,13 +289,16 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         (vgd_eff.clone(), here.dvgd_eff_dvg)
     };
     let Vgst = Vgs_eff.clone().add(&Vth.clone().scale(-1.));
-    let (Vgsteff, voltage_partial, factor_partial) = effective_overdrive(
-        &Vgst,
-        &n,
-        Vtm,
-        pParam.mstar,
-        pParam.voffcbn,
-        model.coxe / pParam.cdep0,
+    let (Vgsteff, voltage_partial, factor_partial) = branch_call!(
+        Vgst,
+        effective_overdrive(
+            &Vgst,
+            &n,
+            Vtm,
+            pParam.mstar,
+            pParam.voffcbn,
+            model.coxe / pParam.cdep0,
+        )
     )?;
     here.Vgsteff = Vgsteff.primal();
     let dVgsteff_dVg = voltage_partial.primal() * dVgs_eff_dVg;
@@ -499,13 +514,13 @@ fn external_conductance<S: Constitutive>(
 ) -> SpiceResult<Local<S, 2>> {
     let gate = Local::new(gate, [1., 0.]);
     let body = Local::new(body, [0., 1.]);
-    let (effective, _) = smooth_positive(gate.offset(-p.vfbsd), 2.5e-5)?;
+    let (effective, _) = branch_call!(gate, smooth_positive(gate.offset(-p.vfbsd), 2.5e-5))?;
     let argument = effective
         .scale(p.prwg)
         .offset(1.)
         .scaled_reciprocal(1.)?
         .add(&body.scale(-p.prwb));
-    let (positive, _) = smooth_positive(argument, 0.0025)?;
+    let (positive, _) = branch_call!(argument, smooth_positive(argument, 0.0025))?;
     let r = positive.scale(resistance).offset(minimum);
     r.scale(conductance)
         .offset(1.)
@@ -538,7 +553,10 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         .add(&root_shift.clone().scale(p.dwb))
         .scale(-2.)
         .offset(p.weff);
-    let (width, _) = rational_floor(width_argument, 2e-8, 0., 1e8)?;
+    let (width, _) = branch_call!(
+        width_argument,
+        rational_floor(width_argument, 2e-8, 0., 1e8)
+    )?;
     let rds = if model.rdsMod == 1 {
         c(0.)
     } else {
@@ -548,7 +566,7 @@ pub(super) fn transport_constitutive<S: Constitutive>(
             .offset(1.)
             .scaled_reciprocal(1.)?
             .add(&root_shift.scale(p.prwb));
-        let (positive, _) = smooth_positive(argument, 0.0025)?;
+        let (positive, _) = branch_call!(argument, smooth_positive(argument, 0.0025))?;
         let r = positive.scale(p.rds0).offset(p.rdswmin);
         here.grdsw = if r.primal() > 0. {
             here.nf / r.primal()
@@ -584,18 +602,24 @@ pub(super) fn transport_constitutive<S: Constitutive>(
                 .mul_add(&gate, &bulk0),
         )
     };
-    let (bulk0, _) = rational_floor(bulk0, 0.1, 0., 20.)?;
+    let (bulk0, _) = branch_call!(bulk0, rational_floor(bulk0, 0.1, 0., 20.))?;
     let bulk = match bulk {
-        Some(bulk) => rational_floor(bulk, 0.1, 0., 20.)?.0,
+        Some(bulk) => branch_call!(bulk, rational_floor(bulk, 0.1, 0., 20.))?.0,
         None => bulk0.clone(),
     };
     here.Abulk = bulk.primal();
-    let (bulk_scale, _) = reciprocal_floor(body.clone().scale(p.keta), -0.9, 20.)?;
+    let (bulk_scale, _) = branch_call!(
+        body,
+        reciprocal_floor(body.clone().scale(p.keta), -0.9, 20.)
+    )?;
     let bulk = bulk.multiply(&bulk_scale);
     let bulk_cv = if p.ketac == p.keta {
         bulk0.multiply(&bulk_scale)
     } else {
-        let (factor, _) = reciprocal_floor(body.clone().scale(p.ketac), -0.9, 20.)?;
+        let (factor, _) = branch_call!(
+            body,
+            reciprocal_floor(body.clone().scale(p.ketac), -0.9, 20.)
+        )?;
         bulk0.multiply(&factor)
     };
 
@@ -604,7 +628,7 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         degradation,
         [dg, dt * electro.dVth_dVd, dt.mul_add(electro.dVth_dVb, db)],
     );
-    let (denominator, _) = rational_floor(raw, -0.8, 1., 10.)?;
+    let (denominator, _) = branch_call!(raw, rational_floor(raw, -0.8, 1., 10.))?;
     let mobility = denominator.scaled_reciprocal(here.u0temp)?;
     here.ueff = mobility.primal();
     let resistance_product = width
@@ -696,7 +720,7 @@ pub(super) fn transport_constitutive<S: Constitutive>(
             .scaled_reciprocal(1.)?
     };
     let pvag_argument = gate.clone().scale(p.pvag).divide(&field)?;
-    let (pvag, _) = rational_floor(pvag_argument, -0.9, 1., 20.)?;
+    let (pvag, _) = branch_call!(pvag_argument, rational_floor(pvag_argument, -0.9, 1., 20.))?;
     let (cclm, vaclm) = if p.pclm > MIN_EXP && excess.compare(1e-10) == Some(Ordering::Greater) {
         let length = saturation.clone().scale(leff).divide(&field)?.offset(leff);
         let resistance_factor = rds.clone().mul_add(&idl, &c(1.));
@@ -812,21 +836,27 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         electro.Vgsteff.constant(here.gcrg)
     };
     let (source_conductance, drain_conductance) = if model.rdsMod != 0 {
-        let source = external_conductance(
-            p,
-            vgs.clone(),
-            vbs.clone(),
-            p.rswmin,
-            p.rs0,
-            here.sourceConductance,
+        let source = branch_call!(
+            vgs,
+            external_conductance(
+                p,
+                vgs.clone(),
+                vbs.clone(),
+                p.rswmin,
+                p.rs0,
+                here.sourceConductance,
+            )
         )?;
-        let drain = external_conductance(
-            p,
-            vgs.add(&vds.clone().scale(-1.)),
-            vbs.add(&vds.clone().scale(-1.)),
-            p.rdwmin,
-            p.rd0,
-            here.drainConductance,
+        let drain = branch_call!(
+            vgs,
+            external_conductance(
+                p,
+                vgs.add(&vds.clone().scale(-1.)),
+                vbs.add(&vds.clone().scale(-1.)),
+                p.rdwmin,
+                p.rd0,
+                here.drainConductance,
+            )
         )?;
         here.gstotd = 0.;
         here.gstotg = vses.primal() * source.partials[0];

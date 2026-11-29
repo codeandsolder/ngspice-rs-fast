@@ -11,10 +11,15 @@ mod local;
 use crate::primitives::{Real, SpiceError, SpiceResult};
 use differential::Differential;
 use std::cell::RefCell;
+use std::panic::Location;
 
 /// Shared physical constitutive arithmetic for scalar and differential jets.
 /// The first partial and every time coefficient follow the same value law.
 pub(crate) trait Constitutive: Clone {
+    type BranchScope;
+    /// Enter a structural invocation, independent of which branches execute.
+    #[track_caller]
+    fn branch_scope(&self, ordinal: usize) -> Self::BranchScope;
     fn constant(&self, value: Real) -> Self;
     fn primal(&self) -> Real;
     #[track_caller]
@@ -48,21 +53,71 @@ pub(crate) trait Constitutive: Clone {
     fn ln(self) -> SpiceResult<Self>;
 }
 
-/// A constitutive comparison site within the compiled kernel. Repeated
-/// calls at the same site are distinguished in their executed order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A static invocation site and structural operand ordinal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct BranchInvocation {
+    location: &'static Location<'static>,
+    ordinal: usize,
+}
+
+/// Exact comparison identity, including its enclosing helper invocations.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct BranchSite {
-    pub(crate) location: &'static std::panic::Location<'static>,
-    pub(crate) occurrence: usize,
+    location: &'static Location<'static>,
+    invocations: Box<[BranchInvocation]>,
 }
 
 /// An actual bias-dependent branch comparison in a constitutive evaluation.
-/// Its identity does not depend on other comparison sites being active.
 pub(crate) struct BranchComparison {
     pub(crate) site: BranchSite,
     pub(crate) argument: Jet,
     pub(crate) boundary: Real,
 }
+
+#[derive(Default)]
+pub(crate) struct BranchCapture {
+    comparisons: Vec<BranchComparison>,
+    invocations: Vec<BranchInvocation>,
+}
+
+impl BranchCapture {
+    pub(crate) fn finish(self) -> SpiceResult<Vec<BranchComparison>> {
+        let mut sites = std::collections::HashSet::with_capacity(self.comparisons.len());
+        for comparison in &self.comparisons {
+            if !sites.insert(&comparison.site) {
+                return Err(SpiceError::circuit(format!(
+                    "duplicate constitutive branch identity: {:?}",
+                    comparison.site
+                )));
+            }
+        }
+        Ok(self.comparisons)
+    }
+}
+
+/// Restores the caller's scope on every return path, including errors.
+pub(crate) struct BranchScope<'a> {
+    trace: Option<&'a RefCell<BranchCapture>>,
+    depth: usize,
+}
+
+impl Drop for BranchScope<'_> {
+    fn drop(&mut self) {
+        if let Some(trace) = self.trace {
+            trace.borrow_mut().invocations.truncate(self.depth);
+        }
+    }
+}
+
+/// Bind a helper call to its lexical call site. The seed is borrowed
+/// only while entering the scope and can subsequently be moved.
+macro_rules! branch_call {
+    ($seed:expr, $call:expr) => {{
+        let _scope = $seed.branch_scope(0);
+        $call
+    }};
+}
+pub(crate) use branch_call;
 
 /// Differential arithmetic with a disposable branch observer. The scalar
 /// arithmetic and ordinary jet arithmetic retain their existing layouts.
@@ -70,7 +125,7 @@ pub(crate) struct BranchComparison {
 #[derive(Clone)]
 pub(crate) struct ObservedDifferential<'a, const N: usize> {
     pub(crate) inner: Differential<N>,
-    trace: Option<&'a RefCell<Vec<BranchComparison>>>,
+    trace: Option<&'a RefCell<BranchCapture>>,
 }
 
 /// Accumulate ordinary reference-local derivative product rules in their
