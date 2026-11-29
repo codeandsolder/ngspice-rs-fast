@@ -78,7 +78,7 @@ pub(crate) fn network_parameter(designator: char, name: &str) -> bool {
     if designator == 'l'
         && matches!(
             name,
-            "pn_rseries_uncoupled" | "pn_terminal_bias_zero_series"
+            "pn_rseries_uncoupled" | "pn_terminal_bias_zero_series" | "pn_coupling_nominal"
         )
     {
         return true;
@@ -86,7 +86,9 @@ pub(crate) fn network_parameter(designator: char, name: &str) -> bool {
     match designator {
         'c' | 'l' => matches!(
             name,
-            "pn_report_dc_rparallel_factor"
+            "pn_storage_tc"
+                | "pn_storage_tnom"
+                | "pn_report_dc_rparallel_factor"
                 | "pn_report_ac_rparallel_factor"
                 | "pn_report_tran_rparallel_factor"
                 | "pn_rseries"
@@ -128,6 +130,13 @@ pub(crate) fn network_parameter(designator: char, name: &str) -> bool {
                 | "pn_gterminal_ac_gmin"
                 | "pn_gterminal_tran_gmin"
                 | "pn_gterminal_noise"
+                | "pn_gterminal_during_bias"
+                | "pn_gterminal_positive_storage_dc"
+                | "pn_gterminal_positive_storage_ac"
+                | "pn_gterminal_positive_storage_tran"
+                | "pn_gterminal_positive_nominal_inverse_dc"
+                | "pn_gterminal_positive_nominal_inverse_ac"
+                | "pn_gterminal_positive_nominal_inverse_tran"
         ),
         'v' => matches!(
             name,

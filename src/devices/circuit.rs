@@ -211,6 +211,7 @@ struct TopologyBindings {
     stochastic_sources: Vec<usize>,
     prepared_devices: Vec<usize>,
     context_devices: Vec<usize>,
+    derived_storage_shunts: Vec<(usize, usize)>,
     native_mixed: Option<crate::analysis::digital::NativeTopology>,
     mutual: MutualBinding,
     identity: Option<TopologyId>,
@@ -2499,6 +2500,11 @@ impl Circuit {
                 .ok_or_else(|| SpiceError::circuit("stale coupling override"))?
                 .coefficient;
             let inductance = coefficient * (a.coupling_base * b.coupling_base).abs().sqrt();
+            if inductance != 0. && (a.effective == 0. || b.effective == 0.) {
+                return Err(SpiceError::circuit(
+                    "nonzero mutual inductance with zero effective self-inductance is not positive semidefinite",
+                ));
+            }
             if !inductance.is_finite() {
                 return Err(SpiceError::circuit(format!(
                     "{}: nonfinite mutual inductance",
@@ -2827,6 +2833,7 @@ impl Circuit {
             }
         }
         self.bindings.current_controls = self.bind_current_controls(&names)?;
+        self.bindings.derived_storage_shunts = self.bind_derived_storage_shunts(&names)?;
         let order = self.setup_order();
         self.rebuild_unknowns_in_order(&order, &names)?;
         self.bindings.reported_currents = self.bind_reported_currents(&names)?;
@@ -2875,6 +2882,24 @@ impl Circuit {
             .get(&original)
             .copied()
             .unwrap_or(original)
+    }
+
+    /// Bind derived shunts once to the electrical primary's stable ordinal.
+    fn bind_derived_storage_shunts(&self, names: &DeviceNames) -> SpiceResult<Vec<(usize, usize)>> {
+        let mut bindings = Vec::new();
+        for (index, device) in self.devices.iter().enumerate() {
+            let Some(name) = (device.as_ref() as &dyn std::any::Any)
+                .downcast_ref::<super::passive_network::DampingShunt>()
+                .and_then(super::passive_network::DampingShunt::primary_name)
+            else {
+                continue;
+            };
+            let primary = names
+                .get(name)
+                .ok_or_else(|| SpiceError::circuit("unbound derived storage conductance"))?;
+            bindings.push((index, primary));
+        }
+        Ok(bindings)
     }
 
     fn bind_current_controls(
@@ -3837,7 +3862,9 @@ impl Circuit {
             });
         };
         let device = &self.devices[index];
-        if device.origin.prepared_network == Some(PreparedNetworkRole::StoragePrimary) {
+        if device.origin.prepared_network == Some(PreparedNetworkRole::StoragePrimary)
+            && !super::passive::contextual_primary_parameter(device.as_ref(), keyword)
+        {
             return Err(SpiceError::Unsupported {
                 feature: format!(
                     "prepared storage network {name}: re-elaborate the source occurrence to change {keyword}"
@@ -4176,7 +4203,10 @@ impl Circuit {
                 device.validate_dc_inputs(&inputs)?;
             }
         }
-        if !self.bindings.prepared_devices.is_empty() || !self.bindings.context_devices.is_empty() {
+        if !self.bindings.prepared_devices.is_empty()
+            || !self.bindings.context_devices.is_empty()
+            || !self.bindings.derived_storage_shunts.is_empty()
+        {
             let run = self.prepare_run();
             run.install_point(context, replacements, std::cell::OnceCell::from(mutual))?;
         }
@@ -4327,6 +4357,37 @@ impl Circuit {
     }
 
     fn replacements_with_overrides(
+        &self,
+        context: &ModelContext,
+        overrides: &[CandidateNumericOverride],
+    ) -> SpiceResult<Vec<(usize, Box<dyn Device>)>> {
+        let mut replacements = self.ordinary_replacements(context, overrides)?;
+        if self.bindings.derived_storage_shunts.is_empty() {
+            return Ok(replacements);
+        }
+        let mut dependent = Vec::with_capacity(self.bindings.derived_storage_shunts.len());
+        for &(index, primary) in &self.bindings.derived_storage_shunts {
+            let shunt = (self.devices[index].as_ref() as &dyn std::any::Any)
+                .downcast_ref::<super::passive_network::DampingShunt>()
+                .ok_or_else(|| SpiceError::circuit("stale derived conductance binding"))?;
+            let device =
+                shunt.bind_storage(effective_device(self, &replacements, primary), context)?;
+            if replacements
+                .binary_search_by_key(&index, |(ordinal, _)| *ordinal)
+                .is_ok()
+            {
+                return Err(SpiceError::circuit(
+                    "derived shunt cannot be overridden independently",
+                ));
+            }
+            dependent.push((index, device));
+        }
+        replacements.extend(dependent);
+        replacements.sort_unstable_by_key(|(ordinal, _)| *ordinal);
+        Ok(replacements)
+    }
+
+    fn ordinary_replacements(
         &self,
         context: &ModelContext,
         overrides: &[CandidateNumericOverride],

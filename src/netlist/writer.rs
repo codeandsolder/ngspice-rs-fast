@@ -1508,6 +1508,14 @@ fn passive_parameters(device: &DeviceInstance, parts: &mut Card<'_>) -> SpiceRes
             })?;
             parts.push('=')?;
             parts.push_str(text)?;
+        } else if let ParameterKind::NumericVector(entries) = &parameter.kind {
+            if parameter.name != "pn_storage_tc" || designator == 'r' {
+                return Err(refuse(
+                    "invalid passive numeric vector",
+                    Some(&parameter.location),
+                ));
+            }
+            waveform_vector_text(parts, "pn_storage_tc=", entries)?;
         } else if positional && index == 0 {
             parts.word(value_text(parts, parameter, false)?)?;
         } else {

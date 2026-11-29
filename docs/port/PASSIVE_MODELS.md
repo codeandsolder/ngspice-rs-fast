@@ -320,6 +320,50 @@ An explicitly prepared storage network with resolved `m=0` has no electrical obj
 
 Source-language omission rules, source-dependent parasitic placement, and reporting/control choices belong to preprocessing, not to the native solver. The independent synthetic fixtures in `tests/fixtures/passive_network` cover the observed distinctions without embedding a vendor-specific compatibility mode.
 
+### Contextual storage coefficients
+
+The typed native vector `pn_storage_tc=(a1 a2 ...)` describes the main
+storage's temperature factor, 1 + a1*dT + a2*dT² + … .
+Its entries are occurrence-bound numeric expressions, not text interpreted
+during a load. An empty vector explicitly clears previous coefficients,
+and repeated setters replace the complete vector. The ordinary parser
+resource budgets bound the vector; there is no fixed polynomial degree.
+An explicit `temp` replaces ambient temperature; `pn_storage_tnom`
+selects nominal temperature, otherwise the analysis nominal applies.
+The factor acts only on aggregate signed primary storage, never on
+auxiliary storage or resistances. A factor crossing zero does not change
+allocated topology. Ordinary native model-backed R/C/L temperature
+laws retain their original semantics.
+
+For an inductor, `pn_coupling_nominal=1` selects pre-temperature
+aggregate winding inductance for mutual coupling while the self term
+uses the contextual coefficient. Ordinary coupling uses the contextual
+coefficient for both. The assembled mutual system must still satisfy
+its physical matrix constraints; nonzero mutual inductance with zero
+self-inductance is invalid.
+
+`pn_gterminal_positive_storage_{dc,ac,tran}` specifies aggregate terminal
+conductance as a coefficient times max(effective signed primary storage, 0).
+`pn_gterminal_positive_nominal_inverse_{dc,ac,tran}` instead divides by
+positive aggregate nominal storage, returns zero for negative nominal
+storage, and diagnoses a zero nominal divisor when its coefficient is
+nonzero. These laws add to the explicit conductance, are noiseless,
+and do not receive another copy multiplier. The separate physical
+shunt is bound by ordinal to the primary's immutable recipe and
+rebound after direct parameter replacements, including candidate
+overlays and context changes. Its observation and sensitivity replay
+use the same storage coordinates; the shunt remains a separate
+physical current path and does not pollute primary charge/flux current.
+`pn_gterminal_during_bias=1` keeps both explicit and derived terminal
+damping active during a selected terminal-bias equation, without
+restoring other excluded shunt paths.
+
+Full occurrence parameter changes re-elaborate the network, including
+its parasitic multiplicities. A direct native primary scalar override
+changes the aggregate primary's physical recipe, not the source-level
+network topology. Source adapters select these generic policies;
+the native solver does not infer a source dialect.
+
 ### Signed physical coefficients
 
 Explicit native networks accept finite signed primary and auxiliary storage,
