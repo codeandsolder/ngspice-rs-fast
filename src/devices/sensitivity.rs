@@ -104,6 +104,9 @@ pub enum SensitivityFamily {
     Vcvs,
     /// `vsrc`: independent voltage sources.
     VoltageSource,
+    /// Native prepared linear contributions with no independent scalar
+    /// sensitivity setters. They participate in the solved equations.
+    PreparedFixed,
 }
 
 /// Whether a parameter belongs to the model or to the instance.
@@ -557,6 +560,13 @@ pub enum AcSensitivityLoad {
     Device(Box<dyn Device>),
     /// Specialized AC-only assembly.
     Stamp(Box<dyn AcSensitivityStamp>),
+    /// A physical device load and its dependent reactive contributions.
+    WithDependentStamps {
+        /// The original device load.
+        primary: Box<Self>,
+        /// Contributions owned by other devices that change with this one.
+        stamps: Vec<ResetStamp>,
+    },
 }
 
 impl AcSensitivityLoad {
@@ -586,6 +596,17 @@ impl AcSensitivityLoad {
         }))
     }
 
+    pub(crate) fn with_dependent_stamps(self, stamps: Vec<ResetStamp>) -> Self {
+        if stamps.is_empty() {
+            self
+        } else {
+            Self::WithDependentStamps {
+                primary: Box::new(self),
+                stamps,
+            }
+        }
+    }
+
     pub(super) fn assemble(
         &self,
         context: &mut LinearContext<'_>,
@@ -594,6 +615,10 @@ impl AcSensitivityLoad {
         match self {
             Self::Device(device) => device.assemble_small_signal(context, bias),
             Self::Stamp(stamp) => stamp.stamp_ac(context),
+            Self::WithDependentStamps { primary, stamps } => {
+                primary.assemble(context, bias)?;
+                stamp_reset("dependent sensitivity", stamps.iter().copied(), context)
+            }
         }
     }
 }
@@ -656,6 +681,18 @@ pub trait DeviceSensitivity: fmt::Debug + sealed::Sealed {
     /// # Errors
     /// An unknown field.
     fn ask(
+        &self,
+        scope: ParameterScope,
+        keyword: &str,
+        records: RecordPair<'_>,
+    ) -> SpiceResult<Real>;
+
+    /// Input coordinate for a smooth physical perturbation, rather than a
+    /// historical device observation returned by `DEVask`.
+    ///
+    /// # Errors
+    /// An unknown field or an incompatible record.
+    fn physical_ask(
         &self,
         scope: ParameterScope,
         keyword: &str,
@@ -791,6 +828,15 @@ pub(in crate::devices) trait SensitivityKernel: fmt::Debug {
         }
     }
 
+    fn physical_ask(
+        &self,
+        scope: ParameterScope,
+        keyword: &str,
+        records: RecordPair<'_>,
+    ) -> SpiceResult<Real> {
+        self.ask(scope, keyword, records)
+    }
+
     fn set(
         &self,
         scope: ParameterScope,
@@ -855,6 +901,70 @@ pub(in crate::devices) trait SensitivityKernel: fmt::Debug {
     }
 }
 
+/// Fixed prepared linear device. Derived storage shunts delegate their AC
+/// contribution to the owning storage's replay, so the perturbation includes
+/// the whole dependent equation exactly once.
+#[derive(Debug)]
+pub(in crate::devices) struct FixedLinearSensitivity<'a, D> {
+    device: &'a D,
+    delegated: bool,
+}
+
+impl<'a, D> FixedLinearSensitivity<'a, D> {
+    pub(in crate::devices) const fn new(device: &'a D, delegated: bool) -> Self {
+        Self { device, delegated }
+    }
+}
+
+impl<D: Device + Clone> SensitivityKernel for FixedLinearSensitivity<'_, D> {
+    fn family(&self) -> SensitivityFamily {
+        SensitivityFamily::PreparedFixed
+    }
+
+    fn model(&self) -> Option<&str> {
+        None
+    }
+
+    fn model_parameters(&self) -> &'static [SensitivityParameter] {
+        &[]
+    }
+
+    fn instance_parameters(&self) -> &'static [SensitivityParameter] {
+        &[]
+    }
+
+    fn records(&self) -> SpiceResult<(SensitivityRecord, SensitivityRecord)> {
+        Ok((
+            SensitivityRecord::new(SensitivityFamily::PreparedFixed, ParameterScope::Model),
+            SensitivityRecord::new(SensitivityFamily::PreparedFixed, ParameterScope::Instance),
+        ))
+    }
+
+    fn dc_load(
+        &self,
+        _setup: RecordPair<'_>,
+        _current: RecordPair<'_>,
+    ) -> SpiceResult<DcSensitivityLoad> {
+        Ok(DcSensitivityLoad::Original)
+    }
+
+    fn ac_load(
+        &self,
+        _setup: RecordPair<'_>,
+        _reset: AcReset<'_>,
+        _current: RecordPair<'_>,
+    ) -> SpiceResult<AcSensitivityLoad> {
+        if self.delegated {
+            Ok(AcSensitivityLoad::stamp(ResetStamps::<0>::new(
+                self.device.name(),
+                [],
+            )?))
+        } else {
+            Ok(AcSensitivityLoad::Device(Box::new(self.device.clone())))
+        }
+    }
+}
+
 mod sealed {
     pub trait Sealed {}
     impl<T: super::SensitivityKernel + ?Sized> Sealed for T {}
@@ -893,6 +1003,16 @@ impl<T: SensitivityKernel + ?Sized> DeviceSensitivity for T {
     ) -> SpiceResult<Real> {
         records.validate(SensitivityKernel::family(self))?;
         SensitivityKernel::ask(self, scope, keyword, records)
+    }
+
+    fn physical_ask(
+        &self,
+        scope: ParameterScope,
+        keyword: &str,
+        records: RecordPair<'_>,
+    ) -> SpiceResult<Real> {
+        records.validate(SensitivityKernel::family(self))?;
+        SensitivityKernel::physical_ask(self, scope, keyword, records)
     }
 
     fn set(
