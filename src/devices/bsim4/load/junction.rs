@@ -257,6 +257,41 @@ fn reverse_tunneling<S: Constitutive>(
     Ok((difference, slope.multiply(&derivative)))
 }
 
+/// Add the three independently prepared trap-assisted tunnelling terms.
+/// A zero density removes that physical branch and its event surfaces;
+/// active terms retain their ordered reduction and local derivatives.
+#[inline]
+fn apply_tunnels<S: Constitutive>(
+    voltage: S,
+    thermal: f64,
+    terms: [(f64, f64, f64); 3],
+    current: S,
+    slope: S,
+) -> SpiceResult<(S, S)> {
+    if terms.iter().all(|&(density, _, _)| density == 0.) {
+        return Ok((current, slope));
+    }
+    let evaluate = |(density, emission, threshold)| {
+        if density == 0. {
+            return Ok((voltage.constant(0.), voltage.constant(0.)));
+        }
+        let (difference, derivative) =
+            reverse_tunneling(voltage.clone(), thermal * emission, threshold)?;
+        Ok::<_, crate::primitives::SpiceError>((
+            difference.scale(density),
+            derivative.scale(density),
+        ))
+    };
+    let [area, sidewall, gate] = terms;
+    let (area, area_slope) = evaluate(area)?;
+    let (sidewall, sidewall_slope) = evaluate(sidewall)?;
+    let (gate, gate_slope) = evaluate(gate)?;
+    Ok((
+        current.add(&area.add(&sidewall).add(&gate).scale(-1.)),
+        slope.add(&area_slope.add(&sidewall_slope).add(&gate_slope)),
+    ))
+}
+
 /// Evaluate the four load-owned junction conduction members.
 #[inline(never)]
 pub(super) fn current(
@@ -342,29 +377,20 @@ pub(super) fn current_constitutive<S: Constitutive>(
         (here.DswTempRevSatCur, model.njtsswdtemp, model.vtsswd),
         (here.DswgTempRevSatCur, model.njtsswgdtemp, model.vtsswgd),
     ];
-    let apply_tunnels =
-        |voltage: S, terms: [(f64, f64, f64); 3], current: S, slope: S| -> SpiceResult<(S, S)> {
-            let evaluate = |(density, emission, threshold)| {
-                let (difference, derivative) =
-                    reverse_tunneling(voltage.clone(), model.vtm0 * emission, threshold)?;
-                Ok::<_, crate::primitives::SpiceError>((
-                    difference.scale(density),
-                    derivative.scale(density),
-                ))
-            };
-            let [area, sidewall, gate] = terms.map(evaluate);
-            let (area, area_slope) = area?;
-            let (sidewall, sidewall_slope) = sidewall?;
-            let (gate, gate_slope) = gate?;
-            Ok((
-                current.add(&area.add(&sidewall).add(&gate).scale(-1.)),
-                slope.add(&area_slope.add(&sidewall_slope).add(&gate_slope)),
-            ))
-        };
-    let (source, source_slope) =
-        apply_tunnels(bias.source, source_tunnels, source_current, source_slope)?;
-    let (drain, drain_slope) =
-        apply_tunnels(bias.drain, drain_tunnels, drain_current, drain_slope)?;
+    let (source, source_slope) = apply_tunnels(
+        bias.source,
+        model.vtm0,
+        source_tunnels,
+        source_current,
+        source_slope,
+    )?;
+    let (drain, drain_slope) = apply_tunnels(
+        bias.drain,
+        model.vtm0,
+        drain_tunnels,
+        drain_current,
+        drain_slope,
+    )?;
     here.cbs = source.primal();
     here.gbs = source_slope.primal();
     here.cbd = drain.primal();
@@ -604,6 +630,91 @@ mod tests {
                 let (value, slope) = reverse_tunneling(rate.mul_add(time, bias), 0.1, 10.)?;
                 close(sample(&difference.value, time), value, 1e-24);
                 close(sample(&derivative.value, time), slope, 1e-24);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn active_tunneling_terms_preserve_exact_series_and_only_active_guards() -> SpiceResult<()> {
+        use crate::maths::taylor::{Jet, ObservedDifferential, differential::Differential};
+        use std::cell::RefCell;
+
+        let thermal = 0.025;
+        let base_terms = [(1e-14, 2., 2.), (2e-14, 4., 4.), (3e-14, 5., 8.)];
+        for mask in 0..8 {
+            let terms = std::array::from_fn(|i| {
+                let (density, emission, threshold) = base_terms[i];
+                (
+                    if mask & (1 << i) == 0 { 0. } else { density },
+                    emission,
+                    threshold,
+                )
+            });
+            for bias in [-5., -0.5, 0., 0.25, 2.1, 4.1, 8.1] {
+                let rate = 0.001;
+                let comparisons = RefCell::new(Vec::new());
+                let voltage = Differential::<1>::variable(0, Jet::affine(8, bias, rate))?;
+                let observed = ObservedDifferential::new(voltage, Some(&comparisons));
+                let (current, slope) = apply_tunnels(
+                    observed.clone(),
+                    thermal,
+                    terms,
+                    observed.constant(0.),
+                    observed.constant(0.),
+                )?;
+                let mut expected_guards = 0;
+                for (density, emission, threshold) in terms {
+                    if density != 0. {
+                        let trace = RefCell::new(Vec::new());
+                        let local = ObservedDifferential::new(
+                            Differential::<1>::variable(0, Jet::affine(8, bias, rate))?,
+                            Some(&trace),
+                        );
+                        reverse_tunneling(local, thermal * emission, threshold)?;
+                        expected_guards += trace.into_inner().len();
+                    }
+                }
+                assert_eq!(comparisons.into_inner().len(), expected_guards);
+                // Independent original exponential continuation and derivative,
+                // using actual terminal bias rather than the shared kernel.
+                for time in [0., 0.001, 0.02] {
+                    let voltage = rate.mul_add(time, bias);
+                    let mut expected_current = 0.;
+                    let mut expected_slope = 0.;
+                    for (density, emission, threshold) in terms {
+                        let width = thermal * emission;
+                        let distance = threshold - voltage;
+                        let (arg, derivative) = if distance < threshold * 1e-3 {
+                            (-1000. * voltage / width, 1000. / width)
+                        } else {
+                            (
+                                -voltage * threshold / (width * distance),
+                                (threshold / distance).powi(2) / width,
+                            )
+                        };
+                        let (value, gradient) = if arg > EXP_THRESHOLD {
+                            (
+                                super::super::MAX_EXP * (1. + arg - EXP_THRESHOLD),
+                                super::super::MAX_EXP,
+                            )
+                        } else if arg < -EXP_THRESHOLD {
+                            (MIN_EXP, 0.)
+                        } else {
+                            (arg.exp(), arg.exp())
+                        };
+                        expected_current -= density * (value - 1.);
+                        expected_slope += density * gradient * derivative;
+                    }
+                    close(sample(&current.inner.value, time), expected_current, 1e-26);
+                    close(sample(&slope.inner.value, time), expected_slope, 1e-26);
+                }
+                for (degree, &expected) in slope.inner.value.coefficients().iter().enumerate() {
+                    let actual = current.inner.gradient[0]
+                        .as_ref()
+                        .map_or(0., |g| g.coefficients()[degree]);
+                    close(actual, expected, 1e-26);
+                }
             }
         }
         Ok(())
