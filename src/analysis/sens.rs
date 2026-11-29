@@ -47,7 +47,7 @@ use crate::analysis::{AnalysisContext, AnalysisPlan, Plot};
 use crate::devices::linear::LinearSystem;
 use crate::devices::sensitivity::{
     AcReset, AcSensitivityLoad, DcSensitivityLoad, DeviceSensitivity, ParameterScope, RecordPair,
-    SensitivityFamily, SensitivityRecord,
+    ResetStamp, SensitivityFamily, SensitivityRecord, StampAt, StampPart,
 };
 use crate::devices::{AnalysisMode, Circuit, Device, IterationPhase, LoadRequest, TrialState};
 use crate::maths::complex::ComplexMatrix;
@@ -684,6 +684,58 @@ struct Coupling {
     rows: [usize; 2],
 }
 
+/// One coupling contribution that changes when its owning winding is varied.
+#[derive(Clone, Copy)]
+struct WindingDependency {
+    rows: [usize; 2],
+    coefficient: Real,
+    other_base: Real,
+}
+
+fn winding_dependencies(
+    couplings: &[Option<Coupling>],
+    reset: &Records,
+) -> SpiceResult<Vec<Vec<WindingDependency>>> {
+    let mut dependencies = vec![Vec::new(); reset.instances.len()];
+    for (slot, coupling) in couplings.iter().enumerate() {
+        let Some(coupling) = coupling else { continue };
+        let coefficient = reset.instances[slot].value("k")?;
+        let [first, second] = coupling.inductors;
+        for (winding, other) in [(first, second), (second, first)] {
+            dependencies[winding].push(WindingDependency {
+                rows: coupling.rows,
+                coefficient,
+                other_base: reset.instances[other].value("coupling_base")?,
+            });
+        }
+    }
+    Ok(dependencies)
+}
+
+fn dependent_winding_load(
+    primary: AcSensitivityLoad,
+    dependencies: &[WindingDependency],
+    current: RecordPair<'_>,
+) -> SpiceResult<AcSensitivityLoad> {
+    if dependencies.is_empty() {
+        return Ok(primary);
+    }
+    let base = current.instance.value("coupling_base")?;
+    let stamps = dependencies
+        .iter()
+        .flat_map(|dependency| {
+            let [a, b] = dependency.rows;
+            let value = -dependency.coefficient * (base * dependency.other_base).abs().sqrt();
+            [(a, b), (b, a)].map(|(row, col)| ResetStamp {
+                at: StampAt::Rows(row, col),
+                value,
+                part: StampPart::Reactive,
+            })
+        })
+        .collect();
+    Ok(primary.with_dependent_stamps(stamps))
+}
+
 /// The coupling of every member (`None` for anything but K), resolved by
 /// inductor name as `MUTsetup` does with `CKTfndDev`.
 fn couplings(
@@ -837,8 +889,8 @@ fn mirror(couplings: &[Option<Coupling>], records: &mut Records, slot: usize) ->
         return Ok(());
     };
     let induct = [
-        records.instances[coupling.inductors[0]].value("induct")?,
-        records.instances[coupling.inductors[1]].value("induct")?,
+        records.instances[coupling.inductors[0]].value("coupling_base")?,
+        records.instances[coupling.inductors[1]].value("coupling_base")?,
     ];
     let instance = &mut records.instances[slot];
     instance.store("induct1", induct[0])?;
@@ -1868,16 +1920,18 @@ impl AcRow<'_, '_, '_> {
         } = *self;
         let circuit = walk.circuit;
         if walk.physical {
+            let dependencies = winding_dependencies(&walk.couplings, reset)?;
             let responses = walk.sweep_physical(
                 |slot, member, setup, current| {
-                    sweep.load(
+                    let primary = sweep.load(
                         circuit,
                         member,
                         reset.view(member, slot),
                         setup,
                         current,
                         omega,
-                    )
+                    )?;
+                    dependent_winding_load(primary, &dependencies[slot], current)
                 },
                 |assembly, index, base, perturbed, _, label| {
                     let Some(at) = &at else {
@@ -2208,7 +2262,7 @@ impl ParameterWalk<'_> {
             mirror(&self.couplings, &mut self.records, entry.member)?;
             let (model, instance) = self.records.pair(member, entry.member);
             let parameter =
-                device.ask(entry.scope, entry.keyword, RecordPair { model, instance })?;
+                device.physical_ask(entry.scope, entry.keyword, RecordPair { model, instance })?;
             // The candidate is isolated from the historical mutable record
             // sequence. A new candidate never inherits a previous setter.
             let (mut model, mut instance) = (model.clone(), instance.clone());

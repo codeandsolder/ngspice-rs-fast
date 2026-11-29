@@ -10,12 +10,12 @@ use winnow::combinator::{alt, cut_err, opt, peek, repeat};
 use winnow::error::ErrMode;
 use winnow::token::any;
 
-use crate::netlist::ast::{DeviceInstance, ParameterAssignment, ParameterKind};
+use crate::netlist::ast::{DeviceInstance, NumericVectorEntry, ParameterAssignment, ParameterKind};
 use crate::netlist::token::{Token, TokenKind};
 
 use super::grammar::{Failure, Input, ParsedCard, Result, gap, keyword, location};
 use super::syntax::{
-    assignment, canonical_node, equals, leading_value, malformed, name as node, named,
+    Value, assignment, canonical_node, equals, leading_value, malformed, name as node, named,
     token_designator, value,
 };
 
@@ -243,6 +243,9 @@ fn passive_assignment(input: &mut Input<'_>) -> Result<ParameterAssignment> {
     // INPgetTok() gobbles '=': both tc1=0.01 and tc1 0.01 are legal.
     cut_err(|input: &mut Input<'_>| {
         opt(equals).parse_next(input)?;
+        if name == "pn_storage_tc" {
+            return storage_temperature_coefficients(input, token);
+        }
         if (name == primary_name(designator) || name == "charge")
             && let Some(mut parameter) = behavioural_passive_value(input, &name, name == "charge")?
         {
@@ -253,6 +256,51 @@ fn passive_assignment(input: &mut Input<'_>) -> Result<ParameterAssignment> {
         Ok(named(&name, token.location.clone(), value))
     })
     .parse_next(input)
+}
+
+/// Coefficients use the existing positioned numeric-vector representation.
+/// An explicit empty pair clears the polynomial; a missing bare value is
+/// still a syntax error. The parser's ordinary source budgets bound the vector.
+fn storage_temperature_coefficients(
+    input: &mut Input<'_>,
+    token: &Token,
+) -> Result<ParameterAssignment> {
+    let (text, entries) = if input
+        .input
+        .first()
+        .is_some_and(|t| t.kind == TokenKind::LParen)
+        && input
+            .input
+            .get(1)
+            .is_some_and(|t| t.kind == TokenKind::RParen)
+    {
+        any.parse_next(input)?;
+        any.parse_next(input)?;
+        ("()".to_owned(), Vec::new())
+    } else {
+        let vector = super::vector::numeric(input, usize::MAX, value)?;
+        let entries = vector
+            .values
+            .into_iter()
+            .map(|component| {
+                let (source, expression) = match component {
+                    Value::Literal(token) => (token, None),
+                    Value::Expression(token, expression) => (token, Some(expression)),
+                };
+                NumericVectorEntry {
+                    source: super::vector::positioned(source),
+                    expression,
+                }
+            })
+            .collect();
+        (vector.text, entries)
+    };
+    Ok(ParameterAssignment {
+        name: "pn_storage_tc".to_owned(),
+        value: text,
+        kind: ParameterKind::NumericVector(entries),
+        location: token.location.clone(),
+    })
 }
 
 fn scalar_name(designator: char, text: &str) -> Option<String> {

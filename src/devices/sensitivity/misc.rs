@@ -427,6 +427,15 @@ impl SensitivityKernel for MutualSensitivity<'_> {
         records.instance.value("factor")
     }
 
+    fn physical_ask(
+        &self,
+        _scope: ParameterScope,
+        _keyword: &str,
+        records: RecordPair<'_>,
+    ) -> SpiceResult<Real> {
+        records.instance.value("k")
+    }
+
     /// `MUTtemp`: `MUTfactor = k sqrt(|L1 L2|)` from the inductors'
     /// `INDinduct`.
     fn temperature(
