@@ -512,3 +512,173 @@ fn derivative_array_diode_observation_respects_ground_and_series_nodes() {
         }
     }
 }
+
+#[test]
+fn constitutive_crossings_localize_reverse_and_depletion_regions_in_both_directions() {
+    // Separate the differentiated input from the triangular junction
+    // drive: the latter changes its slope at the known source event.
+    // The four constitutive events are interior to the two affine spans.
+    let thermal = 2. * K_OVER_Q * 300.15;
+    let rate = 850_000.;
+    let cap = 20e-12;
+    let forward = 0.4;
+    let reverse = -3. * thermal;
+    let expected_times = [
+        (reverse + 0.25) / rate,
+        (forward + 0.25) / rate,
+        1e-6 + (0.6 - forward) / rate,
+        1e-6 + (0.6 - reverse) / rate,
+    ];
+    for method in ["gear", "trap"] {
+        let plot = simulate_observed(
+            &format!(
+                "v1 in 0 PWL(0 -0.25 1u 0.6 2u -0.25)\nd1 in 0 dm\n.model dm d(is=1e-12 n=2 cjo=20p vj=.8 m=.5 fc=.5)\nvaux aux 0 PWL(0 0 3u 3)\nb1 first 0 v=1u*ddt(v(aux))\nb2 out 0 v=1u*ddt(v(first))\nr1 out 0 1k\n.options method={method} reltol=1e-8 vntol=1n\n.tran 50n 1.99u 0 50n uic"
+            ),
+            &["@d1[i]".into(), "@d1[p]".into()],
+        );
+        let mut seen = [false; 4];
+        for index in 0..plot.point_count() {
+            let at = |name| real(&plot, name, index);
+            let time = at("time");
+            let voltage = at("v(in)");
+            for (hit, expected) in seen.iter_mut().zip(expected_times) {
+                *hit |= (time - expected).abs() < 1e-13;
+            }
+            assert!((at("@d1[i]") + at("i(v1)")).abs() < 1e-12);
+            assert!((at("@d1[p]") - voltage * at("@d1[i]")).abs() < 1e-14);
+            if (time - 1e-6).abs() < 1e-15 {
+                continue;
+            }
+            let slope = if time < 1e-6 { rate } else { -rate };
+            let current = if voltage < reverse {
+                -1e-12 * (1. + (3. * thermal / (std::f64::consts::E * voltage)).powi(3))
+            } else {
+                1e-12 * (voltage / thermal).exp_m1()
+            };
+            let capacitance = if voltage < forward {
+                cap / (1. - voltage / 0.8).sqrt()
+            } else {
+                cap * (0.625_f64.mul_add(voltage - forward, 0.5)) / 0.5_f64.powf(1.5)
+            };
+            let predicted = GMIN.mul_add(voltage, slope.mul_add(capacitance, current));
+            assert!(
+                (at("@d1[i]") - predicted).abs() < 1e-11,
+                "{method}: t={time:e} v={voltage:e} expected {predicted:e}, got {:e}",
+                at("@d1[i]")
+            );
+        }
+        assert!(seen.into_iter().all(|hit| hit), "{method}: {seen:?}");
+    }
+}
+
+#[test]
+fn state_driven_coincident_depletion_crossings_preserve_charge_and_kcl() {
+    // The current source fixes total charge, not the voltage or its
+    // crossing time. Two distinct storage laws have the same continuation
+    // voltage, and the behavioural derivative has a corner there as well.
+    let charge_cap = |v: f64, cap: f64, grading: f64| {
+        let q = |v: f64| 0.8 * cap / (1. - grading) * (1. - (1. - v / 0.8).powf(1. - grading));
+        let edge = cap * 0.5_f64.powf(-grading);
+        let slope = edge * grading / 0.4;
+        if v < 0.4 {
+            (q(v), cap * (1. - v / 0.8).powf(-grading))
+        } else {
+            let delta = v - 0.4;
+            (
+                q(0.4) + delta * (0.5 * slope).mul_add(delta, edge),
+                slope.mul_add(delta, edge),
+            )
+        }
+    };
+    let event = (charge_cap(0.4, 1e-9, 0.5).0 + charge_cap(0.4, 0.5e-9, 0.25).0) / 1e-3;
+    for method in ["gear", "trap"] {
+        let plot = simulate_observed(
+            &format!(
+                "i1 0 x 1m\nd1 x 0 dm1\nd2 x 0 dm2\n.model dm1 d(is=1e-30 cjo=1n vj=.8 m=.5 fc=.5)\n.model dm2 d(is=1e-30 cjo=.5n vj=.8 m=.25 fc=.5)\nb1 first 0 v=1u*ddt(v(x))\nb2 out 0 v=1u*ddt(v(first))\nbcorner corner 0 v=1u*ddt(abs(v(x)-.4))\nr1 out 0 1k\nr2 corner 0 1k\n.ic v(x)=0\n.options method={method} gmin=0 reltol=1e-8 vntol=1n\n.tran 20n 1u 0 20n uic"
+            ),
+            &["@d1[i]".into(), "@d2[i]".into()],
+        );
+        let mut hit = false;
+        for i in 0..plot.point_count() {
+            let at = |name| real(&plot, name, i);
+            let time = at("time");
+            let voltage = at("v(x)");
+            let (q1, c1) = charge_cap(voltage, 1e-9, 0.5);
+            let (q2, c2) = charge_cap(voltage, 0.5e-9, 0.25);
+            let rate = 1e-3 / (c1 + c2);
+            assert!((q1 + q2 - 1e-3 * time).abs() < 5e-15);
+            assert!((at("@d1[i]") + at("@d2[i]") - 1e-3).abs() < 1e-11);
+            assert!((at("@d1[i]") - c1 * rate).abs() < 1e-11);
+            assert!((at("@d2[i]") - c2 * rate).abs() < 1e-11);
+            assert!((at("v(first)") - 1e-6 * rate).abs() < 1e-8);
+            let corner = (voltage - 0.4).abs() < 1e-8;
+            if corner && (time - event).abs() < 5e-12 && at("v(corner)") > 0. {
+                hit = true;
+            }
+            if !corner {
+                let expected = 1e-6 * rate * (voltage - 0.4).signum();
+                assert!((at("v(corner)") - expected).abs() < 1e-8);
+            }
+        }
+        assert!(
+            hit,
+            "{method}: missing coincident right-hand event at {event:e}"
+        );
+    }
+}
+
+#[test]
+fn depletion_crossing_at_final_endpoint_keeps_consistent_terminal_rate() {
+    for method in ["gear", "trap"] {
+        let plot = simulate_observed(
+            &format!(
+                "v1 in 0 PWL(0 0 1u .8)\nd1 in 0 dm\n.model dm d(is=1e-30 cjo=1n vj=.8 m=.5 fc=.5)\nb1 first 0 v=1u*ddt(v(in))\nb2 out 0 v=1u*ddt(v(first))\nr1 out 0 1k\n.options method={method} gmin=0 reltol=1e-8 vntol=1n\n.tran 50n .5u 0 50n uic"
+            ),
+            &["@d1[i]".into()],
+        );
+        let i = plot.point_count() - 1;
+        assert!((real(&plot, "time", i) - 0.5e-6).abs() < 1e-18);
+        assert!((real(&plot, "v(in)", i) - 0.4).abs() < 1e-10);
+        let current = 800_000. * 1e-9 / 0.5_f64.sqrt();
+        assert!((real(&plot, "@d1[i]", i) - current).abs() < 1e-12);
+        assert!((real(&plot, "@d1[i]", i) + real(&plot, "i(v1)", i)).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn active_high_injection_current_jump_uses_the_right_hand_germ() {
+    // At the reference activation floor I=1e-18 A, a small configured
+    // knee makes the current law genuinely discontinuous. There is no
+    // storage in this device, so the current jump is admissible.
+    let thermal = K_OVER_Q * 300.15;
+    let rate = 40_000.;
+    let event = thermal * 2_f64.ln() / rate;
+    for method in ["gear", "trap"] {
+        let plot = simulate_observed(
+            &format!(
+                "v1 in 0 PWL(0 0 1u .04)\nd1 in 0 dm\n.model dm d(is=1e-18 ikf=1e-18)\nvaux aux 0 PWL(0 0 2u 2)\nb1 first 0 v=1u*ddt(v(aux))\nb2 out 0 v=1u*ddt(v(first))\nr1 out 0 1k\n.options method={method} gmin=0 reltol=1e-8 abstol=1e-25 vntol=1e-12\n.tran 40n .99u 0 40n uic"
+            ),
+            &["@d1[i]".into()],
+        );
+        let mut hit = false;
+        for i in 0..plot.point_count() {
+            let at = |name| real(&plot, name, i);
+            let time = at("time");
+            let intrinsic = 1e-18 * (at("v(in)") / thermal).exp_m1();
+            let limited = intrinsic / (1. + (intrinsic.max(0.) / 1e-18).sqrt());
+            assert!((at("@d1[i]") + at("i(v1)")).abs() < 1e-24);
+            let at_boundary = (time - event).abs() < 1e-14;
+            if at_boundary && (at("@d1[i]") - 0.5e-18).abs() < 1e-24 {
+                hit = true;
+            }
+            if !at_boundary {
+                let expected = if time < event { intrinsic } else { limited };
+                assert!((at("@d1[i]") - expected).abs() < 1e-24);
+            }
+        }
+        assert!(
+            hit,
+            "{method}: missing right-hand high injection event at {event:e}"
+        );
+    }
+}

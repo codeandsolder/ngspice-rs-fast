@@ -1023,13 +1023,11 @@ impl Device for Jfet {
         let scale = self.model.pol * self.instance.m;
         visit(PhysicalChargeHistory {
             slot: slot::QGS,
-            nodes: [gate, source],
-            scale,
+            electrical: Some(([gate, source], scale)),
         })?;
         visit(PhysicalChargeHistory {
             slot: slot::QGD,
-            nodes: [gate, drain],
-            scale,
+            electrical: Some(([gate, drain], scale)),
         })
     }
 

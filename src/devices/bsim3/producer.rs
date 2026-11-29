@@ -1,0 +1,183 @@
+//! Binding the native source setters to the accepted physical producer.
+//!
+//! The solver owns source locations, model selection, geometry scaling and
+//! native iteration/history policy. The producer owns model defaults,
+//! temperature, geometry checks and the constitutive equations. Raw model
+//! reals must cross this boundary before the producer's setter conversions;
+//! occurrence reals are already in SI geometry units.
+
+use model_compact_intrinsic::{
+    BoundParameters, ModelVariant, ParameterScope, ParameterValue,
+    bsim3v33::{self, InstanceSetup, ModelSetup, PreparedInstance},
+};
+use model_kernel_bsim::bsim3v33::{ChargeRequirement, CompileError, Compiled, artifact};
+
+use super::{DEVICE, Inputs, ModelParameters, Value};
+use crate::devices::models::{ModelContext, ResolvedModel};
+use crate::devices::schema::finite_literal;
+use crate::netlist::ast::DeviceInstance;
+use crate::primitives::{Real, SourceLoc, SpiceError, SpiceResult};
+
+fn parameter_value(value: &Value) -> ParameterValue {
+    match value {
+        Value::Real(value) => ParameterValue::Real(*value),
+        Value::Integer(value) => ParameterValue::Integer(*value),
+        Value::Flag(value) => ParameterValue::Flag(*value),
+        Value::String(value) => ParameterValue::Text(value.clone()),
+    }
+}
+
+/// Bind raw model-card input, after the solver's source validation but
+/// before producer-owned TNOM and concentration conversions. The validated
+/// setter sequence includes duplicates and aliases in source order.
+pub(super) fn model_inputs(
+    model: &ResolvedModel<'_>,
+    validated: &Inputs,
+) -> SpiceResult<BoundParameters> {
+    let mut source = model.card().parameters.iter().filter(|assignment| {
+        !assignment.name.eq_ignore_ascii_case("level")
+            && DEVICE.model.get(&assignment.name).is_some()
+    });
+    let mut values = Vec::with_capacity(validated.applied().len());
+    for applied in validated.applied() {
+        let original = source
+            .next()
+            .filter(|assignment| assignment.name.eq_ignore_ascii_case(applied.parameter.name))
+            .ok_or_else(|| {
+                SpiceError::parse(
+                    applied.location.clone(),
+                    "BSIM3 source and validated model setter order differ",
+                )
+            })?;
+        let value = match applied.value {
+            Value::Real(_) => ParameterValue::Real(finite_literal(original)?),
+            _ => parameter_value(&applied.value),
+        };
+        values.push((applied.parameter.name, value));
+    }
+    if let Some(unbound) = source.next() {
+        return Err(SpiceError::parse(
+            unbound.location.clone(),
+            "unbound BSIM3 model setter",
+        ));
+    }
+    BoundParameters::bind(ModelVariant::Bsim3V33, ParameterScope::Model, values)
+        .map_err(|error| SpiceError::parse(model.card().location.clone(), error.to_string()))
+}
+
+/// Instance geometry and IC expansion were applied in source order by the
+/// solver. Do not apply SCALE or expand IC a second time in the producer.
+fn occurrence_inputs(validated: &Inputs, location: &SourceLoc) -> SpiceResult<BoundParameters> {
+    BoundParameters::bind(
+        ModelVariant::Bsim3V33,
+        ParameterScope::Instance,
+        validated
+            .applied()
+            .iter()
+            .map(|applied| (applied.parameter.name, parameter_value(&applied.value))),
+    )
+    .map_err(|error| SpiceError::parse(location.clone(), error.to_string()))
+}
+
+pub(super) fn physical_error(error: &bsim3v33::Error, location: &SourceLoc) -> SpiceError {
+    match error {
+        bsim3v33::Error::Unsupported { message, reference } => {
+            SpiceError::not_yet_ported(format!("{location}: {message}"), *reference)
+        }
+        bsim3v33::Error::Numerical { context, message } => SpiceError::Numerical {
+            context: format!("{location}: {context}"),
+            message: message.clone(),
+        },
+        _ => SpiceError::parse(location.clone(), error.to_string()),
+    }
+}
+
+/// Source-ordered, model-local producer preparation. Keep one value for the
+/// model's occurrence sequence; no mutable check state enters the immutable
+/// declaration cache or an already compiled artifact.
+#[derive(Debug, Clone)]
+pub struct PhysicalModel {
+    source: ModelParameters,
+    setup: ModelSetup,
+    scale: Real,
+    gmin: Real,
+}
+
+impl PhysicalModel {
+    pub(super) fn new(source: &ModelParameters, context: &ModelContext) -> SpiceResult<Self> {
+        let defaults = source.model_defaults(context)?;
+        let setup = ModelSetup::new(defaults, context.temperature + 273.15)
+            .map_err(|error| physical_error(&error, &source.location))?;
+        Ok(Self {
+            source: source.clone(),
+            setup,
+            scale: context.geometry_scale,
+            gmin: context.gmin,
+        })
+    }
+
+    /// Compile one immutable native quasi-static occurrence in source order.
+    /// A failed occurrence does not advance the producer's model-check state.
+    /// The caller supplies the identity of this physical artifact.
+    ///
+    /// # Errors
+    /// Unsupported physical mode, invalid source geometry, or producer error.
+    pub fn compile_occurrence(
+        &mut self,
+        instance: &DeviceInstance,
+        fingerprint: [u8; 16],
+    ) -> SpiceResult<Compiled> {
+        let inputs = self.source.instance_parameters(instance, self.scale)?;
+        self.compile_validated(&inputs, &instance.location, fingerprint)
+    }
+
+    pub(super) fn compile_validated(
+        &mut self,
+        inputs: &Inputs,
+        location: &SourceLoc,
+        fingerprint: [u8; 16],
+    ) -> SpiceResult<Compiled> {
+        let bound = occurrence_inputs(inputs, location)?;
+        artifact(
+            &mut self.setup,
+            &bound,
+            self.gmin,
+            fingerprint,
+            ChargeRequirement::StaticAllowed,
+        )
+        .map_err(|error| match error {
+            CompileError::Physical(error) => physical_error(&error, location),
+            CompileError::Interface(error) => {
+                SpiceError::parse(location.clone(), error.to_string())
+            }
+        })
+    }
+
+    /// Prepare a source occurrence without allocating solver nodes.
+    /// # Errors
+    /// Invalid source parameters or physical setup.
+    pub fn prepare_occurrence(
+        &mut self,
+        instance: &DeviceInstance,
+    ) -> SpiceResult<PreparedInstance> {
+        let inputs = self.source.instance_parameters(instance, self.scale)?;
+        let bound = occurrence_inputs(&inputs, &instance.location)?;
+        self.setup
+            .prepare_instance(&bound)
+            .map_err(|error| physical_error(&error, &instance.location))
+    }
+
+    pub(super) fn setup_occurrence(
+        &mut self,
+        instance: &DeviceInstance,
+    ) -> SpiceResult<InstanceSetup> {
+        let mut result = self.prepare_occurrence(instance)?.setup().clone();
+        let mut warnings = self.setup.temperature().warnings.clone();
+        warnings.append(&mut result.warnings);
+        result.warnings = warnings;
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests;

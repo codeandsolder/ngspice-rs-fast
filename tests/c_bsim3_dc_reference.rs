@@ -1,12 +1,16 @@
 //! Opt-in differential test of the BSIM3 DC core against C's `b3ask.c`
 //! operating-point values. C supplies the converged internal bias, so this
 //! isolates the load physics from solver wiring that does not exist yet.
+#[path = "support/bsim3_reference.rs"]
+mod reference;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ngspice_rs::devices::bsim3::{self, dc};
+use model_compact_intrinsic::bsim3v33::Bias;
+use ngspice_rs::devices::bsim3;
 use ngspice_rs::devices::{ModelContext, ModelResolver};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
@@ -203,29 +207,17 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
     let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
     let params = bsim3::model_parameters(&resolved).unwrap();
     let context = ModelContext::new(case.temp, 27.);
-    let defaults = params.model_defaults(&context).unwrap();
-    let temperature = defaults
-        .at_temperature(case.temp, &netlist.devices[0].location)
+    let prepared = params
+        .physical_model(&context)
+        .unwrap()
+        .prepare_occurrence(&netlist.devices[0])
         .unwrap();
-    let inputs = params.instance_parameters(&netlist.devices[0], 1.).unwrap();
-    let setup = bsim3::setup::InstanceSetup::new(
-        &defaults,
-        &temperature,
-        &inputs,
-        &netlist.devices[0].location,
-    )
-    .unwrap();
-    let model = dc::DcModel {
-        model: &defaults,
-        temperature: &temperature,
-        setup: &setup,
-    };
-    let bias = dc::Bias {
+    let bias = Bias {
         vbs: asks["vbs"],
         vgs: asks["vgs"],
         vds: asks["vds"],
     };
-    let result = model.evaluate(bias, context.gmin).unwrap();
+    let result = prepared.evaluate(bias, context.gmin).unwrap().dc;
 
     let compare = |name: &str, rust: f64| {
         let c = asks[name];
@@ -240,7 +232,24 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
     compare("id", result.ids);
     compare("gm", result.gm);
     compare("gds", result.gds);
-    compare("gmbs", result.gmbs);
+    // The native body clamp retains the derivative of a discarded smoothing
+    // branch. Independently differentiate the current at its intrinsic bias.
+    let [body] = reference::BodyProbe {
+        binary,
+        model: &model_card,
+        instance: case.instance,
+        temperature: case.temp,
+        polarity: prepared.setup().polarity,
+        bias,
+    }
+    .derivatives(["id"], 1e-17);
+    let bound = 2e-6 * body.abs().max(result.gmbs.abs()) + 1e-15;
+    assert!(
+        (result.gmbs - body).abs() <= bound,
+        "case {index} {family}: gmbs physical {:.12e}, independent C current derivative {body:.12e}, raw C ask {:.12e}",
+        result.gmbs,
+        asks["gmbs"]
+    );
     compare("vdsat", result.vdsat);
     compare("ibs", result.cbs);
     compare("ibd", result.cbd);

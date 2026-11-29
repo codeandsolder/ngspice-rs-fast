@@ -1384,9 +1384,7 @@ fn behavioural_smoothed_table_second_derivative_localizes_edges() -> SpiceResult
             }
             let expected = if t < 0.1e-6 {
                 10.
-            } else if (0.9e-6..1.1e-6).contains(&t) {
-                -5.
-            } else if (1.9e-6..2.1e-6).contains(&t) {
+            } else if (0.9e-6..1.1e-6).contains(&t) || (1.9e-6..2.1e-6).contains(&t) {
                 -5.
             } else {
                 0.

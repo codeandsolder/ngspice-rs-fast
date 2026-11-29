@@ -1,4 +1,4 @@
-//! Opt-in live C validation of the BSIM3 `capMod=3` charge model wired through
+//! Opt-in live C validation of BSIM3 quasi-static charge models wired through
 //! `.dc`, `.ac` and `.tran`: `b3ld.c`'s charge block with `b3acld.c`'s
 //! small-signal load.
 //!
@@ -269,4 +269,43 @@ fn transient_waveforms_match_c() {
         &[0.2e-9, 5e-9, 10e-9, 15e-9, 20e-9, 28e-9, 34e-9, 38e-9],
         1e-9,
     );
+}
+
+#[test]
+#[ignore = "requires NGSPICE_BIN; earlier BSIM3 charge modes through native AC and transient"]
+fn earlier_charge_modes_match_c() {
+    for capmod in 0..=2 {
+        for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+            for xpart in [0., 0.5, 1.] {
+                let tag = format!("{family}-capmod{capmod}-xpart{xpart}");
+                // A fixed intrinsic bias and gate excitation isolate the charge
+                // law without depending on C's erroneous body derivative.
+                let ac = format!(
+                    "BSIM3 earlier AC {tag}\nvd d 0 {}\nvg g 0 {} ac 1\nvs s 0 0\nvb b 0 {}\nm1 d g s b nn l=0.25u w=2u ad=2p as=1p pd=4u ps=3u\n.model nn {family} level=8 capmod={capmod} xpart={xpart} cgdo=1e-10 cgso=2e-10 cgdl=1e-10 cgsl=2e-10 cj=1e-3 cjsw=1e-10\n.options reltol=1e-9\n.ac dec 3 1k 10g",
+                    polarity * 0.8,
+                    polarity * 1.6,
+                    polarity * -0.3
+                );
+                compare_by_name(&tag, &ac, 1e-6, 1e-15);
+                // Exercise accepted/trial charge state and physical current in
+                // each mode, in inverse operation and with independent body bias.
+                let transient = format!(
+                    "BSIM3 earlier transient {tag}\nvd d 0 {}\nvg g 0 pwl(0 {} 2n {} 20n {} 22n {} 40n {})\nvs s 0 0\nvb b 0 {}\nm1 d g s b nn l=0.25u w=2u ad=2p as=1p pd=4u ps=3u\n.model nn {family} level=8 capmod={capmod} xpart={xpart} cgdo=1e-10 cgso=2e-10 cgdl=1e-10 cgsl=2e-10 cj=1e-3 cjsw=1e-10\n.options reltol=1e-5\n.tran 0.02n 40n 0 0.02n",
+                    polarity * -0.5,
+                    polarity * 1.1,
+                    polarity * 1.6,
+                    polarity * 1.6,
+                    polarity * 1.1,
+                    polarity * 1.1,
+                    polarity * -0.8
+                );
+                compare_tran(
+                    &tag,
+                    &transient,
+                    &[1e-9, 3e-9, 10e-9, 21e-9, 25e-9, 35e-9],
+                    1e-9,
+                );
+            }
+        }
+    }
 }

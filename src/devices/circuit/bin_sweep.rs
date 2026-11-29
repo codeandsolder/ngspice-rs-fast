@@ -209,6 +209,13 @@ impl BinnedDeck {
             if selected.map(|model| model.name.as_str()) != original.model_name() {
                 return Ok(false);
             }
+            // BSIM3 model checks are occurrence-ordered. Re-elaborate the
+            // model sequence rather than preparing an isolated replacement.
+            if resolver.resolve(&instance)?.is_some_and(|model| {
+                model.levels().backend == crate::devices::models::ModelBackend::Bsim3
+            }) {
+                return Ok(false);
+            }
             let prefix = original
                 .origin
                 .internal_nodes
@@ -220,7 +227,13 @@ impl BinnedDeck {
                 nodes.set_kind(id, node.kind);
             }
             let replacement = nodes.transaction(|nodes| {
-                crate::devices::factory::instantiate_with_models(&instance, nodes, resolver, &setup)
+                crate::devices::factory::instantiate_with_models(
+                    &instance,
+                    nodes,
+                    resolver,
+                    &setup,
+                    &mut crate::devices::factory::Preparation::default(),
+                )
             })?;
             let expected = &original.origin.internal_nodes;
             if nodes.len() != prefix + expected.len()

@@ -2,9 +2,11 @@
 //! These validate setup formulas, not a simulated device.
 use std::path::Path;
 
+use model_compact_intrinsic::{
+    Bsim3BerkeleyJunction, PreparedMosJunction,
+    bsim3v33::{Diagnostic, InstanceSetup, size_dependent_names},
+};
 use ngspice_rs::devices::bsim3;
-use ngspice_rs::devices::bsim3::Diagnostic;
-use ngspice_rs::devices::bsim3::setup::InstanceSetup;
 use ngspice_rs::devices::{ModelContext, ModelResolver};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
@@ -119,7 +121,7 @@ fn binned_coefficients_add_l_w_and_area_terms() {
         2.4e-4 + 1e-4 / metres.leff + 2e-4 / metres.weff + 3e-10 / (metres.leff * metres.weff);
     close(metres.pparam("cdsc").unwrap(), expected);
     // Every generated row is present and finite.
-    let names = bsim3::setup::size_dependent_names();
+    let names = size_dependent_names();
     assert_eq!(names.len(), 83);
     for name in names {
         let value = m.pparam(name).unwrap_or_else(|| panic!("missing {name}"));
@@ -273,23 +275,33 @@ fn parameter_checks_warn_and_reset_like_b3check() {
     close(small.pparam("a1").unwrap(), 0.3);
 }
 
+fn junction(setup: &InstanceSetup, index: usize) -> Bsim3BerkeleyJunction {
+    let PreparedMosJunction::BerkeleyBsim3(junction) = setup.junctions()[index] else {
+        panic!("expected native junction")
+    };
+    junction.conduction_law()
+}
+
 #[test]
 fn junction_temperature_and_breakdown_follow_b3temp() {
     // At TNOM the temperature factors are exactly one, so the drain junction
     // current is area*JS + perimeter*JSW. Source keeps C's 1e-14 fallback.
     let nominal = setup("js=1e-4 jsw=1e-10 nj=1 xti=3", "l=1u w=2u ad=1p pd=2u", 27.);
-    close(nominal.drain_sat_current, 1e-12 * 1e-4 + 2e-6 * 1e-10);
-    close(nominal.source_sat_current, 1e-14);
+    close(
+        junction(&nominal, 0).saturation_current_a(),
+        1e-12 * 1e-4 + 2e-6 * 1e-10,
+    );
+    close(junction(&nominal, 1).saturation_current_a(), 1e-14);
     assert!(nominal.drain_area == 1e-12 && nominal.drain_perimeter == 2e-6);
     // With zero areas and perimeters C substitutes 1e-14 A.
     let cold = setup("", "", 27.);
-    close(cold.source_sat_current, 1e-14);
-    close(cold.drain_sat_current, 1e-14);
+    close(junction(&cold, 1).saturation_current_a(), 1e-14);
+    close(junction(&cold, 0).saturation_current_a(), 1e-14);
     // Default IJTH > 0 gives a finite breakdown voltage.
-    assert!(cold.vjsm > 0. && cold.isevjsm > 0.);
+    let knee = junction(&cold, 1).forward_knee().unwrap();
+    assert!(knee.voltage_v > 0. && knee.conductance_s > 0.);
     let no_ijth = setup("ijth=0", "", 27.);
-    close(no_ijth.vjsm, 0.);
-    close(no_ijth.isevjsm, 0.);
+    assert!(junction(&no_ijth, 1).forward_knee().is_none());
     // C clamps a junction potential below 0.1 V.
     let clamped = setup("pb=0.05", "", 27.);
     assert!(messages(&clamped.warnings).contains(&"Given pb is less than 0.1. Pb is set to 0.1."));
@@ -310,16 +322,11 @@ fn shared_model_resets_apply_once_across_instances_like_c() {
     let mut shared =
         bsim3::model_parameters(&resolver.resolve(&netlist.devices[0]).unwrap().unwrap())
             .unwrap()
-            .model_setup(&context, &netlist.devices[0].location)
+            .physical_model(&context)
             .unwrap();
     let mut per_instance = Vec::new();
     for device in &netlist.devices {
-        let resolved = resolver.resolve(device).unwrap().unwrap();
-        let inputs = bsim3::model_parameters(&resolved)
-            .unwrap()
-            .instance_parameters(device, 1.)
-            .unwrap();
-        per_instance.push(shared.setup_instance(&inputs, &device.location).unwrap());
+        per_instance.push(shared.prepare_occurrence(device).unwrap().setup().clone());
     }
     let expected = [
         "Warning: CALCACM = 3 is wrong. Set back to 0.",

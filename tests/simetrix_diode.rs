@@ -692,3 +692,59 @@ fn measured_recombination_noise_matches_generalized_sources() {
         close(densities.iter().sum::<Real>().sqrt(), expected, 2e-6, 1e-18);
     }
 }
+
+#[test]
+fn physical_derivative_array_localizes_prepared_diode_depletion_crossings() {
+    // The affine intrinsic voltage gives an independent displacement-current
+    // witness. The second derivative chain selects physical Taylor execution.
+    // The auxiliary ramp is smooth across both diode constitutive events.
+    for method in ["gear", "trap"] {
+        let netlist = parse(&format!(
+            "physical prepared diode\nv1 a 0 PWL(0 .1 1u .7 2u .1)\nd1 a 0 dm\n.model dm simetrix_diode_level1(IS=0 CJO=20p VJ=.8 M=.4 FC=.5)\nvaux aux 0 PWL(0 0 3u 3)\nb1 first 0 v=1u*ddt(v(aux))\nb2 out 0 v=1u*ddt(v(first))\nr1 out 0 1k\n.options method={method} reltol=1e-8 vntol=1n\n.tran 40n 1.99u 0 40n uic\n.end\n"
+        ));
+        let config = ngspice_rs::analysis::RunConfig::from_netlist(&netlist).unwrap();
+        let mut circuit = config.circuit(&netlist).unwrap();
+        circuit
+            .set_observations(&["@d1[i]".into(), "@d1[p]".into()])
+            .unwrap();
+        let plot = config
+            .plan_for(&netlist.analyses[0])
+            .unwrap()
+            .run(&mut circuit, &config.context())
+            .unwrap();
+        let mut seen = [false; 2];
+        let mut checked = 0;
+        for i in 0..plot.point_count() {
+            let at = |name| plot.value(name, i).unwrap().re;
+            let t = at("time");
+            let v = at("v(a)");
+            for (hit, event) in seen.iter_mut().zip([0.5e-6, 1.5e-6]) {
+                *hit |= (t - event).abs() < 1e-13;
+            }
+            if t == 0. || (t - 1e-6).abs() < 1e-13 {
+                continue;
+            }
+            let slope = if t < 1e-6 { 6e5 } else { -6e5 };
+            let threshold = 0.4;
+            let c0 = 20e-12;
+            let c = if v < threshold {
+                c0 * (1. - v / 0.8).powf(-0.4)
+            } else {
+                let at_join = c0 * 0.5_f64.powf(-0.4);
+                at_join * (1. + (v - threshold) * 0.4 / (0.8 - threshold))
+            };
+            let expected = c * slope + config.context().gmin * v;
+            close(at("@d1[i]"), expected, 2e-6, 2e-13);
+            close(-at("i(v1)"), expected, 2e-6, 2e-13);
+            close(at("@d1[p]"), v * expected, 2e-6, 2e-13);
+            close(at("v(first)"), 1., 1e-10, 1e-12);
+            close(at("v(out)"), 0., 0., 1e-10);
+            checked += 1;
+        }
+        assert!(
+            seen.into_iter().all(|hit| hit),
+            "{method}: missing depletion event"
+        );
+        assert!(checked > 10);
+    }
+}

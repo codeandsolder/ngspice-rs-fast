@@ -667,11 +667,11 @@ impl ScaledReal {
         Self::new(self.value * other.value, self.power + other.power)
     }
 
-    fn extrapolate(self, right: Self, distance: Self, interval: Self) -> Self {
+    fn extrapolate(self, right: Self, ratio: Self) -> Self {
         let difference = self.subtract(right);
         let increment = Self::new(
-            difference.value * (distance.value / interval.value),
-            difference.power + distance.power - interval.power,
+            difference.value * ratio.value,
+            difference.power + ratio.power,
         );
         self.add(increment)
     }
@@ -873,50 +873,52 @@ impl Coefficients {
     ///
     /// [`SpiceError::Numerical`] for short/nonfinite history or results.
     pub fn predict(&self, solutions: &[Real]) -> SpiceResult<Real> {
+        self.prepare_predictor()?.predict(solutions)
+    }
+
+    /// Prepare the geometry once for every predicted coordinate of a step.
+    pub(crate) fn prepare_predictor(&self) -> SpiceResult<PreparedPredictor<'_>> {
         let order = usize::from(self.order);
-        if self.history < order || solutions.len() < order + 1 {
+        if self.history < order {
             return Err(numerical(format!(
                 "order {order} prediction needs {order} accepted steps and {} solutions",
                 order + 1
             )));
         }
-        let x = &solutions[..=order];
-        if x.iter().any(|v| !v.is_finite()) {
-            return Err(numerical("nonfinite solution history"));
-        }
-        let d = &self.deltas;
-        let predicted = match self.method {
+        let mut ratios = [ScaledReal::ZERO; PREDICTOR_TERMS];
+        let mut trap_weight = 0.;
+        match self.method {
             IntegrationMethod::Trapezoidal => {
-                let dd0 = (x[0] - x[1]) / d[1];
-                if order == 1 {
-                    d[0].mul_add(dd0, x[0])
-                } else {
-                    let b = -d[0] / (2.0 * d[1]);
-                    let dd1 = (x[1] - x[2]) / d[2];
-                    d[0].mul_add(b.mul_add(dd1, (1.0 - b) * dd0), x[0])
+                if order == 2 {
+                    trap_weight = -self.deltas[0] / (2. * self.deltas[1]);
                 }
             }
             IntegrationMethod::Gear { .. } => {
-                // Neville extrapolation combines adjacent polynomials in
-                // difference form. It preserves constants exactly, without
-                // forming large cancelling Lagrange weights or subtracting
-                // nearly equal cumulative timestamps.
-                let mut values = [ScaledReal::ZERO; HISTORY_LEN + 1];
-                for (value, &solution) in values.iter_mut().zip(x) {
-                    *value = ScaledReal::new(solution, 0);
-                }
-                let spans = scaled_spans(&d[..=order]);
+                let spans = scaled_spans(&self.deltas[..=order]);
+                let mut offset = 0;
                 for width in 1..=order {
-                    for i in 0..=order - width {
+                    for (i, ratio) in ratios[offset..offset + order + 1 - width]
+                        .iter_mut()
+                        .enumerate()
+                    {
                         let distance = spans[0][i + 1];
                         let interval = spans[i + 1][i + width + 1];
-                        values[i] = values[i].extrapolate(values[i + 1], distance, interval);
+                        // Retain the original division result without an
+                        // intermediate normalization or exponent rounding.
+                        *ratio = ScaledReal {
+                            value: distance.value / interval.value,
+                            power: distance.power - interval.power,
+                        };
                     }
+                    offset += order + 1 - width;
                 }
-                values[0].finish()
             }
-        };
-        finite(predicted, "prediction")
+        }
+        Ok(PreparedPredictor {
+            coefficients: self,
+            ratios,
+            trap_weight,
+        })
     }
 
     /// Local-truncation-error timestep bound for one element, as `CKTterr`
@@ -946,9 +948,8 @@ impl Coefficients {
                 order + 2
             )));
         }
-        let tolerance = self.truncation_tolerance(charge, &derivative, tolerances)?;
-        let difference = self.truncation.divided_difference(charge, order)?;
-        self.truncation_bound(tolerance, difference, tolerances)
+        self.prepare_truncation(tolerances)?
+            .charge(charge, derivative)
     }
 
     /// Estimate the same leading local error from independently solved
@@ -967,24 +968,18 @@ impl Coefficients {
         derivatives: &[Real],
         tolerances: &TruncationTolerances,
     ) -> SpiceResult<Real> {
-        let order = usize::from(self.order);
-        if derivatives.len() < order + 1 {
+        if derivatives.len() < usize::from(self.order) + 1 {
             return Err(numerical("insufficient derivative truncation history"));
         }
-        let tolerance = self.truncation_tolerance(&charge, derivatives, tolerances)?;
-        let difference = self
-            .derivative_truncation
-            .divided_difference(derivatives, order - 1)?
-            / Real::from(self.order + 1);
-        self.truncation_bound(tolerance, difference, tolerances)
+        self.prepare_truncation(tolerances)?
+            .derivative(charge, derivatives)
     }
 
-    fn truncation_tolerance(
+    /// Bind step-wide validation and error constants for charge reduction.
+    pub(crate) fn prepare_truncation(
         &self,
-        charge: &[Real],
-        derivatives: &[Real],
         tol: &TruncationTolerances,
-    ) -> SpiceResult<Real> {
+    ) -> SpiceResult<PreparedTruncation<'_>> {
         if [tol.reltol, tol.abstol, tol.chgtol, tol.trtol]
             .iter()
             .any(|v| !(v.is_finite() && *v > 0.0))
@@ -993,42 +988,157 @@ impl Coefficients {
                 "truncation tolerances must be positive and finite",
             ));
         }
-        if self.history < usize::from(self.order) && !self.filled {
+        let order = usize::from(self.order);
+        if self.history < order && !self.filled {
             return Err(numerical(
                 "insufficient accepted steps for truncation estimate",
             ));
         }
-        if charge.iter().chain(derivatives).any(|v| !v.is_finite()) {
-            return Err(numerical("nonfinite truncation-error history"));
-        }
-        let volttol = tol
-            .reltol
-            .mul_add(derivatives[0].abs().max(derivatives[1].abs()), tol.abstol);
-        let chargetol =
-            tol.reltol * charge[0].abs().max(charge[1].abs()).max(tol.chgtol) / self.dt();
-        finite(volttol.max(chargetol), "truncation tolerance")
-    }
-
-    fn truncation_bound(
-        &self,
-        tolerance: Real,
-        difference: Real,
-        tol: &TruncationTolerances,
-    ) -> SpiceResult<Real> {
-        let order = usize::from(self.order);
-        // cktterr.c gearCoeff/trapCoeff (trial() guarantees the index).
         let factor = match self.method {
             IntegrationMethod::Trapezoidal => TRAP_ERROR_CONSTANTS[order - 1],
             IntegrationMethod::Gear { .. } => GEAR_ERROR_CONSTANTS[order - 1],
         };
-        let del = tol.trtol * tolerance / tol.abstol.max(factor * difference.abs());
-        let del = match order {
-            1 => del,
-            2 => del.sqrt(),
-            3 => del.cbrt(),
-            _ => (del.ln() / Real::from(self.order)).exp(),
+        Ok(PreparedTruncation {
+            coefficients: self,
+            tol: *tol,
+            factor,
+        })
+    }
+}
+
+/// Packed triangular Neville extrapolation geometry, reused across coordinates.
+const PREDICTOR_TERMS: usize = HISTORY_LEN * (HISTORY_LEN + 1) / 2;
+
+pub(crate) struct PreparedPredictor<'a> {
+    coefficients: &'a Coefficients,
+    ratios: [ScaledReal; PREDICTOR_TERMS],
+    trap_weight: Real,
+}
+
+impl PreparedPredictor<'_> {
+    pub(crate) fn predict(&self, solutions: &[Real]) -> SpiceResult<Real> {
+        let c = self.coefficients;
+        let order = usize::from(c.order);
+        if solutions.len() < order + 1 {
+            return Err(numerical(format!(
+                "order {order} prediction needs {order} accepted steps and {} solutions",
+                order + 1
+            )));
+        }
+        let x = &solutions[..=order];
+        if x.iter().any(|v| !v.is_finite()) {
+            return Err(numerical("nonfinite solution history"));
+        }
+        let d = &c.deltas;
+        let predicted = match c.method {
+            IntegrationMethod::Trapezoidal => {
+                let dd0 = (x[0] - x[1]) / d[1];
+                if order == 1 {
+                    d[0].mul_add(dd0, x[0])
+                } else {
+                    let b = self.trap_weight;
+                    let dd1 = (x[1] - x[2]) / d[2];
+                    d[0].mul_add(b.mul_add(dd1, (1.0 - b) * dd0), x[0])
+                }
+            }
+            IntegrationMethod::Gear { .. } => {
+                let mut values = [ScaledReal::ZERO; HISTORY_LEN + 1];
+                for (value, &solution) in values.iter_mut().zip(x) {
+                    *value = ScaledReal::new(solution, 0);
+                }
+                let mut offset = 0;
+                for width in 1..=order {
+                    for (i, &ratio) in self.ratios[offset..offset + order + 1 - width]
+                        .iter()
+                        .enumerate()
+                    {
+                        values[i] = values[i].extrapolate(values[i + 1], ratio);
+                    }
+                    offset += order + 1 - width;
+                }
+                values[0].finish()
+            }
+        };
+        finite(predicted, "prediction")
+    }
+}
+
+pub(crate) struct PreparedTruncation<'a> {
+    coefficients: &'a Coefficients,
+    tol: TruncationTolerances,
+    factor: Real,
+}
+
+impl PreparedTruncation<'_> {
+    fn tolerance(&self, charge: &[Real], derivatives: &[Real]) -> SpiceResult<Real> {
+        if charge.iter().chain(derivatives).any(|v| !v.is_finite()) {
+            return Err(numerical("nonfinite truncation-error history"));
+        }
+        let tol = &self.tol;
+        let volttol = tol
+            .reltol
+            .mul_add(derivatives[0].abs().max(derivatives[1].abs()), tol.abstol);
+        let chargetol = tol.reltol * charge[0].abs().max(charge[1].abs()).max(tol.chgtol)
+            / self.coefficients.dt();
+        finite(volttol.max(chargetol), "truncation tolerance")
+    }
+
+    fn ratio(&self, tolerance: Real, difference: Real) -> SpiceResult<Real> {
+        let tol = &self.tol;
+        finite(
+            tol.trtol * tolerance / tol.abstol.max(self.factor * difference.abs()),
+            "truncation timestep",
+        )
+    }
+
+    pub(crate) fn charge_ratio(&self, charge: &[Real], derivative: [Real; 2]) -> SpiceResult<Real> {
+        let c = self.coefficients;
+        let order = usize::from(c.order);
+        if charge.len() < order + 2 {
+            return Err(numerical(format!(
+                "order {order} truncation estimate needs {} charges",
+                order + 2
+            )));
+        }
+        let tolerance = self.tolerance(charge, &derivative)?;
+        let difference = c.truncation.divided_difference(charge, order)?;
+        self.ratio(tolerance, difference)
+    }
+
+    pub(crate) fn derivative_ratio(
+        &self,
+        charge: [Real; 2],
+        derivatives: &[Real],
+    ) -> SpiceResult<Real> {
+        let c = self.coefficients;
+        let order = usize::from(c.order);
+        if derivatives.len() < order + 1 {
+            return Err(numerical("insufficient derivative truncation history"));
+        }
+        let tolerance = self.tolerance(&charge, derivatives)?;
+        let difference = c
+            .derivative_truncation
+            .divided_difference(derivatives, order - 1)?
+            / Real::from(c.order + 1);
+        self.ratio(tolerance, difference)
+    }
+
+    pub(crate) fn bound(&self, ratio: Real) -> SpiceResult<Real> {
+        let del = match self.coefficients.order {
+            1 => ratio,
+            2 => ratio.sqrt(),
+            3 => ratio.cbrt(),
+            order => (ratio.ln() / Real::from(order)).exp(),
         };
         finite(del, "truncation timestep")
+    }
+
+    fn charge(&self, charge: &[Real], derivative: [Real; 2]) -> SpiceResult<Real> {
+        self.bound(self.charge_ratio(charge, derivative)?)
+    }
+
+    fn derivative(&self, charge: [Real; 2], derivatives: &[Real]) -> SpiceResult<Real> {
+        self.bound(self.derivative_ratio(charge, derivatives)?)
     }
 }
 
@@ -1052,6 +1162,153 @@ mod tests {
             history.accept(&coefficients);
         }
         history
+    }
+
+    // Exact arithmetic sequence of the former per-coordinate predictor.
+    fn scalar_predictor(c: &Coefficients, x: &[f64]) -> f64 {
+        use super::{ScaledReal, scaled_spans};
+        let order = usize::from(c.order());
+        let d = &c.deltas;
+        match c.method() {
+            TRAP => {
+                let dd0 = (x[0] - x[1]) / d[1];
+                if order == 1 {
+                    d[0].mul_add(dd0, x[0])
+                } else {
+                    let b = -d[0] / (2. * d[1]);
+                    let dd1 = (x[1] - x[2]) / d[2];
+                    d[0].mul_add(b.mul_add(dd1, (1. - b) * dd0), x[0])
+                }
+            }
+            IntegrationMethod::Gear { .. } => {
+                let mut values = [ScaledReal::ZERO; 7];
+                for (value, &x) in values.iter_mut().zip(x) {
+                    *value = ScaledReal::new(x, 0);
+                }
+                let spans = scaled_spans(&d[..=order]);
+                for width in 1..=order {
+                    for i in 0..=order - width {
+                        let distance = spans[0][i + 1];
+                        let interval = spans[i + 1][i + width + 1];
+                        let difference = values[i].subtract(values[i + 1]);
+                        let increment = ScaledReal::new(
+                            difference.value * (distance.value / interval.value),
+                            difference.power + distance.power - interval.power,
+                        );
+                        values[i] = values[i].add(increment);
+                    }
+                }
+                values[0].finish()
+            }
+        }
+    }
+
+    fn scalar_terr(
+        c: &Coefficients,
+        q: &[f64],
+        d: &[f64],
+        tol: &TruncationTolerances,
+        derivative: bool,
+    ) -> super::SpiceResult<f64> {
+        use super::{GEAR_ERROR_CONSTANTS, TRAP_ERROR_CONSTANTS, finite};
+        let order = usize::from(c.order());
+        if q.iter().chain(d).any(|value| !value.is_finite()) {
+            return Err(super::numerical("nonfinite truncation-error history"));
+        }
+        let volttol = tol.reltol.mul_add(d[0].abs().max(d[1].abs()), tol.abstol);
+        let chargetol = tol.reltol * q[0].abs().max(q[1].abs()).max(tol.chgtol) / c.dt();
+        let tolerance = finite(volttol.max(chargetol), "truncation tolerance")?;
+        let difference = if derivative {
+            c.derivative_truncation.divided_difference(d, order - 1)? / f64::from(c.order + 1)
+        } else {
+            c.truncation.divided_difference(q, order)?
+        };
+        let factor = match c.method() {
+            TRAP => TRAP_ERROR_CONSTANTS[order - 1],
+            IntegrationMethod::Gear { .. } => GEAR_ERROR_CONSTANTS[order - 1],
+        };
+        let ratio = tol.trtol * tolerance / tol.abstol.max(factor * difference.abs());
+        let bound = match order {
+            1 => ratio,
+            2 => ratio.sqrt(),
+            3 => ratio.cbrt(),
+            _ => (ratio.ln() / f64::from(c.order())).exp(),
+        };
+        finite(bound, "truncation timestep")
+    }
+
+    #[test]
+    fn prepared_predictor_and_truncation_preserve_scalar_bits_and_errors() {
+        let mut random = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            let fraction = f64::from_bits(0x3ff0_0000_0000_0000 | (random >> 12));
+            let exponent = i32::try_from(random % 601).unwrap() - 300;
+            let sign = if random & 1 == 0 { 1. } else { -1. };
+            sign * fraction * 2_f64.powi(exponent)
+        };
+        let same = |actual: super::SpiceResult<f64>, expected: super::SpiceResult<f64>| {
+            assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+        };
+        for _ in 0..256 {
+            let steps: [f64; 6] = std::array::from_fn(|_| next().abs());
+            let warm = history(&steps);
+            let dt = next().abs();
+            for method in [TRAP, GEAR6] {
+                for order in 1..=method.max_order() {
+                    let Ok(c) = warm.trial(method, order, dt, DEFAULT_XMU) else {
+                        // Extremely skewed step ratios can have no finite
+                        // integration coefficient; they are rejected before LTE.
+                        continue;
+                    };
+                    let predictor = c.prepare_predictor().unwrap();
+                    let tol = TruncationTolerances::default();
+                    let estimator = c.prepare_truncation(&tol).unwrap();
+                    let k = usize::from(order);
+                    let mut scalar_min = f64::INFINITY;
+                    let mut ratio_min = f64::INFINITY;
+                    for _ in 0..16 {
+                        let q: [f64; 8] = std::array::from_fn(|_| next());
+                        let d: [f64; 7] = std::array::from_fn(|_| next());
+                        let pair = [d[0], d[1]];
+                        let expected = scalar_predictor(&c, &q[..=k]);
+                        same(
+                            predictor.predict(&q[..=k]),
+                            super::finite(expected, "prediction"),
+                        );
+                        same(
+                            estimator.charge(&q[..k + 2], pair),
+                            scalar_terr(&c, &q[..k + 2], &pair, &tol, false),
+                        );
+                        same(
+                            estimator.derivative([q[0], q[1]], &d[..=k]),
+                            scalar_terr(&c, &q[..2], &d[..=k], &tol, true),
+                        );
+                        if let Ok(ratio) = estimator.charge_ratio(&q[..k + 2], pair) {
+                            scalar_min = scalar_min.min(estimator.bound(ratio).unwrap());
+                            ratio_min = ratio_min.min(ratio);
+                        }
+                        if let Ok(ratio) = estimator.derivative_ratio([q[0], q[1]], &d[..=k]) {
+                            scalar_min = scalar_min.min(estimator.bound(ratio).unwrap());
+                            ratio_min = ratio_min.min(ratio);
+                        }
+                    }
+                    if order <= 2 && ratio_min.is_finite() {
+                        assert_eq!(
+                            scalar_min.to_bits(),
+                            estimator.bound(ratio_min).unwrap().to_bits()
+                        );
+                    }
+                    for value in [0., -0., f64::MAX, f64::MIN_POSITIVE, f64::from_bits(1)] {
+                        let x = [value; 7];
+                        let expected = scalar_predictor(&c, &x[..=k]);
+                        same(predictor.predict(&x), super::finite(expected, "prediction"));
+                    }
+                }
+            }
+        }
     }
 
     /// Prepared spans reproduce the recursive divided differences.

@@ -152,16 +152,12 @@ fn model_resets_persist_across_instances_like_c() {
     let mut shared =
         bsim3::model_parameters(&resolver.resolve(&netlist.devices[0]).unwrap().unwrap())
             .unwrap()
-            .model_setup(&context, &netlist.devices[0].location)
+            .physical_model(&context)
             .unwrap();
     let mut actual = Vec::new();
     for device in &netlist.devices {
-        let resolved = resolver.resolve(device).unwrap().unwrap();
-        let inputs = bsim3::model_parameters(&resolved)
-            .unwrap()
-            .instance_parameters(device, 1.)
-            .unwrap();
-        let setup = shared.setup_instance(&inputs, &device.location).unwrap();
+        let prepared = shared.prepare_occurrence(device).unwrap();
+        let setup = prepared.setup();
         actual.extend(
             setup
                 .warnings
@@ -226,7 +222,7 @@ fn fatal_parameter_checks_match_c() {
             Ok(warnings) => assert_eq!(warnings, c_lines, "case {index}: {card}"),
             Err(error) => {
                 let actual: Vec<_> = error
-                    .split("Fatal error(s) detected during BSIM3V3.3 parameter checking: ")
+                    .split("BSIM3 fatal parameter checks: ")
                     .nth(1)
                     .unwrap_or_else(|| panic!("case {index}: unexpected error {error}"))
                     .split(" Fatal: ")

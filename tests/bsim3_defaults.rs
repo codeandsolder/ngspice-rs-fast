@@ -1,8 +1,8 @@
 //! Offline BSIM3 model-default behavior. Simulation and geometry checks remain pending.
 use std::path::Path;
 
+use model_compact_intrinsic::bsim3v33::ModelDefaults;
 use ngspice_rs::devices::bsim3;
-use ngspice_rs::devices::bsim3::defaults::ModelDefaults;
 use ngspice_rs::devices::{ModelContext, ModelResolver};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;

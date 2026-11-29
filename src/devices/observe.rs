@@ -125,6 +125,7 @@ pub(super) struct ObservationPlan {
     topology: Option<TopologyId>,
     queries: Vec<Observation>,
     loads: Vec<TerminalLayout>,
+    load_by_device: BTreeMap<usize, usize>,
 }
 
 /// Physical terminal rows in first-port order, with a separate lookup index
@@ -176,13 +177,15 @@ impl TerminalLayout {
             let rate = *values
                 .get(history.slot + 1)
                 .ok_or_else(|| SpiceError::circuit("missing physical terminal charge rate"))?;
-            if history.nodes[0] != history.nodes[1] {
-                for (node, sign) in history.nodes.into_iter().zip([1., -1.]) {
+            if let Some((nodes, scale)) = history.electrical
+                && nodes[0] != nodes[1]
+            {
+                for (node, sign) in nodes.into_iter().zip([1., -1.]) {
                     if let Some(row) = circuit.unknowns().node_row(node)
                         && let Ok(index) = self.by_row.binary_search_by_key(&row, |&(row, _)| row)
                     {
                         let current = &mut currents[self.by_row[index].1];
-                        *current = (sign * history.scale).mul_add(rate, *current);
+                        *current = (sign * scale).mul_add(rate, *current);
                     }
                 }
             }
@@ -289,6 +292,13 @@ impl PointLoads<'_, '_> {
         slot: usize,
         name: &str,
     ) -> SpiceResult<Option<Real>> {
+        let currents = self.previous.map_or_else(
+            || self.request.history.physical_currents(),
+            TrialState::physical_currents,
+        );
+        if let Some(values) = currents.and_then(|currents| currents.get(&layout.device)) {
+            return values.get(slot).copied().map(Some).ok_or_else(|| gap(name));
+        }
         let device = self.point.device(self.circuit, layout.device);
         let states = self
             .circuit
@@ -475,7 +485,6 @@ impl ObservationPlan {
             ..Self::default()
         };
         let mut seen = BTreeSet::new();
-        let mut load_by_device = BTreeMap::new();
         for name in names {
             let name = name.to_ascii_lowercase();
             let (instance, key) = query(&name)?;
@@ -536,7 +545,7 @@ impl ObservationPlan {
                 {
                     return Err(gap(&format!("{name}: coincident terminals")));
                 }
-                let load = *load_by_device.entry(index).or_insert_with(|| {
+                let load = *plan.load_by_device.entry(index).or_insert_with(|| {
                     let load = plan.loads.len();
                     plan.loads
                         .push(TerminalLayout::new(circuit, index, terminals));
@@ -570,6 +579,12 @@ impl ObservationPlan {
             });
         }
         Ok(plan)
+    }
+
+    pub(super) fn physical_rows(&self, device: usize) -> Option<&[usize]> {
+        self.load_by_device
+            .get(&device)
+            .map(|&load| self.loads[load].rows.as_slice())
     }
 
     fn validate(&self, circuit: &Circuit) -> SpiceResult<()> {

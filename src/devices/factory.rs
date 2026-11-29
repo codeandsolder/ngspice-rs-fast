@@ -46,6 +46,31 @@ pub(super) fn from_card(card: &RawCard, nodes: &mut NodeTable) -> SpiceResult<Bo
     nodes.transaction(|nodes| instantiate(instance, nodes))
 }
 
+/// Mutable physical check state belongs to this elaboration batch, not the
+/// immutable model declaration cache. A failed batch drops its context.
+#[derive(Default)]
+pub(super) struct Preparation {
+    bsim3: std::collections::HashMap<String, crate::devices::bsim3::producer::PhysicalModel>,
+}
+
+impl Preparation {
+    fn instantiate_bsim3(
+        &mut self,
+        instance: &DeviceInstance,
+        nodes: &mut NodeAppend<'_>,
+        model: &crate::devices::models::ResolvedModel<'_>,
+        context: &crate::devices::ModelContext,
+    ) -> SpiceResult<Box<dyn Device>> {
+        use std::collections::hash_map::Entry;
+        let physical = match self.bsim3.entry(model.card().name.to_ascii_lowercase()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry
+                .insert(crate::devices::bsim3::model_parameters(model)?.physical_model(context)?),
+        };
+        crate::devices::bsim3::instantiate(instance, nodes, model, context, physical)
+    }
+}
+
 /// Resolve and validate before any node interning. Bounded R/C/L and M4 D/Q/M
 /// factories reject unsupported physics before committing staged nodes.
 /// The append-only capability permits interning nodes and changing only
@@ -56,6 +81,7 @@ pub(super) fn instantiate_with_models(
     nodes: &mut NodeAppend<'_>,
     models: &crate::devices::models::ModelResolver<'_>,
     context: &crate::devices::models::ModelContext,
+    preparation: &mut Preparation,
 ) -> SpiceResult<Box<dyn Device>> {
     context.validate(&instance.location)?;
     let Some(model) = models.resolve(instance)? else {
@@ -97,8 +123,12 @@ pub(super) fn instantiate_with_models(
         ModelBackend::Mos9 => {
             crate::devices::mos9::Mos9::instantiate(instance, nodes, &model, context)
         }
-        ModelBackend::Bsim3 => crate::devices::bsim3::instantiate(instance, nodes, &model, context),
+        ModelBackend::Bsim1 | ModelBackend::Bsim2 => {
+            crate::devices::legacy_bsim::instantiate(instance, nodes, &model, context)
+        }
+        ModelBackend::Bsim3 => preparation.instantiate_bsim3(instance, nodes, &model, context),
         ModelBackend::Bsim4 => crate::devices::bsim4::instantiate(instance, nodes, &model, context),
+        ModelBackend::Ekv26 => crate::devices::ekv::instantiate(instance, nodes, &model, context),
         ModelBackend::Jfet => {
             crate::devices::jfet::Jfet::instantiate(instance, nodes, &model, context)
         }
@@ -977,7 +1007,15 @@ mod tests {
             let models = ModelResolver::new(&deck.models).unwrap();
             let mut clean = NodeTable::new();
             let device = clean
-                .transaction(|nodes| instantiate_with_models(instance, nodes, &models, &context))
+                .transaction(|nodes| {
+                    instantiate_with_models(
+                        instance,
+                        nodes,
+                        &models,
+                        &context,
+                        &mut Preparation::default(),
+                    )
+                })
                 .unwrap_or_else(|error| panic!("{model}: {error}"));
             let collision = clean
                 .nodes()
@@ -998,8 +1036,14 @@ mod tests {
                 .transaction(|parent| {
                     let parent_id = parent.intern("parent")?;
                     let parent_before = parent.nodes().to_vec();
-                    let error =
-                        instantiate_with_models(instance, parent, &models, &context).unwrap_err();
+                    let error = instantiate_with_models(
+                        instance,
+                        parent,
+                        &models,
+                        &context,
+                        &mut Preparation::default(),
+                    )
+                    .unwrap_err();
                     assert!(error.to_string().contains("collision"), "{model}: {error}");
                     assert_eq!(parent.nodes(), parent_before, "{model}");
                     assert_eq!(parent.get(&collision), Some(existing));
@@ -1015,7 +1059,13 @@ mod tests {
             let before = empty.nodes().to_vec();
             empty
                 .transaction(|parent| {
-                    let device = instantiate_with_models(instance, parent, &models, &context)?;
+                    let device = instantiate_with_models(
+                        instance,
+                        parent,
+                        &models,
+                        &context,
+                        &mut Preparation::default(),
+                    )?;
                     assert_eq!(parent.nodes(), clean.nodes(), "{model}");
                     assert!(device.terminals().len() > instance.nodes.len());
                     Err::<(), _>(SpiceError::circuit("later card failed"))
@@ -1057,7 +1107,11 @@ mod tests {
                 .transaction(|nodes| {
                     for instance in &instances {
                         black_box(instantiate_with_models(
-                            instance, nodes, &resolver, &context,
+                            instance,
+                            nodes,
+                            &resolver,
+                            &context,
+                            &mut Preparation::default(),
                         )?);
                     }
                     Ok(())
@@ -1093,7 +1147,13 @@ mod tests {
                     let mut cloned = baseline.clone();
                     cloned
                         .transaction(|nodes| {
-                            instantiate_with_models(instance, nodes, &resolver, &context)
+                            instantiate_with_models(
+                                instance,
+                                nodes,
+                                &resolver,
+                                &context,
+                                &mut Preparation::default(),
+                            )
                         })
                         .unwrap();
                     baseline = cloned;

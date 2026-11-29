@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use crate::analysis::linear::LinearOutput;
 use crate::devices::distortion::{CircuitDistortion, Product};
 use crate::devices::{Circuit, LinearSystem, SourceKind};
+#[cfg(test)]
 use crate::maths::complex::ComplexMatrix;
+use crate::maths::complex::SpectralAssembly;
 use crate::primitives::{Complex, Real, SpiceError, SpiceResult};
 
 fn buffer(n: usize) -> SpiceResult<Vec<Complex>> {
@@ -86,16 +88,15 @@ impl Inputs {
     }
 }
 
-struct SolveBuffers<'a> {
-    circuit: &'a Circuit,
-    system: &'a LinearSystem,
+struct SolveBuffers {
+    assembly: SpectralAssembly,
     scratch: Vec<Complex>,
     conjugate: Vec<Complex>,
     rhs: Vec<Complex>,
 }
 
-impl<'a> SolveBuffers<'a> {
-    fn new(circuit: &'a Circuit, system: &'a LinearSystem) -> SpiceResult<Self> {
+impl SolveBuffers {
+    fn new(circuit: &Circuit, system: &LinearSystem) -> SpiceResult<Self> {
         let n = circuit.unknown_count();
         let internal = n
             .checked_add(1)
@@ -108,8 +109,12 @@ impl<'a> SolveBuffers<'a> {
             return Err(SpiceError::circuit("distortion operator dimensions"));
         }
         Ok(Self {
-            circuit,
-            system,
+            assembly: SpectralAssembly::bind(
+                circuit.matrix_pattern(),
+                &system.a,
+                &system.e,
+                &system.e_groups,
+            )?,
             scratch: buffer(internal)?,
             conjugate: buffer(n)?,
             rhs: buffer(n)?,
@@ -118,8 +123,7 @@ impl<'a> SolveBuffers<'a> {
 
     fn input(&mut self, omega: Real, rhs: &[Complex], out: &mut Vec<Complex>) -> SpiceResult<()> {
         solve_at(
-            self.circuit,
-            self.system,
+            &mut self.assembly,
             omega,
             rhs,
             &mut self.scratch,
@@ -138,8 +142,7 @@ impl<'a> SolveBuffers<'a> {
         self.rhs.fill(Complex::ZERO);
         distortion.add_products(product, omega, &mut self.rhs)?;
         solve_at(
-            self.circuit,
-            self.system,
+            &mut self.assembly,
             omega,
             &self.rhs,
             &mut self.scratch,
@@ -152,36 +155,21 @@ impl<'a> SolveBuffers<'a> {
 /// Preserve C's factorization sequence even when the RHS is zero. Fallback
 /// matrices use positive omega, with conjugation on both sides of the solve.
 fn solve_at(
-    circuit: &Circuit,
-    system: &LinearSystem,
+    assembly: &mut SpectralAssembly,
     omega: Real,
     rhs: &[Complex],
     scratch: &mut Vec<Complex>,
     conjugate: &mut [Complex],
     out: &mut Vec<Complex>,
 ) -> SpiceResult<()> {
-    if rhs.len() != system.a.rows() || conjugate.len() != rhs.len() {
+    let order = assembly.order();
+    if rhs.len() != order || conjugate.len() != order {
         return Err(SpiceError::circuit("invalid distortion RHS"));
     }
-    let (factor, flip) = if let Some(pattern) = circuit.matrix_pattern()
-        && let Some(matrix) = ComplexMatrix::from_operators_grouped_on(
-            &pattern,
-            &system.a,
-            &system.e,
-            &system.e_groups,
-            omega,
-        )? {
-        (matrix.factorize()?, false)
-    } else {
-        let factor = ComplexMatrix::from_operators_grouped(
-            &system.a,
-            &system.e,
-            &system.e_groups,
-            omega.abs(),
-        )?
-        .factorize()?;
-        (factor, omega < 0.)
-    };
+    // Keep the historical standalone convention at negative mixing
+    // frequencies, while retaining the run-local union's symbolic frame.
+    let flip = !assembly.uses_circuit_pattern() && omega < 0.;
+    let factor = assembly.factorize(if flip { -omega } else { omega })?;
     if rhs.iter().all(|value| *value == Complex::ZERO) {
         out.resize(rhs.len(), Complex::ZERO);
         out.fill(Complex::ZERO);
@@ -220,19 +208,19 @@ enum Products {
 /// The two legal schedules allocate only their own solution slots. None of
 /// the kernel buffers is retained in a plot, and each is overwritten before
 /// being used by a dependent solve at the next frequency.
-pub(super) struct Workspace<'a> {
+pub(super) struct Workspace {
     first_input: Vec<Complex>,
-    solve: SolveBuffers<'a>,
+    solve: SolveBuffers,
     first: Vec<Complex>,
     second: Vec<Complex>,
     products: Products,
     row: Vec<Complex>,
 }
 
-impl<'a> Workspace<'a> {
+impl Workspace {
     pub(super) fn new(
-        circuit: &'a Circuit,
-        system: &'a LinearSystem,
+        circuit: &Circuit,
+        system: &LinearSystem,
         inputs: Inputs,
         plots: &mut [LinearOutput],
         points: usize,
@@ -409,6 +397,13 @@ mod tests {
         system.a.add(0, 1, -1.).unwrap();
         system.a.add(1, 1, 3.).unwrap();
         system.e.add(1, 0, 0.25).unwrap();
+        let mut assembly = SpectralAssembly::bind(
+            circuit.matrix_pattern(),
+            &system.a,
+            &system.e,
+            &system.e_groups,
+        )
+        .unwrap();
         let mut scratch = buffer(3).unwrap();
         let mut conjugate = buffer(2).unwrap();
         let mut out = buffer(2).unwrap();
@@ -434,8 +429,7 @@ mod tests {
                     lu.solve(&rhs).unwrap()
                 };
                 solve_at(
-                    &circuit,
-                    &system,
+                    &mut assembly,
                     omega,
                     &rhs,
                     &mut scratch,
@@ -452,8 +446,7 @@ mod tests {
         }
         assert!(
             solve_at(
-                &circuit,
-                &system,
+                &mut assembly,
                 1.,
                 &[Complex::ZERO],
                 &mut scratch,
@@ -464,8 +457,7 @@ mod tests {
         );
         assert!(
             solve_at(
-                &circuit,
-                &system,
+                &mut assembly,
                 1.,
                 &[Complex::real(Real::NAN), Complex::ZERO],
                 &mut scratch,
@@ -477,10 +469,17 @@ mod tests {
         // A homogeneous singular problem still has to factorize and fail.
         system.a.clear();
         system.e.clear();
+        assembly
+            .refresh(
+                circuit.matrix_pattern(),
+                &system.a,
+                &system.e,
+                &system.e_groups,
+            )
+            .unwrap();
         assert!(
             solve_at(
-                &circuit,
-                &system,
+                &mut assembly,
                 1.,
                 &[Complex::ZERO; 2],
                 &mut scratch,

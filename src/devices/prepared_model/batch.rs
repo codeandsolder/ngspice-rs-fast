@@ -63,6 +63,17 @@ impl<K: Kernel> PreparedLane<K> {
             .data
             .evaluate_lane(self.ordinal, coordinates, point)
     }
+    pub(super) fn taylor(
+        &self,
+        input: model_kernel_api::taylor::TaylorInput<'_>,
+        output: &mut model_kernel_api::taylor::TaylorPoint<'_>,
+    ) -> model_kernel_api::Result<()> {
+        self.tile
+            .borrow()
+            .data
+            .evaluate_lane_taylor(self.ordinal, input, output)
+    }
+
     pub(super) fn noise(
         &self,
         coordinates: &[Real],
