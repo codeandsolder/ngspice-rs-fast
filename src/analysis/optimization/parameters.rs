@@ -76,6 +76,7 @@ impl CandidateSite {
 }
 
 /// Shared parameter DAG and electrical artifact for independent circuit preparation.
+///
 /// Compilation evaluates the nominal parameter definitions but does not instantiate
 /// a physical circuit; only actual independent sweep candidates need valid geometry.
 pub struct CandidateDeckPlan {
@@ -185,8 +186,10 @@ impl CandidateDeckPlan {
 }
 
 /// Shareable immutable optimizer preparation with a validated baseline and
-/// prebound numeric update routes. Independent analysis repetitions use
-/// [`CandidateDeckPlan`] directly, without constructing optimizer overlays.
+/// prebound numeric update routes.
+///
+/// Independent analysis repetitions use [`CandidateDeckPlan`] directly,
+/// without constructing optimizer overlays.
 pub struct CircuitParameterPlan {
     deck: CandidateDeckPlan,
     config: RunConfig,
