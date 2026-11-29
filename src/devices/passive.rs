@@ -796,7 +796,7 @@ impl PassiveParameters {
         } else {
             1.0
         };
-        Ok(PassiveParameters {
+        Ok(Self {
             kind,
             nominal_value: base,
             temperature: optional(&instance_values, "temp"),
@@ -991,13 +991,11 @@ fn positive(value: Real, location: &SourceLoc, name: &str) -> SpiceResult<Real> 
 }
 fn valid_value(kind: PassiveKind, value: Real, location: &SourceLoc) -> SpiceResult<()> {
     finite(value, location, "effective passive value")?;
-    if kind == PassiveKind::Resistor {
-        if value == 0.0 || !(1.0 / value).is_finite() {
-            return Err(SpiceError::parse(
-                location.clone(),
-                "resistance must be nonzero with finite conductance",
-            ));
-        }
+    if kind == PassiveKind::Resistor && (value == 0.0 || !(1.0 / value).is_finite()) {
+        return Err(SpiceError::parse(
+            location.clone(),
+            "resistance must be nonzero with finite conductance",
+        ));
     }
     Ok(())
 }
