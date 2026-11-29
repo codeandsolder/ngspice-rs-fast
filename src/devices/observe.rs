@@ -177,13 +177,15 @@ impl TerminalLayout {
             let rate = *values
                 .get(history.slot + 1)
                 .ok_or_else(|| SpiceError::circuit("missing physical terminal charge rate"))?;
-            if history.nodes[0] != history.nodes[1] {
-                for (node, sign) in history.nodes.into_iter().zip([1., -1.]) {
+            if let Some((nodes, scale)) = history.electrical
+                && nodes[0] != nodes[1]
+            {
+                for (node, sign) in nodes.into_iter().zip([1., -1.]) {
                     if let Some(row) = circuit.unknowns().node_row(node)
                         && let Ok(index) = self.by_row.binary_search_by_key(&row, |&(row, _)| row)
                     {
                         let current = &mut currents[self.by_row[index].1];
-                        *current = (sign * history.scale).mul_add(rate, *current);
+                        *current = (sign * scale).mul_add(rate, *current);
                     }
                 }
             }

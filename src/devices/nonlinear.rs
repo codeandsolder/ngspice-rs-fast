@@ -2050,14 +2050,12 @@ impl Device for Diode {
         use crate::devices::traits::PhysicalChargeHistory;
         visit(PhysicalChargeHistory {
             slot: DIODE_CHARGE_SLOT,
-            nodes: self.junction,
-            scale: 1.,
+            electrical: Some((self.junction, 1.)),
         })?;
         if self.recovery_node.is_some() {
             visit(PhysicalChargeHistory {
                 slot: recovery::CHARGE_SLOT,
-                nodes: self.junction,
-                scale: 1. - self.parameters.model.vp,
+                electrical: Some((self.junction, 1. - self.parameters.model.vp)),
             })?;
         }
         Ok(())

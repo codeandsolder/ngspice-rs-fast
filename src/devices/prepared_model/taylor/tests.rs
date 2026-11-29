@@ -308,3 +308,77 @@ fn unsupported_prepared_taylor_is_not_replaced_by_scalar_evaluation() -> SpiceRe
     ));
     Ok(())
 }
+
+#[test]
+fn producer_guards_use_intrinsic_germ_and_exact_one_sided_selection() -> TestResult {
+    use model_kernel_diode::{Instance, artifact::artifact, compile_simetrix};
+    for resistance in [0., 0.5] {
+        let model = compile_simetrix([
+            ("is", 1e-12),
+            ("ikf", 1e-3),
+            ("cjo", 20e-12),
+            ("vj", 0.8),
+            ("m", 0.4),
+            ("fc", 0.5),
+            ("rs", resistance),
+        ])?;
+        let artifact = artifact(model, Instance::default(), [0x83; 16])?;
+        let values = artifact
+            .descriptor()
+            .parameters
+            .iter()
+            .map(|p| p.default)
+            .collect::<Vec<_>>();
+        let mut circuit = Circuit::new();
+        let anode = circuit.add_node("a")?;
+        PreparedDevice::bind(
+            &mut circuit,
+            &artifact,
+            "x1",
+            &[anode, NodeId::GROUND],
+            &values,
+            InstanceTemperature::circuit(27.),
+        )?;
+        let local = circuit.device("x1").unwrap().terminals().to_vec();
+        circuit.finalize()?;
+        let inner = circuit
+            .unknowns()
+            .node_row(*local.last().unwrap())
+            .filter(|_| resistance != 0.)
+            .unwrap_or(circuit.unknowns().node_row(anode).unwrap());
+        let outer = circuit.unknowns().node_row(anode).unwrap();
+        let run = circuit.prepare_run();
+        let dae =
+            run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(1e-6, 1e-3)?)?;
+        let mut state = vec![Vector::zeros(circuit.unknown_count()); 4];
+        state[0].set(outer, 2.)?;
+        state[1].set(outer, -0.5)?;
+        for boundary in [0., 0.4] {
+            state[0].set(inner, boundary)?;
+            for slope in [-0.03, 0., 0.03] {
+                state[1].set(inner, slope)?;
+                let left = dae
+                    .evaluate_taylor_with_guards(&state, 0., 1e-6, Limit::Left)?
+                    .guards
+                    .unwrap();
+                let right = dae
+                    .evaluate_taylor_with_guards(&state, 0., 1e-6, Limit::Right)?
+                    .guards
+                    .unwrap();
+                assert!(!right.is_empty());
+                assert_eq!(left.same_regions(&right), slope == 0.);
+                assert_eq!(left.changed_device(&right), (slope != 0.).then_some(0));
+            }
+        }
+        // Only the intrinsic ramp reaches a constitutive surface in the
+        // horizon; the external series voltage is deliberately unrelated.
+        state[0].set(inner, 0.3)?;
+        state[1].set(inner, 0.2)?;
+        let trace = dae
+            .evaluate_taylor_with_guards(&state, 0., 1e-6, Limit::Right)?
+            .guards
+            .unwrap();
+        close(trace.predicted_offset(1e-6, 1e-6)?.unwrap(), 0.5e-6);
+    }
+    Ok(())
+}
