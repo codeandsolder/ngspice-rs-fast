@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 
 use super::{DEXP, EXP_THRESHOLD, Instance, LoadCkt, MIN_EXP, Model, SizeParam, state};
-use crate::devices::bsim_physics::{JunctionCapacitance, depletion};
+use crate::devices::bsim_physics::{JunctionCapacitance, JunctionDepletion};
 use crate::devices::nonlinear::exponential_junction_at_argument;
 use crate::maths::taylor::Constitutive;
 use crate::primitives::SpiceResult;
@@ -314,7 +314,7 @@ impl Tunnels {
 struct Junction {
     diode: JunctionDiode,
     tunnels: Tunnels,
-    capacitance: [JunctionCapacitance; 3],
+    capacitance: JunctionDepletion,
 }
 
 impl Junction {
@@ -353,7 +353,7 @@ impl Junction {
                     (here.SswgTempRevSatCur, model.njtsswgstemp, model.vtsswgs),
                 ],
             ),
-            capacitance: [
+            capacitance: JunctionDepletion::new([
                 JunctionCapacitance {
                     zero: model.SunitAreaTempJctCap * here.Aseff,
                     potential: model.PhiBS,
@@ -369,7 +369,7 @@ impl Junction {
                     potential: model.PhiBSWGS,
                     grading: model.SbulkJctGateSideGradingCoeff,
                 },
-            ],
+            ]),
         }
     }
 
@@ -408,7 +408,7 @@ impl Junction {
                     (here.DswgTempRevSatCur, model.njtsswgdtemp, model.vtsswgd),
                 ],
             ),
-            capacitance: [
+            capacitance: JunctionDepletion::new([
                 JunctionCapacitance {
                     zero: model.DunitAreaTempJctCap * here.Adeff,
                     potential: model.PhiBD,
@@ -424,7 +424,7 @@ impl Junction {
                     potential: model.PhiBSWGD,
                     grading: model.DbulkJctGateSideGradingCoeff,
                 },
-            ],
+            ]),
         }
     }
 
@@ -484,15 +484,15 @@ impl Junctions {
         bias: &JunctionBias<S>,
         mut record: impl FnMut(usize, &S),
     ) -> SpiceResult<[S; 2]> {
-        let (source_charge, source_capacitance) =
-            depletion(&bias.source, self.source.capacitance, |charge| {
-                record(state::QBS, charge)
-            })?;
+        let (source_charge, source_capacitance) = self
+            .source
+            .capacitance
+            .evaluate(&bias.source, |charge| record(state::QBS, charge))?;
         here.capbs = source_capacitance.primal();
-        let (drain_charge, drain_capacitance) =
-            depletion(&bias.drain, self.drain.capacitance, |charge| {
-                record(state::QBD, charge)
-            })?;
+        let (drain_charge, drain_capacitance) = self
+            .drain
+            .capacitance
+            .evaluate(&bias.drain, |charge| record(state::QBD, charge))?;
         here.capbd = drain_capacitance.primal();
         Ok([source_charge, drain_charge])
     }

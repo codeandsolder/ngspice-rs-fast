@@ -172,68 +172,121 @@ pub(super) struct JunctionCapacitance {
     pub(super) grading: Real,
 }
 
-/// Three physical junction regions (bottom, sidewall, gate sidewall). The
-/// reverse integral and quadratic forward continuation meet at zero bias.
-/// Returns (charge, differential capacitance), before multiplicity. The
-/// observer receives the running charge in reference region order, so the
-/// BSIM4 host retains the state-write sequence while other consumers can
-/// use the final constitutive pair directly.
-pub(super) fn depletion<S: Constitutive>(
-    voltage: &S,
-    parts: [JunctionCapacitance; 3],
-    mut observe_charge: impl FnMut(&S),
-) -> SpiceResult<(S, S)> {
-    let [bottom, side, gate] = parts;
-    let zero = bottom.zero + side.zero + gate.zero;
-    if voltage.compare(0.) == Some(Ordering::Less) {
-        let mut charge = voltage.constant(0.);
-        let mut cap = voltage.constant(0.);
-        for (index, part) in parts.into_iter().enumerate() {
-            if part.zero > 0. {
-                let relative = voltage.clone().scale(-1.).divide_constant(part.potential)?;
-                let (factor, integral) = if part.grading.to_bits() == 0.5_f64.to_bits() {
-                    let root = relative.clone().offset(1.).sqrt()?;
-                    (
-                        root.scaled_reciprocal(1.)?,
-                        relative.divide(&root.offset(1.))?.scale(-2.),
-                    )
-                } else {
-                    let log = relative.ln_1p()?;
-                    let exponent = 1. - part.grading;
-                    let factor = log.clone().scale(-part.grading).exp();
-                    let integral = if exponent == 0. {
-                        log.scale(-1.)
-                    } else {
-                        log.scale(exponent)
-                            .exp_m1()
-                            .scale(-1.)
-                            .divide_constant(exponent)?
-                    };
-                    (factor, integral)
-                };
-                charge = voltage
-                    .constant(part.potential * part.zero)
-                    .mul_add(&integral, &charge);
-                cap = voltage.constant(part.zero).mul_add(&factor, &cap);
-                observe_charge(&charge);
-            } else if index == 0 {
-                observe_charge(&charge);
+/// A reverse integral bound to its constant capacitance geometry.
+struct DepletionRegion {
+    zero: Real,
+    potential: Real,
+    integral_scale: Real,
+    grading: DepletionGrading,
+}
+
+enum DepletionGrading {
+    Half,
+    Logarithmic,
+    Power { grading: Real, exponent: Real },
+}
+
+impl DepletionRegion {
+    fn new(part: JunctionCapacitance) -> Option<Self> {
+        (part.zero > 0.).then(|| Self {
+            zero: part.zero,
+            potential: part.potential,
+            integral_scale: part.potential * part.zero,
+            grading: if part.grading.to_bits() == 0.5_f64.to_bits() {
+                DepletionGrading::Half
+            } else if part.grading.to_bits() == 1_f64.to_bits() {
+                DepletionGrading::Logarithmic
+            } else {
+                DepletionGrading::Power {
+                    grading: part.grading,
+                    exponent: 1. - part.grading,
+                }
+            },
+        })
+    }
+
+    fn reverse<S: Constitutive>(&self, voltage: &S) -> SpiceResult<(S, S)> {
+        let relative = voltage.clone().scale(-1.).divide_constant(self.potential)?;
+        match self.grading {
+            DepletionGrading::Half => {
+                let root = relative.clone().offset(1.).sqrt()?;
+                Ok((
+                    root.scaled_reciprocal(1.)?,
+                    relative.divide(&root.offset(1.))?.scale(-2.),
+                ))
+            }
+            DepletionGrading::Logarithmic => {
+                let log = relative.ln_1p()?;
+                Ok((log.clone().scale(-1.).exp(), log.scale(-1.)))
+            }
+            DepletionGrading::Power { grading, exponent } => {
+                let log = relative.ln_1p()?;
+                let factor = log.clone().scale(-grading).exp();
+                let integral = log
+                    .scale(exponent)
+                    .exp_m1()
+                    .scale(-1.)
+                    .divide_constant(exponent)?;
+                Ok((factor, integral))
             }
         }
-        Ok((charge, cap))
-    } else {
-        let increment = voltage.clone().scale(
-            bottom.zero * bottom.grading / bottom.potential
+    }
+}
+
+/// Three temperature/geometry-bound junction regions. The reverse integral
+/// and quadratic forward continuation meet at zero bias. Inactive reverse
+/// regions are absent; retain the exact ordered forward reduction and
+/// reference state-write sequence, including an empty bottom region.
+pub(super) struct JunctionDepletion {
+    regions: [Option<DepletionRegion>; 3],
+    zero: Real,
+    forward_slope: Real,
+}
+
+impl JunctionDepletion {
+    pub(super) fn new(parts: [JunctionCapacitance; 3]) -> Self {
+        let [bottom, side, gate] = parts;
+        Self {
+            regions: parts.map(DepletionRegion::new),
+            zero: bottom.zero + side.zero + gate.zero,
+            forward_slope: bottom.zero * bottom.grading / bottom.potential
                 + side.zero * side.grading / side.potential
                 + gate.zero * gate.grading / gate.potential,
-        );
-        let charge = voltage.clone().multiply(
-            &voltage
-                .constant(0.5)
-                .mul_add(&increment, &voltage.constant(zero)),
-        );
-        observe_charge(&charge);
-        Ok((charge, increment.offset(zero)))
+        }
+    }
+
+    /// Returns charge and differential capacitance before multiplicity.
+    pub(super) fn evaluate<S: Constitutive>(
+        &self,
+        voltage: &S,
+        mut observe_charge: impl FnMut(&S),
+    ) -> SpiceResult<(S, S)> {
+        if voltage.compare(0.) == Some(Ordering::Less) {
+            let mut charge = voltage.constant(0.);
+            let mut cap = voltage.constant(0.);
+            for (index, region) in self.regions.iter().enumerate() {
+                if let Some(region) = region {
+                    let (factor, integral) = region.reverse(voltage)?;
+                    charge = voltage
+                        .constant(region.integral_scale)
+                        .mul_add(&integral, &charge);
+                    cap = voltage.constant(region.zero).mul_add(&factor, &cap);
+                    observe_charge(&charge);
+                } else if index == 0 {
+                    observe_charge(&charge);
+                }
+            }
+            Ok((charge, cap))
+        } else {
+            let increment = voltage.clone().scale(self.forward_slope);
+            let charge = voltage.clone().multiply(
+                &voltage
+                    .constant(0.5)
+                    .mul_add(&increment, &voltage.constant(self.zero)),
+            );
+            observe_charge(&charge);
+            Ok((charge, increment.offset(self.zero)))
+        }
     }
 }
 
@@ -2235,6 +2288,7 @@ mod tests {
                 grading: 0.33,
             },
         ];
+        let depletion = JunctionDepletion::new(parts);
         for (bias, rate) in [
             (-0.9, 0.04),
             (-1e-14, -0.02),
@@ -2242,8 +2296,8 @@ mod tests {
             (0., 0.04),
             (0.25, -0.03),
         ] {
-            let (charge, cap) = depletion(&variable(bias, rate)?, parts, |_| {})?;
-            let (scalar_charge, scalar_cap) = depletion(&bias, parts, |_| {})?;
+            let (charge, cap) = depletion.evaluate(&variable(bias, rate)?, |_| {})?;
+            let (scalar_charge, scalar_cap) = depletion.evaluate(&bias, |_| {})?;
             close(charge.value.value(), scalar_charge, 2e-28);
             close(cap.value.value(), scalar_cap, 2e-28);
             check_charge_gradient(&charge, &cap);
@@ -2276,7 +2330,7 @@ mod tests {
                 }
             }
             let sample = 0.02;
-            let (reference, _) = depletion(&rate.mul_add(sample, bias), parts, |_| {})?;
+            let (reference, _) = depletion.evaluate(&rate.mul_add(sample, bias), |_| {})?;
             close(value_at(&charge.value, sample), reference, 2e-25);
         }
         Ok(())
