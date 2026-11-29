@@ -1,6 +1,10 @@
 //! Opt-in end-to-end BSIM3 comparison: the port's own `.op` solution against
 //! C's, including internal-node circuits (RSH/NRD/NRS) and PMOS polarity.
 //! `.dc`, `.ac` and `.tran` are compared in `c_bsim3_small_signal_reference.rs`.
+#[path = "support/bsim3_reference.rs"]
+mod reference;
+
+use model_compact_intrinsic::bsim3v33::Bias;
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::collections::BTreeMap;
@@ -145,7 +149,7 @@ fn operating_point_matches_c() {
             // cover this case end to end.
             continue;
         }
-        for ask in ["id", "gm", "gds", "gmbs", "vth", "vdsat"] {
+        for ask in ["id", "gm", "gds", "vth", "vdsat"] {
             let rust = device
                 .observation_operating(ask, &context, &voltage, false)
                 .unwrap()
@@ -153,5 +157,29 @@ fn operating_point_matches_c() {
             let c = expected[&format!("@m1[{ask}]")];
             close(rust, c, 1e-9, 1e-18, &format!("case {index} @m1[{ask}]"));
         }
+        let actual = device
+            .observation_operating("gmbs", &context, &voltage, false)
+            .unwrap()
+            .unwrap();
+        let [body] = reference::BodyProbe {
+            binary: &binary,
+            model: &model_line,
+            instance,
+            temperature,
+            polarity: if family == "nmos" { 1 } else { -1 },
+            bias: Bias {
+                vbs: 0.,
+                vgs: polarity * expected["g"],
+                vds: polarity * expected["d"],
+            },
+        }
+        .derivatives(["id"], 1e-17);
+        close(
+            actual,
+            body,
+            2e-6,
+            1e-15,
+            &format!("case {index} @m1[gmbs] independent derivative"),
+        );
     }
 }

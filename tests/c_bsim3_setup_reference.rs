@@ -222,7 +222,7 @@ fn fatal_parameter_checks_match_c() {
             Ok(warnings) => assert_eq!(warnings, c_lines, "case {index}: {card}"),
             Err(error) => {
                 let actual: Vec<_> = error
-                    .split("Fatal error(s) detected during BSIM3V3.3 parameter checking: ")
+                    .split("BSIM3 fatal parameter checks: ")
                     .nth(1)
                     .unwrap_or_else(|| panic!("case {index}: unexpected error {error}"))
                     .split(" Fatal: ")

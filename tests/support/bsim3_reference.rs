@@ -21,7 +21,7 @@ pub(super) struct BodyProbe<'a> {
 
 /// The two nested four-point one-sided stencils stay within the physical
 /// body-bias branch. RSH is zeroed to reproduce the measured *intrinsic*
-/// coordinates; CGBO is zeroed so body charge differences contain only
+/// coordinates; CGBO and the three junction capacitances are zeroed so body charge differences contain only
 /// intrinsic capacitance. Gate-source/drain overlap charge is constant.
 impl BodyProbe<'_> {
     pub(super) fn derivatives<const N: usize>(
@@ -33,7 +33,7 @@ impl BodyProbe<'_> {
         let body = self.bias.vbs - self.bias.vds.min(0.);
         let h: f64 = if body >= 0. { 1e-4 } else { -1e-4 };
         let mut deck = format!(
-            "BSIM3 intrinsic body derivative\nvd d 0 {:e}\nvg g 0 {:e}\nvs s 0 0\nvb b 0 {:e}\nm1 d g s b nn {}\n{} rsh=0 cgbo=0\n.options temp={} tnom=27 reltol=1e-10 abstol=1e-17 vntol=1e-12\n.control\nset numdgt=17\n",
+            "BSIM3 intrinsic body derivative\nvd d 0 {:e}\nvg g 0 {:e}\nvs s 0 0\nvb b 0 {:e}\nm1 d g s b nn {}\n{} rsh=0 cgbo=0 cj=0 cjsw=0 cjswg=0\n.options temp={} tnom=27 reltol=1e-10 abstol=1e-17 vntol=1e-12\n.control\nset numdgt=17\n",
             sign * self.bias.vds,
             sign * self.bias.vgs,
             sign * self.bias.vbs,
