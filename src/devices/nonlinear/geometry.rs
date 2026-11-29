@@ -44,21 +44,29 @@ pub(super) fn prepare(
             // Preserve C's intentional setup-time multiplier followed by
             // the separate per-instance multiplier in temperature preparation.
             geometry.area = w * l * geometry.multiplier * scale * scale;
-            geometry.perimeter = (2. * w + 2. * l) * geometry.multiplier * scale;
-        }
-        let dimension = |name| -> SpiceResult<Real> {
-            match instance(name)? {
-                Some(value) => Ok(value),
-                None => model(name),
+            #[expect(
+                clippy::suboptimal_flops,
+                reason = "preserve native diosetup rounding order"
+            )]
+            {
+                geometry.perimeter = (2. * w + 2. * l) * geometry.multiplier * scale;
             }
-        };
+        }
+        let dimension =
+            |name| -> SpiceResult<Real> { instance(name)?.map_or_else(|| model(name), Ok) };
         for (width, length, oxide, offset) in [("wm", "lm", "xom", "xm"), ("wp", "lp", "xoi", "xp")]
         {
             let offset = model(offset)?;
-            overlap += EPS_SIO2 / model(oxide)?
-                * geometry.multiplier
-                * (dimension(width)? * scale + offset)
-                * (dimension(length)? * scale + offset);
+            #[expect(
+                clippy::suboptimal_flops,
+                reason = "native overlap setup uses separately rounded products and additions"
+            )]
+            {
+                overlap += EPS_SIO2 / model(oxide)?
+                    * geometry.multiplier
+                    * (dimension(width)? * scale + offset)
+                    * (dimension(length)? * scale + offset);
+            }
         }
     }
     Ok(GeometrySetup { geometry, overlap })

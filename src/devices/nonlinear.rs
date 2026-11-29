@@ -507,6 +507,34 @@ pub(crate) struct DiodeLoadEvaluation {
 }
 
 impl Diode {
+    fn refresh_swept_geometry(
+        &self,
+        p: &mut DiodeParameters,
+        parameter: &str,
+        context: &ModelContext,
+    ) -> SpiceResult<()> {
+        // A LEVEL=3 geometry edit is a fresh physical candidate, as with
+        // alter followed by analysis in C. Sensitivity perturbations use
+        // their separate saved-setup path and must not enter this branch.
+        if (p.setup.level == 3
+            && matches!(parameter, "area" | "pj" | "m" | "wm" | "lm" | "wp" | "lp"))
+            || matches!(parameter, "w" | "l")
+        {
+            let geometry = geometry::prepare(
+                p.setup.level,
+                context.geometry_scale,
+                |key| geometry::model_value(&self.written_model, key),
+                |key| Ok(p.instance.geometry_value(key)),
+            )?;
+            p.instance.geometry = geometry.geometry;
+            let knees =
+                ["ikf", "ikr", "ikp"].map(|key| given(&self.written_model, key).unwrap_or(0.));
+            p.setup.overlap = geometry.overlap;
+            p.setup.knees = DiodeSetup::scale_knees(knees, geometry.geometry);
+        }
+        Ok(())
+    }
+
     /// Gather immutable model and prior-state inputs with C's limiter
     /// semantics. This never writes a trial slot or MNA stamp.
     /// # Errors
@@ -1091,28 +1119,7 @@ impl DiodeParameters {
         let tunnel = |j: Option<Real>, s: &dyn Fn(Real) -> Real| {
             j.map(|j| saturation(s(j), model.ntun, model.xtitun, model.keg))
         };
-        let breakdown = match model.bv {
-            Some(bv) => Some(breakdown_voltage(
-                {
-                    let temperature_shift = model.tcv * dt;
-                    if model.tlev == 0 {
-                        bv - temperature_shift
-                    } else {
-                        bv * (1. - temperature_shift)
-                    }
-                },
-                if self.setup.level == 3 {
-                    scale(model.ibv)
-                } else {
-                    geometry.multiplier * model.ibv
-                },
-                csat + csatsw,
-                vt,
-                model.nbv,
-                context.reltol,
-            )?),
-            None => None,
-        };
+        let breakdown = self.thermal_breakdown(dt, vt, csat + csatsw, context.reltol)?;
         let conductance = self.series_conductance(dt)?;
         let thermal = Thermal {
             vt,
@@ -1143,6 +1150,39 @@ impl DiodeParameters {
         thermal.validate()?;
         Ok(thermal)
     }
+    fn thermal_breakdown(
+        &self,
+        dt: Real,
+        vt: Real,
+        saturation: Real,
+        reltol: Real,
+    ) -> SpiceResult<Option<Real>> {
+        let model = &self.model;
+        let geometry = self.instance.geometry;
+        Ok(match model.bv {
+            Some(bv) => Some(breakdown_voltage(
+                {
+                    let temperature_shift = model.tcv * dt;
+                    if model.tlev == 0 {
+                        bv - temperature_shift
+                    } else {
+                        bv * (1. - temperature_shift)
+                    }
+                },
+                if self.setup.level == 3 {
+                    model.ibv * geometry.area * geometry.multiplier
+                } else {
+                    geometry.multiplier * model.ibv
+                },
+                saturation,
+                vt,
+                model.nbv,
+                reltol,
+            )?),
+            None => None,
+        })
+    }
+
     /// Prepare bottom and sidewall capacitances with their separate grading laws.
     fn depletion_at_temperature(
         &self,
@@ -1490,6 +1530,20 @@ impl Thermal {
         let current = cdb + cdsw + shunt_current;
         let conductance = gdb + gdsw + gmin;
         let ac_conductance = ac_gdb + gdsw + gmin;
+        Ok(self.point_with_charge(vd, current, conductance, ac_conductance))
+    }
+
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "preserve native dioload separately rounded charge accumulation"
+    )]
+    fn point_with_charge(
+        &self,
+        vd: Real,
+        current: Real,
+        conductance: Real,
+        ac_conductance: Real,
+    ) -> DiodePoint {
         let (charge, capacitance) = self.bottom.charge(vd, self.cjo, None);
         let (charge_sw, capacitance_sw) = self.sidewall.charge(vd, self.cjsw, None);
         // dioload.c, in its order: diffusion (TT times the current including
@@ -1497,7 +1551,7 @@ impl Thermal {
         let diffusion_charge = self.tt * current;
         let diffusion_capacitance = self.tt * conductance;
         let ac_diffusion_capacitance = self.tt * ac_conductance;
-        let point = DiodePoint {
+        DiodePoint {
             junction: JunctionPoint {
                 current,
                 conductance,
@@ -1508,8 +1562,7 @@ impl Thermal {
             ac_capacitance: ac_diffusion_capacitance + capacitance + capacitance_sw + self.overlap,
             depletion_charge: charge + charge_sw + self.overlap * vd,
             depletion_capacitance: capacitance + capacitance_sw + self.overlap,
-        };
-        Ok(point)
+        }
     }
 }
 
@@ -2000,25 +2053,7 @@ impl Device for Diode {
                 )));
             }
         }
-        // A LEVEL=3 geometry edit is a fresh physical candidate, as with
-        // alter followed by analysis in C. Sensitivity perturbations use
-        // their separate saved-setup path and must not enter this branch.
-        if (p.setup.level == 3
-            && matches!(parameter, "area" | "pj" | "m" | "wm" | "lm" | "wp" | "lp"))
-            || matches!(parameter, "w" | "l")
-        {
-            let geometry = geometry::prepare(
-                p.setup.level,
-                context.geometry_scale,
-                |key| geometry::model_value(&self.written_model, key),
-                |key| Ok(p.instance.geometry_value(key)),
-            )?;
-            p.instance.geometry = geometry.geometry;
-            let knees =
-                ["ikf", "ikr", "ikp"].map(|key| given(&self.written_model, key).unwrap_or(0.));
-            p.setup.overlap = geometry.overlap;
-            p.setup.knees = DiodeSetup::scale_knees(knees, geometry.geometry);
-        }
+        self.refresh_swept_geometry(&mut p, parameter, context)?;
         p.check(&self.location)?;
         let thermal = p.thermal(context)?;
         thermal.point(0., context.gmin)?;
