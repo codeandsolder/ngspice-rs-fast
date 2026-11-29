@@ -162,12 +162,11 @@ fn unported_analyses_refuse_instead_of_loading_zero() {
         "{analysis}: {error}"
     );
     assert!(error.to_string().contains(reference), "{analysis}: {error}");
-    // A `capMod` other than 3 is a different equation set: AC and transient
-    // refuse instead of substituting the charge-thickness model.
+    // An invalid charge selector still admits DC but must refuse storage analyses.
     for analysis in [".ac dec 1 1k 10k", ".tran 1u 2u"] {
         let netlist = deck(&format!(
             "vd d 0 1 ac 1\nvg g 0 2.5\nvs s 0 0\nm1 d g s 0 nn l=1u w=10u\n\
-             .model nn nmos level=8 capmod=1\n{analysis}"
+             .model nn nmos level=8 capmod=4\n{analysis}"
         ));
         let config = RunConfig::from_netlist(&netlist).unwrap();
         let request = config.plan_for(&netlist.analyses[0]).unwrap();
@@ -175,7 +174,7 @@ fn unported_analyses_refuse_instead_of_loading_zero() {
         let error = request.run(&mut circuit, &config.context()).unwrap_err();
         assert!(error.is_not_yet_ported(), "{analysis}: {error}");
         assert!(
-            error.to_string().contains("capMod=1"),
+            error.to_string().contains("capMod=4"),
             "{analysis}: {error}"
         );
     }

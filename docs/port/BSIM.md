@@ -1,14 +1,13 @@
 # BSIM3 and BSIM4 (`M`, M11, #90)
 
 **Status: BSIM3 B3-0 (input, setup), B3-1 (temperature/setup), B3-2 (DC),
-B3-3 (`capMod=3` charges and transient) and B3-4 (`b3acld.c` AC/`.dc`/`.pz` and
+B3-3 (`capMod=0–3` quasi-static charges and transient) and B3-4 (`b3acld.c` AC/`.dc`/`.pz` and
 `b3noi.c` noise) are implemented for BSIM3v3.3.** Levels 8/49 select the
 BSIM3v3.3 schema, validate explicit setters after model binning (#109) and
 build a real device: `.op`, `.dc`, `.ac`, `.pz`, `.tf` and `.tran` solve
 through `b3ld.c`/`b3acld.c`/`b3pzld.c`, `.noise` through `b3noi.c`, and `.disto`
 treats the device as linear, as C does (no `DEVdisto`). The device runs C's
-`BSIM3convTest` and `BSIM3trunc`. **Still refused:** `capMod` 0/1/2 (a different
-charge equation set), every NQS mode (`nqsMod`/`acnqsMod`), `.sens` and older
+`BSIM3convTest` and `BSIM3trunc`. **Still refused:** unqualified charge selectors, negative XPART, every NQS mode (`nqsMod`/`acnqsMod`), `.sens` and older
 BSIM3 versions. Each names its C file instead of substituting a law. BSIM3 is
 a reimplementation, not a translation: it agrees with C to about 1e-9 at a
 converged point but is not bit-exact.
@@ -166,7 +165,7 @@ The accepted v3.3 physical implementation lives in `model-compact-intrinsic::bsi
 
 `devices::bsim3::device::Bsim3` owns native limiting, initialization, convergence, topology and the 28 state/history slots. One observed physical evaluation supplies DC operating-point observations, physical terminal residuals and Jacobians, and optional charge/storage. The solver integrates charge histories and stamps the common F/Q/J outputs; small signal and pole-zero use the same physical matrices. Bias-dependent noise coefficients come from the artifact and retain the native frequency law, generator names and ordering. The solver contains no second constitutive implementation.
 
-DC is available even for unqualified storage modes. CAPMOD 0/1/2 and NQS explicitly refuse charge-dependent analyses; ACM source/drain geometry remains unsupported. Sensitivity is unsupported. The device is linear for distortion, as in C.
+DC is available even for unqualified storage modes. CAPMOD 0–3 use their distinct qualified quasi-static laws. Other selectors, negative XPART and NQS explicitly refuse charge-dependent analyses; ACM source/drain geometry remains unsupported. Sensitivity is unsupported. The device is linear for distortion, as in C.
 
 The `bsim3_{defaults,setup,dc,device,schema}` tests cover source binding and native loading. Opt-in `c_bsim3_{schema,setup,dc,charge,device,small_signal}_reference` and `c_noise_reference::bsim3_noise_sources_match_c_batch_mode` compare against the C reference. Producer tests separately qualify physical derivatives and noise spectra; solver reference tests verify actual circuit behavior. Goldens under `m11_bsim3_{op,dc,ac,tran}` exercise end-to-end simulation.
 
@@ -177,7 +176,7 @@ The `bsim3_{defaults,setup,dc,device,schema}` tests cover source binding and nat
 | B3-0 tables/schema | done for the generated interface facts and explicit setters; the **physical-unit audit is partial** (`Parameter::input_unit` still returns `None` for unaudited keywords) |
 | B3-1 temperature/instance setup | done (`b3temp.c`, `b3set.c` defaults, `b3check.c` diagnostics) |
 | B3-2 DC load | done, differentially verified |
-| B3-3 charges and transient | done for `capMod=3`/QS; `capMod` 0/1/2 and NQS refused |
+| B3-3 charges and transient | done for `capMod=0–3`/QS; NQS refused |
 | B3-4 small signal / noise | done for `.dc`, `.ac`, `.pz`, `.tf`, `.noise` and `.disto` (linear, as C); `.sens` refused |
 | B3-5 goldens and binning coverage | done: `m11_bsim3_{op,dc,ac,tran}` and `m11_bsim4_{op,dc,ac,pz,noise,tran,bin_dc}` under `xtask golden verify` (binning end to end in `m11_bsim4_bin_dc`) |
 | B4-0 tables/schema | done |
@@ -186,20 +185,16 @@ The `bsim3_{defaults,setup,dc,device,schema}` tests cover source binding and nat
 
 ### Next: what remains
 
-1. **`capMod` 0, 1 and 2** (#190). `b3ld.c`'s three other charge branches, each with
-   its own `Vfb`/`AbulkCV`/`VdsatCV` handling; every one is a different
-   equation set, so each is a separate slice with its own differential test
-   before it is wired.
-2. **NQS** (`nqsMod`, `acnqsMod`, #191): the `qNode` unknown, `qcheq`/`qdef`/
+1. **NQS** (`nqsMod`, `acnqsMod`, #191): the `qNode` unknown, `qcheq`/`qdef`/
    `qcdump` states, `gtau` and the `b3acld.c` NQS branch.
-3. **Bit-level fidelity** (#193). BSIM3 is a reimplementation, so its arithmetic
+2. **Bit-level fidelity** (#193). BSIM3 is a reimplementation, so its arithmetic
    is not C's operation order: the `m11_bsim3_tran` fixture needs
    `reltol=1e-5` because at the default tolerance its step sequence drifts
    from C's. Translating `b3ld.c` as BSIM4 was translated would close it.
    (Done since the first draft of this list: `BSIM3convTest`, `BSIM3trunc`
    on qb/qg/qd — C does register `DEVtrunc` — C's `MODEINITTRAN`/
    `MODEINITPRED` voltage selection, and `.disto` as linear.)
-4. **`.sens`** (#192). The `cktsgen.c` device tables for BSIM3 (a fifth family of
+3. **`.sens`** (#192). The `cktsgen.c` device tables for BSIM3 (a fifth family of
    tables); no `.sens` curve is C-differential yet.
 5. **Physical-unit audit** of the remaining `input_unit() == None` keywords.
 
@@ -436,35 +431,9 @@ Tracked in #189 (cross-instance and cross-analysis C state), #186
   bit-exact, except decks C itself aborts (fatal checks), which fail with
   C's messages. The conformance scoreboard is unchanged.
 
-### Notes for the next slice (`capMod` 0/1/2)
+### Earlier quasi-static charge laws (`capMod` 0/1/2)
 
-Measured from the C files while porting `capMod=3`, so the next session does not
-rediscover them:
-
-- `capMod=2` (~1791-1954) and `capMod=1` (~1629-1790) share the C-V preamble
-  the port already computes (`VbseffCV`, `CoxWL`, the `noff`/`voffcv`
-  `Vgsteff`), then differ only in the charge/VdsatCV handling and the
-  partitioning. `capMod=0` (~1265-1620) is the outlier: it *overwrites*
-  `Vbseff`/`dVbseff_dVb` (from `Vbs`/`Phis`, not the C-V preamble), uses
-  `Vfb = pParam->vfbcv`, `Vth = Vfb + phi + k1ox sqrtPhis` and the DC `Vgst`
-  rather than `Vgsteff`, and carries six partition/region sub-blocks.
-- Three C quirks must be reproduced rather than "fixed":
-  - `capMod=2`'s 40/60 partition computes `Csg = (T4 + T5*dVdseffCV_dVg)`
-    **without** the `CoxWL` factor its 0/100 arm applies.
-  - `capMod=2` stores `qinv = qinoi`, while `capMod=3` stores `-qinoi`.
-  - `capMod=1`'s saturation arm uses `T0 = -0.4*CoxWL` for `xpart < 0.5`, the
-    same constant as the linear arm but scaled by `Vgsteff`.
-- The overlap capacitances have three variants, not two: `capMod=0` uses
-  `cgdo = pParam->cgdo` with `qgdo = cgdo*vgd` (no `cgdl`/`ckappa` term),
-  `capMod=1` uses the `sqrt(1 - 4 vgd / ckappa)` form, and `capMod >= 2` the
-  `DELTA_1 = 0.02` form the port already implements.
-- The junction C-V, the `gc*`/`NIintegrate` wiring, the small-signal load and
-  the noise model are all independent of `capMod` and need no changes.
-
-Verification for each new mode should extend
-`tests/c_bsim3_charge_reference.rs` with a `capmod` field in its `Case` (the
-harness already compares `qg`/`qb`/`qd` and `cgg`..`cbs` at C's converged
-bias), and `c_bsim3_small_signal_reference.rs` with an `.ac` deck per mode.
+The shared producer implements each selector's own charge equations, partitioning and overlap law, with conservative terminal Jacobians. The same solver history and assembly path consumes all four quasi-static modes. Producer qualification includes independently differentiated charges, terminal transient currents, and native noise spectra; the native solver reference suite exercises the earlier modes through AC and transient.
 
 ### B3-1 · Temperature and instance setup
 
