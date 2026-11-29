@@ -1,4 +1,4 @@
-//! BSIM3v3.3 device: C-derived DC, charge, small-signal and noise loading.
+//! Native BSIM3v3.3 solver policy over the common physical producer.
 //!
 //! Conditional drain/source primes implement external sheet resistance.
 //! ACM geometry, NQS and unsupported analysis combinations are refused
@@ -6,10 +6,6 @@
 #![expect(
     clippy::similar_names,
     reason = "C-translated equation symbols keep their original distinct names for source-level audit"
-)]
-#![expect(
-    clippy::float_cmp,
-    reason = "C device branches compare floating-point values exactly, including nonfinite cases"
 )]
 #![expect(
     clippy::too_many_lines,
@@ -24,17 +20,18 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::defaults::ModelDefaults;
-use super::setup::InstanceSetup;
-use super::temperature::TemperatureModel;
-use super::{Inputs, ModelParameters, Value, charges, dc};
+use super::{Inputs, ModelParameters, Value, producer};
 use crate::devices::limiting::{fetlim, limvds, pnjlim};
-use crate::devices::models::{ModelContext, PreparationKey, ResolvedModel};
+use crate::devices::models::{ModelContext, ResolvedModel};
 use crate::devices::nonlinear::{JunctionPoint, junction_companion};
 use crate::devices::state::{DeviceState, IterationPhase};
 use crate::devices::traits::{Device, StampContext};
 use crate::netlist::ast::DeviceInstance;
 use crate::primitives::{NodeAppend, NodeId, NodeKind, Real, SourceLoc, SpiceError, SpiceResult};
+use model_compact_intrinsic::bsim3v33::{ChargeEvaluation, Point as NativePoint};
+use model_kernel_api::{Artifact, Point, PointBuffer, Prepared};
+use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, Bsim3V33Metadata};
+use sha2::{Digest, Sha256};
 
 /// State slots. The first block is `b3ld.c`'s DC state; the charge block
 /// follows C's `bsim3def.h` order, with each integrated charge immediately
@@ -78,24 +75,6 @@ mod slot {
     pub(super) const COUNT: usize = 28;
 }
 
-/// `b3ld.c`'s `gc*` equivalent charge conductances (`ag0` times the
-/// capacitance derivatives) for one mode, named as in C.
-#[derive(Debug, Clone, Copy, Default)]
-struct ChargeConductances {
-    gcggb: Real,
-    gcgdb: Real,
-    gcgsb: Real,
-    gcdgb: Real,
-    gcddb: Real,
-    gcdsb: Real,
-    gcsgb: Real,
-    gcsdb: Real,
-    gcssb: Real,
-    gcbgb: Real,
-    gcbdb: Real,
-    gcbsb: Real,
-}
-
 /// `devsup.c`'s thermal voltage at 300.15 K (`CONSTvt0` in `main.c`).
 const CONST_VT0: Real = 1.380_648_52e-23 * (27.0 + 273.15) / 1.602_176_620_8e-19;
 
@@ -112,9 +91,122 @@ enum Start {
 struct Cached {
     temperature: Real,
     nominal: Real,
-    defaults: Arc<ModelDefaults>,
-    temperature_model: TemperatureModel,
-    setup: InstanceSetup,
+    gmin: Real,
+    artifact: Arc<Artifact<Bsim3V33Kernel>>,
+    prepared: Prepared<Bsim3V33Kernel>,
+    metadata: Bsim3V33Metadata,
+}
+
+fn kernel_error(error: model_kernel_api::Error) -> SpiceError {
+    SpiceError::Numerical {
+        context: "BSIM3 prepared physical evaluation".into(),
+        message: match error {
+            model_kernel_api::Error::Domain(message) => message,
+            other => other.to_string(),
+        },
+    }
+}
+
+fn hash_inputs(hash: &mut Sha256, inputs: &Inputs) {
+    for input in inputs.applied() {
+        hash.update((input.parameter.name.len() as u64).to_le_bytes());
+        hash.update(input.parameter.name.as_bytes());
+        match &input.value {
+            Value::Real(v) => {
+                hash.update([0]);
+                hash.update(v.to_bits().to_le_bytes());
+            }
+            Value::Integer(v) => {
+                hash.update([1]);
+                hash.update(v.to_le_bytes());
+            }
+            Value::Flag(v) => hash.update([2, u8::from(*v)]),
+            Value::String(v) => {
+                hash.update([3]);
+                hash.update((v.len() as u64).to_le_bytes());
+                hash.update(v.as_bytes());
+            }
+        }
+    }
+}
+
+impl Cached {
+    fn compile(
+        params: &ModelParameters,
+        physical: &mut producer::PhysicalModel,
+        instance: &DeviceInstance,
+        inputs: &Inputs,
+        context: &ModelContext,
+    ) -> SpiceResult<Self> {
+        let mut hash = Sha256::new();
+        hash.update(b"bsim3v33/native/2");
+        hash.update(params.polarity.to_le_bytes());
+        hash_inputs(&mut hash, &params.inputs);
+        hash.update(b"occurrence");
+        hash_inputs(&mut hash, inputs);
+        hash.update(context.nominal_temperature.to_bits().to_le_bytes());
+        hash.update(context.temperature.to_bits().to_le_bytes());
+        hash.update(context.gmin.to_bits().to_le_bytes());
+        let digest = hash.finalize();
+        let mut fingerprint = [0; 16];
+        fingerprint.copy_from_slice(&digest[..16]);
+        let (artifact, prepared) =
+            physical.compile_validated(inputs, &instance.location, fingerprint)?;
+        let metadata = artifact.metadata(&prepared).map_err(kernel_error)?;
+        Ok(Self {
+            temperature: context.temperature,
+            nominal: context.nominal_temperature,
+            gmin: context.gmin,
+            artifact,
+            prepared,
+            metadata,
+        })
+    }
+
+    fn prepare(
+        artifact: Arc<Artifact<Bsim3V33Kernel>>,
+        temperature: Real,
+        nominal: Real,
+        gmin: Real,
+    ) -> SpiceResult<Self> {
+        let values = artifact
+            .descriptor()
+            .parameters
+            .iter()
+            .map(|slot| {
+                if slot.name == "gmin" {
+                    gmin
+                } else {
+                    slot.default
+                }
+            })
+            .collect::<Vec<_>>();
+        let prepared = artifact
+            .prepare(&values, temperature + 273.15)
+            .map_err(kernel_error)?;
+        let metadata = artifact.metadata(&prepared).map_err(kernel_error)?;
+        Ok(Self {
+            temperature,
+            nominal,
+            gmin,
+            artifact,
+            prepared,
+            metadata,
+        })
+    }
+
+    fn require_charge(&self, location: &SourceLoc) -> SpiceResult<()> {
+        self.metadata
+            .charge_mode
+            .require()
+            .map_err(|error| producer::physical_error(&error, location))
+    }
+
+    fn evaluate(&self, coordinates: &[Real], out: &mut Point<'_>) -> SpiceResult<NativePoint> {
+        self.artifact
+            .evaluate_observed(&self.prepared, coordinates, out)
+            .map_err(kernel_error)
+    }
 }
 
 /// One BSIM3 instance. Holds the defaulted model and effective parameters per
@@ -128,6 +220,9 @@ pub struct Bsim3 {
     primes: [Option<NodeId>; 2],
     params: ModelParameters,
     inputs: Inputs,
+    instance: DeviceInstance,
+    scale: Real,
+    output: RefCell<PointBuffer>,
     location: SourceLoc,
     polarity: Real,
     off: bool,
@@ -156,8 +251,11 @@ impl Bsim3 {
         nodes: &mut NodeAppend<'_>,
         model: &ResolvedModel<'_>,
         context: &ModelContext,
+        physical: &mut producer::PhysicalModel,
     ) -> SpiceResult<Box<dyn Device>> {
-        Ok(Box::new(Self::build(instance, nodes, model, context)?))
+        Ok(Box::new(Self::build(
+            instance, nodes, model, context, physical,
+        )?))
     }
 
     fn build(
@@ -165,6 +263,7 @@ impl Bsim3 {
         nodes: &mut NodeAppend<'_>,
         model: &ResolvedModel<'_>,
         context: &ModelContext,
+        physical: &mut producer::PhysicalModel,
     ) -> SpiceResult<Self> {
         if instance.nodes.len() != 4 {
             return Err(SpiceError::parse(
@@ -175,12 +274,11 @@ impl Bsim3 {
         let params = super::model_parameters(model)?;
         let inputs = params.instance_parameters(instance, context.geometry_scale)?;
         context.validate(&params.location)?;
-        let defaults = model.prepare(
-            PreparationKey::Nominal(context.nominal_temperature.to_bits()),
-            || params.model_defaults(context),
-        )?;
-        let temperature_model = defaults.at_temperature(context.temperature, &instance.location)?;
-        let setup = InstanceSetup::new(&defaults, &temperature_model, &inputs, &instance.location)?;
+        let mut next = physical.clone();
+        let cached = Cached::compile(&params, &mut next, instance, &inputs, context)?;
+        let output =
+            PointBuffer::new(cached.artifact.descriptor().equations.len()).map_err(kernel_error)?;
+        let [drain, _, source, _] = cached.metadata.intrinsic_rows;
         let off = inputs
             .get("off")
             .is_some_and(|applied| matches!(applied.value, Value::Flag(true)));
@@ -198,11 +296,8 @@ impl Bsim3 {
                 .map(|n| staged.intern(n))
                 .collect::<SpiceResult<Vec<_>>>()?;
             let mut primes = [None; 2];
-            for (index, conductance, suffix) in [
-                (0, setup.drain_conductance, "drain"),
-                (1, setup.source_conductance, "source"),
-            ] {
-                if conductance <= 0. {
+            for (index, present, suffix) in [(0, drain != 0, "drain"), (1, source != 2, "source")] {
+                if !present {
                     continue;
                 }
                 let name = format!("{}#{suffix}", instance.name);
@@ -224,53 +319,63 @@ impl Bsim3 {
             model_name: model.card().name.clone(),
             terminals,
             primes,
-            polarity: Real::from(setup.polarity),
+            polarity: Real::from(cached.metadata.polarity),
+            instance: instance.clone(),
+            scale: context.geometry_scale,
+            output: RefCell::new(output),
             params,
             inputs,
             location: instance.location.clone(),
             off,
             ic,
-            cache: RefCell::new(Rc::new(Cached {
-                temperature: context.temperature,
-                nominal: context.nominal_temperature,
-                defaults,
-                temperature_model,
-                setup,
-            })),
+            cache: RefCell::new(Rc::new(cached)),
         };
+        *physical = next;
         Ok(device)
     }
 
     /// The setup for these temperatures, rebuilt when C would re-run
     /// `BSIM3temp`. Share the immutable snapshot so no cell borrow outlives
     /// the call and repeated loads do not clone the parameter tables.
-    fn ensure(&self, temperature: Real, nominal: Real) -> SpiceResult<Rc<Cached>> {
+    fn ensure(&self, temperature: Real, nominal: Real, gmin: Real) -> SpiceResult<Rc<Cached>> {
         let mut cache = self
             .cache
             .try_borrow_mut()
             .map_err(|_| SpiceError::circuit(format!("{}: reentrant BSIM3 load", self.name)))?;
-        if cache.temperature != temperature || cache.nominal != nominal {
-            let context = ModelContext::new(temperature, nominal);
-            // Only the nominal temperature affects model-only defaults.
-            // Keep context validation at the model location even on reuse.
-            let defaults = if cache.nominal == nominal {
-                context.validate(&self.params.location)?;
-                Arc::clone(&cache.defaults)
+        if cache.temperature.to_bits() != temperature.to_bits()
+            || cache.nominal.to_bits() != nominal.to_bits()
+            || cache.gmin.to_bits() != gmin.to_bits()
+        {
+            let next = if cache.nominal.to_bits() == nominal.to_bits() {
+                Cached::prepare(Arc::clone(&cache.artifact), temperature, nominal, gmin)?
             } else {
-                Arc::new(self.params.model_defaults(&context)?)
+                let mut context = ModelContext::new(temperature, nominal).with_junction_gmin(gmin);
+                context.geometry_scale = self.scale;
+                Cached::compile(
+                    &self.params,
+                    &mut self.params.physical_model(&context)?,
+                    &self.instance,
+                    &self.inputs,
+                    &context,
+                )?
             };
-            let temperature_model = defaults.at_temperature(temperature, &self.location)?;
-            let setup =
-                InstanceSetup::new(&defaults, &temperature_model, &self.inputs, &self.location)?;
-            *cache = Rc::new(Cached {
-                temperature,
-                nominal,
-                defaults,
-                temperature_model,
-                setup,
-            });
+            if next.metadata.intrinsic_rows != cache.metadata.intrinsic_rows {
+                return Err(SpiceError::circuit(
+                    "BSIM3 temperature change requires a new topology",
+                ));
+            }
+            *cache = Rc::new(next);
         }
         Ok(Rc::clone(&cache))
+    }
+
+    fn coordinates(&self, voltage: impl Fn(NodeId) -> Real) -> [Real; 6] {
+        let mut output = [0.; 6];
+        let origin = voltage(self.primes[1].unwrap_or(self.terminals[2]));
+        for (value, node) in output.iter_mut().zip(&self.terminals) {
+            *value = voltage(*node) - origin;
+        }
+        output
     }
 
     /// C `b3getic.c`: under `uic`, unset IC components are the terminal
@@ -321,7 +426,7 @@ impl Bsim3 {
                     [0.; 3]
                 } else if scaled.iter().all(|v| *v == 0.) {
                     // `b3ld.c`: Vbs=0, Vgs=type*Vth0+0.1, Vds=0.1.
-                    [0., polarity.mul_add(cached.setup.vth0, 0.1), 0.1]
+                    [0., polarity.mul_add(cached.metadata.vth0, 0.1), 0.1]
                 } else {
                     scaled
                 };
@@ -387,14 +492,54 @@ impl Bsim3 {
             }
         }
     }
-
-    fn evaluate_at(cached: &Cached, bias: dc::Bias, gmin: Real) -> SpiceResult<dc::DcEvaluation> {
-        dc::DcModel {
-            model: &cached.defaults,
-            temperature: &cached.temperature_model,
-            setup: &cached.setup,
+    fn stamp_point(
+        &self,
+        context: &mut StampContext<'_>,
+        rows: [usize; 4],
+        coordinates: &[Real],
+        point: &Point<'_>,
+        dynamic: [Real; 6],
+    ) -> SpiceResult<()> {
+        let width = self.terminals.len();
+        let integration = context.integration;
+        let derivative = |row: usize, col: usize| {
+            let index = row * width + col;
+            integration.map_or_else(
+                || point.conductance[index],
+                |coeff| coeff.ag()[0].mul_add(point.capacitance[index], point.conductance[index]),
+            )
+        };
+        let mut entries = [(NodeId::GROUND, NodeId::GROUND, 0.); 22];
+        for (i, row) in rows.into_iter().enumerate() {
+            let mut rhs = -point.current[row] - dynamic[row];
+            for (j, col) in rows.into_iter().enumerate() {
+                let value = derivative(row, col);
+                entries[i * 4 + j] = (self.terminals[row], self.terminals[col], value);
+                // Electrical gauge invariance gives a row-local reference;
+                // series branches contribute no nonlinear RHS.
+                rhs = value.mul_add(coordinates[col] - coordinates[row], rhs);
+            }
+            context.stamp_rhs(self.terminals[row], rhs)?;
         }
-        .evaluate(bias, gmin)
+        // The intrinsic diagonal already includes the series conductance.
+        // Absent branches use the ground sentinel so the fixed-batch trace
+        // contains only the structural entries of the actual occurrence.
+        for (branch, (external, inner)) in [(0, rows[0]), (2, rows[2])].into_iter().enumerate() {
+            if external != inner {
+                for (offset, (row, col)) in
+                    [(external, external), (external, inner), (inner, external)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    entries[16 + branch * 3 + offset] = (
+                        self.terminals[row],
+                        self.terminals[col],
+                        derivative(row, col),
+                    );
+                }
+            }
+        }
+        context.stamp_fixed(entries)
     }
 }
 
@@ -402,7 +547,7 @@ impl Bsim3 {
 fn limit(raw: [Real; 3], old: [Real; 3], von: Real, cached: &Cached) -> ([Real; 3], bool) {
     let [vbs_in, vgs_in, vds_in] = raw;
     let [old_vbs, old_vgs, old_vds] = old;
-    let vcrit = cached.temperature_model.vcrit;
+    let vcrit = cached.metadata.vcrit;
     let vgd_raw = vgs_in - vds_in;
     let mut check = false;
     let (vgs, vds);
@@ -432,8 +577,12 @@ fn limit(raw: [Real; 3], old: [Real; 3], von: Real, cached: &Cached) -> ([Real; 
 
 impl Device for Bsim3 {
     fn validate_dc_inputs(&self, context: &crate::devices::ModelContext) -> SpiceResult<()> {
-        self.ensure(context.temperature, context.nominal_temperature)
-            .map(|_| ())
+        self.ensure(
+            context.temperature,
+            context.nominal_temperature,
+            context.gmin,
+        )
+        .map(|_| ())
     }
 
     fn name(&self) -> &str {
@@ -493,7 +642,11 @@ impl Device for Bsim3 {
                 "src/spicelib/devices/bsim3/b3acld.c",
             ));
         }
-        let cached = self.ensure(context.temperature, context.nominal_temperature)?;
+        let cached = self.ensure(
+            context.temperature,
+            context.nominal_temperature,
+            context.gmin,
+        )?;
         let [d, g, s, b] = [0, 1, 2, 3].map(|k| self.terminals[k]);
         let dp = self.primes[0].unwrap_or(d);
         let sp = self.primes[1].unwrap_or(s);
@@ -512,8 +665,25 @@ impl Device for Bsim3 {
                     .integration
                     .map_or(1., crate::maths::integrator::Coefficients::predictor_ratio)
             });
-        let bias = dc::Bias { vbs, vgs, vds };
-        let e = Self::evaluate_at(&cached, bias, context.gmin)?;
+        let mut coordinates = [0.; 6];
+        let rows = cached.metadata.intrinsic_rows;
+        for (row, value) in rows.into_iter().zip([vds, vgs, 0., vbs]) {
+            coordinates[row] = pol * value;
+        }
+        // A series resistor is exactly linear. Evaluate it at zero drop
+        // without changing the nonlinear intrinsic coordinates. Its Jacobian
+        // still stamps the two real circuit nodes, but no large g*V terms
+        // need cancel out of the nonlinear right hand side.
+        coordinates[0] = coordinates[rows[0]];
+        coordinates[2] = coordinates[rows[2]];
+        let coordinates = &coordinates[..self.terminals.len()];
+        let mut buffer = self.output.borrow_mut();
+        let mut point = buffer.point();
+        if context.integration.is_some() {
+            cached.require_charge(&self.location)?;
+        }
+        let observed = cached.evaluate(coordinates, &mut point)?;
+        let e = observed.dc;
         let report = match start {
             Start::Junction => true,
             Start::Limited => check,
@@ -546,93 +716,15 @@ impl Device for Bsim3 {
             context.states.set(slot, value)?;
         }
 
-        // b3ld.c's line900 terms with RD=RS=0 (so the primes are the external
-        // nodes) and the DC-only zero charge terms.
-        let m = cached.setup.multiplier;
-        let vbd = vbs - vds;
-        let ConductanceParts {
-            gm_eff, fwd, rev, ..
-        } = conductance_parts(&e);
-        let (cdreq, ceqbs, ceqbd) = if e.mode >= 0 {
-            (
-                pol * f64::mul_add(
-                    e.gmbs,
-                    -vbs,
-                    f64::mul_add(e.gm, -vgs, f64::mul_add(e.gds, -vds, e.ids)),
-                ),
-                0.,
-                -pol * f64::mul_add(
-                    e.gbbs,
-                    -vbs,
-                    f64::mul_add(e.gbgs, -vgs, f64::mul_add(e.gbds, -vds, e.isub)),
-                ),
-            )
-        } else {
-            let vgd = vgs - vds;
-            (
-                -pol * f64::mul_add(
-                    e.gmbs,
-                    -vbd,
-                    f64::mul_add(e.gm, -vgd, f64::mul_add(e.gds, vds, e.ids)),
-                ),
-                -pol * f64::mul_add(
-                    e.gbbs,
-                    -vbd,
-                    f64::mul_add(e.gbgs, -vgd, f64::mul_add(e.gbds, vds, e.isub)),
-                ),
-                0.,
-            )
-        };
-        let (ceqbs, ceqbd) = if pol > 0. {
-            (
-                ceqbs + f64::mul_add(e.gbs, -vbs, e.cbs),
-                ceqbd + f64::mul_add(e.gbd, -vbd, e.cbd),
-            )
-        } else {
-            (
-                ceqbs - f64::mul_add(e.gbs, -vbs, e.cbs),
-                ceqbd - f64::mul_add(e.gbd, -vbd, e.cbd),
-            )
-        };
-        let ConductanceParts {
-            gmbs_eff,
-            gbdpdp,
-            gbdpg,
-            gbdpb,
-            gbdpsp,
-            gbbdp,
-            gbbsp,
-            gbspg,
-            gbspsp,
-            gbspb,
-            gbspdp,
-            ..
-        } = conductance_parts(&e);
-        // b3ld.c's charge block. C computes it when the analysis needs charge
-        // storage (`MODEDCTRANCURVE | MODEAC | MODETRAN | MODEINITSMSIG`, or
-        // `MODETRANOP` with `MODEUIC`) and a plain `.op` here needs it too, so
-        // asks and a later `.tran` start from C's values. A `capMod` or NQS
-        // mode the port has not ported keeps working for DC-only physics and
-        // refuses only where charges are required.
-        let integration = context.integration;
-        let transient = integration.is_some();
-        let cap_mod = cached.defaults.values.capmod.value;
-        let charge_ready = cap_mod == 3 && cached.setup.nqs_mod == 0 && cached.setup.acnqs_mod == 0;
-        let charge = if transient || charge_ready {
-            Some(
-                charges::ChargeModel {
-                    model: &cached.defaults,
-                    temperature: &cached.temperature_model,
-                    setup: &cached.setup,
-                }
-                .evaluate(&e, bias)?,
-            )
-        } else {
-            None
-        };
-        let vgb = vgs - vbs;
-        let (ceqq, gc) = if let Some(charge) = charge {
-            stamp_charge(pol, context, charge, e.mode, vgb, vbd, vbs)?
+        let dynamic = if let Some(charge) = observed.charge {
+            charge_history(
+                context,
+                &charge,
+                e.mode,
+                vgs - vbs,
+                rows,
+                pol * cached.metadata.multiplier,
+            )?
         } else {
             for slot in [
                 slot::QB,
@@ -647,58 +739,9 @@ impl Device for Bsim3 {
             ] {
                 context.states.set(slot, 0.)?;
             }
-            ([0.; 3], ChargeConductances::default())
+            [0.; 6]
         };
-
-        // C `b3ld.c`'s RHS and Y terms. The series conductances connect the
-        // external drain/source to their primes and are zero when the primes
-        // were not created.
-        let gdr = cached.setup.drain_conductance;
-        let gsr = cached.setup.source_conductance;
-        context.stamp_rhs(g, -m * ceqq[0])?;
-        context.stamp_rhs(b, -m * (ceqbs + ceqbd + ceqq[1]))?;
-        context.stamp_rhs(dp, m * (ceqbd - cdreq - ceqq[2]))?;
-        context.stamp_rhs(sp, m * (cdreq + ceqbs + ceqq[0] + ceqq[1] + ceqq[2]))?;
-        context.stamp_fixed([
-            (d, d, m * gdr),
-            (d, dp, -m * gdr),
-            (dp, d, -m * gdr),
-            (dp, dp, m * (gdr + e.gds + e.gbd + rev + gbdpdp + gc.gcddb)),
-            (dp, g, m * (gm_eff + gbdpg + gc.gcdgb)),
-            (
-                dp,
-                b,
-                -m * (e.gbd - gmbs_eff - gbdpb + gc.gcdgb + gc.gcddb + gc.gcdsb),
-            ),
-            (dp, sp, -m * (e.gds + fwd - gbdpsp - gc.gcdsb)),
-            (s, s, m * gsr),
-            (s, sp, -m * gsr),
-            (sp, s, -m * gsr),
-            (sp, sp, m * (gsr + e.gds + e.gbs + fwd + gbspsp + gc.gcssb)),
-            (sp, g, m * (-gm_eff + gbspg + gc.gcsgb)),
-            (
-                sp,
-                b,
-                -m * (e.gbs + gmbs_eff - gbspb + gc.gcsgb + gc.gcsdb + gc.gcssb),
-            ),
-            (sp, dp, -m * (e.gds + rev - gbspdp - gc.gcsdb)),
-            (
-                b,
-                b,
-                m * (e.gbd + e.gbs - e.gbbs - gc.gcbgb - gc.gcbdb - gc.gcbsb),
-            ),
-            (b, g, m * (-e.gbgs + gc.gcbgb)),
-            (b, dp, m * (-e.gbd + gbbdp + gc.gcbdb)),
-            (b, sp, m * (-e.gbs + gbbsp + gc.gcbsb)),
-            // C's gate row's charge conductances (`b3ld.c` line900). Its
-            // source row's `gcs*` terms are already above; stamping them
-            // twice would double the source's charge conductances.
-            (g, g, m * gc.gcggb),
-            (g, b, -m * (gc.gcggb + gc.gcgdb + gc.gcgsb)),
-            (g, dp, m * gc.gcgdb),
-            (g, sp, m * gc.gcgsb),
-        ])?;
-        Ok(())
+        self.stamp_point(context, rows, coordinates, &point, dynamic)
     }
 
     /// `b3ask.c`'s bias-dependent values at the solution, times the
@@ -711,18 +754,17 @@ impl Device for Bsim3 {
         voltage: &dyn Fn(NodeId) -> Real,
         _transient: bool,
     ) -> SpiceResult<Option<Real>> {
-        let cached = self.ensure(context.temperature, context.nominal_temperature)?;
-        let pol = self.polarity;
-        let [d, g, s, b] = [0, 1, 2, 3].map(|k| self.terminals[k]);
-        let dp = self.primes[0].unwrap_or(d);
-        let sp = self.primes[1].unwrap_or(s);
-        let bias = dc::Bias {
-            vbs: pol * (voltage(b) - voltage(sp)),
-            vgs: pol * (voltage(g) - voltage(sp)),
-            vds: pol * (voltage(dp) - voltage(sp)),
-        };
-        let e = Self::evaluate_at(&cached, bias, context.gmin)?;
-        let m = cached.setup.multiplier;
+        let cached = self.ensure(
+            context.temperature,
+            context.nominal_temperature,
+            context.gmin,
+        )?;
+        let coordinates = self.coordinates(voltage);
+        let mut buffer = self.output.borrow_mut();
+        let observed =
+            cached.evaluate(&coordinates[..self.terminals.len()], &mut buffer.point())?;
+        let e = observed.dc;
+        let m = cached.metadata.multiplier;
         if let Some(value) = e.ask(keyword) {
             return Ok(Some(value * m));
         }
@@ -730,13 +772,15 @@ impl Device for Bsim3 {
         if !CHARGE_ASKS.contains(&lower.as_str()) {
             return Ok(None);
         }
-        let c = charges::ChargeModel {
-            model: &cached.defaults,
-            temperature: &cached.temperature_model,
-            setup: &cached.setup,
-        }
-        .evaluate(&e, bias)?;
-        let overlap = c.with_overlap(e.mode, bias.vgs - bias.vbs);
+        cached.require_charge(&self.location)?;
+        let c = observed
+            .charge
+            .ok_or_else(|| SpiceError::circuit("BSIM3 missing declared charge"))?;
+        let [_, gate, _, bulk] = cached.metadata.intrinsic_rows;
+        let overlap = c.with_overlap(
+            e.mode,
+            self.polarity * (coordinates[gate] - coordinates[bulk]),
+        );
         let value = match lower.as_str() {
             "qg" => overlap.qg,
             "qb" => overlap.qb,
@@ -762,35 +806,25 @@ impl Device for Bsim3 {
         context: &mut crate::devices::traits::ChargeContext<'_>,
     ) -> SpiceResult<()> {
         let model = context.model;
-        let cached = self.ensure(model.temperature, model.nominal_temperature)?;
-        let [d, g, s, b] = [0, 1, 2, 3].map(|k| self.terminals[k]);
-        let dp = self.primes[0].unwrap_or(d);
-        let sp = self.primes[1].unwrap_or(s);
-        let voltage = |node| context.voltage(node);
-        let pol = self.polarity;
-        let point = dc::Bias {
-            vbs: pol * (voltage(b) - voltage(sp)),
-            vgs: pol * (voltage(g) - voltage(sp)),
-            vds: pol * (voltage(dp) - voltage(sp)),
-        };
-        let e = Self::evaluate_at(&cached, point, model.gmin)?;
-        let c = charges::ChargeModel {
-            model: &cached.defaults,
-            temperature: &cached.temperature_model,
-            setup: &cached.setup,
-        }
-        .evaluate(&e, point)?;
-        let q = c.with_overlap(e.mode, point.vgs - point.vbs);
-        let m = cached.setup.multiplier;
-        for (node, charge) in [(g, q.qg), (dp, q.qd), (sp, -(q.qg + q.qb + q.qd))] {
-            context.branch([node, b], pol * m * charge, 0.)?;
-        }
-        for (row, col, value) in terminal_capacitances(&c, e.mode, [g, b, dp, sp]) {
-            if let (Some(r), Some(k)) = (
-                context.unknowns.node_row(row),
-                context.unknowns.node_row(col),
-            ) {
-                context.jacobian.add(r, k, m * value)?;
+        let cached = self.ensure(model.temperature, model.nominal_temperature, model.gmin)?;
+        cached.require_charge(&self.location)?;
+        let coordinates = self.coordinates(|node| context.voltage(node));
+        let mut buffer = self.output.borrow_mut();
+        let mut point = buffer.point();
+        cached.evaluate(&coordinates[..self.terminals.len()], &mut point)?;
+        let width = self.terminals.len();
+        for (i, &node) in self.terminals.iter().enumerate() {
+            if let Some(row) = context.unknowns.node_row(node) {
+                context.charge.add_to(row, point.charge[i])?;
+                for (j, &node) in self.terminals.iter().enumerate() {
+                    if let Some(col) = context.unknowns.node_row(node)
+                        && physical_entry(cached.metadata.intrinsic_rows, i, j)
+                    {
+                        context
+                            .jacobian
+                            .add(row, col, point.capacitance[i * width + j])?;
+                    }
+                }
             }
         }
         Ok(())
@@ -804,83 +838,35 @@ impl Device for Bsim3 {
         bias: &crate::maths::Vector,
     ) -> SpiceResult<()> {
         let model = context.model_context;
-        let cached = self.ensure(model.temperature, model.nominal_temperature)?;
+        let cached = self.ensure(model.temperature, model.nominal_temperature, model.gmin)?;
+        cached.require_charge(&self.location)?;
         let unknowns = context.unknowns;
-        let voltage = |node: NodeId| {
+        let coordinates = self.coordinates(|node| {
             unknowns
                 .node_row(node)
                 .and_then(|row| bias.get(row))
                 .unwrap_or(0.)
-        };
-        let pol = self.polarity;
-        let [d, g, s, b] = [0, 1, 2, 3].map(|k| self.terminals[k]);
-        let dp = self.primes[0].unwrap_or(d);
-        let sp = self.primes[1].unwrap_or(s);
-        let point = dc::Bias {
-            vbs: pol * (voltage(b) - voltage(sp)),
-            vgs: pol * (voltage(g) - voltage(sp)),
-            vds: pol * (voltage(dp) - voltage(sp)),
-        };
-        let e = Self::evaluate_at(&cached, point, model.gmin)?;
-        let c = charges::ChargeModel {
-            model: &cached.defaults,
-            temperature: &cached.temperature_model,
-            setup: &cached.setup,
-        }
-        .evaluate(&e, point)?;
-        let m = cached.setup.multiplier;
-        let gdr = cached.setup.drain_conductance;
-        let gsr = cached.setup.source_conductance;
-
-        // b3acld.c's real terms, identical to `b3ld.c`'s conductance load.
-        let ConductanceParts {
-            gm_eff,
-            gmbs_eff,
-            fwd,
-            rev,
-            gbdpdp,
-            gbdpg,
-            gbdpb,
-            gbdpsp,
-            gbbdp,
-            gbbsp,
-            gbspg,
-            gbspsp,
-            gbspb,
-            gbspdp,
-        } = conductance_parts(&e);
-        let real = [
-            (d, d, gdr),
-            (d, dp, -gdr),
-            (dp, d, -gdr),
-            (dp, dp, gdr + e.gds + e.gbd + rev + gbdpdp),
-            (dp, g, gm_eff + gbdpg),
-            (dp, b, -(e.gbd - gmbs_eff - gbdpb)),
-            (dp, sp, -(e.gds + fwd - gbdpsp)),
-            (s, s, gsr),
-            (s, sp, -gsr),
-            (sp, s, -gsr),
-            (sp, sp, gsr + e.gds + e.gbs + fwd + gbspsp),
-            (sp, g, -gm_eff + gbspg),
-            (sp, b, -(e.gbs + gmbs_eff - gbspb)),
-            (sp, dp, -(e.gds + rev - gbspdp)),
-            (b, b, e.gbd + e.gbs - e.gbbs),
-            (b, g, -e.gbgs),
-            (b, dp, -e.gbd + gbbdp),
-            (b, sp, -e.gbs + gbbsp),
-        ];
-        for (row, col, value) in real {
-            if let (Some(r), Some(k)) = (unknowns.node_row(row), unknowns.node_row(col)) {
-                context.system.a.add(r, k, m * value)?;
+        });
+        let mut buffer = self.output.borrow_mut();
+        let mut point = buffer.point();
+        let width = self.terminals.len();
+        cached.evaluate(&coordinates[..width], &mut point)?;
+        for (i, &row) in self.terminals.iter().enumerate() {
+            for (j, &col) in self.terminals.iter().enumerate() {
+                if !physical_entry(cached.metadata.intrinsic_rows, i, j) {
+                    continue;
+                }
+                if let (Some(r), Some(k)) = (unknowns.node_row(row), unknowns.node_row(col)) {
+                    context
+                        .system
+                        .a
+                        .add(r, k, point.conductance[i * width + j])?;
+                    context
+                        .system
+                        .e
+                        .add(r, k, point.capacitance[i * width + j])?;
+                }
             }
-        }
-
-        // b3acld.c's `j omega` terms: C's `xc*` are `cap * omega`, and the
-        // complex assembly applies the `omega` factor (see
-        // `LinearContext::scaled_dynamic_sum`). The lone `gdsi`/`Gmbsi` terms
-        // are zero without AC NQS, which is refused at evaluation.
-        for (row, col, value) in terminal_capacitances(&c, e.mode, [g, b, dp, sp]) {
-            context.scaled_dynamic_sum(row, col, &[value], m)?;
         }
         Ok(())
     }
@@ -895,11 +881,6 @@ impl Device for Bsim3 {
         self.assemble_small_signal(context, bias)
     }
 
-    /// `b3noi.c`: the drain/source series-resistance thermal sources, the
-    /// channel thermal source selected by `noiMod` and the flicker source.
-    /// C computes `qinv` in the charge block first, so the noise model needs
-    /// the `capMod=3` charge evaluation; other modes refuse rather than
-    /// substituting a density.
     fn noise(
         &self,
         context: &crate::devices::noise::NoiseContext<'_>,
@@ -907,29 +888,15 @@ impl Device for Bsim3 {
     ) -> SpiceResult<crate::devices::noise::DeviceNoise<'_>> {
         use crate::devices::noise::{DeviceNoise, FlickerLaw, NoiseFamily, NoiseKind, NoiseSource};
         let model = context.model_context;
-        let cached = self.ensure(model.temperature, model.nominal_temperature)?;
-        let pol = self.polarity;
-        let [d, g, s, b] = [0, 1, 2, 3].map(|k| self.terminals[k]);
-        let dp = self.primes[0].unwrap_or(d);
-        let sp = self.primes[1].unwrap_or(s);
-        let voltage = |node: NodeId| context.voltage(node);
-        let bias = dc::Bias {
-            vbs: pol * (voltage(b) - voltage(sp)),
-            vgs: pol * (voltage(g) - voltage(sp)),
-            vds: pol * (voltage(dp) - voltage(sp)),
-        };
-        let e = Self::evaluate_at(&cached, bias, model.gmin)?;
-        let charge = charges::ChargeModel {
-            model: &cached.defaults,
-            temperature: &cached.temperature_model,
-            setup: &cached.setup,
-        }
-        .evaluate(&e, bias)?;
-        let densities = super::noise::NoiseModel {
-            model: &cached.defaults,
-            setup: &cached.setup,
-        }
-        .densities(&e, &charge, context.circuit_kelvin())?;
+        let cached = self.ensure(model.temperature, model.nominal_temperature, model.gmin)?;
+        cached.require_charge(&self.location)?;
+        let coordinates = self.coordinates(|node| context.voltage(node));
+        let [dp, _, sp, _] = cached.metadata.intrinsic_rows;
+        let densities = cached
+            .artifact
+            .noise_observations(&cached.prepared, &coordinates[..self.terminals.len()])
+            .map_err(kernel_error)?;
+        let [d, s, dp, sp] = [0, 2, dp, sp].map(|index| self.terminals[index]);
         let thermal = |conductance: Real| NoiseKind::Thermal {
             conductance,
             temperature: context.circuit_kelvin(),
@@ -1080,234 +1047,44 @@ const CHARGE_ASKS: [&str; 14] = [
     "capbs",
 ];
 
-/// C's mode-selected capacitance derivatives (`b3ld.c`/`b3acld.c`): the
-/// inverse mode mirrors gate/drain and derives the drain row from the
-/// node-charge sum.
-#[derive(Debug, Clone, Copy)]
-struct CapDerivatives {
-    cggb: Real,
-    cgdb: Real,
-    cgsb: Real,
-    cdgb: Real,
-    cddb: Real,
-    cdsb: Real,
-    cbgb: Real,
-    cbdb: Real,
-    cbsb: Real,
+/// The dense producer point contains only intrinsic coupling and the two
+/// structurally present series branches. Do not insert unrelated zero entries.
+fn physical_entry([drain, gate, source, bulk]: [usize; 4], row: usize, col: usize) -> bool {
+    let intrinsic = [drain, gate, source, bulk];
+    (intrinsic.contains(&row) && intrinsic.contains(&col))
+        || [[0, drain], [2, source]]
+            .iter()
+            .any(|pair| pair.contains(&row) && pair.contains(&col))
 }
 
-/// `b3acld.c`'s mode branch over the intrinsic capacitance derivatives.
-fn mode_capacitances(c: &charges::ChargeEvaluation, mode: i8) -> CapDerivatives {
-    if mode >= 0 {
-        CapDerivatives {
-            cggb: c.cggb,
-            cgdb: c.cgdb,
-            cgsb: c.cgsb,
-            cdgb: c.cdgb,
-            cddb: c.cddb,
-            cdsb: c.cdsb,
-            cbgb: c.cbgb,
-            cbdb: c.cbdb,
-            cbsb: c.cbsb,
-        }
-    } else {
-        CapDerivatives {
-            cggb: c.cggb,
-            cgdb: c.cgsb,
-            cgsb: c.cgdb,
-            cdgb: -(c.cdgb + c.cggb + c.cbgb),
-            cddb: -(c.cdsb + c.cgsb + c.cbsb),
-            cdsb: -(c.cddb + c.cgdb + c.cbdb),
-            cbgb: c.cbgb,
-            cbdb: c.cbsb,
-            cbsb: c.cbdb,
-        }
-    }
-}
-
-/// Physical terminal charge derivatives shared by AC and harmonic balance.
-/// The 16 entries retain the original AC stamping order.
-fn terminal_capacitances(
-    c: &charges::ChargeEvaluation,
-    mode: i8,
-    [g, b, dp, sp]: [NodeId; 4],
-) -> [(NodeId, NodeId, Real); 16] {
-    let cap = mode_capacitances(c, mode);
-    let (cgdo, cgso, cgbo) = (c.cgdo, c.cgso, c.cgbo);
-    let (capbd, capbs) = (c.capbd, c.capbs);
-    let xcdgb = cap.cdgb - cgdo;
-    let xcddb = cap.cddb + capbd + cgdo;
-    let xcdsb = cap.cdsb;
-    let xcsgb = -(cap.cggb + cap.cbgb + cap.cdgb + cgso);
-    let xcsdb = -(cap.cgdb + cap.cbdb + cap.cddb);
-    let xcssb = capbs + cgso - (cap.cgsb + cap.cbsb + cap.cdsb);
-    let xcggb = cap.cggb + cgdo + cgso + cgbo;
-    let xcgdb = cap.cgdb - cgdo;
-    let xcgsb = cap.cgsb - cgso;
-    let xcbgb = cap.cbgb - cgbo;
-    let xcbdb = cap.cbdb - capbd;
-    let xcbsb = cap.cbsb - capbs;
-    [
-        (g, g, xcggb),
-        (b, b, -(xcbgb + xcbdb + xcbsb)),
-        (dp, dp, xcddb),
-        (sp, sp, xcssb),
-        (g, b, -(xcggb + xcgdb + xcgsb)),
-        (g, dp, xcgdb),
-        (g, sp, xcgsb),
-        (b, g, xcbgb),
-        (b, dp, xcbdb),
-        (b, sp, xcbsb),
-        (dp, g, xcdgb),
-        (dp, b, -(xcdgb + xcddb + xcdsb)),
-        (dp, sp, xcdsb),
-        (sp, g, xcsgb),
-        (sp, b, -(xcsgb + xcsdb + xcssb)),
-        (sp, dp, xcsdb),
-    ]
-}
-
-/// `b3ld.c` line900 / `b3acld.c`'s mode-selected conductances and substrate
-/// current derivatives, shared so the DC load and the small-signal load cannot
-/// diverge.
-#[derive(Debug, Clone, Copy)]
-struct ConductanceParts {
-    gm_eff: Real,
-    gmbs_eff: Real,
-    fwd: Real,
-    rev: Real,
-    gbdpdp: Real,
-    gbdpg: Real,
-    gbdpb: Real,
-    gbdpsp: Real,
-    gbbdp: Real,
-    gbbsp: Real,
-    gbspg: Real,
-    gbspsp: Real,
-    gbspb: Real,
-    gbspdp: Real,
-}
-
-fn conductance_parts(e: &dc::DcEvaluation) -> ConductanceParts {
-    if e.mode >= 0 {
-        ConductanceParts {
-            gm_eff: e.gm,
-            gmbs_eff: e.gmbs,
-            fwd: e.gm + e.gmbs,
-            rev: 0.,
-            gbdpdp: e.gbds,
-            gbdpg: e.gbgs,
-            gbdpb: e.gbbs,
-            gbdpsp: -(e.gbgs + e.gbds + e.gbbs),
-            gbbdp: -e.gbds,
-            gbbsp: e.gbds + e.gbgs + e.gbbs,
-            gbspg: 0.,
-            gbspsp: 0.,
-            gbspb: 0.,
-            gbspdp: 0.,
-        }
-    } else {
-        ConductanceParts {
-            gm_eff: -e.gm,
-            gmbs_eff: -e.gmbs,
-            fwd: 0.,
-            rev: e.gm + e.gmbs,
-            gbdpdp: 0.,
-            gbdpg: 0.,
-            gbdpb: 0.,
-            gbdpsp: 0.,
-            gbbdp: e.gbds + e.gbgs + e.gbbs,
-            gbbsp: -e.gbds,
-            gbspg: e.gbgs,
-            gbspsp: e.gbds,
-            gbspb: e.gbbs,
-            gbspdp: -(e.gbgs + e.gbds + e.gbbs),
-        }
-    }
-}
-
-/// `b3ld.c`'s charge state, `NIintegrate` companions and `gc*` equivalent
-/// conductances at `c`. Returns the gate/bulk/drain equivalent charge currents
-/// C's `line860` computes.
-fn stamp_charge(
-    polarity: Real,
+/// The producer returns native unscaled charge observations; the engine owns
+/// the original QB/QG/QD integration history and truncation slots.
+fn charge_history(
     context: &mut StampContext<'_>,
-    c: charges::ChargeEvaluation,
+    c: &ChargeEvaluation,
     mode: i8,
     vgb: Real,
-    vbd: Real,
-    vbs: Real,
-) -> SpiceResult<([Real; 3], ChargeConductances)> {
-    let overlap = c.with_overlap(mode, vgb);
+    [drain, gate, source, bulk]: [usize; 4],
+    scale: Real,
+) -> SpiceResult<[Real; 6]> {
+    let q = c.with_overlap(mode, vgb);
     for (slot, value) in [
-        (slot::QB, overlap.qb),
-        (slot::QG, overlap.qg),
-        (slot::QD, overlap.qd),
+        (slot::QB, q.qb),
+        (slot::QG, q.qg),
+        (slot::QD, q.qd),
         (slot::QBS, c.qbs),
         (slot::QBD, c.qbd),
         (slot::QINV, c.qinv),
     ] {
         context.states.set(slot, value)?;
     }
-    // C's two mode branches: the negative branch mirrors gate/drain and
-    // derives the drain row from the node-charge sum.
-    let CapDerivatives {
-        cggb,
-        cgsb,
-        cgdb,
-        cbgb,
-        cbsb,
-        cbdb,
-        cdgb,
-        cdsb,
-        cddb,
-    } = mode_capacitances(&c, mode);
-    let ag0 = context
-        .integration
-        .map_or(0., |coefficients| coefficients.ag()[0]);
-    let (cgdo, cgso, cgbo, capbd, capbs) = (c.cgdo, c.cgso, c.cgbo, c.capbd, c.capbs);
-    let gc = if mode >= 0 {
-        ChargeConductances {
-            gcggb: (cggb + cgdo + cgso + cgbo) * ag0,
-            gcgdb: (cgdb - cgdo) * ag0,
-            gcgsb: (cgsb - cgso) * ag0,
-            gcdgb: (cdgb - cgdo) * ag0,
-            gcddb: (cddb + capbd + cgdo) * ag0,
-            gcdsb: cdsb * ag0,
-            gcsgb: -(cggb + cbgb + cdgb + cgso) * ag0,
-            gcsdb: -(cgdb + cbdb + cddb) * ag0,
-            gcssb: (capbs + cgso - (cgsb + cbsb + cdsb)) * ag0,
-            gcbgb: (cbgb - cgbo) * ag0,
-            gcbdb: (cbdb - capbd) * ag0,
-            gcbsb: (cbsb - capbs) * ag0,
-        }
-    } else {
-        ChargeConductances {
-            gcggb: (cggb + cgdo + cgso + cgbo) * ag0,
-            gcgdb: (cgsb - cgdo) * ag0,
-            gcgsb: (cgdb - cgso) * ag0,
-            gcdgb: -(cggb + cbgb + cdgb + cgdo) * ag0,
-            gcddb: (capbd + cgdo - (cgsb + cbsb + cdsb)) * ag0,
-            gcdsb: -(cgdb + cbdb + cddb) * ag0,
-            gcsgb: (cdgb - cgso) * ag0,
-            gcsdb: cdsb * ag0,
-            gcssb: (cddb + capbs + cgso) * ag0,
-            gcbgb: (cbgb - cgbo) * ag0,
-            gcbdb: (cbsb - capbd) * ag0,
-            gcbsb: (cbdb - capbs) * ag0,
-        }
-    };
-    // `NIintegrate` for qb, qg and qd (`cap` is zero, so C discards geq).
-    let (cqg, cqb, cqd) = if let Some(coefficients) = context.integration {
-        let mut derivatives = [0.; 3];
-        for (index, (slot, charge)) in [
-            (slot::QB, overlap.qb),
-            (slot::QG, overlap.qg),
-            (slot::QD, overlap.qd),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+    let mut dynamic = [0.; 6];
+    if let Some(coefficients) = context.integration {
+        for (row, slot, charge) in [
+            (bulk, slot::QB, q.qb),
+            (gate, slot::QG, q.qg),
+            (drain, slot::QD, q.qd),
+        ] {
             let (_, derivative) = junction_companion(
                 context,
                 coefficients,
@@ -1319,37 +1096,15 @@ fn stamp_charge(
                 },
                 slot,
             )?;
-            derivatives[index] = derivative;
+            dynamic[row] = derivative * scale;
         }
-        (derivatives[1], derivatives[0], derivatives[2])
+        dynamic[source] = -(dynamic[bulk] + dynamic[gate] + dynamic[drain]);
     } else {
         for slot in [slot::CQB, slot::CQG, slot::CQD] {
             context.states.set(slot, 0.)?;
         }
-        (0., 0., 0.)
-    };
-    let mut ceqq = [
-        f64::mul_add(
-            gc.gcgsb,
-            vbs,
-            f64::mul_add(gc.gcgdb, vbd, f64::mul_add(gc.gcggb, -vgb, cqg)),
-        ),
-        f64::mul_add(
-            gc.gcbsb,
-            vbs,
-            f64::mul_add(gc.gcbdb, vbd, f64::mul_add(gc.gcbgb, -vgb, cqb)),
-        ),
-        f64::mul_add(
-            gc.gcdsb,
-            vbs,
-            f64::mul_add(gc.gcddb, vbd, f64::mul_add(gc.gcdgb, -vgb, cqd)),
-        ),
-    ];
-    // `b3ld.c` negates the charge equivalents for negative polarity.
-    if polarity < 0. {
-        ceqq = ceqq.map(|value| -value);
     }
-    Ok((ceqq, gc))
+    Ok(dynamic)
 }
 
 #[cfg(test)]
@@ -1371,35 +1126,44 @@ mod tests {
         let inst = &deck.devices[0];
         let resolved = resolver.resolve(inst).unwrap().unwrap();
         let device = crate::primitives::NodeTable::new()
-            .transaction(|nodes| Bsim3::build(inst, nodes, &resolved, &ModelContext::new(27., 27.)))
-            .unwrap();
-        let initial = device.ensure(27., 27.).unwrap();
-        assert!(Rc::ptr_eq(&initial, &device.ensure(27., 27.).unwrap()));
-        let hot = device.ensure(127., 27.).unwrap();
-        assert!(!Rc::ptr_eq(&initial, &hot));
-        assert!(Arc::ptr_eq(&initial.defaults, &hot.defaults));
-        assert_ne!(initial.setup.u0temp.to_bits(), hot.setup.u0temp.to_bits());
-        assert!(device.ensure(-273.15, 27.).is_err());
-        assert!(Rc::ptr_eq(&hot, &device.ensure(127., 27.).unwrap()));
-        let new_nominal = device.ensure(127., 42.).unwrap();
-        assert!(!Arc::ptr_eq(&hot.defaults, &new_nominal.defaults));
-        let fresh = crate::primitives::NodeTable::new()
             .transaction(|nodes| {
-                Bsim3::build(inst, nodes, &resolved, &ModelContext::new(127., 42.))
+                Bsim3::build(
+                    inst,
+                    nodes,
+                    &resolved,
+                    &ModelContext::new(27., 27.),
+                    &mut super::super::model_parameters(&resolved)?
+                        .physical_model(&ModelContext::new(27., 27.))?,
+                )
             })
             .unwrap();
-        let fresh = fresh.ensure(127., 42.).unwrap();
-        assert_eq!(new_nominal.defaults, fresh.defaults);
-        assert_eq!(new_nominal.setup, fresh.setup);
-        assert_eq!(new_nominal.temperature_model, fresh.temperature_model);
-        // Build independent instances at A/B/A. Only the immutable model
-        // defaults are shared; each instance retains its own setup state.
-        let again = crate::primitives::NodeTable::new()
-            .transaction(|nodes| Bsim3::build(inst, nodes, &resolved, &ModelContext::new(27., 27.)))
+        let initial = device.ensure(27., 27., 1e-12).unwrap();
+        assert!(Rc::ptr_eq(
+            &initial,
+            &device.ensure(27., 27., 1e-12).unwrap()
+        ));
+        let hot = device.ensure(127., 27., 1e-12).unwrap();
+        assert!(!Rc::ptr_eq(&initial, &hot));
+        assert!(Arc::ptr_eq(&initial.artifact, &hot.artifact));
+        assert!(device.ensure(-273.15, 27., 1e-12).is_err());
+        assert!(Rc::ptr_eq(&hot, &device.ensure(127., 27., 1e-12).unwrap()));
+        let new_nominal = device.ensure(127., 42., 1e-12).unwrap();
+        assert!(!Arc::ptr_eq(&hot.artifact, &new_nominal.artifact));
+        let fresh = crate::primitives::NodeTable::new()
+            .transaction(|nodes| {
+                Bsim3::build(
+                    inst,
+                    nodes,
+                    &resolved,
+                    &ModelContext::new(127., 42.),
+                    &mut super::super::model_parameters(&resolved)?
+                        .physical_model(&ModelContext::new(127., 42.))?,
+                )
+            })
             .unwrap();
-        let again = again.ensure(27., 27.).unwrap();
-        assert!(Arc::ptr_eq(&initial.defaults, &again.defaults));
-        assert!(!Rc::ptr_eq(&initial, &again));
-        assert_eq!(initial.setup, again.setup);
+        let fresh = fresh.ensure(127., 42., 1e-12).unwrap();
+        assert_eq!(new_nominal.metadata, fresh.metadata);
+        let stepped = device.ensure(127., 42., 1e-5).unwrap();
+        assert!(Arc::ptr_eq(&stepped.artifact, &new_nominal.artifact));
     }
 }

@@ -696,6 +696,7 @@ mod tests {
             capacitors: Vec::new(),
             charges: BTreeMap::new(),
             local_charges: Vec::new(),
+            rate_histories: Vec::new(),
         }
     }
 

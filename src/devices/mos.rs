@@ -72,10 +72,12 @@
     reason = "physical-model equation symbols are kept consistent with the ngspice C reference"
 )]
 
+pub(super) mod arithmetic;
 pub(super) mod bulk;
 mod charge;
 pub(super) mod sens;
 pub(super) mod surface;
+pub(super) mod taylor;
 
 use crate::devices::nonlinear::thermal::{TemperatureCache, TemperatureKey};
 use std::cell::Ref;
@@ -146,6 +148,8 @@ pub(super) mod slot {
     pub(in crate::devices) const CAPBD: usize = 28;
     pub(in crate::devices) const CAPBS: usize = 29;
     pub(in crate::devices) const COUNT: usize = 30;
+    pub(super) const DRIVE: [usize; 3] = [30, 32, 34];
+    pub(super) const RATE_COUNT: usize = 36;
 }
 
 pub(super) const fn p(name: &'static str, unit: U, domain: D, default: Option<Real>) -> P {
@@ -695,6 +699,28 @@ pub(super) trait MosLevel:
         vbx: Real,
     ) -> DrainCurrent;
 
+    /// A level that supplies analytic channel germs can use the separate
+    /// physical derivative formulation of Meyer storage.
+    const PHYSICAL_RATES: bool = false;
+
+    fn gate_rate_present(&self, _branch: usize) -> bool {
+        false
+    }
+
+    fn channel_germ(
+        &self,
+        _op: &Operating<Self::Params>,
+        _vgx: &taylor::Law,
+        _vdsm: &taylor::Law,
+        _vbx: &taylor::Law,
+        _context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<taylor::ChannelGerm> {
+        Err(SpiceError::Unsupported {
+            feature: format!("physical channel germ for {}", Self::LABEL),
+            location: None,
+        })
+    }
+
     /// The channel Jacobian C actually stamps, where it deliberately differs
     /// from the mathematical derivative. Most levels have one formulation.
     fn reference_drain_current(
@@ -794,41 +820,73 @@ pub(super) fn meyer(
     phi: Real,
     cox: Real,
 ) -> [Real; 3] {
-    let vgst = vgs - von;
-    let vdsat = if vdsat > MEYER_MIN_VDSAT {
+    match meyer_value(
+        &vgs,
+        &vgd,
+        &von,
+        &vdsat,
+        phi,
+        cox,
+        |_, v, boundary, direction| Ok(v.partial_cmp(&boundary) == Some(direction)),
+    ) {
+        Ok(result) => result,
+        Err(never) => match never {},
+    }
+}
+
+/// The same Meyer value equations select the scalar or one-sided Taylor
+/// branches. The physical law uses these capacitances as a differential
+/// one-form, not as the derivative of an invented charge potential.
+pub(super) fn meyer_value<T: arithmetic::Value>(
+    vgs: &T,
+    vgd: &T,
+    von: &T,
+    vdsat: &T,
+    phi: Real,
+    cox: Real,
+    mut guard: impl FnMut(usize, &T, Real, std::cmp::Ordering) -> Result<bool, T::Error>,
+) -> Result<[T; 3], T::Error> {
+    use std::cmp::Ordering::Greater;
+    let vgst = vgs.minus(von);
+    let zero = vgs.constant(0.);
+    if !guard(1, &vgst, -phi, Greater)? {
+        return Ok([zero.clone(), zero, vgs.constant(cox / 2.)]);
+    }
+    let bulk = || vgst.scaled(-1.).scaled(cox).divided_by(2. * phi);
+    if !guard(2, &vgst, -phi / 2., Greater)? {
+        return Ok([zero.clone(), zero, bulk()]);
+    }
+    let (channel_cap, bulk_cap) = if guard(3, &vgst, 0., Greater)? {
+        (vgs.constant(cox / 3.), zero.clone())
+    } else {
+        (
+            vgst.offset(phi / 2.).divided_by(1.5 * phi).scaled(cox),
+            bulk(),
+        )
+    };
+    let minimum = vgs.constant(MEYER_MIN_VDSAT);
+    let vdsat = if guard(0, vdsat, MEYER_MIN_VDSAT, Greater)? {
         vdsat
     } else {
-        MEYER_MIN_VDSAT
+        &minimum
     };
-    if vgst <= -phi {
-        return [0., 0., cox / 2.];
-    }
-    if vgst <= -phi / 2. {
-        return [0., 0., -vgst * cox / (2. * phi)];
-    }
-    let (channel_cap, bulk_cap) = if vgst <= 0. {
-        (
-            cox * ((vgst + phi / 2.) / (1.5 * phi)),
-            -vgst * cox / (2. * phi),
-        )
-    } else {
-        (cox / 3., 0.)
-    };
-    let vds = vgs - vgd;
-    if vds >= vdsat {
-        [channel_cap, 0., bulk_cap]
-    } else {
-        // Factor both differences of squares and normalize before
-        // multiplying; preserve tiny drain capacitance near pinch-off.
-        let remaining = vdsat - vds;
-        let denominator = vdsat + remaining;
-        let source_ratio = remaining / denominator;
-        let drain_ratio = vdsat / denominator;
-        [
-            channel_cap * drain_ratio * (1. + source_ratio),
-            channel_cap * source_ratio * (1. + drain_ratio),
+    let vds = vgs.minus(vgd);
+    let remaining = vdsat.minus(&vds);
+    if guard(4, &remaining, 0., Greater)? {
+        let denominator = vdsat.plus(&remaining);
+        let source_ratio = remaining.ratio(&denominator)?;
+        let drain_ratio = vdsat.ratio(&denominator)?;
+        Ok([
+            channel_cap
+                .times(&drain_ratio)
+                .times(&source_ratio.offset(1.)),
+            channel_cap
+                .times(&source_ratio)
+                .times(&drain_ratio.offset(1.)),
             bulk_cap,
-        ]
+        ])
+    } else {
+        Ok([channel_cap, zero, bulk_cap])
     }
 }
 
@@ -1463,7 +1521,11 @@ impl<L: MosLevel> Device for Mosfet<L> {
         self.initial.off || self.initial.values.iter().flatten().any(|v| *v != 0.)
     }
     fn state_count(&self) -> usize {
-        slot::COUNT
+        if L::PHYSICAL_RATES {
+            slot::RATE_COUNT
+        } else {
+            slot::COUNT
+        }
     }
     /// `mos1trun.c`/`mos3trun.c`: only the three Meyer gate charges control
     /// the timestep; the bulk junction charges do not.
@@ -1586,6 +1648,50 @@ impl<L: MosLevel> Device for Mosfet<L> {
         device.operating(context)?;
         Ok(Box::new(device))
     }
+    fn physical_charge_histories(
+        &self,
+        visit: &mut dyn FnMut(crate::devices::traits::PhysicalChargeHistory) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        if !L::PHYSICAL_RATES {
+            return Ok(());
+        }
+        let [drain, _, source, bulk] = self.inner;
+        let scale = self.model.common().pol * L::MULTIPLICITY.stamp(self.geometry.m);
+        for (slot, node) in [(slot::QBD, drain), (slot::QBS, source)] {
+            visit(crate::devices::traits::PhysicalChargeHistory {
+                slot,
+                electrical: Some(([bulk, node], scale)),
+            })?;
+        }
+        Ok(())
+    }
+    fn physical_rate_histories(
+        &self,
+        visit: &mut dyn FnMut(crate::devices::traits::PhysicalRateHistory) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        if !L::PHYSICAL_RATES {
+            return Ok(());
+        }
+        let [drain, gate, source, bulk] = self.inner;
+        for (k, node) in [source, drain, bulk].into_iter().enumerate() {
+            if !self.model.gate_rate_present(k) {
+                continue;
+            }
+            visit(crate::devices::traits::PhysicalRateHistory {
+                slot: slot::QG[k],
+                drive_slot: slot::DRIVE[k],
+                drive: [gate, node],
+                polarity: self.model.common().pol,
+            })?;
+        }
+        Ok(())
+    }
+    fn assemble_nonlinear_taylor(
+        &self,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<()> {
+        self.stamp_taylor(context)
+    }
     /// `MOS1load` (`mos1load.c`; `mos3load.c` for level 3), without bypass,
     /// which ngspice disables by default, and without `.sens` perturbation.
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
@@ -1642,6 +1748,10 @@ impl<L: MosLevel> Device for Mosfet<L> {
             conductance: [gcgs, gcgd, gcgb],
             equivalent: [ceqgs, ceqgd, ceqgb],
         } = charge::integrate_gates(&e, op.overlap, states, integration, &self.name, L::LABEL)?;
+
+        if L::PHYSICAL_RATES {
+            charge::store_drives(&e, states, integration)?;
+        }
 
         // What MOS1convTest and the small-signal loads read (C `here`).
         for (slot, value) in [

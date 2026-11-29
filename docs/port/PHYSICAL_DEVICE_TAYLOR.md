@@ -32,7 +32,8 @@ junctions, capacitors, and multi-terminal transistor charge partitions
 must not each be assigned that sum.
 
 Devices declare each local charge/charge-rate history pair together with
-its electrical node incidence and signed scale. The prepared circuit
+an optional electrical node incidence and signed scale. Thermal and internal
+storage pairs have no electrical displacement-current incidence. The prepared circuit
 binds them to distinct absolute slot pairs.
 A Taylor evaluation records the device-local charge jet and its
 sparse state-gradient jets in addition to its global MNA stamps.
@@ -53,17 +54,74 @@ The verified right-limit charge and rate replace the corresponding
 candidate history slots, so the trial's temporary companion
 linearization does not define accepted physical history.
 
-For instantaneous physical terminal observations, the isolated static
-device load contains no integration companion. Reconstruct displacement
-current by applying each declared electrical incidence and scale to the
-solved local charge rate, not to the temporary observation scratch state.
-Only external rows receive these corrections: the static current at an
-external series-resistance terminal already includes the internal
-displacement current through solved KCL. Ground is the negative sum of
-distinct external rows. This works independently of device multiplicity,
-polarity and recovery-coordinate normalization. Behavioural branch-event
-values remain the solved candidate values rather than a scalar
-re-evaluation at an isolated branch boundary.
+## Constitutive-region events and observations
+
+The final converged physical Taylor evaluation records executed branch
+choices for native diode, level-1 JFET and Gummel-Poon BJT kernels using
+the same branch trace as behavioural expressions. Device ordinals and
+stable device-local slots identify the exact comparisons. The comparison
+uses the one-sided jet at its actual bias, with a binary region for each
+strict constitutive decision. Trace only active laws: absent saturation
+currents or depletion capacitances, inactive channel direction, and
+numerical approximation switches do not generate physical guards.
+
+The common event engine uses predicted roots only as probe hints,
+localizes observed changes against disposable solves of the original
+accepted state, and verifies the right limit before publishing history.
+The diode guards cover reverse continuation, breakdown, recombination,
+depletion and high injection; the JFET guards cover channel direction,
+cutoff, linear/saturation, and gate junctions; the BJT guards cover
+junction and depletion continuations, diffusion activation, base-charge
+root and base-spreading resistance clamp. A jump in an unconstrained
+static current need not be a charge impulse. Conversely, a discontinuity
+in a constrained storage coordinate must not be hidden by choosing
+another scalar branch or restarting integration.
+
+Selected nonlinear-device terminal observations are accumulated directly
+from the same solved physical Taylor residual and charge-rate coefficients.
+Left-limit coefficients are converted using their signed time scale.
+Only the device's external electrical rows are collected: internal
+series nodes already satisfy KCL. Ground is the negative sum of distinct
+external rows. The optional snapshot travels with the disposable trial
+and is published only on acceptance; rejected trials cannot modify the
+accepted observation. The accepted charge/rate and normalized device
+state slots likewise come from the selected germ rather than a scalar
+reload at an isolated equality.
+
+For devices without a Taylor observation snapshot, the instantaneous
+observation path retains its existing device-local physical current
+accessors or reconstructs displacement current from the accepted local
+charge-rate histories. Neither path assigns a shared MNA charge sum to
+individual devices.
+
+## Prepared compact-model artifacts
+
+The prepared-device Taylor adapter consumes the accepted producer ABI
+through the same scalar preparation or typed tile lane as ordinary loads.
+It gathers coefficient-major local coordinates from the finalized MNA
+state, supplies zero for ground, and adds circuit ambient Kelvin only to
+the constant coefficient of thermal coordinates. It does not apply
+Newton limiting or compute a second model preparation.
+
+The adapter scatters current, charge and their Jacobian coefficients to
+the original bound rows and columns. Local storage gradients combine
+aliased columns before becoming history constraints. Computed charge
+has one local history pair per descriptor equation, including grounded,
+thermal and internal equations; only electrical pairs contribute to
+terminal displacement-current observations. Exact trial coordinates and
+their exactness marker are retained with the germ, so a fully covered
+canonical trial requires no scalar reload.
+
+Executed producer guard sites and their polynomial surfaces are passed
+directly to the shared branch trace. The analysis retains responsibility
+for reversing left-limit coefficients, event localization and publishing
+accepted history. Unsupported Taylor capabilities and orders return an
+explicit error rather than falling back to scalar or small-signal loads.
+
+The qualification suite covers direct producer coefficient comparisons,
+candidate A/B/A ownership, aliased terminals, thermal offsets, recovery
+storage and diode depletion-region crossings. These tests are distinct
+from the ordinary prepared-device DC/AC verification.
 
 ## Native diode
 
@@ -125,6 +183,37 @@ voltages and averaged power. HFET incremental charge updates likewise
 retain accepted charge and voltage. These models cannot in general be
 converted to memoryless F/Q kernels by integrating the AC capacitance at
 one bias or freezing a previous state.
+
+### Non-exact differential storage and MOS level 1
+
+The derivative-array residual is now `F + dQ/dt + R(x, dx/dt, t)`.
+For a branch one-form `R = C(x,t) dv/dt`, the local differential jet
+supplies the state partial `(dC/dx) dv/dt` and the independent velocity
+partial `C dv/dx`. The array convolves both partial series; the velocity
+term carries the differentiated coefficient's degree divided by the time
+scale. The highest available state degree supplies the final rate
+coefficient without extrapolation.
+
+Each active branch declares its accumulated charge/rate and driving
+voltage/rate pairs independently. At accepted steps the solver inverts
+its actual integration corrector for the accumulated charge, preserving
+the integration constant. A zero-duration event retains that charge and
+requires continuity of the driving voltage; it does not invent a path
+through a discontinuous bias change. Structurally absent capacitances
+impose no rate-history constraint. Canonical slots are bound and validated
+against the declared drive, without overlapping another storage pair.
+
+MOS1 supplies its normal/inverse channel and Meyer capacitance equations
+through common scalar and differential arithmetic, with physical junction
+charge and separate Meyer rates. The ordinary C-compatible companion
+remains unchanged; the physical derivative-array path uses the new law.
+Qualification includes a closed bias loop with analytically nonzero
+accumulated charge, both polarities and trapezoidal/Gear integration, and
+independent higher-order rate and Jacobian witnesses.
+
+Other classic MOS channel models, Statz partition, Parker–Skellern delayed
+gate/power coordinates and HFET incremental storage remain separate family
+qualification obligations. No memoryless substitute is provided.
 
 History-dependent models require their own physical state coordinates or
 rate equations and independent validation of their continuous limits

@@ -1144,35 +1144,67 @@ impl<'a> PreparedRun<'a> {
     pub(crate) fn physical_taylor_storage_bindings(
         &self,
         context: &ModelContext,
-    ) -> SpiceResult<Vec<(usize, String)>> {
+    ) -> SpiceResult<crate::devices::physical_dae::HistoryBindings> {
+        use crate::devices::physical_dae::{HistoryBindings, RateHistoryBinding, TaylorControl};
         let point = self.point(context)?;
         let mut bindings = Vec::new();
+        let mut rates = Vec::new();
+        let mut occupied = Vec::new();
         for index in self.circuit.load_order() {
             let device = point.device(self.circuit, index);
-            device.physical_charge_histories(&mut |history| {
-                let range = self
-                    .circuit
-                    .state_rows(index)
-                    .ok_or_else(|| SpiceError::circuit("missing physical Taylor history range"))?;
-                if history.slot.saturating_add(1) >= range.len() {
+            let range = self
+                .circuit
+                .state_rows(index)
+                .ok_or_else(|| SpiceError::circuit("missing physical Taylor history range"))?;
+            let mut bind = |slot: usize| {
+                if slot.saturating_add(1) >= range.len() {
                     return Err(SpiceError::circuit(
                         "physical Taylor history pair outside device",
                     ));
                 }
-                bindings.push((range.start + history.slot, device.name().to_owned()));
+                let slot = range.start + slot;
+                occupied.push(slot);
+                Ok(slot)
+            };
+            device.physical_charge_histories(&mut |history| {
+                bindings.push((bind(history.slot)?, device.name().to_owned()));
+                Ok(())
+            })?;
+            device.physical_rate_histories(&mut |history| {
+                if !history.polarity.is_finite() || history.polarity == 0. {
+                    return Err(SpiceError::circuit("invalid physical Taylor drive scale"));
+                }
+                let [positive, negative] = history.drive;
+                rates.push(RateHistoryBinding {
+                    name: device.name().to_owned(),
+                    slot: bind(history.slot)?,
+                    drive_slot: bind(history.drive_slot)?,
+                    drive: TaylorControl {
+                        rows: [
+                            self.circuit.unknowns().checked_node_row(positive)?,
+                            self.circuit.unknowns().checked_node_row(negative)?,
+                        ],
+                        polarity: history.polarity,
+                    },
+                });
                 Ok(())
             })?;
         }
-        bindings.sort_unstable_by_key(|binding| binding.0);
-        if bindings
+        occupied.sort_unstable();
+        if occupied
             .windows(2)
-            .any(|pair| pair[0].0.saturating_add(1) >= pair[1].0)
+            .any(|pair| pair[0].saturating_add(1) >= pair[1])
         {
             return Err(SpiceError::circuit(
                 "overlapping physical Taylor history pairs",
             ));
         }
-        Ok(bindings)
+        bindings.sort_unstable_by_key(|binding| binding.0);
+        rates.sort_unstable_by_key(|binding| binding.slot);
+        Ok(HistoryBindings {
+            exact: bindings,
+            rates,
+        })
     }
 
     pub(crate) fn dae_nonlinear_taylor(
@@ -1186,21 +1218,32 @@ impl<'a> PreparedRun<'a> {
         for index in self.circuit.load_order() {
             let device = point.device(self.circuit, index);
             if device.is_nonlinear() {
+                let terminal_taylor = if output.guards.is_some() {
+                    self.circuit
+                        .runtime
+                        .observations
+                        .physical_rows(index)
+                        .map(crate::devices::physical_dae::TerminalTaylor::new)
+                } else {
+                    None
+                };
+                let mut context = crate::devices::physical_dae::TaylorContext {
+                    device: index,
+                    state_rows: self
+                        .circuit
+                        .state_rows(index)
+                        .ok_or_else(|| SpiceError::circuit("missing Taylor state range"))?,
+                    model,
+                    unknowns: &self.circuit.bindings.unknowns,
+                    branch: self.circuit.bindings.branch_rows[index].clone().next(),
+                    controls: self.circuit.controls(index)?,
+                    state,
+                    time,
+                    output,
+                    terminal_taylor,
+                };
                 device
-                    .assemble_nonlinear_taylor(&mut crate::devices::physical_dae::TaylorContext {
-                        device: index,
-                        state_rows: self
-                            .circuit
-                            .state_rows(index)
-                            .ok_or_else(|| SpiceError::circuit("missing Taylor state range"))?,
-                        model,
-                        unknowns: &self.circuit.bindings.unknowns,
-                        branch: self.circuit.bindings.branch_rows[index].clone().next(),
-                        controls: self.circuit.controls(index)?,
-                        state,
-                        time,
-                        output,
-                    })
+                    .assemble_nonlinear_taylor(&mut context)
                     .map_err(|error| match error {
                         SpiceError::Circuit { message } => SpiceError::circuit(format!(
                             "{}: physical Taylor evaluation at t = {:e}: {message}",
@@ -1209,6 +1252,13 @@ impl<'a> PreparedRun<'a> {
                         )),
                         other => other,
                     })?;
+                if let Some(terminal_taylor) = context.terminal_taylor.take() {
+                    let scale = time.coefficients().get(1).copied().ok_or_else(|| {
+                        SpiceError::circuit("missing physical observation time scale")
+                    })?;
+                    let currents = terminal_taylor.finish(scale)?;
+                    context.output.terminal_currents.insert(index, currents);
+                }
             }
         }
         Ok(())
@@ -1221,8 +1271,10 @@ impl<'a> PreparedRun<'a> {
         &self,
         request: &LoadRequest<'_>,
         canonical: &[(usize, Real)],
+        currents: crate::devices::physical_dae::PhysicalCurrents,
     ) -> SpiceResult<TrialState> {
         let mut trial = request.history.trial();
+        trial.set_physical_currents(currents);
         let mut covered = vec![false; trial.values().len()];
         for &(slot, value) in canonical {
             let flag = covered
@@ -5599,6 +5651,7 @@ impl Circuit {
             plan.devices,
             plan.instances.first().map(|i| &i.location),
         )?;
+        let mut preparation = crate::devices::factory::Preparation::default();
         let mut expansions = plan.expansions.into_iter().peekable();
         for (ordinal, instance) in plan.instances.iter().enumerate() {
             let expansion = expansions.next_if(|prepared| prepared.ordinal == ordinal);
@@ -5664,7 +5717,11 @@ impl Circuit {
                         resistor.bind(instance, nodes)?
                     } else {
                         crate::devices::factory::instantiate_with_models(
-                            instance, nodes, models, context,
+                            instance,
+                            nodes,
+                            models,
+                            context,
+                            &mut preparation,
                         )?
                     };
                     Self::stage_single(instance, nodes, device, first_node, &mut staged)?;

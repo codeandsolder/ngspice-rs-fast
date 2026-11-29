@@ -2115,8 +2115,9 @@ fn transistor_parameters(device: &DeviceInstance, parts: &mut Card<'_>) -> Spice
             "area", "m", "l", "w", "td", "ts", "dtemp", "temp", "icvds", "icvgs",
         ],
         _ => &[
-            "m", "l", "w", "ad", "as", "pd", "ps", "nrd", "nrs", "icvds", "icvgs", "icvbs", "temp",
-            "dtemp", "nqsmod", "acnqsmod", "geo", "delvto", "mulu0",
+            "m", "l", "w", "ad", "as", "pd", "ps", "nrd", "nrs", "nrg", "nrb", "n", "np", "ns",
+            "icvds", "icvgs", "icvbs", "temp", "dtemp", "nqsmod", "acnqsmod", "geo", "delvto",
+            "mulu0",
             // The BSIM4 instance keywords the M grammar accepts (bsim4/b4.c).
             "delvt0", "geomod", "min", "nf", "ngcon", "rbdb", "rbsb", "rbpb", "rbps", "rbpd",
             "rbodymod", "rgatemod", "rgeomod", "sa", "sb", "sc", "sd", "sca", "scb", "scc",

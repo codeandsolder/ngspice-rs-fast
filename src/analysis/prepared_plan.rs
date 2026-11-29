@@ -1,5 +1,7 @@
 //! Bind source analysis intent to a prepared circuit without depending on the
-//! source translator. Physical occurrence names are supplied by the caller;
+//! source translator.
+//!
+//! Physical occurrence names are supplied by the caller;
 //! the solver must not infer them from the original source spelling.
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -102,7 +104,7 @@ impl NativeTarget {
         }
     }
 
-    fn structural(&self) -> bool {
+    const fn structural(&self) -> bool {
         matches!(self, Self::Parameter(_) | Self::Model { .. })
     }
 
@@ -225,6 +227,98 @@ fn selection(entry: &PlanEntry) -> SpiceResult<(AnalysisKind, bool)> {
     }
 }
 
+fn validate_initialization(source: &Netlist, plan: &SourcePlan) -> SpiceResult<()> {
+    for entry in &plan.entries {
+        let requires_initialization = entry.disposition == Disposition::Initialization
+            || matches!(&entry.directive, Directive::Options { settings } if settings.iter().any(|setting| setting.disposition == Disposition::Initialization));
+        if requires_initialization && source.prepared_initialization.is_none() {
+            return Err(at(
+                entry,
+                "source initialization requires the prepared initialization sidecar",
+            ));
+        }
+        if entry.is_analysis() {
+            let (kind, uic) = selection(entry)?;
+            if let Some(policy) = &source.prepared_initialization {
+                policy.validate_selection(kind, uic)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn bind_continuation_targets(
+    entry: &PlanEntry,
+    resolve: &mut impl FnMut(&PlanEntry, &SweepTarget) -> SpiceResult<NativeTarget>,
+    seen: &mut BTreeSet<NativeTarget>,
+    parameters: &mut BTreeSet<String>,
+) -> SpiceResult<Vec<NativeTarget>> {
+    Ok(match &entry.directive {
+        Directive::DcSweep { axes } => {
+            let mut targets = Vec::with_capacity(axes.len());
+            for axis in axes {
+                if axis.execution != SweepExecution::Continuation {
+                    return Err(at(entry, "DC axis is not a continuation"));
+                }
+                let target = map_target(entry, &axis.target, resolve)?;
+                if !seen.insert(target.clone()) {
+                    return Err(at(entry, "duplicate independent or continuation target"));
+                }
+                if let NativeTarget::Parameter(name) = &target {
+                    parameters.insert(name.clone());
+                }
+                targets.push(target);
+            }
+            targets
+        }
+        Directive::Analysis {
+            analysis: SourceKind::DcSweep,
+            ..
+        } if entry.disposition != Disposition::NativeRequest => {
+            return Err(at(
+                entry,
+                "source DC operands require typed occurrence binding",
+            ));
+        }
+        _ => Vec::new(),
+    })
+}
+
+#[derive(Clone)]
+struct Repetition<'a> {
+    values: Vec<Real>,
+    temperature: Option<Real>,
+    edits: Vec<CandidateEdit<'a>>,
+}
+
+impl<'a> Repetition<'a> {
+    fn apply(
+        &mut self,
+        circuit: &CandidateDeckPlan,
+        target: &'a NativeTarget,
+        value: Real,
+        entry: &PlanEntry,
+    ) -> SpiceResult<()> {
+        match target {
+            NativeTarget::Parameter(name) => {
+                let index = circuit
+                    .inputs()
+                    .iter()
+                    .position(|input| &input.name == name)
+                    .ok_or_else(|| at(entry, "unbound root parameter"))?;
+                self.values[index] = value;
+            }
+            NativeTarget::Temperature => self.temperature = Some(value),
+            _ => {
+                if let Some(edit) = target.edit(value) {
+                    self.edits.push(edit);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Job<'a> {
     entry_index: usize,
     entry: &'a PlanEntry,
@@ -283,22 +377,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 "prepared analysis requires an executable nonsampled deck",
             ));
         }
-        for entry in &plan.entries {
-            let requires_initialization = entry.disposition == Disposition::Initialization
-                || matches!(&entry.directive, Directive::Options { settings } if settings.iter().any(|setting| setting.disposition == Disposition::Initialization));
-            if requires_initialization && source.prepared_initialization.is_none() {
-                return Err(at(
-                    entry,
-                    "source initialization requires the prepared initialization sidecar",
-                ));
-            }
-            if entry.is_analysis() {
-                let (kind, uic) = selection(entry)?;
-                if let Some(policy) = &source.prepared_initialization {
-                    policy.validate_selection(kind, uic)?;
-                }
-            }
-        }
+        validate_initialization(&source, plan)?;
         let nominal = ParamScope::for_netlist(&source)?;
         let mut budget = EvalBudget::for_netlist(&source)?;
         let mut jobs = Vec::new();
@@ -360,35 +439,8 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 }
                 targets.push(target);
             }
-            let dc_targets = match &entry.directive {
-                Directive::DcSweep { axes } => {
-                    let mut targets = Vec::with_capacity(axes.len());
-                    for axis in axes {
-                        if axis.execution != SweepExecution::Continuation {
-                            return Err(at(entry, "DC axis is not a continuation"));
-                        }
-                        let target = map_target(entry, &axis.target, &mut resolve)?;
-                        if !seen.insert(target.clone()) {
-                            return Err(at(entry, "duplicate independent or continuation target"));
-                        }
-                        if let NativeTarget::Parameter(name) = &target {
-                            parameters.insert(name.clone());
-                        }
-                        targets.push(target);
-                    }
-                    targets
-                }
-                Directive::Analysis {
-                    analysis: SourceKind::DcSweep,
-                    ..
-                } if entry.disposition != Disposition::NativeRequest => {
-                    return Err(at(
-                        entry,
-                        "source DC operands require typed occurrence binding",
-                    ));
-                }
-                _ => Vec::new(),
-            };
+            let dc_targets =
+                bind_continuation_targets(entry, &mut resolve, &mut seen, &mut parameters)?;
             jobs.push(Job {
                 entry_index: index,
                 entry,
@@ -435,66 +487,34 @@ impl<'a> PreparedAnalysisPlan<'a> {
                     .candidate(ordinal)
                     .and_then(Iterator::collect::<anyhow::Result<Vec<_>>>)
                     .map_err(|error| at(job.entry, error.to_string()))?;
-                let mut values = defaults.clone();
-                let mut temperature = None;
-                let mut edits = Vec::new();
+                let mut candidate = Repetition {
+                    values: defaults.clone(),
+                    temperature: None,
+                    edits: Vec::new(),
+                };
                 for (target, coordinate) in job.targets.iter().zip(&coordinates) {
-                    match target {
-                        NativeTarget::Parameter(name) => {
-                            let index = self
-                                .circuit
-                                .inputs()
-                                .iter()
-                                .position(|input| &input.name == name)
-                                .ok_or_else(|| at(coordinate.entry, "unbound root parameter"))?;
-                            values[index] = coordinate.value;
-                        }
-                        NativeTarget::Temperature => temperature = Some(coordinate.value),
-                        _ => {
-                            if let Some(edit) = target.edit(coordinate.value) {
-                                edits.push(edit);
-                            }
-                        }
-                    }
+                    candidate.apply(&self.circuit, target, coordinate.value, coordinate.entry)?;
                 }
                 let (plots, continuation_axes) =
                     if matches!(&job.entry.directive, Directive::DcSweep { .. }) {
-                        let nominal = session.resolve_config(&values, temperature, &mut budget)?;
+                        let nominal = session.resolve_config(
+                            &candidate.values,
+                            candidate.temperature,
+                            &mut budget,
+                        )?;
                         let axes = bind_dc_axes(job, &nominal, work, &mut budget)?;
                         let request = dc_plan(job.entry, &nominal, axes.clone())?;
                         total_points = charge_points(total_points, &request, job.entry)?;
                         if job.dc_targets.iter().any(NativeTarget::structural) {
                             let plot = super::sweep::structural::run(&request, |point| {
-                                let mut candidate_values = values.clone();
-                                let mut candidate_temperature = temperature;
-                                let mut candidate_edits = edits.clone();
+                                let mut next = candidate.clone();
                                 for (target, value) in job.dc_targets.iter().zip(point) {
-                                    match target {
-                                        NativeTarget::Parameter(name) => {
-                                            let index = self
-                                                .circuit
-                                                .inputs()
-                                                .iter()
-                                                .position(|input| &input.name == name)
-                                                .ok_or_else(|| {
-                                                    at(job.entry, "unbound continuation parameter")
-                                                })?;
-                                            candidate_values[index] = value;
-                                        }
-                                        NativeTarget::Temperature => {
-                                            candidate_temperature = Some(value)
-                                        }
-                                        _ => {
-                                            if let Some(edit) = target.edit(value) {
-                                                candidate_edits.push(edit);
-                                            }
-                                        }
-                                    }
+                                    next.apply(&self.circuit, target, value, job.entry)?;
                                 }
                                 let (circuit, config) = session.prepare(
-                                    &candidate_values,
-                                    candidate_temperature,
-                                    &candidate_edits,
+                                    &next.values,
+                                    next.temperature,
+                                    &next.edits,
                                     &mut budget,
                                 )?;
                                 let plan = dc_plan(job.entry, &config, axes.clone())?;
@@ -502,13 +522,21 @@ impl<'a> PreparedAnalysisPlan<'a> {
                             })?;
                             (vec![plot], axes)
                         } else {
-                            let (mut circuit, config) =
-                                session.prepare(&values, temperature, &edits, &mut budget)?;
+                            let (mut circuit, config) = session.prepare(
+                                &candidate.values,
+                                candidate.temperature,
+                                &candidate.edits,
+                                &mut budget,
+                            )?;
                             (request.run_plots(&mut circuit, &config.context())?, axes)
                         }
                     } else {
-                        let (mut circuit, config) =
-                            session.prepare(&values, temperature, &edits, &mut budget)?;
+                        let (mut circuit, config) = session.prepare(
+                            &candidate.values,
+                            candidate.temperature,
+                            &candidate.edits,
+                            &mut budget,
+                        )?;
                         let request = bind_request(job, &config, &mut budget)?;
                         total_points = charge_points(total_points, &request, job.entry)?;
                         (
@@ -582,6 +610,64 @@ fn dc_plan(
     config.plan(input)
 }
 
+fn scheduled_input(
+    entry: &PlanEntry,
+    intent: &model_analysis_plan::timing::ScheduleIntent,
+    scalar: &mut impl FnMut(&str) -> SpiceResult<Real>,
+) -> SpiceResult<AnalysisInput> {
+    let bound = intent
+        .bind(|raw| Ok(scalar(raw)?))
+        .map_err(|error| at(entry, error.to_string()))?;
+    // This is native integration with an explicit physical ceiling.
+    // No arbitrary hard cap may replace the source automatic algorithm.
+    if !matches!(bound.step_control, StepControl::RunLevel { level: 3, .. }) {
+        return Err(at(
+            entry,
+            "source-specific RUNLVL or legacy minimum timestep not qualified",
+        ));
+    }
+    let IntegrationCeiling::Explicit(ceiling) = bound.ceiling else {
+        return Err(at(
+            entry,
+            "automatic source integration ceiling not qualified",
+        ));
+    };
+    let output = bound
+        .output
+        .iter()
+        .map(|segment| TimingSegment {
+            until: segment.until,
+            step: segment.step,
+        })
+        .collect();
+    let ceiling = ceiling
+        .iter()
+        .map(|segment| TimingSegment {
+            until: segment.until,
+            step: segment.step,
+        })
+        .collect();
+    let sampling = match bound.saved_output {
+        SavedOutput::AcceptedSteps => OutputSampling::Accepted,
+        SavedOutput::LinearInterpolation => OutputSampling::Interpolate,
+    };
+    let hint = bound
+        .output
+        .first()
+        .ok_or_else(|| at(entry, "missing timing segment"))?
+        .step;
+    let mut input = AnalysisInput::new(AnalysisKind::Transient);
+    input.uic = bound.uic;
+    input.transient_schedule = Some(TransientSchedule::new(
+        bound.start,
+        output,
+        ceiling,
+        hint,
+        sampling,
+    )?);
+    Ok(input)
+}
+
 fn bind_request(
     job: &Job<'_>,
     config: &RunConfig,
@@ -591,59 +677,7 @@ fn bind_request(
     let location = location(entry);
     let mut scalar = |raw: &str| config.prepared_scalar(raw, &location, budget);
     let mut input = match &entry.directive {
-        Directive::ScheduledTransient { intent } => {
-            let bound = intent
-                .bind(|raw| Ok(scalar(raw)?))
-                .map_err(|error| at(entry, error.to_string()))?;
-            // This is native integration with an explicit physical ceiling.
-            // No arbitrary hard cap may replace the source automatic algorithm.
-            if !matches!(bound.step_control, StepControl::RunLevel { level: 3, .. }) {
-                return Err(at(
-                    entry,
-                    "source-specific RUNLVL or legacy minimum timestep not qualified",
-                ));
-            }
-            let IntegrationCeiling::Explicit(ceiling) = bound.ceiling else {
-                return Err(at(
-                    entry,
-                    "automatic source integration ceiling not qualified",
-                ));
-            };
-            let output = bound
-                .output
-                .iter()
-                .map(|segment| TimingSegment {
-                    until: segment.until,
-                    step: segment.step,
-                })
-                .collect();
-            let ceiling = ceiling
-                .iter()
-                .map(|segment| TimingSegment {
-                    until: segment.until,
-                    step: segment.step,
-                })
-                .collect();
-            let sampling = match bound.saved_output {
-                SavedOutput::AcceptedSteps => OutputSampling::Accepted,
-                SavedOutput::LinearInterpolation => OutputSampling::Interpolate,
-            };
-            let hint = bound
-                .output
-                .first()
-                .ok_or_else(|| at(entry, "missing timing segment"))?
-                .step;
-            let mut input = AnalysisInput::new(AnalysisKind::Transient);
-            input.uic = bound.uic;
-            input.transient_schedule = Some(TransientSchedule::new(
-                bound.start,
-                output,
-                ceiling,
-                hint,
-                sampling,
-            )?);
-            input
-        }
+        Directive::ScheduledTransient { intent } => scheduled_input(entry, intent, &mut scalar)?,
         Directive::Transient { intent } => {
             let bound = intent
                 .bind(|raw| Ok(scalar(raw)?))
@@ -681,7 +715,7 @@ fn bind_request(
                     if entry.disposition == Disposition::NativeRequest
                         && matches!(arguments.len(), 4 | 8) =>
                 {
-                    for axis in arguments.chunks_exact_mut(4) {
+                    for axis in arguments.as_chunks_mut::<4>().0 {
                         for argument in &mut axis[1..] {
                             *argument = scalar(argument)?.to_string();
                         }

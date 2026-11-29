@@ -321,7 +321,7 @@ impl TransientPlan {
         self
     }
 
-    pub(super) fn with_max_steps(mut self, steps: usize) -> Self {
+    pub(super) const fn with_max_steps(mut self, steps: usize) -> Self {
         self.max_steps = steps;
         self
     }
@@ -1468,17 +1468,7 @@ fn event_devices(circuit: &Circuit) -> SpiceResult<Vec<EventDevice<'_>>> {
         .collect()
 }
 
-fn run_transient_inner(
-    circuit: &mut Circuit,
-    request: &AnalysisPlan,
-    context: &AnalysisContext,
-    settings: TransientPlan,
-    purpose: TransientRun<'_>,
-    sink: &mut dyn PointSink,
-    mixed: Option<&mut super::digital::MixedSignal>,
-) -> SpiceResult<TransientEnd> {
-    let bias = request.dc_settings().clone();
-    let uic = request.uic() && !matches!(purpose, TransientRun::Shooting { .. });
+fn validate_uic_delay_lines(circuit: &Circuit, uic: bool) -> SpiceResult<()> {
     if uic && let Some(line) = circuit.devices().iter().find(|d| d.delay_line().is_some()) {
         // traload.c/ltraload.c start the delayed waves from the instance
         // `ic=`/`v1 i1 v2 i2` under MODEUIC, but the port's impulse check
@@ -1497,6 +1487,21 @@ fn run_transient_inner(
             reference,
         ));
     }
+    Ok(())
+}
+
+fn run_transient_inner(
+    circuit: &mut Circuit,
+    request: &AnalysisPlan,
+    context: &AnalysisContext,
+    settings: TransientPlan,
+    purpose: TransientRun<'_>,
+    sink: &mut dyn PointSink,
+    mixed: Option<&mut super::digital::MixedSignal>,
+) -> SpiceResult<TransientEnd> {
+    let bias = request.dc_settings().clone();
+    let uic = request.uic() && !matches!(purpose, TransientRun::Shooting { .. });
+    validate_uic_delay_lines(circuit, uic)?;
     // Resolve row-indexed hints only after topology changes have been finalized.
     circuit.finalize()?;
     let hints = initial::resolve(circuit, request)?;
@@ -1698,25 +1703,11 @@ impl Driver<'_> {
             )?,
             TransientRun::Ordinary | TransientRun::Seed => self.initialize()?,
         };
-        let initial_state = match purpose {
-            TransientRun::Shooting { .. } => self.history.accepted(1).map(<[Real]>::to_vec),
-            _ => None,
-        };
+        let initial_state = self.orbit_initial_state(purpose);
         let mut charge_scales = initial_state
             .as_ref()
             .map(|values| vec![0.0_f64; values.len()]);
-        let mut sample = match purpose {
-            TransientRun::Shooting { points, .. } => {
-                Some(OutputGrid::Orbit(SampleGrid::new(points, stop)))
-            }
-            _ => self
-                .settings
-                .schedule
-                .as_ref()
-                .filter(|schedule| schedule.sampling() == OutputSampling::Land)
-                .map(|schedule| schedule.grid().map(OutputGrid::Scheduled))
-                .transpose()?,
-        };
+        let mut sample = self.output_grid(purpose, stop)?;
         let capture_boundary = matches!(
             purpose,
             TransientRun::Shooting {
@@ -1785,6 +1776,32 @@ impl Driver<'_> {
             charge_scales,
             boundary: accepted.periodic_boundary,
             stats: self.stats,
+        })
+    }
+
+    fn orbit_initial_state(&self, purpose: TransientRun<'_>) -> Option<Vec<Real>> {
+        match purpose {
+            TransientRun::Shooting { .. } => self.history.accepted(1).map(<[Real]>::to_vec),
+            _ => None,
+        }
+    }
+
+    fn output_grid(
+        &self,
+        purpose: TransientRun<'_>,
+        stop: Real,
+    ) -> SpiceResult<Option<OutputGrid>> {
+        Ok(match purpose {
+            TransientRun::Shooting { points, .. } => {
+                Some(OutputGrid::Orbit(SampleGrid::new(points, stop)))
+            }
+            _ => self
+                .settings
+                .schedule
+                .as_ref()
+                .filter(|schedule| schedule.sampling() == OutputSampling::Land)
+                .map(|schedule| schedule.grid().map(OutputGrid::Scheduled))
+                .transpose()?,
         })
     }
 
@@ -2782,6 +2799,7 @@ impl Driver<'_> {
                 ..*request
             },
             &consistent.canonical,
+            consistent.terminal_currents,
         )?;
         Ok(TrialPoint {
             x,

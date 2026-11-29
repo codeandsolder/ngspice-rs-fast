@@ -21,6 +21,7 @@
 //! by `sens` and the shared MOS record lifecycle: process-derived values and
 //! the given flags left by restoration follow `mos1set.c`/`mos1temp.c`.
 
+mod channel;
 mod disto;
 mod sens;
 
@@ -259,55 +260,75 @@ impl MosLevel for Level1 {
         vdsm: Real,
         vbx: Real,
     ) -> DrainCurrent {
-        let lambda = op.params.lambda;
-        let sarg = if vbx <= 0. {
-            (op.phi - vbx).sqrt()
-        } else {
-            let root = op.phi.sqrt();
-            let sarg = root - vbx / (root + root);
-            // MAX(0, sarg)
-            if 0. > sarg { 0. } else { sarg }
+        let channel = match channel::evaluate(
+            op,
+            self.common.pol,
+            &vgx,
+            &vdsm,
+            &vbx,
+            |_, v, boundary, direction| Ok(v.partial_cmp(&boundary) == Some(direction)),
+        ) {
+            Ok(value) => value,
+            Err(never) => match never {},
         };
-        let von = op.gamma.mul_add(sarg, op.vbi * self.common.pol);
-        let vgst = vgx - von;
-        let vdsat = if vgst > 0. { vgst } else { 0. };
-        let arg = if sarg <= 0. {
+        let lambda = op.params.lambda;
+        let arg = if matches!(channel.region, channel::Region::Off) || channel.sarg <= 0. {
             0.
         } else {
-            op.gamma / (sarg + sarg)
+            op.gamma / (channel.sarg + channel.sarg)
         };
-        let (cdrain, gm, gds, gmbs) = if vgst <= 0. {
-            (0., 0., 0., 0.)
-        } else {
-            let betap = op.beta * lambda.mul_add(vdsm, 1.);
-            if vgst <= vdsm {
-                let gm = betap * vgst;
-                (
-                    betap * vgst * vgst * 0.5,
-                    gm,
-                    lambda * op.beta * vgst * vgst * 0.5,
-                    gm * arg,
-                )
-            } else {
-                let gm = betap * vdsm;
-                let shape = (-0.5_f64).mul_add(vdsm, vgst);
-                let intrinsic = vdsm * shape;
-                (
-                    betap * intrinsic,
-                    gm,
-                    betap.mul_add(vgst - vdsm, lambda * op.beta * intrinsic),
-                    gm * arg,
-                )
-            }
+        let (gm, gds) = match channel.region {
+            channel::Region::Off => (0., 0.),
+            channel::Region::Saturated => (
+                channel.betap * channel.vgst,
+                lambda * op.beta * channel.vgst * channel.vgst * 0.5,
+            ),
+            channel::Region::Linear => (
+                channel.betap * vdsm,
+                channel
+                    .betap
+                    .mul_add(channel.vgst - vdsm, lambda * op.beta * channel.intrinsic),
+            ),
         };
         DrainCurrent {
-            cdrain,
+            cdrain: channel.current,
             gm,
             gds,
-            gmbs,
-            von,
-            vdsat,
+            gmbs: gm * arg,
+            von: channel.von,
+            vdsat: channel.vdsat,
         }
+    }
+
+    const PHYSICAL_RATES: bool = true;
+
+    fn gate_rate_present(&self, branch: usize) -> bool {
+        self.tox.is_some_and(|tox| tox > 0.) || self.common.overlap[branch] > 0.
+    }
+
+    fn channel_germ(
+        &self,
+        op: &Operating<Params>,
+        vgx: &crate::devices::mos::taylor::Law,
+        vdsm: &crate::devices::mos::taylor::Law,
+        vbx: &crate::devices::mos::taylor::Law,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<crate::devices::mos::taylor::ChannelGerm> {
+        let result = channel::evaluate(
+            op,
+            self.common.pol,
+            vgx,
+            vdsm,
+            vbx,
+            |slot, v, boundary, direction| {
+                context.guard_compare(10 + slot, &v.value, boundary, direction)
+            },
+        )?;
+        Ok(crate::devices::mos::taylor::ChannelGerm {
+            current: result.current,
+            von: result.von,
+            vdsat: result.vdsat,
+        })
     }
 
     /// `mos1noi.c`: `beta = tKP m W / (L - 2 LD)` (the load's `Beta`), the

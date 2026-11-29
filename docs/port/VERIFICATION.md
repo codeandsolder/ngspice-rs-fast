@@ -2237,3 +2237,22 @@ schema and byte-format tests retain their historical captures. The live
 HFET2, MOS3 and MOS9 comparisons exercise the registered C-only variants
 with unchanged numerical bounds. Process isolation, scratch cleanup and
 oracle resource limits are unchanged.
+
+## Version-sensitive live batch reference qualification (#318)
+
+The distortion, noise, S-parameter and JFET2 batch comparisons require the
+qualified development build of ngspice at source revision
+`059066b532f7073fccf4173ef269309eafdc7f0c` (banner `ngspice-47+`), with RF
+support for the S-parameter suite. The distribution release `ngspice-47`
+is not an interchangeable oracle: its BJT AC substrate conductance, noise
+and RF output schema, one-port support and JFET2 instance sweep behavior
+can differ. Select the qualified build by absolute `NGSPICE_BIN`.
+
+`Ngspice::pinned_for(BATCH_REFERENCE)` probes the explicit executable and
+rejects a mismatched version banner before launching a comparison deck.
+The error names the actual and required banners, required source revision,
+and selected path. There is no PATH fallback, and no comparator tolerance or
+fixture change. The upstream banner does not uniquely identify a source SHA
+or build configuration: the caller remains responsible for provenance of the
+selected reference executable. A version mismatch is an oracle setup error,
+not evidence of a solver regression.

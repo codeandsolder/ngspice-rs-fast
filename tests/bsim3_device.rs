@@ -162,12 +162,11 @@ fn unported_analyses_refuse_instead_of_loading_zero() {
         "{analysis}: {error}"
     );
     assert!(error.to_string().contains(reference), "{analysis}: {error}");
-    // A `capMod` other than 3 is a different equation set: AC and transient
-    // refuse instead of substituting the charge-thickness model.
+    // An invalid charge selector still admits DC but must refuse storage analyses.
     for analysis in [".ac dec 1 1k 10k", ".tran 1u 2u"] {
         let netlist = deck(&format!(
             "vd d 0 1 ac 1\nvg g 0 2.5\nvs s 0 0\nm1 d g s 0 nn l=1u w=10u\n\
-             .model nn nmos level=8 capmod=1\n{analysis}"
+             .model nn nmos level=8 capmod=4\n{analysis}"
         ));
         let config = RunConfig::from_netlist(&netlist).unwrap();
         let request = config.plan_for(&netlist.analyses[0]).unwrap();
@@ -175,7 +174,7 @@ fn unported_analyses_refuse_instead_of_loading_zero() {
         let error = request.run(&mut circuit, &config.context()).unwrap_err();
         assert!(error.is_not_yet_ported(), "{analysis}: {error}");
         assert!(
-            error.to_string().contains("capMod=1"),
+            error.to_string().contains("capMod=4"),
             "{analysis}: {error}"
         );
     }
@@ -308,4 +307,85 @@ fn pole_zero_and_ac_agree_on_the_dominant_pole() {
         (low.re - expected_gain).abs() <= 1e-6 * expected_gain.abs(),
         "|v(d)| {low:?} vs {expected_gain:e}"
     );
+}
+
+#[test]
+fn linear_series_resistance_does_not_pollute_nonlinear_rhs() {
+    use ngspice_rs::devices::{AnalysisMode, LoadRequest};
+    use ngspice_rs::maths::{SparseMatrix, Vector};
+    for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+        for vds in [-0.5_f64, 0.8] {
+            let load = |rsh: f64, squares: [f64; 2]| {
+                let c = circuit(&format!(
+                    "m1 d g s b nn l=1u w=10u nrd={} nrs={}\n.model nn {family} level=8 rsh={rsh}",
+                    squares[0], squares[1]
+                ));
+                let device = c.device("m1").unwrap();
+                let [d, g, s, b] = [0, 1, 2, 3].map(|i| device.terminals()[i]);
+                let mut coordinates = [d, g, s, b];
+                let mut next = 4;
+                for (index, present) in [(0, squares[0] > 0.), (2, squares[1] > 0.)] {
+                    if present && rsh > 0. {
+                        coordinates[index] = device.terminals()[next];
+                        next += 1;
+                    }
+                }
+                let mut solution = Vector::zeros(c.unknown_count());
+                // External drops are deliberately large, with tiny RSH. The
+                // nonlinear RHS must not depend on these linear branch drops.
+                for (node, value) in [d, s].into_iter().zip([10., -7.]) {
+                    solution
+                        .set(c.unknowns().node_row(node).unwrap(), polarity * value)
+                        .unwrap();
+                }
+                for (node, value) in coordinates
+                    .into_iter()
+                    .zip([vds, 2.5, 0., vds.min(0.) - 0.3])
+                {
+                    solution
+                        .set(c.unknowns().node_row(node).unwrap(), polarity * value)
+                        .unwrap();
+                }
+                let history = c.state_history().unwrap();
+                let mut trial = history.trial();
+                let mut matrix = SparseMatrix::new(c.unknown_count(), c.unknown_count());
+                let mut rhs = Vector::zeros(c.unknown_count());
+                c.load(
+                    &LoadRequest {
+                        mode: AnalysisMode::OperatingPoint,
+                        solution: &solution,
+                        model_context: &ModelContext::default(),
+                        integration: None,
+                        history: &history,
+                        forcing: None,
+                    },
+                    &mut matrix,
+                    &mut rhs,
+                    &mut trial,
+                )
+                .unwrap();
+                for (index, node) in [(0, d), (2, s)] {
+                    if coordinates[index] != node {
+                        assert_eq!(
+                            rhs.as_slice()[c.unknowns().node_row(node).unwrap()]
+                                .abs()
+                                .to_bits(),
+                            0_f64.to_bits()
+                        );
+                    }
+                }
+                coordinates.map(|node| rhs.as_slice()[c.unknowns().node_row(node).unwrap()])
+            };
+            let expected = load(0., [0., 0.]);
+            for squares in [[1., 0.], [0., 1.], [1., 2.]] {
+                let actual = load(1e-12, squares);
+                for (a, b) in actual.into_iter().zip(expected) {
+                    assert!(
+                        (a - b).abs() <= 1e-16 + 1e-12 * b.abs(),
+                        "{family} {vds} {squares:?}: {actual:?} vs {expected:?}"
+                    );
+                }
+            }
+        }
+    }
 }

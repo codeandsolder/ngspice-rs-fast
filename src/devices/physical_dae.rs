@@ -1,12 +1,34 @@
-//! Exact, unintegrated real residuals for a memoryless physical DAE.
+//! Exact, unintegrated real residuals and Taylor germs for physical DAEs.
 //!
 //! The same prepared devices and original MNA coordinates are used for both
-//! F(x,t) and Q(x,t), so the equation is F + dQ/dt = 0. No integration
+//! F(x,t), Q(x,t), and explicit non-exact rate laws R(x,dx/dt,t), so
+//! the equation is F + dQ/dt + R = 0. No integration
 //! coefficient, time discretization, or device limiting is introduced. A
 //! retained continuation conductance, if present, acts only on original
 //! electrical KCL rows in both residual and Taylor evaluations.
 
 mod guards;
+mod rates;
+
+/// Topology-bound path-dependent history, independent of the Taylor germ.
+#[derive(Clone, Debug)]
+pub(crate) struct RateHistoryBinding {
+    pub(crate) name: String,
+    pub(crate) slot: usize,
+    pub(crate) drive_slot: usize,
+    pub(crate) drive: TaylorControl,
+}
+
+pub(crate) struct RateSample {
+    pub(crate) drive: TaylorControl,
+    pub(crate) rate: Real,
+}
+
+pub(crate) struct HistoryBindings {
+    pub(crate) exact: Vec<(usize, String)>,
+    pub(crate) rates: Vec<RateHistoryBinding>,
+}
+pub use rates::RateTaylor;
 
 use crate::devices::{
     AnalysisMode, Forcing, Limit, LoadRequest, ModelContext, PreparedRun, StateHistory,
@@ -48,6 +70,49 @@ pub(crate) struct BranchTrace {
     coefficients: usize,
 }
 
+/// Terminal currents selected for observation, indexed by device ordinal
+/// and the bound terminal layout (including its inferred ground slot).
+/// They come from the solved Taylor germ, never a new scalar load.
+pub(crate) type PhysicalCurrents = BTreeMap<usize, Vec<Real>>;
+
+pub(crate) struct TerminalTaylor<'a> {
+    rows: &'a [usize],
+    residual: Vec<Real>,
+    charge: Vec<Real>,
+}
+
+impl<'a> TerminalTaylor<'a> {
+    pub(crate) fn new(rows: &'a [usize]) -> Self {
+        Self {
+            rows,
+            residual: vec![0.; rows.len()],
+            charge: vec![0.; rows.len()],
+        }
+    }
+
+    fn add(&mut self, row: Option<usize>, value: Real, charge: bool) {
+        if let Some(slot) = row.and_then(|row| self.rows.iter().position(|&r| r == row)) {
+            let values = if charge {
+                &mut self.charge
+            } else {
+                &mut self.residual
+            };
+            values[slot] += value;
+        }
+    }
+
+    pub(crate) fn finish(mut self, scale: Real) -> SpiceResult<Vec<Real>> {
+        for (residual, charge) in self.residual.iter_mut().zip(self.charge) {
+            *residual += charge / scale;
+        }
+        self.residual.push(-self.residual.iter().sum::<Real>());
+        if self.residual.iter().any(|value| !value.is_finite()) {
+            return Err(SpiceError::circuit("nonfinite physical terminal current"));
+        }
+        Ok(self.residual)
+    }
+}
+
 /// Exact physical residuals and their Jacobians with respect to the state.
 pub struct PhysicalDaePoint {
     /// Static physical residual, including independent time forcing.
@@ -73,6 +138,7 @@ pub struct PhysicalDae<'run, 'circuit> {
     rhs: Vector,
     point: PhysicalDaePoint,
     storage_bindings: Vec<(usize, String)>,
+    rate_bindings: Vec<RateHistoryBinding>,
 }
 
 impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
@@ -92,6 +158,7 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         linear.bind_transient_timing(&timing)?;
         let regularization = circuit.continuation_diagonal();
         circuit.stamp_nodal_regularization(&mut linear.a, regularization)?;
+        let bindings = run.physical_taylor_storage_bindings(&model)?;
         Ok(Self {
             run,
             model,
@@ -101,7 +168,8 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             history: circuit.independent_state_history()?,
             trial: None,
             rhs: Vector::zeros(n),
-            storage_bindings: run.physical_taylor_storage_bindings(&model)?,
+            storage_bindings: bindings.exact,
+            rate_bindings: bindings.rates,
             point: PhysicalDaePoint {
                 residual: Vector::zeros(n),
                 charge: Vector::zeros(n),
@@ -113,6 +181,10 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
 
     pub(crate) fn storage_bindings(&self) -> &[(usize, String)] {
         &self.storage_bindings
+    }
+
+    pub(crate) fn rate_bindings(&self) -> &[RateHistoryBinding] {
+        &self.rate_bindings
     }
 
     /// Analytic coefficients of the independent forcing in the same
@@ -206,14 +278,10 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
                     }
                 }
             }
-            for matrices in [&mut output.conductance, &mut output.capacitance] {
-                for matrix in matrices.iter_mut().skip(1).step_by(2) {
-                    let (rows, cols) = (matrix.rows(), matrix.cols());
-                    let old = std::mem::replace(matrix, SparseMatrix::new(rows, cols));
-                    for term in old.triplets() {
-                        matrix.add(term.row, term.col, -term.value)?;
-                    }
-                }
+            negate_odd_matrices(&mut output.conductance)?;
+            negate_odd_matrices(&mut output.capacitance)?;
+            if let Some(rate) = &mut output.rate {
+                rate.reverse()?;
             }
         }
         output.validate()?;
@@ -225,6 +293,18 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         {
             return Err(SpiceError::circuit(
                 "physical Taylor storage does not match declared history bindings",
+            ));
+        }
+        if output.rate_history.len() != self.rate_bindings.len()
+            || self.rate_bindings.iter().any(|binding| {
+                output.rate_history.get(&binding.slot).is_none_or(|sample| {
+                    sample.drive.rows != binding.drive.rows
+                        || sample.drive.polarity.to_bits() != binding.drive.polarity.to_bits()
+                })
+            })
+        {
+            return Err(SpiceError::circuit(
+                "physical Taylor rate history does not match declared bindings",
             ));
         }
         Ok(output)
@@ -240,6 +320,12 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         time: Real,
         limit: Limit,
     ) -> SpiceResult<&PhysicalDaePoint> {
+        if !self.rate_bindings.is_empty() {
+            return Err(SpiceError::Unsupported {
+                feature: "memoryless physical DAE for non-exact storage rate laws".to_owned(),
+                location: None,
+            });
+        }
         if !time.is_finite() {
             return Err(SpiceError::circuit("nonfinite physical DAE time"));
         }
@@ -307,6 +393,17 @@ fn negate_odd_vectors(vectors: &mut [Vector]) {
     }
 }
 
+fn negate_odd_matrices(matrices: &mut [SparseMatrix]) -> SpiceResult<()> {
+    for matrix in matrices.iter_mut().skip(1).step_by(2) {
+        let (rows, cols) = (matrix.rows(), matrix.cols());
+        let old = std::mem::replace(matrix, SparseMatrix::new(rows, cols));
+        for term in old.triplets() {
+            matrix.add(term.row, term.col, -term.value)?;
+        }
+    }
+    Ok(())
+}
+
 fn reverse_odd_vectors(vectors: &[Vector]) -> Vec<Vector> {
     let mut reversed = vectors.to_vec();
     negate_odd_vectors(&mut reversed);
@@ -333,9 +430,13 @@ pub struct PhysicalDaeTaylor {
     pub conductance: Vec<SparseMatrix>,
     /// Charge/flux Jacobian coefficients.
     pub capacitance: Vec<SparseMatrix>,
+    /// Non-exact differential laws, absent for memoryless devices.
+    pub rate: Option<RateTaylor>,
     pub(crate) guards: Option<BranchTrace>,
     pub(crate) candidate_states: Vec<(usize, Real)>,
+    pub(crate) terminal_currents: PhysicalCurrents,
     pub(crate) storage: BTreeMap<usize, LocalChargeTaylor>,
+    pub(crate) rate_history: BTreeMap<usize, RateSample>,
     storage_coefficients: usize,
 }
 
@@ -351,9 +452,12 @@ impl PhysicalDaeTaylor {
             charge: Vec::with_capacity(state.len()),
             conductance: Vec::with_capacity(state.len()),
             capacitance: Vec::with_capacity(state.len()),
+            rate: None,
             guards: None,
             candidate_states: Vec::new(),
+            terminal_currents: BTreeMap::new(),
             storage: BTreeMap::new(),
+            rate_history: BTreeMap::new(),
             storage_coefficients: 0,
         };
         for (degree, x) in state.iter().enumerate() {
@@ -382,6 +486,9 @@ impl PhysicalDaeTaylor {
     }
 
     fn validate(&mut self) -> SpiceResult<()> {
+        if let Some(rate) = &mut self.rate {
+            rate.validate()?;
+        }
         for matrix in self.conductance.iter_mut().chain(&mut self.capacitance) {
             matrix.fold_duplicates();
             if matrix
@@ -405,7 +512,7 @@ impl PhysicalDaeTaylor {
 }
 
 /// A normalized local constitutive voltage and its absolute MNA incidence.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct TaylorControl {
     pub(crate) rows: [Option<usize>; 2],
     pub(crate) polarity: Real,
@@ -471,9 +578,63 @@ pub struct TaylorContext<'a> {
     pub(crate) state: &'a [Vector],
     pub(crate) time: &'a crate::maths::taylor::Jet,
     pub(crate) output: &'a mut PhysicalDaeTaylor,
+    pub(crate) terminal_taylor: Option<TerminalTaylor<'a>>,
+}
+
+/// Run a device-local constitutive test without a circuit-level trace or
+/// MNA bindings. Use the same context and guard selection as the evaluator;
+/// tests of stamping or state access must instead construct a circuit.
+#[cfg(test)]
+pub(super) fn with_untraced_local_taylor_context<T>(
+    model: &ModelContext,
+    time: &crate::maths::taylor::Jet,
+    evaluate: impl FnOnce(&mut TaylorContext<'_>) -> SpiceResult<T>,
+) -> SpiceResult<T> {
+    let mut output = PhysicalDaeTaylor::linear(
+        &crate::devices::linear::LinearSystem::new(0),
+        &[],
+        Vec::new(),
+    )?;
+    evaluate(&mut TaylorContext {
+        device: 0,
+        state_rows: 0..0,
+        model,
+        unknowns: &crate::devices::MnaUnknowns::new(),
+        branch: None,
+        controls: &[],
+        state: &[],
+        time,
+        output: &mut output,
+        terminal_taylor: None,
+    })
 }
 
 impl TaylorContext<'_> {
+    /// Evaluate and, for event tracing, record a strict comparison on the
+    /// same one-sided jet used by the constitutive law. Equality belongs
+    /// to the unselected branch, not an artificial third region.
+    pub(crate) fn guard_compare(
+        &mut self,
+        slot: usize,
+        argument: &crate::maths::taylor::Jet,
+        boundary: Real,
+        direction: std::cmp::Ordering,
+    ) -> SpiceResult<bool> {
+        let selected = argument.compare(boundary) == Some(direction);
+        if let Some(trace) = &mut self.output.guards {
+            trace.extend(
+                self.device,
+                [LocalGuard::comparison(
+                    slot,
+                    argument.clone(),
+                    boundary,
+                    selected,
+                )],
+            )?;
+        }
+        Ok(selected)
+    }
+
     /// Retain the value chosen by the physical germ, not the scalar value
     /// at an isolated branch boundary.
     pub(crate) fn candidate_state(&mut self, slot: usize, value: Real) -> SpiceResult<()> {
@@ -507,15 +668,66 @@ impl TaylorContext<'_> {
         )
     }
 
+    fn observe_term(
+        &mut self,
+        row: Option<usize>,
+        jet: &crate::maths::taylor::Jet,
+        scale: Real,
+        charge: bool,
+    ) {
+        if let Some(observation) = &mut self.terminal_taylor {
+            let degree = usize::from(charge);
+            let value = jet.coefficients().get(degree).copied().unwrap_or(0.);
+            observation.add(row, scale * value, charge);
+        }
+    }
+
+    fn observe_branch(
+        &mut self,
+        rows: [Option<usize>; 2],
+        jet: &crate::maths::taylor::Jet,
+        charge: bool,
+    ) {
+        self.observe_term(rows[0], jet, 1., charge);
+        self.observe_term(rows[1], jet, -1., charge);
+    }
+
     pub(crate) fn static_value(
         &mut self,
         row: Option<usize>,
         jet: &crate::maths::taylor::Jet,
         scale: Real,
     ) -> SpiceResult<()> {
+        self.observe_term(row, jet, scale, false);
         if let Some(row) = row {
             for (vector, &value) in self.output.residual.iter_mut().zip(jet.coefficients()) {
                 vector.add_to(row, scale * value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// One prepared row already in physical residual/charge units.
+    /// Only electrical rows enter terminal current observations.
+    pub(crate) fn prepared_value(
+        &mut self,
+        row: Option<usize>,
+        current: impl Iterator<Item = Real> + Clone,
+        charge: &crate::maths::taylor::Jet,
+        electrical: bool,
+    ) -> SpiceResult<()> {
+        if electrical {
+            if let Some(observation) = &mut self.terminal_taylor {
+                observation.add(row, current.clone().next().unwrap_or(0.), false);
+            }
+            self.observe_term(row, charge, 1., true);
+        }
+        if let Some(row) = row {
+            for (vector, value) in self.output.residual.iter_mut().zip(current) {
+                vector.add_to(row, value)?;
+            }
+            for (vector, &value) in self.output.charge.iter_mut().zip(charge.coefficients()) {
+                vector.add_to(row, value)?;
             }
         }
         Ok(())
@@ -604,6 +816,7 @@ impl TaylorContext<'_> {
         if rows[0] == rows[1] {
             return Ok(());
         }
+        self.observe_branch(rows, value, charge);
         let (values, jacobians) = if charge {
             (&mut self.output.charge, &mut self.output.capacitance)
         } else {
@@ -670,6 +883,7 @@ impl TaylorContext<'_> {
             return Ok(());
         }
         value.check()?;
+        self.observe_branch(rows, value, charge);
         let (values, jacobians) = if charge {
             (&mut self.output.charge, &mut self.output.capacitance)
         } else {
@@ -701,6 +915,13 @@ impl TaylorContext<'_> {
         if let (Some(row), Some(column)) = (row, column)
             && coefficient != 0.
         {
+            if let Some(observation) = &mut self.terminal_taylor {
+                observation.add(
+                    Some(row),
+                    coefficient * self.state[0].as_slice()[column],
+                    false,
+                );
+            }
             self.output.conductance[0].add(row, column, coefficient)?;
             for (vector, x) in self.output.residual.iter_mut().zip(self.state) {
                 vector.add_to(row, coefficient * x.as_slice()[column])?;
@@ -718,6 +939,13 @@ impl TaylorContext<'_> {
         if let (Some(row), Some(column)) = (row, column)
             && coefficient != 0.
         {
+            if let Some(observation) = &mut self.terminal_taylor {
+                let rate = self
+                    .state
+                    .get(1)
+                    .map_or(0., |state| state.as_slice()[column]);
+                observation.add(Some(row), coefficient * rate, true);
+            }
             self.output.capacitance[0].add(row, column, coefficient)?;
             for (vector, x) in self.output.charge.iter_mut().zip(self.state) {
                 vector.add_to(row, coefficient * x.as_slice()[column])?;

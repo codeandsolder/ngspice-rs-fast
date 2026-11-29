@@ -8,6 +8,7 @@ use super::{
 use crate::devices::physical_dae::TaylorContext;
 use crate::maths::taylor::Jet;
 use crate::primitives::{Real, SpiceResult};
+use std::cmp::Ordering;
 
 /// A constitutive value and its local partial derivative with respect to
 /// junction voltage, both expanded along the same state germ.
@@ -62,14 +63,6 @@ impl Law {
     }
 }
 
-fn below(v: &Jet, edge: Real) -> bool {
-    v.compare(edge).is_some_and(std::cmp::Ordering::is_lt)
-}
-
-fn above(v: &Jet, edge: Real) -> bool {
-    v.compare(edge).is_some_and(std::cmp::Ordering::is_gt)
-}
-
 /// Lift the exponential using the scalar kernel's cancellation-safe value
 /// and scaled derivative, including representable results beyond exp overflow.
 pub(super) fn exponential(v: &Jet, vt: Real, sat: Real) -> Law {
@@ -83,19 +76,23 @@ fn characteristic(
     vt: Real,
     sat: Real,
     breakdown: Option<(Real, Real)>,
+    context: &mut TaylorContext<'_>,
+    slot: usize,
 ) -> SpiceResult<Law> {
+    if sat == 0. {
+        return Ok(Law::zero(v));
+    }
+    let reverse_edge = -3. * vt;
+    let reverse = context.guard_compare(slot, v, reverse_edge, Ordering::Less)?;
     if let Some((bv, vbr)) = breakdown
-        && below(v, -3. * vt)
-        && below(v, -bv)
+        && reverse
+        && (-bv >= reverse_edge || context.guard_compare(slot + 1, v, -bv, Ordering::Less)?)
     {
         let arg = v.clone().offset(bv).scale(-vbr.recip());
         let value = -sat * (-(bv + v.value()) / vbr).exp();
         return Law::lift(v, value, arg.exp_with_value(-value / vbr)).checked();
     }
-    if sat == 0. {
-        return Ok(Law::zero(v));
-    }
-    if below(v, -3. * vt) {
+    if reverse {
         let (value, derivative) = cubic_reverse_junction(v.value(), vt, sat);
         // The slope varies as v^-4. Normalize around the expansion point,
         // avoiding powers of a small dimensional voltage or of saturation current.
@@ -107,11 +104,19 @@ fn characteristic(
     }
 }
 
-fn depletion(v: &Jet, law: DepletionLaw, cz: Real) -> SpiceResult<Law> {
+fn depletion(
+    v: &Jet,
+    law: DepletionLaw,
+    cz: Real,
+    context: &mut TaylorContext<'_>,
+    slot: usize,
+) -> SpiceResult<Law> {
     let (value, derivative) = law.charge(v.value(), cz, None);
     let slope = if cz == 0. {
         Jet::constant(v.order(), 0.)
-    } else if below(v, law.threshold) {
+    } else if law.grading == 0. {
+        Jet::constant(v.order(), derivative)
+    } else if context.guard_compare(slot, v, law.threshold, Ordering::Less)? {
         let argument = v.clone().scale(-law.potential.recip()).offset(1.);
         let relative = argument
             .clone()
@@ -134,8 +139,10 @@ pub(in crate::devices) fn junction_differential<const N: usize>(
     v: &crate::maths::taylor::differential::Differential<N>,
     vt: Real,
     sat: Real,
+    context: &mut TaylorContext<'_>,
+    slot: usize,
 ) -> SpiceResult<crate::maths::taylor::differential::Differential<N>> {
-    let law = characteristic(&v.value, vt, sat, None)?;
+    let law = characteristic(&v.value, vt, sat, None, context, slot)?;
     Ok(v.clone().lift(law.value, &law.slope))
 }
 
@@ -143,8 +150,10 @@ pub(in crate::devices) fn depletion_differential<const N: usize>(
     v: &crate::maths::taylor::differential::Differential<N>,
     material: DepletionLaw,
     cap: Real,
+    context: &mut TaylorContext<'_>,
+    slot: usize,
 ) -> SpiceResult<crate::maths::taylor::differential::Differential<N>> {
-    let law = depletion(&v.value, material, cap)?;
+    let law = depletion(&v.value, material, cap, context, slot)?;
     Ok(v.clone().lift(law.value, &law.slope))
 }
 
@@ -205,14 +214,28 @@ fn injection(law: &Law, knee: Real, forward: bool) -> SpiceResult<Law> {
     .checked()
 }
 
+// Stable device-local guard identities. Characteristics reserve two slots
+// (reverse continuation and the optional breakdown surface).
+const BOTTOM: usize = 0;
+const SIDEWALL: usize = 2;
+const DIRECTION: usize = 4;
+const SIDEWALL_SUPPRESSION: usize = 5;
+const FORWARD_INJECTION: usize = 6;
+const REVERSE_INJECTION: usize = 7;
+const SIDEWALL_INJECTION: usize = 8;
+const BOTTOM_DEPLETION: usize = 9;
+const SIDEWALL_DEPLETION: usize = 10;
+
 impl Thermal {
     fn bottom_taylor(
         &self,
         v: &Jet,
         forward: bool,
         breakdown: Option<(Real, Real)>,
+        context: &mut TaylorContext<'_>,
     ) -> SpiceResult<Law> {
-        let mut bottom = characteristic(v, self.n * self.vt, self.csat, breakdown)?;
+        let mut bottom =
+            characteristic(v, self.n * self.vt, self.csat, breakdown, context, BOTTOM)?;
         if let Some((sat, nr)) = self.recombination {
             bottom = bottom.add(&recombination(self, v, sat, nr, forward)?);
         }
@@ -220,10 +243,19 @@ impl Thermal {
             bottom = bottom.add(&tunnel(v, self.ntun * self.vt, sat));
         }
         if forward {
-            if let Some(knee) = self.ikf.filter(|_| above(&bottom.value, 1e-18)) {
+            if let Some(knee) = self.ikf
+                && context.guard_compare(
+                    FORWARD_INJECTION,
+                    &bottom.value,
+                    1e-18,
+                    Ordering::Greater,
+                )?
+            {
                 bottom = injection(&bottom, knee, true)?;
             }
-        } else if let Some(knee) = self.ikr.filter(|_| below(&bottom.value, -1e-18)) {
+        } else if let Some(knee) = self.ikr
+            && context.guard_compare(REVERSE_INJECTION, &bottom.value, -1e-18, Ordering::Less)?
+        {
             bottom = injection(&bottom, knee, false)?;
         }
         bottom.checked()
@@ -234,14 +266,23 @@ impl Thermal {
         v: &Jet,
         forward: bool,
         breakdown: Option<(Real, Real)>,
+        context: &mut TaylorContext<'_>,
     ) -> SpiceResult<Law> {
-        let mut sidewall = if let Some(sat) = self.csatsw {
-            match self.ns {
-                Some(ns) => characteristic(v, ns * self.vt, sat, breakdown)?,
-                None if forward || breakdown.is_none_or(|(bv, _)| !below(v, -bv)) => {
-                    characteristic(v, self.n * self.vt, sat, None)?
+        let mut sidewall = if let Some(sat) = self.csatsw.filter(|&sat| sat != 0.) {
+            if let Some(ns) = self.ns {
+                characteristic(v, ns * self.vt, sat, breakdown, context, SIDEWALL)?
+            } else {
+                let suppressed = if let Some((bv, _)) = breakdown {
+                    !forward
+                        && context.guard_compare(SIDEWALL_SUPPRESSION, v, -bv, Ordering::Less)?
+                } else {
+                    false
+                };
+                if suppressed {
+                    Law::zero(v)
+                } else {
+                    characteristic(v, self.n * self.vt, sat, None, context, SIDEWALL)?
                 }
-                None => Law::zero(v),
             }
         } else {
             Law::zero(v)
@@ -249,17 +290,43 @@ impl Thermal {
         if let Some(sat) = self.tunnel_sidewall {
             sidewall = sidewall.add(&tunnel(v, self.ntun * self.vt, sat));
         }
-        if let Some(knee) = self.ikp.filter(|_| above(&sidewall.value, 1e-18)) {
+        if let Some(knee) = self.ikp
+            && context.guard_compare(
+                SIDEWALL_INJECTION,
+                &sidewall.value,
+                1e-18,
+                Ordering::Greater,
+            )?
+        {
             sidewall = injection(&sidewall, knee, true)?;
         }
         sidewall.checked()
     }
 
-    pub(super) fn taylor(&self, v: &Jet, gmin: Real, recovery: bool) -> SpiceResult<(Law, Law)> {
-        let forward = !below(v, -3. * (self.n * self.vt));
+    pub(super) fn taylor(
+        &self,
+        v: &Jet,
+        gmin: Real,
+        recovery: bool,
+        context: &mut TaylorContext<'_>,
+    ) -> SpiceResult<(Law, Law)> {
+        let edge = -3. * (self.n * self.vt);
+        let recombination_active = self.recombination.is_some_and(|(sat, _)| sat != 0.);
+        let bottom_active =
+            self.csat != 0. || recombination_active || self.tunnel.is_some_and(|sat| sat != 0.);
+        let uses_direction = recombination_active
+            || (bottom_active && (self.ikf.is_some() || self.ikr.is_some()))
+            || (self.csatsw.is_some_and(|sat| sat != 0.)
+                && self.ns.is_none()
+                && self.breakdown.is_some());
+        let forward = if uses_direction {
+            !context.guard_compare(DIRECTION, v, edge, Ordering::Less)?
+        } else {
+            v.compare(edge) != Some(Ordering::Less)
+        };
         let breakdown = self.breakdown.map(|bv| (bv, self.nbv * self.vt));
-        let bottom = self.bottom_taylor(v, forward, breakdown)?;
-        let sidewall = self.sidewall_taylor(v, forward, breakdown)?;
+        let bottom = self.bottom_taylor(v, forward, breakdown, context)?;
+        let sidewall = self.sidewall_taylor(v, forward, breakdown, context)?;
         let current = bottom.add(&sidewall).add(&Law {
             value: v.clone().scale(gmin),
             slope: Jet::constant(v.order(), gmin),
@@ -274,8 +341,20 @@ impl Thermal {
             .scale(self.tt)
         };
         let charge = diffusion
-            .add(&depletion(v, self.bottom, self.cjo)?)
-            .add(&depletion(v, self.sidewall, self.cjsw)?);
+            .add(&depletion(
+                v,
+                self.bottom,
+                self.cjo,
+                context,
+                BOTTOM_DEPLETION,
+            )?)
+            .add(&depletion(
+                v,
+                self.sidewall,
+                self.cjsw,
+                context,
+                SIDEWALL_DEPLETION,
+            )?);
         Ok((current.checked()?, charge.checked()?))
     }
 }
@@ -288,7 +367,8 @@ impl Diode {
             .variable(rows[0])?
             .add(&context.variable(rows[1])?.scale(-1.));
         let recovery = self.recovery(&thermal);
-        let (current, charge) = thermal.taylor(&v, context.model.gmin, recovery.is_some())?;
+        let (current, charge) =
+            thermal.taylor(&v, context.model.gmin, recovery.is_some(), context)?;
         context.branch_taylor(rows, rows, &current.value, &current.slope, false)?;
         context.branch_taylor(rows, rows, &charge.value, &charge.slope, true)?;
         let gradients = if rows[0] == rows[1] {
@@ -302,6 +382,7 @@ impl Diode {
                 .collect()
         };
         context.record_charge(super::DIODE_CHARGE_SLOT, &charge.value, gradients)?;
+        context.candidate_state(super::DIODE_VOLTAGE_SLOT, v.value())?;
         let external = context.unknowns.node_row(self.terminals[0]);
         if external != rows[0] {
             for (row, sign) in [external, rows[0]].into_iter().zip([1., -1.]) {

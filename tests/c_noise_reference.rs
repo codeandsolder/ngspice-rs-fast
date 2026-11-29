@@ -17,19 +17,17 @@
 //! ```
 
 use ngspice_conformance::fixtures::DeckInputs;
-use ngspice_conformance::ngspice::Scratch;
+use ngspice_conformance::ngspice::{BATCH_REFERENCE, Ngspice, Scratch};
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
 
 use ngspice_rs::analysis::{Plot, RawFile};
 
 /// Runs the selected reference and original inputs; returns
 /// (Rust, C) rawfiles.
 fn run_both(name: &str, inputs: &DeckInputs<'_>) -> (RawFile, RawFile) {
-    let binary = std::env::var_os("NGSPICE_BIN").expect("set absolute NGSPICE_BIN");
-    assert!(Path::new(&binary).is_absolute());
+    let binary = Ngspice::pinned_for(BATCH_REFERENCE).expect("qualified C batch reference");
     let scratch = Scratch::new("c-noise-reference").unwrap();
     let directory = scratch.path();
     let deck = directory.join("deck.cir");
@@ -38,13 +36,9 @@ fn run_both(name: &str, inputs: &DeckInputs<'_>) -> (RawFile, RawFile) {
         // newcompat is set before device setup in C, via its initialization file.
         fs::write(directory.join(".spiceinit"), "set ngbehavior=s3\n").unwrap();
     }
-    let c = run(
-        &binary,
-        directory,
-        &["-b", "-r", "c.raw", "deck.cir"],
-        ProcessLimits::ORACLE,
-    )
-    .expect("the C ngspice runs");
+    let c = binary
+        .run(directory, &["-b", "-r", "c.raw", "deck.cir"])
+        .expect("the C ngspice runs");
     assert!(
         c.status.success(),
         "{name}: ngspice failed:\n{}\n{}",
