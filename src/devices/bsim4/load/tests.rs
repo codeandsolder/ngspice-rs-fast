@@ -165,6 +165,7 @@ fn load_event_sequence_and_field_values() {
             &mut warnings,
         )
         .unwrap();
+        let junctions = super::Junctions::new(&model, &instance, &size);
         let seed = 0xcbf2_9ce4_8422_2325;
         let mut trace = Trace {
             temperature: 300.15,
@@ -199,7 +200,7 @@ fn load_event_sequence_and_field_values() {
             trace.s2 = trace.s1;
             trace.s1 = trace.s0;
             let prior = instance.to_values();
-            super::load(&model, &mut instance, &size, &mut trace).unwrap();
+            super::load(&model, &mut instance, &size, &junctions, &mut trace).unwrap();
             for ((name, value), before) in Instance::MEMBERS
                 .iter()
                 .zip(instance.to_values())
@@ -779,7 +780,7 @@ fn junction_trace(temperature: f64, kind: u32, voltage: [f64; node::COUNT]) -> T
 
 #[test]
 fn junction_current_and_charge_keep_asymmetric_tiny_bias_terms() {
-    use super::junction::{JunctionBias, charge, current};
+    use super::junction::{JunctionBias, Junctions};
     let mut fixture = PhysicalFixture::prepare(
         Model {
             dioMod: 1,
@@ -814,14 +815,15 @@ fn junction_current_and_charge_keep_asymmetric_tiny_bias_terms() {
     let mut trace = junction_trace(300.15, mode::MODEDCOP, [0.; node::COUNT]);
     let source_slope = 1e-12 / (m.vtm * m.SjctEmissionCoeff) + trace.gmin();
     let drain_slope = 6e-12 / (m.vtm * m.DjctEmissionCoeff) + trace.gmin();
+    let junctions = Junctions::new(m, h, p);
     for sign in [-1., 1.] {
         let voltage = sign * 1e-18;
         let bias = JunctionBias {
             source: voltage,
             drain: -voltage,
         };
-        current(m, h, p, &trace, bias).unwrap();
-        charge(m, h, p, &mut trace, bias).unwrap();
+        junctions.current(h, &trace, bias).unwrap();
+        junctions.charge(h, &mut trace, bias).unwrap();
         assert!((h.cbs / (source_slope * voltage) - 1.).abs() < 16. * f64::EPSILON);
         assert!((h.cbd / (-drain_slope * voltage) - 1.).abs() < 16. * f64::EPSILON);
         assert!((h.gbs / source_slope - 1.).abs() < 16. * f64::EPSILON);
@@ -908,6 +910,7 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
                 &mut warnings,
             )
             .unwrap();
+            let junctions = super::Junctions::new(&model, &instance, &size);
             for (drain, source) in [(0.6, 0.), (-0.2, 0.1), (1e-12, 0.)] {
                 for kind in [mode::MODEDCOP, mode::MODETRAN] {
                     let p = f64::from(polarity);
@@ -917,7 +920,7 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
                     .map(|x| p * x);
                     let mut trace = junction_trace(300.15, kind, voltage);
                     let mut instance = instance.clone();
-                    super::load(&model, &mut instance, &size, &mut trace).unwrap();
+                    super::load(&model, &mut instance, &size, &junctions, &mut trace).unwrap();
                     let label = format!(
                         "p={polarity} gate={gate} body={body} nqs={nqs} drain={drain} kind={kind}"
                     );
@@ -1151,6 +1154,7 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                     "m1",
                     &mut warnings,
                 )?;
+                let junctions = super::Junctions::new(&model, &instance, &size);
                 for (drain, gate_voltage) in [(0.8, 1.2), (-0.25, 0.9), (0.8, -0.5)] {
                     let p = f64::from(polarity);
                     let voltage = [
@@ -1170,16 +1174,17 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                     .map(|x| p * x);
                     let mut scalar = instance.clone();
                     let mut dc = junction_trace(300.15, mode::MODEDCOP, voltage);
-                    super::load(&model, &mut scalar, &size, &mut dc)?;
+                    super::load(&model, &mut scalar, &size, &junctions, &mut dc)?;
                     let mut scalar = instance.clone();
                     let mut transient = junction_trace(300.15, mode::MODETRAN, voltage);
-                    super::load(&model, &mut scalar, &size, &mut transient)?;
+                    super::load(&model, &mut scalar, &size, &junctions, &mut transient)?;
 
                     let mut physical = instance.clone();
                     let point = super::physical::evaluate(
                         &model,
                         &mut physical,
                         &size,
+                        &junctions,
                         300.15,
                         dc.gmin(),
                         |n| {

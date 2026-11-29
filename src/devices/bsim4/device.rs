@@ -49,6 +49,7 @@ pub(super) struct Prepared {
     pub(super) model: Model,
     pub(super) instance: Instance,
     pub(super) size: SizeParam,
+    junctions: load::Junctions,
     /// `b4set.c`/`b4temp.c`/`b4check.c` messages, in C order. Kept for
     /// inspection: the port has no channel that reports device warnings
     /// yet (C prints them).
@@ -322,6 +323,7 @@ impl Bsim4 {
             temperature,
             nominal,
             swept: Rc::clone(&self.swept),
+            junctions: load::Junctions::new(&model, &instance, &size),
             model,
             instance,
             size,
@@ -411,6 +413,7 @@ impl Bsim4 {
             &prepared.model,
             here,
             &prepared.size,
+            &prepared.junctions,
             prepared.model_temperature(),
             gmin,
             |local| {
@@ -544,7 +547,13 @@ impl Bsim4 {
             temperature: prepared.model_temperature(),
             s0: state0,
         };
-        load::load(&prepared.model, &mut h, &prepared.size, &mut probe)?;
+        load::load(
+            &prepared.model,
+            &mut h,
+            &prepared.size,
+            &prepared.junctions,
+            &mut probe,
+        )?;
         Ok((h, probe.s0))
     }
 
@@ -566,7 +575,13 @@ impl Bsim4 {
             temperature: prepared.model_temperature(),
             s0: [0.; state::COUNT],
         };
-        load::load(&prepared.model, &mut h, &prepared.size, &mut probe)?;
+        load::load(
+            &prepared.model,
+            &mut h,
+            &prepared.size,
+            &prepared.junctions,
+            &mut probe,
+        )?;
         Ok(probe.s0)
     }
 }
@@ -595,7 +610,8 @@ pub(super) fn reset_load(
         temperature,
         s0: [0.; state::COUNT],
     };
-    load::load(model, h, size, &mut probe)?;
+    let junctions = load::Junctions::new(model, h, size);
+    load::load(model, h, size, &junctions, &mut probe)?;
     Ok(probe.s0)
 }
 
@@ -639,6 +655,7 @@ impl Bsim4 {
             temperature: context.temperature,
             nominal: context.nominal_temperature,
             swept: Rc::default(),
+            junctions: load::Junctions::new(&model, &instance, &size),
             model,
             instance,
             size,
@@ -1344,7 +1361,13 @@ impl Device for Bsim4 {
             s0,
             error: None,
         };
-        load::load(&prepared.model, h, &prepared.size, &mut host)?;
+        load::load(
+            &prepared.model,
+            h,
+            &prepared.size,
+            &prepared.junctions,
+            &mut host,
+        )?;
         host.finish()
     }
 
@@ -1400,6 +1423,7 @@ impl Device for Bsim4 {
             &prepared.model,
             &mut here,
             &prepared.size,
+            &prepared.junctions,
             prepared.model_temperature(),
             context.model.gmin,
             |local| {
@@ -1765,18 +1789,22 @@ mod tests {
     }
 
     fn prepared(length: Real) -> Rc<Prepared> {
+        let model = Model::default();
+        let instance = Instance {
+            l: length,
+            cgdo: length * 2.,
+            cgso: length * 3.,
+            ..Instance::default()
+        };
+        let size = SizeParam::default();
         Rc::new(Prepared {
             temperature: 27.,
             nominal: 27.,
             swept: Rc::default(),
-            model: Model::default(),
-            instance: Instance {
-                l: length,
-                cgdo: length * 2.,
-                cgso: length * 3.,
-                ..Instance::default()
-            },
-            size: SizeParam::default(),
+            junctions: load::Junctions::new(&model, &instance, &size),
+            model,
+            instance,
+            size,
             warnings: Vec::new(),
         })
     }

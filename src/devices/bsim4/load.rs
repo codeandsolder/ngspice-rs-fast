@@ -31,6 +31,7 @@ mod bias;
 mod channel;
 mod charge;
 mod junction;
+pub(super) use junction::Junctions;
 mod leakage;
 pub(super) mod physical;
 mod reduction;
@@ -87,6 +88,7 @@ pub(super) fn load(
     model: &Model,
     here: &mut Instance,
     pParam: &SizeParam,
+    junctions: &Junctions,
     ckt: &mut dyn LoadCkt,
 ) -> SpiceResult<()> {
     let bias = bias::select(model, here, ckt);
@@ -94,13 +96,13 @@ pub(super) fn load(
         source: bias.vbs_jct,
         drain: bias.vbd_jct,
     };
-    junction::current(model, here, pParam, ckt, junction_bias)?;
+    junctions.current(here, ckt, junction_bias)?;
     let electrostatics = channel::electrostatics(model, here, pParam, ckt, &bias)?;
     let transport = channel::transport(model, here, pParam, &bias, &electrostatics)?;
     let cdrain = leakage::evaluate(model, here, pParam, &bias, &electrostatics, &transport)?;
     let charges = charge::intrinsic(model, here, pParam, ckt, &bias, &electrostatics, &transport)?;
     if bias.ChargeComputationNeeded != 0 {
-        junction::charge(model, here, pParam, ckt, junction_bias)?;
+        junctions.charge(here, ckt, junction_bias)?;
     }
     bias::commit(here, ckt, &bias);
     if let Some(companion) = charge::companion(model, here, pParam, ckt, &bias, &charges)? {

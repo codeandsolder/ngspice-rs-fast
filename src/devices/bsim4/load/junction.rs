@@ -39,7 +39,7 @@ impl JunctionDiode {
     /// In the same unclipped branch, factor the zero-bias exponential
     /// and use expm1; never cancel across an exponential clamp.
     fn breakdown_difference<S: Constitutive>(
-        self,
+        &self,
         argument: &S,
         reverse_argument: &S,
         reverse_exp: &S,
@@ -69,7 +69,7 @@ impl JunctionDiode {
     /// C diode modes select distinct forward and reverse continuations.
     /// Return the physical current and its partial, including gmin.
     fn evaluate<S: Constitutive>(
-        self,
+        &self,
         selector: i32,
         voltage: &S,
         gmin: f64,
@@ -90,7 +90,7 @@ impl JunctionDiode {
         )))
     }
 
-    fn unclipped<S: Constitutive>(self, voltage: &S, argument: &S) -> SpiceResult<(S, S)> {
+    fn unclipped<S: Constitutive>(&self, voltage: &S, argument: &S) -> SpiceResult<(S, S)> {
         let reverse_argument = voltage
             .clone()
             .offset(self.breakdown_voltage)
@@ -111,7 +111,7 @@ impl JunctionDiode {
         ))
     }
 
-    fn forward_limited<S: Constitutive>(self, voltage: &S, argument: &S) -> (S, S) {
+    fn forward_limited<S: Constitutive>(&self, voltage: &S, argument: &S) -> (S, S) {
         if argument.compare(-EXP_THRESHOLD) == Some(Ordering::Less) {
             (
                 voltage.constant(self.saturation * (MIN_EXP - 1.)),
@@ -140,7 +140,7 @@ impl JunctionDiode {
         }
     }
 
-    fn both_limited<S: Constitutive>(self, voltage: &S, argument: &S) -> SpiceResult<(S, S)> {
+    fn both_limited<S: Constitutive>(&self, voltage: &S, argument: &S) -> SpiceResult<(S, S)> {
         if voltage.compare(self.reverse_voltage) == Some(Ordering::Less) {
             let (difference, derivative) = limited_forward(argument, self.thermal)?;
             let edge = voltage.constant(self.reverse_slope).mul_add(
@@ -257,214 +257,269 @@ fn reverse_tunneling<S: Constitutive>(
     Ok((difference, slope.multiply(&derivative)))
 }
 
-/// Add the three independently prepared trap-assisted tunnelling terms.
-/// A zero density removes that physical branch and its event surfaces;
-/// active terms retain their ordered reduction and local derivatives.
-#[inline]
-fn apply_tunnels<S: Constitutive>(
-    voltage: &S,
+/// One temperature-bound trap-assisted tunnelling region.
+#[derive(Clone, Copy)]
+struct Tunnel {
+    density: f64,
     thermal: f64,
-    terms: [(f64, f64, f64); 3],
-    current: S,
-    slope: S,
-) -> SpiceResult<(S, S)> {
-    if terms.iter().all(|&(density, _, _)| density == 0.) {
-        return Ok((current, slope));
+    threshold: f64,
+}
+
+/// Preserve bottom/side/gate-side order, including empty regions, but
+/// bind their temperature factors only once. The empty set has no laws
+/// or guards to evaluate.
+struct Tunnels(Option<[Option<Tunnel>; 3]>);
+
+impl Tunnels {
+    fn new(thermal: f64, terms: [(f64, f64, f64); 3]) -> Self {
+        let terms = terms.map(|(density, emission, threshold)| {
+            (density != 0.).then(|| Tunnel {
+                density,
+                thermal: thermal * emission,
+                threshold,
+            })
+        });
+        Self(terms.iter().any(Option::is_some).then_some(terms))
     }
-    let evaluate = |(density, emission, threshold)| {
-        if density == 0. {
-            return Ok((voltage.constant(0.), voltage.constant(0.)));
-        }
-        let (difference, derivative) =
-            reverse_tunneling(voltage.clone(), thermal * emission, threshold)?;
-        Ok::<_, crate::primitives::SpiceError>((
-            difference.scale(density),
-            derivative.scale(density),
+
+    fn apply<S: Constitutive>(&self, voltage: &S, current: S, slope: S) -> SpiceResult<(S, S)> {
+        let Some([area, sidewall, gate]) = self.0 else {
+            return Ok((current, slope));
+        };
+        let evaluate = |term: Option<Tunnel>| {
+            let Some(Tunnel {
+                density,
+                thermal,
+                threshold,
+            }) = term
+            else {
+                return Ok((voltage.constant(0.), voltage.constant(0.)));
+            };
+            let (difference, derivative) = reverse_tunneling(voltage.clone(), thermal, threshold)?;
+            Ok::<_, crate::primitives::SpiceError>((
+                difference.scale(density),
+                derivative.scale(density),
+            ))
+        };
+        let (area, area_slope) = evaluate(area)?;
+        let (sidewall, sidewall_slope) = evaluate(sidewall)?;
+        let (gate, gate_slope) = evaluate(gate)?;
+        Ok((
+            current.add(&area.add(&sidewall).add(&gate).scale(-1.)),
+            slope.add(&area_slope.add(&sidewall_slope).add(&gate_slope)),
         ))
-    };
-    let [area, sidewall, gate] = terms;
-    let (area, area_slope) = evaluate(area)?;
-    let (sidewall, sidewall_slope) = evaluate(sidewall)?;
-    let (gate, gate_slope) = evaluate(gate)?;
-    Ok((
-        current.add(&area.add(&sidewall).add(&gate).scale(-1.)),
-        slope.add(&area_slope.add(&sidewall_slope).add(&gate_slope)),
-    ))
+    }
 }
 
-/// Evaluate the four load-owned junction conduction members.
-#[inline(never)]
-pub(super) fn current(
-    model: &Model,
-    here: &mut Instance,
-    size: &SizeParam,
-    ckt: &dyn LoadCkt,
-    bias: JunctionBias,
-) -> SpiceResult<()> {
-    current_constitutive(model, here, size, ckt.gmin(), bias)?;
-    Ok(())
+struct Junction {
+    diode: JunctionDiode,
+    tunnels: Tunnels,
+    capacitance: [JunctionCapacitance; 3],
 }
 
-#[expect(
-    clippy::suboptimal_flops,
-    reason = "ordered saturation-current geometry products must match temperature preparation of the limiting continuations"
-)]
-pub(super) fn current_constitutive<S: Constitutive>(
-    model: &Model,
-    here: &mut Instance,
-    size: &SizeParam,
-    gmin: f64,
-    bias: JunctionBias<S>,
-) -> SpiceResult<[S; 2]> {
-    let gate_perimeter = size.weffCJ * here.nf;
-    let source_saturation = if here.Aseff <= 0. && here.Pseff <= 0. {
-        0.
-    } else {
-        here.Aseff * model.SjctTempSatCurDensity
-            + here.Pseff * model.SjctSidewallTempSatCurDensity
-            + gate_perimeter * model.SjctGateSidewallTempSatCurDensity
-    };
-    let drain_saturation = if here.Adeff <= 0. && here.Pdeff <= 0. {
-        0.
-    } else {
-        here.Adeff * model.DjctTempSatCurDensity
-            + here.Pdeff * model.DjctSidewallTempSatCurDensity
-            + gate_perimeter * model.DjctGateSidewallTempSatCurDensity
-    };
-    let source = JunctionDiode {
-        saturation: source_saturation,
-        thermal: model.vtm * model.SjctEmissionCoeff,
-        breakdown_voltage: model.bvs,
-        breakdown_coefficient: model.xjbvs,
-        breakdown_at_zero: here.XExpBVS,
-        forward_voltage: here.vjsmFwd,
-        forward_current: here.IVjsmFwd,
-        forward_slope: here.SslpFwd,
-        reverse_voltage: here.vjsmRev,
-        reverse_current: here.IVjsmRev,
-        reverse_slope: here.SslpRev,
-    };
-    let drain = JunctionDiode {
-        saturation: drain_saturation,
-        thermal: model.vtm * model.DjctEmissionCoeff,
-        breakdown_voltage: model.bvd,
-        breakdown_coefficient: model.xjbvd,
-        breakdown_at_zero: here.XExpBVD,
-        forward_voltage: here.vjdmFwd,
-        forward_current: here.IVjdmFwd,
-        forward_slope: here.DslpFwd,
-        reverse_voltage: here.vjdmRev,
-        reverse_current: here.IVjdmRev,
-        reverse_slope: here.DslpRev,
-    };
-    let (source_current, source_slope) = source
-        .evaluate(model.dioMod, &bias.source, gmin)?
-        .ok_or_else(|| {
-            crate::primitives::SpiceError::circuit("invalid BSIM4 junction diode mode")
+impl Junction {
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "ordered saturation-current geometry products must match temperature preparation of the limiting continuations"
+    )]
+    fn source(model: &Model, here: &Instance, size: &SizeParam) -> Self {
+        let gate_perimeter = size.weffCJ * here.nf;
+        let saturation = if here.Aseff <= 0. && here.Pseff <= 0. {
+            0.
+        } else {
+            here.Aseff * model.SjctTempSatCurDensity
+                + here.Pseff * model.SjctSidewallTempSatCurDensity
+                + gate_perimeter * model.SjctGateSidewallTempSatCurDensity
+        };
+        Self {
+            diode: JunctionDiode {
+                saturation,
+                thermal: model.vtm * model.SjctEmissionCoeff,
+                breakdown_voltage: model.bvs,
+                breakdown_coefficient: model.xjbvs,
+                breakdown_at_zero: here.XExpBVS,
+                forward_voltage: here.vjsmFwd,
+                forward_current: here.IVjsmFwd,
+                forward_slope: here.SslpFwd,
+                reverse_voltage: here.vjsmRev,
+                reverse_current: here.IVjsmRev,
+                reverse_slope: here.SslpRev,
+            },
+            tunnels: Tunnels::new(
+                model.vtm0,
+                [
+                    (here.SjctTempRevSatCur, model.njtsstemp, model.vtss),
+                    (here.SswTempRevSatCur, model.njtsswstemp, model.vtssws),
+                    (here.SswgTempRevSatCur, model.njtsswgstemp, model.vtsswgs),
+                ],
+            ),
+            capacitance: [
+                JunctionCapacitance {
+                    zero: model.SunitAreaTempJctCap * here.Aseff,
+                    potential: model.PhiBS,
+                    grading: model.SbulkJctBotGradingCoeff,
+                },
+                JunctionCapacitance {
+                    zero: model.SunitLengthSidewallTempJctCap * here.Pseff,
+                    potential: model.PhiBSWS,
+                    grading: model.SbulkJctSideGradingCoeff,
+                },
+                JunctionCapacitance {
+                    zero: model.SunitLengthGateSidewallTempJctCap * size.weffCJ * here.nf,
+                    potential: model.PhiBSWGS,
+                    grading: model.SbulkJctGateSideGradingCoeff,
+                },
+            ],
+        }
+    }
+
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "ordered saturation-current geometry products must match temperature preparation of the limiting continuations"
+    )]
+    fn drain(model: &Model, here: &Instance, size: &SizeParam) -> Self {
+        let gate_perimeter = size.weffCJ * here.nf;
+        let saturation = if here.Adeff <= 0. && here.Pdeff <= 0. {
+            0.
+        } else {
+            here.Adeff * model.DjctTempSatCurDensity
+                + here.Pdeff * model.DjctSidewallTempSatCurDensity
+                + gate_perimeter * model.DjctGateSidewallTempSatCurDensity
+        };
+        Self {
+            diode: JunctionDiode {
+                saturation,
+                thermal: model.vtm * model.DjctEmissionCoeff,
+                breakdown_voltage: model.bvd,
+                breakdown_coefficient: model.xjbvd,
+                breakdown_at_zero: here.XExpBVD,
+                forward_voltage: here.vjdmFwd,
+                forward_current: here.IVjdmFwd,
+                forward_slope: here.DslpFwd,
+                reverse_voltage: here.vjdmRev,
+                reverse_current: here.IVjdmRev,
+                reverse_slope: here.DslpRev,
+            },
+            tunnels: Tunnels::new(
+                model.vtm0,
+                [
+                    (here.DjctTempRevSatCur, model.njtsdtemp, model.vtsd),
+                    (here.DswTempRevSatCur, model.njtsswdtemp, model.vtsswd),
+                    (here.DswgTempRevSatCur, model.njtsswgdtemp, model.vtsswgd),
+                ],
+            ),
+            capacitance: [
+                JunctionCapacitance {
+                    zero: model.DunitAreaTempJctCap * here.Adeff,
+                    potential: model.PhiBD,
+                    grading: model.DbulkJctBotGradingCoeff,
+                },
+                JunctionCapacitance {
+                    zero: model.DunitLengthSidewallTempJctCap * here.Pdeff,
+                    potential: model.PhiBSWD,
+                    grading: model.DbulkJctSideGradingCoeff,
+                },
+                JunctionCapacitance {
+                    zero: model.DunitLengthGateSidewallTempJctCap * size.weffCJ * here.nf,
+                    potential: model.PhiBSWGD,
+                    grading: model.DbulkJctGateSideGradingCoeff,
+                },
+            ],
+        }
+    }
+
+    fn current<S: Constitutive>(
+        &self,
+        selector: i32,
+        voltage: &S,
+        gmin: f64,
+    ) -> SpiceResult<(S, S)> {
+        let (current, slope) = self
+            .diode
+            .evaluate(selector, voltage, gmin)?
+            .ok_or_else(|| {
+                crate::primitives::SpiceError::circuit("invalid BSIM4 junction diode mode")
+            })?;
+        self.tunnels.apply(voltage, current, slope)
+    }
+}
+
+/// Temperature/geometry-bound source and drain physical junctions. Rebuilt
+/// only with a new prepared instance, including swept sensitivity stand-ins.
+/// Scalar Newton and physical Taylor evaluation use this same immutable pair.
+pub(in crate::devices::bsim4) struct Junctions {
+    selector: i32,
+    source: Junction,
+    drain: Junction,
+}
+
+impl Junctions {
+    pub(in crate::devices::bsim4) fn new(model: &Model, here: &Instance, size: &SizeParam) -> Self {
+        Self {
+            selector: model.dioMod,
+            source: Junction::source(model, here, size),
+            drain: Junction::drain(model, here, size),
+        }
+    }
+
+    pub(super) fn current_constitutive<S: Constitutive>(
+        &self,
+        here: &mut Instance,
+        gmin: f64,
+        bias: JunctionBias<S>,
+    ) -> SpiceResult<[S; 2]> {
+        // Keep the reference source-before-drain order.
+        let (source, source_slope) = self.source.current(self.selector, &bias.source, gmin)?;
+        let (drain, drain_slope) = self.drain.current(self.selector, &bias.drain, gmin)?;
+        here.cbs = source.primal();
+        here.gbs = source_slope.primal();
+        here.cbd = drain.primal();
+        here.gbd = drain_slope.primal();
+        Ok([source, drain])
+    }
+
+    pub(super) fn charge_constitutive<S: Constitutive>(
+        &self,
+        here: &mut Instance,
+        bias: &JunctionBias<S>,
+        mut record: impl FnMut(usize, &S),
+    ) -> SpiceResult<[S; 2]> {
+        let (source_charge, source_capacitance) =
+            depletion(&bias.source, self.source.capacitance, |charge| {
+                record(state::QBS, charge)
+            })?;
+        here.capbs = source_capacitance.primal();
+        let (drain_charge, drain_capacitance) =
+            depletion(&bias.drain, self.drain.capacitance, |charge| {
+                record(state::QBD, charge)
+            })?;
+        here.capbd = drain_capacitance.primal();
+        Ok([source_charge, drain_charge])
+    }
+
+    #[inline(never)]
+    pub(super) fn current(
+        &self,
+        here: &mut Instance,
+        ckt: &dyn LoadCkt,
+        bias: JunctionBias,
+    ) -> SpiceResult<()> {
+        self.current_constitutive(here, ckt.gmin(), bias)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn charge(
+        &self,
+        here: &mut Instance,
+        ckt: &mut dyn LoadCkt,
+        bias: JunctionBias,
+    ) -> SpiceResult<()> {
+        self.charge_constitutive(here, &bias, |slot, charge| {
+            ckt.set_state0(slot, *charge);
         })?;
-    let (drain_current, drain_slope) = drain
-        .evaluate(model.dioMod, &bias.drain, gmin)?
-        .ok_or_else(|| {
-            crate::primitives::SpiceError::circuit("invalid BSIM4 junction diode mode")
-        })?;
-    let source_tunnels = [
-        (here.SjctTempRevSatCur, model.njtsstemp, model.vtss),
-        (here.SswTempRevSatCur, model.njtsswstemp, model.vtssws),
-        (here.SswgTempRevSatCur, model.njtsswgstemp, model.vtsswgs),
-    ];
-    let drain_tunnels = [
-        (here.DjctTempRevSatCur, model.njtsdtemp, model.vtsd),
-        (here.DswTempRevSatCur, model.njtsswdtemp, model.vtsswd),
-        (here.DswgTempRevSatCur, model.njtsswgdtemp, model.vtsswgd),
-    ];
-    let (source, source_slope) = apply_tunnels(
-        &bias.source,
-        model.vtm0,
-        source_tunnels,
-        source_current,
-        source_slope,
-    )?;
-    let (drain, drain_slope) = apply_tunnels(
-        &bias.drain,
-        model.vtm0,
-        drain_tunnels,
-        drain_current,
-        drain_slope,
-    )?;
-    here.cbs = source.primal();
-    here.gbs = source_slope.primal();
-    here.cbd = drain.primal();
-    here.gbd = drain_slope.primal();
-    Ok([source, drain])
-}
-
-/// Evaluate depletion charge and capacitance (C's finished label).
-#[inline(never)]
-pub(super) fn charge(
-    model: &Model,
-    here: &mut Instance,
-    size: &SizeParam,
-    ckt: &mut dyn LoadCkt,
-    bias: JunctionBias,
-) -> SpiceResult<()> {
-    charge_constitutive(model, here, size, &bias, |slot, charge| {
-        ckt.set_state0(slot, *charge);
-    })?;
-    Ok(())
-}
-
-pub(super) fn charge_constitutive<S: Constitutive>(
-    model: &Model,
-    here: &mut Instance,
-    size: &SizeParam,
-    bias: &JunctionBias<S>,
-    mut record: impl FnMut(usize, &S),
-) -> SpiceResult<[S; 2]> {
-    let (source_charge, source_capacitance) = depletion(
-        &bias.source,
-        [
-            JunctionCapacitance {
-                zero: model.SunitAreaTempJctCap * here.Aseff,
-                potential: model.PhiBS,
-                grading: model.SbulkJctBotGradingCoeff,
-            },
-            JunctionCapacitance {
-                zero: model.SunitLengthSidewallTempJctCap * here.Pseff,
-                potential: model.PhiBSWS,
-                grading: model.SbulkJctSideGradingCoeff,
-            },
-            JunctionCapacitance {
-                zero: model.SunitLengthGateSidewallTempJctCap * size.weffCJ * here.nf,
-                potential: model.PhiBSWGS,
-                grading: model.SbulkJctGateSideGradingCoeff,
-            },
-        ],
-        |charge| record(state::QBS, charge),
-    )?;
-    here.capbs = source_capacitance.primal();
-    let (drain_charge, drain_capacitance) = depletion(
-        &bias.drain,
-        [
-            JunctionCapacitance {
-                zero: model.DunitAreaTempJctCap * here.Adeff,
-                potential: model.PhiBD,
-                grading: model.DbulkJctBotGradingCoeff,
-            },
-            JunctionCapacitance {
-                zero: model.DunitLengthSidewallTempJctCap * here.Pdeff,
-                potential: model.PhiBSWD,
-                grading: model.DbulkJctSideGradingCoeff,
-            },
-            JunctionCapacitance {
-                zero: model.DunitLengthGateSidewallTempJctCap * size.weffCJ * here.nf,
-                potential: model.PhiBSWGD,
-                grading: model.DbulkJctGateSideGradingCoeff,
-            },
-        ],
-        |charge| record(state::QBD, charge),
-    )?;
-    here.capbd = drain_capacitance.primal();
-    Ok([source_charge, drain_charge])
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -656,10 +711,8 @@ mod tests {
                 let comparisons = RefCell::new(Vec::new());
                 let voltage = Differential::<1>::variable(0, Jet::affine(8, bias, rate))?;
                 let observed = ObservedDifferential::new(voltage, Some(&comparisons));
-                let (current, slope) = apply_tunnels(
+                let (current, slope) = Tunnels::new(thermal, terms).apply(
                     &observed,
-                    thermal,
-                    terms,
                     observed.constant(0.),
                     observed.constant(0.),
                 )?;
