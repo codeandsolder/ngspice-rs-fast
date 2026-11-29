@@ -2050,14 +2050,12 @@ impl Device for Diode {
         use crate::devices::traits::PhysicalChargeHistory;
         visit(PhysicalChargeHistory {
             slot: DIODE_CHARGE_SLOT,
-            nodes: self.junction,
-            scale: 1.,
+            electrical: Some((self.junction, 1.)),
         })?;
         if self.recovery_node.is_some() {
             visit(PhysicalChargeHistory {
                 slot: recovery::CHARGE_SLOT,
-                nodes: self.junction,
-                scale: 1. - self.parameters.model.vp,
+                electrical: Some((self.junction, 1. - self.parameters.model.vp)),
             })?;
         }
         Ok(())
@@ -2444,7 +2442,14 @@ mod tests {
                             .fold(1e-4_f64, |step, distance| step.min(distance * 0.5));
                         let slope = step * direction;
                         let v = Jet::affine(12, voltage, slope);
-                        let (current, charge) = thermal.taylor(&v, 1e-12, false)?;
+                        let model_context = ModelContext::new(temperature, 27.);
+                        let time = Jet::affine(v.order(), 0., 1.);
+                        let (current, charge) =
+                            crate::devices::physical_dae::with_untraced_local_taylor_context(
+                                &model_context,
+                                &time,
+                                |context| thermal.taylor(&v, 1e-12, false, context),
+                            )?;
                         for t in [0., 0.25, 0.5] {
                             let expected =
                                 thermal.point(slope.mul_add(t, voltage), 1e-12)?.junction;

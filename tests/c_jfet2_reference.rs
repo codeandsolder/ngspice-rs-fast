@@ -18,10 +18,8 @@
 //!
 //! Ordinary `cargo test` never needs C: everything here is `#[ignore]`d.
 
-use ngspice_conformance::ngspice::Scratch;
-use ngspice_conformance::process::{ProcessLimits, run};
+use ngspice_conformance::ngspice::{BATCH_REFERENCE, Ngspice, Scratch};
 use std::fs;
-use std::path::Path;
 
 use ngspice_rs::analysis::{Plot, RawFile};
 use ngspice_rs::cli::simulate;
@@ -29,11 +27,7 @@ use ngspice_rs::cli::simulate;
 /// Runs `deck` (title, cards and analysis, no `.end`) in C and in the port's
 /// `simulate` front end; returns (port, C) plots.
 fn both(tag: &str, deck: &str) -> (Plot, Plot) {
-    let binary = std::env::var_os("NGSPICE_BIN").expect("set absolute NGSPICE_BIN");
-    assert!(
-        Path::new(&binary).is_absolute(),
-        "NGSPICE_BIN must be absolute"
-    );
+    let binary = Ngspice::pinned_for(BATCH_REFERENCE).expect("qualified C batch reference");
     let scratch =
         Scratch::new("c-jfet2-reference").unwrap_or_else(|error| panic!("{tag}: {error}"));
     let dir = scratch.path();
@@ -42,7 +36,7 @@ fn both(tag: &str, deck: &str) -> (Plot, Plot) {
         format!("{deck}.control\nset filetype=ascii\nrun\nwrite c.raw\nquit\n.endc\n.end\n"),
     )
     .unwrap();
-    let output = run(&binary, dir, &["-b", "c.cir"], ProcessLimits::ORACLE).unwrap();
+    let output = binary.run(dir, &["-b", "c.cir"]).unwrap();
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

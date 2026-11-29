@@ -40,7 +40,7 @@ pub enum CandidateEdit<'a> {
     },
 }
 
-fn unique<'a, T>(items: &'a mut [T], matches: impl Fn(&T) -> bool) -> SpiceResult<&'a mut T> {
+fn unique<T>(items: &mut [T], matches: impl Fn(&T) -> bool) -> SpiceResult<&mut T> {
     let mut found = items.iter_mut().filter(|item| matches(item));
     let item = found
         .next()

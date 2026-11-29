@@ -934,3 +934,99 @@ fn derivative_array_with_bjt_preserves_independent_base_and_collector_charge()
     }
     Ok(())
 }
+
+#[test]
+fn bipolar_reverse_diffusion_and_depletion_crossings_are_localized()
+-> Result<(), ngspice_rs::primitives::SpiceError> {
+    use ngspice_rs::analysis::RunConfig;
+    let rate = 800_000.;
+    let initial = -0.2;
+    let collector = 0.1;
+    let expected_times = [
+        (-3. * VT - initial) / rate,
+        -initial / rate,
+        (collector - 3. * VT - initial) / rate,
+        (0.4 - initial) / rate,
+        (collector + 0.4 - initial) / rate,
+    ];
+    let junction = |voltage: f64| {
+        if voltage < -3. * VT {
+            let a = (3. * VT / (voltage * std::f64::consts::E)).powi(3);
+            (-1e-15 * (1. + a), 3e-15 * a / voltage)
+        } else {
+            (
+                1e-15 * (voltage / VT).exp_m1(),
+                1e-15 / VT * (voltage / VT).exp(),
+            )
+        }
+    };
+    let depletion = |voltage: f64, cap: f64, grading: f64| {
+        if voltage < 0.4 {
+            cap * (1. - voltage / 0.8).powf(-grading)
+        } else {
+            cap * (grading / 0.8).mul_add(voltage - 0.4, 0.5) / 0.5_f64.powf(1. + grading)
+        }
+    };
+    for (family, polarity) in [("npn", 1.), ("pnp", -1.)] {
+        for method in ["gear", "trap"] {
+            let body = format!(
+                "vc c 0 {}\nvb b 0 PWL(0 {} 1u {})\nq1 c b 0 qm m=2\n.model qm {family}(is=1e-15 bf=100 br=2 vaf=10 tf=5n tr=2n cje=20p mje=.5 vje=.8 cjc=30p mjc=.4 vjc=.8 fc=.5 xcjc=.5 subs=1)\nvaux aux 0 PWL(0 0 2u 2)\nb1 first 0 v=1u*ddt(v(aux))\nb2 out 0 v=1u*ddt(v(first))\nr1 out 0 1k\n.options method={method} reltol=1e-8 vntol=1n\n.tran 50n .99u 0 50n uic",
+                collector * polarity,
+                initial * polarity,
+                0.6 * polarity
+            );
+            let deck = netlist(&body);
+            let config = RunConfig::from_netlist(&deck)?;
+            let mut circuit = config.circuit(&deck)?;
+            circuit.set_observations(&["@q1[i]".into()])?;
+            let plot = config
+                .plan_for(&deck.analyses[0])?
+                .run(&mut circuit, &config.context())?;
+            let mut seen = [false; 5];
+            for index in 0..plot.point_count() {
+                let at = |name| plot.value(name, index).unwrap().re;
+                let time = at("time");
+                for (hit, expected) in seen.iter_mut().zip(expected_times) {
+                    *hit |= (time - expected).abs() < 1e-13;
+                }
+                let vbe = polarity * at("v(b)");
+                let vbc = vbe - collector;
+                let (be, gbe) = junction(vbe);
+                let (bc, gbc) = junction(vbc);
+                let inverse_qb = 1. - vbc / 10.;
+                let base_current = be / 100. + bc / 2. + 1e-12 * (vbe + vbc);
+                let collector_current =
+                    (be - bc) * inverse_qb - bc / 2. - 1e-12 * vbc + 1e-12 * collector;
+                let diffusion = if vbe > 0. {
+                    5e-9 * (gbe * inverse_qb - be / 10.)
+                } else {
+                    5e-9 * gbe
+                };
+                let qbe_rate = rate * (depletion(vbe, 20e-12, 0.5) + diffusion);
+                let qbc_rate = rate * (depletion(vbc, 30e-12, 0.4) + 2e-9 * gbc);
+                close(at("@q1[i]"), -at("i(vc)"), 1e-8, 1e-13);
+                close(
+                    at("i(vc)"),
+                    -2. * polarity * (collector_current - qbc_rate),
+                    1e-6,
+                    1e-12,
+                );
+                // At the diffusion boundary the derivative has two valid
+                // one-sided values; every other point has a unique law.
+                if vbe.abs() > 1e-8 {
+                    close(
+                        at("i(vb)"),
+                        -2. * polarity * (base_current + qbe_rate + qbc_rate),
+                        1e-6,
+                        1e-12,
+                    );
+                }
+            }
+            assert!(
+                seen.into_iter().all(|hit| hit),
+                "{family} {method}: {seen:?}"
+            );
+        }
+    }
+    Ok(())
+}

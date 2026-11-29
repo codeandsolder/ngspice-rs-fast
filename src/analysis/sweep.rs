@@ -625,8 +625,8 @@ impl<'a> Written<'a> {
             AxisTarget::Typed(DcAxisTarget::Instance {
                 instance,
                 parameter,
-            }) => (instance.as_str(), parameter.as_str()),
-            AxisTarget::Parameter {
+            })
+            | AxisTarget::Parameter {
                 instance,
                 parameter,
             } => (instance.as_str(), parameter.as_str()),
@@ -974,9 +974,7 @@ impl GridPair {
     fn new(grids: &[Grid]) -> Self {
         Self {
             inner: grids[0].values(),
-            outer: grids
-                .get(1)
-                .map_or(GridValues::singleton(0.), |grid| grid.values()),
+            outer: grids.get(1).map_or(GridValues::singleton(0.), Grid::values),
         }
     }
 

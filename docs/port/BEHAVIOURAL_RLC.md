@@ -452,12 +452,14 @@ behavioural branch-event localization are tracked in #242 and #241.
 Broader reference coverage and numerical golden validation remain ongoing. Static statistical realization is documented in
 [PARAM_EXPRESSIONS.md](PARAM_EXPRESSIONS.md).
 
-### Behavioural branch events in physical derivative-array transients
+### Constitutive branch events in physical derivative-array transients
 
 Physical Taylor evaluation retains the executed branch choices at the final
 converged trial point. Device ordinals, compiled instruction slots, and
-operand discriminators identify guards; unexecuted conditional branches do
-not contribute. Adjacent boundaries in guard-operand coordinates are
+operand discriminators identify behavioural guards; native semiconductor
+physical comparisons use stable device-local slots in the same trace.
+Unexecuted conditional branches and inactive physical regions do not
+contribute. Adjacent boundaries in guard-operand coordinates are
 prepared from the same piecewise laws used by value/derivative evaluation.
 The local Taylor polynomial proposes inspection times; a linear fast path
 and bounded Bernstein subdivision can detect candidate roots even when the

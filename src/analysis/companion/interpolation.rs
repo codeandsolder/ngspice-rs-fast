@@ -77,7 +77,7 @@ impl<'a> InterpolatedSink<'a> {
 
 impl PointSink for InterpolatedSink<'_> {
     fn begin(&mut self, header: &Plot) -> SpiceResult<()> {
-        if !header.variables().first().is_some_and(|v| v.name == "time") {
+        if header.variables().first().is_none_or(|v| v.name != "time") {
             return Err(failure("interpolated output requires a time scale"));
         }
         self.sink.begin(header)?;

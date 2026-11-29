@@ -33,18 +33,18 @@ use crate::primitives::{Node, NodeId, NodeTable, Real, SourceLoc, SpiceError, Sp
 use crate::devices::linear::Forcing;
 use crate::devices::state::DeviceState;
 
-/// Device-local physical charge history and its electrical incidence.
+/// Device-local physical storage history and optional electrical incidence.
 ///
-/// The stored rate is multiplied by `scale` and enters the positive node,
-/// leaving the negative node. Internal state equations are not terminals.
+/// Electrical charge contributes a displacement current. Thermal energy and
+/// other independent constitutive states retain the same charge/rate pair
+/// without contributing to electrical terminal observations.
 #[derive(Clone, Copy, Debug)]
 pub struct PhysicalChargeHistory {
     /// Local charge slot, followed immediately by its physical time derivative.
     pub slot: usize,
-    /// Positive and negative electrical nodes of the charge contribution.
-    pub nodes: [NodeId; 2],
-    /// Conversion from device-local charge to signed electrical charge.
-    pub scale: Real,
+    /// Optional electrical branch incidence and conversion from stored rate
+    /// to signed physical current.
+    pub electrical: Option<([NodeId; 2], Real)>,
 }
 
 /// Physical nonlinear charge and its exact Jacobian in MNA coordinates.

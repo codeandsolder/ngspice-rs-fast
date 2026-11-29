@@ -199,22 +199,63 @@ fn actual_pspice_preparation_preserves_scoped_model_parameters()
         &Options::default(),
         &Cancellation::default(),
     )?;
-    let text = std::str::from_utf8(&prepared.primary.bytes)?;
-    let parsed = Parser::new().parse_deck(&parse_deck_text(Path::new("prepared.cir"), text))?;
-    let config = RunConfig::from_netlist(&parsed)?;
-    let mut circuit = config.circuit(&parsed)?;
-    let plot = config.plans_for(&parsed.analyses)?[0].run(&mut circuit, &config.context())?;
-    let omega = std::f64::consts::TAU * 1000.;
-    close(
-        plot.value("i(v1)", 0).unwrap().im,
-        -omega * 2e-6 * 1.1 * 1.52,
-        1e-10,
+    use model_preprocess_command::WorkBudget;
+    use ngspice_rs::analysis::prepared_plan::PreparedAnalysisPlan;
+    use ngspice_rs::devices::subckt::PreparedDeclarations;
+    use ngspice_rs::primitives::SpiceError;
+
+    for artifact in prepared.artifacts() {
+        std::fs::write(directory.path().join(&artifact.filename), &artifact.bytes)?;
+    }
+    let parsed = Parser::new().parse_file(&directory.path().join(&prepared.primary.filename))?;
+    assert!(
+        parsed.analyses.is_empty(),
+        "analysis belongs to the source plan"
     );
-    close(
-        plot.value("i(v2)", 0).unwrap().im,
-        -omega * 3e-6 * 1.1 * 1.92,
-        1e-10,
-    );
+    let source_plan = prepared
+        .analysis_plan
+        .as_ref()
+        .expect("prepared AC analysis plan");
+    let work = WorkBudget::default();
+    let plan = PreparedAnalysisPlan::bind(
+        parsed,
+        source_plan,
+        PreparedDeclarations {
+            waveforms: &prepared.waveforms,
+            pwl_resistors: &prepared.pwl_resistors,
+        },
+        |_, target| {
+            Err(SpiceError::circuit(format!(
+                "unexpected sweep target: {target:?}"
+            )))
+        },
+        &work,
+    )?;
+    let mut count = 0;
+    plan.run(&work, |result| {
+        assert_eq!(result.entry_index, 0);
+        assert_eq!(result.ordinal, 0);
+        assert!(result.coordinates.is_empty());
+        assert_eq!(result.plots.len(), 1);
+        let plot = &result.plots[0];
+        assert_eq!(plot.plotname, "AC Analysis");
+        assert_eq!(plot.point_count(), 1);
+        close(plot.value("frequency", 0).unwrap().re, 1000., 1e-10);
+        let omega = std::f64::consts::TAU * 1000.;
+        close(
+            plot.value("i(v1)", 0).unwrap().im,
+            -omega * 2e-6 * 1.1 * 1.52,
+            1e-10,
+        );
+        close(
+            plot.value("i(v2)", 0).unwrap().im,
+            -omega * 3e-6 * 1.1 * 1.92,
+            1e-10,
+        );
+        count += 1;
+        Ok(())
+    })?;
+    assert_eq!(count, 1);
     Ok(())
 }
 
