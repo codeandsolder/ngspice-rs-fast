@@ -7,6 +7,7 @@ use std::convert::Infallible;
 
 pub(in crate::devices) trait Value: Clone {
     type Error;
+    fn point(&self) -> Real;
     fn constant(&self, value: Real) -> Self;
     fn plus(&self, rhs: &Self) -> Self;
     fn times(&self, rhs: &Self) -> Self;
@@ -14,8 +15,11 @@ pub(in crate::devices) trait Value: Clone {
     fn divided_by(&self, divisor: Real) -> Self;
     fn ratio(&self, rhs: &Self) -> Result<Self, Self::Error>;
     fn root(&self) -> Result<Self, Self::Error>;
+    /// Positive-base power in the reference log/exp order.
+    fn positive_power(&self, exponent: Real) -> Result<Self, Self::Error>;
     fn offset(&self, offset: Real) -> Self;
     fn scaled_add(&self, scale: Real, rhs: &Self) -> Self;
+    fn scaled_product_add(&self, rhs: &Self, offset: Real) -> Self;
     fn minus(&self, rhs: &Self) -> Self {
         self.plus(&rhs.scaled(-1.))
     }
@@ -23,6 +27,9 @@ pub(in crate::devices) trait Value: Clone {
 
 impl Value for Real {
     type Error = Infallible;
+    fn point(&self) -> Real {
+        *self
+    }
     fn constant(&self, value: Real) -> Self {
         value
     }
@@ -44,16 +51,25 @@ impl Value for Real {
     fn root(&self) -> Result<Self, Self::Error> {
         Ok(self.sqrt())
     }
+    fn positive_power(&self, exponent: Real) -> Result<Self, Self::Error> {
+        Ok((self.ln() * exponent).exp())
+    }
     fn offset(&self, offset: Real) -> Self {
         self + offset
     }
     fn scaled_add(&self, scale: Real, rhs: &Self) -> Self {
         self.mul_add(scale, *rhs)
     }
+    fn scaled_product_add(&self, rhs: &Self, offset: Real) -> Self {
+        self.mul_add(*rhs, offset)
+    }
 }
 
 impl<const N: usize> Value for Differential<N> {
     type Error = SpiceError;
+    fn point(&self) -> Real {
+        self.value.value()
+    }
     fn constant(&self, value: Real) -> Self {
         Self::constant(self.value.order(), value)
     }
@@ -77,6 +93,15 @@ impl<const N: usize> Value for Differential<N> {
     fn root(&self) -> Result<Self, Self::Error> {
         self.clone().sqrt()
     }
+    fn positive_power(&self, exponent: Real) -> Result<Self, Self::Error> {
+        let mut result = self.clone().power(exponent)?;
+        if self.value.value() > 0. {
+            result.value = result
+                .value
+                .with_value((self.value.value().ln() * exponent).exp());
+        }
+        Ok(result)
+    }
     fn offset(&self, offset: Real) -> Self {
         self.clone().offset(offset)
     }
@@ -86,5 +111,32 @@ impl<const N: usize> Value for Differential<N> {
             .value
             .with_value(self.value.value().mul_add(scale, rhs.value.value()));
         result
+    }
+    fn scaled_product_add(&self, rhs: &Self, offset: Real) -> Self {
+        let mut result = self.clone().multiply(rhs).offset(offset);
+        result.value = result
+            .value
+            .with_value(self.value.value().mul_add(rhs.value.value(), offset));
+        result
+    }
+}
+
+/// The common level-1/6 body factor, with explicit one-sided branch selection.
+pub(in crate::devices) fn classic_body<T: Value>(
+    body: &T,
+    phi: Real,
+    mut guard: impl FnMut(usize, &T, Real, std::cmp::Ordering) -> Result<bool, T::Error>,
+) -> Result<T, T::Error> {
+    use std::cmp::Ordering::{Greater, Less};
+    if guard(0, body, 0., Greater)? {
+        let root = phi.sqrt();
+        let factor = body.constant(root).minus(&body.divided_by(root + root));
+        if guard(1, &factor, 0., Less)? {
+            Ok(body.constant(0.))
+        } else {
+            Ok(factor)
+        }
+    } else {
+        body.constant(phi).minus(body).root()
     }
 }

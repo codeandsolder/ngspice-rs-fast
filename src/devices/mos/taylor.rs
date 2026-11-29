@@ -14,7 +14,9 @@ pub(in crate::devices) type Law = Differential<3>;
 pub(in crate::devices) struct ChannelGerm {
     pub(in crate::devices) current: Law,
     pub(in crate::devices) von: Law,
-    pub(in crate::devices) vdsat: Law,
+    // The raw saturation observable need not itself have an analytic germ.
+    pub(in crate::devices) vdsat: Real,
+    pub(in crate::devices) meyer_vdsat: Law,
 }
 
 fn slope(law: &Law, index: usize) -> Real {
@@ -189,7 +191,7 @@ impl<L: MosLevel> Mosfet<L> {
             vgx,
             if reverse { &vgs } else { &vgd },
             &channel.von,
-            &channel.vdsat,
+            &channel.meyer_vdsat,
             op.phi,
             op.oxide,
             |slot, law, boundary, direction| {
@@ -273,7 +275,7 @@ impl<L: MosLevel> Mosfet<L> {
             (slot::VGS, vgs.value.value()),
             (slot::VDS, vds.value.value()),
             (slot::VON, pol * channel.von.value.value()),
-            (slot::VDSAT, pol * channel.vdsat.value.value()),
+            (slot::VDSAT, pol * channel.vdsat),
             (slot::MODE, mode),
             (
                 slot::CD,

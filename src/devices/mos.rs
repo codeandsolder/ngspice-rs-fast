@@ -110,7 +110,7 @@ pub(super) const EPSILON_0: Real = 8.854_214_871e-12;
 /// C `MAX_EXP_ARG`: junction exponent clamp of `mos1load.c`.
 pub(super) const MAX_EXP_ARG: Real = 709.;
 /// `DEVqmeyer`'s lower bound on the saturation voltage.
-const MEYER_MIN_VDSAT: Real = 0.025;
+pub(super) const MEYER_MIN_VDSAT: Real = 0.025;
 
 /// Slots of the state vector: C's `MOS1numStates` layout (reordered so that
 /// every charge is directly followed by its derivative, as

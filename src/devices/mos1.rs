@@ -327,7 +327,8 @@ impl MosLevel for Level1 {
         Ok(crate::devices::mos::taylor::ChannelGerm {
             current: result.current,
             von: result.von,
-            vdsat: result.vdsat,
+            vdsat: result.vdsat.value.value(),
+            meyer_vdsat: result.vdsat,
         })
     }
 

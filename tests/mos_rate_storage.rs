@@ -147,3 +147,80 @@ fn closed_meyer_bias_loop_accumulates_nonzero_charge() -> SpiceResult<()> {
     }
     Ok(())
 }
+
+#[test]
+fn mos6_fractional_saturation_voltage_does_not_obscure_analytic_cutoff_germ() -> SpiceResult<()> {
+    // The usual NV=1/2 is singular at cutoff, but the saturated NC=1
+    // channel current and the floor-limited Meyer law have exact germs.
+    // Exercise both physical orientations, polarities and per-unit M scaling.
+    const MULTIPLIER: f64 = 3.;
+    const SCALE: f64 = 1e-6;
+    const GATE_SLOPE: f64 = 0.1;
+    const BETA: f64 = 50e-6 * 10.;
+    for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+        for mode in [1., -1.] {
+            let c = Circuit::from_netlist(&deck(&format!(
+                "m1 d g s b mm w=1000u l=100u m={MULTIPLIER}\n.model mm {family}(level=6 vto={polarity} gamma=0 gamma1=0 sigma=0 phi=0.6 kc=50u kv=2 nv=0.5 nc=1 tox=20n)"
+            ))?)?;
+            let run = c.prepare_run();
+            let mut dae = run.prepare_physical_dae(
+                &ModelContext::default(),
+                TransientTiming::new(SCALE, 5e-6)?,
+            )?;
+            let row = |name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
+            let [drain, gate, source, bulk] = ["d", "g", "s", "b"].map(row);
+            let (low, high) = if mode > 0. {
+                (source, drain)
+            } else {
+                (drain, source)
+            };
+            let mut state = vec![Vector::zeros(c.unknown_count()); 65];
+            state[0].set(high, 2. * polarity)?;
+            state[0].set(bulk, -0.2 * polarity)?;
+            state[0].set(gate, polarity)?;
+            state[1].set(gate, GATE_SLOPE * polarity)?;
+            for limit in [Limit::Left, Limit::Right] {
+                let point = dae.evaluate_taylor(&state, 0., SCALE, limit)?;
+                let rates = point.rate.as_ref().unwrap();
+                let enabled = limit == Limit::Right;
+                let current_slope = if enabled {
+                    polarity * MULTIPLIER * BETA * GATE_SLOPE
+                } else {
+                    0.
+                };
+                close(point.residual[1].get(high).unwrap(), current_slope, 1e-17);
+                close(point.residual[1].get(low).unwrap(), -current_slope, 1e-17);
+                let gm = if enabled { MULTIPLIER * BETA } else { 0. };
+                close(point.conductance[0].get(high, gate), gm, 1e-17);
+                let gate_current = polarity * MULTIPLIER * (2. * COX / 3.) * GATE_SLOPE / SCALE;
+                close(rates.residual[0].get(gate).unwrap(), gate_current, 1e-16);
+                close(rates.residual[0].get(low).unwrap(), -gate_current, 1e-16);
+                close(rates.residual[0].get(high).unwrap(), 0., 1e-18);
+                let cap_slope = if enabled {
+                    0.
+                } else {
+                    MULTIPLIER * COX * 4. / (3. * 0.6) * GATE_SLOPE
+                };
+                close(rates.velocity_jacobian[1].get(gate, low), -cap_slope, 1e-20);
+                let bulk_slope = if enabled {
+                    0.
+                } else {
+                    -MULTIPLIER * COX / 0.6 * GATE_SLOPE
+                };
+                close(
+                    rates.velocity_jacobian[1].get(gate, bulk),
+                    -bulk_slope,
+                    1e-20,
+                );
+                for degree in 0..64 {
+                    let sum: f64 = rates.residual[degree].as_slice().iter().sum();
+                    close(sum, 0., 1e-16);
+                    if degree > 1 {
+                        close(rates.residual[degree].get(gate).unwrap(), 0., 1e-16);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
