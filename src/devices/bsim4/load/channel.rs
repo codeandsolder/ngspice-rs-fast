@@ -375,29 +375,36 @@ fn mobility_degradation<S: Constitutive>(
     } else {
         model.mobMod
     };
-    let coulomb_threshold = if fixed_threshold {
-        v.constant(here.vtfbphi1)
+    // UD is a prepared model coefficient. An absent scattering term has
+    // neither a value nor derivatives, independently of terminal bias.
+    let (coulomb, coulomb_gate, coulomb_threshold_partial) = if ud == 0. {
+        (v.constant(0.), 0., 0.)
     } else {
-        threshold.clone()
-    };
-    let softened = coulomb_threshold
-        .clone()
-        .multiply(&coulomb_threshold)
-        .offset(0.0001)
-        .sqrt()?;
-    let screening = v.clone().add(&softened.clone().scale(2.));
-    let scaled_threshold = coulomb_threshold.clone().scale(tox).divide(&screening)?;
-    let coulomb = scaled_threshold
-        .clone()
-        .multiply(&scaled_threshold)
-        .scale(ud);
-    let coulomb_gate = -2. * coulomb.primal() / screening.primal();
-    let coulomb_threshold_partial = if fixed_threshold {
-        0.
-    } else {
-        let threshold = coulomb_threshold.primal();
-        let ratio = tox / screening.primal();
-        2. * (ud * ratio * ratio * threshold + coulomb_gate * threshold / softened.primal())
+        let coulomb_threshold = if fixed_threshold {
+            v.constant(here.vtfbphi1)
+        } else {
+            threshold.clone()
+        };
+        let softened = coulomb_threshold
+            .clone()
+            .multiply(&coulomb_threshold)
+            .offset(0.0001)
+            .sqrt()?;
+        let screening = v.clone().add(&softened.clone().scale(2.));
+        let scaled_threshold = coulomb_threshold.clone().scale(tox).divide(&screening)?;
+        let coulomb = scaled_threshold
+            .clone()
+            .multiply(&scaled_threshold)
+            .scale(ud);
+        let coulomb_gate = -2. * coulomb.primal() / screening.primal();
+        let coulomb_threshold_partial = if fixed_threshold {
+            0.
+        } else {
+            let threshold = coulomb_threshold.primal();
+            let ratio = tox / screening.primal();
+            2. * (ud * ratio * ratio * threshold + coulomb_gate * threshold / softened.primal())
+        };
+        (coulomb, coulomb_gate, coulomb_threshold_partial)
     };
     let (field_term, gate_partial, threshold_partial, body_partial) = if family == 2 {
         let field = v.clone().offset(here.vtfbphi1).scale(tox.recip());
@@ -556,13 +563,25 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         &geometry.clone().scale(p.a0).offset(p.b0 / (p.weff + p.b1)),
         &c(1.),
     );
-    let cubic = geometry.clone().multiply(&geometry).multiply(&geometry);
-    let bulk = body_effect
-        .multiply(&cubic)
-        .scale(-p.ags * p.a0)
-        .mul_add(&gate, &bulk0);
+    // If the gate-dependent correction is absent, both bulk factors
+    // follow the same constitutive continuation, including its guard.
+    let correction = -p.ags * p.a0;
+    let bulk = if correction == 0. {
+        None
+    } else {
+        let cubic = geometry.clone().multiply(&geometry).multiply(&geometry);
+        Some(
+            body_effect
+                .multiply(&cubic)
+                .scale(correction)
+                .mul_add(&gate, &bulk0),
+        )
+    };
     let (bulk0, _) = rational_floor(bulk0, 0.1, 0., 20.)?;
-    let (bulk, _) = rational_floor(bulk, 0.1, 0., 20.)?;
+    let bulk = match bulk {
+        Some(bulk) => rational_floor(bulk, 0.1, 0., 20.)?.0,
+        None => bulk0.clone(),
+    };
     here.Abulk = bulk.primal();
     let (bulk_scale, _) = reciprocal_floor(body.clone().scale(p.keta), -0.9, 20.)?;
     let bulk = bulk.multiply(&bulk_scale);

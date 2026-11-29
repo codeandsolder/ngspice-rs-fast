@@ -130,6 +130,10 @@ pub(super) fn overlap<S: Constitutive>(
     kappa: Real,
 ) -> SpiceResult<(S, S)> {
     const DELTA: Real = 0.02;
+    // No nonlinear overlap component: the charge law is exactly linear.
+    if extra == 0. {
+        return Ok((voltage.constant(base), voltage.scale(base)));
+    }
     let offset = voltage.clone().offset(DELTA);
     let root = offset
         .clone()
@@ -2283,6 +2287,11 @@ mod tests {
         let base = 1.3e-12;
         let extra = 4.7e-13;
         let kappa = 0.6;
+        for bias in [-1e6, -1., 0., 1., 1e6] {
+            let (cap, charge) = overlap(variable(bias, 0.001)?, base, 0., kappa)?;
+            check_charge_gradient(&charge, &cap);
+            close(charge.primal(), bias * base, 0.);
+        }
         for bias in [-10., -0.8, -0.02, 0., 0.5, 10., 1e6] {
             let rate = 0.001;
             let (cap, charge) = overlap(variable(bias, rate)?, base, extra, kappa)?;
