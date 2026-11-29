@@ -109,7 +109,8 @@ fn kernel_error(error: model_kernel_api::Error) -> SpiceError {
 
 fn hash_inputs(hash: &mut Sha256, inputs: &Inputs) {
     for input in inputs.applied() {
-        hash.update(Sha256::digest(input.parameter.name.as_bytes()));
+        hash.update((input.parameter.name.len() as u64).to_le_bytes());
+        hash.update(input.parameter.name.as_bytes());
         match &input.value {
             Value::Real(v) => {
                 hash.update([0]);
@@ -122,7 +123,8 @@ fn hash_inputs(hash: &mut Sha256, inputs: &Inputs) {
             Value::Flag(v) => hash.update([2, u8::from(*v)]),
             Value::String(v) => {
                 hash.update([3]);
-                hash.update(Sha256::digest(v.as_bytes()));
+                hash.update((v.len() as u64).to_le_bytes());
+                hash.update(v.as_bytes());
             }
         }
     }
@@ -137,7 +139,7 @@ impl Cached {
         context: &ModelContext,
     ) -> SpiceResult<Self> {
         let mut hash = Sha256::new();
-        hash.update(b"bsim3v33/native/1");
+        hash.update(b"bsim3v33/native/2");
         hash.update(params.polarity.to_le_bytes());
         hash_inputs(&mut hash, &params.inputs);
         hash.update(b"occurrence");
@@ -490,6 +492,55 @@ impl Bsim3 {
             }
         }
     }
+    fn stamp_point(
+        &self,
+        context: &mut StampContext<'_>,
+        rows: [usize; 4],
+        coordinates: &[Real],
+        point: &Point<'_>,
+        dynamic: [Real; 6],
+    ) -> SpiceResult<()> {
+        let width = self.terminals.len();
+        let integration = context.integration;
+        let derivative = |row: usize, col: usize| {
+            let index = row * width + col;
+            integration.map_or_else(
+                || point.conductance[index],
+                |coeff| coeff.ag()[0].mul_add(point.capacitance[index], point.conductance[index]),
+            )
+        };
+        let mut entries = [(NodeId::GROUND, NodeId::GROUND, 0.); 22];
+        for (i, row) in rows.into_iter().enumerate() {
+            let mut rhs = -point.current[row] - dynamic[row];
+            for (j, col) in rows.into_iter().enumerate() {
+                let value = derivative(row, col);
+                entries[i * 4 + j] = (self.terminals[row], self.terminals[col], value);
+                // Electrical gauge invariance gives a row-local reference;
+                // series branches contribute no nonlinear RHS.
+                rhs = value.mul_add(coordinates[col] - coordinates[row], rhs);
+            }
+            context.stamp_rhs(self.terminals[row], rhs)?;
+        }
+        // The intrinsic diagonal already includes the series conductance.
+        // Absent branches use the ground sentinel so the fixed-batch trace
+        // contains only the structural entries of the actual occurrence.
+        for (branch, (external, inner)) in [(0, rows[0]), (2, rows[2])].into_iter().enumerate() {
+            if external != inner {
+                for (offset, (row, col)) in
+                    [(external, external), (external, inner), (inner, external)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    entries[16 + branch * 3 + offset] = (
+                        self.terminals[row],
+                        self.terminals[col],
+                        derivative(row, col),
+                    );
+                }
+            }
+        }
+        context.stamp_fixed(entries)
+    }
 }
 
 /// `b3ld.c`'s limiting block over `DEVfetlim`, `DEVlimvds` and `DEVpnjlim`.
@@ -690,29 +741,7 @@ impl Device for Bsim3 {
             }
             [0.; 6]
         };
-        let width = self.terminals.len();
-        for (i, &row) in self.terminals.iter().enumerate() {
-            let mut rhs = -point.current[i] - dynamic[i];
-            for (j, &col) in self.terminals.iter().enumerate() {
-                if !physical_entry(rows, i, j) {
-                    continue;
-                }
-                let index = i * width + j;
-                let derivative = context.integration.map_or_else(
-                    || point.conductance[index],
-                    |coeff| {
-                        coeff.ag()[0].mul_add(point.capacitance[index], point.conductance[index])
-                    },
-                );
-                context.stamp(row, col, derivative)?;
-                // Electrical row sums vanish (gauge invariance). Use each
-                // row's own reference voltage, so the linear series branch
-                // contributes exactly zero instead of a cancellation error.
-                rhs = derivative.mul_add(coordinates[j] - coordinates[i], rhs);
-            }
-            context.stamp_rhs(row, rhs)?;
-        }
-        Ok(())
+        self.stamp_point(context, rows, coordinates, &point, dynamic)
     }
 
     /// `b3ask.c`'s bias-dependent values at the solution, times the

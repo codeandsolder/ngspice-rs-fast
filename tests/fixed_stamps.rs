@@ -18,10 +18,14 @@ const CHAIN: &str = "vdd vdd 0 5\nvin n0 0 2\n\
     .model pm pmos(level=1 vto=-1 kp=2.5e-5)";
 
 fn circuit() -> Circuit {
+    circuit_from(CHAIN)
+}
+
+fn circuit_from(deck: &str) -> Circuit {
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(
             Path::new("fixed.cir"),
-            &format!("fixed stamps\n{CHAIN}\n.end\n"),
+            &format!("fixed stamps\n{deck}\n.end\n"),
         ))
         .unwrap();
     Circuit::from_netlist(&netlist).unwrap()
@@ -89,6 +93,21 @@ fn assert_bound_loads_match(circuit: &Circuit, x: &Vector) {
 #[test]
 fn loads_by_element_assemble_the_unbound_matrix() {
     let circuit = circuit();
+    let x = bias(&circuit);
+    assert_bound_loads_match(&circuit, &x);
+}
+
+#[test]
+fn bsim3_fixed_batches_preserve_all_series_layouts_and_aliases() {
+    let circuit = circuit_from(
+        "vdd vdd 0 1.8\nvin n0 0 0.9\n\
+        mn1 n1 n0 0 0 nm w=10u l=1u nrd=0 nrs=0\n\
+        mp1 n1 n0 vdd vdd pm w=20u l=1u nrd=1 nrs=0\n\
+        mn2 n2 n1 0 0 nm w=10u l=1u nrd=0 nrs=1\n\
+        mp2 n2 n1 vdd vdd pm w=20u l=1u nrd=1 nrs=1\n\
+        .model nm nmos(level=8 rsh=20)\n\
+        .model pm pmos(level=8 rsh=20)",
+    );
     let x = bias(&circuit);
     assert_bound_loads_match(&circuit, &x);
 }
