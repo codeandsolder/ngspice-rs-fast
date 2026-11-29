@@ -1143,35 +1143,67 @@ impl<'a> PreparedRun<'a> {
     pub(crate) fn physical_taylor_storage_bindings(
         &self,
         context: &ModelContext,
-    ) -> SpiceResult<Vec<(usize, String)>> {
+    ) -> SpiceResult<crate::devices::physical_dae::HistoryBindings> {
+        use crate::devices::physical_dae::{HistoryBindings, RateHistoryBinding, TaylorControl};
         let point = self.point(context)?;
         let mut bindings = Vec::new();
+        let mut rates = Vec::new();
+        let mut occupied = Vec::new();
         for index in self.circuit.load_order() {
             let device = point.device(self.circuit, index);
-            device.physical_charge_histories(&mut |history| {
-                let range = self
-                    .circuit
-                    .state_rows(index)
-                    .ok_or_else(|| SpiceError::circuit("missing physical Taylor history range"))?;
-                if history.slot.saturating_add(1) >= range.len() {
+            let range = self
+                .circuit
+                .state_rows(index)
+                .ok_or_else(|| SpiceError::circuit("missing physical Taylor history range"))?;
+            let mut bind = |slot: usize| {
+                if slot.saturating_add(1) >= range.len() {
                     return Err(SpiceError::circuit(
                         "physical Taylor history pair outside device",
                     ));
                 }
-                bindings.push((range.start + history.slot, device.name().to_owned()));
+                let slot = range.start + slot;
+                occupied.push(slot);
+                Ok(slot)
+            };
+            device.physical_charge_histories(&mut |history| {
+                bindings.push((bind(history.slot)?, device.name().to_owned()));
+                Ok(())
+            })?;
+            device.physical_rate_histories(&mut |history| {
+                if !history.polarity.is_finite() || history.polarity == 0. {
+                    return Err(SpiceError::circuit("invalid physical Taylor drive scale"));
+                }
+                let [positive, negative] = history.drive;
+                rates.push(RateHistoryBinding {
+                    name: device.name().to_owned(),
+                    slot: bind(history.slot)?,
+                    drive_slot: bind(history.drive_slot)?,
+                    drive: TaylorControl {
+                        rows: [
+                            self.circuit.unknowns().checked_node_row(positive)?,
+                            self.circuit.unknowns().checked_node_row(negative)?,
+                        ],
+                        polarity: history.polarity,
+                    },
+                });
                 Ok(())
             })?;
         }
-        bindings.sort_unstable_by_key(|binding| binding.0);
-        if bindings
+        occupied.sort_unstable();
+        if occupied
             .windows(2)
-            .any(|pair| pair[0].0.saturating_add(1) >= pair[1].0)
+            .any(|pair| pair[0].saturating_add(1) >= pair[1])
         {
             return Err(SpiceError::circuit(
                 "overlapping physical Taylor history pairs",
             ));
         }
-        Ok(bindings)
+        bindings.sort_unstable_by_key(|binding| binding.0);
+        rates.sort_unstable_by_key(|binding| binding.slot);
+        Ok(HistoryBindings {
+            exact: bindings,
+            rates,
+        })
     }
 
     pub(crate) fn dae_nonlinear_taylor(

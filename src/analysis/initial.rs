@@ -431,6 +431,7 @@ struct ImpulseStorage {
     capacitors: Vec<CapacitorInitial>,
     charges: BTreeMap<AbsoluteRow, ChargeInitial>,
     local_charges: Vec<LocalChargeInitial>,
+    rate_histories: Vec<RateInitial>,
 }
 
 struct FixedCoordinate {
@@ -460,6 +461,65 @@ struct LocalChargeInitial {
     optional: bool,
 }
 
+struct RateInitial {
+    name: String,
+    slot: usize,
+    drive_slot: usize,
+    positive: VoltageVertex,
+    negative: VoltageVertex,
+    polarity: Real,
+    drive_target: Real,
+    charge_target: Real,
+    optional: bool,
+}
+
+impl RateInitial {
+    fn history_slots(
+        &self,
+        right: &system::RightLimit,
+        step: Option<(&crate::devices::StateHistory, &crate::maths::Coefficients)>,
+    ) -> SpiceResult<[(usize, Real); 4]> {
+        let rate = *right
+            .rate_history
+            .get(&self.slot)
+            .ok_or_else(|| failure("missing non-exact physical storage rate"))?;
+        let drive = self.polarity
+            * (potential(&right.state, self.positive) - potential(&right.state, self.negative));
+        let drive_rate = self.polarity
+            * (potential(&right.rate, self.positive) - potential(&right.rate, self.negative));
+        let charge = if let Some((history, coefficients)) = step {
+            let accepted = |age, offset| {
+                history
+                    .accepted(age)
+                    .and_then(|values| values.get(self.slot + offset))
+                    .copied()
+                    .ok_or_else(|| failure("missing accepted path-dependent storage"))
+            };
+            let mut values =
+                [0.; crate::maths::integrator::IntegrationMethod::MAX_GEAR_ORDER as usize];
+            let needed = coefficients.charge_history_len();
+            for (age, value) in values[..needed].iter_mut().enumerate() {
+                *value = accepted(age + 1, 0)?;
+            }
+            let previous = coefficients
+                .needs_previous_derivative()
+                .then(|| accepted(1, 1))
+                .transpose()?;
+            coefficients.advance_from_rate(&values[..needed], previous, rate)?
+        } else {
+            // Startup or a zero-duration event: preserve the integration
+            // constant. No fictitious path between left and right biases.
+            self.charge_target
+        };
+        Ok([
+            (self.slot, charge),
+            (self.slot + 1, rate),
+            (self.drive_slot, drive),
+            (self.drive_slot + 1, drive_rate),
+        ])
+    }
+}
+
 struct ChargeInitial {
     name: String,
     device: usize,
@@ -485,6 +545,7 @@ impl ImpulseStorage {
             capacitors: Vec::new(),
             charges: BTreeMap::new(),
             local_charges: Vec::new(),
+            rate_histories: Vec::new(),
         };
         for index in 0..circuit.device_count() {
             for (row, coordinate) in bound_initial_coordinates(circuit, index, context)? {
@@ -1020,7 +1081,7 @@ impl ImpulseStorage {
         }
     }
 
-    fn bind_local_charges(
+    fn bind_physical_histories(
         &mut self,
         dae: &crate::devices::physical_dae::PhysicalDae<'_, '_>,
         values: &[Real],
@@ -1046,6 +1107,39 @@ impl ImpulseStorage {
                 })
             })
             .collect::<SpiceResult<_>>()?;
+        let target = |slot: usize, name: &str| {
+            values
+                .get(slot)
+                .copied()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| {
+                    failure(format!(
+                        "{name}: missing or nonfinite path-dependent history"
+                    ))
+                })
+        };
+        let vertex = |row: Option<usize>| {
+            row.map_or(VoltageVertex::Ground, |row| {
+                VoltageVertex::Node(AbsoluteRow(row))
+            })
+        };
+        self.rate_histories = dae
+            .rate_bindings()
+            .iter()
+            .map(|binding| {
+                Ok(RateInitial {
+                    name: binding.name.clone(),
+                    slot: binding.slot,
+                    drive_slot: binding.drive_slot,
+                    positive: vertex(binding.drive.rows[0]),
+                    negative: vertex(binding.drive.rows[1]),
+                    polarity: binding.drive.polarity,
+                    drive_target: target(binding.drive_slot, &binding.name)?,
+                    charge_target: target(binding.slot, &binding.name)?,
+                    optional,
+                })
+            })
+            .collect::<SpiceResult<_>>()?;
         Ok(())
     }
 
@@ -1055,9 +1149,13 @@ impl ImpulseStorage {
         right: &system::RightLimit,
         continuity: Option<Real>,
         tolerances: Tolerances,
+        step: Option<(&crate::devices::StateHistory, &crate::maths::Coefficients)>,
     ) -> SpiceResult<Vec<(usize, Real)>> {
         let mut slots = right.candidate_states.clone();
         slots.extend_from_slice(&right.local_history);
+        for rate in &self.rate_histories {
+            slots.extend(rate.history_slots(right, step)?);
+        }
         for (&AbsoluteRow(row), charge) in &self.charges {
             let actual = right.charge.as_slice()[row];
             if let Some(time) = continuity
@@ -1170,7 +1268,7 @@ pub(super) fn consistent_derivative_start(
         // Like C's junction UIC load, unspecified device charge is a seed.
         // Prescribed sources may determine it instead; after initialization
         // the actual accepted charge is retained at events.
-        storage.bind_local_charges(&dae, trial.values(), uic)?;
+        storage.bind_physical_histories(&dae, trial.values(), uic)?;
         let solve = |seed: &Vector| {
             system::solve_right_limit(
                 &dae,
@@ -1206,7 +1304,7 @@ pub(super) fn consistent_derivative_start(
             other => other?,
         };
         let canonical =
-            storage.consistent_history(circuit, &right, (!uic).then_some(0.), tolerances)?;
+            storage.consistent_history(circuit, &right, (!uic).then_some(0.), tolerances, None)?;
         Ok(DerivativePoint {
             solution: right.state,
             rate: right.rate,
@@ -1256,7 +1354,7 @@ pub(super) fn consistent_derivative_step(
     let mut storage =
         ImpulseStorage::collect(circuit, request.solution, request.model_context, values)?;
     let dae = prepared.prepare_physical_dae(request.model_context, forcing.timing)?;
-    storage.bind_local_charges(&dae, values, false)?;
+    storage.bind_physical_histories(&dae, values, false)?;
     let right = match system::solve_step(
         &dae, circuit, request, &storage, tolerances, iterations, guess,
     )? {
@@ -1265,7 +1363,18 @@ pub(super) fn consistent_derivative_step(
             return Ok(DerivativeTrial::NotConverged(last));
         }
     };
-    let canonical = storage.consistent_history(circuit, &right, None, tolerances)?;
+    let canonical = storage.consistent_history(
+        circuit,
+        &right,
+        None,
+        tolerances,
+        Some((
+            request.history,
+            request
+                .integration
+                .ok_or_else(|| failure("missing path-dependent step coefficients"))?,
+        )),
+    )?;
     Ok(DerivativeTrial::Converged(DerivativePoint {
         solution: right.state,
         rate: right.rate,
@@ -1301,7 +1410,7 @@ pub(super) fn consistent_derivative_event(
     )?;
     storage.retain_operating_point(request.solution);
     let dae = prepared.prepare_physical_dae(request.model_context, forcing.timing)?;
-    storage.bind_local_charges(&dae, left.values(), false)?;
+    storage.bind_physical_histories(&dae, left.values(), false)?;
     let right = match system::solve_event(&dae, request, &storage, tolerances, iterations, guess) {
         // A one-sided germ may have a different admissible derivative
         // domain than the incoming one. Retry without the disposable rate
@@ -1320,7 +1429,7 @@ pub(super) fn consistent_derivative_event(
         result => result,
     }
     .map_err(|error| failure(format!("source event at t = {time:e}: {error}")))?;
-    let canonical = storage.consistent_history(circuit, &right, Some(time), tolerances)?;
+    let canonical = storage.consistent_history(circuit, &right, Some(time), tolerances, None)?;
     Ok(DerivativePoint {
         solution: right.state,
         rate: right.rate,
