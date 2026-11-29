@@ -1,6 +1,6 @@
-# Bounded model-backed passives (#19, #20)
+# Shared passive schemas (#19, #20, #313)
 
-Model-backed passive inputs are projected into typed, immutable setup and
+Model-backed and model-less passive inputs are projected into typed, immutable setup and
 temperature state. Ordinary loads, DC replacements and sensitivity replay
 share the C-ordered arithmetic in `devices/passive/physics.rs`; sensitivity
 still owns C's ordered setter/replay records and can visit unbounded perturbed
@@ -21,10 +21,14 @@ The first model declaration wins case-insensitively, as in `INPmakeMod`.
 
 `level` is separately consumed by the existing resolver's bounded selector
 policy, not ignored as a physics setter; see [MODEL_SCHEMAS.md](MODEL_SCHEMAS.md).
-This expanded instance surface requires a declared model. Literal factory/API
-support is unchanged (primary scalar, resistor noisy and C/L IC); negative nonzero scalar
-instance R remains allowed. Model R/C/L setters must be positive; explicit
-instance C/L may be zero. The AC resistance is independently nonzero.
+The instance surface is identical with or without a declared model: absent
+models use the default model recipe. A model-less primary-only card may use
+the constant scalar load after shared validation. All written contextual
+setters, including IC and noise, retain the recipe. Model R must be positive;
+explicit instance R retains its signed nonzero value (with the C setter floor).
+Both model and instance C/L scalars preserve finite signed and zero storage;
+geometry-derived values still require positive physical dimensions. AC
+resistance is independently nonzero.
 
 Units: R/RSH in ohms (RSH per square); C in farads; L in henries; geometry in
 metres; CJ in F/m²; CJSW in F/m; TC1 in K⁻¹; TC2 in K⁻²; TEMP/TNOM input in
@@ -140,8 +144,9 @@ resistor TCE (instance over model, including explicit zero) selects
 replay use conductance directly, not the reciprocal of rounded Reffective.
 AC and pole-zero use ACbase; DC/transient/noise current use Rbase. AC reactive
 stamps multiply by frequency before applying M, as C does. All temperatures
-must be finite and above absolute zero; factors must be positive and finite.
-Derived overflow, zero effective values and nonfinite conductance error explicitly;
+must be finite and above absolute zero; factors must be finite, and resistor
+factors must be positive. C/L retain signed and zero effective storage.
+Derived overflow, zero effective resistance and nonfinite conductance error explicitly;
 no cumulative correction can conceal them.
 
 `CAPask` includes M in its capacitance query; `INDask` omits M in its inductance
@@ -184,8 +189,8 @@ let plot = input.resolve()?.run(&mut circuit, &context)?;
 ## Explicit limits and verification
 
 Behavioral/nonlinear passives, advanced resistor levels, breakdown fields (resistor noise `KF`/`AF`/`EF`/`LF`/`WF`
-and `noisy` are ported for `.noise`, [NOISE.md](NOISE.md)), unsupported aliases (such as `tc`), advanced setters on literal-only cards,
-global geometry scaling and general unported semantics remain gaps. The normal
+and `noisy` are ported for `.noise`, [NOISE.md](NOISE.md)), unsupported aliases (such as `tc`),
+and general unported semantics remain gaps. The normal
 bounded path rejects invalid thermal/geometry values even where C's
 perturbation path permits them.
 

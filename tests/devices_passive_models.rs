@@ -131,14 +131,26 @@ fn temperature_coefficients_scale_and_parallel_multiplicity() {
 }
 
 #[test]
-fn negative_instance_resistance_is_retained_but_models_and_cl_are_positive() {
+fn signed_explicit_storage_and_resistance_match_the_reference_domain() {
     close(effective("r1 a 0 -2k mdl m=2\n.model mdl r").unwrap(), -1e3);
-    for body in [
-        "r1 a 0 mdl\n.model mdl r(r=-2k)",
-        "c1 a 0 -2u mdl\n.model mdl c",
-        "l1 a 0 -2m mdl\n.model mdl l",
+    assert!(effective("r1 a 0 mdl\n.model mdl r(r=-2k)").is_err());
+    // Live ngspice-47 preserves signed model and instance storage, including
+    // a negative effective value produced by its temperature polynomial.
+    for (body, expected) in [
+        ("c1 a 0 -2u mdl\n.model mdl c", -2e-6),
+        ("l1 a 0 -2m mdl\n.model mdl l", -2e-3),
+        ("c1 a 0 mdl\n.model mdl c(cap=-2u)", -2e-6),
+        ("l1 a 0 mdl\n.model mdl l(ind=-3m)", -3e-3),
+        (
+            "c1 a 0 2u mdl temp=77 tc1=-.04\n.model mdl c(tnom=27)",
+            -2e-6,
+        ),
+        (
+            "l1 a 0 3m mdl temp=77 tc1=-.04\n.model mdl l(tnom=27)",
+            -3e-3,
+        ),
     ] {
-        assert!(effective(body).is_err(), "{body}");
+        close(effective(body).unwrap(), expected);
     }
 }
 
@@ -181,8 +193,8 @@ fn all_raw_setters_are_validated_even_if_overwritten_or_unused_by_precedence() {
     for (d, setter) in [
         ('r', "w=0"),
         ('r', "m=0"),
-        ('c', "capacitance=-1 capacitance=1u"),
-        ('l', "inductance=-1"),
+        ('c', "scale=0 scale=1"),
+        ('l', "m=0"),
         ('l', "scale=-1"),
         ('r', "temp=-273.15"),
         ('r', "ac=0"),
@@ -247,7 +259,6 @@ fn nonfinite_programmatic_values_and_arithmetic_overflow_are_rejected() {
         "r1 a 0 mdl m=1e308\n.model mdl r(r=1e-300)",
         "r1 a 0 mdl\n.model mdl r(r=1e-320)",
         "r1 a 0 mdl temp=30\n.model mdl r(r=1 tc1=-1 tnom=20)",
-        "c1 a 0 mdl temp=30\n.model mdl c(cap=1 tc1=-0.1 tnom=20)",
     ] {
         assert!(Circuit::from_netlist(&deck(body)).is_err(), "{body}");
     }
@@ -384,7 +395,7 @@ fn real_stamp_uses_explicit_temperature_and_initial_conditions_remain_visible() 
                 .has_initial_conditions
         );
     }
-    // No change to literal factories or negative scalar resistance contract.
+    // Programmatic scalar resistance preserves its signed value.
     let r =
         ngspice_rs::devices::Resistor::new("r", [NodeId::new(1), NodeId::GROUND], -1.0).unwrap();
     assert_eq!(r.conductance(), -1.0);
