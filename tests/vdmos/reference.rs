@@ -659,3 +659,57 @@ fn gate_temperature_candidate_batch_matches_ngspice47() {
         );
     }
 }
+
+#[test]
+fn physical_vdmos_gate_and_thermal_ramps_follow_independent_charge_rates() {
+    // Force independent electrical and thermal trajectories. With drain and
+    // source shorted, there is no dissipated channel or body-diode power.
+    // The gate source supplies Cgs + the differential Cgd; the thermal
+    // sources supply the exact two-node RC network. Recovery is an independent
+    // zero-bias state, not an electrical terminal current.
+    for (model, sign) in [("nchan", 1.), ("pchan", -1.)] {
+        for (tt, vp) in [(0., 0.), (80e-9, 0.2)] {
+            let deck = format!(
+                "Physical VDMOS witness\nvg g 0 PWL(0 {} 1u {} 2u {})\nvtj tj 0 PWL(0 1 2u 5)\nvtc tc 0 0\nvaux aux 0 PWL(0 0 3u 3)\nb1 first 0 v=1u*ddt(v(aux))\nb2 out 0 v=1u*ddt(v(first))\nr1 out 0 1k\nm1 0 g 0 tj tc dut thermal m=2\n.model dut vdmos({model} vto={} kp=2 rd=0 rs=0 rg=0 rb=0 cgs=1n cgdmin=20p cgdmax=2n a=1 rthjc=2 rthca=4 cthj=100u tt={tt} vp={vp})\n.options reltol=1e-8 vntol=1n abstol=1e-12 method=gear\n.end\n",
+                -sign,
+                sign,
+                3. * sign,
+                3. * sign,
+            );
+            let plot = transient(&deck, "40n 1.99u 0 40n uic")
+                .unwrap_or_else(|e| panic!("{model} tt={tt}: {e}"));
+            let mut crossing = false;
+            let mut samples = 0;
+            for i in 0..plot.point_count() {
+                let at = |name| plot.value(name, i).unwrap().re;
+                let t = at("time");
+                crossing |= (t - 0.5e-6).abs() < 1e-13;
+                if t == 0. {
+                    continue;
+                }
+                let vg = sign * at("v(g)");
+                let transition = (2e-9 - 20e-12) / (1. + std::f64::consts::FRAC_PI_2);
+                let cgd =
+                    2e-9 - transition + transition * if vg < 0. { vg.atan() } else { vg.tanh() };
+                let expected_gate = 2. * (1e-9 + cgd) * sign * 2e6;
+                let rise = 1. + 2e6 * t;
+                let expected_heat = 2. * (rise / 2. + 100e-6 * 2e6);
+                for (name, actual, expected, floor) in [
+                    ("gate", -at("i(vg)"), expected_gate, 1e-11),
+                    ("junction", -at("i(vtj)"), expected_heat, 1e-8),
+                    ("case", -at("i(vtc)"), -rise, 1e-9),
+                    ("first", at("v(first)"), 1., 1e-10),
+                    ("second", at("v(out)"), 0., 1e-10),
+                ] {
+                    assert!(
+                        (actual - expected).abs() <= 2e-6_f64.mul_add(expected.abs(), floor),
+                        "{model} tt={tt} {name} t={t:e}: {actual:e} != {expected:e}"
+                    );
+                }
+                samples += 1;
+            }
+            assert!(crossing, "{model} tt={tt}: missing gate charge join");
+            assert!(samples > 10);
+        }
+    }
+}
