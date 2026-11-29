@@ -275,7 +275,7 @@ struct Tunnels(Option<[Option<Tunnel>; 3]>);
 impl Tunnels {
     fn new(thermal: f64, terms: [(f64, f64, f64); 3]) -> Self {
         let terms = terms.map(|(density, emission, threshold)| {
-            (density != 0.).then(|| Tunnel {
+            (density != 0.).then_some(Tunnel {
                 density,
                 thermal: thermal * emission,
                 threshold,
@@ -469,7 +469,7 @@ impl Junctions {
         &self,
         here: &mut Instance,
         gmin: f64,
-        bias: JunctionBias<S>,
+        bias: &JunctionBias<S>,
     ) -> SpiceResult<[S; 2]> {
         // Keep the reference source-before-drain order.
         let (source, source_slope) = branch_call!(
@@ -517,7 +517,7 @@ impl Junctions {
         ckt: &dyn LoadCkt,
         bias: JunctionBias,
     ) -> SpiceResult<()> {
-        self.current_constitutive(here, ckt.gmin(), bias)?;
+        self.current_constitutive(here, ckt.gmin(), &bias)?;
         Ok(())
     }
 
