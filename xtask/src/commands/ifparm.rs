@@ -384,8 +384,6 @@ fn grouped_literal(value: f64) -> String {
 pub(super) struct LiteralDefault {
     /// Canonical interface name.
     pub(super) name: String,
-    /// Interface type, as recorded by the parameter table.
-    pub(super) kind: String,
     /// Literal C default.
     pub(super) value: f64,
     /// Verified destination and given-bit members.
@@ -400,7 +398,7 @@ impl LiteralDefault {
     }
 }
 
-/// Extract literal defaults in C setup order with their interface types.
+/// Extract literal defaults in C setup order and verify their setter bindings.
 pub(super) fn literal_default_facts(
     spec: &Spec,
     tables: &str,
@@ -460,7 +458,6 @@ pub(super) fn literal_default_facts(
         }
         defaults.push(LiteralDefault {
             name: p.name.clone(),
-            kind: p.kind.clone(),
             value,
             field: field.trim().into(),
             given: given.into(),
