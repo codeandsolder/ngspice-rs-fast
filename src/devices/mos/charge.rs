@@ -127,3 +127,22 @@ pub(super) fn integrate_gates(
     }
     Ok(result)
 }
+
+/// Ordinary loads seed the independent voltage history without changing the
+/// C incremental gate-charge companion or its stored charge.
+pub(super) fn store_drives(
+    e: &Eval,
+    states: &mut DeviceState<'_>,
+    integration: Option<&Coefficients>,
+) -> SpiceResult<()> {
+    for (slot, voltage) in slot::DRIVE.into_iter().zip([e.vgs, e.vgd, e.vgb]) {
+        let branch = ChargeBranch::new(slot, voltage, 1.);
+        branch.store(states)?;
+        if let Some(coefficients) = integration {
+            branch.integrate(states, coefficients)?;
+        } else {
+            branch.zero_derivative(states)?;
+        }
+    }
+    Ok(())
+}

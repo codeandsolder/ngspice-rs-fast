@@ -1,6 +1,7 @@
 //! Coupled physical derivative arrays. A normalized time coefficient X[k]
 //! represents x^(k)(0) * h^k/k!. The equation in degree k is
-//! F[k] + (k+1)/h Q[k+1] = 0, with state Jacobians acting by convolution.
+//! F[k] + (k+1)/h Q[k+1] + R[k] = 0. For a non-exact rate law R,
+//! partial derivatives with respect to x and dx/dt act independently.
 //! Higher-degree variables are projected away before initial constraints
 //! are selected. No arbitrary zero derivative gauge enters the prefix.
 
@@ -8,7 +9,7 @@ use super::rank;
 mod recovery;
 use crate::analysis::initial::{
     CapacitorInitial, ChargeInitial, DerivativeGuess, FixedCoordinate, ImpulseStorage,
-    LocalChargeInitial, Tolerances,
+    LocalChargeInitial, RateInitial, Tolerances,
     constraints::{AbsoluteRow, VoltageVertex},
     failure,
 };
@@ -91,6 +92,7 @@ enum Constraint<'a> {
     Voltage(&'a CapacitorInitial),
     Charge(usize, &'a ChargeInitial),
     LocalCharge(&'a LocalChargeInitial),
+    RateDrive(&'a RateInitial),
     Companion(CompanionConstraint<'a>),
 }
 
@@ -98,6 +100,7 @@ impl<'a> Constraint<'a> {
     fn optional(self) -> bool {
         matches!(self,Self::Charge(_,charge) if charge.policy==InitialStoragePolicy::Derived)
             || matches!(self, Self::LocalCharge(charge) if charge.optional)
+            || matches!(self, Self::RateDrive(rate) if rate.optional)
             || matches!(self, Self::Companion(c) if c.derived)
     }
 
@@ -109,6 +112,9 @@ impl<'a> Constraint<'a> {
                 Some((&charge.name, "charge"))
             }
             Self::LocalCharge(charge) if !charge.optional => Some((&charge.name, "charge")),
+            Self::RateDrive(rate) if !rate.optional => {
+                Some((&rate.name, "path-dependent driving voltage"))
+            }
             _ => None,
         }
     }
@@ -150,6 +156,27 @@ impl<'a> Constraint<'a> {
                     ResidualScale::comparison(actual, cap.voltage, positive.abs() + negative.abs()),
                 ))
             }
+            Self::RateDrive(rate) => {
+                let positive = crate::analysis::initial::potential(state, rate.positive);
+                let negative = crate::analysis::initial::potential(state, rate.negative);
+                for (vertex, sign) in [
+                    (rate.positive, rate.polarity),
+                    (rate.negative, -rate.polarity),
+                ] {
+                    if let VoltageVertex::Node(AbsoluteRow(column)) = vertex {
+                        matrix.add(row, column, sign)?;
+                    }
+                }
+                let actual = rate.polarity * (positive - negative);
+                Ok((
+                    actual - rate.drive_target,
+                    ResidualScale::comparison(
+                        actual,
+                        rate.drive_target,
+                        rate.polarity.abs() * (positive.abs() + negative.abs()),
+                    ),
+                ))
+            }
             Self::Charge(equation, charge) => {
                 let mut backward = 0.;
                 for term in folded_row(&point.capacitance[0], equation) {
@@ -189,7 +216,7 @@ impl<'a> Constraint<'a> {
 
     fn absolute(self, tol: Tolerances) -> Real {
         match self {
-            Self::Voltage(..) => tol.vntol,
+            Self::Voltage(..) | Self::RateDrive(..) => tol.vntol,
             Self::Charge(_, charge) if charge.policy == InitialStoragePolicy::Derived => tol.vntol,
             Self::Charge(..) | Self::LocalCharge(..) => tol.chgtol,
             Self::Companion(c) if c.derived => tol.vntol,
@@ -217,6 +244,7 @@ fn constraints(storage: &ImpulseStorage) -> Vec<Constraint<'_>> {
         .map(|(&AbsoluteRow(row), item)| Constraint::Coordinate(row, item))
         .chain(storage.capacitors.iter().map(Constraint::Voltage))
         .chain(storage.local_charges.iter().map(Constraint::LocalCharge))
+        .chain(storage.rate_histories.iter().map(Constraint::RateDrive))
         .chain(
             storage
                 .charges
@@ -381,6 +409,13 @@ fn companions<'a>(
     for charge in &storage.local_charges {
         add(StoredQuantity::LocalCharge(charge.slot), charge.slot, false);
     }
+    for rate in &storage.rate_histories {
+        add(
+            StoredQuantity::Voltage(rate.positive, rate.negative, rate.polarity),
+            rate.drive_slot,
+            true,
+        );
+    }
     for (&AbsoluteRow(row), charge) in &storage.charges {
         add(
             StoredQuantity::Equation(row, 1.),
@@ -480,10 +515,28 @@ impl Array {
                 array.scale[offset + r] =
                     ResidualScale::equal(multiplier.mul_add(q.abs(), f.abs()));
             }
+            if let Some(rate) = &point.rate {
+                for (r, &value) in rate.residual[k].as_slice().iter().enumerate() {
+                    array.residual[offset + r] += value;
+                    array.scale[offset + r] =
+                        ResidualScale::equal(array.scale[offset + r].physical + value.abs());
+                }
+            }
+            let mut j_degree = 0.;
             for (j, coefficient_state) in state.iter().enumerate().take(k + 2) {
+                let rate = point.rate.as_ref();
                 for (matrix, factor) in [
                     (point.conductance.get(k.wrapping_sub(j)), 1.),
                     (point.capacitance.get(k + 1 - j), multiplier),
+                    (
+                        rate.and_then(|r| r.state_jacobian.get(k.wrapping_sub(j))),
+                        1.,
+                    ),
+                    (
+                        rate.filter(|_| j != 0)
+                            .and_then(|r| r.velocity_jacobian.get(k + 1 - j)),
+                        j_degree / scale,
+                    ),
                 ] {
                     let Some(matrix) = matrix else { continue };
                     for term in matrix.triplets() {
@@ -496,6 +549,7 @@ impl Array {
                         ));
                     }
                 }
+                j_degree += 1.;
             }
             degree += 1.;
         }
@@ -567,6 +621,7 @@ pub(in crate::analysis::initial) struct RightLimit {
     pub charge: Vector,
     pub charge_rate: Vector,
     pub local_history: Vec<(usize, Real)>,
+    pub rate_history: std::collections::BTreeMap<usize, Real>,
     pub order_hint: usize,
     pub guards: crate::devices::physical_dae::BranchTrace,
     pub candidate_states: Vec<(usize, Real)>,
@@ -1005,6 +1060,11 @@ fn candidate(
                         (slot + 1, charge.values[1] / local.scale),
                     ]
                 })
+                .collect(),
+            rate_history: point
+                .rate_history
+                .into_iter()
+                .map(|(slot, sample)| (slot, sample.rate))
                 .collect(),
             // The two extra orders were rank/affine lookahead checks;
             // retain a lower bound so the next trial still repeats them.
