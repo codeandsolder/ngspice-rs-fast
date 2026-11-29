@@ -1220,6 +1220,16 @@ enum Slot {
     After(usize),
 }
 
+impl Slot {
+    const fn after_or_head(list: usize, predecessor: usize) -> Self {
+        if predecessor == NONE {
+            Self::Head(list)
+        } else {
+            Self::After(predecessor)
+        }
+    }
+}
+
 /// Linked topology and maps are immutable between structural edits.
 /// Numeric snapshots and scalar transitions share these allocations;
 /// ordering that changes their structure detaches only the writer.
@@ -1370,7 +1380,13 @@ impl Topology {
         (last, NONE)
     }
 
-    fn create_element(&mut self, row: usize, col: usize, last: Slot, rows_linked: bool) -> usize {
+    fn create_element(
+        &mut self,
+        row: usize,
+        col: usize,
+        last: Slot,
+        row_start: Option<Slot>,
+    ) -> usize {
         let e = self.elements.len();
         self.elements.push(Element {
             row,
@@ -1382,20 +1398,14 @@ impl Topology {
             self.diag[row] = e;
         }
         self.col_set(last, e);
-        if rows_linked {
-            let mut previous = NONE;
-            let mut p = self.first_in_row[row];
-            while p != NONE && self.elements[p].col < col {
-                previous = p;
-                p = self.elements[p].next_in_row;
+        if let Some(mut slot) = row_start {
+            let mut next = self.row_get(slot);
+            while next != NONE && self.elements[next].col < col {
+                slot = Slot::After(next);
+                next = self.row_get(slot);
             }
-            if previous == NONE {
-                self.elements[e].next_in_row = self.first_in_row[row];
-                self.first_in_row[row] = e;
-            } else {
-                self.elements[e].next_in_row = self.elements[previous].next_in_row;
-                self.elements[previous].next_in_row = e;
-            }
+            self.elements[e].next_in_row = next;
+            self.row_set(slot, e);
         }
         e
     }
@@ -1407,18 +1417,18 @@ impl Topology {
         let tail = tails[col];
         let head = self.first_in_col[col];
         if head == NONE {
-            let handle = self.create_element(row, col, Slot::Head(col), false);
+            let handle = self.create_element(row, col, Slot::Head(col), None);
             tails[col] = handle;
             handle
         } else if tail != NONE && row > self.elements[tail].row {
-            let handle = self.create_element(row, col, Slot::After(tail), false);
+            let handle = self.create_element(row, col, Slot::After(tail), None);
             tails[col] = handle;
             handle
         } else {
             if row >= self.elements[head].row {
                 tails[col] = NONE;
             }
-            self.create_element(row, col, Slot::Head(col), false)
+            self.create_element(row, col, Slot::Head(col), None)
         }
     }
 
@@ -1495,9 +1505,8 @@ impl Topology {
         e1: usize,
         second: usize,
         e2: usize,
-        list: usize,
+        mut preceding_first: Slot,
     ) {
-        let mut preceding_first = Slot::Head(list);
         let mut cursor = A::link(self, preceding_first);
         while A::coordinate(&self.elements[cursor]) < first {
             preceding_first = Slot::After(cursor);
@@ -1577,7 +1586,12 @@ impl Topology {
     /// One monomorphized walk implements SPARSE row and column exchange.
     /// The linked ordering and the permutation-map mutation remain ordered
     /// exactly as in the original two routines.
-    fn exchange_axis<A: LinkedAxis>(&mut self, mut first: usize, mut second: usize) {
+    fn exchange_axis<A: LinkedAxis>(
+        &mut self,
+        mut first: usize,
+        mut second: usize,
+        predecessors: &[usize],
+    ) {
         if first == second {
             return;
         }
@@ -1608,19 +1622,20 @@ impl Topology {
                 p1 = A::successor(&self.elements[p1]);
                 p2 = A::successor(&self.elements[p2]);
             }
-            self.exchange_list_elements::<A::Orthogonal>(first, e1, second, e2, orthogonal);
+            let start = Slot::after_or_head(orthogonal, predecessors[orthogonal]);
+            self.exchange_list_elements::<A::Orthogonal>(first, e1, second, e2, start);
         }
         A::swap_maps(self, first, second);
     }
 
     /// SPARSE spcRowExchange, with statically bound row orientation.
-    fn row_exchange(&mut self, first: usize, second: usize) {
-        self.exchange_axis::<AlongRows>(first, second);
+    fn row_exchange(&mut self, first: usize, second: usize, column_predecessors: &[usize]) {
+        self.exchange_axis::<AlongRows>(first, second, column_predecessors);
     }
 
     /// SPARSE spcColExchange, with statically bound column orientation.
-    fn col_exchange(&mut self, first: usize, second: usize) {
-        self.exchange_axis::<AlongColumns>(first, second);
+    fn col_exchange(&mut self, first: usize, second: usize, row_predecessors: &[usize]) {
+        self.exchange_axis::<AlongColumns>(first, second, row_predecessors);
     }
 }
 
@@ -1707,17 +1722,28 @@ impl PivotProducts {
         })
     }
 
-    /// Greatest index strictly before the cursor with product below limit.
-    /// Sentinels ensure the search has a match in the C pivot routine.
-    fn previous_below(&mut self, mut before: usize, limit: i64) -> Option<usize> {
+    /// Greatest index in the active range with product below limit.
+    fn previous_below(&mut self, start: usize, before: usize, limit: i64) -> Option<usize> {
+        self.previous_at_most(start, before, limit.checked_sub(1)?)
+    }
+
+    /// Greatest index in the active range with product at most the limit.
+    /// Inclusive search retains equal-product candidates for numerical ties.
+    fn previous_at_most(&mut self, lower: usize, mut before: usize, limit: i64) -> Option<usize> {
         if self.summaries.is_empty() {
-            return self.values[..before].iter().rposition(|&v| v < limit);
+            return self.values[lower..before]
+                .iter()
+                .rposition(|&v| v <= limit)
+                .map(|pos| lower + pos);
         }
-        while before != 0 {
+        while before > lower {
+            if self.values[before - 1] <= limit {
+                return Some(before - 1);
+            }
             let block = (before - 1) / Self::BLOCK;
-            let start = block * Self::BLOCK;
-            if (before - start != Self::BLOCK || self.summary(block).min < limit)
-                && let Some(pos) = self.values[start..before].iter().rposition(|&v| v < limit)
+            let start = (block * Self::BLOCK).max(lower);
+            if (before - start != Self::BLOCK || self.summary(block).min <= limit)
+                && let Some(pos) = self.values[start..before].iter().rposition(|&v| v <= limit)
             {
                 return Some(start + pos);
             }
@@ -1727,13 +1753,16 @@ impl PivotProducts {
     }
 
     /// Greatest zero-product index strictly before the cursor.
-    fn previous_zero(&mut self, mut before: usize) -> Option<usize> {
+    fn previous_zero(&mut self, lower: usize, mut before: usize) -> Option<usize> {
         if self.summaries.is_empty() {
-            return self.values[..before].iter().rposition(|&v| v == 0);
+            return self.values[lower..before]
+                .iter()
+                .rposition(|&v| v == 0)
+                .map(|pos| lower + pos);
         }
-        while before != 0 {
+        while before > lower {
             let block = (before - 1) / Self::BLOCK;
-            let start = block * Self::BLOCK;
+            let start = (block * Self::BLOCK).max(lower);
             let len = before - start;
             if len == Self::BLOCK {
                 let mask = self.summary(block).zeros;
@@ -1888,6 +1917,11 @@ struct Markowitz {
     row: Vec<i64>,
     col: Vec<i64>,
     products: PivotProducts,
+    // Last element whose coordinate has been eliminated, in every linked
+    // list (including factor lists). Its successor is the first coordinate
+    // eligible for exchange or fill insertion.
+    row_predecessors: Vec<usize>,
+    col_predecessors: Vec<usize>,
     singletons: i64,
 }
 
@@ -1898,6 +1932,12 @@ impl Markowitz {
             let row = crate::primitives::filled_vec(rows, 0, "SPARSE Markowitz row counts")?;
             let col = crate::primitives::filled_vec(rows, 0, "SPARSE Markowitz column counts")?;
             let products = PivotProducts::new(rows + 1)?;
+            let row_predecessors =
+                crate::primitives::filled_vec(rows, NONE, "SPARSE active row boundaries")?;
+            let col_predecessors =
+                crate::primitives::filled_vec(rows, NONE, "SPARSE active column boundaries")?;
+            self.row_predecessors = row_predecessors;
+            self.col_predecessors = col_predecessors;
             self.row = row;
             self.col = col;
             self.products = products;
@@ -2045,7 +2085,7 @@ impl<T: Scalar> Sparse<T> {
         if found != NONE {
             return Ok(SolverElement(found));
         }
-        self.create_element(row, col, last, false)
+        self.create_element(row, col, last, false, NONE)
             .map(SolverElement)
     }
 
@@ -2105,10 +2145,15 @@ impl<T: Scalar> Sparse<T> {
         col: usize,
         last: Slot,
         fillin: bool,
+        row_predecessor: usize,
     ) -> SpiceResult<usize> {
         self.reserve_element_storage()?;
         let topology = std::sync::Arc::make_mut(&mut self.topology);
-        let e = topology.create_element(row, col, last, self.lifecycle.rows_linked());
+        let row_start = self
+            .lifecycle
+            .rows_linked()
+            .then(|| Slot::after_or_head(row, row_predecessor));
+        let e = topology.create_element(row, col, last, row_start);
         if !fillin {
             topology.original_entries += 1;
             self.note_numeric_write();
@@ -2410,7 +2455,7 @@ impl<T: Scalar> Sparse<T> {
                 acc = self.topology.elements[acc].next_in_col;
             }
             if acc == NONE || self.topology.elements[acc].row > row {
-                acc = self.create_element(row, accum, prev, false)?;
+                acc = self.create_element(row, accum, prev, false, NONE)?;
             }
             let value = self.values[next];
             self.add(SolverElement(acc), value);
@@ -2864,29 +2909,37 @@ impl<T: Scalar> Sparse<T> {
 
     /// `CountMarkowitz` (no RHS).
     fn count_markowitz(&self, scratch: &mut Markowitz, step: usize) {
-        for i in step..=self.size {
+        scratch.row_predecessors.fill(NONE);
+        scratch.col_predecessors.fill(NONE);
+        for i in 1..=self.size {
             let mut count = -1;
             let mut e = self.topology.first_in_row[i];
             while e != NONE && self.topology.elements[e].col < step {
+                scratch.row_predecessors[i] = e;
                 e = self.topology.elements[e].next_in_row;
             }
-            while e != NONE {
-                count += 1;
-                e = self.topology.elements[e].next_in_row;
+            if i >= step {
+                while e != NONE {
+                    count += 1;
+                    e = self.topology.elements[e].next_in_row;
+                }
+                scratch.row[i] = count;
             }
-            scratch.row[i] = count;
         }
-        for i in step..=self.size {
+        for i in 1..=self.size {
             let mut count = -1;
             let mut e = self.topology.first_in_col[i];
             while e != NONE && self.topology.elements[e].row < step {
+                scratch.col_predecessors[i] = e;
                 e = self.topology.elements[e].next_in_col;
             }
-            while e != NONE {
-                count += 1;
-                e = self.topology.elements[e].next_in_col;
+            if i >= step {
+                while e != NONE {
+                    count += 1;
+                    e = self.topology.elements[e].next_in_col;
+                }
+                scratch.col[i] = count;
             }
-            scratch.col[i] = count;
         }
     }
 
@@ -2918,10 +2971,10 @@ impl<T: Scalar> Sparse<T> {
         self.search_entire_matrix(scratch, step)
     }
 
-    fn acceptable(&self, pivot: usize, step: usize) -> bool {
+    fn acceptable(&self, scratch: &Markowitz, pivot: usize) -> bool {
         let mag = self.mag(pivot);
         mag > self.abs_threshold
-            && mag > self.rel_threshold * self.find_biggest_in_col_exclude(pivot, step)
+            && mag > self.rel_threshold * self.find_biggest_in_col_exclude(scratch, pivot)
     }
 
     /// `SearchForSingleton`.
@@ -2930,22 +2983,17 @@ impl<T: Scalar> Sparse<T> {
         scratch.products.set(size + 1, scratch.products[step]);
         let mut singletons = scratch.singletons;
         scratch.singletons -= 1;
-        scratch.products.set(step - 1, 0);
-        // C advances a pointer *after* testing each product. Track the
-        // next index plus one instead: the first read is size + 1 and each
-        // subsequent read moves left, preserving C's sentinel and pivot
-        // priority without an isize that can become -1 at step == 1.
+        // Preserve the C sentinel at size + 1 (current step first), then
+        // scan active positions in reverse. The lower bound replaces the
+        // stop sentinel without writing into eliminated positions.
         let mut cursor = size + 2;
         while singletons > 0 {
             singletons -= 1;
-            let Some(next) = scratch.products.previous_zero(cursor) else {
+            let Some(next) = scratch.products.previous_zero(step, cursor) else {
                 break;
             };
             cursor = next;
             let mut i = cursor;
-            if i < step {
-                break;
-            }
             if i > size {
                 i = step;
             }
@@ -2955,7 +3003,7 @@ impl<T: Scalar> Sparse<T> {
                 // dereference NULL) when no diagonal exists.
                 break;
             }
-            if self.acceptable(diag, step) {
+            if self.acceptable(scratch, diag) {
                 return Some(diag);
             }
         }
@@ -2969,14 +3017,10 @@ impl<T: Scalar> Sparse<T> {
         let mut chosen = NONE;
         let mut min = i64::MAX;
         scratch.products.set(size + 1, scratch.products[step]);
-        scratch.products.set(step - 1, -1);
         let mut p = size + 2;
-        while let Some(next) = scratch.products.previous_below(p, min) {
+        while let Some(next) = scratch.products.previous_below(step, p, min) {
             p = next;
             let mut i = p;
-            if i < step {
-                break;
-            }
             if i > size {
                 i = step;
             }
@@ -2992,18 +3036,20 @@ impl<T: Scalar> Sparse<T> {
                 let mut other_row = self.topology.elements[diag].next_in_row;
                 let mut other_col = self.topology.elements[diag].next_in_col;
                 if other_row == NONE && other_col == NONE {
-                    other_row = self.topology.first_in_row[i];
+                    other_row = self
+                        .topology
+                        .row_get(Slot::after_or_head(i, scratch.row_predecessors[i]));
                     while other_row != NONE {
                         let c = self.topology.elements[other_row].col;
-                        if c >= step && c != i {
+                        if c != i {
                             break;
                         }
                         other_row = self.topology.elements[other_row].next_in_row;
                     }
-                    other_col = self.topology.first_in_col[i];
+                    other_col = self.active_col_head(scratch, i);
                     while other_col != NONE {
                         let r = self.topology.elements[other_col].row;
-                        if r >= step && r != i {
+                        if r != i {
                             break;
                         }
                         other_col = self.topology.elements[other_col].next_in_col;
@@ -3024,7 +3070,7 @@ impl<T: Scalar> Sparse<T> {
             chosen = diag;
         }
         if chosen != NONE {
-            let largest = self.find_biggest_in_col_exclude(chosen, step);
+            let largest = self.find_biggest_in_col_exclude(scratch, chosen);
             if self.mag(chosen) <= self.rel_threshold * largest {
                 return None;
             }
@@ -3041,11 +3087,10 @@ impl<T: Scalar> Sparse<T> {
         let mut ties = 0;
         let mut accepted_ratio = 0.0;
         scratch.products.set(size + 1, scratch.products[step]);
-        for j in (step + 1..=size + 1).rev() {
+        let mut cursor = size + 2;
+        while let Some(j) = scratch.products.previous_at_most(step + 1, cursor, min) {
+            cursor = j;
             let product = scratch.products[j];
-            if product > min {
-                continue;
-            }
             let i = if j > size { step } else { j };
             let diag = self.topology.diag[i];
             if diag == NONE {
@@ -3055,7 +3100,7 @@ impl<T: Scalar> Sparse<T> {
             if magnitude <= self.abs_threshold {
                 continue;
             }
-            let largest = self.find_biggest_in_col_exclude(diag, step);
+            let largest = self.find_biggest_in_col_exclude(scratch, diag);
             if magnitude <= self.rel_threshold * largest {
                 continue;
             }
@@ -3088,10 +3133,7 @@ impl<T: Scalar> Sparse<T> {
         let mut ties = 0;
         let mut accepted_ratio = 0.0;
         for i in step..=self.size {
-            let mut e = self.topology.first_in_col[i];
-            while e != NONE && self.topology.elements[e].row < step {
-                e = self.topology.elements[e].next_in_col;
-            }
+            let mut e = self.active_col_head(scratch, i);
             let largest_in_col = self.find_largest_in_col(e);
             if largest_in_col == 0.0 {
                 continue;
@@ -3157,14 +3199,16 @@ impl<T: Scalar> Sparse<T> {
         largest
     }
 
+    fn active_col_head(&self, scratch: &Markowitz, col: usize) -> usize {
+        self.topology
+            .col_get(Slot::after_or_head(col, scratch.col_predecessors[col]))
+    }
+
     /// `FindBiggestInColExclude`.
-    fn find_biggest_in_col_exclude(&self, pivot: usize, step: usize) -> f64 {
+    fn find_biggest_in_col_exclude(&self, scratch: &Markowitz, pivot: usize) -> f64 {
         let row = self.topology.elements[pivot].row;
         let col = self.topology.elements[pivot].col;
-        let mut e = self.topology.first_in_col[col];
-        while e != NONE && self.topology.elements[e].row < step {
-            e = self.topology.elements[e].next_in_col;
-        }
+        let mut e = self.active_col_head(scratch, col);
         let mut largest = if self.topology.elements[e].row == row {
             0.0
         } else {
@@ -3211,15 +3255,21 @@ impl<T: Scalar> Sparse<T> {
                 self.parity.toggle();
                 scratch.products.set(col, scratch.product_of(col));
                 scratch.track_singleton(scratch.products[col], old_col);
-                std::sync::Arc::make_mut(&mut self.topology).diag[col] =
-                    self.find_element_in_col(Slot::Head(col), col);
+                std::sync::Arc::make_mut(&mut self.topology).diag[col] = self.find_element_in_col(
+                    Slot::after_or_head(col, scratch.col_predecessors[col]),
+                    col,
+                );
             }
             if row != step {
-                std::sync::Arc::make_mut(&mut self.topology).diag[row] =
-                    self.find_element_in_col(Slot::Head(row), row);
+                std::sync::Arc::make_mut(&mut self.topology).diag[row] = self.find_element_in_col(
+                    Slot::after_or_head(row, scratch.col_predecessors[row]),
+                    row,
+                );
             }
-            std::sync::Arc::make_mut(&mut self.topology).diag[step] =
-                self.find_element_in_col(Slot::Head(step), step);
+            std::sync::Arc::make_mut(&mut self.topology).diag[step] = self.find_element_in_col(
+                Slot::after_or_head(step, scratch.col_predecessors[step]),
+                step,
+            );
             scratch.products.set(step, scratch.product_of(step));
             scratch.track_singleton(scratch.products[step], old_step);
         }
@@ -3227,12 +3277,14 @@ impl<T: Scalar> Sparse<T> {
 
     /// Exchange rows in the linked topology and Markowitz counts.
     fn row_exchange(&mut self, scratch: &mut Markowitz, a: usize, b: usize) {
-        std::sync::Arc::make_mut(&mut self.topology).row_exchange(a, b);
+        std::sync::Arc::make_mut(&mut self.topology).row_exchange(a, b, &scratch.col_predecessors);
+        scratch.row_predecessors.swap(a, b);
         scratch.row.swap(a, b);
     }
 
     fn col_exchange(&mut self, scratch: &mut Markowitz, a: usize, b: usize) {
-        std::sync::Arc::make_mut(&mut self.topology).col_exchange(a, b);
+        std::sync::Arc::make_mut(&mut self.topology).col_exchange(a, b, &scratch.row_predecessors);
+        scratch.col_predecessors.swap(a, b);
         scratch.col.swap(a, b);
     }
 
@@ -3297,6 +3349,7 @@ impl<T: Scalar> Sparse<T> {
         let mut e = self.topology.elements[pivot].next_in_col;
         while e != NONE {
             let row = self.topology.elements[e].row;
+            scratch.row_predecessors[row] = e;
             scratch.row[row] -= 1;
             scratch.products.set(row, scratch.product_of(row));
             if scratch.row[row] == 0 {
@@ -3307,6 +3360,7 @@ impl<T: Scalar> Sparse<T> {
         let mut e = self.topology.elements[pivot].next_in_row;
         while e != NONE {
             let col = self.topology.elements[e].col;
+            scratch.col_predecessors[col] = e;
             scratch.col[col] -= 1;
             scratch.products.set(col, scratch.product_of(col));
             if scratch.col[col] == 0 && scratch.row[col] != 0 {
@@ -3314,6 +3368,24 @@ impl<T: Scalar> Sparse<T> {
             }
             e = self.topology.elements[e].next_in_row;
         }
+        let element = &self.topology.elements[pivot];
+        // The pivot row and column also contain entries in earlier factor
+        // lists. Advance those boundaries so exchanges never revisit the
+        // already eliminated prefix of any orthogonal list.
+        let mut e = self.topology.first_in_col[element.col];
+        while e != pivot {
+            let entry = &self.topology.elements[e];
+            scratch.row_predecessors[entry.row] = e;
+            e = entry.next_in_col;
+        }
+        let mut e = self.topology.first_in_row[element.row];
+        while e != pivot {
+            let entry = &self.topology.elements[e];
+            scratch.col_predecessors[entry.col] = e;
+            e = entry.next_in_row;
+        }
+        scratch.row_predecessors[element.row] = pivot;
+        scratch.col_predecessors[element.col] = pivot;
     }
 
     /// `CreateFillin`: the elimination merge has already located the
@@ -3330,7 +3402,8 @@ impl<T: Scalar> Sparse<T> {
             let next = self.topology.col_get(above);
             next == NONE || self.topology.elements[next].row > row
         });
-        let element = self.create_element(row, col, above, true)?;
+        let row_predecessor = scratch.as_ref().map_or(NONE, |m| m.row_predecessors[row]);
+        let element = self.create_element(row, col, above, true, row_predecessor)?;
         if let Some(scratch) = scratch {
             scratch.row[row] += 1;
             scratch.products.set(row, scratch.product_of(row));
@@ -4074,6 +4147,7 @@ mod tests {
                     &row_permutation,
                     &col_permutation,
                 );
+                let predecessors = vec![NONE; n + 1];
                 for step in 0..(9 * n + 53) {
                     let a = if step % 17 == 0 {
                         1
@@ -4086,7 +4160,11 @@ mod tests {
                         sample() as usize % n + 1
                     };
                     if step % 2 == 0 {
-                        std::sync::Arc::make_mut(&mut matrix.topology).row_exchange(a, b);
+                        std::sync::Arc::make_mut(&mut matrix.topology).row_exchange(
+                            a,
+                            b,
+                            &predecessors,
+                        );
                         for (row, _) in &mut positions {
                             if *row == a {
                                 *row = b;
@@ -4096,7 +4174,11 @@ mod tests {
                         }
                         row_permutation.swap(a, b);
                     } else {
-                        std::sync::Arc::make_mut(&mut matrix.topology).col_exchange(a, b);
+                        std::sync::Arc::make_mut(&mut matrix.topology).col_exchange(
+                            a,
+                            b,
+                            &predecessors,
+                        );
                         for (_, col) in &mut positions {
                             if *col == a {
                                 *col = b;
@@ -4126,10 +4208,10 @@ mod tests {
         assert_eq!(matrix.topology.first_in_row[2], NONE);
         assert_eq!(matrix.topology.first_in_col[1], NONE);
         let topology = std::sync::Arc::make_mut(&mut matrix.topology);
-        topology.row_exchange(1, 2);
-        topology.col_exchange(1, 2);
-        topology.row_exchange(2, 2);
-        topology.col_exchange(1, 1);
+        topology.row_exchange(1, 2, &[NONE; 3]);
+        topology.col_exchange(1, 2, &[NONE; 3]);
+        topology.row_exchange(2, 2, &[NONE; 3]);
+        topology.col_exchange(1, 1, &[NONE; 3]);
         assert_exchange_topology(topology, 2, &[(2, 1)], &[0, 2, 1], &[0, 2, 1]);
         assert_eq!(topology.elements[handle].row, 2);
         assert_eq!(topology.elements[handle].col, 1);
@@ -4279,13 +4361,96 @@ mod tests {
                     products.swap(at, (at + 99) % size);
                 }
                 let before = ((seed >> 16) as usize) % (size + 1);
-                let limit = ((seed >> 40) % 20) as i64 - 3;
-                let expect = products.values[..before].iter().rposition(|&v| v < limit);
-                assert_eq!(products.previous_below(before, limit), expect);
-                let expect = products.values[..before].iter().rposition(|&v| v == 0);
-                assert_eq!(products.previous_zero(before), expect);
+                let lower = ((seed >> 8) as usize) % (before + 1);
+                let limit = match i % 31 {
+                    0 => i64::MIN,
+                    1 => i64::MAX,
+                    _ => ((seed >> 40) % 20) as i64 - 3,
+                };
+                let expected = |predicate: fn(i64, i64) -> bool, threshold| {
+                    (lower..before)
+                        .rev()
+                        .find(|&at| predicate(products.values[at], threshold))
+                };
+                let below = expected(|v, limit| v < limit, limit);
+                let inclusive = expected(|v, limit| v <= limit, limit);
+                let zero = expected(|v, limit| v == limit, 0);
+                assert_eq!(products.previous_below(lower, before, limit), below);
+                assert_eq!(products.previous_at_most(lower, before, limit), inclusive);
+                assert_eq!(products.previous_zero(lower, before), zero);
             }
         }
+    }
+
+    fn check_active_boundaries(matrix: &Sparse<f64>, scratch: &Markowitz, step: usize) {
+        let mut rebuilt = Markowitz::default();
+        rebuilt.ensure_size(matrix.size).unwrap();
+        matrix.count_markowitz(&mut rebuilt, step);
+        assert_eq!(scratch.row_predecessors, rebuilt.row_predecessors);
+        assert_eq!(scratch.col_predecessors, rebuilt.col_predecessors);
+        assert_eq!(
+            scratch.row[step..=matrix.size],
+            rebuilt.row[step..=matrix.size]
+        );
+        assert_eq!(
+            scratch.col[step..=matrix.size],
+            rebuilt.col[step..=matrix.size]
+        );
+    }
+
+    #[test]
+    fn active_boundaries_follow_fill_and_active_axis_exchanges() {
+        let mut seed = 0x3394_ab52_f8e1_d83c_u64;
+        let mut off_diagonal = 0;
+        let mut fill = 0;
+        for n in [2, 3, 7, 17, 48] {
+            for shift in [0, 1, n / 2] {
+                // Bind external identity first. Permuting a strictly dominant
+                // column in each row produces nonsingular MNA-like matrices
+                // with structural zero diagonals, without choosing pivots.
+                let mut entries: Vec<_> = (1..=n).map(|i| (i, i, 0.)).collect();
+                for row in 1..=n {
+                    entries.push((row, (row - 1 + shift) % n + 1, 16.));
+                    for _ in 0..3 {
+                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        let col = (seed >> 32) as usize % n + 1;
+                        let value = if seed & 1 == 0 { 0.125 } else { -0.25 };
+                        entries.push((row, col, value));
+                    }
+                }
+                let mut matrix = build(n, &entries);
+                matrix.rel_threshold = 0.1;
+                matrix.link_rows();
+                matrix.prepare_inverses().unwrap();
+                let originals = matrix.values.len();
+                let mut scratch = Markowitz::default();
+                scratch.ensure_size(n).unwrap();
+                matrix.count_markowitz(&mut scratch, 1);
+                matrix.markowitz_products(&mut scratch, 1);
+                for step in 1..=n {
+                    check_active_boundaries(&matrix, &scratch, step);
+                    let pivot = matrix.search_for_pivot(&mut scratch, step).unwrap();
+                    let element = &matrix.topology.elements[pivot];
+                    off_diagonal += usize::from(element.row != element.col);
+                    matrix.exchange_rows_and_cols(&mut scratch, pivot, step);
+                    check_active_boundaries(&matrix, &scratch, step);
+                    matrix.row_col_elimination(Some(&mut scratch), pivot);
+                    assert_eq!(matrix.diagnostic.status(), Status::Okay);
+                    matrix.update_markowitz_numbers(&mut scratch, pivot);
+                }
+                fill += matrix.values.len() - originals;
+                assert_eq!(matrix.done(), Status::Okay);
+                let mut rhs = vec![0.; n];
+                for &(row, col, value) in &entries {
+                    rhs[row - 1] += value * if col % 2 == 0 { 0.5 } else { -0.25 };
+                }
+                let solution = matrix.solve(&rhs);
+                let error = residual(&entries, &solution, &rhs);
+                assert!(error < 1e-10, "n={n} shift={shift} residual={error:e}");
+            }
+        }
+        assert!(off_diagonal > 0);
+        assert!(fill > 0);
     }
 
     #[test]
@@ -4957,6 +5122,63 @@ mod tests {
         assert_eq!(extended.original_entries, initial.original_entries + 1);
         assert_eq!(extended.factor_entries, initial.factor_entries + 1);
         assert_eq!(extended.fill_entries(), initial.fill_entries());
+    }
+
+    #[test]
+    fn reorder_rebuilds_boundaries_after_retaining_a_numeric_prefix() {
+        let n = 4;
+        let entries: Vec<_> = (1..=n)
+            .flat_map(|row| (1..=n).map(move |col| (row, col, if row == col { 8. } else { 1. })))
+            .collect();
+        let mut matrix = build(n, &entries);
+        assert_eq!(matrix.order_and_factor(0.1, 0.), Status::Okay);
+        let old_rows = matrix.topology.int_to_ext_row.clone();
+        let old_cols = matrix.topology.int_to_ext_col.clone();
+        // In the retained internal numbering, the first pivot is 8 and
+        // its Schur update is exactly 1/8 everywhere in the trailing block.
+        // The second old pivot becomes zero, while the trailing block is
+        // nonsingular and forces active-axis exchanges with a retained prefix.
+        let new_values: Vec<_> = entries
+            .iter()
+            .map(|&(row, col, _)| {
+                let r = matrix.topology.ext_to_int_row[row];
+                let c = matrix.topology.ext_to_int_col[col];
+                let v = match (r, c) {
+                    (1, 1) => 8.,
+                    (1, _) | (_, 1) => 1.,
+                    (2, 3) | (3, 2) => 2.125,
+                    (4, 4) => 8.125,
+                    _ => 0.125,
+                };
+                (row, col, v)
+            })
+            .collect();
+        matrix.reload_originals(&new_values.iter().map(|&(_, _, v)| v).collect::<Vec<_>>());
+        assert_eq!(matrix.order_and_factor(0.1, 0.), Status::Okay);
+        assert_eq!(matrix.last_attempt().pivot_searches, 1);
+        assert_eq!(matrix.topology.int_to_ext_row[1], old_rows[1]);
+        assert_eq!(matrix.topology.int_to_ext_col[1], old_cols[1]);
+        assert!(
+            matrix.topology.int_to_ext_row != old_rows
+                || matrix.topology.int_to_ext_col != old_cols
+        );
+        let mut fresh = build(n, &new_values);
+        assert_eq!(fresh.order_and_factor(0.1, 0.), Status::Okay);
+        let rhs = [1., -2., 3., -4.];
+        let transposed: Vec<_> = new_values.iter().map(|&(r, c, v)| (c, r, v)).collect();
+        for (got, expected, operator) in [
+            (matrix.solve(&rhs), fresh.solve(&rhs), &new_values),
+            (
+                matrix.solve_transposed(&rhs),
+                fresh.solve_transposed(&rhs),
+                &transposed,
+            ),
+        ] {
+            assert!(residual(operator, &got, &rhs) < 1e-13);
+            for (a, b) in got.into_iter().zip(expected) {
+                assert!((a - b).abs() < 1e-13);
+            }
+        }
     }
 
     #[test]
