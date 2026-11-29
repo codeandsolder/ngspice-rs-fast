@@ -302,8 +302,8 @@ impl MosLevel for Level1 {
 
     const PHYSICAL_RATES: bool = true;
 
-    fn gate_rate_present(&self, branch: usize) -> bool {
-        self.tox.is_some_and(|tox| tox > 0.) || self.common.overlap[branch] > 0.
+    fn has_meyer_storage(&self) -> bool {
+        self.tox.is_some_and(|tox| tox > 0.)
     }
 
     fn channel_germ(
@@ -327,7 +327,8 @@ impl MosLevel for Level1 {
         Ok(crate::devices::mos::taylor::ChannelGerm {
             current: result.current,
             von: result.von,
-            vdsat: result.vdsat,
+            vdsat: result.vdsat.value.value(),
+            meyer_vdsat: result.vdsat,
         })
     }
 
