@@ -122,3 +122,32 @@ and temperature coefficients) and the OFF flag do not modify this law.
 Unrecognized fields and nonrepresentable noise remain explicit errors.
 Negative KF is rejected because the vendor produces NaN noise spectra;
 negative AF is supported for representable flicker noise.
+
+## Non-ideal families
+
+Source `LEVEL` selects the tunnelling law in the rounded interval above;
+otherwise the absence of an ideal selector selects the source-specific
+semiconductor law. Both non-ideal kernels are produced by
+`model-kernel-diode` and evaluated through the prepared ABI; no duplicate
+constitutive model is maintained in the solver. Fowler–Nordheim carries
+signed geometry and linear oxide charge, with its own trial initialization
+and limiting policy. A cold trial may use a nonzero differential voltage
+for numerical conditioning, but exact residual, AC, charge and noise loads
+use the actual terminal bias, including zero current and conductance at
+zero voltage. Nonrepresentable noise is rejected explicitly.
+
+The semiconductor path preserves distinct `PERIM` and `PJ` source spellings:
+only `PERIM` overrides the source perimeter; native diode binding continues
+to canonicalize `PERIM` as a native `PJ` alias. Prepared topology includes
+series-resistance shape and absolute/ambient occurrence temperature. A
+missing model `TNOM` inherits the analysis nominal temperature, which is
+included in the artifact identity. Vendor raw-file presentation options
+projected by the preprocessor are validated as finite scalars and recorded
+as having no electrical effect; unsupported options remain rejected by the
+source analysis plan.
+
+Independent source witnesses live in `tests/fixtures/ltspice_diode`.
+The intrinsic DC qualification separately compares exact producer current
+with the measured law, then checks the solver current at the actual bias
+against the configured current and relative tolerance. This avoids treating
+permitted KCL iteration residual as an error in the constitutive law.

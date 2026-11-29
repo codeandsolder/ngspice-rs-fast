@@ -695,3 +695,26 @@ fn raw_output_options_preserve_scoped_validation_and_electrical_options() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn semiconductor_perimeter_spelling_is_dialect_specific() -> Result<()> {
+    for row in include_str!("fixtures/ltspice_diode/junction-perimeter-ac.tsv").lines() {
+        let fields: Vec<_> = row.split('\t').collect();
+        let [voltage, pj, perim] = fields.as_slice() else {
+            anyhow::bail!("invalid perimeter witness")
+        };
+        let source = format!(
+            "Perimeter spelling\nV1 x 0 DC {voltage} AC 1\nV2 y 0 DC {voltage} AC 1\nD1 x 0 dm PJ=2\nD2 y 0 dm PERIM=2\n.model dm D(is=1e-12 n=1.5 isw=1e-10 ns=2 cjsw=2e-9)\n{OPTIONS}\n.ac lin 1 1k 1k\n.end\n"
+        );
+        let result = plots(&source)?;
+        for (name, expected) in [("i(v1)", pj), ("i(v2)", perim)] {
+            let (g, b) = expected.split_once(',').context("invalid complex value")?;
+            let current = result[0]
+                .value(name, 0)
+                .context("missing terminal current")?;
+            close(name, -current.re, g.parse()?, 5e-7, 1e-15)?;
+            close(name, -current.im, b.parse()?, 5e-7, 1e-15)?;
+        }
+    }
+    Ok(())
+}
