@@ -650,16 +650,18 @@ impl TaylorContext<'_> {
     pub(crate) fn prepared_value(
         &mut self,
         row: Option<usize>,
-        current: &crate::maths::taylor::Jet,
+        current: impl Iterator<Item = Real> + Clone,
         charge: &crate::maths::taylor::Jet,
         electrical: bool,
     ) -> SpiceResult<()> {
         if electrical {
-            self.observe_term(row, current, 1., false);
+            if let Some(observation) = &mut self.terminal_taylor {
+                observation.add(row, current.clone().next().unwrap_or(0.), false);
+            }
             self.observe_term(row, charge, 1., true);
         }
         if let Some(row) = row {
-            for (vector, &value) in self.output.residual.iter_mut().zip(current.coefficients()) {
+            for (vector, value) in self.output.residual.iter_mut().zip(current) {
                 vector.add_to(row, value)?;
             }
             for (vector, &value) in self.output.charge.iter_mut().zip(charge.coefficients()) {

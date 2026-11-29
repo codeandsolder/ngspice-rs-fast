@@ -66,6 +66,106 @@ fn charge_gradients(
         .collect()
 }
 
+fn gather_coordinates(
+    context: &TaylorContext<'_>,
+    rows: &[Option<usize>],
+    equations: &[model_kernel_api::Equation],
+    thermal_offset: Real,
+    coordinates: &mut [Real],
+) -> SpiceResult<()> {
+    let width = rows.len();
+    for (degree, state) in context.state.iter().enumerate() {
+        for (index, (&row, equation)) in rows.iter().zip(equations).enumerate() {
+            let mut value = match row {
+                Some(row) => state.get(row).ok_or_else(|| {
+                    SpiceError::circuit("prepared Taylor coordinate outside state")
+                })?,
+                None => 0.,
+            };
+            if degree == 0 && equation.kind == EquationKind::Thermal {
+                value += thermal_offset;
+            }
+            coordinates[degree * width + index] = value;
+        }
+    }
+    Ok(())
+}
+
+fn stamp_output(
+    context: &mut TaylorContext<'_>,
+    rows: &[Option<usize>],
+    equations: &[model_kernel_api::Equation],
+    capability: Capability,
+    point: &TaylorPoint<'_>,
+) -> SpiceResult<()> {
+    let width = rows.len();
+    let order = context.time.order();
+    for (i, &row) in rows.iter().enumerate() {
+        let current = point.current.iter().skip(i).step_by(width).copied();
+        let charge = Jet::from_coefficients(
+            point
+                .charge
+                .iter()
+                .skip(i)
+                .step_by(width)
+                .copied()
+                .collect(),
+        )?;
+        context.prepared_value(
+            row,
+            current,
+            &charge,
+            equations[i].kind == EquationKind::Electrical,
+        )?;
+        if capability == Capability::Computed {
+            let gradients = charge_gradients(point, width, order, i, rows)?;
+            context.record_charge(2 * i, &charge, gradients)?;
+        }
+        if let Some(row) = row {
+            for (j, &column) in rows.iter().enumerate() {
+                if let Some(column) = column {
+                    for degree in 0..=order {
+                        let index = (degree * width + i) * width + j;
+                        context.output.conductance[degree].add(
+                            row,
+                            column,
+                            point.conductance[index],
+                        )?;
+                        context.output.capacitance[degree].add(
+                            row,
+                            column,
+                            point.capacitance[index],
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn record_guards(context: &mut TaylorContext<'_>, point: &TaylorPoint<'_>) -> SpiceResult<()> {
+    if let Some(trace) = &mut context.output.guards {
+        for guard in point.guards.records() {
+            let surface = Jet::from_coefficients(
+                (0..=guard.surface.order())
+                    .map(|degree| guard.surface.coefficient(degree))
+                    .collect(),
+            )?;
+            trace.extend(
+                context.device,
+                [LocalGuard::comparison(
+                    usize::from(guard.site),
+                    surface,
+                    0.,
+                    guard.selected,
+                )],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 impl<K: Kernel> PreparedDevice<K> {
     pub(super) fn visit_physical_histories(
         &self,
@@ -122,20 +222,13 @@ impl<K: Kernel> PreparedDevice<K> {
         } = workspace
             .as_mut()
             .ok_or_else(|| SpiceError::circuit("missing prepared Taylor workspace"))?;
-        for (degree, state) in context.state.iter().enumerate() {
-            for (index, (&row, equation)) in rows.iter().zip(&descriptor.equations).enumerate() {
-                let mut value = match row {
-                    Some(row) => state.get(row).ok_or_else(|| {
-                        SpiceError::circuit("prepared Taylor coordinate outside state")
-                    })?,
-                    None => 0.,
-                };
-                if degree == 0 && equation.kind == EquationKind::Thermal {
-                    value += self.temperature.circuit_celsius + CELSIUS_TO_KELVIN;
-                }
-                coordinates[degree * width + index] = value;
-            }
-        }
+        gather_coordinates(
+            context,
+            &rows,
+            &descriptor.equations,
+            self.temperature.circuit_celsius + CELSIUS_TO_KELVIN,
+            coordinates,
+        )?;
         let mut point = output.point();
         let input = TaylorInput {
             order,
@@ -150,55 +243,13 @@ impl<K: Kernel> PreparedDevice<K> {
             }
         }
         .map_err(evaluation_error)?;
-        for (i, &row) in rows.iter().enumerate() {
-            let current = Jet::from_coefficients(
-                point
-                    .current
-                    .iter()
-                    .skip(i)
-                    .step_by(width)
-                    .copied()
-                    .collect(),
-            )?;
-            let charge = Jet::from_coefficients(
-                point
-                    .charge
-                    .iter()
-                    .skip(i)
-                    .step_by(width)
-                    .copied()
-                    .collect(),
-            )?;
-            context.prepared_value(
-                row,
-                &current,
-                &charge,
-                descriptor.equations[i].kind == EquationKind::Electrical,
-            )?;
-            if descriptor.charge == Capability::Computed {
-                let gradients = charge_gradients(&point, width, order, i, &rows)?;
-                context.record_charge(2 * i, &charge, gradients)?;
-            }
-            if let Some(row) = row {
-                for (j, &column) in rows.iter().enumerate() {
-                    if let Some(column) = column {
-                        for degree in 0..=order {
-                            let index = (degree * width + i) * width + j;
-                            context.output.conductance[degree].add(
-                                row,
-                                column,
-                                point.conductance[index],
-                            )?;
-                            context.output.capacitance[degree].add(
-                                row,
-                                column,
-                                point.capacitance[index],
-                            )?;
-                        }
-                    }
-                }
-            }
-        }
+        stamp_output(
+            context,
+            &rows,
+            &descriptor.equations,
+            descriptor.charge,
+            &point,
+        )?;
         // An exact physical germ is an exact trial, even when its
         // coefficient-zero scalar would select a different branch.
         if self.trial_workspace.is_some() {
@@ -208,24 +259,6 @@ impl<K: Kernel> PreparedDevice<K> {
             }
             context.candidate_state(offset + width, 1.)?;
         }
-        if let Some(trace) = &mut context.output.guards {
-            for guard in point.guards.records() {
-                let surface = Jet::from_coefficients(
-                    (0..=guard.surface.order())
-                        .map(|degree| guard.surface.coefficient(degree))
-                        .collect(),
-                )?;
-                trace.extend(
-                    context.device,
-                    [LocalGuard::comparison(
-                        usize::from(guard.site),
-                        surface,
-                        0.,
-                        guard.selected,
-                    )],
-                )?;
-            }
-        }
-        Ok(())
+        record_guards(context, &point)
     }
 }
