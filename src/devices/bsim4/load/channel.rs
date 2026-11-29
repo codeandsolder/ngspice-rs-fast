@@ -359,10 +359,17 @@ fn mobility_degradation<S: Constitutive>(
         let field = v.clone().offset(here.vtfbphi1).scale(field_scale);
         let power = field.clone().ln()?.scale(p.eu).exp();
         let coefficient = body.clone().scale(uc).offset(ua);
-        let denominator = v.clone().scale(0.5 / p.VgsteffVth).offset(0.5);
-        let scattering = denominator.clone().ln()?.scale(-p.ucs).exp().scale(ud);
+        let (scattering, scattering_gate) = if ud == 0. {
+            (v.constant(0.), 0.)
+        } else {
+            let denominator = v.clone().scale(0.5 / p.VgsteffVth).offset(0.5);
+            let scattering = denominator.clone().ln()?.scale(-p.ucs).exp().scale(ud);
+            let derivative =
+                -0.5 * p.ucs * scattering.primal() / denominator.primal() / p.VgsteffVth;
+            (scattering, derivative)
+        };
         let gate = coefficient.primal() * power.primal() * p.eu * field_scale / field.primal()
-            - 0.5 * p.ucs * scattering.primal() / denominator.primal() / p.VgsteffVth;
+            + scattering_gate;
         let bulk = power.primal() * uc;
         return Ok((
             power.multiply(&coefficient).add(&scattering),
