@@ -1,12 +1,34 @@
-//! Exact, unintegrated real residuals for a memoryless physical DAE.
+//! Exact, unintegrated real residuals and Taylor germs for physical DAEs.
 //!
 //! The same prepared devices and original MNA coordinates are used for both
-//! F(x,t) and Q(x,t), so the equation is F + dQ/dt = 0. No integration
+//! F(x,t), Q(x,t), and explicit non-exact rate laws R(x,dx/dt,t), so
+//! the equation is F + dQ/dt + R = 0. No integration
 //! coefficient, time discretization, or device limiting is introduced. A
 //! retained continuation conductance, if present, acts only on original
 //! electrical KCL rows in both residual and Taylor evaluations.
 
 mod guards;
+mod rates;
+
+/// Topology-bound path-dependent history, independent of the Taylor germ.
+#[derive(Clone, Debug)]
+pub(crate) struct RateHistoryBinding {
+    pub(crate) name: String,
+    pub(crate) slot: usize,
+    pub(crate) drive_slot: usize,
+    pub(crate) drive: TaylorControl,
+}
+
+pub(crate) struct RateSample {
+    pub(crate) drive: TaylorControl,
+    pub(crate) rate: Real,
+}
+
+pub(crate) struct HistoryBindings {
+    pub(crate) exact: Vec<(usize, String)>,
+    pub(crate) rates: Vec<RateHistoryBinding>,
+}
+pub use rates::RateTaylor;
 
 use crate::devices::{
     AnalysisMode, Forcing, Limit, LoadRequest, ModelContext, PreparedRun, StateHistory,
@@ -116,6 +138,7 @@ pub struct PhysicalDae<'run, 'circuit> {
     rhs: Vector,
     point: PhysicalDaePoint,
     storage_bindings: Vec<(usize, String)>,
+    rate_bindings: Vec<RateHistoryBinding>,
 }
 
 impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
@@ -135,6 +158,7 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         linear.bind_transient_timing(&timing)?;
         let regularization = circuit.continuation_diagonal();
         circuit.stamp_nodal_regularization(&mut linear.a, regularization)?;
+        let bindings = run.physical_taylor_storage_bindings(&model)?;
         Ok(Self {
             run,
             model,
@@ -144,7 +168,8 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             history: circuit.independent_state_history()?,
             trial: None,
             rhs: Vector::zeros(n),
-            storage_bindings: run.physical_taylor_storage_bindings(&model)?,
+            storage_bindings: bindings.exact,
+            rate_bindings: bindings.rates,
             point: PhysicalDaePoint {
                 residual: Vector::zeros(n),
                 charge: Vector::zeros(n),
@@ -156,6 +181,10 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
 
     pub(crate) fn storage_bindings(&self) -> &[(usize, String)] {
         &self.storage_bindings
+    }
+
+    pub(crate) fn rate_bindings(&self) -> &[RateHistoryBinding] {
+        &self.rate_bindings
     }
 
     /// Analytic coefficients of the independent forcing in the same
@@ -249,14 +278,10 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
                     }
                 }
             }
-            for matrices in [&mut output.conductance, &mut output.capacitance] {
-                for matrix in matrices.iter_mut().skip(1).step_by(2) {
-                    let (rows, cols) = (matrix.rows(), matrix.cols());
-                    let old = std::mem::replace(matrix, SparseMatrix::new(rows, cols));
-                    for term in old.triplets() {
-                        matrix.add(term.row, term.col, -term.value)?;
-                    }
-                }
+            negate_odd_matrices(&mut output.conductance)?;
+            negate_odd_matrices(&mut output.capacitance)?;
+            if let Some(rate) = &mut output.rate {
+                rate.reverse()?;
             }
         }
         output.validate()?;
@@ -268,6 +293,18 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         {
             return Err(SpiceError::circuit(
                 "physical Taylor storage does not match declared history bindings",
+            ));
+        }
+        if output.rate_history.len() != self.rate_bindings.len()
+            || self.rate_bindings.iter().any(|binding| {
+                output.rate_history.get(&binding.slot).is_none_or(|sample| {
+                    sample.drive.rows != binding.drive.rows
+                        || sample.drive.polarity.to_bits() != binding.drive.polarity.to_bits()
+                })
+            })
+        {
+            return Err(SpiceError::circuit(
+                "physical Taylor rate history does not match declared bindings",
             ));
         }
         Ok(output)
@@ -283,6 +320,12 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         time: Real,
         limit: Limit,
     ) -> SpiceResult<&PhysicalDaePoint> {
+        if !self.rate_bindings.is_empty() {
+            return Err(SpiceError::Unsupported {
+                feature: "memoryless physical DAE for non-exact storage rate laws".to_owned(),
+                location: None,
+            });
+        }
         if !time.is_finite() {
             return Err(SpiceError::circuit("nonfinite physical DAE time"));
         }
@@ -350,6 +393,17 @@ fn negate_odd_vectors(vectors: &mut [Vector]) {
     }
 }
 
+fn negate_odd_matrices(matrices: &mut [SparseMatrix]) -> SpiceResult<()> {
+    for matrix in matrices.iter_mut().skip(1).step_by(2) {
+        let (rows, cols) = (matrix.rows(), matrix.cols());
+        let old = std::mem::replace(matrix, SparseMatrix::new(rows, cols));
+        for term in old.triplets() {
+            matrix.add(term.row, term.col, -term.value)?;
+        }
+    }
+    Ok(())
+}
+
 fn reverse_odd_vectors(vectors: &[Vector]) -> Vec<Vector> {
     let mut reversed = vectors.to_vec();
     negate_odd_vectors(&mut reversed);
@@ -376,10 +430,13 @@ pub struct PhysicalDaeTaylor {
     pub conductance: Vec<SparseMatrix>,
     /// Charge/flux Jacobian coefficients.
     pub capacitance: Vec<SparseMatrix>,
+    /// Non-exact differential laws, absent for memoryless devices.
+    pub rate: Option<RateTaylor>,
     pub(crate) guards: Option<BranchTrace>,
     pub(crate) candidate_states: Vec<(usize, Real)>,
     pub(crate) terminal_currents: PhysicalCurrents,
     pub(crate) storage: BTreeMap<usize, LocalChargeTaylor>,
+    pub(crate) rate_history: BTreeMap<usize, RateSample>,
     storage_coefficients: usize,
 }
 
@@ -395,10 +452,12 @@ impl PhysicalDaeTaylor {
             charge: Vec::with_capacity(state.len()),
             conductance: Vec::with_capacity(state.len()),
             capacitance: Vec::with_capacity(state.len()),
+            rate: None,
             guards: None,
             candidate_states: Vec::new(),
             terminal_currents: BTreeMap::new(),
             storage: BTreeMap::new(),
+            rate_history: BTreeMap::new(),
             storage_coefficients: 0,
         };
         for (degree, x) in state.iter().enumerate() {
@@ -427,6 +486,9 @@ impl PhysicalDaeTaylor {
     }
 
     fn validate(&mut self) -> SpiceResult<()> {
+        if let Some(rate) = &mut self.rate {
+            rate.validate()?;
+        }
         for matrix in self.conductance.iter_mut().chain(&mut self.capacitance) {
             matrix.fold_duplicates();
             if matrix
@@ -450,7 +512,7 @@ impl PhysicalDaeTaylor {
 }
 
 /// A normalized local constitutive voltage and its absolute MNA incidence.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct TaylorControl {
     pub(crate) rows: [Option<usize>; 2],
     pub(crate) polarity: Real,

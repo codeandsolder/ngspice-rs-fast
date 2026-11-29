@@ -47,6 +47,24 @@ pub struct PhysicalChargeHistory {
     pub electrical: Option<([NodeId; 2], Real)>,
 }
 
+/// Independent history of one non-exact differential charge law C(x) dv/dt.
+///
+/// The accumulated charge and the driving voltage are distinct quantities;
+/// both have adjacent physical-rate slots. They must not overlap any other
+/// declared history pair. Hidden states that feed back into the equations
+/// instead require their own physical state coordinates.
+#[derive(Clone, Copy, Debug)]
+pub struct PhysicalRateHistory {
+    /// Device-local accumulated charge slot.
+    pub slot: usize,
+    /// Device-local normalized driving voltage slot.
+    pub drive_slot: usize,
+    /// Positive and negative driving terminals.
+    pub drive: [NodeId; 2],
+    /// Conversion from physical voltage to device history units.
+    pub polarity: Real,
+}
+
 /// Physical nonlinear charge and its exact Jacobian in MNA coordinates.
 /// This is independent of the time integration formula and AC's historical
 /// small-signal linearization conventions.
@@ -1533,6 +1551,17 @@ pub trait Device: fmt::Debug + std::any::Any {
     fn physical_charge_histories(
         &self,
         _visit: &mut dyn FnMut(PhysicalChargeHistory) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        Ok(())
+    }
+
+    /// Declare independent path-dependent charge and driving-voltage histories.
+    /// Unlike `physical_charge_histories`, these are not charge potentials.
+    /// # Errors
+    /// Propagates an error from the visitor.
+    fn physical_rate_histories(
+        &self,
+        _visit: &mut dyn FnMut(PhysicalRateHistory) -> SpiceResult<()>,
     ) -> SpiceResult<()> {
         Ok(())
     }

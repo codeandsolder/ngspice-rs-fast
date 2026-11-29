@@ -813,6 +813,65 @@ impl Coefficients {
         })
     }
 
+    /// Invert the integration formula for an independently known physical
+    /// rate. The absolute integration constant is retained in accepted
+    /// history; it is not reconstructed from an instantaneous charge law.
+    /// # Errors
+    /// Short or nonfinite history, missing trapezoidal rate, or nonfinite result.
+    pub(crate) fn advance_from_rate(
+        &self,
+        accepted: &[Real],
+        previous_rate: Option<Real>,
+        rate: Real,
+    ) -> SpiceResult<Real> {
+        let needed = self.charge_history_len();
+        let accepted = accepted
+            .get(..needed)
+            .ok_or_else(|| self.short_history(needed, accepted.len()))?;
+        if !rate.is_finite() || accepted.iter().any(|q| !q.is_finite()) {
+            return Err(cold_numerical(
+                "nonfinite independent storage history or rate",
+            ));
+        }
+        let anchor = self.history_anchor - 1;
+        let reference = ScaledReal::new(accepted[anchor], 0);
+        let mut correction = ScaledReal::ZERO;
+        let weight = if matches!(self.method, IntegrationMethod::Gear { .. }) {
+            let weights = if self.scaled_weights {
+                gear_weights(&self.deltas, usize::from(self.order))
+            } else {
+                self.ag.map(|weight| ScaledReal::new(weight, 0))
+            };
+            for (k, &sample) in accepted.iter().enumerate().rev() {
+                if k != anchor {
+                    correction = correction.add(
+                        weights[k + 1].multiply(ScaledReal::new(sample, 0).subtract(reference)),
+                    );
+                }
+            }
+            weights[0]
+        } else {
+            if self.needs_previous_derivative() {
+                let previous = finite(
+                    previous_rate
+                        .ok_or_else(|| cold_numerical("missing trapezoidal storage rate"))?,
+                    "previous derivative",
+                )?;
+                correction = ScaledReal::new(previous, 0).multiply(ScaledReal::new(-self.ag[1], 0));
+            }
+            ScaledReal::new(self.ag[0], 0)
+        };
+        let difference = ScaledReal::new(rate, 0).subtract(correction);
+        let increment = ScaledReal::new(
+            difference.value / weight.value,
+            difference.power - weight.power,
+        );
+        finite(
+            reference.add(increment).finish(),
+            "advanced independent storage",
+        )
+    }
+
     #[cold]
     #[inline(never)]
     fn integrate_scaled_gear(
@@ -1162,6 +1221,55 @@ mod tests {
             history.accept(&coefficients);
         }
         history
+    }
+
+    #[test]
+    fn independent_rate_inverts_every_supported_corrector() {
+        let history = history(&[0.125, 0.25, 0.0625, 0.5, 0.125, 0.25]);
+        for (method, max_order) in [(TRAP, 2), (GEAR6, 6)] {
+            for order in 1..=max_order {
+                let c = history.trial(method, order, 0.125, DEFAULT_XMU).unwrap();
+                // Affine for order one, quadratic otherwise. All samples
+                // and the independent analytic derivative are exact dyadics.
+                let curvature = if order == 1 { 0. } else { 0.5 };
+                let value = |t: f64| 2. + t * (3. + curvature * t);
+                let mut time = 0.;
+                let accepted = c.deltas[..c.charge_history_len()]
+                    .iter()
+                    .map(|dt| {
+                        time -= dt;
+                        value(time)
+                    })
+                    .collect::<Vec<_>>();
+                let previous = 3. - 2. * curvature * c.dt();
+                let q = c.advance_from_rate(&accepted, Some(previous), 3.).unwrap();
+                assert!(close(q, value(0.)), "{method:?} order {order}: {q}");
+                let mut samples = vec![q];
+                samples.extend(&accepted);
+                assert!(close(
+                    c.integrate(&samples, Some(previous), 1.)
+                        .unwrap()
+                        .derivative,
+                    3.
+                ));
+                if c.needs_previous_derivative() {
+                    assert!(c.advance_from_rate(&accepted, None, 3.).is_err());
+                }
+                assert!(c.advance_from_rate(&[], Some(previous), 3.).is_err());
+                assert!(
+                    c.advance_from_rate(&accepted, Some(previous), f64::NAN)
+                        .is_err()
+                );
+                // The arbitrary integration constant must survive a zero rate.
+                let constant = vec![1e200; c.charge_history_len()];
+                assert_eq!(
+                    c.advance_from_rate(&constant, Some(0.), 0.)
+                        .unwrap()
+                        .to_bits(),
+                    1e200_f64.to_bits()
+                );
+            }
+        }
     }
 
     // Exact arithmetic sequence of the former per-coordinate predictor.

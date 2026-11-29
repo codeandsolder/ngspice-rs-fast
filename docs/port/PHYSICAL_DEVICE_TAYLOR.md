@@ -184,6 +184,37 @@ retain accepted charge and voltage. These models cannot in general be
 converted to memoryless F/Q kernels by integrating the AC capacitance at
 one bias or freezing a previous state.
 
+### Non-exact differential storage and MOS level 1
+
+The derivative-array residual is now `F + dQ/dt + R(x, dx/dt, t)`.
+For a branch one-form `R = C(x,t) dv/dt`, the local differential jet
+supplies the state partial `(dC/dx) dv/dt` and the independent velocity
+partial `C dv/dx`. The array convolves both partial series; the velocity
+term carries the differentiated coefficient's degree divided by the time
+scale. The highest available state degree supplies the final rate
+coefficient without extrapolation.
+
+Each active branch declares its accumulated charge/rate and driving
+voltage/rate pairs independently. At accepted steps the solver inverts
+its actual integration corrector for the accumulated charge, preserving
+the integration constant. A zero-duration event retains that charge and
+requires continuity of the driving voltage; it does not invent a path
+through a discontinuous bias change. Structurally absent capacitances
+impose no rate-history constraint. Canonical slots are bound and validated
+against the declared drive, without overlapping another storage pair.
+
+MOS1 supplies its normal/inverse channel and Meyer capacitance equations
+through common scalar and differential arithmetic, with physical junction
+charge and separate Meyer rates. The ordinary C-compatible companion
+remains unchanged; the physical derivative-array path uses the new law.
+Qualification includes a closed bias loop with analytically nonzero
+accumulated charge, both polarities and trapezoidal/Gear integration, and
+independent higher-order rate and Jacobian witnesses.
+
+Other classic MOS channel models, Statz partition, Parker–Skellern delayed
+gate/power coordinates and HFET incremental storage remain separate family
+qualification obligations. No memoryless substitute is provided.
+
 History-dependent models require their own physical state coordinates or
 rate equations and independent validation of their continuous limits
 ([#253](https://github.com/codeandsolder/ngspice-rs-fast/issues/253)). Keep
