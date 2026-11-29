@@ -262,7 +262,7 @@ fn reverse_tunneling<S: Constitutive>(
 /// active terms retain their ordered reduction and local derivatives.
 #[inline]
 fn apply_tunnels<S: Constitutive>(
-    voltage: S,
+    voltage: &S,
     thermal: f64,
     terms: [(f64, f64, f64); 3],
     current: S,
@@ -378,14 +378,14 @@ pub(super) fn current_constitutive<S: Constitutive>(
         (here.DswgTempRevSatCur, model.njtsswgdtemp, model.vtsswgd),
     ];
     let (source, source_slope) = apply_tunnels(
-        bias.source,
+        &bias.source,
         model.vtm0,
         source_tunnels,
         source_current,
         source_slope,
     )?;
     let (drain, drain_slope) = apply_tunnels(
-        bias.drain,
+        &bias.drain,
         model.vtm0,
         drain_tunnels,
         drain_current,
@@ -657,7 +657,7 @@ mod tests {
                 let voltage = Differential::<1>::variable(0, Jet::affine(8, bias, rate))?;
                 let observed = ObservedDifferential::new(voltage, Some(&comparisons));
                 let (current, slope) = apply_tunnels(
-                    observed.clone(),
+                    &observed,
                     thermal,
                     terms,
                     observed.constant(0.),

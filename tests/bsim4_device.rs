@@ -1145,7 +1145,7 @@ fn coupled_derivative_array_crosses_channel_reversal()
                         assert!(
                             (measured - expected).abs()
                                 <= 1e-12 + 2e-6 * measured.abs().max(expected.abs()),
-                            "level={level} cap={cap} p={polarity} {method} t={time:e} row={row}: {measured:e} vs {expected:e}"
+                            "level=54 cap={cap} p={polarity} {method} t={time:e} row={row}: {measured:e} vs {expected:e}"
                         );
                     }
                     assert!((value("v(first)") - polarity * RATE * 1e-3).abs() <= 1e-9);
