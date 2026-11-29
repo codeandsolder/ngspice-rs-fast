@@ -382,3 +382,147 @@ fn producer_guards_use_intrinsic_germ_and_exact_one_sided_selection() -> TestRes
     }
     Ok(())
 }
+
+#[test]
+fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestResult {
+    use crate::devices::{AnalysisMode, Forcing, LoadRequest};
+    use model_kernel_api::{
+        ABI_VERSION, Descriptor, Equation, Error, Parameter, Point,
+        taylor::{TaylorCapability, TaylorPoint},
+        trial::{TrialCapabilities, TrialPolicy},
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct GermOnly(Arc<AtomicUsize>);
+
+    impl Kernel for GermOnly {
+        type Prepared = Real;
+
+        fn prepare(&self, values: &[Real], _: Real) -> model_kernel_api::Result<Real> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            if let [c] = values
+                && *c > 0.
+            {
+                Ok(*c)
+            } else {
+                Err(Error::Domain("invalid capacitance".into()))
+            }
+        }
+
+        fn evaluate(
+            &self,
+            _: &Real,
+            _: &[Real],
+            _: &mut Point<'_>,
+        ) -> model_kernel_api::Result<()> {
+            Err(Error::Unsupported("unexpected scalar evaluation"))
+        }
+
+        fn evaluate_taylor(
+            &self,
+            c: &Real,
+            input: TaylorInput<'_>,
+            out: &mut TaylorPoint<'_>,
+        ) -> model_kernel_api::Result<()> {
+            out.current.fill(0.);
+            out.conductance.fill(0.);
+            for (degree, coefficients) in input.coefficients.chunks_exact(2).enumerate() {
+                let charge = c * (coefficients[0] - coefficients[1]);
+                out.charge[2 * degree..2 * degree + 2].copy_from_slice(&[charge, -charge]);
+                out.capacitance[4 * degree..4 * degree + 4].copy_from_slice(&if degree == 0 {
+                    [*c, -*c, -*c, *c]
+                } else {
+                    [0.; 4]
+                });
+            }
+            Ok(())
+        }
+    }
+
+    let count = Arc::new(AtomicUsize::new(0));
+    let artifact = Artifact::new(
+        Descriptor {
+            family: "germ_only".into(),
+            fingerprint: [0x84; 16],
+            abi: ABI_VERSION,
+            equations: ["p", "n"]
+                .into_iter()
+                .map(|name| Equation {
+                    name: name.into(),
+                    kind: EquationKind::Electrical,
+                    binding: Binding::Terminal,
+                })
+                .collect(),
+            parameters: vec![Parameter {
+                name: "c".into(),
+                default: 1e-6,
+                changes_topology: false,
+            }],
+            charge: Capability::Computed,
+            noise: Capability::Zero,
+            trial: TrialCapabilities {
+                limiting: TrialPolicy::Kernel,
+                ..TrialCapabilities::ENGINE
+            },
+            taylor: TaylorCapability::Computed { max_order: 4 },
+        },
+        GermOnly(Arc::clone(&count)),
+    )?;
+    let mut circuit = Circuit::new();
+    for index in 0..2 {
+        let p = circuit.add_node(&format!("p{index}"))?;
+        PreparedDevice::bind(
+            &mut circuit,
+            &artifact,
+            &format!("x{index}"),
+            &[p, NodeId::GROUND],
+            &[1e-6],
+            InstanceTemperature::circuit(27.),
+        )?;
+    }
+    circuit.finalize()?;
+    let model = ModelContext::default();
+    let timing = TransientTiming::new(1e-6, 1e-3)?;
+    let run = circuit.prepare_run();
+    let dae = run.prepare_physical_dae(&model, timing)?;
+    let history = circuit.state_history()?;
+    let accepted = history.accepted(1).map(<[Real]>::to_vec);
+    let initial_prepares = count.load(Ordering::Relaxed);
+    let state = [
+        Vector::from_slice(&[1., 2.]),
+        Vector::from_slice(&[0.2, 0.3]),
+    ];
+    for _ in 0..3 {
+        let point = dae.evaluate_taylor_with_guards(&state, 0., 1e-6, Limit::Right)?;
+        let mut canonical = point.candidate_states;
+        for (slot, charge) in point.storage {
+            canonical.extend([
+                (slot, charge.values[0]),
+                (slot + 1, charge.values[1] / 1e-6),
+            ]);
+        }
+        assert_eq!(canonical.len(), circuit.state_len());
+        let trial = run.physical_candidate_state(
+            &LoadRequest {
+                mode: AnalysisMode::Instantaneous { time: 0. },
+                solution: &state[0],
+                model_context: &model,
+                integration: None,
+                history: &history,
+                forcing: Some(Forcing {
+                    limit: Limit::Right,
+                    timing,
+                }),
+            },
+            &canonical,
+            point.terminal_currents,
+        )?;
+        for (slot, value) in canonical {
+            assert_eq!(trial.values()[slot], value);
+        }
+        assert_eq!(history.accepted(1), accepted.as_deref());
+        assert_eq!(count.load(Ordering::Relaxed), initial_prepares);
+    }
+    Ok(())
+}
