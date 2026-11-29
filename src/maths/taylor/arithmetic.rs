@@ -214,11 +214,12 @@ impl<'a, const N: usize> ObservedDifferential<'a, N> {
 impl<'a, const N: usize> Constitutive for ObservedDifferential<'a, N> {
     type BranchScope = BranchScope<'a>;
     fn branch_scope(&self, ordinal: usize) -> Self::BranchScope {
+        let location = std::panic::Location::caller();
         let depth = self.trace.map_or(0, |trace| {
             let mut trace = trace.borrow_mut();
             let depth = trace.invocations.len();
             trace.invocations.push(BranchInvocation {
-                location: std::panic::Location::caller(),
+                location,
                 ordinal,
             });
             depth
