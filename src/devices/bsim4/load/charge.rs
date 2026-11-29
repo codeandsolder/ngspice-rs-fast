@@ -48,7 +48,7 @@ use crate::devices::bsim_physics::{
     CapZeroBias, CapZeroParameters, cap_zero, channel_inversion, charge_overdrive,
     effective_overdrive, thermal_softplus,
 };
-use crate::maths::taylor::{Constitutive, Local};
+use crate::maths::taylor::{Constitutive, Local, branch_call};
 use crate::primitives::SpiceResult;
 use std::cmp::Ordering;
 
@@ -205,15 +205,21 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
             [0., electro.dn_dVd, electro.dn_dVb * body_partial],
         );
         let (overdrive, _, _) = if model.cvchargeMod == 0 {
-            thermal_softplus(&vgst.offset(-p.voffcv), &slope.scale(p.noff), electro.Vtm)?
+            branch_call!(
+                vgst,
+                thermal_softplus(&vgst.offset(-p.voffcv), &slope.scale(p.noff), electro.Vtm)
+            )?
         } else {
-            effective_overdrive(
-                &vgst,
-                &slope,
-                electro.Vtm,
-                p.mstarcv,
-                p.voffcbncv,
-                model.coxe / p.cdep0,
+            branch_call!(
+                vgst,
+                effective_overdrive(
+                    &vgst,
+                    &slope,
+                    electro.Vtm,
+                    p.mstarcv,
+                    p.voffcbncv,
+                    model.coxe / p.cdep0,
+                )
             )?
         };
         let flatband_argument = gate
@@ -221,7 +227,10 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
             .scale(-1.)
             .add(&body_cv)
             .offset(here.vfbzb - DELTA_3);
-        let (flatband_shift, _) = smooth_positive(flatband_argument, DELTA_3 * here.vfbzb.abs())?;
+        let (flatband_shift, _) = branch_call!(
+            flatband_argument,
+            smooth_positive(flatband_argument, DELTA_3 * here.vfbzb.abs())
+        )?;
         let flatband = flatband_shift.clone().scale(-1.).offset(here.vfbzb);
         let effective_area = if model.capMod == 1 {
             c(area)
@@ -250,7 +259,10 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
             .add(&flatband.scale(-1.))
             .add(&body_cv.scale(-1.))
             .add(&overdrive.clone().scale(-1.));
-        let (depletion, _) = depletion_charge(p.k1ox, depletion_argument)?;
+        let (depletion, _) = branch_call!(
+            depletion_argument,
+            depletion_charge(p.k1ox, depletion_argument)
+        )?;
         let depletion = effective_area.clone().multiply(&depletion);
         let (inversion_overdrive, inversion_area) = if model.capMod == 1 {
             (overdrive, effective_area)

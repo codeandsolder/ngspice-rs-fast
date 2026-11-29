@@ -3,7 +3,7 @@
 //! continuations select by the entire one-sided germ.
 use std::cmp::Ordering;
 
-use crate::maths::taylor::{Constitutive, reference_product};
+use crate::maths::taylor::{Constitutive, branch_call, reference_product};
 use crate::primitives::{Real, SpiceResult};
 
 const EXP_LIMIT: Real = 34.;
@@ -80,8 +80,10 @@ pub(super) fn effective_overdrive<S: Constitutive>(
     offset: Real,
     oxide_ratio: Real,
 ) -> SpiceResult<(S, S, S)> {
-    let (numerator, numerator_voltage, numerator_factor) =
-        thermal_softplus(&voltage.clone().scale(mstar), factor, thermal)?;
+    let (numerator, numerator_voltage, numerator_factor) = branch_call!(
+        voltage,
+        thermal_softplus(&voltage.clone().scale(mstar), factor, thermal)
+    )?;
     let argument = voltage
         .clone()
         .scale(mstar - 1.)
@@ -325,7 +327,7 @@ pub(super) fn reciprocal_floor<S: Constitutive>(
     join: Real,
     stiffness: Real,
 ) -> SpiceResult<(S, S)> {
-    let (value, slope) = rational_floor(x, join, 1., stiffness)?;
+    let (value, slope) = branch_call!(x, rational_floor(x, join, 1., stiffness))?;
     let reciprocal = value.scaled_reciprocal(1.)?;
     let derivative = slope
         .scale(-1.)
@@ -526,7 +528,7 @@ pub(super) fn bsim4_body_limit<S: Constitutive>(
     let (lower, lower_partial) = body_lower_limit(bias, cutoff)?;
     let upper_limit = 0.95 * phi;
     let argument = lower.clone().scale(-1.).offset(upper_limit - 0.001);
-    let (_, slope) = smooth_positive(argument, 0.001 * upper_limit)?;
+    let (_, slope) = branch_call!(argument, smooth_positive(argument, 0.001 * upper_limit))?;
     // The conjugate smaller root retains the value at near-zero body bias.
     let upper = smooth_drain(bias.constant(upper_limit), lower.clone(), 0.001)?;
     let value = lower.compose_derivative(upper.effective()?.primal(), &slope);
@@ -595,14 +597,17 @@ pub(super) fn channel_rolloff<S: Constitutive>(
     length_factor: Real,
     argument_scale: Real,
 ) -> SpiceResult<LocalPart<S, 2>> {
-    let (body_factor, slope) = rational_floor(body.clone().scale(body_coefficient), -0.5, 1., 8.)?;
+    let (body_factor, slope) = branch_call!(
+        body,
+        rational_floor(body.clone().scale(body_coefficient), -0.5, 1., 8.)
+    )?;
     let length = depletion
         .clone()
         .sqrt()?
         .multiply(&body_factor)
         .scale(length_factor);
     let argument = length.scaled_reciprocal(argument_scale)?;
-    let (value, exponent_partial) = threshold_rolloff(&argument)?;
+    let (value, exponent_partial) = branch_call!(argument, threshold_rolloff(&argument))?;
     let common = exponent_partial.multiply(&argument).scale(-1.);
     let body_partial = common
         .clone()
@@ -641,11 +646,14 @@ impl ThresholdParameters {
         short: &S,
         narrow: &S,
     ) -> SpiceResult<LocalPart<S, 5>> {
-        let (eta, slope) = rational_floor(
-            body.clone().scale(self.etab).offset(self.eta0),
-            1e-4,
-            0.,
-            2e4,
+        let (eta, slope) = branch_call!(
+            body,
+            rational_floor(
+                body.clone().scale(self.etab).offset(self.eta0),
+                1e-4,
+                0.,
+                2e4,
+            )
         )?;
         let dibl = eta.scale(-self.theta0vb0);
         let value = body
@@ -703,7 +711,7 @@ impl SlopeParameters {
             .clone()
             .mul_add(theta, &capacitance.clone().offset(self.interface))
             .divide_constant(self.oxide)?;
-        let (value, slope) = rational_floor(raw, -0.5, 1., 8.)?;
+        let (value, slope) = branch_call!(raw, rational_floor(raw, -0.5, 1., 8.))?;
         let scale = slope.scale(self.oxide.recip());
         let body_partial = theta.clone().scale(body_coefficient).multiply(&scale);
         let drain_partial = theta.clone().scale(drain_coefficient).multiply(&scale);
@@ -747,7 +755,7 @@ pub(super) fn saturation_shape<S: Constitutive>(
             0.0001 * a2,
         )
     };
-    let (root, partial) = smooth_positive(argument, width)?;
+    let (root, partial) = branch_call!(argument, smooth_positive(argument, width))?;
     let value = if a1 > 0. {
         root.scale(-1.).offset(1.)
     } else {
@@ -1345,7 +1353,7 @@ pub(super) fn cap_zero<S: Constitutive>(
         let (charge, slope) = if accumulating {
             (accumulation, bias.gate.constant(1.))
         } else {
-            depletion_charge(body_effect, accumulation)?
+            branch_call!(accumulation, depletion_charge(body_effect, accumulation))?
         };
         let gate = LocalPart {
             value: charge.scale(oxide_area),

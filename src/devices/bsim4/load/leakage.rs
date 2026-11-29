@@ -17,7 +17,7 @@ use super::{
     reduction::residual,
 };
 use crate::devices::bsim_physics::thermal_softplus;
-use crate::maths::taylor::{Constitutive, Local};
+use crate::maths::taylor::{Constitutive, Local, branch_call};
 use crate::primitives::SpiceResult;
 use std::cmp::Ordering;
 
@@ -369,7 +369,10 @@ fn edge_tunneling<S: Constitutive>(
         .sqrt()?
         .scale(scale);
     let [a, b, c] = barrier;
-    let (transmission, _) = tunneling_barrier(softened.clone(), exponent, a, b, c);
+    let (transmission, _) = branch_call!(
+        softened,
+        tunneling_barrier(softened.clone(), exponent, a, b, c)
+    );
     Ok(voltage
         .multiply(&softened)
         .multiply(&transmission)
@@ -429,40 +432,46 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
     };
     let vbd = vbs.clone().add(&vds.clone().scale(-1.));
     let vgd = vgs.clone().add(&vds.clone().scale(-1.));
-    let gidl = edge_leakage(
-        model,
-        p,
-        &vds,
-        (electro.vgs_eff_raw.clone(), here.dvgs_eff_dvg),
-        vbd,
-        EdgeLeakage {
-            amplitude: p.agidl,
-            field: p.bgidl,
-            body: p.cgidl,
-            offset: p.egidl,
-            gate: p.rgidl,
-            shift: p.fgidl,
-            exponent: p.kgidl,
-        },
-        oxide,
+    let gidl = branch_call!(
+        vds,
+        edge_leakage(
+            model,
+            p,
+            &vds,
+            (electro.vgs_eff_raw.clone(), here.dvgs_eff_dvg),
+            vbd,
+            EdgeLeakage {
+                amplitude: p.agidl,
+                field: p.bgidl,
+                body: p.cgidl,
+                offset: p.egidl,
+                gate: p.rgidl,
+                shift: p.fgidl,
+                exponent: p.kgidl,
+            },
+            oxide,
+        )
     )?
     .scale(nf);
-    let gisl = edge_leakage(
-        model,
-        p,
-        &vds.scale(-1.),
-        (electro.vgd_eff_raw.clone(), here.dvgd_eff_dvg),
-        vbs,
-        EdgeLeakage {
-            amplitude: p.agisl,
-            field: p.bgisl,
-            body: p.cgisl,
-            offset: p.egisl,
-            gate: p.rgisl,
-            shift: p.fgisl,
-            exponent: p.kgisl,
-        },
-        oxide,
+    let gisl = branch_call!(
+        vds,
+        edge_leakage(
+            model,
+            p,
+            &vds.scale(-1.),
+            (electro.vgd_eff_raw.clone(), here.dvgd_eff_dvg),
+            vbs,
+            EdgeLeakage {
+                amplitude: p.agisl,
+                field: p.bgisl,
+                body: p.cgisl,
+                offset: p.egisl,
+                gate: p.rgisl,
+                shift: p.fgisl,
+                exponent: p.kgisl,
+            },
+            oxide,
+        )
     )?
     .scale(nf);
     [here.ggidlg, here.ggidld, here.ggidlb] = gidl.partials;
@@ -495,7 +504,10 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
             .clone()
             .add(&gate_effective.clone().scale(-1.))
             .offset(flatband - DELTA_3);
-        (acc, _) = super::smooth_positive(argument, DELTA_3 * flatband.abs())?;
+        (acc, _) = branch_call!(
+            argument,
+            super::smooth_positive(argument, DELTA_3 * flatband.abs())
+        )?;
         if acc.compare(0.) == Some(Ordering::Less) {
             acc = c(0.);
         }
@@ -510,7 +522,7 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
         } else if argument.compare(0.) == Some(Ordering::Less) {
             argument.scale(-1.)
         } else {
-            super::depletion_charge(p.k1ox, argument)?.0
+            branch_call!(argument, super::depletion_charge(p.k1ox, argument))?.0
         };
         inv = inv.add(&overdrive);
     }
@@ -526,8 +538,14 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
             );
             gate_effective.clone().add(&threshold.scale(-1.))
         };
-        let (auxiliary, _, _) = thermal_softplus(&auxiliary_argument, &c(1.), thermal * p.nigc)?;
-        let (barrier, _) = tunneling_barrier(inv.clone(), p.Bechvb, p.aigc, p.bigc, p.cigc);
+        let (auxiliary, _, _) = branch_call!(
+            auxiliary_argument,
+            thermal_softplus(&auxiliary_argument, &c(1.), thermal * p.nigc)
+        )?;
+        let (barrier, _) = branch_call!(
+            inv,
+            tunneling_barrier(inv.clone(), p.Bechvb, p.aigc, p.bigc, p.cigc)
+        );
         let igc = gate
             .clone()
             .multiply(&auxiliary)
@@ -557,19 +575,25 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
         let source = igc.clone().multiply(&source_fraction);
         let drain = igc.multiply(&drain_fraction);
         let shift = p.vfbsd + p.vfbsdoff;
-        let igs = edge_tunneling(
+        let igs = branch_call!(
             vgs,
-            shift,
-            p.AechvbEdgeS * nf,
-            p.BechvbEdge,
-            [p.aigs, p.bigs, p.cigs],
+            edge_tunneling(
+                vgs,
+                shift,
+                p.AechvbEdgeS * nf,
+                p.BechvbEdge,
+                [p.aigs, p.bigs, p.cigs],
+            )
         )?;
-        let igd = edge_tunneling(
+        let igd = branch_call!(
             vgd,
-            shift,
-            p.AechvbEdgeD * nf,
-            p.BechvbEdge,
-            [p.aigd, p.bigd, p.cigd],
+            edge_tunneling(
+                vgd,
+                shift,
+                p.AechvbEdgeD * nf,
+                p.BechvbEdge,
+                [p.aigd, p.bigd, p.cigd],
+            )
         )?;
         (source, drain, igs, igd)
     } else {
@@ -598,21 +622,30 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
     let igb = if model.igbMod != 0 {
         let gate_bulk = gate.add(&raw_body.scale(-1.));
         let accumulation_argument = body.add(&gate_effective.scale(-1.)).offset(here.vfbzb);
-        let (acc_auxiliary, _, _) =
-            thermal_softplus(&accumulation_argument, &c(1.), thermal * p.nigbacc)?;
+        let (acc_auxiliary, _, _) = branch_call!(
+            accumulation_argument,
+            thermal_softplus(&accumulation_argument, &c(1.), thermal * p.nigbacc)
+        )?;
         let prefactor = 4.97232e-7 * p.weff * p.leff * p.ToxRatio * nf;
         let exponent = -7.45669e11 * electro.toxe;
-        let (barrier, _) = tunneling_barrier(acc, exponent, p.aigbacc, p.bigbacc, p.cigbacc);
+        let (barrier, _) = branch_call!(
+            acc,
+            tunneling_barrier(acc, exponent, p.aigbacc, p.bigbacc, p.cigbacc)
+        );
         let accumulation = gate_bulk
             .clone()
             .multiply(&acc_auxiliary)
             .multiply(&barrier)
             .scale(prefactor);
         let inversion_argument = inv.clone().offset(-p.eigbinv);
-        let (inv_auxiliary, _, _) =
-            thermal_softplus(&inversion_argument, &c(1.), thermal * p.nigbinv)?;
-        let (barrier, _) =
-            tunneling_barrier(inv, exponent * 1.31724, p.aigbinv, p.bigbinv, p.cigbinv);
+        let (inv_auxiliary, _, _) = branch_call!(
+            inversion_argument,
+            thermal_softplus(&inversion_argument, &c(1.), thermal * p.nigbinv)
+        )?;
+        let (barrier, _) = branch_call!(
+            inv,
+            tunneling_barrier(inv, exponent * 1.31724, p.aigbinv, p.bigbinv, p.cigbinv)
+        );
         accumulation.add(
             &gate_bulk
                 .multiply(&inv_auxiliary)

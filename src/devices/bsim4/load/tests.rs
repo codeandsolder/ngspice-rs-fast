@@ -1192,6 +1192,35 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                                 - voltage[instance.sNodePrime.cast_unsigned() as usize])
                         },
                     )?;
+                    // The same mode/topology matrix must also have unique
+                    // structural comparison identities in a traced germ.
+                    use crate::maths::taylor::{
+                        BranchCapture, ObservedDifferential, differential::Differential,
+                    };
+                    let capture = std::cell::RefCell::new(BranchCapture::default());
+                    let mut traced_instance = instance.clone();
+                    let traced = super::physical::evaluate(
+                        &model,
+                        &mut traced_instance,
+                        &size,
+                        &junctions,
+                        300.15,
+                        dc.gmin(),
+                        |n| {
+                            ObservedDifferential::new(
+                                Differential::<1>::constant(
+                                    0,
+                                    p * (voltage[n.cast_unsigned() as usize]
+                                        - voltage[instance.sNodePrime.cast_unsigned() as usize]),
+                                ),
+                                Some(&capture),
+                            )
+                        },
+                    )?;
+                    assert_eq!(traced.currents.len(), point.currents.len());
+                    assert_eq!(traced.charges.len(), point.charges.len());
+                    drop(traced);
+                    assert!(!capture.into_inner().finish()?.is_empty());
                     let mut residual = [0.; node::COUNT];
                     for ([from, to], current) in point.currents {
                         let current = current * p * instance.m * instance.mult_i;
