@@ -8,10 +8,14 @@ use std::collections::BTreeMap;
 
 use model_kernel_api::{
     Capability, EquationKind, Kernel,
+    layout::OutputShape,
     taylor::{TaylorBuffer, TaylorCapability, TaylorInput, TaylorPoint},
 };
 
-use super::{CELSIUS_TO_KELVIN, Physical, PreparedDevice, evaluation_error, kernel_error};
+use super::{
+    CELSIUS_TO_KELVIN, LocalPattern, LocalStamp, Physical, PreparedDevice, evaluation_error,
+    kernel_error,
+};
 use crate::{
     devices::{
         physical_dae::{LocalGuard, TaylorContext},
@@ -29,11 +33,11 @@ pub(super) struct Workspace {
 }
 
 impl Workspace {
-    fn new(width: usize, order: usize) -> SpiceResult<Self> {
-        let output = TaylorBuffer::new(width, order).map_err(kernel_error)?;
+    fn new(shape: OutputShape, order: usize) -> SpiceResult<Self> {
+        let output = TaylorBuffer::new(shape, order).map_err(kernel_error)?;
         Ok(Self {
             order,
-            coordinates: vec![0.; width * (order + 1)],
+            coordinates: vec![0.; shape.width() * (order + 1)],
             output,
         })
     }
@@ -43,19 +47,19 @@ impl Workspace {
 /// within each coefficient before they become independent history constraints.
 fn charge_gradients(
     point: &TaylorPoint<'_>,
-    width: usize,
+    stride: usize,
     order: usize,
-    row: usize,
+    entries: &[LocalStamp],
     columns: &[Option<usize>],
 ) -> SpiceResult<Vec<(usize, Jet)>> {
     let mut gradients = BTreeMap::<usize, Vec<Real>>::new();
-    for (local, column) in columns.iter().enumerate() {
-        if let Some(column) = column {
+    for entry in entries {
+        if let (Some(slot), Some(column)) = (entry.capacitance, columns[entry.column]) {
             let values = gradients
-                .entry(*column)
+                .entry(column)
                 .or_insert_with(|| vec![0.; order + 1]);
             for (degree, value) in values.iter_mut().enumerate() {
-                *value += point.capacitance[(degree * width + row) * width + local];
+                *value += point.capacitance[degree * stride + slot];
             }
         }
     }
@@ -97,9 +101,13 @@ fn stamp_output(
     equations: &[model_kernel_api::Equation],
     capability: Capability,
     point: &TaylorPoint<'_>,
+    pattern: &LocalPattern,
+    shape: OutputShape,
 ) -> SpiceResult<()> {
     let width = rows.len();
     let order = context.time.order();
+    let g_stride = shape.conductance_entries();
+    let c_stride = shape.capacitance_entries();
     for (i, &row) in rows.iter().enumerate() {
         let current = point.current.iter().skip(i).step_by(width).copied();
         let charge = Jet::from_coefficients(
@@ -118,24 +126,27 @@ fn stamp_output(
             equations[i].kind == EquationKind::Electrical,
         )?;
         if capability == Capability::Computed {
-            let gradients = charge_gradients(point, width, order, i, rows)?;
+            let gradients = charge_gradients(point, c_stride, order, pattern.row(i), rows)?;
             context.record_charge(2 * i, &charge, gradients)?;
         }
         if let Some(row) = row {
-            for (j, &column) in rows.iter().enumerate() {
-                if let Some(column) = column {
+            for entry in pattern.row(i) {
+                if let Some(column) = rows[entry.column] {
                     for degree in 0..=order {
-                        let index = (degree * width + i) * width + j;
-                        context.output.conductance[degree].add(
-                            row,
-                            column,
-                            point.conductance[index],
-                        )?;
-                        context.output.capacitance[degree].add(
-                            row,
-                            column,
-                            point.capacitance[index],
-                        )?;
+                        if let Some(slot) = entry.conductance {
+                            context.output.conductance[degree].add(
+                                row,
+                                column,
+                                point.conductance[degree * g_stride + slot],
+                            )?;
+                        }
+                        if let Some(slot) = entry.capacitance {
+                            context.output.capacitance[degree].add(
+                                row,
+                                column,
+                                point.capacitance[degree * c_stride + slot],
+                            )?;
+                        }
                     }
                 }
             }
@@ -213,7 +224,7 @@ impl<K: Kernel> PreparedDevice<K> {
             .collect::<SpiceResult<Vec<_>>>()?;
         let mut workspace = self.taylor_workspace.borrow_mut();
         if workspace.as_ref().is_none_or(|value| value.order != order) {
-            *workspace = Some(Workspace::new(width, order)?);
+            *workspace = Some(Workspace::new(self.artifact.layout().shape(), order)?);
         }
         let Workspace {
             coordinates,
@@ -249,6 +260,8 @@ impl<K: Kernel> PreparedDevice<K> {
             &descriptor.equations,
             descriptor.charge,
             &point,
+            &self.pattern,
+            self.artifact.layout().shape(),
         )?;
         // An exact physical germ is an exact trial, even when its
         // coefficient-zero scalar would select a different branch.

@@ -54,6 +54,7 @@ pub(super) fn counted_circuit() -> (Circuit, Arc<AtomicUsize>) {
             family: "candidate_conductance".into(),
             fingerprint: [1; 16],
             abi: ABI_VERSION,
+            jacobians: model_kernel_api::layout::JacobianStructure::DENSE,
             equations: ["p", "n"]
                 .into_iter()
                 .map(|name| Equation {

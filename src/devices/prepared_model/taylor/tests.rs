@@ -157,7 +157,9 @@ fn verify<K: Kernel>(
                             }
                         }
                     }
-                    let mut buffer = TaylorBuffer::new(width, order)?;
+                    let layout = artifact.layout();
+                    let shape = layout.shape();
+                    let mut buffer = TaylorBuffer::new(shape, order)?;
                     artifact.evaluate_taylor(
                         &instance,
                         TaylorInput {
@@ -167,6 +169,15 @@ fn verify<K: Kernel>(
                         &mut buffer.point(),
                     )?;
                     let point = buffer.point();
+                    let derivative = |matrix: &model_kernel_api::layout::MatrixLayout,
+                                      values: &[Real],
+                                      degree: usize,
+                                      row: usize,
+                                      col: usize| {
+                        matrix
+                            .slot(row, col)
+                            .map_or(0., |slot| values[degree * matrix.len() + slot])
+                    };
                     let range = &history_ranges[lane];
                     for (i, &row) in lane_rows.iter().enumerate() {
                         let slot = range.start + 2 * i;
@@ -184,7 +195,13 @@ fn verify<K: Kernel>(
                                         .enumerate()
                                         .filter(|(_, r)| **r == Some(column))
                                         .map(|(j, _)| {
-                                            point.capacitance[(degree * width + i) * width + j]
+                                            derivative(
+                                                layout.capacitance(),
+                                                point.capacitance,
+                                                degree,
+                                                i,
+                                                j,
+                                            )
                                         })
                                         .sum::<Real>()
                                         * orientation(degree);
@@ -204,9 +221,20 @@ fn verify<K: Kernel>(
                                 expected_q[degree][row] += point.charge[degree * width + i] * o;
                                 for (j, &column) in lane_rows.iter().enumerate() {
                                     if let Some(column) = column {
-                                        let k = (degree * width + i) * width + j;
-                                        expected_g[degree][row][column] += point.conductance[k] * o;
-                                        expected_c[degree][row][column] += point.capacitance[k] * o;
+                                        expected_g[degree][row][column] += derivative(
+                                            layout.conductance(),
+                                            point.conductance,
+                                            degree,
+                                            i,
+                                            j,
+                                        ) * o;
+                                        expected_c[degree][row][column] += derivative(
+                                            layout.capacitance(),
+                                            point.capacitance,
+                                            degree,
+                                            i,
+                                            j,
+                                        ) * o;
                                     }
                                 }
                             }
@@ -446,6 +474,10 @@ fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestRe
             family: "germ_only".into(),
             fingerprint: [0x84; 16],
             abi: ABI_VERSION,
+            jacobians: model_kernel_api::layout::JacobianStructure {
+                conductance: model_kernel_api::layout::MatrixStructure::Packed(Vec::new()),
+                capacitance: model_kernel_api::layout::MatrixStructure::Dense,
+            },
             equations: ["p", "n"]
                 .into_iter()
                 .map(|name| Equation {

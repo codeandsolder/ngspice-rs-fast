@@ -6,6 +6,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 use model_kernel_api::noise::{Sink, Source};
 use model_kernel_api::{
     Artifact, Binding, Capability, Descriptor, EquationKind, Kernel, Point, PointBuffer, Prepared,
+    layout::{OutputLayout, OutputShape},
     trial::{
         Convergence, ConvergenceInput, TrialCapabilities, TrialInput, TrialOutcome, TrialPhase,
         TrialPolicy, TrialSample,
@@ -144,12 +145,13 @@ struct TrialWorkspace {
 }
 
 impl TrialWorkspace {
-    fn new(width: usize) -> SpiceResult<Self> {
+    fn new(shape: OutputShape) -> SpiceResult<Self> {
+        let width = shape.width();
         Ok(Self {
             proposed: vec![0.; width],
             reference: vec![0.; width],
-            previous: PointBuffer::new(width).map_err(kernel_error)?,
-            candidate: PointBuffer::new(width).map_err(kernel_error)?,
+            previous: PointBuffer::new(shape).map_err(kernel_error)?,
+            candidate: PointBuffer::new(shape).map_err(kernel_error)?,
             tolerances: vec![0.; width],
         })
     }
@@ -274,6 +276,48 @@ enum Physical<K: Kernel> {
     Lane(batch::PreparedLane<K>),
 }
 
+/// Ordered union of local physical matrix entries; neither a dense
+/// numerical shadow nor a numerical sparsity filter. Finalized engine
+/// handle binding belongs to the later #296/#306 integration.
+#[derive(Debug)]
+pub(super) struct LocalStamp {
+    pub(super) column: usize,
+    pub(super) conductance: Option<usize>,
+    pub(super) capacitance: Option<usize>,
+}
+
+#[derive(Debug)]
+pub(super) struct LocalPattern {
+    rows: Box<[usize]>,
+    entries: Box<[LocalStamp]>,
+}
+
+impl LocalPattern {
+    pub(super) fn new(layout: &OutputLayout) -> Self {
+        let mut rows = vec![0; layout.shape().width() + 1];
+        let mut entries = Vec::new();
+        for entry in layout.entries() {
+            let [row, column] = entry.position;
+            rows[row + 1] += 1;
+            entries.push(LocalStamp {
+                column,
+                conductance: entry.conductance,
+                capacitance: entry.capacitance,
+            });
+        }
+        for index in 1..rows.len() {
+            rows[index] += rows[index - 1];
+        }
+        Self {
+            rows: rows.into_boxed_slice(),
+            entries: entries.into_boxed_slice(),
+        }
+    }
+    pub(super) fn row(&self, row: usize) -> &[LocalStamp] {
+        &self.entries[self.rows[row]..self.rows[row + 1]]
+    }
+}
+
 /// Native prepared model integrated through the normal device trial lifecycle.
 #[derive(Debug)]
 pub struct PreparedDevice<K: Kernel> {
@@ -281,6 +325,7 @@ pub struct PreparedDevice<K: Kernel> {
     terminals: Box<[NodeId]>,
     external_terminals: Option<Box<[NodeId]>>,
     artifact: Arc<Artifact<K>>,
+    pattern: LocalPattern,
     values: Box<[Real]>,
     temperature: InstanceTemperature,
     physical: RefCell<Physical<K>>,
@@ -366,15 +411,18 @@ impl<K: Kernel> PreparedDevice<K> {
             terminals: terminals.into(),
             external_terminals,
             artifact: Arc::clone(artifact),
+            pattern: LocalPattern::new(artifact.layout()),
             values: values.into(),
             temperature,
             physical: RefCell::new(Physical::Seed(None)),
             source: None,
             trial_workspace: (artifact.descriptor().trial != TrialCapabilities::ENGINE)
-                .then(|| TrialWorkspace::new(width).map(RefCell::new))
+                .then(|| TrialWorkspace::new(artifact.layout().shape()).map(RefCell::new))
                 .transpose()?,
             voltage: RefCell::new(vec![0.; width]),
-            output: RefCell::new(PointBuffer::new(width).map_err(kernel_error)?),
+            output: RefCell::new(
+                PointBuffer::new(artifact.layout().shape()).map_err(kernel_error)?,
+            ),
             dynamic: RefCell::new(vec![0.; width]),
             taylor_workspace: RefCell::new(None),
         })
@@ -712,7 +760,6 @@ impl<K: Kernel> PreparedDevice<K> {
         output: &Point<'_>,
         coordinates: &[Real],
     ) -> SpiceResult<()> {
-        let width = self.terminals.len();
         if context.mode.is_transient() {
             self.check_charge()?;
         }
@@ -758,16 +805,18 @@ impl<K: Kernel> PreparedDevice<K> {
         }
         for (i, &row) in self.terminals.iter().enumerate() {
             let mut linearized = -output.current[i] - dynamic[i];
-            for (j, &col) in self.terminals.iter().enumerate() {
-                let derivative = context.integration.map_or_else(
-                    || output.conductance[i * width + j],
-                    |coeff| {
-                        coeff.ag()[0].mul_add(
-                            output.capacitance[i * width + j],
-                            output.conductance[i * width + j],
-                        )
-                    },
-                );
+            for entry in self.pattern.row(i) {
+                let j = entry.column;
+                let col = self.terminals[j];
+                let conductance = entry
+                    .conductance
+                    .map_or(0., |slot| output.conductance[slot]);
+                let derivative = context.integration.map_or(conductance, |coeff| {
+                    let capacitance = entry
+                        .capacitance
+                        .map_or(0., |slot| output.capacitance[slot]);
+                    coeff.ag()[0].mul_add(capacitance, conductance)
+                });
                 // Matrix is the Jacobian of total current (including
                 // integrated charge), and RHS is its affine Newton source.
                 context.stamp(row, col, derivative)?;
@@ -792,21 +841,19 @@ impl<K: Kernel> PreparedDevice<K> {
         output: &Point<'_>,
     ) -> SpiceResult<()> {
         self.check_charge()?;
-        let width = self.terminals.len();
         for (i, &row) in self.terminals.iter().enumerate() {
-            for (j, &col) in self.terminals.iter().enumerate() {
+            for entry in self.pattern.row(i) {
+                let col = self.terminals[entry.column];
                 if let (Some(r), Some(c)) = (
                     context.unknowns.node_row(row),
                     context.unknowns.node_row(col),
                 ) {
-                    context
-                        .system
-                        .a
-                        .add(r, c, output.conductance[i * width + j])?;
-                    context
-                        .system
-                        .e
-                        .add(r, c, output.capacitance[i * width + j])?;
+                    if let Some(slot) = entry.conductance {
+                        context.system.a.add(r, c, output.conductance[slot])?;
+                    }
+                    if let Some(slot) = entry.capacitance {
+                        context.system.e.add(r, c, output.capacitance[slot])?;
+                    }
                 }
             }
         }
@@ -847,9 +894,9 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         &self,
         setup: &mut crate::devices::setup::MatrixSetup<'_>,
     ) -> SpiceResult<bool> {
-        for &row in &self.terminals {
-            for &col in &self.terminals {
-                setup.nodes(row, col);
+        for (i, &row) in self.terminals.iter().enumerate() {
+            for entry in self.pattern.row(i) {
+                setup.nodes(row, self.terminals[entry.column]);
             }
         }
         Ok(true)
@@ -1347,15 +1394,14 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         let mut buffer = self.output.borrow_mut();
         let mut point = buffer.point();
         self.evaluate_point(&coordinates, &mut point)?;
-        let width = self.terminals.len();
         for (i, &node) in self.terminals.iter().enumerate() {
             if let Some(row) = context.unknowns.node_row(node) {
                 context.charge.as_mut_slice()[row] += point.charge[i];
-                for (j, &node) in self.terminals.iter().enumerate() {
-                    if let Some(col) = context.unknowns.node_row(node) {
-                        context
-                            .jacobian
-                            .add(row, col, point.capacitance[i * width + j])?;
+                for entry in self.pattern.row(i) {
+                    if let Some(slot) = entry.capacitance
+                        && let Some(col) = context.unknowns.node_row(self.terminals[entry.column])
+                    {
+                        context.jacobian.add(row, col, point.capacitance[slot])?;
                     }
                 }
             }

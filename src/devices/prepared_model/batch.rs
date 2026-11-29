@@ -195,7 +195,8 @@ impl<K: Kernel> BoundTile<K> {
             .map(|instance| Self::typed(artifact, *instance)?.take_prepared())
             .collect::<SpiceResult<Vec<_>>>()?;
         let prepared = PreparedTile::from_prepared(artifact, data).map_err(kernel_error)?;
-        let output = BatchOutput::new(width, instances.len()).map_err(kernel_error)?;
+        let output =
+            BatchOutput::new(artifact.layout().shape(), instances.len()).map_err(kernel_error)?;
         let coordinates = vec![0.; rows.len()];
         let tile = Self {
             physical: Rc::new(RefCell::new(SharedTile {

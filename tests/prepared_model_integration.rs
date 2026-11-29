@@ -131,6 +131,7 @@ fn descriptor(charge: Capability) -> Descriptor {
         family: "analytic_polynomial".into(),
         fingerprint: [0x35; 16],
         abi: ABI_VERSION,
+        jacobians: model_kernel_api::layout::JacobianStructure::DENSE,
         equations: vec![
             Equation {
                 name: "p".into(),
@@ -225,7 +226,7 @@ fn homogeneous_tile_matches_scalar_equations_and_conserves_kcl_and_charge() {
         kernel.prepare(&[3e-3, 4e-4, 2e-6, 1e-7], 263.15).unwrap(),
     ];
 
-    let mut out = BatchOutput::new(2, prepared.len()).unwrap();
+    let mut out = BatchOutput::new(model.layout().shape(), prepared.len()).unwrap();
     let voltage = [0.5, 0., 1.1, 0.3, -0.4, 0.2];
     let candidates: &[(&[Real], Real)] = &[
         (&[1e-3, 2e-4, 1e-6, 2e-7], 300.15),
@@ -244,8 +245,8 @@ fn homogeneous_tile_matches_scalar_equations_and_conserves_kcl_and_charge() {
             data.c * v + data.charge_cubic * v.powi(3),
         );
     }
-    assert!(BatchOutput::new(usize::MAX, 2).is_err());
-    assert!(BatchOutput::new(2, 0).is_err());
+    assert!(model_kernel_api::layout::OutputShape::dense(usize::MAX).is_err());
+    assert!(BatchOutput::new(model.layout().shape(), 0).is_err());
 }
 
 fn load(
@@ -915,6 +916,7 @@ fn electrothermal_descriptor() -> Descriptor {
         family: "verified_electrothermal_dae".into(),
         fingerprint: [0x57; 16],
         abi: ABI_VERSION,
+        jacobians: model_kernel_api::layout::JacobianStructure::DENSE,
         equations: [
             ("p", EquationKind::Electrical),
             ("n", EquationKind::Electrical),
@@ -956,15 +958,15 @@ fn electrothermal_descriptor() -> Descriptor {
 #[test]
 fn prepared_kernel_supports_thermal_and_internal_dae_rows_without_electrical_unit_mixing() {
     use model_kernel_api::PointBuffer;
-    let descriptor = electrothermal_descriptor();
+    let artifact = Artifact::new(electrothermal_descriptor(), ElectrothermalKernel).unwrap();
     let kernel = ElectrothermalKernel;
     let prepared = kernel.prepare(&ELECTROTHERMAL_PARAMETERS, 300.15).unwrap();
     let bias = [0.6, -0.2, 305.15, 0.1];
-    let mut buffer = PointBuffer::new(4).unwrap();
+    let mut buffer = PointBuffer::new(artifact.layout().shape()).unwrap();
     let mut output = buffer.point();
     output.reset(Capability::Computed);
     kernel.evaluate(&prepared, &bias, &mut output).unwrap();
-    output.validate(&descriptor).unwrap();
+    output.validate(artifact.layout()).unwrap();
     let electrical = output.current[0] + output.current[1];
     close(electrical, 0.);
     assert!(
@@ -984,13 +986,13 @@ fn prepared_kernel_supports_thermal_and_internal_dae_rows_without_electrical_uni
     output.conductance[4] = opposite - 0.1;
     // Column KCL still holds, but the electrical common-mode voltage
     // erroneously changes device current: the new row-gauge gate detects it.
-    assert!(output.validate(&descriptor).is_err());
+    assert!(output.validate(artifact.layout()).is_err());
     output.conductance[0] = previous;
     output.conductance[4] = opposite;
 
     output.conductance[8] += 0.1;
     assert!(
-        output.validate(&descriptor).is_err(),
+        output.validate(artifact.layout()).is_err(),
         "thermal power must depend on electrical voltage differences"
     );
 }
@@ -1261,7 +1263,7 @@ fn actual_vdmos_artifact_binds_hidden_rows_solves_and_reprepares_candidates() {
             })
             .collect();
         let prepared = model.prepare(&[1. + lane as f64], 300.15).unwrap();
-        let mut buffer = model_kernel_api::PointBuffer::new(coordinates.len()).unwrap();
+        let mut buffer = model_kernel_api::PointBuffer::new(model.layout().shape()).unwrap();
         model
             .evaluate(&prepared, &coordinates, &mut buffer.point())
             .unwrap();
@@ -2131,7 +2133,7 @@ fn kernel_trial_policy_stamps_limited_thermal_and_internal_coordinates() {
         let prepared = artifact
             .prepare(&ELECTROTHERMAL_PARAMETERS, 300.15)
             .unwrap();
-        let mut buffer = model_kernel_api::PointBuffer::new(4).unwrap();
+        let mut buffer = model_kernel_api::PointBuffer::new(artifact.layout().shape()).unwrap();
         let mut point = buffer.point();
         let actual = [0.5, 0., 305.15, 0.125];
         artifact.evaluate(&prepared, &actual, &mut point).unwrap();

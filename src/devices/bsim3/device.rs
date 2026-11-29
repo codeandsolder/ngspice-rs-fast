@@ -24,6 +24,7 @@ use super::{Inputs, ModelParameters, Value, producer};
 use crate::devices::limiting::{fetlim, limvds, pnjlim};
 use crate::devices::models::{ModelContext, ResolvedModel};
 use crate::devices::nonlinear::{JunctionPoint, junction_companion};
+use crate::devices::prepared_model::LocalPattern;
 use crate::devices::state::{DeviceState, IterationPhase};
 use crate::devices::traits::{Device, StampContext};
 use crate::netlist::ast::DeviceInstance;
@@ -95,6 +96,7 @@ struct Cached {
     artifact: Arc<Artifact<Bsim3V33Kernel>>,
     prepared: Prepared<Bsim3V33Kernel>,
     metadata: Bsim3V33Metadata,
+    pattern: LocalPattern,
 }
 
 fn kernel_error(error: model_kernel_api::Error) -> SpiceError {
@@ -157,6 +159,7 @@ impl Cached {
             temperature: context.temperature,
             nominal: context.nominal_temperature,
             gmin: context.gmin,
+            pattern: LocalPattern::new(artifact.layout()),
             artifact,
             prepared,
             metadata,
@@ -189,6 +192,7 @@ impl Cached {
             temperature,
             nominal,
             gmin,
+            pattern: LocalPattern::new(artifact.layout()),
             artifact,
             prepared,
             metadata,
@@ -276,8 +280,7 @@ impl Bsim3 {
         context.validate(&params.location)?;
         let mut next = physical.clone();
         let cached = Cached::compile(&params, &mut next, instance, &inputs, context)?;
-        let output =
-            PointBuffer::new(cached.artifact.descriptor().equations.len()).map_err(kernel_error)?;
+        let output = PointBuffer::new(cached.artifact.layout().shape()).map_err(kernel_error)?;
         let [drain, _, source, _] = cached.metadata.intrinsic_rows;
         let off = inputs
             .get("off")
@@ -359,7 +362,9 @@ impl Bsim3 {
                     &context,
                 )?
             };
-            if next.metadata.intrinsic_rows != cache.metadata.intrinsic_rows {
+            if next.metadata.intrinsic_rows != cache.metadata.intrinsic_rows
+                || next.artifact.descriptor().jacobians != cache.artifact.descriptor().jacobians
+            {
                 return Err(SpiceError::circuit(
                     "BSIM3 temperature change requires a new topology",
                 ));
@@ -495,48 +500,37 @@ impl Bsim3 {
     fn stamp_point(
         &self,
         context: &mut StampContext<'_>,
-        rows: [usize; 4],
+        cached: &Cached,
         coordinates: &[Real],
         point: &Point<'_>,
         dynamic: [Real; 6],
     ) -> SpiceResult<()> {
-        let width = self.terminals.len();
-        let integration = context.integration;
-        let derivative = |row: usize, col: usize| {
-            let index = row * width + col;
-            integration.map_or_else(
-                || point.conductance[index],
-                |coeff| coeff.ag()[0].mul_add(point.capacitance[index], point.conductance[index]),
-            )
-        };
-        let mut entries = [(NodeId::GROUND, NodeId::GROUND, 0.); 22];
-        for (i, row) in rows.into_iter().enumerate() {
+        // Four intrinsic rows plus up to two series branches (three
+        // additional entries each). The actual union comes from the
+        // producer; a static-only artifact has no gate-current row.
+        const MAX_ENTRIES: usize = 4 * 4 + 2 * 3;
+        let mut entries = [(NodeId::GROUND, NodeId::GROUND, 0.); MAX_ENTRIES];
+        let mut next = 0;
+        for (row, &node) in self.terminals.iter().enumerate() {
             let mut rhs = -point.current[row] - dynamic[row];
-            for (j, col) in rows.into_iter().enumerate() {
-                let value = derivative(row, col);
-                entries[i * 4 + j] = (self.terminals[row], self.terminals[col], value);
-                // Electrical gauge invariance gives a row-local reference;
-                // series branches contribute no nonlinear RHS.
+            for entry in cached.pattern.row(row) {
+                let col = entry.column;
+                let conductance = entry.conductance.map_or(0., |slot| point.conductance[slot]);
+                let value = context.integration.map_or(conductance, |coeff| {
+                    let capacitance = entry.capacitance.map_or(0., |slot| point.capacitance[slot]);
+                    coeff.ag()[0].mul_add(capacitance, conductance)
+                });
+                let target = entries.get_mut(next).ok_or_else(|| {
+                    SpiceError::circuit("BSIM3 declared physical pattern exceeds fixed batch")
+                })?;
+                *target = (node, self.terminals[col], value);
+                next += 1;
+                // The series drops are zero at this exact evaluation.
+                // Keep the row-local gauge reference for the nonlinear RHS.
                 rhs = value.mul_add(coordinates[col] - coordinates[row], rhs);
             }
-            context.stamp_rhs(self.terminals[row], rhs)?;
-        }
-        // The intrinsic diagonal already includes the series conductance.
-        // Absent branches use the ground sentinel so the fixed-batch trace
-        // contains only the structural entries of the actual occurrence.
-        for (branch, (external, inner)) in [(0, rows[0]), (2, rows[2])].into_iter().enumerate() {
-            if external != inner {
-                for (offset, (row, col)) in
-                    [(external, external), (external, inner), (inner, external)]
-                        .into_iter()
-                        .enumerate()
-                {
-                    entries[16 + branch * 3 + offset] = (
-                        self.terminals[row],
-                        self.terminals[col],
-                        derivative(row, col),
-                    );
-                }
+            if cached.metadata.intrinsic_rows.contains(&row) {
+                context.stamp_rhs(node, rhs)?;
             }
         }
         context.stamp_fixed(entries)
@@ -741,7 +735,7 @@ impl Device for Bsim3 {
             }
             [0.; 6]
         };
-        self.stamp_point(context, rows, coordinates, &point, dynamic)
+        self.stamp_point(context, &cached, coordinates, &point, dynamic)
     }
 
     /// `b3ask.c`'s bias-dependent values at the solution, times the
@@ -812,17 +806,15 @@ impl Device for Bsim3 {
         let mut buffer = self.output.borrow_mut();
         let mut point = buffer.point();
         cached.evaluate(&coordinates[..self.terminals.len()], &mut point)?;
-        let width = self.terminals.len();
         for (i, &node) in self.terminals.iter().enumerate() {
             if let Some(row) = context.unknowns.node_row(node) {
                 context.charge.add_to(row, point.charge[i])?;
-                for (j, &node) in self.terminals.iter().enumerate() {
-                    if let Some(col) = context.unknowns.node_row(node)
-                        && physical_entry(cached.metadata.intrinsic_rows, i, j)
-                    {
-                        context
-                            .jacobian
-                            .add(row, col, point.capacitance[i * width + j])?;
+                for entry in cached.pattern.row(i) {
+                    if let (Some(slot), Some(col)) = (
+                        entry.capacitance,
+                        context.unknowns.node_row(self.terminals[entry.column]),
+                    ) {
+                        context.jacobian.add(row, col, point.capacitance[slot])?;
                     }
                 }
             }
@@ -852,19 +844,17 @@ impl Device for Bsim3 {
         let width = self.terminals.len();
         cached.evaluate(&coordinates[..width], &mut point)?;
         for (i, &row) in self.terminals.iter().enumerate() {
-            for (j, &col) in self.terminals.iter().enumerate() {
-                if !physical_entry(cached.metadata.intrinsic_rows, i, j) {
-                    continue;
-                }
-                if let (Some(r), Some(k)) = (unknowns.node_row(row), unknowns.node_row(col)) {
-                    context
-                        .system
-                        .a
-                        .add(r, k, point.conductance[i * width + j])?;
-                    context
-                        .system
-                        .e
-                        .add(r, k, point.capacitance[i * width + j])?;
+            for entry in cached.pattern.row(i) {
+                if let (Some(r), Some(k)) = (
+                    unknowns.node_row(row),
+                    unknowns.node_row(self.terminals[entry.column]),
+                ) {
+                    if let Some(slot) = entry.conductance {
+                        context.system.a.add(r, k, point.conductance[slot])?;
+                    }
+                    if let Some(slot) = entry.capacitance {
+                        context.system.e.add(r, k, point.capacitance[slot])?;
+                    }
                 }
             }
         }
@@ -1046,16 +1036,6 @@ const CHARGE_ASKS: [&str; 14] = [
     "qg", "qb", "qd", "cgg", "cgd", "cgs", "cdg", "cdd", "cds", "cbg", "cbd", "cbs", "capbd",
     "capbs",
 ];
-
-/// The dense producer point contains only intrinsic coupling and the two
-/// structurally present series branches. Do not insert unrelated zero entries.
-fn physical_entry([drain, gate, source, bulk]: [usize; 4], row: usize, col: usize) -> bool {
-    let intrinsic = [drain, gate, source, bulk];
-    (intrinsic.contains(&row) && intrinsic.contains(&col))
-        || [[0, drain], [2, source]]
-            .iter()
-            .any(|pair| pair.contains(&row) && pair.contains(&col))
-}
 
 /// The producer returns native unscaled charge observations; the engine owns
 /// the original QB/QG/QD integration history and truncation slots.
