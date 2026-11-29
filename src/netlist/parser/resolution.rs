@@ -9,9 +9,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::netlist::dependencies::Reachability;
 use crate::primitives::{SourceLoc, SpiceError, SpiceResult};
-use petgraph::algo::has_path_connecting;
-use petgraph::graph::{DiGraph, NodeIndex};
 
 use super::grammar::{self, ParsedCard};
 use super::scopes::{InputCard, ModelVisibility};
@@ -140,16 +139,22 @@ impl SourceSnapshot {
 struct Expansion {
     fragment: Rc<Fragment>,
     range: Range<usize>,
-    node: NodeIndex,
+    node: usize,
     chain: Arc<[SourceLoc]>,
+}
+
+struct SourceDependency {
+    key: SourceKey,
+    targets: Vec<usize>,
 }
 
 struct Resolver<'a> {
     admission: Option<&'a SourceAdmission>,
     budget: SourceBudget,
     sources: BTreeMap<PathBuf, SourceSnapshot>,
-    dependencies: DiGraph<SourceKey, ()>,
-    nodes: BTreeMap<SourceKey, NodeIndex>,
+    dependencies: Vec<SourceDependency>,
+    reachability: Reachability,
+    nodes: BTreeMap<SourceKey, usize>,
 }
 
 pub(super) fn resolve(
@@ -199,7 +204,8 @@ impl<'a> Resolver<'a> {
             admission,
             budget: SourceBudget::new(limits),
             sources: BTreeMap::new(),
-            dependencies: DiGraph::new(),
+            dependencies: Vec::new(),
+            reachability: Reachability::default(),
             nodes: BTreeMap::new(),
         }
     }
@@ -229,17 +235,21 @@ impl<'a> Resolver<'a> {
         Ok(fragment)
     }
 
-    fn node(&mut self, key: SourceKey) -> NodeIndex {
-        *self
-            .nodes
-            .entry(key.clone())
-            .or_insert_with(|| self.dependencies.add_node(key))
+    fn node(&mut self, key: SourceKey) -> usize {
+        *self.nodes.entry(key.clone()).or_insert_with(|| {
+            let index = self.dependencies.len();
+            self.dependencies.push(SourceDependency {
+                key,
+                targets: Vec::new(),
+            });
+            index
+        })
     }
 
     fn include(
         &mut self,
         entry: &mut InputCard,
-        parent: NodeIndex,
+        parent: usize,
         chain: &[SourceLoc],
     ) -> SpiceResult<Option<Expansion>> {
         let parsed = grammar::parse_card(&entry.source, true, ModelVisibility::default())?;
@@ -259,10 +269,11 @@ impl<'a> Resolver<'a> {
         let origin = if self.admission.is_some_and(SourceAdmission::transforms) {
             &self
                 .dependencies
-                .node_weight(parent)
+                .get(parent)
                 .ok_or_else(|| {
                     SpiceError::parse(directive.location.clone(), "missing source origin")
                 })?
+                .key
                 .0
         } else {
             directive.location.path()
@@ -278,21 +289,13 @@ impl<'a> Resolver<'a> {
             )
         })?;
         let child = self.node((canonical.clone(), directive.section.clone()));
-        // Keep graph identity and cycle-test ordering unchanged.
-        if has_path_connecting(&self.dependencies, child, parent, None) {
-            return Err(SpiceError::parse(
-                directive.location,
-                format!(
-                    "source cycle through '{}'{}",
-                    canonical.display(),
-                    directive
-                        .section
-                        .as_ref()
-                        .map_or(String::new(), |s| format!(" section '{s}'"))
-                ),
-            ));
-        }
-        self.dependencies.update_edge(parent, child, ());
+        self.link_dependency(
+            parent,
+            child,
+            &canonical,
+            directive.section.as_deref(),
+            &directive.location,
+        )?;
         let fragment = self
             .fragment(&canonical, &directive.location)
             .map_err(|e| {
@@ -323,11 +326,42 @@ impl<'a> Resolver<'a> {
         }))
     }
 
+    fn link_dependency(
+        &mut self,
+        parent: usize,
+        child: usize,
+        canonical: &Path,
+        section: Option<&str>,
+        location: &SourceLoc,
+    ) -> SpiceResult<()> {
+        if self.dependencies[parent].targets.contains(&child) {
+            // An existing edge has already passed the acyclicity check.
+            return Ok(());
+        }
+        if self.reachability.search(
+            self.dependencies.len(),
+            [child],
+            |n| &self.dependencies[n].targets,
+            Some(parent),
+        ) {
+            return Err(SpiceError::parse(
+                location.clone(),
+                format!(
+                    "source cycle through '{}'{}",
+                    canonical.display(),
+                    section.map_or(String::new(), |s| format!(" section '{s}'"))
+                ),
+            ));
+        }
+        self.dependencies[parent].targets.push(child);
+        Ok(())
+    }
+
     fn expand(
         &mut self,
         fragment: &Fragment,
         range: Range<usize>,
-        parent: NodeIndex,
+        parent: usize,
         chain: &Arc<[SourceLoc]>,
         output: &mut Vec<SpiceResult<InputCard>>,
     ) -> SpiceResult<bool> {

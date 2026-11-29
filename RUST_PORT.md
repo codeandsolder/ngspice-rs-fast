@@ -135,7 +135,7 @@ What already works for real:
 | Bounded model-backed passives | `devices`, `analysis` | R sheet/C area-perimeter geometry, model L, contextual TC1/TC2, scale/multiplicity; no coil geometry |
 | Scalar R/C/L/V/I elaboration and equations | `devices` | ground elimination, branch binding, immutable linear operators |
 | Linear DC/AC and bounded transient | `analysis` | `.op`, single-source `.dc`, complex `.ac`, trap/Gear-2 companion `.tran`; linear only |
-| Petgraph topology APIs | `devices`, `maths` | circuit incidence/per-port edges and assembled matrix-row coupling; no DC-path/solvability claim |
+| Indexed topology APIs | `devices`, `maths` | borrowed circuit terminal incidence and assembled matrix-row components; no DC-path/solvability claim |
 | Rawfile read *and* write: ASCII and binary | `analysis` | `src/frontend/rawfile.c` layout; binary real/complex read/write with explicit byte order, validated payload lengths and rejected variants documented in [RAWFILES.md](docs/port/RAWFILES.md) |
 | Output selection (`.save`/`.print`) | `netlist`, `analysis`, `cli` | bounded typed request parsing and projection into the written rawfile in C `dbs` order with first-wins dedup; `.print` text table; unresolvable/unsupported requests fail before publishing; `.plot` unported ([OUTPUT_SELECTION.md](docs/port/OUTPUT_SELECTION.md)) |
 | Measurements (`.measure`/`.meas`) | `netlist`, `analysis`, `cli` | bounded `FIND <operand> AT=`, `MIN`/`MAX`/`AVG`/`RMS`/`INTEG` and `TRIG … TARG …` subset evaluated over the full plot before output selection narrows it; a failing card fails the run ([MEASURE.md](docs/port/MEASURE.md)) |

@@ -31,6 +31,8 @@ pub mod ast;
 pub mod behavioural;
 pub mod bexpr;
 pub mod card;
+mod dependencies;
+pub(crate) use dependencies::SubcircuitDependencies;
 pub mod dump;
 pub mod elaborate;
 pub mod eval;

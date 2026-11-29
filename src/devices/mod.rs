@@ -5,7 +5,7 @@
 //! | [`traits`] | the [`Device`] trait, [`StampContext`] and the unknown map | real stamping and immutable equation-assembly contracts |
 //! | [`state`] | trial versus accepted device state ([`StateHistory`], [`TrialState`]) | rotating accepted history, atomic commits |
 //! | [`limiting`] | Newton junction/FET voltage limiting (`DEVpnjlim`, `DEVfetlim`, `DEVlimvds`) and the [`limiting::Limiter`] device hook | diode, BJT and MOS1 |
-//! | [`circuit`] | node/device container, petgraph incidence topology and unknown numbering | ported |
+//! | [`circuit`] | node/device container, borrowed incidence topology and unknown numbering | ported |
 //! | [`registry`] | designator letter → device factory | scalar R/C/L/V/I and linear E/F/G/H factories |
 //! | [`sources`] | independent DC/AC/transient sources | Constant/Step/PWL/PULSE/SIN/EXP/SFFM/AM waveforms |
 //! | [`controlled`] | linear E/F/G/H controlled sources | VCVS/CCCS/VCCS/CCVS gain stamps; F/H controlling branches resolved by [`circuit`] |
@@ -126,7 +126,7 @@ pub mod state;
 pub mod traits;
 
 pub use behavioural::{Behavioural, BehaviouralOutput, BehaviouralScale};
-pub use circuit::{Circuit, CircuitGraph, CircuitVertex, ElaboratedDevice};
+pub use circuit::{Circuit, CircuitComponents, CircuitIncidence, ElaboratedDevice};
 pub use circuit::{ConvergenceRequest, DelayAcceptance, LoadRequest, PreparedRun};
 pub use controlled::{ControlledKind, ControlledSource};
 pub use elaboration::ElaborationLimits;
