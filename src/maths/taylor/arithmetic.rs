@@ -218,10 +218,9 @@ impl<'a, const N: usize> Constitutive for ObservedDifferential<'a, N> {
         let depth = self.trace.map_or(0, |trace| {
             let mut trace = trace.borrow_mut();
             let depth = trace.invocations.len();
-            trace.invocations.push(BranchInvocation {
-                location,
-                ordinal,
-            });
+            trace
+                .invocations
+                .push(BranchInvocation { location, ordinal });
             depth
         });
         BranchScope {
