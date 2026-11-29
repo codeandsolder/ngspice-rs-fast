@@ -38,7 +38,7 @@ fn nominal(mask: u8, nqs: bool, polarity: Polarity) -> Nominal {
     model
 }
 
-pub fn bench() -> TestResult {
+pub(super) fn bench() -> TestResult {
     for (mask, nqs, heat) in [(0, false, false), (31, false, false), (31, true, true)] {
         let mut nominal = nominal(mask, nqs, Polarity::Npn);
         if heat {

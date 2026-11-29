@@ -92,7 +92,7 @@ fn initial(layout: Layout, sign: f64, bias: [f64; 4]) -> Vec<f64> {
     values
 }
 
-pub fn bench() -> TestResult {
+pub(super) fn bench() -> TestResult {
     use model_kernel_bipolar::vbic::shared;
     for (mask, phase, heat) in [(0, false, false), (15, false, false), (15, true, true)] {
         let model = model("npn", mask, phase, heat)?;
