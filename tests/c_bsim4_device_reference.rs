@@ -287,3 +287,53 @@ fn bsim4_forward_reverse_ac_matches_c() {
         }
     }
 }
+
+/// Nonzero source/drain trap-assisted tunnelling with asymmetric geometry.
+/// Every subset of the three prepared terms is independently compared to C.
+#[test]
+#[ignore = "requires absolute NGSPICE_BIN; mixed-density BSIM4 junction sweeps"]
+fn mixed_trap_assisted_tunneling_matches_c() {
+    let binary = PathBuf::from(std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN"));
+    assert!(binary.is_absolute());
+    for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+        for mask in 0..8 {
+            let density = |index, active| if mask & (1 << index) != 0 { active } else { 0. };
+            for temperature in [27., 85.] {
+                let area_source = density(0, 0.2);
+                let side_source = density(1, 2e-7);
+                let gate_source = density(2, 3e-7);
+                let area_drain = density(0, 0.4);
+                let side_drain = density(1, 5e-7);
+                let gate_drain = density(2, 7e-7);
+                let deck = format!(
+                    "BSIM4 mixed junction tunneling
+vd d 0 {}
+vg g 0 {}
+vs s 0 0
+vb b 0 0
+                     m1 d g s b nch l=1u w=10u nf=2 ad=10p as=12p pd=12u ps=14u
+                     .model nch {family} level=54 version=4.8.3 capmod=2 diomod=2
+                     + jtss={area_source:e} jtssws={side_source:e} jtsswgs={gate_source:e}
+                     + jtsd={area_drain:e} jtsswd={side_drain:e} jtsswgd={gate_drain:e}
+                     + njts=7 njtssw=12 njtsswg=15 njtsd=8 njtsswd=13 njtsswgd=16
+                     + vtss=4 vtssws=5 vtsswgs=6 vtsd=5 vtsswd=6 vtsswgd=7
+                     .temp {temperature}
+.dc vb {} {} {}
+.end
+",
+                    polarity * 0.25,
+                    polarity * 0.1,
+                    polarity * -3.,
+                    polarity * 0.1,
+                    polarity * 0.1,
+                );
+                let label = format!("{family}-mask-{mask}-T{temperature}");
+                let c = c_plots(&binary, &deck, &label);
+                let rust = rust_plots(&deck);
+                assert_eq!(c.len(), 1, "{label}: C plot count");
+                assert_eq!(rust.len(), 1, "{label}: Rust plot count");
+                compare(&c[0], &rust[0], &label);
+            }
+        }
+    }
+}
