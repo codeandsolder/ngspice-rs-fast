@@ -1595,13 +1595,17 @@ impl Netlist {
     /// Ground `0` is implicit and listed only if written (or aliased) explicitly.
     #[must_use = "the list determines which declared nodes remain global during flattening"]
     pub fn global_node_names(&self) -> Vec<&str> {
-        let active = self.active_subcircuit_indices();
+        let dependencies = super::dependencies::SubcircuitDependencies::new(self);
+        self.global_node_names_for(dependencies.active())
+    }
+
+    pub(crate) fn global_node_names_for(&self, active: &[bool]) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
         let cards = self.globals.iter().chain(
             self.subcircuits
                 .iter()
                 .enumerate()
-                .filter(|(index, _)| active.contains(index))
+                .filter(|(index, _)| active[*index])
                 .flat_map(|(_, sub)| &sub.globals),
         );
         for node in cards.flat_map(|card| &card.nodes) {
@@ -1610,46 +1614,6 @@ impl Netlist {
             }
         }
         names
-    }
-
-    /// Definitions reachable from root X instances, in declaration-index order.
-    /// C removes unused bodies before collecting front-end declarations.
-    pub(crate) fn active_subcircuit_indices(&self) -> std::collections::BTreeSet<usize> {
-        // C inpcom removes unused definitions before collect_global_nodes.
-        // A declaration in a reachable body applies throughout the deck.
-        let mut graph = petgraph::graph::DiGraph::<Option<usize>, ()>::new();
-        let root = graph.add_node(None);
-        let mut definitions = std::collections::BTreeMap::new();
-        for (index, sub) in self.subcircuits.iter().enumerate() {
-            let node = graph.add_node(Some(index));
-            definitions
-                .entry(sub.name.to_ascii_lowercase())
-                .or_insert(node);
-        }
-        // Edges are appended below, but the set of nodes is fixed here.
-        // NodeIndices does not require a temporary allocation.
-        for node in graph.node_indices() {
-            let devices = graph[node].map_or(self.devices.as_slice(), |index| {
-                &self.subcircuits[index].devices
-            });
-            for device in devices.iter().filter(|device| device.designator == 'x') {
-                if let Some(target) = device
-                    .model
-                    .as_ref()
-                    .and_then(|name| definitions.get(&name.to_ascii_lowercase()))
-                {
-                    graph.add_edge(node, *target, ());
-                }
-            }
-        }
-        let mut active = std::collections::BTreeSet::new();
-        let mut walk = petgraph::visit::Dfs::new(&graph, root);
-        while let Some(node) = walk.next(&graph) {
-            if let Some(index) = graph[node] {
-                active.insert(index);
-            }
-        }
-        active
     }
 
     /// Every `.ic` entry in deck order (card order, then entry order),

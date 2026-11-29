@@ -2,10 +2,8 @@
 use super::{RowHint, failure};
 use crate::devices::Circuit;
 use crate::maths::Vector;
+use crate::primitives::DenseSets;
 use crate::primitives::{NodeId, Real, SpiceResult};
-use petgraph::graph::{EdgeIndex, NodeIndex, UnGraph};
-use petgraph::unionfind::UnionFind;
-use petgraph::visit::EdgeRef;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct AbsoluteRow(pub(super) usize);
@@ -30,10 +28,6 @@ impl VoltageVertex {
             Self::Ground => 0,
             Self::Node(AbsoluteRow(row)) => row + 1,
         }
-    }
-
-    fn graph_node(self) -> NodeIndex<usize> {
-        NodeIndex::new(self.index())
     }
 }
 
@@ -61,6 +55,7 @@ enum Voltage {
 #[derive(Clone, Copy)]
 struct Relation<'a> {
     positive: VoltageVertex,
+    negative: VoltageVertex,
     voltage: Voltage,
     origin: Origin<'a>,
 }
@@ -70,11 +65,69 @@ pub(super) enum Join {
     Cycle { expected: Real },
 }
 
-type RelationGraph<'a> = UnGraph<(), Relation<'a>, usize>;
+/// Voltage-specific adjacency. Separate positive and negative incidence
+/// lists retain the established diagnostic traversal: positive-side links
+/// newest first, then negative-side links newest first. Self-links appear once.
+struct Relations<'a> {
+    heads: Vec<[usize; 2]>,
+    edges: Vec<LinkedRelation<'a>>,
+}
+
+struct LinkedRelation<'a> {
+    relation: Relation<'a>,
+    next: [usize; 2],
+}
+
+impl<'a> Relations<'a> {
+    const END: usize = usize::MAX;
+
+    fn new(vertices: usize) -> SpiceResult<Self> {
+        Ok(Self {
+            heads: crate::primitives::filled_vec(vertices, [Self::END; 2], "voltage incidence")?,
+            edges: Vec::new(),
+        })
+    }
+
+    fn add(&mut self, relation: Relation<'a>) -> SpiceResult<usize> {
+        self.edges
+            .try_reserve(1)
+            .map_err(|error| failure(format!("cannot allocate voltage relation: {error}")))?;
+        let edge = self.edges.len();
+        let a = relation.positive.index();
+        let b = relation.negative.index();
+        self.edges.push(LinkedRelation {
+            relation,
+            next: [self.heads[a][0], self.heads[b][1]],
+        });
+        self.heads[a][0] = edge;
+        self.heads[b][1] = edge;
+        Ok(edge)
+    }
+
+    fn incident(&self, node: usize) -> impl Iterator<Item = (usize, usize, &Relation<'a>)> {
+        let [mut positive, mut negative] = self.heads[node];
+        std::iter::from_fn(move || {
+            if let Some(link) = self.edges.get(positive) {
+                let edge = positive;
+                positive = link.next[0];
+                return Some((link.relation.negative.index(), edge, &link.relation));
+            }
+            while let Some(link) = self.edges.get(negative) {
+                let edge = negative;
+                negative = link.next[1];
+                let neighbor = link.relation.positive.index();
+                if neighbor != node {
+                    return Some((neighbor, edge, &link.relation));
+                }
+            }
+            None
+        })
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 struct ForestNode {
-    parent: Option<(NodeIndex<usize>, EdgeIndex<usize>)>,
+    parent: Option<(usize, usize)>,
     depth: usize,
 }
 
@@ -83,22 +136,22 @@ struct ForestNode {
 /// A redundant relation then follows exactly its unique path, not an entire
 /// connected component. Arithmetic is performed later in path order.
 struct KnownForest {
-    components: UnionFind<usize>,
+    components: DenseSets,
     sizes: Vec<usize>,
     nodes: Vec<ForestNode>,
-    pending: Vec<NodeIndex<usize>>,
-    reverse: Vec<EdgeIndex<usize>>,
+    pending: Vec<usize>,
+    reverse: Vec<usize>,
 }
 
 impl KnownForest {
-    fn new(vertices: usize) -> Self {
-        Self {
-            components: UnionFind::new(vertices),
+    fn new(vertices: usize) -> SpiceResult<Self> {
+        Ok(Self {
+            components: DenseSets::new(vertices)?,
             sizes: vec![1; vertices],
             nodes: vec![ForestNode::default(); vertices],
             pending: Vec::new(),
             reverse: Vec::new(),
-        }
+        })
     }
 
     fn equiv(&self, a: VoltageVertex, b: VoltageVertex) -> bool {
@@ -107,13 +160,13 @@ impl KnownForest {
 
     fn connect(
         &mut self,
-        graph: &RelationGraph<'_>,
-        mut child: NodeIndex<usize>,
-        mut parent: NodeIndex<usize>,
-        edge: EdgeIndex<usize>,
+        relations: &Relations<'_>,
+        mut child: usize,
+        mut parent: usize,
+        edge: usize,
     ) {
-        let mut small = self.components.find(child.index());
-        let mut large = self.components.find(parent.index());
+        let mut small = self.components.find(child);
+        let mut large = self.components.find(parent);
         if self.sizes[small] > self.sizes[large] {
             std::mem::swap(&mut small, &mut large);
             std::mem::swap(&mut child, &mut parent);
@@ -122,24 +175,23 @@ impl KnownForest {
         self.components.union(small, large);
         self.sizes[self.components.find(small)] = size;
 
-        self.nodes[child.index()] = ForestNode {
+        self.nodes[child] = ForestNode {
             parent: Some((parent, edge)),
-            depth: self.nodes[parent.index()].depth + 1,
+            depth: self.nodes[parent].depth + 1,
         };
         self.pending.push(child);
         while let Some(node) = self.pending.pop() {
-            let entry = self.nodes[node.index()];
-            for link in graph.edges(node) {
-                let next = link.target();
-                if !matches!(link.weight().voltage, Voltage::Known(_))
+            let entry = self.nodes[node];
+            for (next, edge, relation) in relations.incident(node) {
+                if !matches!(relation.voltage, Voltage::Known(_))
                     || entry.parent.is_some_and(|(parent, _)| parent == next)
                 {
                     continue;
                 }
                 // Known edges are acyclic. The new parent is the only edge
                 // leading outside the smaller component.
-                self.nodes[next.index()] = ForestNode {
-                    parent: Some((node, link.id())),
+                self.nodes[next] = ForestNode {
+                    parent: Some((node, edge)),
                     depth: entry.depth + 1,
                 };
                 self.pending.push(next);
@@ -147,23 +199,18 @@ impl KnownForest {
         }
     }
 
-    fn ascend(&self, node: NodeIndex<usize>) -> SpiceResult<(NodeIndex<usize>, EdgeIndex<usize>)> {
-        self.nodes[node.index()]
+    fn ascend(&self, node: usize) -> SpiceResult<(usize, usize)> {
+        self.nodes[node]
             .parent
             .ok_or_else(|| failure("constraint forest path reached an unrelated root"))
     }
 
-    fn path(
-        &mut self,
-        mut a: NodeIndex<usize>,
-        mut b: NodeIndex<usize>,
-        output: &mut Vec<EdgeIndex<usize>>,
-    ) -> SpiceResult<()> {
+    fn path(&mut self, mut a: usize, mut b: usize, output: &mut Vec<usize>) -> SpiceResult<()> {
         output.clear();
         self.reverse.clear();
         while a != b {
-            let left_depth = self.nodes[a.index()].depth;
-            let right_depth = self.nodes[b.index()].depth;
+            let left_depth = self.nodes[a].depth;
+            let right_depth = self.nodes[b].depth;
             if left_depth >= right_depth {
                 let (parent, edge) = self.ascend(a)?;
                 output.push(edge);
@@ -182,8 +229,8 @@ impl KnownForest {
 
 #[derive(Clone, Copy)]
 struct Visit {
-    node: NodeIndex<usize>,
-    parent: Option<(usize, EdgeIndex<usize>)>,
+    node: usize,
+    parent: Option<(usize, usize)>,
 }
 
 /// A single graph records both numeric and controlled voltage constraints.
@@ -193,13 +240,13 @@ struct Visit {
 /// checks use rooted-forest links; controlled paths use a targeted graph walk
 /// with reused scratch, clearing only previously visited vertices.
 pub(super) struct ConstraintGraph<'a> {
-    graph: RelationGraph<'a>,
+    relations: Relations<'a>,
     known: KnownForest,
-    rigid: UnionFind<usize>,
+    rigid: DenseSets,
     visited: Vec<bool>,
     visits: Vec<Visit>,
     pending: Vec<usize>,
-    path: Vec<EdgeIndex<usize>>,
+    path: Vec<usize>,
 }
 
 impl<'a> ConstraintGraph<'a> {
@@ -207,14 +254,10 @@ impl<'a> ConstraintGraph<'a> {
         let vertices = unknowns
             .checked_add(1)
             .ok_or_else(|| failure("constraint vertex count overflow"))?;
-        let mut graph = UnGraph::default();
-        for _ in 0..vertices {
-            graph.add_node(());
-        }
         Ok(Self {
-            graph,
-            known: KnownForest::new(vertices),
-            rigid: UnionFind::new(vertices),
+            relations: Relations::new(vertices)?,
+            known: KnownForest::new(vertices)?,
+            rigid: DenseSets::new(vertices)?,
             visited: vec![false; vertices],
             visits: Vec::new(),
             pending: Vec::new(),
@@ -243,7 +286,7 @@ impl<'a> ConstraintGraph<'a> {
                 let origin = Origin::Device(device.name());
                 match relation.law {
                     InitialVoltageLaw::Controlled => {
-                        graph.add_controlled(positive, negative, origin);
+                        graph.add_controlled(positive, negative, origin)?;
                     }
                     InitialVoltageLaw::Fixed(value) => {
                         fixed.push((positive, negative, value, origin));
@@ -279,17 +322,15 @@ impl<'a> ConstraintGraph<'a> {
         positive: VoltageVertex,
         negative: VoltageVertex,
         origin: Origin<'a>,
-    ) {
+    ) -> SpiceResult<()> {
+        self.relations.add(Relation {
+            positive,
+            negative,
+            voltage: Voltage::Controlled,
+            origin,
+        })?;
         self.rigid.union(positive.index(), negative.index());
-        self.graph.add_edge(
-            positive.graph_node(),
-            negative.graph_node(),
-            Relation {
-                positive,
-                voltage: Voltage::Controlled,
-                origin,
-            },
-        );
+        Ok(())
     }
 
     pub(super) fn controlled_implies(&self, a: VoltageVertex, b: VoltageVertex) -> bool {
@@ -318,22 +359,15 @@ impl<'a> ConstraintGraph<'a> {
             }
             return Ok(Join::Cycle { expected });
         }
+        let edge = self.relations.add(Relation {
+            positive,
+            negative,
+            voltage: Voltage::Known(value),
+            origin,
+        })?;
         self.rigid.union(positive.index(), negative.index());
-        let edge = self.graph.add_edge(
-            positive.graph_node(),
-            negative.graph_node(),
-            Relation {
-                positive,
-                voltage: Voltage::Known(value),
-                origin,
-            },
-        );
-        self.known.connect(
-            &self.graph,
-            positive.graph_node(),
-            negative.graph_node(),
-            edge,
-        );
+        self.known
+            .connect(&self.relations, positive.index(), negative.index(), edge);
         Ok(Join::Tree)
     }
 
@@ -341,22 +375,24 @@ impl<'a> ConstraintGraph<'a> {
     /// visiting its unrelated branches or reassociating any sum.
     fn difference(&mut self, start: VoltageVertex, target: VoltageVertex) -> SpiceResult<Real> {
         self.known
-            .path(start.graph_node(), target.graph_node(), &mut self.path)?;
-        let mut at = start.graph_node();
+            .path(start.index(), target.index(), &mut self.path)?;
+        let mut at = start.index();
         let mut potential = 0.;
         for &edge in &self.path {
-            let relation = &self.graph[edge];
+            let relation = &self
+                .relations
+                .edges
+                .get(edge)
+                .ok_or_else(|| failure("missing voltage path edge"))?
+                .relation;
             let Voltage::Known(value) = relation.voltage else {
                 return Err(failure("non-numeric edge in known voltage path"));
             };
-            let (first, second) = self
-                .graph
-                .edge_endpoints(edge)
-                .ok_or_else(|| failure("missing voltage path edge"))?;
+            let (first, second) = (relation.positive.index(), relation.negative.index());
             if at != first && at != second {
                 return Err(failure("disconnected voltage path edge"));
             }
-            potential = if at == relation.positive.graph_node() {
+            potential = if at == relation.positive.index() {
                 potential - value
             } else {
                 potential + value
@@ -374,19 +410,19 @@ impl<'a> ConstraintGraph<'a> {
         target: VoltageVertex,
     ) -> SpiceResult<String> {
         for visit in self.visits.drain(..) {
-            self.visited[visit.node.index()] = false;
+            self.visited[visit.node] = false;
         }
         self.pending.clear();
         self.path.clear();
         self.visits.push(Visit {
-            node: start.graph_node(),
+            node: start.index(),
             parent: None,
         });
         self.visited[start.index()] = true;
         self.pending.push(0);
         while let Some(index) = self.pending.pop() {
             let visit = self.visits[index];
-            if visit.node == target.graph_node() {
+            if visit.node == target.index() {
                 let mut at = index;
                 while let Some((parent, edge)) = self.visits[at].parent {
                     self.path.push(edge);
@@ -395,19 +431,18 @@ impl<'a> ConstraintGraph<'a> {
                 self.path.reverse();
                 return Ok(self.path_description());
             }
-            for edge in self.graph.edges(visit.node) {
-                let neighbor = edge.target();
-                if self.visited[neighbor.index()] {
+            for (neighbor, edge, _) in self.relations.incident(visit.node) {
+                if self.visited[neighbor] {
                     continue;
                 }
                 let next = self.visits.len();
                 self.visits.push(Visit {
                     node: neighbor,
-                    parent: Some((index, edge.id())),
+                    parent: Some((index, edge)),
                 });
-                self.visited[neighbor.index()] = true;
+                self.visited[neighbor] = true;
                 self.pending.push(next);
-                if neighbor == target.graph_node() {
+                if neighbor == target.index() {
                     break;
                 }
             }
@@ -421,7 +456,7 @@ impl<'a> ConstraintGraph<'a> {
         } else {
             self.path
                 .iter()
-                .map(|&edge| self.graph[edge].origin.to_string())
+                .map(|&edge| self.relations.edges[edge].relation.origin.to_string())
                 .collect::<Vec<_>>()
                 .join(" -> ")
         }
@@ -431,7 +466,6 @@ impl<'a> ConstraintGraph<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use petgraph::visit::{Control, DfsEvent, depth_first_search};
 
     const fn vertex(row: usize) -> VoltageVertex {
         VoltageVertex::Node(AbsoluteRow(row))
@@ -482,24 +516,47 @@ mod tests {
         assert!(!graph.controlled_implies(vertex(3), a));
     }
 
-    /// Independent reference: the previous full DFS initialized every
-    /// vertex's potential and traversed the entire known forest component.
-    fn reference(graph: &ConstraintGraph<'_>, a: VoltageVertex, b: VoltageVertex) -> Real {
-        let mut potential = vec![0.; graph.graph.node_count()];
-        depth_first_search(&graph.graph, [a.graph_node()], |event| {
-            if let DfsEvent::TreeEdge(from, to) = event {
-                let relation = &graph.graph[graph.graph.find_edge(from, to).unwrap()];
-                let Voltage::Known(value) = relation.voltage else {
-                    panic!("known forest only");
-                };
-                potential[to.index()] = if relation.positive.graph_node() == from {
-                    potential[from.index()] - value
+    /// Independent full traversal of an adjacency list reconstructed from
+    /// the inserted relations, not from production incidence links.
+    fn reference_adjacency(graph: &ConstraintGraph<'_>) -> Vec<Vec<(usize, Real, bool)>> {
+        let vertices = graph.relations.heads.len();
+        let mut adjacency = vec![Vec::new(); vertices];
+        for link in &graph.relations.edges {
+            let relation = link.relation;
+            let Voltage::Known(value) = relation.voltage else {
+                panic!("known forest only");
+            };
+            let (positive, negative) = (relation.positive.index(), relation.negative.index());
+            adjacency[positive].push((negative, value, true));
+            adjacency[negative].push((positive, value, false));
+        }
+        adjacency
+    }
+
+    fn reference(
+        adjacency: &[Vec<(usize, Real, bool)>],
+        a: VoltageVertex,
+        b: VoltageVertex,
+    ) -> Real {
+        let vertices = adjacency.len();
+        let mut potential = vec![0.; vertices];
+        let mut seen = vec![false; vertices];
+        seen[a.index()] = true;
+        let mut stack = vec![a.index()];
+        while let Some(from) = stack.pop() {
+            for &(to, value, subtract) in &adjacency[from] {
+                if seen[to] {
+                    continue;
+                }
+                potential[to] = if subtract {
+                    potential[from] - value
                 } else {
-                    potential[from.index()] + value
+                    potential[from] + value
                 };
+                seen[to] = true;
+                stack.push(to);
             }
-            Control::<()>::Continue
-        });
+        }
         -potential[b.index()]
     }
 
@@ -525,9 +582,10 @@ mod tests {
             let vertices: Vec<_> = std::iter::once(VoltageVertex::Ground)
                 .chain((0..size).map(vertex))
                 .collect();
+            let adjacency = reference_adjacency(&graph);
             for &a in &vertices {
                 for &b in &vertices {
-                    let expected = reference(&graph, a, b);
+                    let expected = reference(&adjacency, a, b);
                     assert_eq!(
                         cycle(&mut graph, a, b).to_bits(),
                         expected.to_bits(),
@@ -539,12 +597,45 @@ mod tests {
     }
 
     #[test]
+    fn incidence_retains_directional_order_and_parallel_and_self_links() {
+        let mut relations = Relations::new(4).unwrap();
+        let a = vertex(0);
+        let b = vertex(1);
+        let c = vertex(2);
+        for (positive, negative) in [(a, b), (b, a), (a, c), (c, a), (a, a), (a, b)] {
+            relations
+                .add(Relation {
+                    positive,
+                    negative,
+                    voltage: Voltage::Controlled,
+                    origin: Origin::Device("controlled"),
+                })
+                .unwrap();
+        }
+        let links: Vec<_> = relations
+            .incident(a.index())
+            .map(|(neighbor, edge, _)| (neighbor, edge))
+            .collect();
+        assert_eq!(
+            links,
+            [
+                (b.index(), 5),
+                (a.index(), 4),
+                (c.index(), 2),
+                (b.index(), 0),
+                (c.index(), 3),
+                (b.index(), 1)
+            ]
+        );
+    }
+
+    #[test]
     fn controlled_rigidity_reports_only_the_path_between_requested_vertices() {
         let mut graph = ConstraintGraph::new(4).unwrap();
         let [a, b, c, d] = [vertex(0), vertex(1), vertex(2), vertex(3)];
         known(&mut graph, a, VoltageVertex::Ground, 2., "v1");
-        graph.add_controlled(b, a, Origin::Device("e1"));
-        graph.add_controlled(d, c, Origin::Device("e2"));
+        graph.add_controlled(b, a, Origin::Device("e1")).unwrap();
+        graph.add_controlled(d, c, Origin::Device("e2")).unwrap();
         assert!(graph.controlled_implies(b, VoltageVertex::Ground));
         assert_eq!(
             graph.controlled_path(b, VoltageVertex::Ground).unwrap(),
@@ -577,9 +668,13 @@ mod tests {
             visited += graph.path.len() + 1;
         }
         let local_time = started.elapsed();
+        let adjacency = reference_adjacency(&graph);
         let started = Instant::now();
         for row in 1..N {
-            assert_eq!(reference(&graph, vertex(row), vertex((row - 1) / 2)), 1.);
+            assert_eq!(
+                reference(&adjacency, vertex(row), vertex((row - 1) / 2)),
+                1.
+            );
         }
         let full_time = started.elapsed();
         println!(
