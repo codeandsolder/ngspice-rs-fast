@@ -32,7 +32,8 @@ junctions, capacitors, and multi-terminal transistor charge partitions
 must not each be assigned that sum.
 
 Devices declare each local charge/charge-rate history pair together with
-its electrical node incidence and signed scale. The prepared circuit
+an optional electrical node incidence and signed scale. Thermal and internal
+storage pairs have no electrical displacement-current incidence. The prepared circuit
 binds them to distinct absolute slot pairs.
 A Taylor evaluation records the device-local charge jet and its
 sparse state-gradient jets in addition to its global MNA stamps.
@@ -92,6 +93,35 @@ observation path retains its existing device-local physical current
 accessors or reconstructs displacement current from the accepted local
 charge-rate histories. Neither path assigns a shared MNA charge sum to
 individual devices.
+
+## Prepared compact-model artifacts
+
+The prepared-device Taylor adapter consumes the accepted producer ABI
+through the same scalar preparation or typed tile lane as ordinary loads.
+It gathers coefficient-major local coordinates from the finalized MNA
+state, supplies zero for ground, and adds circuit ambient Kelvin only to
+the constant coefficient of thermal coordinates. It does not apply
+Newton limiting or compute a second model preparation.
+
+The adapter scatters current, charge and their Jacobian coefficients to
+the original bound rows and columns. Local storage gradients combine
+aliased columns before becoming history constraints. Computed charge
+has one local history pair per descriptor equation, including grounded,
+thermal and internal equations; only electrical pairs contribute to
+terminal displacement-current observations. Exact trial coordinates and
+their exactness marker are retained with the germ, so a fully covered
+canonical trial requires no scalar reload.
+
+Executed producer guard sites and their polynomial surfaces are passed
+directly to the shared branch trace. The analysis retains responsibility
+for reversing left-limit coefficients, event localization and publishing
+accepted history. Unsupported Taylor capabilities and orders return an
+explicit error rather than falling back to scalar or small-signal loads.
+
+The qualification suite covers direct producer coefficient comparisons,
+candidate A/B/A ownership, aliased terminals, thermal offsets, recovery
+storage and diode depletion-region crossings. These tests are distinct
+from the ordinary prepared-device DC/AC verification.
 
 ## Native diode
 
