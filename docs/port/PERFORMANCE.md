@@ -399,3 +399,51 @@ that only the frequency-dependent line reloads on later frequencies. HFET1
 and MESA frequency-dependent device laws are independently exercised across
 their conductance transitions; a frequency-dependent model must not be
 classified as an invariant stamp block.
+
+## Indexed sparse pivot ordering (#303)
+
+The Markowitz search keeps its original candidate priority, numerical
+thresholds and tie handling. The product summary index skips inactive ranges
+and impossible diagonal candidates. Ordering scratch maintains the last
+eliminated element of every row and column, including already-eliminated
+factor lists. This lets exchanges, column-magnitude scans and fill insertion
+start at the active suffix instead of revisiting linked prefixes. Restarting
+ordering after a retained prefix reconstructs the boundaries from the current
+topology; fixed-order factor and solve plans are unchanged.
+
+Matched release measurements on Ryzen 7 4700U, pinned to CPU 3, compared
+base `2b429e5dd64a64c3cad7a2e418567bd9bea418be` with
+`1bc04ef7040d13a34a645eee6f39a790fc6229c6` (seven interleaved runs for
+mesh/ladder, eleven for manufactured matrices). Median fresh order/factor:
+
+| Workload | Baseline | Indexed boundaries | Fill entries |
+| --- | ---: | ---: | ---: |
+| 32×32 mesh | 32.116 ms | 16.690 ms | 19,300 |
+| Random nonsymmetric, 256 | 32.696 ms | 24.209 ms | 11,074 |
+| Scaled nonsymmetric, 256 | 25.714 ms | 18.328 ms | 9,873 |
+| Irregular indefinite MNA, 512 | 0.767 ms | 0.747 ms | 368 |
+| Ladder, 1024 | 0.23445 ms | 0.23482 ms | 0 |
+| Tiny, 8 | 13.021 µs | 13.016 µs | 14 |
+
+Manufactured workload digests, forward and scaled-residual maxima, fill
+counts and factor work counts are identical. The scaled workload explicitly
+uses relative pivot tolerance 0.1 to qualify the ill-conditioned case; the
+solver's default tolerance is unchanged. The full mesh process retired 6.509
+billion versus 5.649 billion instructions, with median task-clock 1780 versus
+1119 ms. The manufactured process retired 2.977 versus 2.604 billion
+instructions and used 654 versus 493 ms task-clock.
+
+Seven additional interleaved pairs isolate 1024 fixed-order refactorizations
+and 8192 retained solves on a 32×32 conductance mesh (18,504 fill entries).
+The median retired instruction counts are 8,761,509,615 versus 8,750,214,256
+for refactor and 10,475,328,391 versus 10,463,980,662 for solve (within 0.13%).
+Scaled residuals and solution digests are identical; wall timing varies with
+concurrent workloads. This isolates the unchanged numeric kernels from the
+improved initial ordering path.
+
+Reproduce the matrix cases with `cargo +nightly test --release --locked
+--test pivot_ordering_bench -- --ignored --nocapture --test-threads=1` and
+`cargo +nightly test --release --locked --test solver_workloads_bench
+sparse_mesh -- --exact --ignored --nocapture --test-threads=1`. For isolated
+phases run `fixed_refactor_phase` or `retained_solve_phase` in the former
+target individually with `perf stat -e instructions:u,cycles:u,task-clock`.
