@@ -2,8 +2,12 @@
 //! Family-specific temperature preparation and gate currents stay with the devices.
 
 use super::HfetInstance;
-use crate::devices::jfet::{self, CHARGE};
+use crate::devices::{
+    jfet::{self, CHARGE},
+    mos::arithmetic::Value,
+};
 use crate::primitives::Real;
+use std::cmp::Ordering::{self, Greater, Less};
 
 /// Carrier-density cutoff shared by both C devices.
 const N_MIN: Real = 1e-38;
@@ -57,12 +61,12 @@ pub(super) struct Saturation {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct IntrinsicChannel {
-    pub(super) cdrain: Real,
+pub(super) struct IntrinsicChannel<T = Real> {
+    pub(super) cdrain: T,
     pub(super) gm: Real,
     pub(super) gds: Real,
-    pub(super) capgs: Real,
-    pub(super) capgd: Real,
+    pub(super) capgs: T,
+    pub(super) capgd: T,
     pub(super) saturation: Option<Saturation>,
 }
 
@@ -75,16 +79,8 @@ impl IntrinsicChannel {
     }
 }
 
-/// Evaluate the normalized intrinsic bias (nonnegative Vds).
+/// Ordinary C-compatible load: the scalar instance of the same value law.
 #[inline]
-#[expect(
-    clippy::similar_names,
-    reason = "C equation symbols retained for numerical audit"
-)]
-#[expect(
-    clippy::many_single_char_names,
-    reason = "C equation symbols retained for numerical audit"
-)]
 pub(super) fn evaluate(
     model: &ChannelModel,
     derived: &ChannelTemperature,
@@ -92,103 +88,267 @@ pub(super) fn evaluate(
     vgs: Real,
     vds: Real,
 ) -> IntrinsicChannel {
+    match evaluate_law(
+        model,
+        derived,
+        instance,
+        &vgs,
+        &vds,
+        |_, argument, boundary, direction| Ok(argument.partial_cmp(&boundary) == Some(direction)),
+    ) {
+        Ok(result) => result,
+        Err(never) => match never {},
+    }
+}
+
+/// Carrier population and its physical voltage slopes, shared by transport
+/// and capacitance. The latter requires the bias dependence of these slopes.
+struct Carrier<T> {
+    density: T,
+    slope: T,
+    effective: T,
+    effective_slope: T,
+    sigma: T,
+    gate_slope: T,
+}
+
+fn carrier<T: Value>(
+    model: &ChannelModel,
+    derived: &ChannelTemperature,
+    vgs: &T,
+    vds: &T,
+    guard: &mut impl FnMut(usize, &T, Real, Ordering) -> Result<bool, T::Error>,
+) -> Result<Carrier<T>, T::Error> {
     let vt = derived.vt;
     let etavth = model.eta * vt;
-    let vl = model.vs / derived.tmu * instance.l;
-    let rt = model.rsi + model.rdi;
-    let vgt0 = vgs - derived.tvto;
-    let (rolloff, rolloff_slope) = super::rolloff((vgt0 - model.vsigmat) / model.vsigma);
-    let sigma = model.sigma0 * rolloff;
-    let vgt = sigma.mul_add(vds, vgt0);
-    let u = 0.5 * vgt / vt - 1.;
-    let smoothed = jfet::smoothed_extrema(u, 0., derived.delta_sqr.sqrt());
-    let vgte = (2. * vt) * (1. + smoothed.high);
-    let (nsn, slope) = super::soft_density(derived.n0, vgt, etavth);
+    let one = vgs.constant(1.);
+    let vgt0 = vgs.offset(-derived.tvto);
+    let (rolloff, rolloff_slope) =
+        super::rolloff_law(&vgt0.offset(-model.vsigmat).divided_by(model.vsigma))?;
+    let sigma = rolloff.scaled(model.sigma0);
+    let vgt = sigma.product_add(vds, &vgt0);
+    let u = vgt.scaled(0.5).divided_by(vt).offset(-1.);
+    // DELTA=0 is a genuine piecewise max, not a removable sqrt(0).
+    // Record its branch only for the unsmoothed model; positive widths
+    // use an algebraically smooth cancellation-safe expression.
+    let (effective, delvgtevgt) = if derived.delta_sqr == 0. {
+        let weight = if guard(2, &u, 0., Greater)? {
+            1.
+        } else if guard(3, &u, 0., Less)? {
+            0.
+        } else {
+            0.5
+        };
+        (u.scaled(weight), u.constant(weight))
+    } else {
+        let smoothed = jfet::smoothed_extrema_law(&u, &vgs.constant(0.), derived.delta_sqr.sqrt())?;
+        (smoothed.high, smoothed.high_weights[0].clone())
+    };
+    let vgte = effective.offset(1.).scaled(2. * vt);
+    let (nsn, slope) = super::soft_density_law(derived.n0, &vgt, etavth)?;
     let (nsm, delnsmvgt) = if derived.two_exponentials {
         let thermal = model.eta2 * vt;
-        let nsc = derived.n02 * ((vgt + derived.tvto - derived.vt2) / thermal).exp();
-        super::series_density(nsn, slope, nsc, thermal)
+        let argument = vgt
+            .offset(derived.tvto)
+            .offset(-derived.vt2)
+            .divided_by(thermal);
+        // If the second population overflows, form its ratio from the
+        // reciprocal exponential instead of passing an infinite germ.
+        let second = argument.scaled_exponential(derived.n02);
+        if second.point().is_infinite() && nsn.point().is_finite() {
+            let ratio = nsn.times(&argument.scaled(-1.).scaled_exponential(derived.n02.recip()));
+            let fraction = one.ratio(&ratio.offset(1.))?;
+            let density = nsn.times(&fraction);
+            let derivative = fraction.times(&fraction).product_add(
+                &slope,
+                &density.divided_by(thermal).times(&ratio.times(&fraction)),
+            );
+            (density, derivative)
+        } else {
+            super::series_density_law(&nsn, &slope, &second, thermal)?
+        }
     } else {
         (nsn, slope)
     };
-    if nsm < N_MIN {
-        return IntrinsicChannel {
-            cdrain: 0.,
+    let gate_slope = vds
+        .scaled(model.sigma0)
+        .divided_by(model.vsigma)
+        .product_add(&rolloff_slope.scaled(-1.), &one);
+    Ok(Carrier {
+        density: nsm,
+        slope: delnsmvgt,
+        effective: vgte,
+        effective_slope: delvgtevgt,
+        sigma,
+        gate_slope,
+    })
+}
+
+/// The exact value and capacitance laws, with the historical scalar Newton
+/// partials separately retained for the ordinary load and HFET1 correction.
+#[expect(
+    clippy::similar_names,
+    reason = "reference channel variables retain their distinct equation names"
+)]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "reference channel symbols retained for numerical audit"
+)]
+pub(super) fn evaluate_law<T: Value>(
+    model: &ChannelModel,
+    derived: &ChannelTemperature,
+    instance: &HfetInstance,
+    vgs: &T,
+    vds: &T,
+    mut guard: impl FnMut(usize, &T, Real, Ordering) -> Result<bool, T::Error>,
+) -> Result<IntrinsicChannel<T>, T::Error> {
+    let Carrier {
+        density: nsm,
+        slope: delnsmvgt,
+        effective: vgte,
+        effective_slope: delvgtevgt,
+        sigma,
+        gate_slope: delvgtvgs,
+    } = carrier(model, derived, vgs, vds, &mut guard)?;
+    let vl = model.vs / derived.tmu * instance.l;
+    let rt = model.rsi + model.rdi;
+    let one = vgs.constant(1.);
+    if guard(1, &nsm, N_MIN, Less)? {
+        return Ok(IntrinsicChannel {
+            cdrain: vgs.constant(0.),
             gm: 0.,
             gds: 0.,
-            capgs: derived.cf,
-            capgd: derived.cf,
+            capgs: vgs.constant(derived.cf),
+            capgd: vgs.constant(derived.cf),
             saturation: None,
-        };
+        });
     }
-    let c = (nsm / derived.nmax).powf(model.gamma);
-    let q = (1. + c).powf(1. / model.gamma);
-    let ns = nsm / q;
-    let gchi = derived.gchi0 * ns;
-    let gch = gchi / gchi.mul_add(rt, 1.);
-    let gchim = derived.gchi0 * nsm;
-    let h = ((2. * gchim).mul_add(model.rsi, 1.) + vgte * vgte / (vl * vl)).sqrt();
-    let p = gchim.mul_add(model.rsi, 1.) + h;
-    let isatm = gchim * vgte / p;
-    let g = (isatm / derived.imax).powf(model.gamma);
-    let isat = isatm / (1. + g).powf(1. / model.gamma);
-    let vsate = isat / gch;
-    let d = (vds / vsate).powf(model.m);
-    let e = (1. + d).powf(1. / model.m);
-    let delidgch = vds * derived.tlambda.mul_add(vds, 1.) / e;
-    let cdrain = gch * delidgch;
-    let delidvsate = cdrain * d / vsate / (1. + d);
-    let delidvds = gch / e
-        * derived
-            .tlambda
-            .mul_add(vds, derived.tlambda.mul_add(vds, 1.) / (1. + d));
-    let a = gchi.mul_add(rt, 1.);
-    let delgchgchi = 1. / (a * a);
-    let delgchins = derived.gchi0;
-    let delnsnsm = ns / nsm / (1. + c);
-    let delvgtevgt = smoothed.high_weights[0];
-    let delvsateisat = 1. / gch;
-    let delisatisatm = isat / isatm / (1. + g);
-    let delisatmvgte = gchim * (p - vgte * vgte / (vl * vl * h)) / (p * p);
-    let delvsategch = -vsate / gch;
-    let delisatmgchim = vgte * (gchim * model.rsi).mul_add(-(1. + 1. / h), p) / (p * p);
-    let delvgtvgs = (vds * model.sigma0 / model.vsigma).mul_add(-rolloff_slope, 1.);
-    let p = delgchgchi * delgchins * delnsnsm * delnsmvgt;
+    let c = nsm.divided_by(derived.nmax).power(model.gamma)?;
+    let q = c.offset(1.).power(model.gamma.recip())?;
+    let ns = nsm.ratio(&q)?;
+    let gchi = ns.scaled(derived.gchi0);
+    let a = gchi.scaled_add(rt, &one);
+    let gch = gchi.ratio(&a)?;
+    let gchim = nsm.scaled(derived.gchi0);
+    let h = gchim
+        .scaled(2.)
+        .scaled_add(model.rsi, &one)
+        .plus(&vgte.times(&vgte).divided_by(vl * vl))
+        .root()?;
+    let p = gchim.scaled_add(model.rsi, &one).plus(&h);
+    let isatm = gchim.times(&vgte).ratio(&p)?;
+    let g = isatm.divided_by(derived.imax).power(model.gamma)?;
+    let isat = isatm.ratio(&g.offset(1.).power(model.gamma.recip())?)?;
+    let vsate = isat.ratio(&gch)?;
+    let drain_ratio = vds.ratio(&vsate)?;
+    let d = drain_ratio.power(model.m)?;
+    let e = d.offset(1.).power(model.m.recip())?;
+    let delidgch = vds
+        .times(&vds.scaled_add(derived.tlambda, &one))
+        .ratio(&e)?;
+    let cdrain = gch.times(&delidgch);
+    // These scalar partials are the original C load convention, independent
+    // of the exact multivariate derivatives propagated by T.
+    let delidvsate = cdrain.point() * d.point() / vsate.point() / (1. + d.point());
+    let delidvds = gch.point() / e.point()
+        * derived.tlambda.mul_add(
+            vds.point(),
+            derived.tlambda.mul_add(vds.point(), 1.) / (1. + d.point()),
+        );
+    let delgchgchi = 1. / (a.point() * a.point());
+    let delnsnsm = ns.ratio(&nsm)?.ratio(&c.offset(1.))?;
+    let delvsateisat = 1. / gch.point();
+    let delisatisatm = isat.point() / isatm.point() / (1. + g.point());
+    let delisatmvgte = gchim.point()
+        * (p.point() - vgte.point() * vgte.point() / (vl * vl * h.point()))
+        / (p.point() * p.point());
+    let delvsategch = -vsate.point() / gch.point();
+    let delisatmgchim = vgte.point()
+        * (gchim.point() * model.rsi).mul_add(-(1. + 1. / h.point()), p.point())
+        / (p.point() * p.point());
+    let p = delgchgchi * derived.gchi0 * delnsnsm.point() * delnsmvgt.point();
     let delvsatevgt = delvsategch.mul_add(
         p,
         delvsateisat
             * delisatisatm
-            * (delisatmgchim * derived.gchi0).mul_add(delnsmvgt, delisatmvgte * delvgtevgt),
+            * (delisatmgchim * derived.gchi0)
+                .mul_add(delnsmvgt.point(), delisatmvgte * delvgtevgt.point()),
     );
-    let g = delidvsate.mul_add(delvsatevgt, delidgch * p);
-    let gm = g * delvgtvgs;
-    let gds = g.mul_add(sigma, delidvds);
-    // Capacitances.
-    let temp = model.eta1 * vt;
-    let cg1 = 1. / temp.mul_add((-(vgs - derived.vt1) / temp).exp(), model.d1 / model.epsi);
-    let cgc = instance.w * instance.l * (CHARGE * delnsnsm * delnsmvgt).mul_add(delvgtvgs, cg1);
-    let vdse = vds * (1. + (vds / vsate).powf(model.mc)).powf(-1. / model.mc);
-    let a = (vsate - vdse) / 2.0f64.mul_add(vsate, -vdse);
-    let a = a * a;
-    let third = 2.0 / 3.0;
-    let p = (1. - model.pm).mul_add((-vds / vsate).exp(), model.pm);
-    let capgs = derived.cf + 2. * third * cgc * (1. - a) / (1. + p);
-    let a = vsate / 2.0f64.mul_add(vsate, -vdse);
-    let a = a * a;
-    let capgd = derived.cf + 2. * p * third * cgc * (1. - a) / (1. + p);
-    IntrinsicChannel {
+    let g = delidvsate.mul_add(delvsatevgt, delidgch.point() * p);
+    let gm = g * delvgtvgs.point();
+    let gds = g.mul_add(sigma.point(), delidvds);
+    let channel_slope = delnsnsm.times(&delnsmvgt).times(&delvgtvgs);
+    let cgc = gate_capacitance(model, derived, instance, vgs, &channel_slope)?;
+    let vdse = vds.times(
+        &drain_ratio
+            .power(model.mc)?
+            .offset(1.)
+            .power(-model.mc.recip())?,
+    );
+    let denominator = vsate.scaled_add(2., &vdse.scaled(-1.));
+    let a = vsate.minus(&vdse).ratio(&denominator)?;
+    let a = a.times(&a);
+    let third = 2. / 3.;
+    let p = drain_ratio
+        .scaled(-1.)
+        .exponential()
+        .scaled_add(1. - model.pm, &vgs.constant(model.pm));
+    let capgs = cgc
+        .scaled(2. * third)
+        .times(&one.minus(&a))
+        .ratio(&p.offset(1.))?
+        .offset(derived.cf);
+    let a = vsate.ratio(&denominator)?;
+    let a = a.times(&a);
+    let capgd = p
+        .scaled(2.)
+        .scaled(third)
+        .times(&cgc)
+        .times(&one.minus(&a))
+        .ratio(&p.offset(1.))?
+        .offset(derived.cf);
+    Ok(IntrinsicChannel {
         cdrain,
         gm,
         gds,
         capgs,
         capgd,
         saturation: Some(Saturation {
-            vsate,
+            vsate: vsate.point(),
             delvsatevgt,
-            delvgtvgs,
-            sigma,
-            vgte,
-            delvgtevgt,
+            delvgtvgs: delvgtvgs.point(),
+            sigma: sigma.point(),
+            vgte: vgte.point(),
+            delvgtevgt: delvgtevgt.point(),
         }),
-    }
+    })
+}
+
+/// The common sheet-density and depletion contribution to gate capacitance.
+fn gate_capacitance<T: Value>(
+    model: &ChannelModel,
+    derived: &ChannelTemperature,
+    instance: &HfetInstance,
+    vgs: &T,
+    channel_slope: &T,
+) -> Result<T, T::Error> {
+    let one = vgs.constant(1.);
+    let temp = model.eta1 * derived.vt;
+    let argument = vgs.offset(-derived.vt1).scaled(-1.).divided_by(temp);
+    let cg1 = if argument.point() > 0. {
+        // Scale numerator and denominator by exp(-argument); the
+        // depletion contribution tends smoothly to zero, not infinity.
+        let inverse = argument.scaled(-1.).exponential();
+        inverse.ratio(&inverse.scaled_add(model.d1 / model.epsi, &vgs.constant(temp)))?
+    } else {
+        one.ratio(
+            &argument
+                .exponential()
+                .scaled_add(temp, &vgs.constant(model.d1 / model.epsi)),
+        )?
+    };
+    Ok(channel_slope
+        .scaled(CHARGE)
+        .plus(&cg1)
+        .scaled(instance.w * instance.l))
 }

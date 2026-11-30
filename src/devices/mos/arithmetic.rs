@@ -22,6 +22,11 @@ pub(in crate::devices) trait Value: Clone {
     fn scaled_add(&self, scale: Real, rhs: &Self) -> Self;
     fn product_add(&self, rhs: &Self, sum: &Self) -> Self;
     fn exponential(&self) -> Self;
+    fn logarithm_one_plus(&self) -> Result<Self, Self::Error>;
+    fn power(&self, exponent: Real) -> Result<Self, Self::Error>;
+    /// Exponential with a separate amplitude, avoiding intermediate overflow.
+    fn scaled_exponential(&self, amplitude: Real) -> Self;
+    fn exponential_minus_one(&self, amplitude: Real) -> Self;
     fn simple_root(seed: Real, coefficients: &[Self]) -> Result<Self, Self::Error>;
     fn midpoint(&self, rhs: &Self) -> Self;
     fn hypot(&self, rhs: &Self) -> Result<Self, Self::Error>;
@@ -79,6 +84,35 @@ impl Value for Real {
     }
     fn exponential(&self) -> Self {
         self.exp()
+    }
+    fn logarithm_one_plus(&self) -> Result<Self, Self::Error> {
+        Ok(self.ln_1p())
+    }
+    fn power(&self, exponent: Real) -> Result<Self, Self::Error> {
+        Ok(self.powf(exponent))
+    }
+    fn scaled_exponential(&self, amplitude: Real) -> Self {
+        if amplitude == 0. {
+            return 0.;
+        }
+        let exp = self.exp();
+        if exp.is_normal() {
+            amplitude * exp
+        } else {
+            let half = (0.5 * self).exp();
+            if half.is_normal() {
+                (amplitude * half) * half
+            } else {
+                amplitude.signum() * (amplitude.abs().ln() + self).exp()
+            }
+        }
+    }
+    fn exponential_minus_one(&self, amplitude: Real) -> Self {
+        if self.abs() < 0.5 {
+            amplitude * self.exp_m1()
+        } else {
+            self.scaled_exponential(amplitude) - amplitude
+        }
     }
     fn midpoint(&self, rhs: &Self) -> Self {
         Self::midpoint(*self, *rhs)
@@ -158,6 +192,39 @@ impl<const N: usize> Value for Differential<N> {
     }
     fn exponential(&self) -> Self {
         self.clone().exp()
+    }
+    fn logarithm_one_plus(&self) -> Result<Self, Self::Error> {
+        let slope = self.value.clone().offset(1.).reciprocal()?;
+        let value = self.value.compose_derivative(self.point().ln_1p(), &slope);
+        Ok(self.clone().lift(value, &slope))
+    }
+    fn power(&self, exponent: Real) -> Result<Self, Self::Error> {
+        let mut result = self.clone().power(exponent)?;
+        result.value = result.value.with_value(self.point().powf(exponent));
+        Ok(result)
+    }
+    fn scaled_exponential(&self, amplitude: Real) -> Self {
+        if amplitude == 0. {
+            return self.constant(0.);
+        }
+        let value = self
+            .value
+            .exp_with_value(self.point().scaled_exponential(amplitude));
+        self.clone().lift(value.clone(), &value)
+    }
+    fn exponential_minus_one(&self, amplitude: Real) -> Self {
+        if amplitude == 0. {
+            return self.constant(0.);
+        }
+        let slope = self
+            .value
+            .exp_with_value(self.point().scaled_exponential(amplitude));
+        self.clone().lift(
+            slope
+                .clone()
+                .with_value(self.point().exponential_minus_one(amplitude)),
+            &slope,
+        )
     }
     fn midpoint(&self, rhs: &Self) -> Self {
         let mut result = self.clone().scale(0.5).add(&rhs.clone().scale(0.5));
