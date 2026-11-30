@@ -1046,6 +1046,9 @@ impl<'a> PreparedRun<'a> {
         staged_retained: &[usize],
     ) -> SpiceResult<Vec<usize>> {
         let native = &self.circuit.bindings.native_devices;
+        if native.is_empty() {
+            return Ok(Vec::new());
+        }
         for index in native {
             if replacements
                 .binary_search_by_key(index, |(ordinal, _)| *ordinal)
@@ -1065,8 +1068,10 @@ impl<'a> PreparedRun<'a> {
             |index| previous.map(|point| point.device(self.circuit, index)),
             context,
         )?;
-        replacements.extend(staged.replacements);
-        replacements.sort_unstable_by_key(|(index, _)| *index);
+        if !staged.replacements.is_empty() {
+            replacements.extend(staged.replacements);
+            replacements.sort_unstable_by_key(|(index, _)| *index);
+        }
         Ok(staged.retained)
     }
 

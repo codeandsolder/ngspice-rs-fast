@@ -612,3 +612,12 @@ but the measurement does not establish a speedup or eliminate the observed
 regression. A changed recipe allocates only once, verified by the focused
 construction counter; the earlier DHAT profile is not a measurement of
 this final revision.
+
+Native OSDI setup shares this transaction boundary. Its immutable session key
+includes the circuit and nominal temperatures, configured junction gmin
+and relative tolerance. Continuation gmin, source factor, frequency and
+other numeric load inputs remain dynamic. An unchanged session group keeps
+its existing device objects and batch plan; fresh setup and topology checks
+complete before any accepted prepared lane is rebound. Independent live
+runs own independent sessions. Circuits without native OSDI bindings skip
+the session staging path entirely.
