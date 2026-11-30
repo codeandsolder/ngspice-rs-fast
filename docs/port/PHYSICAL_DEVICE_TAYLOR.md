@@ -281,9 +281,18 @@ multiple root is an explicit numerical error. Derived channel shortening
 uses the regular product `lambda*VDS` at zero drain bias; the ordinary C
 load retains its historical small-voltage Newton branch and Jacobian.
 
-Statz partition, Parker–Skellern delayed
-gate/power coordinates and HFET incremental storage remain separate family
-qualification obligations. No memoryless substitute is provided.
+MESFET level 1 supplies the two Statz one-forms `Q_gs' = C_gs(vgs,vgd)*vgs'`
+and `Q_gd' = C_gd(vgs,vgd)*vgd'`, using the actual first partials of the
+shared total-charge equation. The separate accumulated offsets are preserved;
+their sum evolves by the exact differential of total charge even though each
+branch generally has a nonzero closed-loop integral. Both histories have
+fixed drive slots; only active storage participates in the physical DAE.
+An absent depletion term does not evaluate its otherwise irrelevant square
+root. The ordinary incremental companion retains its reference update rule.
+
+Parker–Skellern delayed gate/power coordinates and HFET incremental storage
+remain separate family qualification obligations. No memoryless substitute is
+provided.
 
 History-dependent models require their own physical state coordinates or
 rate equations and independent validation of their continuous limits

@@ -104,6 +104,25 @@ impl ChargeBranch {
     }
 }
 
+/// Seed the independent normalized drive histories used by non-exact
+/// storage laws without altering their reference charge companions.
+pub(in crate::devices) fn store_drive_histories(
+    states: &mut DeviceState<'_>,
+    integration: Option<&Coefficients>,
+    drives: impl IntoIterator<Item = (usize, Real)>,
+) -> SpiceResult<()> {
+    for (slot, voltage) in drives {
+        let branch = ChargeBranch::new(slot, voltage, 1.);
+        branch.store(states)?;
+        if let Some(coefficients) = integration {
+            branch.integrate(states, coefficients)?;
+        } else {
+            branch.zero_derivative(states)?;
+        }
+    }
+    Ok(())
+}
+
 #[cold]
 #[inline(never)]
 fn missing_history(message: &str) -> SpiceError {

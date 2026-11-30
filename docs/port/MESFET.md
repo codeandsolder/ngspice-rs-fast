@@ -77,8 +77,8 @@ no effect, exactly as in C.
   (`mestrunc.c`). Every DC load stores the total charge in both slots, as
   `mesload.c`'s `MODEINITTRAN` load writes it into `CKTstate1`: `CKTterr`'s
   charge tolerance scales with `|q|`, so this offset fixes the first steps
-  (the C and Rust step sequences of `m10_mesfet_tran` coincide). With
-  `PB <= 0.5 V` a forward-biased gate makes `qggnew` take the root of a
+  (the C and Rust step sequences of `m10_mesfet_tran` coincide). With active `CGS` and
+  `PB <= 0.5 V` a sufficiently forward-biased gate makes `qggnew` take the root of a
   negative number (C: NaN); the port reports a numerical error in transient
   and AC and stores zero in DC loads, which nothing integrates.
 - **Series resistance**: `RD`/`RS` (conductance `AREA / R`, times `M`) create
@@ -92,6 +92,18 @@ no effect, exactly as in C.
   and `_1overf` flicker `M KF |cd|^AF / f` between d' and s', where `cd` is
   C's `MEScd` (channel minus gate-drain diode current), then the instance
   total; all at the circuit temperature.
+
+### Physical Statz rates
+
+The scalar and differential equations share the stable smoothed extrema,
+channel law, total charge and its partials. The physical derivative-array
+path integrates the two distinct rates `Cgs*d(vgs)/dt` and
+`Cgd*d(vgd)/dt`, retaining each reference DC offset. Their sum is the
+derivative of the total Statz charge, but neither branch is generally an
+integrable charge potential. The fixed state arena includes two independent
+drive/derivative pairs; when both capacitances vanish, there are no active
+rate bindings and the memoryless charge law is exactly zero. When only CGS
+vanishes, the remaining lower-gate contribution does not depend on PB.
 
 ## Newton start and limiting
 

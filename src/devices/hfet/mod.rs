@@ -39,6 +39,7 @@
 mod channel;
 pub(crate) mod hfet1;
 pub(crate) mod hfet2;
+mod identity;
 mod lifecycle;
 pub(crate) mod mesa;
 
