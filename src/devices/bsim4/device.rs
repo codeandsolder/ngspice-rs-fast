@@ -846,10 +846,7 @@ impl StampHost<'_, '_> {
         if let Some(error) = self.error {
             return Err(error);
         }
-        for (slot, value) in self.s0.into_iter().enumerate() {
-            self.context.states.set(slot, value)?;
-        }
-        Ok(())
+        self.context.states.write_prefix(&self.s0)
     }
 }
 
@@ -1419,16 +1416,7 @@ impl Device for Bsim4 {
             }
         }
         let mut s0 = [0.; state::COUNT];
-        for (slot, value) in s0.iter_mut().enumerate() {
-            if let Some(previous) = context
-                .states
-                .iterate(slot)
-                .or_else(|| context.states.carried(slot))
-                .filter(|v| v.is_finite())
-            {
-                *value = previous;
-            }
-        }
+        context.states.copy_latest_finite(&mut s0);
         // The finalized MNA rows are invariant for this load, including
         // aliased terminals and ground. Resolve each local node once rather
         // than repeating the two-level lookup for every contribution.

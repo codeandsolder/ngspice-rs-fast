@@ -58,6 +58,12 @@ fn compact_models() {
 }
 
 #[test]
+#[ignore = "opt-in diverse BSIM4 scalar model matrix"]
+fn compact_model_modes() {
+    decks::compact_modes();
+}
+
+#[test]
 #[ignore = "opt-in RF multiport workload"]
 fn rf_multiport() {
     decks::rf();

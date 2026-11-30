@@ -357,6 +357,73 @@ pub(super) fn compact() {
     load_kernel("compact_model_device_load", &text, 64);
 }
 
+/// Independent geometry, model selectors, polarity and oriented source/drain
+/// roles across a single nonlinear sweep, rather than one replicated model.
+fn compact_modes_text(sweeps: u32) -> String {
+    const MODES: [(u8, u8, u8, u8, u8); 12] = [
+        (0, 0, 0, 0, 0),
+        (1, 1, 1, 1, 0),
+        (2, 2, 2, 2, 1),
+        (2, 3, 3, 1, 0),
+        (0, 4, 1, 0, 1),
+        (1, 5, 2, 1, 1),
+        (2, 6, 3, 2, 0),
+        (1, 0, 0, 2, 1),
+        (2, 1, 1, 0, 0),
+        (0, 2, 2, 1, 1),
+        (1, 4, 3, 0, 0),
+        (2, 6, 0, 1, 1),
+    ];
+    let mut deck = String::from(
+        "BSIM4 scalar mode matrix\nvdd supply 0 1.2\nvss negative 0 -1.2\nvg g 0 0.7\nepg pg 0 g 0 -1\n",
+    );
+    for (index, (cap, mobility, gate, body, resistance)) in MODES.into_iter().enumerate() {
+        for (prefix, family, threshold) in [("n", "nmos", 0.45), ("p", "pmos", -0.45)] {
+            writeln!(deck, ".model {prefix}{index} {family} level=54 version=4.8.3 vth0={threshold} toxe=4n capmod={cap} mobmod={mobility} rgatemod={gate} rbodymod={body} rdsmod={resistance} rsh=5 rdsw=155 rsw=80 rdw=80 xrcrg1=12 xrcrg2=5 rshg=0.4 rbpb=5 rbpd=15 rbps=15 rbdb=15 rbsb=15 rbps0=50 rbpd0=50 rbsbx0=100 rbsby0=100 rbdbx0=100 rbdby0=100").unwrap();
+        }
+    }
+    for i in 0..96 {
+        let mode = (i / 2) % MODES.len();
+        let (prefix, gate, supply) = if i % 2 == 0 {
+            ("n", "g", "supply")
+        } else {
+            ("p", "pg", "negative")
+        };
+        let terminal = format!("d{i}");
+        let (drain, source) = if (i / 24) % 2 == 0 {
+            (terminal.as_str(), "0")
+        } else {
+            ("0", terminal.as_str())
+        };
+        let length = 180 + 10 * (i / 24);
+        writeln!(deck, "r{i} {supply} {terminal} 1k\nm{i} {drain} {gate} {source} 0 {prefix}{mode} l={length}n w=1u ad=1e-13 as=1e-13 pd=1.4u ps=1.4u").unwrap();
+    }
+    writeln!(deck, ".dc vg 0.4 1.0 {}\n.end", 0.6 / f64::from(sweeps)).unwrap();
+    deck
+}
+
+pub(super) fn compact_modes() {
+    let text = compact_modes_text(32);
+    run("compact_mode_matrix", &text, |plot| {
+        let last = plot.point_count() - 1;
+        for i in 0..96 {
+            let node = format!("v(d{i})");
+            let sign = if i % 2 == 0 { 1. } else { -1. };
+            let first = sign * plot.value(&node, 0).unwrap().re;
+            let end = sign * plot.value(&node, last).unwrap().re;
+            assert!(first - end > 0.005, "{node}: {first} -> {end}");
+            for k in 0..=last {
+                let value = sign * plot.value(&node, k).unwrap().re;
+                assert!(
+                    (-1e-6..=1.200001).contains(&value),
+                    "{node} at {k}: {value}"
+                );
+            }
+        }
+    });
+    load_kernel("compact_mode_matrix_load", &text, 64);
+}
+
 fn rf_text(ports: u32, points: u32) -> String {
     let mut deck = String::from("grounded RC multiport\n");
     for i in 1..=ports {
