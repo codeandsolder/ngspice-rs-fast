@@ -309,6 +309,17 @@ impl Device for IdealTransformer {
         Ok(DeviceNoise::Noiseless)
     }
 
+    fn sensitivity(
+        &self,
+        _context: &crate::devices::ModelContext,
+    ) -> SpiceResult<Box<dyn crate::devices::sensitivity::DeviceSensitivity + '_>> {
+        // The vector of turns is not an IF_REAL scalar setter. Keep the
+        // physical constraints in the baseline and every scalar replay.
+        Ok(Box::new(
+            crate::devices::sensitivity::FixedLinearSensitivity::new(self, false),
+        ))
+    }
+
     fn distortion(&self, _context: &DistortionContext<'_>) -> SpiceResult<DeviceDistortion> {
         Ok(DeviceDistortion::Linear)
     }

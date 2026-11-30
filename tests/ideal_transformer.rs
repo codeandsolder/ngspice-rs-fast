@@ -148,6 +148,8 @@ fn invalid_native_model_declarations() {
         "turns=[1 0]",
         "turns=[1 2 3]",
         "turns=[1 2] leakage=1",
+        "turns=[1 0] turns=[1 2]",
+        "turns=[1 2 3] turns=[1 2]",
     ] {
         let body = format!(
             "Vin p 0 1\nR1 s 0 1k\nA1 %gd[(p 0) (s 0)] tr\n.model tr ideal_transformer({parameters})"
@@ -514,4 +516,52 @@ R3 q 0 1k",
     assert!(std::ptr::eq(first.ratios(), second.ratios()));
     assert!(!std::ptr::eq(first.ratios(), third.ratios()));
     assert_ne!(first.terminals(), second.terminals());
+}
+
+#[test]
+fn scalar_sensitivity_replay_preserves_winding_constraints() {
+    use ngspice_rs::analysis::RunConfig;
+    let deck = parse_deck_text(
+        Path::new("transformer-sensitivity.cir"),
+        "transformer sensitivity
+Vin src 0 dc 3 ac 1
+Rs src p 1k
+Atra %gd[(p 0) (s 0)] tr
+.model tr ideal_transformer(turns=[1 2])
+Rl s 0 4k
+.sens i(atra:winding1) rs rl dc
+.sens v(s) rs rl ac lin 2 10 100
+.end
+",
+    );
+    let netlist = Parser::new().parse_deck(&deck).unwrap();
+    let config = RunConfig::from_netlist(&netlist).unwrap();
+    let mut c = config.circuit(&netlist).unwrap();
+    let dc = config
+        .plan_for(&netlist.analyses[0])
+        .unwrap()
+        .run(&mut c, &config.context())
+        .unwrap();
+    // i_secondary = -2 Vin / (Rl + 4 Rs).
+    for (name, expected) in [("v(rs)", 24. / 64e6), ("v(rl)", 6. / 64e6)] {
+        let value = dc.value(name, 0).unwrap();
+        assert!((value.re - expected).abs() <= 2e-6 * expected.abs());
+        close(value.im, 0.);
+    }
+    let ac = config
+        .plan_for(&netlist.analyses[1])
+        .unwrap()
+        .run(&mut c, &config.context())
+        .unwrap();
+    // H = 2 Rl / (Rl + 4 Rs); exact real derivatives at every frequency.
+    for index in 0..ac.point_count() {
+        for (name, expected) in [("v(rs)", -32e3 / 64e6), ("v(rl)", 8e3 / 64e6)] {
+            let value = ac.value(name, index).unwrap();
+            assert!(
+                (value.re - expected).abs() <= 2e-6 * expected.abs(),
+                "{name}: {value:?}"
+            );
+            close(value.im, 0.);
+        }
+    }
 }

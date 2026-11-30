@@ -57,3 +57,6 @@ a 1 kΩ primary resistor at a turns ratio of 2. The reflected primary
 capacitance is 4 µF; the analytic time constant is 4 ms and pole is
 -250 rad/s. Independent E/F-source references verify the initial-charge,
 pole and thermal-noise results without relying on a native transformer.
+
+Scalar sensitivity replay retains the fixed transformer equations in both
+DC and AC. The turns vector is not exposed as a scalar sensitivity setter.
