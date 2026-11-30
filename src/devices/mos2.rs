@@ -535,8 +535,16 @@ impl<T: Value> BaumInputs<T> {
             let [a, b, c, d] = &coefficients;
             guard(17, d, 0., Greater)?;
             guard(18, &quartic_discriminant(a, b, c, d), 0., Greater)?;
-            if d.point() == 0. && c.point() != 0. {
-                let zero_root = T::simple_root(0., &coefficients)?;
+            // Remove structurally fixed zero factors before deciding
+            // whether a root can enter the positive half-line. A changing
+            // multiple zero is not a simple analytic germ: the implicit
+            // kernel must diagnose it instead of selecting another root.
+            let active = coefficients
+                .iter()
+                .rposition(|term| !term.is_zero())
+                .map_or(&coefficients[..0], |last| &coefficients[..=last]);
+            if active.last().is_some_and(|term| term.point() == 0.) {
+                let zero_root = T::simple_root(0., active)?;
                 if guard(19, &zero_root, 0., Greater)? {
                     return Ok(Some(zero_root));
                 }
@@ -714,7 +722,7 @@ fn refine_baum_root(mut root: Real, coefficients: [Real; 4]) -> Real {
     // implicit continuation certificate.
     for _ in 0..Real::MANTISSA_DIGITS {
         let next = root - value / slope;
-        if !next.is_finite() || next <= 0. || next == root {
+        if !next.is_finite() || next <= 0. || next.to_bits() == root.to_bits() {
             break;
         }
         let (next_value, next_slope) = evaluate(next);
