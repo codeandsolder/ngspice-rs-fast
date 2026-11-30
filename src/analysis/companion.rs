@@ -1170,6 +1170,11 @@ struct EventDevice<'a> {
     rows: std::ops::Range<usize>,
 }
 
+struct ClockEventSource {
+    forcing: crate::devices::prepared_waveform::PreparedForcing,
+    rows: std::ops::Range<usize>,
+}
+
 struct Driver<'a> {
     circuit: &'a Circuit,
     prepared: crate::devices::PreparedRun<'a>,
@@ -1191,6 +1196,7 @@ struct Driver<'a> {
     /// charge it hands `CKTterr` (`truncation_slots`), fixed for the run.
     truncation: Vec<TruncationDevice<'a>>,
     event_devices: Vec<EventDevice<'a>>,
+    clocked_sources: Vec<ClockEventSource>,
     voltage_history: Option<VoltageHistory>,
     stats: TransientStats,
     /// Reuse the ordinary Newton MNA/RHS/trial storage across timepoint
@@ -1552,6 +1558,25 @@ fn run_transient_inner(
     let limited_rows = crate::analysis::bias::limited_rows(circuit);
     let truncation = truncation_devices(circuit)?;
     let event_devices = event_devices(circuit)?;
+    let clocked_sources = circuit
+        .devices()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, device)| device.clocked_forcing().map(|forcing| (index, forcing)))
+        .map(|(index, forcing)| {
+            Ok(ClockEventSource {
+                forcing: forcing.bind_transient(timing.max_step())?,
+                rows: circuit
+                    .state_rows(index)
+                    .ok_or_else(|| failure("missing clocked source history range"))?,
+            })
+        })
+        .collect::<SpiceResult<Vec<_>>>()?;
+    if mixed.is_some() && !clocked_sources.is_empty() {
+        return Err(unsupported(
+            "runtime-triggered sources require physical event localization with mixed-signal integration",
+        ));
+    }
     // A timed receiver must not miss a whole pulse because the ordinary
     // analog breakpoint table coalesced its two known source corners.
     let physical_events = (!event_devices.is_empty())
@@ -1576,6 +1601,7 @@ fn run_transient_inner(
         limited_rows,
         truncation,
         event_devices,
+        clocked_sources,
         voltage_history: settings
             .voltage_lte
             .map(|options| VoltageHistory::new(circuit, options)),
@@ -2158,16 +2184,37 @@ impl Driver<'_> {
     }
 
     fn next_physical_event(&mut self, time: Real) -> SpiceResult<Option<Real>> {
-        let Some(events) = self.physical_events.as_mut() else {
-            return Ok(None);
-        };
-        while events
-            .peek()
-            .is_some_and(|event| event.as_ref().is_ok_and(|&event| event <= time))
-        {
-            events.next();
+        let mut next = None::<Real>;
+        if let Some(events) = self.physical_events.as_mut() {
+            while events
+                .peek()
+                .is_some_and(|event| event.as_ref().is_ok_and(|&event| event <= time))
+            {
+                events.next();
+            }
+            next = events.peek().cloned().transpose()?;
         }
-        events.peek().cloned().transpose()
+        if !self.clocked_sources.is_empty() {
+            let history = self
+                .history
+                .accepted(1)
+                .ok_or_else(|| failure("missing accepted clock history"))?;
+            for source in &self.clocked_sources {
+                let state = crate::devices::prepared_waveform::TriggerHistory::decode(
+                    history
+                        .get(source.rows.clone())
+                        .ok_or_else(|| failure("invalid clock history window"))?,
+                )?;
+                if let Some(at) =
+                    source
+                        .forcing
+                        .clocked_next_event(state.clock, time, self.settings.stop)?
+                {
+                    next = Some(next.map_or(at, |prior| prior.min(at)));
+                }
+            }
+        }
+        Ok(next)
     }
 
     fn crosses_physical_event(&self, attempt: &AttemptedStep) -> bool {
@@ -2737,7 +2784,7 @@ impl Driver<'_> {
         trial: &TrialState,
         uic: bool,
     ) -> SpiceResult<Option<(Vector, TrialState)>> {
-        if self.mixed.is_some() || !initial::has_derived_storage(self.circuit) {
+        if self.mixed.is_some() || !initial::requires_physical_transient(self.circuit) {
             return Ok(None);
         }
         let request = LoadRequest {

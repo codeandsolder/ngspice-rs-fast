@@ -9,8 +9,10 @@
 //! current is the current through the ideal source from `<name>#res` to the
 //! negative terminal. See `docs/port/SPARAM.md`.
 use crate::devices::linear::SourceRows;
+use crate::devices::prepared_waveform::TriggerHistory;
 use crate::devices::{AnalysisMode, Device, LinearContext, LinearSource, StampContext, Waveform};
 use crate::primitives::{Complex, NodeId, Real, SpiceError, SpiceResult};
+use model_normalize_ngspice::waveform::TriggerClock;
 use std::sync::Arc;
 
 /// Internal AST setter introduced only by typed prepared occurrence binding.
@@ -759,6 +761,41 @@ impl Device for IndependentSource {
     fn control_branch(&self, target: &dyn Device) -> Option<usize> {
         target.expression_current_branch()
     }
+    fn is_nonlinear(&self) -> bool {
+        self.trigger.is_some()
+    }
+
+    fn limits_voltage_steps(&self) -> bool {
+        false
+    }
+
+    fn depends_on_time(&self) -> bool {
+        self.trigger.is_some()
+    }
+
+    fn has_discrete_state(&self) -> bool {
+        self.trigger.is_some()
+    }
+
+    fn state_count(&self) -> usize {
+        if self.trigger.is_some() {
+            TriggerHistory::SLOTS
+        } else {
+            0
+        }
+    }
+
+    fn physical_terminal_current(&self, states: &[Real], branches: &[Real]) -> Option<Real> {
+        self.trigger.as_ref()?;
+        if self.voltage {
+            branches.first().copied()
+        } else {
+            TriggerHistory::decode(states)
+                .ok()
+                .map(|state| state.output)
+        }
+    }
+
     fn branch_currents(&self) -> usize {
         usize::from(self.voltage)
     }
@@ -820,7 +857,56 @@ impl Device for IndependentSource {
             context.mode,
             AnalysisMode::OperatingPoint | AnalysisMode::DcSweep
         );
-        let value = if dc_mode && !transient_op && self.dc.given() {
+        let value = if let Some(forcing) = self.clocked_forcing() {
+            // Direct loading uses the accepted clock. At transient startup
+            // both clock states have the same right-sided value; the physical
+            // derivative solver subsequently qualifies the initial control germ.
+            let (clock, value) = match context.forcing {
+                Some(timing) => {
+                    let clock = if let (Some(enabled), Some(origin), Some(output)) = (
+                        context.states.accepted(1, 0),
+                        context.states.accepted(1, 1),
+                        context.states.accepted(1, 2),
+                    ) {
+                        TriggerHistory::decode(&[enabled, origin, output])?.clock
+                    } else {
+                        TriggerClock::Disabled
+                    };
+                    let bound = forcing.bind_transient(timing.timing.max_step())?;
+                    let value = bound.clocked_value(clock, time, timing.limit)?;
+                    (
+                        clock,
+                        if transient_op {
+                            value * context.source_factor
+                        } else {
+                            value
+                        },
+                    )
+                }
+                None if dc_mode => (
+                    TriggerClock::Disabled,
+                    self.dc.value() * context.source_factor,
+                ),
+                None => {
+                    return Err(SpiceError::circuit(
+                        "clocked source load without transient timing",
+                    ));
+                }
+            };
+            let output = if self.voltage {
+                value
+            } else {
+                value * self.multiplier.unwrap_or(1.)
+            };
+            for (slot, value) in (TriggerHistory { clock, output })
+                .encode()
+                .into_iter()
+                .enumerate()
+            {
+                context.states.set(slot, value)?;
+            }
+            value
+        } else if dc_mode && !transient_op && self.dc.given() {
             self.dc.value() * context.source_factor
         } else {
             let mut value = match (self.voltage, self.power_tone) {
@@ -888,6 +974,101 @@ impl Device for IndependentSource {
             context.stamp_rhs(self.terminals[1], value * self.multiplier.unwrap_or(1.))
         }
     }
+    fn assemble_nonlinear_taylor(
+        &self,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<()> {
+        use crate::maths::taylor::Jet;
+        let trigger = self
+            .trigger
+            .as_ref()
+            .ok_or_else(|| SpiceError::circuit("missing bound trigger"))?;
+        let forcing = self
+            .clocked_forcing()
+            .ok_or_else(|| SpiceError::circuit("missing clocked source law"))?;
+        let clocks = context
+            .clocks
+            .ok_or_else(|| SpiceError::circuit("missing clocked transient Taylor context"))?;
+        let time = context.time.value();
+        let old = match clocks.accepted {
+            Some(values) => {
+                TriggerHistory::decode(
+                    values
+                        .get(context.state_rows.clone())
+                        .ok_or_else(|| SpiceError::circuit("missing accepted clock history"))?,
+                )?
+                .clock
+            }
+            None if time == 0. => TriggerClock::Disabled,
+            None => {
+                return Err(SpiceError::circuit(
+                    "clocked source Taylor load without accepted history",
+                ));
+            }
+        };
+        let enabled = trigger.expression.trigger_enabled(context)?;
+        // The compiled germ has already selected the Boolean threshold side.
+        // Pass that canonical Boolean to the producer, not a perturbed scalar.
+        let clock = old
+            .transition(time, f64::from(u8::from(enabled)))
+            .map_err(|error| SpiceError::circuit(format!("{}: {error}", self.name)))?;
+        let bound = forcing.bind_transient(clocks.timing.max_step())?;
+        let mut coefficients = bound.clocked_taylor(
+            clock,
+            time,
+            clocks.scale,
+            context.time.order(),
+            clocks.limit,
+        )?;
+        // The shared physical evaluator reverses left-facing input jets and
+        // reverses residuals back on return. Supply the same orientation.
+        if clocks.limit == crate::devices::Limit::Left {
+            for coefficient in coefficients.iter_mut().skip(1).step_by(2) {
+                *coefficient = -*coefficient;
+            }
+        }
+        let factor = if self.voltage {
+            1.
+        } else {
+            self.multiplier.unwrap_or(1.)
+        };
+        let output = Jet::from_coefficients(coefficients)?.scale(factor);
+        for (slot, value) in (TriggerHistory {
+            clock,
+            output: output.value(),
+        })
+        .encode()
+        .into_iter()
+        .enumerate()
+        {
+            context.candidate_state(slot, value)?;
+        }
+        let p = context.unknowns.node_row(self.terminals[0]);
+        let n = context.unknowns.node_row(self.terminals[1]);
+        if self.voltage {
+            let k = Some(
+                context
+                    .branch
+                    .ok_or_else(|| SpiceError::circuit("missing clocked voltage branch"))?,
+            );
+            context.linear_static(p, k, 1.)?;
+            context.linear_static(n, k, -1.)?;
+            context.linear_static(k, p, 1.)?;
+            context.linear_static(k, n, -1.)?;
+            context.static_value(k, &output, -1.)
+        } else {
+            context.static_value(p, &output, 1.)?;
+            context.static_value(n, &output, -1.)
+        }
+    }
+
+    fn assemble_nonlinear_charge(
+        &self,
+        _context: &mut crate::devices::traits::ChargeContext<'_>,
+    ) -> SpiceResult<()> {
+        Ok(())
+    }
+
     fn assemble_linear(&self, context: &mut LinearContext<'_>) -> SpiceResult<()> {
         if let Some(port) = &self.port {
             context.nodal([self.terminals[0], port.internal], 1. / port.z0, false)?;

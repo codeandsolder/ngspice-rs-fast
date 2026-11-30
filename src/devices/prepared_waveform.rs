@@ -29,6 +29,43 @@ pub struct PreparedForcing {
     law: Law,
 }
 
+/// Device-local accepted clock state plus the physical output of the last
+/// converged load. The numerical history vector is only its storage encoding;
+/// the producer remains the owner of the actual transition law.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TriggerHistory {
+    pub(crate) clock: TriggerClock,
+    pub(crate) output: Real,
+}
+
+impl TriggerHistory {
+    pub(crate) const SLOTS: usize = 3;
+
+    pub(crate) fn decode(values: &[Real]) -> SpiceResult<Self> {
+        let &[enabled, origin, output] = values else {
+            return Err(invalid("invalid trigger history dimension"));
+        };
+        if !origin.is_finite() || !output.is_finite() {
+            return Err(invalid("nonfinite trigger history"));
+        }
+        let clock = match enabled.to_bits() {
+            bits if bits == 0_f64.to_bits() && origin.to_bits() == 0_f64.to_bits() => {
+                TriggerClock::Disabled
+            }
+            bits if bits == 1_f64.to_bits() => TriggerClock::Running { origin },
+            _ => return Err(invalid("invalid trigger history encoding")),
+        };
+        Ok(Self { clock, output })
+    }
+
+    pub(crate) const fn encode(self) -> [Real; Self::SLOTS] {
+        match self.clock {
+            TriggerClock::Disabled => [0., 0., self.output],
+            TriggerClock::Running { origin } => [1., origin, self.output],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Law {
     Pwl(SidedPwl),
@@ -160,7 +197,7 @@ impl PreparedForcing {
     /// The occurrence-owned declaration and DC bias remain unchanged.
     /// # Errors
     /// Invalid or unrepresentable transient defaults.
-    pub(super) fn bind_transient(&self, max_step: Real) -> SpiceResult<Self> {
+    pub(crate) fn bind_transient(&self, max_step: Real) -> SpiceResult<Self> {
         match &self.law {
             Law::DeferredExp(defaults) => {
                 let exp = defaults
@@ -199,7 +236,7 @@ impl PreparedForcing {
 
     /// The producer-owned runtime control, when the waveform has a trigger.
     #[must_use = "the control must be bound in the occurrence's electrical scope"]
-    pub fn trigger_control(&self) -> Option<&TriggerControl> {
+    pub const fn trigger_control(&self) -> Option<&TriggerControl> {
         match &self.law {
             Law::Triggered { control, .. } => Some(control),
             _ => None,
@@ -226,10 +263,10 @@ impl PreparedForcing {
         limit: Limit,
     ) -> SpiceResult<Real> {
         let waveform = self.clocked_law()?;
-        match waveform.clock_coordinate(clock, time)? {
-            Some(local) => waveform.value_at(local, limit),
-            None => waveform.value_at(0., Limit::Right),
-        }
+        waveform.clock_coordinate(clock, time)?.map_or_else(
+            || waveform.value_at(0., Limit::Right),
+            |local| waveform.value_at(local, limit),
+        )
     }
 
     /// Analytic time-normalized coefficients with an explicit clock and side.

@@ -1206,7 +1206,8 @@ impl<'a> PreparedRun<'a> {
                 || device.depends_on_frequency()
                 || device.small_signal_depends_on_frequency()
                 || device.delay_line().is_some()
-                || device.has_discrete_state()
+                || (device.has_discrete_state()
+                    && (!time_dependent || device.clocked_forcing().is_none()))
             {
                 return Err(SpiceError::Unsupported {
                     feature: format!("memoryless physical DAE for {}", device.name()),
@@ -1308,6 +1309,7 @@ impl<'a> PreparedRun<'a> {
         model: &ModelContext,
         state: &[Vector],
         time: &crate::maths::taylor::Jet,
+        clocks: crate::devices::physical_dae::ClockTaylor<'_>,
         output: &mut crate::devices::physical_dae::PhysicalDaeTaylor,
     ) -> SpiceResult<()> {
         let point = self.point(model)?;
@@ -1335,6 +1337,7 @@ impl<'a> PreparedRun<'a> {
                     controls: self.circuit.controls(index)?,
                     state,
                     time,
+                    clocks: Some(clocks),
                     output,
                     terminal_taylor,
                 };

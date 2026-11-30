@@ -1754,3 +1754,73 @@ fn prepared_trigger_controls_bind_to_each_lexical_electrical_occurrence() {
     close(plot.value("v(a)", 0).unwrap().re, 6., 1e-10);
     close(plot.value("v(b)", 0).unwrap().re, 12., 1e-10);
 }
+
+#[test]
+fn triggered_sources_localize_nonlinear_control_and_restart_in_accepted_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = prepare_deck(
+        dir.path(),
+        "Trigger transient witness\nVctl ctl 0 PWL(0 0 2m 1 4m 0 6m 1 8m 0)\nVdrive vout 0 PWL(0 2 .5m 3 1m 4) TRIGGER {V(ctl)*V(ctl)+.25}\nIload 0 iout PWL(0 0 .5m 1m 1m 2m) TRIGGER {V(ctl)*V(ctl)+.25}\nRv vout 0 1k\nRi iout 0 1k\n.end\n",
+        InputFormat::LtspiceDeck,
+    );
+    let netlist = Parser::new()
+        .parse_file(dir.path().join(&bundle.primary.filename))
+        .unwrap();
+    let config = RunConfig::from_netlist(&netlist).unwrap();
+    for step in ["1.7m", "370u", "83u"] {
+        let mut circuit = config
+            .prepared_circuit(
+                &netlist,
+                ngspice_rs::devices::subckt::PreparedDeclarations {
+                    waveforms: &bundle.waveforms,
+                    pwl_resistors: &bundle.pwl_resistors,
+                },
+            )
+            .unwrap();
+        circuit.set_observations(&["i(iload)".into()]).unwrap();
+        let plot = AnalysisInput::with_arguments(AnalysisKind::Transient, [step, "8m", "0", step])
+            .resolve()
+            .unwrap()
+            .run(&mut circuit, &config.context())
+            .unwrap();
+        for boundary in [1e-3, 1.5e-3, 2e-3, 3e-3, 5e-3, 5.5e-3, 6e-3, 7e-3] {
+            assert!(
+                (0..plot.point_count())
+                    .any(|i| (plot.value("time", i).unwrap().re - boundary).abs() < 1e-15),
+                "missing clock boundary {boundary:e} with step {step}"
+            );
+        }
+        for index in 0..plot.point_count() {
+            let time = plot.value("time", index).unwrap().re;
+            // At a falling threshold the driver publishes its right germ.
+            // Compare away from the adjacent-representable-time bracket.
+            if [3e-3, 7e-3].iter().any(|at| (time - at).abs() < 1e-15) {
+                continue;
+            }
+            let elapsed = if (1e-3..3e-3).contains(&time) {
+                time - 1e-3
+            } else if (5e-3..7e-3).contains(&time) {
+                time - 5e-3
+            } else {
+                0.
+            };
+            let current = 2. * elapsed.min(1e-3);
+            close(
+                plot.value("v(vout)", index).unwrap().re,
+                2. + current * 1e3,
+                1e-8,
+            );
+            close(
+                plot.value("v(iout)", index).unwrap().re,
+                current * 1e3,
+                1e-8,
+            );
+            close(plot.value("i(iload)", index).unwrap().re, current, 1e-11);
+            close(
+                plot.value("i(vdrive)", index).unwrap().re,
+                -(2. + current * 1e3) * 1e-3,
+                1e-11,
+            );
+        }
+    }
+}

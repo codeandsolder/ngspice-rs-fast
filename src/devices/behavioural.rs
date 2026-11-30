@@ -339,6 +339,24 @@ impl RuntimeExpression {
         Ok((result, columns))
     }
 
+    /// Evaluate the qualified one-sided Boolean control and retain the same
+    /// expression guards used by ordinary behavioural constitutive laws.
+    pub(super) fn trigger_enabled(
+        &self,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<bool> {
+        let (evaluation, _) = self.bound_taylor(context)?;
+        if let Some(trace) = &mut context.output.guards {
+            trace.extend(context.device, evaluation.guards)?;
+        }
+        context.guard_compare(
+            usize::MAX,
+            &evaluation.value,
+            model_normalize_ngspice::waveform::TriggerControl::THRESHOLD,
+            std::cmp::Ordering::Greater,
+        )
+    }
+
     fn evaluation_error(&self, error: SpiceError) -> SpiceError {
         match error {
             SpiceError::Numerical { message, .. } => SpiceError::Numerical {
