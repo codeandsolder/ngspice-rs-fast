@@ -83,10 +83,17 @@ impl<S: Constitutive, const N: usize> Constitutive for Local<S, N> {
     fn divide_constant(self, denominator: Real) -> SpiceResult<Self> {
         let value = self.value.divide_constant(denominator)?;
         // An invalid primal makes the old quotient rule indeterminate too.
-        let partials = if value.primal().is_finite() {
-            self.partials.map(|partial| partial / denominator)
-        } else {
+        let primal = value.primal();
+        let partials = if !primal.is_finite() {
             [Real::NAN; N]
+        } else if primal.is_sign_negative() {
+            // The general quotient fuses (-primal) * +0 with the
+            // incoming partial. Its positive zero changes an incoming
+            // negative zero to positive zero before division.
+            self.partials.map(|partial| (partial + 0.) / denominator)
+        } else {
+            // Adding negative zero preserves the incoming partial's sign.
+            self.partials.map(|partial| partial / denominator)
         };
         Ok(Self::new(value, partials))
     }
@@ -187,5 +194,50 @@ impl<S: Constitutive, const N: usize> Constitutive for Local<S, N> {
         let slope = self.primal().recip();
         let value = self.value.clone().ln()?;
         Ok(self.lifted(value, slope))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Constitutive, Local, Real, SpiceResult};
+
+    #[test]
+    fn constant_quotient_preserves_general_quotient_bits() -> SpiceResult<()> {
+        let values = [
+            0.,
+            -0.,
+            1.,
+            -1.,
+            Real::MAX,
+            -Real::MAX,
+            Real::MIN_POSITIVE,
+            -Real::MIN_POSITIVE,
+            Real::from_bits(1),
+            -Real::from_bits(1),
+            Real::INFINITY,
+            Real::NEG_INFINITY,
+            Real::NAN,
+        ];
+        let same = |a: Real, b: Real| a.is_nan() && b.is_nan() || a.to_bits() == b.to_bits();
+        for numerator in values {
+            for denominator in values {
+                for partial in values {
+                    let input = Local::new(numerator, [-0., 0., partial]);
+                    let general = input.clone().divide(&input.constant(denominator))?;
+                    let direct = input.divide_constant(denominator)?;
+                    assert!(
+                        same(direct.value, general.value),
+                        "{numerator:e}/{denominator:e}"
+                    );
+                    for (a, b) in direct.partials.into_iter().zip(general.partials) {
+                        assert!(
+                            same(a, b),
+                            "{numerator:e}/{denominator:e}, {partial:e}: {a:?} != {b:?}"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
