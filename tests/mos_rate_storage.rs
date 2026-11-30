@@ -131,7 +131,7 @@ fn closed_loop(level: u8, family: &str, sign: f64, step: &str, method: &str) -> 
 #[test]
 fn closed_meyer_bias_loop_accumulates_nonzero_charge() -> SpiceResult<()> {
     let expected = -COX * 0.01 / 0.6;
-    for level in [1, 3, 6, 9] {
+    for level in [1, 2, 3, 6, 9] {
         for (family, sign) in [("nmos", 1.), ("pmos", -1.)] {
             for method in ["trap", "gear"] {
                 let coarse = closed_loop(level, family, sign, "20n", method)?;
@@ -229,23 +229,40 @@ fn mos6_fractional_saturation_voltage_does_not_obscure_analytic_cutoff_germ() ->
 }
 
 #[test]
-fn mos3_and_mos9_full_physical_rates_match_unintegrated_scalar_values() -> SpiceResult<()> {
+fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceResult<()> {
     use ngspice_rs::devices::{AnalysisMode, LoadRequest};
     use ngspice_rs::maths::SparseMatrix;
     // These are independent evaluations of scalar DC residual and AC
     // capacitance, not finite differences of integrated companion stamps.
     // The historical C load Jacobian is not used as the derivative oracle.
     const SCALE: f64 = 1e-6;
-    const H: f64 = 2e-6;
+    // Reconstructing DC residuals from a*x-rhs cancels the series
+    // conductance terms. Use a larger centered step to resolve the
+    // sub-nanoampere weak-inversion partials without relaxing the bound.
+    const H: f64 = 2e-5;
     let context = ModelContext::default();
-    for level in [3, 9] {
+    let mos3_effects = [
+        "gamma=0.4 theta=0.12",
+        "nsub=1e16 xj=0.25u nfs=2e11 delta=0.5 eta=0.3 theta=0.12 kappa=0.45",
+        "nsub=1e16 xj=0.25u nfs=2e11 delta=0.5 eta=0.3 theta=0.12 kappa=0.45 vmax=1.5e5",
+        "nsub=1e16 xj=0.25u nfs=2e11 delta=0.5 eta=0.3 theta=0.12 kappa=0 vmax=1.5e5",
+    ];
+    for (level, effects) in [
+        (
+            2,
+            &[
+                "gamma=0.4 lambda=0.04",
+                "nsub=1e16 gamma=0.6 xj=0.25u nfs=2e11 delta=0.5 ucrit=2e4 uexp=0.15",
+                "nsub=1e16 gamma=0.6 xj=0.25u nfs=2e11 delta=0.5 ucrit=2e4 uexp=0.15 vmax=5e4 neff=2",
+                "gamma=0 lambda=0.04 vmax=5e4 nfs=2e11",
+                "nsub=2e16 xj=0.25u lambda=0.1 delta=0.3 ucrit=1e4 uexp=0.2 vmax=5e4",
+            ][..],
+        ),
+        (3, &mos3_effects[..]),
+        (9, &mos3_effects[..]),
+    ] {
         for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
-            for effects in [
-                "gamma=0.4 theta=0.12",
-                "nsub=1e16 xj=0.25u nfs=2e11 delta=0.5 eta=0.3 theta=0.12 kappa=0.45",
-                "nsub=1e16 xj=0.25u nfs=2e11 delta=0.5 eta=0.3 theta=0.12 kappa=0.45 vmax=1.5e5",
-                "nsub=1e16 xj=0.25u nfs=2e11 delta=0.5 eta=0.3 theta=0.12 kappa=0 vmax=1.5e5",
-            ] {
+            for effects in effects {
                 let c = Circuit::from_netlist(&deck(&format!(
                     "m1 d g s b mm w=10u l=2u m=2.3\n.model mm {family}(level={level} vto={} phi=0.6 kp=50u tox=20n rd=7 rs=3 cbd=12p cbs=8p cgso=0.4n cgdo=0.3n cgbo=0.2n {effects})",
                     polarity * 0.8

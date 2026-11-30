@@ -50,10 +50,12 @@
 //!   the model records in `sens`; invalid perturbations fail explicitly rather
 //!   than continuing with stale temperature fields as C does.
 
+mod channel;
 mod sens;
 
 use crate::devices::ModelContext;
 use crate::devices::ResolvedModel;
+use crate::devices::mos::arithmetic::Value;
 use crate::devices::mos::bulk::{BulkJunctions, BulkLaw};
 use crate::devices::mos::surface::{Surface, SurfaceCard, SurfaceLaw};
 use crate::devices::mos::{
@@ -373,403 +375,66 @@ impl MosLevel for Level2 {
         Ok(operating)
     }
 
-    /// `mos2load.c`'s `moseq2` block, line for line, in the normalized device
-    /// frame (`lvgs`, `lvds >= 0`, `lvbs`). The derivatives are C's: exact
-    /// except where C's own expressions are approximate (see
-    /// `docs/port/M4_NONLINEAR.md`).
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keeps the reference numerical routine in the original statement and rounding order"
-    )]
-    #[expect(
-        clippy::similar_names,
-        reason = "related reference equation variables retain their distinct C names"
-    )]
+    /// Common channel values and the historical C load Jacobian.
     fn drain_current(
         &self,
         op: &Operating<Params>,
-        lvgs: Real,
-        lvds: Real,
-        lvbs: Real,
+        vgx: Real,
+        vdsm: Real,
+        vbx: Real,
     ) -> DrainCurrent {
-        let p = &op.params;
-        let vt = op.vt;
-        let tphi = op.phi;
-        let gamma = op.gamma;
-        let length = p.length;
-        let xd = p.xd;
-        let xj = self.xj;
-        // `MOS2fastSurfaceStateDensity != 0 && OxideCap != 0`: the oxide
-        // capacitance is always positive here.
-        let nfs = self.nfs != 0.0;
-        let phi_min_vbs = tphi - lvbs;
-        // Compute some useful quantities.
-        let (sarg1, dsrgdb, d2sdb2) = if lvbs <= 0.0 {
-            let sarg1 = phi_min_vbs.sqrt();
-            let dsrgdb = -0.5 / sarg1;
-            (sarg1, dsrgdb, 0.5 * dsrgdb / phi_min_vbs)
-        } else {
-            let sphi = tphi.sqrt();
-            let sphi3 = tphi * sphi;
-            let sarg1 = sphi / (1.0 + 0.5 * lvbs / tphi);
-            let tmp = sarg1 / sphi3;
-            let dsrgdb = -0.5 * sarg1 * tmp;
-            (sarg1, dsrgdb, -dsrgdb * tmp)
+        let result = match channel::evaluate(
+            self,
+            op,
+            &vgx,
+            &vdsm,
+            &vbx,
+            true,
+            |_, value, boundary, direction| Ok(value.partial_cmp(&boundary) == Some(direction)),
+        ) {
+            Ok(result) => result,
+            Err(never) => match never {},
         };
-        let (mut barg, d2bdb2, dbrgdb) = if (lvbs - lvds) <= 0.0 {
-            let barg = (phi_min_vbs + lvds).sqrt();
-            let dbrgdb = -0.5 / barg;
-            (barg, 0.5 * dbrgdb / (phi_min_vbs + lvds), dbrgdb)
-        } else {
-            let sphi = tphi.sqrt();
-            let sphi3 = tphi * sphi;
-            let barg = sphi / (1.0 + 0.5 * (lvbs - lvds) / tphi);
-            let tmp = barg / sphi3;
-            let dbrgdb = -0.5 * barg * tmp;
-            (barg, -dbrgdb * tmp, dbrgdb)
-        };
-        // Threshold voltage: narrow-channel effect.
-        let factor = 0.125 * self.delta * 2.0 * std::f64::consts::PI * EPSILON_SI
-            / p.unscaled_oxide
-            * length;
-        let eta = 1.0 + factor;
-        let vbin = factor.mul_add(phi_min_vbs, op.vbi * self.common.pol);
-        let (gamasd, dgddvb, dgdvds, dgddb2);
-        if gamma > 0.0 || p.doped {
-            let xwd = xd * barg;
-            let xws = xd * sarg1;
-            // Short-channel effect with vds != 0.
-            let (mut argss, mut argsd) = (0.0, 0.0);
-            let (mut dbargs, mut dbargd) = (0.0, 0.0);
-            let (mut dgdvds_, mut dgddb2_) = (0.0, 0.0);
-            let (mut args, mut argd, mut argxs, mut argxd) = (0.0, 0.0, 0.0, 0.0);
-            if xj > 0.0 {
-                let tmp = 2.0 / xj;
-                argxs = xws.mul_add(tmp, 1.0);
-                argxd = xwd.mul_add(tmp, 1.0);
-                args = argxs.sqrt();
-                argd = argxd.sqrt();
-                // Rationalize sqrt(1+x)-1 using the unrounded increment.
-                argss = (xws / length) / (1. + args);
-                argsd = (xwd / length) / (1. + argd);
-            }
-            gamasd = gamma * (1.0 - argss - argsd);
-            let dbxwd = xd * dbrgdb;
-            let dbxws = xd * dsrgdb;
-            if xj > 0.0 {
-                let tmp = 0.5 / length;
-                dbargs = tmp * dbxws / args;
-                dbargd = tmp * dbxwd / argd;
-                let dasdb2 = -xd * (d2sdb2 + dsrgdb * dsrgdb * xd / (xj * argxs)) / (length * args);
-                let daddb2 = -xd * (d2bdb2 + dbrgdb * dbrgdb * xd / (xj * argxd)) / (length * argd);
-                dgddb2_ = -0.5 * gamma * (dasdb2 + daddb2);
-            }
-            dgddvb = -gamma * (dbargs + dbargd);
-            if xj > 0.0 {
-                let ddxwd = -dbxwd;
-                dgdvds_ = -gamma * 0.5 * ddxwd / (length * argd);
-            }
-            (dgdvds, dgddb2) = (dgdvds_, dgddb2_);
-        } else {
-            gamasd = gamma;
-            dgddvb = 0.0;
-            dgdvds = 0.0;
-            dgddb2 = 0.0;
-        }
-        let mut von = f64::mul_add(gamasd, sarg1, vbin);
-        let mut vdsat = 0.0;
-        let off = |von: Real, vdsat: Real, gds: Real| DrainCurrent {
-            cdrain: 0.0,
-            gm: 0.0,
-            gds,
-            gmbs: 0.0,
-            von,
-            vdsat,
-        };
-        let (mut xn, mut argg) = (0.0, 0.0);
-        if nfs {
-            let cfs = CHARGE * self.nfs * 1e4;
-            let cdonco = -f64::mul_add(dgddvb, sarg1, gamasd * dsrgdb) + factor;
-            xn = (cfs / p.unscaled_oxide * p.width).mul_add(length, 1.0) + cdonco;
-            let tmp = vt * xn;
-            von += tmp;
-            argg = 1.0 / tmp;
-        } else if lvgs <= vbin {
-            // Cutoff region.
-            return off(von, vdsat, 0.0);
-        }
-        let vgst = lvgs - von;
-        // Compute some more useful quantities.
-        let sarg3 = sarg1 * sarg1 * sarg1;
-        let sbiarg = p.bulk_potential.sqrt();
-        let mut gammad = gamasd;
-        let mut dgdvbs = dgddvb;
-        let (mut body, body_bias) = body_integral(tphi, lvbs, lvds, sarg1, barg);
-        let mut gdbdv = gammad * body_bias;
-        let mut dodvbs = f64::mul_add(gammad, dsrgdb, f64::mul_add(dgdvbs, sarg1, -factor));
-        let (mut dxndvb, mut dxndvd, mut dodvds) = (0.0, 0.0, 0.0);
-        if nfs {
-            dxndvb = f64::mul_add(
-                dgddb2,
-                sarg1,
-                f64::mul_add(gammad, d2sdb2, 2.0 * dgdvbs * dsrgdb),
-            );
-            dodvbs = vt.mul_add(dxndvb, dodvbs);
-            dxndvd = dgdvds * dsrgdb;
-            dodvds = vt.mul_add(dxndvd, dgdvds * sarg1);
-        }
-        // Effective mobility and its derivatives (C `line400`/`line410`).
-        let udenom = vgst;
-        let critical = self.ucrit * 100.0 * EPSILON_SI / p.cox;
-        let (ufact, ueff, dudvgs, dudvds, dudvbs) = if udenom <= critical {
-            (1.0, p.mobility * 1e-4, 0.0, 0.0, 0.0)
-        } else {
-            let ufact = (self.uexp * (critical / udenom).ln()).exp();
-            (
-                ufact,
-                p.mobility * 1e-4 * ufact,
-                -ufact * self.uexp / udenom,
-                0.0,
-                self.uexp * ufact * dodvbs / vgst,
-            )
-        };
-        // Saturation voltage and its derivatives by the Grove-Frohman
-        // equation (C `line500`).
-        let mut vgsx = lvgs;
-        gammad = gamasd / eta;
-        dgdvbs = dgddvb;
-        if nfs {
-            vgsx = c_max(lvgs, von);
-        }
-        let (mut dsdvgs, mut dsdvbs);
-        if gammad > 0.0 {
-            let gammd2 = gammad * gammad;
-            let argv = (vgsx - vbin) / eta + phi_min_vbs;
-            if argv <= 0.0 {
-                vdsat = 0.0;
-                dsdvgs = 0.0;
-                dsdvbs = 0.0;
-            } else {
-                let arg1 = (1.0 + 4.0 * argv / gammd2).sqrt();
-                let increment = (4. * argv / gammd2) / (1. + arg1);
-                vdsat = (vgsx - vbin) / eta - 2. * argv / (1. + arg1);
-                vdsat = c_max(vdsat, 0.0);
-                dsdvgs = increment / arg1 / eta;
-                dsdvbs = factor.mul_add(
-                    dsdvgs,
-                    ((-gammad).mul_add(increment, 2.0 * argv / (gammad * arg1)) / eta)
-                        .mul_add(dgdvbs, 1.0 / arg1),
-                );
-            }
-        } else {
-            vdsat = (vgsx - vbin) / eta;
-            vdsat = c_max(vdsat, 0.0);
-            dsdvgs = 1.0;
-            dsdvbs = 0.0;
-        }
-        if self.vmax > 0.0 {
-            // Saturation voltage by Baum's theory of scattering-velocity
-            // saturation: the smallest positive root of a quartic.
-            if let Some(x) = baum_root(&BaumInputs {
-                v1: (vgsx - vbin) / eta + phi_min_vbs,
-                v2: phi_min_vbs,
-                xv: self.vmax * length / ueff,
-                gammad,
-                sarg3,
-            }) {
-                vdsat = f64::mul_add(x, x, -phi_min_vbs);
-            }
-        }
-        // Effective channel length and its derivatives.
-        let mut xlamda = self.lambda;
-        let (mut bsarg, mut bodys, mut gdbdvs) = (0.0, 0.0, 0.0);
-        // `dldsat` when C reaches the end of the block (not `line610`).
-        let mut dldsat = None;
-        if lvds != 0.0 {
-            gammad = gamasd;
-            let dbsrdb = if (lvbs - vdsat) <= 0.0 {
-                bsarg = (vdsat + phi_min_vbs).sqrt();
-                -0.5 / bsarg
-            } else {
-                let sphi = tphi.sqrt();
-                let sphi3 = tphi * sphi;
-                bsarg = sphi / (1.0 + 0.5 * (lvbs - vdsat) / tphi);
-                -0.5 * bsarg * bsarg / sphi3
-            };
-            let (integral, bias) = body_integral(tphi, lvbs, vdsat, sarg1, bsarg);
-            bodys = integral;
-            gdbdvs = gammad * bias;
-            // C: `if (substrateDoping == 0.0) goto line610; if (xlamda >
-            // 0.0) goto line610;` (LAMBDA is finite and nonnegative).
-            let derived = p.doped && xlamda <= 0.0;
-            if self.vmax <= 0.0 {
-                if derived {
-                    let argv = (lvds - vdsat) / 4.0;
-                    let sargv = argv.mul_add(argv, 1.0).sqrt();
-                    let arg1 = if argv < 0. {
-                        (sargv - argv).sqrt().recip()
-                    } else {
-                        (argv + sargv).sqrt()
-                    };
-                    let xlfact = xd / (length * lvds);
-                    xlamda = xlfact * arg1;
-                    dldsat = Some(lvds * xlamda / (8.0 * sargv));
-                }
-            } else {
-                let argv = (vgsx - vbin) / eta - vdsat;
-                let xdv = xd / self.neff.sqrt();
-                let xlv = self.vmax * xdv / (2.0 * ueff);
-                let vqchan = f64::mul_add(gammad, -bsarg, argv);
-                let dqdsat = f64::mul_add(gammad, dbsrdb, -1.0);
-                let vl = self.vmax * length;
-                let dfunds = f64::mul_add(ueff, -vqchan, vl * dqdsat);
-                let dfundg = f64::mul_add(ueff, -vdsat, vl) / eta;
-                let dfundb = (-vl).mul_add(
-                    1.0 + dqdsat - factor / eta,
-                    ueff * (gdbdvs - dgdvbs * bodys / 1.5) / eta,
-                );
-                dsdvgs = -dfundg / dfunds;
-                dsdvbs = -dfundb / dfunds;
-                if derived {
-                    let argv = c_max(lvds - vdsat, 0.0);
-                    let xls = xlv.mul_add(xlv, argv).sqrt();
-                    let xlfact = xdv / (length * lvds);
-                    xlamda = if xls + xlv == 0. {
-                        0.
-                    } else {
-                        xlfact * (argv / (xls + xlv))
-                    };
-                    dldsat = Some(xdv / (2.0 * xls) / length);
-                }
-            }
-        }
-        let (mut dldvgs, mut dldvds, mut dldvbs) = dldsat.map_or((0.0, 0.0, 0.0), |dldsat| {
-            (dldsat * dsdvgs, -xlamda + dldsat, dldsat * dsdvbs)
-        });
-        // Limit channel shortening at punch-through.
-        let mut xwb = xd * sbiarg;
-        let xld = length - xwb;
-        let mut clfact = xlamda.mul_add(-lvds, 1.0);
-        dldvds = -xlamda - dldvds;
-        let mut xleff = length * clfact;
-        let deltal = xlamda * lvds * length;
-        if !p.doped {
-            xwb = 0.25e-6;
-        }
-        if xleff < xwb {
-            xleff = xwb / (1.0 + (deltal - xld) / xwb);
-            clfact = xleff / length;
-            let dfact = xleff * xleff / (xwb * xwb);
-            dldvgs *= dfact;
-            dldvds *= dfact;
-            dldvbs *= dfact;
-        }
-        // Effective beta (effective KP).
-        let beta1 = p.beta * ufact / clfact;
-        // Test for the mode of operation and branch appropriately.
-        gammad = gamasd;
-        dgdvbs = dgddvb;
-        if lvds <= 1.0e-10 {
-            let gds = if lvgs <= von {
-                if nfs {
-                    beta1 * f64::mul_add(gammad, -sarg1, von - vbin) * (argg * (lvgs - von)).exp()
-                } else {
-                    0.0
-                }
-            } else {
-                beta1 * f64::mul_add(gammad, -sarg1, lvgs - vbin)
-            };
-            return off(von, vdsat, gds);
-        }
-        // Without NFS the gate is above `vbin` here (cutoff returned above),
-        // which C sends to `line900`.
-        if nfs && lvgs <= von {
-            // Subthreshold region.
-            if vdsat <= 0.0 {
-                // C keeps the previous current, gm and gmbs when the gate is
-                // above the strong-inversion threshold `vbin + gamasd sarg1`
-                // (see the module documentation).
-                return off(von, vdsat, 0.0);
-            }
-            let vdson = c_min(vdsat, lvds);
-            if lvds > vdsat {
-                barg = bsarg;
-                body = bodys;
-                gdbdv = gdbdvs;
-            }
-            let cdson = beta1
-                * (eta * vdson)
-                    .mul_add(-0.5, von - vbin)
-                    .mul_add(vdson, -(gammad * body / 1.5));
-            let didvds = beta1 * f64::mul_add(gammad, -barg, eta.mul_add(-vdson, von - vbin));
-            let mut gdson = -cdson * dldvds / clfact - beta1 * dgdvds * body / 1.5;
-            if lvds < vdsat {
-                gdson += didvds;
-            }
-            let mut gbson = beta1.mul_add(
-                factor.mul_add(vdson, dodvbs * vdson) - dgdvbs * body / 1.5 - gdbdv,
-                -cdson * dldvbs / clfact,
-            );
-            if lvds > vdsat {
-                gbson = didvds.mul_add(dsdvbs, gbson);
-            }
-            let expg = (argg * (lvgs - von)).exp();
-            let cdrain = cdson * expg;
-            let gmw = cdrain * argg;
-            let gm = if lvds > vdsat {
-                (didvds * dsdvgs).mul_add(expg, gmw)
-            } else {
-                gmw
-            };
-            let tmp = gmw * (lvgs - von) / xn;
-            return DrainCurrent {
-                cdrain,
-                gm,
-                gds: tmp.mul_add(-dxndvd, f64::mul_add(gm, -dodvds, gdson * expg)),
-                gmbs: tmp.mul_add(-dxndvb, f64::mul_add(gm, -dodvbs, gbson * expg)),
-                von,
-                vdsat,
-            };
-        }
-        // C `line900`.
-        let (cdrain, gm, gds, gmbs) = if lvds <= vdsat {
-            // Linear region.
-            let cdrain =
-                beta1 * (lvgs - vbin - eta * lvds / 2.0).mul_add(lvds, -(gammad * body / 1.5));
-            let arg1 = cdrain * (dudvgs / ufact - dldvgs / clfact);
-            let gm = beta1.mul_add(lvds, arg1);
-            let arg1 = cdrain * (dudvds / ufact - dldvds / clfact);
-            let gds = beta1.mul_add(
-                f64::mul_add(gammad, -barg, eta.mul_add(-lvds, lvgs - vbin)) - dgdvds * body / 1.5,
-                arg1,
-            );
-            let arg1 = cdrain * (dudvbs / ufact - dldvbs / clfact);
-            let gmbs = beta1.mul_add(-factor.mul_add(-lvds, gdbdv + dgdvbs * body / 1.5), arg1);
-            (cdrain, gm, gds, gmbs)
-        } else {
-            // Saturation region.
-            let cdrain =
-                beta1 * (lvgs - vbin - eta * vdsat / 2.0).mul_add(vdsat, -(gammad * bodys / 1.5));
-            let arg1 = cdrain * (dudvgs / ufact - dldvgs / clfact);
-            let gm = (beta1 * f64::mul_add(gammad, -bsarg, eta.mul_add(-vdsat, lvgs - vbin)))
-                .mul_add(dsdvgs, beta1.mul_add(vdsat, arg1));
-            let gds = -cdrain * dldvds / clfact - beta1 * dgdvds * bodys / 1.5;
-            let arg1 = cdrain * (dudvbs / ufact - dldvbs / clfact);
-            let gmbs = (beta1 * f64::mul_add(gammad, -bsarg, eta.mul_add(-vdsat, lvgs - vbin)))
-                .mul_add(
-                    dsdvbs,
-                    beta1.mul_add(-factor.mul_add(-vdsat, gdbdvs + dgdvbs * bodys / 1.5), arg1),
-                );
-            (cdrain, gm, gds, gmbs)
-        };
+        let [gm, gds, gmbs] = result.reference;
         DrainCurrent {
-            cdrain,
+            cdrain: result.current,
             gm,
             gds,
             gmbs,
-            von,
-            vdsat,
+            von: result.von,
+            vdsat: result.vdsat,
         }
+    }
+
+    const PHYSICAL_RATES: bool = true;
+    fn has_meyer_storage(&self) -> bool {
+        true
+    }
+    fn channel_germ(
+        &self,
+        op: &Operating<Params>,
+        vgx: &crate::devices::mos::taylor::Law,
+        vdsm: &crate::devices::mos::taylor::Law,
+        vbx: &crate::devices::mos::taylor::Law,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<crate::devices::mos::taylor::ChannelGerm> {
+        let result = channel::evaluate(
+            self,
+            op,
+            vgx,
+            vdsm,
+            vbx,
+            false,
+            |slot, law, boundary, direction| {
+                context.guard_compare(40 + slot, &law.value, boundary, direction)
+            },
+        )?;
+        Ok(crate::devices::mos::taylor::ChannelGerm {
+            current: result.current,
+            von: result.von,
+            vdsat: result.vdsat.value.value(),
+            meyer_vdsat: result.vdsat,
+        })
     }
 
     /// `mos2noi.c`: the NLEV 3 `beta` is `tKP m W / (L - 2 LD)` (the load's
@@ -793,36 +458,20 @@ impl MosLevel for Level2 {
 /// Rationalize the root difference before multiplying by the polynomial.
 /// In particular, a zero drain increment must give exactly zero even when
 /// the common root and its powers are rounded.
+#[cfg(test)]
 fn body_integral(phi: Real, vbs: Real, vds: Real, source: Real, drain: Real) -> (Real, Real) {
-    let root = phi.sqrt();
-    let (delta, bias) = if vbs <= 0. {
-        let delta = vds / (source + drain);
-        (delta, -delta)
-    } else if vbs > vds {
-        let delta = source * (drain / root) * (0.5 * vds / phi);
-        let quartic = (source + drain) * (drain.mul_add(drain, source * source));
-        (delta, -(delta / root) * (quartic / phi))
-    } else {
-        let source_delta = source * (0.5 * vbs / phi);
-        let drain_delta = (vds - vbs) / (drain + root);
-        let quartic = (source + root) * source.mul_add(source, phi);
-        (
-            source_delta + drain_delta,
-            (-(source_delta / root)).mul_add(quartic / phi, -drain_delta),
-        )
-    };
-    let polynomial = drain.mul_add(drain, source.mul_add(drain, source * source));
-    (delta * polynomial, bias)
-}
-
-/// C's `MAX(a, b)`: `a > b ? a : b`.
-fn c_max(a: Real, b: Real) -> Real {
-    if a > b { a } else { b }
-}
-
-/// C's `MIN(a, b)`: `a < b ? a : b`.
-fn c_min(a: Real, b: Real) -> Real {
-    if a < b { a } else { b }
+    match channel::integral(
+        phi,
+        &vbs,
+        &vds,
+        &source,
+        &drain,
+        0,
+        &mut |_, value, boundary, direction| Ok(value.partial_cmp(&boundary) == Some(direction)),
+    ) {
+        Ok(result) => result,
+        Err(never) => match never {},
+    }
 }
 
 /// `sqrt(radicand)`, with a radicand that is negative only by rounding
@@ -843,38 +492,146 @@ fn rounded_sqrt(radicand: Real, scale: Real) -> Real {
 }
 
 /// The inputs of `mos2load.c`'s velocity-saturation quartic.
-struct BaumInputs {
-    v1: Real,
-    v2: Real,
-    xv: Real,
-    gammad: Real,
-    sarg3: Real,
+struct BaumInputs<T = Real> {
+    v1: T,
+    v2: T,
+    xv: T,
+    gammad: T,
+    sarg3: T,
+}
+
+impl<T: Value> BaumInputs<T> {
+    fn coefficients(&self) -> [T; 4] {
+        let Self {
+            v1,
+            v2,
+            xv,
+            gammad,
+            sarg3,
+        } = self;
+        [
+            gammad.divided_by(0.75),
+            v1.plus(xv).scaled(-2.),
+            gammad.scaled(-2.).times(xv),
+            gammad.scaled(4. / 3.).product_add(
+                &sarg3.scaled(-1.),
+                &v2.product_add(&v2.scaled(-1.), &v1.scaled(2.).times(&v2.plus(xv))),
+            ),
+        ]
+    }
+
+    fn root(
+        &self,
+        reference_load: bool,
+        mut guard: impl FnMut(usize, &T, Real, std::cmp::Ordering) -> Result<bool, T::Error>,
+    ) -> Result<Option<T>, T::Error> {
+        use std::cmp::Ordering::Greater;
+        let coefficients = self.coefficients();
+        let points = coefficients.each_ref().map(Value::point);
+        if !reference_load {
+            // The order of real roots cannot change without a repeated root
+            // or a crossing through zero. Trace these algebraic boundaries,
+            // not the rounding-dependent Ferrari solver branches.
+            let [a, b, c, d] = &coefficients;
+            guard(17, d, 0., Greater)?;
+            guard(18, &quartic_discriminant(a, b, c, d), 0., Greater)?;
+            if d.point() == 0. && c.point() != 0. {
+                let zero_root = T::simple_root(0., &coefficients)?;
+                if guard(19, &zero_root, 0., Greater)? {
+                    return Ok(Some(zero_root));
+                }
+            }
+        }
+        let root = baum_scalar_root(points)
+            .map(|seed| T::simple_root(seed, &coefficients))
+            .transpose()?;
+        if !reference_load {
+            // Root presence is also a discrete region, including the source
+            // model's explicit Grove–Frohman selection when no root exists.
+            let present = self.v1.constant(if root.is_some() { 1. } else { -1. });
+            guard(20, &present, 0., Greater)?;
+        }
+        Ok(root)
+    }
+}
+
+/// Quartic discriminant, up to a positive scale. The standard invariants
+/// I and J give 27*discriminant = 4*I³-J². Normalize the polynomial's
+/// argument to avoid multiplying unnecessarily large coefficients.
+fn quartic_discriminant<T: Value>(a: &T, b: &T, c: &T, d: &T) -> T {
+    let scale = a
+        .point()
+        .abs()
+        .max(b.point().abs().sqrt())
+        .max(c.point().abs().cbrt())
+        .max(d.point().abs().sqrt().sqrt())
+        .max(1.);
+    let a = a.divided_by(scale);
+    let b = b.divided_by(scale).divided_by(scale);
+    let c = c.divided_by(scale).divided_by(scale).divided_by(scale);
+    let d = d
+        .divided_by(scale)
+        .divided_by(scale)
+        .divided_by(scale)
+        .divided_by(scale);
+    let b2 = b.times(&b);
+    let a2 = a.times(&a);
+    let c2 = c.times(&c);
+    let invariant_i = b2.plus(&a.times(&c).scaled(-3.)).plus(&d.scaled(12.));
+    let invariant_j = b
+        .times(&d)
+        .scaled(72.)
+        .plus(&a.times(&b).times(&c).scaled(9.))
+        .plus(&c2.scaled(-27.))
+        .plus(&a2.times(&d).scaled(-27.))
+        .plus(&b2.times(&b).scaled(-2.));
+    invariant_i
+        .times(&invariant_i)
+        .times(&invariant_i)
+        .scaled(4.)
+        .minus(&invariant_j.times(&invariant_j))
 }
 
 /// `mos2load.c`'s Baum velocity-saturation root: Ferrari's resolvent cubic
 /// (Cardano or the trigonometric form), the four candidate roots of
 /// `x^4 + a1 x^3 + b1 x^2 + c1 x + d1`, and the smallest positive one whose
 /// residual is at most `1e-6`, or `None` (C keeps the Grove-Frohman `vdsat`).
+#[cfg(test)]
+fn baum_root(inputs: &BaumInputs) -> Option<Real> {
+    match inputs.root(true, |_, _, _, _| Ok(false)) {
+        Ok(root) => root,
+        Err(never) => match never {},
+    }
+}
+
 #[expect(
     clippy::many_single_char_names,
     reason = "conventional symbolic variables match the published device equations"
 )]
-fn baum_root(inputs: &BaumInputs) -> Option<Real> {
-    let BaumInputs {
-        v1,
-        v2,
-        xv,
-        gammad,
-        sarg3,
-    } = *inputs;
-    let a1 = gammad / 0.75;
-    let b1 = -2.0 * (v1 + xv);
-    let c1 = -2.0 * gammad * xv;
-    let d1 = f64::mul_add(
-        4.0 / 3.0 * gammad,
-        -sarg3,
-        f64::mul_add(v2, -v2, 2.0 * v1 * (v2 + xv)),
-    );
+fn baum_scalar_root([a1, b1, c1, d1]: [Real; 4]) -> Option<Real> {
+    if a1 == 0. && c1 == 0. {
+        // Biquadratic: solve directly for x². This avoids the exactly-zero
+        // Ferrari radicand and the loss of the small root by subtraction.
+        let scale = b1.abs().max(d1.abs().sqrt());
+        if scale == 0. {
+            return None;
+        }
+        let half = b1 / scale / 2.;
+        let constant = d1 / scale / scale;
+        let norm = rounded_sqrt(half.mul_add(half, -constant), half * half + constant.abs());
+        if !norm.is_finite() {
+            return None;
+        }
+        let q = -half - norm.copysign(half);
+        if q == 0. {
+            return None;
+        }
+        return [q, constant / q]
+            .into_iter()
+            .filter(|z| *z > 0.)
+            .min_by(Real::total_cmp)
+            .map(|z| z.sqrt() * scale.sqrt());
+    }
     let a = -b1;
     let b = 4.0f64.mul_add(-d1, a1 * c1);
     let c = f64::mul_add(c1, -c1, -d1 * 4.0f64.mul_add(-b1, a1 * a1));
@@ -1098,6 +855,175 @@ mod tests {
             previous = value;
             t += x / 1000.;
         }
+    }
+
+    /// Independent closed-form biquadratic saturation, including all
+    /// local partial coefficients; the selected Baum root is not the oracle.
+    #[test]
+    fn physical_baum_channel_matches_independent_biquadratic_to_order_64() -> SpiceResult<()> {
+        use crate::maths::taylor::{Jet, differential::Differential};
+        type D = Differential<3>;
+        let mut model = card(0., 5e4, false, 0.04, 0., 0., 0.);
+        model.surface.gamma = Some(0.);
+        let operating = op(&model);
+        let gate = D::variable(0, Jet::affine(64, 2., 0.13))?;
+        let drain = D::variable(1, Jet::affine(64, 3., -0.09))?;
+        let bulk = D::variable(2, Jet::affine(64, -0.5, 0.07))?;
+        let result = channel::evaluate(
+            &model,
+            &operating,
+            &gate,
+            &drain,
+            &bulk,
+            false,
+            |_, law, boundary, direction| Ok(law.value.compare(boundary) == Some(direction)),
+        )?;
+        // With GAMMA=DELTA=UEXP=0, y=VDSAT solves
+        // y²-2(u+xv)y+2*u*xv=0; the smaller root is independent of bulk.
+        let u = gate.clone().offset(-operating.vbi);
+        let xv = model.vmax * operating.params.length / (operating.params.mobility * 1e-4);
+        let norm = u.clone().multiply(&u).offset(xv * xv).sqrt()?;
+        let sat = u
+            .clone()
+            .scale(2. * xv)
+            .divide(&u.clone().offset(xv).add(&norm))?;
+        let current = u
+            .add(&sat.clone().scale(-0.5))
+            .multiply(&sat)
+            .scale(operating.params.beta)
+            .divide(&drain.scale(-model.lambda).offset(1.))?;
+        for (actual, expected) in [(&result.current, &current), (&result.vdsat, &sat)] {
+            for (actual, expected) in std::iter::once((Some(&actual.value), Some(&expected.value)))
+                .chain(
+                    actual
+                        .gradient
+                        .iter()
+                        .zip(&expected.gradient)
+                        .map(|(a, b)| (a.as_ref(), b.as_ref())),
+                )
+            {
+                for degree in 0..=64 {
+                    let a = actual.map_or(0., |jet| jet.coefficients()[degree]);
+                    let b = expected.map_or(0., |jet| jet.coefficients()[degree]);
+                    assert!(
+                        (a - b).abs() <= 1e-11 * b.abs() + 2e-15,
+                        "degree {degree}: {a:e} != {b:e}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn physical_zero_drain_germ_retains_channel_shortening_limit() -> SpiceResult<()> {
+        use crate::maths::taylor::{Jet, differential::Differential};
+        type D = Differential<3>;
+        for model in [
+            card(0., 0., false, 0.04, 0., 0., 0.),
+            card(0., 0., true, 0., 0.3e-6, 0.5, 0.15),
+            card(0., 5e4, true, 0., 0.3e-6, 0.5, 0.15),
+        ] {
+            let operating = op(&model);
+            let gate = D::variable(0, Jet::constant(8, 2.))?;
+            let drain = D::variable(1, Jet::affine(8, 0., 0.02))?;
+            let bulk = D::variable(2, Jet::constant(8, -0.3))?;
+            let result = channel::evaluate(
+                &model,
+                &operating,
+                &gate,
+                &drain,
+                &bulk,
+                false,
+                |_, law, boundary, direction| Ok(law.value.compare(boundary) == Some(direction)),
+            )?;
+            assert_eq!(result.current.point(), 0.);
+            let actual = result.current.gradient[1].as_ref().unwrap().value();
+            // Compare the removable VDS=0 limit to the independent scalar
+            // value at small, positive drain voltages outside C's deadband.
+            let h = 1e-6;
+            let scalar = |vds| model.drain_current(&operating, 2., vds, -0.3).cdrain / vds;
+            let expected = 2. * scalar(h) - scalar(2. * h);
+            assert!(
+                (actual - expected).abs() <= 1e-8 * expected.abs() + 1e-15,
+                "{model:?}: {actual:e} != {expected:e}"
+            );
+            assert!((result.current.value.coefficients()[1] - 0.02 * actual).abs() < 1e-15);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn physical_channel_partials_match_scalar_values_across_model_regions() -> SpiceResult<()> {
+        use crate::maths::taylor::{Jet, differential::Differential};
+        type D = Differential<3>;
+        let mut biquadratic = card(1e11, 5e4, false, 0.04, 0., 0., 0.);
+        biquadratic.surface.gamma = Some(0.);
+        for model in [
+            card(0., 0., false, 0.04, 0., 0., 0.),
+            card(2e11, 0., true, 0., 0.3e-6, 0.5, 0.15),
+            card(2e11, 5e4, true, 0., 0.3e-6, 0.5, 0.15),
+            card(0., 5e4, true, 0.04, 0.3e-6, 0.5, 0.15),
+            biquadratic,
+        ] {
+            let operating = op(&model);
+            let scalar = |[g, d, b]| model.drain_current(&operating, g, d, b);
+            for g in [0.15, 0.51, 0.83, 1.43, 2.7, 4.2] {
+                for d in [0.013, 0.18, 0.61, 1.9, 4.7] {
+                    for b in [-1.4, -0.23, 0.09, 0.35] {
+                        let biases = [g, d, b];
+                        let gate = D::variable(0, Jet::constant(0, g))?;
+                        let drain = D::variable(1, Jet::constant(0, d))?;
+                        let body = D::variable(2, Jet::constant(0, b))?;
+                        let point = channel::evaluate(
+                            &model,
+                            &operating,
+                            &gate,
+                            &drain,
+                            &body,
+                            false,
+                            |_, law, boundary, direction| {
+                                Ok(law.value.compare(boundary) == Some(direction))
+                            },
+                        )
+                        .unwrap_or_else(|error| panic!("{model:?}, {biases:?}: {error}"));
+                        let base = scalar(biases);
+                        assert!(
+                            (point.current.point() - base.cdrain).abs()
+                                <= 1e-12 * base.cdrain.abs() + 1e-18,
+                            "{model:?}, {biases:?}: current"
+                        );
+                        assert!(
+                            (point.vdsat.point() - base.vdsat).abs()
+                                <= 1e-12 * base.vdsat.abs() + 1e-14,
+                            "{model:?}, {biases:?}: vdsat"
+                        );
+                        for k in 0..3 {
+                            let mut lo = biases;
+                            let mut hi = biases;
+                            let h = 2e-6;
+                            lo[k] -= h;
+                            hi[k] += h;
+                            let (lo, hi) = (scalar(lo), scalar(hi));
+                            for (law, lo, hi, name) in [
+                                (&point.current, lo.cdrain, hi.cdrain, "current"),
+                                (&point.vdsat, lo.vdsat, hi.vdsat, "vdsat"),
+                                (&point.von, lo.von, hi.von, "von"),
+                            ] {
+                                let actual = law.gradient[k].as_ref().map_or(0., Jet::value);
+                                let expected = (hi - lo) / (2. * h);
+                                let floor = if name == "current" { 1e-14 } else { 1e-9 };
+                                assert!(
+                                    (actual - expected).abs() <= 2e-6 * expected.abs() + floor,
+                                    "{model:?}, {biases:?}, {name} partial {k}: {actual:e} != {expected:e}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The largest finite-difference mismatch of (gm, gds, gmbs), relative
