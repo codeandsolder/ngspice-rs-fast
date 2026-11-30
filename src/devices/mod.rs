@@ -83,6 +83,7 @@ pub mod mutual;
 pub mod noise;
 pub mod nonlinear;
 pub mod nport;
+pub mod osdi;
 pub mod passive;
 pub mod passive_bias;
 pub mod passive_network;
