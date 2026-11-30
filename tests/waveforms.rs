@@ -19,7 +19,7 @@ fn system(body: &str) -> LinearSystem {
         .unwrap()
 }
 fn timing(step: f64, stop: f64) -> TransientTiming {
-    TransientTiming::new(step, stop).unwrap()
+    TransientTiming::new(step, stop, step).unwrap()
 }
 fn rhs(s: &LinearSystem, t: f64, limit: Limit) -> Vec<f64> {
     s.transient_rhs(t, limit).unwrap().as_slice().to_vec()
@@ -64,7 +64,11 @@ fn c_defaults_come_from_the_analysis_not_the_parser() {
     s.bind_transient_timing(&timing(1e-3, 1e-2)).unwrap();
     assert_eq!(rhs(&s, 0.5e-3, Limit::Right)[1], 0.5);
     assert_eq!(rhs(&s, 5e-3, Limit::Right)[1], 1.);
-    let corners: Vec<_> = s.breakpoints_in(0., 1e-2).unwrap().collect();
+    let corners: Vec<_> = s
+        .breakpoints_in(0., 1e-2)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     assert_eq!(corners, [0., 1e-3, 1e-2]);
     // Exactly five fields: PW=0 (a triangle), not the stop time.
     let mut s = system("v1 in 0 pulse(0 1 0 1m 1m)\nr1 in 0 1k");
@@ -90,16 +94,29 @@ fn breakpoints_merge_across_sources_lazily_and_deduplicate() {
         "v1 in 0 pulse(0 1 1 1 1 1 10)\nv2 a 0 pwl(0 0 1 1 2 1 3 0)\ni1 a in pulse(0 1 3 1 1 1 10)\nr1 in a 1\nr2 a 0 1",
     );
     s.bind_transient_timing(&timing(1e-3, 100.)).unwrap();
-    let all: Vec<_> = s.breakpoints_in(0., 14.).unwrap().collect();
+    let all: Vec<_> = s
+        .breakpoints_in(0., 14.)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     assert_eq!(all, [0., 1., 2., 3., 4., 5., 6., 11., 12., 13., 14.]);
     assert!(all.windows(2).all(|w| w[0] < w[1]));
     // A window starting mid-run, and an unbounded-looking run consumed lazily.
-    let tail: Vec<_> = s.breakpoints_in(5., 11.).unwrap().collect();
+    let tail: Vec<_> = s
+        .breakpoints_in(5., 11.)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     assert_eq!(tail, [5., 6., 11.]);
     let mut fast = system("v1 in 0 pulse(0 1 0 1p 1p 1p 4p)\nr1 in 0 1k");
     fast.bind_transient_timing(&timing(1e-12, 1.)).unwrap();
     assert_eq!(
-        fast.breakpoints_in(0., 1.).unwrap().take(1000).count(),
+        fast.breakpoints_in(0., 1.)
+            .unwrap()
+            .take(1000)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .len(),
         1000
     );
     assert!(fast.breakpoints_in(2., 1.).is_err());
@@ -126,7 +143,7 @@ fn invalid_decks_and_timing_are_explicit_errors() {
     }
     let s = system("v1 in 0 pulse(0 1 0 1m 1m 1m 5m)\nr1 in 0 1k");
     for bad in [(0., 1.), (1., 0.), (f64::NAN, 1.), (1., f64::INFINITY)] {
-        assert!(TransientTiming::new(bad.0, bad.1).is_err());
+        assert!(TransientTiming::new(bad.0, bad.1, bad.0).is_err());
     }
     assert!(s.transient_rhs(f64::NAN, Limit::Right).is_err());
     assert!(matches!(
@@ -172,7 +189,11 @@ fn source_functions_bind_with_c_defaults_and_signs() {
     assert!((rhs[0] + sffm).abs() < 1e-15);
     assert!((rhs[1] - sffm + am).abs() < 1e-15);
     // Corners the port lands on: EXP TD1/TD2; SIN/SFFM/AM delays are zero.
-    let corners: Vec<_> = s.breakpoints_in(0., 1.).unwrap().collect();
+    let corners: Vec<_> = s
+        .breakpoints_in(0., 1.)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     assert_eq!(corners, [0., 1e-3, 2e-3]);
 }
 
@@ -210,7 +231,10 @@ fn pulse_count_and_pwl_repeat_from_decks() {
         }
     };
     close(
-        s.breakpoints_in(0., 8e-3).unwrap().collect(),
+        s.breakpoints_in(0., 8e-3)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap(),
         &[
             0.5e-3, 1e-3, 1.5e-3, 2e-3, 2.5e-3, 3.5e-3, 4e-3, 4.5e-3, 5e-3, 5.5e-3, 6.5e-3, 7.5e-3,
         ],
@@ -218,11 +242,17 @@ fn pulse_count_and_pwl_repeat_from_decks() {
     // Past the third pulse only its final boundary (31 ms) and C's last
     // request (the end of the next rise, 32 ms) remain.
     close(
-        s.breakpoints_in(29.6e-3, 33e-3).unwrap().collect(),
+        s.breakpoints_in(29.6e-3, 33e-3)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap(),
         &[30.5e-3, 31e-3, 31.5e-3, 32e-3, 32.5e-3],
     );
     close(
-        s.breakpoints_in(33e-3, 40e-3).unwrap().collect(),
+        s.breakpoints_in(33e-3, 40e-3)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap(),
         &[
             33.5e-3, 34.5e-3, 35.5e-3, 36.5e-3, 37.5e-3, 38.5e-3, 39.5e-3,
         ],

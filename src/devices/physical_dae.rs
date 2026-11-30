@@ -138,6 +138,7 @@ pub struct PhysicalDae<'run, 'circuit> {
     run: &'run PreparedRun<'circuit>,
     model: ModelContext,
     timing: TransientTiming,
+    accepted_clocks: Option<&'run [Real]>,
     linear: crate::devices::linear::LinearSystem,
     regularization: Real,
     history: StateHistory,
@@ -207,6 +208,7 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             run,
             model,
             timing,
+            accepted_clocks: None,
             linear,
             regularization,
             history: circuit.independent_state_history()?,
@@ -223,6 +225,13 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
                 capacitance: SparseMatrix::new(n, n),
             },
         })
+    }
+
+    /// Borrow a read-only history revision for clocked constitutive laws.
+    /// No derivative-array trial may publish a clock transition.
+    pub(crate) const fn with_clock_history(mut self, values: &'run [Real]) -> Self {
+        self.accepted_clocks = Some(values);
+        self
     }
 
     /// Number of electrical and independent physical-only unknowns.
@@ -334,6 +343,12 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             &self.model,
             state,
             &time,
+            ClockTaylor {
+                timing: self.timing,
+                accepted: self.accepted_clocks,
+                scale,
+                limit,
+            },
             &mut output,
             &self.auxiliary_rows,
         )?;
@@ -394,6 +409,18 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         time: Real,
         limit: Limit,
     ) -> SpiceResult<&PhysicalDaePoint> {
+        if self
+            .run
+            .circuit()
+            .devices()
+            .iter()
+            .any(|d| d.clocked_forcing().is_some())
+        {
+            return Err(SpiceError::Unsupported {
+                feature: "scalar memoryless DAE for runtime-triggered sources".to_owned(),
+                location: None,
+            });
+        }
         if !self.rate_bindings.is_empty() || !self.auxiliary_slots.is_empty() {
             return Err(SpiceError::Unsupported {
                 feature: "memoryless physical DAE for non-exact storage rate laws".to_owned(),
@@ -640,6 +667,15 @@ fn absolute_gradients<const N: usize>(
         .collect()
 }
 
+/// Accepted clock history and analysis timing for one physical evaluation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ClockTaylor<'a> {
+    pub(crate) timing: TransientTiming,
+    pub(crate) accepted: Option<&'a [Real]>,
+    pub(crate) scale: Real,
+    pub(crate) limit: Limit,
+}
+
 /// Device-local bindings and accumulation target for exact physical jets.
 /// Construction is restricted to the prepared physical DAE evaluator.
 pub struct TaylorContext<'a> {
@@ -652,6 +688,7 @@ pub struct TaylorContext<'a> {
     pub(crate) controls: &'a [usize],
     pub(crate) state: &'a [Vector],
     pub(crate) time: &'a crate::maths::taylor::Jet,
+    pub(crate) clocks: Option<ClockTaylor<'a>>,
     pub(crate) output: &'a mut PhysicalDaeTaylor,
     pub(crate) terminal_taylor: Option<TerminalTaylor<'a>>,
 }
@@ -680,6 +717,7 @@ pub(super) fn with_untraced_local_taylor_context<T>(
         controls: &[],
         state: &[],
         time,
+        clocks: None,
         output: &mut output,
         terminal_taylor: None,
     })

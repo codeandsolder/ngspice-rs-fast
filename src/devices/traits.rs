@@ -167,6 +167,8 @@ pub enum ConvergenceKind {
 pub enum BranchQuantity {
     /// Oriented terminal current.
     Current,
+    /// Oriented current of a non-reference transformer winding.
+    WindingCurrent(usize),
     /// Differential capacitor voltage rate.
     VoltageRate,
     /// Differential inductor current rate.
@@ -185,12 +187,32 @@ pub enum BranchQuantity {
     BiasCurrent,
 }
 
+/// Split a canonical secondary-winding current identity. The reference
+/// winding uses the ordinary instance name; zero and leading-zero aliases
+/// are not alternate identities.
+pub(crate) fn winding_reference(name: &str) -> Option<(&str, usize)> {
+    let (base, suffix) = name.rsplit_once(':')?;
+    if !suffix.get(..7)?.eq_ignore_ascii_case("winding") {
+        return None;
+    }
+    let index = suffix.get(7..)?;
+    if base.is_empty()
+        || index.starts_with('0')
+        || index.is_empty()
+        || !index.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((base, index.parse().ok()?))
+}
+
 impl BranchQuantity {
     /// Plot vector identity and unit for this coordinate.
     #[must_use = "the returned identity and unit define the requested branch observation"]
     pub fn observation(self, name: &str) -> (String, &'static str) {
         match self {
             Self::Current => (format!("i({name})"), "current"),
+            Self::WindingCurrent(index) => (format!("i({name}:winding{index})"), "current"),
             Self::VoltageRate => (format!("dvdt({name})"), "voltage/s"),
             Self::CurrentRate => (format!("didt({name})"), "current/s"),
             Self::Charge => (format!("q({name})"), "charge"),
@@ -1183,6 +1205,25 @@ pub trait Device: fmt::Debug + std::any::Any {
         None
     }
 
+    /// Excite the physical port of a reported current with a unit series
+    /// voltage for output-impedance analysis. Ordinary branch equations
+    /// are voltage constraints; multiport devices may distribute excitation.
+    ///
+    /// # Errors
+    /// Invalid branch binding or right-hand-side coordinate.
+    fn stamp_series_voltage_probe(
+        &self,
+        rows: Range<usize>,
+        branch: usize,
+        rhs: &mut Vector,
+    ) -> SpiceResult<()> {
+        let row = rows
+            .into_iter()
+            .nth(branch)
+            .ok_or_else(|| SpiceError::circuit("missing series-voltage probe branch"))?;
+        rhs.add_to(row, 1.)
+    }
+
     /// Physical branch for a resolved expression's current probe.
     /// Unlike voltage-source-only controls, this can read a storage current.
     fn expression_current_branch(&self) -> Option<usize> {
@@ -1417,6 +1458,7 @@ pub trait Device: fmt::Debug + std::any::Any {
     fn initial_voltage_relations(&self, inductors_short: bool) -> Vec<InitialVoltageRelation> {
         let law = match self.designator() {
             'e' | 'h' => InitialVoltageLaw::Controlled,
+            'v' if self.clocked_forcing().is_some() => InitialVoltageLaw::Controlled,
             'v' if self.branch_currents() == 1 => InitialVoltageLaw::Source(0),
             'l' if inductors_short => InitialVoltageLaw::Fixed(0.),
             _ => return Vec::new(),
@@ -1756,6 +1798,15 @@ pub trait Device: fmt::Debug + std::any::Any {
         None
     }
 
+    /// A time-dependent source with an occurrence-bound runtime clock. Its
+    /// accepted device-local history determines future waveform boundaries.
+    fn clocked_forcing(&self) -> Option<&crate::devices::prepared_waveform::PreparedForcing> {
+        let (_, crate::devices::Waveform::Prepared(forcing)) = self.independent_waveform()? else {
+            return None;
+        };
+        forcing.trigger_control().map(|_| forcing)
+    }
+
     /// When this device is an independent V/I source: its kind and whether an
     /// `ac` value was given, as the `.noise` input reference needs them.
     /// `None` (the default) for every other device.
@@ -1872,6 +1923,16 @@ pub trait Device: fmt::Debug + std::any::Any {
         false
     }
 
+    /// Context dependencies of immutable preparation, instance setters and
+    /// coupled-inductance queries. Load hooks are not restricted by this
+    /// declaration. Implementations must include all fields read by these
+    /// operations (apart from general `ModelContext` validation), including
+    /// `OVERRIDE_SLOTS` if they inspect the enclosing context's override slots.
+    /// The device's own ordered setter group is always compared separately.
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::ALL
+    }
+
     /// Whether this native device needs context preparation independently of batching.
     /// Prepared artifact lanes use the separate run-instance contract.
     fn needs_context_preparation(&self) -> bool {
@@ -1888,15 +1949,41 @@ pub trait Device: fmt::Debug + std::any::Any {
         Ok(None)
     }
 
-    /// Construct a run-local prepared recipe. A previous candidate may lend
-    /// immutable singleton data; grouped physical lanes are bound by its plan.
-    /// # Errors
-    /// Invalid context or unsupported prepared device.
-    fn prepared_run_instance(
+    /// Whether the previous run-local view is exactly the recipe this device
+    /// would construct under the proposed context. A true result permits the
+    /// old view and its scratch allocation to be retained in the same tile.
+    /// Custom devices must opt in explicitly.
+    fn matches_prepared_run_instance(
         &self,
         _context: &crate::devices::ModelContext,
+        _previous: &dyn Device,
+    ) -> bool {
+        false
+    }
+
+    /// Construct a fresh, unpublished recipe with independent evaluation scratch.
+    /// No physical preparation is performed here. The circuit can instead use
+    /// an already staged replacement, avoiding a second recipe allocation.
+    /// # Errors
+    /// Invalid recipe or unsupported prepared device.
+    fn clone_prepared_recipe(&self) -> SpiceResult<Box<dyn Device>> {
+        Err(SpiceError::circuit(
+            "device has no prepared recipe implementation",
+        ))
+    }
+
+    /// Bind an unpublished recipe to the proposed context in place. The
+    /// finalized baseline may lend an unused seed and the previous candidate
+    /// may lend immutable singleton data. Grouped physical lanes are bound
+    /// by the plan only after all proposed recipes have been staged.
+    /// # Errors
+    /// Invalid context or unsupported prepared device.
+    fn bind_prepared_recipe(
+        &mut self,
+        _context: &crate::devices::ModelContext,
+        _baseline: &dyn Device,
         _previous: Option<&dyn Device>,
-    ) -> SpiceResult<Box<dyn Device>> {
+    ) -> SpiceResult<()> {
         Err(SpiceError::circuit(
             "device has no prepared run implementation",
         ))

@@ -102,7 +102,7 @@ fn mesa_regular_zero_drain_germs_and_nonanalytic_exponents() -> SpiceResult<()> 
             let run = c.prepare_run();
             let dae = run.prepare_physical_dae(
                 &ModelContext::default(),
-                TransientTiming::new(SCALE, 5e-6)?,
+                TransientTiming::new(SCALE, 5e-6, SCALE)?,
             )?;
             let mut state = vec![Vector::zeros(c.unknown_count()); 65];
             state[0].set(row("g"), -0.6)?;
@@ -200,7 +200,7 @@ fn mesa_deep_cutoff_avoids_exponential_overflow_in_physical_germs() -> SpiceResu
         ))?)?;
         let context = ModelContext::default();
         let run = circuit.prepare_run();
-        let dae = run.prepare_physical_dae(&context, TransientTiming::new(SCALE, 5e-6)?)?;
+        let dae = run.prepare_physical_dae(&context, TransientTiming::new(SCALE, 5e-6, SCALE)?)?;
         let row = |name| {
             circuit
                 .unknowns()
