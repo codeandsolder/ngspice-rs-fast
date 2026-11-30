@@ -4,9 +4,150 @@
 //! physical time scale to the k-th power. Products and elementary functions
 //! use coefficient recurrences, not differences of nearly equal samples.
 
+mod arithmetic;
 pub mod differential;
+mod local;
 
 use crate::primitives::{Real, SpiceError, SpiceResult};
+use differential::Differential;
+use std::cell::RefCell;
+use std::panic::Location;
+
+/// Shared physical constitutive arithmetic for scalar and differential jets.
+/// The first partial and every time coefficient follow the same value law.
+pub(crate) trait Constitutive: Clone {
+    type BranchScope;
+    /// Enter a structural invocation, independent of which branches execute.
+    #[track_caller]
+    fn branch_scope(&self, ordinal: usize) -> Self::BranchScope;
+    fn constant(&self, value: Real) -> Self;
+    fn primal(&self) -> Real;
+    #[track_caller]
+    fn compare(&self, boundary: Real) -> Option<std::cmp::Ordering>;
+    fn add(self, rhs: &Self) -> Self;
+    fn midpoint(self, rhs: &Self) -> Self;
+    fn multiply(self, rhs: &Self) -> Self;
+    fn divide(self, rhs: &Self) -> SpiceResult<Self>;
+    /// Division by a model/geometry constant, not an independent bias.
+    fn divide_constant(self, denominator: Real) -> SpiceResult<Self> {
+        let denominator = self.constant(denominator);
+        self.divide(&denominator)
+    }
+    /// Constant numerator divided by the active constitutive coordinate.
+    fn scaled_reciprocal(&self, numerator: Real) -> SpiceResult<Self> {
+        self.constant(numerator).divide(self)
+    }
+
+    fn scale(self, factor: Real) -> Self;
+    fn offset(self, value: Real) -> Self;
+    fn mul_add(self, rhs: &Self, add: &Self) -> Self;
+    fn sqrt(self) -> SpiceResult<Self>;
+    fn exp(self) -> Self;
+    fn exp_with_primal(self, value: Real) -> Self;
+    fn compose_derivative(self, value: Real, slope: &Self) -> Self;
+    /// Lift an analytic multivariate law from its primal and local partial
+    /// series, without subtracting nearly equal intermediate derivatives.
+    fn with_partials<const N: usize>(self, inputs: [&Self; N], partials: [&Self; N]) -> Self;
+    fn exp_m1(self) -> Self;
+    fn ln_1p(self) -> SpiceResult<Self>;
+    fn ln(self) -> SpiceResult<Self>;
+}
+
+/// A static invocation site and structural operand ordinal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct BranchInvocation {
+    location: &'static Location<'static>,
+    ordinal: usize,
+}
+
+/// Exact comparison identity, including its enclosing helper invocations.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct BranchSite {
+    location: &'static Location<'static>,
+    invocations: Box<[BranchInvocation]>,
+}
+
+/// An actual bias-dependent branch comparison in a constitutive evaluation.
+pub(crate) struct BranchComparison {
+    pub(crate) site: BranchSite,
+    pub(crate) argument: Jet,
+    pub(crate) boundary: Real,
+}
+
+#[derive(Default)]
+pub(crate) struct BranchCapture {
+    comparisons: Vec<BranchComparison>,
+    invocations: Vec<BranchInvocation>,
+}
+
+impl BranchCapture {
+    pub(crate) fn finish(self) -> SpiceResult<Vec<BranchComparison>> {
+        let mut sites = std::collections::HashSet::with_capacity(self.comparisons.len());
+        for comparison in &self.comparisons {
+            if !sites.insert(&comparison.site) {
+                return Err(SpiceError::circuit(format!(
+                    "duplicate constitutive branch identity: {:?}",
+                    comparison.site
+                )));
+            }
+        }
+        Ok(self.comparisons)
+    }
+}
+
+/// Restores the caller's scope on every return path, including errors.
+pub(crate) struct BranchScope<'a> {
+    trace: Option<&'a RefCell<BranchCapture>>,
+    depth: usize,
+}
+
+impl Drop for BranchScope<'_> {
+    fn drop(&mut self) {
+        if let Some(trace) = self.trace {
+            trace.borrow_mut().invocations.truncate(self.depth);
+        }
+    }
+}
+
+/// Bind a helper call to its lexical call site. The seed is borrowed
+/// only while entering the scope and can subsequently be moved.
+macro_rules! branch_call {
+    ($seed:expr, $call:expr) => {{
+        let _scope = $seed.branch_scope(0);
+        $call
+    }};
+}
+pub(crate) use branch_call;
+
+/// Differential arithmetic with a disposable branch observer. The scalar
+/// arithmetic and ordinary jet arithmetic retain their existing layouts.
+/// Numerical rationalization uses `primal()`, which does not record an event.
+#[derive(Clone)]
+pub(crate) struct ObservedDifferential<'a, const N: usize> {
+    pub(crate) inner: Differential<N>,
+    trace: Option<&'a RefCell<BranchCapture>>,
+}
+
+/// Accumulate ordinary reference-local derivative product rules in their
+/// original arithmetic order. Generic x86-64 must not invoke a software
+/// FMA for every product term. The physical constitutive values and jets,
+/// and cancellation-sensitive quotient derivatives, retain explicit fusion.
+#[inline]
+pub(crate) fn reference_product(a: Real, b: Real, sum: Real) -> Real {
+    if cfg!(any(target_feature = "fma", target_arch = "aarch64")) {
+        a.mul_add(b, sum)
+    } else {
+        let product = a * b;
+        product + sum
+    }
+}
+
+/// Stack-only first partials in an independently chosen local basis.
+#[derive(Clone)]
+pub(crate) struct Local<S, const N: usize> {
+    pub(crate) value: S,
+    pub(crate) partials: [Real; N],
+}
 
 /// The resource ceiling for a single local Taylor expansion.
 pub const MAX_ORDER: usize = 64;
