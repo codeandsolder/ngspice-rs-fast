@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     devices::{
-        Circuit, Device, DeviceState, IterationPhase, ModelContext,
+        Circuit, ConvergenceKind, Device, DeviceState, IterationPhase, ModelContext,
         elaboration::ElaborationSize,
         linear::LinearContext,
         noise::{DeviceNoise, NoiseContext, NoiseFamily, NoiseKind, NoiseSource},
@@ -31,8 +31,9 @@ use crate::{
     primitives::{NodeId, Real, SpiceError, SpiceResult},
 };
 
-/// Explicitly prepared OSDI device. No model selection or compilation occurs
-/// during elaboration or evaluation. The circuit owns solver history; the
+/// Explicitly prepared OSDI device.
+///
+/// No model selection or compilation occurs during elaboration or evaluation. The circuit owns solver history; the
 /// native session owns only opaque setup data and disposable callback scratch.
 #[derive(Debug)]
 pub struct NativeDevice {
@@ -44,6 +45,7 @@ pub struct NativeDevice {
     topology: BoundTopology,
     external: Vec<NodeId>,
     constitutive: Vec<NodeId>,
+    flow_nodes: Vec<NodeId>,
     circuit_temperature: Real,
     simulation: SimulationParameters,
 }
@@ -85,10 +87,8 @@ impl NativeDevice {
         }
         let binding = Arc::clone(&instance.binding);
         let schema = descriptor(&binding)?;
-        let hidden = binding
-            .topology(instance.collapsed())?
-            .internal_nodes()
-            .len();
+        let local_topology = binding.topology(instance.collapsed())?;
+        let hidden = local_topology.internal_nodes().len();
         let states = StateLayout::new(schema)?.total();
         let simulation = instance.simulation;
         circuit.add_prepared_devices(ElaborationSize::new(1, hidden, states), |nodes| {
@@ -96,17 +96,19 @@ impl NativeDevice {
                 .try_borrow_mut()
                 .map_err(|_| borrow_error())?
                 .bind_instance(&mut instance, nodes, name, terminals)?;
-            let constitutive = schema
-                .nodes
-                .iter()
-                .zip(topology.rows())
-                .filter_map(|(node, &row)| {
-                    (row != NodeId::GROUND
-                        && !terminals.contains(&row)
-                        && (node.units != "V" || node.residual_units != "A"))
-                        .then_some(row)
-                })
-                .collect();
+            let mut constitutive = Vec::new();
+            let mut flow_nodes = Vec::new();
+            for &ordinal in local_topology.internal_nodes() {
+                let node = &schema.nodes[ordinal];
+                let row = topology.rows()[ordinal];
+                let flow = node.kind == model_prepare_osdi::schema::NodeKind::Flow;
+                if flow {
+                    flow_nodes.push(row);
+                }
+                if flow || node.units != "V" || node.residual_units != "A" {
+                    constitutive.push(row);
+                }
+            }
             let workspace = Workspace::new(instance, &topology)?;
             Ok(vec![Box::new(Self {
                 name: name.to_owned(),
@@ -117,17 +119,18 @@ impl NativeDevice {
                 topology,
                 external: terminals.to_vec(),
                 constitutive,
+                flow_nodes,
                 circuit_temperature,
                 simulation,
             })])
         })
     }
 
-    pub(super) fn runtime(&self) -> &Rc<RefCell<NativeRuntime>> {
+    pub(super) const fn runtime(&self) -> &Rc<RefCell<NativeRuntime>> {
         &self.runtime
     }
 
-    pub(super) fn workspace(&self) -> &Rc<RefCell<Workspace>> {
+    pub(super) const fn workspace(&self) -> &Rc<RefCell<Workspace>> {
         &self.workspace
     }
 
@@ -191,6 +194,11 @@ impl NativeDevice {
         voltage: impl Fn(NodeId) -> Real,
     ) -> SpiceResult<()> {
         let analysis = match mode {
+            AnalysisMode::OperatingPoint
+                if context.bias_analysis == Some(crate::primitives::AnalysisKind::Transient) =>
+            {
+                NativeAnalysis::TransientOperatingPoint
+            }
             AnalysisMode::OperatingPoint | AnalysisMode::DcSweep => NativeAnalysis::Dc,
             AnalysisMode::Instantaneous { time } => NativeAnalysis::Transient {
                 time,
@@ -375,6 +383,19 @@ impl Device for NativeDevice {
     }
     fn constitutive_nodes(&self) -> &[NodeId] {
         &self.constitutive
+    }
+    fn constitutive_convergence(&self, node: NodeId) -> ConvergenceKind {
+        if self.flow_nodes.contains(&node) {
+            ConvergenceKind::Current
+        } else {
+            ConvergenceKind::Voltage
+        }
+    }
+    fn c_device_type(&self) -> crate::devices::setup::CDeviceType {
+        crate::devices::setup::CDeviceType::Osdi
+    }
+    fn requires_analysis_context(&self) -> bool {
+        true
     }
     fn is_nonlinear(&self) -> bool {
         true

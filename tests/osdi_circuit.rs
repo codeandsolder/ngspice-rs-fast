@@ -322,20 +322,26 @@ fn reference_model(
 }
 
 fn reference_rows(directory: &Path, case: &ReferenceCase, analysis: &str) -> Result<Vec<Vec<f64>>> {
-    fs::read_to_string(
+    let path = if analysis == "temp" {
+        directory
+            .join("fresh-reference")
+            .join(case.artifact)
+            .join("temp.dat")
+    } else {
         directory
             .join("numeric-reference")
             .join(case.artifact)
             .join("api")
-            .join(format!("{analysis}.dat")),
-    )?
-    .lines()
-    .map(|line| {
-        line.split_whitespace()
-            .map(|value| Ok(value.parse()?))
-            .collect()
-    })
-    .collect()
+            .join(format!("{analysis}.dat"))
+    };
+    fs::read_to_string(path)?
+        .lines()
+        .map(|line| {
+            line.split_whitespace()
+                .map(|value| Ok(value.parse()?))
+                .collect()
+        })
+        .collect()
 }
 
 fn run_reference(

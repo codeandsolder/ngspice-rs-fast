@@ -2348,8 +2348,7 @@ impl Circuit {
                     .unknowns
                     .node_row(*node)
                     .ok_or_else(|| SpiceError::circuit("unbound constitutive node"))?;
-                self.bindings.convergence_kinds[row] =
-                    crate::devices::ConvergenceKind::Constitutive;
+                self.bindings.convergence_kinds[row] = device.constitutive_convergence(*node);
             }
             for (local, row) in rows.clone().enumerate() {
                 self.bindings.convergence_kinds[row] = device.branch_convergence(local);
@@ -3544,9 +3543,15 @@ impl Circuit {
                         "prepared device refers to an unknown node",
                     ));
                 }
+                let model = super::osdi::batch::native(device.as_ref())
+                    .and_then(Device::model_name)
+                    .map(str::to_ascii_lowercase);
                 staged.push(ElaboratedDevice {
                     device,
-                    origin: DeviceOrigin::default(),
+                    origin: DeviceOrigin {
+                        model,
+                        ..DeviceOrigin::default()
+                    },
                 });
             }
             let actual = ElaborationSize::new(

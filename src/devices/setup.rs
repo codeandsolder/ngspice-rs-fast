@@ -101,6 +101,8 @@ pub enum CDeviceType {
     Vdmos,
     /// XSPICE code models, registered after the built-in table.
     CodeModel,
+    /// Explicitly registered OSDI native compact models.
+    Osdi,
 }
 
 impl CDeviceType {

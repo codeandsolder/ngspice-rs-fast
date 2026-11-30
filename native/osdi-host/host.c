@@ -331,7 +331,7 @@ static void evaluate(Instance *inst) {
     d->resistive(inst->data,m->data,inst->residual);
     d->jac_resistive(inst->data,m->data);
     if (d->jac_reactive) d->jac_reactive(inst->data,m->data,1);
-    if ((flags&ANALYSIS_TRAN) && d->rhs_tran)
+    if ((flags&ANALYSIS_TRAN) && alpha>0 && d->rhs_tran)
         d->rhs_tran(inst->data,m->data,inst->rhs,inst->solution,alpha);
     else d->rhs_dc(inst->data,m->data,inst->rhs,inst->solution);
     const unsigned char *base=inst->data;

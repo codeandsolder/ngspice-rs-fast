@@ -207,6 +207,8 @@ impl SimulationParameters {
 pub enum NativeAnalysis {
     /// Static operating point or DC sweep.
     Dc,
+    /// Bias of a transient analysis: transient physical laws, without a companion.
+    TransientOperatingPoint,
     /// Time-domain load, with the caller's integration coefficient. Zero
     /// coefficient requests an unintegrated transient physical point.
     Transient {
@@ -256,6 +258,10 @@ impl EvaluationContext {
         let values = match self.analysis {
             NativeAnalysis::Dc => {
                 flags |= 2048 | 32768;
+                [0.; 3]
+            }
+            NativeAnalysis::TransientOperatingPoint => {
+                flags |= 8192;
                 [0.; 3]
             }
             NativeAnalysis::Transient {
@@ -485,6 +491,7 @@ impl Workspace {
 }
 
 /// Persistent native session for one admitted module and independent run.
+///
 /// A transport or callback failure invalidates the session; it is never
 /// silently retried against a different host or a replacement artifact.
 #[derive(Debug)]
@@ -505,7 +512,7 @@ impl NativeRuntime {
     /// # Errors
     /// Launch, transport, or native ABI/loader failure.
     pub fn start(module: Arc<AdmittedModule>, command: &mut Command) -> SpiceResult<Self> {
-        let wire = Wire::spawn(command).map_err(transport_error)?;
+        let wire = Wire::spawn(command).map_err(|error| transport_error(&error))?;
         let mut runtime = Self {
             module,
             session: Arc::new(()),
@@ -545,7 +552,7 @@ impl NativeRuntime {
             Ok(result) => Ok(result),
             Err(error) => {
                 self.wire = None;
-                Err(transport_error(error))
+                Err(transport_error(&error))
             }
         }
     }
@@ -771,6 +778,6 @@ impl NativeRuntime {
     }
 }
 
-fn transport_error(error: io::Error) -> SpiceError {
+fn transport_error(error: &io::Error) -> SpiceError {
     SpiceError::circuit(format!("OSDI native host: {error}"))
 }
