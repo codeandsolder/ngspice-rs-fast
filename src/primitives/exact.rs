@@ -51,10 +51,42 @@ impl ExactTerm {
     }
 }
 
-/// Exact sum of up to four products, before normalization and rounding.
+/// Exact integer alignment for finite products whose actual significands
+/// fit in a signed word. Removing zero low bits permits a much wider
+/// exponent span for products with integer or power-of-two factors.
+fn aligned_sum<const N: usize>(mut terms: [ExactTerm; N]) -> Option<(i128, i32)> {
+    let mut min = i32::MAX;
+    for term in &mut terms {
+        if term.significand != 0 {
+            let zeros = term.significand.trailing_zeros();
+            term.significand >>= zeros;
+            term.exponent += i32::try_from(zeros).ok()?;
+            min = min.min(term.exponent);
+        }
+    }
+    if min == i32::MAX {
+        return Some((0, 0));
+    }
+    let mut sum = 0_i128;
+    for term in terms {
+        if term.significand == 0 {
+            continue;
+        }
+        let shift = u32::try_from(term.exponent - min).ok()?;
+        // Reserve the sign bit before shifting; checked_add also bounds
+        // intermediate partial sums, not just the final cancellation.
+        if shift >= term.significand.unsigned_abs().leading_zeros() {
+            return None;
+        }
+        sum = sum.checked_add(term.significand << shift)?;
+    }
+    Some((sum, min))
+}
+
+/// Exact sum of finite products, before normalization and rounding.
 /// With exponents within 19 bits, four 106-bit significands fit in a
-/// signed i128. Use the full finite-binary64 superaccumulator only when
-/// the products span a wider range.
+/// signed i128. For other sets try exact alignment with the actual widths;
+/// use the full superaccumulator if a compact partial sum cannot fit.
 #[cold]
 pub(super) fn exact_product_sum<const N: usize>(pairs: [(Real, Real); N]) -> ScaledNumber {
     let terms = pairs.map(|(a, b)| ExactTerm::from_real(a).product(ExactTerm::from_real(b)));
@@ -77,6 +109,9 @@ pub(super) fn exact_product_sum<const N: usize>(pairs: [(Real, Real); N]) -> Sca
             .map(|term| term.significand << (term.exponent - min))
             .sum::<i128>();
         return scaled_integer(sum, min);
+    }
+    if let Some((sum, exponent)) = aligned_sum(terms) {
+        return scaled_integer(sum, exponent);
     }
     let mut sum = ExactSum::new();
     for term in terms {
@@ -218,6 +253,14 @@ impl ExactSum {
         }
         .magnitude()
         .scaled();
+        scale_power(normalized.mantissa, normalized.exponent)
+    }
+
+    /// Round a finite product sum using exact compact alignment when its
+    /// significands fit, otherwise the same full accumulator as streaming
+    /// contributions. The caller must validate that every operand is finite.
+    pub(crate) fn rounded_products<const N: usize>(pairs: [(Real, Real); N]) -> Real {
+        let normalized = exact_product_sum(pairs);
         scale_power(normalized.mantissa, normalized.exponent)
     }
 
@@ -702,6 +745,66 @@ mod tests {
         assert_eq!(tie.rounded_sum(), 1.);
         tie.add_product(2_f64.powi(-53), 1.);
         assert_eq!(tie.rounded_sum(), 1. + f64::EPSILON);
+    }
+
+    #[test]
+    fn compact_product_sums_match_full_accumulator() {
+        let check = |terms: [(Real, Real); 8]| {
+            let mut full = ExactSum::new();
+            for (a, b) in terms {
+                full.add_product(a, b);
+            }
+            assert_eq!(
+                ExactSum::rounded_products(terms).to_bits(),
+                full.rounded_sum().to_bits(),
+                "{terms:?}"
+            );
+        };
+        check([
+            (1e16, 1.),
+            (1., 1.),
+            (-1e16, 1.),
+            (0., 1.),
+            (0., 1.),
+            (0., 1.),
+            (0., 1.),
+            (0., 1.),
+        ]);
+        check([
+            (Real::MAX, 2.),
+            (-Real::MAX, 2.),
+            (Real::from_bits(1), 1.),
+            (0., 1.),
+            (0., 1.),
+            (0., 1.),
+            (0., 1.),
+            (0., 1.),
+        ]);
+        check([(Real::MAX, Real::MAX); 8]);
+        let mut state = 0x7d13_61a9_4a5b_2171_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for spread in [0_u64, 4, 20, 64, 1024, 2047] {
+            for _ in 0..1024 {
+                let base = next() % (2047 - spread.min(2046));
+                let terms = std::array::from_fn(|_| {
+                    let bits = next();
+                    let exponent = (base + next() % (spread + 1)).min(2046);
+                    let a = Real::from_bits((bits & 0x800f_ffff_ffff_ffff) | (exponent << 52));
+                    let b = if next() & 1 == 0 {
+                        1.
+                    } else {
+                        Real::from_bits((next() & 0x800f_ffff_ffff_ffff) | (1023_u64 << 52))
+                    };
+                    (a, b)
+                });
+                check(terms);
+            }
+        }
     }
 
     #[test]
