@@ -22,6 +22,7 @@ pub(in crate::devices) trait Value: Clone {
     fn scaled_add(&self, scale: Real, rhs: &Self) -> Self;
     fn product_add(&self, rhs: &Self, sum: &Self) -> Self;
     fn exponential(&self) -> Self;
+    fn simple_root(seed: Real, coefficients: &[Self]) -> Result<Self, Self::Error>;
     fn midpoint(&self, rhs: &Self) -> Self;
     fn hypot(&self, rhs: &Self) -> Result<Self, Self::Error>;
     /// sqrt(self² + radicand), without requiring an analytic sqrt of the
@@ -72,6 +73,9 @@ impl Value for Real {
     }
     fn product_add(&self, rhs: &Self, sum: &Self) -> Self {
         self.mul_add(*rhs, *sum)
+    }
+    fn simple_root(seed: Real, _coefficients: &[Self]) -> Result<Self, Self::Error> {
+        Ok(seed)
     }
     fn exponential(&self) -> Self {
         self.exp()
@@ -148,6 +152,9 @@ impl<const N: usize> Value for Differential<N> {
             .value
             .with_value(self.point().mul_add(rhs.point(), sum.point()));
         result
+    }
+    fn simple_root(seed: Real, coefficients: &[Self]) -> Result<Self, Self::Error> {
+        crate::maths::taylor::implicit::simple_root(seed, coefficients)
     }
     fn exponential(&self) -> Self {
         self.clone().exp()
