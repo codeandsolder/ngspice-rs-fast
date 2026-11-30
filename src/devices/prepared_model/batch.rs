@@ -150,14 +150,19 @@ pub trait Tile {
     /// Foreign artifacts or incompatible lanes.
     fn bind(&self, instances: &[&dyn Device]) -> SpiceResult<()>;
 
-    /// Resolve new row offsets before committing any physical replacement.
+    /// Validate one replacement's immutable row mapping and bind its
+    /// unpublished view. Return its proposed absolute thermal offset.
     /// # Errors
     /// Foreign artifacts or invalid topology.
-    fn rows_for(&self, instances: &[&dyn Device], unknowns: &MnaUnknowns)
-    -> SpiceResult<BoundRows>;
+    fn stage_lane(
+        &self,
+        ordinal: usize,
+        instance: &dyn Device,
+        unknowns: &MnaUnknowns,
+    ) -> SpiceResult<Real>;
 
-    /// Install already-resolved row offsets after all staged updates commit.
-    fn replace_rows(&mut self, rows: BoundRows);
+    /// Install a staged lane's offset without rebuilding its row mapping.
+    fn commit_lane(&mut self, ordinal: usize, thermal_offset: Real);
 
     /// Evaluate every lane at the same circuit Newton/bias point.
     /// # Errors
@@ -224,6 +229,19 @@ impl<K: Kernel> BoundTile<K> {
         Ok(device)
     }
 
+    fn bind_view(&self, device: &PreparedDevice<K>, ordinal: usize) {
+        let mut physical = device.physical.borrow_mut();
+        if matches!(&*physical, Physical::Lane(lane)
+            if Rc::ptr_eq(&lane.tile, &self.physical) && lane.ordinal == ordinal)
+        {
+            return;
+        }
+        *physical = Physical::Lane(PreparedLane {
+            tile: Rc::clone(&self.physical),
+            ordinal,
+        });
+    }
+
     fn bound_rows(
         artifact: &Arc<Artifact<K>>,
         instances: &[&dyn Device],
@@ -260,30 +278,41 @@ impl<K: Kernel> Tile for BoundTile<K> {
         }
         for (ordinal, instance) in instances.iter().enumerate() {
             let device = Self::typed(&tile.artifact, *instance)?;
-            let mut physical = device.physical.borrow_mut();
-            if matches!(&*physical, Physical::Lane(lane)
-                if Rc::ptr_eq(&lane.tile, &self.physical) && lane.ordinal == ordinal)
-            {
-                continue;
-            }
-            *physical = Physical::Lane(PreparedLane {
-                tile: Rc::clone(&self.physical),
-                ordinal,
-            });
+            self.bind_view(device, ordinal);
         }
         Ok(())
     }
 
-    fn rows_for(
+    fn stage_lane(
         &self,
-        instances: &[&dyn Device],
+        ordinal: usize,
+        instance: &dyn Device,
         unknowns: &MnaUnknowns,
-    ) -> SpiceResult<BoundRows> {
-        Self::bound_rows(&self.physical.borrow().artifact, instances, unknowns)
+    ) -> SpiceResult<Real> {
+        let tile = self.physical.borrow();
+        if ordinal >= tile.data.lanes() {
+            return Err(SpiceError::circuit("prepared lane ordinal out of range"));
+        }
+        let device = Self::typed(&tile.artifact, instance)?;
+        let rows = &self.rows[ordinal * self.width..(ordinal + 1) * self.width];
+        if device.terminals.len() != rows.len() {
+            return Err(SpiceError::circuit("prepared lane row count changed"));
+        }
+        for (&node, &(row, _)) in device.terminals.iter().zip(rows) {
+            if unknowns.checked_node_row(node)? != row {
+                return Err(SpiceError::circuit("prepared lane row mapping changed"));
+            }
+        }
+        self.bind_view(device, ordinal);
+        Ok(device.temperature.circuit_celsius + super::CELSIUS_TO_KELVIN)
     }
 
-    fn replace_rows(&mut self, rows: BoundRows) {
-        self.rows = rows;
+    fn commit_lane(&mut self, ordinal: usize, thermal_offset: Real) {
+        for (_, offset) in &mut self.rows[ordinal * self.width..(ordinal + 1) * self.width] {
+            if let Some(offset) = offset {
+                *offset = thermal_offset;
+            }
+        }
     }
 
     fn evaluate(
@@ -366,8 +395,7 @@ struct Group {
 }
 
 struct GroupUpdate<'a> {
-    lanes: Vec<(usize, Lane)>,
-    rows: BoundRows,
+    lanes: Vec<(usize, Lane, Real)>,
     changed: Vec<LaneUpdate<'a>>,
 }
 
@@ -378,14 +406,13 @@ impl<'a> GroupUpdate<'a> {
         retained: &impl Fn(usize) -> bool,
         unknowns: &MnaUnknowns,
     ) -> SpiceResult<Self> {
-        let instances: Vec<_> = group.lanes.iter().map(|lane| device(lane.index)).collect();
-        let rows = group.tile.rows_for(&instances, unknowns)?;
         let mut lanes = Vec::new();
         let mut changed = Vec::new();
-        for (ordinal, (old, instance)) in group.lanes.iter().zip(&instances).enumerate() {
+        for (ordinal, old) in group.lanes.iter().enumerate() {
             if retained(old.index) {
                 continue;
             }
+            let instance = device(old.index);
             let recipe = instance
                 .prepared_recipe()
                 .ok_or_else(|| SpiceError::circuit("missing prepared lane recipe"))?;
@@ -396,19 +423,15 @@ impl<'a> GroupUpdate<'a> {
                     ambient_kelvin: recipe.ambient,
                 });
             }
-            lanes.push((ordinal, Lane::new(old.index, *instance)?));
+            let offset = group.tile.stage_lane(ordinal, instance, unknowns)?;
+            lanes.push((ordinal, Lane::new(old.index, instance)?, offset));
         }
-        group.tile.bind(&instances)?;
         #[cfg(test)]
         crate::devices::circuit::preparation_metrics::record(|counts| {
             counts.rebound_groups += 1;
             counts.changed_lanes += changed.len();
         });
-        Ok(Self {
-            lanes,
-            rows,
-            changed,
-        })
+        Ok(Self { lanes, changed })
     }
 }
 
@@ -508,48 +531,40 @@ impl Plan {
                 device(index).activate_prepared_scalar()?;
             }
         }
-        let updates = self
-            .groups
-            .iter()
-            .map(|group| {
-                if group.lanes.iter().all(|lane| retained(lane.index)) {
-                    Ok(None)
-                } else {
-                    GroupUpdate::new(group, &device, &retained, unknowns).map(Some)
-                }
-            })
-            .collect::<SpiceResult<Vec<_>>>()?;
+        let mut updates = Vec::new();
+        for (index, group) in self.groups.iter().enumerate() {
+            if !group.lanes.iter().all(|lane| retained(lane.index)) {
+                updates.push((
+                    index,
+                    GroupUpdate::new(group, &device, &retained, unknowns)?,
+                ));
+            }
+        }
         // Each borrow is exclusive to a disjoint typed tile. The entire
         // collection of transactions must stage successfully before commit.
-        let mut physical = self
-            .groups
+        let mut physical = updates
             .iter()
-            .zip(&updates)
-            .map(|(group, update)| {
-                update
-                    .as_ref()
-                    .filter(|update| !update.changed.is_empty())
-                    .map(|_| group.tile.physical())
+            .map(|(index, update)| {
+                (!update.changed.is_empty()).then(|| self.groups[*index].tile.physical())
             })
             .collect::<Vec<_>>();
         let staged = physical
             .iter_mut()
             .zip(&updates)
-            .map(|(tile, update)| match (tile, update) {
-                (Some(tile), Some(update)) => tile.stage(&update.changed).map(Some),
-                _ => Ok(None),
+            .map(|(tile, (_, update))| match tile {
+                Some(tile) => tile.stage(&update.changed).map(Some),
+                None => Ok(None),
             })
             .collect::<SpiceResult<Vec<_>>>()?;
         for transaction in staged.into_iter().flatten() {
             transaction.commit();
         }
         drop(physical);
-        for (group, update) in self.groups.iter_mut().zip(updates) {
-            if let Some(update) = update {
-                for (ordinal, lane) in update.lanes {
-                    group.lanes[ordinal] = lane;
-                }
-                group.tile.replace_rows(update.rows);
+        for (index, update) in updates {
+            let group = &mut self.groups[index];
+            for (ordinal, lane, offset) in update.lanes {
+                group.lanes[ordinal] = lane;
+                group.tile.commit_lane(ordinal, offset);
             }
         }
         self.begin();
