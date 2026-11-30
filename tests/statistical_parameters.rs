@@ -354,6 +354,68 @@ fn prepared_full_width_words_affect_the_realization() -> SpiceResult<()> {
 }
 
 #[test]
+fn prepared_density_candidates_rebind_only_actual_changes() -> SpiceResult<()> {
+    use ngspice_rs::netlist::eval::{FunctionScope, ParameterPlan, ParameterScopeSpec};
+
+    let source = |[sample, tolerance, selector, ordinal, density, seed]: [f64; 6]| {
+        deck(&format!(
+            ".param sampleid={sample} tol={tolerance} sel={selector} ord={ordinal} den={density} seedword={seed}\n\
+             .func law(t,s,o,d,k) {{simetrix_stat_distribution2(k,1,s,0,o,0,t,-1,1,0,d,1,1)}}\n\
+             .param p={{sel?law(tol,sampleid,ord,den,seedword):simetrix_stat_unif(seedword,1,sampleid,0,ord,0,tol)}}\n\
+             .param q={{law(tol,sampleid,ord,den,seedword)+law(tol,sampleid,ord+1,den,seedword)}}"
+        ))
+    };
+    let initial = [7., 0.2, 1., 0., 2., 9.];
+    let baseline = source(initial);
+    let mut budget = EvalBudget::default();
+    let functions = FunctionScope::for_netlist(&baseline, &budget)?;
+    let mut plan = ParameterPlan::new();
+    let root = plan.add_scope(
+        ParameterScopeSpec {
+            parent: None,
+            instance: None,
+            functions: Some(functions),
+            bindings: &[],
+            cards: &baseline.params,
+            instance_overrides: false,
+            tunables: &["sampleid", "tol", "sel", "ord", "den", "seedword"],
+        },
+        &mut budget,
+    )?;
+    let mut session = plan.session();
+    let independent = plan.session();
+    let read = |session: &ngspice_rs::netlist::eval::CandidateParameters<'_>| {
+        [session.get(root, "p"), session.get(root, "q")]
+    };
+    let first = read(&session);
+    let vectors = [
+        [8., 0.2, 1., 0., 2., 9.],  // realization only
+        [8., 0.4, 1., 0., 2., 9.],  // changed tolerance
+        [8., 0.4, 0., 0., 2., 9.],  // changed branch and distribution
+        [8., 0.4, 1., 3., 5., 9.],  // changed ordinal and density
+        [8., 0.4, 1., 3., 5., 12.], // changed seed
+        initial,
+    ];
+    for vector in vectors {
+        session.update(&vector, &mut EvalBudget::default())?;
+        let fresh = ParamScope::for_netlist(&source(vector))?;
+        assert_eq!(read(&session), [fresh.get("p"), fresh.get("q")]);
+    }
+    assert_eq!(read(&session), first);
+    assert_eq!(read(&independent), first);
+    assert!(
+        session
+            .update(&[9., -0.2, 1., 3., 5., 12.], &mut EvalBudget::default())
+            .is_err()
+    );
+    assert_eq!(read(&session), first);
+    session.update(&vectors[4], &mut EvalBudget::default())?;
+    let fresh = ParamScope::for_netlist(&source(vectors[4]))?;
+    assert_eq!(read(&session), [fresh.get("p"), fresh.get("q")]);
+    Ok(())
+}
+
+#[test]
 fn prepared_model_candidate_rebuild_and_parallel_sessions_match_fresh_elaboration()
 -> SpiceResult<()> {
     let source = |nominal: f64| {

@@ -59,7 +59,7 @@ pub use plan::{
     BoundExpression, CandidateParameters, ParameterInput, ParameterPlan, ParameterScopeId,
     ParameterScopeSpec, ParameterSlot,
 };
-use statistics::{PreparedSite, Realization, Sampler};
+use statistics::{PreparedCache, PreparedSite, Realization, Sampler, statistical_args};
 
 use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet};
@@ -227,13 +227,25 @@ pub struct ParamEntry {
 }
 
 /// A resolved parameter scope.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ParamScope {
     parent: Option<Arc<Self>>,
     entries: Vec<ParamEntry>,
     active: HashMap<String, usize>,
     functions: Option<Arc<FunctionScope>>,
     realization: Realization,
+    prepared_cache: Option<Arc<PreparedCache>>,
+}
+
+impl PartialEq for ParamScope {
+    fn eq(&self, other: &Self) -> bool {
+        // Memoized pure statistical draws are not part of lexical state.
+        self.parent == other.parent
+            && self.entries == other.entries
+            && self.active == other.active
+            && self.functions == other.functions
+            && self.realization == other.realization
+    }
 }
 
 /// Already evaluated values published in sequence over an immutable parameter
@@ -309,6 +321,7 @@ impl<'a> SequentialBindings<'a> {
             &|name| self.get(name),
             self.base.functions.as_deref(),
             self.base.realization,
+            self.base.prepared_cache.as_deref(),
             budget,
         )
         .map_err(Failure::into_error)
@@ -836,6 +849,7 @@ impl ParamScope {
     ) -> SpiceResult<Self> {
         let realization = budget.realization(parent.as_deref(), instance)?;
         let scope_parent = parent.as_deref();
+        let prepared_cache = scope_parent.and_then(|scope| scope.prepared_cache.clone());
         let scope_functions = functions.as_deref();
         let ScopeDefinitions {
             mut entries,
@@ -858,11 +872,15 @@ impl ParamScope {
                 }
                 scope_parent.and_then(|p| p.get(n))
             };
+            let sampler = realization
+                .at(realization.site(b"parameter", name))
+                .sampler(&expr.span.start)
+                .with_cache(prepared_cache.as_deref());
             let value = evaluate_definition(
                 expr,
                 &lookup,
                 scope_functions,
-                realization,
+                &sampler,
                 budget,
                 name,
                 &entries[i].location,
@@ -879,15 +897,19 @@ impl ParamScope {
             active,
             functions,
             realization,
+            prepared_cache,
         })
     }
 
-    pub(crate) const fn sampler<'a>(
-        &self,
+    pub(crate) fn sampler<'a>(
+        &'a self,
         location: &'a SourceLoc,
         site: Option<PreparedSite>,
     ) -> Sampler<'a> {
-        self.realization.at(site).sampler(location)
+        self.realization
+            .at(site)
+            .sampler(location)
+            .with_cache(self.prepared_cache.as_deref())
     }
 
     pub(crate) fn evaluate_sampled(
@@ -951,6 +973,7 @@ impl ParamScope {
             &|name| self.get(name),
             self.functions.as_deref(),
             self.realization.at(site),
+            self.prepared_cache.as_deref(),
             budget,
         )
         .map_err(Failure::into_error)
@@ -1002,6 +1025,7 @@ impl ParamScope {
             &|name| lookup(name).or_else(|| self.get(name)),
             self.functions.as_deref(),
             self.realization,
+            self.prepared_cache.as_deref(),
             budget,
         )
         .map_err(Failure::into_error)
@@ -1608,9 +1632,10 @@ fn evaluate_root(
     lookup: Lookup<'_>,
     functions: Option<&FunctionScope>,
     realization: Realization,
+    cache: Option<&PreparedCache>,
     budget: &mut EvalBudget,
 ) -> Result<Real, Failure> {
-    let sampler = realization.sampler(&root.span.start);
+    let sampler = realization.sampler(&root.span.start).with_cache(cache);
     evaluate_sampled_root(root, lookup, functions, &sampler, None, budget)
 }
 
@@ -1645,19 +1670,12 @@ fn evaluate_definition(
     expression: &ParameterExpression,
     lookup: Lookup<'_>,
     functions: Option<&FunctionScope>,
-    realization: Realization,
+    sampler: &Sampler<'_>,
     budget: &mut EvalBudget,
     name: &str,
     location: &SourceLoc,
 ) -> SpiceResult<Real> {
-    evaluate_root(
-        expression,
-        lookup,
-        functions,
-        realization.at(realization.site(b"parameter", name)),
-        budget,
-    )
-    .map_err(|failure| {
+    evaluate_sampled_root(expression, lookup, functions, sampler, None, budget).map_err(|failure| {
         failure
             .context(|| format!("while evaluating parameter '{name}' defined at {location}"))
             .into_error()
@@ -1905,13 +1923,17 @@ fn user_call(
     arguments: &[Expr],
 ) -> Result<Real, Failure> {
     if name.starts_with(model_statistics::PREPARED_PREFIX) {
-        let mut args = Vec::with_capacity(arguments.len());
-        for argument in arguments {
-            args.push(eval(argument, root, env, budget, depth + 1)?);
-        }
+        let args = statistical_args(arguments.len(), |i| {
+            eval(&arguments[i], root, env, budget, depth + 1)
+        })?;
         return env
             .sampler
-            .sample_prepared(name, &args, env.statistical_expression(), &node.span.start)
+            .sample_prepared(
+                name,
+                args.as_ref(),
+                env.statistical_expression(),
+                &node.span.start,
+            )
             .map_err(|error| fail(node, root, error));
     }
     let Some((def, scope)) = env.function(name) else {

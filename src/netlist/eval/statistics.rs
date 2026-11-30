@@ -2,10 +2,13 @@
 //! expression occurrence and expanded lexical instance, never a Newton
 //! iteration, candidate evaluation order, or a mutable global generator.
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::sync::Mutex;
 
-use model_statistics::{Identity, Invocation, Site};
+use model_statistics::{BoundDistribution, BoundFunction, Identity, Invocation, Site};
 
 use crate::netlist::ast::OptionCard;
+use crate::primitives::ascii::folded;
 use crate::primitives::numeric::{scale_power, split_power};
 use crate::primitives::random::{gaussian, mix, uniform};
 use crate::primitives::{Real, SourceLoc, SpiceError, SpiceResult, parse_spice_number};
@@ -24,7 +27,7 @@ pub(super) struct Realization {
 
 /// Identities of a bound scalar declaration, its physical occurrence, and
 /// (where applicable) the lexically selected model owner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "crate-restricted visibility is required by the unreachable_pub lint"
@@ -58,20 +61,16 @@ impl Realization {
         Self {
             seed: self.seed,
             scope: mix(self.scope ^ mix(index)),
-            identity: self.identity.zip(name).map(|(parent, name)| {
-                parent
-                    .child(b"instance")
-                    .child(name.to_ascii_lowercase().as_bytes())
-            }),
+            identity: self
+                .identity
+                .zip(name)
+                .map(|(parent, name)| parent.child(b"instance").child(folded(name).as_bytes())),
             prepared: None,
         }
     }
 
     pub(super) fn site(self, kind: &[u8], name: &str) -> Option<PreparedSite> {
-        let occurrence = self
-            .identity?
-            .child(kind)
-            .child(name.to_ascii_lowercase().as_bytes());
+        let occurrence = self.identity?.child(kind).child(folded(name).as_bytes());
         Some(PreparedSite {
             expression: occurrence,
             occurrence,
@@ -89,7 +88,142 @@ impl Realization {
             location,
             key: Cell::new(None),
             next: Cell::new(0),
+            prepared_next: Cell::new(0),
+            cache: None,
         }
+    }
+}
+
+/// Candidate-session memoization. Each root owns one entry per evaluated
+/// call position, not per seed, sample or candidate value. Positions are
+/// only lookup hints: every reuse validates the complete binding and law.
+#[derive(Debug, Default)]
+pub(super) struct PreparedCache {
+    roots: Mutex<HashMap<PreparedSite, Vec<CachedDraw>>>,
+}
+
+#[derive(Debug)]
+struct CachedDraw {
+    site: Site,
+    ordinal: u64,
+    function: model_statistics::Function,
+    bound: BoundFunction,
+    operands: Vec<Real>,
+    distribution: BoundDistribution,
+    last: Option<(model_statistics::Realization, Real)>,
+}
+
+impl CachedDraw {
+    fn new(site: Site, invocation: Invocation, law: &[Real]) -> anyhow::Result<Self> {
+        let bound = invocation.bind(site)?;
+        Ok(Self {
+            site,
+            ordinal: invocation.site,
+            function: invocation.function,
+            bound,
+            operands: law.to_vec(),
+            distribution: bound.prepare(law)?,
+            last: None,
+        })
+    }
+
+    fn sample(&mut self, site: Site, invocation: Invocation, law: &[Real]) -> anyhow::Result<Real> {
+        if self.site != site
+            || self.ordinal != invocation.site
+            || self.function != invocation.function
+        {
+            *self = Self::new(site, invocation, law)?;
+        } else if self.operands.len() != law.len()
+            || self
+                .operands
+                .iter()
+                .zip(law)
+                .any(|(a, b)| a.to_bits() != b.to_bits())
+        {
+            self.distribution = self.bound.prepare(law)?;
+            self.operands.clear();
+            self.operands.extend_from_slice(law);
+            self.last = None;
+        }
+        if let Some((realization, value)) = self.last
+            && realization == invocation.realization
+        {
+            return Ok(value);
+        }
+        let value = self.distribution.sample(invocation.realization)?;
+        self.last = Some((invocation.realization, value));
+        Ok(value)
+    }
+}
+
+impl PreparedCache {
+    fn sample(
+        &self,
+        root: PreparedSite,
+        index: usize,
+        site: Site,
+        invocation: Invocation,
+        law: &[Real],
+    ) -> anyhow::Result<Real> {
+        let mut roots = self
+            .roots
+            .lock()
+            .map_err(|_| anyhow::anyhow!("statistical cache lock poisoned"))?;
+        let calls = roots.entry(root).or_default();
+        if let Some(cached) = calls.get_mut(index) {
+            return cached.sample(site, invocation, law);
+        }
+        // A failed law never leaves a hole in the contiguous sequence.
+        if index != calls.len() {
+            return invocation
+                .bind(site)?
+                .prepare(law)?
+                .sample(invocation.realization);
+        }
+        let mut cached = CachedDraw::new(site, invocation, law)?;
+        let value = cached.sample(site, invocation, law)?;
+        calls.push(cached);
+        Ok(value)
+    }
+}
+
+enum StatisticalArgs {
+    Inline { values: [Real; 8], len: usize },
+    Dynamic(Vec<Real>),
+}
+
+impl AsRef<[Real]> for StatisticalArgs {
+    fn as_ref(&self) -> &[Real] {
+        match self {
+            Self::Inline { values, len } => &values[..*len],
+            Self::Dynamic(values) => values,
+        }
+    }
+}
+
+/// Evaluate the common six-word metadata plus up to two law operands on
+/// the stack. Variable-length density tables retain unrestricted arity.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "crate-restricted visibility is required by the unreachable_pub lint"
+)]
+pub(crate) fn statistical_args<E>(
+    count: usize,
+    mut evaluate: impl FnMut(usize) -> Result<Real, E>,
+) -> Result<impl AsRef<[Real]>, E> {
+    let mut inline = [0.; 8];
+    if let Some(values) = inline.get_mut(..count) {
+        for (index, value) in values.iter_mut().enumerate() {
+            *value = evaluate(index)?;
+        }
+        Ok(StatisticalArgs::Inline {
+            values: inline,
+            len: count,
+        })
+    } else {
+        Ok(StatisticalArgs::Dynamic(
+            (0..count).map(evaluate).collect::<Result<Vec<_>, _>>()?,
+        ))
     }
 }
 
@@ -106,9 +240,16 @@ pub(crate) struct Sampler<'a> {
     location: &'a SourceLoc,
     key: Cell<Option<u64>>,
     next: Cell<u64>,
+    prepared_next: Cell<usize>,
+    cache: Option<&'a PreparedCache>,
 }
 
-impl Sampler<'_> {
+impl<'a> Sampler<'a> {
+    pub(super) const fn with_cache(mut self, cache: Option<&'a PreparedCache>) -> Self {
+        self.cache = cache;
+        self
+    }
+
     /// Prepared laws are sampled only in an explicitly bound source site.
     /// The declaration-local ordinal is decoded by the shared kernel.
     pub(crate) fn sample_prepared(
@@ -132,15 +273,22 @@ impl Sampler<'_> {
         })?;
         let (invocation, law) = Invocation::decode(name, args)
             .map_err(|error| SpiceError::parse(location.clone(), error.to_string()))?;
-        invocation
-            .bind(Site {
-                expression,
-                occurrence: site.occurrence,
-                lot: site.lot,
-            })
-            .and_then(|bound| bound.prepare(law))
-            .and_then(|distribution| distribution.sample(invocation.realization))
-            .map_err(|error| SpiceError::parse(location.clone(), error.to_string()))
+        let binding = Site {
+            expression,
+            occurrence: site.occurrence,
+            lot: site.lot,
+        };
+        let value = if let Some(cache) = self.cache {
+            let index = self.prepared_next.get();
+            self.prepared_next.set(index + 1);
+            cache.sample(site, index, binding, invocation, law)
+        } else {
+            invocation
+                .bind(binding)
+                .and_then(|bound| bound.prepare(law))
+                .and_then(|distribution| distribution.sample(invocation.realization))
+        };
+        value.map_err(|error| SpiceError::parse(location.clone(), error.to_string()))
     }
 
     pub(crate) const fn prepared_site(&self) -> Option<PreparedSite> {
