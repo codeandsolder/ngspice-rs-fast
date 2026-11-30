@@ -544,6 +544,7 @@ R4 bb 0 100
         ngspice_rs::devices::subckt::PreparedDeclarations {
             waveforms: &bundle.waveforms,
             pwl_resistors: &bundle.pwl_resistors,
+            bsim3: Some(&bundle.bsim3),
         },
     )?;
     let op =

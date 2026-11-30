@@ -84,6 +84,7 @@ pub struct CandidateDeckPlan {
     dependencies: crate::netlist::SubcircuitDependencies,
     waveforms: Vec<PreparedWaveform>,
     pwl_resistors: Vec<PreparedPwlResistor>,
+    bsim3: Option<model_prepare_mos::HspiceBsim3Deck>,
     parameters: ParameterPlan,
     root: ParameterScopeId,
 }
@@ -102,7 +103,7 @@ impl CandidateDeckPlan {
         Self::compile(source, tunables, declarations, &mut budget)
     }
 
-    fn compile(
+    pub(crate) fn compile(
         source: Netlist,
         tunables: &[&str],
         declarations: PreparedDeclarations<'_>,
@@ -127,6 +128,7 @@ impl CandidateDeckPlan {
             source,
             waveforms: declarations.waveforms.to_vec(),
             pwl_resistors: declarations.pwl_resistors.to_vec(),
+            bsim3: declarations.bsim3.cloned(),
             parameters,
             root,
         })
@@ -145,6 +147,7 @@ impl CandidateDeckPlan {
         PreparedDeclarations {
             waveforms: &self.waveforms,
             pwl_resistors: &self.pwl_resistors,
+            bsim3: self.bsim3.as_ref(),
         }
     }
 
@@ -297,7 +300,10 @@ impl CircuitParameterPlan {
         let requires_rebuild = !source.subcircuits.is_empty()
             || source.prepared_initialization.is_some()
             || !declarations.waveforms.is_empty()
-            || !declarations.pwl_resistors.is_empty();
+            || !declarations.pwl_resistors.is_empty()
+            || declarations
+                .bsim3
+                .is_some_and(|deck| !deck.occurrences.is_empty());
         Ok(Self {
             deck,
             config,

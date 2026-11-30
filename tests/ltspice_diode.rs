@@ -55,12 +55,14 @@ fn plots(source: &str) -> Result<Vec<Plot>> {
         PreparedDeclarations {
             waveforms: &bundle.waveforms,
             pwl_resistors: &bundle.pwl_resistors,
+            bsim3: Some(&bundle.bsim3),
         },
         |_, target| {
             Err(SpiceError::circuit(format!(
                 "unexpected sweep target: {target:?}"
             )))
         },
+        None,
         &budget,
     )?;
     let mut plots = Vec::new();
@@ -380,6 +382,7 @@ fn native_witness(
         PreparedDeclarations {
             waveforms: &bundle.waveforms,
             pwl_resistors: &bundle.pwl_resistors,
+            bsim3: Some(&bundle.bsim3),
         },
     )?;
     Ok((dir, config, circuit))

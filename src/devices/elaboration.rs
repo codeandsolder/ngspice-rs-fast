@@ -202,6 +202,7 @@ pub(super) struct PlannedBatch<'a> {
     pub(super) devices: usize,
     pub(super) deck_nodes: BTreeSet<String>,
     pub(super) resistors: Option<&'a super::pwl_resistor::BoundResistors>,
+    pub(super) prepared_bsim3: Option<&'a super::bsim3::binding::BoundOccurrences>,
 }
 
 impl<'a> PlannedBatch<'a> {
@@ -280,6 +281,7 @@ impl<'a> PlannedBatch<'a> {
             devices: known.devices - existing.devices,
             deck_nodes,
             resistors: None,
+            prepared_bsim3: None,
         })
     }
 }

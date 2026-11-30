@@ -48,11 +48,12 @@ pub(super) fn from_card(card: &RawCard, nodes: &mut NodeTable) -> SpiceResult<Bo
 /// Mutable physical check state belongs to this elaboration batch, not the
 /// immutable model declaration cache. A failed batch drops its context.
 #[derive(Default)]
-pub(super) struct Preparation {
+pub(super) struct Preparation<'a> {
+    pub(super) prepared_bsim3: Option<&'a crate::devices::bsim3::binding::BoundOccurrences>,
     bsim3: std::collections::HashMap<String, crate::devices::bsim3::producer::PhysicalModel>,
 }
 
-impl Preparation {
+impl Preparation<'_> {
     fn instantiate_bsim3(
         &mut self,
         instance: &DeviceInstance,
@@ -61,6 +62,26 @@ impl Preparation {
         context: &crate::devices::ModelContext,
     ) -> SpiceResult<Box<dyn Device>> {
         use std::collections::hash_map::Entry;
+        if model.family() == crate::devices::ModelFamily::PreparedBsim3 {
+            let occurrence = self
+                .prepared_bsim3
+                .and_then(|bound| bound.get(&model.card().name))
+                .ok_or_else(|| {
+                    SpiceError::parse(
+                        instance.location.clone(),
+                        "missing prepared BSIM3 occurrence artifact",
+                    )
+                })?;
+            if !model.card().parameters.is_empty() {
+                return Err(SpiceError::parse(
+                    model.card().location.clone(),
+                    "prepared BSIM3 markers cannot contain model setters",
+                ));
+            }
+            return crate::devices::bsim3::device::Bsim3::instantiate_prepared(
+                instance, nodes, occurrence,
+            );
+        }
         let physical = match self.bsim3.entry(model.card().name.to_ascii_lowercase()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry
@@ -80,7 +101,7 @@ pub(super) fn instantiate_with_models(
     nodes: &mut NodeAppend<'_>,
     models: &crate::devices::models::ModelResolver<'_>,
     context: &crate::devices::models::ModelContext,
-    preparation: &mut Preparation,
+    preparation: &mut Preparation<'_>,
 ) -> SpiceResult<Box<dyn Device>> {
     context.validate(&instance.location)?;
     let Some(model) = models.resolve(instance)? else {
@@ -114,6 +135,9 @@ pub(super) fn instantiate_with_models(
         }
         ModelBackend::Bjt => {
             crate::devices::bjt::Bjt::instantiate(instance, nodes, &model, context)
+        }
+        ModelBackend::Mextram50412p1 => {
+            crate::devices::mextram::instantiate(instance, nodes, &model, context)
         }
         ModelBackend::Mos1 => {
             crate::devices::mos1::Mos1::instantiate(instance, nodes, &model, context)
@@ -163,12 +187,7 @@ pub(super) fn instantiate_with_models(
         | ModelBackend::LogicVoltage
         | ModelBackend::TimedSwitch
         | ModelBackend::PSwitch
-        | ModelBackend::ASwitch => {
-            let schema =
-                crate::devices::code_model::source::SourceModel::from_base(&model.card().base)
-                    .ok_or_else(|| SpiceError::circuit("missing registered code-model schema"))?;
-            crate::devices::code_model::source::instantiate(schema, instance, nodes, &model)
-        }
+        | ModelBackend::ASwitch => instantiate_code_model(instance, nodes, &model),
         ModelBackend::Cpl => crate::devices::cpl::CoupledLine::instantiate(instance, nodes, &model)
             .map(|line| Box::new(line) as Box<dyn Device>),
         ModelBackend::Txl => Err(SpiceError::circuit(format!(
@@ -184,6 +203,17 @@ pub(super) fn instantiate_with_models(
             instance.name
         ))),
     }
+}
+
+fn instantiate_code_model(
+    instance: &DeviceInstance,
+    nodes: &mut NodeAppend<'_>,
+    model: &crate::devices::models::ResolvedModel<'_>,
+) -> SpiceResult<Box<dyn Device>> {
+    use crate::devices::code_model::source::{SourceModel, instantiate};
+    let schema = SourceModel::from_base(&model.card().base)
+        .ok_or_else(|| SpiceError::circuit("missing registered code-model schema"))?;
+    instantiate(schema, instance, nodes, model)
 }
 
 fn instantiate(

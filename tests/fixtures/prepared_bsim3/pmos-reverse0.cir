@@ -1,0 +1,18 @@
+independent Berkeley BSIM3 source equivalence
+vd d 0 dc -0.8 ac 1
+vg g 0 dc -1.4 ac 0.3
+vs s 0 dc -0.1 ac 0.2
+vb b 0 dc 0.2 ac -0.1
+M1 d g s b nn L=1u W=5u M=2 AD=2p AS=3p PD=7u PS=9u NRD=0 NRS=0
+.model nn PMOS LEVEL=8 VERSION=3.3 ACM=0 CAPMOD=3 XPART=0 CGBO=0 TNOM=27 RSH=25 VTH0=-0.6 K1=0.5 K2=-0.02 TOX=8n ALPHA0=1e-8 BETA0=0.1 CGSO=3e-10 CGDO=2e-10 JS=1e-4 CJ=5e-4 CJSW=1e-10 CJSWG=2e-10
+.option temp=50 tnom=27 reltol=1e-8
+.control
+set num_threads=1
+set filetype=ascii
+dc vg -0.5 -1.5 -0.25
+write dc.raw
+ac lin 3 1meg 3meg
+write ac.raw
+quit
+.endc
+.end

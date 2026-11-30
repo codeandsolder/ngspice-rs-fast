@@ -22,6 +22,7 @@ pub(crate) struct BinnedDeck {
     prepared_initialization: BoundInitializations,
     prepared_waveforms: Vec<(String, PreparedForcing)>,
     prepared_resistors: crate::devices::pwl_resistor::BoundResistors,
+    prepared_bsim3: crate::devices::bsim3::binding::BoundOccurrences,
 }
 
 #[derive(Clone, Copy)]
@@ -43,7 +44,10 @@ impl BinnedDeck {
         noise_analysis: bool,
         prepared_initialization: &BoundInitializations,
         prepared_waveforms: &[(String, PreparedForcing)],
-        prepared_resistors: &crate::devices::pwl_resistor::BoundResistors,
+        prepared: (
+            &crate::devices::pwl_resistor::BoundResistors,
+            &crate::devices::bsim3::binding::BoundOccurrences,
+        ),
     ) -> Option<Self> {
         let binned: BTreeMap<_, _> = devices
             .iter()
@@ -67,7 +71,8 @@ impl BinnedDeck {
             noise_analysis,
             prepared_initialization: prepared_initialization.clone(),
             prepared_waveforms: prepared_waveforms.to_vec(),
-            prepared_resistors: prepared_resistors.clone(),
+            prepared_resistors: prepared.0.clone(),
+            prepared_bsim3: prepared.1.clone(),
         })
     }
 
@@ -304,7 +309,13 @@ impl BinnedDeck {
             elaboration_limits: baseline.elaboration_limits,
             ..Circuit::default()
         };
-        circuit.add_prepared_instances(&devices, resolver, &setup, &self.prepared_resistors)?;
+        circuit.add_prepared_instances(
+            &devices,
+            resolver,
+            &setup,
+            &self.prepared_resistors,
+            &self.prepared_bsim3,
+        )?;
         circuit.apply_prepared_waveforms(self.prepared_waveforms.clone())?;
         circuit.apply_prepared_initializations(self.prepared_initialization.clone())?;
         circuit.add_topology_shunts(setup.shunts)?;

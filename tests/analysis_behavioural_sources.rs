@@ -693,3 +693,22 @@ fn zero_polynomial_terms_retain_control_validation_and_singleton_constant_semant
     // i(v1) = -2; output gain is -2 - 2*(-2)^3 = 14, times m=2.
     close(value(&plot, "v(f)", 0), 28., 1e-12);
 }
+
+#[test]
+fn separator_free_value_sources_preserve_gain_polarity_and_branch_identity() {
+    for separator in ["", " ", "=", " = "] {
+        let body = format!(
+            "Vin in 0 2\nEout out 0 VALUE{separator}{{2*V(in)}}\nRload out 0 1k\nEscale scaled 0 VALUE{separator}'V(in)' m=3\nRs scaled 0 1k\nGout 0 sink VALUE{separator}{{1m*V(in)}} m=2\nRg sink 0 1k\nBprobe probe 0 v=1000*i(Eout)\nRp probe 0 1k"
+        );
+        let plot = run(&body, AnalysisKind::OperatingPoint, &[]).unwrap();
+        for (name, expected) in [
+            ("v(out)", 4.),
+            ("i(eout)", -4e-3),
+            ("v(scaled)", 6.),
+            ("v(sink)", 4.),
+            ("v(probe)", -4.),
+        ] {
+            close(value(&plot, name, 0), expected, 1e-12);
+        }
+    }
+}

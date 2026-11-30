@@ -4,8 +4,8 @@
 //! XSPICE code models before `INP2E`..`INP2H` run:
 //!
 //! ```text
-//! Ename n+ n- value={expr} | vol={expr} [B setters]       (inp_compat)
-//! Gname n+ n- value={expr} | cur={expr} [m=val]
+//! Ename n+ n- value [=] {expr} | vol={expr} [B setters]       (inp_compat)
+//! Gname n+ n- value [=] {expr} | cur={expr} [m=val]
 //! Ename n+ n- table {expr} [=] (x0,y0) (x1,y1) ...        (XSPICE pwl)
 //! Gname n+ n- table {expr} [=] (x0,y0) (x1,y1) ... [m=val]
 //! Ename n+ n- nc+ nc- table=(x0, y0, x1, y1, ...)         (LTspice form)
@@ -202,7 +202,7 @@ fn is_value_token(token: &Token) -> bool {
     token.number().is_some() || super::expression::is_expression_token(token)
 }
 
-/// `VALUE=`/`VOL=` (E) or `VALUE=`/`CUR=` (G): `inp_compat()` moves the
+/// `VALUE [=]`/`VOL=` (E) or `VALUE [=]`/`CUR=` (G): `inp_compat()` moves the
 /// expression into a B source driving an internal node.
 pub(super) fn value_form(
     input: &mut Input<'_>,
@@ -210,10 +210,16 @@ pub(super) fn value_form(
     keyword: &Token,
 ) -> Result<Vec<ParameterAssignment>> {
     any.parse_next(input)?;
-    let equal = equals
-        .parse_next(input)
-        .map_err(|_| malformed(input, "expected '=' after VALUE/VOL/CUR"))?;
-    let expression = expression_after(input, equal, false)?;
+    let separator = if keyword.is_keyword("value") {
+        winnow::combinator::opt(equals)
+            .parse_next(input)?
+            .unwrap_or(keyword)
+    } else {
+        equals
+            .parse_next(input)
+            .map_err(|_| malformed(input, "expected '=' after VOL/CUR"))?
+    };
+    let expression = expression_after(input, separator, false)?;
     let mut parameters = vec![behavioural("value", keyword, expression)];
     if designator == 'e' {
         // inp_compat copies everything after the expression onto the B card.
