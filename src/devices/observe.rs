@@ -503,7 +503,10 @@ impl ObservationPlan {
             let (instance, key) = query(&name)?;
             if name.starts_with("i(")
                 && (circuit.intrinsic_current_device_index(instance).is_some()
-                    || circuit.is_absent_storage(instance))
+                    || circuit.is_absent_storage(instance)
+                    || circuit
+                        .current_reference(instance)
+                        .is_some_and(|(_, branch)| branch.is_some()))
             {
                 continue;
             }
