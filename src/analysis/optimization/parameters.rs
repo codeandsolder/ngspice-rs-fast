@@ -102,7 +102,7 @@ impl CandidateDeckPlan {
         Self::compile(source, tunables, declarations, &mut budget)
     }
 
-    fn compile(
+    pub(crate) fn compile(
         source: Netlist,
         tunables: &[&str],
         declarations: PreparedDeclarations<'_>,

@@ -90,6 +90,11 @@ mod slot {
     pub(super) const COUNT: usize = 13;
 }
 
+const DRIVE: [usize; 2] = [slot::COUNT, slot::COUNT + 2];
+const STATE_COUNT: usize = slot::COUNT + 4;
+
+mod taylor;
+
 /// `HFET2mPTable` with `hfet2setup.c`'s defaults. The type-dependent defaults
 /// (`vt0`, `eta`, `mu`, `vs`) are resolved by [`Model::resolve`], and `vt1`/
 /// `vt2` have theirs in `HFET2temp`.
@@ -495,25 +500,31 @@ impl Hfet2 {
         )
     }
 
+    /// Common scalar and physical exponential gate law, including leakage.
+    fn gate_law<T: crate::devices::mos::arithmetic::Value>(
+        &self,
+        derived: &Derived,
+        v: &T,
+    ) -> (T, Real) {
+        let vt = derived.channel.vt;
+        let vtn = self.model.n * vt;
+        let arg = v.scaled(-self.model.del).divided_by(vt);
+        let exponential = arg.scaled_exponential(derived.ggrlw);
+        let junction = v.divided_by(vtn);
+        let (current, slope) = junction.exponential_current(derived.jslw);
+        let conductance = slope / vtn;
+        (
+            v.product_add(&exponential, &current),
+            exponential.point().mul_add(1. - arg.point(), conductance),
+        )
+    }
+
     /// `HFET2load`'s device evaluation: the single-exponential gate junctions
     /// and the `hfeta2` channel.
     fn point(&self, derived: &Derived, vgs: Real, vgd: Real) -> SpiceResult<Point> {
-        let model = &self.model;
-        let vt = derived.channel.vt;
-        let vtn = model.n * vt;
-        let arg = -vgs * model.del / vt;
-        let earg = arg.exp();
-        let (current, conductance) =
-            crate::devices::nonlinear::exponential_junction(vgs, vtn, derived.jslw);
-        let ggs = (derived.ggrlw * earg).mul_add(1. - arg, conductance);
-        let mut cg = (derived.ggrlw * vgs).mul_add(earg, current);
-        let arg = -vgd * model.del / vt;
-        let earg = arg.exp();
-        let (current, conductance) =
-            crate::devices::nonlinear::exponential_junction(vgd, vtn, derived.jslw);
-        let ggd = (derived.ggrlw * earg).mul_add(1. - arg, conductance);
-        let cgd = (derived.ggrlw * vgd).mul_add(earg, current);
-        cg += cgd;
+        let (cgs, ggs) = self.gate_law(derived, &vgs);
+        let (cgd, ggd) = self.gate_law(derived, &vgd);
+        let cg = cgs + cgd;
         let mut vds = vgs - vgd;
         let inverse = vds < 0.;
         if inverse {
@@ -544,7 +555,7 @@ impl Hfet2 {
 }
 
 impl Device for Hfet2 {
-    super::identity::heterostructure_identity!(hfet, slot::COUNT, [slot::QGS, slot::QGD]);
+    super::identity::heterostructure_identity!(hfet, STATE_COUNT, [slot::QGS, slot::QGD]);
     /// `hfet2ask.c`'s bias quantities, `m`-scaled as C stores them.
     fn observation_operating(
         &self,
@@ -623,6 +634,31 @@ impl Device for Hfet2 {
         Ok(Box::new(device))
     }
 
+    fn physical_rate_histories(
+        &self,
+        visit: &mut dyn FnMut(crate::devices::traits::PhysicalRateHistory) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        for ((slot, drive_slot), node) in [slot::QGS, slot::QGD]
+            .into_iter()
+            .zip(DRIVE)
+            .zip([self.nodes.sp, self.nodes.dp])
+        {
+            visit(crate::devices::traits::PhysicalRateHistory {
+                slot,
+                drive_slot,
+                drive: [self.nodes.g, node],
+                polarity: self.model.pol,
+            })?;
+        }
+        Ok(())
+    }
+    fn assemble_nonlinear_taylor(
+        &self,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<()> {
+        self.stamp_taylor(context)
+    }
+
     /// `HFET2load`: the equations, their order and the stamps are C's.
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
         if context.mode.is_ac() {
@@ -679,6 +715,14 @@ impl Device for Hfet2 {
                 cd -= gd.derivative;
                 cgd += gd.derivative;
             }
+        } else if context.mode == AnalysisMode::OperatingPoint
+            && (context.forcing.is_some() || context.states.initial_conditions())
+        {
+            // MODEINITTRAN seeds C(v)*v. Retain the same integration
+            // constants when the explicit physical solver starts from
+            // this bias instead of entering the ordinary predictor.
+            qgs = point.capgs * vgs;
+            qgd = point.capgd * vgd;
         }
         point = Point {
             cg,
@@ -718,6 +762,11 @@ impl Device for Hfet2 {
         ] {
             context.states.set(index, value)?;
         }
+        crate::devices::nonlinear::charge::store_drive_histories(
+            &mut context.states,
+            context.integration,
+            DRIVE.into_iter().zip([vgs, vgd]),
+        )?;
         let n = self.nodes;
         let (ggs, ggd) = (point.ggs, point.ggd);
         let (gm, gds, cgd, cg) = (point.gm, point.gds, point.cgd, point.cg);
