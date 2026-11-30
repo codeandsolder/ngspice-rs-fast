@@ -146,7 +146,7 @@ impl Response {
         }
     }
 
-    fn fir(&self) -> Option<&Fir> {
+    const fn fir(&self) -> Option<&Fir> {
         match self {
             Self::Cartesian(_) => None,
             Self::Polar(table) => table.fir.as_ref(),

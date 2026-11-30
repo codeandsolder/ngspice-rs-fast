@@ -149,7 +149,7 @@ impl Fir {
                 continue;
             }
             let upper = samples.lower_bound(target);
-            let value = if upper == 0 || times[upper] == target {
+            let value = if upper == 0 || times[upper] <= target {
                 samples.sample(upper)[0]
             } else {
                 let fraction = (target - times[upper - 1]) / (times[upper] - times[upper - 1]);

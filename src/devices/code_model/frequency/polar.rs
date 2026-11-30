@@ -155,7 +155,7 @@ impl PolarResponse {
             return self.endpoint(self.low, self.rows[0]);
         }
         let [lo, db, degrees] = self.rows[upper - 1];
-        if frequency == lo {
+        if frequency <= lo {
             return gain(db, degrees, self.scale);
         }
         if upper == self.rows.len() {

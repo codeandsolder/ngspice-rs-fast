@@ -420,3 +420,98 @@ fn prepared_polar_causal_delay_tracks_nonuniform_input_and_restarts() -> SpiceRe
     }
     Ok(())
 }
+
+#[test]
+fn prepared_polar_fir_matches_independent_three_tap_sinusoid_and_pulse() -> SpiceResult<()> {
+    // Independently derive frequency samples from a known impulse, not the
+    // implementation's inverse transform. No zero magnitudes in this grid.
+    let mut table = String::new();
+    use std::fmt::Write as _;
+    for k in 1..=4 {
+        let angle = f64::from(k) * std::f64::consts::FRAC_PI_4;
+        let re = 0.5 + 0.3 * angle.cos() + 0.2 * (2. * angle).cos();
+        let im = -0.3 * angle.sin() - 0.2 * (2. * angle).sin();
+        write!(
+            table,
+            " {} {:.17e} {:.17e}",
+            k * 125000,
+            20. * re.hypot(im).log10(),
+            im.atan2(re).to_degrees()
+        )
+        .unwrap();
+    }
+    let sine = |t: f64| (std::f64::consts::TAU * 50e3 * t.max(0.)).sin();
+    let pulse = |t: f64| {
+        let t = t * 1e6;
+        if t < 0.2 {
+            0.
+        } else if t < 0.3 {
+            (t - 0.2) / 0.1
+        } else if t < 0.5 {
+            (0.5 - t) / 0.2
+        } else {
+            0.
+        }
+    };
+    for (drive, input) in [
+        ("SIN(0 1 50k)", &sine as &dyn Fn(f64) -> f64),
+        (
+            "PWL(0 0 0.2u 0 0.3u 1 0.5u 0 5u 0)",
+            &pulse as &dyn Fn(f64) -> f64,
+        ),
+    ] {
+        let deck = parse(&format!(
+            "i1 ref in dc 0 {drive}\nvref ref 0 3\na1 %id(in ref) %id(out oref) mdl\nvoutref oref 0 7\nr1 out oref 1\n.model mdl polar_xfer(table=[{table}] dc_gain=1 low_policy=1 high_policy=1 scale=-2 delf=125k maxf=500k causal_tol=1e-9)"
+        ))?;
+        let mut c = Circuit::from_netlist(&deck)?;
+        let plot = run(&mut c, AnalysisKind::Transient, &["0.01u", "5u"])?;
+        for index in 0..plot.point_count() {
+            let t = plot.value("time", index).unwrap().re;
+            let expected =
+                7. + 2. * (0.5 * input(t) + 0.3 * input(t - 1e-6) + 0.2 * input(t - 2e-6));
+            let actual = plot.value("v(out)", index).unwrap().re;
+            assert!(
+                (actual - expected).abs() <= 2e-5,
+                "{drive} at {t:e}: {actual} != {expected}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn prepared_polar_lexical_occurrences_and_transactional_candidates() -> SpiceResult<()> {
+    use ngspice_rs::analysis::optimization::parameters::CircuitParameterPlan;
+    use ngspice_rs::netlist::eval::EvalBudget;
+    let deck = parse(
+        ".param f=100 db=20\n.subckt filter in out params: gainv=1\na1 in out mdl\n.model mdl polar_xfer(table=[{f} 0 0 {100*f} {db} 360] dc_gain=1 scale={gainv} low_policy=1 high_policy=1)\n.ends filter\nv1 in 0 dc 1 ac 1\nx1 in a filter gainv=1\nx2 in b filter gainv=-3\nr1 a 0 1\nr2 b 0 1",
+    )?;
+    let plan = CircuitParameterPlan::new(deck, &["f", "db"])?;
+    let mut session = plan.session()?;
+    for (f, db, invalid) in [
+        (100., 20., false),
+        (50., 40., false),
+        (100., 20., false),
+        (100., 20., true),
+    ] {
+        if invalid {
+            assert!(
+                session
+                    .update(&[-1., db], &mut EvalBudget::default())
+                    .is_err()
+            );
+        } else {
+            session.update(&[f, db], &mut EvalBudget::default())?;
+        }
+        let ctx = session.analysis_context();
+        let ac = AnalysisInput::with_arguments(AnalysisKind::Ac, ["lin", "1", "1000", "1000"])
+            .resolve()?
+            .run(session.circuit_mut(), &ctx)?;
+        let magnitude = 10_f64.powf(db * (1000. / f).log10() / 40.);
+        let theta = std::f64::consts::TAU * (1000. - f) / (99. * f);
+        let e = Complex::new(magnitude * theta.cos(), magnitude * theta.sin());
+        close(ac.value("v(a)", 0).unwrap(), e);
+        close(ac.value("v(b)", 0).unwrap(), e * Complex::real(-3.));
+    }
+    Ok(())
+}
