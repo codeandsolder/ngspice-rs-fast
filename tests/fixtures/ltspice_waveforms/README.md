@@ -19,3 +19,21 @@ value at the two exact landing samples and the actual law everywhere else.
 
 The solver test removes only the vendor raw-output formatting options
 `plotwinsize` and `numdgt`; these do not alter circuit forcing.
+
+`trigger-nonlinear.tsv`: LTspice 24.0.12 independent reference, same deck as
+`triggered_sources_localize_nonlinear_control_and_restart_in_accepted_history`.
+Columns: maximum timestep, time (s), V(vout), V(iout), I(Iload), I(Vdrive).
+Each of three caps has 17 samples, away from discontinuous falling edges.
+The current source is autonomous even with a TRIGGER suffix. The voltage
+source resets on falling control and restarts on rising control. Vendor
+onset time is quantized by the integration steps; the exact physical root
+is the step-size-independent limit. All traces were generated with the
+native vendor executable, not the solver being tested.
+
+`trigger-storage.tsv`: LTspice 24.0.12 reference for the nonlinear storage
+deck in `triggered_nonlinear_storage_matches_independent_reference`, using
+a 100 ns integration ceiling and 17 samples away from the trigger edges.
+Columns: time (s), V(drive), V(load), I(C1), I(Vdrive). The falling edge
+resets the driving waveform, not capacitor charge. The nonlinear load
+and its current distinguish a correct restart from a converged but
+incorrect implicit integration root.

@@ -249,7 +249,7 @@ fn load_on(
             },
             Some(Forcing {
                 limit: Limit::Right,
-                timing: TransientTiming::new(k.dt(), 10. * k.dt()).unwrap(),
+                timing: TransientTiming::new(k.dt(), 10. * k.dt(), k.dt()).unwrap(),
             }),
         ),
         None => (AnalysisMode::OperatingPoint, None),
@@ -760,7 +760,7 @@ fn physical_taylor_reconstructs_multivariate_gummel_poon_equations()
             let context = ModelContext::default();
             let prepared = c.prepare_run();
             let mut dae =
-                prepared.prepare_physical_dae(&context, TransientTiming::new(1e-6, 1e-3)?)?;
+                prepared.prepare_physical_dae(&context, TransientTiming::new(1e-6, 1e-3, 1e-6)?)?;
             let rows = ["c", "b", "e", "s", "q1#collcx", "q1#base", "q1#emitter"]
                 .map(|name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap());
             for (base, collector) in [(0.72, 1.5), (-0.2, 0.5), (0.5, -0.18), (0.81, 0.35)] {

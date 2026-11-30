@@ -37,8 +37,10 @@ fn meyer_nonexact_rate_has_distinct_state_and_velocity_partials() -> SpiceResult
     for (family, sign) in [("nmos", 1.), ("pmos", -1.)] {
         let c = Circuit::from_netlist(&deck(&model(1, family, sign))?)?;
         let run = c.prepare_run();
-        let mut dae =
-            run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(1e-6, 5e-6)?)?;
+        let mut dae = run.prepare_physical_dae(
+            &ModelContext::default(),
+            TransientTiming::new(1e-6, 5e-6, 1e-6)?,
+        )?;
         let row = |name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
         let [gate, bulk, drain] = ["g", "b", "d"].map(row);
         let mut state = vec![Vector::zeros(c.unknown_count()); 4];
@@ -171,7 +173,7 @@ fn mos6_fractional_saturation_voltage_does_not_obscure_analytic_cutoff_germ() ->
             let run = c.prepare_run();
             let dae = run.prepare_physical_dae(
                 &ModelContext::default(),
-                TransientTiming::new(SCALE, 5e-6)?,
+                TransientTiming::new(SCALE, 5e-6, SCALE)?,
             )?;
             let row = |name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
             let [drain, gate, source, bulk] = ["d", "g", "s", "b"].map(row);
@@ -269,7 +271,8 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
                     polarity * 0.8
                 ))?)?;
                 let run = c.prepare_run();
-                let dae = run.prepare_physical_dae(&context, TransientTiming::new(SCALE, 5e-6)?)?;
+                let dae =
+                    run.prepare_physical_dae(&context, TransientTiming::new(SCALE, 5e-6, SCALE)?)?;
                 let row = |name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
                 let [d, g, s, b, dp, sp] = [
                     "d",
@@ -385,7 +388,7 @@ fn overlap_only_mos_storage_is_integrable() -> SpiceResult<()> {
                 let run = c.prepare_run();
                 let mut dae = run.prepare_physical_dae(
                     &ModelContext::default(),
-                    TransientTiming::new(1e-6, 5e-6)?,
+                    TransientTiming::new(1e-6, 5e-6, 1e-6)?,
                 )?;
                 let n = c.unknown_count();
                 let mut state = vec![Vector::zeros(n); 3];

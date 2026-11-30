@@ -282,7 +282,7 @@ fn physical_taylor_tangent_at_knot_uses_one_sided_germ() -> anyhow::Result<()> {
         let prepared = c.prepare_run();
         let dae = prepared.prepare_physical_dae(
             &config.context().model_context(),
-            TransientTiming::new(1e-6, 1e-3)?,
+            TransientTiming::new(1e-6, 1e-3, 1e-6)?,
         )?;
         for (limit, slope) in [(Limit::Left, 3.), (Limit::Right, -2.)] {
             let result = dae.evaluate_taylor(&state, 0., 1e-6, limit)?;
