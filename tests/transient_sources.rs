@@ -602,7 +602,7 @@ fn delayed_pulse_germs_agree_with_every_scheduled_corner() -> SpiceResult<()> {
     let corners = waveform
         .breakpoints_in(0., delay + 8. * period)?
         .take(32)
-        .collect::<Vec<_>>();
+        .collect::<SpiceResult<Vec<_>>>()?;
     assert_eq!(corners.len(), 32);
     for (index, time) in corners.into_iter().enumerate() {
         let edge = index % 4;
@@ -645,7 +645,7 @@ fn delayed_repeating_pwl_germs_follow_exact_iterator_coordinates() -> SpiceResul
     let corners = waveform
         .breakpoints_in(0., delay + last + 8. * (last - first))?
         .take(20)
-        .collect::<Vec<_>>();
+        .collect::<SpiceResult<Vec<_>>>()?;
     for (index, time) in corners.into_iter().enumerate() {
         let (l, r) = match index {
             0 => ([1., 0.], [1., 1e-6 / first]),
@@ -680,7 +680,9 @@ fn delayed_repeating_pwl_germs_follow_exact_iterator_coordinates() -> SpiceResul
 fn truncated_pulse_retains_correct_left_limit_at_period_and_count_cut() -> SpiceResult<()> {
     let waveform =
         Waveform::Pulse(Pulse::new(2., 4., 17e-6, 10e-6, 10e-6, 5e-6, 7e-6)?.with_count(2.5)?);
-    let corners = waveform.breakpoints_in(0., 100e-6)?.collect::<Vec<_>>();
+    let corners = waveform
+        .breakpoints_in(0., 100e-6)?
+        .collect::<SpiceResult<Vec<_>>>()?;
     for &time in corners.iter().take(3).skip(1) {
         let left = waveform.taylor_at(time, 1e-6, 1, Limit::Left)?;
         let right = waveform.taylor_at(time, 1e-6, 1, Limit::Right)?;

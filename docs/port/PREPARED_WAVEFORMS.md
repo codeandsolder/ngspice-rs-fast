@@ -19,7 +19,9 @@ The resolved law stores unique knots with distinct external left and right
 ordinates. It interpolates the right value of one knot to the left value of the
 next, including across repeating-cycle boundaries. Signed cycle origins and
 optional startup holds are preserved. A finite repeating train has an exact
-absolute cutoff, with independently specified held value after termination.
+absolute cutoff, with independently specified held value after termination. Nested repeat programs
+retain their producer-owned compressed knot representation; event windows seek
+by logical index and never materialize repeated cycles.
 Analytic sine forcing uses signed frequency, amplitude, delay, damping and phase
 without transient-plan defaults. A finite sine train holds its capped endpoint;
 a negative elapsed cap becomes effective when the startup hold releases.
@@ -30,7 +32,8 @@ integration-step ceiling. The ceiling is supplied separately from the output
 interval and stop time; it does not change with a rejected or accepted trial
 step. The linear timeline, physical Taylor evaluator and direct device load
 use the same producer binding. Binding a new analysis does not modify the
-occurrence's declaration. The DC bias is independent of the transient startup. Prepared transient initialization uses the physical right-hand limit;
+occurrence's declaration. The DC bias is independent of the transient startup.
+Prepared transient initialization uses the physical right-hand limit;
 native sources retain their existing left-limit startup convention.
 
 Exact prepared-source events are enumerated lazily. The companion driver
@@ -38,7 +41,9 @@ previews them from the last accepted time, outside the native breakpoint
 coalescing table. An event-ending step uses the left limit; the next step
 restarts at first integration order. Rejected trials cannot consume events.
 An unrepresentable periodic index or knot spacing is an error, not an
-approximation or an implicit merge.
+approximation or an implicit merge. Both the individual and merged event
+iterators return fallible items so errors discovered after a successful seek
+propagate to analysis and comparison drivers.
 
 For the physical derivative-array solver, the same sided interpolation
 interval supplies the analytic, time-normalized Taylor coefficients: the

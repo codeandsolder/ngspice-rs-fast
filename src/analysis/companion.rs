@@ -277,6 +277,14 @@ impl TransientPlan {
         self.stop
     }
 
+    /// Resolved analysis timing for native and prepared independent sources.
+    ///
+    /// # Errors
+    /// Invalid time bounds or integration ceiling.
+    pub fn forcing_timing(&self) -> SpiceResult<TransientTiming> {
+        TransientTiming::new(self.step, self.stop, self.max_step)
+    }
+
     /// The requested integration family and effective Gear order.
     #[must_use = "the returned integration rule determines the companion equations and effective Gear order"]
     pub const fn method(&self) -> IntegrationMethod {
@@ -1514,7 +1522,7 @@ fn run_transient_inner(
     } else {
         circuit.linear_system_with_context(&model_context)?
     };
-    let timing = TransientTiming::new(settings.step, settings.stop, settings.max_step)?;
+    let timing = settings.forcing_timing()?;
     system.bind_transient_timing(&timing)?;
     if !matches!(purpose, TransientRun::Ordinary) {
         if let Some(source) = system.sources.iter().find(|source| {
@@ -2135,12 +2143,17 @@ impl Driver<'_> {
         Ok(preview)
     }
 
-    fn next_physical_event(&mut self, time: Real) -> Option<Real> {
-        let events = self.physical_events.as_mut()?;
-        while events.peek().is_some_and(|&event| event <= time) {
+    fn next_physical_event(&mut self, time: Real) -> SpiceResult<Option<Real>> {
+        let Some(events) = self.physical_events.as_mut() else {
+            return Ok(None);
+        };
+        while events
+            .peek()
+            .is_some_and(|event| event.as_ref().is_ok_and(|&event| event <= time))
+        {
             events.next();
         }
-        events.peek().copied()
+        events.peek().cloned().transpose()
     }
 
     fn crosses_physical_event(&self, attempt: &AttemptedStep) -> bool {
@@ -2180,7 +2193,7 @@ impl Driver<'_> {
         output: OutputSelection<'_>,
     ) -> SpiceResult<AcceptedPoint> {
         let min_step = self.settings.min_step();
-        let physical_event = self.next_physical_event(ready.clock.time);
+        let physical_event = self.next_physical_event(ready.clock.time)?;
         let device_boundary = self.next_device_boundary(ready.clock.time)?;
         let next_event = physical_event
             .into_iter()

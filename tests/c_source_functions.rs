@@ -664,7 +664,7 @@ fn elaborated_waveform_timeline_matches_independent_c_landings() {
         for source in circuit.source_timelines(timing) {
             let source = source.unwrap();
             let mut iter = source.waveform.breakpoints_in(0., STOP).unwrap();
-            while let Some(event) = iter.next_event() {
+            while let Some(event) = iter.next_event().transpose().unwrap() {
                 if event.kind.requires_landing() && event.time > 0. && event.time < STOP {
                     events.push(event.time);
                 }
@@ -725,6 +725,7 @@ r1 a 0 1k\nr2 b 0 1k\nr3 c 0 1k\nr4 d 0 1k\n";
     let mut exact_times = sources
         .iter()
         .flat_map(|source| source.waveform.breakpoints_in(0., 2.).unwrap())
+        .map(Result::unwrap)
         .filter(|t| *t > 0. && *t < 2.)
         .collect::<Vec<_>>();
     exact_times.sort_by(Real::total_cmp);

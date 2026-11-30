@@ -66,7 +66,7 @@ impl Driver<'_> {
             seed: iterate.clone(),
             event: None,
         };
-        let physical_event = self.next_physical_event(search.start.time);
+        let physical_event = self.next_physical_event(search.start.time)?;
         loop {
             self.check_step_budget(search.start.time)?;
             if let Some(event) = physical_event {

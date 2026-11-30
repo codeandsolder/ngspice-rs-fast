@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use model_normalize_ngspice::waveform::{
-    ExponentialDefaults, Forcing, Knot, Repeat, ResolvedWaveform,
+    ExponentialDefaults, Forcing, Knot, PwlProgram, Repeat, ResolvedWaveform,
 };
 
 use crate::devices::functions::{
@@ -31,6 +31,7 @@ pub struct PreparedForcing {
 #[derive(Debug, Clone, PartialEq)]
 enum Law {
     Pwl(SidedPwl),
+    StructuredPwl(Arc<PwlProgram>),
     Sine(SignedSine),
     Exp(Exponential),
     DeferredExp(ExponentialDefaults),
@@ -81,6 +82,12 @@ impl PreparedForcing {
         }
         let law = match resolved.forcing {
             Forcing::PiecewiseLinear { knots, repeat } => Law::Pwl(SidedPwl::new(knots, repeat)?),
+            Forcing::StructuredPwl(program) => {
+                program
+                    .value_at(0., true)
+                    .map_err(|error| invalid(&error.to_string()))?;
+                Law::StructuredPwl(Arc::new(program))
+            }
             Forcing::Exponential(exp) => Law::Exp(Exponential::from_prepared(exp)?),
             Forcing::ExponentialDefaults(defaults) => Law::DeferredExp(defaults),
             Forcing::Sine {
@@ -178,7 +185,7 @@ impl PreparedForcing {
     /// Whether affine endpoint interpolation is exact between events.
     #[must_use = "the result selects affine or continuous forcing evaluation"]
     pub const fn is_piecewise_linear(&self) -> bool {
-        matches!(self.law, Law::Pwl(_))
+        matches!(self.law, Law::Pwl(_) | Law::StructuredPwl(_))
     }
 
     /// Evaluate the requested external limit without modifying event state.
@@ -190,6 +197,9 @@ impl PreparedForcing {
         }
         let value = match &self.law {
             Law::Pwl(pwl) => pwl.value_at(time, limit)?,
+            Law::StructuredPwl(program) => program
+                .value_at(time, limit == Limit::Right)
+                .map_err(|error| invalid(&error.to_string()))?,
             Law::Sine(sine) => sine.value_at(time, limit),
             Law::Exp(exp) => exp.independent_value_at(time),
             Law::DeferredExp(_) => {
@@ -216,6 +226,19 @@ impl PreparedForcing {
                 let (value, slope) = pwl.local_affine(time, scale, limit)?;
                 Jet::affine(order, value, slope)
             }
+            Law::StructuredPwl(program) => {
+                let (previous, next) = program
+                    .interval(time, limit == Limit::Right)
+                    .map_err(|error| invalid(&error.to_string()))?;
+                let value = self.value_at(time, limit)?;
+                let slope = match (previous, next) {
+                    (Some(a), Some(b)) => {
+                        scaled_interval_difference(a.right, b.left, scale, a.time, b.time)
+                    }
+                    _ => 0.,
+                };
+                Jet::affine(order, value, slope)
+            }
             Law::Sine(sine) => sine
                 .jet(time, scale, order, limit)
                 .with_value(self.value_at(time, limit)?),
@@ -230,7 +253,7 @@ impl PreparedForcing {
         })
     }
 
-    /// Lazy event sequence in the closed time window. Both source kinds use
+    /// Lazy, fallible event sequence in the closed time window. Both source kinds use
     /// exactly the same event times as the external-limit evaluator.
     /// # Errors
     /// Invalid window or unrepresentable periodic geometry.
@@ -240,6 +263,15 @@ impl PreparedForcing {
         }
         let events = match &self.law {
             Law::Pwl(pwl) => Events::Pwl(pwl.events(start, end)?),
+            Law::StructuredPwl(program) => Events::Structured(StructuredEvents {
+                program: Arc::clone(program),
+                next: Some(
+                    program
+                        .lower_bound(start)
+                        .map_err(|error| invalid(&error.to_string()))?,
+                ),
+                end,
+            }),
             Law::Sine(sine) => Events::fixed(sine.events(), start, end),
             Law::Exp(exp) => Events::fixed(exp.delays().map(Some), start, end),
             Law::DeferredExp(_) => {
@@ -605,6 +637,7 @@ pub struct PreparedEvents(Events);
 #[derive(Debug, Clone)]
 enum Events {
     Pwl(PwlEvents),
+    Structured(StructuredEvents),
     Fixed(std::array::IntoIter<Option<Real>, 2>),
 }
 
@@ -660,16 +693,43 @@ impl PwlEvents {
     }
 }
 
+#[derive(Debug, Clone)]
+struct StructuredEvents {
+    program: Arc<PwlProgram>,
+    next: Option<u64>,
+    end: Real,
+}
+
+impl StructuredEvents {
+    fn next_time(&mut self) -> Option<SpiceResult<Real>> {
+        let index = self.next.take()?;
+        match self.program.knot(index) {
+            Ok(Some(knot)) if knot.time <= self.end => {
+                if knot.time < self.end {
+                    let Some(next) = index.checked_add(1) else {
+                        return Some(Err(invalid("structured event index overflow")));
+                    };
+                    self.next = Some(next);
+                }
+                Some(Ok(knot.time))
+            }
+            Ok(_) => None,
+            Err(error) => Some(Err(invalid(&error.to_string()))),
+        }
+    }
+}
+
 impl Iterator for PreparedEvents {
-    type Item = WaveformEvent;
+    type Item = SpiceResult<WaveformEvent>;
     fn next(&mut self) -> Option<Self::Item> {
         let time = match &mut self.0 {
-            Events::Pwl(pwl) => pwl.next_time()?,
-            Events::Fixed(times) => times.find_map(|time| time)?,
+            Events::Pwl(pwl) => Ok(pwl.next_time()?),
+            Events::Structured(events) => events.next_time()?,
+            Events::Fixed(times) => Ok(times.find_map(|time| time)?),
         };
-        Some(WaveformEvent {
+        Some(time.map(|time| WaveformEvent {
             time,
             kind: WaveformEventKind::PreparedKnot,
-        })
+        }))
     }
 }

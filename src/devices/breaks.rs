@@ -499,12 +499,14 @@ impl<'a> SourceBreaks<'a> {
     pub fn next_exact(&self, now: Real, stop: Real) -> SpiceResult<Option<Real>> {
         let mut next = None::<Real>;
         for &index in &self.exact {
-            if let Some(forcing) = self.system.sources[index].waveform.prepared_base()
-                && let Some(event) = forcing
-                    .breakpoints_in(now, stop)?
-                    .find(|event| event.time > now)
-            {
-                next = Some(next.map_or(event.time, |previous| previous.min(event.time)));
+            if let Some(forcing) = self.system.sources[index].waveform.prepared_base() {
+                for event in forcing.breakpoints_in(now, stop)? {
+                    let event = event?;
+                    if event.time > now {
+                        next = Some(next.map_or(event.time, |previous| previous.min(event.time)));
+                        break;
+                    }
+                }
             }
         }
         Ok(next)
