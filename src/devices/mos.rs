@@ -1491,21 +1491,52 @@ impl<L: MosLevel> Device for Mosfet<L> {
     fn observation_operating(
         &self,
         key: &str,
-        context: &ModelContext,
-        voltage: &dyn Fn(NodeId) -> Real,
-        transient: bool,
+        _context: &ModelContext,
+        _voltage: &dyn Fn(NodeId) -> Real,
+        _transient: bool,
+        state: Option<crate::devices::traits::ObservationState<'_>>,
     ) -> SpiceResult<Option<Real>> {
-        // mosXask.c returns the intrinsic MOSXcd state, not the isolated
-        // external drain-terminal current. MOSXcd = mode*cdrain - cbd,
-        // with any internal RD/RS and the bulk junction kept distinct.
-        // MOS6 scales its stored per-unit current at the stamp, while
-        // the other classic levels embed M in their temperature parameters.
-        if key != "id" || transient {
+        if !matches!(key, "id" | "ib" | "ig" | "is") {
             return Ok(None);
         }
-        let op = self.operating(context)?;
-        let e = self.small_signal_eval(&op, voltage, context.gmin)?;
-        Ok(Some(e.cd * L::MULTIPLICITY.stamp(self.geometry.m)))
+        let state = state.ok_or_else(|| {
+            SpiceError::circuit(format!(
+                "{}: missing solved MOS observation state",
+                self.name
+            ))
+        })?;
+        let values = state.values.get(..slot::COUNT).ok_or_else(|| {
+            SpiceError::circuit(format!("{}: incomplete MOS observation state", self.name))
+        })?;
+        // Companion loads already include the integrated bulk currents in
+        // CD/CBD/CBS. A physical DAE point stores conduction and charge
+        // rates separately, so combine those exact accepted values once.
+        let physical = matches!(
+            state.mode,
+            crate::devices::AnalysisMode::Instantaneous { .. }
+        );
+        let qbd_rate = if physical { values[slot::QBD + 1] } else { 0. };
+        let qbs_rate = if physical { values[slot::QBS + 1] } else { 0. };
+        let cd = values[slot::CD] - qbd_rate;
+        let cbd = values[slot::CBD] + qbd_rate;
+        let cbs = values[slot::CBS] + qbs_rate;
+        let [cqgs, cqgd, cqgb] = if state.mode.is_bias() {
+            [0.; 3]
+        } else {
+            slot::QG.map(|q| values[q + 1])
+        };
+        // mos1/2/3/6/9ask.c returns device-frame currents, including
+        // the intrinsic displacement terms, not external terminal KCL.
+        let ib = cbd + cbs - cqgb;
+        let ig = cqgb + cqgd + cqgs;
+        let current = match key {
+            "id" => cd,
+            "ib" => ib,
+            "ig" => ig,
+            "is" => -cd - ib - ig,
+            _ => return Ok(None),
+        };
+        Ok(Some(current * L::MULTIPLICITY.stamp(self.geometry.m)))
     }
     fn name(&self) -> &str {
         &self.name
@@ -1523,7 +1554,10 @@ impl<L: MosLevel> Device for Mosfet<L> {
         self.initial.off || self.initial.values.iter().flatten().any(|v| *v != 0.)
     }
     fn state_count(&self) -> usize {
-        if L::PHYSICAL_RATES && self.model.has_meyer_storage() {
+        // The layout belongs to the device family, not the current model
+        // values: isolated sensitivity loads may enable Meyer storage by
+        // perturbing TOX. Reserve drive history for every rate-capable MOS.
+        if L::PHYSICAL_RATES {
             slot::RATE_COUNT
         } else {
             slot::COUNT
@@ -1796,7 +1830,9 @@ impl<L: MosLevel> Device for Mosfet<L> {
             equivalent: [ceqgs, ceqgd, ceqgb],
         } = charge::integrate_gates(&e, op.overlap, states, integration, &self.name, L::LABEL)?;
 
-        if L::PHYSICAL_RATES && self.model.has_meyer_storage() {
+        if L::PHYSICAL_RATES {
+            // Initialize the reserved history even when the current model
+            // has no Meyer capacitance. Only active rates enter the DAE.
             charge::store_drives(&e, states, integration)?;
         }
 

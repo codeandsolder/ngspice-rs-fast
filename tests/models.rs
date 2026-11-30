@@ -626,13 +626,13 @@ fn unavailable_factories_and_failures_leave_existing_circuit_state_unchanged() {
         "q1 new base emitter mdl\n.model mdl npn(level=3)",
         "d1 new 0 mdl\n.model mdl d(level=2)",
         "r2 new 0 mdl\n.model mdl r(rsh=100 narrow=10u)",
-        "c2 new 0 mdl\n.model mdl c(cap=0)",
-        "l2 new 0 mdl\n.model mdl l(ind=0)",
+        "c2 new 0 mdl scale=0\n.model mdl c(cap=0)",
+        "l2 new 0 mdl m=0\n.model mdl l(ind=0)",
         "r1 new 0 1k",
-        // A zero resistance is clamped to RESMIN as resparam.c does; a
-        // negative capacitance is still refused.
-        "c2 new 0 -1",
-        "r2 new 0 1k tc1=1",
+        // Finite signed/zero storage is legal, but invalid scaling and
+        // unsupported scalar setters must not publish partial topology.
+        "c2 new 0 -1 scale=-1",
+        "r2 new 0 1k tc=1",
     ] {
         let n = deck(body);
         let resolver = ModelResolver::new(&n.models).unwrap();

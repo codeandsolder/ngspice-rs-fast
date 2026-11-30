@@ -140,11 +140,12 @@ fn scalar_consumers_reject_forged_non_scalar_kinds_even_with_numeric_text() {
     ] {
         let mut netlist = Parser::new().parse_deck(&deck).unwrap();
         netlist.devices[0].parameters[0].kind = kind.clone();
-        assert!(
-            Circuit::from_netlist(&netlist)
-                .unwrap_err()
-                .is_not_yet_ported()
-        );
+        let error = Circuit::from_netlist(&netlist).unwrap_err();
+        assert!(matches!(
+            error,
+            ngspice_rs::primitives::SpiceError::Unsupported { .. }
+        ));
+        assert!(error.to_string().contains("non-scalar setter"), "{error}");
         let mut netlist = Parser::new().parse_deck(&deck).unwrap();
         netlist.devices[1].parameters[0].kind = kind.clone();
         assert!(Circuit::from_netlist(&netlist).is_err());

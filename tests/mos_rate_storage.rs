@@ -436,3 +436,32 @@ fn overlap_only_mos_storage_is_integrable() -> SpiceResult<()> {
     }
     Ok(())
 }
+
+#[test]
+fn meyer_capable_state_layout_does_not_depend_on_oxide_selection() -> SpiceResult<()> {
+    for (level, gain) in [(1, "kp=50u"), (6, "kc=50u")] {
+        let mut layout = None;
+        for (oxide, expected_rates) in [("", 0), ("tox=20n", 3)] {
+            let n = deck(&format!(
+                "vd d 0 1\nvg g 0 PWL(0 1 1u 2)\nm1 d g 0 0 mm w=10u l=2u\n.model mm nmos(level={level} vto=1 phi=0.6 {gain} {oxide})\n.tran 10n 1u 0 10n"
+            ))?;
+            let config = RunConfig::from_netlist(&n)?;
+            let mut c = config.circuit(&n)?;
+            let index = c.devices().iter().position(|d| d.name() == "m1").unwrap();
+            let slots = c.state_rows(index).unwrap();
+            let first = *layout.get_or_insert(slots.len());
+            assert_eq!(slots.len(), first, "level {level}, {oxide}");
+            let mut rates = 0;
+            c.devices()[index].physical_rate_histories(&mut |_| {
+                rates += 1;
+                Ok(())
+            })?;
+            assert_eq!(rates, expected_rates);
+            let plan = config.plan_for(&n.analyses[0])?;
+            plan.run(&mut c, &config.context())?;
+            let accepted = c.final_transient_state().unwrap();
+            assert!(accepted[slots].iter().all(|v| v.is_finite()));
+        }
+    }
+    Ok(())
+}

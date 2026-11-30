@@ -459,6 +459,15 @@ pub enum AnalysisMode {
     },
 }
 
+/// Device-local state belonging to a converged real observation point.
+#[derive(Clone, Copy, Debug)]
+pub struct ObservationState<'a> {
+    /// The load mode determines whether charge rates are already folded into currents.
+    pub mode: AnalysisMode,
+    /// The converged trial's device-local slots, or the latest accepted slots.
+    pub values: &'a [Real],
+}
+
 impl AnalysisMode {
     /// True for the AC and noise analyses, where everything is complex and the
     /// system is loaded at `omega = 2 pi f`.
@@ -495,7 +504,7 @@ impl AnalysisMode {
 /// ([`crate::devices::Circuit::finalize`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MnaUnknowns {
-    node_rows: Vec<Option<usize>>,
+    node_rows: Vec<Option<std::num::NonZeroUsize>>,
     next_row: usize,
 }
 
@@ -539,23 +548,22 @@ impl MnaUnknowns {
     pub fn assign_deferred(&mut self, node: NodeId) -> Option<usize> {
         let slot = self.node_rows.get_mut(node.index())?;
         if slot.is_none() {
-            *slot = Some(self.next_row);
-            self.next_row += 1;
+            self.next_row = self.next_row.checked_add(1)?;
+            *slot = std::num::NonZeroUsize::new(self.next_row);
         }
-        *slot
+        slot.map(|row| row.get() - 1)
     }
 
     fn push(&mut self, node: &Node) -> Option<usize> {
         let row = if node.kind.is_unknown() {
-            let row = self.next_row;
             self.next_row += 1;
-            Some(row)
+            std::num::NonZeroUsize::new(self.next_row)
         } else {
             None
         };
         debug_assert_eq!(node.id.index(), self.node_rows.len());
         self.node_rows.push(row);
-        row
+        row.map(|row| row.get() - 1)
     }
 
     /// Assigns a row to a node that was added after the last rebuild.
@@ -566,7 +574,7 @@ impl MnaUnknowns {
             self.node_rows.push(None);
         }
         if node.id.index() < self.node_rows.len() {
-            return self.node_rows[node.id.index()];
+            return self.node_row(node.id);
         }
         self.push(node)
     }
@@ -575,7 +583,11 @@ impl MnaUnknowns {
     #[must_use = "the row identifies the matrix coordinate or a reference node"]
     #[inline]
     pub fn node_row(&self, node: NodeId) -> Option<usize> {
-        self.node_rows.get(node.index()).copied().flatten()
+        self.node_rows
+            .get(node.index())
+            .copied()
+            .flatten()
+            .map(|row| row.get() - 1)
     }
 
     /// Resolve a node at an analysis boundary. Only ground has no row;
@@ -1013,6 +1025,8 @@ pub trait Device: fmt::Debug + std::any::Any {
     /// Bias-dependent instance ask (`*ask.c` quantities C reads from
     /// `CKTstate0`, e.g. a FET's `gm`) at the converged solution, whose node
     /// voltages `voltage` returns; `transient` is set for transient points.
+    /// The optional device-local `state` belongs to the same solved point,
+    /// not an isolated observation load or a preceding Newton iterate.
     /// Unavailable keywords return `None` (the default); callers report an
     /// explicit error.
     /// # Errors
@@ -1024,6 +1038,7 @@ pub trait Device: fmt::Debug + std::any::Any {
         _context: &crate::devices::ModelContext,
         _voltage: &dyn Fn(NodeId) -> Real,
         _transient: bool,
+        _state: Option<crate::devices::traits::ObservationState<'_>>,
     ) -> SpiceResult<Option<Real>> {
         Ok(None)
     }

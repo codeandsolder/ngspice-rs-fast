@@ -39,7 +39,7 @@ use crate::netlist::bexpr::{
     TableTransfer, is_builtin_function, round_like_c_literal,
 };
 use crate::netlist::elaborate::format_literal;
-use crate::netlist::eval::statistics::PreparedSite;
+use crate::netlist::eval::statistics::{PreparedSite, statistical_args};
 use crate::netlist::eval::{EvalBudget, FunctionDef, FunctionScope, ParamScope};
 use crate::netlist::expr::{
     Expr, ExprKind, MAX_TREE_NODES, ParameterExpression, SourceSpan, TreeBudget,
@@ -933,17 +933,14 @@ impl Resolver<'_> {
             ));
         }
         let previous = std::mem::replace(&mut self.exact, true);
-        let values = arguments
-            .iter()
-            .map(|argument| {
-                let resolved = self.resolve(argument, depth + 1, frame)?;
-                statistical_argument(&resolved)
-            })
-            .collect::<SpiceResult<Vec<_>>>();
+        let values = statistical_args(arguments.len(), |i| {
+            let resolved = self.resolve(&arguments[i], depth + 1, frame)?;
+            statistical_argument(&resolved)
+        });
         self.exact = previous;
-        let value = self
-            .sampler
-            .sample_prepared(name, &values?, identity, &expr.span.start)?;
+        let value =
+            self.sampler
+                .sample_prepared(name, values?.as_ref(), identity, &expr.span.start)?;
         Ok(BExpr {
             kind: self.numeric_value(value),
             span: expr.span.clone(),

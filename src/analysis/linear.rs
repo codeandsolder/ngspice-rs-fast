@@ -172,6 +172,7 @@ fn op_inner(
         &mut workspace,
     )?;
     let mut x = solved.values;
+    let mut trial = solved.trial;
     workspace.recycle_next(solved.next);
     if let Some(mixed) = mixed {
         let mut settled = false;
@@ -193,6 +194,7 @@ fn op_inner(
             )?;
             workspace.recycle_current(std::mem::replace(&mut x, solved.values));
             workspace.recycle_next(solved.next);
+            trial = solved.trial;
         }
         if !settled {
             return Err(SpiceError::circuit(
@@ -221,7 +223,7 @@ fn op_inner(
         },
         &[],
         None,
-        None,
+        Some(&trial),
     )?;
     let mut point: Vec<_> = x.as_slice().iter().map(|v| Complex::real(*v)).collect();
     output.append_reports(&mut point);

@@ -87,15 +87,15 @@ fn device_state_and_observations_expose_the_c_quantities() {
     let context = ModelContext::default();
     let device = circuit.device("m1").unwrap();
     let id = device
-        .observation_operating("id", &context, &voltage, false)
+        .observation_operating("id", &context, &voltage, false, None)
         .unwrap()
         .unwrap();
     let gm = device
-        .observation_operating("gm", &context, &voltage, false)
+        .observation_operating("gm", &context, &voltage, false, None)
         .unwrap()
         .unwrap();
     let vth = device
-        .observation_operating("vth", &context, &voltage, false)
+        .observation_operating("vth", &context, &voltage, false, None)
         .unwrap()
         .unwrap();
     assert!(id > 0. && gm > 0.);
@@ -105,7 +105,7 @@ fn device_state_and_observations_expose_the_c_quantities() {
     // instance parameter table, so they are not askable.
     let ask = |name: &str| {
         device
-            .observation_operating(name, &context, &voltage, false)
+            .observation_operating(name, &context, &voltage, false, None)
             .unwrap()
     };
     let qg = ask("qg").expect("qg");
@@ -239,7 +239,7 @@ fn op_asks() -> (f64, f64) {
     let device = circuit.device("m1").unwrap();
     let ask = |name: &str| {
         device
-            .observation_operating(name, &ModelContext::default(), &voltage, false)
+            .observation_operating(name, &ModelContext::default(), &voltage, false, None)
             .unwrap()
             .unwrap()
     };

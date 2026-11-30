@@ -162,3 +162,61 @@ fn equal_size_foreign_bound_matrix_is_rejected_before_stamping() {
     );
     assert!(trial.values().iter().all(|v| v.is_nan()));
 }
+
+#[test]
+fn prepared_overlay_rebinding_clears_old_ordinals_and_preserves_base() {
+    let circuit = circuit_from(
+        "r1 a 0 2\nr2 b 0 4\nr3 c 0 8\n.model dm simetrix_diode_level1(is=0 rs=100)\nd1 d 0 dm",
+    );
+    let foreign = circuit_from("r1 a 0 2");
+    let base = ModelContext::default();
+    let first = base
+        .with_resistor_override(circuit.resistor_override("r1", 16.).unwrap())
+        .unwrap();
+    let second = base
+        .with_resistor_override(circuit.resistor_override("r2", 32.).unwrap())
+        .unwrap();
+    let invalid = base
+        .with_resistor_override(foreign.resistor_override("r1", 64.).unwrap())
+        .unwrap();
+    let run = circuit.prepare_run();
+    let history = circuit.state_history().unwrap();
+    let n = circuit.unknown_count();
+    let x = Vector::zeros(n);
+    let mut trial = history.trial();
+    let mut rhs = Vector::zeros(n);
+    let mut matrix = circuit.new_matrix().unwrap();
+    for (context, expected) in [
+        (first, [0.0625_f64, 0.25, 0.125]),
+        (second, [0.5, 0.03125, 0.125]),
+        (base, [0.5, 0.25, 0.125]),
+        (first, [0.0625_f64, 0.25, 0.125]),
+        (second, [0.5, 0.03125, 0.125]),
+    ] {
+        let mut request = LoadRequest {
+            mode: AnalysisMode::OperatingPoint,
+            solution: &x,
+            model_context: &invalid,
+            integration: None,
+            history: &history,
+            forcing: None,
+        };
+        matrix.clear();
+        rhs.clear();
+        assert!(
+            run.load(&request, &mut matrix, &mut rhs, &mut trial)
+                .is_err()
+        );
+        request.model_context = &context;
+        run.load(&request, &mut matrix, &mut rhs, &mut trial)
+            .unwrap();
+        for (name, value) in ["a", "b", "c"].into_iter().zip(expected) {
+            let row = circuit
+                .unknowns()
+                .node_row(circuit.nodes().get(name).unwrap())
+                .unwrap();
+            assert_eq!(matrix.get(row, row).to_bits(), value.to_bits(), "{name}");
+        }
+        matrix = circuit.new_matrix().unwrap();
+    }
+}
