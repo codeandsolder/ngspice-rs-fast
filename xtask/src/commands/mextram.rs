@@ -13,6 +13,35 @@ const PINS: [&str; 4] = ["c", "b", "e", "s"];
 const CURRENTS: &str = "i(vc) i(vb) i(ve) i(vs)";
 const OPTIONS: &str = ".options abstol=1e-14 reltol=1e-8 vntol=1e-10 gmin=1e-13 method=gear";
 
+// Keep the original oracle's 17-significant-digit, general decimal input.
+// ngspice's deck-number parser need not round decimal and exponent spellings
+// identically; transient integration is sensitive to those initial values.
+fn deck_number(value: f64) -> String {
+    let scientific = format!("{value:.16e}");
+    let Some((mantissa, exponent)) = scientific.split_once('e') else {
+        return scientific;
+    };
+    let Ok(exponent) = exponent.parse::<i32>() else {
+        return scientific;
+    };
+    if !(-4..17).contains(&exponent) {
+        let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+        return format!("{mantissa}e{exponent:+03}");
+    }
+    let Ok(precision) = usize::try_from(16 - exponent) else {
+        return scientific;
+    };
+    let decimal = format!("{value:.precision$}");
+    if decimal.contains('.') {
+        decimal
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    } else {
+        decimal
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Case {
     parameters: [f64; 7],
@@ -55,7 +84,8 @@ impl Case {
             .enumerate()
             .map(|(index, (pin, v))| {
                 format!(
-                    "v{pin} {pin} 0 {v:.17e} ac {}",
+                    "v{pin} {pin} 0 {} ac {}",
+                    deck_number(v),
                     u8::from(index == excitation)
                 )
             })
@@ -66,21 +96,25 @@ impl Case {
         let values = self.voltages();
         let finish = [
             values[0] * 0.85,
-            values[1] + self.parameters[0] * 0.035,
+            self.parameters[0].mul_add(0.035, values[1]),
             values[2],
             values[3],
         ];
         PINS.into_iter()
             .zip(values)
             .zip(finish)
-            .map(|((pin, a), b)| format!("v{pin} {pin} 0 pwl(0 {a:.17e} 1n {b:.17e} 2n {b:.17e})"))
+            .map(|((pin, a), b)| {
+                let a = deck_number(a);
+                let b = deck_number(b);
+                format!("v{pin} {pin} 0 pwl(0 {a} 1n {b} 2n {b})")
+            })
             .collect::<Vec<_>>()
             .join("\n")
     }
     fn feedback(self) -> String {
-        let [vc, vb, ve, vs] = self.voltages();
+        let [vc, vb, ve, vs] = self.voltages().map(deck_number);
         format!(
-            "vc rail 0 {vc:.17e}\nvb b 0 {vb:.17e} ac 1\nve e 0 {ve:.17e}\nvs s 0 {vs:.17e}\nrl rail c 500\ncl c e 10p"
+            "vc rail 0 {vc}\nvb b 0 {vb} ac 1\nve e 0 {ve}\nvs s 0 {vs}\nrl rail c 500\ncl c e 10p"
         )
     }
     fn deck(self, sources: &str, commands: &str, extra: &str, thermal: bool) -> String {
@@ -260,7 +294,7 @@ impl Tables {
             false,
         )?;
         for row in read(&scratch, "noise.dat", 2, Some(7))? {
-            emit(&mut self.noise, [index].into_iter().chain(row))?;
+            emit(&mut self.noise, std::iter::once(index).chain(row))?;
         }
         Ok(())
     }
@@ -352,10 +386,10 @@ pub(super) fn main(root: &Path, args: &[String]) -> Result<(), String> {
         match argument.as_str() {
             "--isothermal" if iso.is_none() => iso = Some(PathBuf::from(iter.next().ok_or(USAGE)?)),
             "--thermal" if thermal.is_none() => {
-                thermal = Some(PathBuf::from(iter.next().ok_or(USAGE)?))
+                thermal = Some(PathBuf::from(iter.next().ok_or(USAGE)?));
             }
             "--ngspice" if executable.is_none() => {
-                executable = Some(PathBuf::from(iter.next().ok_or(USAGE)?))
+                executable = Some(PathBuf::from(iter.next().ok_or(USAGE)?));
             }
             "--check" if !check => check = true,
             _ => return Err(USAGE.into()),
@@ -384,6 +418,9 @@ pub(super) fn main(root: &Path, args: &[String]) -> Result<(), String> {
             super::ifparm::emit(root, &relative, &text, false)?;
         }
     }
+    if check {
+        println!("all five MEXTRAM reference tables reproduce exactly as binary64 values");
+    }
     Ok(())
 }
 
@@ -398,6 +435,10 @@ mod tests {
         check_table("a b\n0.1 -0\n", "a b\n1e-1 0\n", 2)?;
         assert!(check_table("a b\n0.1 0\n", "a b\n0.2 0\n", 2).is_err());
         assert!(check_table("a b\n1 2\n", "a b\n1 2\n3 4\n", 2).is_err());
+        assert_eq!(deck_number(0.76), "0.76000000000000001");
+        assert_eq!(deck_number(-0.2), "-0.20000000000000001");
+        assert_eq!(deck_number(-0.), "-0");
+        assert_eq!(deck_number(1.5), "1.5");
         for case in CASES {
             let text = case.deck(&case.sources(0, true), "op", "", true);
             assert!(text.contains("N1 c b e s dt mx"));
