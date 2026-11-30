@@ -558,3 +558,22 @@ Peak live bytes were 518,363 and 512,156 respectively. Full ambient changes
 still legitimately prepare the physical lanes; their measured whole-load
 throughput did not improve. The experiment predates the subsequent grouped
 setter staging change, so it does not quantify that change.
+
+A second matched release experiment isolates setter-group retention
+(`f209f84` versus `626f686`, same producer revision). Every candidate contains
+129 shuffled typed setter sites; each workload commits and loads 3,000
+candidates, in three rounds of 1,000. Four diagonal conductances are checked
+bit-exactly on every load. Both binaries ran in ABBA order on CPU 5 of the
+same shared host. The ranges below are the two run-level measurements of
+whole candidate commit plus load; the host was busy with other builds.
+
+| Workload | Before, µs/point | After, µs/point | Setter executions before → after |
+| --- | ---: | ---: | ---: |
+| Identical candidate | 204.211–291.159 | 54.420–56.988 | 387,000 → 0 |
+| Single changing site | 168.382–202.782 | 61.054–66.915 | 387,000 → 3,000 |
+| All sites changing | 251.239–264.618 | 297.577–354.331 | 387,000 → 387,000 |
+
+Physical preparations agree in both revisions: 129, 3,129 and 387,129
+respectively. The full-change workload shows an observed regression rather
+than an improvement; the retention mechanism cannot skip setters in that
+case. These measurements do not establish a universal speedup.
