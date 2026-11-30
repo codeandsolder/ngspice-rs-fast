@@ -2027,3 +2027,130 @@ fn typed_current_source_clocks_share_voltage_source_event_semantics() {
         }
     }
 }
+
+/// Integrate an independent first-order state over a prescribed affine input.
+fn filtered_affine_segment(state: f64, start: f64, end: f64, dt: f64, tau: f64) -> f64 {
+    let slope = (end - start) / dt;
+    let offset = slope * tau;
+    (state - start + offset).mul_add((-dt / tau).exp(), end - offset)
+}
+
+#[test]
+fn triggered_waveform_preserves_independent_physical_relaxation_states() {
+    use model_normalize_ngspice::waveform::{
+        LtspicePoint, LtspicePwl, LtspicePwlSection, LtspiceWaveform, TriggerControl, WaveformSpec,
+    };
+
+    // The local triangle returns to its initial voltage before disable,
+    // eliminating ideal-source impulses while the internal states remain
+    // out of equilibrium. A second enable must restart only the source clock.
+    let mut declaration = derivative_declaration(WaveformSpec::LtspiceTriggered {
+        waveform: LtspiceWaveform::Pwl(LtspicePwl {
+            sections: vec![LtspicePwlSection::Points(
+                [("0", "-1"), ("0.75u", "-0.5"), ("1.5u", "-1")]
+                    .map(|(time, value)| LtspicePoint {
+                        time: time.into(),
+                        relative: false,
+                        value: value.into(),
+                    })
+                    .to_vec(),
+            )],
+            time_scale: "1".into(),
+            value_scale: "1".into(),
+        }),
+        control: TriggerControl {
+            expression: "V(ctl)*V(ctl)+.25".into(),
+        },
+    });
+    declaration.source = "vg".into();
+    declaration.dc_override = Some("-1".into());
+    let power = |gate: f64| 1e-3 * 0.2 * (2. * (gate + 2.) * 0.2 - 0.04);
+    let segments = [
+        (0., -1.),
+        (1e-6, -1.),
+        (1.75e-6, -0.5),
+        (2.5e-6, -1.),
+        (5e-6, -1.),
+        (5.75e-6, -0.5),
+        (6.25e-6, -5. / 6.),
+    ];
+    let filter = |tau, input: &dyn Fn(f64) -> f64| {
+        segments
+            .windows(2)
+            .fold(input(segments[0].1), |state, pair| {
+                filtered_affine_segment(
+                    state,
+                    input(pair[0].1),
+                    input(pair[1].1),
+                    pair[1].0 - pair[0].0,
+                    tau,
+                )
+            })
+    };
+    let expected = [
+        filter(5e-7, &|gate| gate),
+        filter(5e-7, &|gate| gate - 0.2),
+        filter(4e-7, &power),
+    ];
+    for (method, cap) in [("trap", "19n"), ("gear", "7n")] {
+        let (netlist, config) = derivative_deck(&format!(
+            "Vctl ctl 0 PWL(0 0 2u 1 4u 0 6u 1 8u 0)\n\
+             Vd d 0 0.2\nVg g 0 DC -1\nJ1 d g 0 jm\n\
+             .model jm njf(level=2 vto=-2 beta=1m lambda=0 p=2 q=2 z=0 vst=0 xi=1000 \
+             taug=500n taud=400n delta=0.1 cgs=3p cgd=1p cds=2p)\n\
+             .options method={method} abstol=1p chgtol=1e-18"
+        ));
+        let mut circuit = config
+            .prepared_circuit(
+                &netlist,
+                ngspice_rs::devices::subckt::PreparedDeclarations {
+                    waveforms: std::slice::from_ref(&declaration),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let plot =
+            AnalysisInput::with_arguments(AnalysisKind::Transient, ["25n", "6.25u", "0", cap])
+                .resolve()
+                .unwrap()
+                .run(&mut circuit, &config.context())
+                .unwrap();
+        for index in 0..plot.point_count() {
+            let time = plot.value("time", index).unwrap().re;
+            let elapsed = if (1e-6..3e-6).contains(&time) {
+                time - 1e-6
+            } else if (5e-6..7e-6).contains(&time) {
+                time - 5e-6
+            } else {
+                0.
+            };
+            let phase = (elapsed / 0.75e-6).min(2.);
+            let gate = -1. + 0.5 * (1. - (phase - 1.).abs());
+            close(plot.value("v(g)", index).unwrap().re, gate, 1e-8);
+        }
+        let index = circuit
+            .devices()
+            .iter()
+            .position(|dev| dev.name() == "j1")
+            .unwrap();
+        let slots = circuit.devices()[index].physical_auxiliary_states();
+        let states = circuit.state_rows(index).unwrap();
+        let values = circuit.final_transient_state().unwrap();
+        assert_eq!(slots.len(), 3);
+        for (((slot, expected), (tau, input)), tolerance) in slots
+            .into_iter()
+            .zip(expected)
+            .zip([
+                (5e-7_f64, -5. / 6.),
+                (5e-7, -5. / 6. - 0.2),
+                (4e-7, power(-5. / 6.)),
+            ])
+            .zip([1e-4, 1e-4, 1e-8])
+        {
+            let state = values[states.start + slot];
+            let rate = values[states.start + slot + 1];
+            close(state, expected, tolerance);
+            close(tau.mul_add(rate, state), input, 2e-8 * input.abs() + 1e-12);
+        }
+    }
+}
