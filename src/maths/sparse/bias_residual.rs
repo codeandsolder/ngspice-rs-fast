@@ -1,0 +1,339 @@
+//! Physical bias acceptance from the original device contributions.
+//!
+//! The folded Jacobian is not a physical current scale. In a high-slope
+//! nonlinear device J*x and its affine source can be much larger than the
+//! terminal current. Capture contributions at the tentative accepted load,
+//! retaining device boundaries until the row is measured.
+use super::Triplet;
+use crate::devices::ConvergenceKind;
+use crate::maths::Vector;
+use crate::primitives::{ExactSum, Real, SpiceError, SpiceResult};
+
+#[derive(Clone, Copy, Debug)]
+struct Term {
+    row: usize,
+    group: usize,
+    left: Real,
+    right: Real,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Direct {
+    row: usize,
+    residual: Real,
+    electrical: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Row {
+    affine_scale: Real,
+    has_matrix: bool,
+    nonelectrical: bool,
+    forced_weight: Option<Real>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct BiasResidual {
+    rows: Vec<Row>,
+    terms: Vec<Term>,
+    direct: Vec<Direct>,
+    group: usize,
+    matrix_end: usize,
+    rhs_end: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Tolerance<'a> {
+    pub branch: &'a [bool],
+    pub kinds: &'a [ConvergenceKind],
+    pub relative: Real,
+    pub current: Real,
+    pub voltage: Real,
+}
+
+impl BiasResidual {
+    pub(super) fn new(rows: usize) -> SpiceResult<Self> {
+        Ok(Self {
+            rows: crate::primitives::filled_vec(rows, Row::default(), "bias residual rows")?,
+            terms: Vec::new(),
+            direct: Vec::new(),
+            group: 0,
+            matrix_end: 0,
+            rhs_end: 0,
+        })
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.rows.fill(Row::default());
+        self.terms.clear();
+        self.direct.clear();
+        self.group = 0;
+        self.matrix_end = 0;
+        self.rhs_end = 0;
+    }
+
+    pub(super) fn physical(
+        &mut self,
+        row: usize,
+        residual: Real,
+        electrical: bool,
+    ) -> SpiceResult<()> {
+        self.direct.try_reserve(1).map_err(allocation)?;
+        self.direct.push(Direct {
+            row,
+            residual,
+            electrical,
+        });
+        Ok(())
+    }
+
+    pub(super) fn force(&mut self, row: usize, weight: Real) -> SpiceResult<()> {
+        self.rows.get_mut(row).ok_or_else(invalid)?.forced_weight = Some(weight);
+        Ok(())
+    }
+
+    fn term(&mut self, row: usize, left: Real, right: Real, direct: bool) -> SpiceResult<()> {
+        if !left.is_finite() || !right.is_finite() {
+            return Err(invalid());
+        }
+        let info = self.rows.get_mut(row).ok_or_else(invalid)?;
+        if !direct {
+            info.affine_scale = info.affine_scale.max(left.abs() * right.abs());
+        }
+        self.terms.try_reserve(1).map_err(allocation)?;
+        self.terms.push(Term {
+            row,
+            group: self.group,
+            left,
+            right,
+        });
+        Ok(())
+    }
+
+    /// Retain the complete contribution of one device, including all its
+    /// terminals sharing a global row. Prepared devices supply their exact
+    /// physical residual directly, avoiding reconstruction from an affine RHS.
+    pub(super) fn capture(
+        &mut self,
+        matrix: &[Triplet],
+        rhs: &[(usize, Real)],
+        x: &Vector,
+    ) -> SpiceResult<()> {
+        let entries = matrix.get(self.matrix_end..).ok_or_else(invalid)?;
+        let sources = rhs.get(self.rhs_end..).ok_or_else(invalid)?;
+        self.direct.sort_unstable_by_key(|term| term.row);
+        for term in entries {
+            let value = x.get(term.col).ok_or_else(invalid)?;
+            let info = self.rows.get_mut(term.row).ok_or_else(invalid)?;
+            info.has_matrix = true;
+            info.affine_scale = info.affine_scale.max(term.value.abs() * value.abs());
+            if self
+                .direct
+                .binary_search_by_key(&term.row, |direct| direct.row)
+                .is_err()
+            {
+                self.term(term.row, term.value, value, false)?;
+            }
+        }
+        for &(row, value) in sources {
+            let info = self.rows.get_mut(row).ok_or_else(invalid)?;
+            info.affine_scale = info.affine_scale.max(value.abs());
+            if self
+                .direct
+                .binary_search_by_key(&row, |direct| direct.row)
+                .is_err()
+            {
+                self.term(row, -value, 1., false)?;
+            }
+        }
+        // Move the scratch allocation out while adding the direct terms.
+        let mut direct = std::mem::take(&mut self.direct);
+        for term in direct.drain(..) {
+            let info = self.rows.get_mut(term.row).ok_or_else(invalid)?;
+            info.nonelectrical |= !term.electrical;
+            self.term(term.row, term.residual, 1., true)?;
+        }
+        self.direct = direct;
+        self.matrix_end = matrix.len();
+        self.rhs_end = rhs.len();
+        self.group = self.group.checked_add(1).ok_or_else(invalid)?;
+        Ok(())
+    }
+
+    /// A forced bias row is a replacement equation, not the original KCL.
+    /// Its terms must come from the final edited original stamp ledger.
+    fn forced_terms(
+        &mut self,
+        matrix: &[Triplet],
+        rhs: &[(usize, Real)],
+        x: &Vector,
+    ) -> SpiceResult<()> {
+        if !self.rows.iter().any(|row| row.forced_weight.is_some()) {
+            return Ok(());
+        }
+        self.terms
+            .retain(|term| self.rows[term.row].forced_weight.is_none());
+        for row in &mut self.rows {
+            if row.forced_weight.is_some() {
+                row.affine_scale = 0.;
+                row.has_matrix = false;
+            }
+        }
+        for term in matrix {
+            if self.rows[term.row].forced_weight.is_some() {
+                self.rows[term.row].has_matrix = true;
+                self.term(
+                    term.row,
+                    term.value,
+                    x.get(term.col).ok_or_else(invalid)?,
+                    false,
+                )?;
+            }
+        }
+        for &(row, value) in rhs {
+            if self.rows[row].forced_weight.is_some() {
+                self.term(row, -value, 1., false)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn converged(
+        &mut self,
+        matrix: &[Triplet],
+        rhs: &[(usize, Real)],
+        x: &Vector,
+        tolerance: Tolerance<'_>,
+    ) -> SpiceResult<bool> {
+        self.forced_terms(matrix, rhs, x)?;
+        self.terms
+            .sort_unstable_by_key(|term| (term.row, term.group));
+        let mut terms = self.terms.iter().peekable();
+        for (row, info) in self.rows.iter().enumerate() {
+            let mut residual = ExactSum::new();
+            let mut physical_scale: Real = 0.;
+            while let Some(group) = terms
+                .peek()
+                .filter(|term| term.row == row)
+                .map(|term| term.group)
+            {
+                let mut device = ExactSum::new();
+                while let Some(term) = terms.next_if(|term| term.row == row && term.group == group)
+                {
+                    residual.add_product(term.left, term.right);
+                    device.add_product(term.left, term.right);
+                }
+                physical_scale = physical_scale.max(device.rounded_sum().abs());
+            }
+            if !info.has_matrix {
+                // Same empty-row assignment as the existing absolute and
+                // correction-coordinate solvers: x = b.
+                let value = x.get(row).ok_or_else(invalid)?;
+                residual.add_product(value, 1.);
+                physical_scale = physical_scale.max(value.abs());
+            }
+            let (absolute, scale) = if let Some(weight) = info.forced_weight {
+                (tolerance.voltage * weight, info.affine_scale)
+            } else if info.nonelectrical || tolerance.kinds[row] == ConvergenceKind::Constitutive {
+                // These rows do not have an engine-defined electrical
+                // absolute tolerance. Retain the constitutive equation's
+                // own affine scale, without introducing ampere units.
+                (0., info.affine_scale.max(physical_scale))
+            } else if tolerance.branch[row] {
+                (tolerance.voltage, info.affine_scale)
+            } else {
+                (tolerance.current, physical_scale)
+            };
+            let value = residual.rounded_sum();
+            let limit = tolerance.relative.mul_add(scale, absolute);
+            if !value.is_finite() || !limit.is_finite() || value.abs() > limit {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+fn invalid() -> SpiceError {
+    SpiceError::Numerical {
+        context: "physical bias residual".to_owned(),
+        message: "invalid original contribution or capture boundary".to_owned(),
+    }
+}
+
+fn allocation(error: std::collections::TryReserveError) -> SpiceError {
+    SpiceError::Numerical {
+        context: "physical bias residual".to_owned(),
+        message: format!("cannot retain contribution: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_current_not_affine_slope_sets_the_kcl_scale() -> SpiceResult<()> {
+        let x = Vector::from(vec![10.]);
+        let mut check = BiasResidual::new(1)?;
+        let matrix = [
+            Triplet {
+                row: 0,
+                col: 0,
+                value: 1e15,
+            },
+            Triplet {
+                row: 0,
+                col: 0,
+                value: 1e-3,
+            },
+        ];
+        let rhs = [(0, 1e16), (0, 0.02)];
+        check.physical(0, 0.011, true)?;
+        check.capture(&matrix[..1], &rhs[..1], &x)?;
+        check.capture(&matrix, &rhs, &x)?;
+        // 11 mA - 10 mA is a real 1 mA error, even with 1e16
+        // affine cancellation in the first device.
+        let tol = Tolerance {
+            branch: &[false],
+            kinds: &[ConvergenceKind::Voltage],
+            relative: 1e-3,
+            current: 1e-12,
+            voltage: 1e-6,
+        };
+        assert!(!check.converged(&matrix, &rhs, &x, tol)?);
+        Ok(())
+    }
+
+    #[test]
+    fn exact_cancellation_and_forced_rows_use_the_final_equations() -> SpiceResult<()> {
+        let x = Vector::from(vec![10.]);
+        let mut check = BiasResidual::new(1)?;
+        let original = [Triplet {
+            row: 0,
+            col: 0,
+            value: 1.,
+        }];
+        check.physical(0, 1e20, true)?;
+        check.capture(&original, &[], &x)?;
+        check.physical(0, -1e20, true)?;
+        check.capture(&original, &[], &x)?;
+        let tol = Tolerance {
+            branch: &[false],
+            kinds: &[ConvergenceKind::Voltage],
+            relative: 1e-3,
+            current: 1e-12,
+            voltage: 1e-6,
+        };
+        assert!(check.converged(&original, &[], &x, tol)?);
+        check.force(0, 1e10)?;
+        let matrix = [Triplet {
+            row: 0,
+            col: 0,
+            value: 1e10,
+        }];
+        assert!(check.converged(&matrix, &[(0, 1e11)], &x, tol)?);
+        assert!(!check.converged(&matrix, &[(0, 9e10)], &x, tol)?);
+        Ok(())
+    }
+}

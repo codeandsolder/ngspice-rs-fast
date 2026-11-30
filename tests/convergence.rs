@@ -556,3 +556,60 @@ fn recovered_long_chain_transfer_solves_the_original_operator() {
         }
     }
 }
+
+// Independently authored reverse-breakdown witness, LTspice 24.0.12.
+// A 10 V coordinate with RELTOL=1e-3 cannot be accepted just because its
+// voltage change is smaller than 10 mV: the diode's exponential slope makes
+// that allowance electrically unacceptable.
+const BREAKDOWN_MODEL: &str =
+    ".model dm ltspice_diode(IS=2p N=1.2 BV=10 IBV=3m NBV=0.6 RS=0 TBV1=0 TNOM=25)\n.temp 25";
+
+#[test]
+fn reverse_breakdown_constitutive_current_at_forced_voltage() {
+    // At the incorrectly accepted old operating voltage, the independent
+    // simulator's forced-bias current is 12.731390692645 mA.
+    let p = operating_point(&format!(
+        "v1 out 0 -10.02228255537664\nd1 out 0 dm\n{BREAKDOWN_MODEL}"
+    ));
+    let actual = value(&p, "i(v1)");
+    assert!(
+        (actual - 0.012_731_390_692_645).abs() <= 1e-12,
+        "{actual:e}"
+    );
+}
+
+#[test]
+fn reverse_breakdown_bias_satisfies_physical_kcl() {
+    for options in ["", ".options reltol=1e-8 abstol=1e-13 vntol=1e-9"] {
+        let (reltol, abstol) = if options.is_empty() {
+            (1e-3_f64, 1e-12_f64)
+        } else {
+            (1e-8_f64, 1e-13_f64)
+        };
+        // A series zero-volt current sensor must not make an otherwise
+        // unconverged circuit appear converged (or vice versa).
+        for sensor in ["d1 out 0 dm", "vsense out junction 0\nd1 junction 0 dm"] {
+            let p = operating_point(&format!(
+                "v1 supply 0 -24\nr1 supply out 1200\n{sensor}\n{BREAKDOWN_MODEL}\n{options}"
+            ));
+            let voltage = value(&p, "v(out)");
+            let current = value(&p, "i(v1)");
+            let forced = operating_point(&format!(
+                "v1 out 0 {voltage:.17e}\nd1 out 0 dm\n{BREAKDOWN_MODEL}\n{options}"
+            ));
+            let physical = value(&forced, "i(v1)");
+            let load = (24. + voltage) / 1200.;
+            let limit = reltol.mul_add(physical.abs().max(load.abs()), abstol);
+            assert!(
+                (physical - load).abs() <= limit,
+                "physical KCL: {physical:e} vs {load:e}, tolerance {limit:e}, v={voltage:e}, sensor={sensor}"
+            );
+            assert!((current - load).abs() <= limit);
+            // The independently tightened vendor OP is -10.02091319400967 V.
+            // Compare at the physical current tolerance, not a 10 mV
+            // coordinate tolerance: dI/dV is about 0.76 S at this point.
+            let expected = -10.020_913_194_009_67;
+            assert!((voltage - expected).abs() <= limit / 0.7 + 1e-9);
+        }
+    }
+}

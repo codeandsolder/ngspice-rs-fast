@@ -36,8 +36,10 @@ ported.
    Requested persistent regularization is reported as such.
 4. **A returned point is an exact evaluation.** With device limiting, a load in
    which any device limited a voltage (or the `MODEINITJCT` load) is marked
-   nonconvergent (C `CKTnoncon`), so Newton can only stop on a load evaluated at
-   the iterate itself; the residual checks are never weakened.
+   nonconvergent (C `CKTnoncon`), so Newton can only stop on a load evaluated
+   at the iterate itself. For an ordinary physical bias solve, a tentative
+   converged FLOAT load is replayed with original contribution capture, then
+   must also satisfy the physical row residual gate below.
 5. **Continuation is invisible to everything else.** Stages are disposable loads
    against the circuit's state history; no trial/accepted device state is
    adopted, no accept hook runs and no stored source value is edited. Callers
@@ -48,6 +50,32 @@ ported.
    total (`ContinuationPolicy::max_total_iterations`). Failed stages are charged
    the iterations they used. A stage cut short by the budget ends the solve as
    `BudgetExhausted`.
+
+## Physical bias acceptance (#350)
+
+Coordinate convergence alone does not establish Kirchhoff's current law:
+a 10 mV voltage allowance at a 10 V node is too loose for a steep
+exponential current law. A tentative accepted FLOAT iterate is reloaded
+without discarding its predecessor, using the existing disposable-trial
+machinery. Its original matrix/RHS stamp contributions retain device
+boundaries until residual verification. Prepared-model rows report their
+evaluated static physical residual directly, avoiding reconstruction from
+a potentially cancellation-dominated affine source. Other stamped rows are
+reconstructed as exact sums of the original binary64 products.
+
+The electrical KCL row uses `abstol + reltol * max(abs(device current))`,
+where each device's contribution is summed at the actual loaded point
+before establishing the scale. A voltage constraint uses its original
+equation scale and `vntol`. Explicit forced bias rows are evaluated from
+the final replacement stamps, with their constraint weight applied to the
+voltage tolerance. Family-defined nonelectrical equations use their own
+residual units and relative affine scale (no invented current absolute
+tolerance). The residual gate is separate from the existing coordinate and
+family convergence checks, and it does not change model parameters or the
+user-requested tolerances. Temporary numerical pivot-diagonal stages still
+use their existing continuation convergence rule; the physical closing
+solve verifies its actual nodal equations. Transient companion acceptance
+is unchanged.
 
 ## Newton step control
 

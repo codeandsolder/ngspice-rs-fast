@@ -4699,6 +4699,7 @@ impl Circuit {
                     .checked_node_row(node)?
                     .ok_or_else(|| SpiceError::circuit("prepared node bias has no physical row"))?;
                 policy.stamp(analysis, row, matrix, rhs)?;
+                matrix.capture_bias_group(rhs, request.solution)?;
             }
         }
         self.learn_pattern(matrix)?;
@@ -4766,6 +4767,7 @@ impl Circuit {
             } else {
                 device.stamp(&mut context)?;
             }
+            matrix.capture_bias_group(rhs, request.solution)?;
         }
         Ok(())
     }

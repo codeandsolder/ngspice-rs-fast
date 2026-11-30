@@ -521,6 +521,7 @@ impl CircuitNewton<'_, '_> {
                     )?;
                 }
                 circuit.stamp_nodal_regularization(matrix, gmin)?;
+                matrix.capture_bias_group(rhs, guess)?;
                 after_load(phase, matrix, rhs)?;
                 Ok(trial)
             },
@@ -564,6 +565,8 @@ struct LoadStorage<T> {
     late_recovery: bool,
     probe_transient: bool,
     retain_linearization: bool,
+    require_bias_residual: bool,
+    verify_bias: bool,
 }
 
 impl<T> Default for LoadStorage<T> {
@@ -577,6 +580,8 @@ impl<T> Default for LoadStorage<T> {
             late_recovery: false,
             probe_transient: false,
             retain_linearization: false,
+            require_bias_residual: false,
+            verify_bias: false,
         }
     }
 }
@@ -586,6 +591,7 @@ impl<T> LoadStorage<T> {
         self.late_recovery = bias && options.diag_gmin == 0.;
         self.probe_transient = !bias;
         self.retain_linearization = bias && options.diag_gmin == 0. && options.retain_linearization;
+        self.require_bias_residual = bias && options.diag_gmin == 0.;
     }
 
     const fn begin_iteration(&mut self, progress: &mut Progress) -> usize {
@@ -693,8 +699,11 @@ impl LoadStorage<TrialState> {
             .ok_or_else(|| failure("missing Newton RHS"))?;
         matrix.clear();
         rhs.clear();
-        matrix.record_original(self.correction.capturing() || self.retain_linearization);
-        rhs.record_original(self.correction.capturing());
+        matrix.record_original(
+            self.correction.capturing() || self.retain_linearization || self.verify_bias,
+        );
+        rhs.record_original(self.correction.capturing() || self.verify_bias);
+        matrix.record_bias_residual(self.verify_bias)?;
         Ok((matrix, rhs))
     }
 }
@@ -869,6 +878,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
     // dominated nominal solution or prolonged physical bias solve can switch
     // to exact original-stamp correction coordinates.
     storage.correction = Correction::Absolute;
+    storage.verify_bias = false;
     loop {
         // NIiter increments before checking the CKTload return code.
         let iterno = storage.begin_iteration(progress);
@@ -876,7 +886,27 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         let flagged = (phases.nonconvergent)(&trial);
         let linearization = storage.linearization();
         let probe_transient = storage.probe_transient;
+        let verify_bias = storage.verify_bias;
+        let require_bias_residual = storage.require_bias_residual;
         let (matrix, rhs) = storage.checked_system(n)?;
+        let physical_pass = if verify_bias && phase == IterationPhase::Float && !flagged {
+            let kinds = phases
+                .coordinate_kinds
+                .ok_or_else(|| failure("missing physical bias row kinds"))?;
+            matrix.bias_residual_converged(
+                rhs,
+                &buffers.current,
+                crate::maths::sparse::BiasResidualTolerance {
+                    branch: branch_rows,
+                    kinds,
+                    relative: options.reltol,
+                    current: options.abstol,
+                    voltage: options.vntol,
+                },
+            )?
+        } else {
+            true
+        };
         if phase == IterationPhase::Junction {
             reorder = true;
         }
@@ -902,7 +932,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         }
         reconstruct_storage(matrix, rhs, next, phases.private_storage)?;
         check_iteration_result(progress, guess, next, options)?;
-        let mut noncon = if flagged || iterno == 1 {
+        let mut noncon = if flagged || iterno == 1 || !physical_pass {
             true
         } else {
             !converged(next, guess, branch_rows, phases.coordinate_kinds, options)
@@ -932,6 +962,15 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             if phases.nodesets {
                 noncon |= ipass;
                 ipass = false;
+            }
+            if !noncon && require_bias_residual && !verify_bias {
+                // Keep the candidate and predecessor, reloading only the
+                // tentative accepted bias with the original physical stamps.
+                // This avoids ledger work on ordinary Newton iterations.
+                storage.verify_bias = true;
+                release_previous(&mut trial);
+                storage.spare_trial = Some(trial);
+                continue;
             }
             if !noncon {
                 // NIiter returns before swapping CKTrhs and CKTrhsOld:

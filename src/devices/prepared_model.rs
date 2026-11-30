@@ -757,6 +757,15 @@ impl<K: Kernel> PreparedDevice<K> {
             }
         }
         for (i, &row) in self.terminals.iter().enumerate() {
+            if context.mode.is_bias()
+                && let Some(global) = context.unknowns.node_row(row)
+            {
+                context.matrix.physical_bias_row(
+                    global,
+                    output.current[i],
+                    self.artifact.descriptor().equations[i].kind == EquationKind::Electrical,
+                )?;
+            }
             let mut linearized = -output.current[i] - dynamic[i];
             for (j, &col) in self.terminals.iter().enumerate() {
                 let derivative = context.integration.map_or_else(

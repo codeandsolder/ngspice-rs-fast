@@ -30,7 +30,9 @@ use crate::primitives::{Complex, Real, SpiceError, SpiceResult};
 use crate::maths::dense::Vector;
 use crate::maths::linear::SparseLu;
 
+mod bias_residual;
 mod symbolic;
+pub(crate) use bias_residual::Tolerance as BiasResidualTolerance;
 
 /// One `(row, column, value)` entry.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -645,6 +647,7 @@ pub struct SparseMatrix {
     dynamic_owner: u64,
     // Optional ledger retains contributions before binary64 assembly.
     original: Option<Vec<Triplet>>,
+    bias_residual: Option<Box<bias_residual::BiasResidual>>,
     // Original coefficient peaks, indexed by the coordinate they multiply.
     // Empty outside the Newton load; capacity is reused.
     column_peaks: Vec<super::StampPeak>,
@@ -718,6 +721,7 @@ impl SparseMatrix {
             names: None,
             dynamic_owner: 0,
             original: None,
+            bias_residual: None,
             column_peaks: Vec::new(),
         }
     }
@@ -770,6 +774,7 @@ impl SparseMatrix {
             names: None,
             dynamic_owner: 0,
             original: None,
+            bias_residual: None,
             column_peaks: Vec::new(),
         })
     }
@@ -1277,6 +1282,77 @@ impl SparseMatrix {
         } else {
             self.original = None;
         }
+    }
+
+    pub(crate) fn record_bias_residual(&mut self, enabled: bool) -> SpiceResult<()> {
+        if enabled {
+            if let Some(residual) = &mut self.bias_residual {
+                residual.reset();
+            } else {
+                self.bias_residual = Some(Box::new(bias_residual::BiasResidual::new(self.rows)?));
+            }
+        } else {
+            self.bias_residual = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn capture_bias_group(
+        &mut self,
+        rhs: &Vector,
+        solution: &Vector,
+    ) -> SpiceResult<()> {
+        if let Some(residual) = &mut self.bias_residual {
+            residual.capture(
+                self.original
+                    .as_deref()
+                    .ok_or_else(|| pattern_error("missing bias matrix contributions"))?,
+                rhs.original_stamps()
+                    .ok_or_else(|| pattern_error("missing bias RHS contributions"))?,
+                solution,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn physical_bias_row(
+        &mut self,
+        row: usize,
+        residual: Real,
+        electrical: bool,
+    ) -> SpiceResult<()> {
+        if let Some(capture) = &mut self.bias_residual {
+            capture.physical(row, residual, electrical)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn forced_bias_row(&mut self, row: usize, weight: Real) -> SpiceResult<()> {
+        if let Some(capture) = &mut self.bias_residual {
+            capture.force(row, weight)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bias_residual_converged(
+        &mut self,
+        rhs: &Vector,
+        solution: &Vector,
+        tolerance: BiasResidualTolerance<'_>,
+    ) -> SpiceResult<bool> {
+        let capture = self
+            .bias_residual
+            .as_mut()
+            .ok_or_else(|| pattern_error("missing physical bias capture"))?;
+        capture.converged(
+            self.original
+                .as_deref()
+                .ok_or_else(|| pattern_error("missing bias matrix contributions"))?,
+            rhs.original_stamps()
+                .ok_or_else(|| pattern_error("missing bias RHS contributions"))?,
+            solution,
+            tolerance,
+        )
     }
 
     /// Move the physical contribution ledger into a retained factor frame.
