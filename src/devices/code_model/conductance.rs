@@ -1,7 +1,7 @@
 //! Electrical realization of a digital drive. A grouped electrical table
 //! is explicit, never an implicit strength-to-resistance conversion.
 
-use super::{Drive, Logic, OutputRamp, RampLaw, Strength};
+use super::{ConductanceConfig, Drive, Logic, OutputRamp, RampLaw, Strength};
 use crate::primitives::{Real, SpiceError, SpiceResult};
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ const RANKS: usize = Strength::STRONG.rank() as usize;
 const LEVELS: usize = 5;
 
 #[derive(Clone, Debug)]
-enum DriveTable {
+pub(super) enum DriveTable {
     Grouped {
         values: [Real; 7],
         phases: Option<[Real; 4]>,
@@ -82,13 +82,6 @@ impl ResistanceSlew {
             drive.logic.index()
         }]
     }
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct ConductanceConfig {
-    table: DriveTable,
-    inverted: bool,
-    slew: Option<ResistanceSlew>,
 }
 
 impl ConductanceConfig {

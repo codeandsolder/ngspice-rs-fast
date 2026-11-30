@@ -2,7 +2,9 @@
 //! absolute arrival domain. Bounds may be sound enclosures, so a
 //! possible violation is not reported as a definite one.
 
-use super::{Bounds, GuardStatus, TimingGuard, TimingRelation, TimingWindow, relative_range};
+use super::{
+    Bounds, GuardStatus, Guarded, TimingGuard, TimingRelation, TimingWindow, relative_range,
+};
 use crate::primitives::{Real, SpiceError, SpiceResult};
 
 /// Whether the enclosure proves that a timing condition is satisfied or
@@ -139,6 +141,49 @@ impl ApertureResult {
         Ok(result)
     }
 
+    /// Classify a timing check enabled only in specified joint realizations.
+    ///
+    /// The complete guard partition states whether capture is enabled.
+    /// A disabled realization cannot violate the aperture, even when its
+    /// data-to-clock separation would violate an unconditional check.
+    ///
+    /// # Errors
+    /// Invalid requirements or exhausted timing comparison work.
+    pub fn check_when_enabled(
+        capture: &TimingWindow,
+        data: &TimingWindow,
+        setup: Real,
+        hold: Real,
+        data_first: bool,
+        enabled: &Guarded<bool>,
+        mut budget: usize,
+    ) -> SpiceResult<Self> {
+        if enabled.branches().all(|(_, active)| *active) {
+            return Self::check_ordered(capture, data, setup, hold, data_first, budget);
+        }
+        let range = relative_range(capture, data, &mut budget)?;
+        let mut result = Self::from_ordered_bounds(range.bounds, setup, hold, data_first)?;
+        result.setup = masked_aperture(
+            capture,
+            data,
+            setup,
+            data_first,
+            enabled,
+            result.setup,
+            &mut budget,
+        )?;
+        result.hold = masked_aperture(
+            data,
+            capture,
+            hold,
+            !data_first,
+            enabled,
+            result.hold,
+            &mut budget,
+        )?;
+        Ok(result)
+    }
+
     /// Classify both aperture sides using an existing signed enclosure.
     ///
     /// # Errors
@@ -184,6 +229,48 @@ impl ApertureResult {
             hold,
         })
     }
+}
+
+// At least one feasible branch is disabled. A violation can therefore
+// only be possible, not definite over the complete origin domain.
+fn masked_aperture(
+    later: &TimingWindow,
+    earlier: &TimingWindow,
+    minimum: Real,
+    inclusive_lower: bool,
+    enabled: &Guarded<bool>,
+    enclosure: Certainty,
+    budget: &mut usize,
+) -> SpiceResult<Certainty> {
+    if enclosure == Certainty::Satisfied {
+        return Ok(Certainty::Satisfied);
+    }
+    let lower = if inclusive_lower {
+        TimingRelation::NoEarlier
+    } else {
+        TimingRelation::After
+    };
+    let violation =
+        TimingGuard::compare(later.clone(), earlier.clone(), lower).and(TimingGuard::separation(
+            later.clone(),
+            earlier.clone(),
+            TimingRelation::Before,
+            minimum,
+        )?);
+    for (guard, active) in enabled.branches() {
+        super::charge(budget, 1)?;
+        if *active
+            && (enclosure == Certainty::DefiniteViolation
+                || guard
+                    .clone()
+                    .and(violation.clone())
+                    .status_with_budget(budget)?
+                    != GuardStatus::Impossible)
+        {
+            return Ok(Certainty::PossibleViolation);
+        }
+    }
+    Ok(Certainty::Satisfied)
 }
 
 // A violation occupies a half-open interval of relative separations.
@@ -272,6 +359,43 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn enable_guard_and_aperture_share_the_same_origin() -> SpiceResult<()> {
+        let data = TimingWindow::exact(0.)?.after(DelayWindow::new(0., 10.)?, Origin::shared(0))?;
+        let clock = TimingWindow::exact(10.)?;
+        let split = TimingWindow::exact(5.)?;
+        let mut budget = 100_000;
+        for (relation, expected) in [
+            (TimingRelation::NoLater, Certainty::Satisfied),
+            (TimingRelation::After, Certainty::PossibleViolation),
+        ] {
+            let enabled = Guarded::first_match(
+                [(data.clone(), relation, split.clone(), true)],
+                false,
+                &mut budget,
+            )?;
+            assert_eq!(
+                ApertureResult::check_when_enabled(&clock, &data, 5., 0., true, &enabled, 100_000)?
+                    .setup,
+                expected
+            );
+        }
+        assert_eq!(
+            ApertureResult::check_when_enabled(
+                &clock,
+                &data,
+                11.,
+                0.,
+                true,
+                &Guarded::unconditional(false),
+                100_000
+            )?
+            .setup,
+            Certainty::Satisfied
+        );
+        Ok(())
+    }
+
     #[test]
     fn rounded_affine_endpoint_is_not_assumed_attainable() -> SpiceResult<()> {
         let zero = TimingWindow::exact(0.)?;

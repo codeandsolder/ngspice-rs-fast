@@ -3,7 +3,7 @@
 //! Relative bounds reject simple contradictions; exact joint
 //! feasibility rules out impossible orders from correlated paths.
 
-use super::{Expression, Extremum, Origin, TimingWindow, charge, relative};
+use super::{Expression, Extremum, Origin, TimingWindow, charge, proven_order, relative};
 use crate::primitives::{ExactSum, Real, SpiceError, SpiceResult};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 /// every group precedes the following group.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OrderCase {
-    groups: Vec<Vec<usize>>,
+    pub(super) groups: Vec<Vec<usize>>,
 }
 
 impl OrderCase {
@@ -23,51 +23,6 @@ impl OrderCase {
     pub fn groups(&self) -> &[Vec<usize>] {
         &self.groups
     }
-}
-
-/// Fast path for a proven total preorder. Compare adjacent expressions
-/// in absolute-bound order; transitivity establishes all other pairs.
-/// Any uncertainty goes to the complete guarded partition.
-pub(crate) fn proven_order(
-    mut windows: Vec<(usize, &TimingWindow)>,
-    budget: &mut usize,
-) -> SpiceResult<Option<OrderCase>> {
-    let n = windows.len();
-    charge(
-        budget,
-        n.saturating_mul(
-            usize::try_from(n.checked_ilog2().unwrap_or(0))
-                .unwrap_or(usize::MAX)
-                .saturating_add(1),
-        ),
-    )?;
-    windows.sort_by(|(_, a), (_, b)| {
-        let a = a.bounds();
-        let b = b.bounds();
-        a.minimum()
-            .total_cmp(&b.minimum())
-            .then_with(|| a.maximum().total_cmp(&b.maximum()))
-    });
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut previous: Option<&TimingWindow> = None;
-    for (index, window) in windows {
-        if let (Some(prior), Some(group)) = (previous, groups.last_mut()) {
-            let b = relative(window, prior, budget)?;
-            if b.is_exact() && b.minimum() == 0. {
-                group.push(index);
-                continue;
-            }
-            if b.minimum() <= 0. {
-                return Ok(None);
-            }
-        }
-        groups.push(vec![index]);
-        previous = Some(window);
-    }
-    for group in &mut groups {
-        group.sort_unstable();
-    }
-    Ok(Some(OrderCase { groups }))
 }
 
 /// Result of a sound feasibility proof about an ordering guard.

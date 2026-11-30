@@ -68,6 +68,31 @@ pub(super) struct WindowClockedState {
 }
 
 impl WindowClocked {
+    fn validate_clock_order(
+        &self,
+        state: &WindowClockedState,
+        clock: Option<&InputEdge>,
+    ) -> SpiceResult<()> {
+        if let Some(edge) = clock {
+            if !edge.from.logic.is_binary() || !edge.to.logic.is_binary() {
+                return Err(SpiceError::circuit(
+                    "unqualified clock ambiguity requires conditional storage",
+                ));
+            }
+            if let Some(previous) = state.ports[self.clock()]
+                .edges()
+                .iter()
+                .rev()
+                .filter(|edge| edge.logic_changed())
+                .nth(1)
+                && previous.occurs_before(edge)? != Relation::Before
+            {
+                return Err(SpiceError::circuit("clock arrival order is not guaranteed"));
+            }
+        }
+        Ok(())
+    }
+
     fn process_control(
         &self,
         state: &mut WindowClockedState,
@@ -233,8 +258,14 @@ impl WindowClocked {
                     causes.push(edge.window.clone());
                 }
                 if let Some(timing) = &self.kernel.timing
-                    && self.enabled_at(&state.ports, &capture.edge)?
-                    && aperture(timing, &capture.edge, edge, index, &mut state.diagnostics)?
+                    && aperture(
+                        timing,
+                        &state.ports,
+                        &capture.edge,
+                        edge,
+                        index,
+                        &mut state.diagnostics,
+                    )?
                 {
                     capture.poisoned = true;
                     causes.push(edge.window.clone());
@@ -407,23 +438,7 @@ impl CodeModel for WindowClocked {
         let clock = changes[self.clock()]
             .as_ref()
             .filter(|edge| edge.logic_changed());
-        if let Some(edge) = clock {
-            if !edge.from.logic.is_binary() || !edge.to.logic.is_binary() {
-                return Err(SpiceError::circuit(
-                    "unqualified clock ambiguity requires conditional storage",
-                ));
-            }
-            if let Some(previous) = state.ports[self.clock()]
-                .edges()
-                .iter()
-                .rev()
-                .filter(|edge| edge.logic_changed())
-                .nth(1)
-                && previous.occurs_before(edge)? != Relation::Before
-            {
-                return Err(SpiceError::circuit("clock arrival order is not guaranteed"));
-            }
-        }
+        self.validate_clock_order(state, clock)?;
         let width_poison = if let Some(timing) = &self.kernel.timing {
             check_widths(timing, &state.ports, &mut state.diagnostics, &changes)?
         } else {

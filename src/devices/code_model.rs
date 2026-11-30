@@ -7,7 +7,7 @@ mod causal_checks;
 mod causal_history;
 mod conditional_logic;
 mod conductance;
-use conductance::ConductanceConfig;
+use conductance::{DriveTable, ResistanceSlew};
 mod continuous_switch;
 mod continuous_switch_device;
 mod frequency;
@@ -1102,6 +1102,13 @@ impl DacConfig {
             law: RampLaw::Linear,
         })
     }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ConductanceConfig {
+    table: DriveTable,
+    inverted: bool,
+    slew: Option<ResistanceSlew>,
 }
 
 /// Shared scalar forcing port; voltage and conductance have different

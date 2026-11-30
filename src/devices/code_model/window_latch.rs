@@ -270,8 +270,14 @@ impl WindowLatch {
                 if let Some(capture) = &state.capture {
                     for (index, edge) in changes.iter().enumerate().take(timing.clock) {
                         if let Some(edge) = edge {
-                            poisoned |=
-                                aperture(timing, capture, edge, index, &mut state.diagnostics)?;
+                            poisoned |= aperture(
+                                timing,
+                                &state.ports,
+                                capture,
+                                edge,
+                                index,
+                                &mut state.diagnostics,
+                            )?;
                         }
                     }
                 }
