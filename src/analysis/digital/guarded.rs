@@ -1269,9 +1269,10 @@ mod tests {
         let mut engine = GuardedEngine::new(network, Limits::default())?;
         let low = Drive::strong(Logic::Zero);
         let high = Drive::strong(Logic::One);
+        let delays = Delays::new(0., 0.)?;
         let sample = |drive| Output {
             drive,
-            delays: Delays::ZERO,
+            delays,
             mode: DelayMode::Transport,
         };
         engine.request_driver(driver, 0., sample(low))?;
