@@ -1,6 +1,6 @@
 //! Reusable structural parameter scheduling and isolated candidate values.
 
-use super::statistics::PreparedSite;
+use super::statistics::{PreparedCache, PreparedSite};
 use super::{
     Bindings, DefinitionState, DependencyReference, EvalBudget, Failure, FunctionScope,
     ParamBinding, ParamScope, ParamState, RefScan, ScopeDefinitions, collect_definitions,
@@ -136,6 +136,7 @@ struct PlannedNode {
     rank: Option<usize>,
     dependents: Vec<usize>,
     baseline: Option<Real>,
+    statistical: Option<PreparedSite>,
 }
 
 struct ScopeSchedule {
@@ -386,6 +387,7 @@ impl ParameterPlan {
                     rank: None,
                     dependents: Vec::new(),
                     baseline: None,
+                    statistical: None,
                 }
             })
             .collect();
@@ -405,6 +407,9 @@ impl ParameterPlan {
         for (node, entry) in nodes.iter_mut().zip(baseline.entries()) {
             if let ParamState::Resolved(value) = entry.state {
                 node.baseline = Some(value);
+                if node.expression.is_some() {
+                    node.statistical = baseline.realization.site(b"parameter", &entry.name);
+                }
             }
         }
         let inputs = inputs
@@ -494,6 +499,7 @@ impl ParameterPlan {
             changed: Vec::new(),
             ready: BinaryHeap::new(),
             queued: vec![false; self.nodes.len()],
+            prepared_cache: Arc::new(PreparedCache::default()),
         }
     }
 }
@@ -529,6 +535,7 @@ pub struct CandidateParameters<'a> {
     changed: Vec<usize>,
     ready: BinaryHeap<Reverse<(usize, usize)>>,
     queued: Vec<bool>,
+    prepared_cache: Arc<PreparedCache>,
 }
 
 impl CandidateParameters<'_> {
@@ -569,6 +576,7 @@ impl CandidateParameters<'_> {
                 active: planned.baseline.active.clone(),
                 functions: planned.baseline.functions.clone(),
                 realization: planned.baseline.realization,
+                prepared_cache: Some(Arc::clone(&self.prepared_cache)),
             }));
         }
         parent.ok_or_else(|| SpiceError::circuit("unknown parameter plan scope"))
@@ -609,6 +617,7 @@ impl CandidateParameters<'_> {
             &|name| self.get(scope, name),
             baseline.functions.as_deref(),
             baseline.realization,
+            Some(&self.prepared_cache),
             budget,
         )
         .map_err(Failure::into_error)
@@ -639,6 +648,7 @@ impl CandidateParameters<'_> {
             },
             baseline.functions.as_deref(),
             baseline.realization.at(bound.statistical),
+            Some(&self.prepared_cache),
             budget,
         )
         .map_err(Failure::into_error)
@@ -705,11 +715,17 @@ impl CandidateParameters<'_> {
                     .get(name)
                     .and_then(|&slot| self.staged[slot].or(self.values[slot]))
             };
+            let sampler = scope
+                .baseline
+                .realization
+                .at(node.statistical)
+                .sampler(&expression.span.start)
+                .with_cache(Some(&self.prepared_cache));
             let value = evaluate_definition(
                 expression,
                 &lookup,
                 scope.baseline.functions.as_deref(),
-                scope.baseline.realization,
+                &sampler,
                 budget,
                 &entry.name,
                 &entry.location,
