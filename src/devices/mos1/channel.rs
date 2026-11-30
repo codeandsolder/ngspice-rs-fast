@@ -1,6 +1,9 @@
 //! Shared scalar and differential Shichman-Hodges channel value equations.
 use super::Params;
-use crate::devices::mos::{Operating, arithmetic::Value};
+use crate::devices::mos::{
+    Operating,
+    arithmetic::{Value, classic_body},
+};
 use crate::primitives::Real;
 use std::cmp::Ordering::{self, Greater};
 
@@ -31,17 +34,7 @@ pub(super) fn evaluate<T: Value>(
     mut guard: impl FnMut(usize, &T, Real, Ordering) -> Result<bool, T::Error>,
 ) -> Result<Channel<T>, T::Error> {
     let zero = vgx.constant(0.);
-    let sarg = if guard(0, vbx, 0., Greater)? {
-        let root = op.phi.sqrt();
-        let sarg = vgx.constant(root).minus(&vbx.divided_by(root + root));
-        if guard(1, &sarg, 0., Ordering::Less)? {
-            zero.clone()
-        } else {
-            sarg
-        }
-    } else {
-        vgx.constant(op.phi).minus(vbx).root()?
-    };
+    let sarg = classic_body(vbx, op.phi, &mut guard)?;
     let von = sarg.scaled_add(op.gamma, &vgx.constant(op.vbi * pol));
     let vgst = vgx.minus(&von);
     let mut result = Channel {

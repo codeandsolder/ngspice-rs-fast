@@ -7,8 +7,8 @@ use crate::devices::rlc::{
     assemble_inductor_ac, resistor_noise, stamp_conductance,
 };
 use crate::devices::{
-    Device, InductanceValue, LinearContext, Resistor, ResistorMetadata, ResistorNoise,
-    ResistorOrigin, StampContext, StorageElement, StorageKind,
+    Capacitor, Device, InductanceValue, Inductor, LinearContext, Resistor, ResistorMetadata,
+    ResistorNoise, ResistorOrigin, StampContext, StorageElement, StorageKind,
 };
 use crate::netlist::ast::DeviceInstance;
 use crate::primitives::{NodeAppend, NodeId, Real, SpiceError, SpiceResult};
@@ -126,7 +126,8 @@ impl Device for ModelPassive {
             "temp" => Some(p.temperature.unwrap_or(context.temperature)),
             "tc1" => Some(p.coefficients.linear),
             "tc2" => Some(p.coefficients.quadratic),
-            "ic" => Some(p.initial_condition.unwrap_or(0.)),
+            "dtemp" => Some(p.delta_temperature.unwrap_or(0.)),
+            "ic" if p.kind != PassiveKind::Resistor => Some(p.initial_condition.unwrap_or(0.)),
             _ => p.instance_values.get(keyword).map(|v| v.value),
         })
     }
@@ -147,16 +148,7 @@ impl Device for ModelPassive {
     }
 
     fn instance_parameter(&self, keyword: &str) -> Option<&'static str> {
-        let keyword = if keyword.eq_ignore_ascii_case("r") {
-            "resistance"
-        } else if keyword.eq_ignore_ascii_case("c") || keyword.eq_ignore_ascii_case("cap") {
-            "capacitance"
-        } else if self.parameters.kind == PassiveKind::Inductor && keyword.eq_ignore_ascii_case("l")
-        {
-            "inductance"
-        } else {
-            keyword
-        };
+        let keyword = super::instance_parameter(self.parameters.kind, keyword)?;
         if self.parameters.storage_polynomial.is_some()
             && ![
                 self.parameters.kind.principal().name,
@@ -165,16 +157,11 @@ impl Device for ModelPassive {
                 "m",
                 "scale",
             ]
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(keyword))
+            .contains(&keyword)
         {
             return None;
         }
-        super::instance_schema(self.parameters.kind)
-            .parameters()
-            .iter()
-            .find(|d| d.name != "noisy" && d.name.eq_ignore_ascii_case(keyword))
-            .map(|d| d.name)
+        Some(keyword)
     }
 
     fn with_instance_parameter(
@@ -460,20 +447,61 @@ pub(in crate::devices) fn instantiate(
     context: &ModelContext,
 ) -> SpiceResult<Box<dyn Device>> {
     let parameters = model.passive_parameters(instance, context.geometry_scale)?;
-    // The schema validates the IC and effective_value validates the scalar
-    // before any terminals are interned.
+    bind(
+        instance,
+        nodes,
+        parameters,
+        Some(model.card().name.clone()),
+        context,
+    )
+}
+
+pub(in crate::devices) fn instantiate_without_model(
+    instance: &DeviceInstance,
+    nodes: &mut NodeAppend<'_>,
+    kind: PassiveKind,
+    context: &ModelContext,
+) -> SpiceResult<Box<dyn Device>> {
+    let parameters = PassiveParameters::without_model(kind, instance, context.geometry_scale)?;
+    bind(instance, nodes, parameters, None, context)
+}
+
+fn bind(
+    instance: &DeviceInstance,
+    nodes: &mut NodeAppend<'_>,
+    parameters: PassiveParameters,
+    model: Option<String>,
+    context: &ModelContext,
+) -> SpiceResult<Box<dyn Device>> {
     parameters.validate_effective(context)?;
     let terminals = nodes.intern_array(&instance.nodes)?;
-    let device = ModelPassive {
+    // Only the primary-only model-less card can discard the validated recipe:
+    // no written contextual or initial-condition setters, and default noise.
+    if model.is_none()
+        && instance
+            .parameters
+            .iter()
+            .all(|p| p.name == parameters.kind.principal().name)
+    {
+        let value = parameters.nominal_value();
+        return match parameters.kind {
+            PassiveKind::Resistor => Resistor::new(&instance.name, terminals, value)
+                .map(|d| Box::new(d) as Box<dyn Device>),
+            PassiveKind::Capacitor => Capacitor::new(&instance.name, terminals, value, None)
+                .map(|d| Box::new(d) as Box<dyn Device>),
+            PassiveKind::Inductor => Inductor::new(&instance.name, terminals, value, None)
+                .map(|d| Box::new(d) as Box<dyn Device>),
+        };
+    }
+    Ok(Box::new(ModelPassive {
         name: instance.name.clone(),
-        model: Some(model.card().name.clone()),
+        model,
         literal_noise: None,
         bias: None,
         terminals,
         parameters: Arc::new(parameters),
         derived_damping: None,
-    };
-    Ok(Box::new(device))
+    }))
 }
 
 /// Build the main element of a physical network. Its aggregate nominal

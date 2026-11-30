@@ -315,24 +315,10 @@ impl Device for Resistor {
     }
 
     fn instance_parameter(&self, keyword: &str) -> Option<&'static str> {
-        [
-            "resistance",
-            "r",
-            "temp",
-            "tc1",
-            "tc2",
-            "w",
-            "l",
-            "m",
-            "scale",
-        ]
-        .into_iter()
-        .find(|k| k.eq_ignore_ascii_case(keyword))
-        .map(|k| match k {
-            "r" => "resistance",
-            "c" | "cap" => "capacitance",
-            other => other,
-        })
+        crate::devices::passive::instance_parameter(
+            crate::devices::passive::PassiveKind::Resistor,
+            keyword,
+        )
     }
     fn with_instance_parameter(
         &self,
@@ -341,9 +327,10 @@ impl Device for Resistor {
         context: &crate::devices::ModelContext,
     ) -> SpiceResult<Box<dyn Device>> {
         if parameter == "resistance" {
-            validate_resistance(&self.name, value)?;
+            let resistance = clamp_resistance(value);
+            validate_resistance(&self.name, resistance)?;
             return Ok(Box::new(Self {
-                resistance: value,
+                resistance,
                 ..self.clone()
             }));
         }
@@ -398,7 +385,7 @@ impl Device for Resistor {
         _context: &crate::devices::models::ModelContext,
     ) -> SpiceResult<Real> {
         validate_resistance(&self.name, supplied)?;
-        Ok(supplied)
+        Ok(clamp_resistance(supplied))
     }
 
     /// A literal resistor: C's default resistor model and the resistance
@@ -870,6 +857,7 @@ impl Device for Capacitor {
             "temp" => Some(context.temperature),
             "m" | "scale" => Some(1.),
             "tc1" | "tc2" | "dtemp" => Some(0.),
+            "ic" => Some(self.initial_voltage.unwrap_or(0.)),
             _ => None,
         })
     }
@@ -886,26 +874,10 @@ impl Device for Capacitor {
     }
 
     fn instance_parameter(&self, keyword: &str) -> Option<&'static str> {
-        [
-            "capacitance",
-            "c",
-            "cap",
-            "ic",
-            "temp",
-            "tc1",
-            "tc2",
-            "w",
-            "l",
-            "m",
-            "scale",
-        ]
-        .into_iter()
-        .find(|k| k.eq_ignore_ascii_case(keyword))
-        .map(|k| match k {
-            "r" => "resistance",
-            "c" | "cap" => "capacitance",
-            other => other,
-        })
+        crate::devices::passive::instance_parameter(
+            crate::devices::passive::PassiveKind::Capacitor,
+            keyword,
+        )
     }
     fn with_instance_parameter(
         &self,
@@ -1142,18 +1114,15 @@ impl Device for Inductor {
             "temp" => Some(context.temperature),
             "m" | "scale" => Some(1.),
             "tc1" | "tc2" | "dtemp" => Some(0.),
+            "ic" => Some(self.initial_current.unwrap_or(0.)),
             _ => None,
         })
     }
     fn instance_parameter(&self, keyword: &str) -> Option<&'static str> {
-        ["inductance", "ic", "temp", "tc1", "tc2", "m", "scale"]
-            .into_iter()
-            .find(|k| k.eq_ignore_ascii_case(keyword))
-            .map(|k| match k {
-                "r" => "resistance",
-                "c" | "cap" => "capacitance",
-                other => other,
-            })
+        crate::devices::passive::instance_parameter(
+            crate::devices::passive::PassiveKind::Inductor,
+            keyword,
+        )
     }
     fn with_instance_parameter(
         &self,
