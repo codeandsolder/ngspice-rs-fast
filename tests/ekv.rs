@@ -455,6 +455,7 @@ fn scoped_models_and_structural_sweeps_use_source_analysis_plan() -> Result<()> 
             }
             _ => Err(SpiceError::circuit("unmapped test sweep target")),
         },
+        None,
         &work,
     )?;
     let mut runs = 0;

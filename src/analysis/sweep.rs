@@ -259,6 +259,8 @@ pub enum DcAxisTarget {
         /// Native scalar parameter.
         parameter: String,
     },
+    /// Source model coordinate requiring external physical re-preparation.
+    PreparedModel(usize),
     /// An emitted device and its scalar native parameter.
     Instance {
         /// Expanded native instance name.
@@ -541,7 +543,11 @@ impl DcSweepPlan {
         self.axes.iter().any(|axis| {
             matches!(
                 axis.target,
-                AxisTarget::Typed(DcAxisTarget::Parameter(_) | DcAxisTarget::Model { .. })
+                AxisTarget::Typed(
+                    DcAxisTarget::Parameter(_)
+                        | DcAxisTarget::Model { .. }
+                        | DcAxisTarget::PreparedModel(_)
+                )
             )
         })
     }
@@ -608,7 +614,11 @@ impl<'a> Written<'a> {
                 return Ok(Self::Temperature);
             }
             AxisTarget::Name(name) => return Ok(Self::Name(name)),
-            AxisTarget::Typed(DcAxisTarget::Parameter(_) | DcAxisTarget::Model { .. }) => {
+            AxisTarget::Typed(
+                DcAxisTarget::Parameter(_)
+                | DcAxisTarget::Model { .. }
+                | DcAxisTarget::PreparedModel(_),
+            ) => {
                 return Err(unsupported(
                     "structural DC continuation requires a prepared source deck",
                 ));
