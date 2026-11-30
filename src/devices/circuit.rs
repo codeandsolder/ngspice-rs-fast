@@ -140,6 +140,9 @@ pub(crate) mod preparation_metrics {
         pub(crate) name_lookups: usize,
         pub(crate) bindings: usize,
         pub(crate) contexts: usize,
+        pub(crate) recipe_views: usize,
+        pub(crate) rebound_groups: usize,
+        pub(crate) changed_lanes: usize,
         pub(crate) setters: usize,
         pub(crate) replacement_validations: usize,
         pub(crate) physical_validations: usize,
@@ -155,7 +158,7 @@ pub(crate) mod preparation_metrics {
 
     thread_local! {
         static COUNTS: std::cell::Cell<Counts> = const { std::cell::Cell::new(Counts {
-            name_lookups: 0, bindings: 0, contexts: 0, setters: 0,
+            name_lookups: 0, bindings: 0, contexts: 0, recipe_views: 0, rebound_groups: 0, changed_lanes: 0, setters: 0,
             replacement_validations: 0, physical_validations: 0, small_signal_assemblies: 0, small_signal_device_loads: 0, truncation_visits: 0, delay_limit_visits: 0, delay_update_visits: 0, accept_notification_visits: 0, accept_validation_visits: 0, convergence_visits: 0,
         }) };
     }
@@ -818,12 +821,13 @@ impl<'a> PreparedRun<'a> {
             .point
             .try_borrow_mut()
             .map_err(|_| SpiceError::circuit("prepared candidate is borrowed"))?;
-        self.prepare_instances(context, &mut replacements, current.as_ref())?;
+        let retained = self.prepare_instances(context, &mut replacements, current.as_ref())?;
+        reserve(&mut replacements, retained.len(), None)?;
         // Reserve before rebinding prepared tiles: a failed allocation
         // must not discard the previously valid point. Retain the storage
         // across context transitions and clear only formerly replaced ordinals.
         let mut fresh_overlay = Vec::new();
-        if !replacements.is_empty() {
+        if !replacements.is_empty() || !retained.is_empty() {
             let slots = current
                 .as_mut()
                 .map_or(&mut fresh_overlay, |point| &mut point.overlay);
@@ -834,7 +838,14 @@ impl<'a> PreparedRun<'a> {
             if let Some(previous) = current.as_ref() {
                 let mut plan = previous.batches()?;
                 plan.rebind(
-                    |index| effective_device(self.circuit, &replacements, index),
+                    |index| {
+                        if retained.binary_search(&index).is_ok() {
+                            previous.device(self.circuit, index)
+                        } else {
+                            effective_device(self.circuit, &replacements, index)
+                        }
+                    },
+                    |index| retained.binary_search(&index).is_ok(),
                     &self.circuit.bindings.unknowns,
                 )?;
                 std::mem::take(&mut *plan)
@@ -851,6 +862,25 @@ impl<'a> PreparedRun<'a> {
                 )?
             }
         };
+        let mut overlay = if let Some(previous) = current.as_mut() {
+            let mut slots = std::mem::take(&mut previous.overlay);
+            for (ordinal, _) in &previous.replacements {
+                slots[*ordinal] = None;
+            }
+            slots
+        } else {
+            fresh_overlay
+        };
+        // Ownership moves only after every physical tile transaction succeeds.
+        // On error the previous views, buffers, and physical data remain live.
+        if let Some(previous) = current.as_mut() {
+            replacements.extend(
+                std::mem::take(&mut previous.replacements)
+                    .into_iter()
+                    .filter(|(index, _)| retained.binary_search(index).is_ok()),
+            );
+            replacements.sort_unstable_by_key(|(index, _)| *index);
+        }
         let convergence = replacements
             .iter()
             .any(|(index, device)| {
@@ -867,15 +897,6 @@ impl<'a> PreparedRun<'a> {
                     })
                     .collect()
             });
-        let mut overlay = if let Some(previous) = current.as_mut() {
-            let mut slots = std::mem::take(&mut previous.overlay);
-            for (ordinal, _) in &previous.replacements {
-                slots[*ordinal] = None;
-            }
-            slots
-        } else {
-            fresh_overlay
-        };
         if replacements.is_empty() {
             overlay.clear();
         } else {
@@ -903,39 +924,79 @@ impl<'a> PreparedRun<'a> {
         context: &ModelContext,
         replacements: &mut Vec<(usize, Box<dyn Device>)>,
         previous: Option<&PreparedPoint>,
-    ) -> SpiceResult<()> {
+    ) -> SpiceResult<Vec<usize>> {
         // Context-only native storage models are independent of the
-        // physical tile ownership contract. Stage these first, so an invalid
-        // scalar recipe cannot mutate an existing candidate's prepared lanes.
+        // physical tile ownership contract. Append new entries instead of
+        // shifting a sorted vector for every device.
+        let original = replacements.len();
         for &index in &self.circuit.bindings.context_devices {
-            match replacements.binary_search_by_key(&index, |(ordinal, _)| *ordinal) {
+            match replacements[..original].binary_search_by_key(&index, |(ordinal, _)| *ordinal) {
                 Ok(slot) => {
                     if let Some(device) = replacements[slot].1.reprepare_context(context)? {
                         replacements[slot].1 = device;
                     }
                 }
-                Err(slot) => {
+                Err(_) => {
                     if let Some(device) = self.circuit.devices[index].reprepare_context(context)? {
-                        replacements.insert(slot, (index, device));
+                        replacements.push((index, device));
                     }
                 }
             }
         }
+        replacements.sort_unstable_by_key(|(index, _)| *index);
+        let original = replacements.len();
+        let mut retained = Vec::new();
+        let mut regroup = false;
         for &index in &self.circuit.bindings.prepared_devices {
             let prior = previous.map(|point| point.device(self.circuit, index));
-            match replacements.binary_search_by_key(&index, |(ordinal, _)| *ordinal) {
-                Ok(slot) => {
-                    let instance = replacements[slot].1.prepared_run_instance(context, prior)?;
-                    replacements[slot].1 = instance;
-                }
-                Err(slot) => {
-                    let instance =
-                        self.circuit.devices[index].prepared_run_instance(context, prior)?;
-                    replacements.insert(slot, (index, instance));
-                }
+            let slot =
+                replacements[..original].binary_search_by_key(&index, |(ordinal, _)| *ordinal);
+            let recipe = slot.map_or_else(
+                |_| self.circuit.devices[index].as_ref(),
+                |slot| replacements[slot].1.as_ref(),
+            );
+            if let Some(prior) = prior
+                && previous
+                    .is_some_and(|point| point.overlay.get(index).is_some_and(Option::is_some))
+                && recipe.matches_prepared_run_instance(context, prior)
+            {
+                retained.push(index);
+                continue;
+            }
+            #[cfg(test)]
+            preparation_metrics::record(|counts| counts.recipe_views += 1);
+            let instance = recipe.prepared_run_instance(context, prior)?;
+            regroup |=
+                prior.is_some_and(|old| old.prepared_batch_key() != instance.prepared_batch_key());
+            match slot {
+                Ok(slot) => replacements[slot].1 = instance,
+                Err(_) => replacements.push((index, instance)),
             }
         }
-        Ok(())
+        replacements.sort_unstable_by_key(|(index, _)| *index);
+        retained.sort_unstable();
+        if regroup {
+            // A different artifact changes tile membership. Existing lane
+            // views cannot be transferred into a different physical owner.
+            let original = replacements.len();
+            for index in std::mem::take(&mut retained) {
+                #[cfg(test)]
+                preparation_metrics::record(|counts| counts.recipe_views += 1);
+                let prior = previous.map(|point| point.device(self.circuit, index));
+                if let Ok(slot) = replacements[..original].binary_search_by_key(&index, |(ordinal, _)| *ordinal) {
+                    replacements[slot].1 = replacements[slot].1.prepared_run_instance(context, prior)?;
+                } else {
+                    let instance = self.circuit.devices[index].prepared_run_instance(context, prior)?;
+                    replacements.push((index, instance));
+                }
+            }
+            replacements.sort_unstable_by_key(|(index, _)| *index);
+        } else {
+            // An overridden recipe may match the existing view exactly.
+            // Discard the temporary recipe, retaining the already bound view.
+            replacements.retain(|(index, _)| retained.binary_search(index).is_err());
+        }
+        Ok(retained)
     }
 
     /// Begin a proposal without eagerly evaluating devices: preserve load-order

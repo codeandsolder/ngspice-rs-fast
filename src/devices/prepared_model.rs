@@ -1152,6 +1152,58 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         )?))
     }
 
+    fn matches_prepared_run_instance(
+        &self,
+        context: &crate::devices::ModelContext,
+        previous: &dyn Device,
+    ) -> bool {
+        let Some(previous) = (previous as &dyn std::any::Any).downcast_ref::<Self>() else {
+            return false;
+        };
+        let same_source = match (&self.source, &previous.source) {
+            (Some(source), Some(old)) => Arc::ptr_eq(source, old),
+            (None, None) => true,
+            _ => false,
+        };
+        let same_ambient = match (self.temperature.ambient, previous.temperature.ambient) {
+            (AmbientTemperature::Circuit, AmbientTemperature::Circuit) => true,
+            (AmbientTemperature::AbsoluteKelvin(a), AmbientTemperature::AbsoluteKelvin(b))
+            | (AmbientTemperature::DeltaKelvin(a), AmbientTemperature::DeltaKelvin(b)) => {
+                a.to_bits() == b.to_bits()
+            }
+            _ => false,
+        };
+        if !Arc::ptr_eq(&self.artifact, &previous.artifact)
+            || self.name != previous.name
+            || self.terminals != previous.terminals
+            || !same_source
+            || !same_ambient
+            || previous.temperature.circuit_celsius.to_bits() != context.temperature.to_bits()
+            || self
+                .source
+                .as_ref()
+                .and_then(|source| source.default_nominal_temperature)
+                .is_some_and(|nominal| nominal.to_bits() != context.nominal_temperature.to_bits())
+        {
+            return false;
+        }
+        let gmin_slot = self.source.as_ref().and_then(|source| source.gmin_slot);
+        self.values.len() == previous.values.len()
+            && self
+                .values
+                .iter()
+                .zip(&previous.values)
+                .enumerate()
+                .all(|(slot, (value, old))| {
+                    let value = if Some(slot) == gmin_slot {
+                        context.gmin
+                    } else {
+                        *value
+                    };
+                    value.to_bits() == old.to_bits()
+                })
+    }
+
     fn prepared_run_instance(
         &self,
         context: &crate::devices::ModelContext,
