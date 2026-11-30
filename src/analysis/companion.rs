@@ -1504,6 +1504,33 @@ fn validate_uic_delay_lines(circuit: &Circuit, uic: bool) -> SpiceResult<()> {
     Ok(())
 }
 
+fn clocked_event_sources(
+    circuit: &Circuit,
+    timing: &TransientTiming,
+    mixed: bool,
+) -> SpiceResult<Vec<ClockEventSource>> {
+    let clocked_sources = circuit
+        .devices()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, device)| device.clocked_forcing().map(|forcing| (index, forcing)))
+        .map(|(index, forcing)| {
+            Ok(ClockEventSource {
+                forcing: forcing.bind_transient(timing.max_step())?,
+                rows: circuit
+                    .state_rows(index)
+                    .ok_or_else(|| failure("missing clocked source history range"))?,
+            })
+        })
+        .collect::<SpiceResult<Vec<_>>>()?;
+    if mixed && !clocked_sources.is_empty() {
+        return Err(unsupported(
+            "runtime-triggered sources require physical event localization with mixed-signal integration",
+        ));
+    }
+    Ok(clocked_sources)
+}
+
 fn run_transient_inner(
     circuit: &mut Circuit,
     request: &AnalysisPlan,
@@ -1558,25 +1585,7 @@ fn run_transient_inner(
     let limited_rows = crate::analysis::bias::limited_rows(circuit);
     let truncation = truncation_devices(circuit)?;
     let event_devices = event_devices(circuit)?;
-    let clocked_sources = circuit
-        .devices()
-        .iter()
-        .enumerate()
-        .filter_map(|(index, device)| device.clocked_forcing().map(|forcing| (index, forcing)))
-        .map(|(index, forcing)| {
-            Ok(ClockEventSource {
-                forcing: forcing.bind_transient(timing.max_step())?,
-                rows: circuit
-                    .state_rows(index)
-                    .ok_or_else(|| failure("missing clocked source history range"))?,
-            })
-        })
-        .collect::<SpiceResult<Vec<_>>>()?;
-    if mixed.is_some() && !clocked_sources.is_empty() {
-        return Err(unsupported(
-            "runtime-triggered sources require physical event localization with mixed-signal integration",
-        ));
-    }
+    let clocked_sources = clocked_event_sources(circuit, &timing, mixed.is_some())?;
     // A timed receiver must not miss a whole pulse because the ordinary
     // analog breakpoint table coalesced its two known source corners.
     let physical_events = (!event_devices.is_empty())
@@ -2184,16 +2193,17 @@ impl Driver<'_> {
     }
 
     fn next_physical_event(&mut self, time: Real) -> SpiceResult<Option<Real>> {
-        let mut next = None::<Real>;
-        if let Some(events) = self.physical_events.as_mut() {
+        let mut next = if let Some(events) = self.physical_events.as_mut() {
             while events
                 .peek()
                 .is_some_and(|event| event.as_ref().is_ok_and(|&event| event <= time))
             {
                 events.next();
             }
-            next = events.peek().cloned().transpose()?;
-        }
+            events.peek().cloned().transpose()?
+        } else {
+            None::<Real>
+        };
         if !self.clocked_sources.is_empty() {
             let history = self
                 .history

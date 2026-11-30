@@ -283,6 +283,66 @@ impl SourceExcitation {
 }
 
 impl IndependentSource {
+    fn clocked_stamp_value(
+        &self,
+        context: &mut StampContext<'_>,
+        time: Real,
+        dc_mode: bool,
+        transient_op: bool,
+    ) -> SpiceResult<Real> {
+        let forcing = self
+            .clocked_forcing()
+            .ok_or_else(|| SpiceError::circuit("missing clocked source law"))?;
+        // Direct loading uses the accepted clock. At transient startup
+        // both clock states have the same right-sided value; the physical
+        // derivative solver subsequently qualifies the initial control germ.
+        let (clock, value) = match context.forcing {
+            Some(timing) => {
+                let clock = if let (Some(enabled), Some(origin), Some(output)) = (
+                    context.states.accepted(1, 0),
+                    context.states.accepted(1, 1),
+                    context.states.accepted(1, 2),
+                ) {
+                    TriggerHistory::decode(&[enabled, origin, output])?.clock
+                } else {
+                    TriggerClock::Disabled
+                };
+                let bound = forcing.bind_transient(timing.timing.max_step())?;
+                let value = bound.clocked_value(clock, time, timing.limit)?;
+                (
+                    clock,
+                    if transient_op {
+                        value * context.source_factor
+                    } else {
+                        value
+                    },
+                )
+            }
+            None if dc_mode => (
+                TriggerClock::Disabled,
+                self.dc.value() * context.source_factor,
+            ),
+            None => {
+                return Err(SpiceError::circuit(
+                    "clocked source load without transient timing",
+                ));
+            }
+        };
+        let output = if self.voltage {
+            value
+        } else {
+            value * self.multiplier.unwrap_or(1.)
+        };
+        for (slot, value) in (TriggerHistory { clock, output })
+            .encode()
+            .into_iter()
+            .enumerate()
+        {
+            context.states.set(slot, value)?;
+        }
+        Ok(value)
+    }
+
     /// An ideal zero-voltage sensing branch has no independent excitation.
     /// It must not alter RF predecessor forcing or expose a sweep parameter.
     pub(super) fn current_probe(
@@ -857,55 +917,8 @@ impl Device for IndependentSource {
             context.mode,
             AnalysisMode::OperatingPoint | AnalysisMode::DcSweep
         );
-        let value = if let Some(forcing) = self.clocked_forcing() {
-            // Direct loading uses the accepted clock. At transient startup
-            // both clock states have the same right-sided value; the physical
-            // derivative solver subsequently qualifies the initial control germ.
-            let (clock, value) = match context.forcing {
-                Some(timing) => {
-                    let clock = if let (Some(enabled), Some(origin), Some(output)) = (
-                        context.states.accepted(1, 0),
-                        context.states.accepted(1, 1),
-                        context.states.accepted(1, 2),
-                    ) {
-                        TriggerHistory::decode(&[enabled, origin, output])?.clock
-                    } else {
-                        TriggerClock::Disabled
-                    };
-                    let bound = forcing.bind_transient(timing.timing.max_step())?;
-                    let value = bound.clocked_value(clock, time, timing.limit)?;
-                    (
-                        clock,
-                        if transient_op {
-                            value * context.source_factor
-                        } else {
-                            value
-                        },
-                    )
-                }
-                None if dc_mode => (
-                    TriggerClock::Disabled,
-                    self.dc.value() * context.source_factor,
-                ),
-                None => {
-                    return Err(SpiceError::circuit(
-                        "clocked source load without transient timing",
-                    ));
-                }
-            };
-            let output = if self.voltage {
-                value
-            } else {
-                value * self.multiplier.unwrap_or(1.)
-            };
-            for (slot, value) in (TriggerHistory { clock, output })
-                .encode()
-                .into_iter()
-                .enumerate()
-            {
-                context.states.set(slot, value)?;
-            }
-            value
+        let value = if self.clocked_forcing().is_some() {
+            self.clocked_stamp_value(context, time, dc_mode, transient_op)?
         } else if dc_mode && !transient_op && self.dc.given() {
             self.dc.value() * context.source_factor
         } else {

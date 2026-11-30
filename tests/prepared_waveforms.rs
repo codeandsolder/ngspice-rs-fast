@@ -1804,12 +1804,9 @@ fn triggered_sources_localize_nonlinear_control_and_restart_in_accepted_history(
             } else {
                 0.
             };
-            let current = 2. * elapsed.min(1e-3);
-            close(
-                plot.value("v(vout)", index).unwrap().re,
-                2. + current * 1e3,
-                1e-8,
-            );
+            let current = 2. * time.min(1e-3);
+            let voltage = 2. + 2000. * elapsed.min(1e-3);
+            close(plot.value("v(vout)", index).unwrap().re, voltage, 1e-8);
             close(
                 plot.value("v(iout)", index).unwrap().re,
                 current * 1e3,
@@ -1818,9 +1815,44 @@ fn triggered_sources_localize_nonlinear_control_and_restart_in_accepted_history(
             close(plot.value("i(iload)", index).unwrap().re, current, 1e-11);
             close(
                 plot.value("i(vdrive)", index).unwrap().re,
-                -(2. + current * 1e3) * 1e-3,
+                -voltage * 1e-3,
                 1e-11,
             );
         }
     }
+}
+
+#[test]
+fn independent_ltspice_trigger_samples_converge_to_exact_crossings() {
+    let mut counts = [0; 3];
+    for line in include_str!("fixtures/ltspice_waveforms/trigger-nonlinear.tsv").lines() {
+        let mut fields = line.split_whitespace();
+        let (index, cap) = match fields.next().unwrap() {
+            "10u" => (0, 10e-6),
+            "1u" => (1, 1e-6),
+            "100n" => (2, 100e-9),
+            other => panic!("unknown integration cap {other}"),
+        };
+        let values = fields
+            .map(|field| field.parse::<f64>().unwrap())
+            .collect::<Vec<_>>();
+        let [time, voltage, load_voltage, load_current, drive_current] = values[..] else {
+            panic!("invalid independent trace row");
+        };
+        let elapsed = if (1e-3..3e-3).contains(&time) {
+            time - 1e-3
+        } else if (5e-3..7e-3).contains(&time) {
+            time - 5e-3
+        } else {
+            0.
+        };
+        // The vendor quantizes the onset to an accepted step; the exact
+        // physical crossing is independent of the chosen integration cap.
+        close(voltage, 2. + 2000. * elapsed.min(1e-3), 2000. * cap + 1e-10);
+        close(drive_current, -voltage * 1e-3, 1e-12);
+        close(load_current, 2. * time.min(1e-3), 1e-12);
+        close(load_voltage, load_current * 1e3, 1e-10);
+        counts[index] += 1;
+    }
+    assert_eq!(counts, [17; 3]);
 }

@@ -62,3 +62,16 @@ The producer binds DC and transient startup independently. Periodic
 operating-point metadata is retained in the resolved forcing; dispatch of the
 source-specific periodic analysis policy is separate from ordinary transient
 execution.
+
+Runtime-triggered prepared sources bind the control expression in their
+lexical occurrence and store the accepted enable state, clock origin and
+output in the device history. An enabled rising germ restarts local time
+at zero; a disabled source holds the local startup value. Control crossings
+are localized by the physical derivative-array branch-event machinery, and
+waveform breakpoints are shifted by the accepted clock origin. Rejected
+trials cannot change that origin or consume a shifted event. The current
+and voltage source stamps share this dialect-neutral clock contract.
+LTspice current-source TRIGGER suffixes are discarded by the producer;
+only its voltage sources request runtime triggering. Mixed-signal and
+other devices outside the qualified physical DAE path are not silently
+approximated by the ordinary companion path.
