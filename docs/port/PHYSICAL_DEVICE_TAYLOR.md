@@ -195,15 +195,23 @@ Bias-dependent piecewise laws observe comparisons of the active one-sided
 germ, not just its constant coefficient. Constitutive guards retain the
 compiled comparison site, enclosing lexical invocation path, and structural
 operand ordinals. Inactive helper invocations cannot renumber another
-physical comparison. Duplicate identities are reported as a kernel error. Numerical rearrangements of the
-same analytic law do not emit physical branch events. The shared differential
-arithmetic carries the exact state-gradient jets alongside the values.
+physical comparison. Duplicate identities are reported as a kernel error.
+Numerical rearrangements of the same analytic law do not emit physical
+branch events. The shared differential arithmetic carries the exact
+state-gradient jets alongside the values.
 The scalar reference load uses stack-local first derivatives, with no
-Taylor-series allocation. Junction geometry, active tunnelling regions and
-depletion continuations are bound once in the temperature/instance setup.
-Model-constant operands avoid redundant tangent
-terms, and the shared effective-drain root evaluates only the outputs its
-consumer requires. The instantaneous physical load uses order-zero
+Taylor-series allocation. Junction geometry, active tunnelling regions,
+depletion continuations and bias-independent transport coefficients are
+bound once in the temperature/instance setup. Model-constant operands
+avoid redundant tangent terms, and the shared effective-drain root
+evaluates only the outputs its consumer requires. The scalar host resolves
+local MNA rows once per load and submits ordered, bounded sparse batches;
+trace divergence resumes coordinate-checked stamping, with every original
+contribution and column peak retained. Trial state initialization and
+writeback use bounded bulk access with the same per-slot history precedence
+and first-error semantics. Cancellation-sensitive residuals use exact
+integer alignment when the actual significands fit, and the full exact
+accumulator otherwise. The instantaneous physical load uses order-zero
 differential arithmetic and independent storage constraints; the verified
 trajectory supplies accepted local charge rates. BSIM4's frequency-specific AC
 reassembly does not imply time-domain memory. Transient NQS modes are

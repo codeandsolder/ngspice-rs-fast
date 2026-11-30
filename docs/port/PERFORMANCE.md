@@ -19,6 +19,8 @@ files, randomness, network access or C executable is required.
 | rc_transient | 64 RC sections, finite rise/fall PULSE, 100 us transient, 100 ns maximum step |
 | nonlinear_mixed | 48 heterogeneous CMOS inverter/diode branches (240 devices plus sources), 65 DC points; separate mid-transfer operating-point load |
 | compact_models | 96 repeated BSIM3/BSIM4 instances on shared model cards plus individual resistors, 33 DC points; separate settled-bias load |
+| bsim4_array | 96 BSIM4-only instances on one shared model card, 33 DC points; separate settled-bias load |
+| compact_model_modes | 96 BSIM4 devices across both polarities and source/drain orientations, 12 selector combinations per polarity, multiple geometries; 33 DC points and separate settled-bias load |
 | rf_multiport | 8 equal-impedance ports on a reciprocal grounded RC network, 64 frequencies |
 | ltra_history | lossy RLC line, periodic excitation, 300 ns transient, 200 ps maximum step; actual accepted/rejected/breakpoint counts |
 | parameter_ensemble | 16 resistor values × 8 input voltages, sequential DC analysis and 128 independent DC solves |
