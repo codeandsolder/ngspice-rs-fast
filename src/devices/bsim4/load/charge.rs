@@ -247,8 +247,11 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
             } else {
                 field.exp().scale(p.ldeb)
             };
-            let centroid =
-                smooth_local_drain(c(p.ldeb), centroid, 1e-3 * here.toxp)?.effective()?;
+            let centroid = branch_call!(
+                centroid,
+                smooth_local_drain(c(p.ldeb), centroid, 1e-3 * here.toxp)
+            )?
+            .effective()?;
             let oxide = centroid
                 .scale(here.coxp)
                 .offset(electro.epssub)
@@ -283,7 +286,8 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
             (adjusted, oxide.scale(area / model.coxe))
         };
         let saturation = inversion_overdrive.clone().divide(&bulk)?;
-        let effective = smooth_local_drain(saturation, drain, DELTA_4)?.effective()?;
+        let effective = branch_call!(saturation, smooth_local_drain(saturation, drain, DELTA_4))?
+            .effective()?;
         let [inversion, bulk, source] = channel_inversion(
             &inversion_overdrive.value,
             &effective.value,

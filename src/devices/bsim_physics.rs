@@ -394,6 +394,7 @@ pub(super) struct DrainRoot<S> {
     difference: S,
     root: S,
     delta: Real,
+    abrupt: Option<Ordering>,
 }
 
 /// Independent root partials for numerical cross-checks.
@@ -415,16 +416,29 @@ pub(super) fn smooth_drain<S: Constitutive>(
         .clone()
         .add(&drain.clone().scale(-1.))
         .offset(-delta);
-    let root = difference
-        .clone()
-        .mul_add(&difference, &saturation.clone().scale(4. * delta))
-        .sqrt()?;
+    // Zero smoothing is the exact minimum, not a singular square root.
+    // The full one-sided germ selects the active side at a crossing.
+    let abrupt = if delta == 0. {
+        difference.compare(0.)
+    } else {
+        None
+    };
+    let root = match abrupt {
+        Some(Ordering::Less) => difference.clone().scale(-1.),
+        Some(Ordering::Greater) => difference.clone(),
+        Some(Ordering::Equal) => difference.constant(0.),
+        None => difference
+            .clone()
+            .mul_add(&difference, &saturation.clone().scale(4. * delta))
+            .sqrt()?,
+    };
     Ok(DrainRoot {
         saturation,
         drain,
         difference,
         root,
         delta,
+        abrupt,
     })
 }
 
@@ -432,6 +446,13 @@ impl<S: Constitutive> DrainRoot<S> {
     /// Smaller root of y² - (sat + drain + delta)y + sat*drain = 0.
     #[inline]
     pub(super) fn effective(&self) -> SpiceResult<S> {
+        if let Some(side) = self.abrupt {
+            return Ok(match side {
+                Ordering::Less => self.saturation.clone(),
+                Ordering::Greater => self.drain.clone(),
+                Ordering::Equal => self.saturation.clone().midpoint(&self.drain),
+            });
+        }
         let denominator = self
             .saturation
             .clone()
@@ -458,6 +479,13 @@ impl<S: Constitutive> DrainRoot<S> {
     /// The small drain gap is evaluated directly, without subtracting the root.
     #[inline]
     pub(super) fn drain_excess(&self) -> SpiceResult<S> {
+        if let Some(side) = self.abrupt {
+            return Ok(match side {
+                Ordering::Less => self.difference.clone().scale(-1.),
+                Ordering::Greater => self.difference.constant(0.),
+                Ordering::Equal => self.difference.clone().scale(-0.5),
+            });
+        }
         positive_half_sum(
             self.drain
                 .clone()
@@ -466,6 +494,17 @@ impl<S: Constitutive> DrainRoot<S> {
             self.root.clone(),
             self.drain.clone().scale(self.delta),
         )
+    }
+
+    #[inline]
+    fn abrupt_slopes(&self) -> Option<[Real; 2]> {
+        self.abrupt.map(|side| match side {
+            Ordering::Less => [1., 0.],
+            Ordering::Greater => [0., 1.],
+            // At a stationary crossing choose the symmetric local tangent.
+            // A nonstationary Taylor germ has already selected its side.
+            Ordering::Equal => [0.5, 0.5],
+        })
     }
 
     #[cfg(test)]
@@ -482,6 +521,14 @@ impl<S: Constitutive> DrainRoot<S> {
     pub(super) fn evaluate(&self) -> SpiceResult<DrainSmoothing<S>> {
         let effective = self.effective()?;
         let drain_excess = self.drain_excess()?;
+        if let Some([sat, drain]) = self.abrupt_slopes() {
+            return Ok(DrainSmoothing {
+                saturation_partial: effective.constant(sat),
+                drain_partial: effective.constant(drain),
+                effective,
+                drain_excess,
+            });
+        }
         let saturation_excess = self.saturation_excess()?;
         Ok(DrainSmoothing {
             effective,
@@ -536,6 +583,9 @@ impl<S: Constitutive, const N: usize> LocalDrainRoot<S, N> {
     /// subtracting nearly equal voltages.
     #[inline]
     fn slopes(&self, drain_excess: Real) -> SpiceResult<[Real; 2]> {
+        if let Some(slopes) = self.root.abrupt_slopes() {
+            return Ok(slopes);
+        }
         let root = self.root.root.primal();
         let saturation_gap = positive_half_sum(
             self.root.difference.primal(),
@@ -547,6 +597,9 @@ impl<S: Constitutive, const N: usize> LocalDrainRoot<S, N> {
 
     #[inline]
     pub(super) fn effective(&self) -> SpiceResult<Local<S, N>> {
+        if let Some(slopes) = self.root.abrupt_slopes() {
+            return Ok(self.project(self.root.effective()?, slopes));
+        }
         let root = self.root.root.primal();
         let excess = positive_half_sum(
             self.root.drain.primal() - self.root.saturation.primal() - self.root.delta,
@@ -564,11 +617,15 @@ impl<S: Constitutive, const N: usize> LocalDrainRoot<S, N> {
         let root = self.root.root.primal();
         // 1 - dy/dd = (root - (sat-y))/root, using the conjugate
         // half-root rather than subtracting a slope rounded to unity.
-        let complement = positive_half_sum(
-            -self.root.difference.primal(),
-            root,
-            self.root.saturation.primal() * self.root.delta,
-        )? / root;
+        let complement = if self.root.abrupt.is_some() {
+            1. - slopes[1]
+        } else {
+            positive_half_sum(
+                -self.root.difference.primal(),
+                root,
+                self.root.saturation.primal() * self.root.delta,
+            )? / root
+        };
         Ok((
             self.project(self.root.effective()?, slopes),
             self.project(excess, [-slopes[0], complement]),
@@ -2695,6 +2752,56 @@ mod tests {
                 reference.drain_partial.primal(),
             ]) {
                 close(actual, expected, 1e-300);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn zero_width_drain_selects_one_sided_minimum_without_singular_root() -> SpiceResult<()> {
+        type Pair = Differential<2>;
+        for (sat, drain, slopes) in [
+            (0., 0., [0.5, 0.5]),
+            (1., 1., [0.5, 0.5]),
+            (1., 2., [1., 0.]),
+            (2., 1., [0., 1.]),
+            (1e-200, 2e-200, [1., 0.]),
+        ] {
+            let sat: Real = sat;
+            let (y, gap) =
+                smooth_local_drain(Local::new(sat, [1., 0.]), Local::new(drain, [0., 1.]), 0.)?
+                    .effective_and_excess()?;
+            close(y.value, sat.min(drain), 1e-300);
+            close(gap.value, (drain - sat).max(0.), 1e-300);
+            assert_eq!(y.partials.map(Real::to_bits), slopes.map(Real::to_bits));
+            for (i, partial) in gap.partials.into_iter().enumerate() {
+                close(partial, Real::from(u8::from(i == 1)) - slopes[i], 1e-300);
+            }
+        }
+        for (sat_rate, drain_rate, slopes) in [
+            (0.25, 0.5, [1., 0.]),
+            (0.5, 0.25, [0., 1.]),
+            (0.25, 0.25, [0.5, 0.5]),
+        ] {
+            let sat = Pair::variable(0, Jet::affine(ORDER, 1., sat_rate))?;
+            let drain = Pair::variable(1, Jet::affine(ORDER, 1., drain_rate))?;
+            let (y, gap) =
+                smooth_local_drain(Local::new(sat, [1., 0.]), Local::new(drain, [0., 1.]), 0.)?
+                    .effective_and_excess()?;
+            close(
+                y.value.value.coefficients()[1],
+                Real::min(sat_rate, drain_rate),
+                1e-300,
+            );
+            close(
+                gap.value.value.coefficients()[1],
+                (drain_rate - sat_rate).max(0.),
+                1e-300,
+            );
+            assert_eq!(y.partials.map(Real::to_bits), slopes.map(Real::to_bits));
+            for (i, gradient) in y.value.gradient.iter().enumerate() {
+                let actual = gradient.as_ref().map_or(0., Jet::value);
+                close(actual, slopes[i], 1e-300);
             }
         }
         Ok(())
