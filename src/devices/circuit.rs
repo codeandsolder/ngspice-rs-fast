@@ -273,6 +273,7 @@ struct TopologyBindings {
     state_len: usize,
     stochastic_sources: Vec<usize>,
     prepared_devices: Vec<usize>,
+    native_devices: Vec<usize>,
     context_devices: Vec<usize>,
     derived_storage_shunts: Vec<(usize, usize)>,
     native_mixed: Option<crate::analysis::digital::NativeTopology>,
@@ -518,7 +519,8 @@ pub struct PreparedRun<'a> {
 impl Drop for PreparedRun<'_> {
     fn drop(&mut self) {
         if (!self.circuit.bindings.prepared_devices.is_empty()
-            || !self.circuit.bindings.context_devices.is_empty())
+            || !self.circuit.bindings.context_devices.is_empty()
+            || !self.circuit.bindings.native_devices.is_empty())
             && let Some(point) = self.point.get_mut().take()
         {
             self.circuit.runtime.prepared_idle.replace(Some(point));
@@ -613,6 +615,7 @@ pub(super) struct PreparedPoint {
     convergence: Option<Vec<usize>>,
     mutual: std::cell::OnceCell<PreparedMutualTerms>,
     prepared_batches: std::cell::RefCell<crate::devices::prepared_model::batch::Plan>,
+    pub(super) native_batches: super::osdi::batch::Plan,
 }
 
 fn effective_device<'a>(
@@ -682,6 +685,29 @@ struct BiasLinearizedLoad<'a> {
 }
 
 impl BiasLinearizedLoad<'_> {
+    fn prepare_native(&self) -> SpiceResult<()> {
+        self.point.native_batches.evaluate(|index| {
+            let device = super::osdi::batch::native(self.point.device(self.circuit, index))
+                .ok_or_else(|| SpiceError::circuit("native OSDI batch device changed"))?;
+            let states = self
+                .state
+                .and_then(|state| state.get(self.circuit.bindings.state_rows[index].clone()));
+            device.prepare_bias(
+                self.context,
+                states,
+                super::osdi::NativeAnalysis::Ac,
+                |node| {
+                    self.circuit
+                        .bindings
+                        .unknowns
+                        .node_row(node)
+                        .and_then(|row| self.bias.get(row))
+                        .unwrap_or(0.)
+                },
+            )
+        })
+    }
+
     fn stamp(
         &mut self,
         index: usize,
@@ -712,7 +738,9 @@ impl BiasLinearizedLoad<'_> {
             pole_zero_statements: statements,
             pole_zero_setups,
         };
-        if let Some(output) = self.batches.point(index, self.bias, |_, _| Ok(()))? {
+        if let Some(native) = super::osdi::batch::native(device) {
+            native.stamp_ac_evaluated(&mut linear)
+        } else if let Some(output) = self.batches.point(index, self.bias, |_, _| Ok(()))? {
             device.assemble_prepared(&mut linear, &output.point)
         } else if pole_zero_setups > 0 {
             device.assemble_pole_zero(&mut linear, self.bias)
@@ -798,6 +826,14 @@ impl<'a> PreparedRun<'a> {
                 )?
             }
         };
+        let native_batches = super::osdi::batch::Plan::new(
+            self.circuit
+                .bindings
+                .native_devices
+                .iter()
+                .copied()
+                .map(|index| (index, effective_device(self.circuit, &replacements, index))),
+        );
         let convergence = replacements
             .iter()
             .any(|(index, device)| {
@@ -839,6 +875,7 @@ impl<'a> PreparedRun<'a> {
             convergence,
             mutual,
             prepared_batches: std::cell::RefCell::new(prepared_batches),
+            native_batches,
         });
         Ok(())
     }
@@ -865,6 +902,25 @@ impl<'a> PreparedRun<'a> {
                     }
                 }
             }
+        }
+        let native = super::osdi::batch::Plan::prepare_run(
+            self.circuit
+                .bindings
+                .native_devices
+                .iter()
+                .copied()
+                .map(|index| (index, self.circuit.devices[index].as_ref())),
+            |index| previous.map(|point| point.device(self.circuit, index)),
+            context,
+        )?;
+        for (index, device) in native {
+            let slot = replacements
+                .binary_search_by_key(&index, |(ordinal, _)| *ordinal)
+                .err()
+                .ok_or_else(|| {
+                    SpiceError::circuit("native OSDI replacement requires explicit preparation")
+                })?;
+            replacements.insert(slot, (index, device));
         }
         for &index in &self.circuit.bindings.prepared_devices {
             let prior = previous.map(|point| point.device(self.circuit, index));
@@ -1087,6 +1143,7 @@ impl<'a> PreparedRun<'a> {
             mutual: point.mutual(circuit)?,
             batches: point.batches()?,
         };
+        load.prepare_native()?;
         load.batches.begin();
         let mut segments: Vec<SpectralLoadSegment> = Vec::new();
         for index in circuit.load_order() {
@@ -2310,8 +2367,7 @@ impl Circuit {
                     .unknowns
                     .node_row(*node)
                     .ok_or_else(|| SpiceError::circuit("unbound constitutive node"))?;
-                self.bindings.convergence_kinds[row] =
-                    crate::devices::ConvergenceKind::Constitutive;
+                self.bindings.convergence_kinds[row] = device.constitutive_convergence(*node);
             }
             for (local, row) in rows.clone().enumerate() {
                 self.bindings.convergence_kinds[row] = device.branch_convergence(local);
@@ -2956,6 +3012,13 @@ impl Circuit {
             .copied()
             .filter(|&index| self.devices[index].prepared_batch_key().is_some())
             .collect();
+        self.bindings.native_devices = self
+            .bindings
+            .order
+            .iter()
+            .copied()
+            .filter(|&index| super::osdi::batch::native(self.devices[index].as_ref()).is_some())
+            .collect();
         self.bindings.context_devices = self
             .bindings
             .order
@@ -3499,9 +3562,15 @@ impl Circuit {
                         "prepared device refers to an unknown node",
                     ));
                 }
+                let model = super::osdi::batch::native(device.as_ref())
+                    .and_then(Device::model_name)
+                    .map(str::to_ascii_lowercase);
                 staged.push(ElaboratedDevice {
                     device,
-                    origin: DeviceOrigin::default(),
+                    origin: DeviceOrigin {
+                        model,
+                        ..DeviceOrigin::default()
+                    },
                 });
             }
             let actual = ElaborationSize::new(
@@ -3517,7 +3586,9 @@ impl Circuit {
             if let Some(first) = staged.first_mut() {
                 first.origin.internal_nodes = nodes.nodes()[mark..]
                     .iter()
-                    .filter(|node| node.kind == NodeKind::Internal)
+                    .filter(|node| {
+                        matches!(node.kind, NodeKind::Internal | NodeKind::BranchCurrent)
+                    })
                     .map(|node| node.id)
                     .collect();
             }
@@ -4722,6 +4793,25 @@ impl Circuit {
         voltage_source_value: &mut Real,
         mut ltra: Option<&mut LtraWorkspace>,
     ) -> SpiceResult<()> {
+        point.native_batches.evaluate(|index| {
+            let device = super::osdi::batch::native(point.device(self, index))
+                .ok_or_else(|| SpiceError::circuit("native OSDI batch device changed"))?;
+            let states = windows.device(index)?;
+            device.prepare_real(
+                request.model_context,
+                request.mode,
+                request.integration,
+                self.continuation_diagonal(),
+                &states,
+                |node| {
+                    self.bindings
+                        .unknowns
+                        .node_row(node)
+                        .and_then(|row| request.solution.get(row))
+                        .unwrap_or(0.)
+                },
+            )
+        })?;
         let mut batches = point.batches()?;
         batches.begin();
         for (position, index) in self.load_order().enumerate() {
@@ -4761,7 +4851,9 @@ impl Circuit {
                 source_factor: request.model_context.source_factor,
                 voltage_source_value: &mut *voltage_source_value,
             };
-            if let Some(output) = output {
+            if let Some(native) = super::osdi::batch::native(device) {
+                native.stamp_evaluated(&mut context)?;
+            } else if let Some(output) = output {
                 device.stamp_prepared(&mut context, &output.point, output.coordinates)?;
             } else {
                 device.stamp(&mut context)?;
@@ -5530,6 +5622,7 @@ impl Circuit {
             mutual,
             batches: point.batches()?,
         };
+        load.prepare_native()?;
         load.batches.begin();
         for index in self.load_order() {
             let start = (system.a.triplets().len(), system.e.triplets().len());
