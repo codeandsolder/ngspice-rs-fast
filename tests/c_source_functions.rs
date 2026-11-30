@@ -121,7 +121,7 @@ fn compare_source_values(cards: &str, expected_sources: usize) {
         .linear_system()
         .unwrap();
     system
-        .bind_transient_timing(&TransientTiming::new(step, stop).unwrap())
+        .bind_transient_timing(&TransientTiming::new(step, stop, step).unwrap())
         .unwrap();
     let time: Vec<Real> = plot.column("time").unwrap().iter().map(|v| v.re).collect();
     assert!(time.len() > 200, "C wrote {} rows", time.len());
@@ -528,7 +528,7 @@ ra a 0 1\nrb b 0 1\nrc c 0 1\nrd d 0 1\n.tran 10u 2m\n.end\n";
         .linear_system()
         .unwrap();
     system
-        .bind_transient_timing(&TransientTiming::new(10e-6, 2e-3).unwrap())
+        .bind_transient_timing(&TransientTiming::new(10e-6, 2e-3, 10e-6).unwrap())
         .unwrap();
     assert_eq!(system.sources.len(), 4);
     for (source_name, node) in [
@@ -659,12 +659,12 @@ fn elaborated_waveform_timeline_matches_independent_c_landings() {
         let config = RunConfig::from_netlist(&netlist).unwrap();
         let request = config.plan_for(&netlist.analyses[0]).unwrap();
         let mut circuit = config.circuit(&netlist).unwrap();
-        let timing = TransientTiming::new(STEP, STOP).unwrap();
+        let timing = TransientTiming::new(STEP, STOP, STEP).unwrap();
         let mut events = Vec::new();
         for source in circuit.source_timelines(timing) {
             let source = source.unwrap();
             let mut iter = source.waveform.breakpoints_in(0., STOP).unwrap();
-            while let Some(event) = iter.next_event() {
+            while let Some(event) = iter.next_event().transpose().unwrap() {
                 if event.kind.requires_landing() && event.time > 0. && event.time < STOP {
                     events.push(event.time);
                 }
@@ -716,7 +716,7 @@ r1 a 0 1k\nr2 b 0 1k\nr3 c 0 1k\nr4 d 0 1k\n";
     let config = RunConfig::from_netlist(&netlist).unwrap();
     let mut circuit = config.circuit(&netlist).unwrap();
     let plan = config.plan_for(&netlist.analyses[0]).unwrap();
-    let timing = TransientTiming::new(0.125, 2.).unwrap();
+    let timing = TransientTiming::new(0.125, 2., 0.125).unwrap();
     let sources = circuit
         .source_timelines(timing)
         .collect::<Result<Vec<_>, _>>()
@@ -725,6 +725,7 @@ r1 a 0 1k\nr2 b 0 1k\nr3 c 0 1k\nr4 d 0 1k\n";
     let mut exact_times = sources
         .iter()
         .flat_map(|source| source.waveform.breakpoints_in(0., 2.).unwrap())
+        .map(Result::unwrap)
         .filter(|t| *t > 0. && *t < 2.)
         .collect::<Vec<_>>();
     exact_times.sort_by(Real::total_cmp);

@@ -461,7 +461,11 @@ pub(super) fn breakpoints(circuit: &Circuit, timing: &TransientTiming) -> Result
             .waveform
             .breakpoints_in(0., stop_time)
             .map_err(|error| format!("{}: {error}", source.name))?;
-        while let Some(event) = events.next_event() {
+        while let Some(event) = events
+            .next_event()
+            .transpose()
+            .map_err(|error| format!("{}: {error}", source.name))?
+        {
             // Count all generated events before filtering or deduplication.
             check_event_capacity(generated, 1)?;
             generated += 1;
@@ -1155,7 +1159,7 @@ mod tests {
         let circuit = config.circuit(netlist).map_err(|e| e.to_string())?;
         super::breakpoints(
             &circuit,
-            &TransientTiming::new(step, stop).map_err(|e| e.to_string())?,
+            &TransientTiming::new(step, stop, step).map_err(|e| e.to_string())?,
         )
     }
 
