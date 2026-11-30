@@ -13,6 +13,15 @@ use crate::devices::{AnalysisMode, Device, LinearContext, LinearSource, StampCon
 use crate::primitives::{Complex, NodeId, Real, SpiceError, SpiceResult};
 use std::sync::Arc;
 
+/// Internal AST setter introduced only by typed prepared occurrence binding.
+pub(super) const TRIGGER_CONTROL: &str = "__prepared_trigger_control";
+
+#[derive(Debug, Clone)]
+struct BoundTrigger {
+    expression: super::behavioural::RuntimeExpression,
+    terminals: Vec<NodeId>,
+}
+
 /// The RFSPICE port data of a voltage source (C `VSRCisPort` and its
 /// `VSRCportNum`, `VSRCportZ0`, `VSRCportPower`, `VSRCportFreq`,
 /// `VSRCportPhase` fields), with `vsrctemp.c`'s defaults applied.
@@ -171,6 +180,7 @@ pub struct IndependentSource {
     /// has a second, derived waveform.
     waveform: Arc<Waveform>,
     accumulated_waveform: Option<Arc<Waveform>>,
+    trigger: Option<BoundTrigger>,
     power_tone: Option<(Real, Real)>,
     port: Option<RfPort>,
     /// `distof1`/`distof2` distortion inputs (C `VSRCdF1given`, ...).
@@ -261,6 +271,7 @@ impl SourceExcitation {
             multiplier: None,
             function_given: self.function_given,
             accumulated_waveform: None,
+            trigger: None,
             power_tone: None,
             waveform: Arc::new(waveform),
             port: None,
@@ -329,6 +340,21 @@ impl IndependentSource {
         Ok(SourceExcitation::from_inputs(voltage, inputs)?.bind(name, terminals))
     }
 
+    pub(super) fn bind_trigger_control(
+        &mut self,
+        tree: &crate::netlist::bexpr::BehaviouralExpression,
+        nodes: &mut crate::primitives::NodeAppend<'_>,
+    ) -> SpiceResult<()> {
+        let mut terminals = self.terminals[..2].to_vec();
+        let expression =
+            super::behavioural::RuntimeExpression::bind(&self.name, tree, nodes, &mut terminals)?;
+        self.trigger = Some(BoundTrigger {
+            expression,
+            terminals,
+        });
+        Ok(())
+    }
+
     /// Replace the reference forcing before circuit finalization, preserving
     /// the source's electrical identity, terminal order and AC excitation.
     pub(super) fn bind_prepared(
@@ -338,6 +364,11 @@ impl IndependentSource {
         if self.port.is_some() || self.power_tone.is_some() {
             return Err(SpiceError::circuit(
                 "prepared forcing cannot replace an RF port",
+            ));
+        }
+        if forcing.trigger_control().is_some() != self.trigger.is_some() {
+            return Err(SpiceError::circuit(
+                "missing or unexpected prepared trigger control",
             ));
         }
         self.dc = DcExcitation::Explicit(forcing.dc());
@@ -709,7 +740,24 @@ impl Device for IndependentSource {
         if self.voltage { 'v' } else { 'i' }
     }
     fn terminals(&self) -> &[NodeId] {
+        self.trigger.as_ref().map_or_else(
+            || &self.terminals[..if self.port.is_some() { 3 } else { 2 }],
+            |trigger| trigger.terminals.as_slice(),
+        )
+    }
+
+    fn external_terminals(&self) -> &[NodeId] {
         &self.terminals[..if self.port.is_some() { 3 } else { 2 }]
+    }
+
+    fn controlling_sources(&self) -> &[crate::devices::traits::ControlReference] {
+        self.trigger
+            .as_ref()
+            .map_or(&[], |trigger| trigger.expression.controls())
+    }
+
+    fn control_branch(&self, target: &dyn Device) -> Option<usize> {
+        target.expression_current_branch()
     }
     fn branch_currents(&self) -> usize {
         usize::from(self.voltage)

@@ -979,14 +979,14 @@ impl<'a> Expander<'a> {
                 ));
             }
             self.rewrite_model(&mut instance, scope, locals)?;
+            instance.name = device_name(&instance.name, instance.designator, path);
+            self.bind_prepared_waveform(original, directives.definition, &mut instance, scope)?;
             self.rewrite_parameter_references(
                 &mut instance,
                 &terminals.analog,
                 path,
                 directives.definition,
             )?;
-            instance.name = device_name(&instance.name, instance.designator, path);
-            self.bind_prepared_waveform(original, directives.definition, &instance, scope)?;
             if let Some(resistor) = self.resistors.get(original, directives.definition)
                 && self
                     .prepared_resistors
@@ -1063,7 +1063,7 @@ impl<'a> Expander<'a> {
         &mut self,
         original: &DeviceInstance,
         definition: &str,
-        instance: &DeviceInstance,
+        instance: &mut DeviceInstance,
         scope: &Arc<ParamScope>,
     ) -> SpiceResult<()> {
         if let Some(declaration) = self.waveforms.get(original, definition) {
@@ -1090,10 +1090,29 @@ impl<'a> Expander<'a> {
                         format!("prepared source {}: {error}", instance.name),
                     )
                 })?;
-            self.prepared_waveforms.push((
-                instance.name.clone(),
-                super::prepared_waveform::PreparedForcing::new(resolved)?,
-            ));
+            let forcing = super::prepared_waveform::PreparedForcing::new(resolved)?;
+            if let Some(control) = forcing.trigger_control() {
+                let tree = crate::netlist::Parser::with_auto_gnd(self.netlist.auto_gnd)
+                    .parse_behavioural_expression(&control.expression, &original.location, false)?;
+                let expression = crate::netlist::behavioural::resolve_expression_at(
+                    &tree,
+                    scope,
+                    &mut self.budget,
+                    site.map(|site| site.field(b"trigger_control")),
+                )?;
+                // Feed the already-resolved expression through the same
+                // hierarchy rewrite and dynamic/current lowering as B laws.
+                instance
+                    .parameters
+                    .push(crate::netlist::ast::ParameterAssignment {
+                        name: super::sources::TRIGGER_CONTROL.to_owned(),
+                        value: control.expression.clone(),
+                        kind: ParameterKind::Behavioural(Box::new(expression)),
+                        location: original.location.clone(),
+                    });
+            }
+            self.prepared_waveforms
+                .push((instance.name.clone(), forcing));
         }
         Ok(())
     }

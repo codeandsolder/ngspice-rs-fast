@@ -1520,3 +1520,237 @@ fn structured_repeat_event_windows_seek_without_expansion_and_report_late_errors
         assert!(merged.collect::<Result<Vec<_>, _>>().is_err());
     }
 }
+
+fn clocked_pwl(knots: Vec<Knot>) -> PreparedForcing {
+    use model_normalize_ngspice::waveform::TriggerControl;
+    PreparedForcing::new(ResolvedWaveform {
+        dc: 7.,
+        forcing: Forcing::Triggered {
+            control: TriggerControl {
+                expression: "v(gate)".into(),
+            },
+            waveform: Box::new(Forcing::PiecewiseLinear {
+                knots,
+                repeat: None,
+            }),
+        },
+        idle_in_pop: false,
+    })
+    .unwrap()
+}
+
+#[test]
+fn trigger_clock_restarts_without_mutating_the_accepted_waveform() {
+    use model_normalize_ngspice::waveform::TriggerClock;
+    let forcing = clocked_pwl(vec![
+        Knot {
+            time: 0.,
+            left: 1.,
+            right: 2.,
+        },
+        Knot {
+            time: 0.1,
+            left: 3.,
+            right: 5.,
+        },
+        Knot {
+            time: 0.2,
+            left: 7.,
+            right: 7.,
+        },
+    ]);
+    let disabled = TriggerClock::Disabled;
+    assert_eq!(forcing.dc(), 7.);
+    assert_eq!(forcing.trigger_control().unwrap().expression, "v(gate)");
+    assert!(forcing.value_at(1., Limit::Right).is_err());
+    assert!(forcing.breakpoints_in(0., 1.).is_err());
+    for origin in [1., 5., 1000.] {
+        let run = disabled.transition(origin, 1.).unwrap();
+        let event = origin + 0.1;
+        // The shifted event is not recovered by naive subtraction.
+        assert_ne!((event - origin).to_bits(), 0.1_f64.to_bits());
+        assert_eq!(
+            forcing
+                .clocked_next_event(disabled, origin, origin + 1.)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            forcing
+                .clocked_next_event(run, origin, origin + 1.)
+                .unwrap(),
+            Some(event)
+        );
+        assert_eq!(
+            forcing.clocked_next_event(run, event, origin + 1.).unwrap(),
+            Some(origin + 0.2)
+        );
+        close(
+            forcing.clocked_value(run, event, Limit::Left).unwrap(),
+            3.,
+            0.,
+        );
+        close(
+            forcing.clocked_value(run, event, Limit::Right).unwrap(),
+            5.,
+            0.,
+        );
+        let left = forcing
+            .clocked_taylor(run, event, 0.1, 2, Limit::Left)
+            .unwrap();
+        let right = forcing
+            .clocked_taylor(run, event, 0.1, 2, Limit::Right)
+            .unwrap();
+        for (observed, expected) in left.iter().zip([3., 1., 0.]) {
+            close(*observed, expected, 1e-14);
+        }
+        for (observed, expected) in right.iter().zip([5., 2., 0.]) {
+            close(*observed, expected, 1e-14);
+        }
+        // A tentative falling transition cannot consume the old accepted clock.
+        let rejected = run.transition(event, 0.).unwrap();
+        assert_eq!(rejected, disabled);
+        assert_eq!(
+            forcing
+                .clocked_taylor(rejected, event, 0.1, 2, Limit::Right)
+                .unwrap(),
+            [2., 0., 0.]
+        );
+        close(
+            forcing.clocked_value(run, event, Limit::Right).unwrap(),
+            5.,
+            0.,
+        );
+        let restarted = rejected.transition(event + 1., 1.).unwrap();
+        assert_eq!(
+            forcing
+                .clocked_next_event(restarted, event + 1., event + 2.)
+                .unwrap(),
+            Some(event + 1. + 0.1)
+        );
+        close(
+            forcing
+                .clocked_value(restarted, event + 1., Limit::Right)
+                .unwrap(),
+            2.,
+            0.,
+        );
+    }
+}
+
+#[test]
+fn trigger_clock_rejects_shifted_event_collisions_without_a_time_tolerance() {
+    use model_normalize_ngspice::waveform::TriggerClock;
+    let forcing = clocked_pwl(vec![
+        Knot {
+            time: 0.,
+            left: 0.,
+            right: 0.,
+        },
+        Knot {
+            time: 1.,
+            left: 1.,
+            right: 2.,
+        },
+        Knot {
+            time: 1.25,
+            left: 3.,
+            right: 4.,
+        },
+        Knot {
+            time: 4.,
+            left: 5.,
+            right: 5.,
+        },
+    ]);
+    let origin = 2_f64.powi(51);
+    let clock = TriggerClock::Running { origin };
+    assert!(
+        forcing
+            .clocked_next_event(clock, origin, origin + 1.)
+            .is_err()
+    );
+    assert!(
+        forcing
+            .clocked_value(clock, origin + 1., Limit::Left)
+            .is_err()
+    );
+    assert!(
+        forcing
+            .clocked_taylor(clock, origin + 1., 1., 2, Limit::Right)
+            .is_err()
+    );
+    // Distinct events at a smaller absolute origin still retain both sides.
+    let origin = 2_f64.powi(49);
+    let clock = TriggerClock::Running { origin };
+    assert_eq!(
+        forcing
+            .clocked_next_event(clock, origin, origin + 4.)
+            .unwrap(),
+        Some(origin + 1.)
+    );
+    assert_eq!(
+        forcing
+            .clocked_next_event(clock, origin + 1., origin + 4.)
+            .unwrap(),
+        Some(origin + 1.25)
+    );
+    close(
+        forcing
+            .clocked_value(clock, origin + 1., Limit::Right)
+            .unwrap(),
+        2.,
+        0.,
+    );
+    close(
+        forcing
+            .clocked_value(clock, origin + 1.25, Limit::Left)
+            .unwrap(),
+        3.,
+        0.,
+    );
+}
+
+#[test]
+fn prepared_trigger_controls_bind_to_each_lexical_electrical_occurrence() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = prepare_deck(
+        dir.path(),
+        "Trigger occurrence witness\n.subckt cell p n ctl params: gain=2 thr=.25\n.func gate(x) {x > thr}\nVsense ctl local 0\nRlocal local n 1k\nVdrive p n DC {gain*3} PWL(0 2 3 {gain}) TRIGGER {gate(V(ctl)) & (I(Vsense)>0)} AC 2\n.ends cell\nVctl1 c 0 1\nVctl2 d 0 1\nX1 a 0 c cell\nX2 b 0 d cell gain=4\nR1 a 0 1k\nR2 b 0 1k\n.end\n",
+        InputFormat::LtspiceDeck,
+    );
+    let netlist = Parser::new()
+        .parse_file(dir.path().join(&bundle.primary.filename))
+        .unwrap();
+    let config = RunConfig::from_netlist(&netlist).unwrap();
+    let mut circuit = config
+        .prepared_circuit(
+            &netlist,
+            ngspice_rs::devices::subckt::PreparedDeclarations {
+                waveforms: &bundle.waveforms,
+                pwl_resistors: &bundle.pwl_resistors,
+            },
+        )
+        .unwrap();
+    for (name, control, branch, dc) in [
+        ("v.x1.vdrive", "c", "v.x1.vsense", 6.),
+        ("v.x2.vdrive", "d", "v.x2.vsense", 12.),
+    ] {
+        let device = circuit.device(name).unwrap();
+        assert_eq!(device.external_terminals().len(), 2);
+        let control_node = circuit.nodes().get(control).unwrap();
+        assert!(device.terminals().contains(&control_node));
+        assert_eq!(device.controlling_sources().len(), 1);
+        assert_eq!(device.controlling_sources()[0].name, branch);
+        let (_, waveform) = device.independent_waveform().unwrap();
+        assert_eq!(waveform.time_zero().unwrap(), dc);
+    }
+    let plot =
+        AnalysisInput::with_arguments(AnalysisKind::OperatingPoint, std::iter::empty::<&str>())
+            .resolve()
+            .unwrap()
+            .run(&mut circuit, &config.context())
+            .unwrap();
+    close(plot.value("v(a)", 0).unwrap().re, 6., 1e-10);
+    close(plot.value("v(b)", 0).unwrap().re, 12., 1e-10);
+}
