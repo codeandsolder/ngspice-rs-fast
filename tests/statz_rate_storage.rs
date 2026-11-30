@@ -26,7 +26,16 @@ struct Charge {
     partials: [f64; 2],
     hessian: [[f64; 2]; 2],
 }
-fn oracle([gs, gd]: [f64; 2], [cgs, cgd]: [f64; 2], pb: f64) -> Charge {
+fn oracle(bias: [f64; 2], caps: [f64; 2], pb: f64) -> Charge {
+    oracle_on_side(bias, caps, pb, None)
+}
+
+fn oracle_on_side(
+    [gs, gd]: [f64; 2],
+    [cgs, cgd]: [f64; 2],
+    pb: f64,
+    below_clamp: Option<bool>,
+) -> Charge {
     let (cgs, cgd) = (AREA * cgs, AREA * cgd);
     let width = ALPHA.recip();
     let difference = gs - gd;
@@ -51,7 +60,7 @@ fn oracle([gs, gd]: [f64; 2], [cgs, cgd]: [f64; 2], pb: f64) -> Charge {
         (
             cgs * (2. * pb * (1. - root) + (bounded - voltage) / root),
             cgs / root,
-            if bounded < 0.5 {
+            if below_clamp.unwrap_or(bounded < 0.5) {
                 cgs / (2. * pb * root.powi(3))
             } else {
                 0.
@@ -262,5 +271,54 @@ fn absent_statz_storage_has_no_nonexact_rate_coordinates() -> SpiceResult<()> {
     )?;
     assert!(taylor.rate.is_none());
     assert_eq!(taylor.charge[0].get(gate), Some(0.));
+    Ok(())
+}
+
+#[test]
+fn depletion_continuation_has_distinct_one_sided_rate_jacobians() -> SpiceResult<()> {
+    let caps = [5e-12, 1e-12];
+    let pb = 1.2;
+    // Equal junction voltages: the first smooth maximum is v+1/(2 alpha).
+    // Invert the second smooth maximum at its 0.5 V continuation boundary.
+    let clamp = 0.5 - 0.2_f64.powi(2) / (4. * (0.5 - VTO)) - 0.5 / ALPHA;
+    let slope = 0.02;
+    for (family, pol) in [("nmf", 1.), ("pmf", -1.)] {
+        let circuit = Circuit::from_netlist(&deck(&format!(
+            "z1 d g 0 zz area={AREA} m={M}\n{}",
+            model(family, caps, pb, "")
+        ))?)?;
+        let run = circuit.prepare_run();
+        let mut dae =
+            run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(SCALE, 5e-6)?)?;
+        let gate = circuit
+            .unknowns()
+            .node_row(circuit.nodes().get("g").unwrap())
+            .unwrap();
+        let mut state = vec![Vector::zeros(circuit.unknown_count()); 3];
+        state[0].set(gate, pol * clamp)?;
+        state[1].set(gate, pol * slope)?;
+        let mut partials = [0.; 2];
+        for (index, (limit, below)) in [(Limit::Left, true), (Limit::Right, false)]
+            .into_iter()
+            .enumerate()
+        {
+            let witness = oracle_on_side([clamp; 2], caps, pb, Some(below));
+            let point = dae.evaluate_taylor(&state, 0., SCALE, limit)?;
+            let rate = point.rate.as_ref().unwrap();
+            let cap = M * witness.partials.iter().sum::<f64>();
+            let partial = M * slope / SCALE * witness.hessian.iter().flatten().sum::<f64>();
+            close(
+                rate.residual[0].get(gate).unwrap(),
+                pol * cap * slope / SCALE,
+                1e-17,
+            );
+            close(rate.velocity_jacobian[0].get(gate, gate), cap, 1e-22);
+            let actual = rate.state_jacobian[0].get(gate, gate);
+            close(actual, partial, 1e-17);
+            partials[index] = actual;
+        }
+        // Charge and capacitance are continuous; the depletion curvature is not.
+        assert!((partials[0] - partials[1]).abs() > 1e-8);
+    }
     Ok(())
 }
