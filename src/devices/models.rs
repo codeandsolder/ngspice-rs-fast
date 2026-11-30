@@ -1060,6 +1060,9 @@ impl PreparationDependencies {
     pub const NOISE: Self = Self(1 << 10);
     /// Topology shunts.
     pub const SHUNTS: Self = Self(1 << 11);
+    /// Other numeric override slots in the enclosing context. A device's own
+    /// ordered setter group is always compared separately.
+    pub const OVERRIDE_SLOTS: Self = Self(1 << 12);
     /// Both circuit and nominal temperatures.
     pub const THERMAL: Self = Self::TEMPERATURE.union(Self::NOMINAL_TEMPERATURE);
     /// Every context field, including future fields.
@@ -1202,8 +1205,10 @@ impl ModelContext {
         Ok(self)
     }
 
-    /// Bit-exact identity of the selected preparation inputs and override slots.
-    /// Load-only fields remain part of the full validation key.
+    /// Bit-exact identity of the selected preparation inputs. The enclosing
+    /// point includes override slots; individual setter groups need them only
+    /// when a device explicitly reads other context slots. Load-only fields
+    /// remain part of the full validation key.
     pub(super) fn same_preparation(
         &self,
         other: &Self,
@@ -1259,19 +1264,29 @@ impl ModelContext {
                 dependencies
                     .includes(PreparationDependencies::SHUNTS)
                     .then_some(shunts.resistance.map(Real::to_bits)),
-                resistor_overrides.map(|slot| {
-                    slot.map(|value| (value.topology(), value.device(), value.supplied().to_bits()))
-                }),
-                instance_overrides.map(|slot| {
-                    slot.map(|value| {
-                        (
-                            value.topology(),
-                            value.device(),
-                            value.parameter(),
-                            value.value().to_bits(),
-                        )
-                    })
-                }),
+                dependencies
+                    .includes(PreparationDependencies::OVERRIDE_SLOTS)
+                    .then(|| {
+                        resistor_overrides.map(|slot| {
+                            slot.map(|value| {
+                                (value.topology(), value.device(), value.supplied().to_bits())
+                            })
+                        })
+                    }),
+                dependencies
+                    .includes(PreparationDependencies::OVERRIDE_SLOTS)
+                    .then(|| {
+                        instance_overrides.map(|slot| {
+                            slot.map(|value| {
+                                (
+                                    value.topology(),
+                                    value.device(),
+                                    value.parameter(),
+                                    value.value().to_bits(),
+                                )
+                            })
+                        })
+                    }),
             )
         };
         key(self) == key(other)

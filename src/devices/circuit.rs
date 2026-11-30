@@ -850,7 +850,7 @@ impl<'a> PreparedRun<'a> {
                     .map(|&(_, primary)| primary),
             )
             .chain(replacements.iter().map(|(index, _)| *index))
-            .fold(PreparationDependencies::NONE, |inputs, index| {
+            .fold(PreparationDependencies::OVERRIDE_SLOTS, |inputs, index| {
                 inputs
                     .union(circuit.devices[index].preparation_dependencies())
                     .union(
@@ -4689,7 +4689,8 @@ impl Circuit {
                 .ok_or_else(|| SpiceError::circuit("stale candidate device override"))?;
             // Merge the ordered site streams. Exact identity includes the
             // topology and every setter bit; context checks use the union of
-            // original and effective dependencies, including all override slots.
+            // original and effective dependencies. The group's own setters
+            // are always compared; custom devices may also read other slots.
             while let Some((head, tail)) = old_targets.split_first() {
                 if head.device() >= ordinal {
                     break;

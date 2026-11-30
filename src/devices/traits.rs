@@ -1843,10 +1843,12 @@ pub trait Device: fmt::Debug + std::any::Any {
         false
     }
 
-    /// Scalar context dependencies of immutable preparation, instance setters
-    /// and coupled-inductance queries. Load hooks are not restricted by this
+    /// Context dependencies of immutable preparation, instance setters and
+    /// coupled-inductance queries. Load hooks are not restricted by this
     /// declaration. Implementations must include all fields read by these
-    /// operations (apart from general `ModelContext` validation).
+    /// operations (apart from general `ModelContext` validation), including
+    /// `OVERRIDE_SLOTS` if they inspect the enclosing context's override slots.
+    /// The device's own ordered setter group is always compared separately.
     fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
         crate::devices::models::PreparationDependencies::ALL
     }
