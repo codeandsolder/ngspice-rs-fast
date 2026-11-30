@@ -28,12 +28,12 @@ pub enum Limit {
 /// `time` with `limit`: [`Limit::Left`] for the step that *ends* at a source
 /// breakpoint, [`Limit::Right`] for a step that starts at or after one (the
 /// step's end time is then past the breakpoint, so either limit agrees with the
-/// strictly later value). `timing` supplies C's PULSE defaults.
+/// strictly later value). `timing` supplies analysis-dependent forcing defaults.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Forcing {
     /// Which one-sided limit to take at a jump.
     pub limit: Limit,
-    /// The `.tran` quantities that resolve PULSE defaults.
+    /// The bound transient timing used to resolve source defaults.
     pub timing: TransientTiming,
 }
 
@@ -128,7 +128,7 @@ impl Waveform {
     /// Resolves analysis-dependent defaults; other variants are returned as is.
     ///
     /// # Errors
-    /// The resolved pulse is invalid.
+    /// The resolved source forcing is invalid.
     pub fn resolve(&self, timing: &TransientTiming) -> SpiceResult<Self> {
         match self {
             Self::PortSeries { baseline, tones } => Ok(Self::PortSeries {
@@ -751,12 +751,11 @@ impl LinearSystem {
         }
         Ok(rhs)
     }
-    /// Binds the analysis quantities that C uses for PULSE defaults (`CKTstep`,
-    /// `CKTfinalTime`), turning every [`Waveform::PulseDefaults`] into a
-    /// resolved [`Waveform::Pulse`]. Call once before time forcing is evaluated.
+    /// Binds analysis-dependent native and prepared forcing defaults.
+    /// Call once before time forcing is evaluated.
     ///
     /// # Errors
-    /// A pulse is invalid after resolution; the system is left unchanged.
+    /// A source is invalid after resolution; the system is left unchanged.
     pub fn bind_transient_timing(&mut self, timing: &TransientTiming) -> SpiceResult<()> {
         let resolved = self
             .sources

@@ -1185,7 +1185,7 @@ fn deferred_exponential_binding_is_immutable_and_sided() {
         close(concrete.value_at(0., Limit::Right).unwrap(), 1., 0.);
         for t in [0., delta, 1.5 * delta, 2. * delta, 3. * delta] {
             let rise = -((delta - t).min(0.) / delta).exp_m1();
-            let fall = -((2. * delta - t).min(0.) / delta).exp_m1();
+            let fall = -(2_f64.mul_add(delta, -t).min(0.) / delta).exp_m1();
             let expected = 2_f64.mul_add(rise - fall, 1.);
             close(concrete.value_at(t, Limit::Right).unwrap(), expected, 2e-15);
             close(
@@ -1261,6 +1261,97 @@ fn deferred_ltspice_exp_uses_analysis_cap_for_rc_startup_and_direct_loads() {
             })
             .unwrap();
             assert_eq!(seen, 2);
+        }
+    }
+}
+
+#[test]
+fn deferred_exp_matches_independent_ltspice_samples() {
+    // Measured with LTspice 24.0.12 on an independent voltage source and
+    // 1 kΩ load, using uncompressed transient output. Sample timestamps are
+    // the actual vendor output timestamps, not interpolated nominal times.
+    let cases = [
+        (
+            "0 2u 0 1n",
+            1e-9,
+            [
+                (1.000_000_22e-6, 1.394_962_403_996_421),
+                (1.000_001_02e-6, 2.278_810_119_267_919),
+                (1.000_003_02e-6, 2.902_397_563_105_125),
+                (1.800_023e-6, 2.481_602_364_117_141),
+            ],
+        ),
+        (
+            "0 2u 0 10n",
+            10e-9,
+            [
+                (1.000_002_2e-6, 1.394_962_404_064_397),
+                (1.000_010_2e-6, 2.278_810_119_664_986),
+                (1.000_030_2e-6, 2.902_397_563_282_871),
+                (1.800_23e-6, 2.481_295_704_168_206),
+            ],
+        ),
+        (
+            "0 2u 0 20n",
+            20e-9,
+            [
+                (1.000_004_4e-6, 1.394_962_404_081_391),
+                (1.000_020_4e-6, 2.278_810_119_672_622),
+                (1.000_060_4e-6, 2.902_397_563_283_904),
+                (1.800_46e-6, 2.480_955_045_333_511),
+            ],
+        ),
+        (
+            "0 2u 0 100n",
+            100e-9,
+            [
+                (1.000_022e-6, 1.394_962_404_074_594),
+                (1.000_102e-6, 2.278_810_119_657_35),
+                (1.000_302e-6, 2.902_397_563_277_703),
+                (1.802_3e-6, 2.478_232_593_473_902),
+            ],
+        ),
+        (
+            "100n 2u",
+            2e-6 / 1024.,
+            [
+                (1.000_000_429_687_5e-6, 1.394_962_404_056_24),
+                (1.000_001_992_187_5e-6, 2.278_810_119_842_139),
+                (1.000_005_898_437_5e-6, 2.902_397_563_368_023),
+                (1.800_826_171_875e-6, 2.480_412_860_520_232),
+            ],
+        ),
+    ];
+    for (tran, cap, samples) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let deck = format!(
+            "EXP waveform witness\nV1 a 0 EXP(1 3 1u 0 1.5u 1u)\nR1 a 0 1k\n.tran {tran}\n.end\n"
+        );
+        let bundle = prepare_deck(dir.path(), &deck, InputFormat::LtspiceDeck);
+        let netlist = Parser::new()
+            .parse_file(dir.path().join(&bundle.primary.filename))
+            .unwrap();
+        let circuit = RunConfig::from_netlist(&netlist)
+            .unwrap()
+            .prepared_circuit(
+                &netlist,
+                ngspice_rs::devices::subckt::PreparedDeclarations {
+                    waveforms: &bundle.waveforms,
+                    pwl_resistors: &bundle.pwl_resistors,
+                },
+            )
+            .unwrap();
+        let timeline = circuit
+            .source_timelines(TransientTiming::new(100e-9, 2e-6, cap).unwrap())
+            .next()
+            .unwrap()
+            .unwrap();
+        for (time, expected) in samples {
+            close(
+                timeline.waveform.value_at(time, Limit::Right).unwrap(),
+                expected,
+                1e-9,
+            );
         }
     }
 }
