@@ -193,7 +193,9 @@ impl Jfet2 {
         }
         let drain_charge = signed_drain.scaled(op.capds);
         context.candidate_pair(slot::QDS, &drain_charge.value)?;
-        if model.cds != 0. {
+        if model.cds == 0. {
+            context.candidate_pair(slot::PHYSICAL_QDS, &drain_charge.value)?;
+        } else {
             context.local_law(
                 [drain, source],
                 &drain_charge,
@@ -201,8 +203,6 @@ impl Jfet2 {
                 scale,
                 Some(slot::PHYSICAL_QDS),
             )?;
-        } else {
-            context.candidate_pair(slot::PHYSICAL_QDS, &drain_charge.value)?;
         }
         if model.taug == 0. {
             context.candidate_pair(slot::TRAP_GS, &trap[0].value)?;

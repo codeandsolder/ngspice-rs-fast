@@ -219,8 +219,8 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
     }
 
     /// Number of electrical and independent physical-only unknowns.
-    #[must_use]
-    pub fn unknown_count(&self) -> usize {
+    #[must_use = "physical Taylor state vectors must match the augmented equation width"]
+    pub const fn unknown_count(&self) -> usize {
         self.linear.a.rows()
     }
 
