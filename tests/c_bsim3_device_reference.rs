@@ -151,14 +151,14 @@ fn operating_point_matches_c() {
         }
         for ask in ["id", "gm", "gds", "vth", "vdsat"] {
             let rust = device
-                .observation_operating(ask, &context, &voltage, false)
+                .observation_operating(ask, &context, &voltage, false, None)
                 .unwrap()
                 .unwrap_or_else(|| panic!("case {index}: no {ask}"));
             let c = expected[&format!("@m1[{ask}]")];
             close(rust, c, 1e-9, 1e-18, &format!("case {index} @m1[{ask}]"));
         }
         let actual = device
-            .observation_operating("gmbs", &context, &voltage, false)
+            .observation_operating("gmbs", &context, &voltage, false, None)
             .unwrap()
             .unwrap();
         let [body] = reference::BodyProbe {

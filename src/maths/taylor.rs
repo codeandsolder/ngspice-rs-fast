@@ -5,6 +5,7 @@
 //! use coefficient recurrences, not differences of nearly equal samples.
 
 pub mod differential;
+pub(crate) mod implicit;
 
 use crate::primitives::{Real, SpiceError, SpiceResult};
 

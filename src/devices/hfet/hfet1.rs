@@ -1091,6 +1091,7 @@ impl Device for Hfet1 {
         context: &ModelContext,
         voltage: &dyn Fn(NodeId) -> Real,
         transient: bool,
+        _state: Option<crate::devices::traits::ObservationState<'_>>,
     ) -> SpiceResult<Option<Real>> {
         let keys = [
             "vgs", "vgd", "cg", "cd", "cgd", "gm", "gds", "ggs", "ggd", "cs", "p",

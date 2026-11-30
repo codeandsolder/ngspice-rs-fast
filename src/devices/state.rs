@@ -741,14 +741,9 @@ impl StateHistory {
         scratch.patches = previous.map_or_default(|trial| trial.patches.clone());
         let mut mode = LoadMode::newton(IterationPhase::Float);
         mode.set(LoadFlag::DeviceLimiting, false);
-        let mut accepted = [&[][..]; ACCEPTED_DEPTH];
-        for (slot, vector) in accepted.iter_mut().zip(&self.accepted) {
-            *slot = &vector[range.clone()];
-        }
         Ok(DeviceState {
             trial: &mut scratch.values,
-            accepted,
-            depth: self.accepted.len(),
+            accepted: &self.accepted,
             mode,
             previous: previous.map(|trial| &trial.values[range.clone()]),
             carried: self.carried.as_deref().map(|vector| &vector[range.clone()]),
@@ -767,39 +762,116 @@ impl StateHistory {
         delay: Option<&'a DelayHistory>,
     ) -> SpiceResult<DeviceState<'a>> {
         self.check_trial(trial)?;
-        let complete_trial = trial.values.len() == self.len;
         let ordered_range = range.start <= range.end;
         let bounded_range = range.end <= self.len;
-        if !complete_trial || !ordered_range || !bounded_range {
+        if !ordered_range || !bounded_range {
             return Err(state_error("device state range out of bounds"));
         }
-        let mut accepted: [&[Real]; ACCEPTED_DEPTH] = [&[]; ACCEPTED_DEPTH];
-        for (slot, vector) in accepted.iter_mut().zip(&self.accepted) {
-            *slot = &vector[range.clone()];
+        Ok(WindowStorage::new(self, trial).window(range, delay))
+    }
+
+    /// Bind one whole finalized load. The caller has already checked circuit
+    /// identity; validate the trial revision once before lending its slots.
+    pub(super) fn load_windows<'a>(
+        &'a self,
+        trial: &'a mut TrialState,
+    ) -> SpiceResult<LoadWindows<'a>> {
+        self.check_trial(trial)?;
+        let binding = self
+            .binding
+            .as_ref()
+            .ok_or_else(|| state_error("unbound load history"))?;
+        Ok(LoadWindows {
+            storage: WindowStorage::new(self, trial),
+            rows: &binding.rows,
+        })
+    }
+}
+
+/// The load's exclusive trial storage is detached at most once. Reborrowing
+/// lends nonoverlapping-in-time device windows, including revisits by tile
+/// linearization, without repeating identity or Arc ownership checks.
+struct WindowStorage<'a> {
+    history: &'a StateHistory,
+    values: &'a mut [Real],
+    mode: LoadMode,
+    previous: Option<&'a [Real]>,
+    nonconvergent: &'a mut bool,
+    patches: &'a mut State1Patches,
+}
+
+impl<'a> WindowStorage<'a> {
+    fn new(history: &'a StateHistory, trial: &'a mut TrialState) -> Self {
+        Self {
+            history,
+            values: if trial.values.is_empty() {
+                &mut []
+            } else {
+                Arc::make_mut(&mut trial.values)
+            },
+            mode: trial.mode,
+            previous: trial.previous.as_deref(),
+            nonconvergent: &mut trial.nonconvergent,
+            patches: &mut trial.patches,
         }
-        let TrialState {
-            values,
-            mode,
-            previous,
-            nonconvergent,
-            patches,
-            ..
-        } = trial;
-        let carried = self.carried.as_deref().map(|vector| &vector[range.clone()]);
-        let previous = previous.as_deref().map(|vector| &vector[range.clone()]);
-        Ok(DeviceState {
+    }
+
+    const fn reborrow(&mut self) -> WindowStorage<'_> {
+        WindowStorage {
+            history: self.history,
+            values: self.values,
+            mode: self.mode,
+            previous: self.previous,
+            nonconvergent: self.nonconvergent,
+            patches: self.patches,
+        }
+    }
+
+    fn window(self, range: Range<usize>, delay: Option<&'a DelayHistory>) -> DeviceState<'a> {
+        // Empty windows retain mode, depth, delay access and the shared
+        // convergence flag, but never slice history or touch state storage.
+        let (trial, previous, carried) = if range.is_empty() {
+            (&mut [][..], None, None)
+        } else {
+            let previous = self.previous.map(|vector| &vector[range.clone()]);
+            let carried = self
+                .history
+                .carried
+                .as_deref()
+                .map(|vector| &vector[range.clone()]);
+            (&mut self.values[range.clone()], previous, carried)
+        };
+        DeviceState {
+            trial,
             previous,
             carried,
-            trial: &mut Arc::make_mut(values)[range.clone()],
-            accepted,
-            depth: self.accepted.len(),
-            mode: *mode,
-            nonconvergent: Some(nonconvergent),
+            accepted: &self.history.accepted,
+            mode: self.mode,
+            nonconvergent: Some(self.nonconvergent),
             offset: range.start,
-            patches: Some(patches),
+            patches: Some(self.patches),
             delay,
             ltra: None,
-        })
+        }
+    }
+}
+
+/// Topology-bound sequential lending contract; no device-local view can
+/// outlive this load or coexist with another writable view of its slots.
+pub(super) struct LoadWindows<'a> {
+    storage: WindowStorage<'a>,
+    rows: &'a [Range<usize>],
+}
+
+impl LoadWindows<'_> {
+    pub(super) fn device(&mut self, ordinal: usize) -> SpiceResult<DeviceState<'_>> {
+        let range = self
+            .rows
+            .get(ordinal)
+            .cloned()
+            .ok_or_else(|| state_error("device ordinal not in finalized state layout"))?;
+        let delay = self.storage.history.delays.get(ordinal);
+        Ok(self.storage.reborrow().window(range, delay))
     }
 }
 
@@ -1052,8 +1124,7 @@ impl IsolatedState {
 #[derive(Debug)]
 pub struct DeviceState<'a> {
     trial: &'a mut [Real],
-    accepted: [&'a [Real]; ACCEPTED_DEPTH],
-    depth: usize,
+    accepted: &'a [Arc<[Real]>],
     mode: LoadMode,
     previous: Option<&'a [Real]>,
     carried: Option<&'a [Real]>,
@@ -1071,8 +1142,7 @@ impl<'a> DeviceState<'a> {
     pub const fn none() -> DeviceState<'static> {
         DeviceState {
             trial: &mut [],
-            accepted: [&[]; ACCEPTED_DEPTH],
-            depth: 0,
+            accepted: &[],
             mode: LoadMode::EXACT,
             previous: None,
             carried: None,
@@ -1249,7 +1319,7 @@ impl<'a> DeviceState<'a> {
     /// point, or when the load tracks no history).
     #[must_use = "the local history depth bounds accepted state ages"]
     pub const fn depth(&self) -> usize {
-        self.depth
+        self.accepted.len()
     }
 
     /// The trial value of `slot`, NaN when not yet written in this load.
@@ -1291,7 +1361,7 @@ impl<'a> DeviceState<'a> {
         }
         age.checked_sub(1)
             .and_then(|index| self.accepted.get(index))
-            .and_then(|vector| vector.get(slot))
+            .and_then(|vector| vector.get(self.offset + slot))
             .copied()
     }
 }
@@ -1300,6 +1370,95 @@ impl<'a> DeviceState<'a> {
 mod tests {
     use super::{ACCEPTED_DEPTH, DeviceState, IterationPhase, StateHistory};
     use std::sync::Arc;
+
+    #[test]
+    fn bound_load_windows_preserve_history_phase_and_rollback_on_revisits() {
+        use crate::devices::{Capacitor, Circuit, Resistor};
+        use crate::primitives::NodeId;
+        let mut circuit = Circuit::new();
+        let node = circuit.add_node("n").unwrap();
+        for (index, count) in [1, 0, 1, 0, 1].into_iter().enumerate() {
+            if count == 0 {
+                circuit
+                    .add_device(Box::new(
+                        Resistor::new(format!("r{index}"), [node, NodeId::GROUND], 1.).unwrap(),
+                    ))
+                    .unwrap();
+            } else {
+                circuit
+                    .add_device(Box::new(
+                        Capacitor::new(format!("c{index}"), [node, NodeId::GROUND], 1., None)
+                            .unwrap(),
+                    ))
+                    .unwrap();
+            }
+        }
+        circuit.finalize().unwrap();
+        let mut history = circuit.state_history().unwrap();
+        for step in 0..ACCEPTED_DEPTH {
+            let mut trial = history.trial();
+            for ordinal in 0..circuit.device_count() {
+                let mut device = history.device_of(&mut trial, ordinal).unwrap();
+                for slot in 0..device.len() {
+                    device
+                        .set(slot, (step * 100 + ordinal * 10 + slot) as f64)
+                        .unwrap();
+                }
+            }
+            history.commit(trial).unwrap();
+        }
+        let before = history.clone();
+        let mut previous = history.trial();
+        for ordinal in 0..circuit.device_count() {
+            let mut device = history.device_of(&mut previous, ordinal).unwrap();
+            for slot in 0..device.len() {
+                device.set(slot, (ordinal * 10 + slot) as f64).unwrap();
+            }
+        }
+        let snapshot = previous.snapshot().unwrap();
+        let mut trial = history
+            .trial_in(IterationPhase::Predict, Some(&previous))
+            .unwrap()
+            .with_initial_transient(true);
+        let mut expected = trial.clone();
+        let visit = [4, 1, 0, 2, 4, 3, 0];
+        let exercise = |mut device: DeviceState<'_>, ordinal: usize| {
+            assert_eq!(device.phase(), IterationPhase::Predict);
+            assert!(device.initial_transient());
+            assert_eq!(device.depth(), ACCEPTED_DEPTH);
+            assert_eq!(device.accepted(0, 0), None);
+            assert_eq!(device.accepted(ACCEPTED_DEPTH + 1, 0), None);
+            assert_eq!(device.accepted(1, device.len()), None);
+            if device.is_empty() {
+                assert_eq!(device.iterate(0), None);
+                device.report_nonconvergence().unwrap();
+            }
+            for slot in 0..device.len() {
+                assert_eq!(device.iterate(slot), Some((ordinal * 10 + slot) as f64));
+                assert_eq!(
+                    device.accepted(ACCEPTED_DEPTH, slot),
+                    Some((ordinal * 10 + slot) as f64)
+                );
+                device.patch_state1(slot, 2000. + slot as f64).unwrap();
+                assert_eq!(device.accepted(1, slot), Some(2000. + slot as f64));
+                device.set(slot, 3000. + slot as f64).unwrap();
+            }
+        };
+        {
+            let mut windows = history.load_windows(&mut trial).unwrap();
+            for ordinal in visit {
+                exercise(windows.device(ordinal).unwrap(), ordinal);
+                exercise(history.device_of(&mut expected, ordinal).unwrap(), ordinal);
+            }
+            assert!(windows.device(circuit.device_count()).is_err());
+        }
+        assert_eq!(trial, expected);
+        assert!(trial.is_nonconvergent());
+        assert_eq!(previous.values(), snapshot.values());
+        assert_eq!(history, before);
+        history.commit(trial).unwrap();
+        assert!(history.load_windows(&mut previous).is_err());
+    }
 
     #[test]
     fn load_mode_defaults_and_overrides_are_shared_by_every_window() {
