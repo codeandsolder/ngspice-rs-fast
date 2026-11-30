@@ -454,3 +454,74 @@ fn specialized_hierarchy_retains_distinct_source_occurrences() -> anyhow::Result
     assert!(a < 0. && b < 0. && (a - b).abs() > 1e-8);
     Ok(())
 }
+
+#[test]
+fn source_berkeley_dc_ac_match_independent_ngspice47() -> anyhow::Result<()> {
+    let witness = include_str!("fixtures/prepared_bsim3/berkeley-static-ngspice47.tsv");
+    for (family, sign) in [("NMOS", 1.), ("PMOS", -1.)] {
+        for reverse in [false, true] {
+            let (vd, vg, vs, vb) = if reverse {
+                (-0.2 * sign, 1.4 * sign, 0.3 * sign, -0.5 * sign)
+            } else {
+                (0.8 * sign, 1.4 * sign, 0.1 * sign, -0.2 * sign)
+            };
+            let (bundle, netlist) = produce(&format!(
+                "vd d 0 dc {vd} ac 1\nvg g 0 dc {vg} ac 0.3\nvs s 0 dc {vs} ac 0.2\nvb b 0 dc {vb} ac -0.1\nM1 d g s b nn L=1u W=5u M=2 AD=2p AS=3p PD=7u PS=9u NRD=0 NRS=0 DTEMP=15\n{} CGBO=0\n.option temp=35 tnom=27 reltol=1e-8",
+                model(family, sign, 10)
+            ))?;
+            let config = RunConfig::from_netlist(&netlist)?;
+            let mut circuit = config.prepared_circuit(&netlist, declarations(&bundle))?;
+            let dc = solve(
+                &mut circuit,
+                &config,
+                AnalysisKind::DcSweep,
+                &[
+                    "vg",
+                    &(0.5 * sign).to_string(),
+                    &(1.5 * sign).to_string(),
+                    &(0.25 * sign).to_string(),
+                ],
+            )?;
+            let ac = solve(
+                &mut circuit,
+                &config,
+                AnalysisKind::Ac,
+                &["lin", "3", "1meg", "3meg"],
+            )?;
+            for (tag, plot) in [("dc", &dc), ("ac", &ac)] {
+                let mut index = 0;
+                for row in witness.lines().skip(1) {
+                    let mut fields = row.split('\t');
+                    if fields.next() != Some(family)
+                        || fields.next() != Some(if reverse { "1" } else { "0" })
+                        || fields.next() != Some(tag)
+                    {
+                        continue;
+                    }
+                    let x: f64 = fields.next().expect("coordinate").parse()?;
+                    close(
+                        plot.value(if tag == "dc" { "v(g)" } else { "frequency" }, index)
+                            .unwrap()
+                            .re,
+                        x,
+                        1e-12,
+                        1e-15,
+                        "reference coordinate",
+                    );
+                    for name in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"] {
+                        let re: f64 = fields.next().expect("real current").parse()?;
+                        let im: f64 = fields.next().expect("imaginary current").parse()?;
+                        let actual = plot.value(name, index).unwrap();
+                        close(actual.re, re, 1e-6, 1e-12, name);
+                        close(actual.im, im, 1e-6, 1e-12, name);
+                    }
+                    assert!(fields.next().is_none());
+                    index += 1;
+                }
+                assert_eq!(index, if tag == "dc" { 5 } else { 3 });
+                assert_eq!(index, plot.point_count());
+            }
+        }
+    }
+    Ok(())
+}
