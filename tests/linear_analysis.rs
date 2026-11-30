@@ -239,7 +239,10 @@ fn elaboration_rejects_unimplemented_parameters() {
             .and_then(|plan| plan.run(&mut c, &AnalysisContext::default()))
             .is_ok()
     );
-    let deck = parse_deck_text(Path::new("test.cir"), "test\nr1 a 0 1k tc1=1\n.end\n");
+    let supported = parse_deck_text(Path::new("test.cir"), "test\nr1 a 0 1k tc1=1\n.end\n");
+    let n = Parser::new().parse_deck(&supported).unwrap();
+    assert!(Circuit::from_netlist(&n).is_ok());
+    let deck = parse_deck_text(Path::new("test.cir"), "test\nr1 a 0 1k tc=1\n.end\n");
     assert!(Circuit::from_netlist(&Parser::new().parse_deck(&deck).unwrap()).is_err());
     let mut nodes = ngspice_rs::primitives::NodeTable::new();
     let card = ngspice_rs::netlist::RawCard::parse(&deck.lines[0]).unwrap();

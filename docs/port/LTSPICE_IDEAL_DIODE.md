@@ -1,8 +1,10 @@
 # LTspice idealized diode
 
-The explicit model family `ltspice_ideal_diode` is selected by the
-LTspice dialect preprocessor. Native SPICE `D` model cards continue
-to select the ordinary semiconductor diode. This device implements a
+The LTspice dialect preprocessor retains the source identity as
+`ltspice_diode`. After scoped parameter resolution, the last LEVEL
+selects Fowler–Nordheim for values in [1.5, 2.5); otherwise the
+presence of an ideal selector selects this idealized diode. Native SPICE
+`D` cards continue to select the native semiconductor diode. This device implements a
 memoryless two-terminal conduction law, not a semiconductor charge
 or recovery model.
 
@@ -74,9 +76,9 @@ per series element, unaffected by M. For local voltage v=V/N,
 terminal current is M*I(v)+(Gmin/1000)*v, and differential conductance
 is (M*G(v)+Gmin/1000)/N. This floor is outside the smoothing and
 current-limiting law. Model values are resolved before elaboration.
-The last rounded LEVEL setter must be 0 or 1 for the ideal family;
-other levels require a distinct semiconductor model. Explicit
-parameter edits are validated.
+Outside the LEVEL=2 selection interval the ideal selectors choose this
+family, even for negative or large LEVEL values. Explicit parameter
+edits are validated.
 
 The DC Jacobian uses the derivative of the same current branch used in
 the residual, with the selected one-sided slope at a discontinuity. AC and pole-zero use this differential conductance.
@@ -120,3 +122,32 @@ and temperature coefficients) and the OFF flag do not modify this law.
 Unrecognized fields and nonrepresentable noise remain explicit errors.
 Negative KF is rejected because the vendor produces NaN noise spectra;
 negative AF is supported for representable flicker noise.
+
+## Non-ideal families
+
+Source `LEVEL` selects the tunnelling law in the rounded interval above;
+otherwise the absence of an ideal selector selects the source-specific
+semiconductor law. Both non-ideal kernels are produced by
+`model-kernel-diode` and evaluated through the prepared ABI; no duplicate
+constitutive model is maintained in the solver. Fowler–Nordheim carries
+signed geometry and linear oxide charge, with its own trial initialization
+and limiting policy. A cold trial may use a nonzero differential voltage
+for numerical conditioning, but exact residual, AC, charge and noise loads
+use the actual terminal bias, including zero current and conductance at
+zero voltage. Nonrepresentable noise is rejected explicitly.
+
+The semiconductor path preserves distinct `PERIM` and `PJ` source spellings:
+only `PERIM` overrides the source perimeter; native diode binding continues
+to canonicalize `PERIM` as a native `PJ` alias. Prepared topology includes
+series-resistance shape and absolute/ambient occurrence temperature. A
+missing model `TNOM` inherits the analysis nominal temperature, which is
+included in the artifact identity. Vendor raw-file presentation options
+projected by the preprocessor are validated as finite scalars and recorded
+as having no electrical effect; unsupported options remain rejected by the
+source analysis plan.
+
+Independent source witnesses live in `tests/fixtures/ltspice_diode`.
+The intrinsic DC qualification separately compares exact producer current
+with the measured law, then checks the solver current at the actual bias
+against the configured current and relative tolerance. This avoids treating
+permitted KCL iteration residual as an error in the constitutive law.

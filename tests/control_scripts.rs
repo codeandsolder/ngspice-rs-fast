@@ -444,7 +444,15 @@ fn instance_edits_overlay_parameter_candidates_and_reset_transactionally() {
     session.alter_instance("r2", None, 2000., 3).unwrap();
     session.alter_instance("v1", Some("dc"), 10., 3).unwrap();
     session.alter_instance("r1", Some("r"), 4000., 3).unwrap();
-    assert!(session.alter_instance("r1", None, 0., 3).is_err());
+    // RES_RESIST clamps zero to RESMIN on both ordinary and contextual
+    // cards. An invalid multiplier must still fail transactionally.
+    session.alter_instance("r1", None, 0., 3).unwrap();
+    let clamped = session
+        .run(AnalysisInput::new(AnalysisKind::OperatingPoint), 1, 100)
+        .unwrap();
+    assert!((clamped[0].value("v(out)", 0).unwrap().re - 10.).abs() < 1e-12);
+    session.alter_instance("r1", Some("r"), 4000., 3).unwrap();
+    assert!(session.alter_instance("r1", Some("m"), 0., 4).is_err());
     assert!(session.alter_parameter("r", 500.).is_err());
 
     let plot = session
