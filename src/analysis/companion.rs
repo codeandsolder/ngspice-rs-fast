@@ -1673,6 +1673,25 @@ impl Driver<'_> {
         )
     }
 
+    fn initialize_run(
+        &mut self,
+        purpose: TransientRun<'_>,
+        start: Real,
+        sample: Option<&OutputGrid>,
+        selected: Option<&crate::analysis::results::SelectedOutput>,
+    ) -> SpiceResult<AcceptedPoint> {
+        let observations = selected.map(crate::analysis::results::SelectedOutput::observations);
+        match purpose {
+            TransientRun::Shooting { seed, output, .. } => {
+                self.initialize_orbit(seed, output, observations)
+            }
+            TransientRun::Ordinary | TransientRun::Seed => {
+                let initial_output = start == 0. && sample.is_none_or(|grid| grid.at_sample(0.));
+                self.initialize(initial_output, observations)
+            }
+        }
+    }
+
     fn run(
         mut self,
         purpose: TransientRun<'_>,
@@ -1697,22 +1716,8 @@ impl Driver<'_> {
         )?;
         let mut point = Vec::with_capacity(output.header.variable_count());
         let mut sample = self.output_grid(purpose, stop)?;
-        let initial_output = start == 0. && sample.as_ref().is_none_or(|grid| grid.at_sample(0.));
-        let initial_selected = selected
-            .as_ref()
-            .map(crate::analysis::results::SelectedOutput::observations);
-        let mut accepted = match purpose {
-            TransientRun::Shooting { seed, output, .. } => self.initialize_orbit(
-                seed,
-                output,
-                selected
-                    .as_ref()
-                    .map(crate::analysis::results::SelectedOutput::observations),
-            )?,
-            TransientRun::Ordinary | TransientRun::Seed => {
-                self.initialize(initial_output, initial_selected)?
-            }
-        };
+        let mut accepted =
+            self.initialize_run(purpose, start, sample.as_ref(), selected.as_ref())?;
         let initial_state = self.orbit_initial_state(purpose);
         let mut charge_scales = initial_state
             .as_ref()

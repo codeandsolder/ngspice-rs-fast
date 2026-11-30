@@ -388,7 +388,7 @@ fn physical_mos_intrinsic_asks_use_the_solved_charge_rates() {
                 // total drain and bulk currents, including the junction
                 // displacement. Remove only the drain overlap term to
                 // obtain CD; source ask is C's negative-sum convention.
-                let id = (-polarity).mul_add(at("i(vd)"), cqgd);
+                let id = f64::mul_add(-polarity, at("i(vd)"), cqgd);
                 let ib = -polarity * at("i(vb)");
                 for (name, expected) in [
                     ("@m1[id]", id),
