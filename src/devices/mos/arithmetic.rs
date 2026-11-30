@@ -22,6 +22,8 @@ pub(in crate::devices) trait Value: Clone {
     fn scaled_add(&self, scale: Real, rhs: &Self) -> Self;
     fn product_add(&self, rhs: &Self, sum: &Self) -> Self;
     fn exponential(&self) -> Self;
+    fn exp_minus_one(&self) -> Self;
+    fn logarithm(&self) -> Result<Self, Self::Error>;
     fn logarithm_one_plus(&self) -> Result<Self, Self::Error>;
     fn power(&self, exponent: Real) -> Result<Self, Self::Error>;
     fn variable_power(&self, exponent: &Self) -> Result<Self, Self::Error>;
@@ -85,6 +87,12 @@ impl Value for Real {
     }
     fn exponential(&self) -> Self {
         self.exp()
+    }
+    fn exp_minus_one(&self) -> Self {
+        self.exp_m1()
+    }
+    fn logarithm(&self) -> Result<Self, Self::Error> {
+        Ok(self.ln())
     }
     fn logarithm_one_plus(&self) -> Result<Self, Self::Error> {
         Ok(self.ln_1p())
@@ -195,6 +203,16 @@ impl<const N: usize> Value for Differential<N> {
     }
     fn exponential(&self) -> Self {
         self.clone().exp()
+    }
+    fn exp_minus_one(&self) -> Self {
+        let exp = self.value.exp();
+        let value = exp.clone().with_value(self.point().exp_m1());
+        self.clone().lift(value, &exp)
+    }
+    fn logarithm(&self) -> Result<Self, Self::Error> {
+        let value = self.value.ln()?;
+        let slope = self.value.reciprocal()?;
+        Ok(self.clone().lift(value, &slope))
     }
     fn logarithm_one_plus(&self) -> Result<Self, Self::Error> {
         let slope = self.value.clone().offset(1.).reciprocal()?;

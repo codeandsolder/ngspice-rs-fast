@@ -1588,6 +1588,20 @@ pub trait Device: fmt::Debug + std::any::Any {
         Ok(())
     }
 
+    /// Whether a device with a frequency-dependent small-signal load
+    /// provides an explicit physical time-domain kernel instead of using
+    /// that frequency-domain approximation.
+    fn supports_physical_time_law(&self) -> bool {
+        false
+    }
+
+    /// Local history slots of independent continuous states that are only
+    /// allocated as unknowns in the physical derivative-array formulation.
+    /// Each slot must also declare a non-electrical physical charge history.
+    fn physical_auxiliary_states(&self) -> Vec<usize> {
+        Vec::new()
+    }
+
     /// Assemble nonlinear physical residual/charge Taylor coefficients and
     /// the corresponding state-Jacobian jets.
     ///

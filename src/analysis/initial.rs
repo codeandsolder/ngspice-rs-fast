@@ -1273,7 +1273,7 @@ pub(super) fn consistent_derivative_start(
         let solve = |seed: &Vector| {
             system::solve_right_limit(
                 &dae,
-                seed,
+                &dae.extend_seed(seed, trial.values())?,
                 &storage,
                 forcing.timing.step(),
                 tolerances,
@@ -1307,7 +1307,7 @@ pub(super) fn consistent_derivative_start(
         let canonical =
             storage.consistent_history(circuit, &right, (!uic).then_some(0.), tolerances, None)?;
         Ok(DerivativePoint {
-            solution: right.state,
+            solution: Vector::from_slice(&right.state.as_slice()[..circuit.unknown_count()]),
             rate: right.rate,
             order_hint: right.order_hint,
             guards: right.guards,
@@ -1370,7 +1370,9 @@ pub(super) fn consistent_derivative_step(
     )? {
         system::SolveOutcome::Converged(right) => *right,
         system::SolveOutcome::NotConverged { last, .. } => {
-            return Ok(DerivativeTrial::NotConverged(last));
+            return Ok(DerivativeTrial::NotConverged(Vector::from_slice(
+                &last.as_slice()[..circuit.unknown_count()],
+            )));
         }
     };
     let canonical = storage.consistent_history(
@@ -1386,7 +1388,7 @@ pub(super) fn consistent_derivative_step(
         )),
     )?;
     Ok(DerivativeTrial::Converged(DerivativePoint {
-        solution: right.state,
+        solution: Vector::from_slice(&right.state.as_slice()[..circuit.unknown_count()]),
         rate: right.rate,
         order_hint: right.order_hint,
         guards: right.guards,
@@ -1423,7 +1425,15 @@ pub(super) fn consistent_derivative_event(
         .prepare_physical_dae(request.model_context, forcing.timing)?
         .with_clock_history(left.values());
     storage.bind_physical_histories(&dae, left.values(), false)?;
-    let right = match system::solve_event(&dae, request, &storage, tolerances, iterations, guess) {
+    let right = match system::solve_event(
+        &dae,
+        request,
+        &storage,
+        left.values(),
+        tolerances,
+        iterations,
+        guess,
+    ) {
         // A one-sided germ may have a different admissible derivative
         // domain than the incoming one. Retry without the disposable rate
         // hint, retaining exactly the same physical event constraints.
@@ -1431,6 +1441,7 @@ pub(super) fn consistent_derivative_event(
             &dae,
             request,
             &storage,
+            left.values(),
             tolerances,
             iterations,
             DerivativeGuess {
@@ -1443,7 +1454,7 @@ pub(super) fn consistent_derivative_event(
     .map_err(|error| failure(format!("source event at t = {time:e}: {error}")))?;
     let canonical = storage.consistent_history(circuit, &right, Some(time), tolerances, None)?;
     Ok(DerivativePoint {
-        solution: right.state,
+        solution: Vector::from_slice(&right.state.as_slice()[..circuit.unknown_count()]),
         rate: right.rate,
         order_hint: right.order_hint,
         guards: right.guards,

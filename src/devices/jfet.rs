@@ -314,6 +314,7 @@ pub(super) fn smoothed_extrema_law<T: crate::devices::mos::arithmetic::Value>(
 }
 
 /// Scalar specialization used by the Parker–Skellern reference equations.
+#[cfg(test)]
 pub(super) fn smoothed_extrema(a: Real, b: Real, width: Real) -> SmoothedExtrema {
     match smoothed_extrema_law(&a, &b, width) {
         Ok(result) => result,
