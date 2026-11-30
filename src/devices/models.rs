@@ -152,7 +152,7 @@ impl ModelFamily {
             "txl" => Some(Self::Txl),
             "cpl" | "cpllines" => Some(Self::Cpl),
             "s_xfer" => Some(Self::RationalTransfer),
-            "xfer" => Some(Self::FrequencyTransfer),
+            "xfer" | "polar_xfer" => Some(Self::FrequencyTransfer),
             "preprocess_logic_event" => Some(Self::LogicEvent),
             "preprocess_logic_voltage" => Some(Self::LogicVoltage),
             "preprocess_timed_switch" => Some(Self::TimedSwitch),

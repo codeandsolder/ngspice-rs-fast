@@ -488,3 +488,51 @@ oscillations can require a smaller maximum step. Root subdivision and
 disposable solves are bounded; an unresolved discontinuity or exhausted
 work budget must fail rather than publish speculative history. Adjacent
 representable times are not merged using the analog breakpoint tolerance.
+
+## Explicit prepared polar frequency transfers
+
+`polar_xfer` is a distinct source-neutral prepared contract. It does not
+alter the native XSPICE `xfer` interpolation or infer a global dialect.
+It shares the voltage/current differential ports and branch identities.
+
+```spice
+A1 %vd(in ref) %v(out) response
+.model response polar_xfer(table=[100 0 170 10000 40 530]
++ dc_gain=1 low_policy=1 high_policy=0 scale=-2)
+```
+
+The table holds positive strictly increasing Hz, dB, and degrees triples.
+Magnitude in dB is interpolated against log(frequency); phase in degrees is
+interpolated against linear frequency, without wrapping the written phase
+sequence. Convert the result to Cartesian gain only after interpolation.
+At zero frequency use the explicitly supplied real `dc_gain`. Outside the
+positive-frequency interval, independently choose `low_policy` and
+`high_policy`: 0 = error, 1 = hold the nearest endpoint, 2 = zero. `scale`
+(default 1) multiplies the entire transfer, including DC, and may be signed.
+These explicit policies are not a claim about a vendor's implicit defaults.
+
+Optional `delf`, `maxf`, and `causal_tol` must be supplied together. The
+first two are positive Hz and select N = next power of two of ceil(2 maxf /
+delf), at least two; the sampling interval is 1/(2 maxf). `causal_tol` is a
+positive relative error budget below one, normalized to the largest absolute
+real or imaginary sampled gain. Evaluate the explicit polar interpolation
+on the uniform positive grid, construct the conjugate negative spectrum,
+then use the checked inverse FFT. Reject non-real Nyquist and negative-time
+support unless their total error, negligible tap removal and DC correction
+fit the supplied budget. The causal impulse is a real finite sequence, not
+circular convolution. Its DC sum is corrected to the explicit DC gain.
+Resource limits are 32768 FFT points and 1048576 retained history points per
+instance. No transient approximation is attempted without these parameters.
+
+Transient applies the causal taps to a piecewise-linear interpolation of
+accepted input history, using the current trial input symbolically when a
+retarded sample lies inside the trial interval. Thus feedback participates
+in the implicit MNA equation. History is committed only on accepted steps,
+pruned to the interpolation window, and initialized from constant DC
+prehistory each run. The delay lifecycle limits steps to the sampling
+interval and requests delayed slope-change arrivals. UIC, physical DAE and
+pole-zero remain unsupported. The sampled transient realization approximates
+the specified response on its grid within the declared budget; it is not a
+vendor-specific circular convolution or a general causality proof between
+samples. Source-level selection of documented filter modes and defaults
+belongs to source preparation; unsupported modes must be diagnosed there.

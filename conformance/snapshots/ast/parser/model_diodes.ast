@@ -22,7 +22,7 @@ scope root
       model: "dm"
       parameters (5):
         [0] name="area" kind=scalar value="7" @parser/model_diodes.cir:4:18
-        [1] name="pj" kind=scalar value="3" @parser/model_diodes.cir:4:25
+        [1] name="perim" kind=scalar value="3" @parser/model_diodes.cir:4:25
         [2] name="m" kind=scalar value="4" @parser/model_diodes.cir:4:33
         [3] name="ic" kind=scalar value=".05" @parser/model_diodes.cir:4:37
         [4] name="area" kind=scalar value="2" @parser/model_diodes.cir:4:16
