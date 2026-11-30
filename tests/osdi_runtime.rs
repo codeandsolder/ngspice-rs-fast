@@ -11,8 +11,8 @@ use anyhow::Context as _;
 use model_prepare_osdi::binding::{Assignment, Scalar, Scope, Value};
 use ngspice_rs::{
     devices::osdi::{
-        AdmittedModule, Evaluation, EvaluationContext, NativeAnalysis, NativeLimiting,
-        NativeRuntime, SimulationParameters,
+        AdmittedModule, Evaluation, EvaluationContext, NativeAnalysis, NativeInstance,
+        NativeLimiting, NativeRuntime, SimulationParameters,
     },
     primitives::{NodeId, NodeTable},
 };
@@ -69,7 +69,7 @@ fn array(name: &str, values: Vec<Scalar>) -> Assignment {
 
 fn close(actual: f64, expected: f64, absolute: f64) {
     assert!(
-        (actual - expected).abs() <= absolute + 1e-12 * expected.abs(),
+        (actual - expected).abs() <= 1e-12f64.mul_add(expected.abs(), absolute),
         "actual={actual:.17e}, expected={expected:.17e}, tolerance={absolute:.17e}"
     );
 }
@@ -102,7 +102,6 @@ fn stateful_callbacks_bind_and_evaluate_independent_trials() -> anyhow::Result<(
         let mut table = NodeTable::new();
         let p = table.intern("p")?;
         let mut instances = Vec::new();
-        let mut topologies = Vec::new();
         for (index, collapse) in [1, 0].into_iter().enumerate() {
             let binding = Arc::new(model_binding.bind_instance(
                 module.schema().bind(
@@ -130,74 +129,8 @@ fn stateful_callbacks_bind_and_evaluate_independent_trials() -> anyhow::Result<(
                 if collapse == 1 { 2 } else { 3 }
             );
             instances.push(instance);
-            topologies.push(topology);
         }
-        let (first, rest) = instances.split_at_mut(1);
-        let a = &mut first[0];
-        let b = &mut rest[0];
-        let state = [2., 2.];
-        let mut lanes = [
-            Evaluation {
-                instance: a,
-                solution: &[0., 0.8],
-                state: &state,
-                context: context(NativeAnalysis::Dc),
-            },
-            Evaluation {
-                instance: b,
-                solution: &[0., 0.8, 0.2],
-                state: &state,
-                context: context(NativeAnalysis::Dc),
-            },
-        ];
-        for _ in 0..2 {
-            host.evaluate(&mut lanes)?;
-            let a = lanes[0]
-                .instance
-                .output()
-                .context("missing collapsed output")?;
-            let b = lanes[1]
-                .instance
-                .output()
-                .context("missing uncollapsed output")?;
-            close(a.conductance[0], 0.012, 1e-18);
-            close(a.capacitance[0], 1.5e-9, 1e-24);
-            close(a.residual[1], 0.012 * 0.8, 1e-18);
-            close(b.residual[1], 0.012 * 0.6, 1e-18);
-            close(b.residual[2], 0.012 * (0.2 - 0.6), 1e-18);
-            close(a.charge[0], 1.5e-9 * 0.8, 1e-24);
-            close(a.state[0], 0.8, 1e-14);
-            close(a.state[1], 3.8, 1e-14);
-            close(b.state[1], 3.6, 1e-14);
-            close(a.bound_step, 2e-6, 1e-20);
-            assert!(!a.limited && !b.limited);
-        }
-        lanes[0].context.limiting = NativeLimiting::Initialize;
-        lanes[1].context = context(NativeAnalysis::Transient {
-            time: 1e-9,
-            alpha: 1e9,
-            initial: false,
-        });
-        host.evaluate(&mut lanes)?;
-        let a = lanes[0]
-            .instance
-            .output()
-            .context("missing limited output")?;
-        assert!(a.limited);
-        close(a.state[1], 3.1, 1e-14);
-        close(a.residual[1], 0.0012, 1e-18);
-        let b = lanes[1]
-            .instance
-            .output()
-            .context("missing transient output")?;
-        close(b.rhs[1], 0.9, 1e-14);
-        close(b.rhs[2], -0.6, 1e-14);
-
-        lanes[0].context = context(NativeAnalysis::Noise { frequency: 1000. });
-        host.evaluate(&mut lanes)?;
-        let a = lanes[0].instance.output().context("missing noise output")?;
-        close(a.noise[0], 4. * 1.380649e-23 * 320. * 0.012, 1e-36);
-        close(a.state[1], 3.8, 1e-14);
+        check_stateful_batch(&mut host, &mut instances)?;
 
         // Independent candidate sessions cannot consume another run's model.
         let mut independent =
@@ -227,6 +160,79 @@ fn stateful_callbacks_bind_and_evaluate_independent_trials() -> anyhow::Result<(
         close(output.conductance[0], 0.004, 1e-18);
         close(output.state[1], 1.8, 1e-14);
     }
+    Ok(())
+}
+
+fn check_stateful_batch(
+    host: &mut NativeRuntime,
+    instances: &mut [NativeInstance],
+) -> anyhow::Result<()> {
+    let (first, rest) = instances.split_at_mut(1);
+    let a = &mut first[0];
+    let b = &mut rest[0];
+    let state = [2., 2.];
+    let mut lanes = [
+        Evaluation {
+            instance: a,
+            solution: &[0., 0.8],
+            state: &state,
+            context: context(NativeAnalysis::Dc),
+        },
+        Evaluation {
+            instance: b,
+            solution: &[0., 0.8, 0.2],
+            state: &state,
+            context: context(NativeAnalysis::Dc),
+        },
+    ];
+    for _ in 0..2 {
+        host.evaluate(&mut lanes)?;
+        let a = lanes[0]
+            .instance
+            .output()
+            .context("missing collapsed output")?;
+        let b = lanes[1]
+            .instance
+            .output()
+            .context("missing uncollapsed output")?;
+        close(a.conductance[0], 0.012, 1e-18);
+        close(a.capacitance[0], 1.5e-9, 1e-24);
+        close(a.residual[1], 0.012 * 0.8, 1e-18);
+        close(b.residual[1], 0.012 * 0.6, 1e-18);
+        close(b.residual[2], 0.012 * (0.2 - 0.6), 1e-18);
+        close(a.charge[0], 1.5e-9 * 0.8, 1e-24);
+        close(a.state[0], 0.8, 1e-14);
+        close(a.state[1], 3.8, 1e-14);
+        close(b.state[1], 3.6, 1e-14);
+        close(a.bound_step, 2e-6, 1e-20);
+        assert!(!a.limited && !b.limited);
+    }
+    lanes[0].context.limiting = NativeLimiting::Initialize;
+    lanes[1].context = context(NativeAnalysis::Transient {
+        time: 1e-9,
+        alpha: 1e9,
+        initial: false,
+    });
+    host.evaluate(&mut lanes)?;
+    let a = lanes[0]
+        .instance
+        .output()
+        .context("missing limited output")?;
+    assert!(a.limited);
+    close(a.state[1], 3.1, 1e-14);
+    close(a.residual[1], 0.0012, 1e-18);
+    let b = lanes[1]
+        .instance
+        .output()
+        .context("missing transient output")?;
+    close(b.rhs[1], 0.9, 1e-14);
+    close(b.rhs[2], -0.6, 1e-14);
+
+    lanes[0].context = context(NativeAnalysis::Noise { frequency: 1000. });
+    host.evaluate(&mut lanes)?;
+    let a = lanes[0].instance.output().context("missing noise output")?;
+    close(a.noise[0], 4. * 1.380_649e-23 * 320. * 0.012, 1e-36);
+    close(a.state[1], 3.8, 1e-14);
     Ok(())
 }
 
@@ -273,7 +279,7 @@ fn real_artifact_affine_callback_contract() -> anyhow::Result<()> {
         for (entry, &value) in descriptor.jacobian.iter().zip(&dc.conductance) {
             let row = topology.callback_indices()[entry.row as usize] as usize;
             let col = topology.callback_indices()[entry.column as usize] as usize;
-            reconstructed[row] += value * solution[col];
+            reconstructed[row] = value.mul_add(solution[col], reconstructed[row]);
         }
         for (&actual, &expected) in rhs.iter().skip(1).zip(reconstructed.iter().skip(1)) {
             close(actual, expected, 1e-16);
@@ -283,7 +289,7 @@ fn real_artifact_affine_callback_contract() -> anyhow::Result<()> {
         for (entry, &value) in descriptor.jacobian.iter().zip(&dc.capacitance) {
             let row = topology.callback_indices()[entry.row as usize] as usize;
             let col = topology.callback_indices()[entry.column as usize] as usize;
-            expected[row] += alpha * value * solution[col];
+            expected[row] = (alpha * value).mul_add(solution[col], expected[row]);
         }
         host.evaluate(&mut [Evaluation {
             instance: &mut instance,
@@ -348,7 +354,7 @@ fn batched_native_callback_throughput() -> anyhow::Result<()> {
             let topology = table.transaction(|nodes| {
                 host.bind_instance(&mut instance, nodes, &format!("n{lane}"), &terminal_ids)
             })?;
-            let bias = 0.015 + f64::from(u32::try_from(lane)?) * 1e-5;
+            let bias = f64::from(u32::try_from(lane)?).mul_add(1e-5, 0.015);
             solutions.push(
                 (0..topology.callback_rows().len())
                     .map(|index| Ok(bias * f64::from(u32::try_from(index)?)))

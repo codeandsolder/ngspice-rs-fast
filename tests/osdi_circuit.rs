@@ -45,58 +45,7 @@ fn batched_native_rc_circuit() -> Result<()> {
     let directory =
         PathBuf::from(std::env::var_os("OSDI_REFERENCE_DIR").context("set OSDI_REFERENCE_DIR")?);
     for minor in [3, 4] {
-        let bytes: Arc<[u8]> =
-            fs::read(directory.join(format!("runtime-fixtures/stateful-0{minor}.osdi")))?.into();
-        let digest = Sha256::digest(&bytes).into();
-        let module = Arc::new(AdmittedModule::admit(bytes, digest)?);
-        let model_binding =
-            Arc::new(module.bind_model(module.schema().bind(0, Scope::Model, vec![])?)?);
-        let parameters = SimulationParameters {
-            gmin: 1e-12,
-            gdev: 1e-12,
-            nominal_temperature: 27.,
-            simulator_version: 46.,
-            source_scale: 1.,
-            epsilon: 1e-28,
-            relative_tolerance: 1e-3,
-            voltage_tolerance: 1e-6,
-            current_tolerance: 1e-12,
-        };
-        let mut runtime = NativeRuntime::start(Arc::clone(&module), &directory.join("osdi-host"))?;
-        let model = runtime.setup_model(Arc::clone(&model_binding), parameters)?;
-        let runtime = Rc::new(RefCell::new(runtime));
-        let deck = Parser::new().parse_deck(&parse_deck_text(
-            Path::new("rc.cir"),
-            "native RC witness\nv1 in 0 DC 1 AC 1\nr1 in out 1k noisy=0\n.end\n",
-        ))?;
-        let config = RunConfig::from_netlist(&deck)?;
-        let mut circuit = config.circuit(&deck)?;
-        let out = circuit.add_node("out")?;
-        for (index, collapse) in [1, 0].into_iter().enumerate() {
-            let binding = Arc::new(model_binding.bind_instance(
-                module.schema().bind(
-                    0,
-                    Scope::Instance,
-                    vec![Assignment {
-                        name: "collapse".into(),
-                        value: Value::Scalar(Scalar::Integer(collapse)),
-                    }],
-                )?,
-                2,
-            )?);
-            let instance = runtime
-                .borrow_mut()
-                .setup_instance(&model, binding, 300.15, parameters)?;
-            NativeDevice::bind(
-                &mut circuit,
-                &runtime,
-                instance,
-                &format!("n{index}"),
-                Some("rc"),
-                &[out, NodeId::GROUND],
-                InstanceTemperature::circuit(27.),
-            )?;
-        }
+        let (config, mut circuit) = rc_circuit(&directory, minor)?;
         let op = run(&config, &mut circuit, AnalysisKind::OperatingPoint, &[])?;
         close(
             op[0].value("v(out)", 0).context("output bias")?.re,
@@ -129,7 +78,7 @@ fn batched_native_rc_circuit() -> Result<()> {
         // The collapsed branch contributes the full conductance and the
         // uncollapsed branch's one generator contributes a quarter of its
         // density at the output (two equal series admittances).
-        let density = 4. * 1.380649e-23 * 300.15 * 1.25e-3 * 1e6 / denominator;
+        let density = 4. * 1.380_649e-23 * 300.15 * 1.25e-3 * 1e6 / denominator;
         close(spectrum, density.sqrt(), 1e-9, 1e-18);
         let tran = run(
             &config,
@@ -150,14 +99,70 @@ fn batched_native_rc_circuit() -> Result<()> {
     Ok(())
 }
 
+fn rc_circuit(directory: &Path, minor: u32) -> Result<(RunConfig, Circuit)> {
+    let bytes: Arc<[u8]> =
+        fs::read(directory.join(format!("runtime-fixtures/stateful-0{minor}.osdi")))?.into();
+    let digest = Sha256::digest(&bytes).into();
+    let module = Arc::new(AdmittedModule::admit(bytes, digest)?);
+    let model_binding =
+        Arc::new(module.bind_model(module.schema().bind(0, Scope::Model, vec![])?)?);
+    let parameters = SimulationParameters {
+        gmin: 1e-12,
+        gdev: 1e-12,
+        nominal_temperature: 27.,
+        simulator_version: 46.,
+        source_scale: 1.,
+        epsilon: 1e-28,
+        relative_tolerance: 1e-3,
+        voltage_tolerance: 1e-6,
+        current_tolerance: 1e-12,
+    };
+    let mut runtime = NativeRuntime::start(Arc::clone(&module), &directory.join("osdi-host"))?;
+    let model = runtime.setup_model(Arc::clone(&model_binding), parameters)?;
+    let runtime = Rc::new(RefCell::new(runtime));
+    let deck = Parser::new().parse_deck(&parse_deck_text(
+        Path::new("rc.cir"),
+        "native RC witness\nv1 in 0 DC 1 AC 1\nr1 in out 1k noisy=0\n.end\n",
+    ))?;
+    let config = RunConfig::from_netlist(&deck)?;
+    let mut circuit = config.circuit(&deck)?;
+    let out = circuit.add_node("out")?;
+    for (index, collapse) in [1, 0].into_iter().enumerate() {
+        let binding = Arc::new(model_binding.bind_instance(
+            module.schema().bind(
+                0,
+                Scope::Instance,
+                vec![Assignment {
+                    name: "collapse".into(),
+                    value: Value::Scalar(Scalar::Integer(collapse)),
+                }],
+            )?,
+            2,
+        )?);
+        let instance = runtime
+            .borrow_mut()
+            .setup_instance(&model, binding, 300.15, parameters)?;
+        NativeDevice::bind(
+            &mut circuit,
+            &runtime,
+            instance,
+            &format!("n{index}"),
+            Some("rc"),
+            &[out, NodeId::GROUND],
+            InstanceTemperature::circuit(27.),
+        )?;
+    }
+    Ok((config, circuit))
+}
+
 fn check_independent_runs(circuit: &Circuit) -> Result<()> {
     use ngspice_rs::{
-        analysis::bias::solve_dc,
+        analysis::{bias::solve_dc, newton::NewtonOptions},
         devices::{ModelContext, noise::NoisePlan},
     };
     let cold = ModelContext::new(27., 27.).with_frequency(1e6);
     let warm = ModelContext::new(97., 27.).with_frequency(1e6);
-    let bias = solve_dc(circuit, &cold, &Default::default(), &[], None, None)?;
+    let bias = solve_dc(circuit, &cold, &NewtonOptions::default(), &[], None, None)?;
     let state = bias.trial.snapshot()?;
     let a = circuit.prepare_run();
     let b = circuit.prepare_run();
@@ -410,22 +415,6 @@ fn reference_model(
     Ok((config, circuit))
 }
 
-fn reference_rows(directory: &Path, case: &ReferenceCase, analysis: &str) -> Result<Vec<Vec<f64>>> {
-    let path = if analysis == "temp" {
-        directory
-            .join("fresh-reference")
-            .join(case.artifact)
-            .join("temp.dat")
-    } else {
-        directory
-            .join("numeric-reference")
-            .join(case.artifact)
-            .join("api")
-            .join(format!("{analysis}.dat"))
-    };
-    read_rows(&path)
-}
-
 fn read_rows(path: &Path) -> Result<Vec<Vec<f64>>> {
     fs::read_to_string(path)?
         .lines()
@@ -462,7 +451,7 @@ fn interpolate_at(plot: &Plot, time: f64) -> Result<f64> {
     for (at, value) in times.iter().zip(voltages.iter()) {
         if at.re >= time {
             return Ok(previous.map_or(value.re, |(before, voltage): (f64, f64)| {
-                if at.re == before {
+                if at.re <= before {
                     value.re
                 } else {
                     ((time - before) / (at.re - before)).mul_add(value.re - voltage, voltage)
@@ -479,6 +468,123 @@ fn interpolate_at(plot: &Plot, time: f64) -> Result<f64> {
     Ok(value)
 }
 
+fn qualify_electrical(directory: &Path, case: &ReferenceCase, root: &Path) -> Result<f64> {
+    let op = run_reference(directory, case, 27., AnalysisKind::OperatingPoint, &[])?;
+    let rows = read_rows(&root.join("op.dat"))?;
+    let expected = rows[0][1];
+    close(
+        op[0].value("v(out)", 0).context("OP output")?.re,
+        expected,
+        1e-5,
+        1e-7,
+    );
+    for (reference, args) in [
+        ("dc", ["Vin", "0.1", "1.1", "0.05"]),
+        ("derivative", ["Vin", "0.79999", "0.80001", "0.00001"]),
+    ] {
+        let rows = read_rows(&root.join(format!("{reference}.dat")))?;
+        let plots = run_reference(directory, case, 27., AnalysisKind::DcSweep, &args)?;
+        assert_eq!(plots[0].point_count(), rows.len());
+        for (index, row) in rows.iter().enumerate() {
+            close(
+                plots[0].value("v(out)", index).context("DC output")?.re,
+                row[1],
+                1e-5,
+                1e-7,
+            );
+        }
+        if reference == "derivative" {
+            let v = plots[0].column("v(out)").context("derivative voltage")?;
+            close(
+                (v[2].re - v[0].re) / 2e-5,
+                (rows[2][1] - rows[0][1]) / 2e-5,
+                3e-4,
+                1e-6,
+            );
+        }
+    }
+    let rows = read_rows(&root.join("ac.dat"))?;
+    let ac = run_reference(
+        directory,
+        case,
+        27.,
+        AnalysisKind::Ac,
+        &["lin", "7", "10", "100Meg"],
+    )?;
+    assert_eq!(ac[0].point_count(), rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let v = ac[0].value("v(out)", index).context("AC output")?;
+        close(v.re, row[1], 3e-4, 1e-9);
+        close(v.im, row[2], 3e-4, 1e-9);
+    }
+    let rows = read_rows(&root.join("tran.dat"))?;
+    let tran = run_reference(
+        directory,
+        case,
+        27.,
+        AnalysisKind::Transient,
+        &["1n", "100n", "0", "1n"],
+    )?;
+    for row in rows {
+        close(interpolate_at(&tran[0], row[0])?, row[1], 2e-3, 1e-6);
+    }
+    Ok(expected)
+}
+
+fn qualify_temperature(directory: &Path, case: &ReferenceCase, expected: f64) -> Result<()> {
+    // Reuse a single elaboration after every physical context transition.
+    let (config, mut circuit) = reference_model(directory, case, 27.)?;
+    let plan = config.plan(AnalysisInput::with_arguments(
+        AnalysisKind::OperatingPoint,
+        std::iter::empty::<&str>(),
+    ))?;
+    let temperatures = read_rows(
+        &directory
+            .join("fresh-reference")
+            .join(case.artifact)
+            .join("temp.dat"),
+    )?;
+    for (temperature, expected) in temperatures
+        .iter()
+        .map(|row| (row[0], row[1]))
+        .chain(std::iter::once((27., expected)))
+    {
+        let mut context = config.context();
+        context.temperature = temperature;
+        let op = plan.run_plots(&mut circuit, &context)?;
+        close(
+            op[0].value("v(out)", 0).context("temperature output")?.re,
+            expected,
+            1e-5,
+            1e-7,
+        );
+    }
+    Ok(())
+}
+
+fn qualify_noise(directory: &Path, case: &ReferenceCase, root: &Path) -> Result<()> {
+    let rows = read_rows(&root.join("noise.dat"))?;
+    let noise = run_reference(
+        directory,
+        case,
+        27.,
+        AnalysisKind::Noise,
+        &["v(out)", "Vin", "dec", "3", "10", "10Meg"],
+    )?;
+    assert_eq!(noise[0].point_count(), rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        for (name, expected) in [("onoise_spectrum", row[1]), ("inoise_spectrum", row[2])] {
+            close(
+                noise[0].value(name, index).context("noise output")?.re,
+                expected,
+                3e-4,
+                1e-15,
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires independently compiled public models and native-ngspice producer reference data"]
 fn compact_model_reference_circuits() -> Result<()> {
@@ -489,102 +595,13 @@ fn compact_model_reference_circuits() -> Result<()> {
             "{}: OP/DC/derivative/temperature/AC/transient/noise",
             case.artifact
         );
-        let op = run_reference(&directory, case, 27., AnalysisKind::OperatingPoint, &[])?;
-        let expected = reference_rows(&directory, case, "op")?;
-        close(
-            op[0].value("v(out)", 0).context("OP output")?.re,
-            expected[0][1],
-            1e-5,
-            1e-7,
-        );
-        for (reference, args) in [
-            ("dc", ["Vin", "0.1", "1.1", "0.05"]),
-            ("derivative", ["Vin", "0.79999", "0.80001", "0.00001"]),
-        ] {
-            let rows = reference_rows(&directory, case, reference)?;
-            let plots = run_reference(&directory, case, 27., AnalysisKind::DcSweep, &args)?;
-            assert_eq!(plots[0].point_count(), rows.len());
-            for (index, row) in rows.iter().enumerate() {
-                close(
-                    plots[0].value("v(out)", index).context("DC output")?.re,
-                    row[1],
-                    1e-5,
-                    1e-7,
-                );
-            }
-            if reference == "derivative" {
-                let v = plots[0].column("v(out)").context("derivative voltage")?;
-                let derivative = (v[2].re - v[0].re) / 2e-5;
-                close(derivative, (rows[2][1] - rows[0][1]) / 2e-5, 3e-4, 1e-6);
-            }
-        }
-        // A single elaboration must be valid after every physical context
-        // change, including returning to its original temperature.
-        let (config, mut circuit) = reference_model(&directory, case, 27.)?;
-        let temp_plan = config.plan(AnalysisInput::with_arguments(
-            AnalysisKind::OperatingPoint,
-            std::iter::empty::<&str>(),
-        ))?;
-        let temperatures = reference_rows(&directory, case, "temp")?;
-        for (temperature, expected) in temperatures
-            .iter()
-            .map(|row| (row[0], row[1]))
-            .chain(std::iter::once((27., expected[0][1])))
-        {
-            let mut context = config.context();
-            context.temperature = temperature;
-            let op = temp_plan.run_plots(&mut circuit, &context)?;
-            close(
-                op[0].value("v(out)", 0).context("temperature output")?.re,
-                expected,
-                1e-5,
-                1e-7,
-            );
-        }
-        let rows = reference_rows(&directory, case, "ac")?;
-        let ac = run_reference(
-            &directory,
-            case,
-            27.,
-            AnalysisKind::Ac,
-            &["lin", "7", "10", "100Meg"],
-        )?;
-        assert_eq!(ac[0].point_count(), rows.len());
-        for (index, row) in rows.iter().enumerate() {
-            let v = ac[0].value("v(out)", index).context("AC output")?;
-            close(v.re, row[1], 3e-4, 1e-9);
-            close(v.im, row[2], 3e-4, 1e-9);
-        }
-        let rows = reference_rows(&directory, case, "tran")?;
-        let tran = run_reference(
-            &directory,
-            case,
-            27.,
-            AnalysisKind::Transient,
-            &["1n", "100n", "0", "1n"],
-        )?;
-        for row in rows {
-            close(interpolate_at(&tran[0], row[0])?, row[1], 2e-3, 1e-6);
-        }
-        let rows = reference_rows(&directory, case, "noise")?;
-        let noise = run_reference(
-            &directory,
-            case,
-            27.,
-            AnalysisKind::Noise,
-            &["v(out)", "Vin", "dec", "3", "10", "10Meg"],
-        )?;
-        assert_eq!(noise[0].point_count(), rows.len());
-        for (index, row) in rows.iter().enumerate() {
-            for (name, expected) in [("onoise_spectrum", row[1]), ("inoise_spectrum", row[2])] {
-                close(
-                    noise[0].value(name, index).context("noise output")?.re,
-                    expected,
-                    3e-4,
-                    1e-15,
-                );
-            }
-        }
+        let root = directory
+            .join("numeric-reference")
+            .join(case.artifact)
+            .join("api");
+        let expected = qualify_electrical(&directory, case, &root)?;
+        qualify_temperature(&directory, case, expected)?;
+        qualify_noise(&directory, case, &root)?;
     }
     Ok(())
 }
@@ -601,64 +618,7 @@ fn compact_model_varied_geometry() -> Result<()> {
         };
         let root = directory.join("geometry-reference").join(case.artifact);
         eprintln!("{}: varied geometry", case.artifact);
-        let op = run_reference(&directory, &case, 27., AnalysisKind::OperatingPoint, &[])?;
-        let rows = read_rows(&root.join("op.dat"))?;
-        close(
-            op[0].value("v(out)", 0).context("geometry OP")?.re,
-            rows[0][1],
-            1e-5,
-            1e-7,
-        );
-        for (reference, args) in [
-            ("dc", ["Vin", "0.1", "1.1", "0.05"]),
-            ("derivative", ["Vin", "0.79999", "0.80001", "0.00001"]),
-        ] {
-            let rows = read_rows(&root.join(format!("{reference}.dat")))?;
-            let plots = run_reference(&directory, &case, 27., AnalysisKind::DcSweep, &args)?;
-            assert_eq!(plots[0].point_count(), rows.len());
-            for (index, row) in rows.iter().enumerate() {
-                close(
-                    plots[0].value("v(out)", index).context("geometry DC")?.re,
-                    row[1],
-                    1e-5,
-                    1e-7,
-                );
-            }
-            if reference == "derivative" {
-                let v = plots[0].column("v(out)").context("geometry derivative")?;
-                close(
-                    (v[2].re - v[0].re) / 2e-5,
-                    (rows[2][1] - rows[0][1]) / 2e-5,
-                    3e-4,
-                    1e-6,
-                );
-            }
-        }
-        let rows = read_rows(&root.join("ac.dat"))?;
-        let ac = run_reference(
-            &directory,
-            &case,
-            27.,
-            AnalysisKind::Ac,
-            &["lin", "7", "10", "100Meg"],
-        )?;
-        assert_eq!(ac[0].point_count(), rows.len());
-        for (index, row) in rows.iter().enumerate() {
-            let v = ac[0].value("v(out)", index).context("geometry AC")?;
-            close(v.re, row[1], 3e-4, 1e-9);
-            close(v.im, row[2], 3e-4, 1e-9);
-        }
-        let rows = read_rows(&root.join("tran.dat"))?;
-        let tran = run_reference(
-            &directory,
-            &case,
-            27.,
-            AnalysisKind::Transient,
-            &["1n", "100n", "0", "1n"],
-        )?;
-        for row in rows {
-            close(interpolate_at(&tran[0], row[0])?, row[1], 2e-3, 1e-6);
-        }
+        qualify_electrical(&directory, &case, &root)?;
     }
     Ok(())
 }
