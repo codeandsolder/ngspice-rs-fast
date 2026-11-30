@@ -580,9 +580,9 @@ impl Plan {
         let staged = physical
             .iter_mut()
             .zip(&updates)
-            .map(|(tile, (_, update))| match tile {
-                Some(tile) => tile.stage(&update.changed).map(Some),
-                None => Ok(None),
+            .map(|(tile, (_, update))| {
+                tile.as_mut()
+                    .map_or_else(|| Ok(None), |tile| tile.stage(&update.changed).map(Some))
             })
             .collect::<SpiceResult<Vec<_>>>()?;
         for transaction in staged.into_iter().flatten() {
