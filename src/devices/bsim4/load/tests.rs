@@ -17,6 +17,7 @@ struct Trace {
     order: u64,
     values: u64,
     events: usize,
+    matrix_positions: Vec<(i32, i32)>,
     matrix: [[f64; node::COUNT]; node::COUNT],
     rhs: [f64; node::COUNT],
 }
@@ -88,6 +89,7 @@ impl LoadCkt for Trace {
         self.event(3, 0, 0, 0.);
     }
     fn matrix(&mut self, row: i32, col: i32, value: f64) {
+        self.matrix_positions.push((row, col));
         self.event(
             4,
             u64::from(row.cast_unsigned()),
@@ -175,6 +177,7 @@ fn load_event_sequence_and_field_values() {
             order: seed,
             values: seed,
             events: 0,
+            matrix_positions: Vec::new(),
             matrix: [[0.; node::COUNT]; node::COUNT],
             rhs: [0.; node::COUNT],
         };
@@ -308,6 +311,7 @@ impl PhysicalFixture {
             order: 0,
             values: 0,
             events: 0,
+            matrix_positions: Vec::new(),
             matrix: [[0.; node::COUNT]; node::COUNT],
             rhs: [0.; node::COUNT],
         };
@@ -777,6 +781,7 @@ fn junction_trace(kind: u32, voltage: [f64; node::COUNT]) -> Trace {
         order: 0,
         values: 0,
         events: 0,
+        matrix_positions: Vec::new(),
         matrix: [[0.; node::COUNT]; node::COUNT],
         rhs: [0.; node::COUNT],
     }
@@ -858,7 +863,11 @@ fn assert_conserved(values: &[f64], label: &str) {
 fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
     let q = usize::try_from(node::Q).unwrap();
     for polarity in [-1, 1] {
-        for (gate, body, nqs, rds) in [(0, 0, 0, 0), (2, 1, 0, 1), (3, 2, 1, 1)] {
+        for (gate, body, nqs, rds) in (0..=3).flat_map(|gate| {
+            (0..=2).flat_map(move |body| {
+                (0..=1).flat_map(move |nqs| (0..=1).map(move |rds| (gate, body, nqs, rds)))
+            })
+        }) {
             let model = Model {
                 r#type: polarity,
                 typeGiven: true,
@@ -915,8 +924,9 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
             )
             .unwrap();
             let parameters = super::LoadParameters::new(&model, &instance, &size, 300.15);
+            let mut fixed_positions = None;
             for (drain, source) in [(0.6, 0.), (-0.2, 0.1), (1e-12, 0.)] {
-                for kind in [mode::MODEDCOP, mode::MODETRAN] {
+                for kind in [mode::MODEDCOP, mode::MODEDCTRANCURVE, mode::MODETRAN] {
                     let p = f64::from(polarity);
                     let voltage = [
                         drain, 0.9, source, -0.2, drain, 0.89, 0.9, source, -0.2, -0.21, -0.19, 0.,
@@ -928,6 +938,14 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
                     let label = format!(
                         "p={polarity} gate={gate} body={body} nqs={nqs} drain={drain} kind={kind}"
                     );
+                    if let Some(expected) = &fixed_positions {
+                        assert_eq!(
+                            &trace.matrix_positions, expected,
+                            "{label}: changing stamp layout"
+                        );
+                    } else {
+                        fixed_positions = Some(trace.matrix_positions.clone());
+                    }
                     assert_conserved(&trace.rhs[..q], &format!("{label} RHS KCL"));
                     for col in 0..node::COUNT {
                         let column: Vec<_> = trace.matrix[..q].iter().map(|r| r[col]).collect();
