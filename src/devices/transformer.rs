@@ -19,6 +19,7 @@ use crate::primitives::{NodeId, Real, SpiceError, SpiceResult};
 #[derive(Debug, Clone)]
 pub struct IdealTransformer {
     name: String,
+    model: Option<String>,
     terminals: Vec<NodeId>,
     ratios: Vec<Real>,
 }
@@ -68,13 +69,14 @@ impl IdealTransformer {
         }
         Ok(Self {
             name,
+            model: None,
             terminals,
             ratios,
         })
     }
 
     /// Signed voltage ratios in winding order, relative to winding zero.
-    #[must_use]
+    #[must_use = "the signed turns ratios describe each winding voltage constraint"]
     pub fn ratios(&self) -> &[Real] {
         &self.ratios
     }
@@ -147,6 +149,10 @@ impl Device for IdealTransformer {
         &self.name
     }
 
+    fn model_name(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
     fn designator(&self) -> char {
         'a'
     }
@@ -208,4 +214,56 @@ impl Device for IdealTransformer {
     fn distortion(&self, _context: &DistortionContext<'_>) -> SpiceResult<DeviceDistortion> {
         Ok(DeviceDistortion::Linear)
     }
+}
+
+pub(super) fn instantiate(
+    instance: &crate::netlist::ast::DeviceInstance,
+    nodes: &mut crate::primitives::NodeAppend<'_>,
+    model: &crate::devices::models::ResolvedModel<'_>,
+) -> SpiceResult<Box<dyn Device>> {
+    use crate::devices::code_model::source::{SourceModel, analog_pair, numeric_vector};
+
+    SourceModel::IdealTransformer.validate_parameters(model.card())?;
+    let [port] = instance.code_ports.as_slice() else {
+        return Err(SpiceError::circuit(
+            "transformer requires one vector of winding pairs",
+        ));
+    };
+    let mut turns = None;
+    for parameter in &model.card().parameters {
+        let values = numeric_vector(parameter)?;
+        if values.len() != port.terminals.len() || values.len() < 2 {
+            return Err(SpiceError::parse(
+                parameter.location.clone(),
+                "turns must match at least two winding pairs",
+            ));
+        }
+        let reference = values[0];
+        if values.iter().any(|&value| {
+            let ratio = value / reference;
+            !ratio.is_finite() || ratio == 0.
+        }) {
+            return Err(SpiceError::parse(
+                parameter.location.clone(),
+                "turns and relative turns must be finite and nonzero",
+            ));
+        }
+        turns = Some(values);
+    }
+    let turns = turns.ok_or_else(|| {
+        SpiceError::parse(model.card().location.clone(), "missing transformer turns")
+    })?;
+    nodes.transaction(|nodes| {
+        let mut windings = Vec::new();
+        windings.try_reserve_exact(turns.len()).map_err(|error| {
+            SpiceError::circuit(format!("cannot allocate transformer windings: {error}"))
+        })?;
+        for (terminal, turns) in port.terminals.iter().zip(turns) {
+            let [positive, negative] = analog_pair(terminal, nodes)?;
+            windings.push((PortTerminals { positive, negative }, turns));
+        }
+        let mut device = IdealTransformer::new(instance.name.clone(), &windings)?;
+        device.model = Some(model.card().name.clone());
+        Ok(Box::new(device) as Box<dyn Device>)
+    })
 }

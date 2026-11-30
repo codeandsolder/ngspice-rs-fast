@@ -130,6 +130,7 @@ fn has_native_current(
                     model.levels().backend,
                     crate::devices::models::ModelBackend::RationalTransfer
                         | crate::devices::models::ModelBackend::FrequencyTransfer
+                        | crate::devices::models::ModelBackend::IdealTransformer
                 )
             }) || instance
                 .parameters

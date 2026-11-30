@@ -121,6 +121,8 @@ pub enum ModelFamily {
     PSwitch,
     /// XSPICE exponential analog switch.
     ASwitch,
+    /// Native lossless, memoryless transformer.
+    IdealTransformer,
 }
 
 impl ModelFamily {
@@ -167,6 +169,7 @@ impl ModelFamily {
             "preprocess_timed_switch" => Some(Self::TimedSwitch),
             "pswitch" => Some(Self::PSwitch),
             "aswitch" => Some(Self::ASwitch),
+            "ideal_transformer" => Some(Self::IdealTransformer),
             // `inpdomod.c` accepts the HFET spellings as the same families;
             // `level` then selects the device (5 is `hfet1/`, 6 `hfet2/`).
             "nmf" | "nhfet" => Some(Self::Nmf),
@@ -204,7 +207,8 @@ impl ModelFamily {
             | Self::LogicVoltage
             | Self::TimedSwitch
             | Self::PSwitch
-            | Self::ASwitch => 'a',
+            | Self::ASwitch
+            | Self::IdealTransformer => 'a',
             Self::Nmf | Self::Pmf => 'z',
         }
     }
@@ -298,6 +302,8 @@ pub enum ModelBackend {
     PSwitch,
     /// XSPICE exponential analog switch.
     ASwitch,
+    /// Native lossless, memoryless transformer.
+    IdealTransformer,
 }
 
 /// Authoritative backend catalog entry. Selector aliases are the C levels
@@ -461,6 +467,12 @@ impl ModelBackend {
                     .for_family(ModelFamily::PSwitch),
                 BackendSpec::new(Self::ASwitch, "Continuous analog switch", &[1])
                     .for_family(ModelFamily::ASwitch),
+                BackendSpec::new(
+                    Self::IdealTransformer,
+                    "Ideal multiwinding transformer",
+                    &[1],
+                )
+                .for_family(ModelFamily::IdealTransformer),
             ]
         }
     }
