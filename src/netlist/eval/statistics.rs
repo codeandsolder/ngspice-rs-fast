@@ -187,7 +187,8 @@ impl PreparedCache {
     }
 }
 
-enum StatisticalArgs {
+#[derive(Debug)]
+pub(in crate::netlist) enum StatisticalArgs {
     Inline { values: [Real; 8], len: usize },
     Dynamic(Vec<Real>),
 }
@@ -203,14 +204,10 @@ impl AsRef<[Real]> for StatisticalArgs {
 
 /// Evaluate the common six-word metadata plus up to two law operands on
 /// the stack. Variable-length density tables retain unrestricted arity.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "crate-restricted visibility is required by the unreachable_pub lint"
-)]
-pub(crate) fn statistical_args<E>(
+pub(in crate::netlist) fn statistical_args<E>(
     count: usize,
     mut evaluate: impl FnMut(usize) -> Result<Real, E>,
-) -> Result<impl AsRef<[Real]>, E> {
+) -> Result<StatisticalArgs, E> {
     let mut inline = [0.; 8];
     if let Some(values) = inline.get_mut(..count) {
         for (index, value) in values.iter_mut().enumerate() {
