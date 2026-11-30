@@ -540,9 +540,12 @@ impl<T: Clone, S: Clone> GuardedFrontier<T, S> {
     pub(in crate::analysis::digital) fn collapse_quiet(
         &mut self,
         equivalent: impl Fn(&S, &S) -> SpiceResult<bool>,
-        reset: impl FnOnce(&mut S),
+        reset: impl FnOnce(&mut S) -> SpiceResult<()>,
     ) -> SpiceResult<bool> {
         let mut branches = self.branches.branches();
+        if self.branches.branches().nth(1).is_none() {
+            return Ok(false);
+        }
         let Some((_, first)) = branches.next() else {
             return Err(SpiceError::circuit("empty guarded frontier"));
         };
@@ -562,7 +565,7 @@ impl<T: Clone, S: Clone> GuardedFrontier<T, S> {
             }
         }
         let mut state = first.state.clone();
-        reset(&mut state);
+        reset(&mut state)?;
         self.branches = Guarded::unconditional(FrontierBranch {
             queue: SymbolicQueue::default(),
             state,

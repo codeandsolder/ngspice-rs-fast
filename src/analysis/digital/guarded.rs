@@ -5,8 +5,8 @@
 
 use super::timing::{
     Arrival, DelayWindow, DeliveryHistory, DriveTrace, EventDelta, Guarded, GuardedFrontier,
-    GuardedReduction, GuardedWaveform, Origin, Scheduled, SymbolicQueue, TimingWindow,
-    WaveformRequest, charge,
+    GuardedReduction, GuardedWaveform, Origin, RequestOrigins, Scheduled, SymbolicQueue,
+    TimingWindow, WaveformRequest, charge,
 };
 use super::{
     Change, DiagnosticDetail, EventDiagnostic, Limits, NetId, Network, SourceId, Stats,
@@ -55,6 +55,8 @@ struct State {
     drivers: Vec<Drive>,
     requested: Vec<Option<Drive>>,
     delivery: DeliveryHistory,
+    origins: Rc<[RequestOrigins]>,
+    request_ordinals: Vec<u64>,
     nets: Vec<Drive>,
     models: Vec<GuardedLogicState>,
     dirty: BTreeSet<usize>,
@@ -64,20 +66,29 @@ struct State {
 }
 
 impl State {
-    fn new(network: &Network, bindings: &[GuardedLogic]) -> Self {
+    fn new(network: &Network, bindings: &[GuardedLogic]) -> SpiceResult<Self> {
         let drivers = network.drivers.len();
         let nets = network.nets.len();
-        Self {
+        Ok(Self {
             drivers: vec![Drive::default(); drivers],
             requested: vec![None; drivers],
             delivery: DeliveryHistory::new(drivers),
+            origins: Self::new_origins(drivers)?,
+            request_ordinals: vec![0; drivers],
             nets: vec![Drive::default(); nets],
             models: bindings.iter().map(GuardedLogic::initial_state).collect(),
             dirty: BTreeSet::new(),
             diagnostics: Vec::new(),
             trace_initial: vec![Drive::default(); nets],
             traces: vec![Vec::new(); nets],
-        }
+        })
+    }
+
+    fn new_origins(drivers: usize) -> SpiceResult<Rc<[RequestOrigins]>> {
+        (0..drivers)
+            .map(|_| RequestOrigins::new())
+            .collect::<SpiceResult<Vec<_>>>()
+            .map(Into::into)
     }
 
     fn clear_traces(&mut self) {
@@ -102,8 +113,11 @@ impl State {
         Ok(true)
     }
 
-    fn reset_delivery(&mut self) {
+    fn reset_delivery(&mut self) -> SpiceResult<()> {
         self.delivery = DeliveryHistory::new(self.drivers.len());
+        self.origins = Self::new_origins(self.drivers.len())?;
+        self.request_ordinals.fill(0);
+        Ok(())
     }
 
     fn deliver(
@@ -242,16 +256,22 @@ impl State {
         queue: &mut SymbolicQueue<Event>,
     ) -> SpiceResult<()> {
         let initial = time.bounds().maximum() == 0.;
+        let origins = self.origins[driver];
+        let ordinal = self.request_ordinals[driver];
         let Some((target, arrival)) = model.finish(
             &mut self.models[index],
             initial,
             time,
             self.drivers[driver],
             self.requested[driver],
+            |path| origins.at(ordinal, path),
         )?
         else {
             return Ok(());
         };
+        self.request_ordinals[driver] = ordinal
+            .checked_add(1)
+            .ok_or_else(|| SpiceError::circuit("native output request sequence overflow"))?;
         self.requested[driver] = Some(target);
         if model.mode() == DelayMode::Inertial {
             queue.cancel(|event| matches!(event, Event::Drive { driver: prior, external: None, .. } if *prior == driver));
@@ -365,7 +385,7 @@ impl GuardedEngine {
                 })
             })
             .collect::<SpiceResult<Vec<_>>>()?;
-        let mut accepted = Frontier::new(State::new(&network, &bindings));
+        let mut accepted = Frontier::new(State::new(&network, &bindings)?);
         accepted.announce(&TimingWindow::exact(0.)?, Event::Initialize, limits.work)?;
         Ok(Self {
             network,
@@ -1295,6 +1315,52 @@ mod tests {
         assert!(maximum_branches <= 4, "{maximum_branches} distinct states");
         assert_eq!(engine.accepted.states().count(), 1);
         assert!(engine.observation_anchor.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn native_delay_request_identity_survives_observation_partition() -> SpiceResult<()> {
+        let mut network = Network::default();
+        let input = network.add_net();
+        let output = network.add_net();
+        let source = network.add_source(input)?;
+        let delay = DelayWindow::new(1., 2.)?;
+        network.add_model(
+            WindowGate::new(GateKind::Buffer, 1, WindowDelays::binary(delay, delay))?,
+            &[input],
+            &[output],
+        )?;
+        let mut engine = GuardedEngine::new(network, Limits::default())?;
+        let low = Drive::strong(Logic::Zero);
+        let high = Drive::strong(Logic::One);
+        let mut trial = engine.trial();
+        trial.schedule(source, 0., low)?;
+        let time = TimingWindow::exact(0.)?.after(DelayWindow::new(1., 3.)?, Origin::shared(77))?;
+        trial.schedule_window(source, &time, high)?;
+        trial.advance_to(2.)?;
+        trial.advance_to(10.)?;
+        let waveform = trial.waveform(output)?;
+        let arrivals = waveform
+            .traces()
+            .branches()
+            .map(|(_, trace)| {
+                trace
+                    .requests()
+                    .last()
+                    .expect("delivered rising edge")
+                    .arrival()
+                    .window()
+            })
+            .collect::<Vec<_>>();
+        assert!(arrivals.len() > 1);
+        for window in &arrivals[1..] {
+            let relative = window.relative_to(arrivals[0], 10_000)?;
+            assert!(
+                relative.is_exact() && relative.minimum() == 0.,
+                "{relative:?}"
+            );
+        }
+        trial.commit()?;
         Ok(())
     }
 }

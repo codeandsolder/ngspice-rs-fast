@@ -197,6 +197,7 @@ impl GuardedLogic {
         time: &TimingWindow,
         delivered: Drive,
         requested: Option<Drive>,
+        origin: impl FnMut(usize) -> SpiceResult<Origin>,
     ) -> SpiceResult<Option<(Drive, TimingWindow)>> {
         let before = if self.mode() == DelayMode::Inertial {
             delivered
@@ -216,7 +217,7 @@ impl GuardedLogic {
         let arrival = if initial || target == before {
             time.clone()
         } else {
-            self.propagate(time, causes, before, target)?
+            self.propagate(time, causes, before, target, origin)?
         };
         Ok(Some((target, arrival)))
     }
@@ -227,13 +228,15 @@ impl GuardedLogic {
         causes: Causes,
         before: Drive,
         after: Drive,
+        mut origin: impl FnMut(usize) -> SpiceResult<Origin>,
     ) -> SpiceResult<TimingWindow> {
         let arrivals = causes
             .selected()
             .into_iter()
             .zip(self.paths)
-            .filter(|(active, _)| *active)
-            .map(|(_, path)| time.after(path.transition(before, after)?, Origin::independent()?))
+            .enumerate()
+            .filter(|(_, (active, _))| *active)
+            .map(|(index, (_, path))| time.after(path.transition(before, after)?, origin(index)?))
             .collect::<SpiceResult<Vec<_>>>()?;
         TimingWindow::latest(arrivals)
     }
@@ -247,7 +250,14 @@ impl GuardedLogicState {
         match (&self.timing.history, &other.timing.history) {
             (None, None) => Ok(true),
             (Some(a), Some(b)) => a.equivalent_by(b, |a, b| {
-                Ok(a.same_expression(b) || (a.bounds().is_exact() && a.bounds() == b.bounds()))
+                if a.same_expression(b) || (a.bounds().is_exact() && a.bounds() == b.bounds()) {
+                    return Ok(true);
+                }
+                // A proof of equality is optional for compaction. Keep
+                // distinct live state if a bounded comparison cannot
+                // establish semantic identity.
+                Ok(a.relative_to(b, 10_000)
+                    .is_ok_and(|bounds| bounds.is_exact() && bounds.minimum() == 0.))
             }),
             _ => Ok(false),
         }

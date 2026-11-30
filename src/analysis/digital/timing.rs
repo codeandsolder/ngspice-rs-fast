@@ -84,8 +84,8 @@ impl DeliveryHistory {
 /// the same normalized uncertainty, not another independent random draw.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Origin {
-    generated: bool,
-    identity: u64,
+    scope: u64,
+    sequence: u64,
 }
 
 impl Origin {
@@ -93,8 +93,8 @@ impl Origin {
     #[must_use = "the identity establishes delay correlation"]
     pub const fn shared(identity: u64) -> Self {
         Self {
-            generated: false,
-            identity,
+            scope: 0,
+            sequence: identity,
         }
     }
 
@@ -105,8 +105,40 @@ impl Origin {
     /// Identity space exhausted.
     pub fn independent() -> SpiceResult<Self> {
         Ok(Self {
-            generated: true,
-            identity: super::external_identity()?,
+            scope: 1,
+            sequence: super::external_identity()?,
+        })
+    }
+}
+
+/// A stream of independent native output-delay requests. The nth logical
+/// request uses the same variable in every mutually exclusive realization
+/// where that request is made. Observation/replay must not invent a fresh
+/// uncertainty variable for the same physical request.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RequestOrigins(u64);
+
+impl RequestOrigins {
+    pub(crate) fn new() -> SpiceResult<Self> {
+        let scope = super::external_identity()?
+            .checked_add(2)
+            .ok_or_else(|| SpiceError::circuit("native delay origin scope overflow"))?;
+        Ok(Self(scope))
+    }
+
+    pub(crate) fn at(self, ordinal: u64, path: usize) -> SpiceResult<Origin> {
+        const PATHS: u64 = 4;
+        let path = u64::try_from(path)
+            .ok()
+            .filter(|&path| path < PATHS)
+            .ok_or_else(|| SpiceError::circuit("invalid native delay origin path"))?;
+        let sequence = ordinal
+            .checked_mul(PATHS)
+            .and_then(|base| base.checked_add(path))
+            .ok_or_else(|| SpiceError::circuit("native delay origin sequence overflow"))?;
+        Ok(Origin {
+            scope: self.0,
+            sequence,
         })
     }
 }
