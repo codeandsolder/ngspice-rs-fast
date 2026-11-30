@@ -1241,21 +1241,22 @@ impl<K: Kernel> Device for PreparedDevice<K> {
                 .filter(|base| self.same_physics(base))
                 .and_then(Self::initial_seed)
         };
-        let physical = if let Some(previous) = previous {
-            let old = previous.physical.borrow();
-            if let Physical::Scalar(data) = &*old {
-                if self.same_physics(previous) {
-                    Physical::Scalar(Rc::clone(data))
+        let physical = previous.map_or_else(
+            || Physical::Pending(seed()),
+            |previous| {
+                let old = previous.physical.borrow();
+                if let Physical::Scalar(data) = &*old {
+                    if self.same_physics(previous) {
+                        Physical::Scalar(Rc::clone(data))
+                    } else {
+                        Physical::Pending(seed())
+                    }
                 } else {
-                    Physical::Pending(seed())
+                    // The existing tile owns any required lane preparation.
+                    Physical::Pending(None)
                 }
-            } else {
-                // The existing tile owns any required lane preparation.
-                Physical::Pending(None)
-            }
-        } else {
-            Physical::Pending(seed())
-        };
+            },
+        );
         *self.physical.get_mut() = physical;
         Ok(())
     }
