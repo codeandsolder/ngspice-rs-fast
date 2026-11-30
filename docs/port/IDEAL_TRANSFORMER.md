@@ -22,11 +22,29 @@ The same sparse operator is used for OP/DC, AC, transient and linear
 descriptor assembly; no dynamic matrix entries are added.
 
 The first winding is observed by i(atra) and is the ordinary named F/H
-current-control branch. Remaining currents have indexed output identities
-i(atra:winding1), i(atra:winding2), etc. The index is zero-based.
+current-control branch. Remaining winding currents have identities
+i(atra:winding1), i(atra:winding2), etc. The index is zero-based. The same
+explicit references select physical branch currents in F/H controls,
+behavioral expressions, save/print/measure requests, and transfer-function
+outputs. Subcircuit flattening preserves local and explicit descendant
+references (e.g. X1::Atra:winding1). Invalid indices and colliding instance
+names are errors. These currents are not additional sensing sources.
+
+Output impedance from a current probe excites the corresponding physical
+winding with a unit series voltage. For the reference winding, the unit
+perturbation is distributed across all voltage-ratio constraints with
+weights -r_k; the ampere-turn equation stays homogeneous. A secondary
+winding excites its own ratio equation.
 
 The independent three-winding witness uses a zero-volt current sensor
 followed by E voltage constraints and reciprocal F current injection in
 stock ngspice-47. For a 3 V primary, ratios 1, 2, -0.5, and secondary loads
 1k and 2k, its voltages are 3, 6, -1.5 V and branch currents are 12.375,
 -6, 0.75 mA. The native implementation does not expand into those sources.
+
+
+The four-winding AC regression in tests/fixtures/ideal_transformer compares
+all differential voltages and complex winding currents against independently
+loaded E/F sources across four decades. It also checks total real and reactive
+power conservation and a floating secondary with a separate common-mode
+bias. A genuinely unreferenced secondary remains singular.

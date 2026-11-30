@@ -216,3 +216,183 @@ fn primary_current_transfer_uses_series_voltage_excitation() {
     close(row[1].re, 1. / 0.004_125);
     close(row[2].re, 1. / 0.004_125);
 }
+
+#[test]
+fn secondary_winding_currents_bind_controls_and_saved_vectors() {
+    use ngspice_rs::analysis::{RunConfig, selection::Selection};
+    use ngspice_rs::primitives::AnalysisKind;
+    let deck = parse_deck_text(
+        Path::new("winding-controls.cir"),
+        "winding control
+Vin p 0 3
+Atra %gd[(p 0) (s 0) (t 0)] tr
+.model tr ideal_transformer(turns=[2 4 -1])
+R1 s 0 1k
+R2 t 0 2k
+F1 measure 0 Atra:winding1 1
+Rmeasure measure 0 1k
+H1 sense 0 Atra:winding2 1k
+B1 expr 0 V={i(Atra:winding1)*1000}
+B2 branch 0 V={branch_or_sampled_current(i(Atra:winding2))*1000}
+.save i(atra:winding1) i(atra:winding2) v(measure) v(sense) v(expr) v(branch)
+.op
+.end
+",
+    );
+    let parsed = Parser::new().parse_deck_with_output(&deck).unwrap();
+    let netlist = &parsed.netlist;
+    let config = RunConfig::from_netlist(netlist).unwrap();
+    let mut c = config.circuit(netlist).unwrap();
+    c.set_observations(&["i(atra:winding1)".to_owned(), "i(atra:winding2)".to_owned()])
+        .unwrap();
+    let plot = config
+        .plan_for(&netlist.analyses[0])
+        .unwrap()
+        .run(&mut c, &config.context())
+        .unwrap();
+    let selected = Selection::resolve(
+        &plot,
+        AnalysisKind::OperatingPoint,
+        &parsed.output.saves[0].requests,
+    )
+    .unwrap()
+    .apply(&plot)
+    .unwrap();
+    for (name, value) in [
+        ("i(atra:winding1)", -0.006),
+        ("i(atra:winding2)", 0.000_75),
+        ("v(measure)", 6.),
+        ("v(sense)", 0.75),
+        ("v(expr)", -6.),
+        ("v(branch)", 0.75),
+    ] {
+        close(selected.value(name, 0).unwrap().re, value);
+    }
+}
+
+#[test]
+fn secondary_current_transfer_has_physical_series_impedance() {
+    use ngspice_rs::analysis::RunConfig;
+    let deck = parse_deck_text(
+        Path::new("secondary-tf.cir"),
+        "secondary impedance
+Vin p 0 3
+Atra %gd[(p 0) (s 0)] tr
+.model tr ideal_transformer(turns=[1 2])
+R1 s 0 1k
+.tf i(atra:winding1) vin
+.end
+",
+    );
+    let netlist = Parser::new().parse_deck(&deck).unwrap();
+    let config = RunConfig::from_netlist(&netlist).unwrap();
+    let mut c = config.circuit(&netlist).unwrap();
+    let plot = config
+        .plan_for(&netlist.analyses[0])
+        .unwrap()
+        .run(&mut c, &config.context())
+        .unwrap();
+    let row = plot.row(0).unwrap();
+    close(row[0].re, -0.002);
+    close(row[1].re, 250.);
+    close(row[2].re, 1000.);
+}
+
+#[test]
+fn hierarchical_winding_controls_and_invalid_aliases() {
+    let mut c = circuit(
+        "Vin p 0 3\nX1 p s tr\nR1 s 0 1k\nF1 m 0 X1::Atra:winding1 1\nRm m 0 1k\n.subckt tr a b\nAtra %gd[(a 0) (b 0)] m\n.model m ideal_transformer(turns=[1 2])\n.ends",
+    );
+    let system = c.linear_system().unwrap();
+    let solution = system.a.solve(&system.dc_rhs(None).unwrap()).unwrap();
+    close(
+        solution.as_slice()[c.unknowns().node_row(c.nodes().get("m").unwrap()).unwrap()],
+        6.,
+    );
+    for reference in [
+        "atra:winding0",
+        "atra:winding01",
+        "atra:winding2",
+        "vin:winding1",
+    ] {
+        let text = format!(
+            "invalid winding\nVin p 0 3\nAtra %gd[(p 0) (s 0)] tr\n.model tr ideal_transformer(turns=[1 2])\nR1 s 0 1k\nF1 m 0 {reference} 1\nRm m 0 1k\n.end\n"
+        );
+        let deck = parse_deck_text(Path::new("invalid-winding.cir"), &text);
+        let result = Parser::new()
+            .parse_deck(&deck)
+            .and_then(|netlist| Circuit::from_netlist(&netlist));
+        assert!(result.is_err(), "{reference}");
+    }
+}
+
+#[test]
+fn reactive_four_winding_ac_matches_independent_c_reference() {
+    use ngspice_rs::analysis::RunConfig;
+    let deck = parse_deck_text(
+        Path::new("four-winding-native.cir"),
+        "four winding reactive loads
+Vin source 0 dc 3 ac 1
+Rs source p 47
+Atra %gd[(p 0) (s 0) (t cm) (q 0)] tr
+.model tr ideal_transformer(turns=[1 2 -0.5 3])
+Rsec s 0 1k
+Csec s 0 10n
+Rter t cm 2k
+Cter t cm 22n
+Vcm cm 0 7
+Rqua q 0 4k
+Cqua q 0 3n
+.ac dec 1 1k 1Meg
+.end
+",
+    );
+    let netlist = Parser::new().parse_deck(&deck).unwrap();
+    let config = RunConfig::from_netlist(&netlist).unwrap();
+    let mut c = config.circuit(&netlist).unwrap();
+    let plot = config
+        .plan_for(&netlist.analyses[0])
+        .unwrap()
+        .run(&mut c, &config.context())
+        .unwrap();
+    let reference = include_str!("fixtures/ideal_transformer/reference.tsv");
+    let lines = reference.lines().skip(1);
+    assert_eq!(plot.point_count(), lines.clone().count());
+    for (index, line) in lines.enumerate() {
+        let expected = line
+            .split_whitespace()
+            .map(|word| word.parse::<Real>().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(expected.len(), 17);
+        let value = |name| plot.value(name, index).unwrap();
+        close(value("frequency").re, expected[0]);
+        let voltages = [
+            value("v(p)"),
+            value("v(s)"),
+            value("v(t)") - value("v(cm)"),
+            value("v(q)"),
+        ];
+        let currents = [
+            value("i(atra)"),
+            value("i(atra:winding1)"),
+            value("i(atra:winding2)"),
+            value("i(atra:winding3)"),
+        ];
+        for (actual, pair) in voltages
+            .iter()
+            .chain(&currents)
+            .zip(expected[1..].as_chunks::<2>().0)
+        {
+            close(actual.re, pair[0]);
+            close(actual.im, pair[1]);
+        }
+        let mut real_power = 0.;
+        let mut reactive_power = 0.;
+        for (voltage, current) in voltages.iter().zip(currents) {
+            real_power += voltage.re * current.re + voltage.im * current.im;
+            reactive_power += voltage.im * current.re - voltage.re * current.im;
+        }
+        close(real_power, 0.);
+        close(reactive_power, 0.);
+    }
+}

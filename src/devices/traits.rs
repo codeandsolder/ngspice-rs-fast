@@ -187,6 +187,25 @@ pub enum BranchQuantity {
     BiasCurrent,
 }
 
+/// Split a canonical secondary-winding current identity. The reference
+/// winding uses the ordinary instance name; zero and leading-zero aliases
+/// are not alternate identities.
+pub(crate) fn winding_reference(name: &str) -> Option<(&str, usize)> {
+    let (base, suffix) = name.rsplit_once(':')?;
+    if !suffix.get(..7)?.eq_ignore_ascii_case("winding") {
+        return None;
+    }
+    let index = suffix.get(7..)?;
+    if base.is_empty()
+        || index.starts_with('0')
+        || index.is_empty()
+        || !index.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((base, index.parse().ok()?))
+}
+
 impl BranchQuantity {
     /// Plot vector identity and unit for this coordinate.
     #[must_use = "the returned identity and unit define the requested branch observation"]

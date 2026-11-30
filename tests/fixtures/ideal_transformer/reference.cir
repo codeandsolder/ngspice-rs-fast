@@ -1,0 +1,26 @@
+Four-winding transformer with independently loaded ports
+Vin source 0 dc 3 ac 1
+Rs source p 47
+Vsen p pp 0
+Esec s 0 pp 0 2
+Eter t cm pp 0 -0.5
+Equa q 0 pp 0 3
+Fsec pp 0 Esec -2
+Fter pp 0 Eter 0.5
+Fqua pp 0 Equa -3
+Rsec s 0 1k
+Csec s 0 10n
+Rter t cm 2k
+Cter t cm 22n
+Vcm cm 0 7
+Rqua q 0 4k
+Cqua q 0 3n
+.control
+set numdgt=16
+set wr_singlescale
+set wr_vecnames
+ac dec 1 1k 1Meg
+wrdata four-winding-reactive.tsv v(p) v(s) v(t,cm) v(q) i(vsen) i(esec) i(eter) i(equa)
+quit
+.endc
+.end
