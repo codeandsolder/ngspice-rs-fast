@@ -2092,7 +2092,12 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
         filter(5e-7, &|gate| gate - 0.2),
         filter(4e-7, &power),
     ];
-    for (method, cap) in [("trap", "19n"), ("gear", "7n")] {
+    for (method, cap) in [
+        ("trap", "19n"),
+        ("trap", "7n"),
+        ("gear", "19n"),
+        ("gear", "7n"),
+    ] {
         let (netlist, config) = derivative_deck(&format!(
             "Vctl ctl 0 PWL(0 0 2u 1 4u 0 6u 1 8u 0)\n\
              Vd d 0 0.2\nVg g 0 DC -1\nJ1 d g 0 jm\n\
@@ -2109,12 +2114,19 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
                 },
             )
             .unwrap();
-        let plot =
-            AnalysisInput::with_arguments(AnalysisKind::Transient, ["25n", "6.25u", "0", cap])
-                .resolve()
-                .unwrap()
-                .run(&mut circuit, &config.context())
+        let plan = config
+            .plan(AnalysisInput::with_arguments(
+                AnalysisKind::Transient,
+                ["25n", "6.25u", "0", cap],
+            ))
+            .unwrap();
+        let (plot, stats) =
+            ngspice_rs::analysis::companion_transient(&mut circuit, &plan, &config.context())
                 .unwrap();
+        eprintln!(
+            "{method} {cap}: accepted={}, rejected={}",
+            stats.accepted, stats.rejected
+        );
         for index in 0..plot.point_count() {
             let time = plot.value("time", index).unwrap().re;
             let elapsed = if (1e-6..3e-6).contains(&time) {
@@ -2149,6 +2161,11 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
         {
             let state = values[states.start + slot];
             let rate = values[states.start + slot + 1];
+            eprintln!(
+                "{method} {cap}: slot {slot}: actual {state:e}, expected {expected:e}, error {:e}, relaxation residual {:e}",
+                state - expected,
+                tau.mul_add(rate, state) - input
+            );
             close(state, expected, tolerance);
             close(tau.mul_add(rate, state), input, 2e-8 * input.abs() + 1e-12);
         }
