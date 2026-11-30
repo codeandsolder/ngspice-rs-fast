@@ -1944,3 +1944,72 @@ fn triggered_nonlinear_storage_matches_independent_reference() {
         }
     }
 }
+
+#[test]
+fn typed_current_source_clocks_share_voltage_source_event_semantics() {
+    use model_normalize_ngspice::waveform::{
+        LtspicePoint, LtspicePwl, LtspicePwlSection, LtspiceWaveform, TriggerControl, WaveformSpec,
+    };
+
+    let (netlist, config) = derivative_deck(
+        "Vctl ctl 0 PWL(0 0 2m 1 4m 0 6m 1 8m 0)\nI1 0 load DC 0 AC 2\nR1 load 0 1k",
+    );
+    // Qualify the producer-neutral runtime contract directly. LTspice's
+    // current-source syntax itself deliberately does not emit this law.
+    let mut declaration = derivative_declaration(WaveformSpec::LtspiceTriggered {
+        waveform: LtspiceWaveform::Pwl(LtspicePwl {
+            sections: vec![LtspicePwlSection::Points(
+                [("0", "0"), ("1m", "2m")]
+                    .map(|(time, value)| LtspicePoint {
+                        time: time.into(),
+                        relative: false,
+                        value: value.into(),
+                    })
+                    .to_vec(),
+            )],
+            time_scale: "1".into(),
+            value_scale: "1".into(),
+        }),
+        control: TriggerControl {
+            expression: "V(ctl)*V(ctl)+.25".into(),
+        },
+    });
+    declaration.source = "i1".into();
+    for step in ["1.7m", "83u"] {
+        let mut circuit = config
+            .prepared_circuit(
+                &netlist,
+                ngspice_rs::devices::subckt::PreparedDeclarations {
+                    waveforms: std::slice::from_ref(&declaration),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        circuit.set_observations(&["i(i1)".into()]).unwrap();
+        let plot = AnalysisInput::with_arguments(AnalysisKind::Transient, [step, "8m", "0", step])
+            .resolve()
+            .unwrap()
+            .run(&mut circuit, &config.context())
+            .unwrap();
+        for index in 0..plot.point_count() {
+            let time = plot.value("time", index).unwrap().re;
+            if [3e-3, 7e-3].iter().any(|at| (time - at).abs() < 1e-15) {
+                continue;
+            }
+            let elapsed = if (1e-3..3e-3).contains(&time) {
+                time - 1e-3
+            } else if (5e-3..7e-3).contains(&time) {
+                time - 5e-3
+            } else {
+                0.
+            };
+            let current = 2. * elapsed.min(1e-3);
+            close(
+                plot.value("v(load)", index).unwrap().re,
+                current * 1e3,
+                1e-8,
+            );
+            close(plot.value("i(i1)", index).unwrap().re, current, 1e-11);
+        }
+    }
+}
