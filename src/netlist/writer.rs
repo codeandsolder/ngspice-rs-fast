@@ -2105,7 +2105,8 @@ fn transistor_parameters(device: &DeviceInstance, parts: &mut Card<'_>) -> Spice
     let designator = device.designator;
     let scalars: &[&str] = match designator {
         'd' => &[
-            "pj", "area", "w", "l", "m", "ic", "temp", "dtemp", "lm", "lp", "wm", "wp",
+            "pj", "perim", "area", "w", "l", "m", "n", "d", "ic", "temp", "dtemp", "lm", "lp",
+            "wm", "wp",
         ],
         'q' => &[
             "area", "areab", "areac", "m", "icvbe", "icvce", "temp", "dtemp",
