@@ -382,6 +382,13 @@ impl WindowClocked {
 impl CodeModel for WindowClocked {
     type State = WindowClockedState;
 
+    fn guarded_logic(&self) -> Option<super::GuardedLogic> {
+        Some(super::GuardedLogic {
+            kernel: self.kernel.clone(),
+            paths: [self.delays, self.delays, self.preset, self.clear],
+        })
+    }
+
     fn schema(&self) -> ModelSchema {
         ModelSchema::digital(self.kernel.inputs, 1)
     }

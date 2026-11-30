@@ -11,6 +11,7 @@ use conductance::{DriveTable, ResistanceSlew};
 mod continuous_switch;
 mod continuous_switch_device;
 mod frequency;
+mod guarded_logic;
 mod pulse;
 mod range_receiver;
 pub mod rational;
@@ -424,6 +425,39 @@ pub enum AutonomousAdvance {
     },
 }
 
+/// Native logical transition and propagation laws for symbolic event
+/// execution. The binding is shared with the scalar logic kernel.
+#[derive(Clone, Debug)]
+pub struct GuardedLogic {
+    kernel: source_logic::LogicKernel,
+    paths: [WindowDelays; 4],
+}
+
+/// Timing violation in a particular feasible realization domain.
+/// The event engine retains the corresponding guard separately.
+#[derive(Clone, Debug)]
+pub struct GuardedTimingViolation {
+    /// Timing constraint name.
+    pub kind: &'static str,
+    /// Zero-based input port.
+    pub input: usize,
+    /// Required minimum separation in seconds.
+    pub minimum: Real,
+    /// Event at which the violation is observed.
+    pub time: crate::analysis::digital::timing::TimingWindow,
+    /// Earlier event participating in the check.
+    pub previous: crate::analysis::digital::timing::TimingWindow,
+    /// Whether this violation rejects the simulation transaction.
+    pub fatal: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GuardedLogicState {
+    memory: source_logic::LogicMemory,
+    timing: guarded_logic::SymbolicTiming,
+    inputs: Vec<Drive>,
+}
+
 /// Immutable native digital model with typed, cloneable state. State must
 /// not share mutable data between clones; the scheduler owns trial copies.
 pub trait CodeModel: std::fmt::Debug + Send + Sync + 'static {
@@ -466,6 +500,13 @@ pub trait CodeModel: std::fmt::Debug + Send + Sync + 'static {
     /// engine records these in the same disposable transaction as outputs.
     fn take_diagnostics(&self, _state: &mut Self::State) -> Vec<ModelDiagnostic> {
         Vec::new()
+    }
+
+    /// Native symbolic logical binding, if this model has one. Models
+    /// that depend on scalar physical timestamps must provide their own
+    /// symbolic law rather than receive a guessed arrival time.
+    fn guarded_logic(&self) -> Option<GuardedLogic> {
+        None
     }
 
     /// Request causal arrival tracking, including exact input events.
@@ -645,6 +686,16 @@ impl CodeModel for Gate {
         ModelSchema::digital(self.inputs, 1)
     }
     fn initial_state(&self) -> Self::State {}
+    fn guarded_logic(&self) -> Option<GuardedLogic> {
+        Some(GuardedLogic::from_gate(
+            source_logic::Operation::Gate(self.kind),
+            self.inputs,
+            WindowDelays::exact(self.delays),
+            self.mode,
+            source_logic::DriveStrengths::uniform(Strength::STRONG),
+            vec![false; self.inputs],
+        ))
+    }
     fn evaluate(
         &self,
         _context: EventContext,

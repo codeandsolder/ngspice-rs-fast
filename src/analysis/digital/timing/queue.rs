@@ -525,6 +525,23 @@ impl<T: Clone, S: Clone> GuardedFrontier<T, S> {
         self.branches.try_map(|branch| transform(&branch.state))
     }
 
+    /// Update branch-local observation bookkeeping without changing
+    /// the feasible partition or pending events.
+    ///
+    /// # Errors
+    /// State transformation failure; the frontier is unchanged.
+    pub fn edit_states(
+        &mut self,
+        mut edit: impl FnMut(&mut S) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        self.branches = self.branches.try_map(|branch| {
+            let mut next = branch.clone();
+            edit(&mut next.state)?;
+            Ok(next)
+        })?;
+        Ok(())
+    }
+
     /// Cancel an identified external request only if it remains pending
     /// in every feasible branch. A partially delivered request cannot be
     /// retroactively cancelled in just the branches where it is still due.

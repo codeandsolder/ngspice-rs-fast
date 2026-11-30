@@ -40,6 +40,18 @@ impl DeliveryHistory {
         Self(vec![None; ports])
     }
 
+    pub(crate) fn accept(&mut self, port: usize, sequence: u64) -> SpiceResult<bool> {
+        let prior = self
+            .0
+            .get_mut(port)
+            .ok_or_else(|| SpiceError::circuit("invalid symbolic delivery port"))?;
+        if prior.is_some_and(|earlier| earlier >= sequence) {
+            return Ok(false);
+        }
+        *prior = Some(sequence);
+        Ok(true)
+    }
+
     /// The symbolic queue supplies each group in increasing posting order.
     /// Traversing it backward applies each surviving port update once;
     /// previously delivered newer requests suppress overtaken arrivals.
@@ -59,14 +71,9 @@ impl DeliveryHistory {
             let Some((index, target)) = port(&event.payload) else {
                 continue;
             };
-            let prior = self
-                .0
-                .get_mut(index)
-                .ok_or_else(|| SpiceError::circuit("invalid symbolic delivery port"))?;
-            if prior.is_some_and(|sequence| sequence >= event.sequence) {
+            if !self.accept(index, event.sequence)? {
                 continue;
             }
-            *prior = Some(event.sequence);
             changed |= std::mem::replace(&mut drives[index], target) != target;
         }
         Ok(changed)
@@ -460,7 +467,7 @@ pub(crate) fn proven_order(
     Ok(Some(OrderCase { groups }))
 }
 
-fn charge(budget: &mut usize, work: usize) -> SpiceResult<()> {
+pub(super) fn charge(budget: &mut usize, work: usize) -> SpiceResult<()> {
     *budget = budget
         .checked_sub(work)
         .ok_or_else(|| SpiceError::circuit("timing uncertainty comparison work limit exceeded"))?;

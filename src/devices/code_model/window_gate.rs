@@ -453,6 +453,22 @@ impl WindowGate {
 impl CodeModel for WindowGate {
     type State = WindowGateState;
 
+    fn guarded_logic(&self) -> Option<super::GuardedLogic> {
+        use super::source_logic::Operation;
+        let operation = match self.function {
+            GateFunction::Boolean(kind) => Operation::Gate(kind),
+            GateFunction::TriState { active } => Operation::TriState(active),
+        };
+        Some(super::GuardedLogic::from_gate(
+            operation,
+            self.inputs,
+            self.delays,
+            DelayMode::Transport,
+            self.strength,
+            self.invert.clone(),
+        ))
+    }
+
     fn schema(&self) -> ModelSchema {
         ModelSchema::digital(self.inputs, 1)
     }

@@ -3,13 +3,13 @@
 //! only after choosing or publishing a trace, so comparing alternatives
 //! cannot accidentally assign independent uncertainty to the same event.
 
-use super::Drive;
 use super::causal_history::{COMPARISON_BUDGET, InputEdge};
-use super::sequential_timing::{TimingCheck, TimingContract, TimingState, ViolationPolicy};
+use super::guarded_logic::SymbolicTiming;
+use super::sequential_timing::{TimingContract, TimingState};
 use super::source_logic::{Causes, LogicKernel, LogicMemory};
+use super::{Drive, GuardedTimingViolation};
 use crate::analysis::digital::timing::{
-    DeliveryHistory, EventDelta, Guarded, GuardedReduction, Scheduled, SymbolicQueue, TimingGuard,
-    TimingRelation, TimingWindow,
+    DeliveryHistory, EventDelta, Guarded, GuardedReduction, Scheduled, SymbolicQueue, TimingWindow,
 };
 use crate::primitives::{SpiceError, SpiceResult};
 
@@ -42,7 +42,7 @@ pub(super) struct LogicTrace {
     pub(super) memory: LogicMemory,
     pub(super) inputs: Vec<Drive>,
     pub(super) transitions: Vec<LogicalTransition>,
-    violations: Vec<SymbolicViolation>,
+    violations: Vec<GuardedTimingViolation>,
     timing: Option<TimingState<TimingWindow>>,
 }
 
@@ -74,26 +74,19 @@ impl LogicTrace {
     }
 }
 
-#[derive(Clone, Debug)]
-struct SymbolicViolation {
-    time: TimingWindow,
-    check: TimingCheck<TimingWindow>,
-}
-
 fn same_time(a: &TimingWindow, b: &TimingWindow) -> SpiceResult<bool> {
     let relative = a.relative_to(b, COMPARISON_BUDGET)?;
     Ok(relative.is_exact() && relative.minimum() == 0.)
 }
 
-impl SymbolicViolation {
+impl GuardedTimingViolation {
     fn equivalent(&self, other: &Self) -> SpiceResult<bool> {
-        Ok(self.check.kind == other.check.kind
-            && self.check.input == other.check.input
-            && self.check.minimum.partial_cmp(&other.check.minimum)
-                == Some(core::cmp::Ordering::Equal)
-            && self.check.poisons == other.check.poisons
+        Ok(self.kind == other.kind
+            && self.input == other.input
+            && self.minimum.partial_cmp(&other.minimum) == Some(core::cmp::Ordering::Equal)
+            && self.fatal == other.fatal
             && same_time(&self.time, &other.time)?
-            && same_time(&self.check.previous, &other.check.previous)?)
+            && same_time(&self.previous, &other.previous)?)
     }
 }
 
@@ -105,35 +98,30 @@ impl SymbolicViolation {
 struct LogicExecution {
     trace: LogicTrace,
     delivered: DeliveryHistory,
-    checks: Vec<TimingCheck<TimingWindow>>,
+    timing: SymbolicTiming,
     changed: bool,
-    poisoned: bool,
 }
 
 impl LogicExecution {
     fn new(kernel: &LogicKernel, initial: &LogicMemory, inputs: &[Drive]) -> SpiceResult<Self> {
-        let timing = kernel
-            .timing
-            .as_ref()
-            .filter(|timing| !timing.is_unconstrained())
-            .map(|timing| {
-                let mut state = timing.initial_state();
-                timing.checks(true, &TimingWindow::exact(0.)?, inputs, &mut state)?;
-                Ok::<_, SpiceError>(state)
-            })
-            .transpose()?;
+        let mut timing = SymbolicTiming::new(kernel.timing.as_ref());
+        timing.prepare(
+            kernel.timing.as_ref(),
+            true,
+            &TimingWindow::exact(0.)?,
+            inputs,
+        )?;
         Ok(Self {
             trace: LogicTrace {
                 memory: initial.clone(),
                 inputs: inputs.to_vec(),
                 transitions: Vec::new(),
                 violations: Vec::new(),
-                timing,
+                timing: None,
             },
             delivered: DeliveryHistory::new(inputs.len()),
-            checks: Vec::new(),
+            timing,
             changed: false,
-            poisoned: false,
         })
     }
 
@@ -143,17 +131,16 @@ impl LogicExecution {
         time: &TimingWindow,
         events: &[Scheduled<PortEvent>],
     ) -> SpiceResult<()> {
-        self.poisoned = false;
-        self.checks.clear();
         self.changed = self
             .delivered
             .deliver(&mut self.trace.inputs, events, |event| {
                 Some((event.port, event.edge.to))
             })?;
-        if self.changed
-            && let (Some(timing), Some(state)) = (&kernel.timing, &mut self.trace.timing)
-        {
-            self.checks = timing.checks(false, time, &self.trace.inputs, state)?;
+        if self.changed {
+            self.timing
+                .prepare(kernel.timing.as_ref(), false, time, &self.trace.inputs)?;
+        } else {
+            self.timing.prepare(None, false, time, &[])?;
         }
         Ok(())
     }
@@ -165,7 +152,7 @@ impl LogicExecution {
                 &self.trace.inputs,
                 &mut self.trace.memory,
                 false,
-                self.poisoned,
+                self.timing.poisoned,
             )?;
             self.trace.memory.requested = after;
             if before != after {
@@ -188,35 +175,19 @@ impl LogicExecution {
     ) -> SpiceResult<()> {
         let count = reduction
             .states()
-            .map(|state| state.checks.len())
+            .map(|state| state.timing.count())
             .max()
             .unwrap_or(0);
         for index in 0..count {
             reduction.split(
                 budget,
-                |state| {
-                    state
-                        .checks
-                        .get(index)
-                        .map(|check| {
-                            TimingGuard::separation(
-                                time.clone(),
-                                check.previous.clone(),
-                                TimingRelation::Before,
-                                check.minimum,
-                            )
-                        })
-                        .transpose()
-                },
+                |state| state.timing.predicate(time, index),
                 |_, violation, _, state, _| {
                     if violation {
-                        let check = &state.checks[index];
-                        state.poisoned |=
-                            check.poisons && matches!(timing.policy, ViolationPolicy::Unknown);
-                        state.trace.violations.push(SymbolicViolation {
-                            time: time.clone(),
-                            check: check.clone(),
-                        });
+                        state
+                            .trace
+                            .violations
+                            .push(state.timing.violation(timing, time, index)?);
                     }
                     Ok(())
                 },
@@ -288,7 +259,11 @@ pub(super) fn conditional_trace(
                 LogicExecution::group(kernel, time, events, reduction, budget)
             },
         )?
-        .try_map(|state| Ok(state.trace.clone()))
+        .try_map(|state| {
+            let mut trace = state.trace.clone();
+            trace.timing.clone_from(&state.timing.history);
+            Ok(trace)
+        })
 }
 
 /// Largest settled announcement prefix that is guaranteed to precede
@@ -523,7 +498,7 @@ mod tests {
             assert_eq!(state.memory.requested, expected);
             assert_eq!(state.violations.len(), violations);
             if let Some(violation) = state.violations.first() {
-                assert_eq!(violation.check.kind, "setup");
+                assert_eq!(violation.kind, "setup");
             }
         }
         assert!(common_trace(&trace)?.is_none());

@@ -307,6 +307,13 @@ impl WindowLatch {
 impl CodeModel for WindowLatch {
     type State = WindowLatchState;
 
+    fn guarded_logic(&self) -> Option<super::GuardedLogic> {
+        Some(super::GuardedLogic {
+            kernel: self.kernel.clone(),
+            paths: self.paths,
+        })
+    }
+
     fn schema(&self) -> ModelSchema {
         ModelSchema::digital(self.kernel.inputs, 1)
     }

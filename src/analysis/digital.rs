@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 mod diagnostics;
+pub mod guarded;
 pub mod timing;
 use diagnostics::DiagnosticLog;
 pub use diagnostics::{DiagnosticDetail, EventDiagnostic};
@@ -102,6 +103,7 @@ impl Clone for Box<dyn ModelState> {
 }
 
 trait ErasedModel: std::fmt::Debug {
+    fn guarded_logic(&self) -> Option<crate::devices::code_model::GuardedLogic>;
     fn initial_state(&self) -> Box<dyn ModelState>;
     fn next_wakeup(&self, state: &dyn ModelState) -> SpiceResult<Option<Real>>;
     fn advance_autonomous(
@@ -125,6 +127,10 @@ trait ErasedModel: std::fmt::Debug {
 }
 
 impl<M: CodeModel> ErasedModel for M {
+    fn guarded_logic(&self) -> Option<crate::devices::code_model::GuardedLogic> {
+        CodeModel::guarded_logic(self)
+    }
+
     fn initial_state(&self) -> Box<dyn ModelState> {
         Box::new(CodeModel::initial_state(self))
     }

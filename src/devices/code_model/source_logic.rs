@@ -625,7 +625,7 @@ pub(super) struct LogicKernel {
 }
 
 impl LogicKernel {
-    fn inverted_inputs(&self, inputs: &[Drive]) -> Option<Vec<Drive>> {
+    pub(super) fn inverted_inputs(&self, inputs: &[Drive]) -> Option<Vec<Drive>> {
         self.invert.iter().any(|&value| value).then(|| {
             inputs
                 .iter()
@@ -711,6 +711,16 @@ pub(super) struct LogicState {
 
 impl CodeModel for LogicKernel {
     type State = LogicState;
+
+    fn guarded_logic(&self) -> Option<super::GuardedLogic> {
+        self.pulse.is_none().then(|| {
+            super::GuardedLogic::from_kernel(
+                self.clone(),
+                super::WindowDelays::exact(self.delays),
+                &super::window_gate::WindowPaths::default(),
+            )
+        })
+    }
 
     fn schema(&self) -> ModelSchema {
         ModelSchema::digital(self.inputs, 1)
