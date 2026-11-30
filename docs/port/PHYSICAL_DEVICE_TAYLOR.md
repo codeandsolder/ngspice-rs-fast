@@ -207,7 +207,11 @@ avoid redundant tangent terms, and the shared effective-drain root
 evaluates only the outputs its consumer requires. The scalar host resolves
 local MNA rows once per load and submits ordered, bounded sparse batches;
 trace divergence resumes coordinate-checked stamping, with every original
-contribution and column peak retained. Trial state initialization and
+contribution and column peak retained. Bias selection binds the immutable
+mode and source potential once and only reads the limiting history when
+required. Inactive charge companions carry their exact zero contributions
+and NQS equilibrium partition directly, after the DC-sweep charge-state
+updates where required. Trial state initialization and
 writeback use bounded bulk access with the same per-slot history precedence
 and first-error semantics. Cancellation-sensitive residuals use exact
 integer alignment when the actual significands fit, and the full exact
