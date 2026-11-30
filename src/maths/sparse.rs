@@ -30,12 +30,47 @@ use crate::primitives::{Complex, Real, SpiceError, SpiceResult};
 use crate::maths::dense::Vector;
 use crate::maths::linear::SparseLu;
 
-pub(crate) mod bias_residual;
+mod bias_residual;
 mod symbolic;
-pub(crate) use bias_residual::{
-    DefaultRow as BiasDefaultRow, EquationUnits as BiasEquationUnits,
-    Tolerance as BiasResidualTolerance,
-};
+
+/// Absolute tolerance weights in the actual equation's units, independent
+/// of the coordinate stored in the same MNA row. A transformed physical
+/// equation carries the same transformation on its absolute tolerance.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BiasEquationUnits {
+    current: Real,
+    voltage: Real,
+}
+
+impl BiasEquationUnits {
+    pub(crate) const CURRENT: Self = Self::weighted(1., 0.);
+    pub(crate) const VOLTAGE: Self = Self::weighted(0., 1.);
+    pub(crate) const FAMILY: Self = Self::weighted(0., 0.);
+
+    pub(crate) const fn weighted(current: Real, voltage: Real) -> Self {
+        Self { current, voltage }
+    }
+
+    fn absolute(self, current: Real, voltage: Real) -> Real {
+        self.current.mul_add(current, self.voltage * voltage)
+    }
+}
+
+/// Default physical meaning of a row without an explicit owned equation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BiasDefaultRow {
+    Kcl,
+    Voltage,
+    Family,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BiasResidualTolerance<F> {
+    pub default_row: F,
+    pub relative: Real,
+    pub current: Real,
+    pub voltage: Real,
+}
 
 /// One `(row, column, value)` entry.
 #[derive(Debug, Clone, Copy, PartialEq)]

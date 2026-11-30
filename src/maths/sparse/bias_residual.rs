@@ -4,7 +4,7 @@
 //! nonlinear device J*x and its affine source can be much larger than the
 //! terminal current. Capture contributions at the tentative accepted load,
 //! retaining device boundaries until the row is measured.
-use super::Triplet;
+use super::{BiasDefaultRow, BiasEquationUnits, BiasResidualTolerance, Triplet};
 use crate::maths::Vector;
 use crate::primitives::{ExactSum, Real, SpiceError, SpiceResult};
 
@@ -23,36 +23,13 @@ struct Direct {
     electrical: bool,
 }
 
-/// Absolute tolerance weights in the actual equation's units, independent
-/// of the coordinate stored in the same MNA row. A transformed physical
-/// equation carries the same transformation on its absolute tolerance.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct EquationUnits {
-    current: Real,
-    voltage: Real,
-}
-
-impl EquationUnits {
-    pub(crate) const CURRENT: Self = Self::weighted(1., 0.);
-    pub(crate) const VOLTAGE: Self = Self::weighted(0., 1.);
-    pub(crate) const FAMILY: Self = Self::weighted(0., 0.);
-
-    pub(crate) const fn weighted(current: Real, voltage: Real) -> Self {
-        Self { current, voltage }
-    }
-
-    fn absolute(self, current: Real, voltage: Real) -> Real {
-        self.current.mul_add(current, self.voltage * voltage)
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 struct Row {
     affine_scale: Real,
     has_matrix: bool,
     nonelectrical: bool,
     forced_weight: Option<Real>,
-    equation: Option<EquationUnits>,
+    equation: Option<BiasEquationUnits>,
     equation_scale: Option<Real>,
 }
 
@@ -67,28 +44,12 @@ pub(super) struct BiasResidual {
     rhs_end: usize,
 }
 
-/// Default physical meaning of a row without an explicit owned equation.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DefaultRow {
-    Kcl,
-    Voltage,
-    Family,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Tolerance<F> {
-    pub default_row: F,
-    pub relative: Real,
-    pub current: Real,
-    pub voltage: Real,
-}
-
 impl Row {
     fn limit(
         self,
         row: usize,
         physical_scale: Real,
-        tolerance: &Tolerance<impl Fn(usize) -> DefaultRow>,
+        tolerance: &BiasResidualTolerance<impl Fn(usize) -> BiasDefaultRow>,
     ) -> Real {
         let default = (tolerance.default_row)(row);
         let (absolute, scale) = match (self.forced_weight, self.equation) {
@@ -98,11 +59,11 @@ impl Row {
                 self.equation_scale
                     .unwrap_or_else(|| self.affine_scale.max(physical_scale)),
             ),
-            (None, None) if self.nonelectrical || default == DefaultRow::Family => {
+            (None, None) if self.nonelectrical || default == BiasDefaultRow::Family => {
                 // A family-defined residual has no engine-defined electrical absolute tolerance.
                 (0., self.affine_scale.max(physical_scale))
             }
-            (None, None) if default == DefaultRow::Voltage => {
+            (None, None) if default == BiasDefaultRow::Voltage => {
                 (tolerance.voltage, self.affine_scale)
             }
             (None, None) => (tolerance.current, physical_scale),
@@ -154,7 +115,7 @@ impl BiasResidual {
     pub(super) fn equation(
         &mut self,
         row: usize,
-        units: EquationUnits,
+        units: BiasEquationUnits,
         scale: Option<Real>,
     ) -> SpiceResult<()> {
         if [units.current, units.voltage]
@@ -295,7 +256,7 @@ impl BiasResidual {
         &mut self,
         x: &Vector,
         lost_update: Option<&[Real]>,
-        tolerance: &Tolerance<impl Fn(usize) -> DefaultRow>,
+        tolerance: &BiasResidualTolerance<impl Fn(usize) -> BiasDefaultRow>,
     ) -> SpiceResult<bool> {
         self.terms
             .sort_unstable_by_key(|term| (term.row, term.group));
@@ -399,8 +360,8 @@ mod tests {
         check.capture(&matrix, &rhs, &x)?;
         // 11 mA - 10 mA is a real 1 mA error, even with 1e16
         // affine cancellation in the first device.
-        let tol = Tolerance {
-            default_row: |_| DefaultRow::Kcl,
+        let tol = BiasResidualTolerance {
+            default_row: |_| BiasDefaultRow::Kcl,
             relative: 1e-3,
             current: 1e-12,
             voltage: 1e-6,
@@ -422,8 +383,8 @@ mod tests {
         check.capture(&original, &[], &x)?;
         check.physical(0, -1e20, true)?;
         check.capture(&original, &[], &x)?;
-        let tol = Tolerance {
-            default_row: |_| DefaultRow::Kcl,
+        let tol = BiasResidualTolerance {
+            default_row: |_| BiasDefaultRow::Kcl,
             relative: 1e-3,
             current: 1e-12,
             voltage: 1e-6,
@@ -454,8 +415,8 @@ mod tests {
         check.physical(0, 0.02, true)?;
         check.capture(&matrix, &rhs, &x)?;
         check.finish(&matrix, &rhs, &x, true)?;
-        let tol = Tolerance {
-            default_row: |_| DefaultRow::Kcl,
+        let tol = BiasResidualTolerance {
+            default_row: |_| BiasDefaultRow::Kcl,
             relative: 1e-3,
             current: 1e-12,
             voltage: 1e-6,
@@ -475,16 +436,16 @@ mod tests {
             value: 1.,
         }];
         let rhs = [(0, 9.95e-5)];
-        check.equation(0, EquationUnits::CURRENT, None)?;
+        check.equation(0, BiasEquationUnits::CURRENT, None)?;
         check.capture(&matrix, &rhs, &x)?;
-        let tol = Tolerance {
-            default_row: |_| DefaultRow::Voltage,
+        let tol = BiasResidualTolerance {
+            default_row: |_| BiasDefaultRow::Voltage,
             relative: 1e-3,
             current: 1e-12,
             voltage: 1e-6,
         };
         assert!(!check.converged(&x, None, &tol)?);
-        check.equation(0, EquationUnits::VOLTAGE, None)?;
+        check.equation(0, BiasEquationUnits::VOLTAGE, None)?;
         assert!(check.converged(&x, None, &tol)?);
         Ok(())
     }
@@ -499,17 +460,17 @@ mod tests {
             value: 1e12,
         }];
         let rhs = [(0, 1e13)];
-        check.equation(0, EquationUnits::VOLTAGE, Some(1.))?;
+        check.equation(0, BiasEquationUnits::VOLTAGE, Some(1.))?;
         check.physical(0, 0.01, true)?;
         check.capture(&matrix, &rhs, &x)?;
-        let tol = Tolerance {
-            default_row: |_| DefaultRow::Voltage,
+        let tol = BiasResidualTolerance {
+            default_row: |_| BiasDefaultRow::Voltage,
             relative: 1e-3,
             current: 1e-12,
             voltage: 1e-6,
         };
         assert!(!check.converged(&x, None, &tol)?);
-        check.equation(0, EquationUnits::weighted(0., 1e6), Some(1.))?;
+        check.equation(0, BiasEquationUnits::weighted(0., 1e6), Some(1.))?;
         assert!(check.converged(&x, None, &tol)?);
         Ok(())
     }
