@@ -4599,20 +4599,25 @@ impl Circuit {
             return self.single_candidate_replacement(context, overrides);
         }
 
-        let targets = assemble_numeric_targets(context, overrides, count)?;
+        let mut targets = assemble_numeric_targets(context, overrides, count)?;
         let topology = self.topology_id()?;
-        let mut replacements: Vec<(usize, Box<dyn Device>)> = Vec::new();
-        let mut device_slots = BTreeMap::<usize, usize>::new();
-        let mut resistor_sites = BTreeSet::new();
-        let mut instance_sites = BTreeSet::new();
-
-        for target in targets {
-            let ordinal = target.device();
+        // Independent devices may be grouped, but a device's setter order is
+        // part of its recipe. Stable grouping avoids per-site tree nodes and
+        // produces the sorted overlay directly.
+        if !targets.is_sorted_by_key(|target| target.device()) {
+            targets.sort_by_key(|target| target.device());
+        }
+        let groups = targets.chunk_by(|a, b| a.device() == b.device());
+        let mut replacements = Vec::new();
+        reserve(&mut replacements, groups.clone().count(), None)?;
+        let mut sites = Vec::new();
+        for group in groups {
+            let ordinal = group[0].device();
             let original = self
                 .devices
                 .get(ordinal)
                 .ok_or_else(|| SpiceError::circuit("stale candidate device override"))?;
-            match target {
+            let device = match group[0] {
                 CandidateNumericOverride::Resistor(value) => {
                     if value.topology() != topology {
                         return Err(SpiceError::circuit("foreign or stale resistor override"));
@@ -4623,65 +4628,68 @@ impl Circuit {
                             original.name()
                         )));
                     }
-                    if !resistor_sites.insert(ordinal) {
+                    if group[1..]
+                        .iter()
+                        .any(|target| matches!(target, CandidateNumericOverride::Instance(_)))
+                    {
+                        return Err(SpiceError::circuit(format!(
+                            "{} has both a resistor and an instance parameter override",
+                            original.name()
+                        )));
+                    }
+                    if group.len() != 1 {
                         return Err(SpiceError::circuit("duplicate resistor override"));
                     }
-                    if device_slots.contains_key(&ordinal) {
-                        return Err(SpiceError::circuit(format!(
-                            "{} has both a resistor and an instance parameter override",
-                            original.name()
-                        )));
-                    }
                     #[cfg(test)]
                     preparation_metrics::record(|counts| counts.setters += 1);
-                    device_slots.insert(ordinal, replacements.len());
-                    replacements.push((
-                        ordinal,
-                        original.with_instance_parameter(
-                            "resistance",
-                            value.supplied(),
-                            context,
-                        )?,
-                    ));
+                    original.with_instance_parameter("resistance", value.supplied(), context)?
                 }
-                CandidateNumericOverride::Instance(value) => {
-                    if value.topology() != topology {
-                        return Err(SpiceError::circuit("foreign or stale instance override"));
+                CandidateNumericOverride::Instance(_) => {
+                    // Validate unique sites with one reusable contiguous buffer
+                    // only for multi-setter devices. Sorting keys must not
+                    // reorder the actual setters.
+                    if group.len() > 1 {
+                        sites.clear();
+                        reserve(&mut sites, group.len(), None)?;
+                        for target in group {
+                            let CandidateNumericOverride::Instance(value) = target else {
+                                return Err(SpiceError::circuit(format!(
+                                    "{} has both a resistor and an instance parameter override",
+                                    original.name()
+                                )));
+                            };
+                            sites.push(value.parameter());
+                        }
+                        sites.sort_unstable();
+                        if sites.windows(2).any(|pair| pair[0] == pair[1]) {
+                            return Err(SpiceError::circuit(
+                                "duplicate instance parameter override",
+                            ));
+                        }
                     }
-                    if resistor_sites.contains(&ordinal) {
-                        return Err(SpiceError::circuit(format!(
-                            "{} has both a resistor and an instance parameter override",
-                            original.name()
-                        )));
-                    }
-                    if !instance_sites.insert((ordinal, value.parameter())) {
-                        return Err(SpiceError::circuit("duplicate instance parameter override"));
-                    }
-                    #[cfg(test)]
-                    preparation_metrics::record(|counts| counts.setters += 1);
-                    if let Some(index) = device_slots.get(&ordinal).copied() {
-                        let previous = replacements[index].1.as_ref();
-                        replacements[index].1 = previous.stage_bound_parameter(
+                    let mut staged: Option<Box<dyn Device>> = None;
+                    for target in group {
+                        let CandidateNumericOverride::Instance(value) = target else {
+                            return Err(SpiceError::circuit("mixed candidate override group"));
+                        };
+                        if value.topology() != topology {
+                            return Err(SpiceError::circuit("foreign or stale instance override"));
+                        }
+                        #[cfg(test)]
+                        preparation_metrics::record(|counts| counts.setters += 1);
+                        let previous = staged.as_deref().unwrap_or(original.as_ref());
+                        staged = Some(previous.stage_bound_parameter(
                             value.parameter(),
                             value.value(),
                             context,
-                        )?;
-                    } else {
-                        device_slots.insert(ordinal, replacements.len());
-                        replacements.push((
-                            ordinal,
-                            original.stage_bound_parameter(
-                                value.parameter(),
-                                value.value(),
-                                context,
-                            )?,
-                        ));
+                        )?);
                     }
+                    staged.ok_or_else(|| SpiceError::circuit("empty candidate override group"))?
                 }
-            }
+            };
+            replacements.push((ordinal, device));
         }
         self.validate_replacements(&replacements)?;
-        replacements.sort_unstable_by_key(|(index, _)| *index);
         Ok(replacements)
     }
 
