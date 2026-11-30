@@ -183,6 +183,7 @@ impl PreparedCache {
         let mut cached = CachedDraw::new(site, invocation, law)?;
         let value = cached.sample(site, invocation, law)?;
         calls.push(cached);
+        drop(roots);
         Ok(value)
     }
 }
@@ -275,16 +276,19 @@ impl<'a> Sampler<'a> {
             occurrence: site.occurrence,
             lot: site.lot,
         };
-        let value = if let Some(cache) = self.cache {
-            let index = self.prepared_next.get();
-            self.prepared_next.set(index + 1);
-            cache.sample(site, index, binding, invocation, law)
-        } else {
-            invocation
-                .bind(binding)
-                .and_then(|bound| bound.prepare(law))
-                .and_then(|distribution| distribution.sample(invocation.realization))
-        };
+        let value = self.cache.map_or_else(
+            || {
+                invocation
+                    .bind(binding)
+                    .and_then(|bound| bound.prepare(law))
+                    .and_then(|distribution| distribution.sample(invocation.realization))
+            },
+            |cache| {
+                let index = self.prepared_next.get();
+                self.prepared_next.set(index + 1);
+                cache.sample(site, index, binding, invocation, law)
+            },
+        );
         value.map_err(|error| SpiceError::parse(location.clone(), error.to_string()))
     }
 
