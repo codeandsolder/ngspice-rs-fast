@@ -322,12 +322,18 @@ pub(super) fn nonlinear() {
     load_kernel("nonlinear_device_load", &text, 128);
 }
 
-fn compact_text(copies: u32, sweeps: u32) -> String {
-    let mut deck = String::from(
-        "repeated BSIM3/BSIM4 devices\nvdd supply 0 1.2\nvg g 0 0.7\n.model n3 nmos level=49 version=3.3.0 capmod=3 mobmod=1 tox=4.1n nch=2.3549e17 vth0=0.3694 u0=268.7 rsh=6.8\n.model n4 nmos level=54 version=4.8.3 vth0=0.45 toxe=4n rgatemod=1 rbodymod=1 xrcrg1=12 xrcrg2=5 rshg=0.4 rbpb=5 rbpd=15 rbps=15 rbdb=15 rbsb=15\n",
-    );
+fn compact_text(copies: u32, sweeps: u32, include_bsim3: bool) -> String {
+    let mut deck = String::from("repeated BSIM compact models\nvdd supply 0 1.2\nvg g 0 0.7\n");
+    if include_bsim3 {
+        deck.push_str(".model n3 nmos level=49 version=3.3.0 capmod=3 mobmod=1 tox=4.1n nch=2.3549e17 vth0=0.3694 u0=268.7 rsh=6.8\n");
+    }
+    deck.push_str(".model n4 nmos level=54 version=4.8.3 vth0=0.45 toxe=4n rgatemod=1 rbodymod=1 xrcrg1=12 xrcrg2=5 rshg=0.4 rbpb=5 rbpd=15 rbps=15 rbdb=15 rbsb=15\n");
     for i in 0..copies {
-        let model = if i.is_multiple_of(2) { "n3" } else { "n4" };
+        let model = if include_bsim3 && i.is_multiple_of(2) {
+            "n3"
+        } else {
+            "n4"
+        };
         writeln!(deck,"r{i} supply d{i} 1k\nm{i} d{i} g 0 0 {model} l=0.18u w=1u ad=1e-13 as=1e-13 pd=1.4u ps=1.4u").unwrap();
     }
     writeln!(deck, ".dc vg 0.4 1.0 {}\n.end", 0.6 / f64::from(sweeps)).unwrap();
@@ -352,9 +358,15 @@ fn verify_compact(plot: &Plot) {
 }
 
 pub(super) fn compact() {
-    let text = compact_text(96, 32);
+    let text = compact_text(96, 32, true);
     run("compact_model_array", &text, verify_compact);
     load_kernel("compact_model_device_load", &text, 64);
+}
+
+pub(super) fn compact_bsim4() {
+    let text = compact_text(96, 32, false);
+    run("bsim4_model_array", &text, verify_compact);
+    load_kernel("bsim4_device_load", &text, 64);
 }
 
 /// Independent geometry, model selectors, polarity and oriented source/drain

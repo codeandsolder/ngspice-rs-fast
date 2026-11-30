@@ -58,6 +58,12 @@ fn compact_models() {
 }
 
 #[test]
+#[ignore = "opt-in independent BSIM4 array workload"]
+fn bsim4_array() {
+    decks::compact_bsim4();
+}
+
+#[test]
 #[ignore = "opt-in diverse BSIM4 scalar model matrix"]
 fn compact_model_modes() {
     decks::compact_modes();
