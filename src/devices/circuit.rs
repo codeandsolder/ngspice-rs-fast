@@ -774,11 +774,8 @@ impl<'a> PreparedRun<'a> {
             let slots = current
                 .as_mut()
                 .map_or(&mut fresh_overlay, |point| &mut point.overlay);
-            reserve(
-                slots,
-                self.circuit.devices.len().saturating_sub(slots.len()),
-                None,
-            )?;
+            let additional = self.circuit.devices.len().saturating_sub(slots.len());
+            reserve(slots, additional, None)?;
         }
         let prepared_batches = {
             if let Some(previous) = current.as_ref() {
