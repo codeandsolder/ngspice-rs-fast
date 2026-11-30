@@ -577,3 +577,18 @@ Physical preparations agree in both revisions: 129, 3,129 and 387,129
 respectively. The full-change workload shows an observed regression rather
 than an improvement; the retention mechanism cannot skip setters in that
 case. These measurements do not establish a universal speedup.
+
+DHAT for those three dense-candidate workloads reported 17,285,826 blocks
+and 1,719,282,416 cumulative bytes before, and 8,813,829 blocks and
+1,010,655,513 bytes after. Peak live bytes were 518,504 and 529,857.
+The retained-group revision still constructed a second run-local device
+for every changed setter recipe: that allocation site accounted for
+390,000 boxes and 302,640,000 bytes, before their subsidiary scratch
+allocations. The direct recipe-binding interface separates construction
+of independent scratch from binding an unpublished recipe to a context.
+Setter-created recipes now bind in place; initial and regrouped recipes
+clone only when they have no independently owned candidate. A published
+physical owner cannot be rebound through this interface. The baseline
+seed and previous singleton data are used only for exactly matching
+physical values. The dense regression checks one new recipe copy for a
+single changed setter and 129 copies for the first 129-site candidate.
