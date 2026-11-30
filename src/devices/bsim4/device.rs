@@ -788,7 +788,7 @@ fn load_mode(context: &StampContext<'_>) -> SpiceResult<(u32, bool)> {
 /// [`LoadCkt`] over a Newton/transient load.
 struct StampHost<'h, 'c> {
     context: &'h mut StampContext<'c>,
-    nodes: &'h [NodeId; node::COUNT],
+    rows: [Option<usize>; node::COUNT],
     mode: u32,
     limiting: bool,
     s0: [Real; state::COUNT],
@@ -796,14 +796,11 @@ struct StampHost<'h, 'c> {
 }
 
 impl StampHost<'_, '_> {
-    fn id(&self, local: i32) -> Option<NodeId> {
-        if local == node::GROUND {
-            return None;
-        }
+    #[inline]
+    fn row(&self, local: i32) -> Option<usize> {
         usize::try_from(local)
             .ok()
-            .and_then(|i| self.nodes.get(i))
-            .copied()
+            .and_then(|i| self.rows.get(i).copied().flatten())
     }
 
     fn fail(&mut self, error: SpiceError) {
@@ -864,7 +861,9 @@ impl LoadCkt for StampHost<'_, '_> {
             .unwrap_or(0.)
     }
     fn rhs_old(&self, node: i32) -> f64 {
-        self.id(node).map_or(0., |id| self.context.node_voltage(id))
+        self.row(node)
+            .and_then(|row| self.context.solution.get(row))
+            .unwrap_or(0.)
     }
     fn state0(&self, slot: usize) -> f64 {
         self.s0.get(slot).copied().unwrap_or(0.)
@@ -927,18 +926,18 @@ impl LoadCkt for StampHost<'_, '_> {
         }
     }
     fn matrix(&mut self, row: i32, col: i32, value: f64) {
-        let (Some(r), Some(c)) = (self.id(row), self.id(col)) else {
+        let (Some(r), Some(c)) = (self.row(row), self.row(col)) else {
             return;
         };
-        if let Err(error) = self.context.stamp(r, c, value) {
+        if let Err(error) = self.context.matrix.add(r, c, value) {
             self.fail(error);
         }
     }
     fn rhs(&mut self, node: i32, value: f64) {
-        let Some(n) = self.id(node) else {
+        let Some(n) = self.row(node) else {
             return;
         };
-        if let Err(error) = self.context.stamp_rhs(n, value) {
+        if let Err(error) = self.context.rhs.add_to(n, value) {
             self.fail(error);
         }
     }
@@ -1402,9 +1401,13 @@ impl Device for Bsim4 {
                 *value = previous;
             }
         }
+        // The finalized MNA rows are invariant for this load, including
+        // aliased terminals and ground. Resolve each local node once rather
+        // than repeating the two-level lookup for every contribution.
+        let rows = self.nodes.map(|node| context.unknowns.node_row(node));
         let mut host = StampHost {
             context,
-            nodes: &self.nodes,
+            rows,
             mode,
             limiting,
             s0,
