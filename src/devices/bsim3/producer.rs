@@ -8,11 +8,14 @@
 
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, ParameterScope, ParameterValue,
+    bsim3v32::OccurrenceState,
     bsim3v33::{self, InstanceSetup, ModelSetup, PreparedInstance},
 };
-use model_kernel_bsim::bsim3v33::{ChargeRequirement, CompileError, Compiled, artifact};
+use model_kernel_bsim::bsim3v33::{
+    ChargeRequirement, CompileError, Compiled, artifact, artifact_v32,
+};
 
-use super::{DEVICE, Inputs, ModelParameters, Value};
+use super::{Inputs, ModelParameters, NativeFamily, Value};
 use crate::devices::models::{ModelContext, ResolvedModel};
 use crate::devices::schema::finite_literal;
 use crate::netlist::ast::DeviceInstance;
@@ -24,6 +27,7 @@ fn parameter_value(value: &Value) -> ParameterValue {
         Value::Integer(value) => ParameterValue::Integer(*value),
         Value::Flag(value) => ParameterValue::Flag(*value),
         Value::String(value) => ParameterValue::Text(value.clone()),
+        Value::InitialConditions(values) => ParameterValue::RealVector(values.clone()),
     }
 }
 
@@ -33,10 +37,11 @@ fn parameter_value(value: &Value) -> ParameterValue {
 pub(super) fn model_inputs(
     model: &ResolvedModel<'_>,
     validated: &Inputs,
+    family: NativeFamily,
 ) -> SpiceResult<BoundParameters> {
     let mut source = model.card().parameters.iter().filter(|assignment| {
         !assignment.name.eq_ignore_ascii_case("level")
-            && DEVICE.model.get(&assignment.name).is_some()
+            && family.device().model.get(&assignment.name).is_some()
     });
     let mut values = Vec::with_capacity(validated.applied().len());
     for applied in validated.applied() {
@@ -61,22 +66,34 @@ pub(super) fn model_inputs(
             "unbound BSIM3 model setter",
         ));
     }
-    BoundParameters::bind(ModelVariant::Bsim3V33, ParameterScope::Model, values)
+    BoundParameters::bind(family.variant(), ParameterScope::Model, values)
         .map_err(|error| SpiceError::parse(model.card().location.clone(), error.to_string()))
 }
 
 /// Instance geometry and IC expansion were applied in source order by the
 /// solver. Do not apply SCALE or expand IC a second time in the producer.
-fn occurrence_inputs(validated: &Inputs, location: &SourceLoc) -> SpiceResult<BoundParameters> {
-    BoundParameters::bind(
-        ModelVariant::Bsim3V33,
-        ParameterScope::Instance,
-        validated
-            .applied()
-            .iter()
-            .map(|applied| (applied.parameter.name, parameter_value(&applied.value))),
-    )
-    .map_err(|error| SpiceError::parse(location.clone(), error.to_string()))
+fn occurrence_inputs(
+    validated: &Inputs,
+    location: &SourceLoc,
+    variant: ModelVariant,
+) -> SpiceResult<BoundParameters> {
+    let mut values: Vec<_> = validated
+        .applied()
+        .iter()
+        .filter(|applied| !matches!(applied.value, Value::InitialConditions(_)))
+        .map(|applied| (applied.parameter.name, parameter_value(&applied.value)))
+        .collect();
+    if variant == ModelVariant::Bsim3V32 {
+        let initial = validated.initial_conditions();
+        if initial[0].is_some() {
+            values.push((
+                "ic",
+                ParameterValue::RealVector(initial.into_iter().map_while(|value| value).collect()),
+            ));
+        }
+    }
+    BoundParameters::bind(variant, ParameterScope::Instance, values)
+        .map_err(|error| SpiceError::parse(location.clone(), error.to_string()))
 }
 
 pub(super) fn physical_error(error: &bsim3v33::Error, location: &SourceLoc) -> SpiceError {
@@ -137,32 +154,36 @@ impl PhysicalModel {
         location: &SourceLoc,
         fingerprint: [u8; 16],
     ) -> SpiceResult<Compiled> {
-        let bound = occurrence_inputs(inputs, location)?;
-        artifact(
-            &mut self.setup,
-            &bound,
-            self.gmin,
-            fingerprint,
-            ChargeRequirement::Dynamic,
-        )
-        .or_else(|error| match error {
-            // A disabled or unsupported storage law can still admit DC.
-            // The producer commits its occurrence context only on success.
-            CompileError::Physical(bsim3v33::Error::Unsupported { .. }) => artifact(
-                &mut self.setup,
-                &bound,
-                self.gmin,
-                fingerprint,
-                ChargeRequirement::StaticAllowed,
-            ),
-            other => Err(other),
-        })
-        .map_err(|error| match error {
-            CompileError::Physical(error) => physical_error(&error, location),
-            CompileError::Interface(error) => {
-                SpiceError::parse(location.clone(), error.to_string())
+        let bound = occurrence_inputs(inputs, location, self.source.selected.variant())?;
+        let native_v32 = if self.source.selected == NativeFamily::V32 {
+            Some(
+                OccurrenceState::from_bound(bound.clone())
+                    .and_then(|state| state.next_setup(self.setup.defaults()))
+                    .map_err(|error| SpiceError::parse(location.clone(), error.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let mut compile = |requirement| {
+            if let Some(state) = &native_v32 {
+                artifact_v32(&mut self.setup, state, self.gmin, fingerprint, requirement)
+            } else {
+                artifact(&mut self.setup, &bound, self.gmin, fingerprint, requirement)
             }
-        })
+        };
+        compile(ChargeRequirement::Dynamic)
+            .or_else(|error| match error {
+                CompileError::Physical(bsim3v33::Error::Unsupported { .. }) => {
+                    compile(ChargeRequirement::StaticAllowed)
+                }
+                other => Err(other),
+            })
+            .map_err(|error| match error {
+                CompileError::Physical(error) => physical_error(&error, location),
+                CompileError::Interface(error) => {
+                    SpiceError::parse(location.clone(), error.to_string())
+                }
+            })
     }
 
     /// Prepare a source occurrence without allocating solver nodes.
@@ -173,10 +194,16 @@ impl PhysicalModel {
         instance: &DeviceInstance,
     ) -> SpiceResult<PreparedInstance> {
         let inputs = self.source.instance_parameters(instance, self.scale)?;
-        let bound = occurrence_inputs(&inputs, &instance.location)?;
-        self.setup
-            .prepare_instance(&bound)
-            .map_err(|error| physical_error(&error, &instance.location))
+        let bound = occurrence_inputs(&inputs, &instance.location, self.source.selected.variant())?;
+        let prepared = if self.source.selected == NativeFamily::V32 {
+            let state = OccurrenceState::from_bound(bound)
+                .and_then(|state| state.next_setup(self.setup.defaults()))
+                .map_err(|error| SpiceError::parse(instance.location.clone(), error.to_string()))?;
+            self.setup.prepare_v32_instance(&state)
+        } else {
+            self.setup.prepare_instance(&bound)
+        };
+        prepared.map_err(|error| physical_error(&error, &instance.location))
     }
 
     pub(super) fn setup_occurrence(

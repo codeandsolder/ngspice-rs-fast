@@ -84,7 +84,7 @@ pub struct CandidateDeckPlan {
     dependencies: crate::netlist::SubcircuitDependencies,
     waveforms: Vec<PreparedWaveform>,
     pwl_resistors: Vec<PreparedPwlResistor>,
-    bsim3: Option<model_prepare_mos::HspiceBsim3Deck>,
+    bsim3: Option<model_prepare_mos::HspiceMosDeck>,
     parameters: ParameterPlan,
     root: ParameterScopeId,
 }

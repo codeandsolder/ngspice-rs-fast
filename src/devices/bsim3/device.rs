@@ -131,6 +131,13 @@ fn hash_inputs(hash: &mut Sha256, inputs: &Inputs) {
                 hash.update((v.len() as u64).to_le_bytes());
                 hash.update(v.as_bytes());
             }
+            Value::InitialConditions(values) => {
+                hash.update([4]);
+                hash.update((values.len() as u64).to_le_bytes());
+                for value in values {
+                    hash.update(value.to_bits().to_le_bytes());
+                }
+            }
         }
     }
 }
@@ -144,7 +151,10 @@ impl Cached {
         context: &ModelContext,
     ) -> SpiceResult<Self> {
         let mut hash = Sha256::new();
-        hash.update(b"bsim3v33/native/2");
+        hash.update(b"bsim3/native/3");
+        hash.update([u8::from(
+            params.selected.variant() == model_compact_intrinsic::ModelVariant::Bsim3V32,
+        )]);
         hash.update(params.polarity.to_le_bytes());
         hash_inputs(&mut hash, &params.inputs);
         hash.update(b"occurrence");
@@ -342,13 +352,8 @@ impl Bsim3 {
         let off = inputs
             .get("off")
             .is_some_and(|applied| matches!(applied.value, Value::Flag(true)));
-        let component = |name: &str| -> Option<Real> {
-            inputs.get(name).map(|applied| match applied.value {
-                Value::Real(value) => value,
-                _ => 0.,
-            })
-        };
-        let ic = [component("icvbs"), component("icvgs"), component("icvds")];
+        let [vds, vgs, vbs] = inputs.initial_conditions();
+        let ic = [vbs, vgs, vds];
         let native = NativeRecipe {
             params,
             inputs,
@@ -1162,12 +1167,6 @@ impl Device for Bsim3 {
         sources: &mut Vec<crate::devices::noise::NoiseSource>,
     ) -> SpiceResult<crate::devices::noise::DeviceNoise<'_>> {
         use crate::devices::noise::{DeviceNoise, FlickerLaw, NoiseFamily, NoiseKind, NoiseSource};
-        if self.deficit.is_some() || self.ac_nqs {
-            return Err(SpiceError::not_yet_ported(
-                format!("{}: BSIM3 NQS noise", self.name),
-                "src/spicelib/devices/bsim3/b3noi.c",
-            ));
-        }
         if self.native.is_none() {
             return Err(SpiceError::Unsupported {
                 feature: "prepared BSIM3 source noise is not qualified".into(),
@@ -1176,6 +1175,17 @@ impl Device for Bsim3 {
         }
         let model = context.model_context;
         let cached = self.ensure(model.temperature, model.nominal_temperature, model.gmin)?;
+        if (self.deficit.is_some() || self.ac_nqs)
+            && !matches!(
+                cached.metadata.revision,
+                model_compact_intrinsic::Bsim3Revision::V32(_)
+            )
+        {
+            return Err(SpiceError::not_yet_ported(
+                format!("{}: BSIM3 NQS noise", self.name),
+                "src/spicelib/devices/bsim3/b3noi.c",
+            ));
+        }
         cached.require_charge(&self.location)?;
         let coordinates = self.coordinates(|node| context.voltage(node));
         let [dp, _, sp, _] = cached.metadata.intrinsic_rows;
