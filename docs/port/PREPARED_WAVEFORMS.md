@@ -54,8 +54,11 @@ constant left germ at its activation boundary. These coefficients do not
 differentiate rounded samples. The derivative solver uses its merged exact
 event iterator rather than a second prepared-source scheduler. At an
 interior event it establishes the right-limit state while retaining physical
-storage and rejects derivative-input jumps that require impulses. The
-requested final endpoint retains the left limit.
+storage and rejects derivative-input jumps that require impulses. The first
+interval of the new integration epoch uses the shared backward-Euler
+restart error estimator with a disposable physical midpoint solve. A
+midpoint guard transition or nonconvergence requests a retry against the
+same accepted history. The requested final endpoint retains the left limit.
 
 Native PULSE/PWL and native source parsing retain their own dialect semantics.
 The producer binds DC and transient startup independently. Periodic

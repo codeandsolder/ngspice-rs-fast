@@ -29,3 +29,11 @@ source resets on falling control and restarts on rising control. Vendor
 onset time is quantized by the integration steps; the exact physical root
 is the step-size-independent limit. All traces were generated with the
 native vendor executable, not the solver being tested.
+
+`trigger-storage.tsv`: LTspice 24.0.12 reference for the nonlinear storage
+deck in `triggered_nonlinear_storage_matches_independent_reference`, using
+a 100 ns integration ceiling and 17 samples away from the trigger edges.
+Columns: time (s), V(drive), V(load), I(C1), I(Vdrive). The falling edge
+resets the driving waveform, not capacitor charge. The nonlinear load
+and its current distinguish a correct restart from a converged but
+incorrect implicit integration root.

@@ -56,21 +56,22 @@ fn charge_ratio(
 }
 
 impl Driver<'_> {
-    pub(super) fn restart_probe(
+    /// Construct a disposable order-one midpoint from the same accepted epoch
+    /// as the full step, for either transient solver.
+    pub(super) fn restart_midpoint(
         &mut self,
         ready: ReadyStep,
-        iterate: &Vector,
-    ) -> SpiceResult<RestartProbe> {
+    ) -> SpiceResult<Option<(Real, AttemptedStep)>> {
         if self.truncation.iter().all(|device| device.slots.is_empty())
             && self.voltage_history.is_none()
         {
-            return Ok(RestartProbe::Unneeded);
+            return Ok(None);
         }
         let start = ready.clock.time;
         let end = ready.end_time();
         let at = start.midpoint(end);
         if at <= start || at >= end {
-            return Ok(RestartProbe::Unneeded);
+            return Ok(None);
         }
         let dt = at - start;
         let mut midpoint = ready;
@@ -83,6 +84,19 @@ impl Driver<'_> {
         midpoint.probe_landing = Some(at);
         let attempt = midpoint.begin(&self.steps, &self.settings)?;
         self.stats.restart_error_probes += 1;
+        Ok(Some((dt, attempt)))
+    }
+
+    pub(super) fn restart_probe(
+        &mut self,
+        ready: ReadyStep,
+        iterate: &Vector,
+    ) -> SpiceResult<RestartProbe> {
+        let start = ready.clock.time;
+        let Some((dt, attempt)) = self.restart_midpoint(ready)? else {
+            return Ok(RestartProbe::Unneeded);
+        };
+        let at = attempt.clock.time;
         let mut prepared = self.prepared.transient_attempt(
             &self.history,
             &self.model_context,

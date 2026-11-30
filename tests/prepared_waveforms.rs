@@ -1868,3 +1868,79 @@ fn independent_ltspice_trigger_samples_converge_to_exact_crossings() {
     }
     assert_eq!(counts, [17; 3]);
 }
+
+#[test]
+fn triggered_nonlinear_storage_matches_independent_reference() {
+    use ngspice_rs::analysis::{
+        OutputSampling, TimingSegment, TransientSchedule, companion_transient,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = prepare_deck(
+        dir.path(),
+        "Triggered waveform nonlinear storage witness\nVctl ctl 0 PWL(0 0 2m 1 4m 0 6m 1 8m 0)\nVdrive drive 0 PWL(0 0 1m 1) TRIGGER {V(ctl)*V(ctl)+0.25}\nR1 drive load 1k\nC1 load 0 100n\nB1 load 0 I=0.001*V(load)*V(load)\n.options reltol=1e-8 vntol=1n abstol=1p\n.end\n",
+        InputFormat::LtspiceDeck,
+    );
+    let netlist = Parser::new()
+        .parse_file(dir.path().join(&bundle.primary.filename))
+        .unwrap();
+    let config = RunConfig::from_netlist(&netlist).unwrap();
+    let reference = include_str!("fixtures/ltspice_waveforms/trigger-storage.tsv");
+    for cap in [370e-6, 83e-6] {
+        let mut circuit = config
+            .prepared_circuit(
+                &netlist,
+                ngspice_rs::devices::subckt::PreparedDeclarations {
+                    waveforms: &bundle.waveforms,
+                    pwl_resistors: &bundle.pwl_resistors,
+                },
+            )
+            .unwrap();
+        circuit.set_observations(&["i(c1)".into()]).unwrap();
+        let mut input = AnalysisInput::new(AnalysisKind::Transient);
+        input.transient_schedule = Some(
+            TransientSchedule::new(
+                0.,
+                vec![TimingSegment {
+                    until: 8e-3,
+                    step: 250e-6,
+                }],
+                vec![TimingSegment {
+                    until: 8e-3,
+                    step: cap,
+                }],
+                cap,
+                OutputSampling::Land,
+            )
+            .unwrap(),
+        );
+        let plan = config.plan(input).unwrap();
+        let (plot, stats) = companion_transient(&mut circuit, &plan, &config.context()).unwrap();
+        assert!(stats.accepted > plot.point_count());
+        assert!(stats.restart_error_probes > 0);
+        for line in reference.lines() {
+            let values = line
+                .split_ascii_whitespace()
+                .map(|field| field.parse::<f64>().unwrap())
+                .collect::<Vec<_>>();
+            let [time, drive, load, capacitor, source] = values[..] else {
+                panic!("invalid independent reference row");
+            };
+            let index = (0..plot.point_count())
+                .find(|&index| (plot.value("time", index).unwrap().re - time).abs() < 1e-15)
+                .unwrap();
+            // The vendor quantizes the enable event by at most one 100 ns
+            // integration step: 100 uV of drive uncertainty for a 1 V/ms ramp.
+            // Away from reset edges the RC load is contractive; the same
+            // envelope covers its response, with 10 uV numerical allowance.
+            for (name, value, tolerance) in [
+                ("v(drive)", drive, 110e-6),
+                ("v(load)", load, 110e-6),
+                ("i(c1)", capacitor, 220e-9),
+                ("i(vdrive)", source, 220e-9),
+            ] {
+                close(plot.value(name, index).unwrap().re, value, tolerance);
+            }
+        }
+    }
+}
