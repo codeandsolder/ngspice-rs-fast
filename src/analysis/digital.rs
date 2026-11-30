@@ -546,6 +546,7 @@ fn exact_arrival(from: Drive, to: Drive, time: Real) -> SpiceResult<Option<Arriv
 
 #[derive(Clone, Debug)]
 struct State {
+    guarded: Option<Box<guarded::GuardedEngine>>,
     time: Time,
     delta: usize,
     initialized: bool,
@@ -565,8 +566,10 @@ struct State {
 }
 
 impl State {
-    fn new(network: &Network) -> Self {
+    fn new(network: &Network, guarded: Option<Box<guarded::GuardedEngine>>) -> Self {
+        let symbolic = guarded.is_some();
         Self {
+            guarded,
             time: Time(0),
             delta: 0,
             initialized: false,
@@ -577,18 +580,26 @@ impl State {
             pending: vec![BTreeSet::new(); network.drivers.len()],
             wakeups: vec![None; network.models.len()],
             nets: vec![Drive::default(); network.nets.len()],
-            arrivals: network.track_arrivals.then(|| {
+            arrivals: (!symbolic && network.track_arrivals).then(|| {
                 Arrivals::new(
                     std::iter::repeat_n(Drive::default(), network.drivers.len()),
                     network.nets.len(),
                 )
             }),
-            models: network
-                .models
-                .iter()
-                .map(|m| m.kernel.initial_state())
-                .collect(),
-            predictions: vec![None; network.models.len()],
+            models: if symbolic {
+                Vec::new()
+            } else {
+                network
+                    .models
+                    .iter()
+                    .map(|m| m.kernel.initial_state())
+                    .collect()
+            },
+            predictions: if symbolic {
+                Vec::new()
+            } else {
+                vec![None; network.models.len()]
+            },
             stats: Stats::default(),
             diagnostics: DiagnosticLog::default(),
             first_fatal: None,
@@ -968,6 +979,11 @@ impl State {
     }
 
     fn model_output_at(&mut self, driver: usize, output: Output, at: Time) -> SpiceResult<()> {
+        if let Some(runtime) = &mut self.guarded {
+            runtime.request_driver(driver, at.value(), output)?;
+            self.desired[driver] = Some(output.drive);
+            return Ok(());
+        }
         if self.arrivals.is_some()
             && self.pending[driver].iter().any(|key| {
                 matches!(
@@ -1303,6 +1319,69 @@ impl State {
         Ok(())
     }
 
+    fn guarded_advance_until(
+        &mut self,
+        end: Time,
+        changes: &mut Vec<Change>,
+        mut stop: impl FnMut(&Self) -> SpiceResult<bool>,
+    ) -> SpiceResult<bool> {
+        let original = self
+            .guarded
+            .as_ref()
+            .ok_or_else(|| SpiceError::circuit("missing guarded event runtime"))?
+            .as_ref()
+            .clone();
+        let previous = self.nets.clone();
+        let mut runtime = original.clone();
+        let mut observed = runtime.advance_observation(end.value(), &previous)?;
+        let boundary = self.first_projected_boundary(&observed.changes, &mut stop)?;
+        let landed = boundary.unwrap_or(end);
+        if landed < end {
+            runtime = original;
+            observed = runtime.advance_observation(landed.value(), &previous)?;
+        }
+        self.guarded = Some(Box::new(runtime));
+        self.apply_observed(landed, observed, changes)?;
+        Ok(boundary.is_some())
+    }
+
+    fn first_projected_boundary(
+        &mut self,
+        changes: &[Change],
+        stop: &mut impl FnMut(&Self) -> SpiceResult<bool>,
+    ) -> SpiceResult<Option<Time>> {
+        for group in changes.chunk_by(|a, b| a.time.to_bits() == b.time.to_bits()) {
+            for change in group {
+                self.nets[change.net.0] = change.drive;
+            }
+            self.time = Time::new(group[0].time)?;
+            if stop(self)? {
+                return Ok(Some(self.time));
+            }
+        }
+        Ok(None)
+    }
+
+    fn apply_observed(
+        &mut self,
+        time: Time,
+        observed: guarded::ObservedAdvance,
+        changes: &mut Vec<Change>,
+    ) -> SpiceResult<()> {
+        self.time = time;
+        self.delta = 0;
+        self.initialized = true;
+        self.nets = observed.nets;
+        self.stats.events += observed.stats.events;
+        self.stats.evaluations += observed.stats.evaluations;
+        self.stats.rounds += observed.stats.rounds;
+        for diagnostic in observed.diagnostics {
+            self.record_diagnostic(diagnostic)?;
+        }
+        changes.extend(observed.changes);
+        Ok(())
+    }
+
     // Stop only after all delta cycles at a physical time settle. This
     // allows a mixed run to preview digital work independently of MNA.
     fn advance_until(
@@ -1315,6 +1394,9 @@ impl State {
     ) -> SpiceResult<bool> {
         if end < self.time {
             return Err(SpiceError::circuit("digital time cannot run backwards"));
+        }
+        if self.guarded.is_some() {
+            return self.guarded_advance_until(end, changes, stop);
         }
         let before = self.stats;
         while let Some(group) = self.next_group(network, end, before, limits.work)? {
@@ -1419,14 +1501,26 @@ impl Engine {
     /// # Errors
     /// Zero work or delta-cycle bound.
     pub fn new(network: Network, limits: Limits) -> SpiceResult<Self> {
-        Self::from_shared(std::rc::Rc::new(network), limits)
+        Self::from_shared(std::rc::Rc::new(network), limits, false)
     }
 
-    fn from_shared(network: std::rc::Rc<Network>, limits: Limits) -> SpiceResult<Self> {
+    fn from_shared(
+        network: std::rc::Rc<Network>,
+        limits: Limits,
+        guarded: bool,
+    ) -> SpiceResult<Self> {
         if limits.delta_cycles == 0 || limits.work == 0 {
             return Err(SpiceError::circuit("zero digital work limit"));
         }
-        let accepted = State::new(&network);
+        let runtime = if guarded {
+            Some(Box::new(guarded::GuardedEngine::from_shared(
+                network.clone(),
+                limits,
+            )?))
+        } else {
+            None
+        };
+        let accepted = State::new(&network, runtime);
         Ok(Self {
             network,
             accepted,
@@ -1444,6 +1538,9 @@ impl Engine {
     /// Lookahead-driven models may discover earlier autonomous events.
     #[must_use = "the returned option identifies the next queued physical event for analog timestep scheduling"]
     pub fn next_event_time(&self) -> Option<Real> {
+        if let Some(runtime) = &self.accepted.guarded {
+            return runtime.next_event_bound();
+        }
         if self.accepted.initialized {
             self.accepted
                 .queue
@@ -1457,7 +1554,7 @@ impl Engine {
     /// True if a model can discover events only by advancing through a horizon.
     #[must_use = "the result determines whether advancement can reveal unqueued autonomous events"]
     pub fn has_lookahead(&self) -> bool {
-        !self.network.lookahead.is_empty()
+        self.accepted.guarded.is_some() || !self.network.lookahead.is_empty()
     }
 
     /// Accepted net value.
@@ -1823,6 +1920,7 @@ impl NativeTopology {
         let mut mixed = MixedSignal::new(Engine::from_shared(
             std::rc::Rc::clone(&self.network),
             Limits::default(),
+            self.network.track_arrivals,
         )?);
         mixed.receivers.clone_from(&self.receivers);
         mixed.range_states = self
@@ -1929,6 +2027,15 @@ impl MixedSignal {
             .sources
             .get(binding.source.0)
             .ok_or_else(|| SpiceError::circuit("unknown ADC source"))?;
+        if self
+            .engine
+            .accepted
+            .guarded
+            .as_ref()
+            .is_some_and(|runtime| !runtime.source_unused(driver))
+        {
+            return Err(SpiceError::circuit("ADC source must be exclusively owned"));
+        }
         if self
             .receivers
             .iter()

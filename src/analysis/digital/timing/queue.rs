@@ -507,6 +507,25 @@ impl<T: Clone, S: Clone> GuardedFrontier<T, S> {
         self.time
     }
 
+    pub(crate) fn next_lower_bound(&self) -> Option<Real> {
+        self.branches
+            .branches()
+            .flat_map(|(_, branch)| &branch.queue.events)
+            .map(|event| event.time.bounds().minimum())
+            .min_by(Real::total_cmp)
+            .map(|time| time.max(self.time))
+    }
+
+    pub(crate) fn any_pending(&self, matches: impl Fn(&T) -> bool) -> bool {
+        self.branches.branches().any(|(_, branch)| {
+            branch
+                .queue
+                .events
+                .iter()
+                .any(|event| matches(&event.payload))
+        })
+    }
+
     /// Read the feasible guarded states at the accepted observation.
     pub fn states(&self) -> impl Iterator<Item = (&TimingGuard, &S)> {
         self.branches

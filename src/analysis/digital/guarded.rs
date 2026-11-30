@@ -8,12 +8,17 @@ use super::timing::{
     GuardedReduction, GuardedWaveform, Origin, Scheduled, SymbolicQueue, TimingWindow,
     WaveformRequest, charge,
 };
-use super::{Limits, NetId, Network, SourceId, external_identity};
+use super::{
+    Change, DiagnosticDetail, EventDiagnostic, Limits, NetId, Network, SourceId, Stats,
+    external_identity,
+};
 use crate::devices::code_model::{
-    DelayMode, Drive, GuardedLogic, GuardedLogicState, GuardedTimingViolation, Logic, Output,
+    DelayMode, Drive, GuardedLogic, GuardedLogicState, GuardedTimingViolation, Logic,
+    ModelDiagnostic, Output,
 };
 use crate::primitives::{Real, SpiceError, SpiceResult};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug)]
 enum Event {
@@ -54,6 +59,7 @@ struct State {
     models: Vec<GuardedLogicState>,
     dirty: BTreeSet<usize>,
     diagnostics: Vec<GuardedDiagnostic>,
+    diagnostic_start: usize,
     trace_initial: Vec<Drive>,
     traces: Vec<Vec<WaveformRequest>>,
 }
@@ -70,6 +76,7 @@ impl State {
             models: bindings.iter().map(GuardedLogic::initial_state).collect(),
             dirty: BTreeSet::new(),
             diagnostics: Vec::new(),
+            diagnostic_start: 0,
             trace_initial: vec![Drive::default(); nets],
             traces: vec![Vec::new(); nets],
         }
@@ -77,6 +84,7 @@ impl State {
 
     fn clear_traces(&mut self) {
         self.trace_initial.clone_from(&self.nets);
+        self.diagnostic_start = self.diagnostics.len();
         for trace in &mut self.traces {
             trace.clear();
         }
@@ -270,7 +278,7 @@ fn possible(frontier: &Frontier, net: NetId) -> Vec<Drive> {
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .map(|(strength, logic)| Drive { strength, logic })
+        .map(|(strength, logic)| Drive { logic, strength })
         .collect()
 }
 
@@ -300,10 +308,10 @@ fn first_observation_change<V: PartialEq>(
 ///
 /// Models must expose a symbolic logical binding. This is the native
 /// event execution core; mixed-domain analog coupling is separate.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct GuardedEngine {
-    network: Network,
-    bindings: Vec<GuardedLogic>,
+    network: Rc<Network>,
+    bindings: Rc<[GuardedLogic]>,
     accepted: Frontier,
     limits: Limits,
 }
@@ -314,6 +322,10 @@ impl GuardedEngine {
     /// # Errors
     /// Unsupported model binding or invalid work limits.
     pub fn new(network: Network, limits: Limits) -> SpiceResult<Self> {
+        Self::from_shared(Rc::new(network), limits)
+    }
+
+    pub(super) fn from_shared(network: Rc<Network>, limits: Limits) -> SpiceResult<Self> {
         if limits.delta_cycles == 0 || limits.work == 0 {
             return Err(SpiceError::circuit("zero guarded event work limit"));
         }
@@ -336,7 +348,7 @@ impl GuardedEngine {
         accepted.announce(&TimingWindow::exact(0.)?, Event::Initialize, limits.work)?;
         Ok(Self {
             network,
-            bindings,
+            bindings: bindings.into(),
             accepted,
             limits,
         })
@@ -389,15 +401,61 @@ impl GuardedEngine {
         first_observation_change(&self.accepted, &trial, net, self.limits.work, observe)
     }
 
-    fn advance_frontier(&self, frontier: &mut Frontier, time: Real) -> SpiceResult<()> {
+    fn advance_frontier(&self, frontier: &mut Frontier, time: Real) -> SpiceResult<Stats> {
+        let mut stats = Stats::default();
         frontier.advance_to(
             time,
             self.limits.work,
             self.limits.delta_cycles,
             |time, delta, events, reduction, budget| {
-                self.group(time, delta, events, reduction, budget)
+                stats.events += events.len();
+                stats.rounds += 1;
+                self.group(time, delta, events, reduction, budget, &mut stats)
             },
-        )
+        )?;
+        Ok(stats)
+    }
+
+    pub(super) fn next_event_bound(&self) -> Option<Real> {
+        self.accepted.next_lower_bound()
+    }
+
+    pub(super) fn source_unused(&self, driver: usize) -> bool {
+        self.accepted.states().all(|(_, state)| state.drivers[driver] == Drive::default())
+            && !self.accepted.any_pending(|event| matches!(event,
+                Event::Drive { driver: id, .. } | Event::SourceRequest { driver: id, .. } if *id == driver))
+    }
+
+    pub(super) fn request_driver(
+        &mut self,
+        driver: usize,
+        time: Real,
+        output: Output,
+    ) -> SpiceResult<()> {
+        post_source_request(&mut self.accepted, driver, time, output, self.limits.work)
+    }
+
+    pub(super) fn advance_observation(
+        &mut self,
+        end: Real,
+        previous: &[Drive],
+    ) -> SpiceResult<ObservedAdvance> {
+        let start = self.time();
+        let mut frontier = self.accepted.clone();
+        frontier.edit_states(|state| {
+            state.clear_traces();
+            Ok(())
+        })?;
+        let stats = self.advance_frontier(&mut frontier, end)?;
+        let (nets, changes) = project_changes(&frontier, start, previous, self.limits.work)?;
+        let diagnostics = summarize_diagnostics(&frontier, self.limits.work)?;
+        self.accepted = frontier;
+        Ok(ObservedAdvance {
+            nets,
+            changes,
+            diagnostics,
+            stats,
+        })
     }
 
     /// Retain the joint branch predicates on accepted timing diagnostics.
@@ -426,6 +484,7 @@ impl GuardedEngine {
         events: &[Scheduled<Event>],
         reduction: &mut Reduction,
         budget: &mut usize,
+        stats: &mut Stats,
     ) -> SpiceResult<()> {
         reduction.apply(budget, |_, queue, state, budget| {
             state.deliver(&self.network, time, delta, events, queue, budget)
@@ -435,7 +494,7 @@ impl GuardedEngine {
             .flat_map(|state| state.dirty.iter().copied())
             .collect();
         for index in dirty {
-            self.evaluate(index, time, delta, reduction, budget)?;
+            stats.evaluations += self.evaluate(index, time, delta, reduction, budget)?;
         }
         Ok(())
     }
@@ -447,7 +506,7 @@ impl GuardedEngine {
         delta: usize,
         reduction: &mut Reduction,
         budget: &mut usize,
-    ) -> SpiceResult<()> {
+    ) -> SpiceResult<usize> {
         let instance = &self.network.models[index];
         let binding = &self.bindings[index];
         reduction.apply(budget, |_, _, state, budget| {
@@ -468,12 +527,17 @@ impl GuardedEngine {
             Ok(())
         })?;
         self.refine_checks(index, time, delta, reduction, budget)?;
+        let evaluated = reduction
+            .states()
+            .filter(|state| state.dirty.contains(&index))
+            .count();
         reduction.apply(budget, |_, queue, state, _| {
             if state.dirty.remove(&index) {
                 state.output(binding, index, instance.outputs[0], time, delta, queue)?;
             }
             Ok(())
-        })
+        })?;
+        Ok(evaluated)
     }
 
     fn refine_checks(
@@ -519,6 +583,203 @@ impl GuardedEngine {
         }
         Ok(())
     }
+}
+
+fn post_source_request(
+    frontier: &mut Frontier,
+    driver: usize,
+    time: Real,
+    output: Output,
+    budget: usize,
+) -> SpiceResult<()> {
+    if matches!(output.drive.logic, Logic::Rising | Logic::Falling) {
+        return Err(SpiceError::circuit("invalid guarded source output"));
+    }
+    frontier.announce(
+        &TimingWindow::exact(time)?,
+        Event::SourceRequest { driver, output },
+        budget,
+    )
+}
+
+fn check_acceptance(frontier: &Frontier) -> SpiceResult<()> {
+    if let Some(violation) = frontier
+        .states()
+        .flat_map(|(_, state)| &state.diagnostics)
+        .find(|diagnostic| diagnostic.violation.fatal)
+    {
+        return Err(SpiceError::circuit(format!(
+            "{}: feasible {} violation",
+            violation.model, violation.violation.kind
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+pub(super) struct ObservedAdvance {
+    pub(super) nets: Vec<Drive>,
+    pub(super) changes: Vec<Change>,
+    pub(super) diagnostics: Vec<EventDiagnostic>,
+    pub(super) stats: Stats,
+}
+
+fn display_drive(possible: &[Drive], previous: Drive) -> Drive {
+    if let [drive] = possible {
+        return *drive;
+    }
+    if let [low, high] = possible
+        && low.logic == Logic::Zero
+        && high.logic == Logic::One
+        && low.strength == high.strength
+    {
+        let logic = match previous.logic {
+            Logic::Zero | Logic::Rising => Logic::Rising,
+            Logic::One | Logic::Falling => Logic::Falling,
+            Logic::Unknown => Logic::Unknown,
+        };
+        return Drive {
+            logic,
+            strength: low.strength,
+        };
+    }
+    Drive {
+        logic: Logic::Unknown,
+        strength: possible
+            .iter()
+            .map(|drive| drive.strength)
+            .max()
+            .unwrap_or_default(),
+    }
+}
+
+fn project_changes(
+    frontier: &Frontier,
+    start: Real,
+    previous: &[Drive],
+    budget: usize,
+) -> SpiceResult<(Vec<Drive>, Vec<Change>)> {
+    let mut nets = previous.to_vec();
+    let mut changes = Vec::new();
+    for (index, current) in nets.iter_mut().enumerate() {
+        if frontier
+            .states()
+            .all(|(_, state)| state.traces[index].is_empty())
+        {
+            continue;
+        }
+        let net = NetId(index);
+        let projection = waveform(frontier, net)?.project(budget)?;
+        for change in projection.changes() {
+            if change.time() < start || change.time() > frontier.time() {
+                continue;
+            }
+            let drive = display_drive(change.possible(), *current);
+            if drive != *current {
+                *current = drive;
+                changes.push(Change {
+                    time: change.time(),
+                    delta: 0,
+                    net,
+                    drive,
+                    arrival: None,
+                });
+            }
+        }
+    }
+    changes.sort_by(|a, b| a.time.total_cmp(&b.time).then_with(|| a.net.cmp(&b.net)));
+    Ok((nets, changes))
+}
+
+struct DiagnosticSummary {
+    representative: GuardedDiagnostic,
+    branches: BTreeSet<usize>,
+    elapsed: super::timing::Bounds,
+}
+
+impl DiagnosticSummary {
+    fn matches(&self, other: &GuardedDiagnostic, budget: usize) -> SpiceResult<bool> {
+        let a = &self.representative;
+        let b = other;
+        if a.model != b.model
+            || a.delta != b.delta
+            || a.violation.kind != b.violation.kind
+            || a.violation.input != b.violation.input
+            || a.violation.minimum.to_bits() != b.violation.minimum.to_bits()
+            || a.violation.fatal != b.violation.fatal
+        {
+            return Ok(false);
+        }
+        let relative = a.violation.time.relative_to(&b.violation.time, budget)?;
+        Ok(relative.is_exact() && relative.minimum() == 0.)
+    }
+
+    fn into_diagnostic(self, total: usize) -> EventDiagnostic {
+        let representative = self.representative;
+        let violation = representative.violation;
+        EventDiagnostic {
+            model: representative.model,
+            time: violation.time.bounds().minimum(),
+            delta: representative.delta,
+            detail: DiagnosticDetail::Timing(ModelDiagnostic {
+                fatal: violation.fatal,
+                kind: violation.kind,
+                input: violation.input,
+                elapsed: self.elapsed.minimum(),
+                maximum_elapsed: self.elapsed.maximum(),
+                certainty: if self.branches.len() == total {
+                    super::timing::Certainty::DefiniteViolation
+                } else {
+                    super::timing::Certainty::PossibleViolation
+                },
+                minimum: violation.minimum,
+            }),
+        }
+    }
+}
+
+fn summarize_diagnostics(frontier: &Frontier, budget: usize) -> SpiceResult<Vec<EventDiagnostic>> {
+    let mut summaries = Vec::<DiagnosticSummary>::new();
+    let total = frontier.states().count();
+    for (branch, (_, state)) in frontier.states().enumerate() {
+        for diagnostic in &state.diagnostics[state.diagnostic_start..] {
+            let elapsed = diagnostic
+                .violation
+                .time
+                .relative_to(&diagnostic.violation.previous, budget)?;
+            let mut matching = None;
+            for summary in &mut summaries {
+                if summary.matches(diagnostic, budget)? {
+                    matching = Some(summary);
+                    break;
+                }
+            }
+            if let Some(summary) = matching {
+                summary.branches.insert(branch);
+                summary.elapsed = super::timing::Bounds::new(
+                    summary.elapsed.minimum().min(elapsed.minimum()),
+                    summary.elapsed.maximum().max(elapsed.maximum()),
+                )?;
+            } else {
+                summaries.push(DiagnosticSummary {
+                    representative: diagnostic.clone(),
+                    branches: BTreeSet::from([branch]),
+                    elapsed,
+                });
+            }
+        }
+    }
+    let mut result = summaries
+        .into_iter()
+        .map(|summary| summary.into_diagnostic(total))
+        .collect::<Vec<_>>();
+    result.sort_by(|a, b| {
+        a.time
+            .total_cmp(&b.time)
+            .then_with(|| a.delta.cmp(&b.delta))
+            .then_with(|| a.model.cmp(&b.model))
+    });
+    Ok(result)
 }
 
 /// Disposable symbolic event transaction.
@@ -609,9 +870,11 @@ impl GuardedTrial<'_> {
             .sources
             .get(source.0)
             .ok_or_else(|| SpiceError::circuit("unknown digital source"))?;
-        self.frontier.announce(
-            &TimingWindow::exact(time)?,
-            Event::SourceRequest { driver, output },
+        post_source_request(
+            &mut self.frontier,
+            driver,
+            time,
+            output,
             self.engine.limits.work,
         )
     }
@@ -632,7 +895,10 @@ impl GuardedTrial<'_> {
         if self.failed {
             return Err(SpiceError::circuit("guarded trial already failed"));
         }
-        let result = self.engine.advance_frontier(&mut self.frontier, time);
+        let result = self
+            .engine
+            .advance_frontier(&mut self.frontier, time)
+            .map(|_| ());
         self.failed = result.is_err();
         result
     }
@@ -693,17 +959,7 @@ impl GuardedTrial<'_> {
         if self.failed {
             return Err(SpiceError::circuit("cannot commit failed guarded trial"));
         }
-        if let Some(violation) = self
-            .frontier
-            .states()
-            .flat_map(|(_, state)| &state.diagnostics)
-            .find(|diagnostic| diagnostic.violation.fatal)
-        {
-            return Err(SpiceError::circuit(format!(
-                "{}: feasible {} violation",
-                violation.model, violation.violation.kind
-            )));
-        }
+        check_acceptance(&self.frontier)?;
         self.frontier.edit_states(|state| {
             state.clear_traces();
             Ok(())
