@@ -86,7 +86,7 @@ fn aligned_sum<const N: usize>(mut terms: [ExactTerm; N]) -> Option<(i128, i32)>
 /// Align the exact finite products in one signed word whenever possible.
 /// Four 106-bit significands with a span of at most 19 bits fit directly;
 /// for other sets, exploit the actual significand widths and low zeros.
-fn compact_product_sum<const N: usize>(terms: [ExactTerm; N]) -> Option<(i128, i32)> {
+fn compact_sum<const N: usize>(terms: &[ExactTerm; N]) -> Option<(i128, i32)> {
     let mut min = i32::MAX;
     let mut max = i32::MIN;
     for term in terms.iter().filter(|term| term.significand != 0) {
@@ -104,7 +104,7 @@ fn compact_product_sum<const N: usize>(terms: [ExactTerm; N]) -> Option<(i128, i
             .sum::<i128>();
         return Some((sum, min));
     }
-    aligned_sum(terms)
+    aligned_sum(*terms)
 }
 
 /// Exact sum before normalization for callers that require a scaled
@@ -112,7 +112,7 @@ fn compact_product_sum<const N: usize>(terms: [ExactTerm; N]) -> Option<(i128, i
 #[cold]
 pub(super) fn exact_product_sum<const N: usize>(pairs: [(Real, Real); N]) -> ScaledNumber {
     let terms = pairs.map(|(a, b)| ExactTerm::from_real(a).product(ExactTerm::from_real(b)));
-    if let Some((sum, exponent)) = compact_product_sum(terms) {
+    if let Some((sum, exponent)) = compact_sum(&terms) {
         return scaled_integer(sum, exponent);
     }
     let mut sum = ExactSum::new();
@@ -316,8 +316,19 @@ impl ExactSum {
     /// significands fit, otherwise the same full accumulator as streaming
     /// contributions. The caller must validate that every operand is finite.
     pub(crate) fn rounded_products<const N: usize>(pairs: [(Real, Real); N]) -> Real {
-        let terms = pairs.map(|(a, b)| ExactTerm::from_real(a).product(ExactTerm::from_real(b)));
-        if let Some((sum, exponent)) = compact_product_sum(terms) {
+        Self::rounded_terms(
+            pairs.map(|(a, b)| ExactTerm::from_real(a).product(ExactTerm::from_real(b))),
+        )
+    }
+
+    /// Sum finite values without decomposing a redundant multiplication by
+    /// one. The same compact/wide path rounds once at the target precision.
+    pub(crate) fn rounded_values<const N: usize>(values: [Real; N]) -> Real {
+        Self::rounded_terms(values.map(ExactTerm::from_real))
+    }
+
+    fn rounded_terms<const N: usize>(terms: [ExactTerm; N]) -> Real {
+        if let Some((sum, exponent)) = compact_sum(&terms) {
             return round_integer(sum, exponent);
         }
         let mut sum = Self::new();
@@ -668,26 +679,11 @@ impl Magnitude {
             Ordering::Equal if mantissa & 1 != 0 => mantissa += 1,
             _ => {}
         }
-        if mantissa == 0 {
-            return Real::from_bits(sign);
-        }
-        let mut quantum = -1074 + i32::try_from(shift).unwrap_or_default();
-        if mantissa == 1_u64 << 53 {
-            mantissa >>= 1;
-            quantum += 1;
-        }
-        let high = i32::try_from(mantissa.ilog2()).unwrap_or_default();
-        let binade = quantum + high;
-        if binade > 1023 {
-            return Real::from_bits(sign | (0x7ff_u64 << 52));
-        }
-        let bits = if binade < -1022 {
-            mantissa << (quantum + 1074)
-        } else {
-            (u64::try_from(binade + 1023).unwrap_or_default() << 52)
-                | ((mantissa << (52 - high)) & ((1_u64 << 52) - 1))
-        };
-        Real::from_bits(sign | bits)
+        pack_rounded(
+            mantissa,
+            -1074 + i32::try_from(shift).unwrap_or_default(),
+            self.negative != denominator.negative,
+        )
     }
 
     fn scaled(&self) -> ScaledNumber {
@@ -839,6 +835,12 @@ mod tests {
                 ExactSum::rounded_products(terms).to_bits(),
                 full.rounded_sum().to_bits(),
                 "{terms:?}"
+            );
+            assert_eq!(
+                ExactSum::rounded_products(terms).to_bits(),
+                super::rounded_product_ratio(terms.map(|(a, b)| (a, b, false)), [(1., false)])
+                    .to_bits(),
+                "exact ratio: {terms:?}"
             );
         };
         check([

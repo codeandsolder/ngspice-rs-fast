@@ -6,20 +6,28 @@
 /// RHS even when the individual branch current and slope are accurate.
 #[inline]
 pub(super) fn residual<const N: usize>(terms: [(f64, f64); N]) -> f64 {
-    let mut products = terms.into_iter().map(|(a, b)| a * b);
-    let Some(first) = products.next() else {
-        return 0.;
-    };
-    let (ordinary, magnitude) = products.fold((first, first.abs()), |(sum, magnitude), term| {
-        (sum + term, magnitude + term.abs())
-    });
-    if ordinary.is_normal() && ordinary.abs() > 0.125 * magnitude {
-        return ordinary;
-    }
-    if magnitude == 0. && terms.iter().all(|&(a, b)| a == 0. || b == 0.) {
+    let (ordinary, magnitude) = ordinary_sum(terms.into_iter().map(|(a, b)| a * b));
+    if well_conditioned(ordinary, magnitude)
+        || (magnitude == 0. && terms.iter().all(|&(a, b)| a == 0. || b == 0.))
+    {
         return ordinary;
     }
     recover_residual(terms, ordinary)
+}
+
+#[inline]
+fn ordinary_sum(mut terms: impl Iterator<Item = f64>) -> (f64, f64) {
+    let Some(first) = terms.next() else {
+        return (0., 0.);
+    };
+    terms.fold((first, first.abs()), |(sum, magnitude), term| {
+        (sum + term, magnitude + term.abs())
+    })
+}
+
+#[inline]
+fn well_conditioned(ordinary: f64, magnitude: f64) -> bool {
+    ordinary.is_normal() && ordinary.abs() > 0.125 * magnitude
 }
 
 #[cold]
@@ -27,16 +35,35 @@ fn recover_residual<const N: usize>(terms: [(f64, f64); N], ordinary: f64) -> f6
     if !terms.iter().all(|&(a, b)| a.is_finite() && b.is_finite()) {
         return ordinary;
     }
-    let result = crate::primitives::ExactSum::rounded_products(terms);
-    if result == 0. && ordinary == 0. {
+    preserve_zero(
+        ordinary,
+        crate::primitives::ExactSum::rounded_products(terms),
+    )
+}
+
+#[inline]
+fn preserve_zero(ordinary: f64, exact: f64) -> f64 {
+    if exact == 0. && ordinary == 0. {
         ordinary
     } else {
-        result
+        exact
     }
 }
 
 pub(super) fn sum<const N: usize>(terms: [f64; N]) -> f64 {
-    residual(terms.map(|term| (term, 1.)))
+    let (ordinary, magnitude) = ordinary_sum(terms.into_iter());
+    if well_conditioned(ordinary, magnitude) || magnitude == 0. {
+        return ordinary;
+    }
+    recover_sum(terms, ordinary)
+}
+
+#[cold]
+fn recover_sum<const N: usize>(terms: [f64; N], ordinary: f64) -> f64 {
+    if !terms.iter().all(|value| value.is_finite()) {
+        return ordinary;
+    }
+    preserve_zero(ordinary, crate::primitives::ExactSum::rounded_values(terms))
 }
 
 /// Mix two already-grouped current/charge contributions. In the common
@@ -69,6 +96,39 @@ pub(super) fn mixed(first: (f64, f64), second: (f64, f64)) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn value_reduction_matches_ordered_unit_product_reduction() {
+        let values = [
+            0.,
+            -0.,
+            1.,
+            -1.,
+            f64::MAX,
+            -f64::MAX,
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            f64::from_bits(1),
+            -f64::from_bits(1),
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for a in values {
+            for b in values {
+                for c in values {
+                    let terms = [a, b, c];
+                    let direct = sum(terms);
+                    let product = residual(terms.map(|x| (x, 1.)));
+                    assert!(
+                        direct.is_nan() && product.is_nan()
+                            || direct.to_bits() == product.to_bits(),
+                        "{terms:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn nonlinear_residual_recovers_cancellation_and_product_rounding() {
