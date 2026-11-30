@@ -160,3 +160,49 @@ fn derivative_array_retains_filter_history_across_forcing_corners() -> SpiceResu
     }
     Ok(())
 }
+
+#[test]
+fn gate_history_remains_sorted_and_continuous_when_drain_reverses() -> SpiceResult<()> {
+    use ngspice_rs::analysis::RunConfig;
+    let tau = 5e-7;
+    // The high drive starts constant, then ramps upwards. The low drive
+    // ramps first, then holds. Neither stored filter is swapped at VDS=0.
+    let expected_high = ramp_filter(-1., -0.8, 0.5e-6, 1e-6, tau);
+    let expected_low = ramp_filter(-1.2, -1., 0.5e-6, 1.5e-6, tau);
+    for method in ["trap", "gear"] {
+        let text = format!(
+            "Parker inverse crossing\nvd d 0 PWL(0 0.2 1u -0.2 2u -0.2)\nvg g 0 -1\n\
+             b1 rate 0 v=1u*ddt(v(d))\nr1 rate 0 1k\n\
+             j1 d g 0 jm\n.model jm njf(level=2 vto=-2 beta=1m lambda=0 p=2 q=2 z=0 vst=0 xi=1000 \
+             taug={tau} taud=4e-7 delta=0.1 cgs=3p cgd=1p cds=2p)\n\
+             .options method={method} reltol=1e-7 abstol=1p vntol=1n chgtol=1e-18\n\
+             .tran 5n 2u 0 5n\n.end\n"
+        );
+        let netlist =
+            Parser::new().parse_deck(&parse_deck_text(Path::new("jfet2-crossing.cir"), &text))?;
+        let config = RunConfig::from_netlist(&netlist)?;
+        let plan = config.plan_for(&netlist.analyses[0])?;
+        let mut circuit = config.circuit(&netlist)?;
+        plan.run_plots(&mut circuit, &config.context())?;
+        let index = circuit
+            .devices()
+            .iter()
+            .position(|dev| dev.name() == "j1")
+            .unwrap();
+        let slots = circuit.state_rows(index).unwrap();
+        let values = circuit.final_transient_state().unwrap();
+        let state = |slot| values[slots.start + slot];
+        for (slot, expected, input) in [(23, expected_high, -0.8), (25, expected_low, -1.)] {
+            assert!(
+                (state(slot) - expected).abs() <= 1e-4,
+                "{method}: filter {slot}: {} != {expected}",
+                state(slot)
+            );
+            assert!((tau * state(slot + 1) + state(slot) - input).abs() <= 2e-8);
+        }
+        close(state(17), state(23));
+        close(state(16), state(25));
+        close(state(29), -2e-12 * 0.2);
+    }
+    Ok(())
+}

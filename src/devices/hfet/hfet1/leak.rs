@@ -83,7 +83,7 @@ impl LeakValue for Real {
         _evaluate: impl Fn(&Self) -> Result<[Self; 2], Self::Error>,
     ) -> Result<Self, Self::Error> {
         Ok(if a * b == 0. {
-            Real::midpoint(*a, *b)
+            Self::midpoint(*a, *b)
         } else {
             1. / (1. / a + 1. / b)
         })
@@ -119,7 +119,7 @@ impl<const N: usize> LeakValue for Differential<N> {
             ));
         }
         let lhs = a.clone().scale(scale.recip());
-        let rhs = b.clone().scale(scale.recip());
+        let rhs = b.scale(scale.recip());
         let quotient = a.multiply(&rhs).divide(&lhs.add(&rhs))?;
         let displacement = self.value.clone().with_value(0.);
         let mut slope = Jet::constant(order, 0.);
@@ -259,5 +259,41 @@ impl Hfet1 {
             );
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn common_root_leakage_preserves_all_local_partials() -> SpiceResult<()> {
+        type D = Differential<1>;
+        let evaluate = |v: &D| -> SpiceResult<[D; 2]> {
+            Ok([v.times(&v.offset(2.)), v.times(&v.scaled(-0.5).offset(3.))])
+        };
+        for time_slope in [0., 0.2, -0.2] {
+            let v = D::variable(0, Jet::affine(64, 0., time_slope))?;
+            let actual = v.harmonic_current(&evaluate(&v)?, evaluate)?;
+            let expected = v
+                .times(&v.offset(2.))
+                .times(&v.scaled(-0.5).offset(3.))
+                .ratio(&v.scaled(0.5).offset(5.))?;
+            for (a, e) in [
+                (&actual.value, &expected.value),
+                (
+                    actual.gradient[0].as_ref().unwrap(),
+                    expected.gradient[0].as_ref().unwrap(),
+                ),
+            ] {
+                for (av, ev) in a.coefficients().iter().zip(e.coefficients()) {
+                    assert!(
+                        (av - ev).abs() <= 1e-12 * ev.abs() + 1e-30,
+                        "{av:e} != {ev:e}"
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 }

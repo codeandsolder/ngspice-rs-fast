@@ -91,6 +91,7 @@ fn soft_density_law<T: crate::devices::mos::arithmetic::Value>(
     let slope = b.ratio(&sum)?.scaled(2.).scaled(n0 / thermal);
     Ok((density, slope))
 }
+#[cfg(test)]
 fn soft_density(n0: Real, voltage: Real, thermal: Real) -> (Real, Real) {
     match soft_density_law(n0, &voltage, thermal) {
         Ok(result) => result,
@@ -146,6 +147,7 @@ fn rolloff_law<T: crate::devices::mos::arithmetic::Value>(x: &T) -> Result<(T, T
     let slope = low.times(&high);
     Ok((if positive { low } else { high }, slope))
 }
+#[cfg(test)]
 fn rolloff(x: Real) -> (Real, Real) {
     match rolloff_law(&x) {
         Ok(result) => result,

@@ -101,7 +101,7 @@ pub(super) fn evaluate(
     }
 }
 
-fn effective_overdrive<T: Value>(
+pub(super) fn effective_overdrive<T: Value>(
     u: &T,
     width: Real,
     guard: &mut impl FnMut(usize, &T, Real, Ordering) -> Result<bool, T::Error>,

@@ -26,6 +26,15 @@ pub(in crate::devices) trait Value: Clone {
     fn logarithm(&self) -> Result<Self, Self::Error>;
     fn logarithm_one_plus(&self) -> Result<Self, Self::Error>;
     fn power(&self, exponent: Real) -> Result<Self, Self::Error>;
+    /// Power with a constitutive exponent. A structurally constant
+    /// exponent retains the ordinary integer-power handling at zero.
+    fn variable_power(&self, exponent: &Self) -> Result<Self, Self::Error> {
+        if exponent.offset(-exponent.point()).is_zero() {
+            self.power(exponent.point())
+        } else {
+            Ok(self.logarithm()?.times(exponent).exponential())
+        }
+    }
     /// Exponential with a separate amplitude, avoiding intermediate overflow.
     fn scaled_exponential(&self, amplitude: Real) -> Self;
     fn exponential_current(&self, amplitude: Real) -> (Self, Real);

@@ -71,10 +71,10 @@ impl Hfet1 {
             context.rate_branch(control.rows, coefficient, &controls, control, scale, slot)?;
         }
         let charge = signed_drain.scaled(model.cds);
-        if model.cds != 0. {
-            context.local_law([drain, source], &charge, &controls, scale, Some(slot::QDS))?;
-        } else {
+        if model.cds == 0. {
             context.candidate_pair(slot::QDS, &charge.value)?;
+        } else {
+            context.local_law([drain, source], &charge, &controls, scale, Some(slot::QDS))?;
         }
         let (ggd, gmg, gmd) = if model.gatemod == 0. {
             (partial(&point.cgd, 1), 0., 0.)
