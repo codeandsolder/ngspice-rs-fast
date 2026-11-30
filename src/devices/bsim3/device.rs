@@ -851,9 +851,15 @@ impl Device for Bsim3 {
         Ok(crate::devices::distortion::DeviceDistortion::Linear)
     }
 
-    /// `BSIM3trunc` (`b3trunc.c`): `CKTterr` on qb, qg and qd.
+    /// The three independent electrical storage pairs from `BSIM3trunc`,
+    /// plus the independent augmented storage when transient NQS is enabled.
+    /// Extrinsic terminal charge alone cannot bound the channel-state error.
     fn truncation_slots(&self) -> Vec<usize> {
-        vec![slot::QB, slot::QG, slot::QD]
+        let mut slots = vec![slot::QB, slot::QG, slot::QD];
+        if self.deficit.is_some() {
+            slots.push(slot::QSTATE);
+        }
+        slots
     }
 
     fn convergence_hook(&self) -> Option<&dyn crate::devices::DeviceConvergence> {
