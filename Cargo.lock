@@ -314,6 +314,7 @@ dependencies = [
  "model-statistics",
  "ngspice-conformance",
  "ngspice-rs-preprocess",
+ "serde_json",
  "sha2",
  "tempfile",
  "winnow",
