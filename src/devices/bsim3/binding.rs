@@ -1,9 +1,7 @@
 //! Bind the producer's occurrence recipes once per elaborated candidate.
 use std::collections::{BTreeMap, BTreeSet};
 
-use model_preprocess_simplis::source_dialect::model_mapping::{
-    HspiceBsim3CandidateContext, HspiceBsim3Deck,
-};
+use model_prepare_mos::{HspiceBsim3CandidateContext, HspiceBsim3Deck, HspiceMosKind};
 use sha2::{Digest, Sha256};
 
 use super::device::BoundOccurrence;
@@ -143,8 +141,14 @@ fn fingerprint(deck: &HspiceBsim3Deck, scope: &ParamScope, context: &ModelContex
     }
     for (alias, selection) in &deck.models {
         hash_text(&mut hash, alias);
-        hash_text(&mut hash, &selection.card.family);
-        for field in &selection.card.parameters {
+        match selection.kind {
+            HspiceMosKind::Bsim3 { junction, release } => {
+                hash.update([0, junction as u8, release as u8])
+            }
+            HspiceMosKind::Bsim4 { release } => hash.update([1, release as u8, 0]),
+        }
+        hash.update([selection.polarity as u8]);
+        for field in &selection.parameters {
             hash_text(&mut hash, &field.name);
             hash.update([u8::from(field.expression.is_some())]);
             if let Some(value) = &field.expression {

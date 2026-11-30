@@ -91,7 +91,7 @@ pub struct PreparedDeclarations<'a> {
     /// Exact piecewise-linear resistor laws and advisory segment hints.
     pub pwl_resistors: &'a [model_normalize_ngspice::pwl_resistor::PreparedPwlResistor],
     /// Occurrence-bound physical MOS recipes accompanying prepared model anchors.
-    pub bsim3: Option<&'a model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3Deck>,
+    pub bsim3: Option<&'a model_prepare_mos::HspiceBsim3Deck>,
 }
 
 /// Lexical topology and electrical declarations for an immutable source deck.

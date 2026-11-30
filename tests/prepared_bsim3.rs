@@ -2,7 +2,7 @@
 use std::fs;
 
 use model_kernel_api::PointBuffer;
-use model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3CandidateContext;
+use model_prepare_mos::HspiceBsim3CandidateContext;
 use ngspice_rs::analysis::{
     AnalysisInput, Plot, RunConfig, optimization::parameters::CircuitParameterPlan,
 };
