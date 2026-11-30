@@ -143,6 +143,7 @@ fn batched_native_rc_circuit() -> Result<()> {
 struct ReferenceCase {
     artifact: &'static str,
     card: &'static str,
+    model: &'static str,
     instance: &'static [(&'static str, &'static str)],
     terminals: usize,
     load: &'static str,
@@ -152,6 +153,7 @@ const REFERENCE_CASES: &[ReferenceCase] = &[
     ReferenceCase {
         artifact: "psp103",
         card: "psp103/Modelcards/psp103_nmos-2.mod",
+        model: "nch",
         instance: &[
             ("l", "0.1u"),
             ("w", "10u"),
@@ -168,6 +170,7 @@ const REFERENCE_CASES: &[ReferenceCase] = &[
     ReferenceCase {
         artifact: "bsimcmg",
         card: "bsimcmg/Modelcards/modelcard.nmos",
+        model: "nmos",
         instance: &[
             ("TFIN", "15n"),
             ("L", "30n"),
@@ -182,6 +185,7 @@ const REFERENCE_CASES: &[ReferenceCase] = &[
     ReferenceCase {
         artifact: "bsimbulk",
         card: "bsimbulk/Modelcards/model.l",
+        model: "nmos",
         instance: &[("W", "100u"), ("L", "10u")],
         terminals: 4,
         load: "Vdd vdd 0 1.5\nRload vdd out 620 noisy=0",
@@ -189,6 +193,7 @@ const REFERENCE_CASES: &[ReferenceCase] = &[
     ReferenceCase {
         artifact: "diode_cmc",
         card: "",
+        model: "diode",
         instance: &[("AB", "100p")],
         terminals: 2,
         load: "Rload in out 1k",
@@ -236,15 +241,31 @@ fn reference_model(
     let module = Arc::new(AdmittedModule::admit(bytes, digest)?);
     let descriptor = &module.schema().devices()[0];
     let card = if case.card.is_empty() {
-        "+IDSATRBOT=1u\n+RSBOT=10\n+CORECOVERY=1\n+TAU=200n\n+WI=5u".to_owned()
+        ".model diode DIODE_CMC\n+IDSATRBOT=1u\n+RSBOT=10\n+CORECOVERY=1\n+TAU=200n\n+WI=5u"
+            .to_owned()
     } else {
         fs::read_to_string(directory.join("va-models/examples").join(case.card))?
     };
     let mut assignments = Vec::new();
-    for line in card
-        .lines()
-        .filter_map(|line| line.trim_start().strip_prefix('+'))
-    {
+    let mut selected = false;
+    let mut found = false;
+    for line in card.lines().map(str::trim_start) {
+        let mut words = line.split_whitespace();
+        if words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case(".model"))
+        {
+            selected = words
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(case.model));
+            if selected {
+                anyhow::ensure!(!found, "duplicate reference model {}", case.model);
+                found = true;
+            }
+        }
+        let Some(line) = line.strip_prefix('+').filter(|_| selected) else {
+            continue;
+        };
         let (name, value) = line
             .split_once('=')
             .context("expected literal reference model-card assignment")?;
@@ -264,6 +285,7 @@ fn reference_model(
         }
         assignments.push(assignment(descriptor, name, value)?);
     }
+    anyhow::ensure!(found, "missing reference model {}", case.model);
     let model_binding =
         Arc::new(module.bind_model(module.schema().bind(0, Scope::Model, assignments)?)?);
     let instance_values = case
