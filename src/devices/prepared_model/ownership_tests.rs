@@ -137,6 +137,7 @@ fn optimizer_commit_leases_validation_preparation_and_preserves_failed_candidate
 
 #[test]
 fn preparation_key_includes_analysis_phase_and_all_elaboration_settings() {
+    use crate::devices::models::PreparationDependencies;
     use crate::primitives::AnalysisKind;
     let original = ModelContext::default();
     let cases = [
@@ -171,10 +172,10 @@ fn preparation_key_includes_analysis_phase_and_all_elaboration_settings() {
             ..original
         },
     ];
-    assert!(original.same_preparation(&original));
+    assert!(original.same_preparation(&original, PreparationDependencies::ALL));
     for case in cases {
-        assert!(!original.same_preparation(&case));
-        assert!(!case.same_preparation(&original));
+        assert!(!original.same_preparation(&case, PreparationDependencies::ALL));
+        assert!(!case.same_preparation(&original, PreparationDependencies::ALL));
     }
 }
 
@@ -198,4 +199,37 @@ fn active_prepared_view_rejects_context_transaction_before_preparing() {
     drop(held);
     run.validate_context(&changed).unwrap();
     assert_eq!(count.load(Ordering::Relaxed), 130);
+}
+
+#[test]
+fn numeric_load_context_transitions_reuse_the_prepared_recipes() {
+    let (circuit, count) = counted_circuit();
+    let run = circuit.prepare_run();
+    let base = ModelContext::default();
+    run.validate_context(&base).unwrap();
+    let _ = preparation_metrics::take();
+    let first = run.point(&base).unwrap().device(&circuit, 3) as *const dyn crate::devices::Device;
+    for context in [
+        base.with_frequency(1e6),
+        base.with_source_factor(0.25),
+        base.with_gmin(1e-8),
+        base.with_reltol(1e-4),
+        ModelContext::new(27., 40.),
+        base,
+    ] {
+        run.validate_context(&context).unwrap();
+        let current = run.point(&context).unwrap();
+        assert!(std::ptr::eq(first, current.device(&circuit, 3)));
+    }
+    assert_eq!(preparation_metrics::take().contexts, 0);
+    assert_eq!(count.load(Ordering::Relaxed), 129);
+    // A load-only change must still pass the full context validator.
+    assert!(run.validate_context(&base.with_frequency(-1.)).is_err());
+    run.validate_context(&base).unwrap();
+    assert_eq!(preparation_metrics::take().contexts, 0);
+    assert_eq!(count.load(Ordering::Relaxed), 129);
+    // A changed physical ambient must invalidate every affected lane.
+    run.validate_context(&ModelContext::new(50., 27.)).unwrap();
+    assert_eq!(preparation_metrics::take().contexts, 1);
+    assert_eq!(count.load(Ordering::Relaxed), 258);
 }
