@@ -36,7 +36,11 @@ fn sparse_sources_and_large_pwl_deck() {
     let sparse = system(&deck);
     let end = f64::from(8 * SOURCES);
     let start = Instant::now();
-    let heap = sparse.breakpoints_in(0., end).unwrap().collect::<Vec<_>>();
+    let heap = sparse
+        .breakpoints_in(0., end)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     let heap_elapsed = start.elapsed();
     assert_eq!(heap.len(), (8 * SOURCES) as usize);
     let start = Instant::now();
@@ -48,13 +52,15 @@ fn sparse_sources_and_large_pwl_deck() {
     let mut original = Vec::with_capacity(heap.len());
     while let Some(time) = scan
         .iter_mut()
-        .filter_map(|source| source.peek().copied())
+        .filter_map(|source| source.peek().cloned().map(Result::unwrap))
         .min_by(f64::total_cmp)
     {
         original.push(time);
         for source in &mut scan {
             while source
-                .next_if(|t| t.partial_cmp(&time) == Some(std::cmp::Ordering::Equal))
+                .next_if(|t| {
+                    t.as_ref().unwrap().partial_cmp(&time) == Some(std::cmp::Ordering::Equal)
+                })
                 .is_some()
             {}
         }

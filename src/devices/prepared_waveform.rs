@@ -4,7 +4,10 @@
 //! validated physical knots without applying native PULSE or PWL defaults.
 use std::sync::Arc;
 
-use model_normalize_ngspice::waveform::{Forcing, Knot, Repeat, ResolvedWaveform};
+use model_normalize_ngspice::waveform::{
+    ExponentialDefaults, Forcing, Knot, PwlProgram, Repeat, ResolvedWaveform, TriggerClock,
+    TriggerControl,
+};
 
 use crate::devices::functions::{
     Exponential, affine_value, phase_radians, scaled_interval_difference,
@@ -29,8 +32,14 @@ pub struct PreparedForcing {
 #[derive(Debug, Clone, PartialEq)]
 enum Law {
     Pwl(SidedPwl),
+    StructuredPwl(Arc<PwlProgram>),
     Sine(SignedSine),
     Exp(Exponential),
+    DeferredExp(ExponentialDefaults),
+    Triggered {
+        control: TriggerControl,
+        waveform: Box<PreparedForcing>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,12 +77,38 @@ impl PreparedForcing {
         reason = "reject a cutoff that rounds to the exact delay"
     )]
     pub fn new(resolved: ResolvedWaveform) -> SpiceResult<Self> {
-        if !resolved.dc.is_finite() || !resolved.startup.is_finite() {
-            return Err(invalid("nonfinite DC bias or transient startup"));
+        if !resolved.dc.is_finite() {
+            return Err(invalid("nonfinite DC bias"));
+        }
+        if let Forcing::ExponentialDefaults(defaults) = &resolved.forcing {
+            defaults
+                .dc_value()
+                .map_err(|error| invalid(&error.to_string()))?;
         }
         let law = match resolved.forcing {
             Forcing::PiecewiseLinear { knots, repeat } => Law::Pwl(SidedPwl::new(knots, repeat)?),
+            Forcing::StructuredPwl(program) => {
+                program
+                    .value_at(0., true)
+                    .map_err(|error| invalid(&error.to_string()))?;
+                Law::StructuredPwl(Arc::new(program))
+            }
             Forcing::Exponential(exp) => Law::Exp(Exponential::from_prepared(exp)?),
+            Forcing::ExponentialDefaults(defaults) => Law::DeferredExp(defaults),
+            Forcing::Triggered { control, waveform } => {
+                if matches!(*waveform, Forcing::Triggered { .. }) {
+                    return Err(invalid("nested trigger clocks"));
+                }
+                let waveform = Self::new(ResolvedWaveform {
+                    forcing: *waveform,
+                    dc: resolved.dc,
+                    idle_in_pop: resolved.idle_in_pop,
+                })?;
+                Law::Triggered {
+                    control,
+                    waveform: Box::new(waveform),
+                }
+            }
             Forcing::Sine {
                 offset,
                 amplitude,
@@ -121,6 +156,192 @@ impl PreparedForcing {
         })
     }
 
+    /// Bind analysis-dependent forcing to the resolved integration ceiling.
+    /// The occurrence-owned declaration and DC bias remain unchanged.
+    /// # Errors
+    /// Invalid or unrepresentable transient defaults.
+    pub(super) fn bind_transient(&self, max_step: Real) -> SpiceResult<Self> {
+        match &self.law {
+            Law::DeferredExp(defaults) => {
+                let exp = defaults
+                    .bind_transient(max_step)
+                    .map_err(|error| invalid(&error.to_string()))?;
+                let bound = Self {
+                    law: Law::Exp(Exponential::from_prepared(exp)?),
+                    ..self.clone()
+                };
+                bound.value_at(0., Limit::Right)?;
+                Ok(bound)
+            }
+            Law::Triggered { control, waveform } => Ok(Self {
+                law: Law::Triggered {
+                    control: control.clone(),
+                    waveform: Box::new(waveform.bind_transient(max_step)?),
+                },
+                ..self.clone()
+            }),
+            _ => Ok(self.clone()),
+        }
+    }
+
+    pub(super) fn value_at_timed(
+        &self,
+        time: Real,
+        limit: Limit,
+        max_step: Real,
+    ) -> SpiceResult<Real> {
+        if matches!(self.law, Law::DeferredExp(_)) {
+            self.bind_transient(max_step)?.value_at(time, limit)
+        } else {
+            self.value_at(time, limit)
+        }
+    }
+
+    /// The producer-owned runtime control, when the waveform has a trigger.
+    #[must_use = "the control must be bound in the occurrence's electrical scope"]
+    pub fn trigger_control(&self) -> Option<&TriggerControl> {
+        match &self.law {
+            Law::Triggered { control, .. } => Some(control),
+            _ => None,
+        }
+    }
+
+    fn clocked_law(&self) -> SpiceResult<&Self> {
+        match &self.law {
+            Law::Triggered { waveform, .. } => Ok(waveform),
+            _ => Err(invalid("clock supplied to an autonomous waveform")),
+        }
+    }
+
+    /// Physical value for an explicitly selected accepted or tentative clock.
+    /// The clock is immutable: callers select the appropriate side at a
+    /// control transition and publish a new clock only with accepted history.
+    ///
+    /// # Errors
+    /// Missing trigger, invalid timing, or unrepresentable shifted events.
+    pub fn clocked_value(
+        &self,
+        clock: TriggerClock,
+        time: Real,
+        limit: Limit,
+    ) -> SpiceResult<Real> {
+        let waveform = self.clocked_law()?;
+        match waveform.clock_coordinate(clock, time)? {
+            Some(local) => waveform.value_at(local, limit),
+            None => waveform.value_at(0., Limit::Right),
+        }
+    }
+
+    /// Analytic time-normalized coefficients with an explicit clock and side.
+    /// Disabled forcing is held, not a time-varying germ at local time zero.
+    ///
+    /// # Errors
+    /// Invalid Taylor order, scale, timing, or unrepresentable forcing.
+    pub fn clocked_taylor(
+        &self,
+        clock: TriggerClock,
+        time: Real,
+        scale: Real,
+        order: usize,
+        limit: Limit,
+    ) -> SpiceResult<Vec<Real>> {
+        if order > crate::maths::taylor::MAX_ORDER || !scale.is_finite() || scale <= 0. {
+            return Err(invalid("invalid clocked Taylor scale or order"));
+        }
+        let waveform = self.clocked_law()?;
+        let jet = match waveform.clock_coordinate(clock, time)? {
+            Some(local) => waveform.jet(local, scale, order, limit)?,
+            None => Jet::constant(order, waveform.value_at(0., Limit::Right)?),
+        };
+        jet.check()?;
+        Ok(jet.coefficients().to_vec())
+    }
+
+    /// First representable forcing boundary strictly after the accepted time.
+    /// A disabled clock contributes no scheduled boundary. Translation checks
+    /// adjacent events rather than silently coalescing distinct local knots.
+    ///
+    /// # Errors
+    /// Invalid time window, clock or unrepresentable shifted events.
+    pub fn clocked_next_event(
+        &self,
+        clock: TriggerClock,
+        now: Real,
+        stop: Real,
+    ) -> SpiceResult<Option<Real>> {
+        let waveform = self.clocked_law()?;
+        if !stop.is_finite() || stop < now {
+            return Err(invalid("invalid clocked event window"));
+        }
+        let Some(local) = clock
+            .local_time(now)
+            .map_err(|error| invalid(&error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let TriggerClock::Running { origin } = clock else {
+            return Err(invalid("inconsistent running clock"));
+        };
+        let (start, _) = local_window(origin, now, local);
+        let last = clock
+            .local_time(stop)
+            .map_err(|error| invalid(&error.to_string()))?
+            .ok_or_else(|| invalid("inconsistent running clock"))?;
+        let (_, end) = local_window(origin, stop, last);
+        let mut previous = None;
+        let mut next = None;
+        for event in waveform.breakpoints_in(start, end)? {
+            let at = shifted_event(origin, event?.time)?;
+            if at > stop {
+                break;
+            }
+            if previous.is_some_and(|prior| at <= prior) {
+                return Err(invalid("shifted forcing events are not distinguishable"));
+            }
+            if next.is_some() {
+                break;
+            }
+            previous = Some(at);
+            if at > now {
+                next = Some(at);
+            }
+        }
+        Ok(next)
+    }
+
+    // Subtraction is not an inverse of rounded addition. Locate the exact
+    // local knot corresponding to a rounded absolute event before choosing
+    // a sided value or derivative. The window uses adjacent representable
+    // absolute times, not an arbitrary time tolerance.
+    fn clock_coordinate(&self, clock: TriggerClock, time: Real) -> SpiceResult<Option<Real>> {
+        let Some(local) = clock
+            .local_time(time)
+            .map_err(|error| invalid(&error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let TriggerClock::Running { origin } = clock else {
+            return Err(invalid("inconsistent running clock"));
+        };
+        let (start, end) = local_window(origin, time, local);
+        let mut exact = None;
+        for event in self.breakpoints_in(start, end)? {
+            let knot = event?.time;
+            let at = shifted_event(origin, knot)?;
+            match at.partial_cmp(&time) {
+                Some(std::cmp::Ordering::Less) => (),
+                Some(std::cmp::Ordering::Equal) => {
+                    if exact.replace(knot).is_some() {
+                        return Err(invalid("shifted forcing events are not distinguishable"));
+                    }
+                }
+                Some(std::cmp::Ordering::Greater) => break,
+                None => return Err(invalid("invalid shifted forcing event")),
+            }
+        }
+        Ok(Some(exact.unwrap_or(local)))
+    }
+
     /// Source-defined DC bias, not the left-hand transient limit at zero.
     #[must_use = "the returned bias is independent of transient forcing"]
     pub const fn dc(&self) -> Real {
@@ -136,7 +357,7 @@ impl PreparedForcing {
     /// Whether affine endpoint interpolation is exact between events.
     #[must_use = "the result selects affine or continuous forcing evaluation"]
     pub const fn is_piecewise_linear(&self) -> bool {
-        matches!(self.law, Law::Pwl(_))
+        matches!(self.law, Law::Pwl(_) | Law::StructuredPwl(_))
     }
 
     /// Evaluate the requested external limit without modifying event state.
@@ -148,8 +369,15 @@ impl PreparedForcing {
         }
         let value = match &self.law {
             Law::Pwl(pwl) => pwl.value_at(time, limit)?,
+            Law::StructuredPwl(program) => program
+                .value_at(time, limit == Limit::Right)
+                .map_err(|error| invalid(&error.to_string()))?,
             Law::Sine(sine) => sine.value_at(time, limit),
             Law::Exp(exp) => exp.independent_value_at(time),
+            Law::DeferredExp(_) => {
+                return Err(invalid("bind transient timing before evaluating forcing"));
+            }
+            Law::Triggered { .. } => return Err(invalid("triggered forcing requires a clock")),
         };
         if !value.is_finite() {
             return Err(invalid("nonfinite forcing"));
@@ -171,16 +399,35 @@ impl PreparedForcing {
                 let (value, slope) = pwl.local_affine(time, scale, limit)?;
                 Jet::affine(order, value, slope)
             }
+            Law::StructuredPwl(program) => {
+                let (previous, next) = program
+                    .interval(time, limit == Limit::Right)
+                    .map_err(|error| invalid(&error.to_string()))?;
+                let value = self.value_at(time, limit)?;
+                let slope = match (previous, next) {
+                    (Some(a), Some(b)) => {
+                        scaled_interval_difference(a.right, b.left, scale, a.time, b.time)
+                    }
+                    _ => 0.,
+                };
+                Jet::affine(order, value, slope)
+            }
             Law::Sine(sine) => sine
                 .jet(time, scale, order, limit)
                 .with_value(self.value_at(time, limit)?),
             Law::Exp(exp) => exp
                 .independent_jet(time, scale, order, limit)
                 .with_value(self.value_at(time, limit)?),
+            Law::DeferredExp(_) => {
+                return Err(invalid(
+                    "bind transient timing before evaluating Taylor coefficients",
+                ));
+            }
+            Law::Triggered { .. } => return Err(invalid("triggered forcing requires a clock")),
         })
     }
 
-    /// Lazy event sequence in the closed time window. Both source kinds use
+    /// Lazy, fallible event sequence in the closed time window. Both source kinds use
     /// exactly the same event times as the external-limit evaluator.
     /// # Errors
     /// Invalid window or unrepresentable periodic geometry.
@@ -190,11 +437,43 @@ impl PreparedForcing {
         }
         let events = match &self.law {
             Law::Pwl(pwl) => Events::Pwl(pwl.events(start, end)?),
+            Law::StructuredPwl(program) => Events::Structured(StructuredEvents {
+                program: Arc::clone(program),
+                next: Some(
+                    program
+                        .lower_bound(start)
+                        .map_err(|error| invalid(&error.to_string()))?,
+                ),
+                end,
+            }),
             Law::Sine(sine) => Events::fixed(sine.events(), start, end),
             Law::Exp(exp) => Events::fixed(exp.delays().map(Some), start, end),
+            Law::DeferredExp(_) => {
+                return Err(invalid("bind transient timing before enumerating events"));
+            }
+            Law::Triggered { .. } => return Err(invalid("triggered forcing requires a clock")),
         };
         Ok(PreparedEvents(events))
     }
+}
+
+fn local_window(origin: Real, absolute: Real, local: Real) -> (Real, Real) {
+    (
+        ((absolute.next_down() - origin).next_down())
+            .max(0.)
+            .min(local),
+        ((absolute.next_up() - origin).next_up())
+            .min(Real::MAX)
+            .max(local),
+    )
+}
+
+fn shifted_event(origin: Real, local: Real) -> SpiceResult<Real> {
+    let absolute = origin + local;
+    if !absolute.is_finite() || absolute < origin || (local > 0. && absolute <= origin) {
+        return Err(invalid("unrepresentable shifted forcing event"));
+    }
+    Ok(absolute)
 }
 
 impl SignedSine {
@@ -552,6 +831,7 @@ pub struct PreparedEvents(Events);
 #[derive(Debug, Clone)]
 enum Events {
     Pwl(PwlEvents),
+    Structured(StructuredEvents),
     Fixed(std::array::IntoIter<Option<Real>, 2>),
 }
 
@@ -607,16 +887,43 @@ impl PwlEvents {
     }
 }
 
+#[derive(Debug, Clone)]
+struct StructuredEvents {
+    program: Arc<PwlProgram>,
+    next: Option<u64>,
+    end: Real,
+}
+
+impl StructuredEvents {
+    fn next_time(&mut self) -> Option<SpiceResult<Real>> {
+        let index = self.next.take()?;
+        match self.program.knot(index) {
+            Ok(Some(knot)) if knot.time <= self.end => {
+                // Even at the closed window endpoint, inspect the successor:
+                // rounding can collapse two distinct physical knots onto it.
+                let Some(next) = index.checked_add(1) else {
+                    return Some(Err(invalid("structured event index overflow")));
+                };
+                self.next = Some(next);
+                Some(Ok(knot.time))
+            }
+            Ok(_) => None,
+            Err(error) => Some(Err(invalid(&error.to_string()))),
+        }
+    }
+}
+
 impl Iterator for PreparedEvents {
-    type Item = WaveformEvent;
+    type Item = SpiceResult<WaveformEvent>;
     fn next(&mut self) -> Option<Self::Item> {
         let time = match &mut self.0 {
-            Events::Pwl(pwl) => pwl.next_time()?,
-            Events::Fixed(times) => times.find_map(|time| time)?,
+            Events::Pwl(pwl) => Ok(pwl.next_time()?),
+            Events::Structured(events) => events.next_time()?,
+            Events::Fixed(times) => Ok(times.find_map(|time| time)?),
         };
-        Some(WaveformEvent {
+        Some(time.map(|time| WaveformEvent {
             time,
             kind: WaveformEventKind::PreparedKnot,
-        })
+        }))
     }
 }

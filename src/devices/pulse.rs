@@ -134,25 +134,35 @@ fn invalid(message: impl Into<String>) -> SpiceError {
 
 /// Analysis quantities that parameterize C's waveform defaults.
 ///
-/// `step` is `CKTstep` (the `.tran` print step) and `final_time` is
-/// `CKTfinalTime` (the stop time).
+/// The output step, stop time and initial integration-step ceiling are
+/// distinct quantities. Native defaults use the output step; prepared
+/// forcing may instead bind to the integration ceiling.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TransientTiming {
     step: Real,
     final_time: Real,
+    max_step: Real,
 }
 impl TransientTiming {
-    /// Creates timing from the `.tran` step and stop time.
+    /// Creates timing from resolved analysis bounds, including the actual
+    /// initial integration-step ceiling.
     ///
     /// # Errors
-    /// Either value is nonfinite or not strictly positive.
-    pub fn new(step: Real, final_time: Real) -> SpiceResult<Self> {
-        if !(step.is_finite() && step > 0. && final_time.is_finite() && final_time > 0.) {
+    /// A bound is nonfinite or not strictly positive.
+    pub fn new(step: Real, final_time: Real, max_step: Real) -> SpiceResult<Self> {
+        if ![step, final_time, max_step]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.)
+        {
             return Err(SpiceError::circuit(
-                "transient timing needs finite positive step and stop time",
+                "transient timing needs finite positive step, stop time and integration ceiling",
             ));
         }
-        Ok(Self { step, final_time })
+        Ok(Self {
+            step,
+            final_time,
+            max_step,
+        })
     }
     /// The `.tran` step (`CKTstep`).
     #[must_use = "the returned transient step supplies the source default timing scale"]
@@ -163,6 +173,12 @@ impl TransientTiming {
     #[must_use = "the returned time supplies the transient stop and source timing defaults"]
     pub const fn final_time(&self) -> Real {
         self.final_time
+    }
+
+    /// The resolved initial integration-step ceiling, not the current trial step.
+    #[must_use = "prepared forcing defaults depend on the integration ceiling"]
+    pub const fn max_step(&self) -> Real {
+        self.max_step
     }
 }
 
@@ -843,7 +859,7 @@ mod tests {
 
     #[test]
     fn spec_resolves_c_defaults() {
-        let timing = TransientTiming::new(1e-3, 1.).unwrap();
+        let timing = TransientTiming::new(1e-3, 1., 1e-3).unwrap();
         let spec = |fields: [Option<Real>; 5]| PulseSpec {
             initial: 0.,
             pulsed: 1.,
@@ -886,7 +902,7 @@ mod tests {
 
     #[test]
     fn spec_rejections() {
-        let timing = TransientTiming::new(1e-3, 1.).unwrap();
+        let timing = TransientTiming::new(1e-3, 1., 1e-3).unwrap();
         let base = PulseSpec {
             initial: 0.,
             pulsed: 1.,
@@ -919,9 +935,9 @@ mod tests {
         assert!(count_gap.resolve(&timing).is_err());
         assert!(pulse(1., 1., 1., 10.).with_count(f64::INFINITY).is_err());
         assert!(pulse(1., 1., 1., 1e300).with_count(1e300).is_err());
-        assert!(TransientTiming::new(0., 1.).is_err());
-        assert!(TransientTiming::new(1., f64::INFINITY).is_err());
-        assert!(TransientTiming::new(f64::NAN, 1.).is_err());
+        assert!(TransientTiming::new(0., 1., 0.).is_err());
+        assert!(TransientTiming::new(1., f64::INFINITY, 1.).is_err());
+        assert!(TransientTiming::new(f64::NAN, 1., f64::NAN).is_err());
     }
 
     #[test]
@@ -962,7 +978,7 @@ mod tests {
         assert_eq!(corners, [2., 3., 6., 8., 12., 13., 16., 18., 22.]);
         assert_eq!(v(&idle, 19.5, R), 1.);
         // Through the spec's eighth field.
-        let timing = TransientTiming::new(1e-3, 1.).unwrap();
+        let timing = TransientTiming::new(1e-3, 1., 1e-3).unwrap();
         let spec = PulseSpec {
             initial: 0.,
             pulsed: 1.,
@@ -1021,11 +1037,11 @@ mod tests {
         };
         assert_eq!(spec.validate().unwrap(), 0);
         assert!(
-            spec.resolve(&TransientTiming::new(1e-3, 1.).unwrap())
+            spec.resolve(&TransientTiming::new(1e-3, 1., 1e-3).unwrap())
                 .is_ok()
         );
         assert!(
-            spec.resolve(&TransientTiming::new(Real::MAX, 1.).unwrap())
+            spec.resolve(&TransientTiming::new(Real::MAX, 1., Real::MAX).unwrap())
                 .is_err()
         );
         let overflow = PulseSpec {

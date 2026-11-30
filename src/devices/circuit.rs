@@ -6549,7 +6549,7 @@ o7 m 0 n 0 rg
         let n = circuit.unknown_count();
         let forcing = Forcing {
             limit: Limit::Right,
-            timing: TransientTiming::new(0.25, 4.).unwrap(),
+            timing: TransientTiming::new(0.25, 4., 0.25).unwrap(),
         };
         let coefficients = StepHistory::with_fill(0.25)
             .trial(IntegrationMethod::Trapezoidal, 1, 0.25, 0.5)

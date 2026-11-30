@@ -28,12 +28,12 @@ pub enum Limit {
 /// `time` with `limit`: [`Limit::Left`] for the step that *ends* at a source
 /// breakpoint, [`Limit::Right`] for a step that starts at or after one (the
 /// step's end time is then past the breakpoint, so either limit agrees with the
-/// strictly later value). `timing` supplies C's PULSE defaults.
+/// strictly later value). `timing` supplies analysis-dependent forcing defaults.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Forcing {
     /// Which one-sided limit to take at a jump.
     pub limit: Limit,
-    /// The `.tran` quantities that resolve PULSE defaults.
+    /// The bound transient timing used to resolve source defaults.
     pub timing: TransientTiming,
 }
 
@@ -128,7 +128,7 @@ impl Waveform {
     /// Resolves analysis-dependent defaults; other variants are returned as is.
     ///
     /// # Errors
-    /// The resolved pulse is invalid.
+    /// The resolved source forcing is invalid.
     pub fn resolve(&self, timing: &TransientTiming) -> SpiceResult<Self> {
         match self {
             Self::PortSeries { baseline, tones } => Ok(Self::PortSeries {
@@ -137,6 +137,9 @@ impl Waveform {
             }),
             Self::PulseDefaults(spec) => Ok(Self::Pulse(spec.resolve(timing)?)),
             Self::FunctionDefaults(spec) => Ok(Self::Function(spec.resolve(timing)?)),
+            Self::Prepared(forcing) => {
+                Ok(Self::Prepared(forcing.bind_transient(timing.max_step())?))
+            }
             other => Ok(other.clone()),
         }
     }
@@ -241,6 +244,7 @@ impl Waveform {
                 + tones.iter().map(|(a, w)| a * (w * t).cos()).sum::<Real>()),
             Self::PulseDefaults(spec) => spec.resolve(timing)?.value_at(t, limit),
             Self::FunctionDefaults(spec) => spec.resolve(timing)?.value_at(t, limit),
+            Self::Prepared(forcing) => forcing.value_at_timed(t, limit, timing.max_step()),
             other => other.value_at(t, limit),
         }
     }
@@ -344,6 +348,7 @@ impl Waveform {
                 + tones.iter().map(|(a, w)| a * (w * t).cos()).sum::<Real>()),
             Self::PulseDefaults(spec) => Ok(spec.resolve(timing)?.local_affine(t, 0., limit)?.0),
             Self::FunctionDefaults(spec) => spec.resolve(timing)?.value_at(t, limit),
+            Self::Prepared(forcing) => forcing.value_at_timed(t, limit, timing.max_step()),
             other => other.physical_value_at(t, limit),
         }
     }
@@ -506,12 +511,12 @@ enum Inner {
 impl WaveformBreakpoints {
     /// Advance the same sequence as the time-only iterator, retaining event
     /// provenance. Use this when deciding which events require C samples.
-    pub fn next_event(&mut self) -> Option<WaveformEvent> {
-        match &mut self.0 {
+    pub fn next_event(&mut self) -> Option<SpiceResult<WaveformEvent>> {
+        let event = match &mut self.0 {
             Inner::Fixed(it) => it.next(),
             Inner::Pulse(it) => it.next_event(),
             Inner::Pwl(it) => it.next_event(),
-            Inner::Prepared(it) => it.next(),
+            Inner::Prepared(it) => return it.next(),
             Inner::Stochastic(it) => it.next_event().map(|event| WaveformEvent {
                 time: event.time,
                 kind: match event.kind {
@@ -523,13 +528,14 @@ impl WaveformBreakpoints {
                     }
                 },
             }),
-        }
+        };
+        event.map(Ok)
     }
 }
 impl Iterator for WaveformBreakpoints {
-    type Item = Real;
-    fn next(&mut self) -> Option<Real> {
-        self.next_event().map(|event| event.time)
+    type Item = SpiceResult<Real>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_event().map(|event| event.map(|event| event.time))
     }
 }
 
@@ -569,41 +575,49 @@ pub struct SystemBreakpoints {
     pending: BinaryHeap<Reverse<ScheduledCorner>>,
 }
 impl SystemBreakpoints {
-    fn new(mut sources: Vec<WaveformBreakpoints>) -> Self {
-        let pending = BinaryHeap::from(
-            sources
-                .iter_mut()
-                .enumerate()
-                .filter_map(|(source, iterator)| {
-                    iterator
-                        .next()
-                        .map(|time| Reverse(ScheduledCorner { time, source }))
-                })
-                .collect::<Vec<_>>(),
-        );
-        Self { sources, pending }
+    fn new(mut sources: Vec<WaveformBreakpoints>) -> SpiceResult<Self> {
+        let mut pending = Vec::with_capacity(sources.len());
+        for (source, iterator) in sources.iter_mut().enumerate() {
+            if let Some(time) = iterator.next().transpose()? {
+                pending.push(Reverse(ScheduledCorner { time, source }));
+            }
+        }
+        Ok(Self {
+            sources,
+            pending: BinaryHeap::from(pending),
+        })
     }
 
-    fn advance(&mut self, source: usize) {
-        if let Some(time) = self.sources[source].next() {
+    fn advance(&mut self, source: usize) -> SpiceResult<()> {
+        if let Some(time) = self.sources[source].next().transpose()? {
             self.pending.push(Reverse(ScheduledCorner { time, source }));
         }
+        Ok(())
     }
-}
-impl Iterator for SystemBreakpoints {
-    type Item = Real;
-    fn next(&mut self) -> Option<Real> {
-        let Reverse(first) = self.pending.pop()?;
-        self.advance(first.source);
+
+    fn next_time(&mut self, first: ScheduledCorner) -> SpiceResult<Real> {
+        self.advance(first.source)?;
         // Match the old total-order minimum, including -0 ahead of +0,
         // but coalesce both signed zeros by numeric equality.
         while self.pending.peek().is_some_and(|Reverse(event)| {
             event.time.partial_cmp(&first.time) == Some(Ordering::Equal)
         }) {
-            let Reverse(event) = self.pending.pop()?;
-            self.advance(event.source);
+            if let Some(Reverse(event)) = self.pending.pop() {
+                self.advance(event.source)?;
+            }
         }
-        Some(first.time)
+        Ok(first.time)
+    }
+}
+impl Iterator for SystemBreakpoints {
+    type Item = SpiceResult<Real>;
+    fn next(&mut self) -> Option<Self::Item> {
+        let Reverse(first) = self.pending.pop()?;
+        let result = self.next_time(first);
+        if result.is_err() {
+            self.pending.clear();
+        }
+        Some(result)
     }
 }
 
@@ -746,12 +760,11 @@ impl LinearSystem {
         }
         Ok(rhs)
     }
-    /// Binds the analysis quantities that C uses for PULSE defaults (`CKTstep`,
-    /// `CKTfinalTime`), turning every [`Waveform::PulseDefaults`] into a
-    /// resolved [`Waveform::Pulse`]. Call once before time forcing is evaluated.
+    /// Binds analysis-dependent native and prepared forcing defaults.
+    /// Call once before time forcing is evaluated.
     ///
     /// # Errors
-    /// A pulse is invalid after resolution; the system is left unchanged.
+    /// A source is invalid after resolution; the system is left unchanged.
     pub fn bind_transient_timing(&mut self, timing: &TransientTiming) -> SpiceResult<()> {
         let resolved = self
             .sources
@@ -901,7 +914,7 @@ impl LinearSystem {
             .iter()
             .map(|s| s.waveform.breakpoints_in(t0, t1))
             .collect::<SpiceResult<_>>()?;
-        Ok(SystemBreakpoints::new(sources))
+        SystemBreakpoints::new(sources)
     }
 }
 
@@ -1116,7 +1129,6 @@ mod tests {
         let baseline = Waveform::Prepared(
             super::super::prepared_waveform::PreparedForcing::new(ResolvedWaveform {
                 dc: 3.,
-                startup: 3.,
                 forcing: Forcing::PiecewiseLinear {
                     knots: vec![
                         Knot {
@@ -1165,13 +1177,13 @@ mod tests {
         let mut result = Vec::new();
         while let Some(time) = sources
             .iter_mut()
-            .filter_map(|source| source.peek().copied())
+            .filter_map(|source| source.peek().cloned().map(Result::unwrap))
             .min_by(Real::total_cmp)
         {
             result.push(time.to_bits());
             for source in &mut sources {
                 while source
-                    .next_if(|t| t.partial_cmp(&time) == Some(Ordering::Equal))
+                    .next_if(|t| t.as_ref().unwrap().partial_cmp(&time) == Some(Ordering::Equal))
                     .is_some()
                 {}
             }
@@ -1210,11 +1222,18 @@ mod tests {
                 .map(|waveform| waveform.breakpoints_in(start, end).unwrap())
                 .collect::<Vec<_>>();
             let expected = scan_merge(iterators.iter().cloned().map(Iterator::peekable).collect());
-            let mut actual = SystemBreakpoints::new(iterators);
-            let first = actual.next();
+            let mut actual = SystemBreakpoints::new(iterators).unwrap();
+            let first = actual.next().transpose().unwrap();
             let clone = actual.clone();
-            let tail = actual.map(Real::to_bits).collect::<Vec<_>>();
-            assert_eq!(tail, clone.map(Real::to_bits).collect::<Vec<_>>());
+            let tail = actual
+                .map(|time| time.unwrap().to_bits())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                tail,
+                clone
+                    .map(|time| time.unwrap().to_bits())
+                    .collect::<Vec<_>>()
+            );
             assert_eq!(
                 first
                     .into_iter()
