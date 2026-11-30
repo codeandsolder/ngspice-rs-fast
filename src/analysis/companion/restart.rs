@@ -56,15 +56,26 @@ fn charge_ratio(
 }
 
 impl Driver<'_> {
+    // Derived coordinates are determined by the physical equations rather
+    // than integrated by the backward-Euler companion. Applying a charge
+    // LTE to them can reject an exact algebraic solution indefinitely;
+    // derived_storage_retry independently checks their rate consistency.
+    fn restart_storage_slots(
+        &self,
+    ) -> impl Iterator<Item = &crate::devices::circuit::TruncationSlot> {
+        self.truncation
+            .iter()
+            .flat_map(|device| device.slots)
+            .filter(|slot| !slot.derived)
+    }
+
     /// Construct a disposable order-one midpoint from the same accepted epoch
     /// as the full step, for either transient solver.
     pub(super) fn restart_midpoint(
         &mut self,
         ready: ReadyStep,
     ) -> SpiceResult<Option<(Real, AttemptedStep)>> {
-        if self.truncation.iter().all(|device| device.slots.is_empty())
-            && self.voltage_history.is_none()
-        {
+        if self.restart_storage_slots().next().is_none() && self.voltage_history.is_none() {
             return Ok(None);
         }
         let start = ready.clock.time;
@@ -173,7 +184,7 @@ impl Driver<'_> {
             .ok_or_else(|| failure("missing restart history"))?;
         let tolerance = self.settings.tolerances;
         let mut ratio: Real = 0.;
-        for slot in self.truncation.iter().flat_map(|device| device.slots) {
+        for slot in self.restart_storage_slots() {
             let base = slot.base;
             let values = [
                 accepted[base],
