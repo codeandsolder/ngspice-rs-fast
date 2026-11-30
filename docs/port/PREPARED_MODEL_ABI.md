@@ -152,3 +152,31 @@ independent C DC slope, rather than copying the inconsistent C AC signs.
 At higher frequencies the thermal phase must lag the DC response. No
 model-specific solver branch or relaxed physical tolerance is required by
 this coordinate convention.
+
+### Source-selected BSIM3 v3.3 occurrence bindings
+
+`prepared_bsim3_v1` is an electrical marker, not a native MOS model or a
+substitute for a native level number. Supply the matching producer
+`HspiceBsim3Deck` through `PreparedDeclarations::bsim3` when elaborating a
+`PreparedSolverV1` electrical deck. Every marker must identify exactly one
+unmodified four-terminal occurrence. Missing, extra, reused or edited
+markers are errors. The model and occurrence expressions are evaluated
+against the producer's elaborated root namespace, once per candidate,
+with the producer's ordered shared model checks and drawn-geometry bin
+selection. The selected model alias is retained as the physical model
+identity. The solver never interprets source ACM, SCALE, WMLT or DTEMP
+setters itself.
+
+The native BSIM3 loader binds the returned artifact equation layout,
+including independent drain/source primes, and retains the producer's
+startup flags, initial conditions, polarity and multiplicity. DC, AC and
+quasi-static charge histories use the same physical evaluation and stamping
+implementation as native BSIM3 v3.3. Ambient temperature changes prepare the
+existing physical artifact at the new ambient Kelvin (the producer applies
+occurrence-local temperature offset); candidate elaboration reselects bins
+and rebuilds the artifact at a changed nominal temperature. Direct native
+model/instance edits of the marker and unqualified source noise fail
+explicitly. Root parameter candidates and prepared independent temperature
+repetitions rebind the typed recipe rather than overriding its compiled
+physical parameters. Other source versions or dynamic modes require their
+own producer qualification.

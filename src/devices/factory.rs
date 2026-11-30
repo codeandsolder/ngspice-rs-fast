@@ -48,11 +48,12 @@ pub(super) fn from_card(card: &RawCard, nodes: &mut NodeTable) -> SpiceResult<Bo
 /// Mutable physical check state belongs to this elaboration batch, not the
 /// immutable model declaration cache. A failed batch drops its context.
 #[derive(Default)]
-pub(super) struct Preparation {
+pub(super) struct Preparation<'a> {
+    pub(super) prepared_bsim3: Option<&'a crate::devices::bsim3::binding::BoundOccurrences>,
     bsim3: std::collections::HashMap<String, crate::devices::bsim3::producer::PhysicalModel>,
 }
 
-impl Preparation {
+impl Preparation<'_> {
     fn instantiate_bsim3(
         &mut self,
         instance: &DeviceInstance,
@@ -61,6 +62,26 @@ impl Preparation {
         context: &crate::devices::ModelContext,
     ) -> SpiceResult<Box<dyn Device>> {
         use std::collections::hash_map::Entry;
+        if model.family() == crate::devices::ModelFamily::PreparedBsim3 {
+            let occurrence = self
+                .prepared_bsim3
+                .and_then(|bound| bound.get(&model.card().name))
+                .ok_or_else(|| {
+                    SpiceError::parse(
+                        instance.location.clone(),
+                        "missing prepared BSIM3 occurrence artifact",
+                    )
+                })?;
+            if !model.card().parameters.is_empty() {
+                return Err(SpiceError::parse(
+                    model.card().location.clone(),
+                    "prepared BSIM3 markers cannot contain model setters",
+                ));
+            }
+            return crate::devices::bsim3::device::Bsim3::instantiate_prepared(
+                instance, nodes, occurrence,
+            );
+        }
         let physical = match self.bsim3.entry(model.card().name.to_ascii_lowercase()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry
@@ -80,7 +101,7 @@ pub(super) fn instantiate_with_models(
     nodes: &mut NodeAppend<'_>,
     models: &crate::devices::models::ModelResolver<'_>,
     context: &crate::devices::models::ModelContext,
-    preparation: &mut Preparation,
+    preparation: &mut Preparation<'_>,
 ) -> SpiceResult<Box<dyn Device>> {
     context.validate(&instance.location)?;
     let Some(model) = models.resolve(instance)? else {

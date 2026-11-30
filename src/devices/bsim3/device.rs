@@ -214,6 +214,64 @@ impl Cached {
     }
 }
 
+/// Native source data is retained only when a model's nominal temperature
+/// needs to be rebound. An external prepared occurrence never reconstructs
+/// native parameters from its electrical marker.
+struct NativeRecipe {
+    params: ModelParameters,
+    inputs: Inputs,
+    instance: DeviceInstance,
+    scale: Real,
+}
+
+/// Already prepared physical occurrence. The immutable cache is shared with
+/// structural rebuilds, but each device owns its current analysis cache.
+#[derive(Clone)]
+pub(crate) struct BoundOccurrence {
+    pub(crate) instance_name: String,
+    model_name: String,
+    cache: Rc<Cached>,
+    off: bool,
+    ic: [Option<Real>; 3],
+}
+
+impl BoundOccurrence {
+    pub(crate) fn new(
+        instance_name: String,
+        model_name: String,
+        artifact: Arc<Artifact<Bsim3V33Kernel>>,
+        prepared: Prepared<Bsim3V33Kernel>,
+        inputs: &model_compact_intrinsic::BoundParameters,
+        context: &ModelContext,
+    ) -> SpiceResult<Self> {
+        use model_compact_intrinsic::{ModelVariant, ParameterScope, ParameterValue};
+        let metadata = artifact.metadata(&prepared).map_err(kernel_error)?;
+        let get = |name| {
+            let spec = ModelVariant::Bsim3V33.parameter(ParameterScope::Instance, name)?;
+            inputs.get_slot(spec.slot)
+        };
+        let off = matches!(get("off"), Some(ParameterValue::Flag(true)));
+        let ic = ["icvbs", "icvgs", "icvds"].map(|name| match get(name) {
+            Some(ParameterValue::Real(value)) => Some(*value),
+            _ => None,
+        });
+        Ok(Self {
+            instance_name,
+            model_name,
+            off,
+            ic,
+            cache: Rc::new(Cached {
+                temperature: context.temperature,
+                nominal: context.nominal_temperature,
+                gmin: context.gmin,
+                artifact,
+                prepared,
+                metadata,
+            }),
+        })
+    }
+}
+
 /// One BSIM3 instance. Holds the defaulted model and effective parameters per
 /// (temperature, nominal temperature), as C re-runs `BSIM3temp` on changes.
 pub struct Bsim3 {
@@ -226,10 +284,7 @@ pub struct Bsim3 {
     /// A signed charge-deficit coordinate, never a referenced voltage.
     deficit: Option<NodeId>,
     ac_nqs: bool,
-    params: ModelParameters,
-    inputs: Inputs,
-    instance: DeviceInstance,
-    scale: Real,
+    native: Option<Box<NativeRecipe>>,
     output: RefCell<PointBuffer>,
     location: SourceLoc,
     polarity: Real,
@@ -284,9 +339,6 @@ impl Bsim3 {
         context.validate(&params.location)?;
         let mut next = physical.clone();
         let cached = Cached::compile(&params, &mut next, instance, &inputs, context)?;
-        let output =
-            PointBuffer::new(cached.artifact.descriptor().equations.len()).map_err(kernel_error)?;
-        let [drain, _, source, _] = cached.metadata.intrinsic_rows;
         let off = inputs
             .get("off")
             .is_some_and(|applied| matches!(applied.value, Value::Flag(true)));
@@ -297,6 +349,64 @@ impl Bsim3 {
             })
         };
         let ic = [component("icvbs"), component("icvgs"), component("icvds")];
+        let native = NativeRecipe {
+            params,
+            inputs,
+            instance: instance.clone(),
+            scale: context.geometry_scale,
+        };
+        let device = Self::bind(
+            instance,
+            nodes,
+            model.card().name.clone(),
+            Rc::new(cached),
+            Some(Box::new(native)),
+            off,
+            ic,
+        )?;
+        *physical = next;
+        Ok(device)
+    }
+
+    pub(crate) fn instantiate_prepared(
+        instance: &DeviceInstance,
+        nodes: &mut NodeAppend<'_>,
+        occurrence: &BoundOccurrence,
+    ) -> SpiceResult<Box<dyn Device>> {
+        if !instance
+            .name
+            .eq_ignore_ascii_case(&occurrence.instance_name)
+            || !instance.parameters.is_empty()
+            || instance.nodes.len() != 4
+        {
+            return Err(SpiceError::parse(
+                instance.location.clone(),
+                "prepared BSIM3 occurrence identity or marker parameters mismatch",
+            ));
+        }
+        Ok(Box::new(Self::bind(
+            instance,
+            nodes,
+            occurrence.model_name.clone(),
+            Rc::clone(&occurrence.cache),
+            None,
+            occurrence.off,
+            occurrence.ic,
+        )?))
+    }
+
+    fn bind(
+        instance: &DeviceInstance,
+        nodes: &mut NodeAppend<'_>,
+        model_name: String,
+        cached: Rc<Cached>,
+        native: Option<Box<NativeRecipe>>,
+        off: bool,
+        ic: [Option<Real>; 3],
+    ) -> SpiceResult<Self> {
+        let output =
+            PointBuffer::new(cached.artifact.descriptor().equations.len()).map_err(kernel_error)?;
+        let [drain, _, source, _] = cached.metadata.intrinsic_rows;
         let (terminals, primes, deficit) = nodes.transaction(|staged| {
             let mut terminals: Vec<NodeId> = instance
                 .nodes
@@ -340,26 +450,21 @@ impl Bsim3 {
             };
             Ok((terminals, primes, deficit))
         })?;
-        let device = Self {
+        Ok(Self {
             name: instance.name.clone(),
-            model_name: model.card().name.clone(),
+            model_name,
             terminals,
             primes,
             deficit,
             ac_nqs: cached.metadata.charge_mode.ac_nqs(),
             polarity: Real::from(cached.metadata.polarity),
-            instance: instance.clone(),
-            scale: context.geometry_scale,
+            native,
             output: RefCell::new(output),
-            params,
-            inputs,
             location: instance.location.clone(),
             off,
             ic,
-            cache: RefCell::new(Rc::new(cached)),
-        };
-        *physical = next;
-        Ok(device)
+            cache: RefCell::new(cached),
+        })
     }
 
     /// The setup for these temperatures, rebuilt when C would re-run
@@ -378,12 +483,17 @@ impl Bsim3 {
                 Cached::prepare(Arc::clone(&cache.artifact), temperature, nominal, gmin)?
             } else {
                 let mut context = ModelContext::new(temperature, nominal).with_junction_gmin(gmin);
-                context.geometry_scale = self.scale;
+                let native = self.native.as_ref().ok_or_else(|| {
+                    SpiceError::circuit(
+                        "prepared BSIM3 nominal-temperature change requires candidate elaboration",
+                    )
+                })?;
+                context.geometry_scale = native.scale;
                 Cached::compile(
-                    &self.params,
-                    &mut self.params.physical_model(&context)?,
-                    &self.instance,
-                    &self.inputs,
+                    &native.params,
+                    &mut native.params.physical_model(&context)?,
+                    &native.instance,
+                    &native.inputs,
                     &context,
                 )?
             };
@@ -1057,6 +1167,12 @@ impl Device for Bsim3 {
                 format!("{}: BSIM3 NQS noise", self.name),
                 "src/spicelib/devices/bsim3/b3noi.c",
             ));
+        }
+        if self.native.is_none() {
+            return Err(SpiceError::Unsupported {
+                feature: "prepared BSIM3 source noise is not qualified".into(),
+                location: Some(self.location.clone()),
+            });
         }
         let model = context.model_context;
         let cached = self.ensure(model.temperature, model.nominal_temperature, model.gmin)?;

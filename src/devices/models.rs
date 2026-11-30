@@ -76,6 +76,8 @@ pub enum ModelFamily {
     Nmos,
     /// PMOS (classic, BSIM3 and BSIM4 backends).
     Pmos,
+    /// An occurrence-bound physical BSIM3 artifact, not a native model card.
+    PreparedBsim3,
     /// Explicit source-selected N-channel EKV 2.6.
     EkvNmos,
     /// Explicit source-selected P-channel EKV 2.6.
@@ -146,6 +148,7 @@ impl ModelFamily {
             "gummel_poon_legacy_pnp" => Some(Self::GummelPoonLegacyPnp),
             "nmos" => Some(Self::Nmos),
             "pmos" => Some(Self::Pmos),
+            "prepared_bsim3_v1" => Some(Self::PreparedBsim3),
             model_kernel_ekv::pspice::NMOS_FAMILY => Some(Self::EkvNmos),
             model_kernel_ekv::pspice::PMOS_FAMILY => Some(Self::EkvPmos),
             "sw" => Some(Self::Switch),
@@ -187,7 +190,7 @@ impl ModelFamily {
             | Self::GummelPoonLegacyPnp
             | Self::MextramNpn
             | Self::MextramPnp => 'q',
-            Self::Nmos | Self::Pmos | Self::EkvNmos | Self::EkvPmos => 'm',
+            Self::Nmos | Self::Pmos | Self::PreparedBsim3 | Self::EkvNmos | Self::EkvPmos => 'm',
             Self::Switch | Self::LtspiceSwitch => 's',
             Self::CurrentSwitch => 'w',
             Self::Njf | Self::Pjf => 'j',
@@ -371,6 +374,8 @@ impl ModelBackend {
                         BackendSpec::new(Self::Bsim1, "BSIM1", &[4]),
                         BackendSpec::new(Self::Bsim2, "BSIM2", &[5]),
                         BackendSpec::new(Self::Bsim3, "BSIM3v3.3", &[8, 49]),
+                        BackendSpec::new(Self::Bsim3, "Prepared BSIM3v3.3", &[1])
+                            .for_family(ModelFamily::PreparedBsim3),
                         BackendSpec::new(Self::Bsim4, "BSIM4.8", &[14, 54]),
                         BackendSpec::new(Self::Ekv26, "EKV 2.6 NMOS", &[5])
                             .for_family(ModelFamily::EkvNmos),
@@ -1567,7 +1572,7 @@ fn levels(card: &ModelCard, family: ModelFamily) -> SpiceResult<LevelSelection> 
         ));
     };
     match backend {
-        ModelBackend::Bsim3 => {
+        ModelBackend::Bsim3 if family != ModelFamily::PreparedBsim3 => {
             crate::devices::bsim3::select_version(card)?;
         }
         ModelBackend::Bsim4 => {

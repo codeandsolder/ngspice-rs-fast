@@ -59,6 +59,8 @@ fn bsim3_model_real(p: &Parameter, value: Real, location: &SourceLoc) -> SpiceRe
     }
 }
 
+/// Candidate-scoped binding of externally prepared physical occurrences.
+pub(crate) mod binding;
 /// Native solver state and loading policy.
 pub mod device;
 /// Generated `IFparm` order, identifiers and setter/given-field mappings.
@@ -212,7 +214,12 @@ pub fn model_parameters(model: &ResolvedModel<'_>) -> SpiceResult<ModelParameter
 }
 
 fn parse_model_parameters(model: &ResolvedModel<'_>) -> SpiceResult<ModelParameters> {
-    if model.levels().backend != crate::devices::ModelBackend::Bsim3 {
+    if model.levels().backend != crate::devices::ModelBackend::Bsim3
+        || !matches!(
+            model.family(),
+            crate::devices::ModelFamily::Nmos | crate::devices::ModelFamily::Pmos
+        )
+    {
         return Err(SpiceError::parse(
             model.card().location.clone(),
             "BSIM3 input schema requires NMOS/PMOS level 8 or 49",
