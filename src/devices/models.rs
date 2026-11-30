@@ -539,6 +539,10 @@ pub(super) enum PreparationKey {
     Inputs,
     Scalar(usize),
     Nominal(u64),
+    MextramTemperature {
+        kind: u8,
+        bits: u64,
+    },
     LegacyBsimTopology {
         drain_series: bool,
         source_series: bool,

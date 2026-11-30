@@ -83,20 +83,34 @@ pub(super) fn instantiate(
     if compiled.circuit_gmin {
         bound.occurrence.gmin = context.gmin;
     }
-    let mut hash = Sha256::new();
-    hash.update(compiled.identity);
-    hash_fields(&mut hash, &fields);
-    hash.update(bound.occurrence.gmin.to_bits().to_le_bytes());
-    let digest = hash.finalize();
-    let mut fingerprint = [0; 16];
-    fingerprint.copy_from_slice(&digest[..16]);
-    let artifact = artifact(&bound.model, bound.occurrence, fingerprint)
-        .map_err(|error| SpiceError::parse(instance.location.clone(), error.to_string()))?;
-    let model_ambient = match bound.occurrence.temperature {
-        OperatingTemperature::Ambient => AmbientTemperature::Circuit,
-        OperatingTemperature::AbsoluteKelvin(value) => AmbientTemperature::AbsoluteKelvin(value),
-        OperatingTemperature::RelativeKelvin(delta) => AmbientTemperature::DeltaKelvin(delta),
+    let (kind, bits, model_ambient) = match bound.occurrence.temperature {
+        OperatingTemperature::Ambient => (0, 0, AmbientTemperature::Circuit),
+        OperatingTemperature::AbsoluteKelvin(value) => (
+            1,
+            value.to_bits(),
+            AmbientTemperature::AbsoluteKelvin(value),
+        ),
+        OperatingTemperature::RelativeKelvin(delta) => {
+            (2, delta.to_bits(), AmbientTemperature::DeltaKelvin(delta))
+        }
     };
+    // Multiplicity and GMIN are explicit candidate slots, not structural
+    // inputs. All occurrences of a declaration with the same temperature
+    // law can share a single immutable artifact and use the generic tiles.
+    let artifact = model.prepare(PreparationKey::MextramTemperature { kind, bits }, || {
+        let mut hash = Sha256::new();
+        hash.update(compiled.identity);
+        hash.update([kind]);
+        hash.update(bits.to_le_bytes());
+        let digest = hash.finalize();
+        let mut fingerprint = [0; 16];
+        fingerprint.copy_from_slice(&digest[..16]);
+        let mut recipe = bound.occurrence;
+        recipe.multiplicity = 1.;
+        recipe.gmin = 0.;
+        artifact(&bound.model, recipe, fingerprint)
+            .map_err(|error| SpiceError::parse(model.card().location.clone(), error.to_string()))
+    })?;
     let source = SourceBinding {
         model_name: model.card().name.clone(),
         designator: 'q',
