@@ -369,6 +369,17 @@ pub(super) fn compact_bsim4() {
     load_kernel("bsim4_device_load", &text, 64);
 }
 
+/// A long settled-bias run isolates nonlinear constitutive evaluation,
+/// state writeback, and sparse assembly from parsing, solving and encoding.
+pub(super) fn bsim4_load_kernel(diverse: bool) {
+    let (name, text) = if diverse {
+        ("bsim4_modes_load_kernel", compact_modes_text(32))
+    } else {
+        ("bsim4_array_load_kernel", compact_text(96, 32, false))
+    };
+    load_kernel(name, &text, 1024);
+}
+
 /// Independent geometry, model selectors, polarity and oriented source/drain
 /// roles across a single nonlinear sweep, rather than one replicated model.
 fn compact_modes_text(sweeps: u32) -> String {

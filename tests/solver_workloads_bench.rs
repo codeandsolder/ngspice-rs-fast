@@ -70,6 +70,18 @@ fn compact_model_modes() {
 }
 
 #[test]
+#[ignore = "opt-in isolated BSIM4 array scalar load kernel"]
+fn bsim4_array_load_kernel() {
+    decks::bsim4_load_kernel(false);
+}
+
+#[test]
+#[ignore = "opt-in isolated diverse BSIM4 scalar load kernel"]
+fn bsim4_modes_load_kernel() {
+    decks::bsim4_load_kernel(true);
+}
+
+#[test]
 #[ignore = "opt-in RF multiport workload"]
 fn rf_multiport() {
     decks::rf();
