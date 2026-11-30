@@ -1,7 +1,7 @@
 # Behavioural sources (#79)
 
 **Implemented: B arbitrary sources (`v=`/`i=` expressions) and the nonlinear
-E/G/F/H forms `VALUE=`/`VOL=`/`CUR=`, `TABLE`, `POLY(n)` and the implicit
+E/G/F/H forms `VALUE [=]`/`VOL=`/`CUR=`, `TABLE`, `POLY(n)` and the implicit
 spice2g6 `POLY(1)`, for `.op`, `.dc`, `.ac` and the companion `.tran`
 (trapezoidal/Gear-2).** Native stateful `ddt()`, rational transfer
 models and nonlinear passive laws are described in [BEHAVIOURAL_RLC.md](BEHAVIOURAL_RLC.md).
@@ -28,8 +28,8 @@ C references (read-only behaviour): `src/spicelib/parser/inp2b.c`,
 ```text
 Bname n+ n- v=expr [m= tc1= tc2= temp= dtemp= reciproctc= reciprocm=]
 Bname n+ n- i=expr [same setters]
-Ename n+ n- value={expr} | vol={expr} [B setters]
-Gname n+ n- value={expr} | cur={expr} [m=k]
+Ename n+ n- value [=] {expr} | vol={expr} [B setters]
+Gname n+ n- value [=] {expr} | cur={expr} [m=k]
 Ename n+ n- table {expr} [=] (x0, y0) (x1, y1) ...
 Gname n+ n- table {expr} [=] (x0, y0) (x1, y1) ... [m=k]
 Ename n+ n- nc+ nc- table=(x0, y0, x1, y1, ...)          LTspice form
@@ -39,6 +39,14 @@ Fname n+ n- poly(n) v1 ... vn c0 c1 ... [m=k]
 Hname n+ n- poly(n) v1 ... vn c0 c1 ...
 Ename n+ n- nc+ nc- c0 c1 c2 ...                         implicit POLY(1)
 ```
+
+The E/G `VALUE` keyword may omit the equals separator before a braced
+or single-quoted expression. The `VOL=` and `CUR=` aliases still require
+their equals separator. All spellings use the same typed expression, setter
+ordering and controlled-source lowering; the writer emits canonical `value=`.
+The separator-free dispatch does not consume ordinary bare control-node names.
+This preserves the existing typed linear grammar even where C47's broad
+textual identifier rewrite rejects a node literally named `value`.
 
 The expression grammar follows the bison grammar, lowest precedence first:
 `?:` (right associative), `||`, `&&`, `==`/`!=`/`<>`, `<`/`>`/`<=`/`>=`,

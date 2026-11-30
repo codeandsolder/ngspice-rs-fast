@@ -27,7 +27,7 @@
 //!   applies the setters in order. `VCCSparam`/`CCCSparam` multiply a gain by
 //!   `m` only if `m` was already given, so the order is semantic.
 //!
-//! The nonlinear forms (`POLY(n)`, `VALUE=`/`VOL=`/`CUR=`, `TABLE`, and the
+//! The nonlinear forms (`POLY(n)`, `VALUE [=]`/`VOL=`/`CUR=`, `TABLE`, and the
 //! implicit spice2g6 one-dimensional polynomial that `inp_poly_2g6_compat()`
 //! creates when more values follow the gain) are parsed by
 //! [`super::behavioural`] (#79) and lowered onto B sources by
@@ -185,9 +185,18 @@ fn nonlinear_form(
         .get(1)
         .is_some_and(|next| next.kind == TokenKind::Equals);
     let lowered = token.text.to_ascii_lowercase();
+    // inp_compat rewrites VALUE with or without an equals separator.
+    // The omitted separator is unambiguous only for a delimited expression;
+    // a bare word here may instead be an ordinary linear control node.
+    let delimited_value = lowered == "value"
+        && matches!(designator, 'e' | 'g')
+        && input
+            .input
+            .get(1)
+            .is_some_and(super::expression::is_expression_token);
     match lowered.as_str() {
         "poly" => behavioural::poly_form(input, designator, nodes).map(Some),
-        "value" | "vol" | "cur" if named => {
+        "value" | "vol" | "cur" if named || delimited_value => {
             let accepted = match designator {
                 'e' => lowered != "cur",
                 'g' => lowered != "vol",
