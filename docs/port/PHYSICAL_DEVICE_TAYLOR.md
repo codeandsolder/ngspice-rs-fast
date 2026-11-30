@@ -303,3 +303,7 @@ Continuous switch and prepared PWL-resistor branch laws are tracked in
 [#257](https://github.com/codeandsolder/ngspice-rs-fast/issues/257).
 These are separate implementation and qualification obligations, not
 claims that their current scalar models support high-index derivatives.
+
+## Native BSIM3 v3.3 binding
+
+Native BSIM3 and prepared HSPICE BSIM3 reuse the common prepared Taylor bridge rather than defining a circuit-side compact model. The row-history mapping selects intrinsic QB, QG, QD and (for transient NQS) QSTATE; normalized history is physical Q divided by signed instance multiplicity. Physical current and charge stamps themselves are not normalized again. The electrical histories use the intrinsic source as the negative incidence, while the actual hidden deficit row is constitutive and has no terminal incidence. The existing series primes are ordinary electrical coordinates. The ACNQSMOD-only selector uses the same quasi-static time storage; it opts in to the physical time law without changing frequency-domain admission. Each producer guard is forwarded to the existing branch-event machinery. Scalar observation refresh only fills non-integrated candidate metadata, never overwriting the authoritative germ charge/rate pairs.
