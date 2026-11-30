@@ -108,7 +108,7 @@ pub(super) fn load(
     here: &mut Instance,
     pParam: &SizeParam,
     parameters: &LoadParameters,
-    ckt: &mut dyn LoadCkt,
+    ckt: &mut impl LoadCkt,
 ) -> SpiceResult<()> {
     let bias = bias::select(model, here, ckt);
     let junction_bias = junction::JunctionBias {
