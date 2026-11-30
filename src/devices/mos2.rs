@@ -967,7 +967,7 @@ mod tests {
             biquadratic,
         ] {
             let operating = op(&model);
-            let scalar = |[g, d, b]| model.drain_current(&operating, g, d, b);
+            let scalar = |[g, d, b]: [f64; 3]| model.drain_current(&operating, g, d, b);
             for g in [0.15, 0.51, 0.83, 1.43, 2.7, 4.2] {
                 for d in [0.013, 0.18, 0.61, 1.9, 4.7] {
                     for b in [-1.4, -0.23, 0.09, 0.35] {
