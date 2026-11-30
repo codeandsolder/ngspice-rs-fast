@@ -746,10 +746,22 @@ mod tests {
 
     #[cfg(unix)]
     fn executable_fixture(directory: &std::path::Path, script: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let path = directory.join("fake-ngspice");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // A concurrent oracle spawn can fork while a writable executable
+        // descriptor is open in this test process. CLOEXEC only closes it
+        // at exec, leaving a window for ETXTBSY in another test. Keep all
+        // executable writes in an isolated writer and wait for its exit.
+        let status = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"umask 077; printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 700 "$1""#,
+                "fixture-writer",
+            ])
+            .arg(&path)
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(status.success(), "fixture writer failed: {status}");
         path
     }
 
