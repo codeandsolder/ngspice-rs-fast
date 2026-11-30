@@ -3,10 +3,16 @@
 //! Cartesian coordinates, never in magnitude or phase.
 use std::sync::Arc;
 
+mod fir;
+mod polar;
+use fir::Fir;
+use polar::PolarResponse;
+
 use super::rational::{PortLaw, transfer_port, transfer_ports};
 use super::source::{SourceModel, numeric_scalar, numeric_vector};
 use crate::devices::{
     AnalysisMode, BranchQuantity, Device, LinearContext, StampContext,
+    delay::{DelayContext, DelayHistory, DelayLine, DelayUpdate},
     models::{PreparationKey, ResolvedModel},
     noise::{DeviceNoise, NoiseContext, NoiseSource},
     setup::MatrixSetup,
@@ -125,6 +131,43 @@ impl Table {
     }
 }
 
+#[derive(Debug)]
+enum Response {
+    Cartesian(Table),
+    Polar(PolarResponse),
+}
+
+impl Response {
+    fn compile(schema: SourceModel, card: &ModelCard) -> SpiceResult<Self> {
+        if schema == SourceModel::PolarTransfer {
+            Ok(Self::Polar(PolarResponse::compile(card)?))
+        } else {
+            Ok(Self::Cartesian(Table::compile(card)?))
+        }
+    }
+
+    fn fir(&self) -> Option<&Fir> {
+        match self {
+            Self::Cartesian(_) => None,
+            Self::Polar(table) => table.fir.as_ref(),
+        }
+    }
+
+    fn dc(&self) -> Real {
+        match self {
+            Self::Cartesian(table) => table.dc(),
+            Self::Polar(table) => table.dc(),
+        }
+    }
+
+    fn at(&self, frequency: Real) -> SpiceResult<Complex> {
+        match self {
+            Self::Cartesian(table) => table.at(frequency),
+            Self::Polar(table) => table.at(frequency),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct FrequencyTransfer {
     name: String,
@@ -132,7 +175,7 @@ struct FrequencyTransfer {
     terminals: [NodeId; 4],
     input: PortLaw,
     output: PortLaw,
-    table: Arc<Table>,
+    table: Arc<Response>,
 }
 
 impl FrequencyTransfer {
@@ -204,26 +247,57 @@ impl Device for FrequencyTransfer {
         Ok(true)
     }
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
-        if !matches!(
-            context.mode,
-            AnalysisMode::OperatingPoint | AnalysisMode::DcSweep
-        ) {
+        let (gain, known) = match context.mode {
+            AnalysisMode::OperatingPoint | AnalysisMode::DcSweep => (self.table.dc(), 0.),
+            AnalysisMode::Transient { time, .. } => {
+                let fir = self
+                    .table
+                    .fir()
+                    .ok_or_else(|| invalid("transient analysis requires a causal realization"))?;
+                let history = context
+                    .states
+                    .delay_history()
+                    .ok_or_else(|| invalid("missing accepted convolution history"))?;
+                fir.trial(history, time)?
+            }
+            _ => return Err(invalid("unsupported transfer analysis")),
+        };
+        let branch = context.branch(0)?;
+        let nodes = self.terminals.map(|node| context.unknowns.node_row(node));
+        self.entries(branch, nodes, Complex::real(gain), |row, col, value| {
+            context.matrix.add(row, col, value.re)
+        })?;
+        context.rhs.add_to(branch, known)
+    }
+    fn delay_line(&self) -> Option<&dyn DelayLine> {
+        self.table.fir().map(|_| self as &dyn DelayLine)
+    }
+    fn assemble_linear(&self, context: &mut LinearContext<'_>) -> SpiceResult<()> {
+        if self.table.fir().is_none() {
             return Err(invalid(
-                "only operating point, DC sweep and frequency-domain AC are supported",
+                "transient analysis requires a causal realization, not a frequency table",
             ));
         }
-        let branch = context.branch(0)?;
+        // Static startup system only. Each transient trial stamps the
+        // current affine convolution relation using accepted history.
+        let branch = context
+            .branch
+            .ok_or_else(|| invalid("missing output branch"))?;
         let nodes = self.terminals.map(|node| context.unknowns.node_row(node));
         self.entries(
             branch,
             nodes,
             Complex::real(self.table.dc()),
-            |row, col, value| context.matrix.add(row, col, value.re),
+            |row, col, value| context.system.a.add(row, col, value.re),
         )
     }
-    fn assemble_linear(&self, _context: &mut LinearContext<'_>) -> SpiceResult<()> {
+    fn assemble_pole_zero(
+        &self,
+        _context: &mut LinearContext<'_>,
+        _bias: &Vector,
+    ) -> SpiceResult<()> {
         Err(invalid(
-            "transient analysis requires a causal realization, not a frequency table",
+            "frequency tables do not define a rational pole-zero pencil",
         ))
     }
     fn assemble_small_signal(
@@ -255,7 +329,63 @@ impl Device for FrequencyTransfer {
     }
 }
 
+impl FrequencyTransfer {
+    fn fir(&self) -> SpiceResult<&Fir> {
+        self.table
+            .fir()
+            .ok_or_else(|| invalid("missing causal realization"))
+    }
+
+    fn input_value(&self, context: &DelayContext<'_>) -> SpiceResult<Real> {
+        match self.input {
+            PortLaw::Voltage => {
+                Ok(context.node_voltage(self.terminals[2])
+                    - context.node_voltage(self.terminals[3]))
+            }
+            PortLaw::Current => context
+                .solution
+                .get(context.branches.start + 1)
+                .ok_or_else(|| invalid("missing input current branch")),
+        }
+    }
+}
+
+impl DelayLine for FrequencyTransfer {
+    fn new_history(&self) -> DelayHistory {
+        DelayHistory::waveform(1)
+    }
+    fn start(&self, context: &DelayContext<'_>) -> SpiceResult<DelayUpdate> {
+        if context.initial_conditions {
+            return Err(invalid("convolution startup requires a DC operating point"));
+        }
+        Ok(DelayUpdate::Waveform(
+            self.fir()?.start(self.input_value(context)?),
+        ))
+    }
+    fn accept(
+        &self,
+        history: &DelayHistory,
+        context: &DelayContext<'_>,
+    ) -> SpiceResult<DelayUpdate> {
+        Ok(DelayUpdate::Waveform(self.fir()?.accept(
+            history,
+            context.time,
+            self.input_value(context)?,
+            context.reltol,
+            context.abstol,
+        )?))
+    }
+    fn timestep_limit(
+        &self,
+        _history: &DelayHistory,
+        _context: &DelayContext<'_>,
+    ) -> SpiceResult<Option<Real>> {
+        Ok(Some(self.fir()?.step()))
+    }
+}
+
 pub(super) fn instantiate(
+    schema: SourceModel,
     instance: &DeviceInstance,
     nodes: &mut NodeAppend<'_>,
     model: &ResolvedModel<'_>,
@@ -265,7 +395,9 @@ pub(super) fn instantiate(
     };
     let (input, ip, inn) = transfer_port(input)?;
     let (output, op, on) = transfer_port(output)?;
-    let table = model.prepare(PreparationKey::Inputs, || Table::compile(model.card()))?;
+    let table = model.prepare(PreparationKey::Inputs, || {
+        Response::compile(schema, model.card())
+    })?;
     nodes.transaction(|nodes| {
         let terminals = [
             nodes.intern(op)?,

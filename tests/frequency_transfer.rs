@@ -309,3 +309,114 @@ fn dc_first_ordinate_and_transfer_branch_observations() -> SpiceResult<()> {
     }
     Ok(())
 }
+
+#[test]
+fn prepared_polar_interpolates_log_magnitude_and_linear_unwrapped_phase() -> SpiceResult<()> {
+    let model =
+        "table=[100 0 170 10000 40 530 20000 20 620] dc_gain=3 scale=-2 low_policy=1 high_policy=2";
+    for (input, drive) in [
+        ("%vd(in ref)", "v1 in ref dc 1 ac 1"),
+        ("%id(in ref)", "i1 ref in dc 1 ac 1"),
+    ] {
+        let mut c = Circuit::from_netlist(&parse(&format!(
+            "{drive}\nvref ref 0 5\na1 {input} %id(out oref) mdl\nvoutref oref 0 7\nr1 out oref 1\n.model mdl polar_xfer({model})"
+        ))?)?;
+        close(
+            run(&mut c, AnalysisKind::OperatingPoint, &[])?
+                .value("v(out)", 0)
+                .unwrap(),
+            Complex::real(13.),
+        );
+        for (f, magnitude, degrees) in [
+            (50., 1., 170.),
+            (100., 1., 170.),
+            (1000., 10., 170. + 360. * 900. / 9900.),
+            (10000., 100., 530.),
+            (
+                15000.,
+                10_f64.powf((40. - 20. * 1.5_f64.log10() / 2_f64.log10()) / 20.),
+                575.,
+            ),
+            (20000., 10., 620.),
+            (25000., 0., 0.),
+        ] {
+            let f = format!("{f}");
+            let p = run(&mut c, AnalysisKind::Ac, &["lin", "1", &f, &f])?;
+            let theta = degrees * std::f64::consts::PI / 180.;
+            close(
+                p.value("v(out)", 0).unwrap(),
+                Complex::new(2. * magnitude * theta.cos(), 2. * magnitude * theta.sin()),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn prepared_polar_requires_explicit_policies_and_causal_sampling() -> SpiceResult<()> {
+    for parameters in [
+        "table=[1 0 0] low_policy=1 high_policy=1",
+        "table=[1 0 0] dc_gain=1 high_policy=1",
+        "table=[1 0 0] dc_gain=1 low_policy=1 high_policy=3",
+        "table=[0 0 0 1 0 0] dc_gain=1 low_policy=1 high_policy=1",
+        "table=[1 0 0 1 0 1] dc_gain=1 low_policy=1 high_policy=1",
+        "table=[1 0 0] dc_gain=1 low_policy=1 high_policy=1 delf=1",
+        "table=[1 0 0] dc_gain=1 low_policy=1 high_policy=1 delf=1 maxf=1e9 causal_tol=1e-8",
+        // Positive phase slope is a time advance: reject the wrapped impulse.
+        "table=[1 0 45 4 0 180] dc_gain=1 low_policy=1 high_policy=1 delf=1 maxf=4 causal_tol=1e-8",
+        // A complex Nyquist response cannot have real impulse coefficients.
+        "table=[1 0 0 4 0 90] dc_gain=1 low_policy=1 high_policy=1 delf=1 maxf=4 causal_tol=1e-8",
+    ] {
+        assert!(
+            parse(&format!(
+                "v1 in 0 1\na1 in out mdl\nr1 out 0 1\n.model mdl polar_xfer({parameters})"
+            ))
+            .and_then(|deck| Circuit::from_netlist(&deck))
+            .is_err(),
+            "accepted {parameters}"
+        );
+    }
+    let mut c = Circuit::from_netlist(&parse(
+        "v1 in 0 dc 1 ac 1\na1 in out mdl\nr1 out 0 1\n.model mdl polar_xfer(table=[1 0 0 4 0 0] dc_gain=2 low_policy=0 high_policy=0)",
+    )?)?;
+    assert!(run(&mut c, AnalysisKind::Ac, &["lin", "1", "0.5", "0.5"]).is_err());
+    assert!(run(&mut c, AnalysisKind::Ac, &["lin", "1", "5", "5"]).is_err());
+    assert!(run(&mut c, AnalysisKind::Transient, &["1u", "10u"]).is_err());
+    Ok(())
+}
+
+#[test]
+fn prepared_polar_causal_delay_tracks_nonuniform_input_and_restarts() -> SpiceResult<()> {
+    // Eight frequency bins, dt = 1 us. Linear phase is an exact one-tap
+    // delay on this grid. Constant DC prehistory = 2 V.
+    let mut c = Circuit::from_netlist(&parse(
+        "v1 in 0 dc 2 PWL(0 2 0.3u 2 0.7u 5 1.2u 5 1.6u -1 4u -1)\na1 in out mdl\nr1 out 0 1\n.model mdl polar_xfer(table=[125k 0 -45 500k 0 -180] dc_gain=1 low_policy=1 high_policy=1 delf=125k maxf=500k causal_tol=1e-9)",
+    )?)?;
+    let expected = |t: f64| {
+        let t = (t - 1e-6) * 1e6;
+        if t <= 0.3 {
+            2.
+        } else if t <= 0.7 {
+            2. + 3. * (t - 0.3) / 0.4
+        } else if t <= 1.2 {
+            5.
+        } else if t <= 1.6 {
+            5. - 6. * (t - 1.2) / 0.4
+        } else {
+            -1.
+        }
+    };
+    for step in ["0.03u", "0.11u", "0.03u"] {
+        let plot = run(&mut c, AnalysisKind::Transient, &[step, "4u"])?;
+        for index in 0..plot.point_count() {
+            let t = plot.value("time", index).unwrap().re;
+            let actual = plot.value("v(out)", index).unwrap().re;
+            assert!(
+                (actual - expected(t)).abs() < 2e-6,
+                "t={t:e}: {actual} != {}",
+                expected(t)
+            );
+        }
+    }
+    Ok(())
+}
