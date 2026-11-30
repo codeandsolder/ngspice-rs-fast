@@ -1881,15 +1881,29 @@ pub trait Device: fmt::Debug + std::any::Any {
         false
     }
 
-    /// Construct a run-local prepared recipe. A previous candidate may lend
-    /// immutable singleton data; grouped physical lanes are bound by its plan.
+    /// Construct a fresh, unpublished recipe with independent evaluation scratch.
+    /// No physical preparation is performed here. The circuit can instead use
+    /// an already staged replacement, avoiding a second recipe allocation.
+    /// # Errors
+    /// Invalid recipe or unsupported prepared device.
+    fn clone_prepared_recipe(&self) -> SpiceResult<Box<dyn Device>> {
+        Err(SpiceError::circuit(
+            "device has no prepared recipe implementation",
+        ))
+    }
+
+    /// Bind an unpublished recipe to the proposed context in place. The
+    /// finalized baseline may lend an unused seed and the previous candidate
+    /// may lend immutable singleton data. Grouped physical lanes are bound
+    /// by the plan only after all proposed recipes have been staged.
     /// # Errors
     /// Invalid context or unsupported prepared device.
-    fn prepared_run_instance(
-        &self,
+    fn bind_prepared_recipe(
+        &mut self,
         _context: &crate::devices::ModelContext,
+        _baseline: &dyn Device,
         _previous: Option<&dyn Device>,
-    ) -> SpiceResult<Box<dyn Device>> {
+    ) -> SpiceResult<()> {
         Err(SpiceError::circuit(
             "device has no prepared run implementation",
         ))
