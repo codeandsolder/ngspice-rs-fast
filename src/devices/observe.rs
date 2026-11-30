@@ -469,8 +469,21 @@ impl PointLoads<'_, '_> {
                     Ok(value)
                 } else {
                     let voltage = |node| row_value(self.circuit.unknowns().node_row(node));
+                    let state = self
+                        .circuit
+                        .state_rows(*index)
+                        .and_then(|range| {
+                            self.previous
+                                .map(TrialState::values)
+                                .or_else(|| self.request.history.accepted(1))
+                                .and_then(|values| values.get(range))
+                        })
+                        .map(|values| super::traits::ObservationState {
+                            mode: self.request.mode,
+                            values,
+                        });
                     device
-                        .observation_operating(key, context, &voltage, self.time.is_some())?
+                        .observation_operating(key, context, &voltage, self.time.is_some(), state)?
                         .ok_or_else(|| gap(name))
                 }
             }
@@ -933,6 +946,7 @@ mod tests {
             _context: &ModelContext,
             _voltage: &dyn Fn(NodeId) -> Real,
             _transient: bool,
+            _state: Option<crate::devices::traits::ObservationState<'_>>,
         ) -> SpiceResult<Option<Real>> {
             self.asks.set(self.asks.get() + 1);
             Ok(match (self.designator(), key) {

@@ -46,8 +46,15 @@ now provide their C-specific DC intrinsic asks. Diodes evaluate DIOcurrent
 temperature-adjusted junction with gmin and internal series node. The BJT
 returns `BJTcc` and `BJTcb` as `@q1[ic]` and `@q1[ib]`, with the
 multiplicity and lateral-substrate correction prescribed by `bjtask.c`.
-Classic MOS levels replay `MOSXcd = mode*cdrain - cbd` for `@m1[id]`,
-respecting each level's multiplicity placement. These quantities are not
+Classic MOS levels 1, 2, 3, 6 and 9 observe the solved device-local state.
+In the model reference frame, `id = CD`, `ib = CBD + CBS - cqgb`,
+`ig = cqgb + cqgd + cqgs` in transient (zero in DC), and
+`is = -id - ib - ig`. MOS6 scales the final ask by multiplicity; the
+other levels include multiplicity in their state. The companion load
+already incorporates bulk charge derivatives in CD/CBD/CBS; instantaneous
+physical loads retain conduction separately and observation adds the
+accepted bulk charge rates exactly once. The observation path retains the
+converged operating-point trial and does not restamp the device. These quantities are not
 external terminal residuals: use `i(m1)`, `@m1[current]`, `i(q1)` or
 `@q1[current]` explicitly for terminal current.
 
@@ -60,7 +67,7 @@ The integration test checks both reference quantities and that difference.
 Unsupported model-specific asks still fail explicitly; an external residual
 is never silently substituted.
 
-State-backed transient C asks, including JFET/MESFET currents that depend
+Other state-backed transient C asks, including JFET/MESFET currents that depend
 on integrated gate charge, remain explicitly unsupported until the required
 accepted-state values can be observed with correct time semantics.
 

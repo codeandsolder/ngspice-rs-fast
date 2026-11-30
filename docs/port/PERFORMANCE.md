@@ -447,3 +447,68 @@ Reproduce the matrix cases with `cargo +nightly test --release --locked
 sparse_mesh -- --exact --ignored --nocapture --test-threads=1`. For isolated
 phases run `fixed_refactor_phase` or `retained_solve_phase` in the former
 target individually with `perf stat -e instructions:u,cycles:u,task-clock`.
+
+## Finalized device-load binding (#296)
+
+A checked state-window lending contract validates the trial's topology,
+accepted revision and length once at the load boundary, detaching writable
+trial storage once. Prepared batch linearization can revisit ordinals in any
+order without a second identity check or a second ownership check. Accepted
+history remains shared; each local slot is translated only when it is read.
+Empty ranges retain load phase, convergence reporting and delay history but
+do not slice accepted, previous or carried vectors. The checked isolated
+window API uses the same slot semantics. Controls and branch ranges are
+already finalized; no second fixed-stamp trace is needed. The MNA node map
+uses a niche-encoded row index (one machine word, including ground), and an
+effective ordinal overlay avoids binary searches during device loads. The
+overlay retains capacity across context changes and clears old replaced
+ordinals before publishing new ones.
+
+The `load_binding_bench` target measures complete retained loads at fixed
+physical biases, including matrix and RHS clearing, native and prepared
+kernel evaluation, ordered stamping and trial-state writes, but excluding
+factorization and solves. The seven accepted state ages are initialized by a
+physical DC load; Gear-6 cases additionally consume six preceding integration
+steps. The sparse overlay sweep alternates replaced ordinals and the empty
+base view. All benchmark digests cover matrix coefficients, RHS and trial
+values. The state and fixed-stamp regression tests separately exercise
+rollback, stale trials, out-of-order tile visits and every overlay transition.
+
+Five interleaved release pairs per workload (CPU 3, Ryzen 7 4700U) compare
+base `7c79d2d` with `8ab216a`, using the same benchmark source in both.
+Median retired user instructions and task-clock:
+
+| Workload | Baseline instructions | Bound instructions | Baseline CPU ms | Bound CPU ms |
+| --- | ---: | ---: | ---: | ---: |
+| Passive | 1,433,122,277 | 932,280,243 | 194.27 | 152.37 |
+| Sparse overlay | 1,472,208,134 | 941,023,036 | 195.46 | 148.57 |
+| Changing overlay | 1,459,414,662 | 942,733,520 | 200.26 | 141.57 |
+| Native diode DC | 354,353,086 | 293,271,075 | 58.55 | 54.46 |
+| Native diode Gear-6 | 442,650,403 | 382,647,663 | 73.75 | 68.30 |
+| Prepared diode DC | 867,249,974 | 757,034,344 | 123.22 | 101.37 |
+| Prepared diode Gear-6 | 1,138,752,828 | 1,034,616,230 | 147.10 | 128.27 |
+| BSIM3 DC | 1,484,844,912 | 1,455,162,836 | 278.29 | 286.17 |
+| BSIM3 Gear-6 | 1,700,818,739 | 1,672,115,688 | 304.42 | 309.07 |
+
+All nine coefficient/RHS/state digests are bit-identical. Instructions fall
+by 1.7–36.1%; BSIM3 DC/Gear CPU time is 2.8%/1.5% higher on these busy-host
+runs, with cycles -1.37%/+0.80%. Independent sampling identifies physical
+point validation and charge evaluation as substantial BSIM costs; no model
+arithmetic was changed. Wall-clock elapsed time varies strongly with other
+host workloads and is not a reproducible speedup witness here.
+
+For the 1,058-device passive load with seven accepted ages, the old path
+opened 1,058 checked windows and constructed 7,406 accepted slices per load;
+the new path checks the trial and detaches storage once and never constructs
+an eager per-device array of history slices. Device-local slot bounds,
+phase, previous/carry values, and patch isolation remain checked. For the
+changing-overlay workload, DHAT cumulative bytes/blocks were
+8,670,190 / 102,453 versus 8,662,303 / 102,454, with peak live bytes
+3,654,675 versus 3,646,484. The one additional allocation is bounded by the
+first overlay binding; its capacity is reused across transitions. This is a
+lookup and state-window improvement, not an allocation-count optimization.
+
+Reproduce all workloads with `cargo +nightly test --release --locked --test
+load_binding_bench -- --ignored --nocapture --test-threads=1`. For isolated
+work, select a single test name with `--exact --ignored --nocapture` under
+`perf stat -e instructions:u,cycles:u,task-clock` or DHAT.

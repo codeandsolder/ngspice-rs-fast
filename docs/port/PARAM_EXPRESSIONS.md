@@ -356,3 +356,17 @@ the draw identity, and independent circuit preparations share no mutable
 random state. Numerical kernels consume only realized values. Reference
 comparisons with C ngspice use the realized numeric deck, not the reserved
 marker syntax.
+
+The producer binds domain-separated sampling identities to Philox4x64-10
+streams. Scalar macro frames memoize their static invocation identity on
+first use, retaining the caller identity for lazy argument evaluation.
+Reusable parameter plans bind declaration identities during construction.
+A candidate session memoizes the last validated distribution and draw at
+each sampled expression position. It checks the complete sampling binding,
+source ordinal, function, exact binary64 law operands and realization before
+reuse; conditional execution and failed candidate transactions therefore
+cannot change a subsequent result. Changing only seed or sample reuses the
+validated law, including arbitrary-length density tables. The cache is
+pure numeric preparation, not electrical model identity or mutable RNG
+state. Independent sessions do not share it. The native counter-based
+random primitives remain separate from the prepared source laws.

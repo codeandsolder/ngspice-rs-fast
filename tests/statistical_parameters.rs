@@ -285,6 +285,20 @@ fn prepared_behavioural_draws_are_static_and_macro_arguments_are_shared() -> Spi
 }
 
 #[test]
+fn prepared_scalar_macro_paths_preserve_independence_and_caller_capture() -> SpiceResult<()> {
+    let source = deck(
+        ".func draw(t) {simetrix_stat_unif(9,1,7,1,0,0,t)}\n.func pair(t) {draw(t)-draw(t)}\n.func twice(x) {x-x}\n.func outer(t) {pair(t)-pair(t)}\n.param a={outer(.2)} b={twice(pair(.2))} c={twice(draw(.2))}",
+    );
+    let first = ParamScope::for_netlist(&source)?;
+    let second = ParamScope::for_netlist(&source)?;
+    assert_ne!(first.get("a"), Some(0.));
+    assert_eq!(first.get("a"), second.get("a"));
+    assert_eq!(first.get("b"), Some(0.));
+    assert_eq!(first.get("c"), Some(0.));
+    Ok(())
+}
+
+#[test]
 fn prepared_nested_models_preserve_the_actual_ancestor_owner() -> SpiceResult<()> {
     let source = deck(
         ".param t=.1\n        .func draw(t) {simetrix_stat_unifl(9,1,7,1,0,0,t)}\n        .model global d(is={1e-14*draw(t)})\n        .subckt inner a b\n.param t=.9\nd1 a 0 global\nd2 b 0 local\n.ends\n        .subckt outer a b c d\n.param t=.3\n.model local d(is={1e-14*draw(t)})\n        x1 a b inner\nx2 c d inner\n.ends\n        x1 a1 b1 c1 d1 outer\nx2 a2 b2 c2 d2 outer",
@@ -336,6 +350,68 @@ fn prepared_full_width_words_affect_the_realization() -> SpiceResult<()> {
     assert_eq!(a, evaluate(u32::MAX, u32::MAX)?);
     assert_ne!(a, evaluate(u32::MAX - 1, u32::MAX)?);
     assert_ne!(a, evaluate(u32::MAX, u32::MAX - 1)?);
+    Ok(())
+}
+
+#[test]
+fn prepared_density_candidates_rebind_only_actual_changes() -> SpiceResult<()> {
+    use ngspice_rs::netlist::eval::{FunctionScope, ParameterPlan, ParameterScopeSpec};
+
+    let source = |[sample, tolerance, selector, ordinal, density, seed]: [f64; 6]| {
+        deck(&format!(
+            ".param sampleid={sample} tol={tolerance} sel={selector} ord={ordinal} den={density} seedword={seed}\n\
+             .func law(t,s,o,d,k) {{simetrix_stat_distribution2(k,1,s,0,o,0,t,-1,1,0,d,1,1)}}\n\
+             .param p={{sel?law(tol,sampleid,ord,den,seedword):simetrix_stat_unif(seedword,1,sampleid,0,ord,0,tol)}}\n\
+             .param q={{law(tol,sampleid,ord,den,seedword)+law(tol,sampleid,ord+1,den,seedword)}}"
+        ))
+    };
+    let initial = [7., 0.2, 1., 0., 2., 9.];
+    let baseline = source(initial);
+    let mut budget = EvalBudget::default();
+    let functions = FunctionScope::for_netlist(&baseline, &budget)?;
+    let mut plan = ParameterPlan::new();
+    let root = plan.add_scope(
+        ParameterScopeSpec {
+            parent: None,
+            instance: None,
+            functions: Some(functions),
+            bindings: &[],
+            cards: &baseline.params,
+            instance_overrides: false,
+            tunables: &["sampleid", "tol", "sel", "ord", "den", "seedword"],
+        },
+        &mut budget,
+    )?;
+    let mut session = plan.session();
+    let independent = plan.session();
+    let read = |session: &ngspice_rs::netlist::eval::CandidateParameters<'_>| {
+        [session.get(root, "p"), session.get(root, "q")]
+    };
+    let first = read(&session);
+    let vectors = [
+        [8., 0.2, 1., 0., 2., 9.],  // realization only
+        [8., 0.4, 1., 0., 2., 9.],  // changed tolerance
+        [8., 0.4, 0., 0., 2., 9.],  // changed branch and distribution
+        [8., 0.4, 1., 3., 5., 9.],  // changed ordinal and density
+        [8., 0.4, 1., 3., 5., 12.], // changed seed
+        initial,
+    ];
+    for vector in vectors {
+        session.update(&vector, &mut EvalBudget::default())?;
+        let fresh = ParamScope::for_netlist(&source(vector))?;
+        assert_eq!(read(&session), [fresh.get("p"), fresh.get("q")]);
+    }
+    assert_eq!(read(&session), first);
+    assert_eq!(read(&independent), first);
+    assert!(
+        session
+            .update(&[9., -0.2, 1., 3., 5., 12.], &mut EvalBudget::default())
+            .is_err()
+    );
+    assert_eq!(read(&session), first);
+    session.update(&vectors[4], &mut EvalBudget::default())?;
+    let fresh = ParamScope::for_netlist(&source(vectors[4]))?;
+    assert_eq!(read(&session), [fresh.get("p"), fresh.get("q")]);
     Ok(())
 }
 

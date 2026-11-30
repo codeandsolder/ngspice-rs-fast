@@ -1329,6 +1329,7 @@ impl Device for Bsim4 {
         context: &ModelContext,
         voltage: &dyn Fn(NodeId) -> Real,
         _transient: bool,
+        _state: Option<crate::devices::traits::ObservationState<'_>>,
     ) -> SpiceResult<Option<Real>> {
         let prepared = self.ensure(context.temperature, context.nominal_temperature)?;
         let s0 = self.state_at(&prepared, voltage, context.gmin)?;
