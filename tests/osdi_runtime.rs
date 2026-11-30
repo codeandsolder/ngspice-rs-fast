@@ -4,7 +4,6 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::Arc,
 };
 
@@ -98,10 +97,7 @@ fn stateful_callbacks_bind_and_evaluate_independent_trials() -> anyhow::Result<(
                 ),
             ],
         )?)?);
-        let mut host = NativeRuntime::start(
-            Arc::clone(&module),
-            &mut Command::new(directory.join("osdi-host")),
-        )?;
+        let mut host = NativeRuntime::start(Arc::clone(&module), &directory.join("osdi-host"))?;
         let model = host.setup_model(Arc::clone(&model_binding), simulation())?;
         let mut table = NodeTable::new();
         let p = table.intern("p")?;
@@ -204,10 +200,8 @@ fn stateful_callbacks_bind_and_evaluate_independent_trials() -> anyhow::Result<(
         close(a.state[1], 3.8, 1e-14);
 
         // Independent candidate sessions cannot consume another run's model.
-        let mut independent = NativeRuntime::start(
-            Arc::clone(&module),
-            &mut Command::new(directory.join("osdi-host")),
-        )?;
+        let mut independent =
+            NativeRuntime::start(Arc::clone(&module), &directory.join("osdi-host"))?;
         let foreign = Arc::new(
             model_binding.bind_instance(module.schema().bind(0, Scope::Instance, vec![])?, 2)?,
         );
@@ -254,10 +248,7 @@ fn real_artifact_affine_callback_contract() -> anyhow::Result<()> {
             model_binding
                 .bind_instance(module.schema().bind(0, Scope::Instance, vec![])?, terminals)?,
         );
-        let mut host = NativeRuntime::start(
-            Arc::clone(&module),
-            &mut Command::new(directory.join("osdi-host")),
-        )?;
+        let mut host = NativeRuntime::start(Arc::clone(&module), &directory.join("osdi-host"))?;
         let model = host.setup_model(model_binding, simulation())?;
         let mut instance = host.setup_instance(&model, binding, 300.15, simulation())?;
         let mut table = NodeTable::new();

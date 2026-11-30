@@ -903,6 +903,25 @@ impl<'a> PreparedRun<'a> {
                 }
             }
         }
+        let native = super::osdi::batch::Plan::prepare_run(
+            self.circuit
+                .bindings
+                .native_devices
+                .iter()
+                .copied()
+                .map(|index| (index, self.circuit.devices[index].as_ref())),
+            |index| previous.map(|point| point.device(self.circuit, index)),
+            context,
+        )?;
+        for (index, device) in native {
+            let slot = replacements
+                .binary_search_by_key(&index, |(ordinal, _)| *ordinal)
+                .err()
+                .ok_or_else(|| {
+                    SpiceError::circuit("native OSDI replacement requires explicit preparation")
+                })?;
+            replacements.insert(slot, (index, device));
+        }
         for &index in &self.circuit.bindings.prepared_devices {
             let prior = previous.map(|point| point.device(self.circuit, index));
             match replacements.binary_search_by_key(&index, |(ordinal, _)| *ordinal) {

@@ -2,9 +2,9 @@
 
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
-use super::{NativeDevice, NativeRuntime, runtime::Workspace};
+use super::{NativeDevice, NativeModel, NativeRuntime, runtime::Workspace};
 use crate::{
-    devices::Device,
+    devices::{Device, ModelContext},
     primitives::{SpiceError, SpiceResult},
 };
 
@@ -28,6 +28,69 @@ pub(in crate::devices) fn native(device: &dyn Device) -> Option<&NativeDevice> {
 }
 
 impl Plan {
+    /// Each run owns its native sessions. A context-only transition may
+    /// retain that run's existing sessions if no physical setup changed.
+    /// Stage new sessions independently before publishing the point.
+    pub(in crate::devices) fn prepare_run<'a, 'b>(
+        devices: impl Iterator<Item = (usize, &'a dyn Device)>,
+        previous: impl Fn(usize) -> Option<&'b dyn Device>,
+        context: &ModelContext,
+    ) -> SpiceResult<Vec<(usize, Box<dyn Device>)>> {
+        let mut groups = BTreeMap::<usize, Vec<(usize, &NativeDevice)>>::new();
+        for (ordinal, device) in devices {
+            let device =
+                native(device).ok_or_else(|| SpiceError::circuit("native OSDI recipe changed"))?;
+            groups
+                .entry(Rc::as_ptr(device.runtime()) as usize)
+                .or_default()
+                .push((ordinal, device));
+        }
+        let mut replacements: Vec<(usize, Box<dyn Device>)> = Vec::new();
+        for lanes in groups.values() {
+            if let Some(prior) = lanes
+                .iter()
+                .map(|(ordinal, _)| {
+                    let device = native(previous(*ordinal)?)?;
+                    device.same_setup(context).then_some((*ordinal, device))
+                })
+                .collect::<Option<Vec<_>>>()
+            {
+                for (ordinal, device) in prior {
+                    replacements.push((ordinal, Box::new(device.clone())));
+                }
+                continue;
+            }
+
+            let first = lanes
+                .first()
+                .ok_or_else(|| SpiceError::circuit("empty OSDI run group"))?
+                .1;
+            let mut session = first
+                .runtime()
+                .try_borrow()
+                .map_err(|_| SpiceError::circuit("OSDI recipe runtime already borrowed"))?
+                .fresh()?;
+            let mut models = BTreeMap::<u32, NativeModel>::new();
+            for (_, device) in lanes {
+                if let std::collections::btree_map::Entry::Vacant(slot) =
+                    models.entry(device.base_model_id())
+                {
+                    slot.insert(device.setup_run_model(&mut session, context)?);
+                }
+            }
+            let session = Rc::new(RefCell::new(session));
+            for (ordinal, device) in lanes {
+                let model = models
+                    .get(&device.base_model_id())
+                    .ok_or_else(|| SpiceError::circuit("missing OSDI run model"))?;
+                let replacement = device.setup_run_instance(&session, model, context)?;
+                replacements.push((*ordinal, Box::new(replacement)));
+            }
+        }
+        replacements.sort_unstable_by_key(|(ordinal, _)| *ordinal);
+        Ok(replacements)
+    }
+
     pub(in crate::devices) fn new<'a>(
         devices: impl Iterator<Item = (usize, &'a dyn Device)>,
     ) -> Self {

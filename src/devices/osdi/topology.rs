@@ -21,7 +21,7 @@ pub enum Coordinate {
 }
 
 /// Immutable result of setup-time collapse hints.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct InstanceTopology {
     mapping: Vec<Coordinate>,
     internal: Vec<usize>,

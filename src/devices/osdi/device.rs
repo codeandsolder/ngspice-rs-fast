@@ -10,9 +10,9 @@ use std::{
 use model_prepare_osdi::schema::Device as Descriptor;
 
 use super::{
-    BoundInstance, BoundTopology, EvaluationContext, NativeAnalysis, NativeInstance,
-    NativeLimiting, NativeOutput, NativeRuntime, SimulationParameters, StateLayout,
-    runtime::Workspace,
+    BoundInstance, BoundTopology, EvaluationContext, InstanceTopology, NativeAnalysis,
+    NativeInstance, NativeLimiting, NativeModel, NativeOutput, NativeRuntime, SimulationParameters,
+    StateLayout, runtime::Workspace,
 };
 use crate::{
     devices::{
@@ -21,6 +21,7 @@ use crate::{
         linear::LinearContext,
         noise::{DeviceNoise, NoiseContext, NoiseFamily, NoiseKind, NoiseSource},
         nonlinear::charge::ChargeBranch,
+        prepared_model::InstanceTemperature,
         setup::MatrixSetup,
         traits::{
             AnalysisMode, ChargeContext, DeviceTimestepControl, PhysicalChargeHistory,
@@ -35,19 +36,22 @@ use crate::{
 ///
 /// No model selection or compilation occurs during elaboration or evaluation. The circuit owns solver history; the
 /// native session owns only opaque setup data and disposable callback scratch.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct NativeDevice {
-    name: String,
-    model_name: Option<String>,
+    name: Arc<str>,
+    model_name: Option<Arc<str>>,
     binding: Arc<BoundInstance>,
     runtime: Rc<RefCell<NativeRuntime>>,
     workspace: Rc<RefCell<Workspace>>,
-    topology: BoundTopology,
-    external: Vec<NodeId>,
-    constitutive: Vec<NodeId>,
-    flow_nodes: Vec<NodeId>,
-    circuit_temperature: Real,
+    topology: Arc<BoundTopology>,
+    local_topology: Arc<InstanceTopology>,
+    external: Arc<[NodeId]>,
+    constitutive: Arc<[NodeId]>,
+    flow_nodes: Arc<[NodeId]>,
+    temperature: InstanceTemperature,
     simulation: SimulationParameters,
+    base_model_id: u32,
+    model_simulation: SimulationParameters,
 }
 
 fn borrow_error() -> SpiceError {
@@ -63,12 +67,12 @@ fn descriptor(binding: &BoundInstance) -> SpiceResult<&Descriptor> {
 
 impl NativeDevice {
     /// Add a native instance after setup, allocating hidden coordinates and
-    /// history slots atomically. The circuit temperature is the context in
-    /// which the caller selected the instance's explicit absolute temperature.
+    /// history slots atomically. The caller supplies the explicit ambient
+    /// temperature law used for subsequent context preparation.
     ///
     /// Multiple instances may share one native session. Independent candidate
-    /// circuits must use separate sessions. A changed setup temperature
-    /// requires explicit re-preparation before solving.
+    /// runs receive independent sessions and reprepare changed setup
+    /// temperatures without changing the finalized topology.
     ///
     /// # Errors
     /// Invalid topology, duplicate instance name, resource budget, foreign
@@ -80,10 +84,14 @@ impl NativeDevice {
         name: &str,
         model_name: Option<&str>,
         terminals: &[NodeId],
-        circuit_temperature: Real,
+        temperature: InstanceTemperature,
     ) -> SpiceResult<()> {
-        if !circuit_temperature.is_finite() {
-            return Err(SpiceError::circuit("invalid OSDI circuit temperature"));
+        if !temperature.circuit_celsius.is_finite()
+            || temperature.ambient_kelvin().to_bits() != instance.temperature.to_bits()
+        {
+            return Err(SpiceError::circuit(
+                "OSDI instance temperature law differs from its setup",
+            ));
         }
         let binding = Arc::clone(&instance.binding);
         let schema = descriptor(&binding)?;
@@ -91,6 +99,8 @@ impl NativeDevice {
         let hidden = local_topology.internal_nodes().len();
         let states = StateLayout::new(schema)?.total();
         let simulation = instance.simulation;
+        let base_model_id = instance.model_id;
+        let model_simulation = instance.model_simulation;
         circuit.add_prepared_devices(ElaborationSize::new(1, hidden, states), |nodes| {
             let topology = runtime
                 .try_borrow_mut()
@@ -111,17 +121,20 @@ impl NativeDevice {
             }
             let workspace = Workspace::new(instance, &topology)?;
             Ok(vec![Box::new(Self {
-                name: name.to_owned(),
-                model_name: model_name.map(str::to_owned),
+                name: Arc::from(name),
+                model_name: model_name.map(Arc::from),
                 binding: Arc::clone(&binding),
                 runtime: Rc::clone(runtime),
                 workspace: Rc::new(RefCell::new(workspace)),
-                topology,
-                external: terminals.to_vec(),
-                constitutive,
-                flow_nodes,
-                circuit_temperature,
+                topology: Arc::new(topology),
+                local_topology: Arc::new(local_topology),
+                external: Arc::from(terminals),
+                constitutive: constitutive.into(),
+                flow_nodes: flow_nodes.into(),
+                temperature,
                 simulation,
+                base_model_id,
+                model_simulation,
             })])
         })
     }
@@ -132,6 +145,76 @@ impl NativeDevice {
 
     pub(super) const fn workspace(&self) -> &Rc<RefCell<Workspace>> {
         &self.workspace
+    }
+
+    pub(super) const fn base_model_id(&self) -> u32 {
+        self.base_model_id
+    }
+
+    const fn setup_parameters(
+        mut parameters: SimulationParameters,
+        context: &ModelContext,
+    ) -> SimulationParameters {
+        parameters.nominal_temperature = context.nominal_temperature;
+        parameters.gmin = context.configured_gmin;
+        parameters.gdev = context.configured_gmin;
+        parameters.relative_tolerance = context.reltol;
+        parameters
+    }
+
+    pub(super) const fn same_setup(&self, context: &ModelContext) -> bool {
+        self.temperature.circuit_celsius.to_bits() == context.temperature.to_bits()
+            && self.simulation.nominal_temperature.to_bits()
+                == context.nominal_temperature.to_bits()
+            && self.simulation.gmin.to_bits() == context.configured_gmin.to_bits()
+            && self.simulation.relative_tolerance.to_bits() == context.reltol.to_bits()
+    }
+
+    pub(super) fn setup_run_model(
+        &self,
+        runtime: &mut NativeRuntime,
+        context: &ModelContext,
+    ) -> SpiceResult<NativeModel> {
+        runtime.setup_model(
+            Arc::clone(&self.binding.model),
+            Self::setup_parameters(self.model_simulation, context),
+        )
+    }
+
+    pub(super) fn setup_run_instance(
+        &self,
+        runtime: &Rc<RefCell<NativeRuntime>>,
+        model: &NativeModel,
+        context: &ModelContext,
+    ) -> SpiceResult<Self> {
+        let temperature = InstanceTemperature {
+            circuit_celsius: context.temperature,
+            ..self.temperature
+        };
+        let simulation = Self::setup_parameters(self.simulation, context);
+        let mut host = runtime.try_borrow_mut().map_err(|_| borrow_error())?;
+        let mut instance = host.setup_instance(
+            model,
+            Arc::clone(&self.binding),
+            temperature.ambient_kelvin(),
+            simulation,
+        )?;
+        let local = self.binding.topology(instance.collapsed())?;
+        if local != *self.local_topology {
+            return Err(SpiceError::circuit(format!(
+                "{}: OSDI setup changes finalized topology; elaborate a new circuit",
+                self.name
+            )));
+        }
+        host.bind_existing(&mut instance, &self.topology)?;
+        let workspace = Workspace::new(instance, &self.topology)?;
+        Ok(Self {
+            runtime: Rc::clone(runtime),
+            workspace: Rc::new(RefCell::new(workspace)),
+            temperature,
+            simulation,
+            ..self.clone()
+        })
     }
 
     fn workspace_mut(&self) -> SpiceResult<RefMut<'_, Workspace>> {
@@ -147,7 +230,7 @@ impl NativeDevice {
     }
 
     fn check_context(&self, context: &ModelContext) -> SpiceResult<()> {
-        if self.circuit_temperature.to_bits() != context.temperature.to_bits()
+        if self.temperature.circuit_celsius.to_bits() != context.temperature.to_bits()
             || self.simulation.nominal_temperature.to_bits()
                 != context.nominal_temperature.to_bits()
         {

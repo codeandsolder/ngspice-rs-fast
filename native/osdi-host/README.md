@@ -2,8 +2,8 @@
 
 The Rust solver does not dynamically load native code itself. An application
 selects a trusted OSDI artifact by SHA-256, admits the exact bytes with
-`AdmittedModule::admit`, and explicitly supplies the host command to
-`NativeRuntime::start`. Each runtime owns an independent native session.
+`AdmittedModule::admit`, and explicitly supplies the absolute helper path to
+`NativeRuntime::start`. Each runtime owns an independent native session. The finalized circuit uses the same helper path to create independent run sessions, with setup repeated only when the physical setup context changes.
 This is a process boundary, not a sandbox: execute only trusted models and
 host programs. No compiler, library search, or implicit deck inference is
 performed by the Rust runtime.

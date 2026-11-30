@@ -6,6 +6,7 @@ use ngspice_rs::{
     devices::{
         Circuit,
         osdi::{AdmittedModule, NativeDevice, NativeRuntime, SimulationParameters},
+        prepared_model::InstanceTemperature,
     },
     netlist::{Parser, source::parse_deck_text},
     primitives::{AnalysisKind, NodeId},
@@ -15,7 +16,6 @@ use std::{
     cell::RefCell,
     fs,
     path::{Path, PathBuf},
-    process::Command,
     rc::Rc,
     sync::Arc,
 };
@@ -62,10 +62,7 @@ fn batched_native_rc_circuit() -> Result<()> {
             voltage_tolerance: 1e-6,
             current_tolerance: 1e-12,
         };
-        let mut runtime = NativeRuntime::start(
-            Arc::clone(&module),
-            &mut Command::new(directory.join("osdi-host")),
-        )?;
+        let mut runtime = NativeRuntime::start(Arc::clone(&module), &directory.join("osdi-host"))?;
         let model = runtime.setup_model(Arc::clone(&model_binding), parameters)?;
         let runtime = Rc::new(RefCell::new(runtime));
         let deck = Parser::new().parse_deck(&parse_deck_text(
@@ -97,7 +94,7 @@ fn batched_native_rc_circuit() -> Result<()> {
                 &format!("n{index}"),
                 Some("rc"),
                 &[out, NodeId::GROUND],
-                27.,
+                InstanceTemperature::circuit(27.),
             )?;
         }
         let op = run(&config, &mut circuit, AnalysisKind::OperatingPoint, &[])?;
@@ -323,10 +320,7 @@ fn reference_model(
         voltage_tolerance: 1e-6,
         current_tolerance: 1e-12,
     };
-    let mut runtime = NativeRuntime::start(
-        Arc::clone(&module),
-        &mut Command::new(directory.join("osdi-host")),
-    )?;
+    let mut runtime = NativeRuntime::start(Arc::clone(&module), &directory.join("osdi-host"))?;
     let model = runtime.setup_model(model_binding, parameters)?;
     let instance = runtime.setup_instance(&model, binding, temperature + 273.15, parameters)?;
     let runtime = Rc::new(RefCell::new(runtime));
@@ -353,7 +347,7 @@ fn reference_model(
         "n1",
         Some(case.artifact),
         &terminals,
-        temperature,
+        InstanceTemperature::circuit(temperature),
     )?;
     Ok((config, circuit))
 }
@@ -462,11 +456,25 @@ fn compact_model_reference_circuits() -> Result<()> {
                 close(derivative, (rows[2][1] - rows[0][1]) / 2e-5, 3e-4, 1e-6);
             }
         }
-        for row in reference_rows(&directory, case, "temp")? {
-            let op = run_reference(&directory, case, row[0], AnalysisKind::OperatingPoint, &[])?;
+        // A single elaboration must be valid after every physical context
+        // change, including returning to its original temperature.
+        let (config, mut circuit) = reference_model(&directory, case, 27.)?;
+        let temp_plan = config.plan(AnalysisInput::with_arguments(
+            AnalysisKind::OperatingPoint,
+            std::iter::empty::<&str>(),
+        ))?;
+        let temperatures = reference_rows(&directory, case, "temp")?;
+        for (temperature, expected) in temperatures
+            .iter()
+            .map(|row| (row[0], row[1]))
+            .chain(std::iter::once((27., expected[0][1])))
+        {
+            let mut context = config.context();
+            context.temperature = temperature;
+            let op = temp_plan.run_plots(&mut circuit, &context)?;
             close(
                 op[0].value("v(out)", 0).context("temperature output")?.re,
-                row[1],
+                expected,
                 1e-5,
                 1e-7,
             );

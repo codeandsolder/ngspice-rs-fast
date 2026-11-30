@@ -7,6 +7,7 @@
 use std::{
     cell::RefCell,
     io::{self, BufReader, BufWriter, Read, Write},
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::Arc,
 };
@@ -313,6 +314,9 @@ pub struct NativeInstance {
     session: Arc<()>,
     id: u32,
     pub(super) binding: Arc<BoundInstance>,
+    pub(super) model_id: u32,
+    pub(super) model_simulation: SimulationParameters,
+    pub(super) temperature: Real,
     pub(super) simulation: SimulationParameters,
     collapsed: Vec<bool>,
     output: Option<NativeOutput>,
@@ -497,6 +501,7 @@ impl Workspace {
 #[derive(Debug)]
 pub struct NativeRuntime {
     module: Arc<AdmittedModule>,
+    host: PathBuf,
     session: Arc<()>,
     wire: Option<Wire>,
     models: u32,
@@ -504,17 +509,22 @@ pub struct NativeRuntime {
 }
 
 impl NativeRuntime {
-    /// Start the explicitly selected command and load the admitted bytes.
+    /// Start the explicitly selected absolute helper path and load the admitted bytes.
     ///
     /// The caller authorizes the helper and module to execute native code.
-    /// The command's standard input/output are reserved for the protocol.
+    /// The helper's standard input/output are reserved for the protocol.
+    /// A restart uses the same explicitly selected helper and immutable module.
     ///
     /// # Errors
     /// Launch, transport, or native ABI/loader failure.
-    pub fn start(module: Arc<AdmittedModule>, command: &mut Command) -> SpiceResult<Self> {
-        let wire = Wire::spawn(command).map_err(|error| transport_error(&error))?;
+    pub fn start(module: Arc<AdmittedModule>, host: &Path) -> SpiceResult<Self> {
+        if !host.is_absolute() {
+            return Err(SpiceError::circuit("OSDI helper path must be absolute"));
+        }
+        let wire = Wire::spawn(&mut Command::new(host)).map_err(|error| transport_error(&error))?;
         let mut runtime = Self {
             module,
+            host: host.to_owned(),
             session: Arc::new(()),
             wire: Some(wire),
             models: 0,
@@ -538,6 +548,10 @@ impl NativeRuntime {
             wire.acknowledge()
         })?;
         Ok(runtime)
+    }
+
+    pub(super) fn fresh(&self) -> SpiceResult<Self> {
+        Self::start(Arc::clone(&self.module), &self.host)
     }
 
     fn transaction<T>(
@@ -646,6 +660,9 @@ impl NativeRuntime {
             session: Arc::clone(&self.session),
             id,
             binding,
+            model_id: model.id,
+            model_simulation: model.simulation,
+            temperature,
             simulation,
             collapsed,
             output: None,
@@ -674,22 +691,34 @@ impl NativeRuntime {
                 instance
                     .binding
                     .bind_nodes(nodes, name, terminals, &instance.collapsed)?;
-            let descriptor = self
-                .module
-                .descriptor(instance.binding.parameters().descriptor())?;
-            let output = NativeOutput::new(descriptor, topology.callback_rows().len())?;
-            self.transaction(|wire| {
-                wire.u32(BIND)?;
-                wire.u32(instance.id)?;
-                wire.u32(count(topology.callback_rows().len())?)?;
-                for &index in topology.callback_indices() {
-                    wire.u32(index)?;
-                }
-                wire.acknowledge()
-            })?;
-            instance.output = Some(output);
+            self.bind_existing(instance, &topology)?;
             Ok(topology)
         })
+    }
+
+    pub(super) fn bind_existing(
+        &mut self,
+        instance: &mut NativeInstance,
+        topology: &BoundTopology,
+    ) -> SpiceResult<()> {
+        if !Arc::ptr_eq(&instance.session, &self.session) || instance.output.is_some() {
+            return Err(SpiceError::circuit("invalid OSDI runtime instance binding"));
+        }
+        let descriptor = self
+            .module
+            .descriptor(instance.binding.parameters().descriptor())?;
+        let output = NativeOutput::new(descriptor, topology.callback_rows().len())?;
+        self.transaction(|wire| {
+            wire.u32(BIND)?;
+            wire.u32(instance.id)?;
+            wire.u32(count(topology.callback_rows().len())?)?;
+            for &index in topology.callback_indices() {
+                wire.u32(index)?;
+            }
+            wire.acknowledge()
+        })?;
+        instance.output = Some(output);
+        Ok(())
     }
 
     pub(super) fn evaluate_workspaces<'a, I>(&mut self, workspaces: I) -> SpiceResult<()>
