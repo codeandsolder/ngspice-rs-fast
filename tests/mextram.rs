@@ -240,7 +240,7 @@ fn ambient_and_occurrence_temperature_rebind() -> Result<()> {
 }
 
 #[test]
-fn invalid_source_binding_rejected() -> Result<()> {
+fn invalid_source_binding_rejected() {
     for (card, instance) in [
         ("level=1", ""),
         ("level=2.1", ""),
@@ -259,6 +259,99 @@ fn invalid_source_binding_rejected() -> Result<()> {
                 .is_err(),
             "{text}"
         );
+    }
+}
+
+fn interpolate_current(plot: &Plot, times: &[f64], name: &str, time: f64) -> Result<f64> {
+    let upper = times.partition_point(|value| *value < time);
+    ensure!(
+        upper > 0 && upper < times.len(),
+        "reference sample outside trace"
+    );
+    let lower = upper - 1;
+    let a = plot.value(name, lower).context("missing lower current")?.re;
+    let b = plot.value(name, upper).context("missing upper current")?.re;
+    Ok(-((time - times[lower]) / (times[upper] - times[lower])).mul_add(b - a, a))
+}
+
+#[test]
+fn independent_full_device_transient_and_charge_conservation() -> Result<()> {
+    let reference = include_str!("fixtures/mextram/transient.tsv");
+    let rows = reference
+        .lines()
+        .skip(1)
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    for (polarity, family, p) in [("1", "npn", 1.), ("-1", "pnp", -1.)] {
+        let fine = rows
+            .iter()
+            .filter(|row| row[0] == polarity && row[1] == "0.01n")
+            .collect::<Vec<_>>();
+        let coarse = rows
+            .iter()
+            .filter(|row| row[0] == polarity && row[1] == "0.02n")
+            .collect::<Vec<_>>();
+        assert_eq!(fine.len(), 151);
+        assert_eq!(fine.len(), coarse.len());
+        for method in ["gear", "trap"] {
+            let netlist = project(&format!(
+                ".temp 27\nvc c 0 {}\nvb b 0 PWL(0 {} 10n {} 20n {} 30n {})\nve e 0 0\nvs s 0 {}\nq1 c b e s mx area=1.5\n.model mx {family}(level=2 rcblx=2 rcbli=3 tref=27 cbeo=25f cbco=31f)\n.options abstol=1e-18 reltol=1e-8 vntol=1e-10 gmin=1e-13 method={method}",
+                1.5 * p,
+                0.65 * p,
+                0.75 * p,
+                0.75 * p,
+                0.65 * p,
+                -0.2 * p
+            ))?;
+            let config = RunConfig::from_netlist(&netlist)?;
+            let mut circuit = config.circuit(&netlist)?;
+            let plots = run(
+                &config,
+                &mut circuit,
+                AnalysisKind::Transient,
+                &["0.2n", "30n", "0", "0.005n"],
+            )?;
+            let plot = &plots[0];
+            let times = (0..plot.point_count())
+                .map(|index| Ok(plot.value("time", index).context("missing time")?.re))
+                .collect::<Result<Vec<_>>>()?;
+            let mut checked = 0;
+            for (row, coarse_row) in fine.iter().zip(&coarse) {
+                let time = number(row, 2)?;
+                close(
+                    time,
+                    number(coarse_row, 2)?,
+                    1e-12,
+                    1e-20,
+                    "reference sample time",
+                );
+                // Source derivatives jump at the PWL corners; neither
+                // integrator's interpolated sample there is a pointwise
+                // witness for the derivative.
+                if [0., 10e-9, 20e-9, 30e-9]
+                    .iter()
+                    .any(|corner| (time - corner).abs() <= 0.21e-9)
+                {
+                    continue;
+                }
+                let mut kcl = 0.;
+                for (index, current) in CURRENTS.into_iter().enumerate() {
+                    let actual = interpolate_current(plot, &times, current, time)?;
+                    let expected = number(row, 3 + index)?;
+                    let refinement = (expected - number(coarse_row, 3 + index)?).abs();
+                    let label = format!("{family} {method} {time:e} {current}");
+                    assert!(
+                        refinement <= 5e-4_f64.mul_add(expected.abs(), 1e-10),
+                        "unconverged reference {label}: {refinement}"
+                    );
+                    close(actual, expected, 5e-4, refinement + 1e-10, &label);
+                    kcl += actual;
+                }
+                assert!(kcl.abs() < 1e-11, "{family} {method} {time:e}: KCL {kcl:e}");
+                checked += 1;
+            }
+            assert!(checked > 130);
+        }
     }
     Ok(())
 }
