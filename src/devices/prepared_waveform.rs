@@ -705,12 +705,12 @@ impl StructuredEvents {
         let index = self.next.take()?;
         match self.program.knot(index) {
             Ok(Some(knot)) if knot.time <= self.end => {
-                if knot.time < self.end {
-                    let Some(next) = index.checked_add(1) else {
-                        return Some(Err(invalid("structured event index overflow")));
-                    };
-                    self.next = Some(next);
-                }
+                // Even at the closed window endpoint, inspect the successor:
+                // rounding can collapse two distinct physical knots onto it.
+                let Some(next) = index.checked_add(1) else {
+                    return Some(Err(invalid("structured event index overflow")));
+                };
+                self.next = Some(next);
                 Some(Ok(knot.time))
             }
             Ok(_) => None,

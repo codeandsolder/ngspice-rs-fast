@@ -1284,9 +1284,9 @@ fn deferred_exp_matches_independent_ltspice_samples() {
             1e-9,
             [
                 (1.000_000_22e-6, 1.394_962_403_996_421),
-                (1.000_001_02e-6, 2.278_810_119_267_919),
-                (1.000_003_02e-6, 2.902_397_563_105_125),
-                (1.800_023e-6, 2.481_602_364_117_141),
+                (1.000_001_019_999_999e-6, 2.278_810_119_267_919),
+                (1.000_003_019_999_998e-6, 2.902_397_563_105_125),
+                (1.800_023_000_000_023e-6, 2.481_602_364_117_141),
             ],
         ),
         (
@@ -1295,8 +1295,8 @@ fn deferred_exp_matches_independent_ltspice_samples() {
             [
                 (1.000_002_2e-6, 1.394_962_404_064_397),
                 (1.000_010_2e-6, 2.278_810_119_664_986),
-                (1.000_030_2e-6, 2.902_397_563_282_871),
-                (1.800_23e-6, 2.481_295_704_168_206),
+                (1.000_030_200_000_001e-6, 2.902_397_563_282_871),
+                (1.800_229_999_999_997e-6, 2.481_295_704_168_206),
             ],
         ),
         (
@@ -1305,7 +1305,7 @@ fn deferred_exp_matches_independent_ltspice_samples() {
             [
                 (1.000_004_4e-6, 1.394_962_404_081_391),
                 (1.000_020_4e-6, 2.278_810_119_672_622),
-                (1.000_060_4e-6, 2.902_397_563_283_904),
+                (1.000_060_400_000_002e-6, 2.902_397_563_283_904),
                 (1.800_46e-6, 2.480_955_045_333_511),
             ],
         ),
@@ -1315,7 +1315,7 @@ fn deferred_exp_matches_independent_ltspice_samples() {
             [
                 (1.000_022e-6, 1.394_962_404_074_594),
                 (1.000_102e-6, 2.278_810_119_657_35),
-                (1.000_302e-6, 2.902_397_563_277_703),
+                (1.000_302_000_000_002e-6, 2.902_397_563_277_703),
                 (1.802_3e-6, 2.478_232_593_473_902),
             ],
         ),
@@ -1325,8 +1325,8 @@ fn deferred_exp_matches_independent_ltspice_samples() {
             [
                 (1.000_000_429_687_5e-6, 1.394_962_404_056_24),
                 (1.000_001_992_187_5e-6, 2.278_810_119_842_139),
-                (1.000_005_898_437_5e-6, 2.902_397_563_368_023),
-                (1.800_826_171_875e-6, 2.480_412_860_520_232),
+                (1.000_005_898_437_502e-6, 2.902_397_563_368_023),
+                (1.800_826_171_875_007e-6, 2.480_412_860_520_232),
             ],
         ),
     ];
@@ -1383,7 +1383,7 @@ fn nested_prepared_repeat_uses_exact_events_and_physical_slopes() {
         .parse_file(dir.path().join(&bundle.primary.filename))
         .unwrap();
     let config = RunConfig::from_netlist(&netlist).unwrap();
-    let mut circuit = config
+    let circuit = config
         .prepared_circuit(
             &netlist,
             ngspice_rs::devices::subckt::PreparedDeclarations {
@@ -1427,23 +1427,41 @@ fn nested_prepared_repeat_uses_exact_events_and_physical_slopes() {
             }
         }
     }
-    let plot = config
-        .plan_for(&netlist.analyses[0])
-        .unwrap()
-        .run(&mut circuit, &config.context())
-        .unwrap();
-    for index in 0..plot.point_count() {
-        let t = plot.value("time", index).unwrap().re;
-        // The vendor samples bracket every physical segment endpoint.
-        let upper = (0..expected.len()).find(|&i| f64::from(u32::try_from(i).unwrap()) * 0.5 > t);
-        let value = upper.map_or(expected[expected.len() - 1], |upper| {
-            let lower = upper - 1;
-            let fraction = 2. * t - f64::from(u32::try_from(lower).unwrap());
-            fraction.mul_add(expected[upper] - expected[lower], expected[lower])
-        });
-        close(plot.value("v(a)", index).unwrap().re, value, 1e-10);
-        close(plot.value("v(b)", index).unwrap().re, value, 1e-10);
-    }
+    let work = model_preprocess_command::WorkBudget::default();
+    let plan = ngspice_rs::analysis::prepared_plan::PreparedAnalysisPlan::bind(
+        netlist,
+        bundle.analysis_plan.as_ref().unwrap(),
+        ngspice_rs::devices::subckt::PreparedDeclarations {
+            waveforms: &bundle.waveforms,
+            pwl_resistors: &bundle.pwl_resistors,
+        },
+        |_, _| unreachable!("no sweep targets"),
+        &work,
+    )
+    .unwrap();
+    let mut seen = 0;
+    plan.run(&work, |result| {
+        for plot in result.plots {
+            assert!(plot.point_count() > 0);
+            for index in 0..plot.point_count() {
+                let t = plot.value("time", index).unwrap().re;
+                // The vendor samples bracket every physical segment endpoint.
+                let upper =
+                    (0..expected.len()).find(|&i| f64::from(u32::try_from(i).unwrap()) * 0.5 > t);
+                let value = upper.map_or(expected[expected.len() - 1], |upper| {
+                    let lower = upper - 1;
+                    let fraction = 2_f64.mul_add(t, -f64::from(u32::try_from(lower).unwrap()));
+                    fraction.mul_add(expected[upper] - expected[lower], expected[lower])
+                });
+                close(plot.value("v(a)", index).unwrap().re, value, 1e-10);
+                close(plot.value("v(b)", index).unwrap().re, value, 1e-10);
+            }
+            seen += 1;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(seen, 1);
 }
 
 #[test]
@@ -1457,7 +1475,7 @@ fn structured_repeat_event_windows_seek_without_expansion_and_report_late_errors
     let netlist = Parser::new()
         .parse_file(dir.path().join(&bundle.primary.filename))
         .unwrap();
-    let circuit = RunConfig::from_netlist(&netlist)
+    let mut circuit = RunConfig::from_netlist(&netlist)
         .unwrap()
         .prepared_circuit(
             &netlist,
@@ -1467,6 +1485,7 @@ fn structured_repeat_event_windows_seek_without_expansion_and_report_late_errors
             },
         )
         .unwrap();
+    let system = circuit.linear_system().unwrap();
     let timelines = circuit
         .source_timelines(TransientTiming::new(1., 1e16, 1.).unwrap())
         .collect::<Result<Vec<_>, _>>()
@@ -1492,10 +1511,12 @@ fn structured_repeat_event_windows_seek_without_expansion_and_report_late_errors
     let boundary = 2_f64.powi(51);
     // Fractional knots cease to be distinguishable when the absolute
     // coordinate crosses the binary64 precision boundary.
-    let events = forever.breakpoints_in(boundary - 2., boundary + 2.);
-    assert!(
-        events
-            .and_then(|events| events.collect::<Result<Vec<_>, _>>())
-            .is_err()
-    );
+    for end in [boundary, boundary + 2.] {
+        let mut events = forever.breakpoints_in(boundary - 2., end).unwrap();
+        assert!(events.next().unwrap().is_ok());
+        assert!(events.collect::<Result<Vec<_>, _>>().is_err());
+        let mut merged = system.breakpoints_in(boundary - 2., end).unwrap();
+        assert!(merged.next().unwrap().is_ok());
+        assert!(merged.collect::<Result<Vec<_>, _>>().is_err());
+    }
 }

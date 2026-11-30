@@ -111,7 +111,12 @@ fn breakpoints_merge_across_sources_lazily_and_deduplicate() {
     let mut fast = system("v1 in 0 pulse(0 1 0 1p 1p 1p 4p)\nr1 in 0 1k");
     fast.bind_transient_timing(&timing(1e-12, 1.)).unwrap();
     assert_eq!(
-        fast.breakpoints_in(0., 1.).unwrap().take(1000).count(),
+        fast.breakpoints_in(0., 1.)
+            .unwrap()
+            .take(1000)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .len(),
         1000
     );
     assert!(fast.breakpoints_in(2., 1.).is_err());
