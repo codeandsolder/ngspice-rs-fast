@@ -544,6 +544,11 @@ impl Hfet2 {
 }
 
 impl Device for Hfet2 {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        use crate::devices::models::PreparationDependencies;
+        PreparationDependencies::TEMPERATURE
+    }
+
     fn validate_dc_inputs(&self, context: &crate::devices::ModelContext) -> SpiceResult<()> {
         self.derived(context.temperature).map(|_| ())
     }

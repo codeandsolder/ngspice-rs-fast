@@ -1867,6 +1867,18 @@ pub trait Device: fmt::Debug + std::any::Any {
         Ok(None)
     }
 
+    /// Whether the previous run-local view is exactly the recipe this device
+    /// would construct under the proposed context. A true result permits the
+    /// old view and its scratch allocation to be retained in the same tile.
+    /// Custom devices must opt in explicitly.
+    fn matches_prepared_run_instance(
+        &self,
+        _context: &crate::devices::ModelContext,
+        _previous: &dyn Device,
+    ) -> bool {
+        false
+    }
+
     /// Construct a run-local prepared recipe. A previous candidate may lend
     /// immutable singleton data; grouped physical lanes are bound by its plan.
     /// # Errors

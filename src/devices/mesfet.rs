@@ -547,6 +547,11 @@ impl Mesfet {
 }
 
 impl Device for Mesfet {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        use crate::devices::models::PreparationDependencies;
+        PreparationDependencies::NONE
+    }
+
     fn validate_dc_inputs(&self, _context: &crate::devices::ModelContext) -> SpiceResult<()> {
         self.operating().map(|_| ())
     }

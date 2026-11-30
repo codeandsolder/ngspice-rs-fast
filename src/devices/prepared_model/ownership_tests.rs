@@ -233,3 +233,55 @@ fn numeric_load_context_transitions_reuse_the_prepared_recipes() {
     assert_eq!(preparation_metrics::take().contexts, 1);
     assert_eq!(count.load(Ordering::Relaxed), 258);
 }
+
+#[test]
+fn single_lane_change_preserves_other_views_and_skips_unaffected_tiles() {
+    let (circuit, count) = counted_circuit();
+    let run = circuit.prepare_run();
+    let context = ModelContext::default();
+    let initial = run.point(&context).unwrap();
+    let addresses: Vec<_> = (0..129)
+        .map(|index| initial.device(&circuit, index) as *const dyn crate::devices::Device)
+        .collect();
+    drop(initial);
+    let first = circuit.bind_instance_target("m3", "g").unwrap();
+    let other = circuit.bind_instance_target("m80", "g").unwrap();
+    let changed = context
+        .with_instance_override(first.at(2e-3).unwrap())
+        .unwrap();
+    let _ = preparation_metrics::take();
+    let point = run.point(&changed).unwrap();
+    for (index, address) in addresses.iter().enumerate() {
+        assert_eq!(
+            std::ptr::eq(*address, point.device(&circuit, index)),
+            index != 3
+        );
+    }
+    drop(point);
+    let counts = preparation_metrics::take();
+    assert_eq!(counts.recipe_views, 1);
+    assert_eq!(counts.rebound_groups, 1);
+    assert_eq!(counts.changed_lanes, 1);
+    assert_eq!(count.load(Ordering::Relaxed), 130);
+
+    // Stage a valid replacement in the first tile and an invalid one in
+    // the second. Even the first tile must keep its old recipe and view.
+    let before = run.point(&changed).unwrap();
+    let first_view = before.device(&circuit, 3) as *const dyn crate::devices::Device;
+    drop(before);
+    let rejected = context
+        .with_instance_override(first.at(3e-3).unwrap())
+        .unwrap()
+        .with_instance_override(other.at(-1.).unwrap())
+        .unwrap();
+    assert!(run.point(&rejected).is_err());
+    let after = run.point(&changed).unwrap();
+    assert!(std::ptr::eq(first_view, after.device(&circuit, 3)));
+    for (index, address) in addresses
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != 3)
+    {
+        assert!(std::ptr::eq(*address, after.device(&circuit, index)));
+    }
+}
