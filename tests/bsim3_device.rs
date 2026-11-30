@@ -389,3 +389,139 @@ fn linear_series_resistance_does_not_pollute_nonlinear_rhs() {
         }
     }
 }
+
+/// The producer's independently qualified complex terminal response must
+/// survive the solver's matrix binding, source referencing and state solve.
+#[test]
+fn nqs_ac_matches_prepared_admittance_in_all_selector_modes() {
+    use ngspice_rs::devices::{ModelResolver, bsim3};
+    use ngspice_rs::primitives::Complex;
+    for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+        for vds in [-0.8_f64, 0.8] {
+            for (nqs, acnqs) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                // Nonzero common-mode bias is essential: a charge state
+                // coordinate must never be treated as a referenced voltage.
+                let volts = [vds + 0.4, 2.5, 0.4, vds.min(0.) + 0.05].map(|v| v * polarity);
+                let model = format!(
+                    ".model nn {family} level=8 capmod=3 nqsmod={nqs} acnqsmod={acnqs} cgdo=1e-10 cgso=2e-10"
+                );
+                let mos = format!("m1 d g s b nn l=1u w=10u m=2\n{model}");
+                let source = format!(
+                    "vd d 0 {}\nvg g 0 {} ac 1\nvs s 0 {}\nvb b 0 {}",
+                    volts[0], volts[1], volts[2], volts[3]
+                );
+                let netlist = deck(&format!(
+                    "{mos}\n{source}\n.options reltol=1e-9\n.ac dec 1 1meg 1t"
+                ));
+                let resolver = ModelResolver::new(&netlist.models).unwrap();
+                let instance = &netlist.devices[0];
+                let resolved = resolver.resolve(instance).unwrap().unwrap();
+                let context = ModelContext::default();
+                let (artifact, prepared) = bsim3::model_parameters(&resolved)
+                    .unwrap()
+                    .physical_model(&context)
+                    .unwrap()
+                    .compile_occurrence(instance, [1; 16])
+                    .unwrap();
+                let meta = artifact.metadata(&prepared).unwrap();
+                let config = RunConfig::from_netlist(&netlist).unwrap();
+                let request = config.plan_for(&netlist.analyses[0]).unwrap();
+                let mut circuit = config.circuit(&netlist).unwrap();
+                let device = circuit.device("m1").unwrap();
+                assert_eq!(device.constitutive_nodes().len(), usize::from(nqs == 1));
+                assert_eq!(device.external_terminals().len(), 4);
+                assert_eq!(device.state_count(), if nqs == 1 { 31 } else { 28 });
+                let plot = request.run(&mut circuit, &config.context()).unwrap();
+                let width = artifact.descriptor().equations.len();
+                let mut coordinates = volts.to_vec();
+                if nqs == 1 {
+                    coordinates.push(0.);
+                }
+                for index in 0..plot.point_count() {
+                    let freq = plot.value("frequency", index).unwrap().re;
+                    let mut real = vec![0.; width * width];
+                    let mut imaginary = real.clone();
+                    artifact
+                        .evaluate_ac(
+                            &prepared,
+                            &coordinates,
+                            std::f64::consts::TAU * freq,
+                            &mut model_kernel_api::ac::AcPoint {
+                                real: &mut real,
+                                imaginary: &mut imaginary,
+                            },
+                        )
+                        .unwrap();
+                    let y = |row: usize, col: usize| {
+                        Complex::new(real[row * width + col], imaginary[row * width + col])
+                    };
+                    let deficit = meta
+                        .deficit_row
+                        .map_or(Complex::ZERO, |q| -y(q, 1) / y(q, q));
+                    if nqs == 1 {
+                        let got = plot.value("v(m1#charge)", index).unwrap();
+                        assert!(
+                            (got - deficit).magnitude() < 1e-10 * deficit.magnitude() + 1e-14,
+                            "{family} {vds} {nqs}/{acnqs} {freq}: deficit {got:?} != {deficit:?}"
+                        );
+                    }
+                    let mut sum = Complex::ZERO;
+                    for (row, name) in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"].into_iter().enumerate()
+                    {
+                        let expected = -y(row, 1)
+                            - meta
+                                .deficit_row
+                                .map_or(Complex::ZERO, |q| y(row, q) * deficit);
+                        let got = plot.value(name, index).unwrap();
+                        assert!(
+                            (got - expected).magnitude() < 1e-7 * expected.magnitude() + 1e-12,
+                            "{family} {vds} {nqs}/{acnqs} {freq}: {name} {got:?} != {expected:?}"
+                        );
+                        sum = sum + got;
+                    }
+                    assert!(sum.magnitude() < 1e-11);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn nqs_states_are_independent_and_not_electrical_shunt_targets() {
+    let body = concat!(
+        "vd d 0 1\nvg g 0 2.5\nvs s 0 0.2\n",
+        "m1 d g s s nn l=1u w=10u nrd=2 nrs=3\n",
+        "m2 d g s s nn l=2u w=10u nrd=0 nrs=0 m=3\n",
+        "m3 d g s s nn l=1u w=10u nqsmod=0 acnqsmod=1\n",
+        ".model nn nmos level=8 rsh=10 nqsmod=1\n",
+        ".options rshunt=1e6"
+    );
+    let netlist = deck(body);
+    let config = RunConfig::from_netlist(&netlist).unwrap();
+    let circuit = config.circuit(&netlist).unwrap();
+    let one = circuit.device("m1").unwrap();
+    let two = circuit.device("m2").unwrap();
+    let three = circuit.device("m3").unwrap();
+    assert_eq!(one.terminals().len(), 7);
+    assert_eq!(two.terminals().len(), 5);
+    assert_eq!(one.external_terminals().len(), 4);
+    assert_eq!(one.constitutive_nodes().len(), 1);
+    assert_eq!(two.constitutive_nodes().len(), 1);
+    assert_ne!(one.constitutive_nodes(), two.constitutive_nodes());
+    assert!(three.constitutive_nodes().is_empty());
+    for node in one
+        .constitutive_nodes()
+        .iter()
+        .chain(two.constitutive_nodes())
+    {
+        assert!(
+            circuit
+                .device(&format!("r__rshunt_{}", node.index()))
+                .is_none()
+        );
+    }
+    let plot = operating(body);
+    for name in ["v(m1#charge)", "v(m2#charge)"] {
+        assert!(plot.value(name, 0).unwrap().re.abs() < 1e-15);
+    }
+}

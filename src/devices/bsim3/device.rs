@@ -1,7 +1,7 @@
 //! Native BSIM3v3.3 solver policy over the common physical producer.
 //!
 //! Conditional drain/source primes implement external sheet resistance.
-//! ACM geometry, NQS and unsupported analysis combinations are refused
+//! The producer supplies the augmented NQS equations; unsupported analyses are refused
 //! explicitly rather than silently producing incomplete stamps.
 #![expect(
     clippy::similar_names,
@@ -73,6 +73,11 @@ mod slot {
     /// C `here->BSIM3qinv`, the inversion charge the noise model reads.
     pub(super) const QINV: usize = 27;
     pub(super) const COUNT: usize = 28;
+    // Only allocated for transient NQS. QSTATE is physical internal storage,
+    // in the same normalization as QB/QG/QD; DEFICIT is a signed coordinate.
+    pub(super) const DEFICIT: usize = COUNT;
+    pub(super) const QSTATE: usize = COUNT + 1;
+    pub(super) const NQS_COUNT: usize = COUNT + 3;
 }
 
 /// `devsup.c`'s thermal voltage at 300.15 K (`CONSTvt0` in `main.c`).
@@ -198,7 +203,7 @@ impl Cached {
     fn require_charge(&self, location: &SourceLoc) -> SpiceResult<()> {
         self.metadata
             .charge_mode
-            .require()
+            .require_dynamic()
             .map_err(|error| producer::physical_error(&error, location))
     }
 
@@ -218,6 +223,9 @@ pub struct Bsim3 {
     terminals: Vec<NodeId>,
     /// Drain/source prime nodes, present when C's series conductance is nonzero.
     primes: [Option<NodeId>; 2],
+    /// A signed charge-deficit coordinate, never a referenced voltage.
+    deficit: Option<NodeId>,
+    ac_nqs: bool,
     params: ModelParameters,
     inputs: Inputs,
     instance: DeviceInstance,
@@ -289,7 +297,7 @@ impl Bsim3 {
             })
         };
         let ic = [component("icvbs"), component("icvgs"), component("icvds")];
-        let (terminals, primes) = nodes.transaction(|staged| {
+        let (terminals, primes, deficit) = nodes.transaction(|staged| {
             let mut terminals: Vec<NodeId> = instance
                 .nodes
                 .iter()
@@ -312,13 +320,33 @@ impl Bsim3 {
                 terminals.push(prime);
                 primes[index] = Some(prime);
             }
-            Ok((terminals, primes))
+            let deficit = if let Some(row) = cached.metadata.deficit_row {
+                if row != terminals.len() {
+                    return Err(SpiceError::circuit("BSIM3 invalid deficit layout"));
+                }
+                let name = format!("{}#charge", instance.name);
+                if staged.get(&name).is_some() {
+                    return Err(SpiceError::circuit(format!(
+                        "{}: internal node name collision: {name}",
+                        instance.name
+                    )));
+                }
+                let node = staged.intern(&name)?;
+                staged.set_kind(node, NodeKind::Internal)?;
+                terminals.push(node);
+                Some(node)
+            } else {
+                None
+            };
+            Ok((terminals, primes, deficit))
         })?;
         let device = Self {
             name: instance.name.clone(),
             model_name: model.card().name.clone(),
             terminals,
             primes,
+            deficit,
+            ac_nqs: cached.metadata.charge_mode.ac_nqs(),
             polarity: Real::from(cached.metadata.polarity),
             instance: instance.clone(),
             scale: context.geometry_scale,
@@ -359,7 +387,10 @@ impl Bsim3 {
                     &context,
                 )?
             };
-            if next.metadata.intrinsic_rows != cache.metadata.intrinsic_rows {
+            if next.metadata.intrinsic_rows != cache.metadata.intrinsic_rows
+                || next.metadata.deficit_row != cache.metadata.deficit_row
+                || next.metadata.charge_mode != cache.metadata.charge_mode
+            {
                 return Err(SpiceError::circuit(
                     "BSIM3 temperature change requires a new topology",
                 ));
@@ -369,11 +400,16 @@ impl Bsim3 {
         Ok(Rc::clone(&cache))
     }
 
-    fn coordinates(&self, voltage: impl Fn(NodeId) -> Real) -> [Real; 6] {
-        let mut output = [0.; 6];
+    fn coordinates(&self, voltage: impl Fn(NodeId) -> Real) -> [Real; 7] {
+        let mut output = [0.; 7];
         let origin = voltage(self.primes[1].unwrap_or(self.terminals[2]));
         for (value, node) in output.iter_mut().zip(&self.terminals) {
-            *value = voltage(*node) - origin;
+            *value = voltage(*node)
+                - if Some(*node) == self.deficit {
+                    0.
+                } else {
+                    origin
+                };
         }
         output
     }
@@ -492,13 +528,73 @@ impl Bsim3 {
             }
         }
     }
-    fn stamp_point(
+    /// Check the internal charge-deficit equation in amperes, independently
+    /// of its numerical coordinate scale. The solver intentionally excludes
+    /// this mixed-unit row from ordinary node-voltage convergence tests.
+    fn deficit_not_converged(
+        &self,
+        context: &crate::devices::ConvergenceContext<'_>,
+    ) -> SpiceResult<bool> {
+        let Some(node) = self.deficit else {
+            return Ok(false);
+        };
+        let model = context.model_context;
+        let cached = self.ensure(model.temperature, model.nominal_temperature, model.gmin)?;
+        let row = cached
+            .metadata
+            .deficit_row
+            .ok_or_else(|| SpiceError::circuit("BSIM3 missing deficit row"))?;
+        let coordinates = self.coordinates(|node| context.voltage(node));
+        let mut buffer = self.output.borrow_mut();
+        let mut point = buffer.point();
+        let width = self.terminals.len();
+        cached.evaluate(&coordinates[..width], &mut point)?;
+        let scale = self.polarity * cached.metadata.multiplier;
+        let charge = point.charge[row] / scale;
+        let (rate, rounding) = if let Some(coefficients) = context.integration {
+            let companion =
+                crate::devices::nonlinear::charge::ChargeBranch::new(slot::QSTATE, charge, 1.)
+                    .companion(coefficients, |age, slot| context.accepted(age, slot))?;
+            let rounding = (4. * Real::EPSILON * companion.conductance.abs())
+                .mul_add(charge.abs(), 4. * Real::EPSILON * companion.current.abs())
+                * scale.abs();
+            (companion.derivative * scale, rounding)
+        } else {
+            (0., 0.)
+        };
+        let current = point.current[row];
+        let last = |slot| {
+            context
+                .states
+                .get(slot)
+                .copied()
+                .ok_or_else(|| SpiceError::circuit("BSIM3 missing deficit trial history"))
+        };
+        let disagree = |actual: Real, expected: Real, floor: Real| {
+            !actual.is_finite()
+                || !expected.is_finite()
+                || (actual - expected).abs()
+                    > context
+                        .reltol
+                        .mul_add(actual.abs().max(expected.abs()), context.abstol + floor)
+        };
+        // Both the solved residual and the last trial's history must agree.
+        // Otherwise a small change of the scaled coordinate could accept a
+        // materially different relaxation current or stale storage rate.
+        let previous_current = point.conductance[row * width + row] * last(slot::DEFICIT)?;
+        Ok(disagree(current, -rate, rounding)
+            || disagree(current, previous_current, 0.)
+            || disagree(rate, last(slot::QSTATE + 1)? * scale, rounding)
+            || !context.voltage(node).is_finite())
+    }
+
+    fn stamp_point<const N: usize, const E: usize>(
         &self,
         context: &mut StampContext<'_>,
-        rows: [usize; 4],
+        rows: [usize; N],
         coordinates: &[Real],
         point: &Point<'_>,
-        dynamic: [Real; 6],
+        dynamic: [Real; 7],
     ) -> SpiceResult<()> {
         let width = self.terminals.len();
         let integration = context.integration;
@@ -509,15 +605,16 @@ impl Bsim3 {
                 |coeff| coeff.ag()[0].mul_add(point.capacitance[index], point.conductance[index]),
             )
         };
-        let mut entries = [(NodeId::GROUND, NodeId::GROUND, 0.); 22];
+        let mut entries = [(NodeId::GROUND, NodeId::GROUND, 0.); E];
         for (i, row) in rows.into_iter().enumerate() {
             let mut rhs = -point.current[row] - dynamic[row];
             for (j, col) in rows.into_iter().enumerate() {
                 let value = derivative(row, col);
-                entries[i * 4 + j] = (self.terminals[row], self.terminals[col], value);
+                entries[i * N + j] = (self.terminals[row], self.terminals[col], value);
                 // Electrical gauge invariance gives a row-local reference;
                 // series branches contribute no nonlinear RHS.
-                rhs = value.mul_add(coordinates[col] - coordinates[row], rhs);
+                let reference = if i < 4 && j < 4 { coordinates[row] } else { 0. };
+                rhs = value.mul_add(coordinates[col] - reference, rhs);
             }
             context.stamp_rhs(self.terminals[row], rhs)?;
         }
@@ -531,7 +628,7 @@ impl Bsim3 {
                         .into_iter()
                         .enumerate()
                 {
-                    entries[16 + branch * 3 + offset] = (
+                    entries[N * N + branch * 3 + offset] = (
                         self.terminals[row],
                         self.terminals[col],
                         derivative(row, col),
@@ -601,6 +698,14 @@ impl Device for Bsim3 {
         &self.terminals
     }
 
+    fn external_terminals(&self) -> &[NodeId] {
+        &self.terminals[..4]
+    }
+
+    fn constitutive_nodes(&self) -> &[NodeId] {
+        self.deficit.as_ref().map_or(&[], std::slice::from_ref)
+    }
+
     fn is_nonlinear(&self) -> bool {
         true
     }
@@ -610,7 +715,11 @@ impl Device for Bsim3 {
     }
 
     fn state_count(&self) -> usize {
-        slot::COUNT
+        if self.deficit.is_some() {
+            slot::NQS_COUNT
+        } else {
+            slot::COUNT
+        }
     }
 
     fn c_device_type(&self) -> crate::devices::setup::CDeviceType {
@@ -658,14 +767,13 @@ impl Device for Bsim3 {
             pol * (voltage(dp) - voltage(sp)),
         ];
         let ic = self.start_conditions(context.states.initial_conditions(), voltage);
+        // C `xfact = CKTdelta / CKTdeltaOld[1]`; one in a `.dc` sweep.
+        let ratio = context
+            .integration
+            .map_or(1., crate::maths::integrator::Coefficients::predictor_ratio);
         let ([vbs, vgs, vds], start, check) =
-            Self::select(&cached, &context.states, raw, ic, self.off, pol, {
-                // C `xfact = CKTdelta / CKTdeltaOld[1]`; one in a `.dc` sweep.
-                context
-                    .integration
-                    .map_or(1., crate::maths::integrator::Coefficients::predictor_ratio)
-            });
-        let mut coordinates = [0.; 6];
+            Self::select(&cached, &context.states, raw, ic, self.off, pol, ratio);
+        let mut coordinates = [0.; 7];
         let rows = cached.metadata.intrinsic_rows;
         for (row, value) in rows.into_iter().zip([vds, vgs, 0., vbs]) {
             coordinates[row] = pol * value;
@@ -676,6 +784,28 @@ impl Device for Bsim3 {
         // need cancel out of the nonlinear right hand side.
         coordinates[0] = coordinates[rows[0]];
         coordinates[2] = coordinates[rows[2]];
+        if let Some(row) = cached.metadata.deficit_row {
+            let raw = voltage(self.terminals[row]);
+            let states = &context.states;
+            coordinates[row] = if states.initial_conditions() {
+                0.
+            } else if !states.device_limiting() {
+                raw
+            } else {
+                match states.phase() {
+                    IterationPhase::Junction => 0.,
+                    IterationPhase::Fix if self.off => 0.,
+                    IterationPhase::Predict if states.initial_transient() => {
+                        states.accepted(1, slot::DEFICIT).unwrap_or(raw)
+                    }
+                    IterationPhase::Predict => {
+                        states.predicted(slot::DEFICIT, ratio).unwrap_or(raw)
+                    }
+                    _ => raw,
+                }
+            };
+            context.states.set(slot::DEFICIT, coordinates[row])?;
+        }
         let coordinates = &coordinates[..self.terminals.len()];
         let mut buffer = self.output.borrow_mut();
         let mut point = buffer.point();
@@ -720,9 +850,9 @@ impl Device for Bsim3 {
             charge_history(
                 context,
                 &charge,
-                e.mode,
-                vgs - vbs,
-                rows,
+                &point,
+                &cached.metadata,
+                (e.mode, vgs - vbs),
                 pol * cached.metadata.multiplier,
             )?
         } else {
@@ -739,9 +869,14 @@ impl Device for Bsim3 {
             ] {
                 context.states.set(slot, 0.)?;
             }
-            [0.; 6]
+            [0.; 7]
         };
-        self.stamp_point(context, rows, coordinates, &point, dynamic)
+        if let Some(state) = cached.metadata.deficit_row {
+            let [d, g, s, b] = rows;
+            self.stamp_point::<5, 31>(context, [d, g, s, b, state], coordinates, &point, dynamic)
+        } else {
+            self.stamp_point::<4, 22>(context, rows, coordinates, &point, dynamic)
+        }
     }
 
     /// `b3ask.c`'s bias-dependent values at the solution, times the
@@ -762,8 +897,8 @@ impl Device for Bsim3 {
         )?;
         let coordinates = self.coordinates(voltage);
         let mut buffer = self.output.borrow_mut();
-        let observed =
-            cached.evaluate(&coordinates[..self.terminals.len()], &mut buffer.point())?;
+        let mut point = buffer.point();
+        let observed = cached.evaluate(&coordinates[..self.terminals.len()], &mut point)?;
         let e = observed.dc;
         let m = cached.metadata.multiplier;
         if let Some(value) = e.ask(keyword) {
@@ -777,15 +912,22 @@ impl Device for Bsim3 {
         let c = observed
             .charge
             .ok_or_else(|| SpiceError::circuit("BSIM3 missing declared charge"))?;
-        let [_, gate, _, bulk] = cached.metadata.intrinsic_rows;
-        let overlap = c.with_overlap(
-            e.mode,
-            self.polarity * (coordinates[gate] - coordinates[bulk]),
-        );
+        let [drain, gate, _, bulk] = cached.metadata.intrinsic_rows;
+        // Producer terminal storage is signed and multiplicity-scaled. C asks
+        // for its native polarity-normalized charge, including multiplicity.
+        let [qg, qb, qd] = if cached.metadata.deficit_row.is_some() {
+            [gate, bulk, drain].map(|row| point.charge[row] * self.polarity / m)
+        } else {
+            let q = c.with_overlap(
+                e.mode,
+                self.polarity * (coordinates[gate] - coordinates[bulk]),
+            );
+            [q.qg, q.qb, q.qd]
+        };
         let value = match lower.as_str() {
-            "qg" => overlap.qg,
-            "qb" => overlap.qb,
-            "qd" => overlap.qd,
+            "qg" => qg,
+            "qb" => qb,
+            "qd" => qd,
             "cgg" => c.cggb,
             "cgd" => c.cgdb,
             "cgs" => c.cgsb,
@@ -819,7 +961,7 @@ impl Device for Bsim3 {
                 context.charge.add_to(row, point.charge[i])?;
                 for (j, &node) in self.terminals.iter().enumerate() {
                     if let Some(col) = context.unknowns.node_row(node)
-                        && physical_entry(cached.metadata.intrinsic_rows, i, j)
+                        && physical_entry(&cached.metadata, i, j)
                     {
                         context
                             .jacobian
@@ -829,6 +971,10 @@ impl Device for Bsim3 {
             }
         }
         Ok(())
+    }
+
+    fn small_signal_depends_on_frequency(&self) -> bool {
+        self.ac_nqs
     }
 
     /// `b3acld.c`: the DC conductances in `A` and the `j omega` capacitance
@@ -851,10 +997,32 @@ impl Device for Bsim3 {
         let mut buffer = self.output.borrow_mut();
         let mut point = buffer.point();
         let width = self.terminals.len();
-        cached.evaluate(&coordinates[..width], &mut point)?;
+        if self.ac_nqs {
+            let omega = std::f64::consts::TAU * model.frequency;
+            let mut real = [0.; 49];
+            let mut imaginary = [0.; 49];
+            cached
+                .artifact
+                .evaluate_ac(
+                    &cached.prepared,
+                    &coordinates[..width],
+                    omega,
+                    &mut model_kernel_api::ac::AcPoint {
+                        real: &mut real[..width * width],
+                        imaginary: &mut imaginary[..width * width],
+                    },
+                )
+                .map_err(kernel_error)?;
+            point.conductance.copy_from_slice(&real[..width * width]);
+            for (cap, value) in point.capacitance.iter_mut().zip(imaginary) {
+                *cap = if omega == 0. { 0. } else { value / omega };
+            }
+        } else {
+            cached.evaluate(&coordinates[..width], &mut point)?;
+        }
         for (i, &row) in self.terminals.iter().enumerate() {
             for (j, &col) in self.terminals.iter().enumerate() {
-                if !physical_entry(cached.metadata.intrinsic_rows, i, j) {
+                if !physical_entry(&cached.metadata, i, j) {
                     continue;
                 }
                 if let (Some(r), Some(k)) = (unknowns.node_row(row), unknowns.node_row(col)) {
@@ -879,6 +1047,12 @@ impl Device for Bsim3 {
         context: &mut crate::devices::linear::LinearContext<'_>,
         bias: &crate::maths::Vector,
     ) -> SpiceResult<()> {
+        if self.ac_nqs {
+            return Err(SpiceError::not_yet_ported(
+                format!("{}: BSIM3 ACNQS pole-zero pencil", self.name),
+                "src/spicelib/devices/bsim3/b3pzld.c",
+            ));
+        }
         self.assemble_small_signal(context, bias)
     }
 
@@ -888,6 +1062,12 @@ impl Device for Bsim3 {
         sources: &mut Vec<crate::devices::noise::NoiseSource>,
     ) -> SpiceResult<crate::devices::noise::DeviceNoise<'_>> {
         use crate::devices::noise::{DeviceNoise, FlickerLaw, NoiseFamily, NoiseKind, NoiseSource};
+        if self.deficit.is_some() || self.ac_nqs {
+            return Err(SpiceError::not_yet_ported(
+                format!("{}: BSIM3 NQS noise", self.name),
+                "src/spicelib/devices/bsim3/b3noi.c",
+            ));
+        }
         let model = context.model_context;
         let cached = self.ensure(model.temperature, model.nominal_temperature, model.gmin)?;
         cached.require_charge(&self.location)?;
@@ -1036,7 +1216,7 @@ impl crate::devices::DeviceConvergence for Bsim3 {
                 return Ok(true);
             }
         }
-        Ok(false)
+        self.deficit_not_converged(context)
     }
 }
 
@@ -1050,9 +1230,10 @@ const CHARGE_ASKS: [&str; 14] = [
 
 /// The dense producer point contains only intrinsic coupling and the two
 /// structurally present series branches. Do not insert unrelated zero entries.
-fn physical_entry([drain, gate, source, bulk]: [usize; 4], row: usize, col: usize) -> bool {
-    let intrinsic = [drain, gate, source, bulk];
-    (intrinsic.contains(&row) && intrinsic.contains(&col))
+fn physical_entry(metadata: &Bsim3V33Metadata, row: usize, col: usize) -> bool {
+    let [drain, _, source, _] = metadata.intrinsic_rows;
+    let intrinsic = |i| metadata.intrinsic_rows.contains(&i) || metadata.deficit_row == Some(i);
+    (intrinsic(row) && intrinsic(col))
         || [[0, drain], [2, source]]
             .iter()
             .any(|pair| pair.contains(&row) && pair.contains(&col))
@@ -1063,29 +1244,40 @@ fn physical_entry([drain, gate, source, bulk]: [usize; 4], row: usize, col: usiz
 fn charge_history(
     context: &mut StampContext<'_>,
     c: &ChargeEvaluation,
-    mode: i8,
-    vgb: Real,
-    [drain, gate, source, bulk]: [usize; 4],
+    point: &Point<'_>,
+    metadata: &Bsim3V33Metadata,
+    (mode, vgb): (i8, Real),
     scale: Real,
-) -> SpiceResult<[Real; 6]> {
-    let q = c.with_overlap(mode, vgb);
-    for (slot, value) in [
-        (slot::QB, q.qb),
-        (slot::QG, q.qg),
-        (slot::QD, q.qd),
-        (slot::QBS, c.qbs),
-        (slot::QBD, c.qbd),
-        (slot::QINV, c.qinv),
-    ] {
+) -> SpiceResult<[Real; 7]> {
+    let [drain, gate, source, bulk] = metadata.intrinsic_rows;
+    for (slot, value) in [(slot::QBS, c.qbs), (slot::QBD, c.qbd), (slot::QINV, c.qinv)] {
         context.states.set(slot, value)?;
     }
-    let mut dynamic = [0.; 6];
-    if let Some(coefficients) = context.integration {
-        for (row, slot, charge) in [
-            (bulk, slot::QB, q.qb),
-            (gate, slot::QG, q.qg),
-            (drain, slot::QD, q.qd),
-        ] {
+    let mut dynamic = [0.; 7];
+    // The F/Q point is authoritative: for NQS its terminal Q contains only
+    // instantaneous extrinsic storage, not equilibrium channel charge.
+    // Integrating the signed difference QSTATE linearly is equivalent to
+    // integrating the native qcdump and qcheq separately with one integrator.
+    let [qb, qg, qd] = if metadata.deficit_row.is_some() {
+        [bulk, gate, drain].map(|row| point.charge[row] / scale)
+    } else {
+        let q = c.with_overlap(mode, vgb);
+        [q.qb, q.qg, q.qd]
+    };
+    let rows = [
+        (bulk, slot::QB, qb),
+        (gate, slot::QG, qg),
+        (drain, slot::QD, qd),
+    ]
+    .into_iter()
+    .chain(
+        metadata
+            .deficit_row
+            .map(|row| (row, slot::QSTATE, point.charge[row] / scale)),
+    );
+    for (row, slot, charge) in rows {
+        context.states.set(slot, charge)?;
+        if let Some(coefficients) = context.integration {
             let (_, derivative) = junction_companion(
                 context,
                 coefficients,
@@ -1098,13 +1290,11 @@ fn charge_history(
                 slot,
             )?;
             dynamic[row] = derivative * scale;
-        }
-        dynamic[source] = -(dynamic[bulk] + dynamic[gate] + dynamic[drain]);
-    } else {
-        for slot in [slot::CQB, slot::CQG, slot::CQD] {
-            context.states.set(slot, 0.)?;
+        } else {
+            context.states.set(slot + 1, 0.)?;
         }
     }
+    dynamic[source] = -(dynamic[bulk] + dynamic[gate] + dynamic[drain]);
     Ok(dynamic)
 }
 

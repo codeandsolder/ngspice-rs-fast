@@ -309,3 +309,46 @@ fn earlier_charge_modes_match_c() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires NGSPICE_BIN; compare native NQS charge trajectories and currents"]
+fn nqs_transient_matches_c() {
+    for (family, sign) in [("nmos", 1.), ("pmos", -1.)] {
+        for direction in [-1_f64, 1.] {
+            for acnqs in [0, 1] {
+                let start = [0.1 * direction, 0.7, 0., -0.5].map(|v| sign * (v + 0.4));
+                let end = [0.8 * direction, 2.5, 0., (0.8 * direction).min(0.) - 0.3]
+                    .map(|v| sign * (v + 0.4));
+                for (capmod, xpart) in [(0, 0.), (1, 0.5), (2, 1.), (3, 0.)] {
+                    let tag = format!("{family}-{direction}-{acnqs}-{capmod}-{xpart}");
+                    let mut deck = format!(
+                        "bsim3 nqs {tag}\nm1 d g s b nn l=1u w=10u m=2 ad=2p as=1p pd=4u ps=3u\n.model nn {family} level=8 capmod={capmod} xpart={xpart} nqsmod=1 acnqsmod={acnqs} cgdo=1e-10 cgso=2e-10 cj=1e-3 cjsw=1e-10\n.options reltol=1e-6 abstol=1e-13 vntol=1e-9\n"
+                    );
+                    for (i, node) in ["d", "g", "s", "b"].into_iter().enumerate() {
+                        use std::fmt::Write as _;
+                        writeln!(
+                            deck,
+                            "v{node} {node} 0 pwl(0 {} 1n {} 2n {})",
+                            start[i], end[i], end[i]
+                        )
+                        .unwrap();
+                    }
+                    deck.push_str(".tran 0.5p 1.1n 0 0.5p");
+                    let reference = run_c_tran(&tag, &deck);
+                    let actual = run_rust(&deck);
+                    for time in [0.1e-9, 0.2e-9, 0.35e-9, 0.5e-9, 0.65e-9, 0.8e-9, 0.9e-9] {
+                        for name in ["v(m1#charge)", "i(vd)", "i(vg)", "i(vs)", "i(vb)"] {
+                            let a = at(&actual, name, time);
+                            let b = at(&reference, name, time);
+                            let absolute = if name.starts_with("v(") { 2e-9 } else { 2e-10 };
+                            assert!(
+                                (a - b).abs() <= 2e-3 * b.abs() + absolute,
+                                "{tag} {time:e} {name}: {a:e} != {b:e}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
