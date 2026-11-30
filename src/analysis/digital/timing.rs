@@ -479,7 +479,7 @@ fn relative_range(
         left_shifts: Vec::new(),
         right_shifts: Vec::new(),
     })];
-    let mut results = Vec::new();
+    let mut results = Vec::<RelativeRange>::new();
     while let Some(task) = work.pop() {
         charge(budget, 1)?;
         match task {
