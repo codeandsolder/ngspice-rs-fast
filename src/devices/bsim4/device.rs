@@ -82,6 +82,36 @@ pub(in crate::devices) struct Bsim4 {
     shared: Rc<RefCell<Shared>>,
 }
 
+/// Inputs to the temperature pass: checked initial setup or a fresh copy
+/// of the immutable first setup. Neither construction depends on a live
+/// instance borrow, so the load can retain one borrow across cache lookup.
+struct TemperatureInput {
+    model: Model,
+    instance: Instance,
+    warnings: Vec<String>,
+    check: bool,
+}
+
+impl TemperatureInput {
+    fn initial(setup: set::PreparedSetup) -> Self {
+        Self {
+            model: setup.model,
+            instance: setup.instance,
+            warnings: setup.warnings,
+            check: true,
+        }
+    }
+
+    fn from_first(first: &Prepared) -> Self {
+        Self {
+            model: first.model.clone(),
+            instance: first.instance.clone(),
+            warnings: Vec::new(),
+            check: false,
+        }
+    }
+}
+
 /// A real setter and its given bit, with an exact floating-point cache key.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SweptValue {
@@ -122,8 +152,39 @@ impl Shared {
         }
     }
 
+    /// Reuse the exact current preparation when it matches, including a
+    /// live setup retained after eviction from the recent-setup list.
+    fn ensure(
+        &mut self,
+        device: &Bsim4,
+        temperature: Real,
+        nominal: Real,
+    ) -> SpiceResult<Rc<Prepared>> {
+        let same = |p: &Prepared| p.matches(temperature, nominal, &device.swept);
+        if let Some((prepared, _)) = self.live.as_ref().filter(|(p, _)| same(p)) {
+            return Ok(Rc::clone(prepared));
+        }
+        if let Some(prepared) = self.setups.iter().find(|p| same(p)) {
+            return Ok(Rc::clone(prepared));
+        }
+        let first = self.setups.first().ok_or_else(|| {
+            SpiceError::circuit(format!("{}: missing initial BSIM4 setup", device.name))
+        })?;
+        let prepared =
+            Rc::new(device.prepare(temperature, nominal, TemperatureInput::from_first(first))?);
+        // Keep the first checked setup as the base for every later pass.
+        if self.setups.len() >= SETUPS_KEPT {
+            self.setups.remove(1);
+        }
+        self.setups.push(Rc::clone(&prepared));
+        Ok(prepared)
+    }
+
     /// Install a live instance only when the prepared snapshot changes.
-    fn live_instance(&mut self, prepared: &Rc<Prepared>) -> SpiceResult<&mut Instance> {
+    fn live_instance(
+        &mut self,
+        prepared: &Rc<Prepared>,
+    ) -> SpiceResult<(&Prepared, &mut Instance)> {
         if !self
             .live
             .as_ref()
@@ -131,10 +192,33 @@ impl Shared {
         {
             self.live = Some((Rc::clone(prepared), self.live_copy(prepared)));
         }
+        self.live_pair()
+    }
+
+    fn live_pair(&mut self) -> SpiceResult<(&Prepared, &mut Instance)> {
         self.live
             .as_mut()
-            .map(|(_, instance)| instance)
+            .map(|(prepared, instance)| (prepared.as_ref(), instance))
             .ok_or_else(|| SpiceError::circuit("BSIM4 live instance missing"))
+    }
+
+    /// Hot Newton loads keep one borrow and reuse the exact prepared/live
+    /// pair without scanning recent setups or adjusting Rc counts.
+    fn current_load(
+        &mut self,
+        device: &Bsim4,
+        temperature: Real,
+        nominal: Real,
+    ) -> SpiceResult<(&Prepared, &mut Instance)> {
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|(p, _)| p.matches(temperature, nominal, &device.swept))
+        {
+            return self.live_pair();
+        }
+        let prepared = self.ensure(device, temperature, nominal)?;
+        self.live_instance(&prepared)
     }
 }
 
@@ -196,7 +280,7 @@ impl Bsim4 {
         let prepared = device.prepare(
             context.temperature,
             context.nominal_temperature,
-            Some(setup),
+            TemperatureInput::initial(setup),
         )?;
         nodes.transaction(|staged| {
             let external: Vec<NodeId> = instance
@@ -283,22 +367,14 @@ impl Bsim4 {
         &self,
         temperature: Real,
         nominal: Real,
-        initial: Option<set::PreparedSetup>,
+        input: TemperatureInput,
     ) -> SpiceResult<Prepared> {
-        let (mut model, mut instance, mut warnings, check) = if let Some(setup) = initial {
-            (setup.model, setup.instance, setup.warnings, true)
-        } else {
-            let shared = self.borrow_shared()?;
-            let first = shared.setups.first().ok_or_else(|| {
-                SpiceError::circuit(format!("{}: missing initial BSIM4 setup", self.name))
-            })?;
-            (
-                first.model.clone(),
-                first.instance.clone(),
-                Vec::new(),
-                false,
-            )
-        };
+        let TemperatureInput {
+            mut model,
+            mut instance,
+            mut warnings,
+            check,
+        } = input;
         for &setter in self.swept.iter() {
             setter.apply(&mut instance)?;
         }
@@ -332,23 +408,7 @@ impl Bsim4 {
     /// The setup for these temperatures (and this device's swept values),
     /// rebuilt when C would re-run `BSIM4temp`.
     pub(super) fn ensure(&self, temperature: Real, nominal: Real) -> SpiceResult<Rc<Prepared>> {
-        let same =
-            |p: &Prepared| p.matches_temperatures(temperature, nominal) && p.swept == self.swept;
-        {
-            let shared = self.borrow_shared()?;
-            if let Some(prepared) = shared.setups.iter().find(|p| same(p)) {
-                return Ok(Rc::clone(prepared));
-            }
-        }
-        let prepared = Rc::new(self.prepare(temperature, nominal, None)?);
-        let mut shared = self.borrow_shared_mut()?;
-        // The first setup is C's struct as `BSIM4setup` and the checked
-        // `BSIM4temp` left it; later passes start from it, so keep it.
-        if shared.setups.len() >= SETUPS_KEPT {
-            shared.setups.remove(1);
-        }
-        shared.setups.push(Rc::clone(&prepared));
-        Ok(prepared)
+        self.borrow_shared_mut()?.ensure(self, temperature, nominal)
     }
 
     fn borrow_shared(&self) -> SpiceResult<std::cell::Ref<'_, Shared>> {
@@ -685,6 +745,10 @@ impl Prepared {
     )]
     const fn matches_temperatures(&self, temperature: Real, nominal: Real) -> bool {
         self.temperature == temperature && self.nominal == nominal
+    }
+    fn matches(&self, temperature: Real, nominal: Real, swept: &Rc<[SweptValue]>) -> bool {
+        self.matches_temperatures(temperature, nominal)
+            && (Rc::ptr_eq(&self.swept, swept) || self.swept == *swept)
     }
 }
 
@@ -1302,12 +1366,12 @@ impl Device for Bsim4 {
     }
 
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
-        let prepared = self.ensure(context.temperature, context.nominal_temperature)?;
         let (mode, limiting) = load_mode(context)?;
         let mut shared = self.borrow_shared_mut()?;
-        let h = shared.live_instance(&prepared)?;
+        let (prepared, h) =
+            shared.current_load(self, context.temperature, context.nominal_temperature)?;
         if matches!(context.mode, AnalysisMode::Instantaneous { .. }) {
-            return self.stamp_physical_static(&prepared, h, context);
+            return self.stamp_physical_static(prepared, h, context);
         }
         if mode & mode::MODEUIC != 0 && context.states.initial_conditions() {
             // b4getic.c: unset IC components are the solution's terminal
@@ -1875,17 +1939,71 @@ mod tests {
     }
 
     #[test]
+    fn current_load_reuses_exact_live_snapshot_after_cache_eviction() {
+        let first = prepared(1e-6);
+        let mut second = prepared(2e-6);
+        let swept = SweptValue {
+            field: "BSIM4l",
+            given: Some("BSIM4lGiven"),
+            bits: 2e-6_f64.to_bits(),
+        };
+        let snapshot = Rc::get_mut(&mut second).unwrap();
+        snapshot.temperature = 42.;
+        snapshot.swept = Rc::from([swept]);
+        let mut device = Bsim4 {
+            name: "m1".into(),
+            model_name: "test".into(),
+            terminals: Vec::new(),
+            nodes: [NodeId::GROUND; node::COUNT],
+            has_start_settings: false,
+            location: SourceLoc::new(std::path::PathBuf::from("cache-test.cir"), 1, 1),
+            noise_analysis: false,
+            swept: Rc::default(),
+            shared: Rc::new(RefCell::new(Shared::default())),
+        };
+        let mut shared = Shared {
+            setups: vec![Rc::clone(&first), Rc::clone(&second)],
+            live: None,
+        };
+        let (owner, live) = shared.current_load(&device, 27., 27.).unwrap();
+        assert!(std::ptr::eq(owner, first.as_ref()));
+        live.gm = 0.123;
+        // A structurally equal but independently allocated sweep key matches.
+        device.swept = Rc::from([swept]);
+        let (owner, live) = shared.current_load(&device, 42., 27.).unwrap();
+        assert!(std::ptr::eq(owner, second.as_ref()));
+        assert_eq!(live.l.to_bits(), 2e-6_f64.to_bits());
+        assert_eq!(live.gm.to_bits(), 0.123_f64.to_bits());
+        live.cgdo = 789.;
+        shared.setups.pop();
+        let count = Rc::strong_count(&second);
+        let (owner, live) = shared.current_load(&device, 42., 27.).unwrap();
+        assert!(std::ptr::eq(owner, second.as_ref()));
+        assert_eq!(live.cgdo.to_bits(), 789_f64.to_bits());
+        assert_eq!(Rc::strong_count(&second), count);
+        assert!(Rc::ptr_eq(
+            &shared.ensure(&device, 42., 27.).unwrap(),
+            &second
+        ));
+        device.swept = Rc::default();
+        let (owner, live) = shared.current_load(&device, 27., 27.).unwrap();
+        assert!(std::ptr::eq(owner, first.as_ref()));
+        assert_eq!(live.cgdo.to_bits(), first.instance.cgdo.to_bits());
+        assert_eq!(live.gm.to_bits(), 0.123_f64.to_bits());
+    }
+
+    #[test]
     fn live_snapshot_changes_keep_load_members_not_geometry() {
         let first = prepared(1e-6);
         let second = prepared(2e-6);
         let mut shared = Shared::default();
-        let live = shared.live_instance(&first).unwrap();
+        let (_, live) = shared.live_instance(&first).unwrap();
         live.gm = 0.123;
         live.qgate = 0.456;
         live.cgdo = 123.;
         live.cgso = 456.;
         assert_eq!(
-            shared.live_instance(&first).unwrap().gm.to_bits(),
+            shared.live_instance(&first).unwrap().1.gm.to_bits(),
             0.123_f64.to_bits()
         );
         let mut probe = shared.live_copy(&second);
@@ -1897,13 +2015,13 @@ mod tests {
         probe.gm = 0.456;
         assert_eq!(probe.gm.to_bits(), 0.456_f64.to_bits());
         assert_eq!(shared.live_copy(&first).gm.to_bits(), 0.123_f64.to_bits());
-        let live = shared.live_instance(&second).unwrap();
+        let (_, live) = shared.live_instance(&second).unwrap();
         assert_eq!(live.l.to_bits(), 2e-6_f64.to_bits());
         assert_eq!(live.gm.to_bits(), 0.123_f64.to_bits());
         assert_eq!(second.instance.gm.to_bits(), 0.0_f64.to_bits());
         live.gm = 0.789;
         live.cgdo = 789.;
-        let live = shared.live_instance(&first).unwrap();
+        let (_, live) = shared.live_instance(&first).unwrap();
         assert_eq!(live.gm.to_bits(), 0.789_f64.to_bits());
         assert_eq!(live.cgdo.to_bits(), first.instance.cgdo.to_bits());
         assert_eq!(live.cgso.to_bits(), first.instance.cgso.to_bits());
