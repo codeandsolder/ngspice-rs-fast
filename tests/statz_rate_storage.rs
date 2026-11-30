@@ -288,7 +288,7 @@ fn depletion_continuation_has_distinct_one_sided_rate_jacobians() -> SpiceResult
             model(family, caps, pb, "")
         ))?)?;
         let run = circuit.prepare_run();
-        let mut dae =
+        let dae =
             run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(SCALE, 5e-6)?)?;
         let gate = circuit
             .unknowns()
