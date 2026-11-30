@@ -196,10 +196,11 @@ impl Shared {
     }
 
     fn live_pair(&mut self) -> SpiceResult<(&Prepared, &mut Instance)> {
-        self.live
+        let (prepared, instance) = self
+            .live
             .as_mut()
-            .map(|(prepared, instance)| (prepared.as_ref(), instance))
-            .ok_or_else(|| SpiceError::circuit("BSIM4 live instance missing"))
+            .ok_or_else(|| SpiceError::circuit("BSIM4 live instance missing"))?;
+        Ok((prepared, instance))
     }
 
     /// Hot Newton loads keep one borrow and reuse the exact prepared/live
