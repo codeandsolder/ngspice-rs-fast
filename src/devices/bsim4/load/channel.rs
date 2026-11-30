@@ -21,8 +21,8 @@
 )]
 use super::bias::LoadBias;
 use super::{
-    CHARGE, Charge_q, DEXP, EPS0, EPSSI, EXP_THRESHOLD, Instance, LoadCkt, MAX_EXP, MIN_EXP, MM,
-    Model, SizeParam, smooth_drain, smooth_positive, sqrt,
+    CHARGE, Charge_q, DEXP, EPS0, EPSSI, EXP_THRESHOLD, Instance, MAX_EXP, MIN_EXP, MM, Model,
+    SizeParam, smooth_drain, smooth_positive, sqrt,
 };
 
 use crate::devices::bsim_physics::{
@@ -92,23 +92,95 @@ pub(super) struct Transport<S = f64> {
     pub(super) drain_conductance: S,
 }
 
+/// Temperature- and geometry-bound electrostatic coefficients. These
+/// belong to the same immutable preparation snapshot as the junctions.
+pub(super) struct ElectrostaticParameters {
+    epsrox: f64,
+    toxe: f64,
+    epssub: f64,
+    depth_factor: f64,
+    narrow_width: f64,
+    length_body: f64,
+    threshold: ThresholdParameters,
+    slope: SlopeParameters,
+    rolloff_short: f64,
+    rolloff_narrow: f64,
+    poly_threshold: f64,
+    poly_permittivity: f64,
+    oxide_ratio: f64,
+}
+
+impl ElectrostaticParameters {
+    pub(super) fn new(model: &Model, here: &Instance, p: &SizeParam, temperature: f64) -> Self {
+        let (epsrox, toxe, epssub) = if model.mtrlMod != 0 {
+            (3.9, model.eot, EPS0 * model.epsrsub)
+        } else {
+            (model.epsrox, model.toxe, EPSSI)
+        };
+        let leff = p.leff;
+        let temp_ratio = temperature / model.tnom - 1.;
+        let length_ratio = p.lpe0 / leff;
+        let root_offset = length_ratio / ((1. + length_ratio).sqrt() + 1.);
+        let temperature_offset =
+            (p.kt1 + p.kt1l / leff).mul_add(temp_ratio, p.k1ox * root_offset * p.sqrtPhi);
+        let narrow_width = toxe * p.phi / (p.weff + p.w0);
+        let length_body = sqrt(1. + p.lpeb / leff);
+        let built_in = p.vbi - p.phi;
+        let threshold = ThresholdParameters {
+            fixed: p.k3.mul_add(
+                narrow_width,
+                (p.k1 * length_body).mul_add(-p.sqrtPhi, f64::from(model.r#type) * here.vth0)
+                    + temperature_offset,
+            ),
+            surface: p.k1ox * length_body,
+            body: p
+                .kt2
+                .mul_add(temp_ratio, p.k3b.mul_add(narrow_width, -here.k2ox)),
+            short: -p.dvt0 * built_in,
+            narrow: -p.dvt0w * built_in,
+            eta0: here.eta0,
+            etab: p.etab,
+            theta0vb0: p.theta0vb0,
+        };
+        let slope = SlopeParameters {
+            depletion: p.nfactor * epssub,
+            coupling: [p.cdsc, p.cdscb, p.cdscd],
+            interface: p.cit,
+            oxide: model.coxe,
+        };
+        Self {
+            epsrox,
+            toxe,
+            epssub,
+            depth_factor: p.Xdep0 / p.sqrtPhi,
+            narrow_width,
+            length_body,
+            threshold,
+            slope,
+            rolloff_short: p.dvt1 * leff,
+            rolloff_narrow: p.dvt1w * p.weff * leff,
+            poly_threshold: here.vfb + p.phi,
+            poly_permittivity: if model.mtrlMod == 0 {
+                EPSSI
+            } else {
+                model.epsrgate * EPS0
+            },
+            oxide_ratio: model.coxe / p.cdep0,
+        }
+    }
+}
+
 /// Threshold and effective gate-voltage equations, in the reference orientation.
 #[inline(never)]
 pub(super) fn electrostatics(
     model: &Model,
     here: &mut Instance,
     pParam: &SizeParam,
-    ckt: &dyn LoadCkt,
+    parameters: &ElectrostaticParameters,
     bias: &LoadBias,
 ) -> SpiceResult<Electrostatics> {
     electrostatics_constitutive(
-        model,
-        here,
-        pParam,
-        ckt.temp(),
-        bias.vbs,
-        bias.vgs,
-        bias.vds,
+        model, here, pParam, parameters, bias.vbs, bias.vgs, bias.vds,
     )
 }
 
@@ -119,7 +191,7 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
     model: &Model,
     here: &mut Instance,
     pParam: &SizeParam,
-    temperature: f64,
+    parameters: &ElectrostaticParameters,
     vbs: S,
     vgs: S,
     vds: S,
@@ -133,11 +205,29 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         here.mode = 1;
         (vds, vgs.clone(), vbs)
     };
-    let (epsrox, toxe, epssub) = if model.mtrlMod != 0 {
-        (3.9, model.eot, EPS0 * model.epsrsub)
-    } else {
-        (model.epsrox, model.toxe, EPSSI)
-    };
+    let ElectrostaticParameters {
+        epsrox,
+        toxe,
+        epssub,
+        depth_factor,
+        narrow_width: Vth_NarrowW,
+        length_body: Lpe_Vb,
+        threshold,
+        slope,
+        rolloff_short,
+        rolloff_narrow,
+        poly_threshold,
+        poly_permittivity,
+        oxide_ratio,
+    } = parameters;
+    let (epsrox, toxe, epssub, depth_factor, Vth_NarrowW, Lpe_Vb) = (
+        *epsrox,
+        *toxe,
+        *epssub,
+        *depth_factor,
+        *Vth_NarrowW,
+        *Lpe_Vb,
+    );
     let (Vbseff, body_partial) = bsim4_body_limit(&Vbs, here.vbsc, pParam.phi)?;
     let dVbseff_dVb = body_partial.primal();
     let surface = surface_potential(&Vbseff, pParam.phi)?;
@@ -145,21 +235,21 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
     let sqrtPhis = surface.root;
     let dPhis_dVb = surface.potential_partial.primal();
     let dsqrtPhis_dVb = surface.root_partial.primal();
-    let depth_factor = pParam.Xdep0 / pParam.sqrtPhi;
     let Xdep = sqrtPhis.clone().scale(depth_factor);
     let dXdep_dVb = depth_factor * dsqrtPhis_dVb;
     let Leff = pParam.leff;
     let Vtm = model.vtm;
     let Vtm0 = model.vtm0;
-    let V0 = pParam.vbi - pParam.phi;
+    let depletion_root = Xdep.clone().sqrt()?;
     let short = branch_call!(
         Vbseff,
         channel_rolloff(
             &Vbseff,
             &Xdep,
+            &depletion_root,
             pParam.dvt2,
             model.factor1,
-            pParam.dvt1 * Leff,
+            *rolloff_short,
         )
     )?;
     let narrow = branch_call!(
@@ -167,9 +257,10 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         channel_rolloff(
             &Vbseff,
             &Xdep,
+            &depletion_root,
             pParam.dvt2w,
             model.factor1,
-            pParam.dvt1w * pParam.weff * Leff,
+            *rolloff_narrow,
         )
     )?;
     let body_depth = [[0., 0., 1.], [0., 0., dXdep_dVb]];
@@ -177,30 +268,7 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
     let narrow_slopes = narrow.project(&body_depth);
     let Theta0 = short.value;
     here.thetavth = pParam.dvt0 * Theta0.primal();
-    let TempRatio = temperature / model.tnom - 1.;
-    let length_ratio = pParam.lpe0 / Leff;
-    let root_offset = length_ratio / ((1. + length_ratio).sqrt() + 1.);
-    let temperature_offset = (pParam.kt1 + pParam.kt1l / Leff)
-        .mul_add(TempRatio, pParam.k1ox * root_offset * pParam.sqrtPhi);
-    let Vth_NarrowW = toxe * pParam.phi / (pParam.weff + pParam.w0);
-    let Lpe_Vb = sqrt(1. + pParam.lpeb / Leff);
-    let threshold = ThresholdParameters {
-        fixed: pParam.k3.mul_add(
-            Vth_NarrowW,
-            (pParam.k1 * Lpe_Vb).mul_add(-pParam.sqrtPhi, f64::from(model.r#type) * here.vth0)
-                + temperature_offset,
-        ),
-        surface: pParam.k1ox * Lpe_Vb,
-        body: pParam
-            .kt2
-            .mul_add(TempRatio, pParam.k3b.mul_add(Vth_NarrowW, -here.k2ox)),
-        short: -pParam.dvt0 * V0,
-        narrow: -pParam.dvt0w * V0,
-        eta0: here.eta0,
-        etab: pParam.etab,
-        theta0vb0: pParam.theta0vb0,
-    }
-    .evaluate(&Vbseff, &Vds, &sqrtPhis, &Theta0, &narrow.value)?;
+    let threshold = threshold.evaluate(&Vbseff, &Vds, &sqrtPhis, &Theta0, &narrow.value)?;
     let [_, mut dVth_dVd, mut dVth_dVb] = threshold.project(&[
         [0., 0., 1.],
         [0., 1., 0.],
@@ -210,13 +278,7 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
     ]);
     let mut Vth = threshold.value;
     here.nstar = Vtm / Charge_q * (model.coxe + epssub / Xdep.primal() + pParam.cit);
-    let slope = SlopeParameters {
-        depletion: pParam.nfactor * epssub,
-        coupling: [pParam.cdsc, pParam.cdscb, pParam.cdscd],
-        interface: pParam.cit,
-        oxide: model.coxe,
-    }
-    .evaluate(&Vbseff, &Vds, &Xdep, &Theta0)?;
+    let slope = slope.evaluate(&Vbseff, &Vds, &Xdep, &Theta0)?;
     let [_, dn_dVd, dn_dVb] = slope.project(&[
         [0., 0., 1.],
         [0., 1., 0.],
@@ -251,19 +313,13 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         Vth = Vth.add(&shift.scale(-1.));
     }
     here.von = Vth.primal();
-    let poly_threshold = here.vfb + pParam.phi;
-    let poly_permittivity = if model.mtrlMod == 0 {
-        EPSSI
-    } else {
-        model.epsrgate * EPS0
-    };
     let (vgs_eff, dvgs_eff_dvg) = branch_call!(
         vgs,
         poly_depletion(
             vgs,
-            poly_threshold,
+            *poly_threshold,
             pParam.ngate,
-            poly_permittivity,
+            *poly_permittivity,
             model.coxe,
             CHARGE,
         )
@@ -272,9 +328,9 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         vgd,
         poly_depletion(
             vgd,
-            poly_threshold,
+            *poly_threshold,
             pParam.ngate,
-            poly_permittivity,
+            *poly_permittivity,
             model.coxe,
             CHARGE,
         )
@@ -291,14 +347,7 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
     let Vgst = Vgs_eff.clone().add(&Vth.clone().scale(-1.));
     let (Vgsteff, voltage_partial, factor_partial) = branch_call!(
         Vgst,
-        effective_overdrive(
-            &Vgst,
-            &n,
-            Vtm,
-            pParam.mstar,
-            pParam.voffcbn,
-            model.coxe / pParam.cdep0,
-        )
+        effective_overdrive(&Vgst, &n, Vtm, pParam.mstar, pParam.voffcbn, *oxide_ratio,)
     )?;
     here.Vgsteff = Vgsteff.primal();
     let dVgsteff_dVg = voltage_partial.primal() * dVgs_eff_dVg;

@@ -47,7 +47,7 @@ pub(super) struct Prepared {
     pub(super) model: Model,
     pub(super) instance: Instance,
     pub(super) size: SizeParam,
-    junctions: load::Junctions,
+    load_parameters: load::LoadParameters,
     /// `b4set.c`/`b4temp.c`/`b4check.c` messages, in C order. Kept for
     /// inspection: the port has no channel that reports device warnings
     /// yet (C prints them).
@@ -321,7 +321,7 @@ impl Bsim4 {
             temperature,
             nominal,
             swept: Rc::clone(&self.swept),
-            junctions: load::Junctions::new(&model, &instance, &size),
+            load_parameters: load::LoadParameters::new(&model, &instance, &size, kelvin),
             model,
             instance,
             size,
@@ -411,8 +411,7 @@ impl Bsim4 {
             &prepared.model,
             here,
             &prepared.size,
-            &prepared.junctions,
-            prepared.model_temperature(),
+            &prepared.load_parameters,
             gmin,
             |local| {
                 usize::try_from(local)
@@ -542,14 +541,13 @@ impl Bsim4 {
             mode: mode::MODEDCOP | mode::MODEINITSMSIG,
             limiting: false,
             gmin,
-            temperature: prepared.model_temperature(),
             s0: state0,
         };
         load::load(
             &prepared.model,
             &mut h,
             &prepared.size,
-            &prepared.junctions,
+            &prepared.load_parameters,
             &mut probe,
         )?;
         Ok((h, probe.s0))
@@ -570,14 +568,13 @@ impl Bsim4 {
             mode: mode::MODEDCOP | mode::MODEINITFLOAT,
             limiting: false,
             gmin,
-            temperature: prepared.model_temperature(),
             s0: [0.; state::COUNT],
         };
         load::load(
             &prepared.model,
             &mut h,
             &prepared.size,
-            &prepared.junctions,
+            &prepared.load_parameters,
             &mut probe,
         )?;
         Ok(probe.s0)
@@ -605,11 +602,10 @@ pub(super) fn reset_load(
         mode: mode::MODEDCOP | mode::MODEINITFLOAT,
         limiting: false,
         gmin,
-        temperature,
         s0: [0.; state::COUNT],
     };
-    let junctions = load::Junctions::new(model, h, size);
-    load::load(model, h, size, &junctions, &mut probe)?;
+    let parameters = load::LoadParameters::new(model, h, size, temperature);
+    load::load(model, h, size, &parameters, &mut probe)?;
     Ok(probe.s0)
 }
 
@@ -653,7 +649,12 @@ impl Bsim4 {
             temperature: context.temperature,
             nominal: context.nominal_temperature,
             swept: Rc::default(),
-            junctions: load::Junctions::new(&model, &instance, &size),
+            load_parameters: load::LoadParameters::new(
+                &model,
+                &instance,
+                &size,
+                context.temperature + 273.15,
+            ),
             model,
             instance,
             size,
@@ -684,11 +685,6 @@ impl Prepared {
     )]
     const fn matches_temperatures(&self, temperature: Real, nominal: Real) -> bool {
         self.temperature == temperature && self.nominal == nominal
-    }
-
-    /// `CKTtemp` in kelvin for the loads.
-    fn model_temperature(&self) -> Real {
-        self.temperature + 273.15
     }
 }
 
@@ -730,7 +726,6 @@ struct StampHost<'h, 'c> {
     nodes: &'h [NodeId; node::COUNT],
     mode: u32,
     limiting: bool,
-    temperature: Real,
     s0: [Real; state::COUNT],
     error: Option<SpiceError>,
 }
@@ -783,9 +778,6 @@ impl LoadCkt for StampHost<'_, '_> {
     }
     fn gmin(&self) -> f64 {
         self.context.gmin
-    }
-    fn temp(&self) -> f64 {
-        self.temperature
     }
     fn ag(&self, i: usize) -> f64 {
         self.context
@@ -911,7 +903,6 @@ struct Probe<'p> {
     mode: u32,
     limiting: bool,
     gmin: Real,
-    temperature: Real,
     s0: [Real; state::COUNT],
 }
 
@@ -924,9 +915,6 @@ impl LoadCkt for Probe<'_> {
     }
     fn gmin(&self) -> f64 {
         self.gmin
-    }
-    fn temp(&self) -> f64 {
-        self.temperature
     }
     fn ag(&self, _i: usize) -> f64 {
         0.
@@ -1349,13 +1337,11 @@ impl Device for Bsim4 {
                 *value = previous;
             }
         }
-        let temperature = prepared.model_temperature();
         let mut host = StampHost {
             context,
             nodes: &self.nodes,
             mode,
             limiting,
-            temperature,
             s0,
             error: None,
         };
@@ -1363,7 +1349,7 @@ impl Device for Bsim4 {
             &prepared.model,
             h,
             &prepared.size,
-            &prepared.junctions,
+            &prepared.load_parameters,
             &mut host,
         )?;
         host.finish()
@@ -1421,8 +1407,7 @@ impl Device for Bsim4 {
             &prepared.model,
             &mut here,
             &prepared.size,
-            &prepared.junctions,
-            prepared.model_temperature(),
+            &prepared.load_parameters,
             context.model.gmin,
             |local| {
                 usize::try_from(local)
@@ -1800,7 +1785,7 @@ mod tests {
             temperature: 27.,
             nominal: 27.,
             swept: Rc::default(),
-            junctions: load::Junctions::new(&model, &instance, &size),
+            load_parameters: load::LoadParameters::new(&model, &instance, &size, 300.15),
             model,
             instance,
             size,

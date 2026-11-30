@@ -31,7 +31,6 @@ mod bias;
 mod channel;
 mod charge;
 mod junction;
-pub(super) use junction::Junctions;
 mod leakage;
 pub(super) mod physical;
 mod reduction;
@@ -78,6 +77,21 @@ fn DEXP<S: Constitutive>(argument: S) -> (S, S) {
     }
 }
 
+/// Immutable quantities bound once per temperature/instance preparation.
+pub(super) struct LoadParameters {
+    junctions: junction::Junctions,
+    electrostatics: channel::ElectrostaticParameters,
+}
+
+impl LoadParameters {
+    pub(super) fn new(model: &Model, here: &Instance, size: &SizeParam, temperature: f64) -> Self {
+        Self {
+            junctions: junction::Junctions::new(model, here, size),
+            electrostatics: channel::ElectrostaticParameters::new(model, here, size, temperature),
+        }
+    }
+}
+
 /// `BSIM4load` for one instance: evaluates the device at the voltages C's
 /// mode selects, writes `CKTstate0`, integrates charges and adds the
 /// matrix and right-hand-side terms, as C does.
@@ -88,7 +102,7 @@ pub(super) fn load(
     model: &Model,
     here: &mut Instance,
     pParam: &SizeParam,
-    junctions: &Junctions,
+    parameters: &LoadParameters,
     ckt: &mut dyn LoadCkt,
 ) -> SpiceResult<()> {
     let bias = bias::select(model, here, ckt);
@@ -96,13 +110,14 @@ pub(super) fn load(
         source: bias.vbs_jct,
         drain: bias.vbd_jct,
     };
-    junctions.current(here, ckt, junction_bias)?;
-    let electrostatics = channel::electrostatics(model, here, pParam, ckt, &bias)?;
+    parameters.junctions.current(here, ckt, junction_bias)?;
+    let electrostatics =
+        channel::electrostatics(model, here, pParam, &parameters.electrostatics, &bias)?;
     let transport = channel::transport(model, here, pParam, &bias, &electrostatics)?;
     let cdrain = leakage::evaluate(model, here, pParam, &bias, &electrostatics, &transport)?;
     let charges = charge::intrinsic(model, here, pParam, ckt, &bias, &electrostatics, &transport)?;
     if bias.ChargeComputationNeeded != 0 {
-        junctions.charge(here, ckt, junction_bias)?;
+        parameters.junctions.charge(here, ckt, junction_bias)?;
     }
     bias::commit(here, ckt, &bias);
     if let Some(companion) = charge::companion(model, here, pParam, ckt, &bias, &charges)? {

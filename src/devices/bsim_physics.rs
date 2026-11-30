@@ -367,10 +367,17 @@ pub(super) fn smooth_positive<S: Constitutive>(
         .clone()
         .mul_add(&x, &x.constant(4. * quarter_width_squared))
         .sqrt()?;
-    let value = positive_half_sum(x.clone(), root.clone(), x.constant(quarter_width_squared))?;
+    positive_from_root(x, root, quarter_width_squared)
+}
+
+/// Value and slope of the regularized positive part from its existing
+/// square root. Sharing the root also avoids re-evaluating the body limiter.
+#[inline]
+fn positive_from_root<S: Constitutive>(x: S, root: S, width: Real) -> SpiceResult<(S, S)> {
+    let value = positive_half_sum(x.clone(), root.clone(), x.constant(width))?;
     let slope_value = value.clone().divide(&root)?.primal();
     let curvature = x
-        .constant(2. * quarter_width_squared)
+        .constant(2. * width)
         .divide(&root)?
         .divide(&root)?
         .divide(&root)?;
@@ -527,10 +534,19 @@ pub(super) fn bsim4_body_limit<S: Constitutive>(
 ) -> SpiceResult<(S, S)> {
     let (lower, lower_partial) = body_lower_limit(bias, cutoff)?;
     let upper_limit = 0.95 * phi;
-    let argument = lower.clone().scale(-1.).offset(upper_limit - 0.001);
-    let (_, slope) = branch_call!(argument, smooth_positive(argument, 0.001 * upper_limit))?;
-    // The conjugate smaller root retains the value at near-zero body bias.
+    // Use one root for both the conjugate smaller root and its partial.
+    // The upper smoothing difference is sat - drain - delta.
     let upper = smooth_drain(bias.constant(upper_limit), lower.clone(), 0.001)?;
+    let (_, slope) = if upper_limit == 0. {
+        // Preserve the exact zero-width one-sided positive-part law.
+        branch_call!(lower, smooth_positive(upper.difference.clone(), 0.))
+    } else {
+        positive_from_root(
+            upper.difference.clone(),
+            upper.root.clone(),
+            0.001 * upper_limit,
+        )
+    }?;
     let value = lower.compose_derivative(upper.effective()?.primal(), &slope);
     Ok((value, slope.multiply(&lower_partial)))
 }
@@ -593,6 +609,7 @@ fn threshold_rolloff<S: Constitutive>(argument: &S) -> SpiceResult<(S, S)> {
 pub(super) fn channel_rolloff<S: Constitutive>(
     body: &S,
     depletion: &S,
+    depletion_root: &S,
     body_coefficient: Real,
     length_factor: Real,
     argument_scale: Real,
@@ -601,9 +618,8 @@ pub(super) fn channel_rolloff<S: Constitutive>(
         body,
         rational_floor(body.clone().scale(body_coefficient), -0.5, 1., 8.)
     )?;
-    let length = depletion
+    let length = depletion_root
         .clone()
-        .sqrt()?
         .multiply(&body_factor)
         .scale(length_factor);
     let argument = length.scaled_reciprocal(argument_scale)?;
@@ -1735,7 +1751,7 @@ mod tests {
             let b = Differential::<2>::variable(0, Jet::affine(ORDER, body, 0.003))?;
             let d = Differential::<2>::variable(1, Jet::affine(ORDER, depth, 1e-10))?;
             for scale in [-1e-6, 1e-6] {
-                let rolloff = channel_rolloff(&b, &d, 0.2, 0.003, scale)?;
+                let rolloff = channel_rolloff(&b, &d, &d.clone().sqrt()?, 0.2, 0.003, scale)?;
                 verify_local(&rolloff);
                 for t in [0., 0.01, 0.02] {
                     let x = 0.2 * 0.003_f64.mul_add(t, body);

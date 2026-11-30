@@ -50,8 +50,7 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
     model: &Model,
     here: &mut Instance,
     size: &SizeParam,
-    junctions: &super::Junctions,
-    temperature: Real,
+    parameters: &super::LoadParameters,
     gmin: Real,
     voltage: impl Fn(i32) -> S,
 ) -> SpiceResult<PhysicalPoint<S>> {
@@ -77,12 +76,14 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
         source: drop(sb, s),
         drain: drop(db, d),
     };
-    let [ibs, ibd] = junctions.current_constitutive(here, gmin, &junction_bias)?;
+    let [ibs, ibd] = parameters
+        .junctions
+        .current_constitutive(here, gmin, &junction_bias)?;
     let electro = channel::electrostatics_constitutive(
         model,
         here,
         size,
-        temperature,
+        &parameters.electrostatics,
         vb.clone(),
         vg.clone(),
         vd.clone(),
@@ -109,7 +110,9 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
         &transport,
     )?;
     let intrinsic = charge::intrinsic_constitutive(model, here, size, true, &electro, &transport)?;
-    let [qbs, qbd] = junctions.charge_constitutive(here, &junction_bias, |_, _| {})?;
+    let [qbs, qbd] = parameters
+        .junctions
+        .charge_constitutive(here, &junction_bias, |_, _| {})?;
     let (fd, fs) = if here.mode > 0 { (d, s) } else { (s, d) };
     let mut branches = vec![
         ([fd, fs], currents.channel),

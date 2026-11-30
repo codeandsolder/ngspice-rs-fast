@@ -8,7 +8,6 @@ use super::super::{
 use crate::primitives::SpiceResult;
 
 struct Trace {
-    temperature: f64,
     mode: u32,
     limiting: bool,
     voltage: [f64; node::COUNT],
@@ -41,9 +40,6 @@ impl LoadCkt for Trace {
     }
     fn gmin(&self) -> f64 {
         1e-12
-    }
-    fn temp(&self) -> f64 {
-        self.temperature
     }
     fn ag(&self, i: usize) -> f64 {
         if self.mode & mode::MODETRAN != 0 {
@@ -165,10 +161,9 @@ fn load_event_sequence_and_field_values() {
             &mut warnings,
         )
         .unwrap();
-        let junctions = super::Junctions::new(&model, &instance, &size);
+        let parameters = super::LoadParameters::new(&model, &instance, &size, 300.15);
         let seed = 0xcbf2_9ce4_8422_2325;
         let mut trace = Trace {
-            temperature: 300.15,
             mode: mode::MODEDCOP | mode::MODEINITFLOAT,
             limiting: false,
             voltage: [
@@ -200,7 +195,7 @@ fn load_event_sequence_and_field_values() {
             trace.s2 = trace.s1;
             trace.s1 = trace.s0;
             let prior = instance.to_values();
-            super::load(&model, &mut instance, &size, &junctions, &mut trace).unwrap();
+            super::load(&model, &mut instance, &size, &parameters, &mut trace).unwrap();
             for ((name, value), before) in Instance::MEMBERS
                 .iter()
                 .zip(instance.to_values())
@@ -240,10 +235,10 @@ fn load_event_sequence_and_field_values() {
 /// Independent constitutive-law test: no Newton solve, device limiting,
 /// companion integration, or external source-current subtraction.
 struct PhysicalFixture {
-    temperature: f64,
     model: Model,
     instance: Instance,
     size: super::SizeParam,
+    electrostatics: super::channel::ElectrostaticParameters,
 }
 
 struct PhysicalPoint {
@@ -293,7 +288,12 @@ impl PhysicalFixture {
         )
         .unwrap();
         Self {
-            temperature,
+            electrostatics: super::channel::ElectrostaticParameters::new(
+                &model,
+                &instance,
+                &size,
+                temperature,
+            ),
             model,
             instance,
             size,
@@ -304,7 +304,6 @@ impl PhysicalFixture {
     fn evaluate(&self, [g, d, s, b]: [f64; 4]) -> PhysicalPoint {
         let mut instance = self.instance.clone();
         let mut trace = Trace {
-            temperature: self.temperature,
             mode: mode::MODEDCTRANCURVE | mode::MODEINITFLOAT,
             limiting: false,
             voltage: [d, g, s, b, d, g, g, s, b, b, b, 0.],
@@ -318,9 +317,14 @@ impl PhysicalFixture {
             rhs: [0.; node::COUNT],
         };
         let bias = super::bias::select(&self.model, &instance, &mut trace);
-        let electro =
-            super::channel::electrostatics(&self.model, &mut instance, &self.size, &trace, &bias)
-                .unwrap();
+        let electro = super::channel::electrostatics(
+            &self.model,
+            &mut instance,
+            &self.size,
+            &self.electrostatics,
+            &bias,
+        )
+        .unwrap();
         let transport =
             super::channel::transport(&self.model, &mut instance, &self.size, &bias, &electro)
                 .unwrap();
@@ -761,9 +765,8 @@ fn smooth_positive_retains_small_tail_and_slope() {
     }
 }
 
-fn junction_trace(temperature: f64, kind: u32, voltage: [f64; node::COUNT]) -> Trace {
+fn junction_trace(kind: u32, voltage: [f64; node::COUNT]) -> Trace {
     Trace {
-        temperature,
         mode: kind | mode::MODEINITFLOAT,
         limiting: false,
         voltage,
@@ -812,7 +815,7 @@ fn junction_current_and_charge_keep_asymmetric_tiny_bias_terms() {
     m.DunitLengthSidewallTempJctCap = 2e-6;
     m.SunitLengthGateSidewallTempJctCap = 3e-6;
     m.DunitLengthGateSidewallTempJctCap = 4e-6;
-    let mut trace = junction_trace(300.15, mode::MODEDCOP, [0.; node::COUNT]);
+    let mut trace = junction_trace(mode::MODEDCOP, [0.; node::COUNT]);
     let source_slope = 1e-12 / (m.vtm * m.SjctEmissionCoeff) + trace.gmin();
     let drain_slope = 6e-12 / (m.vtm * m.DjctEmissionCoeff) + trace.gmin();
     let junctions = Junctions::new(m, h, p);
@@ -910,7 +913,7 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
                 &mut warnings,
             )
             .unwrap();
-            let junctions = super::Junctions::new(&model, &instance, &size);
+            let parameters = super::LoadParameters::new(&model, &instance, &size, 300.15);
             for (drain, source) in [(0.6, 0.), (-0.2, 0.1), (1e-12, 0.)] {
                 for kind in [mode::MODEDCOP, mode::MODETRAN] {
                     let p = f64::from(polarity);
@@ -918,9 +921,9 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
                         drain, 0.9, source, -0.2, drain, 0.89, 0.9, source, -0.2, -0.21, -0.19, 0.,
                     ]
                     .map(|x| p * x);
-                    let mut trace = junction_trace(300.15, kind, voltage);
+                    let mut trace = junction_trace(kind, voltage);
                     let mut instance = instance.clone();
-                    super::load(&model, &mut instance, &size, &junctions, &mut trace).unwrap();
+                    super::load(&model, &mut instance, &size, &parameters, &mut trace).unwrap();
                     let label = format!(
                         "p={polarity} gate={gate} body={body} nqs={nqs} drain={drain} kind={kind}"
                     );
@@ -994,7 +997,7 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
                         &fixture.model,
                         &mut instance,
                         &fixture.size,
-                        fixture.temperature,
+                        &fixture.electrostatics,
                         vb.clone(),
                         vg.clone(),
                         vd.clone(),
@@ -1026,7 +1029,7 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
                             &fixture.model,
                             &mut instance,
                             &fixture.size,
-                            fixture.temperature,
+                            &fixture.electrostatics,
                             vb,
                             vg,
                             vd,
@@ -1154,7 +1157,7 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                     "m1",
                     &mut warnings,
                 )?;
-                let junctions = super::Junctions::new(&model, &instance, &size);
+                let parameters = super::LoadParameters::new(&model, &instance, &size, 300.15);
                 for (drain, gate_voltage) in [(0.8, 1.2), (-0.25, 0.9), (0.8, -0.5)] {
                     let p = f64::from(polarity);
                     let voltage = [
@@ -1173,19 +1176,18 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                     ]
                     .map(|x| p * x);
                     let mut scalar = instance.clone();
-                    let mut dc = junction_trace(300.15, mode::MODEDCOP, voltage);
-                    super::load(&model, &mut scalar, &size, &junctions, &mut dc)?;
+                    let mut dc = junction_trace(mode::MODEDCOP, voltage);
+                    super::load(&model, &mut scalar, &size, &parameters, &mut dc)?;
                     let mut scalar = instance.clone();
-                    let mut transient = junction_trace(300.15, mode::MODETRAN, voltage);
-                    super::load(&model, &mut scalar, &size, &junctions, &mut transient)?;
+                    let mut transient = junction_trace(mode::MODETRAN, voltage);
+                    super::load(&model, &mut scalar, &size, &parameters, &mut transient)?;
 
                     let mut physical = instance.clone();
                     let point = super::physical::evaluate(
                         &model,
                         &mut physical,
                         &size,
-                        &junctions,
-                        300.15,
+                        &parameters,
                         dc.gmin(),
                         |n| {
                             p * (voltage[n.cast_unsigned() as usize]
@@ -1203,8 +1205,7 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                         &model,
                         &mut traced_instance,
                         &size,
-                        &junctions,
-                        300.15,
+                        &parameters,
                         dc.gmin(),
                         |n| {
                             ObservedDifferential::new(
