@@ -1846,7 +1846,7 @@ pub trait Device: fmt::Debug + std::any::Any {
     /// Scalar context dependencies of immutable preparation, instance setters
     /// and coupled-inductance queries. Load hooks are not restricted by this
     /// declaration. Implementations must include all fields read by these
-    /// operations (apart from general ModelContext validation).
+    /// operations (apart from general `ModelContext` validation).
     fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
         crate::devices::models::PreparationDependencies::ALL
     }
@@ -1865,6 +1865,18 @@ pub trait Device: fmt::Debug + std::any::Any {
         _context: &crate::devices::ModelContext,
     ) -> SpiceResult<Option<Box<dyn Device>>> {
         Ok(None)
+    }
+
+    /// Whether the previous run-local view is exactly the recipe this device
+    /// would construct under the proposed context. A true result permits the
+    /// old view and its scratch allocation to be retained in the same tile.
+    /// Custom devices must opt in explicitly.
+    fn matches_prepared_run_instance(
+        &self,
+        _context: &crate::devices::ModelContext,
+        _previous: &dyn Device,
+    ) -> bool {
+        false
     }
 
     /// Construct a run-local prepared recipe. A previous candidate may lend
