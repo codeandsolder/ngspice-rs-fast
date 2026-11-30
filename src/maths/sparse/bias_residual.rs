@@ -162,7 +162,7 @@ impl BiasResidual {
 
     /// A forced bias row is a replacement equation, not the original KCL.
     /// Its terms must come from the final edited original stamp ledger.
-    fn forced_terms(
+    pub(super) fn finish(
         &mut self,
         matrix: &[Triplet],
         rhs: &[(usize, Real)],
@@ -198,14 +198,7 @@ impl BiasResidual {
         Ok(())
     }
 
-    pub(super) fn converged(
-        &mut self,
-        matrix: &[Triplet],
-        rhs: &[(usize, Real)],
-        x: &Vector,
-        tolerance: Tolerance<'_>,
-    ) -> SpiceResult<bool> {
-        self.forced_terms(matrix, rhs, x)?;
+    pub(super) fn converged(&mut self, x: &Vector, tolerance: Tolerance<'_>) -> SpiceResult<bool> {
         self.terms
             .sort_unstable_by_key(|term| (term.row, term.group));
         let mut terms = self.terms.iter().peekable();
@@ -301,7 +294,7 @@ mod tests {
             current: 1e-12,
             voltage: 1e-6,
         };
-        assert!(!check.converged(&matrix, &rhs, &x, tol)?);
+        assert!(!check.converged(&x, tol)?);
         Ok(())
     }
 
@@ -325,15 +318,17 @@ mod tests {
             current: 1e-12,
             voltage: 1e-6,
         };
-        assert!(check.converged(&original, &[], &x, tol)?);
+        assert!(check.converged(&x, tol)?);
         check.force(0, 1e10)?;
         let matrix = [Triplet {
             row: 0,
             col: 0,
             value: 1e10,
         }];
-        assert!(check.converged(&matrix, &[(0, 1e11)], &x, tol)?);
-        assert!(!check.converged(&matrix, &[(0, 9e10)], &x, tol)?);
+        check.finish(&matrix, &[(0, 1e11)], &x)?;
+        assert!(check.converged(&x, tol)?);
+        check.finish(&matrix, &[(0, 9e10)], &x)?;
+        assert!(!check.converged(&x, tol)?);
         Ok(())
     }
 }

@@ -38,8 +38,8 @@ ported.
    which any device limited a voltage (or the `MODEINITJCT` load) is marked
    nonconvergent (C `CKTnoncon`), so Newton can only stop on a load evaluated
    at the iterate itself. For an ordinary physical bias solve, a tentative
-   converged FLOAT load is replayed with original contribution capture, then
-   must also satisfy the physical row residual gate below.
+   FLOAT load captures original contributions and must also satisfy the
+   physical row residual gate below before its loaded point can be accepted.
 5. **Continuation is invisible to everything else.** Stages are disposable loads
    against the circuit's state history; no trial/accepted device state is
    adopted, no accept hook runs and no stored source value is edited. Callers
@@ -55,10 +55,10 @@ ported.
 
 Coordinate convergence alone does not establish Kirchhoff's current law:
 a 10 mV voltage allowance at a 10 V node is too loose for a steep
-exponential current law. A tentative accepted FLOAT iterate is reloaded
-without discarding its predecessor, using the existing disposable-trial
-machinery. Its original matrix/RHS stamp contributions retain device
-boundaries until residual verification. Prepared-model rows report their
+exponential current law. The existing FLOAT load captures the original matrix/RHS stamp
+contributions with device boundaries preserved. Only after the usual
+coordinate and device checks pass does it evaluate the physical residual
+at the loaded point, without another load or linear solve. Prepared-model rows report their
 evaluated static physical residual directly, avoiding reconstruction from
 a potentially cancellation-dominated affine source. Other stamped rows are
 reconstructed as exact sums of the original binary64 products.

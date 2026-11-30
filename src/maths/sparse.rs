@@ -1334,25 +1334,34 @@ impl SparseMatrix {
         Ok(())
     }
 
-    pub(crate) fn bias_residual_converged(
+    pub(crate) fn finish_bias_residual(
         &mut self,
         rhs: &Vector,
         solution: &Vector,
-        tolerance: BiasResidualTolerance<'_>,
-    ) -> SpiceResult<bool> {
+    ) -> SpiceResult<()> {
         let capture = self
             .bias_residual
             .as_mut()
             .ok_or_else(|| pattern_error("missing physical bias capture"))?;
-        capture.converged(
+        capture.finish(
             self.original
                 .as_deref()
                 .ok_or_else(|| pattern_error("missing bias matrix contributions"))?,
             rhs.original_stamps()
                 .ok_or_else(|| pattern_error("missing bias RHS contributions"))?,
             solution,
-            tolerance,
         )
+    }
+
+    pub(crate) fn bias_residual_converged(
+        &mut self,
+        solution: &Vector,
+        tolerance: BiasResidualTolerance<'_>,
+    ) -> SpiceResult<bool> {
+        self.bias_residual
+            .as_mut()
+            .ok_or_else(|| pattern_error("missing physical bias capture"))?
+            .converged(solution, tolerance)
     }
 
     /// Move the physical contribution ledger into a retained factor frame.

@@ -502,7 +502,7 @@ impl CircuitNewton<'_, '_> {
                         )
                         .with_uic(uic);
                 }
-                let (matrix, rhs) = storage.prepare_load(circuit)?;
+                let (matrix, rhs) = storage.prepare_load(circuit, phase)?;
                 if let Some(attempt) = &mut attempt {
                     attempt.load(guess, matrix, rhs, &mut trial)?;
                 } else {
@@ -566,7 +566,6 @@ struct LoadStorage<T> {
     probe_transient: bool,
     retain_linearization: bool,
     require_bias_residual: bool,
-    verify_bias: bool,
 }
 
 impl<T> Default for LoadStorage<T> {
@@ -581,7 +580,6 @@ impl<T> Default for LoadStorage<T> {
             probe_transient: false,
             retain_linearization: false,
             require_bias_residual: false,
-            verify_bias: false,
         }
     }
 }
@@ -669,6 +667,7 @@ impl LoadStorage<TrialState> {
     fn prepare_load(
         &mut self,
         circuit: &crate::devices::Circuit,
+        phase: IterationPhase,
     ) -> SpiceResult<(&mut SparseMatrix, &mut Vector)> {
         let n = circuit.unknown_count();
         let pattern = circuit.matrix_pattern();
@@ -699,11 +698,12 @@ impl LoadStorage<TrialState> {
             .ok_or_else(|| failure("missing Newton RHS"))?;
         matrix.clear();
         rhs.clear();
+        let capture_bias = self.require_bias_residual && phase == IterationPhase::Float;
         matrix.record_original(
-            self.correction.capturing() || self.retain_linearization || self.verify_bias,
+            self.correction.capturing() || self.retain_linearization || capture_bias,
         );
-        rhs.record_original(self.correction.capturing() || self.verify_bias);
-        matrix.record_bias_residual(self.verify_bias)?;
+        rhs.record_original(self.correction.capturing() || capture_bias);
+        matrix.record_bias_residual(capture_bias)?;
         Ok((matrix, rhs))
     }
 }
@@ -878,7 +878,6 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
     // dominated nominal solution or prolonged physical bias solve can switch
     // to exact original-stamp correction coordinates.
     storage.correction = Correction::Absolute;
-    storage.verify_bias = false;
     loop {
         // NIiter increments before checking the CKTload return code.
         let iterno = storage.begin_iteration(progress);
@@ -886,27 +885,12 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         let flagged = (phases.nonconvergent)(&trial);
         let linearization = storage.linearization();
         let probe_transient = storage.probe_transient;
-        let verify_bias = storage.verify_bias;
         let require_bias_residual = storage.require_bias_residual;
         let (matrix, rhs) = storage.checked_system(n)?;
-        let physical_pass = if verify_bias && phase == IterationPhase::Float && !flagged {
-            let kinds = phases
-                .coordinate_kinds
-                .ok_or_else(|| failure("missing physical bias row kinds"))?;
-            matrix.bias_residual_converged(
-                rhs,
-                &buffers.current,
-                crate::maths::sparse::BiasResidualTolerance {
-                    branch: branch_rows,
-                    kinds,
-                    relative: options.reltol,
-                    current: options.abstol,
-                    voltage: options.vntol,
-                },
-            )?
-        } else {
-            true
-        };
+        let check_bias = require_bias_residual && phase == IterationPhase::Float && !flagged;
+        if check_bias {
+            matrix.finish_bias_residual(rhs, &buffers.current)?;
+        }
         if phase == IterationPhase::Junction {
             reorder = true;
         }
@@ -932,12 +916,27 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         }
         reconstruct_storage(matrix, rhs, next, phases.private_storage)?;
         check_iteration_result(progress, guess, next, options)?;
-        let mut noncon = if flagged || iterno == 1 || !physical_pass {
+        let mut noncon = if flagged || iterno == 1 {
             true
         } else {
             !converged(next, guess, branch_rows, phases.coordinate_kinds, options)
                 || device_test(next, guess, &trial)?
         };
+        if !noncon && check_bias {
+            let kinds = phases
+                .coordinate_kinds
+                .ok_or_else(|| failure("missing physical bias row kinds"))?;
+            noncon = !matrix.bias_residual_converged(
+                guess,
+                crate::maths::sparse::BiasResidualTolerance {
+                    branch: branch_rows,
+                    kinds,
+                    relative: options.reltol,
+                    current: options.abstol,
+                    voltage: options.vntol,
+                },
+            )?;
+        }
         let decision = CorrectionCheck {
             noncon,
             phase,
@@ -962,15 +961,6 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             if phases.nodesets {
                 noncon |= ipass;
                 ipass = false;
-            }
-            if !noncon && require_bias_residual && !verify_bias {
-                // Keep the candidate and predecessor, reloading only the
-                // tentative accepted bias with the original physical stamps.
-                // This avoids ledger work on ordinary Newton iterations.
-                storage.verify_bias = true;
-                release_previous(&mut trial);
-                storage.spare_trial = Some(trial);
-                continue;
             }
             if !noncon {
                 // NIiter returns before swapping CKTrhs and CKTrhsOld:
@@ -1320,11 +1310,17 @@ mod tests {
         let b = circuit("second circuit\nv1 in 0 1\nr1 in out 1k\nr2 out 0 1k\n.end\n");
         assert_ne!(a.unknown_count(), b.unknown_count());
         let mut storage = CircuitNewtonWorkspace::default();
-        let (matrix, rhs) = storage.load.prepare_load(&a).unwrap();
+        let (matrix, rhs) = storage
+            .load
+            .prepare_load(&a, IterationPhase::Float)
+            .unwrap();
         matrix.set(0, 0, 12.).unwrap();
         rhs.set(0, 14.).unwrap();
         let rhs_address = rhs.as_slice().as_ptr();
-        let (matrix, rhs) = storage.load.prepare_load(&a).unwrap();
+        let (matrix, rhs) = storage
+            .load
+            .prepare_load(&a, IterationPhase::Float)
+            .unwrap();
         assert_eq!(matrix.get(0, 0).to_bits(), 0_f64.to_bits());
         assert_eq!(rhs.as_slice().as_ptr(), rhs_address);
         assert!(
@@ -1337,14 +1333,20 @@ mod tests {
         // reused as another circuit's stamp workspace.
         let foreign = Arc::new(crate::maths::Pattern::new(a.unknown_count(), [(0, 0)]).unwrap());
         storage.load.matrix = Some(SparseMatrix::bound(Arc::clone(&foreign)).unwrap());
-        let (matrix, rhs) = storage.load.prepare_load(&a).unwrap();
+        let (matrix, rhs) = storage
+            .load
+            .prepare_load(&a, IterationPhase::Float)
+            .unwrap();
         assert_eq!(rhs.as_slice().as_ptr(), rhs_address);
         assert!(
             matrix
                 .bound_values()
                 .is_none_or(|(pattern, _)| !Arc::ptr_eq(pattern, &foreign))
         );
-        let (matrix, rhs) = storage.load.prepare_load(&b).unwrap();
+        let (matrix, rhs) = storage
+            .load
+            .prepare_load(&b, IterationPhase::Float)
+            .unwrap();
         assert_eq!(matrix.rows(), b.unknown_count());
         assert_eq!(rhs.len(), b.unknown_count());
         assert!(rhs.as_slice().iter().all(|&value| value == 0.));
