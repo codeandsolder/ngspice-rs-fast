@@ -48,9 +48,10 @@
     reason = "C-translated equation symbols keep their original distinct names for source-level audit"
 )]
 
+pub(super) mod identity;
 pub(super) mod lifecycle;
 pub(super) mod linear;
-mod taylor;
+pub(super) mod taylor;
 
 use self::lifecycle::{
     GateStamp, GateUpdate, Junctions, LoadPhase, Loaded, gate_charges, setup_gate_matrix,
@@ -258,44 +259,65 @@ fn gate_diode(v: Real, vt_temp: Real, csat: Real, gmin: Real) -> (Real, Real) {
 }
 
 /// Smoothed maximum/minimum and partial derivatives of the maximum.
-pub(super) struct SmoothedExtrema {
-    pub(super) high: Real,
-    pub(super) low: Real,
-    pub(super) high_weights: [Real; 2],
+pub(super) struct SmoothedExtrema<T = Real> {
+    pub(super) high: T,
+    pub(super) low: T,
+    pub(super) high_weights: [T; 2],
 }
 
-/// The Statz gate-charge smoothing law used by JFET2 and MESFET.
-/// Retain the small correction and complementary derivative even when
-/// hypot(delta,width) rounds to abs(delta).
-pub(super) fn smoothed_extrema(a: Real, b: Real, width: Real) -> SmoothedExtrema {
-    let difference = a - b;
-    let square = difference.mul_add(difference, width * width);
-    let span = if square.is_normal() {
-        square.sqrt()
+/// Shared Statz smoothing. Retain the small correction and complementary
+/// derivative even when hypot(delta,width) rounds to abs(delta). For
+/// positive width the sign only selects an algebraically equivalent,
+/// cancellation-safe evaluation; it is not a physical event boundary.
+pub(super) fn smoothed_extrema_law<T: crate::devices::mos::arithmetic::Value>(
+    a: &T,
+    b: &T,
+    width: Real,
+) -> Result<SmoothedExtrema<T>, T::Error> {
+    let difference = a.minus(b);
+    let square = difference.product_add(&difference, &a.constant(width * width));
+    let span = if square.point().is_normal() {
+        square.root()?
     } else {
-        difference.hypot(width)
+        difference.hypot(&a.constant(width))?
     };
-    if span == 0. {
-        // Symmetric limiting derivative at a nonsmoothed tie.
-        return SmoothedExtrema {
-            high: a,
-            low: b,
-            high_weights: [0.5; 2],
-        };
+    if span.point() == 0. {
+        // C's symmetric limiting scalar derivative at a nonsmoothed tie.
+        return Ok(SmoothedExtrema {
+            high: a.clone(),
+            low: b.clone(),
+            high_weights: [a.constant(0.5), a.constant(0.5)],
+        });
     }
-    let scale = width / span;
-    let denominator = 2. * (1. + (difference / span).abs());
-    let correction = width * (scale / denominator);
-    let small_weight = scale * (scale / denominator);
-    let large_weight = 1. - small_weight;
-    SmoothedExtrema {
-        high: a.max(b) + correction,
-        low: a.min(b) - correction,
-        high_weights: if difference >= 0. {
-            [large_weight, small_weight]
-        } else {
-            [small_weight, large_weight]
-        },
+    let forward = difference.point() >= 0.;
+    let abs = if forward {
+        difference
+    } else {
+        difference.scaled(-1.)
+    };
+    let scale = a.constant(width).ratio(&span)?;
+    let denominator = abs.ratio(&span)?.offset(1.).scaled(2.);
+    let part = scale.ratio(&denominator)?;
+    let correction = part.scaled(width);
+    let small_weight = scale.times(&part);
+    let large_weight = a.constant(1.).minus(&small_weight);
+    let (high, low, high_weights) = if forward {
+        (a, b, [large_weight, small_weight])
+    } else {
+        (b, a, [small_weight, large_weight])
+    };
+    Ok(SmoothedExtrema {
+        high: high.plus(&correction),
+        low: low.minus(&correction),
+        high_weights,
+    })
+}
+
+/// Scalar specialization used by the Parker–Skellern reference equations.
+pub(super) fn smoothed_extrema(a: Real, b: Real, width: Real) -> SmoothedExtrema {
+    match smoothed_extrema_law(&a, &b, width) {
+        Ok(result) => result,
+        Err(never) => match never {},
     }
 }
 
@@ -925,28 +947,7 @@ impl Device for Jfet {
     fn observation_current_sign(&self) -> Real {
         self.model.pol
     }
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn designator(&self) -> char {
-        'j'
-    }
-    fn terminals(&self) -> &[NodeId] {
-        &self.terminals
-    }
-    fn is_nonlinear(&self) -> bool {
-        true
-    }
-    fn has_start_settings(&self) -> bool {
-        self.initial.off
-    }
-    fn state_count(&self) -> usize {
-        slot::COUNT
-    }
-    /// `jfettrun.c`: both gate charges control the timestep.
-    fn truncation_slots(&self) -> Vec<usize> {
-        vec![slot::QGS, slot::QGD]
-    }
+    crate::devices::jfet::identity::fet_identity!('j', slot::COUNT, [slot::QGS, slot::QGD]);
     /// `JFETpTable`'s settable reals that `dctrcurv.c` `DCTsetInstParam`
     /// re-derives through `JFETtemp`.
     fn instance_parameter(&self, keyword: &str) -> Option<&'static str> {

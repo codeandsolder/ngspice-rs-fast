@@ -135,14 +135,9 @@ pub(super) fn store_drives(
     states: &mut DeviceState<'_>,
     integration: Option<&Coefficients>,
 ) -> SpiceResult<()> {
-    for (slot, voltage) in slot::DRIVE.into_iter().zip([e.vgs, e.vgd, e.vgb]) {
-        let branch = ChargeBranch::new(slot, voltage, 1.);
-        branch.store(states)?;
-        if let Some(coefficients) = integration {
-            branch.integrate(states, coefficients)?;
-        } else {
-            branch.zero_derivative(states)?;
-        }
-    }
-    Ok(())
+    crate::devices::nonlinear::charge::store_drive_histories(
+        states,
+        integration,
+        slot::DRIVE.into_iter().zip([e.vgs, e.vgd, e.vgb]),
+    )
 }
