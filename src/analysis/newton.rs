@@ -563,10 +563,9 @@ struct LoadStorage<T> {
     spare_trial: Option<T>,
     buffers: IterateBuffers,
     correction: Correction,
-    late_recovery: bool,
+    physical_bias: bool,
     probe_transient: bool,
     retain_linearization: bool,
-    require_bias_residual: bool,
 }
 
 impl<T> Default for LoadStorage<T> {
@@ -577,20 +576,18 @@ impl<T> Default for LoadStorage<T> {
             spare_trial: None,
             buffers: IterateBuffers::default(),
             correction: Correction::Absolute,
-            late_recovery: false,
+            physical_bias: false,
             probe_transient: false,
             retain_linearization: false,
-            require_bias_residual: false,
         }
     }
 }
 
 impl<T> LoadStorage<T> {
     fn configure_recovery(&mut self, bias: bool, options: &NewtonOptions) {
-        self.late_recovery = bias && options.diag_gmin == 0.;
+        self.physical_bias = bias && options.diag_gmin == 0.;
         self.probe_transient = !bias;
-        self.retain_linearization = bias && options.diag_gmin == 0. && options.retain_linearization;
-        self.require_bias_residual = bias && options.diag_gmin == 0.;
+        self.retain_linearization = self.physical_bias && options.retain_linearization;
     }
 
     const fn begin_iteration(&mut self, progress: &mut Progress) -> usize {
@@ -601,7 +598,7 @@ impl<T> LoadStorage<T> {
         // initial passes, then evaluate the same equations in update
         // coordinates instead of waiting for all continuation stages to fail.
         // This is a recovery trigger, not a change to the iteration budget.
-        if self.late_recovery
+        if self.physical_bias
             && iteration > ABSOLUTE_RECOVERY_PASSES
             && !self.correction.capturing()
         {
@@ -699,7 +696,7 @@ impl LoadStorage<TrialState> {
             .ok_or_else(|| failure("missing Newton RHS"))?;
         matrix.clear();
         rhs.clear();
-        let capture_bias = self.require_bias_residual && phase == IterationPhase::Float;
+        let capture_bias = self.physical_bias && phase == IterationPhase::Float;
         matrix.record_original(
             self.correction.capturing() || self.retain_linearization || capture_bias,
         );
@@ -886,9 +883,8 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         let flagged = (phases.nonconvergent)(&trial);
         let linearization = storage.linearization();
         let probe_transient = storage.probe_transient;
-        let require_bias_residual = storage.require_bias_residual;
+        let check_bias = storage.physical_bias && phase == IterationPhase::Float && !flagged;
         let (matrix, rhs) = storage.checked_system(n)?;
-        let check_bias = require_bias_residual && phase == IterationPhase::Float && !flagged;
         if check_bias {
             matrix.finish_bias_residual(
                 rhs,
@@ -910,22 +906,16 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
                 continue;
             }
         }
-        let IterateBuffers {
-            current: guess,
-            next,
-            nominal,
-            lost_update,
-            ..
-        } = buffers;
-        if phases.damped {
-            damp(next, guess, branch_rows, limited_rows, options.voltage_step);
-        }
-        reconstruct_storage(matrix, rhs, next, phases.private_storage)?;
-        check_iteration_result(progress, guess, next, options)?;
-        let mut noncon = if flagged || iterno == 1 {
-            true
-        } else {
-            !converged(next, guess, branch_rows, phases.coordinate_kinds, options)
+        let noncon = {
+            let (guess, next) = (&mut buffers.current, &mut buffers.next);
+            if phases.damped {
+                damp(next, guess, branch_rows, limited_rows, options.voltage_step);
+            }
+            reconstruct_storage(matrix, rhs, next, phases.private_storage)?;
+            check_iteration_result(progress, guess, next, options)?;
+            flagged
+                || iterno == 1
+                || !converged(next, guess, branch_rows, phases.coordinate_kinds, options)
                 || device_test(next, guess, &trial)?
         };
         let decision = CorrectionCheck {
@@ -936,39 +926,16 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             coordinate_kinds: phases.coordinate_kinds,
             options,
         }
-        .decide(linearization.correction, guess, next, nominal, |values| {
-            phases.coordinate_kinds.is_some()
-                && options.diag_gmin == 0.
-                && correction_risk(matrix, rhs, values, options)
-        });
-        noncon = decision.noncon;
+        .decide_loaded(linearization.correction, matrix, rhs, buffers, check_bias)?;
+        storage.correction = decision.correction;
+        let mut noncon = decision.noncon;
         if decision.replay {
-            storage.correction = decision.correction;
             // Retain the same iterate, phase and predecessor for the probe.
             release_previous(&mut trial);
             storage.spare_trial = Some(trial);
             continue;
         }
-        if !noncon && check_bias {
-            let kinds = phases
-                .coordinate_kinds
-                .ok_or_else(|| failure("missing physical bias row kinds"))?;
-            noncon = !matrix.bias_residual_converged(
-                guess,
-                linearization
-                    .correction
-                    .capturing()
-                    .then_some(lost_update.as_slice()),
-                crate::maths::sparse::BiasResidualTolerance {
-                    branch: branch_rows,
-                    kinds,
-                    relative: options.reltol,
-                    current: options.abstol,
-                    voltage: options.vntol,
-                },
-            )?;
-        }
-        storage.correction = decision.correction;
+        let (guess, next) = (&mut buffers.current, &mut buffers.next);
         if phase == IterationPhase::Float {
             if phases.nodesets {
                 noncon |= ipass;
@@ -1069,6 +1036,56 @@ struct CorrectionCheck<'a> {
 }
 
 impl CorrectionCheck<'_> {
+    fn decide_loaded(
+        self,
+        correction: Correction,
+        matrix: &mut SparseMatrix,
+        rhs: &Vector,
+        buffers: &mut IterateBuffers,
+        check_bias: bool,
+    ) -> SpiceResult<CorrectionDecision> {
+        let options = self.options;
+        let branch_rows = self.branch_rows;
+        let coordinate_kinds = self.coordinate_kinds;
+        let mut decision = self.decide(
+            correction,
+            &buffers.current,
+            &mut buffers.next,
+            &mut buffers.nominal,
+            |values| {
+                coordinate_kinds.is_some()
+                    && options.diag_gmin == 0.
+                    && correction_risk(matrix, rhs, values, options)
+            },
+        );
+        if !decision.noncon && !decision.replay && check_bias {
+            use crate::maths::sparse::{BiasDefaultRow, BiasResidualTolerance};
+            let kinds =
+                coordinate_kinds.ok_or_else(|| failure("missing physical bias row kinds"))?;
+            decision.noncon = !matrix.bias_residual_converged(
+                &buffers.current,
+                correction
+                    .capturing()
+                    .then_some(buffers.lost_update.as_slice()),
+                &BiasResidualTolerance {
+                    default_row: |row| {
+                        if kinds[row] == crate::devices::ConvergenceKind::Constitutive {
+                            BiasDefaultRow::Family
+                        } else if branch_rows[row] {
+                            BiasDefaultRow::Voltage
+                        } else {
+                            BiasDefaultRow::Kcl
+                        }
+                    },
+                    relative: options.reltol,
+                    current: options.abstol,
+                    voltage: options.vntol,
+                },
+            )?;
+        }
+        Ok(decision)
+    }
+
     fn decide(
         self,
         correction: Correction,

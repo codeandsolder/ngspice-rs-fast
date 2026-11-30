@@ -5,7 +5,6 @@
 //! terminal current. Capture contributions at the tentative accepted load,
 //! retaining device boundaries until the row is measured.
 use super::Triplet;
-use crate::devices::ConvergenceKind;
 use crate::maths::Vector;
 use crate::primitives::{ExactSum, Real, SpiceError, SpiceResult};
 
@@ -42,9 +41,8 @@ impl EquationUnits {
         Self { current, voltage }
     }
 
-    fn absolute(self, tolerance: Tolerance<'_>) -> Real {
-        self.current
-            .mul_add(tolerance.current, self.voltage * tolerance.voltage)
+    fn absolute(self, current: Real, voltage: Real) -> Real {
+        self.current.mul_add(current, self.voltage * voltage)
     }
 }
 
@@ -69,13 +67,48 @@ pub(super) struct BiasResidual {
     rhs_end: usize,
 }
 
+/// Default physical meaning of a row without an explicit owned equation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DefaultRow {
+    Kcl,
+    Voltage,
+    Family,
+}
+
 #[derive(Clone, Copy)]
-pub(crate) struct Tolerance<'a> {
-    pub branch: &'a [bool],
-    pub kinds: &'a [ConvergenceKind],
+pub(crate) struct Tolerance<F> {
+    pub default_row: F,
     pub relative: Real,
     pub current: Real,
     pub voltage: Real,
+}
+
+impl Row {
+    fn limit(
+        self,
+        row: usize,
+        physical_scale: Real,
+        tolerance: &Tolerance<impl Fn(usize) -> DefaultRow>,
+    ) -> Real {
+        let default = (tolerance.default_row)(row);
+        let (absolute, scale) = match (self.forced_weight, self.equation) {
+            (Some(weight), _) => (tolerance.voltage * weight, self.affine_scale),
+            (None, Some(units)) => (
+                units.absolute(tolerance.current, tolerance.voltage),
+                self.equation_scale
+                    .unwrap_or_else(|| self.affine_scale.max(physical_scale)),
+            ),
+            (None, None) if self.nonelectrical || default == DefaultRow::Family => {
+                // A family-defined residual has no engine-defined electrical absolute tolerance.
+                (0., self.affine_scale.max(physical_scale))
+            }
+            (None, None) if default == DefaultRow::Voltage => {
+                (tolerance.voltage, self.affine_scale)
+            }
+            (None, None) => (tolerance.current, physical_scale),
+        };
+        tolerance.relative.mul_add(scale, absolute)
+    }
 }
 
 impl BiasResidual {
@@ -107,7 +140,9 @@ impl BiasResidual {
         residual: Real,
         electrical: bool,
     ) -> SpiceResult<()> {
-        self.direct.try_reserve(1).map_err(allocation)?;
+        self.direct
+            .try_reserve(1)
+            .map_err(|error| allocation(&error))?;
         self.direct.push(Direct {
             row,
             residual,
@@ -148,7 +183,9 @@ impl BiasResidual {
         if !direct {
             info.affine_scale = info.affine_scale.max(left.abs() * right.abs());
         }
-        self.terms.try_reserve(1).map_err(allocation)?;
+        self.terms
+            .try_reserve(1)
+            .map_err(|error| allocation(&error))?;
         self.terms.push(Term {
             row,
             group: self.group,
@@ -196,11 +233,12 @@ impl BiasResidual {
         }
         // Move the scratch allocation out while adding the direct terms.
         let mut direct = std::mem::take(&mut self.direct);
-        for term in direct.drain(..) {
+        for term in &direct {
             let info = self.rows.get_mut(term.row).ok_or_else(invalid)?;
             info.nonelectrical |= !term.electrical;
             self.term(term.row, term.residual, 1., true)?;
         }
+        direct.clear();
         self.direct = direct;
         self.matrix_end = matrix.len();
         self.rhs_end = rhs.len();
@@ -220,7 +258,7 @@ impl BiasResidual {
         if corrected {
             self.correction_jacobian
                 .try_reserve(matrix.len())
-                .map_err(allocation)?;
+                .map_err(|error| allocation(&error))?;
             self.correction_jacobian.extend_from_slice(matrix);
         }
         if !self.rows.iter().any(|row| row.forced_weight.is_some()) {
@@ -257,7 +295,7 @@ impl BiasResidual {
         &mut self,
         x: &Vector,
         lost_update: Option<&[Real]>,
-        tolerance: Tolerance<'_>,
+        tolerance: &Tolerance<impl Fn(usize) -> DefaultRow>,
     ) -> SpiceResult<bool> {
         self.terms
             .sort_unstable_by_key(|term| (term.row, term.group));
@@ -288,47 +326,33 @@ impl BiasResidual {
                 residual.add_product(value, 1.);
                 physical_scale = physical_scale.max(value.abs());
             }
-            let (absolute, scale) = if let Some(weight) = info.forced_weight {
-                (tolerance.voltage * weight, info.affine_scale)
-            } else if let Some(units) = info.equation {
-                (
-                    units.absolute(tolerance),
-                    info.equation_scale
-                        .unwrap_or(info.affine_scale.max(physical_scale)),
-                )
-            } else if info.nonelectrical || tolerance.kinds[row] == ConvergenceKind::Constitutive {
-                // These rows do not have an engine-defined electrical
-                // absolute tolerance. Retain the constitutive equation's
-                // own affine scale, without introducing ampere units.
-                (0., info.affine_scale.max(physical_scale))
-            } else if tolerance.branch[row] {
-                (tolerance.voltage, info.affine_scale)
-            } else {
-                (tolerance.current, physical_scale)
-            };
-            let limit = tolerance.relative.mul_add(scale, absolute);
+            let limit = info.limit(row, physical_scale, tolerance);
             let value = residual.rounded_sum();
+            if !value.is_finite() || !limit.is_finite() {
+                return Ok(false);
+            }
+            let needs_correction = value.abs() > limit;
             // The correction-coordinate solve may recover an accurate
             // branch current while its nodal increment rounds to zero.
             // Test the actual lost, signed update against the original
             // Jacobian rather than inflating the physical tolerance by
             // a large affine product or an arbitrary roundoff allowance.
             while let Some(term) = jacobian.next_if(|term| term.row == row) {
-                if let Some(update) = lost_update {
+                if needs_correction && let Some(update) = lost_update {
                     residual.add_product(term.value, *update.get(term.col).ok_or_else(invalid)?);
                 }
             }
-            if !info.has_matrix
+            if needs_correction
+                && !info.has_matrix
                 && let Some(update) = lost_update
             {
                 residual.add_product(1., *update.get(row).ok_or_else(invalid)?);
             }
-            let corrected = residual.rounded_sum();
-            if !value.is_finite()
-                || !limit.is_finite()
-                || (value.abs() > limit && (!corrected.is_finite() || corrected.abs() > limit))
-            {
-                return Ok(false);
+            if needs_correction {
+                let corrected = residual.rounded_sum();
+                if !corrected.is_finite() || corrected.abs() > limit {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
@@ -342,7 +366,7 @@ fn invalid() -> SpiceError {
     }
 }
 
-fn allocation(error: std::collections::TryReserveError) -> SpiceError {
+fn allocation(error: &std::collections::TryReserveError) -> SpiceError {
     SpiceError::Numerical {
         context: "physical bias residual".to_owned(),
         message: format!("cannot retain contribution: {error}"),
@@ -376,13 +400,12 @@ mod tests {
         // 11 mA - 10 mA is a real 1 mA error, even with 1e16
         // affine cancellation in the first device.
         let tol = Tolerance {
-            branch: &[false],
-            kinds: &[ConvergenceKind::Voltage],
+            default_row: |_| DefaultRow::Kcl,
             relative: 1e-3,
             current: 1e-12,
             voltage: 1e-6,
         };
-        assert!(!check.converged(&x, None, tol)?);
+        assert!(!check.converged(&x, None, &tol)?);
         Ok(())
     }
 
@@ -400,13 +423,12 @@ mod tests {
         check.physical(0, -1e20, true)?;
         check.capture(&original, &[], &x)?;
         let tol = Tolerance {
-            branch: &[false],
-            kinds: &[ConvergenceKind::Voltage],
+            default_row: |_| DefaultRow::Kcl,
             relative: 1e-3,
             current: 1e-12,
             voltage: 1e-6,
         };
-        assert!(check.converged(&x, None, tol)?);
+        assert!(check.converged(&x, None, &tol)?);
         check.force(0, 1e10)?;
         let matrix = [Triplet {
             row: 0,
@@ -414,9 +436,9 @@ mod tests {
             value: 1e10,
         }];
         check.finish(&matrix, &[(0, 1e11)], &x, false)?;
-        assert!(check.converged(&x, None, tol)?);
+        assert!(check.converged(&x, None, &tol)?);
         check.finish(&matrix, &[(0, 9e10)], &x, false)?;
-        assert!(!check.converged(&x, None, tol)?);
+        assert!(!check.converged(&x, None, &tol)?);
         Ok(())
     }
     #[test]
@@ -433,15 +455,14 @@ mod tests {
         check.capture(&matrix, &rhs, &x)?;
         check.finish(&matrix, &rhs, &x, true)?;
         let tol = Tolerance {
-            branch: &[false],
-            kinds: &[ConvergenceKind::Voltage],
+            default_row: |_| DefaultRow::Kcl,
             relative: 1e-3,
             current: 1e-12,
             voltage: 1e-6,
         };
-        assert!(!check.converged(&x, None, tol)?);
-        assert!(check.converged(&x, Some(&[-2e-14]), tol)?);
-        assert!(!check.converged(&x, Some(&[2e-14]), tol)?);
+        assert!(!check.converged(&x, None, &tol)?);
+        assert!(check.converged(&x, Some(&[-2e-14]), &tol)?);
+        assert!(!check.converged(&x, Some(&[2e-14]), &tol)?);
         Ok(())
     }
     #[test]
@@ -457,15 +478,14 @@ mod tests {
         check.equation(0, EquationUnits::CURRENT, None)?;
         check.capture(&matrix, &rhs, &x)?;
         let tol = Tolerance {
-            branch: &[true],
-            kinds: &[ConvergenceKind::Current],
+            default_row: |_| DefaultRow::Voltage,
             relative: 1e-3,
             current: 1e-12,
             voltage: 1e-6,
         };
-        assert!(!check.converged(&x, None, tol)?);
+        assert!(!check.converged(&x, None, &tol)?);
         check.equation(0, EquationUnits::VOLTAGE, None)?;
-        assert!(check.converged(&x, None, tol)?);
+        assert!(check.converged(&x, None, &tol)?);
         Ok(())
     }
 
@@ -483,15 +503,14 @@ mod tests {
         check.physical(0, 0.01, true)?;
         check.capture(&matrix, &rhs, &x)?;
         let tol = Tolerance {
-            branch: &[true],
-            kinds: &[ConvergenceKind::Current],
+            default_row: |_| DefaultRow::Voltage,
             relative: 1e-3,
             current: 1e-12,
             voltage: 1e-6,
         };
-        assert!(!check.converged(&x, None, tol)?);
+        assert!(!check.converged(&x, None, &tol)?);
         check.equation(0, EquationUnits::weighted(0., 1e6), Some(1.))?;
-        assert!(check.converged(&x, None, tol)?);
+        assert!(check.converged(&x, None, &tol)?);
         Ok(())
     }
 }

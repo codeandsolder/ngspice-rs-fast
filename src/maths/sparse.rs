@@ -30,10 +30,11 @@ use crate::primitives::{Complex, Real, SpiceError, SpiceResult};
 use crate::maths::dense::Vector;
 use crate::maths::linear::SparseLu;
 
-mod bias_residual;
+pub(crate) mod bias_residual;
 mod symbolic;
 pub(crate) use bias_residual::{
-    EquationUnits as BiasEquationUnits, Tolerance as BiasResidualTolerance,
+    DefaultRow as BiasDefaultRow, EquationUnits as BiasEquationUnits,
+    Tolerance as BiasResidualTolerance,
 };
 
 /// One `(row, column, value)` entry.
@@ -1377,7 +1378,7 @@ impl SparseMatrix {
         &mut self,
         solution: &Vector,
         lost_update: Option<&[Real]>,
-        tolerance: BiasResidualTolerance<'_>,
+        tolerance: &BiasResidualTolerance<impl Fn(usize) -> BiasDefaultRow>,
     ) -> SpiceResult<bool> {
         self.bias_residual
             .as_mut()
