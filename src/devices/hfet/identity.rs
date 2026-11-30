@@ -3,24 +3,24 @@
 // null; these devices contribute only their small-signal matrices to disto.
 macro_rules! heterostructure_identity {
     ($count:expr, [$qgs:expr, $qgd:expr]) => {
-        crate::devices::jfet::identity::fet_identity!('z', $count, [$qgs, $qgd]);
+        $crate::devices::jfet::identity::fet_identity!('z', $count, [$qgs, $qgd]);
         fn noise(
             &self,
-            _context: &crate::devices::noise::NoiseContext<'_>,
-            _sources: &mut Vec<crate::devices::noise::NoiseSource>,
-        ) -> SpiceResult<crate::devices::noise::DeviceNoise<'_>> {
-            Ok(crate::devices::noise::DeviceNoise::Noiseless)
+            _context: &$crate::devices::noise::NoiseContext<'_>,
+            _sources: &mut Vec<$crate::devices::noise::NoiseSource>,
+        ) -> SpiceResult<$crate::devices::noise::DeviceNoise<'_>> {
+            Ok($crate::devices::noise::DeviceNoise::Noiseless)
         }
         fn distortion(
             &self,
-            _context: &crate::devices::distortion::DistortionContext<'_>,
-        ) -> SpiceResult<crate::devices::distortion::DeviceDistortion> {
-            Ok(crate::devices::distortion::DeviceDistortion::Linear)
+            _context: &$crate::devices::distortion::DistortionContext<'_>,
+        ) -> SpiceResult<$crate::devices::distortion::DeviceDistortion> {
+            Ok($crate::devices::distortion::DeviceDistortion::Linear)
         }
     };
     // HFET1/2 share one instance temperature and scalar ask contract.
     (hfet, $count:expr, [$qgs:expr, $qgd:expr]) => {
-        super::identity::heterostructure_identity!($count, [$qgs, $qgd]);
+        $crate::devices::hfet::identity::heterostructure_identity!($count, [$qgs, $qgd]);
         fn validate_dc_inputs(&self, context: &ModelContext) -> SpiceResult<()> {
             self.derived(context.temperature).map(|_| ())
         }
