@@ -973,7 +973,7 @@ fn continuation_never_accepts_state_or_edits_sources_on_success_or_failure() {
         None,
         Some(Forcing {
             limit: Limit::Left,
-            timing: TransientTiming::new(1e-4, 1e-2).unwrap(),
+            timing: TransientTiming::new(1e-4, 1e-2, 1e-4).unwrap(),
         }),
     )
     .unwrap();

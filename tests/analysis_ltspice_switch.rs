@@ -733,8 +733,10 @@ fn continuous_ltspice_physical_taylor_matches_independent_current_and_jacobian()
         c.finalize()?;
         let [p, n, cp, cn] = ["p", "n", "cp", "cn"].map(|name| row(&c, name).unwrap());
         let prepared = c.prepare_run();
-        let dae = prepared
-            .prepare_physical_dae(&ModelContext::default(), TransientTiming::new(1e-6, 1e-3)?)?;
+        let dae = prepared.prepare_physical_dae(
+            &ModelContext::default(),
+            TransientTiming::new(1e-6, 1e-3, 1e-6)?,
+        )?;
         for control in [-1.5, -1., -0.37, 0.2, 1., 1.5, 5.] {
             for voltage in [-0.8, -offset - 0.2, -offset - 0.07, -offset, 0.35] {
                 let mut state = vec![Vector::zeros(c.unknown_count()); 9];
@@ -817,8 +819,10 @@ fn continuous_series_flux_remains_a_physical_branch_coordinate() -> TestResult {
     state[0].set(p, 2.)?;
     state[0].set(internal, 1.)?;
     let prepared = c.prepare_run();
-    let dae = prepared
-        .prepare_physical_dae(&ModelContext::default(), TransientTiming::new(1e-6, 1e-3)?)?;
+    let dae = prepared.prepare_physical_dae(
+        &ModelContext::default(),
+        TransientTiming::new(1e-6, 1e-3, 1e-6)?,
+    )?;
     let result = dae.evaluate_taylor(&state, 0., 1e-6, Limit::Right)?;
     for (degree, current) in [0.07, -0.002, 0.001, 0.].into_iter().enumerate() {
         close(
