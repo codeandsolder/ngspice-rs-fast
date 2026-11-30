@@ -20,7 +20,7 @@ set numdgt=16
 set wr_singlescale
 set wr_vecnames
 ac dec 1 1k 1Meg
-wrdata four-winding-reactive.tsv v(p) v(s) v(t,cm) v(q) i(vsen) i(esec) i(eter) i(equa)
+wrdata reference.tsv v(p) v(s) v(t,cm) v(q) i(vsen) i(esec) i(eter) i(equa)
 quit
 .endc
 .end

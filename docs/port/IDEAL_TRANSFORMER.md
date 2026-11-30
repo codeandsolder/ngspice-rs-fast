@@ -12,7 +12,10 @@ Atra %gd[(p 0) (s 0) (t 0)] tr
 A vector of differential terminal pairs is ordered with the corresponding
 signed turns. Two or more finite nonzero turns are required, with finite
 nonzero ratios to the first winding. Equal positive and negative terminals
-on a winding are rejected. Different windings can share terminals.
+on a winding are rejected. Different windings can share terminals. The
+normalized ratio vector is immutable declaration-scoped preparation: model
+occurrences share it, while terminal binding and winding-current row
+allocation remain entirely instance-local.
 
 Let r_i = N_i / N_0, v_i = V(p_i) - V(n_i), and i_i be current entering p_i.
 Each winding gets one explicit branch current and its KCL incidence. The
@@ -45,6 +48,12 @@ stock ngspice-47. For a 3 V primary, ratios 1, 2, -0.5, and secondary loads
 
 The four-winding AC regression in tests/fixtures/ideal_transformer compares
 all differential voltages and complex winding currents against independently
-loaded E/F sources across four decades. It also checks total real and reactive
+loaded E/F sources at four frequencies spanning three decades. It also checks total real and reactive
 power conservation and a floating secondary with a separate common-mode
 bias. A genuinely unreferenced secondary remains singular.
+
+The transient UIC regression discharges a 1 µF secondary capacitor through
+a 1 kΩ primary resistor at a turns ratio of 2. The reflected primary
+capacitance is 4 µF; the analytic time constant is 4 ms and pole is
+-250 rad/s. Independent E/F-source references verify the initial-charge,
+pole and thermal-noise results without relying on a native transformer.

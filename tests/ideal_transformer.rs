@@ -78,7 +78,7 @@ fn invalid_turns_and_degenerate_ports_are_rejected() {
 }
 
 #[test]
-fn native_deck_op_ac_and_transient() {
+fn native_deck_op_dc_ac_and_transient() {
     use ngspice_rs::analysis::RunConfig;
     let deck = parse_deck_text(
         Path::new("native-transformer.cir"),
@@ -91,6 +91,7 @@ R2 t 0 2k
 F1 measure 0 Atra 1
 Rmeasure measure 0 1k
 .op
+.dc vin -3 3 0.5
 .ac lin 2 1k 1Meg
 .tran 1u 10u
 .end
@@ -395,4 +396,122 @@ Cqua q 0 3n
         close(real_power, 0.);
         close(reactive_power, 0.);
     }
+}
+
+#[test]
+fn secondary_charge_initialization_and_reflected_time_constant() {
+    use ngspice_rs::analysis::RunConfig;
+    let deck = parse_deck_text(
+        Path::new("secondary-uic.cir"),
+        "secondary charge
+Vin src 0 0
+Rs src p 1k
+Atra %gd[(p 0) (s 0)] tr
+.model tr ideal_transformer(turns=[1 2])
+Csec s 0 1u ic=2
+.options reltol=1e-7 abstol=1e-12 vntol=1e-9
+.tran 10u 2m uic
+.end
+",
+    );
+    let netlist = Parser::new().parse_deck(&deck).unwrap();
+    let config = RunConfig::from_netlist(&netlist).unwrap();
+    let mut c = config.circuit(&netlist).unwrap();
+    let plot = config
+        .plan_for(&netlist.analyses[0])
+        .unwrap()
+        .run(&mut c, &config.context())
+        .unwrap();
+    assert!(plot.point_count() > 2);
+    // Reflected capacitance is n² C = 4 µF. The memoryless transformer
+    // stores no part of the capacitor energy. The independent stock C
+    // dependent-source deck's maximum error against this analytic witness
+    // was 2.97e-7 V; allow 2 µV for differences in adaptive time grids.
+    for index in 0..plot.point_count() {
+        let value = |name| plot.value(name, index).unwrap().re;
+        let time = value("time");
+        let primary = value("v(p)");
+        let secondary = value("v(s)");
+        assert!((secondary - 2. * (-time / 0.004).exp()).abs() <= 2e-6);
+        close(secondary, 2. * primary);
+        close(value("i(atra)"), -primary / 1e3);
+        close(value("i(atra:winding1)"), secondary / 4e3);
+    }
+    close(
+        plot.value("time", plot.point_count() - 1).unwrap().re,
+        0.002,
+    );
+}
+
+#[test]
+fn reflected_capacitance_pole_and_noiseless_transformer() {
+    use ngspice_rs::analysis::RunConfig;
+    use ngspice_rs::devices::noise::BOLTZMANN;
+    let deck = parse_deck_text(
+        Path::new("transformer-pz-noise.cir"),
+        "transformer pz and noise
+Vin src 0 dc 0 ac 1
+Rs src p 1k
+Atra %gd[(p 0) (s 0)] tr
+.model tr ideal_transformer(turns=[1 2])
+Csec s 0 1u
+.pz src 0 s 0 vol pz
+.noise v(s) vin lin 3 10 1000
+.end
+",
+    );
+    let netlist = Parser::new().parse_deck(&deck).unwrap();
+    let config = RunConfig::from_netlist(&netlist).unwrap();
+    let mut c = config.circuit(&netlist).unwrap();
+    let pole = config
+        .plan_for(&netlist.analyses[0])
+        .unwrap()
+        .run(&mut c, &config.context())
+        .unwrap();
+    assert_eq!(pole.variable_count(), 1);
+    let value = pole.value("v(pole(1))", 0).unwrap();
+    close(value.re, -250.);
+    close(value.im, 0.);
+    let plots = config
+        .plan_for(&netlist.analyses[1])
+        .unwrap()
+        .run_plots(&mut c, &config.context())
+        .unwrap();
+    let spectrum = &plots[0];
+    assert_eq!(spectrum.point_count(), 3);
+    for index in 0..spectrum.point_count() {
+        let frequency = spectrum.value("frequency", index).unwrap().re;
+        let gain = 2. / (std::f64::consts::TAU * frequency * 0.004).hypot(1.);
+        let expected_input = (4. * BOLTZMANN * 300.15 * 1e3).sqrt();
+        let input = spectrum.value("inoise_spectrum", index).unwrap().re;
+        let output = spectrum.value("onoise_spectrum", index).unwrap().re;
+        assert!((input - expected_input).abs() <= expected_input * 1e-10);
+        assert!((output - expected_input * gain).abs() <= expected_input * gain * 1e-10);
+    }
+}
+
+#[test]
+fn shared_model_material_does_not_share_instance_terminals() {
+    let c = circuit(
+        "Vin p 0 3
+A1 %gd[(p 0) (s 0)] tr
+A2 %gd[(p 0) (t 0)] tr
+A3 %gd[(p 0) (q 0)] other
+.model tr ideal_transformer(turns=[1 2])
+.model other ideal_transformer(turns=[1 2])
+R1 s 0 1k
+R2 t 0 1k
+R3 q 0 1k",
+    );
+    let device = |name| {
+        (c.device(name).unwrap() as &dyn std::any::Any)
+            .downcast_ref::<IdealTransformer>()
+            .unwrap()
+    };
+    let first = device("a1");
+    let second = device("a2");
+    let third = device("a3");
+    assert!(std::ptr::eq(first.ratios(), second.ratios()));
+    assert!(!std::ptr::eq(first.ratios(), third.ratios()));
+    assert_ne!(first.terminals(), second.terminals());
 }
