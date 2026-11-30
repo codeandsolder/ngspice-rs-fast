@@ -37,8 +37,6 @@ use std::cmp::Ordering;
 
 /// Body potential, threshold, effective gate bias and their independent derivatives.
 pub(super) struct Electrostatics<S = f64> {
-    pub(super) Leff: f64,
-    pub(super) Lpe_Vb: f64,
     pub(super) Phis: S,
     pub(super) Vbs: S,
     pub(super) Vbseff: S,
@@ -50,7 +48,6 @@ pub(super) struct Electrostatics<S = f64> {
     pub(super) Vgst: S,
     pub(super) Vgsteff: S,
     pub(super) Vth: S,
-    pub(super) Vth_NarrowW: f64,
     pub(super) Vtm: f64,
     pub(super) Vtm0: f64,
     pub(super) Xdep: S,
@@ -170,6 +167,69 @@ impl ElectrostaticParameters {
     }
 }
 
+/// Bias-independent transport coefficients of the same prepared occurrence.
+/// Keep the original operation order when binding them; the shared scalar and
+/// differential value laws consume the same coefficients.
+pub(super) struct TransportParameters {
+    body_factor: f64,
+    body_offset: f64,
+    bulk_width: f64,
+    bulk_correction: f64,
+    resistance_width: f64,
+    field_scale: f64,
+    centroid_scale: f64,
+    centroid_exponent: f64,
+    centroid_numerator: f64,
+    oxide_numerator: f64,
+    inverse_length: f64,
+    overshoot_scale: f64,
+    overshoot_ratio: f64,
+    rout_scale: f64,
+    clm_scale: f64,
+    dits_scale: f64,
+    dits_inverse: f64,
+    scbe_scale: f64,
+    impact_scale: f64,
+    velocity_scale: f64,
+    gate_thermal_scale: f64,
+    gate_width_scale: f64,
+}
+
+impl TransportParameters {
+    pub(super) fn new(
+        model: &Model,
+        here: &Instance,
+        p: &SizeParam,
+        electro: &ElectrostaticParameters,
+    ) -> Self {
+        let leff = p.leff;
+        Self {
+            body_factor: 0.5 * p.k1ox * electro.length_body,
+            body_offset: here.k2ox - p.k3b * electro.narrow_width,
+            bulk_width: p.b0 / (p.weff + p.b1),
+            bulk_correction: -p.ags * p.a0,
+            resistance_width: here.vsattemp * model.coxe,
+            field_scale: 2. * here.vsattemp * leff,
+            centroid_scale: 1. / (2e8 * here.toxp),
+            centroid_exponent: model.bdos * 0.7,
+            centroid_numerator: model.ados * 1.9e-9,
+            oxide_numerator: electro.epssub * here.coxp,
+            inverse_length: leff.recip(),
+            overshoot_scale: p.lambda / leff,
+            overshoot_ratio: leff / p.litl,
+            rout_scale: p.fprout * sqrt(leff),
+            clm_scale: 1. / (p.pclm * p.litl),
+            dits_scale: 1. + model.pditsl * leff,
+            dits_inverse: p.pdits.recip(),
+            scbe_scale: p.pscbe1 * p.litl,
+            impact_scale: p.alpha1.mul_add(leff, p.alpha0) / leff,
+            velocity_scale: 1. / (p.vtl * p.tfactor),
+            gate_thermal_scale: p.xrcrg2 * model.vtm,
+            gate_width_scale: p.xrcrg1 * here.nf,
+        }
+    }
+}
+
 /// Threshold and effective gate-voltage equations, in the reference orientation.
 #[inline(never)]
 pub(super) fn electrostatics(
@@ -210,8 +270,6 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         toxe,
         epssub,
         depth_factor,
-        narrow_width: Vth_NarrowW,
-        length_body: Lpe_Vb,
         threshold,
         slope,
         rolloff_short,
@@ -219,15 +277,9 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         poly_threshold,
         poly_permittivity,
         oxide_ratio,
+        ..
     } = parameters;
-    let (epsrox, toxe, epssub, depth_factor, Vth_NarrowW, Lpe_Vb) = (
-        *epsrox,
-        *toxe,
-        *epssub,
-        *depth_factor,
-        *Vth_NarrowW,
-        *Lpe_Vb,
-    );
+    let (epsrox, toxe, epssub, depth_factor) = (*epsrox, *toxe, *epssub, *depth_factor);
     let (Vbseff, body_partial) = bsim4_body_limit(&Vbs, here.vbsc, pParam.phi)?;
     let dVbseff_dVb = body_partial.primal();
     let surface = surface_potential(&Vbseff, pParam.phi)?;
@@ -358,8 +410,6 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         .primal()
         .mul_add(dn_dVb, -voltage_partial.primal() * dVth_dVb);
     Ok(Electrostatics {
-        Leff,
-        Lpe_Vb,
         Phis,
         Vbs,
         Vbseff,
@@ -371,7 +421,6 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         Vgst,
         Vgsteff,
         Vth,
-        Vth_NarrowW,
         Vtm,
         Vtm0,
         Xdep,
@@ -529,6 +578,7 @@ pub(super) fn transport(
     model: &Model,
     here: &mut Instance,
     pParam: &SizeParam,
+    parameters: &TransportParameters,
     bias: &LoadBias,
     electrostatics: &Electrostatics,
 ) -> SpiceResult<Transport> {
@@ -536,6 +586,7 @@ pub(super) fn transport(
         model,
         here,
         pParam,
+        parameters,
         [bias.vbs, bias.vgs, bias.vds, bias.vdes, bias.vses],
         electrostatics,
     )
@@ -583,10 +634,11 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     model: &Model,
     here: &mut Instance,
     p: &SizeParam,
+    parameters: &TransportParameters,
     [vbs, vgs, vds, vdes, vses]: [S; 5],
     electro: &Electrostatics<S>,
 ) -> SpiceResult<Transport<S>> {
-    let leff = electro.Leff;
+    let leff = p.leff;
     let vtm = electro.Vtm;
     let epssub = electro.epssub;
     let c = |x| Local::new(electro.Vgsteff.constant(x), [0.; 3]);
@@ -625,8 +677,8 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         r
     };
     let body_effect = root
-        .scaled_reciprocal(0.5 * p.k1ox * electro.Lpe_Vb)?
-        .offset(here.k2ox - p.k3b * electro.Vth_NarrowW);
+        .scaled_reciprocal(parameters.body_factor)?
+        .offset(parameters.body_offset);
     let geometry = depth
         .scale(p.xj)
         .sqrt()?
@@ -634,12 +686,12 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         .offset(leff)
         .scaled_reciprocal(leff)?;
     let bulk0 = body_effect.clone().mul_add(
-        &geometry.clone().scale(p.a0).offset(p.b0 / (p.weff + p.b1)),
+        &geometry.clone().scale(p.a0).offset(parameters.bulk_width),
         &c(1.),
     );
     // If the gate-dependent correction is absent, both bulk factors
     // follow the same constitutive continuation, including its guard.
-    let correction = -p.ags * p.a0;
+    let correction = parameters.bulk_correction;
     let bulk = if correction == 0. {
         None
     } else {
@@ -682,9 +734,9 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     here.ueff = mobility.primal();
     let resistance_product = width
         .clone()
-        .scale(here.vsattemp * model.coxe)
+        .scale(parameters.resistance_width)
         .multiply(&rds);
-    let mut field = mobility.scaled_reciprocal(2. * here.vsattemp * leff)?;
+    let mut field = mobility.scaled_reciprocal(parameters.field_scale)?;
     here.EsatL = field.primal();
     let drive = gate.clone().offset(2. * vtm);
     let (shape, _) = saturation_shape(&gate, p.a1, p.a2)?;
@@ -705,8 +757,11 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     here.Vdseff = effective.primal();
 
     if model.lambdaGiven && model.lambda > 0. {
-        let correction = mobility.scaled_reciprocal(p.lambda / leff)?;
-        let ratio = excess.clone().scale(leff / p.litl).divide(&field)?;
+        let correction = mobility.scaled_reciprocal(parameters.overshoot_scale)?;
+        let ratio = excess
+            .clone()
+            .scale(parameters.overshoot_ratio)
+            .divide(&field)?;
         let square = ratio.offset(1.);
         let square = square.clone().multiply(&square);
         let overshoot = c(1.).add(&square.offset(1.).scaled_reciprocal(-2.)?);
@@ -739,17 +794,23 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     let centroid_argument = gate
         .clone()
         .offset(here.vtfbphi2)
-        .scale(1. / (2e8 * here.toxp));
-    let centroid_power = centroid_argument.ln()?.scale(model.bdos * 0.7).exp();
+        .scale(parameters.centroid_scale);
+    let centroid_power = centroid_argument
+        .ln()?
+        .scale(parameters.centroid_exponent)
+        .exp();
     let centroid = centroid_power
         .offset(1.)
-        .scaled_reciprocal(model.ados * 1.9e-9)?;
+        .scaled_reciprocal(parameters.centroid_numerator)?;
     let oxide = centroid
         .scale(here.coxp)
         .offset(epssub)
-        .scaled_reciprocal(epssub * here.coxp)?;
+        .scaled_reciprocal(parameters.oxide_numerator)?;
     here.Coxeff = oxide.primal();
-    let oxide_width = oxide.clone().multiply(&width).scale(leff.recip());
+    let oxide_width = oxide
+        .clone()
+        .multiply(&width)
+        .scale(parameters.inverse_length);
     let beta = mobility.multiply(&oxide_width);
     here.AbovVgst2Vtm = bulk.primal() / drive.primal();
     let gche = channel_conductance(
@@ -766,7 +827,7 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         c(1.)
     } else {
         drive
-            .scaled_reciprocal(p.fprout * sqrt(leff))?
+            .scaled_reciprocal(parameters.rout_scale)?
             .offset(1.)
             .scaled_reciprocal(1.)?
     };
@@ -780,7 +841,7 @@ pub(super) fn transport_constitutive<S: Constitutive>(
             .multiply(&pvag)
             .multiply(&resistance_factor)
             .multiply(&length)
-            .scale(1. / (p.pclm * p.litl));
+            .scale(parameters.clm_scale);
         let vaclm = cclm.clone().multiply(&excess);
         (cclm, vaclm)
     } else {
@@ -808,9 +869,9 @@ pub(super) fn transport_constitutive<S: Constitutive>(
             argument.exp()
         };
         exponential
-            .scale(1. + model.pditsl * leff)
+            .scale(parameters.dits_scale)
             .offset(1.)
-            .scale(p.pdits.recip())
+            .scale(parameters.dits_inverse)
             .multiply(&fp)
     } else {
         c(MAX_EXP)
@@ -818,7 +879,7 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     let (vascbe, _) = substrate_early_voltage(
         &excess,
         leff,
-        p.pscbe1 * p.litl,
+        parameters.scbe_scale,
         p.pscbe2,
         p.pscbe2 > 0. && p.pscbe1 >= 0.,
     )?;
@@ -827,8 +888,7 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         .multiply(&excess.clone().divide(&vadits)?.offset(1.));
     let clm = vaclm.divide(&vasat)?.ln_1p()?.divide(&cclm)?.offset(1.);
     let idsa = idsa.multiply(&clm);
-    let alpha = p.alpha1.mul_add(leff, p.alpha0);
-    let (impact, _) = impact_ionization(&excess, alpha / leff, p.beta0)?;
+    let (impact, _) = impact_ionization(&excess, parameters.impact_scale, p.beta0)?;
     let substrate = impact.multiply(&idsa.clone().multiply(&effective));
     [here.gbgs, here.gbds, here.gbbs] = terminal_partials(substrate.partials, electro);
     let ids = idsa.multiply(&excess.divide(&vascbe)?.offset(1.));
@@ -837,7 +897,9 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     if model.vtlGiven && model.vtl > 0. {
         // Use the reference stamp's velocity derivative convention while
         // differentiating the actual velocity law in the physical germ.
-        let inverse = oxide_width.scaled_reciprocal(1. / leff)?.divide(&gate)?;
+        let inverse = oxide_width
+            .scaled_reciprocal(parameters.inverse_length)?
+            .divide(&gate)?;
         let velocity = current.value.clone().multiply(&inverse.value);
         let [gm, gd, gb] = current.partials;
         let t11 = inverse.primal();
@@ -850,7 +912,7 @@ pub(super) fn transport_constitutive<S: Constitutive>(
                 t10.mul_add(electro.dVgsteff_dVb, gb * t11),
             ],
         );
-        let ratio = velocity.scale(1. / (p.vtl * p.tfactor));
+        let ratio = velocity.scale(parameters.velocity_scale);
         let factor = if ratio.compare(0.) == Some(Ordering::Greater) {
             let exponent = f64::from(2 * MM);
             ratio
@@ -871,9 +933,9 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     let gate_conductance = if here.rgateMod > 1 || here.trnqsMod != 0 || here.acnqsMod != 0 {
         let mut law = beta
             .clone()
-            .scale(p.xrcrg2 * model.vtm)
+            .scale(parameters.gate_thermal_scale)
             .add(&ids)
-            .scale(p.xrcrg1 * here.nf);
+            .scale(parameters.gate_width_scale);
         if here.rgateMod == 2 {
             law = law
                 .clone()

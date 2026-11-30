@@ -83,13 +83,16 @@ fn DEXP<S: Constitutive>(argument: S) -> (S, S) {
 pub(super) struct LoadParameters {
     junctions: junction::Junctions,
     electrostatics: channel::ElectrostaticParameters,
+    transport: channel::TransportParameters,
 }
 
 impl LoadParameters {
     pub(super) fn new(model: &Model, here: &Instance, size: &SizeParam, temperature: f64) -> Self {
+        let electrostatics = channel::ElectrostaticParameters::new(model, here, size, temperature);
         Self {
             junctions: junction::Junctions::new(model, here, size),
-            electrostatics: channel::ElectrostaticParameters::new(model, here, size, temperature),
+            transport: channel::TransportParameters::new(model, here, size, &electrostatics),
+            electrostatics,
         }
     }
 }
@@ -115,7 +118,14 @@ pub(super) fn load(
     parameters.junctions.current(here, ckt, junction_bias)?;
     let electrostatics =
         channel::electrostatics(model, here, pParam, &parameters.electrostatics, &bias)?;
-    let transport = channel::transport(model, here, pParam, &bias, &electrostatics)?;
+    let transport = channel::transport(
+        model,
+        here,
+        pParam,
+        &parameters.transport,
+        &bias,
+        &electrostatics,
+    )?;
     let cdrain = leakage::evaluate(model, here, pParam, &bias, &electrostatics, &transport)?;
     let charges = charge::intrinsic(model, here, pParam, ckt, &bias, &electrostatics, &transport)?;
     if bias.ChargeComputationNeeded != 0 {

@@ -92,6 +92,7 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
         model,
         here,
         size,
+        &parameters.transport,
         [
             vb.clone(),
             vg.clone(),

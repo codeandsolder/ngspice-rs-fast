@@ -238,7 +238,7 @@ struct PhysicalFixture {
     model: Model,
     instance: Instance,
     size: super::SizeParam,
-    electrostatics: super::channel::ElectrostaticParameters,
+    parameters: super::LoadParameters,
 }
 
 struct PhysicalPoint {
@@ -288,12 +288,7 @@ impl PhysicalFixture {
         )
         .unwrap();
         Self {
-            electrostatics: super::channel::ElectrostaticParameters::new(
-                &model,
-                &instance,
-                &size,
-                temperature,
-            ),
+            parameters: super::LoadParameters::new(&model, &instance, &size, temperature),
             model,
             instance,
             size,
@@ -321,13 +316,19 @@ impl PhysicalFixture {
             &self.model,
             &mut instance,
             &self.size,
-            &self.electrostatics,
+            &self.parameters.electrostatics,
             &bias,
         )
         .unwrap();
-        let transport =
-            super::channel::transport(&self.model, &mut instance, &self.size, &bias, &electro)
-                .unwrap();
+        let transport = super::channel::transport(
+            &self.model,
+            &mut instance,
+            &self.size,
+            &self.parameters.transport,
+            &bias,
+            &electro,
+        )
+        .unwrap();
         let _ = super::charge::intrinsic(
             &self.model,
             &mut instance,
@@ -997,7 +998,7 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
                         &fixture.model,
                         &mut instance,
                         &fixture.size,
-                        &fixture.electrostatics,
+                        &fixture.parameters.electrostatics,
                         vb.clone(),
                         vg.clone(),
                         vd.clone(),
@@ -1006,6 +1007,7 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
                         &fixture.model,
                         &mut instance,
                         &fixture.size,
+                        &fixture.parameters.transport,
                         [vb, vg, vd.clone(), vd, Differential::constant(8, 0.)],
                         &e,
                     )?;
@@ -1029,7 +1031,7 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
                             &fixture.model,
                             &mut instance,
                             &fixture.size,
-                            &fixture.electrostatics,
+                            &fixture.parameters.electrostatics,
                             vb,
                             vg,
                             vd,
@@ -1038,6 +1040,7 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
                             &fixture.model,
                             &mut instance,
                             &fixture.size,
+                            &fixture.parameters.transport,
                             [vb, vg, vd, vd, 0.],
                             &e,
                         )?;
