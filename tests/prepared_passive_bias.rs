@@ -377,7 +377,7 @@ fn instantaneous_physical_residual_releases_all_bias_constraints() {
     model.bias_analysis = Some(AnalysisKind::Transient);
     let run = circuit.prepare_run();
     let mut dae = run
-        .prepare_physical_dae(&model, TransientTiming::new(1e-6, 10e-6).unwrap())
+        .prepare_physical_dae(&model, TransientTiming::new(1e-6, 10e-6, 1e-6).unwrap())
         .unwrap();
     let point = dae.evaluate(&state, 1e-6, Limit::Right).unwrap();
     close(point.residual.as_slice()[a], 3.3e-3, 1e-12);

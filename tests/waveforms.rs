@@ -19,7 +19,7 @@ fn system(body: &str) -> LinearSystem {
         .unwrap()
 }
 fn timing(step: f64, stop: f64) -> TransientTiming {
-    TransientTiming::new(step, stop).unwrap()
+    TransientTiming::new(step, stop, step).unwrap()
 }
 fn rhs(s: &LinearSystem, t: f64, limit: Limit) -> Vec<f64> {
     s.transient_rhs(t, limit).unwrap().as_slice().to_vec()
@@ -126,7 +126,7 @@ fn invalid_decks_and_timing_are_explicit_errors() {
     }
     let s = system("v1 in 0 pulse(0 1 0 1m 1m 1m 5m)\nr1 in 0 1k");
     for bad in [(0., 1.), (1., 0.), (f64::NAN, 1.), (1., f64::INFINITY)] {
-        assert!(TransientTiming::new(bad.0, bad.1).is_err());
+        assert!(TransientTiming::new(bad.0, bad.1, bad.0).is_err());
     }
     assert!(s.transient_rhs(f64::NAN, Limit::Right).is_err());
     assert!(matches!(

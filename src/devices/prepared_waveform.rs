@@ -4,7 +4,9 @@
 //! validated physical knots without applying native PULSE or PWL defaults.
 use std::sync::Arc;
 
-use model_normalize_ngspice::waveform::{Forcing, Knot, Repeat, ResolvedWaveform};
+use model_normalize_ngspice::waveform::{
+    ExponentialDefaults, Forcing, Knot, Repeat, ResolvedWaveform,
+};
 
 use crate::devices::functions::{
     Exponential, affine_value, phase_radians, scaled_interval_difference,
@@ -31,6 +33,7 @@ enum Law {
     Pwl(SidedPwl),
     Sine(SignedSine),
     Exp(Exponential),
+    DeferredExp(ExponentialDefaults),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,12 +71,18 @@ impl PreparedForcing {
         reason = "reject a cutoff that rounds to the exact delay"
     )]
     pub fn new(resolved: ResolvedWaveform) -> SpiceResult<Self> {
-        if !resolved.dc.is_finite() || !resolved.startup.is_finite() {
-            return Err(invalid("nonfinite DC bias or transient startup"));
+        if !resolved.dc.is_finite() {
+            return Err(invalid("nonfinite DC bias"));
+        }
+        if let Forcing::ExponentialDefaults(defaults) = &resolved.forcing {
+            defaults
+                .dc_value()
+                .map_err(|error| invalid(&error.to_string()))?;
         }
         let law = match resolved.forcing {
             Forcing::PiecewiseLinear { knots, repeat } => Law::Pwl(SidedPwl::new(knots, repeat)?),
             Forcing::Exponential(exp) => Law::Exp(Exponential::from_prepared(exp)?),
+            Forcing::ExponentialDefaults(defaults) => Law::DeferredExp(defaults),
             Forcing::Sine {
                 offset,
                 amplitude,
@@ -121,6 +130,39 @@ impl PreparedForcing {
         })
     }
 
+    /// Bind analysis-dependent forcing to the resolved integration ceiling.
+    /// The occurrence-owned declaration and DC bias remain unchanged.
+    /// # Errors
+    /// Invalid or unrepresentable transient defaults.
+    pub(super) fn bind_transient(&self, max_step: Real) -> SpiceResult<Self> {
+        if let Law::DeferredExp(defaults) = self.law {
+            let exp = defaults
+                .bind_transient(max_step)
+                .map_err(|error| invalid(&error.to_string()))?;
+            let bound = Self {
+                law: Law::Exp(Exponential::from_prepared(exp)?),
+                ..self.clone()
+            };
+            bound.value_at(0., Limit::Right)?;
+            Ok(bound)
+        } else {
+            Ok(self.clone())
+        }
+    }
+
+    pub(super) fn value_at_timed(
+        &self,
+        time: Real,
+        limit: Limit,
+        max_step: Real,
+    ) -> SpiceResult<Real> {
+        if matches!(self.law, Law::DeferredExp(_)) {
+            self.bind_transient(max_step)?.value_at(time, limit)
+        } else {
+            self.value_at(time, limit)
+        }
+    }
+
     /// Source-defined DC bias, not the left-hand transient limit at zero.
     #[must_use = "the returned bias is independent of transient forcing"]
     pub const fn dc(&self) -> Real {
@@ -150,6 +192,9 @@ impl PreparedForcing {
             Law::Pwl(pwl) => pwl.value_at(time, limit)?,
             Law::Sine(sine) => sine.value_at(time, limit),
             Law::Exp(exp) => exp.independent_value_at(time),
+            Law::DeferredExp(_) => {
+                return Err(invalid("bind transient timing before evaluating forcing"));
+            }
         };
         if !value.is_finite() {
             return Err(invalid("nonfinite forcing"));
@@ -177,6 +222,11 @@ impl PreparedForcing {
             Law::Exp(exp) => exp
                 .independent_jet(time, scale, order, limit)
                 .with_value(self.value_at(time, limit)?),
+            Law::DeferredExp(_) => {
+                return Err(invalid(
+                    "bind transient timing before evaluating Taylor coefficients",
+                ));
+            }
         })
     }
 
@@ -192,6 +242,9 @@ impl PreparedForcing {
             Law::Pwl(pwl) => Events::Pwl(pwl.events(start, end)?),
             Law::Sine(sine) => Events::fixed(sine.events(), start, end),
             Law::Exp(exp) => Events::fixed(exp.delays().map(Some), start, end),
+            Law::DeferredExp(_) => {
+                return Err(invalid("bind transient timing before enumerating events"));
+            }
         };
         Ok(PreparedEvents(events))
     }

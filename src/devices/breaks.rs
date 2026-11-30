@@ -864,7 +864,7 @@ mod tests {
                 tones: vec![],
             },
         ));
-        let timing = TransientTiming::new(0.05, 10.).unwrap();
+        let timing = TransientTiming::new(0.05, 10., 0.05).unwrap();
         let mut active = SourceBreaks::new(&system);
         assert_eq!(active.voltage.len(), 2);
         assert_eq!(active.current.len(), 2);
@@ -930,7 +930,7 @@ mod tests {
     #[test]
     #[ignore = "opt-in 1k/10k/100k source-scheduler benchmark"]
     fn active_scheduler_scales_with_active_not_total_sources() {
-        let timing = TransientTiming::new(0.1, 10.).unwrap();
+        let timing = TransientTiming::new(0.1, 10., 0.1).unwrap();
         for count in [1_000usize, 10_000, 100_000] {
             let mut system = LinearSystem::new(0);
             system.sources.reserve(count + 4);
@@ -1257,7 +1257,7 @@ mod tests {
                     ),
                 ));
             }
-            let timing = TransientTiming::new(0.01, stop).unwrap();
+            let timing = TransientTiming::new(0.01, stop, 0.01).unwrap();
             let mut sources = SourceBreaks::new(&system);
             let mut table = BreakTable::new(stop, 1e-10).unwrap();
             let mut visits = 0;

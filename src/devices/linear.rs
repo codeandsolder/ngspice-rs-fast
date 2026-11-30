@@ -137,6 +137,9 @@ impl Waveform {
             }),
             Self::PulseDefaults(spec) => Ok(Self::Pulse(spec.resolve(timing)?)),
             Self::FunctionDefaults(spec) => Ok(Self::Function(spec.resolve(timing)?)),
+            Self::Prepared(forcing) => {
+                Ok(Self::Prepared(forcing.bind_transient(timing.max_step())?))
+            }
             other => Ok(other.clone()),
         }
     }
@@ -241,6 +244,7 @@ impl Waveform {
                 + tones.iter().map(|(a, w)| a * (w * t).cos()).sum::<Real>()),
             Self::PulseDefaults(spec) => spec.resolve(timing)?.value_at(t, limit),
             Self::FunctionDefaults(spec) => spec.resolve(timing)?.value_at(t, limit),
+            Self::Prepared(forcing) => forcing.value_at_timed(t, limit, timing.max_step()),
             other => other.value_at(t, limit),
         }
     }
@@ -344,6 +348,7 @@ impl Waveform {
                 + tones.iter().map(|(a, w)| a * (w * t).cos()).sum::<Real>()),
             Self::PulseDefaults(spec) => Ok(spec.resolve(timing)?.local_affine(t, 0., limit)?.0),
             Self::FunctionDefaults(spec) => spec.resolve(timing)?.value_at(t, limit),
+            Self::Prepared(forcing) => forcing.value_at_timed(t, limit, timing.max_step()),
             other => other.physical_value_at(t, limit),
         }
     }
@@ -1116,7 +1121,6 @@ mod tests {
         let baseline = Waveform::Prepared(
             super::super::prepared_waveform::PreparedForcing::new(ResolvedWaveform {
                 dc: 3.,
-                startup: 3.,
                 forcing: Forcing::PiecewiseLinear {
                     knots: vec![
                         Knot {

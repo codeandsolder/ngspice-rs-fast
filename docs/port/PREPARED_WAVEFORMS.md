@@ -24,8 +24,13 @@ Analytic sine forcing uses signed frequency, amplitude, delay, damping and phase
 without transient-plan defaults. A finite sine train holds its capped endpoint;
 a negative elapsed cap becomes effective when the startup hold releases.
 Exponential forcing evaluates both signed transition delays independently, even
-when the fall precedes the rise. The DC bias is independent of the transient
-startup. Prepared transient initialization uses the physical right-hand limit;
+when the fall precedes the rise. Deferred exponential declarations retain
+the producer's typed timing defaults until the analysis resolves its actual
+integration-step ceiling. The ceiling is supplied separately from the output
+interval and stop time; it does not change with a rejected or accepted trial
+step. The linear timeline, physical Taylor evaluator and direct device load
+use the same producer binding. Binding a new analysis does not modify the
+occurrence's declaration. The DC bias is independent of the transient startup. Prepared transient initialization uses the physical right-hand limit;
 native sources retain their existing left-limit startup convention.
 
 Exact prepared-source events are enumerated lazily. The companion driver

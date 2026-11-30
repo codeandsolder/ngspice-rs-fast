@@ -138,7 +138,7 @@ fn resolved_source_events_preserve_identity_and_exact_adjacent_times() {
     let c = circuit(
         "v1 n 0 pulse(0 1 2 1 2 3 10 1.25)\ni1 0 a pwl(0 0 1 1 2 0) r=1 td=0.5\nr1 n 0 1k\nr2 a 0 1k",
     );
-    let timing = TransientTiming::new(0.1, 30.).unwrap();
+    let timing = TransientTiming::new(0.1, 30., 0.1).unwrap();
     let sources = c
         .source_timelines(timing)
         .collect::<Result<Vec<_>, _>>()

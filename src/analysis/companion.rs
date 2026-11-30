@@ -1514,7 +1514,7 @@ fn run_transient_inner(
     } else {
         circuit.linear_system_with_context(&model_context)?
     };
-    let timing = TransientTiming::new(settings.step, settings.stop)?;
+    let timing = TransientTiming::new(settings.step, settings.stop, settings.max_step)?;
     system.bind_transient_timing(&timing)?;
     if !matches!(purpose, TransientRun::Ordinary) {
         if let Some(source) = system.sources.iter().find(|source| {

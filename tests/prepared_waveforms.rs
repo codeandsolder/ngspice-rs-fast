@@ -16,10 +16,9 @@ fn knot(time: f64, left: f64, right: f64) -> Knot {
     Knot { time, left, right }
 }
 
-fn pwl(knots: Vec<Knot>, repeat: Option<Repeat>, dc: f64, startup: f64) -> PreparedForcing {
+fn pwl(knots: Vec<Knot>, repeat: Option<Repeat>, dc: f64) -> PreparedForcing {
     PreparedForcing::new(ResolvedWaveform {
         dc,
-        startup,
         forcing: Forcing::PiecewiseLinear { knots, repeat },
         idle_in_pop: false,
     })
@@ -39,7 +38,6 @@ fn aperiodic_external_limits_and_adjacent_events_are_exact() {
     let wave = pwl(
         vec![knot(-2., -1., 2.), knot(1., 5., 7.), knot(next, 7., 9.)],
         None,
-        4.,
         4.,
     );
     for (t, side, expected) in [
@@ -76,7 +74,6 @@ fn signed_cycles_hold_and_lazy_repetition_preserve_limits() {
                 limit: None,
             }),
             0.,
-            if origin < 0. { 3. } else { 5. },
         );
         for cycle in [-2., -1., 0., 1., 100.] {
             let t = origin + cycle;
@@ -102,7 +99,6 @@ fn signed_cycles_hold_and_lazy_repetition_preserve_limits() {
             limit: None,
         }),
         -3.,
-        -3.,
     );
     close(held.value_at(0.25, Limit::Left).unwrap(), -3., 0.);
     close(held.value_at(0.25, Limit::Right).unwrap(), 2., 0.);
@@ -115,7 +111,6 @@ fn signed_cycles_hold_and_lazy_repetition_preserve_limits() {
 fn invalid_geometry_is_rejected_and_sine_respects_signed_delay() {
     let invalid = ResolvedWaveform {
         dc: 0.,
-        startup: 1.,
         forcing: Forcing::PiecewiseLinear {
             knots: vec![knot(0., 0., 1.), knot(0., 1., 2.)],
             repeat: None,
@@ -125,7 +120,6 @@ fn invalid_geometry_is_rejected_and_sine_respects_signed_delay() {
     assert!(PreparedForcing::new(invalid).is_err());
     let wave = PreparedForcing::new(ResolvedWaveform {
         dc: 0.,
-        startup: 1. + 2. * (-0.1_f64).exp(),
         forcing: Forcing::Sine {
             offset: 1.,
             amplitude: 2.,
@@ -195,7 +189,7 @@ C1 out 0 1u
             )
             .unwrap();
         let timeline = circuit
-            .source_timelines(TransientTiming::new(1e-5, 1e-3).unwrap())
+            .source_timelines(TransientTiming::new(1e-5, 1e-3, 1e-5).unwrap())
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert!(matches!(&timeline[0].waveform, Waveform::Prepared(_)));
@@ -260,7 +254,7 @@ R2 b 0 1k
         )
         .unwrap();
     let timelines = circuit
-        .source_timelines(TransientTiming::new(1e-5, 1e-3).unwrap())
+        .source_timelines(TransientTiming::new(1e-5, 1e-3, 1e-5).unwrap())
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert_eq!(timelines.len(), 2);
@@ -408,7 +402,6 @@ fn rounded_periodic_knots_cannot_silently_collapse() {
             limit: None,
         }),
         0.,
-        0.,
     );
     let begin = 2_f64.mul_add(period, origin);
     let end = 3_f64.mul_add(period, origin);
@@ -421,7 +414,6 @@ fn prepared_knot_jets_use_exact_incoming_and_outgoing_segments() {
     let wave = Waveform::Prepared(pwl(
         vec![knot(-2., -1., 2.), knot(1., 5., 7.), knot(3., 3., 9.)],
         None,
-        4.,
         4.,
     ));
     for (time, limit, value, slope) in [
@@ -451,7 +443,6 @@ fn prepared_repeat_jets_follow_previous_cycle_and_startup_hold() {
                 limit: None,
             }),
             0.,
-            8.,
         ));
         for cycle in [-2., -1., 0., 1., 100.] {
             if hold.is_some() && cycle < 0. {
@@ -487,7 +478,6 @@ fn prepared_affine_jets_do_not_overflow_duration_or_round_away_subnormals() {
         vec![knot(-max, -max, -max), knot(max, max, max)],
         None,
         0.,
-        0.,
     ));
     assert_eq!(
         wave.taylor_at(0., 1., 2, Limit::Right).unwrap(),
@@ -497,7 +487,6 @@ fn prepared_affine_jets_do_not_overflow_duration_or_round_away_subnormals() {
     let wave = Waveform::Prepared(pwl(
         vec![knot(-max, 0., 0.), knot(max / 2., tiny, tiny)],
         None,
-        0.,
         0.,
     ));
     assert_eq!(
@@ -512,7 +501,6 @@ fn prepared_sine_jets_respect_delay_hold_and_exact_analytic_derivatives() {
         let wave = Waveform::Prepared(
             PreparedForcing::new(ResolvedWaveform {
                 dc: 2.,
-                startup: (3. * (-0.5_f64).exp()).mul_add(1., 2.),
                 forcing: Forcing::Sine {
                     offset: 2.,
                     amplitude: 3.,
@@ -599,7 +587,7 @@ fn prepared_pwl_derivative_changes_slope_at_exact_event() {
                 )
                 .unwrap();
             let timelines = circuit
-                .source_timelines(TransientTiming::new(1.7e-6, 25e-6).unwrap())
+                .source_timelines(TransientTiming::new(1.7e-6, 25e-6, 1.7e-6).unwrap())
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap();
             let events = timelines[0]
@@ -790,13 +778,6 @@ fn prepared_periodic_jets_agree_with_every_generated_interval_at_wide_time_scale
                     limit: None,
                 }),
                 0.,
-                if origin < 0. {
-                    // Fraction of the second interval, measured in period units.
-                    -4. + 11. * (0.37 - 0.1) / (0.73 - 0.1)
-                } else {
-                    // Previous cycle: interpolate its last knot to the first left limit.
-                    1. - 4. * (0.81 - 0.73) / (1. - 0.73)
-                },
             ));
             for cycle in [-1024_f64, -1., 0., 1., 1024., 1048576.] {
                 let begin = cycle.mul_add(period, origin);
@@ -842,7 +823,6 @@ fn finite_repetition_preserves_exact_cutoff_and_does_not_scan_after_it() {
                     value: -7.,
                 }),
             }),
-            2.,
             2.,
         );
         assert_eq!(
@@ -897,14 +877,9 @@ fn signed_and_finite_sine_uses_phase_and_exact_hold_boundaries() {
             let (sin, cos) = omega.mul_add(elapsed, phase_rad).sin_cos();
             (a.mul_add(sin, 1.), a * omega.mul_add(cos, -damping * sin))
         };
-        let elapsed_at_zero = if hold {
-            0.
-        } else {
-            cap.map_or(-delay, |c: f64| c.min(-delay))
-        };
         let forcing = PreparedForcing::new(ResolvedWaveform {
             dc: 7.,
-            startup: at(elapsed_at_zero).0,
+
             idle_in_pop: false,
             forcing: Forcing::Sine {
                 offset: 1.,
@@ -989,7 +964,7 @@ fn exponential_independent_delays_and_analytic_derivatives() {
         };
         let forcing = PreparedForcing::new(ResolvedWaveform {
             dc: 7.,
-            startup: expected(0., Limit::Right)[0],
+
             idle_in_pop: false,
             forcing: Forcing::Exponential(exp),
         })
@@ -1054,7 +1029,7 @@ fn actual_ltspice_prepared_waveforms_drive_transient_with_exact_cutoffs() {
         .run(&mut circuit, &config.context())
         .unwrap();
     let timelines = circuit
-        .source_timelines(TransientTiming::new(50e-9, 20e-6).unwrap())
+        .source_timelines(TransientTiming::new(50e-9, 20e-6, 50e-9).unwrap())
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     let pulse = timelines.iter().find(|source| source.name == "i1").unwrap();
@@ -1127,7 +1102,7 @@ fn vendor_prepared_waveform_values_match_at_independent_samples() {
         )
         .unwrap();
     let timelines = circuit
-        .source_timelines(TransientTiming::new(20e-9, 20e-6).unwrap())
+        .source_timelines(TransientTiming::new(20e-9, 20e-6, 20e-9).unwrap())
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     let waves = ["v1", "v2", "i1", "v3", "v4", "v5", "v6", "v7", "v8"].map(|name| {
@@ -1169,4 +1144,119 @@ fn vendor_prepared_waveform_values_match_at_independent_samples() {
         count += 1;
     }
     assert_eq!(count, 139);
+}
+
+#[test]
+fn deferred_exponential_binding_is_immutable_and_sided() {
+    use model_normalize_ngspice::waveform::ExponentialDefaults;
+
+    let wave = Waveform::Prepared(
+        PreparedForcing::new(ResolvedWaveform {
+            dc: 7.,
+            forcing: Forcing::ExponentialDefaults(ExponentialDefaults {
+                initial: 1.,
+                pulsed: 3.,
+                rise_delay: None,
+                rise_tau: None,
+                fall_delay: None,
+                fall_tau: None,
+                max_step_fraction: 0.001,
+            }),
+            idle_in_pop: false,
+        })
+        .unwrap(),
+    );
+    let declaration = wave.clone();
+    assert!(wave.value_at(0., Limit::Right).is_err());
+    assert!(wave.breakpoints_in(0., 1e-6).is_err());
+    assert!(wave.taylor_at(0., 1e-9, 2, Limit::Right).is_err());
+    for cap in [1e-9, 20e-9, 100e-9, 1e-9] {
+        let timing = TransientTiming::new(100e-9, 2e-6, cap).unwrap();
+        let delta = cap * 0.001;
+        let concrete = wave.resolve(&timing).unwrap();
+        let corners = concrete
+            .breakpoints_in(0., 1e-6)
+            .unwrap()
+            .collect::<Vec<_>>();
+        assert_eq!(corners.len(), 2);
+        assert_eq!(corners[0].time.to_bits(), delta.to_bits());
+        assert_eq!(corners[1].time.to_bits(), (2. * delta).to_bits());
+        close(concrete.time_zero().unwrap(), 7., 0.);
+        close(concrete.value_at(0., Limit::Right).unwrap(), 1., 0.);
+        for t in [0., delta, 1.5 * delta, 2. * delta, 3. * delta] {
+            let rise = -((delta - t).min(0.) / delta).exp_m1();
+            let fall = -((2. * delta - t).min(0.) / delta).exp_m1();
+            let expected = 2_f64.mul_add(rise - fall, 1.);
+            close(concrete.value_at(t, Limit::Right).unwrap(), expected, 2e-15);
+            close(
+                wave.value_at_timed(t, Limit::Right, &timing).unwrap(),
+                expected,
+                2e-15,
+            );
+        }
+        let left = concrete.taylor_at(delta, delta, 2, Limit::Left).unwrap();
+        let right = concrete.taylor_at(delta, delta, 2, Limit::Right).unwrap();
+        assert_eq!(left, [1., 0., 0.]);
+        assert_eq!(right, [1., 2., -1.]);
+        assert_eq!(wave, declaration);
+    }
+}
+
+#[test]
+fn deferred_ltspice_exp_uses_analysis_cap_for_rc_startup_and_direct_loads() {
+    use model_preprocess_command::WorkBudget;
+    use ngspice_rs::analysis::prepared_plan::PreparedAnalysisPlan;
+    use ngspice_rs::devices::subckt::PreparedDeclarations;
+
+    // Independent LTspice 24.0.12 observations: default tau = actual
+    // maximum step / 1000, and a negative rise delay changes transient
+    // startup even when the explicit operating-point bias is 7 V.
+    for (tran, cap) in [
+        ("100n 2u 0 20n", 20e-9),
+        ("100n 2u 0 10n", 10e-9),
+        ("100n 2u", 2e-6 / 1024.),
+    ] {
+        for nonlinear in ["", "D1 c 0 dm\n.model dm D(IS=1e-20)\n"] {
+            let dir = tempfile::tempdir().unwrap();
+            let deck = format!(
+                "EXP timing witness\nV1 a 0 DC 7 EXP(1 3 -10p 0 1u 20n)\nR1 a b 1k\nC1 b 0 1n\nI1 0 c EXP(1m 3m -10p 0 1u 20n)\nR2 c 0 1k\n{nonlinear}.op\n.tran {tran}\n.end\n"
+            );
+            let bundle = prepare_deck(dir.path(), &deck, InputFormat::LtspiceDeck);
+            let netlist = Parser::new()
+                .parse_file(dir.path().join(&bundle.primary.filename))
+                .unwrap();
+            let work = WorkBudget::default();
+            let plan = PreparedAnalysisPlan::bind(
+                netlist,
+                bundle.analysis_plan.as_ref().unwrap(),
+                PreparedDeclarations {
+                    waveforms: &bundle.waveforms,
+                    pwl_resistors: &bundle.pwl_resistors,
+                },
+                |_, _| unreachable!("no sweep targets"),
+                &work,
+            )
+            .unwrap();
+            let startup = 2_f64.mul_add(-(-10e-12 / (cap * 0.001_f64)).exp_m1(), 1.);
+            let mut seen = 0;
+            plan.run(&work, |result| {
+                for plot in result.plots {
+                    if plot.column("time").is_none() {
+                        close(plot.value("v(a)", 0).unwrap().re, 7., 1e-9);
+                        close(plot.value("v(b)", 0).unwrap().re, 7., 1e-8);
+                    } else {
+                        close(plot.value("v(a)", 0).unwrap().re, startup, 1e-9);
+                        close(plot.value("v(b)", 0).unwrap().re, startup, 1e-8);
+                        if nonlinear.is_empty() {
+                            close(plot.value("v(c)", 0).unwrap().re, startup, 1e-8);
+                        }
+                    }
+                    seen += 1;
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(seen, 2);
+        }
+    }
 }
