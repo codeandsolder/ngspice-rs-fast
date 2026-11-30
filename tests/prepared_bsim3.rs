@@ -458,6 +458,7 @@ fn specialized_hierarchy_retains_distinct_source_occurrences() -> anyhow::Result
 #[test]
 fn source_berkeley_dc_ac_match_independent_ngspice47() -> anyhow::Result<()> {
     let witness = include_str!("fixtures/prepared_bsim3/berkeley-static-ngspice47.tsv");
+    let charge_witness = include_str!("fixtures/prepared_bsim3/berkeley-charge-ngspice47.tsv");
     for (family, sign) in [("NMOS", 1.), ("PMOS", -1.)] {
         for reverse in [false, true] {
             let (vd, vg, vs, vb) = if reverse {
@@ -469,6 +470,20 @@ fn source_berkeley_dc_ac_match_independent_ngspice47() -> anyhow::Result<()> {
                 "vd d 0 dc {vd} ac 1\nvg g 0 dc {vg} ac 0.3\nvs s 0 dc {vs} ac 0.2\nvb b 0 dc {vb} ac -0.1\nM1 d g s b nn L=1u W=5u M=2 AD=2p AS=3p PD=7u PS=9u NRD=0 NRS=0 DTEMP=15\n{} CGBO=0\n.option temp=35 tnom=27 reltol=1e-8",
                 model(family, sign, 10)
             ))?;
+            let reversed = if reverse { "1" } else { "0" };
+            let charge_row = charge_witness
+                .lines()
+                .skip(1)
+                .find_map(|row| {
+                    let mut fields = row.split('\t');
+                    (fields.next() == Some(family) && fields.next() == Some(reversed))
+                        .then_some(fields)
+                })
+                .expect("charge reference for each polarity and orientation");
+            let slopes = charge_row
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(slopes.len(), 4);
             let config = RunConfig::from_netlist(&netlist)?;
             let mut circuit = config.prepared_circuit(&netlist, declarations(&bundle))?;
             let dc = solve(
@@ -493,7 +508,7 @@ fn source_berkeley_dc_ac_match_independent_ngspice47() -> anyhow::Result<()> {
                 for row in witness.lines().skip(1) {
                     let mut fields = row.split('\t');
                     if fields.next() != Some(family)
-                        || fields.next() != Some(if reverse { "1" } else { "0" })
+                        || fields.next() != Some(reversed)
                         || fields.next() != Some(tag)
                     {
                         continue;
@@ -508,9 +523,21 @@ fn source_berkeley_dc_ac_match_independent_ngspice47() -> anyhow::Result<()> {
                         1e-15,
                         "reference coordinate",
                     );
-                    for name in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"] {
+                    for (name, slope) in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"]
+                        .into_iter()
+                        .zip(&slopes)
+                    {
                         let re: f64 = fields.next().expect("real current").parse()?;
-                        let im: f64 = fields.next().expect("imaginary current").parse()?;
+                        let native_im: f64 = fields.next().expect("imaginary current").parse()?;
+                        // CTM's native b3ld.c omits a product-rule term in
+                        // dVdseffCV/dVb. Use central differences of ngspice's
+                        // conserved terminal charges, not the flawed analytic
+                        // susceptance. The original C AC values remain recorded.
+                        let im = if tag == "ac" {
+                            -std::f64::consts::TAU * x * slope
+                        } else {
+                            native_im
+                        };
                         let actual = plot.value(name, index).unwrap();
                         close(actual.re, re, 1e-6, 1e-12, name);
                         close(actual.im, im, 1e-6, 1e-12, name);
