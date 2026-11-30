@@ -1843,6 +1843,14 @@ pub trait Device: fmt::Debug + std::any::Any {
         false
     }
 
+    /// Scalar context dependencies of immutable preparation, instance setters
+    /// and coupled-inductance queries. Load hooks are not restricted by this
+    /// declaration. Implementations must include all fields read by these
+    /// operations (apart from general ModelContext validation).
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::ALL
+    }
+
     /// Whether this native device needs context preparation independently of batching.
     /// Prepared artifact lanes use the separate run-instance contract.
     fn needs_context_preparation(&self) -> bool {

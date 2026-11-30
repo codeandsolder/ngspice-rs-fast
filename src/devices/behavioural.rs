@@ -434,6 +434,10 @@ impl Behavioural {
 }
 
 impl Device for Behavioural {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::TEMPERATURE
+    }
+
     fn initial_voltage_relations(
         &self,
         _inductors_short: bool,
