@@ -7,8 +7,7 @@ BSIM3v3.3 schema, validate explicit setters after model binning (#109) and
 build a real device: `.op`, `.dc`, `.ac`, `.pz`, `.tf` and `.tran` solve
 through `b3ld.c`/`b3acld.c`/`b3pzld.c`, `.noise` through `b3noi.c`, and `.disto`
 treats the device as linear, as C does (no `DEVdisto`). The device runs C's
-`BSIM3convTest` and `BSIM3trunc`. **Still refused:** unqualified charge selectors, negative XPART, every NQS mode (`nqsMod`/`acnqsMod`), `.sens` and older
-BSIM3 versions. Each names its C file instead of substituting a law. BSIM3 is
+`BSIM3convTest` and `BSIM3trunc`. **NQS:** first-order native state/AC binding is implemented for both independent selectors. **Still refused:** unqualified charge selectors, negative XPART, NQS noise, ACNQS pole-zero, `.sens` and older BSIM3 versions. Higher-order augmented Taylor is tracked separately. Each names its C file instead of substituting a law. BSIM3 is
 a reimplementation, not a translation: it agrees with C to about 1e-9 at a
 converged point but is not bit-exact.
 
@@ -163,9 +162,11 @@ The accepted v3.3 physical implementation lives in `model-compact-intrinsic::bsi
 
 `ModelParameters::physical_model` creates a model-local preparation context. The elaboration batch shares it across occurrences of the same selected declaration; model check resets advance only after successful preparation and node binding. `prepare_occurrence` exposes the physical setup and its diagnostics for reference tests. `ModelParameters::setup_instance` is the single-occurrence source convenience. The producer artifact returns its already prepared reference candidate; temperature and gmin changes reuse the immutable artifact when nominal temperature is unchanged.
 
-`devices::bsim3::device::Bsim3` owns native limiting, initialization, convergence, topology and the 28 state/history slots. One observed physical evaluation supplies DC operating-point observations, physical terminal residuals and Jacobians, and optional charge/storage. The solver integrates charge histories and stamps the common F/Q/J outputs; small signal and pole-zero use the same physical matrices. Bias-dependent noise coefficients come from the artifact and retain the native frequency law, generator names and ordering. The solver contains no second constitutive implementation.
+`devices::bsim3::device::Bsim3` owns native limiting, initialization, convergence, topology and the 28 ordinary state/history slots, plus three slots for an admitted transient NQS occurrence. One observed physical evaluation supplies DC operating-point observations, physical terminal residuals and Jacobians, and optional charge/storage. The solver integrates charge histories and stamps the common F/Q/J outputs; ordinary small signal and pole-zero use the same physical matrices; ACNQS instead selects the independently validated producer frequency-domain law. Bias-dependent noise coefficients come from the artifact and retain the native frequency law, generator names and ordering. The solver contains no second constitutive implementation.
 
-DC is available even for unqualified storage modes. CAPMOD 0–3 use their distinct qualified quasi-static laws. Other selectors, negative XPART and NQS explicitly refuse charge-dependent analyses; ACM source/drain geometry remains unsupported. Sensitivity is unsupported. The device is linear for distortion, as in C.
+DC is available even for unqualified storage modes. CAPMOD 0–3 use their distinct qualified quasi-static laws. Other charge selectors and negative XPART explicitly refuse charge-dependent analyses; ACM source/drain geometry remains unsupported. Sensitivity is unsupported. The device is linear for distortion, as in C.
+
+For `NQSMOD=1`, the solver binds the producer's signed `charge_deficit` coordinate (`1e-9 C` per unit), after the series primes, as a constitutive unknown rather than an electrical voltage. The external terminals remain D/G/S/B. The state starts at zero in the operating point; the producer returns the complete augmented F/Q/J, and the companion integrator owns the accepted state and storage-rate history. The state equation is checked in amperes, not against an ordinary voltage tolerance. Electrical shunts do not target the state. Terminal charge and observations consume the same producer Q, with extrinsic storage only for transient NQS. For `ACNQSMOD=1`, the frequency-specific complex matrix replaces the ordinary small-signal stamp at the equilibrium point; this does not change time storage. If NQSMOD also selects a transient state, the AC law pins the reserved coordinate. No frequency-domain capacitance enters the transient history. NQS noise and ACNQS pole-zero are explicit unsupported analyses. The derivative-array Taylor path awaits the independently qualified augmented producer jets (#340).
 
 The `bsim3_{defaults,setup,dc,device,schema}` tests cover source binding and native loading. Opt-in `c_bsim3_{schema,setup,dc,charge,device,small_signal}_reference` and `c_noise_reference::bsim3_noise_sources_match_c_batch_mode` compare against the C reference. Producer tests separately qualify physical derivatives and noise spectra; solver reference tests verify actual circuit behavior. Goldens under `m11_bsim3_{op,dc,ac,tran}` exercise end-to-end simulation.
 
@@ -176,7 +177,7 @@ The `bsim3_{defaults,setup,dc,device,schema}` tests cover source binding and nat
 | B3-0 tables/schema | done for the generated interface facts and explicit setters; the **physical-unit audit is partial** (`Parameter::input_unit` still returns `None` for unaudited keywords) |
 | B3-1 temperature/instance setup | done (`b3temp.c`, `b3set.c` defaults, `b3check.c` diagnostics) |
 | B3-2 DC load | done, differentially verified |
-| B3-3 charges and transient | done for `capMod=0–3`/QS; NQS refused |
+| B3-3 charges and transient | done for `capMod=0–3`/QS and first-order NQS state binding |
 | B3-4 small signal / noise | done for `.dc`, `.ac`, `.pz`, `.tf`, `.noise` and `.disto` (linear, as C); `.sens` refused |
 | B3-5 goldens and binning coverage | done: `m11_bsim3_{op,dc,ac,tran}` and `m11_bsim4_{op,dc,ac,pz,noise,tran,bin_dc}` under `xtask golden verify` (binning end to end in `m11_bsim4_bin_dc`) |
 | B4-0 tables/schema | done |
@@ -185,8 +186,7 @@ The `bsim3_{defaults,setup,dc,device,schema}` tests cover source binding and nat
 
 ### Next: what remains
 
-1. **NQS** (`nqsMod`, `acnqsMod`, #191): the `qNode` unknown, `qcheq`/`qdef`/
-   `qcdump` states, `gtau` and the `b3acld.c` NQS branch.
+1. **NQS follow-ups:** independently qualify noise, ACNQS pole-zero and the exact augmented Taylor/derivative-array binding (#340).
 2. **Bit-level fidelity** (#193). BSIM3 is a reimplementation, so its arithmetic
    is not C's operation order: the `m11_bsim3_tran` fixture needs
    `reltol=1e-5` because at the default tolerance its step sequence drifts
