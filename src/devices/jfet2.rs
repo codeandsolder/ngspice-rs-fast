@@ -77,6 +77,8 @@
     reason = "a complete translated C numerical routine remains contiguous for equation parity review"
 )]
 
+mod charge;
+
 use crate::devices::jfet::{
     self, IC_COMPONENTS, Instance, K_OVER_Q,
     lifecycle::{self, GateStamp, GateUpdate, Junctions, LoadPhase, Loaded, carry},
@@ -297,54 +299,6 @@ struct Point {
     vgstrap: Real,
     vgdtrap: Real,
     pave: Real,
-}
-
-/// `psmodel.c` `qgg`: Statz gate charge and its partials `(q, cgs, cgd)`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "keeps the positional interface explicit at the reference solver or device boundary"
-)]
-fn qgg(
-    vgs: Real,
-    vgd: Real,
-    gamma: Real,
-    pb: Real,
-    alpha: Real,
-    vto: Real,
-    vmax: Real,
-    xc: Real,
-    cgso: Real,
-    cgdo: Real,
-) -> (Real, Real, Real) {
-    let vds = vgs - vgd;
-    let d1_xc = 1. - xc;
-    let gate = jfet::smoothed_extrema(vgs, vgd, alpha.sqrt());
-    let veff = gamma.mul_add(vds, gate.high);
-    let vnr = d1_xc * (veff - vto);
-    let threshold = jfet::smoothed_extrema(vnr, 0., 0.2);
-    let vnew = if vnr < 0. {
-        xc.mul_add(veff, d1_xc * vto) + threshold.high
-    } else {
-        veff - threshold.low
-    };
-    let derivative = d1_xc.mul_add(threshold.high_weights[0], xc);
-    let voltage = vnew.min(vmax);
-    let qrt = (1. - voltage / pb).sqrt();
-    let (ext, cgso_eff) = if vnew < vmax {
-        (0., cgso * derivative / qrt)
-    } else {
-        let vx = 0.5 * (vnew - vmax);
-        let par = 1. + vx / (pb - vmax);
-        (vx * (1. + par) / qrt, cgso * derivative / qrt * par)
-    };
-    let [cplus, cminus] = gate.high_weights;
-    let cgs = cgso_eff.mul_add(cplus + gamma, cgdo * (cminus + gamma));
-    let cgd = cgso_eff.mul_add(cminus - gamma, cgdo * (cplus - gamma));
-    let charge = cgso.mul_add(
-        voltage / 1_f64.midpoint(qrt) + ext,
-        cgdo * gamma.mul_add(vds, gate.low),
-    );
-    (charge, cgs, cgd)
 }
 
 /// One forward gate diode of `PSids` (`isat`, `N Vt`, `gmin`): current and
@@ -580,9 +534,12 @@ impl Model {
 
     /// `PScharge`'s `qgg` with this device's parameters.
     fn qgg(&self, op: &Operating, vgs: Real, vgd: Real) -> (Real, Real, Real) {
-        qgg(
-            vgs, vgd, self.acgam, op.pb, op.alpha, self.vto, op.vmax, self.xc, op.czgs, op.czgd,
-        )
+        match self.charge_law(op, &vgs, &vgd, |_, law, boundary, direction| {
+            Ok(law.partial_cmp(&boundary) == Some(direction))
+        }) {
+            Ok((charge, [cgs, cgd])) => (charge, cgs, cgd),
+            Err(never) => match never {},
+        }
     }
 
     /// `psmodel.c` `PSacload`: the AC transconductance and output
@@ -1764,6 +1721,92 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn statz_germs_match_independent_charge_hessian() -> SpiceResult<()> {
+        use crate::maths::taylor::{Jet, differential::Differential};
+
+        for gamma in [-0.3, 0., 0.1] {
+            for caps in [[2e-12, 1e-12], [0., 1e-12], [2e-12, 0.], [0., 0.]] {
+                let mut m = model();
+                m.acgam = gamma;
+                [m.cgs, m.cgd] = caps;
+                let (device, op) = device(m);
+                for bias in [[-4., -3.], [-1., -2.], [-2., -1.], [0.85, 0.2], [0.2, 0.85]] {
+                    let [gs, gd] = bias;
+                    let slopes = [0.31, -0.17];
+                    let input = |index: usize| {
+                        Differential::<2>::variable(
+                            index,
+                            Jet::from_coefficients(vec![bias[index], slopes[index], -0.07, 0.015])?,
+                        )
+                    };
+                    let (charge, cap) = device.model.charge_law(
+                        &op,
+                        &input(0)?,
+                        &input(1)?,
+                        |_, law, boundary, direction| {
+                            Ok(law.value.compare(boundary) == Some(direction))
+                        },
+                    )?;
+                    let (scalar_q, scalar_gs, scalar_gd) = device.model.qgg(&op, gs, gd);
+                    let close = |actual: Real, expected: Real| {
+                        assert!(
+                            (actual - expected).abs() <= 2e-13 * expected.abs() + 1e-24,
+                            "gamma={gamma} bias={bias:?} caps={caps:?}: {actual:e} != {expected:e}"
+                        );
+                    };
+                    close(charge.value.value(), scalar_q);
+                    // Independent radical representation; differentiate the
+                    // total charge rather than the incremental companion.
+                    let difference = gs - gd;
+                    let span = difference.hypot(op.alpha.sqrt());
+                    let high = 0.5 * (gs + gd + span);
+                    let weight = 0.5 * (1. + difference / span);
+                    let curvature = 0.5 * op.alpha / span.powi(3);
+                    let effective = high + gamma * difference;
+                    let xc = device.model.xc;
+                    let threshold = (1. - xc) * (effective - device.model.vto);
+                    let width = threshold.hypot(0.2);
+                    let voltage =
+                        xc * effective + (1. - xc) * device.model.vto + 0.5 * (threshold + width);
+                    let first = xc + (1. - xc) * 0.5 * (1. + threshold / width);
+                    let second = (1. - xc).powi(2) * 0.02 / width.powi(3);
+                    let root = (1. - voltage.min(op.vmax) / op.pb).sqrt();
+                    let extension = (voltage - op.vmax).max(0.);
+                    let slope_q = op.czgs / root * (1. + extension / (2. * (op.pb - op.vmax)));
+                    let curvature_q = op.czgs / (2. * op.pb * root.powi(3));
+                    let effective_gradient = [weight + gamma, 1. - weight - gamma];
+                    let low_gradient = [1. - weight + gamma, weight - gamma];
+                    for i in 0..2 {
+                        let expected =
+                            slope_q * first * effective_gradient[i] + op.czgd * low_gradient[i];
+                        close(cap[i].value.value(), expected);
+                        close(cap[i].value.value(), [scalar_gs, scalar_gd][i]);
+                        for j in 0..2 {
+                            let sign = if i == j { 1. } else { -1. };
+                            let hessian = (curvature_q * first * first + slope_q * second)
+                                * effective_gradient[i]
+                                * effective_gradient[j]
+                                + (slope_q * first - op.czgd) * curvature * sign;
+                            let actual = cap[i].gradient[j].as_ref().map_or(0., Jet::value);
+                            close(actual, hessian);
+                        }
+                        // Every time coefficient of the total-charge partial
+                        // must equal the corresponding one-form coefficient.
+                        for (degree, &coefficient) in cap[i].value.coefficients().iter().enumerate()
+                        {
+                            let partial = charge.gradient[i]
+                                .as_ref()
+                                .map_or(0., |g| g.coefficients()[degree]);
+                            close(coefficient, partial);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]
