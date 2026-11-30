@@ -248,17 +248,49 @@ convention. The two accumulated history offsets are seeded as `C(v)*v`
 at transient startup and advanced independently thereafter. Carrier-density
 cutoff and zero-smoothing branches retain their one-sided limits.
 
-Parker–Skellern delayed gate/power coordinates, HFET1-specific corrections
-and MESA incremental storage remain separate family qualification obligations. No memoryless substitute is
-provided.
+MESA levels 2–4 bind the two independent charge rates to the prime-prime
+voltage differences; the capacitance coefficients depend on the prime-node
+biases and the absolute source-voltage threshold correction. Shared scalar
+and differential transport retains the original level-specific Newton and
+spectral conventions, whereas the physical residual differentiates the
+actual signed channel and gate currents, including the AG correction.
+The stored offsets start at `C(v)*Vpp` and are advanced independently.
+Nonanalytic fractional powers at zero drain bias cannot supply arbitrary
+Taylor order. The empirical frequency-dependent lambda blend has no
+time-domain physical law and remains explicitly unsupported here.
 
-History-dependent models require their own physical state coordinates or
-rate equations and independent validation of their continuous limits
-([#253](https://github.com/codeandsolder/ngspice-rs-fast/issues/253)). Keep
-an explicit unsupported diagnostic in the memoryless path until such an
-implementation is available. Model variants that are genuinely memoryless
-may be qualified on their own exact equations, not an approximate removal
-of their history terms.
+JFET2 shares its Parker–Skellern total-charge and channel laws with the
+ordinary load. The Statz partition evolves through separate gate rates
+and the drain-source capacitance is an exact charge. With nonzero
+`TAUG`, the sorted high and low junction voltages drive independent
+first-order relaxation states; with nonzero `TAUD`, the unreduced
+channel power drives its own state. The continuous equations are
+`tau * z' + z - input = 0`; at zero time constant the corresponding
+state is algebraically eliminated. A drain reversal changes the sorted
+drives, not the identities of the stored filter states. Their rows are
+allocated only in the physical derivative array, leaving the ordinary
+MNA topology and finite-step reference filter recurrence unchanged.
+Accepted histories and the state rates seed each new derivative array;
+source events constrain the independent state values rather than resetting
+them to their instantaneous inputs. A JFET2 with no gate storage or
+delayed states is memoryless, including its exact drain-source charge.
+
+HFET1 uses the same transport and capacitance laws as HFET2, and shares
+its own two-exponential gate leakage, thermionic gate current and
+`A1`/`A2` channel corrections between scalar and differential evaluation.
+The removable common zero of the leakage approximation is evaluated
+by analytic local series division rather than a finite difference.
+HFET1's gate rates use the prime-prime voltage drives, which may be
+distinct from the channel's prime-node controls. Its drain-source charge
+is exact and coexists with these non-exact rates.
+
+For these families, the physical derivative formulation keeps the independent
+accumulated charge offsets and delayed states, evaluating their rates and
+partial derivatives without differentiating an integrated companion.
+Memoryless evaluation refuses non-exact rate laws or independent delayed
+states. The ordinary transient load retains its C-compatible recurrence.
+These rules qualify the path-dependent storage work of
+[#253](https://github.com/codeandsolder/ngspice-rs-fast/issues/253).
 
 Prepared compact models must expose the same exact Taylor equations at the
 producer-owned kernel boundary. Scalar residual and Jacobian values do

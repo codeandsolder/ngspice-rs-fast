@@ -180,13 +180,10 @@ impl GateGerm {
             .zip([drain, source])
             .zip(series)
         {
-            let outer = context.unknowns.node_row(outer);
-            if outer != inner {
-                for (row, sign) in [(outer, 1.), (inner, -1.)] {
-                    context.linear_static(row, outer, sign * self.multiplicity * conductance)?;
-                    context.linear_static(row, inner, -sign * self.multiplicity * conductance)?;
-                }
-            }
+            context.linear_resistor(
+                [context.unknowns.node_row(outer), inner],
+                self.multiplicity * conductance,
+            )?;
         }
         Ok(())
     }

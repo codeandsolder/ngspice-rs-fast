@@ -1,0 +1,20 @@
+independent Berkeley BSIM3 source equivalence
+Ed d 0 value={-0.8+(1)*v(x)}
+Eg g 0 value={-1.4+(0.3)*v(x)}
+Es s 0 value={-0.1+(0.2)*v(x)}
+Eb b 0 value={0.2+(-0.1)*v(x)}
+M1 d g s b nn L=1u W=5u M=2 AD=2p AS=3p PD=7u PS=9u NRD=0 NRS=0
+.model nn PMOS LEVEL=8 VERSION=3.3 ACM=0 CAPMOD=3 XPART=0 CGBO=0 TNOM=27 RSH=25 VTH0=-0.6 K1=0.5 K2=-0.02 TOX=8n ALPHA0=1e-8 BETA0=0.1 CGSO=3e-10 CGDO=2e-10 JS=1e-4 CJ=5e-4 CJSW=1e-10 CJSWG=2e-10
+.option temp=50 tnom=27 reltol=1e-8
+Vdrive x 0 0
+.control
+set num_threads=1
+set filetype=ascii
+save all @m1[qg] @m1[qd] @m1[qb]
+dc Vdrive -10u 10u 10u
+write charge-fd-10u.raw
+dc Vdrive -5u 5u 5u
+write charge-fd-5u.raw
+quit
+.endc
+.end
