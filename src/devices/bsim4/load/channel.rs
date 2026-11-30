@@ -315,28 +315,23 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
             *rolloff_narrow,
         )
     )?;
-    let body_depth = [[0., 0., 1.], [0., 0., dXdep_dVb]];
+    let body_depth = [[0., 1.], [0., dXdep_dVb]];
     let short_slopes = short.project(&body_depth);
     let narrow_slopes = narrow.project(&body_depth);
     let Theta0 = short.value;
     here.thetavth = pParam.dvt0 * Theta0.primal();
     let threshold = threshold.evaluate(&Vbseff, &Vds, &sqrtPhis, &Theta0, &narrow.value)?;
-    let [_, mut dVth_dVd, mut dVth_dVb] = threshold.project(&[
-        [0., 0., 1.],
-        [0., 1., 0.],
-        [0., 0., dsqrtPhis_dVb],
+    let [mut dVth_dVd, mut dVth_dVb] = threshold.project(&[
+        [0., 1.],
+        [1., 0.],
+        [0., dsqrtPhis_dVb],
         short_slopes,
         narrow_slopes,
     ]);
     let mut Vth = threshold.value;
     here.nstar = Vtm / Charge_q * (model.coxe + epssub / Xdep.primal() + pParam.cit);
     let slope = slope.evaluate(&Vbseff, &Vds, &Xdep, &Theta0)?;
-    let [_, dn_dVd, dn_dVb] = slope.project(&[
-        [0., 0., 1.],
-        [0., 1., 0.],
-        [0., 0., dXdep_dVb],
-        short_slopes,
-    ]);
+    let [dn_dVd, dn_dVb] = slope.project(&[[0., 1.], [1., 0.], [0., dXdep_dVb], short_slopes]);
     let n = slope.value;
     if pParam.dvtp0 > 0. {
         let exponent = Vds.clone().scale(-pParam.dvtp1);

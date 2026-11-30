@@ -376,6 +376,7 @@ pub(super) struct CapacitanceStamp {
 /// Non-quasi-static charge-deficit conductances and partition derivatives.
 #[derive(Default)]
 pub(super) struct NqsStamp {
+    pub(super) partition_coupled: bool,
     pub(super) cqcheq: f64,
     pub(super) cqdef: f64,
     pub(super) ddxpart_dVb: f64,
@@ -1066,6 +1067,7 @@ pub(super) fn companion(
             gcssb,
         },
         nqs: NqsStamp {
+            partition_coupled: here.trnqsMod != 0,
             cqcheq,
             cqdef,
             ddxpart_dVb,
