@@ -753,6 +753,7 @@ impl Device for Bsim3 {
         context: &ModelContext,
         voltage: &dyn Fn(NodeId) -> Real,
         _transient: bool,
+        _state: Option<crate::devices::traits::ObservationState<'_>>,
     ) -> SpiceResult<Option<Real>> {
         let cached = self.ensure(
             context.temperature,

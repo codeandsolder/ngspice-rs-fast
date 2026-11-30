@@ -459,6 +459,15 @@ pub enum AnalysisMode {
     },
 }
 
+/// Device-local state belonging to a converged real observation point.
+#[derive(Clone, Copy, Debug)]
+pub struct ObservationState<'a> {
+    /// The load mode determines whether charge rates are already folded into currents.
+    pub mode: AnalysisMode,
+    /// The converged trial's device-local slots, or the latest accepted slots.
+    pub values: &'a [Real],
+}
+
 impl AnalysisMode {
     /// True for the AC and noise analyses, where everything is complex and the
     /// system is loaded at `omega = 2 pi f`.
@@ -1016,6 +1025,8 @@ pub trait Device: fmt::Debug + std::any::Any {
     /// Bias-dependent instance ask (`*ask.c` quantities C reads from
     /// `CKTstate0`, e.g. a FET's `gm`) at the converged solution, whose node
     /// voltages `voltage` returns; `transient` is set for transient points.
+    /// The optional device-local `state` belongs to the same solved point,
+    /// not an isolated observation load or a preceding Newton iterate.
     /// Unavailable keywords return `None` (the default); callers report an
     /// explicit error.
     /// # Errors
@@ -1027,6 +1038,7 @@ pub trait Device: fmt::Debug + std::any::Any {
         _context: &crate::devices::ModelContext,
         _voltage: &dyn Fn(NodeId) -> Real,
         _transient: bool,
+        _state: Option<crate::devices::traits::ObservationState<'_>>,
     ) -> SpiceResult<Option<Real>> {
         Ok(None)
     }

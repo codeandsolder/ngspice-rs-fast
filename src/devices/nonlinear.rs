@@ -1891,6 +1891,7 @@ impl Device for Diode {
         context: &ModelContext,
         voltage: &dyn Fn(NodeId) -> Real,
         transient: bool,
+        _state: Option<crate::devices::traits::ObservationState<'_>>,
     ) -> SpiceResult<Option<Real>> {
         // dioask.c reads the stored DIOcurrent and DIOconduct of the
         // completed load. In a real DC analysis, these are precisely the
