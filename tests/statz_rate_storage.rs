@@ -110,7 +110,8 @@ fn statz_state_and_velocity_partials_match_independent_charge_hessian() -> Spice
                 model(family, caps, pb, "rd=7 rs=3")
             ))?)?;
             let run = circuit.prepare_run();
-            let mut dae = run.prepare_physical_dae(&context, TransientTiming::new(SCALE, 5e-6)?)?;
+            let mut dae =
+                run.prepare_physical_dae(&context, TransientTiming::new(SCALE, 5e-6, SCALE)?)?;
             let row = |name| {
                 circuit
                     .unknowns()
@@ -253,8 +254,10 @@ fn absent_statz_storage_has_no_nonexact_rate_coordinates() -> SpiceResult<()> {
         model("nmf", [0., 0.], 0.4, "")
     ))?)?;
     let run = circuit.prepare_run();
-    let mut dae =
-        run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(SCALE, 5e-6)?)?;
+    let mut dae = run.prepare_physical_dae(
+        &ModelContext::default(),
+        TransientTiming::new(SCALE, 5e-6, SCALE)?,
+    )?;
     let mut point = Vector::zeros(circuit.unknown_count());
     let gate = circuit
         .unknowns()
@@ -288,8 +291,10 @@ fn depletion_continuation_has_distinct_one_sided_rate_jacobians() -> SpiceResult
             model(family, caps, pb, "")
         ))?)?;
         let run = circuit.prepare_run();
-        let dae =
-            run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(SCALE, 5e-6)?)?;
+        let dae = run.prepare_physical_dae(
+            &ModelContext::default(),
+            TransientTiming::new(SCALE, 5e-6, SCALE)?,
+        )?;
         let gate = circuit
             .unknowns()
             .node_row(circuit.nodes().get("g").unwrap())
