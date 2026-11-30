@@ -74,7 +74,7 @@ generated-lint-boundaries = ["src/devices/bsim4/fields.rs"]
 
 [workspace]
 resolver = "3"
-members = ["xtask", "conformance/support"]
+members = ["xtask", "conformance/support", "experiments/fp64-gpu-solver"]
 
 [workspace.package]
 version = "0.4.0"
