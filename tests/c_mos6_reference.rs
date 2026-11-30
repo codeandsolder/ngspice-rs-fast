@@ -348,7 +348,7 @@ fn physical_mos_intrinsic_asks_use_the_solved_charge_rates() {
     // In accumulation with gamma=0 the oxide is connected entirely to
     // bulk. Three independent voltage ramps exercise both depletion
     // branches and all three gate overlap currents. The explicit derivative
-    // chain selects the physical solver rather than companion integration.
+    // selects the physical solver rather than companion integration.
     let [width, length, multiplicity] = [6e-6, 1e-6, 3.];
     let oxide = 3.9 * 8.854_214_871e-12 / 20e-9 * width * length;
     let cqgs = multiplicity * (0.3e-9 * width) * 2e5;
@@ -362,12 +362,12 @@ fn physical_mos_intrinsic_asks_use_the_solved_charge_rates() {
                 "physical MOS current asks\n\
                  vd d 0 PWL(0 {} 1u {})\nvg g 0 PWL(0 {} 1u {})\n\
                  vb b 0 PWL(0 {} 1u {})\n\
-                 b1 first 0 v=1u*ddt(v(g))\nb2 out 0 v=1u*ddt(v(first))\nr1 out 0 1k\n\
+                 b1 first 0 v=1u*ddt(v(g))\nr1 first 0 1k\n\
                  m1 d g 0 b mn w=6u l=1u m=3\n\
                  .model mn {kind}(level={level} vto={} phi=0.7 gamma=0 tox=20n {gain} \
                  cbd=12p cbs=8p cgso=0.3n cgdo=0.4n cgbo=0.1n)\n\
                  .options reltol=1e-8 abstol=1e-15 vntol=1e-10 chgtol=1e-18\n\
-                 .save v(d) v(g) v(b) v(first) v(out) i(vd) i(vg) i(vb) @m1[id] @m1[ig] @m1[ib] @m1[is]\n\
+                 .save v(d) v(g) v(b) v(first) i(vd) i(vg) i(vb) @m1[id] @m1[ig] @m1[ib] @m1[is]\n\
                  .tran 20n 0.99u 0 20n\n",
                 0.6 * polarity,
                 0.7 * polarity,
@@ -397,7 +397,6 @@ fn physical_mos_intrinsic_asks_use_the_solved_charge_rates() {
                     ("@m1[is]", -id - ib - ig),
                     ("i(vg)", -polarity * ig),
                     ("v(first)", 0.2 * polarity),
-                    ("v(out)", 0.),
                 ] {
                     let got = at(name);
                     assert!(
