@@ -64,8 +64,24 @@ pub(super) fn assert_partials(
             );
         }
     }
-    for v in [&point.residual[0], &point.charge[0], &rate.residual[0]] {
-        close(v.as_slice().iter().sum(), 0., 0., 1e-13);
+    // KCL is homogeneous in the stamped branch magnitudes. Account for
+    // rounding in the node accumulations and the final reduction, rather
+    // than comparing cancellation of megampere extrapolations to a fixed
+    // sub-picoampere absolute tolerance.
+    for (kind, v) in [
+        ("static current", &point.residual[0]),
+        ("exact charge", &point.charge[0]),
+        ("storage current", &rate.residual[0]),
+    ] {
+        let values = v.as_slice();
+        let magnitude: f64 = values.iter().map(|value| value.abs()).sum();
+        let imbalance: f64 = values.iter().sum();
+        let terms = f64::from(u32::try_from(values.len()).unwrap());
+        let budget = (terms + 8.) * f64::EPSILON * magnitude;
+        assert!(
+            imbalance.abs() <= budget,
+            "{kind} KCL: {imbalance:e} exceeds roundoff {budget:e}; node values {values:?}"
+        );
     }
     // A series-only matrix entry has the same exact derivative in the
     // ordinary Newton stamp. Compare those directly to avoid subtracting
