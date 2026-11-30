@@ -261,6 +261,7 @@ mod tests {
     use super::*;
     use crate::analysis::digital::timing::DelayWindow;
     use crate::analysis::digital::{Limits, Network, guarded::GuardedEngine};
+    use crate::primitives::Real;
     use std::collections::BTreeMap;
 
     fn dff(timing: Option<(Real, Real)>) -> SpiceResult<WindowClocked> {
