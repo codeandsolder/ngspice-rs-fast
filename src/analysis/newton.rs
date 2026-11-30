@@ -548,6 +548,7 @@ struct IterateBuffers {
     current: Vector,
     next: Vector,
     correction: Vector,
+    lost_update: Vector,
     nominal: Vector,
     linear: crate::maths::NiWorkspace,
 }
@@ -889,7 +890,11 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         let (matrix, rhs) = storage.checked_system(n)?;
         let check_bias = require_bias_residual && phase == IterationPhase::Float && !flagged;
         if check_bias {
-            matrix.finish_bias_residual(rhs, &buffers.current)?;
+            matrix.finish_bias_residual(
+                rhs,
+                &buffers.current,
+                linearization.correction.capturing(),
+            )?;
         }
         if phase == IterationPhase::Junction {
             reorder = true;
@@ -909,6 +914,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             current: guess,
             next,
             nominal,
+            lost_update,
             ..
         } = buffers;
         if phases.damped {
@@ -922,21 +928,6 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             !converged(next, guess, branch_rows, phases.coordinate_kinds, options)
                 || device_test(next, guess, &trial)?
         };
-        if !noncon && check_bias {
-            let kinds = phases
-                .coordinate_kinds
-                .ok_or_else(|| failure("missing physical bias row kinds"))?;
-            noncon = !matrix.bias_residual_converged(
-                guess,
-                crate::maths::sparse::BiasResidualTolerance {
-                    branch: branch_rows,
-                    kinds,
-                    relative: options.reltol,
-                    current: options.abstol,
-                    voltage: options.vntol,
-                },
-            )?;
-        }
         let decision = CorrectionCheck {
             noncon,
             phase,
@@ -950,13 +941,31 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
                 && options.diag_gmin == 0.
                 && correction_risk(matrix, rhs, values, options)
         });
-        (storage.correction, noncon) = (decision.correction, decision.noncon);
+        noncon = decision.noncon;
         if decision.replay {
+            storage.correction = decision.correction;
             // Retain the same iterate, phase and predecessor for the probe.
             release_previous(&mut trial);
             storage.spare_trial = Some(trial);
             continue;
         }
+        if !noncon && check_bias {
+            let kinds = phases
+                .coordinate_kinds
+                .ok_or_else(|| failure("missing physical bias row kinds"))?;
+            noncon = !matrix.bias_residual_converged(
+                guess,
+                linearization.correction.capturing().then_some(lost_update),
+                crate::maths::sparse::BiasResidualTolerance {
+                    branch: branch_rows,
+                    kinds,
+                    relative: options.reltol,
+                    current: options.abstol,
+                    voltage: options.vntol,
+                },
+            )?;
+        }
+        storage.correction = decision.correction;
         if phase == IterationPhase::Float {
             if phases.nodesets {
                 noncon |= ipass;
@@ -1211,6 +1220,7 @@ fn linearised_solve(
         current: guess,
         next,
         correction,
+        lost_update,
         linear: workspace,
         ..
     } = buffers;
@@ -1241,8 +1251,19 @@ fn linearised_solve(
         )?
     };
     if capturing && matches!(step, crate::maths::NiStep::Solved) {
-        for (new, old) in next.as_mut_slice().iter_mut().zip(guess.as_slice()) {
+        lost_update.copy_values_from(next);
+        let lost = lost_update.as_mut_slice();
+        for ((new, old), lost) in next
+            .as_mut_slice()
+            .iter_mut()
+            .zip(guess.as_slice())
+            .zip(lost)
+        {
+            let update = *new;
             *new += old;
+            // Do not compensate a merely tolerance-small coordinate
+            // change. Only a genuinely unrepresentable update is eligible.
+            *lost = if *new == *old { update } else { 0. };
         }
     }
     Ok(step)

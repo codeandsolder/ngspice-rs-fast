@@ -37,6 +37,7 @@ pub(super) struct BiasResidual {
     rows: Vec<Row>,
     terms: Vec<Term>,
     direct: Vec<Direct>,
+    correction_jacobian: Vec<Triplet>,
     group: usize,
     matrix_end: usize,
     rhs_end: usize,
@@ -57,6 +58,7 @@ impl BiasResidual {
             rows: crate::primitives::filled_vec(rows, Row::default(), "bias residual rows")?,
             terms: Vec::new(),
             direct: Vec::new(),
+            correction_jacobian: Vec::new(),
             group: 0,
             matrix_end: 0,
             rhs_end: 0,
@@ -67,6 +69,7 @@ impl BiasResidual {
         self.rows.fill(Row::default());
         self.terms.clear();
         self.direct.clear();
+        self.correction_jacobian.clear();
         self.group = 0;
         self.matrix_end = 0;
         self.rhs_end = 0;
@@ -167,7 +170,14 @@ impl BiasResidual {
         matrix: &[Triplet],
         rhs: &[(usize, Real)],
         x: &Vector,
+        corrected: bool,
     ) -> SpiceResult<()> {
+        if corrected {
+            self.correction_jacobian
+                .try_reserve(matrix.len())
+                .map_err(allocation)?;
+            self.correction_jacobian.extend_from_slice(matrix);
+        }
         if !self.rows.iter().any(|row| row.forced_weight.is_some()) {
             return Ok(());
         }
@@ -198,9 +208,17 @@ impl BiasResidual {
         Ok(())
     }
 
-    pub(super) fn converged(&mut self, x: &Vector, tolerance: Tolerance<'_>) -> SpiceResult<bool> {
+    pub(super) fn converged(
+        &mut self,
+        x: &Vector,
+        lost_update: Option<&Vector>,
+        tolerance: Tolerance<'_>,
+    ) -> SpiceResult<bool> {
         self.terms
             .sort_unstable_by_key(|term| (term.row, term.group));
+        self.correction_jacobian
+            .sort_unstable_by_key(|term| term.row);
+        let mut jacobian = self.correction_jacobian.iter().peekable();
         let mut terms = self.terms.iter().peekable();
         for (row, info) in self.rows.iter().enumerate() {
             let mut residual = ExactSum::new();
@@ -237,9 +255,28 @@ impl BiasResidual {
             } else {
                 (tolerance.current, physical_scale)
             };
-            let value = residual.rounded_sum();
             let limit = tolerance.relative.mul_add(scale, absolute);
-            if !value.is_finite() || !limit.is_finite() || value.abs() > limit {
+            let value = residual.rounded_sum();
+            // The correction-coordinate solve may recover an accurate
+            // branch current while its nodal increment rounds to zero.
+            // Test the actual lost, signed update against the original
+            // Jacobian rather than inflating the physical tolerance by
+            // a large affine product or an arbitrary roundoff allowance.
+            while let Some(term) = jacobian.next_if(|term| term.row == row) {
+                if let Some(update) = lost_update {
+                    residual.add_product(term.value, update.get(term.col).ok_or_else(invalid)?);
+                }
+            }
+            if !info.has_matrix
+                && let Some(update) = lost_update
+            {
+                residual.add_product(1., update.get(row).ok_or_else(invalid)?);
+            }
+            let corrected = residual.rounded_sum();
+            if !value.is_finite()
+                || !limit.is_finite()
+                || (value.abs() > limit && (!corrected.is_finite() || corrected.abs() > limit))
+            {
                 return Ok(false);
             }
         }
@@ -294,7 +331,7 @@ mod tests {
             current: 1e-12,
             voltage: 1e-6,
         };
-        assert!(!check.converged(&x, tol)?);
+        assert!(!check.converged(&x, None, tol)?);
         Ok(())
     }
 
@@ -318,17 +355,42 @@ mod tests {
             current: 1e-12,
             voltage: 1e-6,
         };
-        assert!(check.converged(&x, tol)?);
+        assert!(check.converged(&x, None, tol)?);
         check.force(0, 1e10)?;
         let matrix = [Triplet {
             row: 0,
             col: 0,
             value: 1e10,
         }];
-        check.finish(&matrix, &[(0, 1e11)], &x)?;
-        assert!(check.converged(&x, tol)?);
-        check.finish(&matrix, &[(0, 9e10)], &x)?;
-        assert!(!check.converged(&x, tol)?);
+        check.finish(&matrix, &[(0, 1e11)], &x, false)?;
+        assert!(check.converged(&x, None, tol)?);
+        check.finish(&matrix, &[(0, 9e10)], &x, false)?;
+        assert!(!check.converged(&x, None, tol)?);
+        Ok(())
+    }
+    #[test]
+    fn lost_coordinate_correction_preserves_physical_tolerance() -> SpiceResult<()> {
+        let x = Vector::from(vec![1000.]);
+        let mut check = BiasResidual::new(1)?;
+        let matrix = [Triplet {
+            row: 0,
+            col: 0,
+            value: 1e12,
+        }];
+        let rhs = [(0, 1e15)];
+        check.physical(0, 0.02, true)?;
+        check.capture(&matrix, &rhs, &x)?;
+        check.finish(&matrix, &rhs, &x, true)?;
+        let tol = Tolerance {
+            branch: &[false],
+            kinds: &[ConvergenceKind::Voltage],
+            relative: 1e-3,
+            current: 1e-12,
+            voltage: 1e-6,
+        };
+        assert!(!check.converged(&x, None, tol)?);
+        assert!(check.converged(&x, Some(&Vector::from(vec![-2e-14])), tol)?);
+        assert!(!check.converged(&x, Some(&Vector::from(vec![2e-14])), tol)?);
         Ok(())
     }
 }
