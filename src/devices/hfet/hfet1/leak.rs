@@ -276,7 +276,7 @@ mod tests {
             let v = D::variable(0, Jet::affine(64, 0., time_slope))?;
             let actual = v.harmonic_current(&evaluate(&v)?, evaluate)?;
             let expected = v
-                .times(&v.offset(2.))
+                .times(&v.clone().offset(2.))
                 .times(&v.scaled(-0.5).offset(3.))
                 .ratio(&v.scaled(0.5).offset(5.))?;
             for (a, e) in [

@@ -176,13 +176,7 @@ impl Mesa {
             rolloff_slope,
             delvgtevgt,
         } = bias(model, derived, vgs, vds, von, 1., guard)?;
-        let mu = vgt.scaled_add(model.theta, &vgs.constant(derived.tmu));
-        let vl = vgs.constant(model.vs).ratio(&mu)?.scaled(self.instance.l);
-        let beta = vgs
-            .constant(derived.beta)
-            .ratio(&vl.scaled_add(3., &vgs.constant(derived.vpo)))?;
-        let a = beta.scaled(2.).times(&vgte);
-        let b = vgt.divided_by(-etavth).exponential();
+        let exponent = vgt.divided_by(etavth);
         let sqrt1 = if guard(4, &vgte, derived.vpo, Greater)? {
             vgs.constant(0.)
         } else {
@@ -191,17 +185,33 @@ impl Mesa {
         let denom = vgs
             .constant(1. / model.nd / model.d)
             .ratio(&sqrt1.scaled(-1.).offset(1.))?;
-        let ns = vgs
-            .constant(1.)
-            .ratio(&b.scaled_add(derived.n0.recip(), &denom))?;
+        // Evaluate the carrier density using the bounded exponential in
+        // either direction. A deep cutoff must not evaluate exp(-vgt/Vt)
+        // to infinity before the cutoff guard can be reached.
+        let (ns, delnsvgt) = if exponent.point() < 0. {
+            let thermal_density = exponent.scaled_exponential(derived.n0);
+            let normalizer = denom.product_add(&thermal_density, &vgs.constant(1.));
+            let ns = thermal_density.ratio(&normalizer)?;
+            let slope = ns.point() / normalizer.point() / etavth;
+            (ns, slope)
+        } else {
+            let inverse = exponent.scaled(-1.).scaled_exponential(derived.n0.recip());
+            let ns = vgs.constant(1.).ratio(&inverse.plus(&denom))?;
+            let slope = ns.point() * (ns.point() * inverse.point()) / etavth;
+            (ns, slope)
+        };
         if guard(1, &ns, N_MIN, Less)? {
             return Ok(ChannelLaw::cutoff(vgs, derived.cf));
         }
+        let mu = vgt.scaled_add(model.theta, &vgs.constant(derived.tmu));
+        let vl = vgs.constant(model.vs).ratio(&mu)?.scaled(self.instance.l);
+        let beta = vgs
+            .constant(derived.beta)
+            .ratio(&vl.scaled_add(3., &vgs.constant(derived.vpo)))?;
+        let a = beta.scaled(2.).times(&vgte);
         let gchi = mu.scaled(derived.gchi0).times(&ns);
         let gch = gchi.ratio(&gchi.scaled_add(rt, &vgs.constant(1.)))?;
-        let isatb = mu
-            .scaled(derived.isatb0)
-            .times(&vgt.divided_by(etavth).exponential());
+        let isatb = mu.times(&exponent.scaled_exponential(derived.isatb0));
         let (f, d, e, isata, isat) = saturation(&a, &vgte, &isatb, derived.trsi, model.tc)?;
         let vsate = isat.ratio(&gch)?;
         let m = vgte.scaled_add(model.alpha, &vgs.constant(model.m));
@@ -215,10 +225,17 @@ impl Mesa {
         } else {
             vgt.divided_by(-derived.vpo).offset(1.).root()?
         };
-        let cgc = vgs
-            .constant(self.instance.w * self.instance.l * EPSILON_GAAS)
-            .ratio(&temp.plus(&b))?
-            .divided_by(model.d);
+        let area_cap = self.instance.w * self.instance.l * EPSILON_GAAS;
+        let cgc = if exponent.point() < 0. {
+            let thermal = exponent.exponential();
+            exponent
+                .scaled_exponential(area_cap)
+                .ratio(&temp.product_add(&thermal, &vgs.constant(1.)))?
+        } else {
+            vgs.constant(area_cap)
+                .ratio(&temp.plus(&exponent.scaled(-1.).exponential()))?
+        }
+        .divided_by(model.d);
         let caps = partition(model, derived, vds, &vsate, &cgc)?;
         let current = cdrain.clone();
         let vds = vds.point();
@@ -230,7 +247,6 @@ impl Mesa {
         let vl = vl.point();
         let beta = beta.point();
         let a = a.point();
-        let b = b.point();
         let sqrt1 = sqrt1.point();
         let ns = ns.point();
         let gchi = gchi.point();
@@ -250,7 +266,6 @@ impl Mesa {
         let temp = gchi.mul_add(rt, 1.);
         let delgchgchi = 1. / (temp * temp);
         let delgchins = derived.gchi0 * mu;
-        let delnsvgt = ns * ns * 1. / derived.n0 / etavth * b;
         let q = 1. - sqrt1;
         let delnsvgte = if sqrt1 == 0. {
             0.
