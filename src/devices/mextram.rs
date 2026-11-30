@@ -1,4 +1,4 @@
-//! Explicit PSpice level-2 bipolar binding. The producer owns all equations,
+//! Explicit `PSpice` level-2 bipolar binding. The producer owns all equations,
 //! model defaults, aliases, topology and occurrence scaling.
 
 use model_kernel_mextram::{OperatingTemperature, Polarity, artifact};

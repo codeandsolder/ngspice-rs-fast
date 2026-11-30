@@ -1,4 +1,4 @@
-//! Independent 504.12.1 circuit qualification through the PSpice producer.
+//! Independent 504.12.1 circuit qualification through the `PSpice` producer.
 use std::{fmt::Write as _, path::Path};
 
 use anyhow::{Context, Result, ensure};
@@ -183,6 +183,7 @@ fn independent_transient_and_noise() -> Result<()> {
     let noise = rows(include_str!("fixtures/mextram/noise.tsv"))?;
     for (index, block) in data.chunks_exact(28).enumerate() {
         let case = &block[0];
+        let case_index = f64::from(u32::try_from(index)?);
         let netlist = project(&clamps(case, 1, true)?)?;
         let config = RunConfig::from_netlist(&netlist)?;
         let mut circuit = config.circuit(&netlist)?;
@@ -198,7 +199,7 @@ fn independent_transient_and_noise() -> Result<()> {
             .collect::<Result<Vec<_>>>()?;
         let witnesses = transient
             .iter()
-            .filter(|row| row[0] == f64::from(u32::try_from(index).expect("bounded fixture case")))
+            .filter(|row| row[0] == case_index)
             .collect::<Vec<_>>();
         assert!(witnesses.len() >= 48);
         for witness in witnesses {
@@ -228,7 +229,7 @@ fn independent_transient_and_noise() -> Result<()> {
         let plot = &plots[0];
         let witnesses = noise
             .iter()
-            .filter(|row| row[0] == f64::from(u32::try_from(index).expect("bounded fixture case")))
+            .filter(|row| row[0] == case_index)
             .collect::<Vec<_>>();
         assert_eq!(plot.point_count(), witnesses.len());
         for (i, witness) in witnesses.into_iter().enumerate() {
