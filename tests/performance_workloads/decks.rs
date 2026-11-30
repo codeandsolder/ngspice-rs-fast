@@ -590,7 +590,7 @@ pub(super) fn smoke() {
         &mixed.replace("vin in 0 0", "vin in 0 2.5"),
         2,
     );
-    let compact = compact_text(2, 4);
+    let compact = compact_text(2, 4, true);
     run("smoke_compact", &compact, verify_compact);
     load_kernel("smoke_compact_load", &compact, 2);
     run("smoke_rf", &rf_text(2, 3), verify_rf);
