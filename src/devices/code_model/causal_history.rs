@@ -2,7 +2,7 @@
 //! beginning of a bounded edge records the edge exactly once; its
 //! completion only settles the envelope and is not another edge.
 
-use super::{Drive, EventContext, Logic};
+use super::{Drive, EventContext};
 use crate::analysis::digital::timing::{
     Arrival, Bounds, Guarded, TimedInput, TimingRelation, TimingWindow,
 };
@@ -233,7 +233,7 @@ pub(super) fn ordered_groups<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::Strength;
+    use super::super::{Logic, Strength};
     use super::*;
 
     #[test]
