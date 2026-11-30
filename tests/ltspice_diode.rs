@@ -61,6 +61,7 @@ fn plots(source: &str) -> Result<Vec<Plot>> {
                 "unexpected sweep target: {target:?}"
             )))
         },
+        None,
         &budget,
     )?;
     let mut plots = Vec::new();
