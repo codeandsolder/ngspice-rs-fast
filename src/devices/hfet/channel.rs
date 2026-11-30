@@ -101,7 +101,7 @@ pub(super) fn evaluate(
     }
 }
 
-fn effective_overdrive<T: Value>(
+pub(super) fn effective_overdrive<T: Value>(
     u: &T,
     width: Real,
     guard: &mut impl FnMut(usize, &T, Real, Ordering) -> Result<bool, T::Error>,
@@ -127,13 +127,13 @@ fn effective_overdrive<T: Value>(
 
 /// Carrier population and its physical voltage slopes, shared by transport
 /// and capacitance. The latter requires the bias dependence of these slopes.
-struct Carrier<T> {
-    density: T,
-    slope: T,
-    effective: T,
-    effective_slope: T,
-    sigma: T,
-    gate_slope: T,
+pub(super) struct Carrier<T> {
+    pub(super) density: T,
+    pub(super) slope: T,
+    pub(super) effective: T,
+    pub(super) effective_slope: T,
+    pub(super) sigma: T,
+    pub(super) gate_slope: T,
 }
 
 fn carrier<T: Value>(
@@ -195,14 +195,6 @@ fn carrier<T: Value>(
 
 /// The exact value and capacitance laws, with the historical scalar Newton
 /// partials separately retained for the ordinary load and HFET1 correction.
-#[expect(
-    clippy::similar_names,
-    reason = "reference channel variables retain their distinct equation names"
-)]
-#[expect(
-    clippy::many_single_char_names,
-    reason = "reference channel symbols retained for numerical audit"
-)]
 pub(super) fn evaluate_law<T: Value>(
     model: &ChannelModel,
     derived: &ChannelTemperature,
@@ -219,9 +211,6 @@ pub(super) fn evaluate_law<T: Value>(
         sigma,
         gate_slope: delvgtvgs,
     } = carrier(model, derived, vgs, vds, &mut guard)?;
-    let vl = model.vs / derived.tmu * instance.l;
-    let rt = model.rsi + model.rdi;
-    let one = vgs.constant(1.);
     if guard(1, &nsm, N_MIN, Less)? {
         return Ok(IntrinsicChannel {
             cdrain: vgs.constant(0.),
@@ -232,37 +221,137 @@ pub(super) fn evaluate_law<T: Value>(
             saturation: None,
         });
     }
-    let c = nsm.divided_by(derived.nmax).power(model.gamma)?;
-    let q = c.offset(1.).power(model.gamma.recip())?;
+    let parameters = GammaParameters {
+        nmax: derived.nmax,
+        gamma: model.gamma,
+        gchi0: derived.gchi0,
+        imax: derived.imax,
+        rsi: model.rsi,
+        root_rsi: model.rsi,
+        rdi: model.rdi,
+        velocity_length: model.vs / derived.tmu * instance.l,
+        m: model.m,
+        lambda: derived.tlambda,
+    };
+    let result = gamma_transport(
+        &parameters,
+        vds,
+        Carrier {
+            density: nsm,
+            slope: delnsmvgt,
+            effective: vgte,
+            effective_slope: delvgtevgt,
+            sigma,
+            gate_slope: delvgtvgs,
+        },
+    )?;
+    let GammaResult {
+        cdrain,
+        gm,
+        gds,
+        saturation,
+        vsate,
+        drain_ratio,
+        channel_slope,
+        ..
+    } = result;
+    let cgc = gate_capacitance(model, derived, instance, vgs, &channel_slope)?;
+    let [source_capacitance, drain_capacitance] = partition_capacitances(
+        Partition {
+            mc: model.mc,
+            pm: model.pm,
+            fringe: derived.cf,
+        },
+        vds,
+        &vsate,
+        &drain_ratio,
+        &cgc,
+    )?;
+    Ok(IntrinsicChannel {
+        cdrain,
+        gm,
+        gds,
+        capgs: source_capacitance,
+        capgd: drain_capacitance,
+        saturation: Some(saturation),
+    })
+}
+
+/// Shared gamma-limited HFET/MESA transport; MESA level 4 retains its
+/// reference distinction between unscaled and temperature-scaled RSI.
+pub(super) struct GammaParameters {
+    pub(super) nmax: Real,
+    pub(super) gamma: Real,
+    pub(super) gchi0: Real,
+    pub(super) imax: Real,
+    pub(super) rsi: Real,
+    pub(super) root_rsi: Real,
+    pub(super) rdi: Real,
+    pub(super) velocity_length: Real,
+    pub(super) m: Real,
+    pub(super) lambda: Real,
+}
+pub(super) struct GammaResult<T> {
+    pub(super) cdrain: T,
+    pub(super) gm: Real,
+    pub(super) gds: Real,
+    pub(super) saturation: Saturation,
+    pub(super) vsate: T,
+    pub(super) drain_ratio: T,
+    pub(super) channel_slope: T,
+    pub(super) normalized_density: T,
+}
+#[expect(
+    clippy::many_single_char_names,
+    reason = "reference saturation equation symbols"
+)]
+pub(super) fn gamma_transport<T: Value>(
+    parameters: &GammaParameters,
+    vds: &T,
+    carrier: Carrier<T>,
+) -> Result<GammaResult<T>, T::Error> {
+    let Carrier {
+        density: nsm,
+        slope: delnsmvgt,
+        effective: vgte,
+        effective_slope: delvgtevgt,
+        sigma,
+        gate_slope: delvgtvgs,
+    } = carrier;
+    let vl = parameters.velocity_length;
+    let rt = parameters.rsi + parameters.rdi;
+    let one = vds.constant(1.);
+    let c = nsm.divided_by(parameters.nmax).power(parameters.gamma)?;
+    let q = c.offset(1.).power(parameters.gamma.recip())?;
     let ns = nsm.ratio(&q)?;
-    let gchi = ns.scaled(derived.gchi0);
+    let gchi = ns.scaled(parameters.gchi0);
     let a = gchi.scaled_add(rt, &one);
     let gch = gchi.ratio(&a)?;
-    let gchim = nsm.scaled(derived.gchi0);
+    let gchim = nsm.scaled(parameters.gchi0);
     let h = gchim
         .scaled(2.)
-        .scaled_add(model.rsi, &one)
+        .scaled_add(parameters.root_rsi, &one)
         .plus(&vgte.times(&vgte).divided_by(vl * vl))
         .root()?;
-    let p = gchim.scaled_add(model.rsi, &one).plus(&h);
+    let p = gchim.scaled_add(parameters.rsi, &one).plus(&h);
     let isatm = gchim.times(&vgte).ratio(&p)?;
-    let g = isatm.divided_by(derived.imax).power(model.gamma)?;
-    let isat = isatm.ratio(&g.offset(1.).power(model.gamma.recip())?)?;
+    let g = isatm.divided_by(parameters.imax).power(parameters.gamma)?;
+    let isat = isatm.ratio(&g.offset(1.).power(parameters.gamma.recip())?)?;
     let vsate = isat.ratio(&gch)?;
     let drain_ratio = vds.ratio(&vsate)?;
-    let d = drain_ratio.power(model.m)?;
-    let e = d.offset(1.).power(model.m.recip())?;
+    let d = drain_ratio.power(parameters.m)?;
+    let e = d.offset(1.).power(parameters.m.recip())?;
     let delidgch = vds
-        .times(&vds.scaled_add(derived.tlambda, &one))
+        .times(&vds.scaled_add(parameters.lambda, &one))
         .ratio(&e)?;
     let cdrain = gch.times(&delidgch);
     // These scalar partials are the original C load convention, independent
     // of the exact multivariate derivatives propagated by T.
     let delidvsate = cdrain.point() * d.point() / vsate.point() / (1. + d.point());
     let delidvds = gch.point() / e.point()
-        * derived.tlambda.mul_add(
+        * parameters.lambda.mul_add(
             vds.point(),
-            derived.tlambda.mul_add(vds.point(), 1.) / (1. + d.point()),
+            parameters.lambda.mul_add(vds.point(), 1.) / (1. + d.point()),
         );
     let delgchgchi = 1. / (a.point() * a.point());
     let delnsnsm = ns.ratio(&nsm)?.ratio(&c.offset(1.))?;
@@ -273,43 +362,48 @@ pub(super) fn evaluate_law<T: Value>(
         / (p.point() * p.point());
     let delvsategch = -vsate.point() / gch.point();
     let delisatmgchim = vgte.point()
-        * (gchim.point() * model.rsi).mul_add(-(1. + 1. / h.point()), p.point())
+        * (gchim.point() * parameters.rsi).mul_add(-(1. + 1. / h.point()), p.point())
         / (p.point() * p.point());
-    let p = delgchgchi * derived.gchi0 * delnsnsm.point() * delnsmvgt.point();
+    let p = delgchgchi * parameters.gchi0 * delnsnsm.point() * delnsmvgt.point();
     let delvsatevgt = delvsategch.mul_add(
         p,
         delvsateisat
             * delisatisatm
-            * (delisatmgchim * derived.gchi0)
+            * (delisatmgchim * parameters.gchi0)
                 .mul_add(delnsmvgt.point(), delisatmvgte * delvgtevgt.point()),
     );
     let g = delidvsate.mul_add(delvsatevgt, delidgch.point() * p);
     let gm = g * delvgtvgs.point();
     let gds = g.mul_add(sigma.point(), delidvds);
     let channel_slope = delnsnsm.times(&delnsmvgt).times(&delvgtvgs);
-    let cgc = gate_capacitance(model, derived, instance, vgs, &channel_slope)?;
-    let [capgs, capgd] = partition_capacitances(model, derived, vds, &vsate, &drain_ratio, &cgc)?;
-    Ok(IntrinsicChannel {
+    Ok(GammaResult {
         cdrain,
         gm,
         gds,
-        capgs,
-        capgd,
-        saturation: Some(Saturation {
+        saturation: Saturation {
             vsate: vsate.point(),
             delvsatevgt,
             delvgtvgs: delvgtvgs.point(),
             sigma: sigma.point(),
             vgte: vgte.point(),
             delvgtevgt: delvgtevgt.point(),
-        }),
+        },
+        vsate,
+        drain_ratio,
+        channel_slope,
+        normalized_density: c,
     })
 }
 
 /// Partition the sheet and depletion capacitance using the shared channel voltage.
-fn partition_capacitances<T: Value>(
-    model: &ChannelModel,
-    derived: &ChannelTemperature,
+#[derive(Clone, Copy)]
+pub(super) struct Partition {
+    pub(super) mc: Real,
+    pub(super) pm: Real,
+    pub(super) fringe: Real,
+}
+pub(super) fn partition_capacitances<T: Value>(
+    partition: Partition,
     vds: &T,
     vsate: &T,
     drain_ratio: &T,
@@ -318,9 +412,9 @@ fn partition_capacitances<T: Value>(
     let one = vds.constant(1.);
     let vdse = vds.times(
         &drain_ratio
-            .power(model.mc)?
+            .power(partition.mc)?
             .offset(1.)
-            .power(-model.mc.recip())?,
+            .power(-partition.mc.recip())?,
     );
     let denominator = vsate.scaled_add(2., &vdse.scaled(-1.));
     let a = vsate.minus(&vdse).ratio(&denominator)?;
@@ -329,12 +423,12 @@ fn partition_capacitances<T: Value>(
     let p = drain_ratio
         .scaled(-1.)
         .exponential()
-        .scaled_add(1. - model.pm, &vds.constant(model.pm));
+        .scaled_add(1. - partition.pm, &vds.constant(partition.pm));
     let source_capacitance = cgc
         .scaled(2. * third)
         .times(&one.minus(&a))
         .ratio(&p.offset(1.))?
-        .offset(derived.cf);
+        .offset(partition.fringe);
     let a = vsate.ratio(&denominator)?;
     let a = a.times(&a);
     let drain_capacitance = p
@@ -343,7 +437,7 @@ fn partition_capacitances<T: Value>(
         .times(cgc)
         .times(&one.minus(&a))
         .ratio(&p.offset(1.))?
-        .offset(derived.cf);
+        .offset(partition.fringe);
     Ok([source_capacitance, drain_capacitance])
 }
 

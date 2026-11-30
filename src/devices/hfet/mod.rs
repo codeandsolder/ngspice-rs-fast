@@ -55,6 +55,35 @@ use crate::devices::{ModelFamily, ResolvedModel};
 use crate::netlist::ast::DeviceInstance;
 use crate::primitives::{NodeAppend, NodeId, NodeKind, Real, SpiceError, SpiceResult};
 
+/// Exponential gate junction with the common bias-dependent leakage.
+/// The second return value is the reference Newton conductance; the
+/// differential value propagates the actual physical current derivative.
+struct GateJunction {
+    thermal: Real,
+    ideality_thermal: Real,
+    saturation: Real,
+    leakage: Real,
+    delta: Real,
+    gmin: Real,
+}
+impl GateJunction {
+    fn evaluate<T: crate::devices::mos::arithmetic::Value>(&self, voltage: &T) -> (T, Real) {
+        let argument = voltage.scaled(-self.delta).divided_by(self.thermal);
+        let exponential = argument.scaled_exponential(self.leakage);
+        let junction = voltage.divided_by(self.ideality_thermal);
+        let (current, slope) = junction.exponential_current(self.saturation);
+        let conductance = slope / self.ideality_thermal;
+        let current = voltage.product_add(&exponential, &current);
+        (
+            voltage.scaled_add(self.gmin, &current),
+            exponential
+                .point()
+                .mul_add(1. - argument.point(), conductance)
+                + self.gmin,
+        )
+    }
+}
+
 /// Carrier density and its voltage derivative for the shared soft threshold.
 /// Both tails retain their leading representable terms without overflow.
 fn soft_density_law<T: crate::devices::mos::arithmetic::Value>(
@@ -91,6 +120,7 @@ fn soft_density_law<T: crate::devices::mos::arithmetic::Value>(
     let slope = b.ratio(&sum)?.scaled(2.).scaled(n0 / thermal);
     Ok((density, slope))
 }
+#[cfg(test)]
 fn soft_density(n0: Real, voltage: Real, thermal: Real) -> (Real, Real) {
     match soft_density_law(n0, &voltage, thermal) {
         Ok(result) => result,
@@ -146,6 +176,7 @@ fn rolloff_law<T: crate::devices::mos::arithmetic::Value>(x: &T) -> Result<(T, T
     let slope = low.times(&high);
     Ok((if positive { low } else { high }, slope))
 }
+#[cfg(test)]
 fn rolloff(x: Real) -> (Real, Real) {
     match rolloff_law(&x) {
         Ok(result) => result,

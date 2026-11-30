@@ -1,27 +1,21 @@
 //! HFET2 unintegrated scalar and physical derivative-array cross-checks.
-#[path = "support/physical_rate.rs"]
+#[path = "support/physical_rate_checks.rs"]
 mod physical_rate;
 use ngspice_rs::analysis::RunConfig;
 use ngspice_rs::devices::{Circuit, Limit, ModelContext, TransientTiming};
 use ngspice_rs::maths::Vector;
 use ngspice_rs::netlist::{Parser, ast::Netlist, source::parse_deck_text};
 use ngspice_rs::primitives::SpiceResult;
+use physical_rate::close;
 use std::path::Path;
 
 const SCALE: f64 = 1e-6;
-const QUADRATURE_INTERVALS: u32 = 256;
 const MODEL: &str = "level=6 cf=1p rdi=40 rsi=20 js=0.1 ggr=0.03 lambda=0.1 p=0.6";
 fn deck(body: &str) -> SpiceResult<Netlist> {
     Parser::new().parse_deck(&parse_deck_text(
         Path::new("hfet-rates.cir"),
         &format!("HFET physical storage\n{body}\n.end\n"),
     ))
-}
-fn close(actual: f64, expected: f64, rel: f64, abs: f64) {
-    assert!(
-        (actual - expected).abs() <= rel * expected.abs() + abs,
-        "{actual:e} != {expected:e}"
-    );
 }
 
 #[test]
@@ -32,8 +26,6 @@ fn full_hfet2_physical_partials_match_unintegrated_scalar_values() -> SpiceResul
                 "z1 d g s zz l=1.2u w=14u m=2.3 temp=45\n.model zz {family}({MODEL} rd=7 rs=3 {extra})"
             ))?)?;
             let context = ModelContext::default();
-            let run = circuit.prepare_run();
-            let dae = run.prepare_physical_dae(&context, TransientTiming::new(SCALE, 5e-6)?)?;
             let row = |name| {
                 circuit
                     .unknowns()
@@ -42,9 +34,6 @@ fn full_hfet2_physical_partials_match_unintegrated_scalar_values() -> SpiceResul
             };
             let [d, g, s, dp, sp] = ["d", "g", "s", "z1#drain", "z1#source"].map(row);
             let n = circuit.unknown_count();
-            let history = circuit.state_history()?;
-            let residual =
-                |x: &Vector| physical_rate::static_residual(&circuit, &context, &history, x);
             for [gs, gd] in [
                 [-2.5, -3.],
                 [0.2, -0.5],
@@ -64,68 +53,8 @@ fn full_hfet2_physical_partials_match_unintegrated_scalar_values() -> SpiceResul
                     state[0].set(index, pol * value)?;
                     state[1].set(index, pol * slope)?;
                 }
-                let point = dae
-                    .evaluate_taylor(&state, 0., SCALE, Limit::Right)
+                physical_rate::assert_partials(&circuit, &context, &state, SCALE, &[g, dp, sp])
                     .unwrap_or_else(|e| panic!("{family} {extra} {gs} {gd}: {e}"));
-                let rate = point.rate.as_ref().unwrap();
-                let scalar = residual(&state[0])?;
-                let cap = circuit.small_signal_system(&context, &state[0])?.e;
-                let current = cap.mul_vector(&state[1])?;
-                for r in 0..n {
-                    close(
-                        point.residual[0].get(r).unwrap(),
-                        scalar.get(r).unwrap(),
-                        2e-10,
-                        1e-13,
-                    );
-                    close(
-                        rate.residual[0].get(r).unwrap(),
-                        current.get(r).unwrap() / SCALE,
-                        2e-10,
-                        1e-17,
-                    );
-                    close(point.charge[0].get(r).unwrap(), 0., 0., 1e-25);
-                    for col in 0..n {
-                        close(
-                            rate.velocity_jacobian[0].get(r, col),
-                            cap.get(r, col),
-                            2e-10,
-                            1e-23,
-                        );
-                    }
-                }
-                // Centered scalar constitutive differences, not an integrated
-                // load Jacobian. Historical C Newton signs need not be exact.
-                let h = 2e-5;
-                for col in 0..n {
-                    let mut lo = state[0].clone();
-                    let mut hi = lo.clone();
-                    lo.as_mut_slice()[col] -= h;
-                    hi.as_mut_slice()[col] += h;
-                    let (fl, fh) = (residual(&lo)?, residual(&hi)?);
-                    let cl = circuit
-                        .small_signal_system(&context, &lo)?
-                        .e
-                        .mul_vector(&state[1])?;
-                    let ch = circuit
-                        .small_signal_system(&context, &hi)?
-                        .e
-                        .mul_vector(&state[1])?;
-                    for r in 0..n {
-                        close(
-                            point.conductance[0].get(r, col),
-                            (fh.get(r).unwrap() - fl.get(r).unwrap()) / (2. * h),
-                            3e-6,
-                            1e-10,
-                        );
-                        close(
-                            rate.state_jacobian[0].get(r, col),
-                            (ch.get(r).unwrap() - cl.get(r).unwrap()) / (2. * h * SCALE),
-                            3e-6,
-                            1e-15,
-                        );
-                    }
-                }
             }
         }
     }
@@ -185,31 +114,7 @@ fn expected_loop(family: &str, pol: f64) -> SpiceResult<([f64; 2], [f64; 2])> {
         let gd = -e.get(g, d);
         Ok([e.get(g, g) - gd, gd])
     };
-    let [a, b, c0, d0] = [0.4, 0.9, -0.5, -0.1];
-    let initial = caps(a, c0)?;
-    let mut increments = [0.; 2];
-    for (axis, start, end, held) in [(0, a, b, c0), (1, c0, d0, b), (0, b, a, d0), (1, d0, c0, a)] {
-        let h = (end - start) / f64::from(QUADRATURE_INTERVALS);
-        let mut sum = 0.;
-        for k in 0..=QUADRATURE_INTERVALS {
-            let v = h.mul_add(f64::from(k), start);
-            let cap = if axis == 0 {
-                caps(v, held)?[0]
-            } else {
-                caps(held, v)?[1]
-            };
-            sum += cap
-                * if k == 0 || k == QUADRATURE_INTERVALS {
-                    1.
-                } else if k % 2 == 0 {
-                    2.
-                } else {
-                    4.
-                };
-        }
-        increments[axis] += sum * h / 3.;
-    }
-    Ok(([initial[0] * a, initial[1] * c0], increments))
+    physical_rate::rectangle(caps, [0.4, 0.9, -0.5, -0.1])
 }
 
 #[test]
