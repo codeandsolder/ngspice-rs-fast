@@ -101,6 +101,30 @@ pub(super) fn evaluate(
     }
 }
 
+fn effective_overdrive<T: Value>(
+    u: &T,
+    width: Real,
+    guard: &mut impl FnMut(usize, &T, Real, Ordering) -> Result<bool, T::Error>,
+) -> Result<(T, T), T::Error> {
+    // DELTA=0 is a genuine piecewise max, not a removable sqrt(0).
+    // Record its branch only for the unsmoothed model; positive widths
+    // use an algebraically smooth cancellation-safe expression.
+    let result = if width == 0. {
+        let weight = if guard(2, u, 0., Greater)? {
+            1.
+        } else if guard(3, u, 0., Less)? {
+            0.
+        } else {
+            0.5
+        };
+        (u.scaled(weight), u.constant(weight))
+    } else {
+        let smoothed = jfet::smoothed_extrema_law(u, &u.constant(0.), width)?;
+        (smoothed.high, smoothed.high_weights[0].clone())
+    };
+    Ok(result)
+}
+
 /// Carrier population and its physical voltage slopes, shared by transport
 /// and capacitance. The latter requires the bias dependence of these slopes.
 struct Carrier<T> {
@@ -128,22 +152,7 @@ fn carrier<T: Value>(
     let sigma = rolloff.scaled(model.sigma0);
     let vgt = sigma.product_add(vds, &vgt0);
     let u = vgt.scaled(0.5).divided_by(vt).offset(-1.);
-    // DELTA=0 is a genuine piecewise max, not a removable sqrt(0).
-    // Record its branch only for the unsmoothed model; positive widths
-    // use an algebraically smooth cancellation-safe expression.
-    let (effective, delvgtevgt) = if derived.delta_sqr == 0. {
-        let weight = if guard(2, &u, 0., Greater)? {
-            1.
-        } else if guard(3, &u, 0., Less)? {
-            0.
-        } else {
-            0.5
-        };
-        (u.scaled(weight), u.constant(weight))
-    } else {
-        let smoothed = jfet::smoothed_extrema_law(&u, &vgs.constant(0.), derived.delta_sqr.sqrt())?;
-        (smoothed.high, smoothed.high_weights[0].clone())
-    };
+    let (effective, delvgtevgt) = effective_overdrive(&u, derived.delta_sqr.sqrt(), guard)?;
     let vgte = effective.offset(1.).scaled(2. * vt);
     let (nsn, slope) = super::soft_density_law(derived.n0, &vgt, etavth)?;
     let (nsm, delnsmvgt) = if derived.two_exponentials {
@@ -351,4 +360,26 @@ fn gate_capacitance<T: Value>(
         .scaled(CHARGE)
         .plus(&cg1)
         .scaled(instance.w * instance.l))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::maths::taylor::{Jet, differential::Differential};
+    use crate::primitives::SpiceResult;
+
+    #[test]
+    fn zero_smoothing_uses_the_one_sided_maximum_germ() -> SpiceResult<()> {
+        for direction in [-1., 1.] {
+            let u = Differential::<1>::variable(0, Jet::affine(12, 0., direction))?;
+            let (value, slope) = effective_overdrive(&u, 0., &mut |_, v, boundary, side| {
+                Ok(v.value.compare(boundary) == Some(side))
+            })?;
+            let expected = if direction > 0. { 1. } else { 0. };
+            assert_eq!(slope.point(), expected);
+            assert_eq!(value.value.coefficients()[1], expected * direction);
+            assert_eq!(value.gradient[0].as_ref().map_or(0., Jet::value), expected);
+        }
+        Ok(())
+    }
 }

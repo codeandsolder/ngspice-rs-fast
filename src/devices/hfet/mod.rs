@@ -787,6 +787,24 @@ mod tests {
     use crate::primitives::NodeTable;
 
     #[test]
+    fn soft_density_differential_retains_the_rounded_tail_curvature() -> SpiceResult<()> {
+        use crate::maths::taylor::{Jet, differential::Differential};
+        let x = Differential::<1>::variable(0, Jet::affine(8, 100., 0.5))?;
+        let (density, slope) = super::soft_density_law(2., &x, 1.)?;
+        let tail = 2. * (-100_f64).exp();
+        let curvature = 4. * tail / (1. + tail).powi(2);
+        let actual = slope.gradient[0].as_ref().unwrap().value();
+        assert!((actual / curvature - 1.).abs() < 1e-14);
+        assert!((density.value.coefficients()[2] / (0.125 * curvature) - 1.).abs() < 1e-14);
+        let weak = Differential::<1>::variable(0, Jet::affine(8, -750., 0.5))?;
+        let (density, slope) = super::soft_density_law(1e308, &weak, 1.)?;
+        let expected = (1e308 * (-375_f64).exp()) * (-375_f64).exp();
+        assert!((density.value.value() / expected - 1.).abs() < 1e-14);
+        assert!((slope.gradient[0].as_ref().unwrap().value() / expected - 1.).abs() < 1e-14);
+        Ok(())
+    }
+
+    #[test]
     fn soft_density_preserves_weak_inversion_and_avoids_exponential_overflow() {
         let (density, slope) = super::soft_density(2., -50., 1.);
         let asymptote = 2. * (-50_f64).exp();

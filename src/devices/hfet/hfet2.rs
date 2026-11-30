@@ -511,8 +511,8 @@ impl Hfet2 {
         let arg = v.scaled(-self.model.del).divided_by(vt);
         let exponential = arg.scaled_exponential(derived.ggrlw);
         let junction = v.divided_by(vtn);
-        let current = junction.exponential_minus_one(derived.jslw);
-        let conductance = junction.scaled_exponential(derived.jslw).point() / vtn;
+        let (current, slope) = junction.exponential_current(derived.jslw);
+        let conductance = slope / vtn;
         (
             v.product_add(&exponential, &current),
             exponential.point().mul_add(1. - arg.point(), conductance),

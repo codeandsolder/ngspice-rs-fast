@@ -141,7 +141,7 @@ fn hfet2_zero_drain_has_regular_integer_power_one_sided_germs() -> SpiceResult<(
         run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(SCALE, 5e-6)?)?;
     let row = |name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
     let [g, d] = ["g", "d"].map(row);
-    let mut state = vec![Vector::zeros(c.unknown_count()); 9];
+    let mut state = vec![Vector::zeros(c.unknown_count()); 65];
     state[0].set(g, 0.6)?;
     state[1].set(d, 0.07)?;
     let left = dae.evaluate_taylor(&state, 0., SCALE, Limit::Left)?;

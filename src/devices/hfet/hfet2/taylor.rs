@@ -12,23 +12,7 @@ impl Hfet2 {
         let n = self.nodes;
         let germ = GateGerm::new(context, [n.dp, n.g, n.sp], self.model.pol, self.instance.m)?;
         let [vgs, vgd] = &germ.voltage;
-        let mut gate = [(0., 0.); 2];
-        for (index, v) in germ.voltage.iter().enumerate() {
-            let (law, _) = self.gate_law(&derived, v);
-            gate[index] = (
-                law.point(),
-                law.gradient[index]
-                    .as_ref()
-                    .map_or(0., crate::maths::taylor::Jet::value),
-            );
-            context.local_law(
-                germ.controls[index].rows,
-                &law,
-                &germ.controls,
-                germ.scale,
-                None,
-            )?;
-        }
+        let gate = germ.junction_laws(context, |v, _, _| Ok(self.gate_law(&derived, v).0))?;
         let vds = vgs.minus(vgd);
         let inverse = context.guard_compare(0, &vds.value, 0., Less)?;
         // HFET2load first makes VDS nonnegative, then chooses VGS for

@@ -26,7 +26,7 @@ pub(in crate::devices) trait Value: Clone {
     fn power(&self, exponent: Real) -> Result<Self, Self::Error>;
     /// Exponential with a separate amplitude, avoiding intermediate overflow.
     fn scaled_exponential(&self, amplitude: Real) -> Self;
-    fn exponential_minus_one(&self, amplitude: Real) -> Self;
+    fn exponential_current(&self, amplitude: Real) -> (Self, Real);
     fn simple_root(seed: Real, coefficients: &[Self]) -> Result<Self, Self::Error>;
     fn midpoint(&self, rhs: &Self) -> Self;
     fn hypot(&self, rhs: &Self) -> Result<Self, Self::Error>;
@@ -107,12 +107,11 @@ impl Value for Real {
             }
         }
     }
-    fn exponential_minus_one(&self, amplitude: Real) -> Self {
-        if self.abs() < 0.5 {
-            amplitude * self.exp_m1()
-        } else {
-            self.scaled_exponential(amplitude) - amplitude
+    fn exponential_current(&self, amplitude: Real) -> (Self, Real) {
+        if amplitude == 0. {
+            return (0., 0.);
         }
+        crate::devices::nonlinear::exponential_junction_at_argument(*self, 1., amplitude)
     }
     fn midpoint(&self, rhs: &Self) -> Self {
         Self::midpoint(*self, *rhs)
@@ -212,18 +211,16 @@ impl<const N: usize> Value for Differential<N> {
             .exp_with_value(self.point().scaled_exponential(amplitude));
         self.clone().lift(value.clone(), &value)
     }
-    fn exponential_minus_one(&self, amplitude: Real) -> Self {
+    fn exponential_current(&self, amplitude: Real) -> (Self, Real) {
         if amplitude == 0. {
-            return self.constant(0.);
+            return (self.constant(0.), 0.);
         }
-        let slope = self
-            .value
-            .exp_with_value(self.point().scaled_exponential(amplitude));
-        self.clone().lift(
-            slope
-                .clone()
-                .with_value(self.point().exponential_minus_one(amplitude)),
-            &slope,
+        let (current, slope) = self.point().exponential_current(amplitude);
+        let slope_jet = self.value.exp_with_value(slope);
+        (
+            self.clone()
+                .lift(slope_jet.clone().with_value(current), &slope_jet),
+            slope,
         )
     }
     fn midpoint(&self, rhs: &Self) -> Self {
