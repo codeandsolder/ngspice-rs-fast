@@ -525,3 +525,89 @@ fn nqs_states_are_independent_and_not_electrical_shunt_targets() {
         assert!(plot.value(name, 0).unwrap().re.abs() < 1e-15);
     }
 }
+
+#[test]
+fn nqs_trial_history_isolated_across_rejected_steps_and_temperature_candidates() {
+    use ngspice_rs::devices::{AnalysisMode, LoadRequest, StateHistory};
+    use ngspice_rs::maths::{
+        SparseMatrix, Vector,
+        integrator::{IntegrationMethod, StepHistory},
+    };
+    for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+        let circuit = circuit(&format!(
+            "m1 d g s s nn l=1u w=10u m=2\n.model nn {family} level=8 nqsmod=1"
+        ));
+        let n = circuit.unknown_count();
+        let row = |name| {
+            circuit
+                .unknowns()
+                .node_row(circuit.nodes().get(name).unwrap())
+                .unwrap()
+        };
+        let mut solution = Vector::zeros(n);
+        solution.as_mut_slice()[row("d")] = 1.4 * polarity;
+        solution.as_mut_slice()[row("g")] = 2.9 * polarity;
+        solution.as_mut_slice()[row("s")] = 0.4 * polarity;
+        let deficit = row("m1#charge");
+        let a = ModelContext::default();
+        let b = ModelContext {
+            temperature: 85.,
+            ..a.clone()
+        };
+        let dt = 0.25e-12;
+        let coefficients = StepHistory::new()
+            .trial(IntegrationMethod::Trapezoidal, 1, dt, 0.5)
+            .unwrap();
+        let mut history = circuit.state_history().unwrap();
+        let load =
+            |history: &StateHistory, solution: &Vector, context: &ModelContext, transient: bool| {
+                let mut matrix = SparseMatrix::new(n, n);
+                let mut rhs = Vector::zeros(n);
+                let mut trial = history.trial();
+                circuit
+                    .load(
+                        &LoadRequest {
+                            mode: if transient {
+                                AnalysisMode::Transient { time: dt, dt }
+                            } else {
+                                AnalysisMode::OperatingPoint
+                            },
+                            solution,
+                            model_context: context,
+                            integration: transient.then_some(&coefficients),
+                            history,
+                            forcing: None,
+                        },
+                        &mut matrix,
+                        &mut rhs,
+                        &mut trial,
+                    )
+                    .unwrap();
+                (trial, matrix, rhs)
+            };
+        let (initial, _, _) = load(&history, &solution, &a, false);
+        history.commit(initial).unwrap();
+        let accepted = history.clone();
+        solution.as_mut_slice()[row("g")] += polarity * 0.1;
+        solution.as_mut_slice()[deficit] = -polarity * 1.8e-6;
+        let (first, matrix, rhs) = load(&history, &solution, &a, true);
+        assert_eq!(first.values()[28], solution.as_slice()[deficit]);
+        assert_ne!(first.values()[29], accepted.accepted(1).unwrap()[29]);
+        assert_ne!(first.values()[30], 0.);
+        let (other, _, _) = load(&history, &solution, &b, true);
+        assert_ne!(first.values()[29], other.values()[29]);
+        assert_eq!(history, accepted);
+        let (repeated, repeated_matrix, repeated_rhs) = load(&history, &solution, &a, true);
+        assert_eq!(first.values(), repeated.values());
+        assert_eq!(rhs.as_slice(), repeated_rhs.as_slice());
+        for i in 0..n {
+            for j in 0..n {
+                assert_eq!(matrix.get(i, j), repeated_matrix.get(i, j));
+            }
+        }
+        assert_eq!(history, accepted);
+        history.commit(repeated).unwrap();
+        assert_eq!(history.accepted(1).unwrap(), first.values());
+        assert_eq!(history.accepted(2), accepted.accepted(1));
+    }
+}
