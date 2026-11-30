@@ -143,7 +143,7 @@ fn fingerprint(deck: &HspiceBsim3Deck, scope: &ParamScope, context: &ModelContex
         hash_text(&mut hash, alias);
         match selection.kind {
             HspiceMosKind::Bsim3 { junction, release } => {
-                hash.update([0, junction as u8, release as u8])
+                hash.update([0, junction as u8, release as u8]);
             }
             HspiceMosKind::Bsim4 { release } => hash.update([1, release as u8, 0]),
         }
