@@ -124,6 +124,14 @@ impl InstanceTemperature {
     }
 }
 
+pub(super) fn hash_source_fields(hash: &mut sha2::Sha256, fields: &[(&str, f64)]) {
+    use sha2::Digest;
+    for &(name, value) in fields {
+        hash.update(sha2::Sha256::digest(name.to_ascii_lowercase().as_bytes()));
+        hash.update(value.to_bits().to_le_bytes());
+    }
+}
+
 /// Source-side scalar name and unit conversion for one prepared slot.
 #[derive(Debug)]
 pub(super) struct SourceParameter {

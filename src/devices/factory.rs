@@ -115,6 +115,9 @@ pub(super) fn instantiate_with_models(
         ModelBackend::Bjt => {
             crate::devices::bjt::Bjt::instantiate(instance, nodes, &model, context)
         }
+        ModelBackend::Mextram50412p1 => {
+            crate::devices::mextram::instantiate(instance, nodes, &model, context)
+        }
         ModelBackend::Mos1 => {
             crate::devices::mos1::Mos1::instantiate(instance, nodes, &model, context)
         }

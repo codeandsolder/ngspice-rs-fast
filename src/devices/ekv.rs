@@ -12,6 +12,7 @@ use super::{
     models::PreparationKey,
     prepared_model::{
         AmbientTemperature, InstanceTemperature, PreparedDevice, SourceBinding, SourceParameter,
+        hash_source_fields,
     },
     schema::finite_literal,
     sweep::GeometryScale,
@@ -61,13 +62,6 @@ struct Compiled {
     identity: [u8; 32],
 }
 
-fn hash_fields(hash: &mut Sha256, fields: &[(&str, f64)]) {
-    for &(name, value) in fields {
-        hash.update(Sha256::digest(name.to_ascii_lowercase().as_bytes()));
-        hash.update(value.to_bits().to_le_bytes());
-    }
-}
-
 fn compile(model: &ResolvedModel<'_>, context: &ModelContext) -> SpiceResult<Compiled> {
     let polarity = match model.family() {
         ModelFamily::EkvNmos => Polarity::N,
@@ -91,7 +85,7 @@ fn compile(model: &ResolvedModel<'_>, context: &ModelContext) -> SpiceResult<Com
     hash.update(b"ekv26/pspice/full-device/v1");
     hash.update(card.base.as_bytes());
     hash.update(nominal_temperature.to_bits().to_le_bytes());
-    hash_fields(&mut hash, &fields);
+    hash_source_fields(&mut hash, &fields);
     Ok(Compiled {
         model: compiled,
         identity: hash.finalize().into(),
@@ -132,7 +126,7 @@ pub(super) fn instantiate(
     // the hidden-node topology or the model name.
     let mut hash = Sha256::new();
     hash.update(compiled.identity);
-    hash_fields(&mut hash, &fields);
+    hash_source_fields(&mut hash, &fields);
     let digest = hash.finalize();
     let mut fingerprint = [0; 16];
     fingerprint.copy_from_slice(&digest[..16]);
