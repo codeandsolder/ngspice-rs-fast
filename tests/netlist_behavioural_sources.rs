@@ -713,3 +713,50 @@ fn symbolic_depth_boundary_and_nested_syntax_compile_on_bounded_stack() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn value_separator_is_optional_only_for_delimited_native_eg_forms() {
+    for designator in ['e', 'g'] {
+        for expr in ["{2*v(in)}", "'2*v(in)'", "{max(v(in), 1) +\n + 2}"] {
+            let bare = format!("{designator}1 o 0 VaLuE {expr} m=3");
+            let named = format!("{designator}1 o 0 value={expr} m=3");
+            let parsed = parse(&bare);
+            assert!(semantic_diff(&parsed, &parse(&named)).is_none());
+            let source = &parsed.devices[0];
+            assert_eq!(source.designator, designator);
+            assert_eq!(source.name, format!("{designator}1"));
+            assert_eq!(source.nodes, ["o", "0"]);
+            assert_eq!(names(source), ["value", "m"]);
+            assert_eq!(source.parameters[0].location.column, 8);
+            let written = round_trip(&bare);
+            assert!(written.contains("value="));
+        }
+    }
+    for line in [
+        "e1 o 0 VOL {v(in)}",
+        "g1 o 0 CUR {v(in)}",
+        "e1 o 0 VALUE v(in)",
+        "g1 o 0 VALUE",
+        "e1 o 0 VALUE {v(in)} junk",
+        "g1 o 0 VALUE {v(in)} m=2 junk",
+    ] {
+        assert!(try_parse(line).is_err(), "{line}");
+    }
+    for line in ["f1 o 0 value {2}", "h1 o 0 value {2}"] {
+        let source = device(line);
+        assert_eq!(names(&source), ["control", "gain"]);
+        assert_eq!(source.parameters[0].value, "value");
+        round_trip(line);
+    }
+    for (line, control) in [
+        ("e1 o 0 value in 2", "value"),
+        ("g1 o 0 vol in 2", "vol"),
+        ("e1 o 0 cur in 2", "cur"),
+        ("g1 o 0 value_node in 2", "value_node"),
+    ] {
+        let source = device(line);
+        assert_eq!(source.nodes, ["o", "0", control, "in"]);
+        assert_eq!(names(&source), ["gain"]);
+        round_trip(line);
+    }
+}
