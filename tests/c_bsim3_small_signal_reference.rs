@@ -460,7 +460,7 @@ fn nqs_derivative_array_feedback_matches_c() {
                 // circuit. Only the solver run adds an isolated differentiator,
                 // whose derived storage obligates the coupled array path.
                 let text = format!(
-                    "BSIM3 {tag}\nvdd rail 0 {}\nvs s 0 {}\nvb b 0 {}\nvg g 0 pwl(0 {} 0.1n {} 0.2n {} 0.3n {})\nrl rail d 2k\ncl d s 10f\ncfb d g 2f\nm1 d g s b nn l=1u w=10u m=2 nrd=2 nrs=3 ad=2p as=1p pd=4u ps=3u\n.model nn {family} level=8 capmod={capmod} xpart={xpart} nqsmod=1 acnqsmod={acnqs} rsh=10 cgdo=1e-10 cgso=2e-10 cj=1e-3 cjsw=1e-10\n.temp {temperature}\n.options method=gear reltol=1e-7 abstol=1e-13 vntol=1e-9 chgtol=1e-18\n.tran 0.5p 0.25n 0 0.5p",
+                    "BSIM3 {tag}\nvdd rail 0 {}\nvs s 0 {}\nvb b 0 {}\nvg g 0 pwl(0 {} 0.1n {} 0.2n {} 0.3n {})\nrl rail d 2k\ncl d s 10f\ncfb d g 2f\nm1 d g s b nn l=1u w=10u m=2 nrd=2 nrs=3 ad=2p as=1p pd=4u ps=3u\n.model nn {family} level=8 capmod={capmod} xpart={xpart} nqsmod=1 acnqsmod={acnqs} rsh=10 cgdo=1e-10 cgso=2e-10 cj=1e-3 cjsw=1e-10\n.temp {temperature}\n.options method=gear reltol=1e-7 abstol=1e-13 vntol=1e-9 chgtol=1e-18\n.tran 0.125p 0.25n 0 0.125p",
                     polarity * direction.mul_add(0.8, 0.4),
                     polarity * 0.4,
                     polarity * (-0.9),
@@ -471,8 +471,8 @@ fn nqs_derivative_array_feedback_matches_c() {
                 );
                 let reference = run_c_tran(&tag, &text);
                 let driven = text.replace(
-                    ".tran 0.5p",
-                    "b1 rate 0 v=1n*ddt(v(g))\nr1 rate 0 1k\n.tran 0.5p",
+                    ".tran 0.125p",
+                    "b1 rate 0 v=1n*ddt(v(g))\nr1 rate 0 1k\n.tran 0.125p",
                 );
                 let actual = run_rust(&driven);
                 for time in [
