@@ -97,7 +97,13 @@ impl IdealTransformer {
         }
         let reference_p = unknowns.checked_node_row(self.terminals[0])?;
         let reference_n = unknowns.checked_node_row(self.terminals[1])?;
-        for (index, (pair, &ratio)) in self.terminals.chunks_exact(2).zip(&self.ratios).enumerate()
+        for (index, (pair, &ratio)) in self
+            .terminals
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(&self.ratios)
+            .enumerate()
         {
             let branch = first + index;
             let p = unknowns.checked_node_row(pair[0])?;
@@ -175,6 +181,29 @@ impl Device for IdealTransformer {
 
     fn findable_branch(&self) -> Option<usize> {
         Some(0)
+    }
+
+    fn stamp_series_voltage_probe(
+        &self,
+        rows: std::ops::Range<usize>,
+        branch: usize,
+        rhs: &mut Vector,
+    ) -> SpiceResult<()> {
+        if rows.len() != self.ratios.len() || branch >= rows.len() {
+            return Err(SpiceError::circuit(
+                "invalid transformer voltage probe binding",
+            ));
+        }
+        if branch == 0 {
+            // v0_internal = v0_external - 1: the perturbation belongs
+            // to every ratio equation, not the ampere-turn balance row.
+            for (row, &ratio) in rows.skip(1).zip(self.ratios.iter().skip(1)) {
+                rhs.add_to(row, -ratio)?;
+            }
+            Ok(())
+        } else {
+            rhs.add_to(rows.start + branch, 1.)
+        }
     }
 
     fn setup_matrix(&self, setup: &mut MatrixSetup<'_>) -> SpiceResult<bool> {

@@ -1180,6 +1180,25 @@ pub trait Device: fmt::Debug + std::any::Any {
         None
     }
 
+    /// Excite the physical port of a reported current with a unit series
+    /// voltage for output-impedance analysis. Ordinary branch equations
+    /// are voltage constraints; multiport devices may distribute excitation.
+    ///
+    /// # Errors
+    /// Invalid branch binding or right-hand-side coordinate.
+    fn stamp_series_voltage_probe(
+        &self,
+        rows: Range<usize>,
+        branch: usize,
+        rhs: &mut Vector,
+    ) -> SpiceResult<()> {
+        let row = rows
+            .into_iter()
+            .nth(branch)
+            .ok_or_else(|| SpiceError::circuit("missing series-voltage probe branch"))?;
+        rhs.add_to(row, 1.)
+    }
+
     /// Physical branch for a resolved expression's current probe.
     /// Unlike voltage-source-only controls, this can read a storage current.
     fn expression_current_branch(&self) -> Option<usize> {

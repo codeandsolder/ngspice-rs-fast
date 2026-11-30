@@ -159,3 +159,60 @@ fn invalid_native_model_declarations() {
         assert!(result.is_err(), "{parameters}");
     }
 }
+
+#[test]
+fn isolated_secondary_preserves_common_mode_and_requires_a_reference() {
+    let body = "Vin p 0 3\nAtra %gd[(p 0) (s t)] tr\n.model tr ideal_transformer(turns=[1 -2])\nRload s t 1k";
+    let mut biased = circuit(&format!("{body}\nVbias t 0 7"));
+    let system = biased.linear_system().unwrap();
+    let solution = system.a.solve(&system.dc_rhs(None).unwrap()).unwrap();
+    let voltage = |name| {
+        solution.as_slice()[biased
+            .unknowns()
+            .node_row(biased.nodes().get(name).unwrap())
+            .unwrap()]
+    };
+    close(voltage("s"), 1.);
+    close(voltage("t"), 7.);
+    let index = biased
+        .devices()
+        .iter()
+        .position(|d| d.name() == "atra")
+        .unwrap();
+    let currents = &solution.as_slice()[biased.branch_rows(index).unwrap()];
+    close(currents[0], 0.012);
+    close(currents[1], 0.006);
+    let index = biased
+        .devices()
+        .iter()
+        .position(|d| d.name() == "vbias")
+        .unwrap();
+    close(
+        solution.as_slice()[biased.branch_rows(index).unwrap().start],
+        0.,
+    );
+    let mut floating = circuit(body);
+    let system = floating.linear_system().unwrap();
+    assert!(system.a.solve(&system.dc_rhs(None).unwrap()).is_err());
+}
+
+#[test]
+fn primary_current_transfer_uses_series_voltage_excitation() {
+    use ngspice_rs::analysis::RunConfig;
+    let deck = parse_deck_text(
+        Path::new("transformer-tf.cir"),
+        "transformer impedance\nVin p 0 3\nAtra %gd[(p 0) (s 0) (t 0)] tr\n.model tr ideal_transformer(turns=[2 4 -1])\nR1 s 0 1k\nR2 t 0 2k\n.tf i(atra) vin\n.end\n",
+    );
+    let netlist = Parser::new().parse_deck(&deck).unwrap();
+    let config = RunConfig::from_netlist(&netlist).unwrap();
+    let mut c = config.circuit(&netlist).unwrap();
+    let plot = config
+        .plan_for(&netlist.analyses[0])
+        .unwrap()
+        .run(&mut c, &config.context())
+        .unwrap();
+    let row = plot.row(0).unwrap();
+    close(row[0].re, 0.004_125);
+    close(row[1].re, 1. / 0.004_125);
+    close(row[2].re, 1. / 0.004_125);
+}
