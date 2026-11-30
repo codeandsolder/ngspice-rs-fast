@@ -13,6 +13,49 @@ use crate::primitives::{SourceLoc, SpiceError, SpiceResult};
 
 pub(in crate::devices) type BoundOccurrences = BTreeMap<String, BoundOccurrence>;
 
+/// Binds source occurrence identity before hierarchy qualification changes the name.
+pub(in crate::devices) struct OccurrenceIndex<'a> {
+    deck: Option<&'a HspiceBsim3Deck>,
+    names: BTreeMap<String, String>,
+}
+
+impl<'a> OccurrenceIndex<'a> {
+    pub(in crate::devices) const fn new(deck: Option<&'a HspiceBsim3Deck>) -> Self {
+        Self {
+            deck,
+            names: BTreeMap::new(),
+        }
+    }
+
+    pub(in crate::devices) fn bind(
+        &mut self,
+        original: &crate::netlist::ast::DeviceInstance,
+        expanded: &crate::netlist::ast::DeviceInstance,
+    ) -> SpiceResult<()> {
+        if let Some((anchor, recipe)) = expanded.model.as_ref().and_then(|anchor| {
+            self.deck?
+                .occurrences
+                .get(anchor)
+                .map(|recipe| (anchor, recipe))
+        }) && (!recipe.instance_name.eq_ignore_ascii_case(&original.name)
+            || self
+                .names
+                .insert(anchor.clone(), expanded.name.clone())
+                .is_some())
+        {
+            return Err(SpiceError::parse(
+                original.location.clone(),
+                "prepared BSIM3 source occurrence identity mismatch",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(in crate::devices) fn into_names(self) -> BTreeMap<String, String> {
+        self.names
+    }
+}
+
 fn validated_declarations<'a>(
     declarations: Option<&'a HspiceBsim3Deck>,
     expanded: &ExpandedNetlist,

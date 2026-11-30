@@ -270,8 +270,7 @@ fn expand_with_prepared_output(
         prepared_waveforms: Vec::new(),
         resistors,
         prepared_resistors: BTreeMap::new(),
-        bsim3: declarations.bsim3,
-        prepared_bsim3_instances: BTreeMap::new(),
+        bsim3: super::bsim3::binding::OccurrenceIndex::new(declarations.bsim3),
         models: Vec::new(),
         statistical_model_origins: BTreeSet::new(),
         frontend_cards: 0,
@@ -316,7 +315,7 @@ fn expand_with_prepared_output(
         devices: expander.devices,
         prepared_waveforms: expander.prepared_waveforms,
         prepared_resistors: expander.prepared_resistors,
-        prepared_bsim3_instances: expander.prepared_bsim3_instances,
+        prepared_bsim3_instances: expander.bsim3.into_names(),
         models: expander.models,
         statistical_model_origins: expander.statistical_model_origins,
         options: expander.frontend.options,
@@ -565,8 +564,7 @@ struct Expander<'a> {
     waveforms: PreparedIndex<'a>,
     resistors: super::pwl_resistor::Index,
     prepared_resistors: super::pwl_resistor::BoundResistors,
-    bsim3: Option<&'a model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3Deck>,
-    prepared_bsim3_instances: BTreeMap<String, String>,
+    bsim3: super::bsim3::binding::OccurrenceIndex<'a>,
     prepared_waveforms: Vec<(String, super::prepared_waveform::PreparedForcing)>,
     models: Vec<ModelCard>,
     statistical_model_origins: BTreeSet<String>,
@@ -995,24 +993,7 @@ impl<'a> Expander<'a> {
             )?;
             instance.name = device_name(&instance.name, instance.designator, path);
             self.bind_prepared_waveform(original, directives.definition, &instance, scope)?;
-            if let Some((anchor, recipe)) = instance.model.as_ref().and_then(|anchor| {
-                self.bsim3?
-                    .occurrences
-                    .get(anchor)
-                    .map(|recipe| (anchor, recipe))
-            }) {
-                if !recipe.instance_name.eq_ignore_ascii_case(&original.name)
-                    || self
-                        .prepared_bsim3_instances
-                        .insert(anchor.clone(), instance.name.clone())
-                        .is_some()
-                {
-                    return Err(SpiceError::parse(
-                        original.location.clone(),
-                        "prepared BSIM3 source occurrence identity mismatch",
-                    ));
-                }
-            }
+            self.bsim3.bind(original, &instance)?;
             if let Some(resistor) = self.resistors.get(original, directives.definition)
                 && self
                     .prepared_resistors
