@@ -343,7 +343,7 @@ fn dense_candidate_grouping_preserves_unchanged_lanes_and_rejects_duplicate_site
         .commit_candidate_overrides(&context, candidate(true))
         .unwrap();
     let metrics = preparation_metrics::take();
-    assert_eq!(metrics.setters, 129);
+    assert_eq!(metrics.setters, 1);
     assert_eq!(metrics.recipe_views, 1);
     assert_eq!(metrics.changed_lanes, 1);
     assert_eq!(metrics.rebound_groups, 1);
@@ -374,4 +374,54 @@ fn dense_candidate_grouping_preserves_unchanged_lanes_and_rejects_duplicate_site
     let point = run.point(&context).unwrap();
     assert!(std::ptr::eq(changed, point.device(&circuit, 3)));
     assert_eq!(count.load(Ordering::Relaxed), 130);
+}
+
+#[test]
+fn native_candidate_groups_retain_only_exactly_unchanged_recipes() {
+    use crate::devices::Resistor;
+    let mut circuit = Circuit::new();
+    let node = circuit.add_node("n").unwrap();
+    for index in 0..3 {
+        circuit
+            .add_device(Box::new(
+                Resistor::new(format!("r{index}"), [node, NodeId::GROUND], 1000.).unwrap(),
+            ))
+            .unwrap();
+    }
+    circuit.finalize().unwrap();
+    let context = ModelContext::default();
+    let targets: Vec<_> = (0..3)
+        .map(|index| circuit.bind_resistor_target(&format!("r{index}")).unwrap())
+        .collect();
+    let target = |index: usize, resistance: Real| {
+        CandidateNumericOverride::Resistor(targets[index].at_resistance(resistance).unwrap())
+    };
+    circuit
+        .commit_candidate_overrides(&context, vec![target(2, 200.), target(0, 100.)])
+        .unwrap();
+    let address = {
+        let run = circuit.prepare_run();
+        let point = run.point(&context).unwrap();
+        point.device(&circuit, 2) as *const dyn crate::devices::Device
+    };
+    let _ = preparation_metrics::take();
+    // Remove one site, add a different one, and keep the last group intact.
+    let warm = context.with_source_factor(0.5);
+    circuit
+        .commit_candidate_overrides(&warm, vec![target(1, 150.), target(2, 200.)])
+        .unwrap();
+    assert_eq!(preparation_metrics::take().setters, 1);
+    let run = circuit.prepare_run();
+    let point = run.point(&warm).unwrap();
+    assert!(std::ptr::eq(address, point.device(&circuit, 2)));
+    for (index, expected) in [(0, 1000.), (1, 150.), (2, 200.)] {
+        assert_eq!(
+            point
+                .device(&circuit, index)
+                .resistor_metadata()
+                .unwrap()
+                .supplied,
+            expected
+        );
+    }
 }

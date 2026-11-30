@@ -527,6 +527,13 @@ by their existing tiles, and changed lanes and thermal row offsets are staged
 before publication. Candidate setter groups retain the relative setter order
 within each device and produce the ordinal-sorted overlay directly; unrelated
 devices no longer require a tree node per setter to assemble that overlay.
+The prepared point retains the accepted ordered setter identities. A proposed
+candidate walks both ordinal streams and transfers unchanged native and
+prepared recipes only after validation and physical transactions succeed;
+removed sites revert to the original recipe. Equal baseline recipes reuse
+the original physical seed on first binding. An unchanged candidate does
+not execute its setters again, and a single changed setter group stages
+only that group even when all other sites are present in the candidate.
 
 The matched release whole-load experiment compared `744975f` with the
 implementation through `b3ff262` (129 identical two-terminal prepared

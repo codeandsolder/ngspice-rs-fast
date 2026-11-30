@@ -385,6 +385,23 @@ impl CandidateNumericOverride {
             Self::Instance(target) => target.device(),
         }
     }
+
+    fn same_recipe(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Resistor(a), Self::Resistor(b)) => {
+                a.topology() == b.topology()
+                    && a.device() == b.device()
+                    && a.supplied().to_bits() == b.supplied().to_bits()
+            }
+            (Self::Instance(a), Self::Instance(b)) => {
+                a.topology() == b.topology()
+                    && a.device() == b.device()
+                    && a.parameter() == b.parameter()
+                    && a.value().to_bits() == b.value().to_bits()
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Analysis state and caches, never a source of topology truth.
@@ -520,9 +537,11 @@ pub struct PreparedRun<'a> {
 
 impl Drop for PreparedRun<'_> {
     fn drop(&mut self) {
-        if (!self.circuit.bindings.prepared_devices.is_empty()
-            || !self.circuit.bindings.context_devices.is_empty())
-            && let Some(point) = self.point.get_mut().take()
+        if let Some(point) = self.point.get_mut().take()
+            && (!self.circuit.bindings.prepared_devices.is_empty()
+                || !self.circuit.bindings.context_devices.is_empty()
+                || !point.targets.is_empty()
+                || !self.circuit.bindings.derived_storage_shunts.is_empty())
         {
             self.circuit.runtime.prepared_idle.replace(Some(point));
         }
@@ -612,11 +631,38 @@ pub(super) struct PreparedPoint {
     context: ModelContext,
     context_valid: bool,
     dependencies: PreparationDependencies,
+    targets: Vec<CandidateNumericOverride>,
     replacements: Vec<(usize, Box<dyn Device>)>,
     overlay: Vec<Option<std::num::NonZeroUsize>>,
     convergence: Option<Vec<usize>>,
     mutual: std::cell::OnceCell<PreparedMutualTerms>,
     prepared_batches: std::cell::RefCell<crate::devices::prepared_model::batch::Plan>,
+}
+
+/// Staged replacements own only changed recipes. Retained ordinals borrow the
+/// previous point until the physical transaction commits, then move ownership.
+#[derive(Default)]
+struct StagedOverlay {
+    targets: Vec<CandidateNumericOverride>,
+    devices: Vec<(usize, Box<dyn Device>)>,
+    retained: Vec<usize>,
+}
+
+impl StagedOverlay {
+    fn device<'a>(
+        &'a self,
+        circuit: &'a Circuit,
+        previous: Option<&'a PreparedPoint>,
+        ordinal: usize,
+    ) -> &'a dyn Device {
+        if let Some(previous) = previous
+            && self.retained.binary_search(&ordinal).is_ok()
+        {
+            previous.device(circuit, ordinal)
+        } else {
+            effective_device(circuit, &self.devices, ordinal)
+        }
+    }
 }
 
 fn effective_device<'a>(
@@ -757,8 +803,10 @@ impl<'a> PreparedRun<'a> {
         if !self.reuse_preparation(context)? {
             #[cfg(test)]
             preparation_metrics::record(|counts| counts.contexts += 1);
-            let replacements = self.circuit.replacements(context)?;
-            self.install_point(context, replacements, std::cell::OnceCell::new())?;
+            let staged = self
+                .circuit
+                .replacements(context, self.point.borrow().as_ref())?;
+            self.install_point(context, staged, std::cell::OnceCell::new())?;
         }
         std::cell::Ref::filter_map(self.point.borrow(), Option::as_ref)
             .map_err(|_| SpiceError::circuit("missing prepared model context"))
@@ -814,14 +862,24 @@ impl<'a> PreparedRun<'a> {
     fn install_point(
         &self,
         context: &ModelContext,
-        mut replacements: Vec<(usize, Box<dyn Device>)>,
+        staged: StagedOverlay,
         mutual: std::cell::OnceCell<PreparedMutualTerms>,
     ) -> SpiceResult<()> {
+        let StagedOverlay {
+            targets,
+            devices: mut replacements,
+            retained: staged_retained,
+        } = staged;
         let mut current = self
             .point
             .try_borrow_mut()
             .map_err(|_| SpiceError::circuit("prepared candidate is borrowed"))?;
-        let retained = self.prepare_instances(context, &mut replacements, current.as_ref())?;
+        let retained = self.prepare_instances(
+            context,
+            &mut replacements,
+            current.as_ref(),
+            &staged_retained,
+        )?;
         reserve(&mut replacements, retained.len(), None)?;
         // Reserve before rebinding prepared tiles: a failed allocation
         // must not discard the previously valid point. Retain the storage
@@ -910,6 +968,7 @@ impl<'a> PreparedRun<'a> {
             context: *context,
             context_valid: true,
             dependencies,
+            targets,
             replacements,
             overlay,
             convergence,
@@ -924,12 +983,16 @@ impl<'a> PreparedRun<'a> {
         context: &ModelContext,
         replacements: &mut Vec<(usize, Box<dyn Device>)>,
         previous: Option<&PreparedPoint>,
+        staged_retained: &[usize],
     ) -> SpiceResult<Vec<usize>> {
         // Context-only native storage models are independent of the
         // physical tile ownership contract. Append new entries instead of
         // shifting a sorted vector for every device.
         let original = replacements.len();
         for &index in &self.circuit.bindings.context_devices {
+            if staged_retained.binary_search(&index).is_ok() {
+                continue;
+            }
             match replacements[..original].binary_search_by_key(&index, |(ordinal, _)| *ordinal) {
                 Ok(slot) => {
                     if let Some(device) = replacements[slot].1.reprepare_context(context)? {
@@ -948,6 +1011,10 @@ impl<'a> PreparedRun<'a> {
         let mut retained = Vec::new();
         let mut regroup = false;
         for &index in &self.circuit.bindings.prepared_devices {
+            if staged_retained.binary_search(&index).is_ok() {
+                retained.push(index);
+                continue;
+            }
             let prior = previous.map(|point| point.device(self.circuit, index));
             let slot =
                 replacements[..original].binary_search_by_key(&index, |(ordinal, _)| *ordinal);
@@ -965,6 +1032,17 @@ impl<'a> PreparedRun<'a> {
             }
             #[cfg(test)]
             preparation_metrics::record(|counts| counts.recipe_views += 1);
+            // An initial baseline-equivalent setter must not discard the
+            // already validated seed stored by the original recipe.
+            let original_device = self.circuit.devices[index].as_ref();
+            let recipe = if prior.is_none()
+                && slot.is_ok()
+                && recipe.matches_prepared_run_instance(context, original_device)
+            {
+                original_device
+            } else {
+                recipe
+            };
             let instance = recipe.prepared_run_instance(context, prior)?;
             regroup |=
                 prior.is_some_and(|old| old.prepared_batch_key() != instance.prepared_batch_key());
@@ -989,8 +1067,12 @@ impl<'a> PreparedRun<'a> {
                     replacements[slot].1 =
                         replacements[slot].1.prepared_run_instance(context, prior)?;
                 } else {
-                    let instance =
-                        self.circuit.devices[index].prepared_run_instance(context, prior)?;
+                    let recipe = if staged_retained.binary_search(&index).is_ok() {
+                        prior.ok_or_else(|| SpiceError::circuit("missing retained recipe"))?
+                    } else {
+                        self.circuit.devices[index].as_ref()
+                    };
+                    let instance = recipe.prepared_run_instance(context, prior)?;
                     replacements.push((index, instance));
                 }
             }
@@ -1000,6 +1082,15 @@ impl<'a> PreparedRun<'a> {
             // Discard the temporary recipe, retaining the already bound view.
             replacements.retain(|(index, _)| retained.binary_search(index).is_err());
         }
+        // Native setter groups do not belong to physical tiles and survive
+        // even when a prepared artifact changes membership.
+        retained.extend(
+            staged_retained
+                .iter()
+                .copied()
+                .filter(|&index| self.circuit.devices[index].prepared_batch_key().is_none()),
+        );
+        retained.sort_unstable();
         Ok(retained)
     }
 
@@ -2674,7 +2765,7 @@ impl Circuit {
         let replacements = if self.bindings.mutual.pairs.is_empty() {
             Vec::new()
         } else {
-            self.replacements(context)?
+            self.replacements(context, None)?.devices
         };
         self.mutual_terms_with_replacements(context, &replacements)
     }
@@ -2686,11 +2777,17 @@ impl Circuit {
         context: &ModelContext,
         replacements: &[(usize, Box<dyn Device>)],
     ) -> SpiceResult<PreparedMutualTerms> {
+        self.mutual_terms_with_devices(context, |index| effective_device(self, replacements, index))
+    }
+
+    fn mutual_terms_with_devices<'a>(
+        &self,
+        context: &ModelContext,
+        device_at: impl Fn(usize) -> &'a dyn Device,
+    ) -> SpiceResult<PreparedMutualTerms> {
         if self.bindings.mutual.pairs.is_empty() {
             return Ok(PreparedMutualTerms::default());
         }
-        let device_at =
-            |index: usize| -> &dyn Device { effective_device(self, replacements, index) };
         let mut values = BTreeMap::new();
         for &index in self.bindings.mutual.degrees.keys() {
             let device = device_at(index);
@@ -4392,22 +4489,28 @@ impl Circuit {
         #[cfg(test)]
         preparation_metrics::record(|counts| counts.replacement_validations += 1);
         context.validate(&MODEL_CONTEXT_LOCATION)?;
-        let replacements = self.replacements_with_overrides(context, overrides)?;
-        let mutual = self.mutual_terms_with_replacements(context, &replacements)?;
-        let inputs = PreparedRun::dc_device_context(context);
-        for (_, device) in &replacements {
-            if device.prepared_batch_key().is_none() {
-                device.validate_dc_inputs(&inputs)?;
+        let run = self.prepare_run();
+        let (staged, mutual) = {
+            let previous = run.point.borrow();
+            let previous = previous.as_ref();
+            let staged = self.replacements_with_overrides(context, overrides, previous)?;
+            let mutual = self
+                .mutual_terms_with_devices(context, |index| staged.device(self, previous, index))?;
+            let inputs = PreparedRun::dc_device_context(context);
+            for index in staged
+                .devices
+                .iter()
+                .map(|(index, _)| *index)
+                .chain(staged.retained.iter().copied())
+            {
+                let device = staged.device(self, previous, index);
+                if device.prepared_batch_key().is_none() {
+                    device.validate_dc_inputs(&inputs)?;
+                }
             }
-        }
-        if !self.bindings.prepared_devices.is_empty()
-            || !self.bindings.context_devices.is_empty()
-            || !self.bindings.derived_storage_shunts.is_empty()
-        {
-            let run = self.prepare_run();
-            run.install_point(context, replacements, std::cell::OnceCell::from(mutual))?;
-        }
-        Ok(())
+            (staged, mutual)
+        };
+        run.install_point(context, staged, std::cell::OnceCell::from(mutual))
     }
 
     /// Validate and publish an optimizer candidate in one transaction.
@@ -4471,14 +4574,26 @@ impl Circuit {
         Ok(())
     }
 
-    fn replacements(&self, context: &ModelContext) -> SpiceResult<Vec<(usize, Box<dyn Device>)>> {
+    fn replacements(
+        &self,
+        context: &ModelContext,
+        previous: Option<&PreparedPoint>,
+    ) -> SpiceResult<StagedOverlay> {
         if self.runtime.control_overrides.is_empty() {
-            return self.replacements_with_overrides(context, &self.runtime.candidate_overrides);
+            return self.replacements_with_overrides(
+                context,
+                &self.runtime.candidate_overrides,
+                previous,
+            );
         }
         if context.resistor_overrides.iter().all(Option::is_none)
             && context.instance_overrides.iter().all(Option::is_none)
         {
-            return self.replacements_with_overrides(context, &self.runtime.control_overrides);
+            return self.replacements_with_overrides(
+                context,
+                &self.runtime.control_overrides,
+                previous,
+            );
         }
         // The control list already contains the underlying candidate's
         // sites. Context slots now belong only to the particular analysis
@@ -4493,85 +4608,30 @@ impl Circuit {
         let mut context = *context;
         context.resistor_overrides.fill(None);
         context.instance_overrides.fill(None);
-        self.replacements_with_overrides(&context, &combined)
-    }
-
-    fn single_candidate_replacement(
-        &self,
-        context: &ModelContext,
-        overrides: &[CandidateNumericOverride],
-    ) -> SpiceResult<Vec<(usize, Box<dyn Device>)>> {
-        // A single setter is the common DC/optimizer case: construct its
-        // validated device directly, without maps or staging allocations.
-        let target = context
-            .resistor_overrides
-            .iter()
-            .flatten()
-            .copied()
-            .map(CandidateNumericOverride::Resistor)
-            .chain(
-                context
-                    .instance_overrides
-                    .iter()
-                    .flatten()
-                    .copied()
-                    .map(CandidateNumericOverride::Instance),
-            )
-            .chain(overrides.iter().copied())
-            .next()
-            .ok_or_else(|| SpiceError::circuit("missing candidate override"))?;
-        let topology = self.topology_id()?;
-        let ordinal = target.device();
-        let original = self
-            .devices
-            .get(ordinal)
-            .ok_or_else(|| SpiceError::circuit("stale candidate device override"))?;
-        let device = match target {
-            CandidateNumericOverride::Resistor(value) => {
-                if value.topology() != topology {
-                    return Err(SpiceError::circuit("foreign or stale resistor override"));
-                }
-                if original.terminals().len() != 2 || original.resistor_metadata().is_none() {
-                    return Err(SpiceError::circuit(format!(
-                        "resistor override targets {}, which is not a two-terminal resistor",
-                        original.name()
-                    )));
-                }
-                original.with_instance_parameter("resistance", value.supplied(), context)?
-            }
-            CandidateNumericOverride::Instance(value) => {
-                if value.topology() != topology {
-                    return Err(SpiceError::circuit("foreign or stale instance override"));
-                }
-                original.stage_bound_parameter(value.parameter(), value.value(), context)?
-            }
-        };
-        #[cfg(test)]
-        preparation_metrics::record(|counts| counts.setters += 1);
-        let replacements = vec![(ordinal, device)];
-        self.validate_replacements(&replacements)?;
-        Ok(replacements)
+        self.replacements_with_overrides(&context, &combined, previous)
     }
 
     fn replacements_with_overrides(
         &self,
         context: &ModelContext,
         overrides: &[CandidateNumericOverride],
-    ) -> SpiceResult<Vec<(usize, Box<dyn Device>)>> {
-        let mut replacements = self.ordinary_replacements(context, overrides)?;
+        previous: Option<&PreparedPoint>,
+    ) -> SpiceResult<StagedOverlay> {
+        let mut staged = self.ordinary_replacements(context, overrides, previous)?;
         if self.bindings.derived_storage_shunts.is_empty() {
-            return Ok(replacements);
+            return Ok(staged);
         }
         let mut dependent = Vec::with_capacity(self.bindings.derived_storage_shunts.len());
         for &(index, primary) in &self.bindings.derived_storage_shunts {
             let shunt = (self.devices[index].as_ref() as &dyn std::any::Any)
                 .downcast_ref::<super::passive_network::DampingShunt>()
                 .ok_or_else(|| SpiceError::circuit("stale derived conductance binding"))?;
-            let device =
-                shunt.bind_storage(effective_device(self, &replacements, primary), context)?;
-            if replacements
+            let device = shunt.bind_storage(staged.device(self, previous, primary), context)?;
+            if staged
+                .devices
                 .binary_search_by_key(&index, |(ordinal, _)| *ordinal)
                 .is_ok()
+                || staged.retained.binary_search(&index).is_ok()
             {
                 return Err(SpiceError::circuit(
                     "derived shunt cannot be overridden independently",
@@ -4579,24 +4639,22 @@ impl Circuit {
             }
             dependent.push((index, device));
         }
-        replacements.extend(dependent);
-        replacements.sort_unstable_by_key(|(ordinal, _)| *ordinal);
-        Ok(replacements)
+        staged.devices.extend(dependent);
+        staged.devices.sort_unstable_by_key(|(ordinal, _)| *ordinal);
+        Ok(staged)
     }
 
     fn ordinary_replacements(
         &self,
         context: &ModelContext,
         overrides: &[CandidateNumericOverride],
-    ) -> SpiceResult<Vec<(usize, Box<dyn Device>)>> {
+        previous: Option<&PreparedPoint>,
+    ) -> SpiceResult<StagedOverlay> {
         let count = context.resistor_overrides.iter().flatten().count()
             + context.instance_overrides.iter().flatten().count()
             + overrides.len();
         if count == 0 {
-            return Ok(Vec::new());
-        }
-        if count == 1 {
-            return self.single_candidate_replacement(context, overrides);
+            return Ok(StagedOverlay::default());
         }
 
         let mut targets = assemble_numeric_targets(context, overrides, count)?;
@@ -4609,7 +4667,19 @@ impl Circuit {
         }
         let groups = targets.chunk_by(|a, b| a.device() == b.device());
         let mut replacements = Vec::new();
-        reserve(&mut replacements, groups.clone().count(), None)?;
+        let mut retained = Vec::new();
+        let previous = previous.filter(|point| point.context_valid);
+        let same_context = previous.is_some_and(|point| {
+            point
+                .context
+                .same_preparation(context, PreparationDependencies::ALL)
+        });
+        let mut old_targets = previous.map_or(&[][..], |point| point.targets.as_slice());
+        let group_count = groups.clone().count();
+        reserve(&mut replacements, group_count, None)?;
+        if previous.is_some() {
+            reserve(&mut retained, group_count, None)?;
+        }
         let mut sites = Vec::new();
         for group in groups {
             let ordinal = group[0].device();
@@ -4617,6 +4687,39 @@ impl Circuit {
                 .devices
                 .get(ordinal)
                 .ok_or_else(|| SpiceError::circuit("stale candidate device override"))?;
+            // Merge the ordered site streams. Exact identity includes the
+            // topology and every setter bit; context checks use the union of
+            // original and effective dependencies, including all override slots.
+            while let Some((head, tail)) = old_targets.split_first() {
+                if head.device() >= ordinal {
+                    break;
+                }
+                old_targets = tail;
+            }
+            let old_count = old_targets
+                .iter()
+                .take_while(|target| target.device() == ordinal)
+                .count();
+            let (old_group, remainder) = old_targets.split_at(old_count);
+            old_targets = remainder;
+            if let Some(previous) = previous
+                && old_group.len() == group.len()
+                && old_group
+                    .iter()
+                    .zip(group)
+                    .all(|(&old, &new)| old.same_recipe(new))
+                && previous.overlay.get(ordinal).is_some_and(Option::is_some)
+                && (same_context
+                    || previous.context.same_preparation(
+                        context,
+                        original
+                            .preparation_dependencies()
+                            .union(previous.device(self, ordinal).preparation_dependencies()),
+                    ))
+            {
+                retained.push(ordinal);
+                continue;
+            }
             let device = match group[0] {
                 CandidateNumericOverride::Resistor(value) => {
                     if value.topology() != topology {
@@ -4690,7 +4793,11 @@ impl Circuit {
             replacements.push((ordinal, device));
         }
         self.validate_replacements(&replacements)?;
-        Ok(replacements)
+        Ok(StagedOverlay {
+            targets,
+            devices: replacements,
+            retained,
+        })
     }
 
     fn validate_replacements(&self, replacements: &[(usize, Box<dyn Device>)]) -> SpiceResult<()> {
