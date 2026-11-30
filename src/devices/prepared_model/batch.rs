@@ -260,7 +260,13 @@ impl<K: Kernel> Tile for BoundTile<K> {
         }
         for (ordinal, instance) in instances.iter().enumerate() {
             let device = Self::typed(&tile.artifact, *instance)?;
-            *device.physical.borrow_mut() = Physical::Lane(PreparedLane {
+            let mut physical = device.physical.borrow_mut();
+            if matches!(&*physical, Physical::Lane(lane)
+                if Rc::ptr_eq(&lane.tile, &self.physical) && lane.ordinal == ordinal)
+            {
+                continue;
+            }
+            *physical = Physical::Lane(PreparedLane {
                 tile: Rc::clone(&self.physical),
                 ordinal,
             });
@@ -360,7 +366,7 @@ struct Group {
 }
 
 struct GroupUpdate<'a> {
-    lanes: Vec<Lane>,
+    lanes: Vec<(usize, Lane)>,
     rows: BoundRows,
     changed: Vec<LaneUpdate<'a>>,
 }
@@ -369,13 +375,17 @@ impl<'a> GroupUpdate<'a> {
     fn new(
         group: &Group,
         device: &impl Fn(usize) -> &'a dyn Device,
+        retained: &impl Fn(usize) -> bool,
         unknowns: &MnaUnknowns,
     ) -> SpiceResult<Self> {
         let instances: Vec<_> = group.lanes.iter().map(|lane| device(lane.index)).collect();
         let rows = group.tile.rows_for(&instances, unknowns)?;
-        let mut lanes = Vec::with_capacity(instances.len());
+        let mut lanes = Vec::new();
         let mut changed = Vec::new();
         for (ordinal, (old, instance)) in group.lanes.iter().zip(&instances).enumerate() {
+            if retained(old.index) {
+                continue;
+            }
             let recipe = instance
                 .prepared_recipe()
                 .ok_or_else(|| SpiceError::circuit("missing prepared lane recipe"))?;
@@ -386,9 +396,14 @@ impl<'a> GroupUpdate<'a> {
                     ambient_kelvin: recipe.ambient,
                 });
             }
-            lanes.push(Lane::new(old.index, *instance)?);
+            lanes.push((ordinal, Lane::new(old.index, *instance)?));
         }
         group.tile.bind(&instances)?;
+        #[cfg(test)]
+        crate::devices::circuit::preparation_metrics::record(|counts| {
+            counts.rebound_groups += 1;
+            counts.changed_lanes += changed.len();
+        });
         Ok(Self {
             lanes,
             rows,
@@ -464,6 +479,7 @@ impl Plan {
     pub(crate) fn rebind<'a>(
         &mut self,
         device: impl Fn(usize) -> &'a dyn Device,
+        retained: impl Fn(usize) -> bool,
         unknowns: &MnaUnknowns,
     ) -> SpiceResult<()> {
         let members = self
@@ -471,6 +487,10 @@ impl Plan {
             .iter()
             .flat_map(|group| group.lanes.iter().map(|lane| (lane.index, lane.key)))
             .chain(self.singletons.iter().copied());
+        if members.clone().all(|(index, _)| retained(index)) {
+            self.begin();
+            return Ok(());
+        }
         if members
             .clone()
             .any(|(index, key)| device(index).prepared_batch_key() != Some(key))
@@ -484,29 +504,40 @@ impl Plan {
             return Ok(());
         }
         for &(index, _) in &self.singletons {
-            device(index).activate_prepared_scalar()?;
+            if !retained(index) {
+                device(index).activate_prepared_scalar()?;
+            }
         }
         let updates = self
             .groups
             .iter()
-            .map(|group| GroupUpdate::new(group, &device, unknowns))
+            .map(|group| {
+                if group.lanes.iter().all(|lane| retained(lane.index)) {
+                    Ok(None)
+                } else {
+                    GroupUpdate::new(group, &device, &retained, unknowns).map(Some)
+                }
+            })
             .collect::<SpiceResult<Vec<_>>>()?;
         // Each borrow is exclusive to a disjoint typed tile. The entire
         // collection of transactions must stage successfully before commit.
         let mut physical = self
             .groups
             .iter()
-            .map(|group| group.tile.physical())
+            .zip(&updates)
+            .map(|(group, update)| {
+                update
+                    .as_ref()
+                    .filter(|update| !update.changed.is_empty())
+                    .map(|_| group.tile.physical())
+            })
             .collect::<Vec<_>>();
         let staged = physical
             .iter_mut()
             .zip(&updates)
-            .map(|(tile, update)| {
-                if update.changed.is_empty() {
-                    Ok(None)
-                } else {
-                    tile.stage(&update.changed).map(Some)
-                }
+            .map(|(tile, update)| match (tile, update) {
+                (Some(tile), Some(update)) => tile.stage(&update.changed).map(Some),
+                _ => Ok(None),
             })
             .collect::<SpiceResult<Vec<_>>>()?;
         for transaction in staged.into_iter().flatten() {
@@ -514,8 +545,12 @@ impl Plan {
         }
         drop(physical);
         for (group, update) in self.groups.iter_mut().zip(updates) {
-            group.lanes = update.lanes;
-            group.tile.replace_rows(update.rows);
+            if let Some(update) = update {
+                for (ordinal, lane) in update.lanes {
+                    group.lanes[ordinal] = lane;
+                }
+                group.tile.replace_rows(update.rows);
+            }
         }
         self.begin();
         Ok(())

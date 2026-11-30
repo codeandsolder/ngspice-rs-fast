@@ -1123,6 +1123,11 @@ impl Mesa {
 }
 
 impl Device for Mesa {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        use crate::devices::models::PreparationDependencies;
+        PreparationDependencies::NONE
+    }
+
     fn validate_dc_inputs(&self, context: &crate::devices::ModelContext) -> SpiceResult<()> {
         self.derived(context.temperature, context.nominal_temperature)
             .map(|_| ())
