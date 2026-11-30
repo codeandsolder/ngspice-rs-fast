@@ -4,7 +4,7 @@ mod residual;
 use ngspice_rs::devices::{Circuit, Limit, ModelContext, TransientTiming};
 use ngspice_rs::maths::Vector;
 use ngspice_rs::primitives::SpiceResult;
-use residual::static_residual;
+pub(super) use residual::static_residual;
 
 #[track_caller]
 pub(super) fn close(actual: f64, expected: f64, rel: f64, abs: f64) {

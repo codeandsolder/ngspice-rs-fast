@@ -162,6 +162,7 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         circuit.stamp_nodal_regularization(&mut linear.a, regularization)?;
         let bindings = run.physical_taylor_storage_bindings(&model)?;
         let mut auxiliary_slots = Vec::new();
+        let mut occupied = std::collections::BTreeSet::new();
         let mut auxiliary_rows = Vec::new();
         let mut width = n;
         for slots in run.physical_auxiliary_bindings(&model)? {
@@ -171,8 +172,11 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             auxiliary_rows.push(width..end);
             width = end;
             for slot in slots {
-                if !bindings.exact.iter().any(|binding| binding.0 == slot)
-                    || auxiliary_slots.contains(&slot)
+                if bindings
+                    .exact
+                    .binary_search_by_key(&slot, |binding| binding.0)
+                    .is_err()
+                    || !occupied.insert(slot)
                 {
                     return Err(SpiceError::circuit(
                         "invalid physical auxiliary storage binding",
@@ -718,6 +722,18 @@ impl TaylorContext<'_> {
         Ok(())
     }
 
+    /// Publish a local value and its signed physical rate together.
+    pub(crate) fn candidate_pair(
+        &mut self,
+        slot: usize,
+        value: &crate::maths::taylor::Jet,
+    ) -> SpiceResult<()> {
+        self.candidate_state(slot, value.value())?;
+        let rate = value.coefficients().get(1).copied().unwrap_or(0.)
+            / self.time.coefficients().get(1).copied().unwrap_or(1.);
+        self.candidate_state(slot + 1, rate)
+    }
+
     pub(crate) fn variable(&self, column: Option<usize>) -> SpiceResult<crate::maths::taylor::Jet> {
         use crate::maths::taylor::Jet;
         column.map_or_else(
@@ -1008,6 +1024,22 @@ impl TaylorContext<'_> {
             self.output.conductance[0].add(row, column, coefficient)?;
             for (vector, x) in self.output.residual.iter_mut().zip(self.state) {
                 vector.add_to(row, coefficient * x.as_slice()[column])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Stamp a constant two-terminal conductance, including aliased or
+    /// grounded ends, in physical electrical coordinates.
+    pub(crate) fn linear_resistor(
+        &mut self,
+        rows: [Option<usize>; 2],
+        conductance: Real,
+    ) -> SpiceResult<()> {
+        if rows[0] != rows[1] && conductance != 0. {
+            for (row, sign) in rows.into_iter().zip([1., -1.]) {
+                self.linear_static(row, rows[0], sign * conductance)?;
+                self.linear_static(row, rows[1], -sign * conductance)?;
             }
         }
         Ok(())

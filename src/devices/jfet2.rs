@@ -947,6 +947,10 @@ impl Device for Jfet2 {
         device.operating(context)?;
         Ok(Box::new(device))
     }
+    fn supports_physical_time_law(&self) -> bool {
+        true
+    }
+
     fn physical_auxiliary_states(&self) -> Vec<usize> {
         let mut slots = Vec::new();
         if self.model.taug > 0. {

@@ -34,13 +34,6 @@ fn junction(
         .offset(-saturation))
 }
 
-fn candidate_pair(context: &mut TaylorContext<'_>, slot: usize, value: &Law) -> SpiceResult<()> {
-    context.candidate_state(slot, value.point())?;
-    let rate = value.value.coefficients().get(1).copied().unwrap_or(0.)
-        / context.time.coefficients().get(1).copied().unwrap_or(1.);
-    context.candidate_state(slot + 1, rate)
-}
-
 impl Jfet2 {
     fn gate_current(
         &self,
@@ -192,14 +185,14 @@ impl Jfet2 {
             }
         } else {
             for (slot, voltage) in slot::DRIVE.into_iter().zip([&gs, &gd]) {
-                candidate_pair(context, slot, voltage)?;
+                context.candidate_pair(slot, &voltage.value)?;
             }
             for slot in [slot::QGS, slot::QGD] {
-                candidate_pair(context, slot, &gs.constant(0.))?;
+                context.candidate_pair(slot, &gs.constant(0.).value)?;
             }
         }
         let drain_charge = signed_drain.scaled(op.capds);
-        candidate_pair(context, slot::QDS, &drain_charge)?;
+        context.candidate_pair(slot::QDS, &drain_charge.value)?;
         if model.cds != 0. {
             context.local_law(
                 [drain, source],
@@ -209,14 +202,14 @@ impl Jfet2 {
                 Some(slot::PHYSICAL_QDS),
             )?;
         } else {
-            candidate_pair(context, slot::PHYSICAL_QDS, &drain_charge)?;
+            context.candidate_pair(slot::PHYSICAL_QDS, &drain_charge.value)?;
         }
         if model.taug == 0. {
-            candidate_pair(context, slot::TRAP_GS, &trap[0])?;
-            candidate_pair(context, slot::TRAP_GD, &trap[1])?;
+            context.candidate_pair(slot::TRAP_GS, &trap[0].value)?;
+            context.candidate_pair(slot::TRAP_GD, &trap[1].value)?;
         }
         if model.taud == 0. {
-            candidate_pair(context, slot::POWER, &average)?;
+            context.candidate_pair(slot::POWER, &average.value)?;
         }
         let derivative =
             |law: &Law, index: usize| law.gradient[index].as_ref().map_or(0., Jet::value);
@@ -252,13 +245,10 @@ impl Jfet2 {
             .zip([drain, source])
             .zip(series_conductances(self.instance.area, model.rd, model.rs))
         {
-            let outer = context.unknowns.node_row(outer);
-            if outer != inner {
-                for (row, sign) in [(outer, 1.), (inner, -1.)] {
-                    context.linear_static(row, outer, sign * self.instance.m * conductance)?;
-                    context.linear_static(row, inner, -sign * self.instance.m * conductance)?;
-                }
-            }
+            context.linear_resistor(
+                [context.unknowns.node_row(outer), inner],
+                self.instance.m * conductance,
+            )?;
         }
         Ok(())
     }
