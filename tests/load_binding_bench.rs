@@ -43,7 +43,7 @@ fn benchmark(family: &str, count: usize, iterations: u32) {
     );
     let mut model = ModelContext::default();
     if family == "overlay" {
-        for i in (0..count).step_by(64).take(4) {
+        for i in (0..count).step_by(64).take(ngspice_rs::devices::MAX_RESISTOR_OVERRIDES) {
             model = model
                 .with_resistor_override(circuit.resistor_override(&format!("r{i}"), 1500.).unwrap())
                 .unwrap();

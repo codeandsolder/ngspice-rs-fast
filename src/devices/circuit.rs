@@ -37,8 +37,8 @@ use crate::devices::models::ModelContext;
 use crate::devices::mutual::validation::ValidationBudget;
 use crate::devices::mutual::{CouplingSite, MutualLimits, pair_count};
 use crate::devices::state::{
-    DelayHistories, DelayLayout, DeviceState, HistoryPublication, StateHistory, StateSnapshot,
-    TrialState,
+    DelayHistories, DelayLayout, DeviceState, HistoryPublication, LoadWindows, StateHistory,
+    StateSnapshot, TrialState,
 };
 use crate::devices::sweep::{
     GeometryScale, InstanceOverride, InstanceTarget, ParameterKey, ResistorMetadata,
@@ -609,6 +609,7 @@ pub(super) struct PreparedPoint {
     context: ModelContext,
     context_valid: bool,
     replacements: Vec<(usize, Box<dyn Device>)>,
+    overlay: Box<[Option<std::num::NonZeroUsize>]>,
     convergence: Option<Vec<usize>>,
     mutual: std::cell::OnceCell<PreparedMutualTerms>,
     prepared_batches: std::cell::RefCell<crate::devices::prepared_model::batch::Plan>,
@@ -629,7 +630,10 @@ fn effective_device<'a>(
 
 impl PreparedPoint {
     pub(super) fn device<'a>(&'a self, circuit: &'a Circuit, ordinal: usize) -> &'a dyn Device {
-        effective_device(circuit, &self.replacements, ordinal)
+        match self.overlay.get(ordinal).copied().flatten() {
+            Some(slot) => self.replacements[slot.get() - 1].1.as_ref(),
+            None => circuit.devices[ordinal].as_ref(),
+        }
     }
 
     fn batches(
@@ -761,8 +765,19 @@ impl<'a> PreparedRun<'a> {
             .point
             .try_borrow_mut()
             .map_err(|_| SpiceError::circuit("prepared candidate is borrowed"))?;
+        self.prepare_instances(context, &mut replacements, current.as_ref())?;
+        let overlay = if replacements.is_empty() {
+            Box::default()
+        } else {
+            let mut slots = Vec::new();
+            reserve(&mut slots, self.circuit.devices.len(), None)?;
+            slots.resize(self.circuit.devices.len(), None);
+            for (slot, (ordinal, _)) in replacements.iter().enumerate() {
+                slots[*ordinal] = std::num::NonZeroUsize::new(slot + 1);
+            }
+            slots.into_boxed_slice()
+        };
         let prepared_batches = {
-            self.prepare_instances(context, &mut replacements, current.as_ref())?;
             if let Some(previous) = current.as_ref() {
                 let mut plan = previous.batches()?;
                 plan.rebind(
@@ -803,6 +818,7 @@ impl<'a> PreparedRun<'a> {
             context: *context,
             context_valid: true,
             replacements,
+            overlay,
             convergence,
             mutual,
             prepared_batches: std::cell::RefCell::new(prepared_batches),
@@ -4622,7 +4638,7 @@ impl Circuit {
         ltra: Option<&mut LtraWorkspace>,
     ) -> SpiceResult<()> {
         self.validate_history(request.history)?;
-        request.history.check_trial(trial)?;
+        let mut windows = request.history.load_windows(trial)?;
         self.check_matrix_pattern(matrix)?;
         let n = self.unknown_count();
         if matrix.rows() != n
@@ -4631,7 +4647,6 @@ impl Circuit {
             || request.solution.len() != n
             || !request.solution.is_finite()
             || request.history.len() != self.bindings.state_len
-            || trial.values().len() != self.bindings.state_len
         {
             return Err(SpiceError::circuit(
                 "load dimensions do not match the circuit numbering",
@@ -4647,7 +4662,7 @@ impl Circuit {
             request,
             matrix,
             rhs,
-            trial,
+            &mut windows,
             &point,
             &mutual,
             &mut voltage_source_value,
@@ -4684,7 +4699,7 @@ impl Circuit {
         request: &LoadRequest<'_>,
         matrix: &mut SparseMatrix,
         rhs: &mut Vector,
-        trial: &mut TrialState,
+        windows: &mut LoadWindows<'_>,
         point: &PreparedPoint,
         mutual: &[Vec<MutualTerm>],
         voltage_source_value: &mut Real,
@@ -4695,16 +4710,15 @@ impl Circuit {
         for (position, index) in self.load_order().enumerate() {
             let device = point.device(self, index);
             let output = batches.point(index, request.solution, |ordinal, coordinates| {
-                let mut states = request.history.device_of(trial, ordinal)?;
+                let mut states = windows.device(ordinal)?;
                 point
                     .device(self, ordinal)
                     .linearize_prepared(&mut states, coordinates)
             })?;
-            let states = request.history.device_of(trial, index)?.with_ltra(
-                ltra.as_deref_mut(),
-                request.history,
-                index,
-            );
+            let states =
+                windows
+                    .device(index)?
+                    .with_ltra(ltra.as_deref_mut(), request.history, index);
             matrix.begin_device(position)?;
             let mut context = StampContext {
                 matrix: &mut *matrix,
@@ -4722,7 +4736,7 @@ impl Circuit {
                 analysis_kind: request.model_context.analysis_kind,
                 bias_analysis: request.model_context.bias_analysis,
                 branches: self.bindings.branch_rows[index].clone(),
-                controls: self.controls(index)?,
+                controls: &self.bindings.control_rows[index],
                 mutual: mutual.get(index).map_or(&[], Vec::as_slice),
                 integration: request.integration,
                 states,
