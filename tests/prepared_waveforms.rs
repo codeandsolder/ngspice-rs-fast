@@ -1242,6 +1242,7 @@ fn deferred_ltspice_exp_uses_analysis_cap_for_rc_startup_and_direct_loads() {
                     pwl_resistors: &bundle.pwl_resistors,
                 },
                 |_, _| unreachable!("no sweep targets"),
+                None,
                 &work,
             )
             .unwrap();
@@ -1436,6 +1437,7 @@ fn nested_prepared_repeat_uses_exact_events_and_physical_slopes() {
             pwl_resistors: &bundle.pwl_resistors,
         },
         |_, _| unreachable!("no sweep targets"),
+        None,
         &work,
     )
     .unwrap();
