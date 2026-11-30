@@ -815,6 +815,20 @@ impl<K: Kernel> PreparedDevice<K> {
 }
 
 impl<K: Kernel> Device for PreparedDevice<K> {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        use crate::devices::models::PreparationDependencies as Inputs;
+        let mut inputs = Inputs::TEMPERATURE;
+        if let Some(source) = &self.source {
+            if source.default_nominal_temperature.is_some() {
+                inputs = inputs.union(Inputs::NOMINAL_TEMPERATURE);
+            }
+            if source.gmin_slot.is_some() {
+                inputs = inputs.union(Inputs::GMIN);
+            }
+        }
+        inputs
+    }
+
     fn name(&self) -> &str {
         &self.name
     }

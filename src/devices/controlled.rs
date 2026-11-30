@@ -306,6 +306,10 @@ impl ControlledSource {
 }
 
 impl Device for ControlledSource {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::NONE
+    }
+
     /// `vccsset.c`, `cccsset.c`, `vcvsset.c`, `ccvsset.c`.
     fn setup_matrix(
         &self,
