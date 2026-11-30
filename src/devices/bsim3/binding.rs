@@ -1,0 +1,190 @@
+//! Bind the producer's occurrence recipes once per elaborated candidate.
+use std::collections::{BTreeMap, BTreeSet};
+
+use model_preprocess_simplis::source_dialect::model_mapping::{
+    HspiceBsim3CandidateContext, HspiceBsim3Deck,
+};
+use sha2::{Digest, Sha256};
+
+use super::device::BoundOccurrence;
+use crate::devices::{ModelContext, subckt::ExpandedNetlist};
+use crate::netlist::eval::{EvalBudget, ParamScope, ParamState};
+use crate::primitives::{SourceLoc, SpiceError, SpiceResult};
+
+pub(in crate::devices) type BoundOccurrences = BTreeMap<String, BoundOccurrence>;
+
+fn validated_declarations<'a>(
+    declarations: Option<&'a HspiceBsim3Deck>,
+    expanded: &ExpandedNetlist,
+    location: &SourceLoc,
+) -> SpiceResult<Option<&'a HspiceBsim3Deck>> {
+    let markers: BTreeMap<_, _> = expanded
+        .models
+        .iter()
+        .filter(|model| model.base == "prepared_bsim3_v1")
+        .map(|model| (model.name.as_str(), model))
+        .collect();
+    let Some(deck) = declarations else {
+        if !markers.is_empty() {
+            return Err(SpiceError::parse(
+                location.clone(),
+                "prepared BSIM3 model requires its occurrence declarations",
+            ));
+        }
+        return Ok(None);
+    };
+    if markers.len() != deck.occurrences.len()
+        || !markers
+            .keys()
+            .all(|key| deck.occurrences.contains_key(*key))
+    {
+        return Err(SpiceError::parse(
+            location.clone(),
+            "prepared BSIM3 marker/declaration identity mismatch",
+        ));
+    }
+    if markers.is_empty() {
+        return Ok(None);
+    }
+    let mut matched = BTreeSet::new();
+    for instance in &expanded.devices {
+        let Some(anchor) = instance
+            .model
+            .as_deref()
+            .filter(|anchor| markers.contains_key(anchor))
+        else {
+            continue;
+        };
+        let recipe = &deck.occurrences[anchor];
+        if instance.designator != 'm'
+            || instance.nodes.len() != 4
+            || !instance.parameters.is_empty()
+            || !recipe.instance_name.eq_ignore_ascii_case(&instance.name)
+            || !markers[anchor].parameters.is_empty()
+            || !matched.insert(anchor)
+        {
+            return Err(SpiceError::parse(
+                instance.location.clone(),
+                "prepared BSIM3 marker must identify exactly one unmodified four-terminal occurrence",
+            ));
+        }
+    }
+    if matched.len() != markers.len() {
+        return Err(SpiceError::parse(
+            location.clone(),
+            "unused prepared BSIM3 occurrence",
+        ));
+    }
+    Ok(Some(deck))
+}
+
+fn hash_text(hash: &mut Sha256, value: &str) {
+    hash.update((value.len() as u64).to_le_bytes());
+    hash.update(value.as_bytes());
+}
+
+fn fingerprint(deck: &HspiceBsim3Deck, scope: &ParamScope, context: &ModelContext) -> [u8; 16] {
+    let mut hash = Sha256::new();
+    hash.update(b"prepared-bsim3/v1");
+    for (name, value) in &deck.options {
+        hash_text(&mut hash, name);
+        hash_text(&mut hash, value);
+    }
+    for (alias, selection) in &deck.models {
+        hash_text(&mut hash, alias);
+        hash_text(&mut hash, &selection.card.family);
+        for field in &selection.card.parameters {
+            hash_text(&mut hash, &field.name);
+            hash.update([u8::from(field.expression.is_some())]);
+            if let Some(value) = &field.expression {
+                hash_text(&mut hash, value);
+            }
+        }
+    }
+    for anchor in &deck.occurrence_order {
+        hash_text(&mut hash, anchor);
+        if let Some(recipe) = deck.occurrences.get(anchor) {
+            hash_text(&mut hash, &recipe.instance_name);
+            for candidate in &recipe.candidates {
+                hash_text(&mut hash, &candidate.model);
+                hash.update([u8::from(candidate.exact)]);
+            }
+            for field in &recipe.fields {
+                hash_text(&mut hash, &field.name);
+                hash.update([u8::from(field.expression.is_some())]);
+                if let Some(value) = &field.expression {
+                    hash_text(&mut hash, value);
+                }
+            }
+        }
+    }
+    for entry in scope.entries() {
+        if let ParamState::Resolved(value) = entry.state {
+            hash_text(&mut hash, &entry.name);
+            hash.update(value.to_bits().to_le_bytes());
+        }
+    }
+    for value in [
+        context.temperature,
+        context.nominal_temperature,
+        context.gmin,
+    ] {
+        hash.update(value.to_bits().to_le_bytes());
+    }
+    let mut fingerprint = [0; 16];
+    fingerprint.copy_from_slice(&hash.finalize()[..16]);
+    fingerprint
+}
+
+pub(in crate::devices) fn compile(
+    declarations: Option<&HspiceBsim3Deck>,
+    expanded: &ExpandedNetlist,
+    scope: &ParamScope,
+    context: &ModelContext,
+    location: &SourceLoc,
+) -> SpiceResult<BoundOccurrences> {
+    let Some(deck) = validated_declarations(declarations, expanded, location)? else {
+        return Ok(BTreeMap::new());
+    };
+    let fingerprint = fingerprint(deck, scope, context);
+    let mut budget = EvalBudget::default();
+    let artifacts = deck
+        .compile_candidate(
+            HspiceBsim3CandidateContext {
+                temperature_k: context.temperature + 273.15,
+                nominal_temperature_k: context.nominal_temperature + 273.15,
+                gmin: context.gmin,
+                fingerprint,
+            },
+            |raw| {
+                let raw = raw.trim();
+                let expression = crate::netlist::parse_parameter_expression(
+                    raw.strip_prefix('{')
+                        .and_then(|text| text.strip_suffix('}'))
+                        .unwrap_or(raw),
+                    location,
+                )?;
+                Ok(scope.evaluate(&expression, &mut budget)?)
+            },
+        )
+        .map_err(|error| {
+            SpiceError::parse(
+                location.clone(),
+                format!("prepared BSIM3 candidate: {error:#}"),
+            )
+        })?;
+    artifacts
+        .into_iter()
+        .map(|(anchor, (model, artifact))| {
+            let bound = BoundOccurrence::new(
+                deck.occurrences[&anchor].instance_name.clone(),
+                model,
+                artifact.artifact,
+                artifact.prepared,
+                &artifact.instance,
+                context,
+            )?;
+            Ok((anchor, bound))
+        })
+        .collect()
+}

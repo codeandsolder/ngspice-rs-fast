@@ -110,11 +110,12 @@ model-statistics = { git = "https://github.com/codeandsolder/ngspice-rs-preproce
 model-kernel-ekv = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4a14a484a81253c7102b9279d94966f9ef0957e2" }
 sha2 = "0.11"
 anyhow = "1"
+model-preprocess-simplis = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4a14a484a81253c7102b9279d94966f9ef0957e2" }
 
 [dev-dependencies]
+ngspice-rs-preprocess = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4a14a484a81253c7102b9279d94966f9ef0957e2" }
 ngspice-conformance = { path = "conformance/support" }
 model-kernel-vdmos = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4a14a484a81253c7102b9279d94966f9ef0957e2" }
-ngspice-rs-preprocess = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4a14a484a81253c7102b9279d94966f9ef0957e2" }
 tempfile = "3"
 
 [workspace.lints.rust]

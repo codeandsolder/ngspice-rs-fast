@@ -283,6 +283,7 @@ dependencies = [
  "model-kernel-vdmos",
  "model-normalize-ngspice",
  "model-preprocess-command",
+ "model-preprocess-simplis",
  "model-statistics",
  "ngspice-conformance",
  "ngspice-rs-preprocess",

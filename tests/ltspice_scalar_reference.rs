@@ -35,6 +35,7 @@ fn run_source(source: &str, kind: AnalysisKind, arguments: &[&str]) -> Result<Pl
         PreparedDeclarations {
             waveforms: &bundle.waveforms,
             pwl_resistors: &bundle.pwl_resistors,
+            bsim3: Some(&bundle.bsim3),
         },
     )?;
     Ok(config

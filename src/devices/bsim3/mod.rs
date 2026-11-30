@@ -59,6 +59,8 @@ fn bsim3_model_real(p: &Parameter, value: Real, location: &SourceLoc) -> SpiceRe
     }
 }
 
+/// Candidate-scoped binding of externally prepared physical occurrences.
+pub(crate) mod binding;
 /// Native solver state and loading policy.
 pub mod device;
 /// Generated `IFparm` order, identifiers and setter/given-field mappings.

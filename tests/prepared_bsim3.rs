@@ -1,0 +1,339 @@
+//! Source cards -> producer recipes -> native solver, without reconstructing a model.
+use std::fs;
+
+use model_kernel_api::PointBuffer;
+use model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3CandidateContext;
+use ngspice_rs::analysis::{
+    AnalysisInput, Plot, RunConfig, optimization::parameters::CircuitParameterPlan,
+};
+use ngspice_rs::devices::{Circuit, subckt::PreparedDeclarations};
+use ngspice_rs::netlist::{
+    Parser,
+    ast::Netlist,
+    eval::{EvalBudget, ParamScope},
+    parse_parameter_expression,
+};
+use ngspice_rs::primitives::{AnalysisKind, Complex};
+use ngspice_rs_preprocess::{
+    Cancellation, InputFormat, ModelTarget, Options, PreparedBundle, Request, SourceInput, prepare,
+};
+
+fn produce(body: &str) -> anyhow::Result<(PreparedBundle, Netlist)> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(&root, format!("prepared BSIM3 source\n{body}\n.end\n"))?;
+    let bundle = prepare(
+        &Request {
+            format: InputFormat::HspiceDeck,
+            input: SourceInput::File(root),
+            libraries: Vec::new(),
+            search_paths: Vec::new(),
+        },
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    for artifact in bundle.artifacts() {
+        fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
+    }
+    let netlist = Parser::new().parse_file(&dir.path().join(&bundle.primary.filename))?;
+    Ok((bundle, netlist))
+}
+
+fn declarations(bundle: &PreparedBundle) -> PreparedDeclarations<'_> {
+    PreparedDeclarations {
+        waveforms: &bundle.waveforms,
+        pwl_resistors: &bundle.pwl_resistors,
+        bsim3: Some(&bundle.bsim3),
+    }
+}
+
+fn solve(
+    circuit: &mut Circuit,
+    config: &RunConfig,
+    kind: AnalysisKind,
+    arguments: &[&str],
+) -> anyhow::Result<Plot> {
+    Ok(config
+        .plan(AnalysisInput::with_arguments(
+            kind,
+            arguments.iter().copied(),
+        ))?
+        .run(circuit, &config.context())?)
+}
+
+fn close(a: f64, b: f64, relative: f64, absolute: f64, what: &str) {
+    assert!(
+        a.is_finite()
+            && b.is_finite()
+            && (a - b).abs() <= relative.mul_add(a.abs().max(b.abs()), absolute),
+        "{what}: {a:e} != {b:e}"
+    );
+}
+
+fn model(family: &str, sign: f64, acm: i32) -> String {
+    format!(
+        ".model nn {family} LEVEL=53 VERSION=3.3 ACM={acm} TNOM=27 RSH=25 VTH0={} K1=0.5 K2=-0.02 TOX=8n ALPHA0=1e-8 BETA0=0.1 CGSO=3e-10 CGDO=2e-10 JS=1e-4 CJ=5e-4 CJSW=1e-10 CJSWG=2e-10",
+        sign * 0.6
+    )
+}
+
+#[test]
+fn physical_occurrence_currents_and_admittance_match_the_producer_at_solved_nodes()
+-> anyhow::Result<()> {
+    for (family, sign) in [("NMOS", 1.), ("PMOS", -1.)] {
+        for (acm, nrd, nrs) in [(10, 2., 3.), (10, 0., 0.), (0, 0., 0.), (12, 2., 3.)] {
+            for reverse in [false, true] {
+                let (vd, vg, vs, vb) = if reverse {
+                    (-0.2 * sign, 1.4 * sign, 0.3 * sign, -0.5 * sign)
+                } else {
+                    (0.8 * sign, 1.4 * sign, 0.1 * sign, -0.2 * sign)
+                };
+                let body = format!(
+                    "vd d 0 dc {vd} ac 1\nvg g 0 dc {vg} ac 0.3\nvs s 0 dc {vs} ac 0.2\nvb b 0 dc {vb} ac -0.1\nM1 d g s b nn L=1u W=5u M=2 AD=2p AS=3p PD=7u PS=9u NRD={nrd} NRS={nrs} DTEMP=15\n{}\n.option temp=50 tnom=27 reltol=1e-8",
+                    model(family, sign, acm)
+                );
+                let (bundle, netlist) = produce(&body)?;
+                let config = RunConfig::from_netlist(&netlist)?;
+                assert!(config.circuit(&netlist).is_err());
+                let mut circuit = config.prepared_circuit(&netlist, declarations(&bundle))?;
+                let scope = ParamScope::for_netlist(&netlist)?;
+                let context = config.context().model_context();
+                let mut budget = EvalBudget::default();
+                let mut artifacts = bundle.bsim3.compile_candidate(
+                    HspiceBsim3CandidateContext {
+                        temperature_k: context.temperature + 273.15,
+                        nominal_temperature_k: context.nominal_temperature + 273.15,
+                        gmin: context.gmin,
+                        fingerprint: [42; 16],
+                    },
+                    |raw| {
+                        Ok(scope.evaluate(
+                            &parse_parameter_expression(
+                                raw.trim_matches(|c| c == '{' || c == '}'),
+                                &netlist.location,
+                            )?,
+                            &mut budget,
+                        )?)
+                    },
+                )?;
+                let (_, artifact) = artifacts.pop_first().unwrap().1;
+                let metadata = artifact.artifact.metadata(&artifact.prepared)?;
+                let nodes = circuit
+                    .device("m1")
+                    .unwrap()
+                    .terminals()
+                    .iter()
+                    .map(|node| circuit.nodes().node(*node).unwrap().name.clone())
+                    .collect::<Vec<_>>();
+                assert_eq!(nodes.len(), artifact.artifact.descriptor().equations.len());
+                assert_eq!(circuit.device("m1").unwrap().state_count(), 28);
+                assert_eq!(
+                    metadata.intrinsic_rows[0] != 0,
+                    nodes.iter().any(|name| name.ends_with("#drain"))
+                );
+                assert_eq!(
+                    metadata.intrinsic_rows[2] != 2,
+                    nodes.iter().any(|name| name.ends_with("#source"))
+                );
+                let op = solve(&mut circuit, &config, AnalysisKind::OperatingPoint, &[])?;
+                let voltage = nodes
+                    .iter()
+                    .map(|name| op.value(&format!("v({name})"), 0).unwrap().re)
+                    .collect::<Vec<_>>();
+                let mut buffer = PointBuffer::new(nodes.len())?;
+                let mut point = buffer.point();
+                artifact
+                    .artifact
+                    .evaluate(&artifact.prepared, &voltage, &mut point)?;
+                for (i, name) in ["vd", "vg", "vs", "vb"].into_iter().enumerate() {
+                    close(
+                        -op.value(&format!("i({name})"), 0).unwrap().re,
+                        point.current[i],
+                        1e-7,
+                        1e-12,
+                        "DC terminal incidence",
+                    );
+                }
+                for current in &point.current[4..] {
+                    close(*current, 0., 0., 1e-12, "DC internal KCL");
+                }
+                let ac = solve(
+                    &mut circuit,
+                    &config,
+                    AnalysisKind::Ac,
+                    &["lin", "3", "1meg", "3meg"],
+                )?;
+                for index in 0..ac.point_count() {
+                    let omega = std::f64::consts::TAU * ac.value("frequency", index).unwrap().re;
+                    let v = nodes
+                        .iter()
+                        .map(|name| ac.value(&format!("v({name})"), index).unwrap())
+                        .collect::<Vec<_>>();
+                    for row in 0..nodes.len() {
+                        let expected =
+                            v.iter()
+                                .enumerate()
+                                .fold(Complex::ZERO, |sum, (col, voltage)| {
+                                    sum + Complex::new(
+                                        point.conductance[row * nodes.len() + col],
+                                        omega * point.capacitance[row * nodes.len() + col],
+                                    ) * *voltage
+                                });
+                        let actual = ["vd", "vg", "vs", "vb"]
+                            .get(row)
+                            .map_or(Complex::ZERO, |name| {
+                                -ac.value(&format!("i({name})"), index).unwrap()
+                            });
+                        close(actual.re, expected.re, 1e-6, 1e-12, "AC real incidence");
+                        close(
+                            actual.im,
+                            expected.im,
+                            1e-6,
+                            1e-12,
+                            "AC imaginary incidence",
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn lexical_binning_candidates_rebind_and_reject_invalid_width_transactionally() -> anyhow::Result<()>
+{
+    let body = ".param width=3u\n.model n.1 nmos level=53 version=3.3 lmin=1u lmax=2u wmin=1u wmax=5u vth0=.5 wmlt=2 rsh=0\n.model n.2 nmos level=53 version=3.3 lmin=1u lmax=2u wmin=5u wmax=10u vth0=.8 wmlt=.5 rsh=25\nM1 d g s s n L=1u W={width} AD=0 NRD=1 NRS=2 DTEMP=10\nVd d 0 1\nVg g 0 1.4\nVs s 0 0";
+    let (bundle, netlist) = produce(body)?;
+    let plan = CircuitParameterPlan::with_declarations(netlist, &["width"], declarations(&bundle))?;
+    let mut session = plan.session()?;
+    let mut baseline = None;
+    for (width, terminals) in [(3e-6, 4), (5e-6, 6), (9e-6, 6), (3e-6, 4)] {
+        session.update(&[width], &mut EvalBudget::default())?;
+        let ctx = session.analysis_context();
+        let circuit = session.circuit_mut();
+        assert_eq!(circuit.device("m1").unwrap().terminals().len(), terminals);
+        let op = AnalysisInput::new(AnalysisKind::OperatingPoint)
+            .resolve()?
+            .run(circuit, &ctx)?;
+        let id = op.value("i(vd)", 0).unwrap().re;
+        assert!(id < 0.);
+        if terminals == 4 {
+            let first = *baseline.get_or_insert(id);
+            close(id, first, 1e-12, 1e-18, "A/B/A candidate");
+        }
+    }
+    assert!(
+        session
+            .update(&[10e-6], &mut EvalBudget::default())
+            .is_err()
+    );
+    assert_eq!(
+        session
+            .circuit_mut()
+            .device("m1")
+            .unwrap()
+            .terminals()
+            .len(),
+        4
+    );
+    Ok(())
+}
+
+#[test]
+fn marker_mismatches_and_unqualified_noise_are_explicit_errors() -> anyhow::Result<()> {
+    let (bundle, netlist) = produce(&format!(
+        "vd d 0 1\nvg g 0 dc 1.4 ac 1\nm1 d g 0 0 nn l=1u w=5u\n{}",
+        model("NMOS", 1., 10)
+    ))?;
+    let config = RunConfig::from_netlist(&netlist)?;
+    let mut bad = bundle.bsim3.clone();
+    bad.occurrences.values_mut().next().unwrap().instance_name = "other".into();
+    assert!(
+        config
+            .prepared_circuit(
+                &netlist,
+                PreparedDeclarations {
+                    bsim3: Some(&bad),
+                    ..declarations(&bundle)
+                }
+            )
+            .is_err()
+    );
+    let mut bad = bundle.bsim3.clone();
+    bad.occurrences.clear();
+    assert!(
+        config
+            .prepared_circuit(
+                &netlist,
+                PreparedDeclarations {
+                    bsim3: Some(&bad),
+                    ..declarations(&bundle)
+                }
+            )
+            .is_err()
+    );
+    let mut bad = netlist.clone();
+    let instance = bad.devices.iter_mut().find(|i| i.name == "m1").unwrap();
+    instance
+        .parameters
+        .push(ngspice_rs::netlist::ast::ParameterAssignment {
+            name: "w".into(),
+            value: "9u".into(),
+            kind: ngspice_rs::netlist::ast::ParameterKind::Scalar,
+            location: instance.location.clone(),
+        });
+    assert!(
+        config
+            .prepared_circuit(&bad, declarations(&bundle))
+            .is_err()
+    );
+    let mut circuit = config.prepared_circuit(&netlist, declarations(&bundle))?;
+    assert!(
+        solve(
+            &mut circuit,
+            &config,
+            AnalysisKind::Noise,
+            &["v(d)", "vg", "lin", "1", "1k", "1k"]
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn source_local_temperature_and_width_scale_match_equivalent_explicit_cards() -> anyhow::Result<()>
+{
+    let core = "vd d 0 dc .8 ac .5\nvg g 0 dc 1.4 ac 1\nvs s 0 0\nvb b 0 -.2\n";
+    let model = model("NMOS", 1., 10);
+    let (local, ln) = produce(&format!(
+        "{core}M1 d g s b nn L=1u W=2.5u M=2 NRD=1 NRS=2 DTEMP=15\n{model} WMLT=2\n.option temp=35 tnom=27"
+    ))?;
+    let (explicit, en) = produce(&format!(
+        "{core}M1 d g s b nn L=1u W=5u M=2 NRD=1 NRS=2\n{model}\n.option temp=50 tnom=27"
+    ))?;
+    let lc = RunConfig::from_netlist(&ln)?;
+    let ec = RunConfig::from_netlist(&en)?;
+    let mut l = lc.prepared_circuit(&ln, declarations(&local))?;
+    let mut e = ec.prepared_circuit(&en, declarations(&explicit))?;
+    for (kind, args) in [
+        (AnalysisKind::OperatingPoint, vec![]),
+        (AnalysisKind::Ac, vec!["lin", "5", "1k", "1meg"]),
+    ] {
+        let a = solve(&mut l, &lc, kind, &args)?;
+        let b = solve(&mut e, &ec, kind, &args)?;
+        assert_eq!(a.point_count(), b.point_count());
+        for idx in 0..a.point_count() {
+            for name in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"] {
+                let x = a.value(name, idx).unwrap();
+                let y = b.value(name, idx).unwrap();
+                close(x.re, y.re, 1e-8, 1e-13, name);
+                close(x.im, y.im, 1e-8, 1e-13, name);
+            }
+        }
+    }
+    Ok(())
+}

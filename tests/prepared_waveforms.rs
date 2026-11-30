@@ -191,6 +191,7 @@ C1 out 0 1u
                 ngspice_rs::devices::subckt::PreparedDeclarations {
                     waveforms: &bundle.waveforms,
                     pwl_resistors: &bundle.pwl_resistors,
+                    bsim3: Some(&bundle.bsim3),
                 },
             )
             .unwrap();
@@ -256,6 +257,7 @@ R2 b 0 1k
             ngspice_rs::devices::subckt::PreparedDeclarations {
                 waveforms: &bundle.waveforms,
                 pwl_resistors: &bundle.pwl_resistors,
+                bsim3: Some(&bundle.bsim3),
             },
         )
         .unwrap();
@@ -1042,6 +1044,7 @@ fn actual_ltspice_prepared_waveforms_drive_transient_with_exact_cutoffs() {
             ngspice_rs::devices::subckt::PreparedDeclarations {
                 waveforms: &bundle.waveforms,
                 pwl_resistors: &bundle.pwl_resistors,
+                bsim3: Some(&bundle.bsim3),
             },
         )
         .unwrap();
@@ -1123,6 +1126,7 @@ fn vendor_prepared_waveform_values_match_at_independent_samples() {
             ngspice_rs::devices::subckt::PreparedDeclarations {
                 waveforms: &bundle.waveforms,
                 pwl_resistors: &bundle.pwl_resistors,
+                bsim3: Some(&bundle.bsim3),
             },
         )
         .unwrap();
