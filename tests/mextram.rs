@@ -176,3 +176,89 @@ fn source_deck() -> ngspice_rs::netlist::source::Deck {
         "Native bipolar\nq1 c b 0 mx\n.model mx npn(level=2)\n.end\n",
     )
 }
+
+#[test]
+fn ambient_and_occurrence_temperature_rebind() -> Result<()> {
+    let netlist = project(
+        ".temp 27\nva ca 0 -.9\nvr cr 0 -.9\nvh ch 0 -.9\nvb b 0 -.69\nvs s 0 .1\nqa ca b 0 s mx area=1.5 m=.75\nqr cr b 0 s mx area=1.5 m=.75 dtemp=98\nqh ch b 0 s mx area=1.5 m=.75 temp=125\n.model mx pnp(level=2 mult=2 rcblx=2 rcbli=3 tref=27 cbeo=25f cbco=31f)\n.options abstol=1e-18 reltol=1e-9 vntol=1e-10 gmin=1e-13",
+    )?;
+    let config = RunConfig::from_netlist(&netlist)?;
+    let mut circuit = config.circuit(&netlist)?;
+    circuit.set_observations(&["@qa[temp]".into(), "@qr[temp]".into(), "@qh[temp]".into()])?;
+    let plan = config.plan(AnalysisInput::with_arguments(
+        AnalysisKind::OperatingPoint,
+        [] as [&str; 0],
+    ))?;
+    let mut context = config.context();
+    let cold = plan.run(&mut circuit, &context)?;
+    let witness = PORTS
+        .lines()
+        .skip(1)
+        .find(|line| line.starts_with("forward_p\t"))
+        .context("missing hot witness")?;
+    let row: Vec<_> = witness.split_whitespace().collect();
+    let expected = number(&row, 14)?;
+    for pin in ["i(vr)", "i(vh)"] {
+        close(
+            -cold.value(pin, 0).context("missing current")?.re,
+            expected,
+            5e-6,
+            2e-15,
+            pin,
+        );
+    }
+    for (name, temperature) in [("@qa[temp]", 27.), ("@qr[temp]", 125.), ("@qh[temp]", 125.)] {
+        close(
+            cold.value(name, 0).context("missing temperature")?.re,
+            temperature,
+            0.,
+            1e-10,
+            name,
+        );
+    }
+    context.temperature = 125.;
+    let hot = plan.run(&mut circuit, &context)?;
+    for pin in ["i(va)", "i(vh)"] {
+        close(
+            -hot.value(pin, 0).context("missing current")?.re,
+            expected,
+            5e-6,
+            2e-15,
+            pin,
+        );
+    }
+    close(
+        hot.value("@qr[temp]", 0)
+            .context("missing relative temperature")?
+            .re,
+        223.,
+        0.,
+        1e-10,
+        "relative temperature",
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_source_binding_rejected() -> Result<()> {
+    for (card, instance) in [
+        ("level=1", ""),
+        ("level=2.1", ""),
+        ("level=2 unknown=1", ""),
+        ("level=2 rth=1", ""),
+        ("level=2", "area=0"),
+        ("level=2", "m=-1"),
+    ] {
+        let text = format!(
+            "Invalid model\nq1 c b 0 mx {instance}\n.model mx pspice_mextram50412p1_npn({card})\n.end\n"
+        );
+        assert!(
+            Parser::new()
+                .parse_deck(&parse_deck_text(Path::new("invalid.cir"), &text))
+                .and_then(|netlist| Circuit::from_netlist(&netlist))
+                .is_err(),
+            "{text}"
+        );
+    }
+    Ok(())
+}

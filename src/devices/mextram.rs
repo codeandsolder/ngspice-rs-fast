@@ -44,12 +44,16 @@ fn compile(model: &ResolvedModel<'_>, context: &ModelContext) -> SpiceResult<Com
     hash.update(b"mextram50412p1/source/v1");
     hash.update(card.base.as_bytes());
     hash_source_fields(&mut hash, &fields);
+    let contextual_gmin = !fields
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("gmin"));
+    if contextual_gmin {
+        hash.update(context.gmin.to_bits().to_le_bytes());
+    }
     Ok(Compiled {
         model: compiled,
         identity: hash.finalize().into(),
-        contextual_gmin: !fields
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("gmin")),
+        contextual_gmin,
     })
 }
 
