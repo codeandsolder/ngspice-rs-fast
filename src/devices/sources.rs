@@ -488,6 +488,10 @@ impl IndependentSource {
 }
 
 impl Device for IndependentSource {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::NONE
+    }
+
     fn validate_dc_inputs(&self, context: &crate::devices::ModelContext) -> SpiceResult<()> {
         // The independent DC value is a bias-independent input. The current
         // source additionally scales it by its instance multiplier, just as
