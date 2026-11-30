@@ -81,7 +81,7 @@ impl WindowLatch {
     pub(super) fn new(
         kernel: LogicKernel,
         primary: WindowDelays,
-        paths: WindowPaths,
+        paths: &WindowPaths,
     ) -> SpiceResult<Self> {
         if !matches!(
             kernel.operation,
@@ -433,7 +433,7 @@ mod tests {
         WindowLatch::new(
             kernel,
             WindowDelays::binary(DelayWindow::new(1., 2.)?, DelayWindow::new(1., 2.)?),
-            WindowPaths {
+            &WindowPaths {
                 gate: Some(WindowDelays::binary(
                     DelayWindow::new(3., 4.)?,
                     DelayWindow::new(3., 4.)?,

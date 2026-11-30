@@ -98,7 +98,7 @@ impl RangeReceiver {
         }
         let mut boundaries: Vec<_> = ranges.iter().flat_map(|r| [r.minimum, r.maximum]).collect();
         boundaries.sort_by(Real::total_cmp);
-        boundaries.dedup_by(|a, b| *a == *b);
+        boundaries.dedup_by(|a, b| (*a).partial_cmp(&*b) == Some(core::cmp::Ordering::Equal));
         if matches!(gap, GapPolicy::Nearest) {
             // In an uncovered interval, only the neighboring endpoints
             // can be nearest. Include their midpoint as a possible
@@ -107,7 +107,7 @@ impl RangeReceiver {
             let midpoints: Vec<_> = boundaries.windows(2).map(|p| p[0].midpoint(p[1])).collect();
             boundaries.extend(midpoints);
             boundaries.sort_by(Real::total_cmp);
-            boundaries.dedup_by(|a, b| *a == *b);
+            boundaries.dedup_by(|a, b| (*a).partial_cmp(&*b) == Some(core::cmp::Ordering::Equal));
         }
         Ok(Self {
             ranges: ranges.into(),
@@ -227,7 +227,7 @@ impl RangeReceiver {
                 "invalid ordered receiver crossing interval",
             ));
         }
-        if v0 == v1 {
+        if v0.partial_cmp(&v1) == Some(core::cmp::Ordering::Equal) {
             return Ok(None);
         }
         let rising = v1 > v0;
@@ -249,9 +249,9 @@ impl RangeReceiver {
             if !within(boundary) {
                 return Ok(None);
             }
-            let at = if boundary == v0 {
+            let at = if boundary.partial_cmp(&v0) == Some(core::cmp::Ordering::Equal) {
                 t0
-            } else if boundary == v1 {
+            } else if boundary.partial_cmp(&v1) == Some(core::cmp::Ordering::Equal) {
                 t1
             } else if let Some(at) = crossing_time(start, end, boundary) {
                 at

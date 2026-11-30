@@ -11,7 +11,7 @@ use crate::primitives::{Real, SpiceError, SpiceResult};
 
 /// Conservative three-valued consensus: retain a known result if every
 /// physically possible binary interpretation gives that result.
-fn possible(value: Logic) -> &'static [Logic] {
+const fn possible(value: Logic) -> &'static [Logic] {
     match value {
         Logic::Zero => &[Logic::Zero],
         Logic::One => &[Logic::One],
@@ -222,7 +222,7 @@ impl Edge {
 }
 
 impl ClockAmbiguity {
-    fn force(&mut self, logic: Logic) {
+    const fn force(&mut self, logic: Logic) {
         self.before = logic;
         self.leading = logic;
         self.both = logic;
@@ -629,7 +629,7 @@ pub(super) struct LogicMemory {
 }
 
 impl LogicMemory {
-    pub(super) fn new(requested: Drive) -> Self {
+    pub(super) const fn new(requested: Drive) -> Self {
         Self {
             requested,
             clock: Logic::Unknown,

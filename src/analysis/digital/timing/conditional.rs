@@ -28,7 +28,7 @@ impl OrderCase {
 /// Fast path for a proven total preorder. Compare adjacent expressions
 /// in absolute-bound order; transitivity establishes all other pairs.
 /// Any uncertainty goes to the complete guarded partition.
-pub(crate) fn proven_order(
+pub fn proven_order(
     mut windows: Vec<(usize, &TimingWindow)>,
     budget: &mut usize,
 ) -> SpiceResult<Option<OrderCase>> {
@@ -107,7 +107,8 @@ impl TimingRelation {
             Self::NoLater => (lo <= threshold, hi <= threshold),
             Self::Coincident => (
                 lo <= threshold && hi >= threshold,
-                lo == threshold && hi == threshold,
+                lo.partial_cmp(&threshold) == Some(core::cmp::Ordering::Equal)
+                    && hi.partial_cmp(&threshold) == Some(core::cmp::Ordering::Equal),
             ),
             Self::NoEarlier => (hi >= threshold, lo >= threshold),
             Self::After => (hi > threshold, lo > threshold),
@@ -144,6 +145,7 @@ pub(super) struct Comparison {
 }
 
 /// A conjunction of physical-time comparisons on shared delay origins.
+///
 /// Empty conjunction is true; guards from independent partitions may
 /// be combined without making their uncertainty variables independent.
 #[derive(Clone, Debug, Default)]
@@ -410,8 +412,9 @@ impl<T> Conditional<T> {
     }
 }
 
-/// A complete disjoint set of guarded payloads. Constructed from a
-/// verified order partition, or by composing such sets under conjunction.
+/// A complete disjoint set of guarded payloads.
+///
+/// Constructed from a verified order partition, or by composing such sets under conjunction.
 /// Unlike a set of independently possible values, a branch retains the
 /// same origin variables when it is combined with another signal.
 #[derive(Clone, Debug)]
@@ -474,7 +477,11 @@ impl<T> Guarded<T> {
             match predicate.status_with_budget(budget)? {
                 GuardStatus::Impossible => continue,
                 GuardStatus::Always => {
-                    branches.extend(pending.drain(..).map(|guard| (guard, payload.clone())));
+                    branches.extend(
+                        core::mem::take(&mut pending)
+                            .into_iter()
+                            .map(|guard| (guard, payload.clone())),
+                    );
                     break;
                 }
                 GuardStatus::Conditional => {}
@@ -632,7 +639,7 @@ struct Relations {
 }
 
 impl Relations {
-    fn reverse(self) -> Self {
+    const fn reverse(self) -> Self {
         Self {
             less: self.greater,
             greater: self.less,

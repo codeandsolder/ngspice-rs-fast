@@ -71,7 +71,7 @@ impl WindowClocked {
     pub(super) fn new(
         kernel: LogicKernel,
         delays: WindowDelays,
-        paths: WindowPaths,
+        paths: &WindowPaths,
     ) -> SpiceResult<Self> {
         let Operation::Clocked {
             kind,
@@ -83,19 +83,11 @@ impl WindowClocked {
         };
         let preset = match paths.preset {
             Some(path) => path,
-            None => kernel
-                .causal
-                .preset
-                .map(WindowDelays::exact)
-                .unwrap_or(delays),
+            None => kernel.causal.preset.map_or(delays, WindowDelays::exact),
         };
         let clear = match paths.clear {
             Some(path) => path,
-            None => kernel
-                .causal
-                .clear
-                .map(WindowDelays::exact)
-                .unwrap_or(delays),
+            None => kernel.causal.clear.map_or(delays, WindowDelays::exact),
         };
         if paths.gate.is_some() {
             return Err(SpiceError::circuit(
@@ -113,7 +105,7 @@ impl WindowClocked {
         })
     }
 
-    fn clock(&self) -> usize {
+    const fn clock(&self) -> usize {
         self.kind.arity() - 1
     }
 
@@ -532,7 +524,7 @@ mod tests {
         WindowClocked::new(
             kernel,
             WindowDelays::binary(DelayWindow::new(1., 2.)?, DelayWindow::new(1., 2.)?),
-            WindowPaths::default(),
+            &WindowPaths::default(),
         )
     }
 
@@ -699,7 +691,7 @@ mod tests {
         let model = WindowClocked::new(
             kernel,
             WindowDelays::exact(Delays::ZERO),
-            WindowPaths::default(),
+            &WindowPaths::default(),
         )?;
         network.add_model(model, &[s, r, c], &[q])?;
         let mut engine = Engine::new(network, Limits::default())?;

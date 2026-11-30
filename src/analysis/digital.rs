@@ -385,7 +385,7 @@ struct DriverArrivals {
 }
 
 impl DriverArrivals {
-    fn new(stable: Drive) -> Self {
+    const fn new(stable: Drive) -> Self {
         Self {
             stable,
             latest: None,
@@ -839,10 +839,10 @@ impl State {
             return Ok(Some(arrival));
         }
         let prior = &records.nets[net.0];
-        if prior
-            .as_ref()
-            .is_some_and(|a| a.window().bounds().maximum() == now && a.to() == resolved)
-        {
+        if prior.as_ref().is_some_and(|a| {
+            a.window().bounds().maximum().partial_cmp(&now) == Some(core::cmp::Ordering::Equal)
+                && a.to() == resolved
+        }) {
             return Ok(prior.clone());
         }
         if self.nets[net.0] == resolved {
@@ -851,7 +851,7 @@ impl State {
         exact_arrival(self.nets[net.0], resolved, now)
     }
 
-    fn model_arrival(&mut self, driver: usize, arrival: Arrival) -> SpiceResult<()> {
+    fn model_arrival(&mut self, driver: usize, arrival: &Arrival) -> SpiceResult<()> {
         let earliest = Time::new(arrival.window().bounds().minimum())?;
         if self.desired[driver].unwrap_or(self.drivers[driver]) != arrival.from() {
             return Err(SpiceError::circuit(
@@ -885,7 +885,9 @@ impl State {
                 }
             }
         }
-        let from = superseded.last().map_or(arrival.from(), |(_, from)| *from);
+        let from = superseded
+            .last()
+            .map_or_else(|| arrival.from(), |(_, from)| *from);
         if !superseded.is_empty() {
             let removed: BTreeSet<_> = superseded.into_iter().map(|(key, _)| key).collect();
             let keys: Vec<_> = self.pending[driver]
@@ -1048,6 +1050,10 @@ impl State {
         before: Stats,
         limit: usize,
     ) -> SpiceResult<()> {
+        enum Evaluated {
+            Scalar(Vec<Output>),
+            Timed(Vec<TimedOutput>),
+        }
         for index in dirty {
             self.stats.evaluations += 1;
             self.charge_work(before, limit)?;
@@ -1057,10 +1063,6 @@ impl State {
                 delta: self.delta,
                 initial: self.time == Time(0),
             };
-            enum Evaluated {
-                Scalar(Vec<Output>),
-                Timed(Vec<TimedOutput>),
-            }
             let (outputs, diagnostics) = if let Some(records) = &self.arrivals {
                 let inputs: Vec<_> = instance
                     .inputs
@@ -1135,10 +1137,10 @@ impl State {
             match output {
                 TimedOutput::Retain => {}
                 TimedOutput::Scalar(output) => self.model_output(driver, output)?,
-                TimedOutput::Arrival(arrival) => self.model_arrival(driver, arrival)?,
+                TimedOutput::Arrival(arrival) => self.model_arrival(driver, &arrival)?,
                 TimedOutput::Waveform(arrivals) => {
                     for arrival in arrivals {
-                        self.model_arrival(driver, arrival)?;
+                        self.model_arrival(driver, &arrival)?;
                     }
                 }
             }
@@ -1346,9 +1348,10 @@ impl State {
                 );
                 let arrival = self.net_arrival(binding, net, resolved)?;
                 let provenance_changed = if let Some(records) = &mut self.arrivals {
-                    let changed = !same_arrival(records.nets[net.0].as_ref(), arrival.as_ref());
-                    records.nets[net.0] = arrival.clone();
-                    changed
+                    let distinct_arrival =
+                        !same_arrival(records.nets[net.0].as_ref(), arrival.as_ref());
+                    records.nets[net.0].clone_from(&arrival);
+                    distinct_arrival
                 } else {
                     false
                 };
@@ -1708,7 +1711,7 @@ impl From<RangeBinding> for ReceiverBinding {
 }
 
 impl ReceiverBinding {
-    fn initial_state(&self) -> Option<RangeState> {
+    const fn initial_state(&self) -> Option<RangeState> {
         match &self.kind {
             ReceiverKind::Binary(_) => None,
             ReceiverKind::Ordered { material, .. } => Some(material.initial_state()),

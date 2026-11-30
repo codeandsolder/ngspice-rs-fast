@@ -85,7 +85,7 @@ impl ResistanceSlew {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ConductanceConfig {
+pub struct ConductanceConfig {
     table: DriveTable,
     inverted: bool,
     slew: Option<ResistanceSlew>,
@@ -110,10 +110,16 @@ impl ConductanceConfig {
             DriveTable::Ranked(values.into())
         } else {
             let (values, phases) = match values {
-                [a, b, c, d, e, f, z] => ([*a, *b, *c, *d, *e, *f, *z], None),
-                [a, b, c, d, e, f, z, sr, sf, rr, rf] => {
-                    ([*a, *b, *c, *d, *e, *f, *z], Some([*sr, *sf, *rr, *rf]))
-                }
+                [base @ ..] if base.len() == 7 => (
+                    base.try_into()
+                        .map_err(|_| SpiceError::circuit("invalid base conductance table"))?,
+                    None,
+                ),
+                [base @ .., strong_rise, strong_fall, weak_rise, weak_fall] if base.len() == 7 => (
+                    base.try_into()
+                        .map_err(|_| SpiceError::circuit("invalid base conductance table"))?,
+                    Some([*strong_rise, *strong_fall, *weak_rise, *weak_fall]),
+                ),
                 _ => {
                     return Err(SpiceError::circuit(
                         "logic conductance table requires seven or eleven entries",
@@ -134,12 +140,12 @@ impl ConductanceConfig {
         })
     }
 
-    pub(super) fn with_inversion(mut self, inverted: bool) -> Self {
+    pub(super) const fn with_inversion(mut self, inverted: bool) -> Self {
         self.inverted = inverted;
         self
     }
 
-    fn physical_drive(&self, drive: Drive) -> Drive {
+    const fn physical_drive(&self, drive: Drive) -> Drive {
         if self.inverted {
             Drive {
                 logic: drive.logic.invert(),
@@ -210,7 +216,7 @@ pub(super) fn resistance_value(from: Real, to: Real, u: Real, shape: Real) -> Re
     } else {
         r0 * (w0_unscaled * decay)
     };
-    let r = first + r1 * w1;
+    let r = r1.mul_add(w1, first);
     r.clamp(r0.min(r1), r0.max(r1)).recip()
 }
 

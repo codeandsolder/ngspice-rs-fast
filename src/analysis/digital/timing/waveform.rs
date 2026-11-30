@@ -22,7 +22,7 @@ pub struct WaveformRequest {
 impl WaveformRequest {
     /// Bind an arrival to its explicit or propagated delta semantics.
     #[must_use = "the request retains arrival and delta provenance"]
-    pub fn new(arrival: Arrival, delta: EventDelta) -> Self {
+    pub const fn new(arrival: Arrival, delta: EventDelta) -> Self {
         Self { arrival, delta }
     }
     /// Stable requested endpoints and physical arrival expression.
@@ -132,7 +132,7 @@ pub struct GuardedWaveform {
 impl GuardedWaveform {
     /// Bind an exhaustive, mutually exclusive guarded trace partition.
     #[must_use = "the waveform retains the complete guarded trace partition"]
-    pub fn new(traces: Guarded<DriveTrace>) -> Self {
+    pub const fn new(traces: Guarded<DriveTrace>) -> Self {
         Self { traces }
     }
 
@@ -232,7 +232,7 @@ impl GuardedWaveform {
             }
             let possible: Vec<_> = active
                 .keys()
-                .map(|&(strength, logic)| Drive { strength, logic })
+                .map(|&(strength, logic)| Drive { logic, strength })
                 .collect();
             if changes
                 .last()

@@ -7,8 +7,9 @@
 use super::{GuardStatus, Guarded, TimingGuard, TimingRelation, TimingWindow, charge};
 use crate::primitives::{Real, SpiceError, SpiceResult};
 
-/// Delta ordering for a physical request. A propagated request starts
-/// at delta zero if its physical delay is positive; if that delay is
+/// Delta ordering for a physical request.
+///
+/// A propagated request starts at delta zero if its physical delay is positive; if that delay is
 /// exactly zero, it follows the causative group. The latter decision
 /// is made under a timing guard, not from an interval endpoint.
 #[derive(Clone, Debug)]
@@ -80,7 +81,7 @@ impl<T> SymbolicQueue<T> {
 
     /// Whether this branch has no pending events.
     #[must_use = "the result describes pending event work"]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.events.is_empty()
     }
 }
@@ -307,6 +308,7 @@ struct FrontierBranch<T, S> {
 }
 
 /// Incremental symbolic execution at representable observation times.
+///
 /// A frontier is a complete partition of state and pending events under
 /// shared timing guards, not independent distributions of each net.
 /// Clone a frontier for a speculative transient step; a failed advance
@@ -354,7 +356,7 @@ impl<T: Clone, S: Clone> GuardedFrontier<T, S> {
     /// space is exhausted, or the exact work budget is exceeded.
     pub fn announce(
         &mut self,
-        time: TimingWindow,
+        time: &TimingWindow,
         payload: T,
         mut budget: usize,
     ) -> SpiceResult<()> {
@@ -698,7 +700,7 @@ mod tests {
         let u = Origin::shared(0);
         let mut frontier = GuardedFrontier::new(Vec::<(char, usize)>::new());
         frontier.announce(
-            TimingWindow::exact(1.)?.after(DelayWindow::new(0., 2.)?, u)?,
+            &TimingWindow::exact(1.)?.after(DelayWindow::new(0., 2.)?, u)?,
             'a',
             100_000,
         )?;
@@ -729,7 +731,7 @@ mod tests {
         // A newly announced external event at a settled observation
         // belongs to the next delta only where a prior group occurred
         // at that exact observation, rather than at an earlier time.
-        frontier.announce(TimingWindow::exact(2.)?, 'b', 100_000)?;
+        frontier.announce(&TimingWindow::exact(2.)?, 'b', 100_000)?;
         frontier.advance_to(4., 1_000_000, 32, reduce)?;
         let finished = Guarded::from_partitioned(
             frontier
@@ -753,7 +755,7 @@ mod tests {
     #[test]
     fn frontier_rejects_noncausal_reducer_and_rolls_back() -> SpiceResult<()> {
         let mut frontier = GuardedFrontier::new(0);
-        frontier.announce(TimingWindow::exact(1.)?, (), 100_000)?;
+        frontier.announce(&TimingWindow::exact(1.)?, (), 100_000)?;
         let error = frontier
             .advance_to(2., 100_000, 32, |_, time, _, _, queue, state, _| {
                 *state += 1;
@@ -771,7 +773,7 @@ mod tests {
         assert!(frontier.states().all(|(_, state)| *state == 1));
         assert!(
             frontier
-                .announce(TimingWindow::exact(1.)?, (), 100_000)
+                .announce(&TimingWindow::exact(1.)?, (), 100_000)
                 .is_err()
         );
         Ok(())
@@ -780,7 +782,7 @@ mod tests {
     #[test]
     fn quiet_horizon_does_not_partition_future_delta_uncertainty() -> SpiceResult<()> {
         let mut frontier = GuardedFrontier::new(());
-        frontier.announce(TimingWindow::exact(1.)?, (), 100_000)?;
+        frontier.announce(&TimingWindow::exact(1.)?, (), 100_000)?;
         let u = Origin::shared(0);
         frontier.advance_to(1., 100_000, 32, |_, time, delta, _, queue, _, _| {
             let future = time.after(DelayWindow::new(10., 11.)?, u)?;

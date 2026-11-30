@@ -90,7 +90,8 @@ fn evaluate_case(
             let context = events[first].edge.announced;
             let count = remaining.partition_point(|&i| {
                 let t = events[i].edge.announced;
-                t.time == context.time && t.delta == context.delta
+                t.time.partial_cmp(&context.time) == Some(core::cmp::Ordering::Equal)
+                    && t.delta == context.delta
             });
             let (delta, rest) = remaining.split_at(count);
             remaining = rest;

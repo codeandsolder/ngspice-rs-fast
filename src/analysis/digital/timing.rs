@@ -94,7 +94,7 @@ impl Bounds {
     /// Whether this window has no timing uncertainty.
     #[must_use = "the result distinguishes exact and uncertain events"]
     pub fn is_exact(self) -> bool {
-        self.minimum == self.maximum
+        self.minimum.partial_cmp(&self.maximum) == Some(core::cmp::Ordering::Equal)
     }
 }
 
@@ -241,8 +241,12 @@ impl TimingWindow {
             self.0.bounds.minimum + d.minimum,
             self.0.bounds.maximum + d.maximum,
         )?;
-        if (d.minimum > 0. && bounds.minimum == self.0.bounds.minimum)
-            || (d.maximum > 0. && bounds.maximum == self.0.bounds.maximum)
+        if (d.minimum > 0.
+            && bounds.minimum.partial_cmp(&self.0.bounds.minimum)
+                == Some(core::cmp::Ordering::Equal))
+            || (d.maximum > 0.
+                && bounds.maximum.partial_cmp(&self.0.bounds.maximum)
+                    == Some(core::cmp::Ordering::Equal))
             || ((!d.is_exact() || !self.0.bounds.is_exact()) && bounds.is_exact())
         {
             return Err(SpiceError::circuit(
@@ -498,126 +502,133 @@ fn relative_range(
                     attained: false,
                 });
             }
-            Work::Compare(mut job) => loop {
-                charge(budget, 1)?;
-                if Arc::ptr_eq(&job.left.0, &job.right.0) {
-                    results.push(affine_difference(
-                        0.,
-                        0.,
-                        &job.left_shifts,
-                        &job.right_shifts,
-                        budget,
-                    )?);
-                    break;
-                }
-                // Align chain depths before peeling delays so a shared
-                // ancestor cancels even with a large absolute timestamp.
-                if job.left.0.depth >= job.right.0.depth
-                    && let Expression::Delay {
-                        parent,
-                        delay,
-                        origin,
-                    } = &job.left.0.expression
-                {
-                    job.left_shifts.push(Shift {
-                        delay: *delay,
-                        origin: *origin,
-                    });
-                    job.left = parent;
-                    continue;
-                }
-                match (&job.left.0.expression, &job.right.0.expression) {
-                    (
-                        Expression::Delay {
-                            parent,
-                            delay,
-                            origin,
-                        },
-                        Expression::Exact(_) | Expression::Extremum { .. },
-                    ) => {
-                        job.left_shifts.push(Shift {
-                            delay: *delay,
-                            origin: *origin,
-                        });
-                        job.left = parent;
-                    }
-                    (
-                        _,
-                        Expression::Delay {
-                            parent,
-                            delay,
-                            origin,
-                        },
-                    ) => {
-                        job.right_shifts.push(Shift {
-                            delay: *delay,
-                            origin: *origin,
-                        });
-                        job.right = parent;
-                    }
-                    (Expression::Exact(a), Expression::Exact(b)) => {
-                        results.push(affine_difference(
-                            *a,
-                            *b,
-                            &job.left_shifts,
-                            &job.right_shifts,
-                            budget,
-                        )?);
-                        break;
-                    }
-                    (Expression::Extremum { kind, inputs }, _) => {
-                        charge(
-                            budget,
-                            inputs.len().saturating_mul(
-                                1_usize
-                                    .saturating_add(job.left_shifts.len())
-                                    .saturating_add(job.right_shifts.len()),
-                            ),
-                        )?;
-                        work.push(Work::Combine {
-                            kind: *kind,
-                            count: inputs.len(),
-                        });
-                        for input in inputs {
-                            work.push(Work::Compare(Compare {
-                                left: input,
-                                right: job.right,
-                                left_shifts: job.left_shifts.clone(),
-                                right_shifts: job.right_shifts.clone(),
-                            }));
-                        }
-                        break;
-                    }
-                    (_, Expression::Extremum { kind, inputs }) => {
-                        charge(
-                            budget,
-                            inputs.len().saturating_mul(
-                                1_usize
-                                    .saturating_add(job.left_shifts.len())
-                                    .saturating_add(job.right_shifts.len()),
-                            ),
-                        )?;
-                        work.push(Work::Combine {
-                            kind: kind.inverted(),
-                            count: inputs.len(),
-                        });
-                        for input in inputs {
-                            work.push(Work::Compare(Compare {
-                                left: job.left,
-                                right: input,
-                                left_shifts: job.left_shifts.clone(),
-                                right_shifts: job.right_shifts.clone(),
-                            }));
-                        }
-                        break;
-                    }
-                }
-            },
+            Work::Compare(job) => evaluate_comparison(job, &mut work, &mut results, budget)?,
         }
     }
     match results.as_slice() {
         [result] => Ok(*result),
         _ => Err(SpiceError::circuit("invalid timing comparison result")),
+    }
+}
+
+fn expand_extremum<'a>(
+    job: &Compare<'a>,
+    kind: Extremum,
+    inputs: &'a [TimingWindow],
+    left: bool,
+    work: &mut Vec<Work<'a>>,
+    budget: &mut usize,
+) -> SpiceResult<()> {
+    charge(
+        budget,
+        inputs.len().saturating_mul(
+            1_usize
+                .saturating_add(job.left_shifts.len())
+                .saturating_add(job.right_shifts.len()),
+        ),
+    )?;
+    work.push(Work::Combine {
+        kind,
+        count: inputs.len(),
+    });
+    for input in inputs {
+        let (lhs, rhs) = if left {
+            (input, job.right)
+        } else {
+            (job.left, input)
+        };
+        work.push(Work::Compare(Compare {
+            left: lhs,
+            right: rhs,
+            left_shifts: job.left_shifts.clone(),
+            right_shifts: job.right_shifts.clone(),
+        }));
+    }
+    Ok(())
+}
+
+fn evaluate_comparison<'a>(
+    mut job: Compare<'a>,
+    work: &mut Vec<Work<'a>>,
+    results: &mut Vec<RelativeRange>,
+    budget: &mut usize,
+) -> SpiceResult<()> {
+    loop {
+        charge(budget, 1)?;
+        if Arc::ptr_eq(&job.left.0, &job.right.0) {
+            results.push(affine_difference(
+                0.,
+                0.,
+                &job.left_shifts,
+                &job.right_shifts,
+                budget,
+            )?);
+            return Ok(());
+        }
+        // Align chain depths before peeling delays so a shared
+        // ancestor cancels even with a large absolute timestamp.
+        if job.left.0.depth >= job.right.0.depth
+            && let Expression::Delay {
+                parent,
+                delay,
+                origin,
+            } = &job.left.0.expression
+        {
+            job.left_shifts.push(Shift {
+                delay: *delay,
+                origin: *origin,
+            });
+            job.left = parent;
+            continue;
+        }
+        match (&job.left.0.expression, &job.right.0.expression) {
+            (
+                Expression::Delay {
+                    parent,
+                    delay,
+                    origin,
+                },
+                Expression::Exact(_) | Expression::Extremum { .. },
+            ) => {
+                job.left_shifts.push(Shift {
+                    delay: *delay,
+                    origin: *origin,
+                });
+                job.left = parent;
+            }
+            (
+                _,
+                Expression::Delay {
+                    parent,
+                    delay,
+                    origin,
+                },
+            ) => {
+                job.right_shifts.push(Shift {
+                    delay: *delay,
+                    origin: *origin,
+                });
+                job.right = parent;
+            }
+            (Expression::Exact(a), Expression::Exact(b)) => {
+                results.push(affine_difference(
+                    *a,
+                    *b,
+                    &job.left_shifts,
+                    &job.right_shifts,
+                    budget,
+                )?);
+                return Ok(());
+            }
+            (Expression::Extremum { kind, inputs }, _) => {
+                expand_extremum(&job, *kind, inputs, true, work, budget)?;
+                return Ok(());
+            }
+            (_, Expression::Extremum { kind, inputs }) => {
+                expand_extremum(&job, kind.inverted(), inputs, false, work, budget)?;
+                return Ok(());
+            }
+        }
     }
 }
 

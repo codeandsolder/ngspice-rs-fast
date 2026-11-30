@@ -165,8 +165,9 @@ impl WindowPaths {
         })
     }
 }
-/// A combinational gate transporting causal arrival expressions. A
-/// simultaneous group of monotone independent input transitions uses
+/// A combinational gate transporting causal arrival expressions.
+///
+/// A simultaneous group of monotone independent input transitions uses
 /// the appropriate earliest/latest join. Shared-origin simultaneous
 /// changes are evaluated as one correlated transition.
 #[derive(Debug)]

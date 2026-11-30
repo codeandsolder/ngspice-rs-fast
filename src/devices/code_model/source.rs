@@ -521,13 +521,26 @@ fn window_delays(values: &[Real]) -> SpiceResult<super::WindowDelays> {
             DelayWindow::new(*rmin, *rmax)?,
             DelayWindow::new(*fmin, *fmax)?,
         )),
-        [a, b, c, d, e, f, g, h, i, j, k, l] => Ok(super::WindowDelays::paths([
-            DelayWindow::new(*a, *b)?,
-            DelayWindow::new(*c, *d)?,
-            DelayWindow::new(*e, *f)?,
-            DelayWindow::new(*g, *h)?,
-            DelayWindow::new(*i, *j)?,
-            DelayWindow::new(*k, *l)?,
+        [
+            rise_min,
+            rise_max,
+            fall_min,
+            fall_max,
+            low_z_min,
+            low_z_max,
+            high_z_min,
+            high_z_max,
+            z_low_min,
+            z_low_max,
+            z_high_min,
+            z_high_max,
+        ] => Ok(super::WindowDelays::paths([
+            DelayWindow::new(*rise_min, *rise_max)?,
+            DelayWindow::new(*fall_min, *fall_max)?,
+            DelayWindow::new(*low_z_min, *low_z_max)?,
+            DelayWindow::new(*high_z_min, *high_z_max)?,
+            DelayWindow::new(*z_low_min, *z_low_max)?,
+            DelayWindow::new(*z_high_min, *z_high_max)?,
         ])),
         _ => Err(SpiceError::circuit(
             "delay window table requires four or twelve directional bounds",
@@ -538,7 +551,9 @@ fn window_delays(values: &[Real]) -> SpiceResult<super::WindowDelays> {
 fn exact_delays(values: &[Real]) -> SpiceResult<Delays> {
     match values {
         [rise, fall] => Delays::new(*rise, *fall),
-        [a, b, c, d, e, f] => Delays::paths([*a, *b, *c, *d, *e, *f]),
+        [rise, fall, low_z, high_z, z_low, z_high] => {
+            Delays::paths([*rise, *fall, *low_z, *high_z, *z_low, *z_high])
+        }
         _ => Err(SpiceError::circuit(
             "delay path table requires two or six directional values",
         )),
@@ -662,7 +677,7 @@ impl LogicMaterial {
                     );
                 }
                 "output_capacitance" => {
-                    material.output_capacitance = nonnegative(numeric_scalar(parameter)?)?
+                    material.output_capacitance = nonnegative(numeric_scalar(parameter)?)?;
                 }
                 "load_resistance" => {
                     let values: [Real; 3] = numeric_vector(parameter)?
@@ -954,9 +969,7 @@ fn range_material(card: &ModelCard) -> SpiceResult<RangeReceiver> {
             }
             "initial_range" => {
                 initial = crate::primitives::exact_nonnegative_integer(numeric_scalar(parameter)?)
-                    .ok_or_else(|| {
-                    SpiceError::circuit("invalid receiver initial range index")
-                })?
+                    .ok_or_else(|| SpiceError::circuit("invalid receiver initial range index"))?;
             }
             "gap_policy" | "gap_drive" => {
                 if gap.is_some() {
@@ -1275,13 +1288,13 @@ fn bind_receiver(
             }
             Operation::Clocked { .. } => network.add_named_model(
                 &device.name,
-                super::window_clocked::WindowClocked::new(kernel, windows, window_paths)?,
+                super::window_clocked::WindowClocked::new(kernel, windows, &window_paths)?,
                 &inputs,
                 &[output],
             ),
             Operation::Enabled { .. } | Operation::Sr(_) => network.add_named_model(
                 &device.name,
-                super::window_latch::WindowLatch::new(kernel, windows, window_paths)?,
+                super::window_latch::WindowLatch::new(kernel, windows, &window_paths)?,
                 &inputs,
                 &[output],
             ),

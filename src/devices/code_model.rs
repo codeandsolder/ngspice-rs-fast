@@ -266,18 +266,19 @@ impl Delays {
     /// estimate. The ordinary two-state law retains its unknown-state rule.
     pub(super) fn with_load(self, load: [Real; 3]) -> SpiceResult<Self> {
         let add = |path: Real, extra: Real| if path == 0. { 0. } else { path + extra };
-        if let Some(paths) = self.impedance {
-            Self::paths([
-                add(self.rise, load[1]),
-                add(self.fall, load[0]),
-                add(paths.low_to_z, load[2]),
-                add(paths.high_to_z, load[2]),
-                add(paths.z_to_low, load[0]),
-                add(paths.z_to_high, load[1]),
-            ])
-        } else {
-            Self::new(add(self.rise, load[1]), add(self.fall, load[0]))
-        }
+        self.impedance.map_or_else(
+            || Self::new(add(self.rise, load[1]), add(self.fall, load[0])),
+            |paths| {
+                Self::paths([
+                    add(self.rise, load[1]),
+                    add(self.fall, load[0]),
+                    add(paths.low_to_z, load[2]),
+                    add(paths.high_to_z, load[2]),
+                    add(paths.z_to_low, load[0]),
+                    add(paths.z_to_high, load[1]),
+                ])
+            },
+        )
     }
 
     pub(super) fn is_zero(self) -> bool {

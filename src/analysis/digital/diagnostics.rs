@@ -59,7 +59,7 @@ impl EventDiagnostic {
         }
     }
 
-    pub(super) fn is_fatal(&self) -> bool {
+    pub(super) const fn is_fatal(&self) -> bool {
         match &self.detail {
             DiagnosticDetail::Timing(timing) => timing.fatal,
             DiagnosticDetail::RangeGap { fatal, .. } => *fatal,
@@ -86,7 +86,9 @@ impl std::fmt::Display for EventDiagnostic {
                     self.delta,
                     detail.input + 1
                 )?;
-                if detail.elapsed == detail.maximum_elapsed {
+                if detail.elapsed.partial_cmp(&detail.maximum_elapsed)
+                    == Some(core::cmp::Ordering::Equal)
+                {
                     write!(f, "{:e}", detail.elapsed)?;
                 } else {
                     write!(f, "[{:e},{:e}]", detail.elapsed, detail.maximum_elapsed)?;
@@ -117,13 +119,13 @@ impl std::fmt::Display for EventDiagnostic {
             } => {
                 write!(
                     f,
-                    "{}: receiver voltage {:e} V outside all ranges at t={:e}",
-                    self.model, voltage, self.time
+                    "{}: receiver voltage {voltage:e} V outside all ranges at t={:e}",
+                    self.model, self.time
                 )?;
                 if *fatal {
                     write!(f, "; rejected by gap policy")
                 } else {
-                    write!(f, "; fallback {:?}, scan index {}", drive, range_index)
+                    write!(f, "; fallback {drive:?}, scan index {range_index}")
                 }
             }
         }
@@ -150,7 +152,7 @@ impl std::fmt::Debug for DiagnosticLog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DiagnosticLog")
             .field("len", &self.len)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

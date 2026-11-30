@@ -81,10 +81,10 @@ fn ambiguity(from: Drive, to: Drive) -> Drive {
     }
     let logic = if from.strength == to.strength {
         match (from.logic, to.logic) {
-            (Logic::Zero, Logic::One | Logic::Rising) => Logic::Rising,
-            (Logic::One, Logic::Zero | Logic::Falling) => Logic::Falling,
-            (Logic::Rising, Logic::Zero | Logic::One) => Logic::Rising,
-            (Logic::Falling, Logic::Zero | Logic::One) => Logic::Falling,
+            (Logic::Zero, Logic::One | Logic::Rising)
+            | (Logic::Rising, Logic::Zero | Logic::One) => Logic::Rising,
+            (Logic::One, Logic::Zero | Logic::Falling)
+            | (Logic::Falling, Logic::Zero | Logic::One) => Logic::Falling,
             _ => Logic::Unknown,
         }
     } else {

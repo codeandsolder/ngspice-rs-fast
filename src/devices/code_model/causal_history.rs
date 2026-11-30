@@ -76,7 +76,7 @@ impl PortHistory {
         }
     }
 
-    pub(super) fn edges(&self) -> &VecDeque<InputEdge> {
+    pub(super) const fn edges(&self) -> &VecDeque<InputEdge> {
         &self.edges
     }
 
@@ -122,7 +122,7 @@ impl PortHistory {
             return Ok(None);
         };
         self.latest = edge.to;
-        self.last_arrival = input.arrival.clone();
+        self.last_arrival.clone_from(&input.arrival);
         // These histories are logical, not electrical. A strength-only
         // change still updates the endpoint identity but must not reset
         // the logical pulse-width origin or consume history space.
