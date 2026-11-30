@@ -760,6 +760,35 @@ impl LoadCkt for StampHost<'_, '_> {
             self.fail(error);
         }
     }
+    fn capturing_bias_residual(&self) -> bool {
+        self.context.matrix.capturing_bias_residual()
+    }
+    fn bias_current_branch(&mut self, positive: i32, negative: i32, current: f64) {
+        let terminals = [positive, negative].map(|node| self.id(node).unwrap_or(NodeId::GROUND));
+        if let Err(error) = self.context.bias_current_branch(terminals, current) {
+            self.fail(error);
+        }
+    }
+    fn bias_current_equation(&mut self, node: i32, current: f64) {
+        let Some(row) = self
+            .id(node)
+            .and_then(|id| self.context.unknowns.node_row(id))
+        else {
+            return;
+        };
+        let result = self
+            .context
+            .matrix
+            .bias_equation(
+                row,
+                crate::maths::sparse::BiasEquationUnits::CURRENT,
+                Some(current.abs()),
+            )
+            .and_then(|()| self.context.matrix.physical_bias_row(row, current, false));
+        if let Err(error) = result {
+            self.fail(error);
+        }
+    }
 }
 
 /// `NIintegrate` (`niinteg.c`, trapezoidal order 1, C's defaults) with
@@ -847,6 +876,11 @@ impl LoadCkt for Probe<'_> {
     fn noncon(&mut self) {}
     fn matrix(&mut self, _row: i32, _col: i32, _value: f64) {}
     fn rhs(&mut self, _node: i32, _value: f64) {}
+    fn capturing_bias_residual(&self) -> bool {
+        false
+    }
+    fn bias_current_branch(&mut self, _positive: i32, _negative: i32, _current: f64) {}
+    fn bias_current_equation(&mut self, _node: i32, _current: f64) {}
 }
 
 /// [`SmallSignalCkt`] over a small-signal or pole-zero assembly.

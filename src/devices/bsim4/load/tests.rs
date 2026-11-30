@@ -20,6 +20,7 @@ struct Trace {
     events: usize,
     matrix: [[f64; node::COUNT]; node::COUNT],
     rhs: [f64; node::COUNT],
+    physical: Option<([f64; node::COUNT], [f64; node::COUNT])>,
 }
 
 impl Trace {
@@ -108,6 +109,23 @@ impl LoadCkt for Trace {
             self.rhs[node.cast_unsigned() as usize] += value;
         }
     }
+    fn capturing_bias_residual(&self) -> bool {
+        self.physical.is_some()
+    }
+    fn bias_current_branch(&mut self, positive: i32, negative: i32, current: f64) {
+        if positive != negative {
+            self.bias_current_equation(positive, current);
+            self.bias_current_equation(negative, -current);
+        }
+    }
+    fn bias_current_equation(&mut self, node: i32, current: f64) {
+        if let Some((sum, magnitude)) = &mut self.physical
+            && let Ok(row) = usize::try_from(node)
+        {
+            sum[row] += current;
+            magnitude[row] += current.abs();
+        }
+    }
 }
 
 #[test]
@@ -181,6 +199,7 @@ fn load_event_sequence_and_field_values() {
             events: 0,
             matrix: [[0.; node::COUNT]; node::COUNT],
             rhs: [0.; node::COUNT],
+            physical: None,
         };
         for (kind, limiting, reverse) in [
             (mode::MODEDCOP | mode::MODEINITJCT, true, false),
@@ -315,6 +334,7 @@ impl PhysicalFixture {
             events: 0,
             matrix: [[0.; node::COUNT]; node::COUNT],
             rhs: [0.; node::COUNT],
+            physical: None,
         };
         let bias = super::bias::select(&self.model, &instance, &mut trace);
         let electro =
@@ -748,6 +768,7 @@ fn junction_trace(temperature: f64, kind: u32, voltage: [f64; node::COUNT]) -> T
         events: 0,
         matrix: [[0.; node::COUNT]; node::COUNT],
         rhs: [0.; node::COUNT],
+        physical: None,
     }
 }
 
@@ -890,11 +911,37 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
                     ]
                     .map(|x| p * x);
                     let mut trace = junction_trace(300.15, kind, voltage);
+                    if kind == mode::MODEDCOP {
+                        trace.physical = Some(([0.; node::COUNT], [0.; node::COUNT]));
+                        trace.voltage[node::DP as usize] -= p * 0.01;
+                        trace.voltage[node::SP as usize] += p * 0.005;
+                        if nqs != 0 {
+                            trace.voltage[q] = p * 1e-4;
+                        }
+                    }
                     let mut instance = instance.clone();
                     super::load(&model, &mut instance, &size, &mut trace).unwrap();
                     let label = format!(
                         "p={polarity} gate={gate} body={body} nqs={nqs} drain={drain} kind={kind}"
                     );
+                    if let Some((physical, magnitude)) = trace.physical {
+                        for row in 0..node::COUNT {
+                            let products = trace.matrix[row]
+                                .iter()
+                                .zip(trace.voltage)
+                                .map(|(g, v)| g * v);
+                            let affine = products.clone().sum::<f64>() - trace.rhs[row];
+                            let scale = products.map(f64::abs).sum::<f64>()
+                                + trace.rhs[row].abs()
+                                + magnitude[row];
+                            assert!(
+                                (physical[row] - affine).abs()
+                                    <= 256. * f64::EPSILON * scale + 1e-26,
+                                "{label} row {row}: physical={:e} affine={affine:e}, scale={scale:e}",
+                                physical[row]
+                            );
+                        }
+                    }
                     assert_conserved(&trace.rhs[..q], &format!("{label} RHS KCL"));
                     for col in 0..node::COUNT {
                         let column: Vec<_> = trace.matrix[..q].iter().map(|r| r[col]).collect();
