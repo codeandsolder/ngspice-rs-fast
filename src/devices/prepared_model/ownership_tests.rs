@@ -301,3 +301,77 @@ fn single_lane_change_preserves_other_views_and_skips_unaffected_tiles() {
         assert!(std::ptr::eq(*address, after.device(&circuit, index)));
     }
 }
+
+#[test]
+fn dense_candidate_grouping_preserves_unchanged_lanes_and_rejects_duplicate_sites() {
+    let (mut circuit, count) = counted_circuit();
+    let context = ModelContext::default();
+    let targets: Vec<_> = (0..129)
+        .map(|index| {
+            circuit
+                .bind_instance_target(&format!("m{index}"), "g")
+                .unwrap()
+        })
+        .collect();
+    let candidate = |changed: bool| {
+        // A permutation crossing all physical tiles: the order supplied by
+        // the candidate is not the order of the finalized device ordinals.
+        (0..129)
+            .map(|index| {
+                let index = index * 64 % 129;
+                CandidateNumericOverride::Instance(
+                    targets[index]
+                        .at(if changed && index == 3 { 2e-3 } else { 1e-3 })
+                        .unwrap(),
+                )
+            })
+            .collect()
+    };
+    circuit
+        .commit_candidate_overrides(&context, candidate(false))
+        .unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 129);
+    let addresses: Vec<_> = {
+        let run = circuit.prepare_run();
+        let point = run.point(&context).unwrap();
+        (0..129)
+            .map(|index| point.device(&circuit, index) as *const dyn crate::devices::Device)
+            .collect()
+    };
+    let _ = preparation_metrics::take();
+    circuit
+        .commit_candidate_overrides(&context, candidate(true))
+        .unwrap();
+    let metrics = preparation_metrics::take();
+    assert_eq!(metrics.setters, 129);
+    assert_eq!(metrics.recipe_views, 1);
+    assert_eq!(metrics.changed_lanes, 1);
+    assert_eq!(metrics.rebound_groups, 1);
+    assert_eq!(count.load(Ordering::Relaxed), 130);
+    let changed = {
+        let run = circuit.prepare_run();
+        let point = run.point(&context).unwrap();
+        for (index, address) in addresses.iter().enumerate() {
+            assert_eq!(
+                std::ptr::eq(*address, point.device(&circuit, index)),
+                index != 3
+            );
+        }
+        point.device(&circuit, 3) as *const dyn crate::devices::Device
+    };
+    let mut invalid = candidate(false);
+    invalid.push(CandidateNumericOverride::Instance(
+        targets[80].at(4e-3).unwrap(),
+    ));
+    assert!(
+        circuit
+            .commit_candidate_overrides(&context, invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate instance")
+    );
+    let run = circuit.prepare_run();
+    let point = run.point(&context).unwrap();
+    assert!(std::ptr::eq(changed, point.device(&circuit, 3)));
+    assert_eq!(count.load(Ordering::Relaxed), 130);
+}

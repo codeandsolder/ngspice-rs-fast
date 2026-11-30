@@ -512,3 +512,42 @@ Reproduce all workloads with `cargo +nightly test --release --locked --test
 load_binding_bench -- --ignored --nocapture --test-threads=1`. For isolated
 work, select a single test name with `--exact --ignored --nocapture` under
 `perf stat -e instructions:u,cycles:u,task-clock` or DHAT.
+
+## Dependency-scoped physical preparation (#297)
+
+Preparation identity is separate from the complete validated numeric load
+context. In-tree devices declare the scalar fields their setters, immutable
+preparation and coupling queries consume; external device implementations
+conservatively depend on every field unless they opt in. Override identity
+includes topology, ordered typed setters and exact floating-point bits.
+A change outside the union of preparation dependencies updates the validated
+load context without recreating recipes or rebinding physical tiles.
+On an actual preparation transition, unchanged prepared views remain owned
+by their existing tiles, and changed lanes and thermal row offsets are staged
+before publication. Candidate setter groups retain the relative setter order
+within each device and produce the ordinal-sorted overlay directly; unrelated
+devices no longer require a tree node per setter to assemble that overlay.
+
+The matched release whole-load experiment compared `744975f` with the
+implementation through `b3ff262` (129 identical two-terminal prepared
+conductance kernels, three 3,000-load rounds per workload, median time,
+prebound matrix and history, pinned nightly and managed compiler cache).
+Each load checked the exact stamped conductance and counted kernel preparation
+calls; all preparation counts agreed with the baseline.
+
+| Workload | Baseline µs/load | Candidate µs/load | Kernel preparations per workload |
+| --- | ---: | ---: | ---: |
+| Steady | 41.781 | 42.883 | 129 |
+| Frequency | 335.836 | 35.179 | 129 |
+| Source continuation factor | 231.524 | 33.632 | 129 |
+| Single changing lane | 185.895 | 111.095 | 9,129 |
+| Alternating circuit ambient | 296.272 | 318.542 | 1,161,128 |
+
+Across the complete experiment, DHAT counted 56,984,815 allocated blocks
+and 5,867,371,859 cumulative allocated bytes before, versus 14,671,517
+blocks and 1,564,625,996 bytes afterward. These are aggregate allocation
+counts, not memory residency or production-wide performance predictions.
+Peak live bytes were 518,363 and 512,156 respectively. Full ambient changes
+still legitimately prepare the physical lanes; their measured whole-load
+throughput did not improve. The experiment predates the subsequent grouped
+setter staging change, so it does not quantify that change.
