@@ -367,20 +367,20 @@ pub(super) fn smooth_positive<S: Constitutive>(
         .clone()
         .mul_add(&x, &x.constant(4. * quarter_width_squared))
         .sqrt()?;
-    positive_from_root(x, root, quarter_width_squared)
+    positive_from_root(x, &root, quarter_width_squared)
 }
 
 /// Value and slope of the regularized positive part from its existing
 /// square root. Sharing the root also avoids re-evaluating the body limiter.
 #[inline]
-fn positive_from_root<S: Constitutive>(x: S, root: S, width: Real) -> SpiceResult<(S, S)> {
+fn positive_from_root<S: Constitutive>(x: S, root: &S, width: Real) -> SpiceResult<(S, S)> {
     let value = positive_half_sum(x.clone(), root.clone(), x.constant(width))?;
-    let slope_value = value.clone().divide(&root)?.primal();
+    let slope_value = value.clone().divide(root)?.primal();
     let curvature = x
         .constant(2. * width)
-        .divide(&root)?
-        .divide(&root)?
-        .divide(&root)?;
+        .divide(root)?
+        .divide(root)?
+        .divide(root)?;
     let slope = x.clone().compose_derivative(slope_value, &curvature);
     let value = x.compose_derivative(value.primal(), &slope);
     Ok((value, slope))
@@ -682,11 +682,7 @@ pub(super) fn bsim4_body_limit<S: Constitutive>(
         // Preserve the exact zero-width one-sided positive-part law.
         branch_call!(lower, smooth_positive(upper.difference.clone(), 0.))
     } else {
-        positive_from_root(
-            upper.difference.clone(),
-            upper.root.clone(),
-            0.001 * upper_limit,
-        )
+        positive_from_root(upper.difference.clone(), &upper.root, 0.001 * upper_limit)
     }?;
     let value = lower.compose_derivative(upper.effective()?.primal(), &slope);
     Ok((value, slope.multiply(&lower_partial)))
