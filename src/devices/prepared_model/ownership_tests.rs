@@ -425,3 +425,52 @@ fn native_candidate_groups_retain_only_exactly_unchanged_recipes() {
         );
     }
 }
+
+#[test]
+fn two_fixed_override_slots_invalidate_independent_device_recipes() {
+    use crate::devices::Resistor;
+    use crate::devices::models::PreparationDependencies as Inputs;
+    let mut circuit = Circuit::new();
+    let node = circuit.add_node("n").unwrap();
+    for index in 0..2 {
+        circuit
+            .add_device(Box::new(
+                Resistor::new(format!("r{index}"), [node, NodeId::GROUND], 1000.).unwrap(),
+            ))
+            .unwrap();
+    }
+    circuit.finalize().unwrap();
+    let context = ModelContext::default();
+    let a = circuit.bind_resistor_target("r0").unwrap();
+    let b = circuit.bind_resistor_target("r1").unwrap();
+    let initial = context
+        .with_resistor_override(a.at_resistance(100.).unwrap())
+        .unwrap()
+        .with_resistor_override(b.at_resistance(200.).unwrap())
+        .unwrap();
+    let changed = context
+        .with_resistor_override(a.at_resistance(150.).unwrap())
+        .unwrap()
+        .with_resistor_override(b.at_resistance(200.).unwrap())
+        .unwrap();
+    assert!(initial.same_preparation(&changed, Inputs::THERMAL));
+    assert!(!initial.same_preparation(&changed, Inputs::OVERRIDE_SLOTS));
+    assert!(!initial.same_preparation(&changed, Inputs::ALL));
+    let run = circuit.prepare_run();
+    let address = {
+        let point = run.point(&initial).unwrap();
+        point.device(&circuit, 1) as *const dyn crate::devices::Device
+    };
+    let _ = preparation_metrics::take();
+    let point = run.point(&changed).unwrap();
+    assert_eq!(preparation_metrics::take().setters, 1);
+    assert!(std::ptr::eq(address, point.device(&circuit, 1)));
+    assert_eq!(
+        point
+            .device(&circuit, 0)
+            .resistor_metadata()
+            .unwrap()
+            .supplied,
+        150.
+    );
+}
