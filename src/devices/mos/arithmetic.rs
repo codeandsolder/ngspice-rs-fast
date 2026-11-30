@@ -24,6 +24,7 @@ pub(in crate::devices) trait Value: Clone {
     fn exponential(&self) -> Self;
     fn logarithm_one_plus(&self) -> Result<Self, Self::Error>;
     fn power(&self, exponent: Real) -> Result<Self, Self::Error>;
+    fn variable_power(&self, exponent: &Self) -> Result<Self, Self::Error>;
     /// Exponential with a separate amplitude, avoiding intermediate overflow.
     fn scaled_exponential(&self, amplitude: Real) -> Self;
     fn exponential_current(&self, amplitude: Real) -> (Self, Real);
@@ -90,6 +91,9 @@ impl Value for Real {
     }
     fn power(&self, exponent: Real) -> Result<Self, Self::Error> {
         Ok(self.powf(exponent))
+    }
+    fn variable_power(&self, exponent: &Self) -> Result<Self, Self::Error> {
+        Ok(self.powf(*exponent))
     }
     fn scaled_exponential(&self, amplitude: Real) -> Self {
         if amplitude == 0. {
@@ -200,6 +204,19 @@ impl<const N: usize> Value for Differential<N> {
     fn power(&self, exponent: Real) -> Result<Self, Self::Error> {
         let mut result = self.clone().power(exponent)?;
         result.value = result.value.with_value(self.point().powf(exponent));
+        Ok(result)
+    }
+    fn variable_power(&self, exponent: &Self) -> Result<Self, Self::Error> {
+        // A varying exponent requires the logarithmic branch. At zero base
+        // that is not an ordinary multivariate Taylor germ; constant integer
+        // exponents retain the polynomial continuation instead.
+        if exponent.value.is_constant() && exponent.gradient.iter().all(Option::is_none) {
+            return Value::power(self, exponent.point());
+        }
+        let slope = self.value.reciprocal()?;
+        let log = self.clone().lift(self.value.ln()?, &slope);
+        let mut result = log.times(exponent).exponential();
+        result.value = result.value.with_value(self.point().powf(exponent.point()));
         Ok(result)
     }
     fn scaled_exponential(&self, amplitude: Real) -> Self {

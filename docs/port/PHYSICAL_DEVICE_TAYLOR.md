@@ -248,9 +248,20 @@ convention. The two accumulated history offsets are seeded as `C(v)*v`
 at transient startup and advanced independently thereafter. Carrier-density
 cutoff and zero-smoothing branches retain their one-sided limits.
 
-Parker–Skellern delayed gate/power coordinates, HFET1-specific corrections
-and MESA incremental storage remain separate family qualification obligations. No memoryless substitute is
-provided.
+MESA levels 2–4 bind the two independent charge rates to the prime-prime
+voltage differences; the capacitance coefficients depend on the prime-node
+biases and the absolute source-voltage threshold correction. Shared scalar
+and differential transport retains the original level-specific Newton and
+spectral conventions, whereas the physical residual differentiates the
+actual signed channel and gate currents, including the AG correction.
+The stored offsets start at `C(v)*Vpp` and are advanced independently.
+Nonanalytic fractional powers at zero drain bias cannot supply arbitrary
+Taylor order. The empirical frequency-dependent lambda blend has no
+time-domain physical law and remains explicitly unsupported here.
+
+Parker–Skellern delayed gate/power coordinates and HFET1-specific corrections
+remain separate family qualification obligations. No memoryless substitute
+is provided.
 
 History-dependent models require their own physical state coordinates or
 rate equations and independent validation of their continuous limits

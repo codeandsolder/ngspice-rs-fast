@@ -506,17 +506,15 @@ impl Hfet2 {
         derived: &Derived,
         v: &T,
     ) -> (T, Real) {
-        let vt = derived.channel.vt;
-        let vtn = self.model.n * vt;
-        let arg = v.scaled(-self.model.del).divided_by(vt);
-        let exponential = arg.scaled_exponential(derived.ggrlw);
-        let junction = v.divided_by(vtn);
-        let (current, slope) = junction.exponential_current(derived.jslw);
-        let conductance = slope / vtn;
-        (
-            v.product_add(&exponential, &current),
-            exponential.point().mul_add(1. - arg.point(), conductance),
-        )
+        super::GateJunction {
+            thermal: derived.channel.vt,
+            ideality_thermal: self.model.n * derived.channel.vt,
+            saturation: derived.jslw,
+            leakage: derived.ggrlw,
+            delta: self.model.del,
+            gmin: 0.,
+        }
+        .evaluate(v)
     }
 
     /// `HFET2load`'s device evaluation: the single-exponential gate junctions

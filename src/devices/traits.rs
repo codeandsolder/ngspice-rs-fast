@@ -1091,10 +1091,16 @@ pub trait Device: fmt::Debug + std::any::Any {
     }
 
     /// Named internal node coordinates whose rows are constitutive equations,
-    /// not electrical KCL. They do not receive physical voltage shunts or
-    /// voltage tolerances; the owner checks their physical residuals.
+    /// not electrical KCL. They do not receive physical voltage shunts.
     fn constitutive_nodes(&self) -> &[NodeId] {
         &[]
+    }
+
+    /// The convergence law for a coordinate listed by
+    /// [`Self::constitutive_nodes`]. By default its owner checks its physical
+    /// residual. An external ABI can instead specify a potential/flow test.
+    fn constitutive_convergence(&self, _node: NodeId) -> ConvergenceKind {
+        ConvergenceKind::Constitutive
     }
 
     /// Install an occurrence-bound prepared passive startup policy before setup.

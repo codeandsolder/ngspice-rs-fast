@@ -254,21 +254,25 @@ impl<'a> NoiseVisit<'a> {
         if bias.len() != circuit.unknown_count() || !bias.is_finite() {
             return Err(SpiceError::circuit("invalid noise bias dimensions/values"));
         }
-        Ok(Self {
+        let visit = Self {
             circuit,
             point,
             context,
             bias,
             state: circuit.snapshot_values(state)?,
-        })
+        };
+        // One native transaction per session at each spectral point, just
+        // as for real and bias-linearized loads. Preserve the existing
+        // generator visitation order independently of evaluation order.
+        point.native_batches.evaluate(|index| {
+            let device = crate::devices::osdi::batch::native(point.device(circuit, index))
+                .ok_or_else(|| SpiceError::circuit("native OSDI noise batch device changed"))?;
+            device.prepare_noise(&visit.device_context(index)?)
+        })?;
+        Ok(visit)
     }
 
-    fn describe(
-        &self,
-        index: usize,
-        scratch: &mut Vec<NoiseSource>,
-    ) -> SpiceResult<(&str, DeviceNoise<'_>)> {
-        let device = self.point.device(self.circuit, index);
+    fn device_context(&self, index: usize) -> SpiceResult<NoiseContext<'_>> {
         let rows = self
             .circuit
             .state_rows(index)
@@ -282,17 +286,27 @@ impl<'a> NoiseVisit<'a> {
                     .ok_or_else(|| SpiceError::circuit("noise bias state is too short"))
             })
             .transpose()?;
+        Ok(NoiseContext {
+            model_context: self.context,
+            unknowns: self.circuit.unknowns(),
+            bias: self.bias,
+            states,
+            controls,
+        })
+    }
+
+    fn describe(
+        &self,
+        index: usize,
+        scratch: &mut Vec<NoiseSource>,
+    ) -> SpiceResult<(&str, DeviceNoise<'_>)> {
+        let device = self.point.device(self.circuit, index);
         scratch.clear();
-        let description = device.noise(
-            &NoiseContext {
-                model_context: self.context,
-                unknowns: self.circuit.unknowns(),
-                bias: self.bias,
-                states,
-                controls,
-            },
-            scratch,
-        )?;
+        let description = if let Some(native) = crate::devices::osdi::batch::native(device) {
+            native.noise_evaluated(scratch)?
+        } else {
+            device.noise(&self.device_context(index)?, scratch)?
+        };
         if matches!(description, DeviceNoise::Noiseless) != scratch.is_empty() {
             return Err(SpiceError::circuit(format!(
                 "{}: inconsistent noise description and generator count",
