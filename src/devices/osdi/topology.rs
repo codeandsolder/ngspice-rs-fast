@@ -1,5 +1,7 @@
 //! Setup-time local coordinate quotient for OSDI collapse hints.
 
+use std::collections::BTreeMap;
+
 use model_prepare_osdi::schema::{Device, NodeKind as OsdiNodeKind, NodePair};
 
 use crate::primitives::{
@@ -132,8 +134,11 @@ impl InstanceTopology {
                 .iter()
                 .map(|entry| (rows[entry.row as usize], rows[entry.column as usize]))
                 .collect();
+            let (callback_rows, callback_indices) = compact_rows(&rows)?;
             Ok(BoundTopology {
                 rows,
+                callback_rows,
+                callback_indices,
                 jacobian,
                 state,
             })
@@ -159,11 +164,47 @@ impl InstanceTopology {
 #[derive(Debug)]
 pub struct BoundTopology {
     rows: Vec<NodeId>,
+    callback_rows: Vec<NodeId>,
+    callback_indices: Vec<u32>,
     jacobian: Vec<(NodeId, NodeId)>,
     state: StateLayout,
 }
 
+// Reserve coordinate zero for ground, including devices with no grounded
+// terminal. Aliased circuit nodes share a callback coordinate.
+fn compact_rows(rows: &[NodeId]) -> SpiceResult<(Vec<NodeId>, Vec<u32>)> {
+    let mut ordinals = BTreeMap::from([(NodeId::GROUND, 0)]);
+    let mut coordinates = vec![NodeId::GROUND];
+    let mut indices = Vec::with_capacity(rows.len());
+    for &row in rows {
+        let ordinal = match ordinals.entry(row) {
+            std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let index = u32::try_from(coordinates.len())
+                    .map_err(|_| SpiceError::circuit("OSDI callback coordinate overflow"))?;
+                coordinates.push(row);
+                *entry.insert(index)
+            }
+        };
+        indices.push(ordinal);
+    }
+    Ok((coordinates, indices))
+}
+
 impl BoundTopology {
+    /// Distinct circuit nodes in callback solution/RHS order. Coordinate
+    /// zero is always ground, even when no descriptor node maps to it.
+    #[must_use = "these rows gather solution values and scatter callback RHS values"]
+    pub fn callback_rows(&self) -> &[NodeId] {
+        &self.callback_rows
+    }
+
+    /// Compact callback solution/RHS index for each original descriptor node.
+    #[must_use = "these indices initialize the native node mapping"]
+    pub fn callback_indices(&self) -> &[u32] {
+        &self.callback_indices
+    }
+
     /// Circuit node IDs for the original descriptor coordinates.
     #[must_use = "callback node ordinals must map to these circuit nodes"]
     pub fn rows(&self) -> &[NodeId] {
@@ -240,7 +281,8 @@ impl StateLayout {
 
 #[cfg(test)]
 mod tests {
-    use super::{Coordinate, InstanceTopology};
+    use super::{Coordinate, InstanceTopology, compact_rows};
+    use crate::primitives::NodeId;
     use model_prepare_osdi::schema::NodePair;
 
     const fn pair(first: u32, second: Option<u32>) -> NodePair {
@@ -309,6 +351,29 @@ mod tests {
             [Terminal(0), Internal(0), Internal(0), Internal(1)]
         );
         assert_eq!(topology.internal_nodes(), [1, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn compact_callback_indices_preserve_ground_and_aliases() -> anyhow::Result<()> {
+        let rows = [
+            NodeId::new(4),
+            NodeId::new(19),
+            NodeId::new(4),
+            NodeId::GROUND,
+        ];
+        let (coordinates, indices) = compact_rows(&rows)?;
+        assert_eq!(
+            coordinates,
+            [NodeId::GROUND, NodeId::new(4), NodeId::new(19)]
+        );
+        assert_eq!(indices, [1, 2, 1, 0]);
+        let (coordinates, indices) = compact_rows(&rows[..3])?;
+        assert_eq!(
+            coordinates,
+            [NodeId::GROUND, NodeId::new(4), NodeId::new(19)]
+        );
+        assert_eq!(indices, [1, 2, 1]);
         Ok(())
     }
 

@@ -153,6 +153,20 @@ fn verify_circuit_binding(
         assert_eq!(row, bound.rows()[entry.row as usize]);
         assert_eq!(column, bound.rows()[entry.column as usize]);
     }
+    assert_eq!(bound.callback_rows()[0], NodeId::GROUND);
+    assert_eq!(bound.callback_indices().len(), bound.rows().len());
+    for (&row, &index) in bound.rows().iter().zip(bound.callback_indices()) {
+        assert_eq!(bound.callback_rows()[index as usize], row);
+    }
+    assert_eq!(
+        bound
+            .callback_rows()
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        bound.callback_rows().len()
+    );
     let layout = bound.state();
     assert_eq!(layout.callback_count(), descriptor.instance.states as usize);
     let mut next = layout.callback_count();
