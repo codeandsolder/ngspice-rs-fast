@@ -1111,6 +1111,11 @@ fn parameter_ask(c_id: &str, h: &Instance) -> Option<Real> {
 }
 
 impl Device for Bsim4 {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        use crate::devices::models::PreparationDependencies;
+        PreparationDependencies::THERMAL
+    }
+
     fn validate_dc_inputs(&self, context: &crate::devices::ModelContext) -> SpiceResult<()> {
         self.ensure(context.temperature, context.nominal_temperature)
             .map(|_| ())

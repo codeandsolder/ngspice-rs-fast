@@ -512,3 +512,112 @@ Reproduce all workloads with `cargo +nightly test --release --locked --test
 load_binding_bench -- --ignored --nocapture --test-threads=1`. For isolated
 work, select a single test name with `--exact --ignored --nocapture` under
 `perf stat -e instructions:u,cycles:u,task-clock` or DHAT.
+
+## Dependency-scoped physical preparation (#297)
+
+Preparation identity is separate from the complete validated numeric load
+context. In-tree devices declare the scalar fields their setters, immutable
+preparation and coupling queries consume; external device implementations
+conservatively depend on every field unless they opt in. Override identity
+includes topology, ordered typed setters and exact floating-point bits.
+A change outside the union of preparation dependencies updates the validated
+load context without recreating recipes or rebinding physical tiles.
+On an actual preparation transition, unchanged prepared views remain owned
+by their existing tiles, and changed lanes and thermal row offsets are staged
+before publication. Candidate setter groups retain the relative setter order
+within each device and produce the ordinal-sorted overlay directly; unrelated
+devices no longer require a tree node per setter to assemble that overlay.
+The prepared point retains the accepted ordered setter identities. A proposed
+candidate walks both ordinal streams and transfers unchanged native and
+prepared recipes only after validation and physical transactions succeed;
+removed sites revert to the original recipe. Equal baseline recipes reuse
+the original physical seed on first binding. An unchanged candidate does
+not execute its setters again, and a single changed setter group stages
+only that group even when all other sites are present in the candidate.
+
+The matched release whole-load experiment compared `744975f` with the
+implementation through `b3ff262` (129 identical two-terminal prepared
+conductance kernels, three 3,000-load rounds per workload, median time,
+prebound matrix and history, pinned nightly and managed compiler cache).
+Each load checked the exact stamped conductance and counted kernel preparation
+calls; all preparation counts agreed with the baseline.
+
+| Workload | Baseline µs/load | Candidate µs/load | Kernel preparations per workload |
+| --- | ---: | ---: | ---: |
+| Steady | 41.781 | 42.883 | 129 |
+| Frequency | 335.836 | 35.179 | 129 |
+| Source continuation factor | 231.524 | 33.632 | 129 |
+| Single changing lane | 185.895 | 111.095 | 9,129 |
+| Alternating circuit ambient | 296.272 | 318.542 | 1,161,128 |
+
+Across the complete experiment, DHAT counted 56,984,815 allocated blocks
+and 5,867,371,859 cumulative allocated bytes before, versus 14,671,517
+blocks and 1,564,625,996 bytes afterward. These are aggregate allocation
+counts, not memory residency or production-wide performance predictions.
+Peak live bytes were 518,363 and 512,156 respectively. Full ambient changes
+still legitimately prepare the physical lanes; their measured whole-load
+throughput did not improve. The experiment predates the subsequent grouped
+setter staging change, so it does not quantify that change.
+
+A second matched release experiment isolates setter-group retention
+(`f209f84` versus `626f686`, same producer revision). Every candidate contains
+129 shuffled typed setter sites; each workload commits and loads 3,000
+candidates, in three rounds of 1,000. Four diagonal conductances are checked
+bit-exactly on every load. Both binaries ran in ABBA order on CPU 5 of the
+same shared host. The ranges below are the two run-level measurements of
+whole candidate commit plus load; the host was busy with other builds.
+
+| Workload | Before, µs/point | After, µs/point | Setter executions before → after |
+| --- | ---: | ---: | ---: |
+| Identical candidate | 204.211–291.159 | 54.420–56.988 | 387,000 → 0 |
+| Single changing site | 168.382–202.782 | 61.054–66.915 | 387,000 → 3,000 |
+| All sites changing | 251.239–264.618 | 297.577–354.331 | 387,000 → 387,000 |
+
+Physical preparations agree in both revisions: 129, 3,129 and 387,129
+respectively. The full-change workload shows an observed regression rather
+than an improvement; the retention mechanism cannot skip setters in that
+case. These measurements do not establish a universal speedup.
+
+DHAT for those three dense-candidate workloads reported 17,285,826 blocks
+and 1,719,282,416 cumulative bytes before, and 8,813,829 blocks and
+1,010,655,513 bytes after. Peak live bytes were 518,504 and 529,857.
+The retained-group revision still constructed a second run-local device
+for every changed setter recipe: that allocation site accounted for
+390,000 boxes and 302,640,000 bytes, before their subsidiary scratch
+allocations. The direct recipe-binding interface separates construction
+of independent scratch from binding an unpublished recipe to a context.
+Setter-created recipes now bind in place; initial and regrouped recipes
+clone only when they have no independently owned candidate. A published
+physical owner cannot be rebound through this interface. The baseline
+seed and previous singleton data are used only for exactly matching
+physical values. The dense regression checks one new recipe copy for a
+single changed setter and 129 copies for the first 129-site candidate.
+
+The direct-binding revision was measured again against the grouped-setter
+baseline after both were reconciled to `b387155` (`019f616` versus `034a027`).
+The same 129-site fixture ran four paired repetitions per revision (ABBA twice
+on CPU 5), with all exact stamp, changed-lane and physical-prepare counts
+unchanged. These are medians of the four whole commit-plus-load measurements:
+
+| Workload | Before, µs/point | Direct binding, µs/point | Speed ratio |
+| --- | ---: | ---: | ---: |
+| Identical | 331.444 | 92.131 | 3.60× |
+| Single changing site | 278.072 | 140.853 | 1.97× |
+| All sites changing | 312.091 | 338.479 | 0.92× |
+
+The full-change commit-only medians were 259.898 and 265.688 µs (2.2% higher).
+Whole-load ranges were 293.997–883.058 and 268.549–401.896 µs on the heavily
+contended host. Thus full-change overhead is smaller in this experiment,
+but the measurement does not establish a speedup or eliminate the observed
+regression. A changed recipe allocates only once, verified by the focused
+construction counter; the earlier DHAT profile is not a measurement of
+this final revision.
+
+Native OSDI setup shares this transaction boundary. Its immutable session key
+includes the circuit and nominal temperatures, configured junction gmin
+and relative tolerance. Continuation gmin, source factor, frequency and
+other numeric load inputs remain dynamic. An unchanged session group keeps
+its existing device objects and batch plan; fresh setup and topology checks
+complete before any accepted prepared lane is rebound. Independent live
+runs own independent sessions. Circuits without native OSDI bindings skip
+the session staging path entirely.

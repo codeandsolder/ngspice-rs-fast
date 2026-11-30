@@ -280,6 +280,10 @@ impl Resistor {
 }
 
 impl Device for Resistor {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::THERMAL
+    }
+
     /// `ressetup.c`.
     fn setup_matrix(
         &self,
@@ -819,6 +823,10 @@ impl Capacitor {
 }
 
 impl Device for Capacitor {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::THERMAL
+    }
+
     /// `capsetup.c`.
     fn bind_passive_initialization(
         &mut self,
@@ -1078,6 +1086,10 @@ impl Inductor {
 }
 
 impl Device for Inductor {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::THERMAL
+    }
+
     /// `indsetup.c`.
     fn bind_passive_initialization(
         &mut self,

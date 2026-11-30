@@ -1904,6 +1904,16 @@ pub trait Device: fmt::Debug + std::any::Any {
         false
     }
 
+    /// Context dependencies of immutable preparation, instance setters and
+    /// coupled-inductance queries. Load hooks are not restricted by this
+    /// declaration. Implementations must include all fields read by these
+    /// operations (apart from general `ModelContext` validation), including
+    /// `OVERRIDE_SLOTS` if they inspect the enclosing context's override slots.
+    /// The device's own ordered setter group is always compared separately.
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::ALL
+    }
+
     /// Whether this native device needs context preparation independently of batching.
     /// Prepared artifact lanes use the separate run-instance contract.
     fn needs_context_preparation(&self) -> bool {
@@ -1920,15 +1930,41 @@ pub trait Device: fmt::Debug + std::any::Any {
         Ok(None)
     }
 
-    /// Construct a run-local prepared recipe. A previous candidate may lend
-    /// immutable singleton data; grouped physical lanes are bound by its plan.
-    /// # Errors
-    /// Invalid context or unsupported prepared device.
-    fn prepared_run_instance(
+    /// Whether the previous run-local view is exactly the recipe this device
+    /// would construct under the proposed context. A true result permits the
+    /// old view and its scratch allocation to be retained in the same tile.
+    /// Custom devices must opt in explicitly.
+    fn matches_prepared_run_instance(
         &self,
         _context: &crate::devices::ModelContext,
+        _previous: &dyn Device,
+    ) -> bool {
+        false
+    }
+
+    /// Construct a fresh, unpublished recipe with independent evaluation scratch.
+    /// No physical preparation is performed here. The circuit can instead use
+    /// an already staged replacement, avoiding a second recipe allocation.
+    /// # Errors
+    /// Invalid recipe or unsupported prepared device.
+    fn clone_prepared_recipe(&self) -> SpiceResult<Box<dyn Device>> {
+        Err(SpiceError::circuit(
+            "device has no prepared recipe implementation",
+        ))
+    }
+
+    /// Bind an unpublished recipe to the proposed context in place. The
+    /// finalized baseline may lend an unused seed and the previous candidate
+    /// may lend immutable singleton data. Grouped physical lanes are bound
+    /// by the plan only after all proposed recipes have been staged.
+    /// # Errors
+    /// Invalid context or unsupported prepared device.
+    fn bind_prepared_recipe(
+        &mut self,
+        _context: &crate::devices::ModelContext,
+        _baseline: &dyn Device,
         _previous: Option<&dyn Device>,
-    ) -> SpiceResult<Box<dyn Device>> {
+    ) -> SpiceResult<()> {
         Err(SpiceError::circuit(
             "device has no prepared run implementation",
         ))

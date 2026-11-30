@@ -52,6 +52,10 @@ impl ModelPassive {
     }
 }
 impl Device for ModelPassive {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::THERMAL
+    }
+
     fn bind_passive_initialization(
         &mut self,
         policy: crate::devices::passive_bias::PassiveInitialization,
