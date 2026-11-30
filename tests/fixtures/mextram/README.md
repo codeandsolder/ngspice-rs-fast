@@ -11,8 +11,11 @@ reference's discipline header. Neither reference source nor binary is bundled.
 From the repository root:
 
 ```sh
-uv run --no-project python tests/fixtures/mextram/generate.py /path/to/bjt504.osdi /path/to/bjt504t.osdi
+cargo xtask mextram-fixtures --isothermal /path/to/bjt504.osdi --thermal /path/to/bjt504t.osdi --check
 ```
+
+Omit `--check` to intentionally regenerate the witness files. The check compares
+parsed binary64 values, independent of decimal formatting.
 
 The generator uses a fresh temporary directory and one ngspice thread. No
 Rust kernel participates in reference generation. The four physical cases
