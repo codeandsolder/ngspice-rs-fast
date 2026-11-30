@@ -829,6 +829,7 @@ pub(in crate::analysis::initial) fn solve_event(
     dae: &PhysicalDae<'_, '_>,
     request: &LoadRequest<'_>,
     storage: &ImpulseStorage,
+    seed_history: &[Real],
     tol: Tolerances,
     iterations: usize,
     guess: DerivativeGuess<'_>,
@@ -841,7 +842,7 @@ pub(in crate::analysis::initial) fn solve_event(
     };
     solve(
         dae,
-        request.solution,
+        &dae.extend_seed(request.solution, seed_history)?,
         &constraints(storage),
         LocalPoint {
             time,
@@ -877,7 +878,13 @@ pub(in crate::analysis::initial) fn solve_step(
     };
     solve(
         dae,
-        request.solution,
+        &dae.extend_seed(
+            request.solution,
+            request
+                .history
+                .accepted(1)
+                .ok_or_else(|| failure("missing physical step seed history"))?,
+        )?,
         &companions(circuit, storage, request.history, coefficients)?,
         LocalPoint {
             time,

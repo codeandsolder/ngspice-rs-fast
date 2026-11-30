@@ -79,6 +79,7 @@ fn mesa_all_levels_and_prime_topologies_match_scalar_partials() -> SpiceResult<(
                         &state,
                         SCALE,
                         &[gp, dp, sp],
+                        &[],
                     )
                     .unwrap_or_else(|e| {
                         panic!("level {level}, {family}, {topology}, {gs}, {gd}: {e}")
@@ -185,6 +186,44 @@ fn mesa_closed_bias_loop_retains_accumulated_charges() -> SpiceResult<()> {
                     0.01,
                     1e-17,
                 );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mesa_deep_cutoff_avoids_exponential_overflow_in_physical_germs() -> SpiceResult<()> {
+    for level in [2, 3, 4] {
+        let circuit = Circuit::from_netlist(&deck(&format!(
+            "z1 d g 0 zz l=1u w=10u\n.model zz nmf(level={level} m=3 mc=3 ggr=0)"
+        ))?)?;
+        let context = ModelContext::default();
+        let run = circuit.prepare_run();
+        let dae = run.prepare_physical_dae(&context, TransientTiming::new(SCALE, 5e-6)?)?;
+        let row = |name| {
+            circuit
+                .unknowns()
+                .node_row(circuit.nodes().get(name).unwrap())
+                .unwrap()
+        };
+        let [g, d] = ["g", "d"].map(row);
+        let mut state = vec![Vector::zeros(circuit.unknown_count()); 4];
+        state[0].set(g, -1000.)?;
+        state[0].set(d, 0.3)?;
+        state[1].set(g, 0.01)?;
+        let point = dae.evaluate_taylor(&state, 0., SCALE, Limit::Right)?;
+        let cap = circuit.small_signal_system(&context, &state[0])?.e;
+        let rate = point.rate.as_ref().unwrap();
+        for r in 0..circuit.unknown_count() {
+            for c in 0..circuit.unknown_count() {
+                close(
+                    rate.velocity_jacobian[0].get(r, c),
+                    cap.get(r, c),
+                    1e-12,
+                    1e-24,
+                );
+                close(rate.state_jacobian[0].get(r, c), 0., 0., 1e-24);
             }
         }
     }

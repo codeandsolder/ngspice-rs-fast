@@ -50,6 +50,9 @@
     reason = "physical-model equation symbols are kept consistent with the ngspice C reference"
 )]
 
+mod leak;
+mod taylor;
+
 use super::channel::{ChannelModel, ChannelTemperature};
 use super::lifecycle::{ChargeInput, Linearization, Start, accepted, charge_step, prime_prime};
 use super::{CELSIUS_TO_KELVIN, HfetInstance as Instance};
@@ -57,6 +60,7 @@ use super::{NodeSetup, TemperatureCache, ask_hfet, set_hfet};
 use crate::devices::initial::InstanceInitial;
 use crate::devices::jfet::{self, BOLTZMANN, CHARGE, p};
 use crate::devices::limiting;
+use crate::devices::mos::arithmetic::Value;
 use crate::devices::schema::{
     ScalarDomain as D, ScalarParameter as P, ScalarSchema, ScalarUnit as U,
 };
@@ -71,6 +75,7 @@ use crate::devices::{
 use crate::maths::Vector;
 use crate::netlist::ast::DeviceInstance;
 use crate::primitives::{NodeAppend, NodeId, Real, SpiceError, SpiceResult};
+use std::cmp::Ordering;
 
 /// `hfetsetup.c`'s `EPSI` default, C's spelling of the `GaAs` permittivity.
 const EPSILON_GAAS: Real = 12.244 * 8.854_18e-12;
@@ -103,7 +108,8 @@ mod slot {
     /// `CDS * vds`: a linear drain-source charge, integrated like the gates.
     pub(super) const QDS: usize = 20;
     pub(super) const CQDS: usize = 21;
-    pub(super) const COUNT: usize = 22;
+    pub(super) const DRIVE: [usize; 2] = [22, 24];
+    pub(super) const COUNT: usize = 26;
 }
 
 /// `HFETAmPTable` with `hfetsetup.c`'s defaults. The type-dependent defaults
@@ -381,16 +387,25 @@ struct Derived {
 /// One `hfeta` evaluation: the channel, the two gate currents and the
 /// `gatemod != 0` cross terms.
 #[derive(Debug, Clone, Copy)]
-struct Channel {
-    cdrain: Real,
+struct Channel<T = Real> {
+    cdrain: T,
     gm: Real,
     gds: Real,
-    capgs: Real,
-    capgd: Real,
+    capgs: T,
+    capgd: T,
     /// `cgd`/`cgs`/`ggs` are the caller's junction currents, which `hfeta`
     /// replaces when `gatemod != 0`.
-    cgd: Real,
-    cgs: Real,
+    cgd: T,
+    cgs: T,
+    ggs: Real,
+    gmg: Real,
+    gmd: Real,
+}
+
+/// Gate correction values and the reference scalar Newton derivatives.
+struct GateTerms<T> {
+    cgd: T,
+    cgs: T,
     ggs: Real,
     gmg: Real,
     gmd: Real,
@@ -593,301 +608,228 @@ impl Hfet1 {
         Ok(derived)
     }
 
-    /// `hfetload.c`'s `diode()`: a smooth approximation of the junction law.
-    fn diode(u: Real) -> Real {
-        const U0: Real = -2.303;
-        const A: Real = 2.221;
-        const B: Real = 6.804;
-        const C: Real = 1.685;
-        let expu = u.exp();
-        let it = if u <= U0 {
-            expu * (1. - expu)
-        } else {
-            let b = 0.5 * (u - U0);
-            A.mul_add(((U0 - u) / B).exp(), u) - (b + (0.25 * C).mul_add(C, b * b).sqrt()).ln()
-        };
-        let ut = it + it.ln();
-        let b = u - ut;
-        let c = 1. + it;
-        it * (1. + b / c + 0.5 * b * b / c / c / c)
-    }
-
-    /// `hfetload.c`'s `leak()`: the two-exponential gate junction, with a
-    /// series resistance when one is given.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "keeps the positional interface explicit at the reference solver or device boundary"
-    )]
-    fn leak(
-        gmin: Real,
-        vt: Real,
-        v: Real,
-        rs: Real,
-        is1: Real,
-        is2: Real,
-        m1: Real,
-        m2: Real,
-    ) -> (Real, Real) {
-        let vt1 = vt * m1;
-        let vt2 = vt * m2;
-        if v > -10. * vt1 {
-            let vteff = vt1 + vt2;
-            let iseff = is2 * (is1 / is2).powf(m1 / (m1 + m2));
-            let (iaprox1, iaprox2) = if rs > 0. {
-                let unorm = rs.mul_add(is1, v) / vt1 + (rs * is1 / vt1).ln();
-                let first = vt1 * Self::diode(unorm) / rs - is1;
-                let unorm = rs.mul_add(iseff, v) / vteff + (rs * iseff / vteff).ln();
-                (first, vteff * Self::diode(unorm) / rs - iseff)
-            } else {
-                (is1 * (v / vt1).exp_m1(), iseff * (v / vteff).exp_m1())
-            };
-            let iaprox = if iaprox1 * iaprox2 == 0. {
-                f64::midpoint(iaprox1, iaprox2)
-            } else {
-                1. / (1. / iaprox1 + 1. / iaprox2)
-            };
-            let dvdi0 = rs + vt1 / (iaprox + is1) + vt2 / (iaprox + is2);
-            let mut v0 = rs * iaprox;
-            v0 += vt2.mul_add((iaprox / is2).ln_1p(), vt1 * (iaprox / is1).ln_1p());
-            let il = (iaprox + (v - v0) / dvdi0).max(-is1) * 0.99999;
-            let gl = 1. / (rs + vt1 / (il + is1) + vt2 / (il + is2));
-            (il, gl)
-        } else {
-            (gmin.mul_add(v, -is1), gmin)
-        }
-    }
-
-    /// `hfeta()`: the channel, the gate currents and the `gatemod` cross
-    /// terms. `vgs` is C's `vds > 0 ? vgs : vgd` argument (see the module
-    /// docs); `vds` is the normalized (nonnegative) drain-source voltage.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "keeps the positional interface explicit at the reference solver or device boundary"
-    )]
+    /// Scalar reference load using the same intrinsic and gate correction
+    /// value equations as the continuous physical derivative formulation.
+    #[expect(clippy::too_many_arguments, reason = "reference load arguments")]
     fn hfeta(
         &self,
         derived: &Derived,
         vgs: Real,
         vds: Real,
-        mut cgd: Real,
-        mut cgs: Real,
-        mut ggs: Real,
+        cgd: Real,
+        cgs: Real,
+        ggs: Real,
         gmin: Real,
     ) -> SpiceResult<Channel> {
-        let model = &self.model;
-        let channel =
-            super::channel::evaluate(&model.channel, &derived.channel, &self.instance, vgs, vds);
-        let Some(super::channel::Saturation {
-            vsate,
-            delvsatevgt,
-            delvgtvgs,
-            sigma,
-            vgte,
-            delvgtevgt,
-        }) = channel.saturation
-        else {
-            let terms = self.gatemod_terms(derived, vgs, vds, 0., 0., 0., gmin, (cgd, cgs, ggs));
-            return Ok(Channel {
-                cdrain: channel.cdrain,
-                gm: channel.gm,
-                gds: channel.gds,
-                capgs: channel.capgs,
-                capgd: channel.capgd,
-                cgd: terms.cgd,
-                cgs: terms.cgs,
-                ggs: terms.ggs,
-                gmg: terms.gmg,
-                gmd: terms.gmd,
-            });
-        };
-        let super::channel::IntrinsicChannel {
-            cdrain,
-            gm,
-            gds,
-            capgs,
-            capgd,
-            ..
-        } = channel;
-        // `cgd_calc`: the gatemod'd gate currents and the cross terms.
-        let terms = self.gatemod_terms(
+        let point = match self.hfeta_law(
             derived,
-            vgs,
-            vds,
-            vsate,
-            delvsatevgt,
-            delvgtvgs,
-            gmin,
+            &vgs,
+            &vds,
             (cgd, cgs, ggs),
-        );
-        cgd = terms.cgd;
-        cgs = terms.cgs;
-        ggs = terms.ggs;
-        let mut cdrain = cdrain;
-        let mut gm = gm;
-        let mut gds = gds;
-        // C gates the corrections on `gatemod != 0` as well as on the
-        // coefficients, so an `a1`/`a2` deck without `gatemod` gets none.
-        if model.gatemod != 0. && (model.a1 != 0. || model.a2 != 0.) {
-            let vmax = model.cm3 * vsate;
-            let a = (vds / vmax).powf(model.mv1);
-            let b = (1. + a).powf(1. / model.mv1);
-            let vdse = vds / b;
-            let delvdsevmax = vdse * a / ((1. + a) * vmax);
-            let delvdsevds = 1. / ((1. + a) * b);
-            let dvdsevgs = delvdsevmax * model.cm3 * delvsatevgt * delvgtvgs;
-            let dvdsevds = (delvdsevmax * model.cm3 * delvsatevgt).mul_add(sigma, delvdsevds);
-            let c = vgte * vdse;
-            let d = model.a2.mul_add(c, 1.);
-            let e = vdse * delvgtevgt;
-            let f = model.a2 * cgd;
-            cdrain = model.a1.mul_add(d.mul_add(cgd, -cgs), cdrain);
-            gds = model.a1.mul_add(
-                f.mul_add(e.mul_add(sigma, vgte * dvdsevds), d * terms.gmd),
-                gds,
-            );
-            gm = model.a1.mul_add(
-                f.mul_add(e.mul_add(delvgtvgs, vgte * dvdsevgs), d * terms.gmg) - terms.ggs,
-                gm,
-            );
-        }
-        let values = [cdrain, gm, gds, capgs, capgd];
-        if values.iter().any(|v| !v.is_finite()) {
+            gmin,
+            |_, value, boundary, direction| Ok(value.partial_cmp(&boundary) == Some(direction)),
+        ) {
+            Ok(point) => point,
+            Err(never) => match never {},
+        };
+        if [point.cdrain, point.gm, point.gds, point.capgs, point.capgd]
+            .iter()
+            .any(|value| !value.is_finite())
+        {
             return Err(SpiceError::circuit(format!(
                 "{}: nonfinite hfeta channel equations",
                 self.name
             )));
         }
+        Ok(point)
+    }
+
+    /// The common HFET carrier and transport law, plus HFET1-specific
+    /// thermionic and drain-current corrections. The scalar Newton slopes
+    /// remain the reference ones; T propagates the actual physical partials.
+    fn hfeta_law<T: Value>(
+        &self,
+        derived: &Derived,
+        vgs: &T,
+        vds: &T,
+        junction: (T, T, Real),
+        gmin: Real,
+        mut guard: impl FnMut(usize, &T, Real, Ordering) -> Result<bool, T::Error>,
+    ) -> Result<Channel<T>, T::Error> {
+        let model = &self.model;
+        let intrinsic = super::channel::evaluate_law(
+            &model.channel,
+            &derived.channel,
+            &self.instance,
+            vgs,
+            vds,
+            &mut guard,
+        )?;
+        let (vsate, delvsatevgt, delvgtvgs) = intrinsic.saturation.as_ref().map_or_else(
+            || (vgs.constant(0.), 0., 0.),
+            |sat| (sat.vsate.clone(), sat.delvsatevgt, sat.delvgtvgs),
+        );
+        let terms = self.gatemod_law(
+            derived,
+            vgs,
+            vds,
+            &vsate,
+            delvsatevgt,
+            delvgtvgs,
+            gmin,
+            junction,
+            &mut guard,
+        )?;
+        let mut cdrain = intrinsic.cdrain;
+        let mut gm = intrinsic.gm;
+        let mut gds = intrinsic.gds;
+        if let Some(sat) = intrinsic.saturation
+            && model.gatemod != 0.
+            && (model.a1 != 0. || model.a2 != 0.)
+        {
+            let vmax = sat.vsate.scaled(model.cm3);
+            let a = vds.ratio(&vmax)?.power(model.mv1)?;
+            let b = a.offset(1.).power(model.mv1.recip())?;
+            let vdse = vds.ratio(&b)?;
+            let delvdsevmax = vdse.point() * a.point() / ((1. + a.point()) * vmax.point());
+            let delvdsevds = 1. / ((1. + a.point()) * b.point());
+            let dvdsevgs = delvdsevmax * model.cm3 * sat.delvsatevgt * sat.delvgtvgs;
+            let dvdsevds =
+                (delvdsevmax * model.cm3 * sat.delvsatevgt).mul_add(sat.sigma, delvdsevds);
+            let d = sat
+                .vgte
+                .times(&vdse)
+                .scaled_add(model.a2, &vgs.constant(1.));
+            let e = vdse.point() * sat.delvgtevgt;
+            let f = model.a2 * terms.cgd.point();
+            cdrain = d
+                .product_add(&terms.cgd, &terms.cgs.scaled(-1.))
+                .scaled_add(model.a1, &cdrain);
+            gds = model.a1.mul_add(
+                f.mul_add(
+                    e.mul_add(sat.sigma, sat.vgte.point() * dvdsevds),
+                    d.point() * terms.gmd,
+                ),
+                gds,
+            );
+            gm = model.a1.mul_add(
+                f.mul_add(
+                    e.mul_add(sat.delvgtvgs, sat.vgte.point() * dvdsevgs),
+                    d.point() * terms.gmg,
+                ) - terms.ggs,
+                gm,
+            );
+        }
         Ok(Channel {
             cdrain,
             gm,
             gds,
-            capgs,
-            capgd,
-            cgd,
-            cgs,
-            ggs,
+            capgs: intrinsic.capgs,
+            capgd: intrinsic.capgd,
+            cgd: terms.cgd,
+            cgs: terms.cgs,
+            ggs: terms.ggs,
             gmg: terms.gmg,
             gmd: terms.gmd,
         })
     }
 
-    /// `hfeta`'s `cgd_calc` block: with `gatemod != 0` the gate-drain and
-    /// gate-source currents replace the caller's, and the `gmg`/`gmd` cross
-    /// conductances exist; with `gatemod == 0` C leaves them at zero.
+    /// Thermionic gate currents, shared with the historical scalar slopes.
     #[expect(
         clippy::too_many_arguments,
-        reason = "keeps the positional interface explicit at the reference solver or device boundary"
+        reason = "explicit physical and reference Jacobian inputs"
     )]
-    fn gatemod_terms(
+    fn gatemod_law<T: Value>(
         &self,
         derived: &Derived,
-        vgs: Real,
-        vds: Real,
-        vsate: Real,
+        vgs: &T,
+        vds: &T,
+        vsate: &T,
         delvsatevgt: Real,
         delvgtvgs: Real,
         gmin: Real,
-        junction: (Real, Real, Real),
-    ) -> Channel {
+        junction: (T, T, Real),
+        guard: &mut impl FnMut(usize, &T, Real, Ordering) -> Result<bool, T::Error>,
+    ) -> Result<GateTerms<T>, T::Error> {
         let model = &self.model;
-        let (incoming_cgd, incoming_cgs, incoming_ggs) = junction;
+        let (cgd, cgs, ggs) = junction;
         if model.gatemod == 0. {
-            return Channel {
-                cdrain: 0.,
-                gm: 0.,
-                gds: 0.,
-                capgs: 0.,
-                capgd: 0.,
-                cgd: incoming_cgd,
-                cgs: incoming_cgs,
-                ggs: incoming_ggs,
+            return Ok(GateTerms {
+                cgd,
+                cgs,
+                ggs,
                 gmg: 0.,
                 gmd: 0.,
-            };
+            });
         }
         let vt = derived.channel.vt;
-        let sigma = {
-            let vgt0 = vgs - derived.channel.tvto;
-            let s = ((vgt0 - model.channel.vsigmat) / model.channel.vsigma).exp();
-            model.channel.sigma0 / (1. + s)
-        };
         let temp = derived.temp;
-        let vkneet = model.ck1.mul_add(vsate, model.ck2);
-        let vmax = model.cm1.mul_add(vsate, model.cm2);
-        // C evaluates `pow(vds/vmax, mt2)` and `pow(vdse/vkneet, mt1)` with no
-        // guard, so an off channel (`nsm < 1e-38` returns with `vsate = 0`)
-        // and the default `ck2 = cm2 = 0` turn both into `0/0` and every
-        // `gatemod` term into NaN. C carries that NaN into the matrix and
-        // recovers through `DEVfetlim` on the next iteration (the reference
-        // binary answers a `gatemod=1` deck through dynamic gmin stepping);
-        // the port refuses to store non-finite state, so it takes the
-        // mathematical limit instead: no channel means no gate-modulated
-        // current. The converged point has `vsate > 0` whenever C's answer is
-        // finite, so the fixed point is the same.
-        if vkneet == 0. || vmax == 0. {
-            return Channel {
-                cdrain: 0.,
-                gm: 0.,
-                gds: 0.,
-                capgs: 0.,
-                capgd: 0.,
-                cgd: 0.,
-                cgs: 0.,
+        let vkneet = vsate.scaled_add(model.ck1, &vgs.constant(model.ck2));
+        let vmax = vsate.scaled_add(model.cm1, &vgs.constant(model.cm2));
+        // Preserve the established zero-channel limit; the C expressions
+        // otherwise divide by zero when both saturation scales vanish.
+        if vkneet.point() == 0. || vmax.point() == 0. {
+            return Ok(GateTerms {
+                cgd: vgs.constant(0.),
+                cgs: vgs.constant(0.),
                 ggs: 0.,
                 gmg: 0.,
                 gmd: 0.,
-            };
+            });
         }
-        let a = (vds / vmax).powf(model.mt2);
-        let b = (1. + a).powf(1. / model.mt2);
-        let vdse = vds / b;
-        let c = (vdse / vkneet).powf(model.mt1);
-        let d = (1. + c).powf(1. / model.mt1);
-        let td = temp + model.talpha * vdse * vdse / d;
-        let e = K_OVER_Q * td * model.m2d;
-        let p = model.phib / (BOLTZMANN * td);
-        let f = (-p).exp();
-        let q = (vgs - vdse) / e;
-        let g = q.exp();
-        let h = derived.iso * td * td * f * g;
-        let cgd = (derived.iso * temp * temp).mul_add(-(-model.phib / (BOLTZMANN * temp)).exp(), h);
-        let delcgdvgs = h / e;
-        let delcgdtd = h * (p - q + 2.) / td;
-        let deltdvdse = model.talpha * vdse * (2. - c / (1. + c)) / d;
-        let deltdvkneet = (td - temp) * c / ((1. + c) * vkneet);
-        let delvdsevmax = vdse * a / ((1. + a) * vmax);
-        let delvdsevds = 1. / ((1. + a) * b);
+        let a = vds.ratio(&vmax)?.power(model.mt2)?;
+        let b = a.offset(1.).power(model.mt2.recip())?;
+        let vdse = vds.ratio(&b)?;
+        let c = vdse.ratio(&vkneet)?.power(model.mt1)?;
+        let d = c.offset(1.).power(model.mt1.recip())?;
+        let td = vdse
+            .scaled(model.talpha)
+            .times(&vdse)
+            .ratio(&d)?
+            .offset(temp);
+        let e = td.scaled(K_OVER_Q).scaled(model.m2d);
+        let p = vgs.constant(model.phib).ratio(&td.scaled(BOLTZMANN))?;
+        let q = vgs.minus(&vdse).ratio(&e)?;
+        let h = td
+            .scaled(derived.iso)
+            .times(&td)
+            .times(&p.scaled(-1.).exponential())
+            .times(&q.exponential());
+        let csat = derived.iso * temp * temp * (-model.phib / (BOLTZMANN * temp)).exp();
+        let cgd = h.offset(-csat);
+        let delcgdvgs = h.point() / e.point();
+        let delcgdtd = h.point() * (p.point() - q.point() + 2.) / td.point();
+        let deltdvdse =
+            model.talpha * vdse.point() * (2. - c.point() / (1. + c.point())) / d.point();
+        let deltdvkneet = (td.point() - temp) * c.point() / ((1. + c.point()) * vkneet.point());
+        let delvdsevmax = vdse.point() * a.point() / ((1. + a.point()) * vmax.point());
+        let delvdsevds = 1. / ((1. + a.point()) * b.point());
         let temp2 = delvsatevgt * delvgtvgs;
         let dvdsevgs = delvdsevmax * model.cm1 * temp2;
         let dtdvgs = (deltdvkneet * model.ck1).mul_add(temp2, deltdvdse * dvdsevgs);
         let gmg = delcgdtd.mul_add(dtdvgs, delcgdvgs);
+        let vgt0 = vgs.point() - derived.channel.tvto;
+        let sigma = model.channel.sigma0
+            / (1. + ((vgt0 - model.channel.vsigmat) / model.channel.vsigma).exp());
         let temp2 = delvsatevgt * sigma;
         let dvdsevds = (delvdsevmax * model.cm1).mul_add(temp2, delvdsevds);
         let dtdvds = (deltdvkneet * model.ck1).mul_add(temp2, deltdvdse * dvdsevds);
         let gmd = delcgdtd.mul_add(dtdvds, -delcgdvgs * dvdsevds);
-        // Gate-source current.
         let vtn = vt * model.m2s;
-        let csat = derived.iso * temp * temp * (-model.phib / (BOLTZMANN * temp)).exp();
-        let (cgs, ggs) = if vgs <= -5. * vt {
-            let ggs = -csat / vgs + gmin;
-            (ggs * vgs, ggs)
+        let (cgs, ggs) = if guard(4, vgs, -5. * vt, Ordering::Greater)? {
+            let (current, slope) = vgs.divided_by(vtn).exponential_current(csat);
+            (vgs.scaled_add(gmin, &current), slope / vtn + gmin)
         } else {
-            let (current, conductance) =
-                crate::devices::nonlinear::exponential_junction(vgs, vtn, csat);
-            (gmin.mul_add(vgs, current), conductance + gmin)
+            let ggs = -csat / vgs.point() + gmin;
+            (vgs.scaled_add(gmin, &vgs.constant(-csat)), ggs)
         };
-        Channel {
-            cdrain: 0.,
-            gm: 0.,
-            gds: 0.,
-            capgs: 0.,
-            capgd: 0.,
+        Ok(GateTerms {
             cgd,
             cgs,
             ggs,
             gmg,
             gmd,
-        }
+        })
     }
 }
 
@@ -987,56 +929,15 @@ impl Hfet1 {
     /// `HFETAload`'s device evaluation: the gate junctions, the `hfeta`
     /// channel and the inverse-mode normalization.
     fn point(&self, derived: &Derived, vgs: Real, vgd: Real, gmin: Real) -> SpiceResult<Point> {
-        let model = &self.model;
-        let vt = derived.channel.vt;
-        let (mut cgs, mut ggs, mut cgd, mut ggd);
-        if model.gatemod == 0. {
-            let (current, conductance) = if derived.is1s == 0. || derived.is2s == 0. {
-                (0., 0.)
-            } else {
-                Self::leak(
-                    gmin,
-                    vt,
-                    vgs,
-                    model.rgs,
-                    derived.is1s,
-                    derived.is2s,
-                    model.m1s,
-                    model.m2s,
-                )
-            };
-            cgs = current;
-            ggs = conductance;
-            let arg = -vgs * model.del / vt;
-            let earg = arg.exp();
-            cgs = (derived.ggrwl * vgs).mul_add(earg, cgs);
-            ggs = (derived.ggrwl * earg).mul_add(1. - arg, ggs);
-            let (current, conductance) = if derived.is1d == 0. || derived.is2d == 0. {
-                (0., 0.)
-            } else {
-                Self::leak(
-                    gmin,
-                    vt,
-                    vgd,
-                    model.rgd,
-                    derived.is1d,
-                    derived.is2d,
-                    model.m1d,
-                    model.m2d,
-                )
-            };
-            cgd = current;
-            ggd = conductance;
-            let arg = -vgd * model.del / vt;
-            let earg = arg.exp();
-            cgd = (derived.ggrwl * vgd).mul_add(earg, cgd);
-            ggd = (derived.ggrwl * earg).mul_add(1. - arg, ggd);
-        } else {
-            cgs = 0.;
-            ggs = 0.;
-            cgd = 0.;
-            ggd = 0.;
-        }
+        let [(mut cgs, mut ggs), (mut cgd, ggd)] = match self.gate_leak_law(
+            derived,
+            [&vgs, &vgd],
+            gmin,
+            |_, value, boundary, direction| Ok(value.partial_cmp(&boundary) == Some(direction)),
+        ) {
+            Ok(junctions) => junctions,
+            Err(never) => match never {},
+        };
         let mut vds = vgs - vgd;
         let inverse = vds < 0.;
         if inverse {
@@ -1171,6 +1072,52 @@ impl Device for Hfet1 {
     /// `HFETAload` without bypass or production. The equations and their order
     /// are C's, including the type factor on every node difference and on the
     /// loaded residual.
+    fn physical_rate_histories(
+        &self,
+        visit: &mut dyn FnMut(crate::devices::traits::PhysicalRateHistory) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        for ((slot, drive_slot), terminal) in [slot::QGS, slot::QGD]
+            .into_iter()
+            .zip(slot::DRIVE)
+            .zip([self.nodes.spp, self.nodes.dpp])
+        {
+            visit(crate::devices::traits::PhysicalRateHistory {
+                slot,
+                drive_slot,
+                drive: [self.nodes.gp, terminal],
+                polarity: self.model.pol,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn physical_charge_histories(
+        &self,
+        visit: &mut dyn FnMut(crate::devices::traits::PhysicalChargeHistory) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        if self.model.cds != 0. {
+            visit(crate::devices::traits::PhysicalChargeHistory {
+                slot: slot::QDS,
+                electrical: Some((
+                    [self.nodes.dp, self.nodes.sp],
+                    self.model.pol * self.instance.m,
+                )),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn supports_physical_time_law(&self) -> bool {
+        true
+    }
+
+    fn assemble_nonlinear_taylor(
+        &self,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<()> {
+        self.stamp_taylor(context)
+    }
+
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
         if context.mode.is_ac() {
             return Err(SpiceError::circuit(format!(
@@ -1256,6 +1203,13 @@ impl Device for Hfet1 {
                 cqds = ds.derivative;
                 cd += cqds;
             }
+        } else if context.mode == AnalysisMode::OperatingPoint
+            && (context.forcing.is_some() || context.states.initial_conditions())
+        {
+            // MODEINITTRAN seeds these independent integration constants.
+            qgs = point.capgs * vgspp;
+            qgd = point.capgd * vgdpp;
+            qds = self.model.cds * point.vds;
         }
         point = Point {
             cd,
@@ -1301,6 +1255,11 @@ impl Device for Hfet1 {
         ] {
             context.states.set(index, value)?;
         }
+        crate::devices::nonlinear::charge::store_drive_histories(
+            &mut context.states,
+            context.integration,
+            slot::DRIVE.into_iter().zip([vgspp, vgdpp]),
+        )?;
         let n = self.nodes;
         let (ggs, ggd, gmg, gmd) = (point.ggs, point.ggd, point.gmg, point.gmd);
         let (gm, gds) = (point.gm, point.gds);

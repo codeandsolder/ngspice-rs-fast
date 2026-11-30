@@ -51,12 +51,12 @@ pub(super) struct ChannelTemperature {
 
 /// Active-channel intermediates needed by HFET1's gate and drain corrections.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Saturation {
-    pub(super) vsate: Real,
+pub(super) struct Saturation<T> {
+    pub(super) vsate: T,
     pub(super) delvsatevgt: Real,
     pub(super) delvgtvgs: Real,
     pub(super) sigma: Real,
-    pub(super) vgte: Real,
+    pub(super) vgte: T,
     pub(super) delvgtevgt: Real,
 }
 
@@ -67,7 +67,7 @@ pub(super) struct IntrinsicChannel<T = Real> {
     pub(super) gds: Real,
     pub(super) capgs: T,
     pub(super) capgd: T,
-    pub(super) saturation: Option<Saturation>,
+    pub(super) saturation: Option<Saturation<T>>,
 }
 
 impl IntrinsicChannel {
@@ -295,7 +295,7 @@ pub(super) struct GammaResult<T> {
     pub(super) cdrain: T,
     pub(super) gm: Real,
     pub(super) gds: Real,
-    pub(super) saturation: Saturation,
+    pub(super) saturation: Saturation<T>,
     pub(super) vsate: T,
     pub(super) drain_ratio: T,
     pub(super) channel_slope: T,
@@ -381,11 +381,11 @@ pub(super) fn gamma_transport<T: Value>(
         gm,
         gds,
         saturation: Saturation {
-            vsate: vsate.point(),
+            vsate: vsate.clone(),
             delvsatevgt,
             delvgtvgs: delvgtvgs.point(),
             sigma: sigma.point(),
-            vgte: vgte.point(),
+            vgte,
             delvgtevgt: delvgtevgt.point(),
         },
         vsate,

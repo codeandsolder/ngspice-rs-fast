@@ -571,15 +571,8 @@ impl Mesa {
             sigma,
             gate_slope,
         } = bias;
-        let mu = vgt.scaled_add(model.theta, &vds.constant(derived.tmu));
-        let vl = vds.constant(model.vs).ratio(&mu)?.scaled(self.instance.l);
-        let beta = vds
-            .constant(derived.beta)
-            .ratio(&vl.scaled_add(3., &vds.constant(derived.vpo)))?;
-        let a = beta.scaled(2.).times(&vgte);
         let sqrt1 = depletion_root(&vgte, derived.vpo, 4, guard)?;
         let argument = vgt.divided_by(etavth);
-        let b = argument.scaled(-1.).exponential();
         // Rationalize the depletion term to avoid subtracting nearly
         // identical values in weak inversion.
         let donor = if sqrt1.point() == 0. {
@@ -593,6 +586,13 @@ impl Mesa {
         if guard(1, &ns, N_MIN, Less)? {
             return Ok(cutoff(vds, derived.cf));
         }
+        let mu = vgt.scaled_add(model.theta, &vds.constant(derived.tmu));
+        let vl = vds.constant(model.vs).ratio(&mu)?.scaled(self.instance.l);
+        let beta = vds
+            .constant(derived.beta)
+            .ratio(&vl.scaled_add(3., &vds.constant(derived.vpo)))?;
+        let a = beta.scaled(2.).times(&vgte);
+        let b = argument.scaled(-1.).exponential();
         let gchi = mu.times(&ns).scaled(derived.gchi0);
         let isatb = argument.scaled_exponential(derived.isatb0).times(&mu);
         let m = vgte.scaled_add(model.alpha, &vds.constant(model.m));
