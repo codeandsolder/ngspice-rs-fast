@@ -27,11 +27,7 @@ fn recover_residual<const N: usize>(terms: [(f64, f64); N], ordinary: f64) -> f6
     if !terms.iter().all(|&(a, b)| a.is_finite() && b.is_finite()) {
         return ordinary;
     }
-    let mut accumulator = crate::primitives::ExactSum::new();
-    for (a, b) in terms {
-        accumulator.add_product(a, b);
-    }
-    let result = accumulator.rounded_sum();
+    let result = crate::primitives::ExactSum::rounded_products(terms);
     if result == 0. && ordinary == 0. {
         ordinary
     } else {

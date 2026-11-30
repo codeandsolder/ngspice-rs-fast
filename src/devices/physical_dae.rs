@@ -45,12 +45,19 @@ pub(crate) enum Region {
     Discrete(u64),
 }
 
+/// The actual comparison identity within an executed device kernel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GuardSite {
+    Indexed(usize),
+    Constitutive(crate::maths::taylor::BranchSite),
+}
+
 /// One operation's active branch and the adjacent candidate boundaries in
-/// its operand coordinate. The slot and operand discriminator are stable
-/// across evaluations of the same compiled program.
+/// its operand coordinate. The site and operand discriminator are stable
+/// across evaluations of the same compiled kernel.
 #[derive(Debug, Clone)]
 pub(crate) struct LocalGuard {
-    pub slot: usize,
+    pub site: GuardSite,
     pub operand: u8,
     pub region: Region,
     pub argument: crate::maths::taylor::Jet,

@@ -31,7 +31,7 @@ use super::reduction::{mixed, residual, sum};
 pub(super) fn apply(
     model: &Model,
     here: &Instance,
-    ckt: &mut dyn LoadCkt,
+    ckt: &mut impl LoadCkt,
     bias: &LoadBias,
     cdrain: f64,
     companion: &Companion,
