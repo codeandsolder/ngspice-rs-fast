@@ -68,6 +68,44 @@ pub(super) struct WindowClockedState {
 }
 
 impl WindowClocked {
+    fn process_control(
+        &self,
+        state: &mut WindowClockedState,
+        changes: &[Option<InputEdge>],
+        waveform: &mut Vec<Arrival>,
+    ) -> SpiceResult<()> {
+        if let Some((edge, path)) = self.control_edge(changes)? {
+            if let Some(capture) = state.captures.back()
+                && capture.edge.occurs_before(&edge)? != Relation::Before
+            {
+                return Err(SpiceError::circuit(
+                    "overlapping asynchronous and clock arrivals require conditional storage",
+                ));
+            }
+            if let Some(previous) = &state.control
+                && previous.occurs_before(&edge)? != Relation::Before
+            {
+                return Err(SpiceError::circuit(
+                    "asynchronous control arrival order is not guaranteed",
+                ));
+            }
+            let cases = sample_joint(&state.ports, &edge)?;
+            let value = consensus(
+                cases
+                    .branches()
+                    .map(|(_, drives)| self.resolve_controls(drives, state.requested.logic)),
+            );
+            // Even an assertion that leaves Q unchanged supersedes earlier
+            // captures. It must not be revised by a later data edge.
+            if !self.enabled_at(&state.ports, &edge)? || value != state.requested.logic {
+                state.captures.clear();
+            }
+            self.transition(state, value, &edge.window, path, waveform)?;
+            state.control = Some(edge);
+        }
+        Ok(())
+    }
+
     pub(super) fn new(
         kernel: LogicKernel,
         delays: WindowDelays,
@@ -400,35 +438,7 @@ impl CodeModel for WindowClocked {
                 .result;
             self.transition(state, value, &cause, self.delays.into(), &mut waveform)?;
         }
-        if let Some((edge, path)) = self.control_edge(&changes)? {
-            if let Some(capture) = state.captures.back()
-                && capture.edge.occurs_before(&edge)? != Relation::Before
-            {
-                return Err(SpiceError::circuit(
-                    "overlapping asynchronous and clock arrivals require conditional storage",
-                ));
-            }
-            if let Some(previous) = &state.control
-                && previous.occurs_before(&edge)? != Relation::Before
-            {
-                return Err(SpiceError::circuit(
-                    "asynchronous control arrival order is not guaranteed",
-                ));
-            }
-            let cases = sample_joint(&state.ports, &edge)?;
-            let value = consensus(
-                cases
-                    .branches()
-                    .map(|(_, drives)| self.resolve_controls(drives, state.requested.logic)),
-            );
-            // Even an assertion that leaves Q unchanged supersedes earlier
-            // captures. It must not be revised by a later data edge.
-            if !self.enabled_at(&state.ports, &edge)? || value != state.requested.logic {
-                state.captures.clear();
-            }
-            self.transition(state, value, &edge.window, path, &mut waveform)?;
-            state.control = Some(edge);
-        }
+        self.process_control(state, &changes, &mut waveform)?;
         if let Some(edge) =
             clock.filter(|edge| may_trigger(self.trigger, edge.from.logic, edge.to.logic))
         {

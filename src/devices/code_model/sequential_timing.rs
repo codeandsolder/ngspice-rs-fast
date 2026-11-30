@@ -227,6 +227,47 @@ impl TimingContract {
         })
     }
 
+    fn check_pulse_widths(
+        &self,
+        inputs: &[Drive],
+        state: &TimingState,
+        now: Real,
+        violations: &mut Vec<ModelDiagnostic>,
+    ) {
+        let before = state.previous[self.clock];
+        let after = inputs[self.clock].logic;
+        if before != after {
+            let minimum = match before {
+                Logic::Zero => self.clock_min[0],
+                Logic::One => self.clock_min[1],
+                Logic::Unknown | Logic::Rising | Logic::Falling => 0.,
+            };
+            check(
+                violations,
+                "clock/gate pulse width",
+                self.clock,
+                state.changed[self.clock],
+                now,
+                minimum,
+            );
+        }
+        if let Some(policy) = self.asynchronous {
+            for (offset, active) in [policy.preset, policy.clear].into_iter().enumerate() {
+                let index = self.clock + 1 + offset;
+                if state.previous[index] == active && inputs[index].logic != active {
+                    check(
+                        violations,
+                        "asynchronous pulse width",
+                        index,
+                        state.changed[index],
+                        now,
+                        self.async_min[offset],
+                    );
+                }
+            }
+        }
+    }
+
     /// Validate a resolved input event before a sequential state transition.
     /// Returns true if the explicit policy requires unknown output.
     /// State belongs to the event engine's disposable trial; a failed check
@@ -282,36 +323,7 @@ impl TimingContract {
         }
         let before = state.previous[self.clock];
         let after = inputs[self.clock].logic;
-        if before != after {
-            let minimum = match before {
-                Logic::Zero => self.clock_min[0],
-                Logic::One => self.clock_min[1],
-                Logic::Unknown | Logic::Rising | Logic::Falling => 0.,
-            };
-            check(
-                &mut violations,
-                "clock/gate pulse width",
-                self.clock,
-                state.changed[self.clock],
-                now,
-                minimum,
-            );
-        }
-        if let Some(policy) = self.asynchronous {
-            for (offset, active) in [policy.preset, policy.clear].into_iter().enumerate() {
-                let index = self.clock + 1 + offset;
-                if state.previous[index] == active && inputs[index].logic != active {
-                    check(
-                        &mut violations,
-                        "asynchronous pulse width",
-                        index,
-                        state.changed[index],
-                        now,
-                        self.async_min[offset],
-                    );
-                }
-            }
-        }
+        self.check_pulse_widths(inputs, state, now, &mut violations);
         for (index, (previous, input)) in state.previous.iter_mut().zip(inputs).enumerate() {
             if *previous != input.logic {
                 state.changed[index] = Some(now);

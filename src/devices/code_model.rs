@@ -7,7 +7,7 @@ mod causal_checks;
 mod causal_history;
 mod conditional_logic;
 mod conductance;
-pub(crate) use conductance::ConductanceConfig;
+use conductance::ConductanceConfig;
 mod continuous_switch;
 mod continuous_switch_device;
 mod frequency;

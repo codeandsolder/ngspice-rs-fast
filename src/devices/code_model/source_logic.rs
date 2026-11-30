@@ -388,14 +388,14 @@ impl Operation {
                     // retain both. This also handles ambiguous enable edges.
                     let gate_alone = transparent(previous_data, enable.logic);
                     let data_alone = transparent(data.logic, previous_gate);
-                    causes.gate = gate_alone != prior;
-                    causes.primary = data_alone != prior;
-                    if normal != prior && !causes.gate && !causes.primary {
-                        causes.gate = true;
-                        causes.primary = previous_data != data.logic;
+                    causes.set(Cause::Gate, gate_alone != prior);
+                    causes.set(Cause::Primary, data_alone != prior);
+                    if normal != prior && !causes.has(Cause::Gate) && !causes.has(Cause::Primary) {
+                        causes.set(Cause::Gate, true);
+                        causes.set(Cause::Primary, previous_data != data.logic);
                     }
-                    if !causes.gate && !causes.primary {
-                        causes.gate = true;
+                    if !causes.has(Cause::Gate) && !causes.has(Cause::Primary) {
+                        causes.set(Cause::Gate, true);
                     }
                 }
                 apply_async(asynchronous, controls, normal, prior, state, &mut causes)?
@@ -459,20 +459,30 @@ impl Operation {
 /// A simultaneous group can have more than one causally relevant path.
 /// For the deterministic contract, the latest selected path wins.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct Causes {
-    pub(super) primary: bool,
-    pub(super) gate: bool,
-    pub(super) preset: bool,
-    pub(super) clear: bool,
+pub(super) struct Causes([bool; 4]);
+
+#[derive(Clone, Copy)]
+enum Cause {
+    Primary,
+    Gate,
+    Preset,
+    Clear,
 }
 
 impl Causes {
-    const PRIMARY: Self = Self {
-        primary: true,
-        gate: false,
-        preset: false,
-        clear: false,
-    };
+    const PRIMARY: Self = Self([true, false, false, false]);
+
+    const fn has(self, cause: Cause) -> bool {
+        self.0[cause as usize]
+    }
+
+    const fn set(&mut self, cause: Cause, selected: bool) {
+        self.0[cause as usize] = selected;
+    }
+
+    pub(super) const fn selected(self) -> [bool; 4] {
+        self.0
+    }
 }
 
 fn apply_async(
@@ -498,21 +508,29 @@ fn apply_async(
                 let known_asserted = new[0] == policy.preset || new[1] == policy.clear;
                 let normal_caused =
                     normal != prior && !known_asserted && no_normal_change != result;
-                causes.primary &= normal_caused;
-                causes.gate &= normal_caused;
-                causes.preset =
-                    changed[0] && (preset_alone != no_async_change || no_async_change != result);
-                causes.clear =
-                    changed[1] && (clear_alone != no_async_change || no_async_change != result);
+                causes.set(Cause::Primary, causes.has(Cause::Primary) && normal_caused);
+                causes.set(Cause::Gate, causes.has(Cause::Gate) && normal_caused);
+                causes.set(
+                    Cause::Preset,
+                    changed[0] && (preset_alone != no_async_change || no_async_change != result),
+                );
+                causes.set(
+                    Cause::Clear,
+                    changed[1] && (clear_alone != no_async_change || no_async_change != result),
+                );
                 // Simultaneous controls may reach the same result as a
                 // normal capture. A known asserted control dominates that
                 // capture, even if its counterfactual happens to agree.
-                if known_asserted && !causes.preset && !causes.clear {
-                    causes.preset = new[0] == policy.preset;
-                    causes.clear = new[1] == policy.clear;
+                if known_asserted && !causes.has(Cause::Preset) && !causes.has(Cause::Clear) {
+                    causes.set(Cause::Preset, new[0] == policy.preset);
+                    causes.set(Cause::Clear, new[1] == policy.clear);
                 }
-                if !causes.primary && !causes.gate && !causes.preset && !causes.clear {
-                    causes.primary = true;
+                if !causes.has(Cause::Primary)
+                    && !causes.has(Cause::Gate)
+                    && !causes.has(Cause::Preset)
+                    && !causes.has(Cause::Clear)
+                {
+                    causes.set(Cause::Primary, true);
                 }
             }
             Ok(result)
@@ -556,10 +574,10 @@ impl CausalPaths {
 
     fn delay(self, primary: Delays, causes: Causes, from: Drive, to: Drive) -> Real {
         [
-            (causes.primary, primary),
-            (causes.gate, self.gate.unwrap_or(primary)),
-            (causes.preset, self.preset.unwrap_or(primary)),
-            (causes.clear, self.clear.unwrap_or(primary)),
+            (causes.has(Cause::Primary), primary),
+            (causes.has(Cause::Gate), self.gate.unwrap_or(primary)),
+            (causes.has(Cause::Preset), self.preset.unwrap_or(primary)),
+            (causes.has(Cause::Clear), self.clear.unwrap_or(primary)),
         ]
         .into_iter()
         .filter(|(active, _)| *active)
@@ -607,6 +625,25 @@ pub(super) struct LogicKernel {
 }
 
 impl LogicKernel {
+    fn inverted_inputs(&self, inputs: &[Drive]) -> Option<Vec<Drive>> {
+        self.invert.iter().any(|&value| value).then(|| {
+            inputs
+                .iter()
+                .zip(&self.invert)
+                .map(|(&drive, &invert)| {
+                    if invert {
+                        Drive {
+                            logic: drive.logic.invert(),
+                            ..drive
+                        }
+                    } else {
+                        drive
+                    }
+                })
+                .collect()
+        })
+    }
+
     pub(super) fn supports_causal_transport(&self) -> bool {
         // Zero-delay inertial scheduling has no pulse to reject. A
         // nonzero inertial path or a separate pulse filter needs causal
@@ -693,26 +730,8 @@ impl CodeModel for LogicKernel {
             state.deadline = None;
             state.pulse = PulseState::default();
         }
-        let transformed;
-        let inputs = if self.invert.iter().any(|&value| value) {
-            transformed = inputs
-                .iter()
-                .zip(&self.invert)
-                .map(|(&drive, &invert)| {
-                    if invert {
-                        Drive {
-                            logic: drive.logic.invert(),
-                            ..drive
-                        }
-                    } else {
-                        drive
-                    }
-                })
-                .collect::<Vec<_>>();
-            transformed.as_slice()
-        } else {
-            inputs
-        };
+        let transformed = self.inverted_inputs(inputs);
+        let inputs = transformed.as_deref().unwrap_or(inputs);
         let unknown = match (&self.timing, &mut state.timing) {
             (Some(contract), Some(timing)) => {
                 contract.observe(context, inputs, timing, &mut state.diagnostics)?

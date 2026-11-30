@@ -570,56 +570,16 @@ impl LogicMaterial {
         for parameter in &card.parameters {
             match parameter.name.as_str() {
                 "operation" => material.operation = numeric_scalar(parameter)?,
-                "delay" | "delay_paths" => {
-                    if timing_given {
-                        return Err(SpiceError::circuit(
-                            "specify exactly one logic timing declaration",
-                        ));
-                    }
-                    timing_given = true;
-                    material.delays = if parameter.name == "delay" {
-                        let delay = numeric_scalar(parameter)?;
-                        Delays::new(delay, delay)?
-                    } else {
-                        exact_delays(&numeric_vector(parameter)?)?
-                    };
-                }
-                "delay_windows" => {
-                    if timing_given {
-                        return Err(SpiceError::circuit(
-                            "specify exactly one logic timing declaration",
-                        ));
-                    }
-                    timing_given = true;
-                    material.windows = Some(window_delays(&numeric_vector(parameter)?)?);
-                }
-                "delay_gate"
+                "delay"
+                | "delay_paths"
+                | "delay_windows"
+                | "delay_gate"
                 | "delay_preset"
                 | "delay_clear"
                 | "delay_gate_windows"
                 | "delay_preset_windows"
                 | "delay_clear_windows" => {
-                    let (exact, window) = match parameter.name.as_str() {
-                        "delay_gate" | "delay_gate_windows" => {
-                            (&mut material.causal.gate, &mut material.window_paths.gate)
-                        }
-                        "delay_preset" | "delay_preset_windows" => (
-                            &mut material.causal.preset,
-                            &mut material.window_paths.preset,
-                        ),
-                        _ => (&mut material.causal.clear, &mut material.window_paths.clear),
-                    };
-                    if exact.is_some() || window.is_some() {
-                        return Err(SpiceError::circuit(
-                            "duplicate causal propagation path declaration",
-                        ));
-                    }
-                    let values = numeric_vector(parameter)?;
-                    if parameter.name.ends_with("_windows") {
-                        *window = Some(window_delays(&values)?);
-                    } else {
-                        *exact = Some(exact_delays(&values)?);
-                    }
+                    material.bind_delay_parameter(parameter, &mut timing_given)?;
                 }
                 "inertial" | "pulse_reject" => {
                     if mode_given {
@@ -635,60 +595,9 @@ impl LogicMaterial {
                     }
                 }
                 "ic" => material.initial = three_logic(numeric_scalar(parameter)?)?,
-                "strength" | "strength_paths" => {
-                    if strength_given {
-                        return Err(SpiceError::circuit(
-                            "specify exactly one logic strength declaration",
-                        ));
-                    }
-                    strength_given = true;
-                    material.strength = if parameter.name == "strength" {
-                        DriveStrengths::uniform(match numeric_scalar(parameter)? {
-                            1. => Strength::RESISTIVE,
-                            2. => Strength::STRONG,
-                            _ => {
-                                return Err(SpiceError::circuit(
-                                    "logic strength must be resistive (1) or strong (2)",
-                                ));
-                            }
-                        })
-                    } else {
-                        let [low, high, unknown]: [Real; 3] =
-                            numeric_vector(parameter)?.try_into().map_err(|_| {
-                                SpiceError::circuit("strength_paths requires L/H/X ranks")
-                            })?;
-                        DriveStrengths([rank(low)?, rank(high)?, rank(unknown)?])
-                    };
-                }
-                "override_margin" => {
-                    material.margin = Some(
-                        std::num::NonZeroU8::new(rank(numeric_scalar(parameter)?)?.rank())
-                            .ok_or_else(|| {
-                                SpiceError::circuit("digital net strength margin must be nonzero")
-                            })?,
-                    );
-                }
-                "input_capacitance" => {
-                    material.input_capacitance = Some(
-                        numeric_vector(parameter)?
-                            .into_iter()
-                            .map(nonnegative)
-                            .collect::<SpiceResult<_>>()?,
-                    );
-                }
-                "output_capacitance" => {
-                    material.output_capacitance = nonnegative(numeric_scalar(parameter)?)?;
-                }
-                "load_resistance" => {
-                    let values: [Real; 3] = numeric_vector(parameter)?
-                        .into_iter()
-                        .map(nonnegative)
-                        .collect::<SpiceResult<Vec<_>>>()?
-                        .try_into()
-                        .map_err(|_| {
-                            SpiceError::circuit("load_resistance requires L/H/Z resistances")
-                        })?;
-                    material.load_resistance = Some(values);
+                "strength" | "strength_paths" | "override_margin" | "input_capacitance"
+                | "output_capacitance" | "load_resistance" => {
+                    material.bind_electrical_parameter(parameter, &mut strength_given)?;
                 }
                 "async_policy" => {
                     let [preset, clear, both]: [Real; 3] = numeric_vector(parameter)?.try_into()
@@ -740,6 +649,135 @@ impl LogicMaterial {
         }
         Adc::qualified(material.low, material.high, Logic::Zero, false)?;
         Ok(material)
+    }
+
+    fn bind_delay_parameter(
+        &mut self,
+        parameter: &ParameterAssignment,
+        timing_given: &mut bool,
+    ) -> SpiceResult<()> {
+        match parameter.name.as_str() {
+            "delay" | "delay_paths" => {
+                if *timing_given {
+                    return Err(SpiceError::circuit(
+                        "specify exactly one logic timing declaration",
+                    ));
+                }
+                *timing_given = true;
+                self.delays = if parameter.name == "delay" {
+                    let delay = numeric_scalar(parameter)?;
+                    Delays::new(delay, delay)?
+                } else {
+                    exact_delays(&numeric_vector(parameter)?)?
+                };
+            }
+            "delay_windows" => {
+                if *timing_given {
+                    return Err(SpiceError::circuit(
+                        "specify exactly one logic timing declaration",
+                    ));
+                }
+                *timing_given = true;
+                self.windows = Some(window_delays(&numeric_vector(parameter)?)?);
+            }
+            "delay_gate"
+            | "delay_preset"
+            | "delay_clear"
+            | "delay_gate_windows"
+            | "delay_preset_windows"
+            | "delay_clear_windows" => {
+                let (exact, window) = match parameter.name.as_str() {
+                    "delay_gate" | "delay_gate_windows" => {
+                        (&mut self.causal.gate, &mut self.window_paths.gate)
+                    }
+                    "delay_preset" | "delay_preset_windows" => {
+                        (&mut self.causal.preset, &mut self.window_paths.preset)
+                    }
+                    _ => (&mut self.causal.clear, &mut self.window_paths.clear),
+                };
+                if exact.is_some() || window.is_some() {
+                    return Err(SpiceError::circuit(
+                        "duplicate causal propagation path declaration",
+                    ));
+                }
+                let values = numeric_vector(parameter)?;
+                if parameter.name.ends_with("_windows") {
+                    *window = Some(window_delays(&values)?);
+                } else {
+                    *exact = Some(exact_delays(&values)?);
+                }
+            }
+            _ => return Err(SpiceError::circuit("unregistered logic delay parameter")),
+        }
+        Ok(())
+    }
+
+    fn bind_electrical_parameter(
+        &mut self,
+        parameter: &ParameterAssignment,
+        strength_given: &mut bool,
+    ) -> SpiceResult<()> {
+        match parameter.name.as_str() {
+            "strength" | "strength_paths" => {
+                if *strength_given {
+                    return Err(SpiceError::circuit(
+                        "specify exactly one logic strength declaration",
+                    ));
+                }
+                *strength_given = true;
+                self.strength = if parameter.name == "strength" {
+                    DriveStrengths::uniform(match numeric_scalar(parameter)? {
+                        1. => Strength::RESISTIVE,
+                        2. => Strength::STRONG,
+                        _ => {
+                            return Err(SpiceError::circuit(
+                                "logic strength must be resistive (1) or strong (2)",
+                            ));
+                        }
+                    })
+                } else {
+                    let [low, high, unknown]: [Real; 3] = numeric_vector(parameter)?
+                        .try_into()
+                        .map_err(|_| SpiceError::circuit("strength_paths requires L/H/X ranks"))?;
+                    DriveStrengths([rank(low)?, rank(high)?, rank(unknown)?])
+                };
+            }
+            "override_margin" => {
+                self.margin = Some(
+                    std::num::NonZeroU8::new(rank(numeric_scalar(parameter)?)?.rank()).ok_or_else(
+                        || SpiceError::circuit("digital net strength margin must be nonzero"),
+                    )?,
+                );
+            }
+            "input_capacitance" => {
+                self.input_capacitance = Some(
+                    numeric_vector(parameter)?
+                        .into_iter()
+                        .map(nonnegative)
+                        .collect::<SpiceResult<_>>()?,
+                );
+            }
+            "output_capacitance" => {
+                self.output_capacitance = nonnegative(numeric_scalar(parameter)?)?;
+            }
+            "load_resistance" => {
+                let values: [Real; 3] = numeric_vector(parameter)?
+                    .into_iter()
+                    .map(nonnegative)
+                    .collect::<SpiceResult<Vec<_>>>()?
+                    .try_into()
+                    .map_err(|_| {
+                        SpiceError::circuit("load_resistance requires L/H/Z resistances")
+                    })?;
+                self.load_resistance = Some(values);
+            }
+            _ => {
+                return Err(SpiceError::circuit(
+                    "unregistered logic electrical parameter",
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn bind(
@@ -1124,41 +1162,7 @@ pub(in crate::devices) fn instantiate(
             }))
         }
         SourceModel::LogicVoltage | SourceModel::LogicConductance => {
-            let [input, output] = instance.code_ports.as_slice() else {
-                return Err(SpiceError::circuit(
-                    "logic analog-output port count mismatch",
-                ));
-            };
-            let input = &input.terminals[0];
-            let terminals = analog_pair(&output.terminals[0], nodes)?;
-            if terminals[0] == terminals[1] {
-                return Err(SpiceError::circuit("shorted logic analog output"));
-            }
-            let config = if schema == SourceModel::LogicVoltage {
-                let rails =
-                    model.prepare(PreparationKey::Inputs, || voltage_material(model.card()))?;
-                let [low, high] = *rails;
-                AnalogOutputConfig::Voltage(if input.inverted {
-                    DacConfig::ideal(high, low)?
-                } else {
-                    DacConfig::ideal(low, high)?
-                })
-            } else {
-                let values = model.prepare(PreparationKey::Inputs, || {
-                    conductance_material(model.card())
-                })?;
-                AnalogOutputConfig::Conductance((*values).clone().with_inversion(input.inverted))
-            };
-            Ok(Box::new(AnalogOutputDevice {
-                name: instance.name.clone(),
-                terminals,
-                port: OutputPort::default(),
-                config,
-                native: Some(NativeOutputBinding {
-                    model: model.card().name.clone(),
-                    net: input.positive.clone(),
-                }),
-            }))
+            instantiate_analog_output(schema, instance, nodes, model)
         }
         SourceModel::RationalTransfer => super::rational::instantiate(instance, nodes, model),
         SourceModel::FrequencyTransfer | SourceModel::PolarTransfer => {
@@ -1189,6 +1193,48 @@ pub(in crate::devices) fn instantiate(
             })
         }
     }
+}
+
+fn instantiate_analog_output(
+    schema: SourceModel,
+    instance: &DeviceInstance,
+    nodes: &mut NodeAppend<'_>,
+    model: &ResolvedModel<'_>,
+) -> SpiceResult<Box<dyn Device>> {
+    let [input, output] = instance.code_ports.as_slice() else {
+        return Err(SpiceError::circuit(
+            "logic analog-output port count mismatch",
+        ));
+    };
+    let input = &input.terminals[0];
+    let terminals = analog_pair(&output.terminals[0], nodes)?;
+    if terminals[0] == terminals[1] {
+        return Err(SpiceError::circuit("shorted logic analog output"));
+    }
+    let config = if schema == SourceModel::LogicVoltage {
+        let rails = model.prepare(PreparationKey::Inputs, || voltage_material(model.card()))?;
+        let [low, high] = *rails;
+        AnalogOutputConfig::Voltage(if input.inverted {
+            DacConfig::ideal(high, low)?
+        } else {
+            DacConfig::ideal(low, high)?
+        })
+    } else {
+        let values = model.prepare(PreparationKey::Inputs, || {
+            conductance_material(model.card())
+        })?;
+        AnalogOutputConfig::Conductance((*values).clone().with_inversion(input.inverted))
+    };
+    Ok(Box::new(AnalogOutputDevice {
+        name: instance.name.clone(),
+        terminals,
+        port: OutputPort::default(),
+        config,
+        native: Some(NativeOutputBinding {
+            model: model.card().name.clone(),
+            net: input.positive.clone(),
+        }),
+    }))
 }
 
 fn digital_net(

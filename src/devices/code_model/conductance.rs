@@ -85,7 +85,7 @@ impl ResistanceSlew {
 }
 
 #[derive(Clone, Debug)]
-pub struct ConductanceConfig {
+pub(super) struct ConductanceConfig {
     table: DriveTable,
     inverted: bool,
     slew: Option<ResistanceSlew>,
@@ -110,7 +110,7 @@ impl ConductanceConfig {
             DriveTable::Ranked(values.into())
         } else {
             let (values, phases) = match values {
-                [base @ ..] if base.len() == 7 => (
+                base if base.len() == 7 => (
                     base.try_into()
                         .map_err(|_| SpiceError::circuit("invalid base conductance table"))?,
                     None,

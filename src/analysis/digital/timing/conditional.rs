@@ -28,7 +28,7 @@ impl OrderCase {
 /// Fast path for a proven total preorder. Compare adjacent expressions
 /// in absolute-bound order; transitivity establishes all other pairs.
 /// Any uncertainty goes to the complete guarded partition.
-pub fn proven_order(
+pub(crate) fn proven_order(
     mut windows: Vec<(usize, &TimingWindow)>,
     budget: &mut usize,
 ) -> SpiceResult<Option<OrderCase>> {

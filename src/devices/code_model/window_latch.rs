@@ -114,7 +114,8 @@ impl WindowLatch {
         if before == after {
             return Ok(());
         }
-        let arrivals = [causes.primary, causes.gate, causes.preset, causes.clear]
+        let arrivals = causes
+            .selected()
             .into_iter()
             .zip(self.paths)
             .filter(|(active, _)| *active)

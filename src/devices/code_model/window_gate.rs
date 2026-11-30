@@ -194,7 +194,52 @@ pub struct WindowGateState {
     last_output: Option<Arrival>,
 }
 
+struct GateInputChanges {
+    next: Vec<Drive>,
+    transitions: Vec<(usize, Arrival)>,
+    old_active: Vec<(usize, Arrival)>,
+}
+
 impl WindowGate {
+    fn input_changes(
+        context: EventContext,
+        inputs: &[TimedInput],
+        state: &WindowGateState,
+    ) -> SpiceResult<GateInputChanges> {
+        let mut next = state.inputs.clone();
+        let mut transitions = Vec::new();
+        let mut old_active = Vec::new();
+        for (index, input) in inputs.iter().enumerate() {
+            if let Some(arrival) = &input.arrival {
+                if state.arrivals[index]
+                    .as_ref()
+                    .is_some_and(|old| old.same_transition(arrival))
+                {
+                    if arrival.active_at(context.time) {
+                        old_active.push((index, arrival.clone()));
+                    }
+                    continue;
+                }
+                if arrival.from() != state.inputs[index] {
+                    return Err(SpiceError::circuit(
+                        "causal gate input endpoints disagree with preceding transition",
+                    ));
+                }
+                next[index] = arrival.to();
+                transitions.push((index, arrival.clone()));
+            } else if input.drive != state.inputs[index] {
+                return Err(SpiceError::circuit(
+                    "causal gate input lacks qualified transition provenance",
+                ));
+            }
+        }
+        Ok(GateInputChanges {
+            next,
+            transitions,
+            old_active,
+        })
+    }
+
     /// Construct a strongly driven transport gate with causal intervals.
     ///
     /// # Errors
@@ -448,33 +493,11 @@ impl CodeModel for WindowGate {
         if context.initial {
             return self.initial(state, inputs);
         }
-        let mut next = state.inputs.clone();
-        let mut transitions = Vec::new();
-        let mut old_active = Vec::new();
-        for (index, input) in inputs.iter().enumerate() {
-            if let Some(arrival) = &input.arrival {
-                if state.arrivals[index]
-                    .as_ref()
-                    .is_some_and(|old| old.same_transition(arrival))
-                {
-                    if arrival.active_at(context.time) {
-                        old_active.push((index, arrival.clone()));
-                    }
-                    continue;
-                }
-                if arrival.from() != state.inputs[index] {
-                    return Err(SpiceError::circuit(
-                        "causal gate input endpoints disagree with preceding transition",
-                    ));
-                }
-                next[index] = arrival.to();
-                transitions.push((index, arrival.clone()));
-            } else if input.drive != state.inputs[index] {
-                return Err(SpiceError::circuit(
-                    "causal gate input lacks qualified transition provenance",
-                ));
-            }
-        }
+        let GateInputChanges {
+            next,
+            mut transitions,
+            old_active,
+        } = Self::input_changes(context, inputs, state)?;
         if transitions.is_empty() {
             return Ok(vec![TimedOutput::Retain]);
         }

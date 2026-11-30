@@ -7,7 +7,7 @@
 
 use crate::primitives::{ExactSum, Real, SpiceError, SpiceResult};
 use std::collections::BTreeMap;
-mod conditional;
+pub(crate) mod conditional;
 mod feasibility;
 pub(crate) use conditional::proven_order;
 pub use conditional::{

@@ -736,23 +736,7 @@ impl State {
         };
         let now = self.time.value();
         if let [driver] = binding.drivers.as_slice() {
-            if let Some(arrival) = &records.drivers[*driver].latest {
-                let from = Drive::resolve([arrival.from()]);
-                let to = Drive::resolve([arrival.to()]);
-                if from != to {
-                    return Ok(Some(Arrival::new(from, to, arrival.window().clone())?));
-                }
-                if arrival.active_at(now) {
-                    return Err(SpiceError::circuit(
-                        "causal drive has indistinguishable resolved endpoints",
-                    ));
-                }
-            }
-            return if self.nets[net.0] == resolved {
-                Ok(records.nets[net.0].clone())
-            } else {
-                exact_arrival(self.nets[net.0], resolved, now)
-            };
+            return self.single_driver_arrival(records, *driver, net, resolved, now);
         }
         if binding
             .drivers
@@ -849,6 +833,33 @@ impl State {
             return Ok(prior.clone());
         }
         exact_arrival(self.nets[net.0], resolved, now)
+    }
+
+    fn single_driver_arrival(
+        &self,
+        records: &Arrivals,
+        driver: usize,
+        net: NetId,
+        resolved: Drive,
+        now: Real,
+    ) -> SpiceResult<Option<Arrival>> {
+        if let Some(arrival) = &records.drivers[driver].latest {
+            let from = Drive::resolve([arrival.from()]);
+            let to = Drive::resolve([arrival.to()]);
+            if from != to {
+                return Ok(Some(Arrival::new(from, to, arrival.window().clone())?));
+            }
+            if arrival.active_at(now) {
+                return Err(SpiceError::circuit(
+                    "causal drive has indistinguishable resolved endpoints",
+                ));
+            }
+        }
+        if self.nets[net.0] == resolved {
+            Ok(records.nets[net.0].clone())
+        } else {
+            exact_arrival(self.nets[net.0], resolved, now)
+        }
     }
 
     fn model_arrival(&mut self, driver: usize, arrival: &Arrival) -> SpiceResult<()> {
