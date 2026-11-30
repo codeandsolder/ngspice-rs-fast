@@ -206,3 +206,34 @@ fn gate_history_remains_sorted_and_continuous_when_drain_reverses() -> SpiceResu
     }
     Ok(())
 }
+
+#[test]
+fn memoryless_parameterization_retains_only_exact_drain_charge() -> SpiceResult<()> {
+    let deck = Parser::new().parse_deck(&parse_deck_text(
+        Path::new("jfet2-memoryless.cir"),
+        "Parker memoryless limit\nj1 d g 0 jm m=2 area=3\n.model jm njf(level=2 vto=-2 cgs=0 cgd=0 cds=2p taug=0 taud=0)\n.end\n",
+    ))?;
+    let circuit = Circuit::from_netlist(&deck)?;
+    let run = circuit.prepare_run();
+    let mut dae =
+        run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(1e-7, 1e-5)?)?;
+    assert_eq!(dae.unknown_count(), circuit.unknown_count());
+    let row = |name| {
+        circuit
+            .unknowns()
+            .node_row(circuit.nodes().get(name).unwrap())
+            .unwrap()
+    };
+    let [g, d] = ["g", "d"].map(row);
+    let mut state = vec![Vector::zeros(dae.unknown_count()); 3];
+    state[0].set(g, -1.)?;
+    state[0].set(d, 0.3)?;
+    state[1].set(d, 0.01)?;
+    let taylor = dae.evaluate_taylor(&state, 0., 1e-7, Limit::Right)?;
+    assert!(taylor.rate.is_none());
+    let point = dae.evaluate(&state[0], 0., Limit::Right)?;
+    close(point.charge.get(d).unwrap(), 0.3 * 12e-12);
+    close(point.capacitance.get(d, d), 12e-12);
+    close(point.charge.get(g).unwrap(), 0.);
+    Ok(())
+}
