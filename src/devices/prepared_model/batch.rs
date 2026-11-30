@@ -394,8 +394,29 @@ struct Group {
     evaluated: bool,
 }
 
+/// Borrowed replacement metadata. The existing lane owns its recipe bit
+/// storage; keep that allocation and copy new bits only after validation.
+struct LaneBinding<'a> {
+    ordinal: usize,
+    recipe: Recipe<'a>,
+    needs_linearization: bool,
+    thermal_offset: Real,
+}
+
+impl LaneBinding<'_> {
+    fn commit(self, group: &mut Group) {
+        let lane = &mut group.lanes[self.ordinal];
+        lane.ambient = self.recipe.ambient.to_bits();
+        for (old, value) in lane.values.iter_mut().zip(self.recipe.values) {
+            *old = value.to_bits();
+        }
+        lane.needs_linearization = self.needs_linearization;
+        group.tile.commit_lane(self.ordinal, self.thermal_offset);
+    }
+}
+
 struct GroupUpdate<'a> {
-    lanes: Vec<(usize, Lane, Real)>,
+    lanes: Vec<LaneBinding<'a>>,
     changed: Vec<LaneUpdate<'a>>,
 }
 
@@ -416,6 +437,9 @@ impl<'a> GroupUpdate<'a> {
             let recipe = instance
                 .prepared_recipe()
                 .ok_or_else(|| SpiceError::circuit("missing prepared lane recipe"))?;
+            if old.key != recipe.key || old.values.len() != recipe.values.len() {
+                return Err(SpiceError::circuit("prepared lane recipe shape changed"));
+            }
             if !old.same_physics(&recipe) {
                 changed.push(LaneUpdate {
                     lane: ordinal,
@@ -423,8 +447,13 @@ impl<'a> GroupUpdate<'a> {
                     ambient_kelvin: recipe.ambient,
                 });
             }
-            let offset = group.tile.stage_lane(ordinal, instance, unknowns)?;
-            lanes.push((ordinal, Lane::new(old.index, instance)?, offset));
+            let thermal_offset = group.tile.stage_lane(ordinal, instance, unknowns)?;
+            lanes.push(LaneBinding {
+                ordinal,
+                recipe,
+                needs_linearization: instance.needs_prepared_linearization(),
+                thermal_offset,
+            });
         }
         #[cfg(test)]
         crate::devices::circuit::preparation_metrics::record(|counts| {
@@ -562,9 +591,8 @@ impl Plan {
         drop(physical);
         for (index, update) in updates {
             let group = &mut self.groups[index];
-            for (ordinal, lane, offset) in update.lanes {
-                group.lanes[ordinal] = lane;
-                group.tile.commit_lane(ordinal, offset);
+            for lane in update.lanes {
+                lane.commit(group);
             }
         }
         self.begin();
