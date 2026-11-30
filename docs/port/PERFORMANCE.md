@@ -67,6 +67,39 @@ Future vectorization must show **whole-load** gains with C-reference fidelity
 before reinstating a batch planner. The regular diode physics tests, full C
 golden verification and ordered scalar stamps remain the regression gates.
 
+## Conservative BSIM4 physical Taylor laws (#324)
+
+Shared constitutive scalar and differential arithmetic preserves the ordinary
+reference load and adds the actual physical current and charge derivatives.
+The optimized scalar implementation binds immutable transport and junction
+inputs, skips structurally inactive charge terms, and keeps ordered sparse
+stamps and history writes. The two isolated load kernels exercise 3,072
+settled-bias loads per test, separate from full DC simulation.
+
+Matched release builds of baseline `b3871556` and candidate `ff75949b` use the
+same benchmark source and lockfile, pinned nightly-2026-11-23 and managed
+sccache. The same two binary artifacts were replayed on both Ryzen hosts.
+The following are median paired changes in retired user instructions and
+cycles; negative means less work. The quiet 4900HS CPU 13 comparison used
+16 interleaved candidate/baseline pairs and interleaved identical-binary
+A/A controls. The 4700U CPU 3 comparison used 12 pairs with the same design.
+
+| Workload | Instructions | 4900HS cycles (95% bootstrap interval) | 4700U cycles |
+| --- | ---: | ---: | ---: |
+| BSIM4 array load kernel | -13.92% | -4.63% (-8.80%, +8.01%) | -2.15% |
+| BSIM4 diverse-mode load kernel | -12.25% | -4.52% (-4.88%, -3.72%) | +3.75% |
+| BSIM4 array simulation | -8.61% | -2.95% (-3.46%, -2.70%) | -2.32% |
+| BSIM4 diverse-mode simulation | -7.46% | -3.04% (-3.38%, -2.60%) | +2.39% |
+
+The quiet diverse-mode load A/A cycle delta was -0.08% (interval -2.23%,
++0.74%). The 4700U diverse-mode load interval was +0.12% to +8.16%, so
+the results do not establish an unconditional cycle improvement on both
+hosts. Reduced retired work is consistent across the two hosts. Keep
+the two isolated kernels and both full-deck cases in future scalar
+performance comparisons; a different machine load or compiler layout
+can change the cycle result. These measurements describe the archived
+candidate, not every later integrated revision.
+
 ## Real Newton workspace ownership (#293)
 
 The Newton driver retains current, next, correction RHS and factor scratch in
