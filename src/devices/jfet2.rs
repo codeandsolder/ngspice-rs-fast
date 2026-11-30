@@ -1005,33 +1005,12 @@ impl Device for Jfet2 {
     fn observation_current_sign(&self) -> Real {
         self.model.pol
     }
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn designator(&self) -> char {
-        'j'
-    }
-    fn terminals(&self) -> &[NodeId] {
-        &self.terminals
-    }
-    fn is_nonlinear(&self) -> bool {
-        true
-    }
-    fn has_start_settings(&self) -> bool {
-        self.initial.off
-    }
+    crate::devices::jfet::identity::fet_identity!('j', slot::COUNT, [slot::QGS, slot::QGD]);
     /// With `TAUG` or `TAUD` the small-signal load of `PSacload` is not
     /// affine in `j omega`, so AC re-assembles it at every frequency (the
     /// operating point itself does not depend on it).
     fn small_signal_depends_on_frequency(&self) -> bool {
         self.model.taug != 0. || self.model.taud != 0.
-    }
-    fn state_count(&self) -> usize {
-        slot::COUNT
-    }
-    /// `jfet2trun.c`: both gate charges control the timestep (not `qds`).
-    fn truncation_slots(&self) -> Vec<usize> {
-        vec![slot::QGS, slot::QGD]
     }
     fn instance_parameter(&self, keyword: &str) -> Option<&'static str> {
         jfet::instance_parameter(keyword)

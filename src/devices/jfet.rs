@@ -48,6 +48,7 @@
     reason = "C-translated equation symbols keep their original distinct names for source-level audit"
 )]
 
+pub(super) mod identity;
 pub(super) mod lifecycle;
 pub(super) mod linear;
 pub(super) mod taylor;
@@ -945,28 +946,7 @@ impl Device for Jfet {
     fn observation_current_sign(&self) -> Real {
         self.model.pol
     }
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn designator(&self) -> char {
-        'j'
-    }
-    fn terminals(&self) -> &[NodeId] {
-        &self.terminals
-    }
-    fn is_nonlinear(&self) -> bool {
-        true
-    }
-    fn has_start_settings(&self) -> bool {
-        self.initial.off
-    }
-    fn state_count(&self) -> usize {
-        slot::COUNT
-    }
-    /// `jfettrun.c`: both gate charges control the timestep.
-    fn truncation_slots(&self) -> Vec<usize> {
-        vec![slot::QGS, slot::QGD]
-    }
+    crate::devices::jfet::identity::fet_identity!('j', slot::COUNT, [slot::QGS, slot::QGD]);
     /// `JFETpTable`'s settable reals that `dctrcurv.c` `DCTsetInstParam`
     /// re-derives through `JFETtemp`.
     fn instance_parameter(&self, keyword: &str) -> Option<&'static str> {

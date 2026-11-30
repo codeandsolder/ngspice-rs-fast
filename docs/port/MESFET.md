@@ -77,8 +77,8 @@ no effect, exactly as in C.
   (`mestrunc.c`). Every DC load stores the total charge in both slots, as
   `mesload.c`'s `MODEINITTRAN` load writes it into `CKTstate1`: `CKTterr`'s
   charge tolerance scales with `|q|`, so this offset fixes the first steps
-  (the C and Rust step sequences of `m10_mesfet_tran` coincide). With
-  `PB <= 0.5 V` a forward-biased gate makes `qggnew` take the root of a
+  (the C and Rust step sequences of `m10_mesfet_tran` coincide). With active `CGS` and
+  `PB <= 0.5 V` a sufficiently forward-biased gate makes `qggnew` take the root of a
   negative number (C: NaN); the port reports a numerical error in transient
   and AC and stores zero in DC loads, which nothing integrates.
 - **Series resistance**: `RD`/`RS` (conductance `AREA / R`, times `M`) create

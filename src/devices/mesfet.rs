@@ -546,28 +546,7 @@ impl Device for Mesfet {
     fn observation_current_sign(&self) -> Real {
         self.model.pol
     }
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn designator(&self) -> char {
-        'z'
-    }
-    fn terminals(&self) -> &[NodeId] {
-        &self.terminals
-    }
-    fn is_nonlinear(&self) -> bool {
-        true
-    }
-    fn has_start_settings(&self) -> bool {
-        self.initial.off
-    }
-    fn state_count(&self) -> usize {
-        STATE_COUNT
-    }
-    /// `mestrunc.c`: both gate charges control the timestep.
-    fn truncation_slots(&self) -> Vec<usize> {
-        vec![slot::QGS, slot::QGD]
-    }
+    crate::devices::jfet::identity::fet_identity!('z', STATE_COUNT, [slot::QGS, slot::QGD]);
     /// `MESpTable`'s settable reals (`dctrcurv.c` `DCTsetInstParam`; MES has
     /// no temperature dependence to re-derive).
     fn instance_parameter(&self, keyword: &str) -> Option<&'static str> {

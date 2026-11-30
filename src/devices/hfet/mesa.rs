@@ -1128,28 +1128,7 @@ impl Device for Mesa {
             .map(|_| ())
     }
 
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn designator(&self) -> char {
-        'z'
-    }
-    fn terminals(&self) -> &[NodeId] {
-        &self.terminals
-    }
-    fn is_nonlinear(&self) -> bool {
-        true
-    }
-    fn has_start_settings(&self) -> bool {
-        self.initial.off
-    }
-    fn state_count(&self) -> usize {
-        slot::COUNT
-    }
-    /// `mesatrunc.c`: both gate charges control the timestep.
-    fn truncation_slots(&self) -> Vec<usize> {
-        vec![slot::QGS, slot::QGD]
-    }
+    crate::devices::jfet::identity::fet_identity!('z', slot::COUNT, [slot::QGS, slot::QGD]);
     /// Noiseless: `mesainit.c` leaves `DEVnoise = NULL`, so C's `.noise` runs
     /// the card with no contribution at all (its sibling `mes/` has
     /// `MESnoise`; MESA and both HFET levels do not). The measured reference
