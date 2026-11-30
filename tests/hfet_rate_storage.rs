@@ -67,8 +67,10 @@ fn hfet2_zero_drain_has_regular_integer_power_one_sided_germs() -> SpiceResult<(
         "z1 d g 0 zz l=1u w=10u\n.model zz nhfet({MODEL})"
     ))?)?;
     let run = c.prepare_run();
-    let dae =
-        run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(SCALE, 5e-6, SCALE)?)?;
+    let dae = run.prepare_physical_dae(
+        &ModelContext::default(),
+        TransientTiming::new(SCALE, 5e-6, SCALE)?,
+    )?;
     let row = |name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
     let [g, d] = ["g", "d"].map(row);
     let mut state = vec![Vector::zeros(c.unknown_count()); 65];
