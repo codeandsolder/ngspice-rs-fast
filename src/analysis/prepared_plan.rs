@@ -514,7 +514,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
                     },
                     work,
                 )
-                .map_err(|error| at(entry, error.to_string()))?;
+                .map_err(|error| at(entry, format!("{error:#}")))?;
             total = total
                 .checked_add(sweeps.count())
                 .filter(|&count| count <= PlanningLimits::default().max_jobs)
@@ -786,7 +786,7 @@ fn scheduled_input(
 ) -> SpiceResult<AnalysisInput> {
     let bound = intent
         .bind(|raw| Ok(scalar(raw)?))
-        .map_err(|error| at(entry, error.to_string()))?;
+        .map_err(|error| at(entry, format!("{error:#}")))?;
     // This is native integration with an explicit physical ceiling.
     // No arbitrary hard cap may replace the source automatic algorithm.
     if !matches!(bound.step_control, StepControl::RunLevel { level: 3, .. }) {
@@ -850,10 +850,10 @@ fn bind_request(
         Directive::Transient { intent } => {
             let bound = intent
                 .bind(|raw| Ok(scalar(raw)?))
-                .map_err(|error| at(entry, error.to_string()))?;
+                .map_err(|error| at(entry, format!("{error:#}")))?;
             let timing = bound
                 .native_timing()
-                .map_err(|error| at(entry, error.to_string()))?;
+                .map_err(|error| at(entry, format!("{error:#}")))?;
             let mut input = AnalysisInput::with_arguments(
                 AnalysisKind::Transient,
                 timing.map(|value| value.to_string()),
