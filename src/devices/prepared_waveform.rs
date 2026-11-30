@@ -68,12 +68,24 @@ impl PreparedForcing {
         reason = "reject a cutoff that rounds to the exact delay"
     )]
     pub fn new(resolved: ResolvedWaveform) -> SpiceResult<Self> {
-        if !resolved.dc.is_finite() || !resolved.startup.is_finite() {
+        if !resolved.dc.is_finite() {
             return Err(invalid("nonfinite DC bias or transient startup"));
         }
+        // The producer now owns deferred startup evaluation; only the
+        // concrete forcing families bound below have a native execution law.
+        resolved
+            .startup()
+            .map_err(|error| invalid(&error.to_string()))?;
         let law = match resolved.forcing {
             Forcing::PiecewiseLinear { knots, repeat } => Law::Pwl(SidedPwl::new(knots, repeat)?),
             Forcing::Exponential(exp) => Law::Exp(Exponential::from_prepared(exp)?),
+            Forcing::ExponentialDefaults(_)
+            | Forcing::StructuredPwl(_)
+            | Forcing::Triggered { .. } => {
+                return Err(invalid(
+                    "prepared waveform requires its native analysis binding",
+                ));
+            }
             Forcing::Sine {
                 offset,
                 amplitude,
