@@ -983,10 +983,14 @@ impl<'a> PreparedRun<'a> {
                 #[cfg(test)]
                 preparation_metrics::record(|counts| counts.recipe_views += 1);
                 let prior = previous.map(|point| point.device(self.circuit, index));
-                if let Ok(slot) = replacements[..original].binary_search_by_key(&index, |(ordinal, _)| *ordinal) {
-                    replacements[slot].1 = replacements[slot].1.prepared_run_instance(context, prior)?;
+                if let Ok(slot) =
+                    replacements[..original].binary_search_by_key(&index, |(ordinal, _)| *ordinal)
+                {
+                    replacements[slot].1 =
+                        replacements[slot].1.prepared_run_instance(context, prior)?;
                 } else {
-                    let instance = self.circuit.devices[index].prepared_run_instance(context, prior)?;
+                    let instance =
+                        self.circuit.devices[index].prepared_run_instance(context, prior)?;
                     replacements.push((index, instance));
                 }
             }
