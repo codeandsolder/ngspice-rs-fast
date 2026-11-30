@@ -97,7 +97,7 @@ unsafe-cast cases instead of silently changing the input.
 | MESFET NMF/PMF | First explicit rounded level; default 1 | 0/1 (Statz MES, `mes/`), see [MESFET.md](MESFET.md); 2-4 (`mesa/`), 5 (`hfet1/`), 6 (`hfet2/`) are implemented; others fail with `NotYetPorted` |
 | `r` | First explicit rounded level; default 1 | Scalar resistor selector 0/1; advanced selectors fail |
 | `res`, `c`, `l` | C fixes backend 1 without scanning level | Bounded Rust contract requires first explicit level to round to 1 |
-| `d` | C fixes backend 1 without scanning level | Last ordered integer setter applies; only final applied level 1 supported |
+| `d` | C fixes backend 1 without scanning level | Last ordered integer setter applies; final applied levels 1 and 3 supported |
 
 BJT/MOS/passive `level` is selector-only in the initial C tables: later valid
 level assignments do not change the backend and are not model data setters.

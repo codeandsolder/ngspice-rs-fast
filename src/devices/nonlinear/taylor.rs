@@ -354,7 +354,11 @@ impl Thermal {
                 self.cjsw,
                 context,
                 SIDEWALL_DEPLETION,
-            )?);
+            )?)
+            .add(&Law {
+                value: v.clone().scale(self.overlap),
+                slope: Jet::constant(v.order(), self.overlap),
+            });
         Ok((current.checked()?, charge.checked()?))
     }
 }

@@ -281,3 +281,29 @@ fn invalid_runtime_temperatures_and_factors_remain_explicit_failures() {
         .is_ok()
     );
 }
+
+#[test]
+fn default_model_and_model_less_contextual_passives_agree() {
+    let literal = "v1 in 0 1 ac 1\nr1 in out 271 m=1.7 scale=1.13 dtemp=12 ac=330 tc1=0.003 tc2=0.00001\nc1 out 0 -2u m=2.3 scale=0.77 dtemp=4 tc1=0.002\nl1 out mid -3m m=2.1 temp=55 dtemp=100 tc1=0.001 tc2=0.00002\nr2 mid 0 1k";
+    let modeled = "v1 in 0 1 ac 1\nr1 in out rm r=271 m=1.7 scale=1.13 dtemp=12 ac=330 tc1=0.003 tc2=0.00001\nc1 out 0 cm cap=-2u m=2.3 scale=0.77 dtemp=4 tc1=0.002\nl1 out mid lm l=-3m m=2.1 temp=55 dtemp=100 tc1=0.001 tc2=0.00002\nr2 mid 0 1k\n.model rm r\n.model cm c\n.model lm l";
+    for context in [
+        AnalysisContext::default(),
+        AnalysisContext {
+            temperature: 77.0,
+            nominal_temperature: 22.0,
+            ..Default::default()
+        },
+    ] {
+        for (kind, args) in [
+            (AnalysisKind::OperatingPoint, vec![]),
+            (AnalysisKind::DcSweep, vec!["v1", "-1", "1", "0.5"]),
+            (AnalysisKind::Ac, vec!["lin", "5", "10", "10000"]),
+        ] {
+            equal(
+                &run(&mut circuit(literal), kind, &args, &context).unwrap(),
+                &run(&mut circuit(modeled), kind, &args, &context).unwrap(),
+                kind == AnalysisKind::Ac,
+            );
+        }
+    }
+}

@@ -168,9 +168,11 @@ const MODEL_FIELDS: &[&str] = &[
     "tlev",
     "tlevc",
     "conductance",
+    "level",
 ];
 const INSTANCE_FIELDS: &[&str] = &[
-    "temp", "dtemp", "ic", "area", "pj", "w", "l", "m", "lm", "lp", "wm", "wp", "ikf", "ikr", "ikp",
+    "temp", "dtemp", "ic", "area", "pj", "w", "l", "m", "lm", "lp", "wm", "wp", "ikf", "ikr",
+    "ikp", "overlap",
 ];
 
 /// The port's canonical setter name of a C model field (`cjp`/`php` are the
@@ -197,6 +199,7 @@ pub(in crate::devices) struct DiodeSensitivity<'a> {
     diode: &'a Diode,
     circuit_kelvin: Real,
     nominal_kelvin: Real,
+    scale: Real,
 }
 
 impl<'a> DiodeSensitivity<'a> {
@@ -205,6 +208,7 @@ impl<'a> DiodeSensitivity<'a> {
             diode,
             circuit_kelvin: context.temperature + CELSIUS_TO_KELVIN,
             nominal_kelvin: context.nominal_temperature + CELSIUS_TO_KELVIN,
+            scale: context.geometry_scale,
         }
     }
 }
@@ -221,21 +225,20 @@ fn default(record: &mut SensitivityRecord, keyword: &str, value: Real) -> SpiceR
 fn setup_diode_instance(
     model: &SensitivityRecord,
     instance: &mut SensitivityRecord,
+    level: u8,
+    scale: Real,
 ) -> SpiceResult<()> {
-    let geometry = instance.given("w") || instance.given("l");
-    let supplied = |key| -> SpiceResult<Option<Real>> {
-        instance.given(key).then(|| instance.value(key)).transpose()
-    };
-    let defaults = if geometry {
-        [1., 0.]
-    } else {
-        [model.value("area")?, model.value("pj")?]
-    };
-    let geometry =
-        DiodeGeometry::setup(supplied("area")?, supplied("pj")?, supplied("m")?, defaults);
+    let prepared = super::geometry::prepare(
+        level,
+        scale,
+        |key| model.value(key),
+        |key| instance.given(key).then(|| instance.value(key)).transpose(),
+    )?;
+    let geometry = prepared.geometry;
     instance.store("area", geometry.area)?;
     instance.store("pj", geometry.perimeter)?;
     instance.store("m", geometry.multiplier)?;
+    instance.store("overlap", prepared.overlap)?;
     let knees = DiodeSetup::scale_knees(
         [
             model.value("ikf")?,
@@ -274,6 +277,8 @@ impl SensitivityKernel for DiodeSensitivity<'_> {
         for keyword in MODEL_FIELDS {
             let value = written(m, port_name(keyword));
             let value = match (*keyword, value) {
+                ("xom" | "xoi", Some(raw)) => Some(raw * 1e-10),
+                ("level", Some(_)) => Some(Real::from(self.diode.parameters.setup.level)),
                 ("tnom", Some(celsius)) => Some(celsius + CELSIUS_TO_KELVIN),
                 ("tlev", Some(_)) => Some(Real::from(self.diode.parameters.model.tlev)),
                 ("tlevc", Some(_)) => Some(Real::from(self.diode.parameters.model.tlevc)),
@@ -287,11 +292,15 @@ impl SensitivityKernel for DiodeSensitivity<'_> {
                 "ic" => self.diode.initial.values.first().copied().flatten(),
                 "temp" => i.temperature,
                 "dtemp" => i.dtemp,
-                "area" => i.geometry_given[0].then_some(i.geometry.area),
-                "pj" => i.geometry_given[1].then_some(i.geometry.perimeter),
-                "m" => i.geometry_given[2].then_some(i.geometry.multiplier),
+                "area" => i.written_geometry[0].map(|_| i.geometry.area),
+                "pj" => i.written_geometry[1].map(|_| i.geometry.perimeter),
+                "m" => i.written_geometry[2].map(|_| i.geometry.multiplier),
                 "w" => i.width,
                 "l" => i.length,
+                "wm" | "lm" | "wp" | "lp" => super::geometry::OVERLAP_DIMENSIONS
+                    .iter()
+                    .position(|&name| name == *keyword)
+                    .and_then(|index| i.overlap_dimensions[index]),
                 _ => None,
             };
             instance = instance.with(keyword, value.unwrap_or(0.), value.is_some())?;
@@ -336,7 +345,7 @@ impl SensitivityKernel for DiodeSensitivity<'_> {
         }
     }
 
-    /// `DIOsetup` (level 1, no `scale` option).
+    /// `DIOsetup` including the native level-3 geometry and SCALE setting.
     fn setup(
         &self,
         model: &mut SensitivityRecord,
@@ -391,7 +400,12 @@ impl SensitivityKernel for DiodeSensitivity<'_> {
         let rs = model.value("rs")?;
         let conductance = DiodeSetup::conductance(if model.given("rs") { rs } else { 0. });
         model.store("conductance", conductance)?;
-        setup_diode_instance(model, instance)
+        setup_diode_instance(
+            model,
+            instance,
+            self.diode.parameters.setup.level,
+            self.scale,
+        )
     }
 
     /// `DIOtemp`: the instance temperature (`CKTtemp + dtemp` unless given).
@@ -431,11 +445,21 @@ impl DiodeSensitivity<'_> {
                 perimeter: i.value("pj")?,
                 multiplier: i.value("m")?,
             },
-            geometry_given: ["area", "pj", "m"].map(|key| i.given(key)),
+            written_geometry: [
+                i.given("area").then(|| i.value("area")).transpose()?,
+                i.given("pj").then(|| i.value("pj")).transpose()?,
+                i.given("m").then(|| i.value("m")).transpose()?,
+            ],
             temperature: Some(i.value("temp")?),
             dtemp: None,
             width: i.given("w").then(|| i.value("w")).transpose()?,
             length: i.given("l").then(|| i.value("l")).transpose()?,
+            overlap_dimensions: [
+                i.given("wm").then(|| i.value("wm")).transpose()?,
+                i.given("lm").then(|| i.value("lm")).transpose()?,
+                i.given("wp").then(|| i.value("wp")).transpose()?,
+                i.given("lp").then(|| i.value("lp")).transpose()?,
+            ],
         };
         let parameters = DiodeParameters::from_defaulted_model(
             |key| m.value(record_key(key)),
@@ -447,6 +471,8 @@ impl DiodeSensitivity<'_> {
             [selector("tlev", 2)?, selector("tlevc", 1)?],
             instance,
             DiodeSetup {
+                level: self.diode.parameters.setup.level,
+                overlap: i.value("overlap")?,
                 conductance: m.value("conductance")?,
                 knees: [i.value("ikf")?, i.value("ikr")?, i.value("ikp")?],
             },
