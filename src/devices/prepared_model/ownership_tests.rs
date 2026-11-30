@@ -136,46 +136,62 @@ fn optimizer_commit_leases_validation_preparation_and_preserves_failed_candidate
 }
 
 #[test]
-fn preparation_key_includes_analysis_phase_and_all_elaboration_settings() {
-    use crate::devices::models::PreparationDependencies;
+fn preparation_key_tracks_each_declared_dependency() {
+    use crate::devices::models::PreparationDependencies as Inputs;
     use crate::primitives::AnalysisKind;
     let original = ModelContext::default();
+    macro_rules! case {
+        ($dependency:ident, $($field:ident).+, $value:expr) => {{
+            let mut context = original;
+            context.$($field).+ = $value;
+            (Inputs::$dependency, context)
+        }};
+    }
     let cases = [
-        ModelContext {
-            analysis_kind: Some(AnalysisKind::Transient),
-            ..original
-        },
-        ModelContext {
-            bias_analysis: Some(AnalysisKind::OperatingPoint),
-            ..original
-        },
-        ModelContext {
-            configured_gmin: 1e-8,
-            ..original
-        },
-        ModelContext {
-            geometry_scale: 2.,
-            ..original
-        },
-        ModelContext {
-            shunts: crate::devices::models::TopologyShunts {
-                resistance: Some(1e6),
-                ..original.shunts
-            },
-            ..original
-        },
-        ModelContext {
-            shunts: crate::devices::models::TopologyShunts {
-                capacitance: 1e-12,
-                ..original.shunts
-            },
-            ..original
-        },
+        case!(ANALYSIS, analysis_kind, Some(AnalysisKind::Transient)),
+        case!(ANALYSIS, bias_analysis, Some(AnalysisKind::OperatingPoint)),
+        case!(TEMPERATURE, temperature, 40.),
+        case!(NOMINAL_TEMPERATURE, nominal_temperature, 40.),
+        case!(GMIN, gmin, 1e-8),
+        case!(CONFIGURED_GMIN, configured_gmin, 1e-8),
+        case!(GEOMETRY, geometry_scale, 2.),
+        case!(RELTOL, reltol, 1e-4),
+        case!(FREQUENCY, frequency, 1e6),
+        case!(FREQUENCY, frequency, -0.),
+        case!(PIVOT, pivot.absolute, 1e-11),
+        case!(PIVOT, pivot.relative, 1e-2),
+        case!(SOURCE_FACTOR, source_factor, 0.5),
+        case!(NOISE, spice3_noise, true),
+        case!(NOISE, noise_analysis, true),
+        case!(SHUNTS, shunts.resistance, Some(1e6)),
+        case!(SHUNTS, shunts.capacitance, 1e-12),
     ];
-    assert!(original.same_preparation(&original, PreparationDependencies::ALL));
-    for case in cases {
-        assert!(!original.same_preparation(&case, PreparationDependencies::ALL));
-        assert!(!case.same_preparation(&original, PreparationDependencies::ALL));
+    let masks = [
+        Inputs::ANALYSIS,
+        Inputs::TEMPERATURE,
+        Inputs::NOMINAL_TEMPERATURE,
+        Inputs::GMIN,
+        Inputs::CONFIGURED_GMIN,
+        Inputs::GEOMETRY,
+        Inputs::RELTOL,
+        Inputs::FREQUENCY,
+        Inputs::PIVOT,
+        Inputs::SOURCE_FACTOR,
+        Inputs::NOISE,
+        Inputs::SHUNTS,
+    ];
+    assert!(original.same_preparation(&original, Inputs::ALL));
+    for (dependency, case) in cases {
+        assert!(!original.same_preparation(&case, Inputs::ALL));
+        assert!(!case.same_preparation(&original, Inputs::ALL));
+        assert!(original.same_preparation(&case, Inputs::NONE));
+        for mask in masks {
+            assert_eq!(original.same_preparation(&case, mask), mask != dependency);
+        }
+        assert_eq!(
+            original.same_preparation(&case, Inputs::THERMAL),
+            dependency != Inputs::TEMPERATURE && dependency != Inputs::NOMINAL_TEMPERATURE
+        );
     }
 }
 
