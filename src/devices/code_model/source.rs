@@ -12,6 +12,8 @@ pub enum SourceModel {
     RationalTransfer,
     /// Tabulated complex AC transfer.
     FrequencyTransfer,
+    /// Prepared polar response with explicit boundary policies.
+    PolarTransfer,
     /// Qualified analog receivers with event logic output.
     LogicEvent,
     /// Ideal digital-to-voltage bridge.
@@ -104,6 +106,8 @@ impl SourceModel {
             Some(Self::RationalTransfer)
         } else if base.eq_ignore_ascii_case("xfer") {
             Some(Self::FrequencyTransfer)
+        } else if base.eq_ignore_ascii_case("polar_xfer") {
+            Some(Self::PolarTransfer)
         } else if base.eq_ignore_ascii_case("preprocess_logic_event") {
             Some(Self::LogicEvent)
         } else if base.eq_ignore_ascii_case("preprocess_logic_voltage") {
@@ -176,7 +180,9 @@ impl SourceModel {
         match self {
             Self::PSwitch => PSWITCH_PORTS,
             Self::ASwitch => ASWITCH_PORTS,
-            Self::RationalTransfer | Self::FrequencyTransfer => TRANSFER_PORTS,
+            Self::RationalTransfer | Self::FrequencyTransfer | Self::PolarTransfer => {
+                TRANSFER_PORTS
+            }
             Self::LogicEvent => LOGIC_PORTS,
             Self::LogicVoltage => VOLTAGE_PORTS,
             Self::TimedSwitch => SWITCH_PORTS,
@@ -198,6 +204,12 @@ impl SourceModel {
                 "table" => Some(RealVector),
                 "r_i" | "db" | "rad" => Some(Boolean),
                 "span" | "offset" => Some(Integer),
+                _ => None,
+            },
+            Self::PolarTransfer => match name {
+                "table" => Some(RealVector),
+                "dc_gain" | "scale" | "delf" | "maxf" | "causal_tol" => Some(Real),
+                "low_policy" | "high_policy" => Some(Integer),
                 _ => None,
             },
             Self::LogicEvent => match name {
@@ -604,7 +616,9 @@ pub(in crate::devices) fn instantiate(
             }))
         }
         SourceModel::RationalTransfer => super::rational::instantiate(instance, nodes, model),
-        SourceModel::FrequencyTransfer => super::frequency::instantiate(instance, nodes, model),
+        SourceModel::FrequencyTransfer | SourceModel::PolarTransfer => {
+            super::frequency::instantiate(schema, instance, nodes, model)
+        }
         SourceModel::PSwitch | SourceModel::ASwitch => {
             super::continuous_switch_device::instantiate(schema, instance, nodes, model)
         }
