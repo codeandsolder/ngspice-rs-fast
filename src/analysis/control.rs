@@ -263,6 +263,20 @@ impl<'a> ControlSession<'a> {
         Ok(self.candidate.topology())
     }
 
+    /// Reset the source-native model and occurrence history along with the
+    /// validated parameter edits.
+    ///
+    /// # Errors
+    /// Invalid candidate or physical source setup.
+    pub(crate) fn reset<'b>(
+        &mut self,
+        changes: impl IntoIterator<Item = (&'b str, Real)>,
+    ) -> SpiceResult<()> {
+        self.alter_parameters(changes)?;
+        let context = self.model_context_for(self.config());
+        self.circuit().reset_native_task(&context)
+    }
+
     /// Effective immutable options for the next analysis.
     #[must_use = "the returned snapshot determines the next analysis settings"]
     pub fn config(&self) -> &RunConfig {
@@ -510,6 +524,8 @@ impl<'a> ControlSession<'a> {
         let mut collector = PlotCollector::bounded(budget.plots, budget.cells);
         let mut origins = Vec::with_capacity(expected);
         let mut measurements = Vec::new();
+        let task_context = self.model_context_for(self.config());
+        self.circuit().begin_native_task(&task_context)?;
         self.circuit_mut().clear_candidate_analysis_state();
         for entry in &schedule {
             let plan = &plans[entry.card_index];
@@ -625,6 +641,8 @@ impl<'a> ControlSession<'a> {
     }
 
     fn execute(&mut self, plan: &AnalysisPlan, sink: &mut dyn PointSink) -> SpiceResult<()> {
+        let task_context = self.model_context_for(self.config());
+        self.circuit().begin_native_task(&task_context)?;
         self.circuit_mut().clear_candidate_analysis_state();
         self.execute_prepared(plan, sink)
     }

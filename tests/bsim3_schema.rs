@@ -443,9 +443,23 @@ fn native_v32_setters_match_the_producer_schema() {
     }
     for parameter in v32::INSTANCE {
         if parameter.access == Access::Output {
+            let netlist = deck("m1 d g s b nn\n.model nn nmos level=8 version=3.2.4");
+            let resolver = ModelResolver::new(&netlist.models).unwrap();
+            let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+            let model = bsim3::model_parameters(&resolved).unwrap();
+            let mut instance = netlist.devices[0].clone();
+            instance
+                .parameters
+                .push(ngspice_rs::netlist::ast::ParameterAssignment {
+                    name: parameter.name.into(),
+                    value: "0.25".into(),
+                    kind: ParameterKind::Scalar,
+                    location: instance.location.clone(),
+                });
+            let error = model.instance_parameters(&instance, 1.).unwrap_err();
             assert!(
-                inputs("version=3.2.4", &format!("{}=0.25", parameter.name)).is_err(),
-                "{}",
+                error.to_string().contains("ask-only"),
+                "{}: {error}",
                 parameter.name
             );
         } else {

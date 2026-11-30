@@ -28,7 +28,10 @@ use crate::devices::state::{DeviceState, IterationPhase};
 use crate::devices::traits::{Device, StampContext};
 use crate::netlist::ast::DeviceInstance;
 use crate::primitives::{NodeAppend, NodeId, NodeKind, Real, SourceLoc, SpiceError, SpiceResult};
-use model_compact_intrinsic::bsim3v33::{ChargeEvaluation, Point as NativePoint};
+use model_compact_intrinsic::{
+    bsim3v32::OccurrenceState,
+    bsim3v33::{ChargeEvaluation, Point as NativePoint},
+};
 use model_kernel_api::{Artifact, Point, PointBuffer, Prepared};
 use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, Bsim3V33Metadata};
 use sha2::{Digest, Sha256};
@@ -150,8 +153,33 @@ impl Cached {
         inputs: &Inputs,
         context: &ModelContext,
     ) -> SpiceResult<Self> {
+        let occurrence = physical.stage_occurrence(inputs, &instance.location)?;
+        Self::compile_staged(
+            params,
+            physical,
+            instance,
+            inputs,
+            context,
+            occurrence.as_ref(),
+            0,
+        )
+    }
+
+    fn compile_staged(
+        params: &ModelParameters,
+        physical: &mut producer::PhysicalModel,
+        instance: &DeviceInstance,
+        inputs: &Inputs,
+        context: &ModelContext,
+        occurrence: Option<&OccurrenceState>,
+        generation: u64,
+    ) -> SpiceResult<Self> {
         let mut hash = Sha256::new();
-        hash.update(b"bsim3/native/3");
+        hash.update(b"bsim3/native/4");
+        hash.update(generation.to_le_bytes());
+        if let Some(state) = occurrence {
+            hash.update(state.length().to_bits().to_le_bytes());
+        }
         hash.update([u8::from(
             params.selected.variant() == model_compact_intrinsic::ModelVariant::Bsim3V32,
         )]);
@@ -166,7 +194,7 @@ impl Cached {
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&digest[..16]);
         let (artifact, prepared) =
-            physical.compile_validated(inputs, &instance.location, fingerprint)?;
+            physical.compile_staged(inputs, &instance.location, fingerprint, occurrence)?;
         let metadata = artifact.metadata(&prepared).map_err(kernel_error)?;
         Ok(Self {
             temperature: context.temperature,
@@ -234,6 +262,15 @@ struct NativeRecipe {
     scale: Real,
 }
 
+/// Accepted native state is independent of the last numeric cache entry.
+#[derive(Clone)]
+struct AcceptedV32 {
+    physical: producer::PhysicalModel,
+    occurrence: OccurrenceState,
+    cache: Rc<Cached>,
+    generation: u64,
+}
+
 /// Already prepared physical occurrence. The immutable cache is shared with
 /// structural rebuilds, but each device owns its current analysis cache.
 #[derive(Clone)]
@@ -282,6 +319,14 @@ impl BoundOccurrence {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::devices) enum NativeSetupEvent {
+    FirstTask,
+    NextTask,
+    Temperature,
+    Reset,
+}
+
 /// One BSIM3 instance. Holds the defaulted model and effective parameters per
 /// (temperature, nominal temperature), as C re-runs `BSIM3temp` on changes.
 pub struct Bsim3 {
@@ -301,6 +346,7 @@ pub struct Bsim3 {
     off: bool,
     ic: [Option<Real>; 3],
     cache: RefCell<Rc<Cached>>,
+    accepted_v32: RefCell<Option<AcceptedV32>>,
 }
 
 impl std::fmt::Debug for Bsim3 {
@@ -348,7 +394,22 @@ impl Bsim3 {
         let inputs = params.instance_parameters(instance, context.geometry_scale)?;
         context.validate(&params.location)?;
         let mut next = physical.clone();
-        let cached = Cached::compile(&params, &mut next, instance, &inputs, context)?;
+        let occurrence = next.stage_occurrence(&inputs, &instance.location)?;
+        let cached = Rc::new(Cached::compile_staged(
+            &params,
+            &mut next,
+            instance,
+            &inputs,
+            context,
+            occurrence.as_ref(),
+            0,
+        )?);
+        let accepted_v32 = occurrence.map(|occurrence| AcceptedV32 {
+            physical: next.clone(),
+            occurrence,
+            cache: Rc::clone(&cached),
+            generation: 0,
+        });
         let off = inputs
             .get("off")
             .is_some_and(|applied| matches!(applied.value, Value::Flag(true)));
@@ -364,11 +425,12 @@ impl Bsim3 {
             instance,
             nodes,
             model.card().name.clone(),
-            Rc::new(cached),
+            cached,
             Some(Box::new(native)),
             off,
             ic,
         )?;
+        *device.accepted_v32.borrow_mut() = accepted_v32;
         *physical = next;
         Ok(device)
     }
@@ -469,6 +531,7 @@ impl Bsim3 {
             off,
             ic,
             cache: RefCell::new(cached),
+            accepted_v32: RefCell::new(None),
         })
     }
 
@@ -484,8 +547,12 @@ impl Bsim3 {
             || cache.nominal.to_bits() != nominal.to_bits()
             || cache.gmin.to_bits() != gmin.to_bits()
         {
-            let next = if cache.nominal.to_bits() == nominal.to_bits() {
-                Cached::prepare(Arc::clone(&cache.artifact), temperature, nominal, gmin)?
+            let accepted = self.accepted_v32.borrow();
+            let baseline = accepted
+                .as_ref()
+                .map_or(cache.as_ref(), |state| state.cache.as_ref());
+            let next = if baseline.nominal.to_bits() == nominal.to_bits() {
+                Cached::prepare(Arc::clone(&baseline.artifact), temperature, nominal, gmin)?
             } else {
                 let mut context = ModelContext::new(temperature, nominal).with_junction_gmin(gmin);
                 let native = self.native.as_ref().ok_or_else(|| {
@@ -494,13 +561,26 @@ impl Bsim3 {
                     )
                 })?;
                 context.geometry_scale = native.scale;
-                Cached::compile(
-                    &native.params,
-                    &mut native.params.physical_model(&context)?,
-                    &native.instance,
-                    &native.inputs,
-                    &context,
-                )?
+                let mut physical = native.params.physical_model(&context)?;
+                if let Some(accepted) = accepted.as_ref() {
+                    Cached::compile_staged(
+                        &native.params,
+                        &mut physical,
+                        &native.instance,
+                        &native.inputs,
+                        &context,
+                        Some(&accepted.occurrence),
+                        accepted.generation,
+                    )?
+                } else {
+                    Cached::compile(
+                        &native.params,
+                        &mut physical,
+                        &native.instance,
+                        &native.inputs,
+                        &context,
+                    )?
+                }
             };
             if next.metadata.intrinsic_rows != cache.metadata.intrinsic_rows
                 || next.metadata.deficit_row != cache.metadata.deficit_row
@@ -513,6 +593,118 @@ impl Bsim3 {
             *cache = Rc::new(next);
         }
         Ok(Rc::clone(&cache))
+    }
+
+    /// One actual C setup/temperature event, in declaration occurrence order.
+    /// Models share the previous final model-check snapshot. Compile all
+    /// replacements before publishing any history, and never touch history
+    /// from a scalar load or speculative preflight.
+    pub(in crate::devices) fn advance_native_v32(
+        devices: &[crate::devices::ElaboratedDevice],
+        context: &ModelContext,
+        event: NativeSetupEvent,
+    ) -> SpiceResult<()> {
+        use std::collections::BTreeMap;
+        let mut models = BTreeMap::new();
+        let mut active = Vec::new();
+        for entry in devices {
+            let Some(device) = (entry.as_ref() as &dyn std::any::Any).downcast_ref::<Self>() else {
+                continue;
+            };
+            let Some(previous) = device.accepted_v32.borrow().clone() else {
+                continue;
+            };
+            if event == NativeSetupEvent::FirstTask
+                && previous.cache.temperature.to_bits() == context.temperature.to_bits()
+                && previous.cache.nominal.to_bits() == context.nominal_temperature.to_bits()
+                && previous.cache.gmin.to_bits() == context.gmin.to_bits()
+            {
+                continue;
+            }
+            models.insert(
+                device.model_name.to_ascii_lowercase(),
+                (previous.physical.clone(), previous.cache.nominal),
+            );
+            active.push((device, previous));
+        }
+        for (physical, nominal) in models.values_mut() {
+            *physical = physical.stage_temperature(
+                context,
+                matches!(event, NativeSetupEvent::FirstTask | NativeSetupEvent::Reset)
+                    || nominal.to_bits() != context.nominal_temperature.to_bits(),
+            )?;
+        }
+        let mut staged = Vec::with_capacity(active.len());
+        for (device, previous) in active {
+            let native = device
+                .native
+                .as_ref()
+                .ok_or_else(|| SpiceError::circuit("missing native BSIM3 recipe"))?;
+            let (physical, _) = models
+                .get_mut(&device.model_name.to_ascii_lowercase())
+                .ok_or_else(|| SpiceError::circuit("missing native BSIM3 model history"))?;
+            let occurrence = match event {
+                NativeSetupEvent::NextTask => physical.next_setup(&previous.occurrence)?,
+                NativeSetupEvent::Reset => physical
+                    .stage_occurrence(&native.inputs, &native.instance.location)?
+                    .ok_or_else(|| SpiceError::circuit("missing native BSIM3 reset occurrence"))?,
+                NativeSetupEvent::FirstTask | NativeSetupEvent::Temperature => previous.occurrence,
+            };
+            let generation = previous
+                .generation
+                .checked_add(1)
+                .ok_or_else(|| SpiceError::circuit("BSIM3 setup generation overflow"))?;
+            let cache = Rc::new(Cached::compile_staged(
+                &native.params,
+                physical,
+                &native.instance,
+                &native.inputs,
+                context,
+                Some(&occurrence),
+                generation,
+            )?);
+            if cache.metadata.intrinsic_rows != previous.cache.metadata.intrinsic_rows
+                || cache.metadata.deficit_row != previous.cache.metadata.deficit_row
+                || cache.metadata.charge_mode != previous.cache.metadata.charge_mode
+            {
+                return Err(SpiceError::circuit(
+                    "BSIM3 native setup requires a new topology",
+                ));
+            }
+            staged.push((
+                device,
+                AcceptedV32 {
+                    physical: physical.clone(),
+                    occurrence,
+                    cache,
+                    generation,
+                },
+            ));
+        }
+        for (device, history) in staged {
+            *device.cache.borrow_mut() = Rc::clone(&history.cache);
+            *device.accepted_v32.borrow_mut() = Some(history);
+        }
+        Ok(())
+    }
+
+    /// Transfer the accepted physical history to an identical source
+    /// occurrence in the fresh circuit for a subsequent job of one task.
+    pub(in crate::devices) fn inherit_native_v32(&self, previous: &Self) {
+        let (Some(next), Some(old)) = (&self.native, &previous.native) else {
+            return;
+        };
+        if next.params != old.params
+            || next.inputs != old.inputs
+            || self.model_name != previous.model_name
+        {
+            return;
+        }
+        let history = previous.accepted_v32.borrow().clone();
+        if let Some(history) = history {
+            *self.cache.borrow_mut() = Rc::clone(&history.cache);
+            *self.accepted_v32.borrow_mut() = Some(history);
+        }
     }
 
     fn coordinates(&self, voltage: impl Fn(NodeId) -> Real) -> [Real; 7] {
@@ -993,6 +1185,22 @@ impl Device for Bsim3 {
         }
     }
 
+    fn observation_parameter(
+        &self,
+        keyword: &str,
+        _context: &ModelContext,
+    ) -> SpiceResult<Option<Real>> {
+        if keyword.eq_ignore_ascii_case("l")
+            && let Some(history) = self.accepted_v32.borrow().as_ref()
+        {
+            return history
+                .physical
+                .reported_length(&history.occurrence)
+                .map(Some);
+        }
+        Ok(None)
+    }
+
     /// `b3ask.c`'s bias-dependent values at the solution, times the
     /// multiplicity: the DC quantities, then the `capMod=3` charges and
     /// capacitance derivatives the charge block leaves on the instance.
@@ -1002,13 +1210,33 @@ impl Device for Bsim3 {
         context: &ModelContext,
         voltage: &dyn Fn(NodeId) -> Real,
         _transient: bool,
-        _state: Option<crate::devices::traits::ObservationState<'_>>,
+        state: Option<crate::devices::traits::ObservationState<'_>>,
     ) -> SpiceResult<Option<Real>> {
         let cached = self.ensure(
             context.temperature,
             context.nominal_temperature,
             context.gmin,
         )?;
+        if matches!(
+            cached.metadata.revision,
+            model_compact_intrinsic::Bsim3Revision::V32(_)
+        ) {
+            let rate_slot = match keyword.to_ascii_lowercase().as_str() {
+                "cqb" => Some(slot::CQB),
+                "cqg" => Some(slot::CQG),
+                "cqd" => Some(slot::CQD),
+                _ => None,
+            };
+            if let Some(rate_slot) = rate_slot {
+                return Ok(Some(
+                    state
+                        .and_then(|sample| sample.values.get(rate_slot))
+                        .copied()
+                        .unwrap_or(0.)
+                        * cached.metadata.multiplier,
+                ));
+            }
+        }
         let coordinates = self.coordinates(voltage);
         let mut buffer = self.output.borrow_mut();
         let mut point = buffer.point();

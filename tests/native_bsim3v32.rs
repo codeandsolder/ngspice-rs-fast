@@ -61,10 +61,19 @@ impl<'a> Case<'a> {
 }
 
 fn run(deck: &str) -> SpiceResult<Vec<Plot>> {
-    let netlist = Parser::new().parse_deck(&parse_deck_text(Path::new("native-v32.cir"), deck))?;
-    let config = RunConfig::from_netlist(&netlist)?;
+    let parsed = Parser::new()
+        .parse_deck_with_output(&parse_deck_text(Path::new("native-v32.cir"), deck))?;
+    let netlist = &parsed.netlist;
+    let config = RunConfig::from_netlist(netlist)?;
     let plan = config.plan_for(&netlist.analyses[0])?;
-    let mut circuit = config.circuit(&netlist)?;
+    let mut circuit = config.circuit(netlist)?;
+    let observations = ngspice_rs::analysis::observations::requests(
+        plan.kind(),
+        &parsed.output,
+        &parsed.measurements,
+        &parsed.fourier,
+    );
+    circuit.set_observations(&observations)?;
     plan.run_plots(&mut circuit, &config.context())
 }
 
@@ -130,5 +139,62 @@ fn native_dc_ac_and_noise() -> anyhow::Result<()> {
         count += 1;
     }
     assert_eq!(count, 256);
+    Ok(())
+}
+
+#[test]
+fn native_repeated_setup_and_temperature_lifecycle() -> anyhow::Result<()> {
+    use ngspice_rs::cli::control::{ScriptLimits, run_file};
+    const BODY: &str = "BSIM3 lifecycle\n\
+        vd d 0 0.1\nvg g 0 1.5\n\
+        m1 d g 0 0 mm l=5u w=5u ad=10p as=10p pd=12u ps=12u nrd=0 nrs=0\n\
+        m2 d g 0 0 mm w=5u ad=10p as=10p pd=12u ps=12u nrd=0 nrs=0\n\
+        .model mm nmos level=8 version=VERSION lmlt=1.2 cj=1m cjsw=2e-10 cjswg=3e-10 tcj=0.001 tcjsw=0.002 tcjswg=0.003\n\
+        .options temp=27 tnom=27\n\
+        .save @m1[l] @m2[l] @m1[capbd] @m2[capbd]\n\
+        .control\nop\nop\noption temp=77\nop\nop\noption temp=27\nop\n\
+        dc temp 27 77 25\nop\nreset\nop\nquit\n.endc\n.end\n";
+    let rows = include_str!("fixtures/native_bsim3v32/lifecycle.tsv");
+    let rows = rows
+        .lines()
+        .filter(|row| !row.starts_with('#'))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 28);
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("lifecycle.cir");
+    for revision in ["3.2", "3.2.2", "3.2.3", "3.2.4"] {
+        std::fs::write(&path, BODY.replace("VERSION", revision))?;
+        let mut output = Vec::new();
+        let report = run_file(&path, true, ScriptLimits::default(), &mut output)?;
+        let plots = report
+            .plots
+            .iter()
+            .filter(|plot| plot.plot.name.starts_with("op"))
+            .collect::<Vec<_>>();
+        let witnesses = rows
+            .iter()
+            .filter(|row| row.split_whitespace().next() == Some(revision));
+        assert_eq!(plots.len(), 7, "{}", String::from_utf8_lossy(&output));
+        for (plot, row) in plots.into_iter().zip(witnesses) {
+            let expected = row
+                .split_whitespace()
+                .skip(2)
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            for (name, expected) in ["@m1[l]", "@m2[l]", "@m1[capbd]", "@m2[capbd]"]
+                .into_iter()
+                .zip(expected)
+            {
+                close(
+                    value(&plot.plot, name, 0).re,
+                    expected,
+                    2e-10,
+                    1e-25,
+                    name,
+                    row,
+                );
+            }
+        }
+    }
     Ok(())
 }

@@ -1282,6 +1282,23 @@ fn run_fixed(
         previous.as_mut_slice()[hint.row] = hint.value;
     }
     let mut point = Vec::with_capacity(result.variable_count());
+    let temperature_axis = axes
+        .iter()
+        .position(|axis| matches!(axis.binding, AxisBinding::Temperature));
+    // dctrcurv.c initially applies each axis in source order. Both
+    // resistor initialization and temperature assignment call CKTtemp.
+    let mut initial_model = context.model_context();
+    for axis in axes {
+        match axis.binding {
+            AxisBinding::Temperature => {
+                initial_model.temperature = axis.spec.start()?;
+                circuit.native_temperature_pass(&initial_model)?;
+            }
+            AxisBinding::Resistor(_) => circuit.native_temperature_pass(&initial_model)?,
+            _ => {}
+        }
+    }
+    let mut initial_point = true;
     for outer_value in outer {
         // dctrcurv.c: when the inner sweep wraps to its start for the next
         // outer value, `firstTime` is set again and the mode is MODEINITJCT,
@@ -1297,6 +1314,11 @@ fn run_fixed(
                 context.model_context(),
             )?;
             let model = point_context.model;
+            if !std::mem::replace(&mut initial_point, false)
+                && temperature_axis.is_some_and(|axis| axis == 0 || first)
+            {
+                circuit.native_temperature_pass(&model)?;
+            }
             let overrides = point_context.source_values();
             // dctrcurv.c runs NIiter at every point, linear circuits included.
             let (x, trial) =
@@ -1347,6 +1369,9 @@ fn run_fixed(
             }
             workspace.recycle_current(std::mem::replace(&mut previous, x));
         }
+    }
+    if temperature_axis.is_some() {
+        circuit.native_temperature_pass(&context.model_context())?;
     }
     sink.end()
 }

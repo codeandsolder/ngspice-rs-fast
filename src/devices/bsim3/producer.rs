@@ -148,24 +148,73 @@ impl PhysicalModel {
         self.compile_validated(&inputs, &instance.location, fingerprint)
     }
 
+    pub(super) fn stage_occurrence(
+        &self,
+        inputs: &Inputs,
+        location: &SourceLoc,
+    ) -> SpiceResult<Option<OccurrenceState>> {
+        if self.source.selected != NativeFamily::V32 {
+            return Ok(None);
+        }
+        let bound = occurrence_inputs(inputs, location, self.source.selected.variant())?;
+        OccurrenceState::from_bound(bound)
+            .and_then(|state| state.next_setup(self.setup.defaults()))
+            .map(Some)
+            .map_err(|error| SpiceError::parse(location.clone(), error.to_string()))
+    }
+
+    pub(super) fn next_setup(&self, occurrence: &OccurrenceState) -> SpiceResult<OccurrenceState> {
+        occurrence
+            .next_setup(self.setup.defaults())
+            .map_err(|error| SpiceError::parse(self.source.location.clone(), error.to_string()))
+    }
+
+    pub(super) fn stage_temperature(
+        &self,
+        context: &ModelContext,
+        fresh: bool,
+    ) -> SpiceResult<Self> {
+        if fresh {
+            return Self::new(&self.source, context);
+        }
+        let mut result = self.clone();
+        result.setup = self
+            .setup
+            .at_temperature(context.temperature + 273.15)
+            .map_err(|error| physical_error(&error, &self.source.location))?;
+        result.gmin = context.gmin;
+        Ok(result)
+    }
+
+    pub(super) fn reported_length(&self, occurrence: &OccurrenceState) -> SpiceResult<Real> {
+        let factor = self
+            .setup
+            .defaults()
+            .get("lmlt")
+            .ok_or_else(|| SpiceError::circuit("missing native BSIM3 LMLT default"))?;
+        Ok(occurrence.length() * factor)
+    }
+
     pub(super) fn compile_validated(
         &mut self,
         inputs: &Inputs,
         location: &SourceLoc,
         fingerprint: [u8; 16],
     ) -> SpiceResult<Compiled> {
+        let occurrence = self.stage_occurrence(inputs, location)?;
+        self.compile_staged(inputs, location, fingerprint, occurrence.as_ref())
+    }
+
+    pub(super) fn compile_staged(
+        &mut self,
+        inputs: &Inputs,
+        location: &SourceLoc,
+        fingerprint: [u8; 16],
+        occurrence: Option<&OccurrenceState>,
+    ) -> SpiceResult<Compiled> {
         let bound = occurrence_inputs(inputs, location, self.source.selected.variant())?;
-        let native_v32 = if self.source.selected == NativeFamily::V32 {
-            Some(
-                OccurrenceState::from_bound(bound.clone())
-                    .and_then(|state| state.next_setup(self.setup.defaults()))
-                    .map_err(|error| SpiceError::parse(location.clone(), error.to_string()))?,
-            )
-        } else {
-            None
-        };
         let mut compile = |requirement| {
-            if let Some(state) = &native_v32 {
+            if let Some(state) = occurrence {
                 artifact_v32(&mut self.setup, state, self.gmin, fingerprint, requirement)
             } else {
                 artifact(&mut self.setup, &bound, self.gmin, fingerprint, requirement)

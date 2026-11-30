@@ -240,6 +240,7 @@ impl AsRef<dyn Device> for ElaboratedDevice {
 /// Bindings are inaccessible until finalization publishes a layout.
 #[derive(Default)]
 pub struct Circuit {
+    native_task_started: std::cell::Cell<bool>,
     nodes: NodeTable,
     devices: Vec<ElaboratedDevice>,
     absent_storage: super::passive_network::AbsentStorage,
@@ -4348,6 +4349,35 @@ impl Circuit {
 
     /// Clear analysis-scoped accepted/trial state when an optimizer session
     /// changes its candidate. Preserve finalized bindings, sparse pattern and
+    /// Start one native task, including its accepted setup and temperature pass.
+    /// Elaboration has already staged the first pass; a changed first-task
+    /// context replaces that projection instead of advancing it twice.
+    pub(crate) fn begin_native_task(&self, context: &ModelContext) -> SpiceResult<()> {
+        use super::bsim3::device::{Bsim3, NativeSetupEvent};
+        let event = if self.native_task_started.get() {
+            NativeSetupEvent::NextTask
+        } else {
+            NativeSetupEvent::FirstTask
+        };
+        Bsim3::advance_native_v32(&self.devices, context, event)?;
+        self.native_task_started.set(true);
+        Ok(())
+    }
+
+    /// Restore the source-native setup projection before the next task.
+    pub(crate) fn reset_native_task(&self, context: &ModelContext) -> SpiceResult<()> {
+        use super::bsim3::device::{Bsim3, NativeSetupEvent};
+        Bsim3::advance_native_v32(&self.devices, context, NativeSetupEvent::Reset)?;
+        self.native_task_started.set(false);
+        Ok(())
+    }
+
+    /// One real native temperature event; does not apply LMLT.
+    pub(crate) fn native_temperature_pass(&self, context: &ModelContext) -> SpiceResult<()> {
+        use super::bsim3::device::{Bsim3, NativeSetupEvent};
+        Bsim3::advance_native_v32(&self.devices, context, NativeSetupEvent::Temperature)
+    }
+
     /// prepared names; only independent simulation state is invalidated.
     pub(crate) fn clear_candidate_analysis_state(&mut self) {
         self.runtime.continuation_diagonal.set(0.);
@@ -4984,6 +5014,17 @@ impl Circuit {
         if !self.compatible_topology(previous) {
             return;
         }
+        for (next, old) in self.devices.iter().zip(&previous.devices) {
+            use super::bsim3::device::Bsim3;
+            if let (Some(next), Some(old)) = (
+                (next.as_ref() as &dyn std::any::Any).downcast_ref::<Bsim3>(),
+                (old.as_ref() as &dyn std::any::Any).downcast_ref::<Bsim3>(),
+            ) {
+                next.inherit_native_v32(old);
+            }
+        }
+        self.native_task_started
+            .set(previous.native_task_started.get());
         self.runtime
             .continuation_diagonal
             .set(previous.continuation_diagonal());
