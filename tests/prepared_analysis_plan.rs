@@ -61,7 +61,8 @@ fn hspice_nested_transient_rebinds_timing_and_keeps_source_order() -> anyhow::Re
     )?;
     let source = bundle.analysis_plan.as_ref().unwrap();
     let work = WorkBudget::default();
-    let plan = PreparedAnalysisPlan::bind(netlist, source, declarations(&bundle), resolve, &work)?;
+    let plan =
+        PreparedAnalysisPlan::bind(netlist, source, declarations(&bundle), resolve, None, &work)?;
     let mut count = 0;
     plan.run(&work, |result| {
         assert_eq!(result.ordinal, count);
@@ -101,7 +102,8 @@ fn ltspice_step_rebinds_electrical_parameter_and_dc_continuation() -> anyhow::Re
     )?;
     let source = bundle.analysis_plan.as_ref().unwrap();
     let work = WorkBudget::default();
-    let plan = PreparedAnalysisPlan::bind(netlist, source, declarations(&bundle), resolve, &work)?;
+    let plan =
+        PreparedAnalysisPlan::bind(netlist, source, declarations(&bundle), resolve, None, &work)?;
     let mut count = 0;
     plan.run(&work, |result| {
         let r = result.coordinates[0].value;
@@ -125,7 +127,8 @@ fn unresolved_source_automatic_integration_is_not_replaced_by_native_guess() -> 
     )?;
     let source = bundle.analysis_plan.as_ref().unwrap();
     let work = WorkBudget::default();
-    let plan = PreparedAnalysisPlan::bind(netlist, source, declarations(&bundle), resolve, &work)?;
+    let plan =
+        PreparedAnalysisPlan::bind(netlist, source, declarations(&bundle), resolve, None, &work)?;
     let mut emitted = false;
     let error = plan
         .run(&work, |_| {
@@ -155,6 +158,7 @@ fn hspice_nested_ac_binds_shared_device_parameters_and_temperature() -> anyhow::
         bundle.analysis_plan.as_ref().unwrap(),
         declarations(&bundle),
         resolve,
+        None,
         &work,
     )?;
     let mut count = 0;
@@ -221,6 +225,7 @@ fn native_typed_ac_axes_recompute_temperature_sensitive_shared_model() -> anyhow
         &plan,
         PreparedDeclarations::default(),
         resolve,
+        None,
         &work,
     )?;
     let mut count = 0;
@@ -254,6 +259,7 @@ fn source_initialization_cannot_be_omitted_or_bound_for_the_wrong_analysis() -> 
             source,
             declarations(&bundle),
             resolve,
+            None,
             &work
         )
         .is_err()
@@ -270,6 +276,7 @@ fn source_initialization_cannot_be_omitted_or_bound_for_the_wrong_analysis() -> 
             source,
             declarations(&bundle),
             resolve,
+            None,
             &work
         )
         .is_err()
@@ -280,7 +287,8 @@ fn source_initialization_cannot_be_omitted_or_bound_for_the_wrong_analysis() -> 
         bundle.initial_conditions.clone().unwrap(),
         initialization_selection(source)?,
     )?;
-    let plan = PreparedAnalysisPlan::bind(netlist, source, declarations(&bundle), resolve, &work)?;
+    let plan =
+        PreparedAnalysisPlan::bind(netlist, source, declarations(&bundle), resolve, None, &work)?;
     let mut count = 0;
     plan.run(&work, |result| {
         let plot = &result.plots[0];
@@ -358,6 +366,7 @@ fn structural_parameter_continuation_retains_switch_hysteresis() -> anyhow::Resu
         &plan,
         PreparedDeclarations::default(),
         resolve,
+        None,
         &work,
     )?;
     let mut count = 0;
@@ -411,6 +420,7 @@ fn structural_model_continuation_rebuilds_every_model_use() -> anyhow::Result<()
             }),
             _ => resolve(entry, target),
         },
+        None,
         &work,
     )?;
     bound.run(&work, |result| {
@@ -442,6 +452,7 @@ fn hspice_parameter_dc_continuation_inside_independent_sweeps() -> anyhow::Resul
         bundle.analysis_plan.as_ref().unwrap(),
         declarations(&bundle),
         resolve,
+        None,
         &work,
     )?;
     let mut count = 0;
@@ -481,6 +492,7 @@ fn hspice_nested_ac_uses_level_three_junction_temperature_and_model_rebind() -> 
         bundle.analysis_plan.as_ref().unwrap(),
         declarations(&bundle),
         resolve,
+        None,
         &work,
     )?;
     // Independent ngspice-47 LEVEL=3 decks at each nominal/actual
@@ -514,5 +526,244 @@ fn hspice_nested_ac_uses_level_three_junction_temperature_and_model_rebind() -> 
         Ok(())
     })?;
     assert_eq!(count, expected.len());
+    Ok(())
+}
+
+fn source_model_target(parameter: &str) -> SweepTarget {
+    SweepTarget::ModelParameter {
+        family: Some("r".into()),
+        model: "original".into(),
+        parameter: parameter.into(),
+    }
+}
+
+struct TopologyRecipe {
+    wrong_identity: bool,
+}
+
+impl ngspice_rs::analysis::prepared_plan::ModelCandidateRecipe for TopologyRecipe {
+    fn binding(&self, target: &SweepTarget) -> Option<usize> {
+        let SweepTarget::ModelParameter { parameter, .. } = target else {
+            return None;
+        };
+        match parameter.as_str() {
+            "rg" => Some(0),
+            "load" => Some(1),
+            _ => None,
+        }
+    }
+
+    fn prepare(
+        &self,
+        coordinates: &[ngspice_rs::analysis::prepared_plan::PreparedModelCoordinate],
+        _: &WorkBudget,
+    ) -> SpiceResult<ngspice_rs::analysis::prepared_plan::PreparedElectricalCandidate> {
+        use ngspice_rs::analysis::prepared_plan::PreparedElectricalCandidate;
+        let mut rg = 0.;
+        let mut load = 1000.;
+        for coordinate in coordinates {
+            match coordinate.binding {
+                0 => rg = coordinate.value,
+                1 => load = coordinate.value,
+                _ => return Err(SpiceError::circuit("invalid recipe binding")),
+            }
+        }
+        if rg < 0. || load <= 0. {
+            return Err(SpiceError::circuit("invalid physical recipe coordinate"));
+        }
+        let input = if rg == 0. {
+            "v1 out 0 DC 1 AC 1\n".into()
+        } else {
+            format!("v1 in 0 DC 1 AC 1\nrseries in out {rg}\n")
+        };
+        let netlist = native_deck(&format!(
+            "Physical candidate\n{input}rload out 0 {load}\nc1 out 0 1u\n.end\n"
+        ))?;
+        let mut identity = coordinates.to_vec();
+        if self.wrong_identity {
+            identity.clear();
+        }
+        Ok(PreparedElectricalCandidate {
+            coordinates: identity,
+            netlist,
+            waveforms: Vec::new(),
+            pwl_resistors: Vec::new(),
+        })
+    }
+}
+
+fn model_axis(parameter: &str, values: &[&str]) -> model_analysis_plan::sweep::SweepAxis {
+    use model_analysis_plan::sweep::{
+        Cardinality, CoordinateLaw, CoordinateOrder, SweepAxis, SweepExecution,
+    };
+    SweepAxis {
+        target: source_model_target(parameter),
+        law: CoordinateLaw::List {
+            values: values.iter().map(|value| (*value).to_owned()).collect(),
+        },
+        execution: SweepExecution::Independent,
+        order: CoordinateOrder::Declared,
+        cardinality: Cardinality::Nonempty,
+    }
+}
+
+fn nominal_recipe_deck() -> SpiceResult<Netlist> {
+    native_deck("Nominal\nv1 out 0 DC 1 AC 1\nrload out 0 1k\nc1 out 0 1u\n.end\n")
+}
+
+#[test]
+fn source_model_continuation_reprepares_combined_axes_and_aligns_topology() -> anyhow::Result<()> {
+    let mut source = structural_plan(source_model_target("rg"), &["0", "120", "0"]);
+    source.entries[0].independent_axes = vec![model_axis("load", &["1k", "2k"])];
+    let recipe = TopologyRecipe {
+        wrong_identity: false,
+    };
+    let work = WorkBudget::default();
+    let plan = PreparedAnalysisPlan::bind(
+        nominal_recipe_deck()?,
+        &source,
+        PreparedDeclarations::default(),
+        resolve,
+        Some(&recipe),
+        &work,
+    )?;
+    let mut count = 0;
+    plan.run(&work, |result| {
+        let load = result.coordinates[0].value;
+        let plot = &result.plots[0];
+        assert_eq!(result.ordinal, count);
+        assert_eq!(plot.point_count(), 3);
+        assert_eq!(&*result.continuation_axes[0].coordinates, &[0., 120., 0.]);
+        for (index, rg) in [0., 120., 0.].into_iter().enumerate() {
+            assert!((plot.value("v(out)", index).unwrap().re - load / (load + rg)).abs() < 1e-10);
+            assert!((plot.value("i(v1)", index).unwrap().re + 1. / (load + rg)).abs() < 1e-12);
+            assert_eq!(plot.value("v(in)", index).unwrap().re.is_nan(), rg == 0.);
+        }
+        count += 1;
+        Ok(())
+    })?;
+    assert_eq!(count, 2);
+    Ok(())
+}
+
+#[test]
+fn source_model_independent_ac_matches_explicit_rc_transfer() -> anyhow::Result<()> {
+    use model_analysis_plan::{AnalysisKind, Directive};
+    let mut source = structural_plan(source_model_target("rg"), &["0"]);
+    let entry = &mut source.entries[0];
+    entry.command = ".AC".into();
+    entry.directive = Directive::Analysis {
+        analysis: AnalysisKind::Ac,
+        arguments: ["lin", "3", "100", "300"].map(str::to_owned).to_vec(),
+        uic: false,
+    };
+    entry.independent_axes = vec![
+        model_axis("rg", &["0", "120", "0"]),
+        model_axis("load", &["1k", "2k"]),
+    ];
+    let recipe = TopologyRecipe {
+        wrong_identity: false,
+    };
+    let work = WorkBudget::default();
+    let plan = PreparedAnalysisPlan::bind(
+        nominal_recipe_deck()?,
+        &source,
+        PreparedDeclarations::default(),
+        resolve,
+        Some(&recipe),
+        &work,
+    )?;
+    let mut count = 0;
+    plan.run(&work, |result| {
+        let rg = result.coordinates[0].value;
+        let load = result.coordinates[1].value;
+        assert_eq!(result.ordinal, count);
+        assert_eq!(rg, [0., 120., 0.][count % 3]);
+        assert_eq!(load, [1000., 2000.][count / 3]);
+        for (index, f) in [100., 200., 300.].into_iter().enumerate() {
+            let a = 1. + rg / load;
+            let b = std::f64::consts::TAU * f * rg * 1e-6;
+            let norm = a * a + b * b;
+            let value = result.plots[0].value("v(out)", index).unwrap();
+            assert!((value.re - a / norm).abs() < 1e-10);
+            assert!((value.im + b / norm).abs() < 1e-10);
+        }
+        count += 1;
+        Ok(())
+    })?;
+    assert_eq!(count, 6);
+    Ok(())
+}
+
+#[test]
+fn source_model_failures_do_not_emit_partial_continuations() -> anyhow::Result<()> {
+    let source = structural_plan(source_model_target("rg"), &["0", "120", "-1"]);
+    for wrong_identity in [false, true] {
+        let recipe = TopologyRecipe { wrong_identity };
+        let work = WorkBudget::default();
+        let plan = PreparedAnalysisPlan::bind(
+            nominal_recipe_deck()?,
+            &source,
+            PreparedDeclarations::default(),
+            resolve,
+            Some(&recipe),
+            &work,
+        )?;
+        let mut emitted = false;
+        let error = plan
+            .run(&work, |_| {
+                emitted = true;
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(!emitted);
+        let expected = if wrong_identity {
+            "coordinate identity mismatch"
+        } else {
+            "invalid physical recipe coordinate"
+        };
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn source_model_binding_rejects_unqualified_and_duplicate_axes() -> anyhow::Result<()> {
+    use model_analysis_plan::AnalysisDialect;
+    let mut source = structural_plan(source_model_target("rg"), &["0", "120"]);
+    source.dialect = AnalysisDialect::Pspice;
+    source.entries[0].dialect = AnalysisDialect::Pspice;
+    let recipe = TopologyRecipe {
+        wrong_identity: false,
+    };
+    let work = WorkBudget::default();
+    let error = PreparedAnalysisPlan::bind(
+        nominal_recipe_deck()?,
+        &source,
+        PreparedDeclarations::default(),
+        resolve,
+        None,
+        &work,
+    )
+    .err()
+    .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("requires immutable physical preparation"),
+        "{error}"
+    );
+    source.entries[0].independent_axes = vec![model_axis("rg", &["0"])];
+    let error = PreparedAnalysisPlan::bind(
+        nominal_recipe_deck()?,
+        &source,
+        PreparedDeclarations::default(),
+        resolve,
+        Some(&recipe),
+        &work,
+    )
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("duplicate"), "{error}");
     Ok(())
 }
