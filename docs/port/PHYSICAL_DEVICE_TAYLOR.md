@@ -211,11 +211,16 @@ contribution and column peak retained. Bias selection binds the immutable
 mode and source potential once and only reads the limiting history when
 required. Inactive charge companions carry their exact zero contributions
 and NQS equilibrium partition directly, after the DC-sweep charge-state
-updates where required. Trial state initialization and
-writeback use bounded bulk access with the same per-slot history precedence
-and first-error semantics. Cancellation-sensitive residuals use exact
-integer alignment when the actual significands fit, and the full exact
-accumulator otherwise. The instantaneous physical load uses order-zero
+updates where required. The companion records whether its charge-deficit
+partition terms are present; absent terms need no product reduction, while
+active terms and nonfinite charge-deficit products retain the ordered law.
+Trial state initialization and writeback use bounded bulk access with the
+same per-slot history precedence and first-error semantics. Cancellation-
+sensitive residuals use exact integer alignment when the actual significands
+fit, and the full exact accumulator otherwise. Both round directly at the
+final binary64 precision, including subnormal midpoints; value-only sums
+avoid decomposing multiplication by one. The separately scaled complex
+arithmetic retains its exponent-bearing intermediate. The instantaneous physical load uses order-zero
 differential arithmetic and independent storage constraints; the verified
 trajectory supplies accepted local charge rates. BSIM4's frequency-specific AC
 reassembly does not imply time-domain memory. Transient NQS modes are
