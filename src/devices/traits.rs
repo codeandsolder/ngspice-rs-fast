@@ -167,6 +167,8 @@ pub enum ConvergenceKind {
 pub enum BranchQuantity {
     /// Oriented terminal current.
     Current,
+    /// Oriented current of a non-reference transformer winding.
+    WindingCurrent(usize),
     /// Differential capacitor voltage rate.
     VoltageRate,
     /// Differential inductor current rate.
@@ -191,6 +193,7 @@ impl BranchQuantity {
     pub fn observation(self, name: &str) -> (String, &'static str) {
         match self {
             Self::Current => (format!("i({name})"), "current"),
+            Self::WindingCurrent(index) => (format!("i({name}:winding{index})"), "current"),
             Self::VoltageRate => (format!("dvdt({name})"), "voltage/s"),
             Self::CurrentRate => (format!("didt({name})"), "current/s"),
             Self::Charge => (format!("q({name})"), "charge"),

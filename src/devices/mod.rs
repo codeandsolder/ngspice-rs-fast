@@ -110,6 +110,7 @@ pub mod subckt;
 pub mod sweep;
 pub mod switch;
 pub mod tline;
+pub mod transformer;
 pub mod txl;
 pub mod urc;
 pub use functions::{
