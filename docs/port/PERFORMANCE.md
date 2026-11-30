@@ -592,3 +592,23 @@ physical owner cannot be rebound through this interface. The baseline
 seed and previous singleton data are used only for exactly matching
 physical values. The dense regression checks one new recipe copy for a
 single changed setter and 129 copies for the first 129-site candidate.
+
+The direct-binding revision was measured again against the grouped-setter
+baseline after both were reconciled to `b387155` (`019f616` versus `034a027`).
+The same 129-site fixture ran four paired repetitions per revision (ABBA twice
+on CPU 5), with all exact stamp, changed-lane and physical-prepare counts
+unchanged. These are medians of the four whole commit-plus-load measurements:
+
+| Workload | Before, µs/point | Direct binding, µs/point | Speed ratio |
+| --- | ---: | ---: | ---: |
+| Identical | 331.444 | 92.131 | 3.60× |
+| Single changing site | 278.072 | 140.853 | 1.97× |
+| All sites changing | 312.091 | 338.479 | 0.92× |
+
+The full-change commit-only medians were 259.898 and 265.688 µs (2.2% higher).
+Whole-load ranges were 293.997–883.058 and 268.549–401.896 µs on the heavily
+contended host. Thus full-change overhead is smaller in this experiment,
+but the measurement does not establish a speedup or eliminate the observed
+regression. A changed recipe allocates only once, verified by the focused
+construction counter; the earlier DHAT profile is not a measurement of
+this final revision.
