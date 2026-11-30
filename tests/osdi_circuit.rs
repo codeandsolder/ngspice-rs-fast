@@ -119,6 +119,21 @@ fn batched_native_rc_circuit() -> Result<()> {
         let denominator = a.mul_add(a, b * b);
         close(value.re, a / denominator, 1e-9, 1e-12);
         close(value.im, -b / denominator, 1e-9, 1e-12);
+        let noise = run(
+            &config,
+            &mut circuit,
+            AnalysisKind::Noise,
+            &["v(out)", "v1", "lin", "1", "1Meg", "1Meg"],
+        )?;
+        let spectrum = noise[0]
+            .value("onoise_spectrum", 0)
+            .context("output noise")?
+            .re;
+        // The collapsed branch contributes the full conductance and the
+        // uncollapsed branch's one generator contributes a quarter of its
+        // density at the output (two equal series admittances).
+        let density = 4. * 1.380649e-23 * 300.15 * 1.25e-3 * 1e6 / denominator;
+        close(spectrum, density.sqrt(), 1e-9, 1e-18);
         let tran = run(
             &config,
             &mut circuit,

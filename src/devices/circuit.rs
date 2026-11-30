@@ -615,7 +615,7 @@ pub(super) struct PreparedPoint {
     convergence: Option<Vec<usize>>,
     mutual: std::cell::OnceCell<PreparedMutualTerms>,
     prepared_batches: std::cell::RefCell<crate::devices::prepared_model::batch::Plan>,
-    native_batches: super::osdi::batch::Plan,
+    pub(super) native_batches: super::osdi::batch::Plan,
 }
 
 fn effective_device<'a>(

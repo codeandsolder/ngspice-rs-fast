@@ -273,6 +273,49 @@ impl NativeDevice {
         Ok(())
     }
 
+    pub(in crate::devices) fn prepare_noise(&self, context: &NoiseContext<'_>) -> SpiceResult<()> {
+        self.prepare_bias(
+            context.model_context,
+            context.states,
+            NativeAnalysis::Noise {
+                frequency: context.model_context.frequency,
+            },
+            |node| context.voltage(node),
+        )
+    }
+
+    pub(in crate::devices) fn noise_evaluated(
+        &self,
+        sources: &mut Vec<NoiseSource>,
+    ) -> SpiceResult<DeviceNoise<'_>> {
+        let descriptor = descriptor(&self.binding)?;
+        if descriptor.noise_sources.is_empty() {
+            return Ok(DeviceNoise::Noiseless);
+        }
+        let output = self.output()?;
+        for (source, &density) in descriptor.noise_sources.iter().zip(&output.noise) {
+            if density < 0. {
+                return Err(SpiceError::circuit("negative OSDI noise density"));
+            }
+            sources.push(NoiseSource {
+                suffix: Cow::Owned(format!("_{}", source.name)),
+                nodes: [
+                    self.topology.rows()[source.nodes.first as usize],
+                    source
+                        .nodes
+                        .second
+                        .map_or(NodeId::GROUND, |node| self.topology.rows()[node as usize]),
+                ],
+                kind: NoiseKind::Gain { factor: density },
+            });
+        }
+        Ok(DeviceNoise::Sources {
+            family: NoiseFamily::Prepared,
+            model: self.model_name.as_deref(),
+            total: true,
+        })
+    }
+
     fn evaluate_one(&self) -> SpiceResult<()> {
         self.runtime
             .try_borrow_mut()
@@ -526,41 +569,12 @@ impl Device for NativeDevice {
         context: &NoiseContext<'_>,
         sources: &mut Vec<NoiseSource>,
     ) -> SpiceResult<DeviceNoise<'_>> {
-        let descriptor = descriptor(&self.binding)?;
-        if descriptor.noise_sources.is_empty() {
+        if descriptor(&self.binding)?.noise_sources.is_empty() {
             return Ok(DeviceNoise::Noiseless);
         }
-        self.prepare_bias(
-            context.model_context,
-            context.states,
-            NativeAnalysis::Noise {
-                frequency: context.model_context.frequency,
-            },
-            |node| context.voltage(node),
-        )?;
+        self.prepare_noise(context)?;
         self.evaluate_one()?;
-        let output = self.output()?;
-        for (source, &density) in descriptor.noise_sources.iter().zip(&output.noise) {
-            if density < 0. {
-                return Err(SpiceError::circuit("negative OSDI noise density"));
-            }
-            sources.push(NoiseSource {
-                suffix: Cow::Owned(format!("_{}", source.name)),
-                nodes: [
-                    self.topology.rows()[source.nodes.first as usize],
-                    source
-                        .nodes
-                        .second
-                        .map_or(NodeId::GROUND, |node| self.topology.rows()[node as usize]),
-                ],
-                kind: NoiseKind::Gain { factor: density },
-            });
-        }
-        Ok(DeviceNoise::Sources {
-            family: NoiseFamily::Prepared,
-            model: self.model_name.as_deref(),
-            total: true,
-        })
+        self.noise_evaluated(sources)
     }
 }
 
