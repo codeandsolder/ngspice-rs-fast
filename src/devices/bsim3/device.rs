@@ -24,8 +24,12 @@ use super::{Inputs, ModelParameters, Value, producer};
 use crate::devices::limiting::{fetlim, limvds, pnjlim};
 use crate::devices::models::{ModelContext, ResolvedModel};
 use crate::devices::nonlinear::{JunctionPoint, junction_companion};
+use crate::devices::physical_dae::TaylorContext;
+use crate::devices::prepared_model::taylor::{
+    Workspace, gather_coordinates, record_guards, stamp_output,
+};
 use crate::devices::state::{DeviceState, IterationPhase};
-use crate::devices::traits::{Device, StampContext};
+use crate::devices::traits::{Device, PhysicalChargeHistory, StampContext};
 use crate::netlist::ast::DeviceInstance;
 use crate::primitives::{NodeAppend, NodeId, NodeKind, Real, SourceLoc, SpiceError, SpiceResult};
 use model_compact_intrinsic::bsim3v33::{ChargeEvaluation, Point as NativePoint};
@@ -286,6 +290,7 @@ pub struct Bsim3 {
     ac_nqs: bool,
     native: Option<Box<NativeRecipe>>,
     output: RefCell<PointBuffer>,
+    taylor_workspace: RefCell<Option<Workspace>>,
     location: SourceLoc,
     polarity: Real,
     off: bool,
@@ -460,6 +465,7 @@ impl Bsim3 {
             polarity: Real::from(cached.metadata.polarity),
             native,
             output: RefCell::new(output),
+            taylor_workspace: RefCell::new(None),
             location: instance.location.clone(),
             off,
             ic,
@@ -932,27 +938,7 @@ impl Device for Bsim3 {
         if report {
             context.states.report_nonconvergence()?;
         }
-        for (slot, value) in [
-            (slot::VBS, vbs),
-            (slot::VBD, vbs - vds),
-            (slot::VGS, vgs),
-            (slot::VDS, vds),
-            (slot::VON, e.von),
-            (slot::VDSAT, e.vdsat),
-            (slot::MODE, Real::from(e.mode)),
-            (slot::CD, e.ids),
-            (slot::CBS, e.cbs),
-            (slot::CBD, e.cbd),
-            (slot::GM, e.gm),
-            (slot::GDS, e.gds),
-            (slot::GMBS, e.gmbs),
-            (slot::GBD, e.gbd),
-            (slot::GBS, e.gbs),
-            (slot::GBGS, e.gbgs),
-            (slot::GBDS, e.gbds),
-            (slot::GBBS, e.gbbs),
-            (slot::CSUB, e.isub),
-        ] {
+        for (slot, value) in dc_history(vbs, vgs, vds, &e) {
             context.states.set(slot, value)?;
         }
 
@@ -1042,6 +1028,123 @@ impl Device for Bsim3 {
             _ => return Ok(None),
         };
         Ok(Some(value * m))
+    }
+
+    fn supports_physical_time_law(&self) -> bool {
+        self.cache.borrow().metadata.charge_mode.dynamic_available()
+    }
+
+    fn physical_charge_histories(
+        &self,
+        visit: &mut dyn FnMut(PhysicalChargeHistory) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        let cached = self.cache.borrow();
+        if !cached.metadata.charge_mode.dynamic_available() {
+            return Ok(());
+        }
+        let source = self.terminals[cached.metadata.intrinsic_rows[2]];
+        let scale = self.polarity * cached.metadata.multiplier;
+        for (row, slot) in history_rows(&cached.metadata) {
+            visit(PhysicalChargeHistory {
+                slot,
+                electrical: (Some(row) != cached.metadata.deficit_row)
+                    .then_some(([self.terminals[row], source], scale)),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn assemble_nonlinear_taylor(&self, context: &mut TaylorContext<'_>) -> SpiceResult<()> {
+        use model_kernel_api::taylor::{TaylorCapability, TaylorInput};
+        let model = context.model;
+        let cached = self.ensure(model.temperature, model.nominal_temperature, model.gmin)?;
+        cached.require_charge(&self.location)?;
+        let descriptor = cached.artifact.descriptor();
+        let order = context.time.order();
+        if !matches!(descriptor.taylor, TaylorCapability::Computed { max_order } if order <= max_order)
+        {
+            return Err(SpiceError::Unsupported {
+                feature: format!("physical Taylor order {order} for {}", self.name),
+                location: Some(self.location.clone()),
+            });
+        }
+        let width = self.terminals.len();
+        let rows = self
+            .terminals
+            .iter()
+            .map(|&node| context.unknowns.checked_node_row(node))
+            .collect::<SpiceResult<Vec<_>>>()?;
+        let mut workspace = self.taylor_workspace.borrow_mut();
+        if workspace.as_ref().is_none_or(|value| value.order != order) {
+            *workspace = Some(Workspace::new(width, order)?);
+        }
+        let Workspace {
+            coordinates,
+            output,
+            ..
+        } = workspace
+            .as_mut()
+            .ok_or_else(|| SpiceError::circuit("missing BSIM3 Taylor workspace"))?;
+        gather_coordinates(context, &rows, &descriptor.equations, 0., coordinates)?;
+        // Reference electrical voltages to intrinsic source exactly as the
+        // scalar load does. The signed charge coordinate is not a voltage.
+        for degree in coordinates.chunks_exact_mut(width) {
+            let origin = degree[cached.metadata.intrinsic_rows[2]];
+            for (row, value) in degree.iter_mut().enumerate() {
+                if Some(row) != cached.metadata.deficit_row {
+                    *value -= origin;
+                }
+            }
+        }
+        let mut point = output.point();
+        cached
+            .artifact
+            .evaluate_taylor(
+                &cached.prepared,
+                TaylorInput {
+                    order,
+                    coefficients: coordinates,
+                },
+                &mut point,
+            )
+            .map_err(kernel_error)?;
+        let scale = self.polarity * cached.metadata.multiplier;
+        stamp_output(
+            context,
+            &rows,
+            &descriptor.equations,
+            |row| {
+                history_rows(&cached.metadata)
+                    .find_map(|(i, slot)| (row == i).then_some((slot, 1. / scale)))
+            },
+            &point,
+        )?;
+        if let Some(row) = cached.metadata.deficit_row {
+            context.candidate_state(slot::DEFICIT, coordinates[row])?;
+        }
+        // The committed physical history pairs are produced by the germ,
+        // never by this ordinary scalar observation refresh.
+        if context.output.guards.is_some() {
+            let mut buffer = self.output.borrow_mut();
+            let observed = cached.evaluate(&coordinates[..width], &mut buffer.point())?;
+            let [drain, gate, source, bulk] = cached.metadata.intrinsic_rows;
+            let vbs = self.polarity * (coordinates[bulk] - coordinates[source]);
+            let vgs = self.polarity * (coordinates[gate] - coordinates[source]);
+            let vds = self.polarity * (coordinates[drain] - coordinates[source]);
+            for (slot, value) in dc_history(vbs, vgs, vds, &observed.dc) {
+                context.candidate_state(slot, value)?;
+            }
+            if let Some(charge) = observed.charge {
+                for (slot, value) in [
+                    (slot::QBS, charge.qbs),
+                    (slot::QBD, charge.qbd),
+                    (slot::QINV, charge.qinv),
+                ] {
+                    context.candidate_state(slot, value)?;
+                }
+            }
+        }
+        record_guards(context, &point)
     }
 
     fn assemble_nonlinear_charge(
@@ -1345,6 +1448,42 @@ fn physical_entry(metadata: &Bsim3V33Metadata, row: usize, col: usize) -> bool {
             .any(|pair| pair.contains(&row) && pair.contains(&col))
 }
 
+fn dc_history(
+    vbs: Real,
+    vgs: Real,
+    vds: Real,
+    e: &model_compact_intrinsic::bsim3v33::DcEvaluation,
+) -> [(usize, Real); 19] {
+    [
+        (slot::VBS, vbs),
+        (slot::VBD, vbs - vds),
+        (slot::VGS, vgs),
+        (slot::VDS, vds),
+        (slot::VON, e.von),
+        (slot::VDSAT, e.vdsat),
+        (slot::MODE, Real::from(e.mode)),
+        (slot::CD, e.ids),
+        (slot::CBS, e.cbs),
+        (slot::CBD, e.cbd),
+        (slot::GM, e.gm),
+        (slot::GDS, e.gds),
+        (slot::GMBS, e.gmbs),
+        (slot::GBD, e.gbd),
+        (slot::GBS, e.gbs),
+        (slot::GBGS, e.gbgs),
+        (slot::GBDS, e.gbds),
+        (slot::GBBS, e.gbbs),
+        (slot::CSUB, e.isub),
+    ]
+}
+
+fn history_rows(metadata: &Bsim3V33Metadata) -> impl Iterator<Item = (usize, usize)> {
+    let [drain, gate, _, bulk] = metadata.intrinsic_rows;
+    [(bulk, slot::QB), (gate, slot::QG), (drain, slot::QD)]
+        .into_iter()
+        .chain(metadata.deficit_row.map(|row| (row, slot::QSTATE)))
+}
+
 /// The producer returns native unscaled charge observations; the engine owns
 /// the original QB/QG/QD integration history and truncation slots.
 fn charge_history(
@@ -1363,19 +1502,8 @@ fn charge_history(
     // instantaneous extrinsic storage, not equilibrium channel charge.
     // Integrating the signed difference QSTATE linearly is equivalent to
     // integrating the native qcdump and qcheq separately with one integrator.
-    let [qb, qg, qd] = [bulk, gate, drain].map(|row| point.charge[row] / scale);
-    let rows = [
-        (bulk, slot::QB, qb),
-        (gate, slot::QG, qg),
-        (drain, slot::QD, qd),
-    ]
-    .into_iter()
-    .chain(
-        metadata
-            .deficit_row
-            .map(|row| (row, slot::QSTATE, point.charge[row] / scale)),
-    );
-    for (row, slot, charge) in rows {
+    for (row, slot) in history_rows(metadata) {
+        let charge = point.charge[row] / scale;
         context.states.set(slot, charge)?;
         if let Some(coefficients) = context.integration {
             let (_, derivative) = junction_companion(
