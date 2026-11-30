@@ -1370,6 +1370,95 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn bound_load_windows_preserve_history_phase_and_rollback_on_revisits() {
+        use crate::devices::{Capacitor, Circuit, Resistor};
+        use crate::primitives::NodeId;
+        let mut circuit = Circuit::new();
+        let node = circuit.add_node("n").unwrap();
+        for (index, count) in [1, 0, 1, 0, 1].into_iter().enumerate() {
+            if count == 0 {
+                circuit
+                    .add_device(Box::new(
+                        Resistor::new(format!("r{index}"), [node, NodeId::GROUND], 1.).unwrap(),
+                    ))
+                    .unwrap();
+            } else {
+                circuit
+                    .add_device(Box::new(
+                        Capacitor::new(format!("c{index}"), [node, NodeId::GROUND], 1., None)
+                            .unwrap(),
+                    ))
+                    .unwrap();
+            }
+        }
+        circuit.finalize().unwrap();
+        let mut history = circuit.state_history().unwrap();
+        for step in 0..ACCEPTED_DEPTH {
+            let mut trial = history.trial();
+            for ordinal in 0..circuit.device_count() {
+                let mut device = history.device_of(&mut trial, ordinal).unwrap();
+                for slot in 0..device.len() {
+                    device
+                        .set(slot, (step * 100 + ordinal * 10 + slot) as f64)
+                        .unwrap();
+                }
+            }
+            history.commit(trial).unwrap();
+        }
+        let before = history.clone();
+        let mut previous = history.trial();
+        for ordinal in 0..circuit.device_count() {
+            let mut device = history.device_of(&mut previous, ordinal).unwrap();
+            for slot in 0..device.len() {
+                device.set(slot, (ordinal * 10 + slot) as f64).unwrap();
+            }
+        }
+        let snapshot = previous.snapshot().unwrap();
+        let mut trial = history
+            .trial_in(IterationPhase::Predict, Some(&previous))
+            .unwrap()
+            .with_initial_transient(true);
+        let mut expected = trial.clone();
+        let visit = [4, 1, 0, 2, 4, 3, 0];
+        let exercise = |mut device: DeviceState<'_>, ordinal: usize| {
+            assert_eq!(device.phase(), IterationPhase::Predict);
+            assert!(device.initial_transient());
+            assert_eq!(device.depth(), ACCEPTED_DEPTH);
+            assert_eq!(device.accepted(0, 0), None);
+            assert_eq!(device.accepted(ACCEPTED_DEPTH + 1, 0), None);
+            assert_eq!(device.accepted(1, device.len()), None);
+            if device.is_empty() {
+                assert_eq!(device.iterate(0), None);
+                device.report_nonconvergence().unwrap();
+            }
+            for slot in 0..device.len() {
+                assert_eq!(device.iterate(slot), Some((ordinal * 10 + slot) as f64));
+                assert_eq!(
+                    device.accepted(ACCEPTED_DEPTH, slot),
+                    Some((ordinal * 10 + slot) as f64)
+                );
+                device.patch_state1(slot, 2000. + slot as f64).unwrap();
+                assert_eq!(device.accepted(1, slot), Some(2000. + slot as f64));
+                device.set(slot, 3000. + slot as f64).unwrap();
+            }
+        };
+        {
+            let mut windows = history.load_windows(&mut trial).unwrap();
+            for ordinal in visit {
+                exercise(windows.device(ordinal).unwrap(), ordinal);
+                exercise(history.device_of(&mut expected, ordinal).unwrap(), ordinal);
+            }
+            assert!(windows.device(circuit.device_count()).is_err());
+        }
+        assert_eq!(trial, expected);
+        assert!(trial.is_nonconvergent());
+        assert_eq!(previous.values(), snapshot.values());
+        assert_eq!(history, before);
+        history.commit(trial).unwrap();
+        assert!(history.load_windows(&mut previous).is_err());
+    }
+
+    #[test]
     fn load_mode_defaults_and_overrides_are_shared_by_every_window() {
         let history = StateHistory::new(2);
         let mut exact = history.trial();

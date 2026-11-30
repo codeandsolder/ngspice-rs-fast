@@ -2,12 +2,12 @@
 use std::{fmt::Write as _, hint::black_box, path::Path, time::Instant};
 
 use ngspice_rs::{
-    devices::{AnalysisMode, Circuit, LoadRequest, ModelContext},
-    maths::Vector,
+    devices::{AnalysisMode, Circuit, Forcing, Limit, LoadRequest, ModelContext, TransientTiming},
+    maths::{IntegrationMethod, StepHistory, Vector},
     netlist::{Parser, source::parse_deck_text},
 };
 
-fn benchmark(family: &str, count: usize, iterations: u32) {
+fn benchmark(family: &str, count: usize, iterations: u32, transient: bool) {
     let mut deck = String::from("finalized load workload\nvdd vdd 0 1.8\nvin in 0 .65\n");
     for i in 0..count {
         writeln!(deck, "r{i} vdd n{i} 1k").unwrap();
@@ -43,7 +43,10 @@ fn benchmark(family: &str, count: usize, iterations: u32) {
     );
     let mut model = ModelContext::default();
     if family == "overlay" {
-        for i in (0..count).step_by(64).take(ngspice_rs::devices::MAX_RESISTOR_OVERRIDES) {
+        for i in (0..count)
+            .step_by(64)
+            .take(ngspice_rs::devices::MAX_RESISTOR_OVERRIDES)
+        {
             model = model
                 .with_resistor_override(circuit.resistor_override(&format!("r{i}"), 1500.).unwrap())
                 .unwrap();
@@ -69,13 +72,30 @@ fn benchmark(family: &str, count: usize, iterations: u32) {
     )
     .unwrap();
     history.initialize(trial).unwrap();
+    let mut steps = StepHistory::new();
+    let method = IntegrationMethod::Gear { order: 6 };
+    for _ in 0..6 {
+        let step = steps.trial(method, 1, 1e-9, 0.5).unwrap();
+        steps.accept(&step);
+    }
+    let integration = steps.trial(method, 6, 1e-9, 0.5).unwrap();
     let request = LoadRequest {
-        mode: AnalysisMode::OperatingPoint,
+        mode: if transient {
+            AnalysisMode::Transient {
+                time: 7e-9,
+                dt: 1e-9,
+            }
+        } else {
+            AnalysisMode::OperatingPoint
+        },
         solution: &solution,
         model_context: &model,
-        integration: None,
+        integration: transient.then_some(&integration),
         history: &history,
-        forcing: None,
+        forcing: transient.then_some(Forcing {
+            limit: Limit::Right,
+            timing: TransientTiming::new(1e-9, 1e-6).unwrap(),
+        }),
     };
     let mut trial = history.trial();
     let mut matrix = circuit.new_matrix().unwrap();
@@ -102,7 +122,7 @@ fn benchmark(family: &str, count: usize, iterations: u32) {
         .chain(trial.values().iter().copied())
         .fold(0_u64, |sum, value| sum.rotate_left(7) ^ value.to_bits());
     println!(
-        "load_binding family={family} devices={} states={} accepted={} iterations={iterations} elapsed_ns={elapsed} digest={signature:016x}",
+        "load_binding family={family} transient={transient} devices={} states={} accepted={} iterations={iterations} elapsed_ns={elapsed} digest={signature:016x}",
         circuit.device_count(),
         circuit.state_len(),
         history.depth()
@@ -112,25 +132,41 @@ fn benchmark(family: &str, count: usize, iterations: u32) {
 #[test]
 #[ignore = "opt-in finalized passive load benchmark"]
 fn passive() {
-    benchmark("passive", 512, 2048);
+    benchmark("passive", 512, 2048, false);
 }
 #[test]
 #[ignore = "opt-in sparse candidate overlay load benchmark"]
 fn overlay() {
-    benchmark("overlay", 512, 2048);
+    benchmark("overlay", 512, 2048, false);
 }
 #[test]
 #[ignore = "opt-in native diode load benchmark"]
 fn diode() {
-    benchmark("diode", 128, 1024);
+    benchmark("diode", 128, 1024, false);
 }
 #[test]
 #[ignore = "opt-in BSIM load benchmark"]
 fn bsim() {
-    benchmark("bsim", 128, 512);
+    benchmark("bsim", 128, 512, false);
 }
 #[test]
 #[ignore = "opt-in prepared diode load benchmark"]
 fn prepared() {
-    benchmark("prepared", 128, 1024);
+    benchmark("prepared", 128, 1024, false);
+}
+
+#[test]
+#[ignore = "opt-in Gear-6 native diode whole-load benchmark"]
+fn diode_gear() {
+    benchmark("diode", 128, 1024, true);
+}
+#[test]
+#[ignore = "opt-in Gear-6 BSIM whole-load benchmark"]
+fn bsim_gear() {
+    benchmark("bsim", 128, 512, true);
+}
+#[test]
+#[ignore = "opt-in Gear-6 prepared diode whole-load benchmark"]
+fn prepared_gear() {
+    benchmark("prepared", 128, 1024, true);
 }
