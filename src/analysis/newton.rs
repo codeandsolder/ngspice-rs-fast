@@ -949,7 +949,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         std::mem::swap(guess, next);
     }
 }
-/// NIiter returns before swapping CKTrhs and CKTrhsOld: the accepted
+/// `NIiter` returns before swapping `CKTrhs` and `CKTrhsOld`: the accepted
 /// coordinates belong to the last loaded trial, not the next Newton iterate.
 fn accept_loaded<T>(
     storage: &mut LoadStorage<T>,
