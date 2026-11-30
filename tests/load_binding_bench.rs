@@ -12,7 +12,9 @@ fn benchmark(family: &str, count: usize, iterations: u32, transient: bool) {
     for i in 0..count {
         writeln!(deck, "r{i} vdd n{i} 1k").unwrap();
         match family {
-            "passive" | "overlay" => writeln!(deck, "g{i} n{i} 0 in 0 1m").unwrap(),
+            "passive" | "overlay" | "overlay_sweep" => {
+                writeln!(deck, "g{i} n{i} 0 in 0 1m").unwrap()
+            }
             "diode" | "prepared" => writeln!(deck, "d{i} n{i} 0 dm").unwrap(),
             "bsim" => writeln!(deck, "m{i} n{i} in 0 0 nm w=10u l=1u").unwrap(),
             _ => unreachable!(),
@@ -42,7 +44,7 @@ fn benchmark(family: &str, count: usize, iterations: u32, transient: bool) {
             .collect::<Vec<_>>(),
     );
     let mut model = ModelContext::default();
-    if family == "overlay" {
+    if family.starts_with("overlay") {
         for i in (0..count)
             .step_by(64)
             .take(ngspice_rs::devices::MAX_RESISTOR_OVERRIDES)
@@ -52,6 +54,10 @@ fn benchmark(family: &str, count: usize, iterations: u32, transient: bool) {
                 .unwrap();
         }
     }
+    let alternate = ModelContext::default()
+        .with_resistor_override(circuit.resistor_override("r1", 2500.).unwrap())
+        .unwrap();
+    let unmodified = ModelContext::default();
     let run = circuit.prepare_run();
     let mut history = circuit.state_history().unwrap();
     let mut matrix = circuit.new_matrix().unwrap();
@@ -106,10 +112,23 @@ fn benchmark(family: &str, count: usize, iterations: u32, transient: bool) {
             .unwrap();
     }
     let start = Instant::now();
-    for _ in 0..iterations {
+    for i in 0..iterations {
         matrix.clear();
         rhs.clear();
-        run.load(black_box(&request), &mut matrix, &mut rhs, &mut trial)
+        let context = if family == "overlay_sweep" {
+            match i % 4 {
+                0 | 3 => &model,
+                1 => &alternate,
+                _ => &unmodified,
+            }
+        } else {
+            &model
+        };
+        let active = LoadRequest {
+            model_context: context,
+            ..request
+        };
+        run.load(black_box(&active), &mut matrix, &mut rhs, &mut trial)
             .unwrap();
         black_box((&matrix, &rhs, &trial));
     }
@@ -169,4 +188,10 @@ fn bsim_gear() {
 #[ignore = "opt-in Gear-6 prepared diode whole-load benchmark"]
 fn prepared_gear() {
     benchmark("prepared", 128, 1024, true);
+}
+
+#[test]
+#[ignore = "opt-in changing sparse overlays during a load sweep"]
+fn overlay_sweep() {
+    benchmark("overlay_sweep", 512, 2048, false);
 }

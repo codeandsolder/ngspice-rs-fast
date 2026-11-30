@@ -609,7 +609,7 @@ pub(super) struct PreparedPoint {
     context: ModelContext,
     context_valid: bool,
     replacements: Vec<(usize, Box<dyn Device>)>,
-    overlay: Box<[Option<std::num::NonZeroUsize>]>,
+    overlay: Vec<Option<std::num::NonZeroUsize>>,
     convergence: Option<Vec<usize>>,
     mutual: std::cell::OnceCell<PreparedMutualTerms>,
     prepared_batches: std::cell::RefCell<crate::devices::prepared_model::batch::Plan>,
@@ -630,10 +630,10 @@ fn effective_device<'a>(
 
 impl PreparedPoint {
     pub(super) fn device<'a>(&'a self, circuit: &'a Circuit, ordinal: usize) -> &'a dyn Device {
-        match self.overlay.get(ordinal).copied().flatten() {
-            Some(slot) => self.replacements[slot.get() - 1].1.as_ref(),
-            None => circuit.devices[ordinal].as_ref(),
-        }
+        self.overlay.get(ordinal).copied().flatten().map_or_else(
+            || circuit.devices[ordinal].as_ref(),
+            |slot| self.replacements[slot.get() - 1].1.as_ref(),
+        )
     }
 
     fn batches(
@@ -766,17 +766,20 @@ impl<'a> PreparedRun<'a> {
             .try_borrow_mut()
             .map_err(|_| SpiceError::circuit("prepared candidate is borrowed"))?;
         self.prepare_instances(context, &mut replacements, current.as_ref())?;
-        let overlay = if replacements.is_empty() {
-            Box::default()
-        } else {
-            let mut slots = Vec::new();
-            reserve(&mut slots, self.circuit.devices.len(), None)?;
-            slots.resize(self.circuit.devices.len(), None);
-            for (slot, (ordinal, _)) in replacements.iter().enumerate() {
-                slots[*ordinal] = std::num::NonZeroUsize::new(slot + 1);
-            }
-            slots.into_boxed_slice()
-        };
+        // Reserve before rebinding prepared tiles: a failed allocation
+        // must not discard the previously valid point. Retain the storage
+        // across context transitions and clear only formerly replaced ordinals.
+        let mut fresh_overlay = Vec::new();
+        if !replacements.is_empty() {
+            let slots = current
+                .as_mut()
+                .map_or(&mut fresh_overlay, |point| &mut point.overlay);
+            reserve(
+                slots,
+                self.circuit.devices.len().saturating_sub(slots.len()),
+                None,
+            )?;
+        }
         let prepared_batches = {
             if let Some(previous) = current.as_ref() {
                 let mut plan = previous.batches()?;
@@ -814,6 +817,23 @@ impl<'a> PreparedRun<'a> {
                     })
                     .collect()
             });
+        let mut overlay = if let Some(previous) = current.as_mut() {
+            let mut slots = std::mem::take(&mut previous.overlay);
+            for (ordinal, _) in &previous.replacements {
+                slots[*ordinal] = None;
+            }
+            slots
+        } else {
+            fresh_overlay
+        };
+        if replacements.is_empty() {
+            overlay.clear();
+        } else {
+            overlay.resize(self.circuit.devices.len(), None);
+            for (slot, (ordinal, _)) in replacements.iter().enumerate() {
+                overlay[*ordinal] = std::num::NonZeroUsize::new(slot + 1);
+            }
+        }
         *current = Some(PreparedPoint {
             context: *context,
             context_valid: true,

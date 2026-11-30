@@ -762,7 +762,9 @@ impl StateHistory {
         delay: Option<&'a DelayHistory>,
     ) -> SpiceResult<DeviceState<'a>> {
         self.check_trial(trial)?;
-        if range.start > range.end || range.end > self.len {
+        let ordered_range = range.start <= range.end;
+        let bounded_range = range.end <= self.len;
+        if !ordered_range || !bounded_range {
             return Err(state_error("device state range out of bounds"));
         }
         Ok(WindowStorage::new(self, trial).window(range, delay))
@@ -814,7 +816,7 @@ impl<'a> WindowStorage<'a> {
         }
     }
 
-    fn reborrow(&mut self) -> WindowStorage<'_> {
+    const fn reborrow(&mut self) -> WindowStorage<'_> {
         WindowStorage {
             history: self.history,
             values: self.values,
