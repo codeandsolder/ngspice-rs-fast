@@ -109,6 +109,7 @@ model-kernel-diode = { git = "https://github.com/codeandsolder/ngspice-rs-prepro
 model-preprocess-command = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "d63a8d69edb84b6749343808349f8edb9e0a84ef" }
 model-statistics = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "d63a8d69edb84b6749343808349f8edb9e0a84ef" }
 model-kernel-ekv = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "d63a8d69edb84b6749343808349f8edb9e0a84ef" }
+model-prepare-mos = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "d63a8d69edb84b6749343808349f8edb9e0a84ef" }
 sha2 = "0.11"
 anyhow = "1"
 

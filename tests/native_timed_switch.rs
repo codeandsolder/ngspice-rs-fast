@@ -238,6 +238,7 @@ S1 p n cp cn M IC={INIT}
         ngspice_rs::devices::subckt::PreparedDeclarations {
             waveforms: &bundle.waveforms,
             pwl_resistors: &bundle.pwl_resistors,
+            bsim3: Some(&bundle.bsim3),
         },
     )?;
     let p = plan(&config, AnalysisKind::OperatingPoint, &[])?;

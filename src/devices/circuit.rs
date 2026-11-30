@@ -5595,7 +5595,13 @@ impl Circuit {
         models: &crate::devices::models::ModelResolver<'_>,
         context: &crate::devices::models::ModelContext,
     ) -> SpiceResult<()> {
-        self.add_prepared_instances(instances, models, context, &BTreeMap::new())
+        self.add_prepared_instances(
+            instances,
+            models,
+            context,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
     }
 
     fn add_prepared_instances(
@@ -5604,6 +5610,7 @@ impl Circuit {
         models: &crate::devices::models::ModelResolver<'_>,
         context: &ModelContext,
         resistors: &crate::devices::pwl_resistor::BoundResistors,
+        prepared_bsim3: &crate::devices::bsim3::binding::BoundOccurrences,
     ) -> SpiceResult<()> {
         let existing = self.physical_elaboration_size()?;
         let limits = self.elaboration_limits;
@@ -5654,6 +5661,7 @@ impl Circuit {
             &network_references,
         )?;
         plan.resistors = (!resistors.is_empty()).then_some(resistors);
+        plan.prepared_bsim3 = (!prepared_bsim3.is_empty()).then_some(prepared_bsim3);
         plan.deck_nodes.extend(absent.terminals.iter().cloned());
         let devices = &mut self.devices;
         let staged = self.nodes.transaction(|nodes| {
@@ -5727,6 +5735,7 @@ impl Circuit {
             plan.instances.first().map(|i| &i.location),
         )?;
         let mut preparation = crate::devices::factory::Preparation::default();
+        preparation.prepared_bsim3 = plan.prepared_bsim3;
         let mut expansions = plan.expansions.into_iter().peekable();
         for (ordinal, instance) in plan.instances.iter().enumerate() {
             let expansion = expansions.next_if(|prepared| prepared.ordinal == ordinal);
@@ -6203,11 +6212,19 @@ impl Circuit {
                 .is_some_and(|analyses| {
                     analyses.contains(&(crate::primitives::AnalysisKind::Noise, false))
                 });
+        let prepared_bsim3 = crate::devices::bsim3::binding::compile(
+            bindings.declarations.bsim3,
+            &expanded,
+            &elaborated.scope,
+            &setup,
+            &netlist.location,
+        )?;
         circuit.add_prepared_instances(
             &expanded.devices,
             &models,
             &setup,
             &expanded.prepared_resistors,
+            &prepared_bsim3,
         )?;
         let binned_deck = BinnedDeck::capture(
             &expanded.devices,
@@ -6216,7 +6233,7 @@ impl Circuit {
             setup.noise_analysis,
             &expanded.prepared_initialization,
             &expanded.prepared_waveforms,
-            &expanded.prepared_resistors,
+            (&expanded.prepared_resistors, &prepared_bsim3),
         )
         .map(Arc::new);
         circuit.apply_prepared_waveforms(expanded.prepared_waveforms)?;

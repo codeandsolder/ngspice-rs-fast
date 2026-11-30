@@ -311,6 +311,7 @@ dependencies = [
  "model-kernel-mextram",
  "model-kernel-vdmos",
  "model-normalize-ngspice",
+ "model-prepare-mos",
  "model-preprocess-command",
  "model-statistics",
  "ngspice-conformance",
