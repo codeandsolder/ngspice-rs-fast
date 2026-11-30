@@ -41,6 +41,7 @@ fn circuit(deck: &Netlist, bundle: &PreparedBundle) -> anyhow::Result<(Circuit, 
         PreparedDeclarations {
             waveforms: &bundle.waveforms,
             pwl_resistors: &bundle.pwl_resistors,
+            bsim3: Some(&bundle.bsim3),
         },
     )?;
     Ok((circuit, config))

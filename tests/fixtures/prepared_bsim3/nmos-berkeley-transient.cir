@@ -1,0 +1,16 @@
+native reference
+vd d 0 0.8
+vg g 0 pwl(0 0.8 10n 0.8 40n 1.4 80n 1.4 110n 0.8 150n 0.8)
+vs s 0 0
+vb b 0 -0.2
+M1 d g s b nn L=1u W=5u M=2 AD=2p AS=3p PD=7u PS=9u NRD=0 NRS=0
+.model nn NMOS LEVEL=8 VERSION=3.3 ACM=0 CAPMOD=3 XPART=0 CGBO=0 TNOM=27 RSH=25 VTH0=0.6 K1=0.5 K2=-0.02 TOX=8n ALPHA0=1e-8 BETA0=0.1 CGSO=3e-10 CGDO=2e-10 JS=1e-4 CJ=5e-4 CJSW=1e-10 CJSWG=2e-10
+.option temp=50 tnom=27 reltol=1e-6
+.tran 0.1n 150n 0 0.1n
+.control
+set filetype=ascii
+run
+write result.raw
+quit
+.endc
+.end

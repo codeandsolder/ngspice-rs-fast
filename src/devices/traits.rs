@@ -1091,10 +1091,16 @@ pub trait Device: fmt::Debug + std::any::Any {
     }
 
     /// Named internal node coordinates whose rows are constitutive equations,
-    /// not electrical KCL. They do not receive physical voltage shunts or
-    /// voltage tolerances; the owner checks their physical residuals.
+    /// not electrical KCL. They do not receive physical voltage shunts.
     fn constitutive_nodes(&self) -> &[NodeId] {
         &[]
+    }
+
+    /// The convergence law for a coordinate listed by
+    /// [`Self::constitutive_nodes`]. By default its owner checks its physical
+    /// residual. An external ABI can instead specify a potential/flow test.
+    fn constitutive_convergence(&self, _node: NodeId) -> ConvergenceKind {
+        ConvergenceKind::Constitutive
     }
 
     /// Install an occurrence-bound prepared passive startup policy before setup.
@@ -1579,6 +1585,20 @@ pub trait Device: fmt::Debug + std::any::Any {
         _visit: &mut dyn FnMut(PhysicalRateHistory) -> SpiceResult<()>,
     ) -> SpiceResult<()> {
         Ok(())
+    }
+
+    /// Whether a device with a frequency-dependent small-signal load
+    /// provides an explicit physical time-domain kernel instead of using
+    /// that frequency-domain approximation.
+    fn supports_physical_time_law(&self) -> bool {
+        false
+    }
+
+    /// Local history slots of independent continuous states that are only
+    /// allocated as unknowns in the physical derivative-array formulation.
+    /// Each slot must also declare a non-electrical physical charge history.
+    fn physical_auxiliary_states(&self) -> Vec<usize> {
+        Vec::new()
     }
 
     /// Assemble nonlinear physical residual/charge Taylor coefficients and
