@@ -307,6 +307,83 @@ struct FrontierBranch<T, S> {
     cursor: Option<(TimingWindow, usize)>,
 }
 
+/// Mutable state and pending requests of a single feasible reduction.
+#[derive(Clone, Debug)]
+struct ReductionBranch<T, S> {
+    queue: SymbolicQueue<T>,
+    state: S,
+}
+
+/// Branch-local effects of one physical event group. Model decisions may
+/// refine the incoming timing guard before applying any state changes.
+/// Every effect retains the complete joint domain, including the guard
+/// selected by the event queue.
+#[derive(Debug)]
+pub struct GuardedReduction<T, S> {
+    branches: Vec<(TimingGuard, ReductionBranch<T, S>)>,
+}
+
+impl<T: Clone, S: Clone> GuardedReduction<T, S> {
+    /// Apply an operation to every currently feasible branch.
+    ///
+    /// # Errors
+    /// The operation fails or the shared work budget is exhausted.
+    pub fn apply(
+        &mut self,
+        budget: &mut usize,
+        mut operation: impl FnMut(
+            &TimingGuard,
+            &mut SymbolicQueue<T>,
+            &mut S,
+            &mut usize,
+        ) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        for (guard, branch) in &mut self.branches {
+            charge(budget, 1)?;
+            operation(guard, &mut branch.queue, &mut branch.state, budget)?;
+        }
+        Ok(())
+    }
+
+    /// Split each current branch by a state-dependent conjunction and
+    /// apply the corresponding effects only in feasible realizations.
+    /// Unlike checking a marginal interval, this keeps decisions and
+    /// subsequent state/queue effects in the same delay-origin domain.
+    ///
+    /// # Errors
+    /// Invalid predicate, infeasible work budget, or effect failure.
+    pub fn split(
+        &mut self,
+        budget: &mut usize,
+        mut predicate: impl FnMut(&S) -> SpiceResult<TimingGuard>,
+        mut operation: impl FnMut(
+            &TimingGuard,
+            bool,
+            &mut SymbolicQueue<T>,
+            &mut S,
+            &mut usize,
+        ) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        let mut next = Vec::new();
+        for (guard, branch) in &self.branches {
+            for (guard, selected) in guard.clone().split(&predicate(&branch.state)?, budget)? {
+                charge(budget, 1)?;
+                let mut branch = branch.clone();
+                operation(
+                    &guard,
+                    selected,
+                    &mut branch.queue,
+                    &mut branch.state,
+                    budget,
+                )?;
+                next.push((guard, branch));
+            }
+        }
+        self.branches = next;
+        Ok(())
+    }
+}
+
 /// Incremental symbolic execution at representable observation times.
 ///
 /// A frontier is a complete partition of state and pending events under
@@ -406,12 +483,10 @@ impl<T: Clone, S: Clone> GuardedFrontier<T, S> {
         mut budget: usize,
         delta_limit: usize,
         mut evaluate: impl FnMut(
-            &TimingGuard,
             &TimingWindow,
             usize,
             &[Scheduled<T>],
-            &mut SymbolicQueue<T>,
-            &mut S,
+            &mut GuardedReduction<T, S>,
             &mut usize,
         ) -> SpiceResult<()>,
     ) -> SpiceResult<()> {
@@ -443,12 +518,10 @@ fn run<T: Clone, S: Clone>(
     delta_limit: usize,
     budget: &mut usize,
     evaluate: &mut impl FnMut(
-        &TimingGuard,
         &TimingWindow,
         usize,
         &[Scheduled<T>],
-        &mut SymbolicQueue<T>,
-        &mut S,
+        &mut GuardedReduction<T, S>,
         &mut usize,
     ) -> SpiceResult<()>,
 ) -> SpiceResult<Vec<(TimingGuard, FrontierBranch<T, S>)>> {
@@ -482,25 +555,32 @@ fn run<T: Clone, S: Clone>(
                     return Err(SpiceError::circuit("symbolic event group is noncausal"));
                 }
             }
-            let mut state = branch.state.clone();
-            let mut remaining = group.remaining;
+            let mut reduction = GuardedReduction {
+                branches: vec![(
+                    guard,
+                    ReductionBranch {
+                        state: branch.state.clone(),
+                        queue: group.remaining,
+                    },
+                )],
+            };
             evaluate(
-                &guard,
                 &group.time,
                 group.delta,
                 &group.events,
-                &mut remaining,
-                &mut state,
+                &mut reduction,
                 budget,
             )?;
-            pending.push((
-                guard,
-                FrontierBranch {
-                    queue: remaining,
-                    state,
-                    cursor: Some((group.time, group.delta)),
-                },
-            ));
+            pending.extend(reduction.branches.into_iter().map(|(guard, result)| {
+                (
+                    guard,
+                    FrontierBranch {
+                        queue: result.queue,
+                        state: result.state,
+                        cursor: Some((group.time.clone(), group.delta)),
+                    },
+                )
+            }));
         }
     }
     Ok(finished)
@@ -516,12 +596,10 @@ pub(super) fn execute<T: Clone, S: Clone>(
     initial: S,
     budget: &mut usize,
     mut evaluate: impl FnMut(
-        &TimingGuard,
         &TimingWindow,
         usize,
         &[Scheduled<T>],
-        &mut SymbolicQueue<T>,
-        &mut S,
+        &mut GuardedReduction<T, S>,
         &mut usize,
     ) -> SpiceResult<()>,
 ) -> SpiceResult<Vec<(TimingGuard, S)>> {
@@ -564,9 +642,11 @@ mod tests {
             q,
             Vec::<Vec<char>>::new(),
             &mut 1_000_000,
-            |_, _, _, events, _, state, _| {
-                state.push(events.iter().map(|event| event.payload).collect());
-                Ok(())
+            |_, _, events, reduction, budget| {
+                reduction.apply(budget, |_, _, state, _| {
+                    state.push(events.iter().map(|event| event.payload).collect());
+                    Ok(())
+                })
             },
         )?)?;
         for (value, expected) in [
@@ -600,14 +680,16 @@ mod tests {
             q,
             false,
             &mut 1_000_000,
-            |_, _, _, events, queue, state, _| {
-                for event in events {
-                    match event.payload {
-                        Event::Deadline => *state = true,
-                        Event::Input => queue.cancel(|event| *event == Event::Deadline),
+            |_, _, events, reduction, budget| {
+                reduction.apply(budget, |_, queue, state, _| {
+                    for event in events {
+                        match event.payload {
+                            Event::Deadline => *state = true,
+                            Event::Input => queue.cancel(|event| *event == Event::Deadline),
+                        }
                     }
-                }
-                Ok(())
+                    Ok(())
+                })
             },
         )?)?;
         for (fraction, expected) in [(0., false), (0.5, true), (1., true)] {
@@ -639,12 +721,14 @@ mod tests {
             q,
             Vec::new(),
             &mut 1_000_000,
-            |_, _, delta, events, _, state, _| {
-                state.push((
-                    delta,
-                    events.iter().map(|event| event.payload).collect::<Vec<_>>(),
-                ));
-                Ok(())
+            |_, delta, events, reduction, budget| {
+                reduction.apply(budget, |_, _, state, _| {
+                    state.push((
+                        delta,
+                        events.iter().map(|event| event.payload).collect::<Vec<_>>(),
+                    ));
+                    Ok(())
+                })
             },
         )?)?;
         assert_eq!(
@@ -704,15 +788,15 @@ mod tests {
             'a',
             100_000,
         )?;
-        let reduce = |_: &TimingGuard,
-                      _: &TimingWindow,
+        let reduce = |_: &TimingWindow,
                       delta: usize,
                       events: &[Scheduled<char>],
-                      _: &mut SymbolicQueue<char>,
-                      state: &mut Vec<(char, usize)>,
-                      _: &mut usize| {
-            state.extend(events.iter().map(|event| (event.payload, delta)));
-            Ok(())
+                      reduction: &mut GuardedReduction<char, Vec<(char, usize)>>,
+                      budget: &mut usize| {
+            reduction.apply(budget, |_, _, state, _| {
+                state.extend(events.iter().map(|event| (event.payload, delta)));
+                Ok(())
+            })
         };
         frontier.advance_to(2., 1_000_000, 32, reduce)?;
         assert_eq!(frontier.time(), 2.);
@@ -757,18 +841,22 @@ mod tests {
         let mut frontier = GuardedFrontier::new(0);
         frontier.announce(&TimingWindow::exact(1.)?, (), 100_000)?;
         let error = frontier
-            .advance_to(2., 100_000, 32, |_, time, _, _, queue, state, _| {
-                *state += 1;
-                queue.post(time.clone(), EventDelta::Fixed(0), ())?;
-                Ok(())
+            .advance_to(2., 100_000, 32, |time, _, _, reduction, budget| {
+                reduction.apply(budget, |_, queue, state, _| {
+                    *state += 1;
+                    queue.post(time.clone(), EventDelta::Fixed(0), ())?;
+                    Ok(())
+                })
             })
             .expect_err("a reducer may not repeat an already settled group");
         assert!(error.to_string().contains("noncausal"));
         assert_eq!(frontier.time(), 0.);
         assert!(frontier.states().all(|(_, state)| *state == 0));
-        frontier.advance_to(2., 100_000, 32, |_, _, _, _, _, state, _| {
-            *state += 1;
-            Ok(())
+        frontier.advance_to(2., 100_000, 32, |_, _, _, reduction, budget| {
+            reduction.apply(budget, |_, _, state, _| {
+                *state += 1;
+                Ok(())
+            })
         })?;
         assert!(frontier.states().all(|(_, state)| *state == 1));
         assert!(
@@ -784,22 +872,119 @@ mod tests {
         let mut frontier = GuardedFrontier::new(());
         frontier.announce(&TimingWindow::exact(1.)?, (), 100_000)?;
         let u = Origin::shared(0);
-        frontier.advance_to(1., 100_000, 32, |_, time, delta, _, queue, _, _| {
-            let future = time.after(DelayWindow::new(10., 11.)?, u)?;
-            queue.post(
-                future,
-                EventDelta::Propagated {
-                    cause: TimingWindow::exact(11.)?,
-                    parent_delta: delta,
-                },
-                (),
-            )?;
-            Ok(())
+        frontier.advance_to(1., 100_000, 32, |time, delta, _, reduction, budget| {
+            reduction.apply(budget, |_, queue, _, _| {
+                let future = time.after(DelayWindow::new(10., 11.)?, u)?;
+                queue.post(
+                    future,
+                    EventDelta::Propagated {
+                        cause: TimingWindow::exact(11.)?,
+                        parent_delta: delta,
+                    },
+                    (),
+                )?;
+                Ok(())
+            })
         })?;
-        frontier.advance_to(5., 100_000, 32, |_, _, _, _, _, _, _| {
+        frontier.advance_to(5., 100_000, 32, |_, _, _, _, _| {
             Err(SpiceError::circuit("future event must not execute"))
         })?;
         assert_eq!(frontier.states().count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn model_predicates_refine_queue_and_state_in_the_same_domain() -> SpiceResult<()> {
+        let u = Origin::shared(0);
+        let arrival = TimingWindow::exact(1.)?.after(DelayWindow::new(0., 2.)?, u)?;
+        let clock = TimingWindow::exact(3.)?;
+        let mut frontier = GuardedFrontier::new(Vec::<char>::new());
+        frontier.announce(&arrival, 'd', 100_000)?;
+        frontier.announce(&clock, 'c', 100_000)?;
+        let reduce = |time: &TimingWindow,
+                      delta: usize,
+                      events: &[Scheduled<char>],
+                      reduction: &mut GuardedReduction<char, Vec<char>>,
+                      budget: &mut usize| {
+            reduction.apply(budget, |_, _, state, _| {
+                state.extend(events.iter().map(|event| event.payload));
+                Ok(())
+            })?;
+            if events.iter().any(|e| e.payload == 'c') {
+                reduction.split(
+                    budget,
+                    |_| {
+                        TimingGuard::separation(
+                            clock.clone(),
+                            arrival.clone(),
+                            TimingRelation::Before,
+                            1.,
+                        )
+                    },
+                    |_, violation, queue, state, _| {
+                        if violation {
+                            state.push('x');
+                            queue.post(
+                                time.after(DelayWindow::new(1., 1.)?, Origin::independent()?)?,
+                                EventDelta::Propagated {
+                                    cause: time.clone(),
+                                    parent_delta: delta,
+                                },
+                                'p',
+                            )?;
+                        }
+                        Ok(())
+                    },
+                )?;
+                // This comparison is already implied by the queue's guard.
+                // Effects in the impossible branch must not run.
+                reduction.split(
+                    budget,
+                    |_| {
+                        Ok(TimingGuard::compare(
+                            arrival.clone(),
+                            clock.clone(),
+                            TimingRelation::NoLater,
+                        ))
+                    },
+                    |_, valid, _, _, _| {
+                        if !valid {
+                            return Err(SpiceError::circuit("infeasible model effect"));
+                        }
+                        Ok(())
+                    },
+                )?;
+            }
+            Ok(())
+        };
+        frontier.advance_to(3., 1_000_000, 32, reduce)?;
+        let before = frontier.clone();
+        let err = frontier.advance_to(4., 1_000_000, 32, |_, _, _, reduction, budget| {
+            reduction.apply(budget, |_, _, state, _| {
+                state.push('!');
+                Err(SpiceError::circuit("branch-local failure"))
+            })
+        });
+        assert!(err.is_err());
+        assert_eq!(frontier.time(), before.time());
+        frontier.advance_to(4., 1_000_000, 32, reduce)?;
+        let final_state = Guarded::from_partitioned(
+            frontier
+                .states()
+                .map(|(g, s)| (g.clone(), s.clone()))
+                .collect(),
+        )?;
+        for (fraction, expected) in [
+            (0., vec!['d', 'c']),
+            (0.5, vec!['d', 'c']),
+            (0.75, vec!['d', 'c', 'x', 'p']),
+            (1., vec!['d', 'c', 'x', 'p']),
+        ] {
+            assert_eq!(
+                final_state.realize(&BTreeMap::from([(u, fraction)]), 100_000)?,
+                &expected
+            );
+        }
         Ok(())
     }
 }

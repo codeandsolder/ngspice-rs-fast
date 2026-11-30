@@ -159,6 +159,48 @@ impl TimingGuard {
         self
     }
 
+    // Split a feasible domain by a conjunction. The false cases are
+    // disjoint: each one satisfies every earlier comparison and fails
+    // the current comparison. Equality has two distinct complements.
+    pub(super) fn split(
+        self,
+        predicate: &Self,
+        budget: &mut usize,
+    ) -> SpiceResult<Vec<(Self, bool)>> {
+        let mut yes = self;
+        let mut branches = Vec::new();
+        for comparison in &predicate.comparisons {
+            let selected = yes.clone().and(Self {
+                comparisons: vec![comparison.clone()],
+            });
+            charge(budget, 1)?;
+            if selected.status_with_budget(budget)? == GuardStatus::Impossible {
+                branches.push((yes, false));
+                return Ok(branches);
+            }
+            let mut rejected = false;
+            for &relation in comparison.relation.complement() {
+                let no = yes.clone().and(Self {
+                    comparisons: vec![Comparison {
+                        relation,
+                        ..comparison.clone()
+                    }],
+                });
+                charge(budget, 1)?;
+                if no.status_with_budget(budget)? != GuardStatus::Impossible {
+                    branches.push((no, false));
+                    rejected = true;
+                }
+            }
+            // Avoid accumulating comparisons already implied by the domain.
+            if rejected {
+                yes = selected;
+            }
+        }
+        branches.push((yes, true));
+        Ok(branches)
+    }
+
     /// Check a guard with fast relative enclosures and strict-order
     /// cycle detection, followed by exact affine feasibility including
     /// shared min/max selections when the fast proofs are inconclusive.

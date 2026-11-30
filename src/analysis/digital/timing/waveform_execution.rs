@@ -264,7 +264,11 @@ impl GuardedWaveform {
                 queue,
                 initial,
                 budget,
-                |_, time, delta, events, _, state, _| state.group(time, delta, events, &function),
+                |time, delta, events, reduction, budget| {
+                    reduction.apply(budget, |_, _, state, _| {
+                        state.group(time, delta, events, &function)
+                    })
+                },
             )? {
                 branches.push((guard, state.trace()?));
             }
@@ -346,8 +350,10 @@ impl GuardedWaveform {
                 queue,
                 Inertial::new(trace.initial()),
                 &mut budget,
-                |_, time, delta, events, queue, state, _| {
-                    state.group(time, delta, events, queue, equality, &delay)
+                |time, delta, events, reduction, budget| {
+                    reduction.apply(budget, |_, queue, state, _| {
+                        state.group(time, delta, events, queue, equality, &delay)
+                    })
                 },
             )? {
                 branches.push((guard, state.trace()?));
