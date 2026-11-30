@@ -93,6 +93,18 @@ no effect, exactly as in C.
   C's `MEScd` (channel minus gate-drain diode current), then the instance
   total; all at the circuit temperature.
 
+### Physical Statz rates
+
+The scalar and differential equations share the stable smoothed extrema,
+channel law, total charge and its partials. The physical derivative-array
+path integrates the two distinct rates `Cgs*d(vgs)/dt` and
+`Cgd*d(vgd)/dt`, retaining each reference DC offset. Their sum is the
+derivative of the total Statz charge, but neither branch is generally an
+integrable charge potential. The fixed state arena includes two independent
+drive/derivative pairs; when both capacitances vanish, there are no active
+rate bindings and the memoryless charge law is exactly zero. When only CGS
+vanishes, the remaining lower-gate contribution does not depend on PB.
+
 ## Newton start and limiting
 
 Shared with the JFET (`jfet::limit_junctions`): `MODEINITJCT` starts at

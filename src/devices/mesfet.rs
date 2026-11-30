@@ -56,6 +56,8 @@
 //!   `vmax = 0.5 V`: with `PB <= 0.5 V` a forward-biased gate makes C's
 //!   charge NaN, which the port reports as a numerical error in transient
 //!   and AC (outside transient the charge is only stored; see the stamp).
+//!   A zero `CGS` disables the depletion term, so its unused square root
+//!   cannot invalidate the remaining lower-gate charge.
 //! - `FC` only feeds `mestemp.c`'s `depl_cap`/`f1`-`f3`, which `mesload.c`
 //!   never reads: it is validated as finite and has no effect, as in C.
 //!
@@ -65,6 +67,9 @@
     clippy::similar_names,
     reason = "C-translated equation symbols keep their original distinct names for source-level audit"
 )]
+
+mod physics;
+mod taylor;
 
 use crate::devices::jfet::{
     self, BOLTZMANN, CHARGE, REFTEMP,
@@ -109,6 +114,10 @@ const N_MINLOG: Real = 1e-38;
 // `MESnumStates` carries the same slots in a different order, which the port
 // does not need to reproduce.
 use crate::devices::jfet::slot;
+// Fixed family layout: sensitivity may change a zero gate capacitance to a
+// nonzero one without changing the existing device state arena.
+const DRIVE: [usize; 2] = [slot::COUNT, slot::COUNT + 2];
+const STATE_COUNT: usize = slot::COUNT + 4;
 
 /// Model setters of `MESmPTable` with the defaults of `messetup.c`. The two
 /// spellings of VTO (`vt0` and its `IOPR` alias `vto`) have no schema
@@ -209,90 +218,33 @@ struct Point {
     gd: (Real, Real),
 }
 
-/// `qggnew` of `mesload.c`: the Statz gate charge at (`vgs`, `vgd`) and its
-/// partials `(q, d q / d vgs, d q / d vgd)`.
-fn qggnew(
-    vgs: Real,
-    vgd: Real,
-    phib: Real,
-    vcap: Real,
-    vto: Real,
-    cgs: Real,
-    cgd: Real,
-) -> (Real, Real, Real) {
-    let gate = jfet::smoothed_extrema(vgs, vgd, vcap);
-    let bounded = jfet::smoothed_extrema(gate.high, vto, DEL);
-    let voltage = bounded.high.min(VMAX);
-    let root = (1. - voltage / phib).sqrt();
-    let extension = if bounded.high < VMAX {
-        0.
-    } else {
-        (bounded.high - VMAX) / root
-    };
-    let charge = cgs.mul_add(voltage / 1_f64.midpoint(root) + extension, cgd * gate.low);
-    let cap = (cgs / root) * bounded.high_weights[0];
-    let [cplus, cminus] = gate.high_weights;
-    (
-        charge,
-        cap.mul_add(cplus, cgd * cminus),
-        cap.mul_add(cminus, cgd * cplus),
-    )
-}
-
 impl Model {
-    /// `mesload.c`'s channel current and partials at normalized voltages.
+    /// `mesload.c`'s scalar current and historical load partials.
     fn channel(&self, op: &Operating, vgs: Real, vgd: Real) -> Channel {
-        let (alpha, b, lambda, beta) = (self.alpha, self.b, self.lambda, op.beta);
-        let vds = vgs - vgd;
-        let off = Channel {
-            current: 0.,
-            gm: 0.,
-            gds: 0.,
-        };
-        let (gate, direction) = if vds >= 0. { (vgs, 1.) } else { (vgd, -1.) };
-        let overdrive = gate - self.vto;
-        if overdrive <= 0. {
-            return off;
-        }
-        let drain = vds.abs();
-        let prod = lambda.mul_add(drain, 1.);
-        let betap = beta * prod;
-        let denom = b.mul_add(overdrive, 1.);
-        let invdenom = denom.recip();
-        let (lfact, dl_drain) = if drain >= 3. / alpha {
-            (1., 0.)
-        } else {
-            let fraction = alpha * drain / 3.;
-            let complement = 1. - fraction;
-            // 1-(1-fraction)^3, without cancellation at tiny drain bias.
-            (
-                fraction * complement.mul_add(complement, 1. + complement),
-                alpha * complement * complement,
-            )
-        };
-        let intrinsic = overdrive * overdrive * invdenom;
-        let current = betap * intrinsic * lfact;
-        let gm = betap * overdrive * (1. + denom) * invdenom * invdenom * lfact;
-        let gds = beta * intrinsic * dl_drain.mul_add(prod, lambda * lfact);
-        Channel {
-            current: direction * current,
-            gm: direction * gm,
-            gds: if direction < 0. { gds + gm } else { gds },
-        }
+        let (current, [gm, gds]) =
+            match physics::channel(self, op, &vgs, &vgd, |_, v, boundary, direction| {
+                Ok(v.partial_cmp(&boundary) == Some(direction))
+            }) {
+                Ok(result) => result,
+                Err(never) => match never {},
+            };
+        Channel { current, gm, gds }
     }
 
-    /// `qggnew` with this model's `PB`, `1 / ALPHA`, `VTO` and the
-    /// area-scaled zero-bias capacitances.
+    /// `qggnew` with the area-scaled model coefficients.
     fn qgg(&self, op: &Operating, vgs: Real, vgd: Real) -> (Real, Real, Real) {
-        qggnew(
-            vgs,
-            vgd,
-            self.pb,
-            1. / self.alpha,
-            self.vto,
-            op.czgs,
-            op.czgd,
-        )
+        let (q, [cgs, cgd]) =
+            match physics::charge(self, op, &vgs, &vgd, |_, v, boundary, direction| {
+                Ok(v.partial_cmp(&boundary) == Some(direction))
+            }) {
+                Ok(result) => result,
+                Err(never) => match never {},
+            };
+        (q, cgs, cgd)
+    }
+
+    fn has_statz_storage(&self) -> bool {
+        self.cgs != 0. || self.cgd != 0.
     }
 }
 
@@ -610,7 +562,7 @@ impl Device for Mesfet {
         self.initial.off
     }
     fn state_count(&self) -> usize {
-        slot::COUNT
+        STATE_COUNT
     }
     /// `mestrunc.c`: both gate charges control the timestep.
     fn truncation_slots(&self) -> Vec<usize> {
@@ -674,6 +626,45 @@ impl Device for Mesfet {
         device.operating()?;
         Ok(Box::new(device))
     }
+    fn physical_rate_histories(
+        &self,
+        visit: &mut dyn FnMut(crate::devices::traits::PhysicalRateHistory) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        if self.model.has_statz_storage() {
+            let [drain, gate, source] = self.inner;
+            for ((slot, drive_slot), node) in [slot::QGS, slot::QGD]
+                .into_iter()
+                .zip(DRIVE)
+                .zip([source, drain])
+            {
+                visit(crate::devices::traits::PhysicalRateHistory {
+                    slot,
+                    drive_slot,
+                    drive: [gate, node],
+                    polarity: self.model.pol,
+                })?;
+            }
+        }
+        Ok(())
+    }
+    fn assemble_nonlinear_charge(
+        &self,
+        _context: &mut crate::devices::traits::ChargeContext<'_>,
+    ) -> SpiceResult<()> {
+        if self.model.has_statz_storage() {
+            return Err(SpiceError::Unsupported {
+                feature: format!("integrable physical storage for {}", self.name),
+                location: None,
+            });
+        }
+        Ok(())
+    }
+    fn assemble_nonlinear_taylor(
+        &self,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<()> {
+        self.stamp_taylor(context)
+    }
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
         let phase = LoadPhase::new(context.mode, context.integration, &context.states, "MESFET")?;
         let op = self.operating()?;
@@ -715,6 +706,13 @@ impl Device for Mesfet {
             lifecycle::gate_charges(q, q, 0., 0.)
         };
         GateUpdate::Statz(gates).apply(phase, &mut context.states, &mut l)?;
+        // The fixed arena is initialized even for inactive Statz storage.
+        // Only active one-forms enter the physical history binding.
+        crate::devices::nonlinear::charge::store_drive_histories(
+            &mut context.states,
+            context.integration,
+            DRIVE.into_iter().zip([vgs, vgd]),
+        )?;
         GateStamp {
             terminals: &self.terminals,
             inner: self.inner,

@@ -218,7 +218,16 @@ scalar Jacobian while differentiating the physical value laws themselves.
 MOS6 handles analytic cutoff germs without differentiating an irrelevant
 fractional-power saturation voltage.
 
-MOS2, Statz partition, Parker–Skellern delayed
+MESFET level 1 supplies the two Statz one-forms `Q_gs' = C_gs(vgs,vgd)*vgs'`
+and `Q_gd' = C_gd(vgs,vgd)*vgd'`, using the actual first partials of the
+shared total-charge equation. The separate accumulated offsets are preserved;
+their sum evolves by the exact differential of total charge even though each
+branch generally has a nonzero closed-loop integral. Both histories have
+fixed drive slots; only active storage participates in the physical DAE.
+An absent depletion term does not evaluate its otherwise irrelevant square
+root. The ordinary incremental companion retains its reference update rule.
+
+MOS2, Parker–Skellern delayed
 gate/power coordinates and HFET incremental storage remain separate family
 qualification obligations. No memoryless substitute is provided.
 

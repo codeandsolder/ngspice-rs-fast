@@ -3,10 +3,10 @@ use super::{Jfet, Model, Operating, lifecycle::Loaded, slot};
 use crate::devices::nonlinear::taylor::{depletion_differential, junction_differential};
 use crate::devices::physical_dae::{TaylorContext, TaylorControl};
 use crate::maths::taylor::differential::Differential;
-use crate::primitives::SpiceResult;
+use crate::primitives::{NodeId, Real, SpiceResult};
 use std::cmp::Ordering;
 
-type Law = Differential<2>;
+pub(in crate::devices) type Law = Differential<2>;
 
 // Each junction characteristic reserves two slots; its depletion law has
 // a separate identity. Channel branch identities never depend on direction.
@@ -59,12 +59,26 @@ impl Model {
     }
 }
 
-impl Jfet {
-    pub(super) fn stamp_taylor(&self, context: &mut TaylorContext<'_>) -> SpiceResult<()> {
-        let op = self.operating(context.model)?;
-        let [drain, gate, source] = self.inner.map(|node| context.unknowns.node_row(node));
-        let pol = self.model.pol;
-        let m = self.instance.m;
+/// Shared physical terminal mapping and candidate-state publication for
+/// three-terminal FETs. Charge and channel constitutive laws remain owned
+/// by each family; the KCL, polarity and series topology do not.
+pub(in crate::devices) struct GateGerm {
+    rows: [Option<usize>; 3],
+    pub(in crate::devices) controls: [TaylorControl; 2],
+    pub(in crate::devices) voltage: [Law; 2],
+    pub(in crate::devices) scale: Real,
+    multiplicity: Real,
+}
+
+impl GateGerm {
+    pub(in crate::devices) fn new(
+        context: &TaylorContext<'_>,
+        inner: [NodeId; 3],
+        pol: Real,
+        m: Real,
+    ) -> SpiceResult<Self> {
+        let rows = inner.map(|node| context.unknowns.node_row(node));
+        let [drain, gate, source] = rows;
         let controls = [
             TaylorControl {
                 rows: [gate, source],
@@ -79,10 +93,24 @@ impl Jfet {
             controls[0].input(0, context)?,
             controls[1].input(1, context)?,
         ];
+        Ok(Self {
+            rows,
+            controls,
+            voltage,
+            scale: pol * m,
+            multiplicity: m,
+        })
+    }
+
+    pub(in crate::devices) fn junctions(
+        &self,
+        context: &mut TaylorContext<'_>,
+        vt: Real,
+        csat: Real,
+    ) -> SpiceResult<[(Real, Real); 2]> {
         let mut gate = [(0., 0.); 2];
-        for (index, cap, charge_slot) in [(0, op.czgs, slot::QGS), (1, op.czgd, slot::QGD)] {
-            let v = &voltage[index];
-            let current = junction_differential(v, op.vt_n, op.csat, context, GATE_CURRENT[index])?
+        for (index, v) in self.voltage.iter().enumerate() {
+            let current = junction_differential(v, vt, csat, context, GATE_CURRENT[index])?
                 .add(&v.clone().scale(context.model.gmin));
             gate[index] = (
                 current.value.value(),
@@ -90,27 +118,32 @@ impl Jfet {
                     .as_ref()
                     .map_or(0., crate::maths::taylor::Jet::value),
             );
-            context.local_law(controls[index].rows, &current, &controls, pol * m, None)?;
-            let charge =
-                depletion_differential(v, op.gate_law, cap, context, GATE_DEPLETION[index])?;
-            // History is normalized and per-unit M, unlike physical KCL.
             context.local_law(
-                controls[index].rows,
-                &charge,
-                &controls,
-                pol * m,
-                Some(charge_slot),
+                self.controls[index].rows,
+                &current,
+                &self.controls,
+                self.scale,
+                None,
             )?;
         }
-        let channel = self
-            .model
-            .channel_germ(&op, &voltage[0], &voltage[1], context)?;
+        Ok(gate)
+    }
+
+    pub(in crate::devices) fn finish(
+        &self,
+        context: &mut TaylorContext<'_>,
+        channel: &Law,
+        gate: [(Real, Real); 2],
+        terminals: &[NodeId],
+        series: [Real; 2],
+    ) -> SpiceResult<()> {
+        let [drain, _, source] = self.rows;
         let [dgs, dgd] = channel
             .gradient
             .each_ref()
             .map(|g| g.as_ref().map_or(0., crate::maths::taylor::Jet::value));
         let loaded = Loaded::from_currents(
-            voltage.each_ref().map(|v| v.value.value()),
+            self.voltage.each_ref().map(|v| v.value.value()),
             (channel.value.value(), dgs + dgd, -dgd),
             gate[0],
             gate[1],
@@ -128,19 +161,48 @@ impl Jfet {
         ] {
             context.candidate_state(slot, value)?;
         }
-        context.local_law([drain, source], &channel, &controls, pol * m, None)?;
-        for (outer, inner, conductance) in [
-            (self.terminals[0], drain, op.gdpr),
-            (self.terminals[2], source, op.gspr),
-        ] {
+        context.local_law([drain, source], channel, &self.controls, self.scale, None)?;
+        for ((outer, inner), conductance) in [terminals[0], terminals[2]]
+            .into_iter()
+            .zip([drain, source])
+            .zip(series)
+        {
             let outer = context.unknowns.node_row(outer);
             if outer != inner {
                 for (row, sign) in [(outer, 1.), (inner, -1.)] {
-                    context.linear_static(row, outer, sign * m * conductance)?;
-                    context.linear_static(row, inner, -sign * m * conductance)?;
+                    context.linear_static(row, outer, sign * self.multiplicity * conductance)?;
+                    context.linear_static(row, inner, -sign * self.multiplicity * conductance)?;
                 }
             }
         }
         Ok(())
+    }
+}
+
+impl Jfet {
+    pub(super) fn stamp_taylor(&self, context: &mut TaylorContext<'_>) -> SpiceResult<()> {
+        let op = self.operating(context.model)?;
+        let germ = GateGerm::new(context, self.inner, self.model.pol, self.instance.m)?;
+        let gate = germ.junctions(context, op.vt_n, op.csat)?;
+        for (index, cap, charge_slot) in [(0, op.czgs, slot::QGS), (1, op.czgd, slot::QGD)] {
+            let charge = depletion_differential(
+                &germ.voltage[index],
+                op.gate_law,
+                cap,
+                context,
+                GATE_DEPLETION[index],
+            )?;
+            context.local_law(
+                germ.controls[index].rows,
+                &charge,
+                &germ.controls,
+                germ.scale,
+                Some(charge_slot),
+            )?;
+        }
+        let channel = self
+            .model
+            .channel_germ(&op, &germ.voltage[0], &germ.voltage[1], context)?;
+        germ.finish(context, &channel, gate, &self.terminals, [op.gdpr, op.gspr])
     }
 }
