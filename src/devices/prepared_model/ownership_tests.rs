@@ -474,3 +474,40 @@ fn two_fixed_override_slots_invalidate_independent_device_recipes() {
         150.
     );
 }
+
+#[test]
+fn unrelated_candidate_retains_context_only_storage_preparation() {
+    use crate::netlist::{Parser, source::parse_deck_text};
+    let deck = parse_deck_text(
+        std::path::Path::new("context-reuse.cir"),
+        "native context reuse\nc1 n 0 cm 1u\nr1 n 0 1k\n.model cm pspice_cap(vc1=0.25 tc1=0.01)\n.end\n",
+    );
+    let netlist = Parser::new().parse_deck(&deck).unwrap();
+    let circuit = Circuit::from_netlist(&netlist).unwrap();
+    let ordinal = circuit
+        .devices()
+        .iter()
+        .position(|device| device.name() == "c1")
+        .unwrap();
+    let resistor = circuit.bind_resistor_target("r1").unwrap();
+    let run = circuit.prepare_run();
+    let warm = ModelContext::new(45., 27.);
+    let address = {
+        let point = run.point(&warm).unwrap();
+        let device = point.device(&circuit, ordinal);
+        assert!(!std::ptr::eq(circuit.devices()[ordinal].as_ref(), device));
+        device as *const dyn crate::devices::Device
+    };
+    let changed = warm
+        .with_resistor_override(resistor.at_resistance(250.).unwrap())
+        .unwrap();
+    {
+        let point = run.point(&changed).unwrap();
+        assert!(std::ptr::eq(address, point.device(&circuit, ordinal)));
+    }
+    let hotter = ModelContext::new(60., 27.)
+        .with_resistor_override(resistor.at_resistance(250.).unwrap())
+        .unwrap();
+    let point = run.point(&hotter).unwrap();
+    assert!(!std::ptr::eq(address, point.device(&circuit, ordinal)));
+}
