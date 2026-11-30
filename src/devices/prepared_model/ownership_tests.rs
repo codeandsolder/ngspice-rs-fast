@@ -327,9 +327,11 @@ fn dense_candidate_grouping_preserves_unchanged_lanes_and_rejects_duplicate_site
             })
             .collect()
     };
+    let _ = preparation_metrics::take();
     circuit
         .commit_candidate_overrides(&context, candidate(false))
         .unwrap();
+    assert_eq!(preparation_metrics::take().recipe_copies, 129);
     assert_eq!(count.load(Ordering::Relaxed), 129);
     let addresses: Vec<_> = {
         let run = circuit.prepare_run();
@@ -344,6 +346,7 @@ fn dense_candidate_grouping_preserves_unchanged_lanes_and_rejects_duplicate_site
         .unwrap();
     let metrics = preparation_metrics::take();
     assert_eq!(metrics.setters, 1);
+    assert_eq!(metrics.recipe_copies, 1);
     assert_eq!(metrics.recipe_views, 1);
     assert_eq!(metrics.changed_lanes, 1);
     assert_eq!(metrics.rebound_groups, 1);

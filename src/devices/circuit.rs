@@ -141,6 +141,7 @@ pub(crate) mod preparation_metrics {
         pub(crate) bindings: usize,
         pub(crate) contexts: usize,
         pub(crate) recipe_views: usize,
+        pub(crate) recipe_copies: usize,
         pub(crate) rebound_groups: usize,
         pub(crate) changed_lanes: usize,
         pub(crate) setters: usize,
@@ -158,7 +159,7 @@ pub(crate) mod preparation_metrics {
 
     thread_local! {
         static COUNTS: std::cell::Cell<Counts> = const { std::cell::Cell::new(Counts {
-            name_lookups: 0, bindings: 0, contexts: 0, recipe_views: 0, rebound_groups: 0, changed_lanes: 0, setters: 0,
+            name_lookups: 0, bindings: 0, contexts: 0, recipe_views: 0, recipe_copies: 0, rebound_groups: 0, changed_lanes: 0, setters: 0,
             replacement_validations: 0, physical_validations: 0, small_signal_assemblies: 0, small_signal_device_loads: 0, truncation_visits: 0, delay_limit_visits: 0, delay_update_visits: 0, accept_notification_visits: 0, accept_validation_visits: 0, convergence_visits: 0,
         }) };
     }
@@ -1022,26 +1023,25 @@ impl<'a> PreparedRun<'a> {
             if staged_retained.binary_search(&index).is_ok() {
                 continue;
             }
-            match replacements[..original].binary_search_by_key(&index, |(ordinal, _)| *ordinal) {
-                Ok(slot) => {
-                    if let Some(device) = replacements[slot].1.reprepare_context(context)? {
-                        replacements[slot].1 = device;
-                    }
+            if let Ok(slot) =
+                replacements[..original].binary_search_by_key(&index, |(ordinal, _)| *ordinal)
+            {
+                if let Some(device) = replacements[slot].1.reprepare_context(context)? {
+                    replacements[slot].1 = device;
                 }
-                Err(_) => {
-                    if let Some(previous) = previous
-                        && !previous.has_target(index)
-                        && self.circuit.devices[index].prepared_batch_key().is_none()
-                        && previous.recipe_context_matches(self.circuit, context, index)
-                    {
-                        if previous.overlay.get(index).is_some_and(Option::is_some) {
-                            retained.push(index);
-                        }
-                        continue;
+            } else {
+                if let Some(previous) = previous
+                    && !previous.has_target(index)
+                    && self.circuit.devices[index].prepared_batch_key().is_none()
+                    && previous.recipe_context_matches(self.circuit, context, index)
+                {
+                    if previous.overlay.get(index).is_some_and(Option::is_some) {
+                        retained.push(index);
                     }
-                    if let Some(device) = self.circuit.devices[index].reprepare_context(context)? {
-                        replacements.push((index, device));
-                    }
+                    continue;
+                }
+                if let Some(device) = self.circuit.devices[index].reprepare_context(context)? {
+                    replacements.push((index, device));
                 }
             }
         }
@@ -1083,24 +1083,8 @@ impl<'a> PreparedRun<'a> {
             }
             #[cfg(test)]
             preparation_metrics::record(|counts| counts.recipe_views += 1);
-            // An initial baseline-equivalent setter must not discard the
-            // already validated seed stored by the original recipe.
-            let original_device = self.circuit.devices[index].as_ref();
-            let recipe = if prior.is_none()
-                && slot.is_ok()
-                && recipe.matches_prepared_run_instance(context, original_device)
-            {
-                original_device
-            } else {
-                recipe
-            };
-            let instance = recipe.prepared_run_instance(context, prior)?;
             regroup |=
-                prior.is_some_and(|old| old.prepared_batch_key() != instance.prepared_batch_key());
-            match slot {
-                Ok(slot) => replacements[slot].1 = instance,
-                Err(_) => replacements.push((index, instance)),
-            }
+                self.bind_prepared_view(context, replacements, index, slot.ok(), prior, None)?;
         }
         replacements.sort_unstable_by_key(|(index, _)| *index);
         retained.sort_unstable();
@@ -1112,20 +1096,15 @@ impl<'a> PreparedRun<'a> {
                 #[cfg(test)]
                 preparation_metrics::record(|counts| counts.recipe_views += 1);
                 let prior = previous.map(|point| point.device(self.circuit, index));
-                if let Ok(slot) =
-                    replacements[..original].binary_search_by_key(&index, |(ordinal, _)| *ordinal)
-                {
-                    replacements[slot].1 =
-                        replacements[slot].1.prepared_run_instance(context, prior)?;
+                let slot = replacements[..original]
+                    .binary_search_by_key(&index, |(ordinal, _)| *ordinal)
+                    .ok();
+                let recipe = if staged_retained.binary_search(&index).is_ok() {
+                    Some(prior.ok_or_else(|| SpiceError::circuit("missing retained recipe"))?)
                 } else {
-                    let recipe = if staged_retained.binary_search(&index).is_ok() {
-                        prior.ok_or_else(|| SpiceError::circuit("missing retained recipe"))?
-                    } else {
-                        self.circuit.devices[index].as_ref()
-                    };
-                    let instance = recipe.prepared_run_instance(context, prior)?;
-                    replacements.push((index, instance));
-                }
+                    None
+                };
+                self.bind_prepared_view(context, replacements, index, slot, prior, recipe)?;
             }
             replacements.sort_unstable_by_key(|(index, _)| *index);
         } else {
@@ -1144,6 +1123,34 @@ impl<'a> PreparedRun<'a> {
         retained.append(&mut native_retained);
         retained.sort_unstable();
         Ok(retained)
+    }
+
+    // A changed setter already owns a fresh recipe. Bind it directly instead
+    // of allocating a second copy of its name, rows, values and scratch.
+    fn bind_prepared_view(
+        &self,
+        context: &ModelContext,
+        replacements: &mut Vec<(usize, Box<dyn Device>)>,
+        index: usize,
+        slot: Option<usize>,
+        previous: Option<&dyn Device>,
+        retained_recipe: Option<&dyn Device>,
+    ) -> SpiceResult<bool> {
+        let baseline = self.circuit.devices[index].as_ref();
+        let key = if let Some(slot) = slot {
+            let device = &mut replacements[slot].1;
+            device.bind_prepared_recipe(context, baseline, previous)?;
+            device.prepared_batch_key()
+        } else {
+            let mut device = retained_recipe
+                .unwrap_or(baseline)
+                .clone_prepared_recipe()?;
+            device.bind_prepared_recipe(context, baseline, previous)?;
+            let key = device.prepared_batch_key();
+            replacements.push((index, device));
+            key
+        };
+        Ok(previous.is_some_and(|old| old.prepared_batch_key() != key))
     }
 
     /// Begin a proposal without eagerly evaluating devices: preserve load-order
