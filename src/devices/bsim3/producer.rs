@@ -116,7 +116,7 @@ impl PhysicalModel {
         })
     }
 
-    /// Compile one immutable native quasi-static occurrence in source order.
+    /// Compile one immutable native occurrence in source order.
     /// A failed occurrence does not advance the producer's model-check state.
     /// The caller supplies the identity of this physical artifact.
     ///
@@ -143,8 +143,20 @@ impl PhysicalModel {
             &bound,
             self.gmin,
             fingerprint,
-            ChargeRequirement::StaticAllowed,
+            ChargeRequirement::Dynamic,
         )
+        .or_else(|error| match error {
+            // A disabled or unsupported storage law can still admit DC.
+            // The producer commits its occurrence context only on success.
+            CompileError::Physical(bsim3v33::Error::Unsupported { .. }) => artifact(
+                &mut self.setup,
+                &bound,
+                self.gmin,
+                fingerprint,
+                ChargeRequirement::StaticAllowed,
+            ),
+            other => Err(other),
+        })
         .map_err(|error| match error {
             CompileError::Physical(error) => physical_error(&error, location),
             CompileError::Interface(error) => {
