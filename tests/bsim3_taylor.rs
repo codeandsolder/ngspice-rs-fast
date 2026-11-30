@@ -203,35 +203,45 @@ fn physical_taylor_matches_scalar_at_every_bound_row() -> Result<()> {
 /// producer supplies F and dQ/dx, never a Taylor coefficient or companion.
 /// The test's RK4 advances only the one actual deficit coordinate; prescribed
 /// terminal waveforms are evaluated exactly at each substep.
-#[test]
-fn derivative_array_follows_independent_deficit_trajectory() -> Result<()> {
-    for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
-        for direction in [-1_f64, 1.] {
-            for (capmod, xpart, acnqs, temperature) in [
-                (0, 0., 0, 27.),
-                (1, 0.5, 1, 85.),
-                (2, 1., 0, 27.),
-                (3, 0., 1, 85.),
-            ] {
-                let case = TrajectoryCase {
-                    family,
-                    polarity,
-                    direction,
-                    capmod,
-                    xpart,
-                    acnqs,
-                    temperature,
-                };
-                let error = independent_trajectory(case, 0.125e-12)?;
-                assert!(
-                    error <= 1.,
-                    "{case:?}: normalized trajectory error {error:e}"
-                );
-            }
+macro_rules! trajectory_case {
+    ($name:ident, $family:literal, $polarity:expr, $direction:expr, $capmod:expr, $xpart:expr, $acnqs:expr, $temperature:expr) => {
+        #[test]
+        fn $name() -> Result<()> {
+            let case = TrajectoryCase {
+                family: $family,
+                polarity: $polarity,
+                direction: $direction,
+                capmod: $capmod,
+                xpart: $xpart,
+                acnqs: $acnqs,
+                temperature: $temperature,
+            };
+            let error = independent_trajectory(case, 0.125e-12)?;
+            assert!(
+                error <= 1.,
+                "{case:?}: normalized trajectory error {error:e}"
+            );
+            Ok(())
         }
-    }
-    Ok(())
+    };
 }
+
+trajectory_case!(nmos_reverse_capmod_0, "nmos", 1., -1., 0, 0., 0, 27.);
+trajectory_case!(nmos_reverse_capmod_1, "nmos", 1., -1., 1, 0.5, 1, 85.);
+trajectory_case!(nmos_reverse_capmod_2, "nmos", 1., -1., 2, 1., 0, 27.);
+trajectory_case!(nmos_reverse_capmod_3, "nmos", 1., -1., 3, 0., 1, 85.);
+trajectory_case!(nmos_forward_capmod_0, "nmos", 1., 1., 0, 0., 0, 27.);
+trajectory_case!(nmos_forward_capmod_1, "nmos", 1., 1., 1, 0.5, 1, 85.);
+trajectory_case!(nmos_forward_capmod_2, "nmos", 1., 1., 2, 1., 0, 27.);
+trajectory_case!(nmos_forward_capmod_3, "nmos", 1., 1., 3, 0., 1, 85.);
+trajectory_case!(pmos_reverse_capmod_0, "pmos", -1., -1., 0, 0., 0, 27.);
+trajectory_case!(pmos_reverse_capmod_1, "pmos", -1., -1., 1, 0.5, 1, 85.);
+trajectory_case!(pmos_reverse_capmod_2, "pmos", -1., -1., 2, 1., 0, 27.);
+trajectory_case!(pmos_reverse_capmod_3, "pmos", -1., -1., 3, 0., 1, 85.);
+trajectory_case!(pmos_forward_capmod_0, "pmos", -1., 1., 0, 0., 0, 27.);
+trajectory_case!(pmos_forward_capmod_1, "pmos", -1., 1., 1, 0.5, 1, 85.);
+trajectory_case!(pmos_forward_capmod_2, "pmos", -1., 1., 2, 1., 0, 27.);
+trajectory_case!(pmos_forward_capmod_3, "pmos", -1., 1., 3, 0., 1, 85.);
 
 #[test]
 fn reverse_capmod_zero_deficit_timestep_convergence() -> Result<()> {
@@ -308,26 +318,30 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
     let width = artifact.descriptor().equations.len();
     assert_eq!(width, 5);
     let mut buffer = PointBuffer::new(width)?;
-    let mut evaluate = |t: f64, z: f64, active: bool| -> Result<(f64, [f64; 4])> {
-        let mut voltage = [0.; 5];
-        for i in 0..4 {
-            voltage[i] = slope[i].mul_add(t.min(duration), begin[i]);
-        }
-        voltage[4] = z;
-        let mut point = buffer.point();
-        artifact.evaluate(&prepared, &voltage, &mut point)?;
-        let drive = if active { slope } else { [0.; 4] };
-        let qrate = |row| {
-            (0..4)
-                .map(|col| point.capacitance[row * width + col] * drive[col])
-                .sum::<f64>()
+    let mut evaluate =
+        |t: f64, z: f64, active: bool, solved: Option<[f64; 4]>| -> Result<(f64, [f64; 4])> {
+            let mut voltage = [0.; 5];
+            for i in 0..4 {
+                voltage[i] = slope[i].mul_add(t.min(duration), begin[i]);
+            }
+            if let Some(solved) = solved {
+                voltage[..4].copy_from_slice(&solved);
+            }
+            voltage[4] = z;
+            let mut point = buffer.point();
+            artifact.evaluate(&prepared, &voltage, &mut point)?;
+            let drive = if active { slope } else { [0.; 4] };
+            let qrate = |row| {
+                (0..4)
+                    .map(|col| point.capacitance[row * width + col] * drive[col])
+                    .sum::<f64>()
+            };
+            let rate = -(point.current[4] + qrate(4)) / point.capacitance[4 * width + 4];
+            let current = std::array::from_fn(|row| {
+                point.capacitance[row * width + 4].mul_add(rate, point.current[row] + qrate(row))
+            });
+            Ok((rate, current))
         };
-        let rate = -(point.current[4] + qrate(4)) / point.capacitance[4 * width + 4];
-        let current = std::array::from_fn(|row| {
-            point.capacitance[row * width + 4].mul_add(rate, point.current[row] + qrate(row))
-        });
-        Ok((rate, current))
-    };
     let mut error = 0_f64;
     let mut worst = String::new();
     let mut record =
@@ -348,10 +362,10 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
             let active = time < duration;
             let boundary = if active { target.min(duration) } else { target };
             let dt = (boundary - time).min(step / 20.);
-            let a = evaluate(time, z, active)?.0;
-            let b = evaluate(time + 0.5 * dt, (0.5 * dt).mul_add(a, z), active)?.0;
-            let c = evaluate(time + 0.5 * dt, (0.5 * dt).mul_add(b, z), active)?.0;
-            let d = evaluate(time + dt, dt.mul_add(c, z), active)?.0;
+            let a = evaluate(time, z, active, None)?.0;
+            let b = evaluate(time + 0.5 * dt, (0.5 * dt).mul_add(a, z), active, None)?.0;
+            let c = evaluate(time + 0.5 * dt, (0.5 * dt).mul_add(b, z), active, None)?.0;
+            let d = evaluate(time + dt, dt.mul_add(c, z), active, None)?.0;
             z = (dt / 6.).mul_add(a + 2. * b + 2. * c + d, z);
             time += dt;
         }
@@ -360,8 +374,23 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
         let got = scalar_at(&plot, "v(m1#charge)", i)?;
         record(got, z, 1e-3, 2e-9, target, "deficit");
         if target > step && (target - duration).abs() > step {
-            let (_, expected) = evaluate(target, z, target < duration)?;
-            let (_, at_solved_deficit) = evaluate(target, got, target < duration)?;
+            let (_, expected) = evaluate(target, z, target < duration, None)?;
+            // The prescribed ramp is the independent trajectory oracle.
+            // Instantaneous branch parity must use the actual solved pin
+            // coordinates: one ULP of PWL rounding can select the opposite
+            // side of the discontinuous small-channel partition switch.
+            let mut solved = [0.; 4];
+            for (row, name) in ["v(d)", "v(g)", "v(s)", "v(b)"].into_iter().enumerate() {
+                solved[row] = scalar_at(&plot, name, i)?;
+                close(
+                    solved[row],
+                    slope[row].mul_add(target.min(duration), begin[row]),
+                    1e-7,
+                    1e-9,
+                    &label,
+                );
+            }
+            let (_, at_solved_deficit) = evaluate(target, got, target < duration, Some(solved))?;
             close(
                 scalar_at(&plot, "v(rate)", i)?,
                 if target < duration {
@@ -403,7 +432,7 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
         time,
         "final deficit",
     );
-    let (rate, _) = evaluate(time, z, false)?;
+    let (rate, _) = evaluate(time, z, false, None)?;
     let mut point = buffer.point();
     let final_z = states[slots.start + 28];
     artifact.evaluate(
