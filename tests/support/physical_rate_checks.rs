@@ -1,0 +1,147 @@
+//! Independent physical-rate witnesses shared by the heterostructure tests.
+#[path = "physical_rate.rs"]
+mod residual;
+use ngspice_rs::devices::{Circuit, Limit, ModelContext, TransientTiming};
+use ngspice_rs::maths::Vector;
+use ngspice_rs::primitives::SpiceResult;
+use residual::static_residual;
+
+#[track_caller]
+pub(super) fn close(actual: f64, expected: f64, rel: f64, abs: f64) {
+    assert!(
+        (actual - expected).abs() <= rel * expected.abs() + abs,
+        "{actual:e} != {expected:e}"
+    );
+}
+
+/// Independently compare static residual, rate and its two Jacobians. The
+/// scalar witness evaluates the unintegrated load and unswept capacitance
+/// matrix, never a discretized companion Jacobian.
+pub(super) fn assert_partials(
+    circuit: &Circuit,
+    context: &ModelContext,
+    state: &[Vector],
+    scale: f64,
+) -> SpiceResult<()> {
+    let run = circuit.prepare_run();
+    let dae = run.prepare_physical_dae(context, TransientTiming::new(scale, 5e-6)?)?;
+    let history = circuit.state_history()?;
+    let residual = |x: &Vector| static_residual(circuit, context, &history, x);
+    let n = circuit.unknown_count();
+    let point = dae.evaluate_taylor(state, 0., scale, Limit::Right)?;
+    let rate = point.rate.as_ref().unwrap();
+    let scalar = residual(&state[0])?;
+    let cap = circuit.small_signal_system(context, &state[0])?.e;
+    let current = cap.mul_vector(&state[1])?;
+    for r in 0..n {
+        close(
+            point.residual[0].get(r).unwrap(),
+            scalar.get(r).unwrap(),
+            2e-10,
+            1e-13,
+        );
+        close(
+            rate.residual[0].get(r).unwrap(),
+            current.get(r).unwrap() / scale,
+            2e-10,
+            1e-17,
+        );
+        close(point.charge[0].get(r).unwrap(), 0., 0., 1e-25);
+        for col in 0..n {
+            close(
+                rate.velocity_jacobian[0].get(r, col),
+                cap.get(r, col),
+                2e-10,
+                1e-23,
+            );
+        }
+    }
+    // Two nested fourth-order centered stencils, independent of the
+    // analytic result. The larger initial step also resolves weak series
+    // partials when a large nonlinear current shares the same residual row.
+    let h = 2e-3;
+    for col in 0..n {
+        let sample = |delta: f64| -> SpiceResult<(Vector, Vector)> {
+            let mut x = state[0].clone();
+            x.as_mut_slice()[col] += delta;
+            Ok((
+                residual(&x)?,
+                circuit
+                    .small_signal_system(context, &x)?
+                    .e
+                    .mul_vector(&state[1])?,
+            ))
+        };
+        let pairs = [h, h * 0.5, h * 0.25]
+            .map(|step| -> SpiceResult<_> { Ok((sample(-step)?, sample(step)?)) });
+        let [coarse, middle, fine] = pairs;
+        let [coarse, middle, fine] = [coarse?, middle?, fine?];
+        for r in 0..n {
+            for (kind, actual, divisor, absolute, select) in [
+                ("static", point.conductance[0].get(r, col), 1., 1e-10, 0),
+                ("rate", rate.state_jacobian[0].get(r, col), scale, 1e-15, 1),
+            ] {
+                let derivative = |pair: &((Vector, Vector), (Vector, Vector)), step: f64| {
+                    let (lo, hi) = if select == 0 {
+                        (&pair.0.0, &pair.1.0)
+                    } else {
+                        (&pair.0.1, &pair.1.1)
+                    };
+                    (hi.get(r).unwrap() - lo.get(r).unwrap()) / (2. * step * divisor)
+                };
+                let d0 = derivative(&coarse, h);
+                let d1 = derivative(&middle, h * 0.5);
+                let d2 = derivative(&fine, h * 0.25);
+                let first = (4. * d1 - d0) / 3.;
+                let second = (4. * d2 - d1) / 3.;
+                let budget = 3e-6 * second.abs() + absolute;
+                // The fourth-order truncation estimate is independent of
+                // the germ. Insist that the witness itself is resolved.
+                assert!(
+                    (first - second).abs() <= 15. * budget,
+                    "unresolved {kind} derivative ({r},{col}), {first:e} vs {second:e}; bias {:?}",
+                    state[0].as_slice()
+                );
+                assert!(
+                    (actual - second).abs() <= budget,
+                    "{kind} derivative ({r},{col}): {actual:e} vs {second:e}, coarse {first:e}; bias {:?}",
+                    state[0].as_slice()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Composite Simpson quadrature of the independent scalar capacitance
+/// one-forms on a closed rectangular trajectory in the two drive biases.
+pub(super) fn rectangle(
+    caps: impl Fn(f64, f64) -> SpiceResult<[f64; 2]>,
+    [a, b, c, d]: [f64; 4],
+) -> SpiceResult<([f64; 2], [f64; 2])> {
+    const INTERVALS: u32 = 256;
+    let initial = caps(a, c)?;
+    let mut increments = [0.; 2];
+    for (axis, start, end, held) in [(0, a, b, c), (1, c, d, b), (0, b, a, d), (1, d, c, a)] {
+        let step = (end - start) / f64::from(INTERVALS);
+        let mut sum = 0.;
+        for k in 0..=INTERVALS {
+            let v = step.mul_add(f64::from(k), start);
+            let cap = if axis == 0 {
+                caps(v, held)?[0]
+            } else {
+                caps(held, v)?[1]
+            };
+            sum += cap
+                * if k == 0 || k == INTERVALS {
+                    1.
+                } else if k % 2 == 0 {
+                    2.
+                } else {
+                    4.
+                };
+        }
+        increments[axis] += sum * step / 3.;
+    }
+    Ok(([initial[0] * a, initial[1] * c], increments))
+}
