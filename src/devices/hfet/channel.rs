@@ -146,14 +146,14 @@ fn carrier<T: Value>(
     let vt = derived.vt;
     let etavth = model.eta * vt;
     let one = vgs.constant(1.);
-    let vgt0 = vgs.offset(-derived.tvto);
+    let overdrive = vgs.offset(-derived.tvto);
     let (rolloff, rolloff_slope) =
-        super::rolloff_law(&vgt0.offset(-model.vsigmat).divided_by(model.vsigma))?;
+        super::rolloff_law(&overdrive.offset(-model.vsigmat).divided_by(model.vsigma))?;
     let sigma = rolloff.scaled(model.sigma0);
-    let vgt = sigma.product_add(vds, &vgt0);
+    let vgt = sigma.product_add(vds, &overdrive);
     let u = vgt.scaled(0.5).divided_by(vt).offset(-1.);
     let (effective, delvgtevgt) = effective_overdrive(&u, derived.delta_sqr.sqrt(), guard)?;
-    let vgte = effective.offset(1.).scaled(2. * vt);
+    let effective_voltage = effective.offset(1.).scaled(2. * vt);
     let (nsn, slope) = super::soft_density_law(derived.n0, &vgt, etavth)?;
     let (nsm, delnsmvgt) = if derived.two_exponentials {
         let thermal = model.eta2 * vt;
@@ -186,7 +186,7 @@ fn carrier<T: Value>(
     Ok(Carrier {
         density: nsm,
         slope: delnsmvgt,
-        effective: vgte,
+        effective: effective_voltage,
         effective_slope: delvgtevgt,
         sigma,
         gate_slope,
@@ -288,34 +288,7 @@ pub(super) fn evaluate_law<T: Value>(
     let gds = g.mul_add(sigma.point(), delidvds);
     let channel_slope = delnsnsm.times(&delnsmvgt).times(&delvgtvgs);
     let cgc = gate_capacitance(model, derived, instance, vgs, &channel_slope)?;
-    let vdse = vds.times(
-        &drain_ratio
-            .power(model.mc)?
-            .offset(1.)
-            .power(-model.mc.recip())?,
-    );
-    let denominator = vsate.scaled_add(2., &vdse.scaled(-1.));
-    let a = vsate.minus(&vdse).ratio(&denominator)?;
-    let a = a.times(&a);
-    let third = 2. / 3.;
-    let p = drain_ratio
-        .scaled(-1.)
-        .exponential()
-        .scaled_add(1. - model.pm, &vgs.constant(model.pm));
-    let capgs = cgc
-        .scaled(2. * third)
-        .times(&one.minus(&a))
-        .ratio(&p.offset(1.))?
-        .offset(derived.cf);
-    let a = vsate.ratio(&denominator)?;
-    let a = a.times(&a);
-    let capgd = p
-        .scaled(2.)
-        .scaled(third)
-        .times(&cgc)
-        .times(&one.minus(&a))
-        .ratio(&p.offset(1.))?
-        .offset(derived.cf);
+    let [capgs, capgd] = partition_capacitances(model, derived, vds, &vsate, &drain_ratio, &cgc)?;
     Ok(IntrinsicChannel {
         cdrain,
         gm,
@@ -331,6 +304,47 @@ pub(super) fn evaluate_law<T: Value>(
             delvgtevgt: delvgtevgt.point(),
         }),
     })
+}
+
+/// Partition the sheet and depletion capacitance using the shared channel voltage.
+fn partition_capacitances<T: Value>(
+    model: &ChannelModel,
+    derived: &ChannelTemperature,
+    vds: &T,
+    vsate: &T,
+    drain_ratio: &T,
+    cgc: &T,
+) -> Result<[T; 2], T::Error> {
+    let one = vds.constant(1.);
+    let vdse = vds.times(
+        &drain_ratio
+            .power(model.mc)?
+            .offset(1.)
+            .power(-model.mc.recip())?,
+    );
+    let denominator = vsate.scaled_add(2., &vdse.scaled(-1.));
+    let a = vsate.minus(&vdse).ratio(&denominator)?;
+    let a = a.times(&a);
+    let third = 2. / 3.;
+    let p = drain_ratio
+        .scaled(-1.)
+        .exponential()
+        .scaled_add(1. - model.pm, &vds.constant(model.pm));
+    let capgs = cgc
+        .scaled(2. * third)
+        .times(&one.minus(&a))
+        .ratio(&p.offset(1.))?
+        .offset(derived.cf);
+    let a = vsate.ratio(&denominator)?;
+    let a = a.times(&a);
+    let capgd = p
+        .scaled(2.)
+        .scaled(third)
+        .times(cgc)
+        .times(&one.minus(&a))
+        .ratio(&p.offset(1.))?
+        .offset(derived.cf);
+    Ok([capgs, capgd])
 }
 
 /// The common sheet-density and depletion contribution to gate capacitance.
