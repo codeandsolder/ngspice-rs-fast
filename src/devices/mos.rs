@@ -1887,6 +1887,19 @@ impl<L: MosLevel> Device for Mosfet<L> {
         let [dp, _, sp, _] = self.inner;
         let [gdr, gsr] = self.series;
         let (gm, gds, gmbs, gbd, gbs) = (e.gm, e.gds, e.gmbs, e.gbd, e.gbs);
+        if context.matrix.capturing_bias_residual() {
+            if raw[0].to_bits() != e.vbs.to_bits()
+                || raw[1].to_bits() != e.vgs.to_bits()
+                || raw[2].to_bits() != e.vds.to_bits()
+            {
+                context.states.report_nonconvergence()?;
+            }
+            context.bias_current_branch([b, sp], m * t * e.cbs)?;
+            context.bias_current_branch([b, dp], m * t * e.cbd)?;
+            context.bias_current_branch([dp, sp], m * t * (xnrm - xrev) * e.cdrain)?;
+            context.bias_conductance_branch([d, dp], m * gdr)?;
+            context.bias_conductance_branch([s, sp], m * gsr)?;
+        }
         context.stamp_rhs(g, -(m * (t * (ceqgs + ceqgb + ceqgd))))?;
         context.stamp_rhs(b, -(m * t.mul_add(-ceqgb, ceqbs + ceqbd)))?;
         context.stamp_rhs(dp, m * t.mul_add(ceqgd, ceqbd - cdreq))?;

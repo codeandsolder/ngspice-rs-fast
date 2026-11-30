@@ -1566,6 +1566,21 @@ impl Device for Bjt {
         let gcpr = unaliased_conductance(c, cx, gcpr);
         let gx = unaliased_conductance(b, bp, gx);
         let gepr = unaliased_conductance(e, ep, gepr);
+        if context.matrix.capturing_bias_residual() {
+            let raw = self.bias(|node| context.node_voltage(node));
+            if [raw.vbe, raw.vbc, raw.vbx, raw.vsub].map(Real::to_bits)
+                != [vbe, vbc, vbx, vsub].map(Real::to_bits)
+            {
+                context.states.report_nonconvergence()?;
+            }
+            context.bias_current_branch([cp, ep], m * ty * cc)?;
+            context.bias_current_branch([bp, ep], m * ty * cb)?;
+            context.bias_current_branch([s, sc], m * ttype * (cqsub + cdsub))?;
+            context.bias_current_branch([b, cp], m * ty * cqbx)?;
+            context.bias_conductance_branch([c, cx], m * gcpr)?;
+            context.bias_conductance_branch([b, bp], m * gx)?;
+            context.bias_conductance_branch([e, ep], m * gepr)?;
+        }
         context.stamp_rhs(b, m * (-ceqbx))?;
         context.stamp_rhs(cp, m * (ceqbx + ceqbc))?;
         context.stamp_rhs(sc, m * ceqsub)?;

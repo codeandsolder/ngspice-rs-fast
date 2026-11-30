@@ -607,10 +607,11 @@ impl<T> LoadStorage<T> {
         iteration
     }
 
-    const fn linearization(&self) -> Linearization {
+    const fn linearization(&self, phase: IterationPhase, flagged: bool) -> Linearization {
         Linearization {
             correction: self.correction,
             retain: self.retain_linearization,
+            exact_bias: self.physical_bias && matches!(phase, IterationPhase::Float) && !flagged,
         }
     }
 
@@ -881,20 +882,10 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         let iterno = storage.begin_iteration(progress);
         let mut trial = load(&buffers.current, phase, previous.as_ref(), storage)?;
         let flagged = (phases.nonconvergent)(&trial);
-        let linearization = storage.linearization();
+        let linearization = storage.linearization(phase, flagged);
         let probe_transient = storage.probe_transient;
-        let check_bias = storage.physical_bias && phase == IterationPhase::Float && !flagged;
         let (matrix, rhs) = storage.checked_system(n)?;
-        if check_bias {
-            matrix.finish_bias_residual(
-                rhs,
-                &buffers.current,
-                linearization.correction.capturing(),
-            )?;
-        }
-        if phase == IterationPhase::Junction {
-            reorder = true;
-        }
+        reorder |= phase == IterationPhase::Junction;
         match linearised_solve(matrix, rhs, buffers, reorder, options, linearization)? {
             crate::maths::NiStep::Solved => reorder = false,
             crate::maths::NiStep::ZeroPivot => {
@@ -926,7 +917,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             coordinate_kinds: phases.coordinate_kinds,
             options,
         }
-        .decide_loaded(linearization.correction, matrix, rhs, buffers, check_bias)?;
+        .decide_loaded(linearization, matrix, rhs, buffers)?;
         storage.correction = decision.correction;
         let mut noncon = decision.noncon;
         if decision.replay {
@@ -942,23 +933,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
                 ipass = false;
             }
             if !noncon {
-                // NIiter returns before swapping CKTrhs and CKTrhsOld:
-                // the solution ngspice keeps (CKTdump writes CKTrhsOld,
-                // the next solve starts from it) is the iterate the last
-                // load used, the one CKTstate0 belongs to.
-                // Keep the consumed predecessor as disposable scratch
-                // for the next timepoint. The returned trial still owns
-                // its previous-read snapshot; a shared slot can be
-                // poisoned/reused only after that owner releases it.
-                if storage.spare_trial.is_none() {
-                    storage.spare_trial = previous.take();
-                }
-                return Ok(NewtonSolution {
-                    values: std::mem::take(guess),
-                    trial,
-                    next: std::mem::take(next),
-                    iterations: iterno,
-                });
+                return Ok(accept_loaded(storage, guess, next, trial, previous, iterno));
             }
         }
         Phases::<T, F>::advance(
@@ -974,6 +949,29 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         std::mem::swap(guess, next);
     }
 }
+/// NIiter returns before swapping CKTrhs and CKTrhsOld: the accepted
+/// coordinates belong to the last loaded trial, not the next Newton iterate.
+fn accept_loaded<T>(
+    storage: &mut LoadStorage<T>,
+    guess: &mut Vector,
+    next: &mut Vector,
+    trial: T,
+    previous: Option<T>,
+    iterations: usize,
+) -> NewtonSolution<T> {
+    // The returned trial retains its predecessor until the last reader
+    // releases it. Only then may shared history scratch be reused.
+    if storage.spare_trial.is_none() {
+        storage.spare_trial = previous;
+    }
+    NewtonSolution {
+        values: std::mem::take(guess),
+        trial,
+        next: std::mem::take(next),
+        iterations,
+    }
+}
+
 // Eight inexpensive absolute passes cover the normal short bias solves;
 // subsequent recovery is still bounded by the original NI iteration limit.
 const ABSOLUTE_RECOVERY_PASSES: usize = 8;
@@ -982,6 +980,7 @@ const ABSOLUTE_RECOVERY_PASSES: usize = 8;
 struct Linearization {
     correction: Correction,
     retain: bool,
+    exact_bias: bool,
 }
 
 /// A corrective load must be followed by a state-owning reload if the
@@ -1038,12 +1037,12 @@ struct CorrectionCheck<'a> {
 impl CorrectionCheck<'_> {
     fn decide_loaded(
         self,
-        correction: Correction,
+        linearization: Linearization,
         matrix: &mut SparseMatrix,
         rhs: &Vector,
         buffers: &mut IterateBuffers,
-        check_bias: bool,
     ) -> SpiceResult<CorrectionDecision> {
+        let correction = linearization.correction;
         let options = self.options;
         let branch_rows = self.branch_rows;
         let coordinate_kinds = self.coordinate_kinds;
@@ -1058,7 +1057,7 @@ impl CorrectionCheck<'_> {
                     && correction_risk(matrix, rhs, values, options)
             },
         );
-        if !decision.noncon && !decision.replay && check_bias {
+        if !decision.noncon && !decision.replay && linearization.exact_bias {
             use crate::maths::sparse::{BiasDefaultRow, BiasResidualTolerance};
             let kinds =
                 coordinate_kinds.ok_or_else(|| failure("missing physical bias row kinds"))?;
@@ -1252,8 +1251,17 @@ fn linearised_solve(
         return Ok(crate::maths::NiStep::Solved);
     }
     let capturing = linearization.correction.capturing();
+    if linearization.exact_bias {
+        matrix.finish_bias_residual(rhs, guess, capturing)?;
+    }
     let solve_rhs = if capturing {
-        matrix.original_correction_into(rhs, guess, correction)?;
+        if linearization.exact_bias {
+            matrix.physical_bias_correction_into(guess, correction)?;
+        } else {
+            // Limited/startup loads still solve the device's chosen affine
+            // linearization, not a physical residual at another coordinate.
+            matrix.original_correction_into(rhs, guess, correction)?;
+        }
         correction
     } else {
         rhs

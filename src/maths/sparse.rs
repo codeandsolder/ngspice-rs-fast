@@ -1369,6 +1369,17 @@ impl SparseMatrix {
         Ok(())
     }
 
+    pub(crate) fn physical_bias_current_component(
+        &mut self,
+        row: usize,
+        current: Real,
+    ) -> SpiceResult<()> {
+        if let Some(capture) = &mut self.bias_residual {
+            capture.current_component(row, current)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn physical_bias_row(
         &mut self,
         row: usize,
@@ -1407,6 +1418,17 @@ impl SparseMatrix {
             solution,
             corrected,
         )
+    }
+
+    pub(crate) fn physical_bias_correction_into(
+        &mut self,
+        solution: &Vector,
+        correction: &mut Vector,
+    ) -> SpiceResult<()> {
+        self.bias_residual
+            .as_mut()
+            .ok_or_else(|| pattern_error("missing physical bias capture"))?
+            .correction_into(solution, correction)
     }
 
     pub(crate) fn bias_residual_converged(

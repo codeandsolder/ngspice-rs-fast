@@ -26,6 +26,7 @@ struct Direct {
 #[derive(Clone, Copy, Debug, Default)]
 struct Row {
     affine_scale: Real,
+    component_scale: Real,
     has_matrix: bool,
     nonelectrical: bool,
     forced_weight: Option<Real>,
@@ -66,7 +67,7 @@ impl Row {
             (None, None) if default == BiasDefaultRow::Voltage => {
                 (tolerance.voltage, self.affine_scale)
             }
-            (None, None) => (tolerance.current, physical_scale),
+            (None, None) => (tolerance.current, physical_scale.max(self.component_scale)),
         };
         tolerance.relative.mul_add(scale, absolute)
     }
@@ -110,6 +111,15 @@ impl BiasResidual {
             electrical,
         });
         Ok(())
+    }
+
+    /// One actual, non-aliased physical current component of a device.
+    /// Retain the component's scale even when several such components
+    /// nearly cancel in an internal KCL row owned by this one device.
+    pub(super) fn current_component(&mut self, row: usize, current: Real) -> SpiceResult<()> {
+        let info = self.rows.get_mut(row).ok_or_else(invalid)?;
+        info.component_scale = info.component_scale.max(current.abs());
+        self.physical(row, current, true)
     }
 
     pub(super) fn equation(
@@ -247,6 +257,35 @@ impl BiasResidual {
         for &(row, value) in rhs {
             if self.rows[row].forced_weight.is_some() {
                 self.term(row, -value, 1., false)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reuse the same evaluated physical operator for the corrective Newton
+    /// RHS. Reconstructing it again from a rounded affine intercept would
+    /// lose precisely the small nonlinear residual this capture protects.
+    pub(super) fn correction_into(
+        &mut self,
+        x: &Vector,
+        correction: &mut Vector,
+    ) -> SpiceResult<()> {
+        self.terms
+            .sort_unstable_by_key(|term| (term.row, term.group));
+        let mut terms = self.terms.iter().peekable();
+        let data = correction.overwrite_storage();
+        data.resize(self.rows.len(), 0.);
+        for (row, value) in data.iter_mut().enumerate() {
+            let mut residual = ExactSum::new();
+            while let Some(term) = terms.next_if(|term| term.row == row) {
+                residual.add_product(-term.left, term.right);
+            }
+            if !self.rows[row].has_matrix {
+                residual.add_product(-x.get(row).ok_or_else(invalid)?, 1.);
+            }
+            *value = residual.rounded_sum();
+            if !value.is_finite() {
+                return Err(invalid());
             }
         }
         Ok(())
@@ -472,6 +511,58 @@ mod tests {
         assert!(!check.converged(&x, None, &tol)?);
         check.equation(0, BiasEquationUnits::weighted(0., 1e6), Some(1.))?;
         assert!(check.converged(&x, None, &tol)?);
+        Ok(())
+    }
+    #[test]
+    fn corrective_rhs_uses_evaluated_current_not_rounded_affine_source() -> SpiceResult<()> {
+        let x = Vector::from(vec![10.]);
+        let mut check = BiasResidual::new(1)?;
+        let matrix = [
+            Triplet {
+                row: 0,
+                col: 0,
+                value: 1e15,
+            },
+            Triplet {
+                row: 0,
+                col: 0,
+                value: 1e-3,
+            },
+        ];
+        let rhs = [(0, 1e16), (0, 0.02)];
+        check.physical(0, 0.011, true)?;
+        check.capture(&matrix[..1], &rhs[..1], &x)?;
+        check.capture(&matrix, &rhs, &x)?;
+        check.finish(&matrix, &rhs, &x, true)?;
+        let mut correction = Vector::zeros(1);
+        check.correction_into(&x, &mut correction)?;
+        assert!((correction.as_slice()[0] + 0.001).abs() <= 2e-18);
+        Ok(())
+    }
+    #[test]
+    fn internal_kcl_uses_physical_components_before_cancellation() -> SpiceResult<()> {
+        let x = Vector::from(vec![1.]);
+        let mut check = BiasResidual::new(1)?;
+        let matrix = [Triplet {
+            row: 0,
+            col: 0,
+            value: 1e9,
+        }];
+        check.current_component(0, 0.001)?;
+        check.current_component(0, -0.0010005)?;
+        check.capture(&matrix, &[], &x)?;
+        let tol = BiasResidualTolerance {
+            default_row: |_| BiasDefaultRow::Kcl,
+            relative: 1e-3,
+            current: 1e-18,
+            voltage: 1e-6,
+        };
+        assert!(check.converged(&x, None, &tol)?);
+        check.reset();
+        check.current_component(0, 0.001)?;
+        check.current_component(0, -0.00101)?;
+        check.capture(&matrix, &[], &x)?;
+        assert!(!check.converged(&x, None, &tol)?);
         Ok(())
     }
 }

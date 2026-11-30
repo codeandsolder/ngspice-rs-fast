@@ -90,6 +90,26 @@ tolerance. No arbitrary affine-product roundoff allowance is added, and
 a representable, merely tolerance-small increment cannot excuse a failed
 physical residual.
 
+For native devices that contain embedded conducting branches, the
+evaluated physical current of each non-aliased branch is retained before
+summing the row. This is necessary at a series-resistance prime node:
+the large, opposing channel and series currents belong to one device,
+so the magnitude of the net residual is not its physical current scale.
+A branch with coincident global endpoints contributes neither a current
+nor a tolerance scale. In an exact FLOAT correction load the correction
+RHS is the negative of these same physical residuals, not a reconstruction
+from the rounded affine source. Startup and limited loads still use their
+selected affine equations. Native recovery equations carry the actual
+scaling from amperes to the normalized equation.
+
+The prepared-model ABI must also expose physical component scales before
+hidden electrical, thermal and internal balances cancel (producer #148).
+The net prepared residual alone cannot supply such a scale. Do not
+substitute a maximum affine Jacobian product or change user tolerances.
+Independent convergence tests include the native series diode temperature
+sweep, high-slope prepared diode, behavioural source, and extreme
+common-mode current recovery witnesses.
+
 The residual gate is separate from the existing coordinate and family
 convergence checks, and it does not change model parameters or the
 user-requested tolerances. Temporary numerical pivot-diagonal stages still

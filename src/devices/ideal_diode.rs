@@ -356,6 +356,7 @@ impl Device for IdealDiode {
             states.set(0, voltage)?;
         }
         let point = self.scaled_point(voltage, prepared)?;
+        context.bias_current_branch(self.terminals, point.current)?;
         super::rlc::stamp_conductance(self.terminals, point.conductance, context)?;
         let rhs = point.conductance.mul_add(voltage, -point.current);
         context.stamp_rhs(a, rhs)?;
