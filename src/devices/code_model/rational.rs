@@ -508,6 +508,19 @@ impl Device for RationalTransfer {
         let branch = context.branch(0)?;
         let nodes = self.terminals.map(|node| context.unknowns.node_row(node));
         let dc = context.mode.is_dc();
+        if context.matrix.capturing_bias_residual() {
+            use crate::maths::sparse::BiasEquationUnits;
+            let units = |law| match law {
+                PortLaw::Current => BiasEquationUnits::CURRENT,
+                PortLaw::Voltage => BiasEquationUnits::VOLTAGE,
+            };
+            context
+                .matrix
+                .bias_equation(branch, units(self.output), None)?;
+            for row in branch + 1..=branch + self.order() {
+                context.matrix.bias_equation(row, units(self.input), None)?;
+            }
+        }
         let coefficients = if dc {
             None
         } else {

@@ -24,12 +24,38 @@ struct Direct {
     electrical: bool,
 }
 
+/// Absolute tolerance weights in the actual equation's units, independent
+/// of the coordinate stored in the same MNA row. A transformed physical
+/// equation carries the same transformation on its absolute tolerance.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EquationUnits {
+    current: Real,
+    voltage: Real,
+}
+
+impl EquationUnits {
+    pub(crate) const CURRENT: Self = Self::weighted(1., 0.);
+    pub(crate) const VOLTAGE: Self = Self::weighted(0., 1.);
+    pub(crate) const FAMILY: Self = Self::weighted(0., 0.);
+
+    pub(crate) const fn weighted(current: Real, voltage: Real) -> Self {
+        Self { current, voltage }
+    }
+
+    fn absolute(self, tolerance: Tolerance<'_>) -> Real {
+        self.current
+            .mul_add(tolerance.current, self.voltage * tolerance.voltage)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Row {
     affine_scale: Real,
     has_matrix: bool,
     nonelectrical: bool,
     forced_weight: Option<Real>,
+    equation: Option<EquationUnits>,
+    equation_scale: Option<Real>,
 }
 
 #[derive(Clone, Debug)]
@@ -87,6 +113,25 @@ impl BiasResidual {
             residual,
             electrical,
         });
+        Ok(())
+    }
+
+    pub(super) fn equation(
+        &mut self,
+        row: usize,
+        units: EquationUnits,
+        scale: Option<Real>,
+    ) -> SpiceResult<()> {
+        if [units.current, units.voltage]
+            .into_iter()
+            .chain(scale)
+            .any(|value| !value.is_finite() || value < 0.)
+        {
+            return Err(invalid());
+        }
+        let info = self.rows.get_mut(row).ok_or_else(invalid)?;
+        info.equation = Some(units);
+        info.equation_scale = scale;
         Ok(())
     }
 
@@ -211,7 +256,7 @@ impl BiasResidual {
     pub(super) fn converged(
         &mut self,
         x: &Vector,
-        lost_update: Option<&Vector>,
+        lost_update: Option<&[Real]>,
         tolerance: Tolerance<'_>,
     ) -> SpiceResult<bool> {
         self.terms
@@ -245,6 +290,12 @@ impl BiasResidual {
             }
             let (absolute, scale) = if let Some(weight) = info.forced_weight {
                 (tolerance.voltage * weight, info.affine_scale)
+            } else if let Some(units) = info.equation {
+                (
+                    units.absolute(tolerance),
+                    info.equation_scale
+                        .unwrap_or(info.affine_scale.max(physical_scale)),
+                )
             } else if info.nonelectrical || tolerance.kinds[row] == ConvergenceKind::Constitutive {
                 // These rows do not have an engine-defined electrical
                 // absolute tolerance. Retain the constitutive equation's
@@ -264,13 +315,13 @@ impl BiasResidual {
             // a large affine product or an arbitrary roundoff allowance.
             while let Some(term) = jacobian.next_if(|term| term.row == row) {
                 if let Some(update) = lost_update {
-                    residual.add_product(term.value, update.get(term.col).ok_or_else(invalid)?);
+                    residual.add_product(term.value, *update.get(term.col).ok_or_else(invalid)?);
                 }
             }
             if !info.has_matrix
                 && let Some(update) = lost_update
             {
-                residual.add_product(1., update.get(row).ok_or_else(invalid)?);
+                residual.add_product(1., *update.get(row).ok_or_else(invalid)?);
             }
             let corrected = residual.rounded_sum();
             if !value.is_finite()
@@ -389,8 +440,58 @@ mod tests {
             voltage: 1e-6,
         };
         assert!(!check.converged(&x, None, tol)?);
-        assert!(check.converged(&x, Some(&Vector::from(vec![-2e-14])), tol)?);
-        assert!(!check.converged(&x, Some(&Vector::from(vec![2e-14])), tol)?);
+        assert!(check.converged(&x, Some(&[-2e-14]), tol)?);
+        assert!(!check.converged(&x, Some(&[2e-14]), tol)?);
+        Ok(())
+    }
+    #[test]
+    fn current_equation_uses_amperes_not_branch_coordinate_voltage_tolerance() -> SpiceResult<()> {
+        let x = Vector::from(vec![1e-4]);
+        let mut check = BiasResidual::new(1)?;
+        let matrix = [Triplet {
+            row: 0,
+            col: 0,
+            value: 1.,
+        }];
+        let rhs = [(0, 9.95e-5)];
+        check.equation(0, EquationUnits::CURRENT, None)?;
+        check.capture(&matrix, &rhs, &x)?;
+        let tol = Tolerance {
+            branch: &[true],
+            kinds: &[ConvergenceKind::Current],
+            relative: 1e-3,
+            current: 1e-12,
+            voltage: 1e-6,
+        };
+        assert!(!check.converged(&x, None, tol)?);
+        check.equation(0, EquationUnits::VOLTAGE, None)?;
+        assert!(check.converged(&x, None, tol)?);
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_physical_scale_is_independent_of_affine_tangent() -> SpiceResult<()> {
+        let x = Vector::from(vec![10.]);
+        let mut check = BiasResidual::new(1)?;
+        let matrix = [Triplet {
+            row: 0,
+            col: 0,
+            value: 1e12,
+        }];
+        let rhs = [(0, 1e13)];
+        check.equation(0, EquationUnits::VOLTAGE, Some(1.))?;
+        check.physical(0, 0.01, true)?;
+        check.capture(&matrix, &rhs, &x)?;
+        let tol = Tolerance {
+            branch: &[true],
+            kinds: &[ConvergenceKind::Current],
+            relative: 1e-3,
+            current: 1e-12,
+            voltage: 1e-6,
+        };
+        assert!(!check.converged(&x, None, tol)?);
+        check.equation(0, EquationUnits::weighted(0., 1e6), Some(1.))?;
+        assert!(check.converged(&x, None, tol)?);
         Ok(())
     }
 }

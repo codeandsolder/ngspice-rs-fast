@@ -565,6 +565,37 @@ impl Device for Passive {
                         continue;
                     };
                     let row = rows[index];
+                    if context.matrix.capturing_bias_residual() {
+                        use crate::maths::sparse::BiasEquationUnits;
+                        let [p, n, current, auxiliary] = bound.values;
+                        let voltage = p - n;
+                        let coefficient = bound.factor * bound.expression.evaluation.value;
+                        let (units, actual, expected) = match (self.law, index) {
+                            (Law::Resistance, 0) => {
+                                (BiasEquationUnits::VOLTAGE, voltage, coefficient * current)
+                            }
+                            (Law::Inductance, 0) => {
+                                (BiasEquationUnits::VOLTAGE, voltage, coefficient * auxiliary)
+                            }
+                            (Law::Capacitance, 0) => {
+                                (BiasEquationUnits::CURRENT, current, coefficient * auxiliary)
+                            }
+                            (Law::Charge | Law::Derivative, 0) => {
+                                (BiasEquationUnits::FAMILY, auxiliary, coefficient)
+                            }
+                            (Law::Charge, 1) => (BiasEquationUnits::CURRENT, current, 0.),
+                            (Law::Derivative, 1) => (BiasEquationUnits::VOLTAGE, voltage, 0.),
+                            _ => (BiasEquationUnits::FAMILY, auxiliary, 0.),
+                        };
+                        context.matrix.bias_equation(
+                            row,
+                            units,
+                            Some(actual.abs().max(expected.abs())),
+                        )?;
+                        context
+                            .matrix
+                            .physical_bias_row(row, actual - expected, true)?;
+                    }
                     let mut rhs;
                     if let Some(storage) = equation.storage {
                         let quantity =

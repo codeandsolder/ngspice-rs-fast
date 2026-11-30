@@ -548,7 +548,7 @@ struct IterateBuffers {
     current: Vector,
     next: Vector,
     correction: Vector,
-    lost_update: Vector,
+    lost_update: Vec<Real>,
     nominal: Vector,
     linear: crate::maths::NiWorkspace,
 }
@@ -955,7 +955,10 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
                 .ok_or_else(|| failure("missing physical bias row kinds"))?;
             noncon = !matrix.bias_residual_converged(
                 guess,
-                linearization.correction.capturing().then_some(lost_update),
+                linearization
+                    .correction
+                    .capturing()
+                    .then_some(lost_update.as_slice()),
                 crate::maths::sparse::BiasResidualTolerance {
                     branch: branch_rows,
                     kinds,
@@ -1251,19 +1254,27 @@ fn linearised_solve(
         )?
     };
     if capturing && matches!(step, crate::maths::NiStep::Solved) {
-        lost_update.copy_values_from(next);
-        let lost = lost_update.as_mut_slice();
-        for ((new, old), lost) in next
+        let capture = matrix.capturing_bias_residual();
+        if capture {
+            lost_update.resize(guess.len(), 0.);
+        }
+        for (index, (new, old)) in next
             .as_mut_slice()
             .iter_mut()
             .zip(guess.as_slice())
-            .zip(lost)
+            .enumerate()
         {
             let update = *new;
             *new += old;
             // Do not compensate a merely tolerance-small coordinate
             // change. Only a genuinely unrepresentable update is eligible.
-            *lost = if *new == *old { update } else { 0. };
+            if capture {
+                lost_update[index] = if new.to_bits() == old.to_bits() {
+                    update
+                } else {
+                    0.
+                };
+            }
         }
     }
     Ok(step)

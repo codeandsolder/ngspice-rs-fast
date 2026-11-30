@@ -65,13 +65,33 @@ reconstructed as exact sums of the original binary64 products.
 
 The electrical KCL row uses `abstol + reltol * max(abs(device current))`,
 where each device's contribution is summed at the actual loaded point
-before establishing the scale. A voltage constraint uses its original
-equation scale and `vntol`. Explicit forced bias rows are evaluated from
-the final replacement stamps, with their constraint weight applied to the
-voltage tolerance. Family-defined nonelectrical equations use their own
-residual units and relative affine scale (no invented current absolute
-tolerance). The residual gate is separate from the existing coordinate and
-family convergence checks, and it does not change model parameters or the
+before establishing the scale. Prepared physical models and scalar
+behavioural laws supply their evaluated residuals directly, not the
+cancellation-prone affine source. An owned constitutive row uses the
+units of the **equation**, independently of the unknown allocated in that
+row: current constraints use `abstol`, voltage constraints use `vntol`,
+and family-defined coordinates use the actual family residual scale.
+Normalized modal transmission-line constraints transform the absolute
+tolerance using the same physical weights as the stamped equations.
+The evaluated output scale of nonlinear behavioural and piecewise-linear
+owned equations is independent of their tangent. Explicit forced bias
+rows are evaluated from the final replacement stamps, with their
+constraint weight applied to the voltage tolerance.
+
+The gate runs after the ordinary correction decision, so a cancellation
+risk still triggers original-coordinate correction before physical
+acceptance. A binary64 node voltage can fail to represent the drop across
+a very small physical resistance at large common mode even when its branch
+current has been solved accurately. In correction coordinates, retain
+only the actual signed increments whose addition leaves the corresponding
+coordinate unchanged. Evaluate their contribution with the original
+Jacobian and test the resulting residual against the *same* physical
+tolerance. No arbitrary affine-product roundoff allowance is added, and
+a representable, merely tolerance-small increment cannot excuse a failed
+physical residual.
+
+The residual gate is separate from the existing coordinate and family
+convergence checks, and it does not change model parameters or the
 user-requested tolerances. Temporary numerical pivot-diagonal stages still
 use their existing continuation convergence rule; the physical closing
 solve verifies its actual nodal equations. Transient companion acceptance

@@ -613,3 +613,33 @@ fn reverse_breakdown_bias_satisfies_physical_kcl() {
         }
     }
 }
+
+/// Behavioral expressions can have the same high differential slope as a
+/// compact model. Test the actual evaluated source law rather than its
+/// affine linearization, at both ordinary and large common-mode voltage.
+#[test]
+fn behavioural_bias_uses_actual_current_and_voltage_equations() {
+    for common in [0., 1000.] {
+        let p = operating_point(&format!(
+            "vref ref 0 {common}\nv1 supply ref 10.05\nr1 supply out 4.5\nb1 out ref i={{0.003*exp(60*(v(out,ref)-10))}}"
+        ));
+        let voltage = value(&p, "v(out)") - value(&p, "v(ref)");
+        let physical = 0.003 * (60. * (voltage - 10.)).exp();
+        let load = (10.05 - voltage) / 4.5;
+        let tolerance = 1e-3_f64.mul_add(physical.abs().max(load.abs()), 1e-12);
+        assert!(
+            (physical - load).abs() <= tolerance,
+            "common={common}: current law {physical:e}, load {load:e}"
+        );
+        let p = operating_point(&format!(
+            "vref ref 0 {common}\nb1 out ref v={{1+0.1*tanh(10*(1-v(out,ref)))}}\nr1 out ref 1meg"
+        ));
+        let voltage = value(&p, "v(out)") - value(&p, "v(ref)");
+        let physical = 0.1_f64.mul_add((10. * (1. - voltage)).tanh(), 1.);
+        let tolerance = 1e-3_f64.mul_add(physical.abs().max(voltage.abs()), 1e-6);
+        assert!(
+            (physical - voltage).abs() <= tolerance,
+            "common={common}: voltage law {physical:e}, actual {voltage:e}"
+        );
+    }
+}

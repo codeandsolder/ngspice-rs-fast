@@ -492,6 +492,13 @@ impl Device for PolynomialDevice {
             false
         };
         if !constrained {
+            if self.recipe.kind == Kind::Capacitor {
+                context.matrix.bias_equation(
+                    rows.branch,
+                    crate::maths::sparse::BiasEquationUnits::CURRENT,
+                    None,
+                )?;
+            }
             rows.static_stamp(context.matrix)?;
         }
         if let AnalysisMode::Transient { dt, .. } = context.mode {

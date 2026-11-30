@@ -680,10 +680,37 @@ impl Device for Behavioural {
             time,
             &context.model_context(),
             |linearization| {
-                context
-                    .states
-                    .set(0, factor * linearization.evaluation.value)?;
+                let output = factor * linearization.evaluation.value;
+                context.states.set(0, output)?;
                 let branch = (!context.branches.is_empty()).then_some(context.branches.start);
+                if context.matrix.capturing_bias_residual() {
+                    match self.output {
+                        BehaviouralOutput::Current => {
+                            for (node, value) in
+                                [(self.terminals[0], output), (self.terminals[1], -output)]
+                            {
+                                if let Some(row) = context.unknowns.node_row(node) {
+                                    context.matrix.physical_bias_row(row, value, true)?;
+                                }
+                            }
+                        }
+                        BehaviouralOutput::Voltage => {
+                            let row = branch.ok_or_else(|| {
+                                SpiceError::circuit("missing behavioural voltage branch")
+                            })?;
+                            let voltage = context.node_voltage(self.terminals[0])
+                                - context.node_voltage(self.terminals[1]);
+                            context.matrix.bias_equation(
+                                row,
+                                crate::maths::sparse::BiasEquationUnits::VOLTAGE,
+                                Some(voltage.abs().max(output.abs())),
+                            )?;
+                            context
+                                .matrix
+                                .physical_bias_row(row, voltage - output, true)?;
+                        }
+                    }
+                }
                 self.stamp_into(
                     context.matrix,
                     Some(&mut context.rhs),

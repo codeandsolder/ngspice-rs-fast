@@ -32,7 +32,9 @@ use crate::maths::linear::SparseLu;
 
 mod bias_residual;
 mod symbolic;
-pub(crate) use bias_residual::Tolerance as BiasResidualTolerance;
+pub(crate) use bias_residual::{
+    EquationUnits as BiasEquationUnits, Tolerance as BiasResidualTolerance,
+};
 
 /// One `(row, column, value)` entry.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1315,6 +1317,22 @@ impl SparseMatrix {
         Ok(())
     }
 
+    pub(crate) const fn capturing_bias_residual(&self) -> bool {
+        self.bias_residual.is_some()
+    }
+
+    pub(crate) fn bias_equation(
+        &mut self,
+        row: usize,
+        units: BiasEquationUnits,
+        scale: Option<Real>,
+    ) -> SpiceResult<()> {
+        if let Some(capture) = &mut self.bias_residual {
+            capture.equation(row, units, scale)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn physical_bias_row(
         &mut self,
         row: usize,
@@ -1358,7 +1376,7 @@ impl SparseMatrix {
     pub(crate) fn bias_residual_converged(
         &mut self,
         solution: &Vector,
-        lost_update: Option<&Vector>,
+        lost_update: Option<&[Real]>,
         tolerance: BiasResidualTolerance<'_>,
     ) -> SpiceResult<bool> {
         self.bias_residual
