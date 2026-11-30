@@ -1083,37 +1083,7 @@ impl Hfet1 {
 }
 
 impl Device for Hfet1 {
-    fn validate_dc_inputs(&self, context: &crate::devices::ModelContext) -> SpiceResult<()> {
-        self.derived(context.temperature).map(|_| ())
-    }
-
-    crate::devices::jfet::identity::fet_identity!('z', slot::COUNT, [slot::QGS, slot::QGD]);
-    /// Noiseless: `hfet1init.c` leaves `DEVnoise = NULL`.
-    fn noise(
-        &self,
-        _context: &crate::devices::noise::NoiseContext<'_>,
-        _sources: &mut Vec<crate::devices::noise::NoiseSource>,
-    ) -> SpiceResult<crate::devices::noise::DeviceNoise<'_>> {
-        Ok(crate::devices::noise::DeviceNoise::Noiseless)
-    }
-    /// Linear in `.disto`: `hfet1init.c` leaves `DEVdisto = NULL`.
-    fn distortion(
-        &self,
-        _context: &crate::devices::distortion::DistortionContext<'_>,
-    ) -> SpiceResult<crate::devices::distortion::DeviceDistortion> {
-        Ok(crate::devices::distortion::DeviceDistortion::Linear)
-    }
-    /// `hfetask.c`: `l`, `m`, the given `icvds`/`icvgs`, and `temp`/`dtemp` in
-    /// Celsius (`temp` stores kelvin).
-    fn observation_parameter(
-        &self,
-        key: &str,
-        context: &ModelContext,
-    ) -> SpiceResult<Option<Real>> {
-        Ok(self
-            .instance
-            .observation_parameter(key, &self.initial, context.temperature))
-    }
+    super::identity::heterostructure_identity!(hfet, slot::COUNT, [slot::QGS, slot::QGD]);
     /// `hfetask.c`'s bias quantities, `m`-scaled as C stores them.
     fn observation_operating(
         &self,
