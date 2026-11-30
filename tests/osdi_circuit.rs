@@ -136,3 +136,342 @@ fn batched_native_rc_circuit() -> Result<()> {
     }
     Ok(())
 }
+
+// These are the public VA-Models benchmark cards used by the producer's
+// independent C-ngspice runs. The test only reads their literal scalar
+// assignments; production callers provide typed, explicitly bound values.
+struct ReferenceCase {
+    artifact: &'static str,
+    card: &'static str,
+    instance: &'static [(&'static str, &'static str)],
+    terminals: usize,
+    load: &'static str,
+}
+
+const REFERENCE_CASES: &[ReferenceCase] = &[
+    ReferenceCase {
+        artifact: "psp103",
+        card: "psp103/Modelcards/psp103_nmos-2.mod",
+        instance: &[
+            ("l", "0.1u"),
+            ("w", "10u"),
+            ("absource", "1p"),
+            ("lssource", "1u"),
+            ("lgsource", "1u"),
+            ("abdrain", "1p"),
+            ("lsdrain", "1u"),
+            ("lgdrain", "1u"),
+        ],
+        terminals: 4,
+        load: "Vdd vdd 0 1.5\nRload vdd out 200 noisy=0",
+    },
+    ReferenceCase {
+        artifact: "bsimcmg",
+        card: "bsimcmg/Modelcards/modelcard.nmos",
+        instance: &[
+            ("TFIN", "15n"),
+            ("L", "30n"),
+            ("NFIN", "10"),
+            ("NRS", "1"),
+            ("NRD", "1"),
+            ("FPITCH", "40n"),
+        ],
+        terminals: 5,
+        load: "Vdd vdd 0 1.5\nRload vdd out 200 noisy=0",
+    },
+    ReferenceCase {
+        artifact: "bsimbulk",
+        card: "bsimbulk/Modelcards/model.l",
+        instance: &[("W", "100u"), ("L", "10u")],
+        terminals: 4,
+        load: "Vdd vdd 0 1.5\nRload vdd out 620 noisy=0",
+    },
+    ReferenceCase {
+        artifact: "diode_cmc",
+        card: "",
+        instance: &[("AB", "100p")],
+        terminals: 2,
+        load: "Rload in out 1k",
+    },
+];
+
+fn assignment(
+    descriptor: &model_prepare_osdi::schema::Device,
+    name: &str,
+    text: &str,
+) -> Result<Assignment> {
+    use model_prepare_osdi::schema::ValueType;
+    let parameter = descriptor
+        .parameters
+        .iter()
+        .find(|parameter| {
+            parameter
+                .names
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(name))
+        })
+        .with_context(|| format!("unknown reference parameter {name}"))?;
+    let value = match parameter.value_type {
+        ValueType::Real => Scalar::Real(
+            ngspice_rs::primitives::parse_spice_number(text)
+                .with_context(|| format!("invalid reference real {name}={text}"))?,
+        ),
+        ValueType::Integer => Scalar::Integer(text.parse()?),
+        ValueType::String => Scalar::String(text.to_owned()),
+    };
+    Ok(Assignment {
+        name: name.to_owned(),
+        value: Value::Scalar(value),
+    })
+}
+
+fn reference_model(
+    directory: &Path,
+    case: &ReferenceCase,
+    temperature: f64,
+) -> Result<(RunConfig, Circuit)> {
+    let bytes: Arc<[u8]> =
+        fs::read(directory.join(format!("api-prepared/{}.osdi", case.artifact)))?.into();
+    let digest = Sha256::digest(&bytes).into();
+    let module = Arc::new(AdmittedModule::admit(bytes, digest)?);
+    let descriptor = &module.schema().devices()[0];
+    let card = if case.card.is_empty() {
+        "+IDSATRBOT=1u\n+RSBOT=10\n+CORECOVERY=1\n+TAU=200n\n+WI=5u".to_owned()
+    } else {
+        fs::read_to_string(directory.join("va-models/examples").join(case.card))?
+    };
+    let mut assignments = Vec::new();
+    for line in card
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix('+'))
+    {
+        let (name, value) = line
+            .split_once('=')
+            .context("expected literal reference model-card assignment")?;
+        let (name, value) = (name.trim(), value.trim());
+        // C registers these as instance-only parameters. The public model
+        // cards contain their default values (DTA/XL), or values overridden
+        // by the explicit reference instance (TFIN/FPITCH). Do not relax
+        // the production scope checks or drop arbitrary unknown parameters.
+        if matches!(
+            (case.artifact, name, value),
+            ("psp103", "DTA", "0")
+                | ("bsimcmg", "XL", "0")
+                | ("bsimcmg", "FPITCH", "4.00E-08")
+                | ("bsimcmg", "TFIN", "1.40E-08")
+        ) {
+            continue;
+        }
+        assignments.push(assignment(descriptor, name, value)?);
+    }
+    let model_binding =
+        Arc::new(module.bind_model(module.schema().bind(0, Scope::Model, assignments)?)?);
+    let instance_values = case
+        .instance
+        .iter()
+        .map(|(name, value)| assignment(descriptor, name, value))
+        .collect::<Result<Vec<_>>>()?;
+    let binding = Arc::new(model_binding.bind_instance(
+        module.schema().bind(0, Scope::Instance, instance_values)?,
+        case.terminals,
+    )?);
+    let parameters = SimulationParameters {
+        gmin: 1e-12,
+        gdev: 1e-12,
+        nominal_temperature: 27.,
+        simulator_version: 47.,
+        source_scale: 1.,
+        epsilon: 1e-28,
+        relative_tolerance: 1e-3,
+        voltage_tolerance: 1e-6,
+        current_tolerance: 1e-12,
+    };
+    let mut runtime = NativeRuntime::start(
+        Arc::clone(&module),
+        &mut Command::new(directory.join("osdi-host")),
+    )?;
+    let model = runtime.setup_model(model_binding, parameters)?;
+    let instance = runtime.setup_instance(&model, binding, temperature + 273.15, parameters)?;
+    let runtime = Rc::new(RefCell::new(runtime));
+    let deck = Parser::new().parse_deck(&parse_deck_text(
+        Path::new("reference.cir"),
+        &format!(
+            "OSDI reference\nVin in 0 DC 0.8 AC 1 PULSE(0.8 1 10n 1n 1n 40n 100n)\n{}\n.end\n",
+            case.load
+        ),
+    ))?;
+    let config = RunConfig::from_netlist(&deck)?;
+    let mut circuit = config.circuit(&deck)?;
+    let out = circuit.add_node("out")?;
+    let input = circuit.add_node("in")?;
+    let mut terminals = vec![NodeId::GROUND; case.terminals];
+    terminals[0] = out;
+    if case.terminals > 2 {
+        terminals[1] = input;
+    }
+    NativeDevice::bind(
+        &mut circuit,
+        &runtime,
+        instance,
+        "n1",
+        Some(case.artifact),
+        &terminals,
+        temperature,
+    )?;
+    Ok((config, circuit))
+}
+
+fn reference_rows(directory: &Path, case: &ReferenceCase, analysis: &str) -> Result<Vec<Vec<f64>>> {
+    fs::read_to_string(
+        directory
+            .join("numeric-reference")
+            .join(case.artifact)
+            .join("api")
+            .join(format!("{analysis}.dat")),
+    )?
+    .lines()
+    .map(|line| {
+        line.split_whitespace()
+            .map(|value| Ok(value.parse()?))
+            .collect()
+    })
+    .collect()
+}
+
+fn run_reference(
+    directory: &Path,
+    case: &ReferenceCase,
+    temperature: f64,
+    kind: AnalysisKind,
+    arguments: &[&str],
+) -> Result<Vec<Plot>> {
+    let (config, mut circuit) = reference_model(directory, case, temperature)?;
+    let mut context = config.context();
+    context.temperature = temperature;
+    Ok(config
+        .plan(AnalysisInput::with_arguments(
+            kind,
+            arguments.iter().copied(),
+        ))?
+        .run_plots(&mut circuit, &context)?)
+}
+
+fn interpolate_at(plot: &Plot, time: f64) -> Result<f64> {
+    let times = plot.column("time").context("missing transient time")?;
+    let voltages = plot.column("v(out)").context("missing transient output")?;
+    let mut previous = None;
+    for (at, value) in times.iter().zip(voltages.iter()) {
+        if at.re >= time {
+            return Ok(previous.map_or(value.re, |(before, voltage): (f64, f64)| {
+                if at.re == before {
+                    value.re
+                } else {
+                    ((time - before) / (at.re - before)).mul_add(value.re - voltage, voltage)
+                }
+            }));
+        }
+        previous = Some((at.re, value.re));
+    }
+    let (at, value) = previous.context("missing transient samples")?;
+    anyhow::ensure!(
+        (time - at).abs() <= 1e-18,
+        "reference beyond final transient point"
+    );
+    Ok(value)
+}
+
+#[test]
+#[ignore = "requires independently compiled public models and native-ngspice producer reference data"]
+fn compact_model_reference_circuits() -> Result<()> {
+    let directory =
+        PathBuf::from(std::env::var_os("OSDI_REFERENCE_DIR").context("set OSDI_REFERENCE_DIR")?);
+    for case in REFERENCE_CASES {
+        eprintln!(
+            "{}: OP/DC/derivative/temperature/AC/transient/noise",
+            case.artifact
+        );
+        let op = run_reference(&directory, case, 27., AnalysisKind::OperatingPoint, &[])?;
+        let expected = reference_rows(&directory, case, "op")?;
+        close(
+            op[0].value("v(out)", 0).context("OP output")?.re,
+            expected[0][1],
+            1e-5,
+            1e-7,
+        );
+        for (reference, args) in [
+            ("dc", ["Vin", "0.1", "1.1", "0.05"]),
+            ("derivative", ["Vin", "0.79999", "0.80001", "0.00001"]),
+        ] {
+            let rows = reference_rows(&directory, case, reference)?;
+            let plots = run_reference(&directory, case, 27., AnalysisKind::DcSweep, &args)?;
+            assert_eq!(plots[0].point_count(), rows.len());
+            for (index, row) in rows.iter().enumerate() {
+                close(
+                    plots[0].value("v(out)", index).context("DC output")?.re,
+                    row[1],
+                    1e-5,
+                    1e-7,
+                );
+            }
+            if reference == "derivative" {
+                let v = plots[0].column("v(out)").context("derivative voltage")?;
+                let derivative = (v[2].re - v[0].re) / 2e-5;
+                close(derivative, (rows[2][1] - rows[0][1]) / 2e-5, 3e-4, 1e-6);
+            }
+        }
+        for row in reference_rows(&directory, case, "temp")? {
+            let op = run_reference(&directory, case, row[0], AnalysisKind::OperatingPoint, &[])?;
+            close(
+                op[0].value("v(out)", 0).context("temperature output")?.re,
+                row[1],
+                1e-5,
+                1e-7,
+            );
+        }
+        let rows = reference_rows(&directory, case, "ac")?;
+        let ac = run_reference(
+            &directory,
+            case,
+            27.,
+            AnalysisKind::Ac,
+            &["lin", "7", "10", "100Meg"],
+        )?;
+        assert_eq!(ac[0].point_count(), rows.len());
+        for (index, row) in rows.iter().enumerate() {
+            let v = ac[0].value("v(out)", index).context("AC output")?;
+            close(v.re, row[1], 3e-4, 1e-9);
+            close(v.im, row[2], 3e-4, 1e-9);
+        }
+        let rows = reference_rows(&directory, case, "tran")?;
+        let tran = run_reference(
+            &directory,
+            case,
+            27.,
+            AnalysisKind::Transient,
+            &["1n", "100n", "0", "1n"],
+        )?;
+        for row in rows {
+            close(interpolate_at(&tran[0], row[0])?, row[1], 2e-3, 1e-6);
+        }
+        let rows = reference_rows(&directory, case, "noise")?;
+        let noise = run_reference(
+            &directory,
+            case,
+            27.,
+            AnalysisKind::Noise,
+            &["v(out)", "Vin", "dec", "3", "10", "10Meg"],
+        )?;
+        assert_eq!(noise[0].point_count(), rows.len());
+        for (index, row) in rows.iter().enumerate() {
+            for (name, expected) in [("onoise_spectrum", row[1]), ("inoise_spectrum", row[2])] {
+                close(
+                    noise[0].value(name, index).context("noise output")?.re,
+                    expected,
+                    3e-4,
+                    1e-15,
+                );
+            }
+        }
+    }
+    Ok(())
+}

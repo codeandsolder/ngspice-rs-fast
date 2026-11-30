@@ -139,7 +139,7 @@ fn stateful_callbacks_bind_and_evaluate_independent_trials() -> anyhow::Result<(
         let (first, rest) = instances.split_at_mut(1);
         let a = &mut first[0];
         let b = &mut rest[0];
-        let state = [2.];
+        let state = [2., 2.];
         let mut lanes = [
             Evaluation {
                 instance: a,
@@ -170,8 +170,9 @@ fn stateful_callbacks_bind_and_evaluate_independent_trials() -> anyhow::Result<(
             close(b.residual[1], 0.012 * 0.6, 1e-18);
             close(b.residual[2], 0.012 * (0.2 - 0.6), 1e-18);
             close(a.charge[0], 1.5e-9 * 0.8, 1e-24);
-            close(a.state[0], 3.8, 1e-14);
-            close(b.state[0], 3.6, 1e-14);
+            close(a.state[0], 0.8, 1e-14);
+            close(a.state[1], 3.8, 1e-14);
+            close(b.state[1], 3.6, 1e-14);
             close(a.bound_step, 2e-6, 1e-20);
             assert!(!a.limited && !b.limited);
         }
@@ -187,7 +188,7 @@ fn stateful_callbacks_bind_and_evaluate_independent_trials() -> anyhow::Result<(
             .output()
             .context("missing limited output")?;
         assert!(a.limited);
-        close(a.state[0], 3.1, 1e-14);
+        close(a.state[1], 3.1, 1e-14);
         close(a.residual[1], 0.0012, 1e-18);
         let b = lanes[1]
             .instance
@@ -200,7 +201,7 @@ fn stateful_callbacks_bind_and_evaluate_independent_trials() -> anyhow::Result<(
         host.evaluate(&mut lanes)?;
         let a = lanes[0].instance.output().context("missing noise output")?;
         close(a.noise[0], 4. * 1.380649e-23 * 320. * 0.012, 1e-36);
-        close(a.state[0], 3.8, 1e-14);
+        close(a.state[1], 3.8, 1e-14);
 
         // Independent candidate sessions cannot consume another run's model.
         let mut independent = NativeRuntime::start(
@@ -225,12 +226,12 @@ fn stateful_callbacks_bind_and_evaluate_independent_trials() -> anyhow::Result<(
         independent.evaluate(&mut [Evaluation {
             instance: &mut instance,
             solution: &[0., 0.8],
-            state: &[0.],
+            state: &[0., 0.],
             context: context(NativeAnalysis::Dc),
         }])?;
         let output = instance.output().context("missing candidate output")?;
         close(output.conductance[0], 0.004, 1e-18);
-        close(output.state[0], 1.8, 1e-14);
+        close(output.state[1], 1.8, 1e-14);
     }
     Ok(())
 }

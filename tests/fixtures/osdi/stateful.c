@@ -24,7 +24,7 @@ typedef struct {
     double scale;
     int32_t collapse;
     bool scale_given, collapse_given, collapsed;
-    uint32_t nodes[3], state_index;
+    uint32_t nodes[3], state_index[2];
     double *g[7], *c[7];
     double residual[3], charge[3], bound;
     double conductance, capacitance, noise;
@@ -81,7 +81,8 @@ static uint32_t eval(void *handle,void *inst,const void *model,const SimInfo *in
     double p=info->solution[i->nodes[0]], n=info->solution[i->nodes[1]], h=info->solution[i->nodes[2]];
     double a=p-h,b=h-n;
     bool limited=false;
-    double prior=info->previous[i->state_index];
+    double prior=info->previous[i->state_index[0]];
+    double accumulator=info->previous[i->state_index[1]];
     if (info->flags&ENABLE_LIMIT) {
         Limiter fn;
         memcpy(&fn,&OSDI_LIM_TABLE[0].function,sizeof fn);
@@ -89,7 +90,8 @@ static uint32_t eval(void *handle,void *inst,const void *model,const SimInfo *in
     }
     // Hidden scratch must not leak between independent trial evaluations.
     // The state supplied by the solver is the only persistent input.
-    info->next[i->state_index]=prior+a+(double)++i->scratch;
+    info->next[i->state_index[0]]=a;
+    info->next[i->state_index[1]]=accumulator+a+(double)++i->scratch;
     i->residual[0]=i->conductance*a;
     i->residual[1]=-i->conductance*b;
     i->residual[2]=i->conductance*(b-a);
@@ -159,7 +161,7 @@ static const Noise noise[]={{"thermal",{0,2}}};
     .name="stateful_rc",.nodes=3,.terminals=2,.node=nodes, \
     .entries=7,.jacobian=jacobian,.collapses=1,.collapse=collapse,.collapse_offset=OFF(collapsed), \
     .noise=noise,.noises=1,.params=4,.instance_params=2,.opvars=0,.parameter=parameters, \
-    .node_mapping=OFF(nodes),.jac_mapping=OFF(g),.states=1,.state_mapping=OFF(state_index), \
+    .node_mapping=OFF(nodes),.jac_mapping=OFF(g),.states=2,.state_mapping=OFF(state_index), \
     .bound_step=OFF(bound),.instance_size=sizeof(Instance),.model_size=sizeof(Model), \
     .access=access,.setup_model=setup_model,.setup_instance=setup_instance,.eval=eval,.load_noise=load_noise, \
     .resistive=load_res,.reactive=load_charge,.rhs_dc=rhs_dc,.rhs_tran=rhs_tran, \
