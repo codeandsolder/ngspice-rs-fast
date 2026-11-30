@@ -273,6 +273,26 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn rounded_affine_endpoint_is_not_assumed_attainable() -> SpiceResult<()> {
+        let zero = TimingWindow::exact(0.)?;
+        let arrival = zero
+            .after(DelayWindow::new(1., 2.)?, Origin::shared(0))?
+            .after(DelayWindow::new(0.1, 0.1)?, Origin::shared(1))?;
+        // Binary64 2.1 is strictly above the exact sum of 2 and binary64 0.1.
+        let bounds = arrival.relative_to(&zero, 100)?;
+        assert_eq!(bounds.maximum(), 2.1);
+        assert_eq!(
+            ConstraintResult::from_bounds(bounds, 2.1)?.certainty,
+            Certainty::PossibleViolation
+        );
+        assert_eq!(
+            ConstraintResult::minimum(&arrival, &zero, 2.1, 100_000)?.certainty,
+            Certainty::DefiniteViolation
+        );
+        Ok(())
+    }
+
+    #[test]
     fn exact_extremum_constraints_refine_loose_relative_enclosures() -> SpiceResult<()> {
         let u = Origin::shared(0);
         let zero = TimingWindow::exact(0.)?;
