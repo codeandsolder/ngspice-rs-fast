@@ -1,7 +1,7 @@
 # Linear controlled sources E/F/G/H (#78)
 
 **Implemented: the linear gain forms of E (VCVS), F (CCCS), G (VCCS) and H
-(CCVS) for `.op`, `.dc`, `.ac` and `.tran` (companion trapezoidal/Gear-2).** `POLY(n)`, `VALUE=`/`VOL=`/`CUR=`,
+(CCVS) for `.op`, `.dc`, `.ac` and `.tran` (companion trapezoidal/Gear-2).** `POLY(n)`, `VALUE [=]`/`VOL=`/`CUR=`,
 `TABLE` and the implicit spice2g6 polynomial are lowered onto behavioural
 sources since #79 (see [BEHAVIOURAL_SOURCES.md](BEHAVIOURAL_SOURCES.md));
 `LAPLACE` remains an explicit `SpiceError::NotYetPorted` error.
@@ -41,7 +41,7 @@ Errors:
 
 | Input | Result |
 | --- | --- |
-| `POLY(n)`, `VALUE=`, `VOL=`, `CUR=`, `TABLE` | behavioural forms (#79), [BEHAVIOURAL_SOURCES.md](BEHAVIOURAL_SOURCES.md) |
+| `POLY(n)`, `VALUE [=]`, `VOL=`, `CUR=`, `TABLE` | behavioural forms (#79), [BEHAVIOURAL_SOURCES.md](BEHAVIOURAL_SOURCES.md) |
 | more values after the gain (`e1 o 0 a b 1 2`) | the implicit `POLY(1)` of `inp_poly_2g6_compat()` (#79) |
 | `LAPLACE` | `NotYetPorted` (exit 3), naming XSPICE |
 | `sens_*` flags, a named `control=` | `NotYetPorted` |

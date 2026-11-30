@@ -64,6 +64,10 @@ pub enum ModelFamily {
     Npn,
     /// PNP classic BJT.
     Pnp,
+    /// Explicit source-selected NPN MEXTRAM 504.12.1.
+    MextramNpn,
+    /// Explicit source-selected PNP MEXTRAM 504.12.1.
+    MextramPnp,
     /// Classic NPN Gummel-Poon with the historical thermal constants.
     GummelPoonLegacyNpn,
     /// Classic PNP Gummel-Poon with the historical thermal constants.
@@ -136,6 +140,8 @@ impl ModelFamily {
             "d" => Some(Self::Diode),
             model_kernel_diode::MODEL_FAMILY => Some(Self::SimetrixDiodeLevel1),
             "ltspice_diode" => Some(Self::LtspiceDiode),
+            model_normalize_ngspice::mextram_card::NPN_FAMILY => Some(Self::MextramNpn),
+            model_normalize_ngspice::mextram_card::PNP_FAMILY => Some(Self::MextramPnp),
             "npn" => Some(Self::Npn),
             "pnp" => Some(Self::Pnp),
             "gummel_poon_legacy_npn" => Some(Self::GummelPoonLegacyNpn),
@@ -178,7 +184,12 @@ impl ModelFamily {
             Self::Capacitor | Self::PolynomialCapacitor => 'c',
             Self::Inductor | Self::PolynomialInductor => 'l',
             Self::Diode | Self::SimetrixDiodeLevel1 | Self::LtspiceDiode => 'd',
-            Self::Npn | Self::Pnp | Self::GummelPoonLegacyNpn | Self::GummelPoonLegacyPnp => 'q',
+            Self::Npn
+            | Self::Pnp
+            | Self::GummelPoonLegacyNpn
+            | Self::GummelPoonLegacyPnp
+            | Self::MextramNpn
+            | Self::MextramPnp => 'q',
             Self::Nmos | Self::Pmos | Self::PreparedBsim3 | Self::EkvNmos | Self::EkvPmos => 'm',
             Self::Switch | Self::LtspiceSwitch => 's',
             Self::CurrentSwitch => 'w',
@@ -225,6 +236,8 @@ pub enum ModelBackend {
     LtspiceSemiconductorDiode,
     /// Gummel-Poon.
     Bjt,
+    /// Prepared MEXTRAM 504.12.1.
+    Mextram50412p1,
     /// MOS1.
     Mos1,
     /// MOS2.
@@ -420,6 +433,10 @@ impl ModelBackend {
         const {
             &[
                 BackendSpec::new(Self::Bjt, "Gummel-Poon", &[0, 1, 2]),
+                BackendSpec::new(Self::Mextram50412p1, "MEXTRAM 504.12.1 NPN", &[2])
+                    .for_family(ModelFamily::MextramNpn),
+                BackendSpec::new(Self::Mextram50412p1, "MEXTRAM 504.12.1 PNP", &[2])
+                    .for_family(ModelFamily::MextramPnp),
                 BackendSpec::new(Self::Bjt, "Gummel-Poon legacy thermal NPN", &[1])
                     .for_family(ModelFamily::GummelPoonLegacyNpn),
                 BackendSpec::new(Self::Bjt, "Gummel-Poon legacy thermal PNP", &[1])
@@ -527,6 +544,10 @@ pub(super) enum PreparationKey {
     Inputs,
     Scalar(usize),
     Nominal(u64),
+    MextramTemperature {
+        kind: u8,
+        bits: u64,
+    },
     LegacyBsimTopology {
         drain_series: bool,
         source_series: bool,
@@ -1394,6 +1415,14 @@ fn level_setters(card: &ModelCard, family: ModelFamily) -> SpiceResult<LevelSett
                     format!("EKV 2.6 requires LEVEL=5, got {raw}"),
                 ));
             }
+            if matches!(family, ModelFamily::MextramNpn | ModelFamily::MextramPnp)
+                && raw.to_bits() != 2_f64.to_bits()
+            {
+                return Err(SpiceError::parse(
+                    p.location.clone(),
+                    format!("MEXTRAM 504.12.1 requires LEVEL=2, got {raw}"),
+                ));
+            }
             if family == ModelFamily::SimetrixDiodeLevel1 && raw.to_bits() != 1_f64.to_bits() {
                 return Err(SpiceError::parse(
                     p.location.clone(),
@@ -1485,6 +1514,7 @@ fn levels(card: &ModelCard, family: ModelFamily) -> SpiceResult<LevelSelection> 
         // LTspice applies ordered level setters, retaining the last one.
         ModelFamily::LtspiceSwitch => (last.unwrap_or(1), true, last),
         ModelFamily::EkvNmos | ModelFamily::EkvPmos => (5, true, last),
+        ModelFamily::MextramNpn | ModelFamily::MextramPnp => (2, true, last),
         ModelFamily::Npn
         | ModelFamily::Pnp
         | ModelFamily::Nmos

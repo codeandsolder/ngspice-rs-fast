@@ -13,9 +13,9 @@ use model_analysis_plan::{
     BoundIndependentSweeps, Directive, DirectiveOrigin, Disposition, PlanEntry, PlanKind,
 };
 use model_normalize_ngspice::ltspice::transient::TransientModifier;
-use model_preprocess_command::WorkBudget;
+use model_preprocess_command::{Resource, WorkBudget};
 
-use super::optimization::parameters::CandidateDeckPlan;
+use super::optimization::parameters::{CandidateDeckPlan, IndependentCandidate};
 use super::sweep::{DcAxisTarget, DcSweepAxis};
 use super::{
     AnalysisInput, AnalysisPlan, OutputSampling, PlanningLimits, Plot, RunConfig, TimingSegment,
@@ -54,6 +54,8 @@ pub enum NativeTarget {
         /// Native scalar setter name.
         parameter: String,
     },
+    /// Binding index in the caller's immutable physical preparation recipe.
+    PreparedModel(usize),
 }
 
 impl NativeTarget {
@@ -78,7 +80,7 @@ impl NativeTarget {
                 name: name.to_ascii_lowercase(),
                 parameter: parameter.to_ascii_lowercase(),
             },
-            Self::Temperature => Self::Temperature,
+            Self::Temperature | Self::PreparedModel(_) => self,
         }
     }
 
@@ -101,16 +103,20 @@ impl NativeTarget {
                 name: name.clone(),
                 parameter: parameter.clone(),
             },
+            Self::PreparedModel(binding) => DcAxisTarget::PreparedModel(*binding),
         }
     }
 
     const fn structural(&self) -> bool {
-        matches!(self, Self::Parameter(_) | Self::Model { .. })
+        matches!(
+            self,
+            Self::Parameter(_) | Self::Model { .. } | Self::PreparedModel(_)
+        )
     }
 
     fn edit(&self, value: Real) -> Option<CandidateEdit<'_>> {
         match self {
-            Self::Parameter(_) | Self::Temperature => None,
+            Self::Parameter(_) | Self::Temperature | Self::PreparedModel(_) => None,
             Self::Source(name) => Some(CandidateEdit::Source { name, value }),
             Self::Resistance(name) => Some(CandidateEdit::Instance {
                 name,
@@ -134,6 +140,45 @@ impl NativeTarget {
             }),
         }
     }
+}
+
+/// One source declaration coordinate, before physical lowering.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreparedModelCoordinate {
+    /// Stable index in the immutable recipe's binding table.
+    pub binding: usize,
+    /// Exact source parameter value.
+    pub value: Real,
+}
+
+/// Fresh electrical preparation, including all occurrence-bound declarations.
+pub struct PreparedElectricalCandidate {
+    /// Exact coordinates represented by this electrical preparation.
+    pub coordinates: Vec<PreparedModelCoordinate>,
+    /// Candidate-specific electrical deck and attached initialization policy.
+    pub netlist: Netlist,
+    /// Candidate-specific waveform declarations.
+    pub waveforms: Vec<model_normalize_ngspice::waveform::PreparedWaveform>,
+    /// Candidate-specific piecewise-linear resistor declarations.
+    pub pwl_resistors: Vec<model_normalize_ngspice::pwl_resistor::PreparedPwlResistor>,
+    /// Candidate-specific occurrence-bound physical MOS recipes.
+    pub bsim3: Option<model_prepare_mos::HspiceBsim3Deck>,
+}
+
+/// Source-neutral interface to immutable physical candidate preparation.
+/// Implementations must not reread mutable source or reuse a nominal artifact.
+pub trait ModelCandidateRecipe {
+    /// Resolve a source model target to its original declaration identity.
+    fn binding(&self, target: &SweepTarget) -> Option<usize>;
+
+    /// Prepare the complete electrical candidate from the combined coordinates.
+    /// # Errors
+    /// Invalid bindings, physical preparation failure, or exhausted work.
+    fn prepare(
+        &self,
+        coordinates: &[PreparedModelCoordinate],
+        work: &WorkBudget,
+    ) -> SpiceResult<PreparedElectricalCandidate>;
 }
 
 fn location(entry: &PlanEntry) -> SourceLoc {
@@ -161,7 +206,22 @@ fn map_target(
     entry: &PlanEntry,
     target: &SweepTarget,
     resolve: &mut impl FnMut(&PlanEntry, &SweepTarget) -> SpiceResult<NativeTarget>,
+    recipe: Option<&dyn ModelCandidateRecipe>,
 ) -> SpiceResult<NativeTarget> {
+    if matches!(target, SweepTarget::ModelParameter { .. }) {
+        if let Some(recipe) = recipe {
+            return recipe
+                .binding(target)
+                .map(NativeTarget::PreparedModel)
+                .ok_or_else(|| at(entry, "unbound source model recipe target"));
+        }
+        if entry.dialect != model_analysis_plan::AnalysisDialect::Native {
+            return Err(at(
+                entry,
+                "source model axis requires immutable physical preparation",
+            ));
+        }
+    }
     let bound = resolve(entry, target)?.canonical();
     // Reject a resolver that changes the declared physical quantity.
     let compatible = matches!(
@@ -252,6 +312,7 @@ fn bind_continuation_targets(
     resolve: &mut impl FnMut(&PlanEntry, &SweepTarget) -> SpiceResult<NativeTarget>,
     seen: &mut BTreeSet<NativeTarget>,
     parameters: &mut BTreeSet<String>,
+    recipe: Option<&dyn ModelCandidateRecipe>,
 ) -> SpiceResult<Vec<NativeTarget>> {
     Ok(match &entry.directive {
         Directive::DcSweep { axes } => {
@@ -260,7 +321,7 @@ fn bind_continuation_targets(
                 if axis.execution != SweepExecution::Continuation {
                     return Err(at(entry, "DC axis is not a continuation"));
                 }
-                let target = map_target(entry, &axis.target, resolve)?;
+                let target = map_target(entry, &axis.target, resolve, recipe)?;
                 if !seen.insert(target.clone()) {
                     return Err(at(entry, "duplicate independent or continuation target"));
                 }
@@ -289,6 +350,7 @@ struct Repetition<'a> {
     values: Vec<Real>,
     temperature: Option<Real>,
     edits: Vec<CandidateEdit<'a>>,
+    models: Vec<PreparedModelCoordinate>,
 }
 
 impl<'a> Repetition<'a> {
@@ -309,6 +371,10 @@ impl<'a> Repetition<'a> {
                 self.values[index] = value;
             }
             NativeTarget::Temperature => self.temperature = Some(value),
+            NativeTarget::PreparedModel(binding) => self.models.push(PreparedModelCoordinate {
+                binding: *binding,
+                value,
+            }),
             _ => {
                 if let Some(edit) = target.edit(value) {
                     self.edits.push(edit);
@@ -325,6 +391,30 @@ struct Job<'a> {
     sweeps: BoundIndependentSweeps<'a>,
     targets: Vec<NativeTarget>,
     dc_targets: Vec<NativeTarget>,
+}
+
+impl Job<'_> {
+    fn validate_recipe_axes(&self) -> SpiceResult<()> {
+        let mut targets = self.targets.iter().chain(&self.dc_targets);
+        if targets
+            .clone()
+            .any(|target| matches!(target, NativeTarget::PreparedModel(_)))
+            && targets.any(|target| {
+                matches!(
+                    target,
+                    NativeTarget::Parameter(_)
+                        | NativeTarget::Temperature
+                        | NativeTarget::Model { .. }
+                )
+            })
+        {
+            return Err(at(
+                self.entry,
+                "source model recipe cannot prepare parameter or temperature axes",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The original declaration and resolved coordinates remain attached to each
@@ -351,11 +441,14 @@ pub struct PreparedResult<'a> {
 pub struct PreparedAnalysisPlan<'a> {
     circuit: CandidateDeckPlan,
     jobs: Vec<Job<'a>>,
+    source: &'a SourcePlan,
+    recipe: Option<&'a dyn ModelCandidateRecipe>,
 }
 
 impl<'a> PreparedAnalysisPlan<'a> {
     /// Bind independent grids against the nominal electrical lexical scope.
-    /// The resolver maps every source target to an explicit native identity;
+    /// The resolver maps native targets to explicit electrical identities;
+    /// source-model axes instead require an immutable physical recipe.
     /// for unchanged root parameters and temperature it can simply return
     /// the corresponding native target. Source declarations requiring
     /// unimplemented observation or execution policies are rejected.
@@ -368,6 +461,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
         plan: &'a SourcePlan,
         declarations: PreparedDeclarations<'_>,
         mut resolve: impl FnMut(&PlanEntry, &SweepTarget) -> SpiceResult<NativeTarget>,
+        recipe: Option<&'a dyn ModelCandidateRecipe>,
         work: &WorkBudget,
     ) -> SpiceResult<Self> {
         plan.validate_supported()
@@ -422,7 +516,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
                     },
                     work,
                 )
-                .map_err(|error| at(entry, error.to_string()))?;
+                .map_err(|error| at(entry, format!("{error:#}")))?;
             total = total
                 .checked_add(sweeps.count())
                 .filter(|&count| count <= PlanningLimits::default().max_jobs)
@@ -430,7 +524,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
             let mut seen = BTreeSet::new();
             let mut targets = Vec::new();
             for axis in sweeps.axes() {
-                let target = map_target(axis.entry, &axis.axis.target, &mut resolve)?;
+                let target = map_target(axis.entry, &axis.axis.target, &mut resolve, recipe)?;
                 if !seen.insert(target.clone()) {
                     return Err(at(axis.entry, "duplicate independent sweep target"));
                 }
@@ -440,14 +534,16 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 targets.push(target);
             }
             let dc_targets =
-                bind_continuation_targets(entry, &mut resolve, &mut seen, &mut parameters)?;
-            jobs.push(Job {
+                bind_continuation_targets(entry, &mut resolve, &mut seen, &mut parameters, recipe)?;
+            let job = Job {
                 entry_index: index,
                 entry,
                 sweeps,
                 targets,
                 dc_targets,
-            });
+            };
+            job.validate_recipe_axes()?;
+            jobs.push(job);
         }
         if jobs.is_empty() {
             return Err(SpiceError::circuit(
@@ -456,7 +552,90 @@ impl<'a> PreparedAnalysisPlan<'a> {
         }
         let names = parameters.iter().map(String::as_str).collect::<Vec<_>>();
         let circuit = CandidateDeckPlan::new(source, &names, declarations)?;
-        Ok(Self { circuit, jobs })
+        Ok(Self {
+            circuit,
+            jobs,
+            source: plan,
+            recipe,
+        })
+    }
+
+    fn external_deck(
+        &self,
+        candidate: &Repetition<'_>,
+        work: &WorkBudget,
+        budget: &mut EvalBudget,
+    ) -> SpiceResult<Option<CandidateDeckPlan>> {
+        if candidate.models.is_empty() {
+            return Ok(None);
+        }
+        let recipe = self
+            .recipe
+            .ok_or_else(|| SpiceError::circuit("missing source model recipe"))?;
+        work.charge(Resource::EvaluationSteps, candidate.models.len())
+            .map_err(|error| SpiceError::circuit(error.to_string()))?;
+        let prepared = recipe.prepare(&candidate.models, work)?;
+        work.check()
+            .map_err(|error| SpiceError::circuit(error.to_string()))?;
+        if prepared.coordinates.len() != candidate.models.len()
+            || !prepared
+                .coordinates
+                .iter()
+                .zip(&candidate.models)
+                .all(|(actual, expected)| {
+                    actual.binding == expected.binding
+                        && actual.value.to_bits() == expected.value.to_bits()
+                })
+        {
+            return Err(SpiceError::circuit(
+                "prepared candidate coordinate identity mismatch",
+            ));
+        }
+        validate_initialization(&prepared.netlist, self.source)?;
+        CandidateDeckPlan::compile(
+            prepared.netlist,
+            &[],
+            PreparedDeclarations {
+                waveforms: &prepared.waveforms,
+                pwl_resistors: &prepared.pwl_resistors,
+                bsim3: prepared.bsim3.as_ref(),
+            },
+            budget,
+        )
+        .map(Some)
+    }
+
+    fn prepare_candidate(
+        &self,
+        candidate: &Repetition<'_>,
+        session: &mut IndependentCandidate<'_>,
+        work: &WorkBudget,
+        budget: &mut EvalBudget,
+    ) -> SpiceResult<(crate::devices::Circuit, RunConfig)> {
+        if let Some(deck) = self.external_deck(candidate, work, budget)? {
+            deck.session().prepare(&[], None, &candidate.edits, budget)
+        } else {
+            session.prepare(
+                &candidate.values,
+                candidate.temperature,
+                &candidate.edits,
+                budget,
+            )
+        }
+    }
+
+    fn candidate_config(
+        &self,
+        candidate: &Repetition<'_>,
+        session: &IndependentCandidate<'_>,
+        work: &WorkBudget,
+        budget: &mut EvalBudget,
+    ) -> SpiceResult<RunConfig> {
+        if let Some(deck) = self.external_deck(candidate, work, budget)? {
+            deck.session().resolve_config(&[], None, budget)
+        } else {
+            session.resolve_config(&candidate.values, candidate.temperature, budget)
+        }
     }
 
     /// Execute each candidate independently, delivering its plots and original
@@ -491,52 +670,45 @@ impl<'a> PreparedAnalysisPlan<'a> {
                     values: defaults.clone(),
                     temperature: None,
                     edits: Vec::new(),
+                    models: Vec::new(),
                 };
                 for (target, coordinate) in job.targets.iter().zip(&coordinates) {
                     candidate.apply(&self.circuit, target, coordinate.value, coordinate.entry)?;
                 }
                 let (plots, continuation_axes) =
                     if matches!(&job.entry.directive, Directive::DcSweep { .. }) {
-                        let nominal = session.resolve_config(
-                            &candidate.values,
-                            candidate.temperature,
-                            &mut budget,
-                        )?;
-                        let axes = bind_dc_axes(job, &nominal, work, &mut budget)?;
-                        let request = dc_plan(job.entry, &nominal, axes.clone())?;
-                        total_points = charge_points(total_points, &request, job.entry)?;
                         if job.dc_targets.iter().any(NativeTarget::structural) {
+                            let nominal =
+                                self.candidate_config(&candidate, &session, work, &mut budget)?;
+                            let axes = bind_dc_axes(job, &nominal, work, &mut budget)?;
+                            let request = dc_plan(job.entry, &nominal, axes.clone())?;
+                            total_points = charge_points(total_points, &request, job.entry)?;
                             let plot = super::sweep::structural::run(&request, |point| {
                                 let mut next = candidate.clone();
                                 for (target, value) in job.dc_targets.iter().zip(point) {
                                     next.apply(&self.circuit, target, value, job.entry)?;
                                 }
-                                let (circuit, config) = session.prepare(
-                                    &next.values,
-                                    next.temperature,
-                                    &next.edits,
-                                    &mut budget,
-                                )?;
+                                let (circuit, config) =
+                                    self.prepare_candidate(&next, &mut session, work, &mut budget)?;
                                 let plan = dc_plan(job.entry, &config, axes.clone())?;
                                 Ok((circuit, plan, config.context()))
                             })?;
                             (vec![plot], axes)
                         } else {
-                            let (mut circuit, config) = session.prepare(
-                                &candidate.values,
-                                candidate.temperature,
-                                &candidate.edits,
+                            let (mut circuit, config) = self.prepare_candidate(
+                                &candidate,
+                                &mut session,
+                                work,
                                 &mut budget,
                             )?;
+                            let axes = bind_dc_axes(job, &config, work, &mut budget)?;
+                            let request = dc_plan(job.entry, &config, axes.clone())?;
+                            total_points = charge_points(total_points, &request, job.entry)?;
                             (request.run_plots(&mut circuit, &config.context())?, axes)
                         }
                     } else {
-                        let (mut circuit, config) = session.prepare(
-                            &candidate.values,
-                            candidate.temperature,
-                            &candidate.edits,
-                            &mut budget,
-                        )?;
+                        let (mut circuit, config) =
+                            self.prepare_candidate(&candidate, &mut session, work, &mut budget)?;
                         let request = bind_request(job, &config, &mut budget)?;
                         total_points = charge_points(total_points, &request, job.entry)?;
                         (
@@ -617,7 +789,7 @@ fn scheduled_input(
 ) -> SpiceResult<AnalysisInput> {
     let bound = intent
         .bind(|raw| Ok(scalar(raw)?))
-        .map_err(|error| at(entry, error.to_string()))?;
+        .map_err(|error| at(entry, format!("{error:#}")))?;
     // This is native integration with an explicit physical ceiling.
     // No arbitrary hard cap may replace the source automatic algorithm.
     if !matches!(bound.step_control, StepControl::RunLevel { level: 3, .. }) {
@@ -681,10 +853,10 @@ fn bind_request(
         Directive::Transient { intent } => {
             let bound = intent
                 .bind(|raw| Ok(scalar(raw)?))
-                .map_err(|error| at(entry, error.to_string()))?;
+                .map_err(|error| at(entry, format!("{error:#}")))?;
             let timing = bound
                 .native_timing()
-                .map_err(|error| at(entry, error.to_string()))?;
+                .map_err(|error| at(entry, format!("{error:#}")))?;
             let mut input = AnalysisInput::with_arguments(
                 AnalysisKind::Transient,
                 timing.map(|value| value.to_string()),
