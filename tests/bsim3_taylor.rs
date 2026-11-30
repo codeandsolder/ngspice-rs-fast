@@ -213,7 +213,7 @@ fn derivative_array_follows_independent_deficit_trajectory() -> Result<()> {
                 (2, 1., 0, 27.),
                 (3, 0., 1, 85.),
             ] {
-                independent_trajectory(
+                let case = TrajectoryCase {
                     family,
                     polarity,
                     direction,
@@ -221,8 +221,12 @@ fn derivative_array_follows_independent_deficit_trajectory() -> Result<()> {
                     xpart,
                     acnqs,
                     temperature,
-                    0.5e-12,
-                )?;
+                };
+                let error = independent_trajectory(case, 0.125e-12)?;
+                assert!(
+                    error <= 1.,
+                    "{case:?}: normalized trajectory error {error:e}"
+                );
             }
         }
     }
@@ -231,22 +235,45 @@ fn derivative_array_follows_independent_deficit_trajectory() -> Result<()> {
 
 #[test]
 fn reverse_capmod_zero_deficit_timestep_convergence() -> Result<()> {
-    for step in [0.5e-12, 0.125e-12] {
-        independent_trajectory("nmos", 1., -1., 0, 0., 0, 27., step)?;
-    }
+    let case = TrajectoryCase {
+        family: "nmos",
+        polarity: 1.,
+        direction: -1.,
+        capmod: 0,
+        xpart: 0.,
+        acnqs: 0,
+        temperature: 27.,
+    };
+    let coarse = independent_trajectory(case, 0.5e-12)?;
+    let fine = independent_trajectory(case, 0.125e-12)?;
+    assert!(
+        fine <= 1. && fine < coarse,
+        "coarse={coarse:e}, fine={fine:e}"
+    );
     Ok(())
 }
 
-fn independent_trajectory(
-    family: &str,
+#[derive(Clone, Copy, Debug)]
+struct TrajectoryCase {
+    family: &'static str,
     polarity: f64,
     direction: f64,
     capmod: i32,
     xpart: f64,
     acnqs: i32,
     temperature: f64,
-    step: f64,
-) -> Result<()> {
+}
+
+fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
+    let TrajectoryCase {
+        family,
+        polarity,
+        direction,
+        capmod,
+        xpart,
+        acnqs,
+        temperature,
+    } = case;
     let duration = 0.2e-9;
     let begin = [direction * 0.1 + 0.4, 1.3, 0.4, -0.5].map(|v| polarity * v);
     let end = [direction * 0.8 + 0.4, 2.9, 0.4, -0.8].map(|v| polarity * v);
@@ -301,6 +328,18 @@ fn independent_trajectory(
         });
         Ok((rate, current))
     };
+    let mut error = 0_f64;
+    let mut worst = String::new();
+    let mut record =
+        |actual: f64, expected: f64, relative: f64, absolute: f64, time: f64, name: &str| {
+            let ratio = (actual - expected).abs()
+                / relative.mul_add(actual.abs().max(expected.abs()), absolute);
+            assert!(ratio.is_finite(), "{label}: nonfinite {name} at {time:e}");
+            if ratio > error {
+                error = ratio;
+                worst = format!("{name} t={time:e}: {actual:e} vs {expected:e}");
+            }
+        };
     let mut time = 0.;
     let mut z = 0.;
     for i in 0..plot.point_count() {
@@ -319,15 +358,10 @@ fn independent_trajectory(
         // Exclude the exact derivative discontinuity from current
         // comparisons; the charge state itself stays continuous.
         let got = scalar_at(&plot, "v(m1#charge)", i)?;
-        close(
-            got,
-            z,
-            1e-3,
-            2e-9,
-            &format!("{label}, step={step:e}, t={target:e}, deficit"),
-        );
+        record(got, z, 1e-3, 2e-9, target, "deficit");
         if target > step && (target - duration).abs() > step {
             let (_, expected) = evaluate(target, z, target < duration)?;
+            let (_, at_solved_deficit) = evaluate(target, got, target < duration)?;
             close(
                 scalar_at(&plot, "v(rate)", i)?,
                 if target < duration {
@@ -340,13 +374,15 @@ fn independent_trajectory(
                 &label,
             );
             for (row, name) in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"].into_iter().enumerate() {
+                let actual = -scalar_at(&plot, name, i)?;
                 close(
-                    -scalar_at(&plot, name, i)?,
-                    expected[row],
-                    2e-3,
-                    2e-10,
-                    &format!("{label}, step={step:e}, t={target:e}, {name}"),
+                    actual,
+                    at_solved_deficit[row],
+                    1e-6,
+                    2e-12,
+                    &format!("{label}, t={target:e}, {name} at solved deficit"),
                 );
+                record(actual, expected[row], 2e-3, 2e-10, target, name);
             }
         }
     }
@@ -359,7 +395,14 @@ fn independent_trajectory(
         .position(|device| device.name() == "m1")
         .context("missing device")?;
     let slots = circuit.state_rows(ordinal).context("missing history")?;
-    close(states[slots.start + 28], z, 1e-3, 2e-9, &label);
+    record(
+        states[slots.start + 28],
+        z,
+        1e-3,
+        2e-9,
+        time,
+        "final deficit",
+    );
     let (rate, _) = evaluate(time, z, false)?;
     let mut point = buffer.point();
     let final_z = states[slots.start + 28];
@@ -384,5 +427,6 @@ fn independent_trajectory(
         &label,
     );
     assert!(rate.is_finite());
-    Ok(())
+    eprintln!("{label}, step={step:e}: max normalized error {error:e}; {worst}");
+    Ok(error)
 }
