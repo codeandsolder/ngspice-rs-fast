@@ -1,6 +1,6 @@
-# Bounded model-backed passives (#19, #20)
+# Shared passive schemas (#19, #20, #313)
 
-Model-backed passive inputs are projected into typed, immutable setup and
+Model-backed and model-less passive inputs are projected into typed, immutable setup and
 temperature state. Ordinary loads, DC replacements and sensitivity replay
 share the C-ordered arithmetic in `devices/passive/physics.rs`; sensitivity
 still owns C's ordered setter/replay records and can visit unbounded perturbed
@@ -21,10 +21,14 @@ The first model declaration wins case-insensitively, as in `INPmakeMod`.
 
 `level` is separately consumed by the existing resolver's bounded selector
 policy, not ignored as a physics setter; see [MODEL_SCHEMAS.md](MODEL_SCHEMAS.md).
-This expanded instance surface requires a declared model. Literal factory/API
-support is unchanged (primary scalar, resistor noisy and C/L IC); negative nonzero scalar
-instance R remains allowed. Model R/C/L setters must be positive; explicit
-instance C/L may be zero. The AC resistance is independently nonzero.
+The instance surface is identical with or without a declared model: absent
+models use the default model recipe. A model-less primary-only card may use
+the constant scalar load after shared validation. All written contextual
+setters, including IC and noise, retain the recipe. Model R must be positive;
+explicit instance R retains its signed nonzero value (with the C setter floor).
+Both model and instance C/L scalars preserve finite signed and zero storage;
+geometry-derived values still require positive physical dimensions. AC
+resistance is independently nonzero.
 
 Units: R/RSH in ohms (RSH per square); C in farads; L in henries; geometry in
 metres; CJ in F/m²; CJSW in F/m; TC1 in K⁻¹; TC2 in K⁻²; TEMP/TNOM input in
@@ -140,8 +144,9 @@ resistor TCE (instance over model, including explicit zero) selects
 replay use conductance directly, not the reciprocal of rounded Reffective.
 AC and pole-zero use ACbase; DC/transient/noise current use Rbase. AC reactive
 stamps multiply by frequency before applying M, as C does. All temperatures
-must be finite and above absolute zero; factors must be positive and finite.
-Derived overflow, zero effective values and nonfinite conductance error explicitly;
+must be finite and above absolute zero; factors must be finite, and resistor
+factors must be positive. C/L retain signed and zero effective storage.
+Derived overflow, zero effective resistance and nonfinite conductance error explicitly;
 no cumulative correction can conceal them.
 
 `CAPask` includes M in its capacitance query; `INDask` omits M in its inductance
@@ -184,8 +189,8 @@ let plot = input.resolve()?.run(&mut circuit, &context)?;
 ## Explicit limits and verification
 
 Behavioral/nonlinear passives, advanced resistor levels, breakdown fields (resistor noise `KF`/`AF`/`EF`/`LF`/`WF`
-and `noisy` are ported for `.noise`, [NOISE.md](NOISE.md)), unsupported aliases (such as `tc`), advanced setters on literal-only cards,
-global geometry scaling and general unported semantics remain gaps. The normal
+and `noisy` are ported for `.noise`, [NOISE.md](NOISE.md)), unsupported aliases (such as `tc`),
+and general unported semantics remain gaps. The normal
 bounded path rejects invalid thermal/geometry values even where C's
 perturbation path permits them.
 
@@ -319,6 +324,50 @@ Reporting and controlled-device references are independent of electrical loading
 An explicitly prepared storage network with resolved `m=0` has no electrical objects, not even a port probe or a parasitic resistor. Its original current and otherwise unconnected written terminal voltages are zero output projections; surviving circuit terminals retain their physical solution. Behavioral current reads of the removed occurrence resolve to zero, while a true controlling-branch reference or mutual coupling cannot bind to it. This zero projection is a native observation law, not a physical voltage or winding constraint; source adapters must distinguish references that require a physical coordinate from display-only observations. Source parameter candidates re-elaborate the entire storage network when any original setter changes, including across zero multiplicity; an in-place native primitive override cannot represent those changes. Incremental additions that would connect a previously compiled observation-only voltage require complete source re-elaboration.
 
 Source-language omission rules, source-dependent parasitic placement, and reporting/control choices belong to preprocessing, not to the native solver. The independent synthetic fixtures in `tests/fixtures/passive_network` cover the observed distinctions without embedding a vendor-specific compatibility mode.
+
+### Contextual storage coefficients
+
+The typed native vector `pn_storage_tc=(a1 a2 ...)` describes the main
+storage's temperature factor, 1 + a1*dT + a2*dT² + … .
+Its entries are occurrence-bound numeric expressions, not text interpreted
+during a load. An empty vector explicitly clears previous coefficients,
+and repeated setters replace the complete vector. The ordinary parser
+resource budgets bound the vector; there is no fixed polynomial degree.
+An explicit `temp` replaces ambient temperature; `pn_storage_tnom`
+selects nominal temperature, otherwise the analysis nominal applies.
+The factor acts only on aggregate signed primary storage, never on
+auxiliary storage or resistances. A factor crossing zero does not change
+allocated topology. Ordinary native model-backed R/C/L temperature
+laws retain their original semantics.
+
+For an inductor, `pn_coupling_nominal=1` selects pre-temperature
+aggregate winding inductance for mutual coupling while the self term
+uses the contextual coefficient. Ordinary coupling uses the contextual
+coefficient for both. The assembled mutual system must still satisfy
+its physical matrix constraints; nonzero mutual inductance with zero
+self-inductance is invalid.
+
+`pn_gterminal_positive_storage_{dc,ac,tran}` specifies aggregate terminal
+conductance as a coefficient times max(effective signed primary storage, 0).
+`pn_gterminal_positive_nominal_inverse_{dc,ac,tran}` instead divides by
+positive aggregate nominal storage, returns zero for negative nominal
+storage, and diagnoses a zero nominal divisor when its coefficient is
+nonzero. These laws add to the explicit conductance, are noiseless,
+and do not receive another copy multiplier. The separate physical
+shunt is bound by ordinal to the primary's immutable recipe and
+rebound after direct parameter replacements, including candidate
+overlays and context changes. Its observation and sensitivity replay
+use the same storage coordinates; the shunt remains a separate
+physical current path and does not pollute primary charge/flux current.
+`pn_gterminal_during_bias=1` keeps both explicit and derived terminal
+damping active during a selected terminal-bias equation, without
+restoring other excluded shunt paths.
+
+Full occurrence parameter changes re-elaborate the network, including
+its parasitic multiplicities. A direct native primary scalar override
+changes the aggregate primary's physical recipe, not the source-level
+network topology. Source adapters select these generic policies;
+the native solver does not infer a source dialect.
 
 ### Signed physical coefficients
 

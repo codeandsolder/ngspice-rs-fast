@@ -10,7 +10,7 @@ use crate::devices::{
 };
 use crate::primitives::{AnalysisKind, NodeId, SpiceResult};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct TerminalBias {
     pub(super) name: String,
     pub(super) terminals: [NodeId; 2],
@@ -79,6 +79,15 @@ impl Device for TerminalBias {
         _sources: &mut Vec<crate::devices::noise::NoiseSource>,
     ) -> SpiceResult<crate::devices::noise::DeviceNoise<'_>> {
         Ok(crate::devices::noise::DeviceNoise::Noiseless)
+    }
+
+    fn sensitivity(
+        &self,
+        _context: &crate::devices::ModelContext,
+    ) -> SpiceResult<Box<dyn crate::devices::sensitivity::DeviceSensitivity + '_>> {
+        Ok(Box::new(
+            crate::devices::sensitivity::FixedLinearSensitivity::new(self, false),
+        ))
     }
 
     fn distortion(&self, _context: &DistortionContext<'_>) -> SpiceResult<DeviceDistortion> {

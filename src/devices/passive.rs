@@ -1,4 +1,4 @@
-//! Bounded model-backed R/C/L input projection and effective values.
+//! Shared model-backed and model-less R/C/L input projection and effective values.
 //!
 //! References: `res/{ressetup,restemp}.c`, `cap/{capsetup,captemp}.c`,
 //! `ind/{indsetup,indtemp}.c`, `cap/capacld.c` and `ind/indacld.c`.
@@ -25,10 +25,13 @@
 mod device;
 pub(super) mod physics;
 
-pub(super) use device::{instantiate, swept_literal, swept_resistor};
+pub(super) use device::{
+    contextual_primary_parameter, contextual_storage, contextual_storage_values, instantiate,
+    instantiate_without_model, swept_literal, swept_resistor,
+};
 use physics::{
     CapacitorGeometry, CapacitorSetup, Coefficients, CoilGeometry, CoilSetup, SheetGeometry,
-    TemperaturePoint, conductance, scaled,
+    StoragePolynomial, StorageTemperatureLaw, StorageValues, TemperaturePoint, conductance, scaled,
 };
 
 use crate::devices::models::{ModelContext, ModelFamily, ResolvedModel};
@@ -70,8 +73,8 @@ impl PassiveKind {
     pub(super) const fn principal(self) -> ScalarParameter {
         match self {
             Self::Resistor => p("resistance", U::Ohm, D::Finite, None),
-            Self::Capacitor => p("capacitance", U::Farad, D::NonNegative, None),
-            Self::Inductor => p("inductance", U::Henry, D::NonNegative, None),
+            Self::Capacitor => p("capacitance", U::Farad, D::Finite, None),
+            Self::Inductor => p("inductance", U::Henry, D::Finite, None),
         }
     }
 
@@ -95,6 +98,8 @@ pub struct PassiveParameters {
     temperature: Option<Real>,
     nominal_temperature: Option<Real>,
     coefficients: Coefficients,
+    storage_polynomial: Option<StoragePolynomial>,
+    nominal_coupling: bool,
     exponential: Option<Real>,
     delta_temperature: Option<Real>,
     ac_resistance: Option<Real>,
@@ -132,6 +137,7 @@ enum PreparedModel {
     Inductance {
         geometry: CoilGeometry,
         has_model_value: bool,
+        explicit_model_value: bool,
         has_coil: bool,
     },
 }
@@ -174,6 +180,7 @@ impl PreparedModel {
                 };
                 Self::Inductance {
                     geometry: setup.prepare(),
+                    explicit_model_value: setup.inductance.is_some(),
                     has_model_value: setup.inductance.is_some()
                         || (setup.turns > 0.
                             && setup.length.is_some()
@@ -232,6 +239,7 @@ impl PreparedModel {
             Self::Inductance {
                 geometry,
                 has_model_value,
+                explicit_model_value,
                 has_coil,
             } => {
                 let turns = optional(instance, "nt");
@@ -242,7 +250,11 @@ impl PreparedModel {
                     ));
                 }
                 let nominal = geometry.inductance(None, turns);
-                positive(nominal, location, "derived inductance")
+                if explicit_model_value && turns.is_none() {
+                    finite(nominal, location, "model inductance")
+                } else {
+                    positive(nominal, location, "derived inductance")
+                }
             }
         }
     }
@@ -267,6 +279,8 @@ impl PassiveParameters {
                 linear: 0.,
                 quadratic: 0.,
             },
+            storage_polynomial: None,
+            nominal_coupling: false,
             exponential: None,
             delta_temperature: None,
             ac_resistance: None,
@@ -283,6 +297,59 @@ impl PassiveParameters {
             instance_values,
             location,
         })
+    }
+
+    pub(super) fn explicit_storage(
+        kind: crate::devices::StorageKind,
+        value: Real,
+        temperature: Option<Real>,
+        law: StorageTemperatureLaw,
+    ) -> SpiceResult<Self> {
+        let kind = match kind {
+            crate::devices::StorageKind::Capacitor => PassiveKind::Capacitor,
+            crate::devices::StorageKind::Inductor => PassiveKind::Inductor,
+        };
+        let StorageTemperatureLaw {
+            polynomial,
+            nominal_temperature,
+            nominal_coupling,
+        } = law;
+        let mut recipe = Self::literal(kind, value, None)?;
+        finite(value, &recipe.location, "nominal storage value")?;
+        for temperature in [temperature, nominal_temperature].into_iter().flatten() {
+            temperature_kelvin(temperature, &recipe.location)?;
+        }
+        if nominal_coupling && kind != PassiveKind::Inductor {
+            return Err(SpiceError::circuit(
+                "invalid explicit storage temperature law",
+            ));
+        }
+        if let Some(temperature) = temperature {
+            recipe
+                .instance_values
+                .set("temp", temperature, U::Celsius, recipe.location.clone())?;
+        }
+        recipe.temperature = temperature;
+        recipe.nominal_temperature = nominal_temperature;
+        recipe.storage_polynomial = Some(polynomial);
+        recipe.nominal_coupling = nominal_coupling;
+        Ok(recipe)
+    }
+
+    pub(super) fn storage_values(&self, context: &ModelContext) -> SpiceResult<StorageValues> {
+        if self.storage_polynomial.is_none() {
+            return Err(SpiceError::circuit(
+                "derived conductance requires an explicit storage recipe",
+            ));
+        }
+        Ok(StorageValues {
+            nominal: self.effective_scaled(self.nominal_value * self.scale)?,
+            effective: self.effective_value(context)?,
+        })
+    }
+
+    fn validate_value(&self, value: Real) -> SpiceResult<()> {
+        valid_value(self.kind, value, &self.location)
     }
 
     /// C's `DEVparam` then `DEVtemperature`, without rerunning `DEVsetup`.
@@ -306,8 +373,13 @@ impl PassiveParameters {
             parameter,
             value,
             match definition.domain {
-                D::Positive => value > 0.,
-                D::NonNegative => value >= 0.,
+                D::Positive => {
+                    value > 0.
+                        || self.storage_polynomial.is_some() && parameter == "m" && value != 0.
+                }
+                D::NonNegative => {
+                    value >= 0. || self.storage_polynomial.is_some() && parameter == primary
+                }
                 D::NonZero => value != 0.,
                 D::Temperature => value > -273.15,
                 D::Finite => true,
@@ -323,7 +395,7 @@ impl PassiveParameters {
                 } else {
                     value
                 };
-                valid_value(self.kind, value, &self.location)?;
+                self.validate_value(value)?;
                 p.nominal_value = value;
                 p.instance_values
                     .set(primary, value, definition.unit, self.location.clone())?;
@@ -376,9 +448,9 @@ impl PassiveParameters {
     ///
     /// # Errors
     /// `value` is nonfinite, or violates the family's value domain (resistance
-    /// must be nonzero with finite conductance; C/L must be nonnegative).
+    /// must be nonzero with finite conductance; C/L must be finite).
     pub fn with_nominal_value(&self, value: Real) -> SpiceResult<Self> {
-        valid_value(self.kind, value, &self.location)?;
+        self.validate_value(value)?;
         let value = if self.kind == PassiveKind::Resistor {
             crate::devices::rlc::clamp_resistance(value)
         } else {
@@ -444,8 +516,9 @@ impl PassiveParameters {
     /// subtraction uses Kelvin conversions just like the C setters.
     ///
     /// # Errors
-    /// Invalid context, nonpositive/nonfinite factor, overflow, underflow to
-    /// zero, or nonfinite resistor conductance. No cache/state is mutated.
+    /// Invalid context, nonfinite factor or overflow; resistor factors must
+    /// remain positive and resistance must have finite nonzero conductance.
+    /// Signed and zero finite storage are preserved. No cache/state is mutated.
     pub fn effective_value(&self, context: &ModelContext) -> SpiceResult<Real> {
         self.effective_value_for(self.nominal_value, context)
     }
@@ -455,7 +528,7 @@ impl PassiveParameters {
         nominal: Real,
         context: &ModelContext,
     ) -> SpiceResult<Real> {
-        valid_value(self.kind, nominal, &self.location)?;
+        self.validate_value(nominal)?;
         // An explicitly supplied model-backed resistance follows the same
         // C RESparam floor as the actual instance replacement.
         let nominal = if self.kind == PassiveKind::Resistor {
@@ -476,7 +549,7 @@ impl PassiveParameters {
         } else {
             scaled / self.multiplicity
         };
-        valid_value(self.kind, value, &self.location)?;
+        self.validate_value(value)?;
         Ok(value)
     }
 
@@ -494,9 +567,17 @@ impl PassiveParameters {
     /// # Errors
     /// As [`Self::effective_value`].
     pub fn coupling_value(&self, context: &ModelContext) -> SpiceResult<Real> {
-        let scaled = self.scaled_value(context)?;
-        valid_value(self.kind, scaled, &self.location)?;
-        Ok(scaled)
+        let scaled = if self.nominal_coupling {
+            self.nominal_value * self.scale
+        } else {
+            self.scaled_value(context)?
+        };
+        if self.storage_polynomial.is_some() {
+            self.effective_scaled(scaled)
+        } else {
+            self.validate_value(scaled)?;
+            Ok(scaled)
+        }
     }
 
     fn scaled_value(&self, context: &ModelContext) -> SpiceResult<Real> {
@@ -528,12 +609,19 @@ impl PassiveParameters {
         )?;
         let dt = temperature.difference(nominal);
         finite(dt, &self.location, "temperature difference")?;
+        if let Some(polynomial) = &self.storage_polynomial {
+            return polynomial.factor(dt);
+        }
         let factor = if self.kind == PassiveKind::Resistor {
             self.coefficients.resistor_factor(dt, self.exponential)
         } else {
             self.coefficients.reactive(dt)
         };
-        positive(factor, &self.location, "temperature factor")
+        if self.kind == PassiveKind::Resistor {
+            positive(factor, &self.location, "temperature factor")
+        } else {
+            finite(factor, &self.location, "storage temperature factor")
+        }
     }
 
     fn scaled_value_for(&self, nominal_value: Real, context: &ModelContext) -> SpiceResult<Real> {
@@ -611,7 +699,6 @@ impl ResolvedModel<'_> {
                 "passive schema requires an R/C/L model",
             )
         })?;
-        let primary = kind.principal().name;
         if instance.nodes.len() != 2
             || !instance
                 .designator
@@ -626,7 +713,45 @@ impl ResolvedModel<'_> {
                 "instance does not reference this two-terminal passive model",
             ));
         }
-        let model = self.parameters(model_schema(kind))?;
+        PassiveParameters::from_instance(
+            kind,
+            instance,
+            geometry_scale,
+            self.parameters(model_schema(kind))?,
+        )
+    }
+}
+
+impl PassiveParameters {
+    fn without_model(
+        kind: PassiveKind,
+        instance: &DeviceInstance,
+        geometry_scale: Real,
+    ) -> SpiceResult<Self> {
+        if instance.model.is_some()
+            || instance.nodes.len() != 2
+            || instance.designator != kind.family().designator()
+        {
+            return Err(SpiceError::parse(
+                instance.location.clone(),
+                "expected a model-less two-terminal passive instance",
+            ));
+        }
+        Self::from_instance(
+            kind,
+            instance,
+            geometry_scale,
+            model_schema(kind).validate(&[], &instance.location)?,
+        )
+    }
+
+    fn from_instance(
+        kind: PassiveKind,
+        instance: &DeviceInstance,
+        geometry_scale: Real,
+        model: ScalarValues,
+    ) -> SpiceResult<Self> {
+        let primary = kind.principal().name;
         let mut instance_values =
             instance_schema(kind).validate(&instance.parameters, &instance.location)?;
         let location = &instance.location;
@@ -671,7 +796,7 @@ impl ResolvedModel<'_> {
         } else {
             1.0
         };
-        Ok(PassiveParameters {
+        Ok(Self {
             kind,
             nominal_value: base,
             temperature: optional(&instance_values, "temp"),
@@ -682,6 +807,8 @@ impl ResolvedModel<'_> {
                 quadratic: optional(&instance_values, "tc2")
                     .unwrap_or_else(|| value(&model, "tc2", 0.)),
             },
+            storage_polynomial: None,
+            nominal_coupling: false,
             exponential: optional(&instance_values, "tce").or_else(|| optional(&model, "tce")),
             delta_temperature: optional(&instance_values, "dtemp"),
             ac_resistance: optional(&instance_values, "ac"),
@@ -729,7 +856,7 @@ fn model_schema(kind: PassiveKind) -> &'static ScalarSchema<'static> {
         p("wf", U::Dimensionless, D::Finite, Some(1.0)),
     ];
     const C: &[ScalarParameter] = &[
-        p("cap", U::Farad, D::Positive, None),
+        p("cap", U::Farad, D::Finite, None),
         p("cj", U::FaradPerSquareMetre, D::NonNegative, Some(0.0)),
         p("cjsw", U::FaradPerMetre, D::NonNegative, Some(0.0)),
         p("defw", U::Metre, D::Positive, Some(10e-6)),
@@ -743,7 +870,7 @@ fn model_schema(kind: PassiveKind) -> &'static ScalarSchema<'static> {
         p("tnom", U::Celsius, D::Temperature, None),
     ];
     const L: &[ScalarParameter] = &[
-        p("ind", U::Henry, D::Positive, None),
+        p("ind", U::Henry, D::Finite, None),
         p("csect", U::SquareMetre, D::Positive, None),
         p("dia", U::Metre, D::Positive, None),
         p("length", U::Metre, D::Positive, None),
@@ -817,6 +944,24 @@ fn instance_schema(kind: PassiveKind) -> &'static ScalarSchema<'static> {
         PassiveKind::Inductor => &I_SCHEMA,
     }
 }
+pub(super) fn instance_parameter(kind: PassiveKind, keyword: &str) -> Option<&'static str> {
+    let keyword = match kind {
+        PassiveKind::Resistor if keyword.eq_ignore_ascii_case("r") => "resistance",
+        PassiveKind::Capacitor
+            if keyword.eq_ignore_ascii_case("c") || keyword.eq_ignore_ascii_case("cap") =>
+        {
+            "capacitance"
+        }
+        PassiveKind::Inductor if keyword.eq_ignore_ascii_case("l") => "inductance",
+        _ => keyword,
+    };
+    instance_schema(kind)
+        .parameters()
+        .iter()
+        .find(|p| p.name != "noisy" && p.name.eq_ignore_ascii_case(keyword))
+        .map(|p| p.name)
+}
+
 fn optional(values: &ScalarValues, name: &str) -> Option<Real> {
     values.get(name).map(|v| v.value)
 }
@@ -846,17 +991,10 @@ fn positive(value: Real, location: &SourceLoc, name: &str) -> SpiceResult<Real> 
 }
 fn valid_value(kind: PassiveKind, value: Real, location: &SourceLoc) -> SpiceResult<()> {
     finite(value, location, "effective passive value")?;
-    if kind == PassiveKind::Resistor {
-        if value == 0.0 || !(1.0 / value).is_finite() {
-            return Err(SpiceError::parse(
-                location.clone(),
-                "resistance must be nonzero with finite conductance",
-            ));
-        }
-    } else if value < 0.0 {
+    if kind == PassiveKind::Resistor && (value == 0.0 || !(1.0 / value).is_finite()) {
         return Err(SpiceError::parse(
             location.clone(),
-            "effective passive value must be nonnegative",
+            "resistance must be nonzero with finite conductance",
         ));
     }
     Ok(())

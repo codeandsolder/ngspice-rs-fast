@@ -5,6 +5,7 @@ mod ci;
 mod compare;
 mod golden;
 mod ifparm;
+mod legacy_bsim;
 mod snapshots;
 mod tran;
 mod verify;
@@ -31,6 +32,8 @@ USAGE:
                                            regenerate/check BSIM3 interface metadata
     cargo xtask bsim4-schema --source <ngspice-checkout> [--check]
                                            regenerate/check BSIM4 interface metadata
+    cargo xtask legacy-bsim-fixtures [--ngspice <PATH>] [--check]
+                                           capture/check independent BSIM1/2 C witnesses
     cargo xtask ci                         fmt --check, clippy -D warnings, test
     cargo xtask help
 
@@ -57,6 +60,7 @@ pub fn run(root: &Path, arguments: &[String]) -> ExitCode {
         Some("golden") => golden::main(root, &arguments[1..]),
         Some("snapshots") => snapshots::main(root, &arguments[1..]),
         Some("ci") => ci::main(root),
+        Some("legacy-bsim-fixtures") => legacy_bsim::main(root, &arguments[1..]),
         Some("bsim3-schema") => bsim3::main(root, &arguments[1..]),
         Some("bsim4-schema") => bsim4::main(root, &arguments[1..]),
         Some(other) => Err(format!("unknown command '{other}'")),

@@ -40,6 +40,7 @@
 //!   the model records in `sens`, including the scaled DELTA ask/raw setter
 //!   mismatch and zero columns for the three table-only model setters.
 
+mod channel;
 mod sens;
 
 use crate::devices::mos::bulk::{BulkJunctions, BulkLaw};
@@ -391,17 +392,7 @@ impl MosLevel for Level3 {
         self.operating_as(Self::LABEL, name, geometry, context)
     }
 
-    /// `mos3load.c`'s `moseq3` block, line for line, in the normalized device
-    /// frame. The derivatives are C's: exact except where C's own expressions
-    /// are approximate (see `docs/port/M4_NONLINEAR.md`).
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keeps the reference numerical routine in the original statement and rounding order"
-    )]
-    #[expect(
-        clippy::similar_names,
-        reason = "related reference equation variables retain their distinct C names"
-    )]
+    /// Common channel values and the C scalar load derivatives.
     fn drain_current(
         &self,
         op: &Operating<Params>,
@@ -409,291 +400,56 @@ impl MosLevel for Level3 {
         vds: Real,
         vbs: Real,
     ) -> DrainCurrent {
-        // C's `(mode == 1 ? vgs : vgd)`, `mode * vds` and `(mode == 1 ? vbs :
-        // vbd)`, named as in the normal mode.
-        const COEFF0: Real = 0.063_135_3e0;
-        const COEFF1: Real = 0.801_329_2e0;
-        const COEFF2: Real = -0.011_107_77e0;
-        let p = &op.params;
-        let (length, width) = (p.length, p.width);
-        let vt = op.vt;
-        let phi = op.phi;
-        let mut vdsat = 0.0;
-        let oneoverxl = 1.0 / length;
-        let eta = p.eta;
-        // Square root term.
-        let (phibs, sqphbs, dsqdvb);
-        if vbs <= 0.0 {
-            phibs = phi - vbs;
-            sqphbs = phibs.sqrt();
-            dsqdvb = -0.5 / sqphbs;
-        } else {
-            let sqphis = phi.sqrt();
-            let sqphs3 = phi * sqphis;
-            sqphbs = sqphis / (1.0 + vbs / (phi + phi));
-            phibs = sqphbs * sqphbs;
-            dsqdvb = -phibs / (sqphs3 + sqphs3);
-        }
-        // Short channel effect factor.
-        let (fshort, dfsdvb) = if self.xj != 0.0 && p.depletion != 0.0 {
-            let wps = p.depletion * sqphbs;
-            let oneoverxj = 1.0 / self.xj;
-            let xjonxl = self.xj * oneoverxl;
-            let djonxj = self.common.ld * oneoverxj;
-            let wponxj = wps * oneoverxj;
-            let wconxj = COEFF2.mul_add(wponxj, COEFF1).mul_add(wponxj, COEFF0);
-            let arga = wconxj + djonxj;
-            let denominator = 1. + wponxj;
-            let argc = wponxj / denominator;
-            let complement = denominator.recip();
-            let argb = (complement * (1. + argc)).sqrt();
-            let fshort = xjonxl.mul_add(-arga.mul_add(argb, -djonxj), 1.0);
-            let dwpdvb = p.depletion * dsqdvb;
-            let dadvb = COEFF2.mul_add(wponxj + wponxj, COEFF1) * dwpdvb * oneoverxj;
-            let dbdvb = -argc * argc * complement * dwpdvb / (argb * wps);
-            (fshort, -xjonxl * arga.mul_add(dbdvb, dadvb * argb))
-        } else {
-            (1.0, 0.0)
+        let result = match channel::evaluate(
+            self,
+            op,
+            &vgs,
+            &vds,
+            &vbs,
+            |_, value, boundary, direction| Ok(value.partial_cmp(&boundary) == Some(direction)),
+        ) {
+            Ok(value) => value,
+            Err(never) => match never {},
         };
-        // Body effect.
-        let gamma = op.gamma;
-        let gammas = gamma * fshort;
-        let fbodys = 0.5 * gammas / (sqphbs + sqphbs);
-        let fbody = fbodys + p.narrow / width;
-        let onfbdy = 1.0 / (1.0 + fbody);
-        let dfbdvb = -fbodys * dsqdvb / sqphbs + fbodys * dfsdvb / fshort;
-        let qbonco = gammas.mul_add(sqphbs, p.narrow * phibs / width);
-        let dqbdvb = (gamma * dfsdvb).mul_add(sqphbs, gammas * dsqdvb) - p.narrow / width;
-        // Static feedback effect.
-        let vbix = eta.mul_add(-vds, op.vbi * self.common.pol);
-        // Threshold voltage.
-        let vth = vbix + qbonco;
-        let dvtdvd = -eta;
-        let dvtdvb = dqbdvb;
-        // Joint weak inversion and strong inversion.
-        let mut von = vth;
-        let (mut xn, mut dxndvb, mut dvodvd, mut dvodvb) = (0.0, 0.0, 0.0, 0.0);
-        if self.nfs != 0.0 {
-            let cdonco = qbonco / (phibs + phibs);
-            xn = 1.0 + p.csonco + cdonco;
-            von = vt.mul_add(xn, vth);
-            dxndvb = dqbdvb / (phibs + phibs) - qbonco * dsqdvb / (phibs * sqphbs);
-            dvodvd = dvtdvd;
-            dvodvb = vt.mul_add(dxndvb, dvtdvb);
-        } else if vgs <= von {
-            // Cutoff region.
-            return DrainCurrent {
-                cdrain: 0.0,
-                gm: 0.0,
-                gds: 0.0,
-                gmbs: 0.0,
-                von,
-                vdsat,
-            };
-        }
-        // Device is on.
-        let vgsx = vgs.max(von);
-        // Mobility modulation by gate voltage.
-        let onfg = self.theta.mul_add(vgsx - vth, 1.0);
-        let fgate = 1.0 / onfg;
-        let us = p.mobility * 1e-4 * fgate;
-        let dfgdvg = -self.theta * fgate * fgate;
-        let dfgdvd = -dfgdvg * dvtdvd;
-        let dfgdvb = -dfgdvg * dvtdvb;
-        // Saturation voltage.
-        vdsat = (vgsx - vth) * onfbdy;
-        let (dvsdvg, dvsdvd, dvsdvb, onvdsc);
-        if self.vmax <= 0.0 {
-            dvsdvg = onfbdy;
-            dvsdvd = -dvsdvg * dvtdvd;
-            dvsdvb = (vdsat * dfbdvb).mul_add(-onfbdy, -dvsdvg * dvtdvb);
-            onvdsc = 0.0;
-        } else {
-            let vdsc = length * self.vmax / us;
-            onvdsc = 1.0 / vdsc;
-            let arga = (vgsx - vth) * onfbdy;
-            let argb = arga.hypot(vdsc);
-            // Rationalize a+b-hypot(a,b), scaled by its larger argument.
-            let large = arga.max(vdsc);
-            let small = arga.min(vdsc);
-            let ratio = small / large;
-            vdsat = if large == 0. {
-                0.
-            } else {
-                2. * (small / (1. + ratio + 1_f64.hypot(ratio)))
-            };
-            let gate_ratio = arga / argb;
-            let velocity_ratio = vdsc / argb;
-            let dvsdga = velocity_ratio * velocity_ratio / (1. + gate_ratio) * onfbdy;
-            let velocity_complement = gate_ratio * gate_ratio / (1. + velocity_ratio);
-            dvsdvg = (velocity_complement * vdsc * dfgdvg).mul_add(-onfg, dvsdga);
-            dvsdvd = -dvsdvg * dvtdvd;
-            dvsdvb = (arga * dvsdga).mul_add(-dfbdvb, -dvsdvg * dvtdvb);
-        }
-        // Current factors in the linear region.
-        let vdsx = vds.min(vdsat);
-        let mut beta = op.beta;
-        if vdsx == 0.0 {
-            // Special case of vds = 0.
-            beta *= fgate;
-            let mut gds = beta * (vgsx - vth);
-            if self.nfs != 0.0 && vgs < von {
-                gds *= ((vgs - von) / (vt * xn)).exp();
-            }
-            return DrainCurrent {
-                cdrain: 0.0,
-                gm: 0.0,
-                gds,
-                gmbs: 0.0,
-                von,
-                vdsat,
-            };
-        }
-        let cdo = (f64::midpoint(1.0, fbody)).mul_add(-vdsx, vgsx - vth);
-        let dcodvb = (0.5 * dfbdvb).mul_add(-vdsx, -dvtdvb);
-        // Normalized drain current.
-        let cdnorm = cdo * vdsx;
-        let mut gm = vdsx;
-        let mut gds = if vds > vdsat {
-            -dvtdvd * vdsx
-        } else {
-            (1.0 + fbody + dvtdvd).mul_add(-vdsx, vgsx - vth)
-        };
-        let mut gmbs = dcodvb * vdsx;
-        // Drain current without velocity saturation effect.
-        let cd1 = beta * cdnorm;
-        beta *= fgate;
-        let mut cdrain = beta * cdnorm;
-        gm = dfgdvg.mul_add(cd1, beta * gm);
-        gds = dfgdvd.mul_add(cd1, beta * gds);
-        gmbs = dfgdvb.mul_add(cd1, beta * gmbs);
-        // Velocity saturation factor.
-        let (mut fdrain, mut dfddvg, mut dfddvd, mut dfddvb) = (0.0, 0.0, 0.0, 0.0);
-        if self.vmax > 0.0 {
-            fdrain = 1.0 / f64::mul_add(vdsx, onvdsc, 1.0);
-            let fd2 = fdrain * fdrain;
-            let arga = fd2 * vdsx * onvdsc * onfg;
-            dfddvg = -dfgdvg * arga;
-            dfddvd = if vds > vdsat {
-                -dfgdvd * arga
-            } else {
-                f64::mul_add(fd2, -onvdsc, -dfgdvd * arga)
-            };
-            dfddvb = -dfgdvb * arga;
-            // Drain current.
-            gm = f64::mul_add(dfddvg, cdrain, fdrain * gm);
-            gds = f64::mul_add(dfddvd, cdrain, fdrain * gds);
-            gmbs = f64::mul_add(dfddvb, cdrain, fdrain * gmbs);
-            cdrain *= fdrain;
-        }
-        // Channel length modulation: `delxl` and its derivatives (C's
-        // `line520` inputs), or `None` for C's `goto line700`.
-        let (kappa, alpha) = (self.kappa, p.alpha);
-        let modulation = if vds <= vdsat {
-            if self.vmax > 0.0 || alpha == 0.0 {
-                None
-            } else {
-                let mut arga = vds / vdsat;
-                let mut delxl = (kappa * alpha * vdsat / 8.).sqrt();
-                let dldvd = 4. * delxl * arga * arga * arga / vdsat;
-                arga *= arga;
-                arga *= arga;
-                delxl *= arga;
-                Some((delxl, dldvd, 0.0, -dldvd, 0.0))
-            }
-        } else if self.vmax <= 0.0 {
-            // C `line510`.
-            let delxl = (kappa * alpha * (vds - vdsat + (vdsat / 8.))).sqrt();
-            let dldvd = 0.5 * delxl / (vds - vdsat + (vdsat / 8.));
-            Some((delxl, dldvd, 0.0, -dldvd, 0.0))
-        } else if alpha == 0.0 {
-            None
-        } else {
-            let cdsat = cdrain;
-            let drain_complement = vdsx * onvdsc * fdrain;
-            let gdsat = (cdsat * drain_complement * onvdsc).max(1.0e-12);
-            let gdoncd = gdsat / cdsat;
-            let gdonfd = gdsat / drain_complement;
-            let gdonfg = gdsat * onfg;
-            let dgdvg = gdonfg.mul_add(dfgdvg, gdonfd.mul_add(-dfddvg, gdoncd * gm));
-            let dgdvd = gdonfg.mul_add(dfgdvd, gdonfd.mul_add(-dfddvd, gdoncd * gds));
-            let dgdvb = gdonfg.mul_add(dfgdvb, gdonfd.mul_add(-dfddvb, gdoncd * gmbs));
-            let emax = kappa * cdsat * oneoverxl / gdsat;
-            let emoncd = emax / cdsat;
-            let emongd = emax / gdsat;
-            let demdvg = emongd.mul_add(-dgdvg, emoncd * gm);
-            let demdvd = emongd.mul_add(-dgdvd, emoncd * gds);
-            let demdvb = emongd.mul_add(-dgdvb, emoncd * gmbs);
-            let arga = 0.5 * emax * alpha;
-            let argc = kappa * alpha;
-            let excess = argc * (vds - vdsat);
-            let argb = arga.hypot(excess.sqrt());
-            let delxl = if argb + arga == 0. {
-                0.
-            } else {
-                excess / (argb + arga)
-            };
-            let (dldvd, dldem) = if argb == 0.0 {
-                (0.0, 0.0)
-            } else {
-                (argc / (argb + argb), -0.5 * (delxl / argb) * alpha)
-            };
-            Some((
-                delxl,
-                dldvd,
-                dldem * demdvg,
-                f64::mul_add(dldem, demdvd, -dldvd),
-                dldem * demdvb,
-            ))
-        };
-        let mut gds0 = 0.0;
-        if let Some((mut delxl, mut dldvd, mut ddldvg, mut ddldvd, mut ddldvb)) = modulation {
-            // Punch through approximation (C `line520`).
-            if delxl > (0.5 * length) {
-                delxl = length - (length * length / (4.0 * delxl));
-                let arga = 4.0 * (length - delxl) * (length - delxl) / (length * length);
-                ddldvg *= arga;
-                ddldvd *= arga;
-                ddldvb *= arga;
-                dldvd *= arga;
-            }
-            // Saturation region.
-            let dlonxl = delxl * oneoverxl;
-            let xlfact = 1.0 / (1.0 - dlonxl);
-            cdrain *= xlfact;
-            let diddl = cdrain / (length - delxl);
-            gm = diddl.mul_add(ddldvg, gm * xlfact);
-            gmbs = diddl.mul_add(ddldvb, gmbs * xlfact);
-            gds0 = diddl * ddldvd;
-            gm = f64::mul_add(gds0, dvsdvg, gm);
-            gmbs = f64::mul_add(gds0, dvsdvb, gmbs);
-            gds = f64::mul_add(gds0, dvsdvd, diddl.mul_add(dldvd, gds * xlfact));
-        }
-        // Finish the strong inversion case (C `line700`).
-        if vgs < von {
-            // Weak inversion.
-            let onxn = 1.0 / xn;
-            let ondvt = onxn / vt;
-            let wfact = ((vgs - von) * ondvt).exp();
-            cdrain *= wfact;
-            let gms = gm * wfact;
-            let gmw = cdrain * ondvt;
-            gm = gmw;
-            if vds > vdsat {
-                gm = f64::mul_add(gds0 * dvsdvg, wfact, gm);
-            }
-            gds = (gms - gmw).mul_add(dvodvd, gds * wfact);
-            gmbs = (gmw * (vgs - von) * onxn)
-                .mul_add(-dxndvb, (gms - gmw).mul_add(dvodvb, gmbs * wfact));
-        }
+        let [gm, gds, gmbs] = result.reference;
         DrainCurrent {
-            cdrain,
+            cdrain: result.current,
             gm,
             gds,
             gmbs,
-            von,
-            vdsat,
+            von: result.von,
+            vdsat: result.vdsat,
         }
+    }
+
+    const PHYSICAL_RATES: bool = true;
+    fn has_meyer_storage(&self) -> bool {
+        true
+    }
+    fn channel_germ(
+        &self,
+        op: &Operating<Params>,
+        vgx: &crate::devices::mos::taylor::Law,
+        vdsm: &crate::devices::mos::taylor::Law,
+        vbx: &crate::devices::mos::taylor::Law,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<crate::devices::mos::taylor::ChannelGerm> {
+        let result = channel::evaluate(
+            self,
+            op,
+            vgx,
+            vdsm,
+            vbx,
+            |slot, law, boundary, direction| {
+                context.guard_compare(10 + slot, &law.value, boundary, direction)
+            },
+        )?;
+        Ok(crate::devices::mos::taylor::ChannelGerm {
+            current: result.current,
+            von: result.von,
+            vdsat: result.vdsat.value.value(),
+            meyer_vdsat: result.vdsat,
+        })
     }
 
     /// `mos3noi.c`: the NLEV 3 `beta` is `tKP m W / (L - 2 LD)` with the

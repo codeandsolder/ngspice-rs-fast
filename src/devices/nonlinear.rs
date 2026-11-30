@@ -1,4 +1,4 @@
-//! Junction equations, the level-1 diode and charge-aware trial stamping.
+//! Junction equations, the native junction diode and charge-aware trial stamping.
 //!
 //! C references: `dio/dioload.c`, `diosetup.c`, `diotemp.c`, `dioacld.c`,
 //! `diompar.c`, `dioparam.c` and `NIintegrate`. The diode covers reverse
@@ -9,7 +9,7 @@
 //! temperature coefficients, and the `.noise` generators of `dionoise.c`
 //! (series-resistance thermal, junction shot and KF/AF flicker noise).
 //! Soft reverse recovery uses an independent conservative charge state.
-//! Separate sidewall series resistance, self-heating, level-3 geometry and SOA setters fail
+//! Separate sidewall series resistance, self-heating and SOA setters fail
 //! with [`SpiceError::NotYetPorted`] before node interning; unknown setters
 //! remain unsupported errors. The instance `off` flag follows `dioload.c`
 //! (`MODEINITJCT`/`MODEINITFIX` hold at 0 V). The `uic` initial load starts
@@ -38,6 +38,7 @@ use crate::netlist::ast::{DeviceInstance, ParameterAssignment};
 use crate::primitives::{NodeAppend, NodeId, NodeKind, Real, SourceLoc, SpiceError, SpiceResult};
 
 pub(super) mod charge;
+mod geometry;
 mod recovery;
 mod sens;
 pub(super) mod taylor;
@@ -95,6 +96,16 @@ const fn scalar(
 /// by [`MODEL_ALIASES`] first). Defaults follow `diosetup.c`; setters without a
 /// default are C "given" flags or context/model-dependent defaults.
 static MODEL: ScalarSchema<'static> = ScalarSchema::new(&[
+    scalar("level", Unit::Dimensionless, Domain::Finite, Some(1.)),
+    scalar("lm", Unit::Metre, Domain::Finite, Some(0.)),
+    scalar("lp", Unit::Metre, Domain::Finite, Some(0.)),
+    scalar("wm", Unit::Metre, Domain::Finite, Some(0.)),
+    scalar("wp", Unit::Metre, Domain::Finite, Some(0.)),
+    scalar("xom", Unit::Dimensionless, Domain::Positive, None),
+    scalar("xoi", Unit::Dimensionless, Domain::Positive, None),
+    scalar("xm", Unit::Metre, Domain::Finite, Some(0.)),
+    scalar("xp", Unit::Metre, Domain::Finite, Some(0.)),
+    scalar("xw", Unit::Metre, Domain::Finite, Some(0.)),
     scalar("is", Unit::Ampere, Domain::Positive, Some(1e-14)),
     scalar("jsw", Unit::Ampere, Domain::NonNegative, None),
     scalar("n", Unit::Dimensionless, Domain::Positive, Some(1.)),
@@ -189,44 +200,14 @@ const MODEL_PENDING: &[(&str, &str)] = &[
     ("id_max", "src/spicelib/devices/dio/diosoachk.c"),
     ("te_max", "src/spicelib/devices/dio/diosoachk.c"),
     ("pd_max", "src/spicelib/devices/dio/diosoachk.c"),
-    (
-        "lm",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
-    (
-        "lp",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
-    (
-        "wm",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
-    (
-        "wp",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
-    (
-        "xom",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
-    (
-        "xoi",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
-    (
-        "xm",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
-    (
-        "xp",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
-    (
-        "xw",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
 ];
 static INSTANCE: ScalarSchema<'static> = ScalarSchema::new(&[
+    scalar("w", Unit::Metre, Domain::NonNegative, None),
+    scalar("l", Unit::Metre, Domain::NonNegative, None),
+    scalar("wm", Unit::Metre, Domain::Finite, None),
+    scalar("lm", Unit::Metre, Domain::Finite, None),
+    scalar("wp", Unit::Metre, Domain::Finite, None),
+    scalar("lp", Unit::Metre, Domain::Finite, None),
     scalar("area", Unit::Dimensionless, Domain::Positive, None),
     scalar("pj", Unit::Dimensionless, Domain::NonNegative, None),
     scalar("m", Unit::Dimensionless, Domain::Positive, Some(1.)),
@@ -234,36 +215,10 @@ static INSTANCE: ScalarSchema<'static> = ScalarSchema::new(&[
     scalar("dtemp", Unit::Kelvin, Domain::Finite, None),
 ]);
 /// Recognised C instance setters whose behaviour is not ported yet.
-const INSTANCE_PENDING: &[(&str, &str)] = &[
-    (
-        "thermal",
-        "src/spicelib/devices/dio/dioload.c (self-heating)",
-    ),
-    (
-        "w",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
-    (
-        "l",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
-    (
-        "lm",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
-    (
-        "lp",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
-    (
-        "wm",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
-    (
-        "wp",
-        "src/spicelib/devices/dio/diosetup.c (level 3 geometry)",
-    ),
-];
+const INSTANCE_PENDING: &[(&str, &str)] = &[(
+    "thermal",
+    "src/spicelib/devices/dio/dioload.c (self-heating)",
+)];
 
 pub(crate) fn value(values: &ScalarValues, name: &str) -> SpiceResult<Real> {
     values
@@ -320,7 +275,7 @@ fn selector(values: &ScalarValues, name: &str, max: u8, owner: &SourceLoc) -> Sp
         })
 }
 
-/// A level-1 diode with an optional internal anode for series resistance.
+/// A native junction diode with an optional internal anode for series resistance.
 /// Only the explicitly enumerated diode model/instance schema is supported.
 #[derive(Debug)]
 pub struct Diode {
@@ -349,6 +304,8 @@ pub struct Diode {
 /// perturbed model or instance parameters: the original setup is still live.
 #[derive(Debug, Clone, Copy)]
 struct DiodeSetup {
+    level: u8,
+    overlap: Real,
     conductance: Real,
     knees: [Real; 3],
 }
@@ -358,10 +315,12 @@ impl DiodeSetup {
         if rs == 0. { 0. } else { 1. / rs }
     }
 
-    fn new(rs: Real, knees: [Real; 3], geometry: DiodeGeometry) -> Self {
+    fn new(rs: Real, knees: [Real; 3], level: u8, geometry: &geometry::GeometrySetup) -> Self {
         Self {
+            level,
+            overlap: geometry.overlap,
             conductance: Self::conductance(rs),
-            knees: Self::scale_knees(knees, geometry),
+            knees: Self::scale_knees(knees, geometry.geometry),
         }
     }
 
@@ -403,15 +362,30 @@ impl DiodeGeometry {
 #[derive(Debug, Clone, Copy)]
 struct DiodeInstanceParameters {
     geometry: DiodeGeometry,
-    /// AREA, PJ and M given flags, in that order.
-    geometry_given: [bool; 3],
+    /// Written AREA, PJ and M, before setup overrides or scaling.
+    written_geometry: [Option<Real>; 3],
     temperature: Option<Real>,
     dtemp: Option<Real>,
     width: Option<Real>,
     length: Option<Real>,
+    overlap_dimensions: [Option<Real>; 4],
 }
 
 impl DiodeInstanceParameters {
+    fn geometry_value(self, key: &str) -> Option<Real> {
+        match key {
+            "area" => self.written_geometry[0],
+            "pj" => self.written_geometry[1],
+            "m" => self.written_geometry[2],
+            "w" => self.width,
+            "l" => self.length,
+            _ => geometry::OVERLAP_DIMENSIONS
+                .iter()
+                .position(|&name| name == key)
+                .and_then(|index| self.overlap_dimensions[index]),
+        }
+    }
+
     fn kelvin(self, circuit_celsius: Real) -> Real {
         self.temperature
             .unwrap_or_else(|| circuit_celsius + 273.15 + self.dtemp.unwrap_or(0.))
@@ -533,6 +507,34 @@ pub(crate) struct DiodeLoadEvaluation {
 }
 
 impl Diode {
+    fn refresh_swept_geometry(
+        &self,
+        p: &mut DiodeParameters,
+        parameter: &str,
+        context: &ModelContext,
+    ) -> SpiceResult<()> {
+        // A LEVEL=3 geometry edit is a fresh physical candidate, as with
+        // alter followed by analysis in C. Sensitivity perturbations use
+        // their separate saved-setup path and must not enter this branch.
+        if (p.setup.level == 3
+            && matches!(parameter, "area" | "pj" | "m" | "wm" | "lm" | "wp" | "lp"))
+            || matches!(parameter, "w" | "l")
+        {
+            let geometry = geometry::prepare(
+                p.setup.level,
+                context.geometry_scale,
+                |key| geometry::model_value(&self.written_model, key),
+                |key| Ok(p.instance.geometry_value(key)),
+            )?;
+            p.instance.geometry = geometry.geometry;
+            let knees =
+                ["ikf", "ikr", "ikp"].map(|key| given(&self.written_model, key).unwrap_or(0.));
+            p.setup.overlap = geometry.overlap;
+            p.setup.knees = DiodeSetup::scale_knees(knees, geometry.geometry);
+        }
+        Ok(())
+    }
+
     /// Gather immutable model and prior-state inputs with C's limiter
     /// semantics. This never writes a trial slot or MNA stamp.
     /// # Errors
@@ -685,13 +687,8 @@ impl Diode {
         // that is a settable instance parameter (`area`, `m`, `pj`, `temp`,
         // `dtemp`) becomes a model-level instance default, applied before the
         // instance card's own setters.
-        let (model_side, model_defaults) = crate::devices::schema::split_model_setters(
-            card.parameters
-                .iter()
-                .filter(|p| !p.name.eq_ignore_ascii_case("level")),
-            &MODEL,
-            &INSTANCE,
-        );
+        let (model_side, model_defaults) =
+            crate::devices::schema::split_model_setters(card.parameters.iter(), &MODEL, &INSTANCE);
         let model_setters = canonical(model_side, MODEL_ALIASES, MODEL_PENDING, "model")?;
         let m = MODEL.validate(&model_setters, &card.location)?;
         let (initial, setters) = crate::devices::initial::split(&instance.parameters, &["ic"])?;
@@ -742,7 +739,7 @@ impl DiodeInput {
         initial: crate::devices::initial::InstanceInitial,
         context: &ModelContext,
     ) -> SpiceResult<Self> {
-        let parameters = DiodeParameters::new(&m, i, location)?;
+        let parameters = DiodeParameters::new(&m, i, location, context.geometry_scale)?;
         let thermal = parameters.thermal(context)?;
         thermal.point(0., context.gmin)?;
         Ok(Self {
@@ -859,27 +856,34 @@ impl UrcDiodeModel {
     }
 }
 impl DiodeParameters {
-    fn new(m: &ScalarValues, i: &ScalarValues, location: &SourceLoc) -> SpiceResult<Self> {
+    fn new(
+        m: &ScalarValues,
+        i: &ScalarValues,
+        location: &SourceLoc,
+        scale: Real,
+    ) -> SpiceResult<Self> {
         let tlev = selector(m, "tlev", 2, location)?;
         let n = value(m, "n")?;
         let selectors = [tlev, selector(m, "tlevc", 1, location)?];
-        let geometry = DiodeGeometry::setup(
-            given(i, "area"),
-            given(i, "pj"),
-            given(i, "m"),
-            [value(m, "area")?, value(m, "pj")?],
-        );
+        let level = selector(m, "level", 3, location)?;
+        let geometry = geometry::prepare(
+            level,
+            scale,
+            |key| geometry::model_value(m, key),
+            |key| Ok(given(i, key)),
+        )?;
         let instance = DiodeInstanceParameters {
-            geometry,
-            geometry_given: ["area", "pj", "m"].map(|key| given(i, key).is_some()),
+            geometry: geometry.geometry,
+            written_geometry: ["area", "pj", "m"].map(|key| given(i, key)),
             temperature: given(i, "temp").map(|v| v + 273.15),
             dtemp: given(i, "dtemp"),
-            width: None,
-            length: None,
+            width: given(i, "w"),
+            length: given(i, "l"),
+            overlap_dimensions: geometry::OVERLAP_DIMENSIONS.map(|key| given(i, key)),
         };
         let knees = ["ikf", "ikr", "ikp"].map(|key| given(m, key).unwrap_or(0.));
         let knee_given = knees.map(|k| k >= EPSMIN);
-        let setup = DiodeSetup::new(given(m, "rs").unwrap_or(0.), knees, geometry);
+        let setup = DiodeSetup::new(given(m, "rs").unwrap_or(0.), knees, level, &geometry);
         let p = Self::from_defaulted_model(
             |key| match key {
                 "is" => Ok(value(m, key)?.max(EPSMIN)),
@@ -1116,25 +1120,7 @@ impl DiodeParameters {
         let tunnel = |j: Option<Real>, s: &dyn Fn(Real) -> Real| {
             j.map(|j| saturation(s(j), model.ntun, model.xtitun, model.keg))
         };
-        let breakdown = match model.bv {
-            Some(bv) => Some(breakdown_voltage(
-                {
-                    let temperature_shift = model.tcv * dt;
-                    if model.tlev == 0 {
-                        bv - temperature_shift
-                    } else {
-                        bv * (1. - temperature_shift)
-                    }
-                },
-                // Level 1: IBV scales with M only, not AREA.
-                geometry.multiplier * model.ibv,
-                csat + csatsw,
-                vt,
-                model.nbv,
-                context.reltol,
-            )?),
-            None => None,
-        };
+        let breakdown = self.thermal_breakdown(dt, vt, csat + csatsw, context.reltol)?;
         let conductance = self.series_conductance(dt)?;
         let thermal = Thermal {
             vt,
@@ -1160,10 +1146,44 @@ impl DiodeParameters {
             // diotemp.c: tt must stay positive.
             tt: model.tt * temperature_polynomial(model.ttt1, model.ttt2, dt).max(1e-3),
             conductance,
+            overlap: self.setup.overlap,
         };
         thermal.validate()?;
         Ok(thermal)
     }
+    fn thermal_breakdown(
+        &self,
+        dt: Real,
+        vt: Real,
+        saturation: Real,
+        reltol: Real,
+    ) -> SpiceResult<Option<Real>> {
+        let model = &self.model;
+        let geometry = self.instance.geometry;
+        Ok(match model.bv {
+            Some(bv) => Some(breakdown_voltage(
+                {
+                    let temperature_shift = model.tcv * dt;
+                    if model.tlev == 0 {
+                        bv - temperature_shift
+                    } else {
+                        bv * (1. - temperature_shift)
+                    }
+                },
+                if self.setup.level == 3 {
+                    model.ibv * geometry.area * geometry.multiplier
+                } else {
+                    geometry.multiplier * model.ibv
+                },
+                saturation,
+                vt,
+                model.nbv,
+                reltol,
+            )?),
+            None => None,
+        })
+    }
+
     /// Prepare bottom and sidewall capacitances with their separate grading laws.
     fn depletion_at_temperature(
         &self,
@@ -1299,6 +1319,7 @@ struct Thermal {
     tt: Real,
     /// Series conductance AREA*M/RS at temperature (0 without RS).
     conductance: Real,
+    overlap: Real,
 }
 /// One diode evaluation. The Newton current/conductance and charge/capacitance
 /// are exact derivatives; `ac_*` are C's small-signal values (they differ only
@@ -1376,6 +1397,7 @@ impl Thermal {
             self.sidewall.potential,
             self.tt,
             self.conductance,
+            self.overlap,
         ]
         .iter()
         .all(|v| v.is_finite());
@@ -1509,6 +1531,20 @@ impl Thermal {
         let current = cdb + cdsw + shunt_current;
         let conductance = gdb + gdsw + gmin;
         let ac_conductance = ac_gdb + gdsw + gmin;
+        Ok(self.point_with_charge(vd, current, conductance, ac_conductance))
+    }
+
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "preserve native dioload separately rounded charge accumulation"
+    )]
+    fn point_with_charge(
+        &self,
+        vd: Real,
+        current: Real,
+        conductance: Real,
+        ac_conductance: Real,
+    ) -> DiodePoint {
         let (charge, capacitance) = self.bottom.charge(vd, self.cjo, None);
         let (charge_sw, capacitance_sw) = self.sidewall.charge(vd, self.cjsw, None);
         // dioload.c, in its order: diffusion (TT times the current including
@@ -1516,19 +1552,18 @@ impl Thermal {
         let diffusion_charge = self.tt * current;
         let diffusion_capacitance = self.tt * conductance;
         let ac_diffusion_capacitance = self.tt * ac_conductance;
-        let point = DiodePoint {
+        DiodePoint {
             junction: JunctionPoint {
                 current,
                 conductance,
-                charge: diffusion_charge + charge + charge_sw,
-                capacitance: diffusion_capacitance + capacitance + capacitance_sw,
+                charge: diffusion_charge + charge + charge_sw + self.overlap * vd,
+                capacitance: diffusion_capacitance + capacitance + capacitance_sw + self.overlap,
             },
             ac_conductance,
-            ac_capacitance: ac_diffusion_capacitance + capacitance + capacitance_sw,
-            depletion_charge: charge + charge_sw,
-            depletion_capacitance: capacitance + capacitance_sw,
-        };
-        Ok(point)
+            ac_capacitance: ac_diffusion_capacitance + capacitance + capacitance_sw + self.overlap,
+            depletion_charge: charge + charge_sw + self.overlap * vd,
+            depletion_capacitance: capacitance + capacitance_sw + self.overlap,
+        }
     }
 }
 
@@ -1839,6 +1874,12 @@ impl Device for Diode {
             "area" => Some(p.instance.geometry.area),
             "pj" | "perim" => Some(p.instance.geometry.perimeter),
             "m" => Some(p.instance.geometry.multiplier),
+            "w" => Some(p.instance.width.unwrap_or(0.)),
+            "l" => Some(p.instance.length.unwrap_or(0.)),
+            "wm" | "lm" | "wp" | "lp" => geometry::OVERLAP_DIMENSIONS
+                .iter()
+                .position(|&name| name == key)
+                .map(|index| p.instance.overlap_dimensions[index].unwrap_or(0.)),
             "temp" => Some(p.instance.kelvin(context.temperature) - 273.15),
             "dtemp" => Some(p.instance.dtemp.unwrap_or(0.)),
             _ => None,
@@ -1917,6 +1958,10 @@ impl Device for Diode {
             "ic" => Some("ic"),
             "w" => Some("w"),
             "l" => Some("l"),
+            "wm" => Some("wm"),
+            "lm" => Some("lm"),
+            "wp" => Some("wp"),
+            "lp" => Some("lp"),
             "area" => Some("area"),
             "pj" | "perim" => Some("pj"),
             "m" => Some("m"),
@@ -1962,20 +2007,28 @@ impl Device for Diode {
                 domain(value >= 0., "nonnegative")?;
                 p.instance.length = Some(value);
             }
+            "wm" | "lm" | "wp" | "lp" => {
+                domain(true, "finite")?;
+                let index = geometry::OVERLAP_DIMENSIONS
+                    .iter()
+                    .position(|&name| name == parameter)
+                    .ok_or_else(|| SpiceError::circuit("invalid diode overlap dimension"))?;
+                p.instance.overlap_dimensions[index] = Some(value);
+            }
             "area" => {
                 domain(value > 0., "positive")?;
                 p.instance.geometry.area = value;
-                p.instance.geometry_given[0] = true;
+                p.instance.written_geometry[0] = Some(value);
             }
             "pj" => {
                 domain(value >= 0., "nonnegative")?;
                 p.instance.geometry.perimeter = value;
-                p.instance.geometry_given[1] = true;
+                p.instance.written_geometry[1] = Some(value);
             }
             "m" => {
                 domain(value > 0., "positive")?;
                 p.instance.geometry.multiplier = value;
-                p.instance.geometry_given[2] = true;
+                p.instance.written_geometry[2] = Some(value);
             }
             "temp" => {
                 domain(value + 273.15 > 0., "above absolute zero")?;
@@ -2001,6 +2054,7 @@ impl Device for Diode {
                 )));
             }
         }
+        self.refresh_swept_geometry(&mut p, parameter, context)?;
         p.check(&self.location)?;
         let thermal = p.thermal(context)?;
         thermal.point(0., context.gmin)?;
@@ -2334,11 +2388,7 @@ mod tests {
         let instance = &n.devices[0];
         let resolved = resolver.resolve(instance)?.unwrap();
         let setters = canonical(
-            resolved
-                .card()
-                .parameters
-                .iter()
-                .filter(|p| !p.name.eq_ignore_ascii_case("level")),
+            resolved.card().parameters.iter(),
             MODEL_ALIASES,
             MODEL_PENDING,
             "model",
@@ -2347,7 +2397,7 @@ mod tests {
         let (_, setters) = crate::devices::initial::split(&instance.parameters, &["ic"])?;
         let setters = canonical(&setters, &[("perim", "pj")], INSTANCE_PENDING, "instance")?;
         let i = INSTANCE.validate(&setters, &instance.location)?;
-        DiodeParameters::new(&m, &i, &instance.location)
+        DiodeParameters::new(&m, &i, &instance.location, 1.)
     }
     fn thermal(model: &str, instance: &str, celsius: Real) -> Thermal {
         parameters(model, instance)
@@ -2414,6 +2464,10 @@ mod tests {
                 "pj=4",
             ),
             ("ikf=1m ikr=1n is=1e-12", ""),
+            (
+                "level=3 is=1e-14 n=1.1 bv=5.1 ibv=1m cjo=30p xom=100 xoi=200 xm=1u xp=2u",
+                "w=2 l=3 m=2 wm=10u lm=20u wp=20u lp=30u",
+            ),
             (
                 "isr=1e-11 jtun=1e-12 ikf=1m ikr=1u bv=5.1 jsw=1e-15 ns=1.2",
                 "pj=4",
@@ -2825,8 +2879,6 @@ mod tests {
             ("rsw=1", ""),
             ("rth0=10", ""),
             ("bv_max=10", ""),
-            ("xom=1e4", ""),
-            ("", "w=1u l=1u"),
             ("jsw=1e-15 bv=5", "pj=1"),
             ("cjsw=1p tm1=1m", "pj=1"),
         ] {

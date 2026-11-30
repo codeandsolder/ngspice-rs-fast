@@ -75,12 +75,13 @@ impl CandidateSite {
     }
 }
 
-/// Shared parameter DAG and electrical artifact for independent circuit preparation.
+/// Shared parameter DAG, lexical topology and electrical artifact.
 ///
 /// Compilation evaluates the nominal parameter definitions but does not instantiate
 /// a physical circuit; only actual independent sweep candidates need valid geometry.
 pub struct CandidateDeckPlan {
     source: Netlist,
+    dependencies: crate::netlist::SubcircuitDependencies,
     waveforms: Vec<PreparedWaveform>,
     pwl_resistors: Vec<PreparedPwlResistor>,
     parameters: ParameterPlan,
@@ -122,6 +123,7 @@ impl CandidateDeckPlan {
             budget,
         )?;
         Ok(Self {
+            dependencies: crate::netlist::SubcircuitDependencies::new(&source),
             source,
             waveforms: declarations.waveforms.to_vec(),
             pwl_resistors: declarations.pwl_resistors.to_vec(),
@@ -158,7 +160,10 @@ impl CandidateDeckPlan {
             crate::devices::MutualLimits::default(),
             crate::devices::ElaborationLimits::default(),
             Some(scope),
-            self.declarations(),
+            crate::devices::subckt::ExpansionBindings {
+                declarations: self.declarations(),
+                dependencies: &self.dependencies,
+            },
             edits,
         )
     }
@@ -185,8 +190,7 @@ impl CandidateDeckPlan {
     }
 }
 
-/// Shareable immutable optimizer preparation with a validated baseline and
-/// prebound numeric update routes.
+/// Immutable optimizer preparation with a validated baseline and numeric routes.
 ///
 /// Independent analysis repetitions use [`CandidateDeckPlan`] directly,
 /// without constructing optimizer overlays.
@@ -230,8 +234,13 @@ impl CircuitParameterPlan {
         let root = deck.root;
         let scope = deck.baseline_scope()?;
         let elaborated = elaborate::literalize_with(source, Arc::clone(&scope), &mut budget)?;
-        let config = RunConfig::from_netlist_with_scope(source, Arc::clone(&scope))?;
-        let baseline = config.prepared_circuit(source, declarations)?;
+        let config = RunConfig::from_netlist_with_scope(
+            source,
+            Arc::clone(&scope),
+            Some(&deck.dependencies),
+        )?;
+        let baseline =
+            deck.elaborate(&config.context().model_context(), Arc::clone(&scope), &[])?;
         let mut sites = Vec::new();
         for site in &elaborated.sites {
             let expression = &site.expression;
@@ -449,9 +458,10 @@ pub(super) enum GradientSiteFailure {
     NonSmooth(String),
 }
 
-/// Independent repetition of a parameterized prepared deck. Only the numeric
-/// parameter session persists between analyses: each returned circuit owns
-/// fresh device preparation, topology and solver state.
+/// Independent repetition of a parameterized prepared deck.
+///
+/// The parameter session and immutable lexical topology persist between analyses;
+/// each returned circuit owns fresh physical device preparation and solver state.
 pub struct IndependentCandidate<'a> {
     plan: &'a CandidateDeckPlan,
     parameters: CandidateParameters<'a>,
@@ -492,7 +502,11 @@ impl<'a> IndependentCandidate<'a> {
         let mut parameters = self.parameters.clone();
         parameters.update(coordinates, budget)?;
         let scope = parameters.resolved_scope(self.plan.root)?;
-        let mut config = RunConfig::from_netlist_with_scope(&self.plan.source, Arc::clone(&scope))?;
+        let mut config = RunConfig::from_netlist_with_scope(
+            &self.plan.source,
+            Arc::clone(&scope),
+            Some(&self.plan.dependencies),
+        )?;
         if let Some(value) = temperature {
             config = config.at_temperature(value, &self.plan.source.location)?;
         }
@@ -953,8 +967,11 @@ impl CircuitCandidate<'_> {
         // coordinates, is handled by this general scalar-equivalent path.
         // Failed structural validation cannot escape through the cached matrix.
         let scope = parameters.resolved_scope(self.plan.deck.root)?;
-        let config =
-            RunConfig::from_netlist_with_scope(&self.plan.deck.source, Arc::clone(&scope))?;
+        let config = RunConfig::from_netlist_with_scope(
+            &self.plan.deck.source,
+            Arc::clone(&scope),
+            Some(&self.plan.deck.dependencies),
+        )?;
         let context = config.context().model_context();
         let circuit = self.plan.deck.elaborate(&context, scope, &[])?;
         Ok(PreparedCandidate {

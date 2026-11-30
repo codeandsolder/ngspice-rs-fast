@@ -192,7 +192,7 @@ fn every_validated_level_selects_exactly_one_concrete_backend() {
         ('r', &["res"], &[(Resistor, &[1])]),
         ('c', &["c"], &[(Capacitor, &[1])]),
         ('l', &["l"], &[(Inductor, &[1])]),
-        ('d', &["d"], &[(Diode, &[1])]),
+        ('d', &["d"], &[(Diode, &[1, 3])]),
         ('q', &["npn", "pnp"], &[(Bjt, &[0, 1, 2])]),
         (
             'm',
@@ -237,7 +237,12 @@ fn every_validated_level_selects_exactly_one_concrete_backend() {
                     let actual = actual.unwrap_or_else(|e| panic!("{family} level {level}: {e}"));
                     assert_eq!(actual.backend, backend, "{family} level {level}");
                     assert_eq!(actual.first_raw, Some(f64::from(level)));
-                    assert_eq!(actual.selector, level, "{family} retained selector");
+                    if backend == Diode {
+                        assert_eq!(actual.selector, 1, "{family} backend selector");
+                        assert_eq!(actual.applied, Some(level));
+                    } else {
+                        assert_eq!(actual.selector, level, "{family} retained selector");
+                    }
                 } else {
                     let error = actual.unwrap_err();
                     assert!(error.is_not_yet_ported(), "{family} level {level}: {error}");
@@ -265,6 +270,9 @@ fn first_level_rounding_and_last_diode_integer_setter_are_separate() {
     assert_eq!(diode.first_raw, Some(3.0));
     assert_eq!(diode.selector, 1); // INPdomodel never scans diode level.
     assert_eq!(diode.applied, Some(1));
+    let level3 = selection('d', "d", "level=1 level=2.5").unwrap();
+    assert_eq!(level3.selector, 1);
+    assert_eq!(level3.applied, Some(3));
     let default = selection('d', "d", "").unwrap();
     assert_eq!(default.first_raw, None);
     assert_eq!(default.applied, Some(1));
@@ -604,7 +612,7 @@ fn unavailable_factories_and_failures_leave_existing_circuit_state_unchanged() {
         .iter()
         .map(|device| device.name().to_owned())
         .collect();
-    let topology = circuit.topology().unwrap();
+    let topology = circuit.incidence().unwrap().components().unwrap();
     for body in [
         "d1 new 0 missing",
         "d1 new 0 mdl\n.model mdl r",
@@ -651,10 +659,7 @@ fn unavailable_factories_and_failures_leave_existing_circuit_state_unchanged() {
                 .collect::<Vec<_>>(),
             names
         );
-        assert_eq!(
-            circuit.topology().unwrap().node_count(),
-            topology.node_count()
-        );
+        assert_eq!(circuit.incidence().unwrap().components().unwrap(), topology);
     }
     for d in ['d', 'q', 'm'] {
         let registry = Registry::with_builtins();

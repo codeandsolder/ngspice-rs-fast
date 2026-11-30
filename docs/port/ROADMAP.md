@@ -106,7 +106,7 @@ Thermal/sensitivity/CIDER forms and extended passive forms remain pending.
 This checkout retains nested `.subckt`/`.ends` bodies, X instances and
 unevaluated formal/instance parameters, with structural and scope-local
 model-name diagnostics. `.include`/`.lib` resolution is source-relative and
-bounded, with petgraph canonical file/section cycle checks and preserved source
+bounded, with indexed canonical file/section cycle checks and preserved source
 provenance. All eight fixture decks parse (the M1 round-trip gate is #22); with
 #18, `subckt_divider` also simulates through the production `.op` path and
 verifies against its C golden. See [FRONTEND_STRUCTURE.md](FRONTEND_STRUCTURE.md)

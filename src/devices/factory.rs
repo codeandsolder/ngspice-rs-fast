@@ -1,11 +1,9 @@
 //! Scalar linear-device elaboration; unsupported parameters never disappear.
 use crate::devices::models::ModelBackend;
 use crate::devices::passive::PassiveKind;
-use crate::devices::rlc::ResistorNoise;
 use crate::devices::sources::{SourceExcitation, SourceInputs};
 use crate::devices::{
-    AmSpec, Capacitor, Device, ExpSpec, FunctionSpec, Inductor, PulseSpec, PwlSource, Resistor,
-    SffmSpec, SineSpec, Waveform,
+    AmSpec, Device, ExpSpec, FunctionSpec, PulseSpec, PwlSource, SffmSpec, SineSpec, Waveform,
 };
 use crate::netlist::ast::{
     DeviceInstance, FunctionWaveform, NumericVectorEntry, ParameterKind, SourceFunction,
@@ -43,7 +41,8 @@ pub(super) fn from_card(card: &RawCard, nodes: &mut NodeTable) -> SpiceResult<Bo
             "device card must elaborate to exactly one instance",
         ));
     };
-    nodes.transaction(|nodes| instantiate(instance, nodes))
+    nodes
+        .transaction(|nodes| instantiate(instance, nodes, &crate::devices::ModelContext::default()))
 }
 
 /// Mutable physical check state belongs to this elaboration batch, not the
@@ -85,7 +84,7 @@ pub(super) fn instantiate_with_models(
 ) -> SpiceResult<Box<dyn Device>> {
     context.validate(&instance.location)?;
     let Some(model) = models.resolve(instance)? else {
-        return instantiate(instance, nodes);
+        return instantiate(instance, nodes, context);
     };
     // The resolver has already selected a concrete backend. Exhaustive
     // dispatch means a new catalog backend cannot silently choose another.
@@ -187,9 +186,10 @@ pub(super) fn instantiate_with_models(
     }
 }
 
-pub(super) fn instantiate(
+fn instantiate(
     instance: &DeviceInstance,
     nodes: &mut NodeAppend<'_>,
+    context: &crate::devices::ModelContext,
 ) -> SpiceResult<Box<dyn Device>> {
     if matches!(instance.designator, 'e'..='h') {
         if matches!(instance.parameters.first(), Some(parameter) if matches!(parameter.kind, ParameterKind::Behavioural(_)) && matches!(parameter.name.as_str(),"v"|"i"))
@@ -231,9 +231,24 @@ pub(super) fn instantiate(
         });
     }
     match instance.designator {
-        'r' => instantiate_passive(instance, nodes, PassiveKind::Resistor),
-        'c' => instantiate_passive(instance, nodes, PassiveKind::Capacitor),
-        'l' => instantiate_passive(instance, nodes, PassiveKind::Inductor),
+        'r' => crate::devices::passive::instantiate_without_model(
+            instance,
+            nodes,
+            PassiveKind::Resistor,
+            context,
+        ),
+        'c' => crate::devices::passive::instantiate_without_model(
+            instance,
+            nodes,
+            PassiveKind::Capacitor,
+            context,
+        ),
+        'l' => crate::devices::passive::instantiate_without_model(
+            instance,
+            nodes,
+            PassiveKind::Inductor,
+            context,
+        ),
         'v' | 'i' => instantiate_source(instance, nodes),
         _ => Err(SpiceError::not_yet_ported(
             format!("device {}", instance.name),
@@ -295,68 +310,6 @@ fn unsupported_parameter(
         feature: format!("{} parameter {}", instance.name, p.name),
         location: Some(p.location.clone()),
     }
-}
-
-fn instantiate_passive(
-    instance: &DeviceInstance,
-    nodes: &mut NodeAppend<'_>,
-    kind: PassiveKind,
-) -> SpiceResult<Box<dyn Device>> {
-    let mut value = 0.;
-    let mut ic = None;
-    let mut noisy = true;
-    for p in &instance.parameters {
-        if p.kind != ParameterKind::Scalar {
-            return Err(SpiceError::not_yet_ported(
-                format!(
-                    "{}: {} setter '{}' runtime semantics",
-                    p.location, instance.name, p.name
-                ),
-                "src/spicelib/parser/inpdpar.c",
-            ));
-        }
-        match p.name.as_str() {
-            name if name == kind.principal().name => {
-                let number = scalar_number(p)?;
-                // resparam.c: RES_RESIST raises tiny resistance to RESMIN.
-                value = if kind == PassiveKind::Resistor {
-                    crate::devices::rlc::res_resist(&instance.name, number)
-                } else {
-                    number
-                };
-            }
-            "noisy" if kind == PassiveKind::Resistor => {
-                // IF_INTEGER: floor(value + 0.5).
-                noisy = (scalar_number(p)? + 0.5).floor() != 0.;
-            }
-            "ic" if kind != PassiveKind::Resistor => ic = Some(scalar_number(p)?),
-            _ => return Err(unsupported_parameter(instance, p)),
-        }
-    }
-    if kind != PassiveKind::Resistor && value < 0. {
-        return Err(SpiceError::parse(
-            instance.location.clone(),
-            "literal passive storage must be nonnegative",
-        ));
-    }
-    nodes.transaction(|nodes| {
-        let terminals = [
-            nodes.intern(&instance.nodes[0])?,
-            nodes.intern(&instance.nodes[1])?,
-        ];
-        match kind {
-            PassiveKind::Resistor => Resistor::new(&instance.name, terminals, value).map(|r| {
-                Box::new(r.with_noise(ResistorNoise {
-                    noisy,
-                    ..ResistorNoise::default()
-                })) as Box<dyn Device>
-            }),
-            PassiveKind::Capacitor => Capacitor::new(&instance.name, terminals, value, ic)
-                .map(|c| Box::new(c) as Box<dyn Device>),
-            PassiveKind::Inductor => Inductor::new(&instance.name, terminals, value, ic)
-                .map(|l| Box::new(l) as Box<dyn Device>),
-        }
-    })
 }
 
 enum SourceSetter {
@@ -687,7 +640,7 @@ impl PortSetters {
 }
 
 /// Numeric text of a waveform field. `what` names the field in diagnostics.
-fn field(value: &NumericVectorEntry, what: &str) -> SpiceResult<f64> {
+pub(super) fn field(value: &NumericVectorEntry, what: &str) -> SpiceResult<f64> {
     value
         .expression
         .is_none()

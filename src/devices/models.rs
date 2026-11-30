@@ -1491,7 +1491,7 @@ fn levels(card: &ModelCard, family: ModelFamily) -> SpiceResult<LevelSelection> 
         ModelFamily::Resistor if card.base.eq_ignore_ascii_case("r") => (first_integer, true, None),
         ModelFamily::Diode => {
             let applied = last.unwrap_or(1);
-            (1, applied == 1, Some(applied))
+            (1, matches!(applied, 1 | 3), Some(applied))
         }
         _ => (1, first_integer == 1, None),
     };
