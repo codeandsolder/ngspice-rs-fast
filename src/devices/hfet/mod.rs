@@ -55,68 +55,102 @@ use crate::devices::{ModelFamily, ResolvedModel};
 use crate::netlist::ast::DeviceInstance;
 use crate::primitives::{NodeAppend, NodeId, NodeKind, Real, SpiceError, SpiceResult};
 
-/// Carrier density and its voltage derivative for the common HFET/MESA
-/// soft threshold. Evaluate log(1 + exp(x)/2) without losing weak-inversion
-/// charge when exp(x)/2 is smaller than one ULP of 1.
+/// Carrier density and its voltage derivative for the shared soft threshold.
+/// Both tails retain their leading representable terms without overflow.
+fn soft_density_law<T: crate::devices::mos::arithmetic::Value>(
+    n0: Real,
+    voltage: &T,
+    thermal: Real,
+) -> Result<(T, T), T::Error> {
+    let x = voltage.divided_by(thermal);
+    // For positive arguments use log(1+b)=x-ln(2)+log1p(2 exp(-x)).
+    // Do not discard the tiny correction's higher derivatives merely
+    // because the value and first derivative already round to their limit.
+    if x.point() > std::f64::consts::LN_2 {
+        let reciprocal = x.scaled(-1.).scaled_exponential(2.);
+        let logarithm = x
+            .offset(-std::f64::consts::LN_2)
+            .plus(&reciprocal.logarithm_one_plus()?);
+        let slope = x
+            .constant(2. * (n0 / thermal))
+            .ratio(&reciprocal.offset(1.))?;
+        return Ok((logarithm.scaled(2.).scaled(n0), slope));
+    }
+    let b = x.scaled_exponential(0.5);
+    // If the unscaled exponential has underflowed, the scaled carrier
+    // population can still be representable. At this magnitude the
+    // log1p correction is below the precision of every retained term.
+    if !b.point().is_normal() {
+        let density = x.scaled_exponential(n0);
+        let slope = density.divided_by(thermal);
+        return Ok((density, slope));
+    }
+    let sum = b.offset(1.);
+    let logarithm = b.logarithm_one_plus()?;
+    let density = logarithm.scaled(2.).scaled(n0);
+    let slope = b.ratio(&sum)?.scaled(2.).scaled(n0 / thermal);
+    Ok((density, slope))
+}
 fn soft_density(n0: Real, voltage: Real, thermal: Real) -> (Real, Real) {
-    let x = voltage / thermal;
-    // At b = exp(x)/2 <= 2^-55, replacing ln(1+b) and
-    // b/(1+b) by b incurs less than one binary64 rounding unit.
-    if x <= -54. * std::f64::consts::LN_2 {
-        let density = if x < -1022. * std::f64::consts::LN_2 {
-            // Preserve a large density scale even when exp(x) itself
-            // would round to zero before multiplication.
-            let half = (0.5 * x).exp();
-            (n0 * half) * half
-        } else {
-            n0 * x.exp()
-        };
-        return (density, density / thermal);
+    match soft_density_law(n0, &voltage, thermal) {
+        Ok(result) => result,
+        Err(never) => match never {},
     }
-    // For x >= 55 ln(2), the reciprocal correction 2 exp(-x)
-    // is at most 2^-54: below half an ULP of 1, and even further
-    // below half an ULP of x-ln(2). Avoid both transcendental calls.
-    if x >= 55. * std::f64::consts::LN_2 {
-        return (
-            n0 * (2. * (x - std::f64::consts::LN_2)),
-            2. * (n0 / thermal),
-        );
-    }
-    let b = 0.5 * x.exp();
-    let sum = 1. + b;
-    let logarithm = if x <= 1. { b.ln_1p() } else { sum.ln() };
-    (n0 * (2. * logarithm), (n0 / thermal) * (2. * (b / sum)))
 }
 
-/// Combine the two carrier populations in series, with derivative of
-/// the second population equal to its density divided by thermal voltage.
-/// Ratios avoid forming the product or squared sum of two large densities.
-fn series_density(first: Real, slope: Real, second: Real, thermal: Real) -> (Real, Real) {
-    // Both positive populations can underflow under a reverse gate bias.
-    // Their series density is then below the channel cutoff, not 0/0.
-    if first == 0. && second == 0. {
-        return (0., 0.);
+/// Stable harmonic combination of the two populations and its voltage slope.
+fn series_density_law<T: crate::devices::mos::arithmetic::Value>(
+    first: &T,
+    slope: &T,
+    second: &T,
+    thermal: Real,
+) -> Result<(T, T), T::Error> {
+    if first.point() == 0. && second.point() == 0. {
+        return Ok((first.constant(0.), first.constant(0.)));
     }
-    let (density, first_fraction, second_fraction) = if first.abs() <= second.abs() {
-        let ratio = first / second;
-        let fraction = 1. / (1. + ratio);
-        (first * fraction, ratio * fraction, fraction)
+    let one = first.constant(1.);
+    let (density, first_fraction, second_fraction) = if first.point().abs() <= second.point().abs()
+    {
+        let ratio = first.ratio(second)?;
+        let fraction = one.ratio(&ratio.offset(1.))?;
+        (first.times(&fraction), ratio.times(&fraction), fraction)
     } else {
-        let ratio = second / first;
-        let fraction = 1. / (1. + ratio);
-        (second * fraction, fraction, ratio * fraction)
+        let ratio = second.ratio(first)?;
+        let fraction = one.ratio(&ratio.offset(1.))?;
+        (
+            second.times(&fraction),
+            fraction.clone(),
+            ratio.times(&fraction),
+        )
     };
-    let derivative =
-        (second_fraction * second_fraction).mul_add(slope, density / thermal * first_fraction);
-    (density, derivative)
+    let derivative = second_fraction
+        .times(&second_fraction)
+        .product_add(slope, &density.divided_by(thermal).times(&first_fraction));
+    Ok((density, derivative))
+}
+#[cfg(test)]
+fn series_density(first: Real, slope: Real, second: Real, thermal: Real) -> (Real, Real) {
+    match series_density_law(&first, &slope, &second, thermal) {
+        Ok(result) => result,
+        Err(never) => match never {},
+    }
 }
 
 /// Logistic roll-off and its derivative magnitude, retaining both tails.
+fn rolloff_law<T: crate::devices::mos::arithmetic::Value>(x: &T) -> Result<(T, T), T::Error> {
+    let positive = x.point() > 0.;
+    let exp = x.scaled(if positive { -1. } else { 1. }).exponential();
+    let sum = exp.offset(1.);
+    let low = exp.ratio(&sum)?;
+    let high = x.constant(1.).ratio(&sum)?;
+    let slope = low.times(&high);
+    Ok((if positive { low } else { high }, slope))
+}
 fn rolloff(x: Real) -> (Real, Real) {
-    let exp = (-x.abs()).exp();
-    let low = exp / (1. + exp);
-    let high = 1. / (1. + exp);
-    (if x > 0. { low } else { high }, low * high)
+    match rolloff_law(&x) {
+        Ok(result) => result,
+        Err(never) => match never {},
+    }
 }
 
 /// Staged node setup common to the three MESA/HFET levels.
@@ -751,6 +785,24 @@ static MODEL_SCHEMA: ScalarSchema<'static> = ScalarSchema::new(MODEL);
 mod tests {
     use super::*;
     use crate::primitives::NodeTable;
+
+    #[test]
+    fn soft_density_differential_retains_the_rounded_tail_curvature() -> SpiceResult<()> {
+        use crate::maths::taylor::{Jet, differential::Differential};
+        let x = Differential::<1>::variable(0, Jet::affine(8, 100., 0.5))?;
+        let (density, slope) = super::soft_density_law(2., &x, 1.)?;
+        let tail = 2. * (-100_f64).exp();
+        let curvature = 4. * tail / (1. + tail).powi(2);
+        let actual = slope.gradient[0].as_ref().unwrap().value();
+        assert!((actual / curvature - 1.).abs() < 1e-14);
+        assert!((density.value.coefficients()[2] / (0.125 * curvature) - 1.).abs() < 1e-14);
+        let weak = Differential::<1>::variable(0, Jet::affine(8, -750., 0.5))?;
+        let (density, slope) = super::soft_density_law(1e308, &weak, 1.)?;
+        let expected = (1e308 * (-375_f64).exp()) * (-375_f64).exp();
+        assert!((density.value.value() / expected - 1.).abs() < 1e-14);
+        assert!((slope.gradient[0].as_ref().unwrap().value() / expected - 1.).abs() < 1e-14);
+        Ok(())
+    }
 
     #[test]
     fn soft_density_preserves_weak_inversion_and_avoids_exponential_overflow() {

@@ -108,10 +108,23 @@ impl GateGerm {
         vt: Real,
         csat: Real,
     ) -> SpiceResult<[(Real, Real); 2]> {
+        self.junction_laws(context, |v, index, context| {
+            Ok(
+                junction_differential(v, vt, csat, context, GATE_CURRENT[index])?
+                    .add(&v.clone().scale(context.model.gmin)),
+            )
+        })
+    }
+
+    /// Common terminal stamping for a family-owned gate current law.
+    pub(in crate::devices) fn junction_laws(
+        &self,
+        context: &mut TaylorContext<'_>,
+        mut law: impl FnMut(&Law, usize, &mut TaylorContext<'_>) -> SpiceResult<Law>,
+    ) -> SpiceResult<[(Real, Real); 2]> {
         let mut gate = [(0., 0.); 2];
         for (index, v) in self.voltage.iter().enumerate() {
-            let current = junction_differential(v, vt, csat, context, GATE_CURRENT[index])?
-                .add(&v.clone().scale(context.model.gmin));
+            let current = law(v, index, context)?;
             gate[index] = (
                 current.value.value(),
                 current.gradient[index]

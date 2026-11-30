@@ -294,8 +294,19 @@ fixed drive slots; only active storage participates in the physical DAE.
 An absent depletion term does not evaluate its otherwise irrelevant square
 root. The ordinary incremental companion retains its reference update rule.
 
-Parker–Skellern delayed gate/power coordinates and HFET incremental storage
-remain separate family qualification obligations. No memoryless substitute is
+HFET2 uses the common HFET1/2 scalar and differential carrier-density,
+transport and capacitance equations with independent gate-charge one-forms.
+The ordinary reference load keeps its Newton partials. In particular,
+HFET2 uses the original gate-source bias after taking the absolute drain
+voltage, reverses channel current and exchanges gate capacitances in inverse
+mode. The physical Jacobian differentiates that signed value law, including
+the actual exponential leakage derivative, not the reference Newton sign
+convention. The two accumulated history offsets are seeded as `C(v)*v`
+at transient startup and advanced independently thereafter. Carrier-density
+cutoff and zero-smoothing branches retain their one-sided limits.
+
+Parker–Skellern delayed gate/power coordinates, HFET1-specific corrections
+and MESA incremental storage remain separate family qualification obligations. No memoryless substitute is
 provided.
 
 History-dependent models require their own physical state coordinates or

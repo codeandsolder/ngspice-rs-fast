@@ -73,6 +73,7 @@ pub mod limiting;
 pub mod linear;
 mod ltspice_diode;
 pub mod mesfet;
+mod mextram;
 pub mod models;
 pub mod mos;
 pub mod mos1;
