@@ -1205,7 +1205,7 @@ impl<'a> PreparedRun<'a> {
             if (!time_dependent && device.depends_on_time())
                 || device.depends_on_frequency()
                 || (device.small_signal_depends_on_frequency()
-                    && (!time_dependent || device.physical_auxiliary_states().is_empty()))
+                    && (!time_dependent || !device.supports_physical_time_law()))
                 || device.delay_line().is_some()
                 || device.has_discrete_state()
             {

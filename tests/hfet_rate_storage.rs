@@ -1,4 +1,4 @@
-//! HFET2 unintegrated scalar and physical derivative-array cross-checks.
+//! HFET incremental storage, scalar and physical derivative-array cross-checks.
 #[path = "support/physical_rate.rs"]
 mod physical_rate;
 use ngspice_rs::analysis::RunConfig;
@@ -170,9 +170,9 @@ fn hfet2_zero_drain_has_regular_integer_power_one_sided_germs() -> SpiceResult<(
 
 /// Independent scalar quadrature of each non-exact one-form along a
 /// rectangle, with no numerical integration companion in the oracle.
-fn expected_loop(family: &str, pol: f64) -> SpiceResult<([f64; 2], [f64; 2])> {
+fn expected_loop(family: &str, pol: f64, model: &str) -> SpiceResult<([f64; 2], [f64; 2])> {
     let c = Circuit::from_netlist(&deck(&format!(
-        "z1 d g 0 zz l=1u w=10u\n.model zz {family}({MODEL})"
+        "z1 d g 0 zz l=1u w=10u\n.model zz {family}({model})"
     ))?)?;
     let row = |name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
     let [g, d] = ["g", "d"].map(row);
@@ -213,44 +213,175 @@ fn expected_loop(family: &str, pol: f64) -> SpiceResult<([f64; 2], [f64; 2])> {
 }
 
 #[test]
-fn hfet2_closed_bias_loop_retains_reference_charge_offsets() -> SpiceResult<()> {
+fn hfet_closed_bias_loop_retains_reference_charge_offsets() -> SpiceResult<()> {
     for (family, pol) in [("nhfet", 1.), ("phfet", -1.)] {
-        let (offset, increment) = expected_loop(family, pol)?;
-        assert!(increment.iter().any(|q| q.abs() > 1e-16));
-        let [a, b, c, d] = [0.4, 0.9, -0.5, -0.1];
-        for method in ["trap", "gear"] {
-            let body = format!(
-                "vgs g 0 PWL(0 {} 1u {} 2u {} 3u {} 4u {})\nvgd g d PWL(0 {} 1u {} 2u {} 3u {} 4u {})\nb1 rate 0 v=1u*ddt(v(g))\nr1 rate 0 1k\nz1 d g 0 zz l=1u w=10u\n.model zz {family}({MODEL})\n.options method={method} reltol=1e-7 abstol=1p vntol=1n chgtol=1e-18\n.tran 5n 4u 0 5n",
-                pol * a,
-                pol * b,
-                pol * b,
-                pol * a,
-                pol * a,
-                pol * c,
-                pol * c,
-                pol * d,
-                pol * d,
-                pol * c
-            );
-            let netlist = deck(&body)?;
-            let config = RunConfig::from_netlist(&netlist)?;
-            let plan = config.plan_for(&netlist.analyses[0])?;
-            let mut circuit = config.circuit(&netlist)?;
-            plan.run_plots(&mut circuit, &config.context())?;
-            let index = circuit
-                .devices()
-                .iter()
-                .position(|dev| dev.name() == "z1")
-                .unwrap();
-            let range = circuit.state_rows(index).unwrap();
-            let state = circuit.final_transient_state().unwrap();
-            for (i, slot) in [9, 11].into_iter().enumerate() {
-                close(
-                    state[range.start + slot] - offset[i],
-                    increment[i],
-                    0.01,
-                    1e-17,
+        for (model, slots) in [(MODEL, [9, 11]), (HFET1_MODEL, [16, 18])] {
+            let (offset, increment) = expected_loop(family, pol, model)?;
+            assert!(increment.iter().any(|q| q.abs() > 1e-16));
+            let [a, b, c, d] = [0.4, 0.9, -0.5, -0.1];
+            for method in ["trap", "gear"] {
+                let body = format!(
+                    "vgs g 0 PWL(0 {} 1u {} 2u {} 3u {} 4u {})\nvgd g d PWL(0 {} 1u {} 2u {} 3u {} 4u {})\nb1 rate 0 v=1u*ddt(v(g))\nr1 rate 0 1k\nz1 d g 0 zz l=1u w=10u\n.model zz {family}({model})\n.options method={method} reltol=1e-7 abstol=1p vntol=1n chgtol=1e-18\n.tran 5n 4u 0 5n",
+                    pol * a,
+                    pol * b,
+                    pol * b,
+                    pol * a,
+                    pol * a,
+                    pol * c,
+                    pol * c,
+                    pol * d,
+                    pol * d,
+                    pol * c
                 );
+                let netlist = deck(&body)?;
+                let config = RunConfig::from_netlist(&netlist)?;
+                let plan = config.plan_for(&netlist.analyses[0])?;
+                let mut circuit = config.circuit(&netlist)?;
+                plan.run_plots(&mut circuit, &config.context())?;
+                let index = circuit
+                    .devices()
+                    .iter()
+                    .position(|dev| dev.name() == "z1")
+                    .unwrap();
+                let range = circuit.state_rows(index).unwrap();
+                let state = circuit.final_transient_state().unwrap();
+                for (i, slot) in slots.into_iter().enumerate() {
+                    close(
+                        state[range.start + slot] - offset[i],
+                        increment[i],
+                        0.01,
+                        1e-17,
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+const HFET1_MODEL: &str =
+    "level=5 rdi=40 rsi=20 js1s=1e-8 js1d=1e-8 ggr=0.03 lambda=0.1 cds=2p";
+const THERMIONIC: &str = "gatemod=1 a1=0.02 a2=0.5 mv1=3 cm3=0.17 kappa=0.1 fgds=1e6 delf=1e5";
+
+#[test]
+fn hfet1_prime_prime_storage_and_thermionic_partials_match_scalar_laws() -> SpiceResult<()> {
+    for (family, pol) in [("nhfet", 1.), ("phfet", -1.)] {
+        for extra in ["", "eta2=2 d2=0.3u", THERMIONIC] {
+            let circuit = Circuit::from_netlist(&deck(&format!(
+                "z1 d g s zz l=1.2u w=14u m=2.3 temp=45\n.model zz {family}({HFET1_MODEL} rd=7 rs=3 rg=5 ri=1k rf=2k {extra})"
+            ))?)?;
+            let context = ModelContext::default();
+            let run = circuit.prepare_run();
+            let dae = run.prepare_physical_dae(&context, TransientTiming::new(SCALE, 5e-6)?)?;
+            let row = |name| {
+                circuit
+                    .unknowns()
+                    .node_row(circuit.nodes().get(name).unwrap())
+                    .unwrap()
+            };
+            let [d, g, s, dp, sp, gp, dpp, spp] = [
+                "d",
+                "g",
+                "s",
+                "z1#drain",
+                "z1#source",
+                "z1#gate",
+                "z1#gd",
+                "z1#gs",
+            ]
+            .map(row);
+            let n = circuit.unknown_count();
+            let history = circuit.state_history()?;
+            let residual =
+                |x: &Vector| physical_rate::static_residual(&circuit, &context, &history, x);
+            for [gs, gd] in [[-2.5, -3.], [0.2, -0.5], [0.8, -1.], [0.2, 0.7], [1.2, 2.]] {
+                let mut state = vec![Vector::zeros(n); 4];
+                for (index, value, slope) in [
+                    (gp, 0., 0.017),
+                    (sp, -gs, -0.035),
+                    (dp, -gd, 0.041),
+                    (dpp, -gd + 0.08, 0.08),
+                    (spp, -gs + 0.06, -0.06),
+                    (d, -gd + 0.03, 0.021),
+                    (s, -gs - 0.02, -0.015),
+                    (g, 0.09, 0.023),
+                ] {
+                    state[0].set(index, pol * value)?;
+                    state[1].set(index, pol * slope)?;
+                }
+                let point = dae
+                    .evaluate_taylor(&state, 0., SCALE, Limit::Right)
+                    .unwrap_or_else(|e| panic!("{family} {extra} {gs} {gd}: {e}"));
+                let rate = point.rate.as_ref().unwrap();
+                let scalar = residual(&state[0])?;
+                let cap = circuit.small_signal_system(&context, &state[0])?.e;
+                let displacement = cap.mul_vector(&state[1])?;
+                for r in 0..n {
+                    close(
+                        point.residual[0].get(r).unwrap(),
+                        scalar.get(r).unwrap(),
+                        2e-10,
+                        1e-13,
+                    );
+                    close(
+                        rate.residual[0].get(r).unwrap() + point.charge[1].get(r).unwrap() / SCALE,
+                        displacement.get(r).unwrap() / SCALE,
+                        2e-10,
+                        1e-17,
+                    );
+                    let q = if r == dp {
+                        2.3 * 2e-12 * pol * (gs - gd)
+                    } else if r == sp {
+                        -2.3 * 2e-12 * pol * (gs - gd)
+                    } else {
+                        0.
+                    };
+                    close(point.charge[0].get(r).unwrap(), q, 1e-12, 1e-25);
+                    for col in 0..n {
+                        close(
+                            rate.velocity_jacobian[0].get(r, col)
+                                + point.capacitance[0].get(r, col),
+                            cap.get(r, col),
+                            2e-10,
+                            1e-23,
+                        );
+                    }
+                }
+                // Independent state/velocity partials, including the gate
+                // modulation cross terms and distinct prime-prime drives.
+                let h = 2e-5;
+                for col in 0..n {
+                    let mut lo = state[0].clone();
+                    let mut hi = lo.clone();
+                    lo.as_mut_slice()[col] -= h;
+                    hi.as_mut_slice()[col] += h;
+                    let (fl, fh) = (residual(&lo)?, residual(&hi)?);
+                    let cl = circuit
+                        .small_signal_system(&context, &lo)?
+                        .e
+                        .mul_vector(&state[1])?;
+                    let ch = circuit
+                        .small_signal_system(&context, &hi)?
+                        .e
+                        .mul_vector(&state[1])?;
+                    for r in 0..n {
+                        close(
+                            point.conductance[0].get(r, col),
+                            (fh.get(r).unwrap() - fl.get(r).unwrap()) / (2. * h),
+                            5e-6,
+                            1e-10,
+                        );
+                        close(
+                            rate.state_jacobian[0].get(r, col),
+                            (ch.get(r).unwrap() - cl.get(r).unwrap()) / (2. * h * SCALE),
+                            5e-6,
+                            1e-15,
+                        );
+                    }
+                }
+                for v in [&point.residual[0], &point.charge[0], &rate.residual[0]] {
+                    close(v.as_slice().iter().sum(), 0., 0., 1e-13);
+                }
             }
         }
     }
