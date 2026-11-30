@@ -46,7 +46,7 @@ use crate::devices::sweep::{
 };
 use crate::devices::traits::{
     AcceptContext, AnalysisMode, Device, InductanceValue, MnaUnknowns, MutualTerm, StampContext,
-    StampRhs,
+    StampRhs, winding_reference,
 };
 
 /// Validated borrowed incidence of elaborated devices and circuit nodes.
@@ -190,6 +190,22 @@ impl DeviceNames {
             Cow::Borrowed(name)
         };
         self.0.get(name.as_ref()).copied()
+    }
+
+    fn current_reference(
+        &self,
+        devices: &[ElaboratedDevice],
+        name: &str,
+    ) -> Option<(usize, Option<usize>)> {
+        if let Some(index) = self.get(name) {
+            return Some((index, None));
+        }
+        let (base, branch) = winding_reference(name)?;
+        let index = self.get(base)?;
+        let device = &devices[index];
+        (branch < device.branch_currents()
+            && device.branch_quantity(branch) == super::BranchQuantity::WindingCurrent(branch))
+        .then_some((index, Some(branch)))
     }
 }
 
@@ -2370,15 +2386,22 @@ impl Circuit {
             // cccsset.c, ccvsset.c, cswsetup.c and asrcset.c call
             // CKTfndBranch for each controlling source, in order.
             for control in self.devices[index].controlling_sources() {
-                if let Some(target) = names.get(&control.name).map(|target| {
-                    self.bindings
-                        .current_controls
-                        .get(&target)
-                        .copied()
-                        .unwrap_or(target)
-                }) && self.devices[index]
-                    .control_branch(self.devices[target].as_ref())
-                    .is_some()
+                if let Some((target, branch)) = names
+                    .current_reference(&self.devices, &control.name)
+                    .map(|(target, branch)| {
+                        (
+                            self.bindings
+                                .current_controls
+                                .get(&target)
+                                .copied()
+                                .unwrap_or(target),
+                            branch,
+                        )
+                    })
+                    && (branch.is_some()
+                        || self.devices[index]
+                            .control_branch(self.devices[target].as_ref())
+                            .is_some())
                 {
                     allocate_branch(&mut self.bindings.unknowns, target)?;
                 }
@@ -2845,7 +2868,8 @@ impl Circuit {
                     Some(location) => SpiceError::parse(location.clone(), message),
                     None => SpiceError::circuit(message),
                 };
-                let Some(index) = names.get(&control.name) else {
+                let Some((index, branch)) = names.current_reference(&self.devices, &control.name)
+                else {
                     if self.is_absent_storage(&control.name) {
                         return Err(failure(format!(
                             "{}: zero-multiplicity storage {} has no physical controlling branch",
@@ -2861,7 +2885,7 @@ impl Circuit {
                 };
                 let index = self.current_control_target(index);
                 let target = &self.devices[index];
-                let Some(branch) = device.control_branch(target.as_ref()) else {
+                let Some(branch) = branch.or_else(|| device.control_branch(target.as_ref())) else {
                     return Err(failure(format!(
                         "{}: controlling source {} has no findable branch current for this control",
                         device.name(),
@@ -3496,6 +3520,18 @@ impl Circuit {
             }
             names.insert(device.name(), index);
         }
+        for name in names.0.keys() {
+            if let Some((base, branch)) = winding_reference(name)
+                && let Some(index) = names.get(base)
+                && branch < self.devices[index].branch_currents()
+                && self.devices[index].branch_quantity(branch)
+                    == super::BranchQuantity::WindingCurrent(branch)
+            {
+                return Err(SpiceError::circuit(format!(
+                    "instance name '{name}' collides with a winding current"
+                )));
+            }
+        }
         Ok(names)
     }
 
@@ -3964,6 +4000,11 @@ impl Circuit {
         let report = self.current_report(index)?;
         (report.intrinsic == name && self.devices[index].expression_current_branch().is_some())
             .then_some(index)
+    }
+
+    /// Bind an ordinary instance or an explicitly named physical winding.
+    pub(crate) fn current_reference(&self, name: &str) -> Option<(usize, Option<usize>)> {
+        self.bindings.names.current_reference(&self.devices, name)
     }
 
     pub(super) fn observation_device_index(&self, name: &str) -> Option<usize> {

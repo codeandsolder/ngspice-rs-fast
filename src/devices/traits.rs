@@ -167,6 +167,8 @@ pub enum ConvergenceKind {
 pub enum BranchQuantity {
     /// Oriented terminal current.
     Current,
+    /// Oriented current of a non-reference transformer winding.
+    WindingCurrent(usize),
     /// Differential capacitor voltage rate.
     VoltageRate,
     /// Differential inductor current rate.
@@ -185,12 +187,32 @@ pub enum BranchQuantity {
     BiasCurrent,
 }
 
+/// Split a canonical secondary-winding current identity. The reference
+/// winding uses the ordinary instance name; zero and leading-zero aliases
+/// are not alternate identities.
+pub(crate) fn winding_reference(name: &str) -> Option<(&str, usize)> {
+    let (base, suffix) = name.rsplit_once(':')?;
+    if !suffix.get(..7)?.eq_ignore_ascii_case("winding") {
+        return None;
+    }
+    let index = suffix.get(7..)?;
+    if base.is_empty()
+        || index.starts_with('0')
+        || index.is_empty()
+        || !index.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((base, index.parse().ok()?))
+}
+
 impl BranchQuantity {
     /// Plot vector identity and unit for this coordinate.
     #[must_use = "the returned identity and unit define the requested branch observation"]
     pub fn observation(self, name: &str) -> (String, &'static str) {
         match self {
             Self::Current => (format!("i({name})"), "current"),
+            Self::WindingCurrent(index) => (format!("i({name}:winding{index})"), "current"),
             Self::VoltageRate => (format!("dvdt({name})"), "voltage/s"),
             Self::CurrentRate => (format!("didt({name})"), "current/s"),
             Self::Charge => (format!("q({name})"), "charge"),
@@ -1181,6 +1203,25 @@ pub trait Device: fmt::Debug + std::any::Any {
     /// `CKTfndBranch` cannot find, including inductors.
     fn findable_branch(&self) -> Option<usize> {
         None
+    }
+
+    /// Excite the physical port of a reported current with a unit series
+    /// voltage for output-impedance analysis. Ordinary branch equations
+    /// are voltage constraints; multiport devices may distribute excitation.
+    ///
+    /// # Errors
+    /// Invalid branch binding or right-hand-side coordinate.
+    fn stamp_series_voltage_probe(
+        &self,
+        rows: Range<usize>,
+        branch: usize,
+        rhs: &mut Vector,
+    ) -> SpiceResult<()> {
+        let row = rows
+            .into_iter()
+            .nth(branch)
+            .ok_or_else(|| SpiceError::circuit("missing series-voltage probe branch"))?;
+        rhs.add_to(row, 1.)
     }
 
     /// Physical branch for a resolved expression's current probe.

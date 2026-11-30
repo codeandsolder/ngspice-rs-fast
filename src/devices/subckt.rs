@@ -730,11 +730,25 @@ impl<'a> Expander<'a> {
             }
             occurrence.push_str(&instance.name);
         }
-        let device = self
-            .descendant_instance(definition, leaf)
-            .filter(|device| device.designator != 'x')
-            .ok_or_else(invalid)?;
-        Ok(device_name(&device.name, device.designator, &occurrence))
+        let (device, winding) = if let Some(device) = self.descendant_instance(definition, leaf) {
+            (device, None)
+        } else {
+            let (base, branch) = super::traits::winding_reference(leaf).ok_or_else(invalid)?;
+            (
+                self.descendant_instance(definition, base)
+                    .ok_or_else(invalid)?,
+                Some(branch),
+            )
+        };
+        if device.designator == 'x' {
+            return Err(invalid());
+        }
+        let mut name = device_name(&device.name, device.designator, &occurrence);
+        if let Some(branch) = winding {
+            use std::fmt::Write as _;
+            write!(name, ":winding{branch}").map_err(|_| invalid())?;
+        }
+        Ok(name)
     }
 
     fn directive(
