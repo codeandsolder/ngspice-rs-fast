@@ -3,8 +3,8 @@
 
 use super::{
     AcceptedCandidate, AcceptedPoint, AttemptedStep, Boundary, DerivativePredictor, Driver,
-    NextStep, Order, OutputSelection, PhysicalTrial, ReadyStep, StepClock, StepDecision,
-    TrialPoint, failure,
+    NextStep, Order, OutputSelection, Phase, PhysicalTrial, ReadyStep, RestartProbe, StepClock,
+    StepDecision, TrialPoint, failure,
 };
 use crate::maths::Vector;
 use crate::primitives::{Real, SpiceResult};
@@ -81,6 +81,20 @@ impl Driver<'_> {
                 self.limit_branch_probe(&mut ready)?;
             }
             let attempt = ready.begin(&self.steps, &self.settings)?;
+            let midpoint = if self.steps.is_empty() && ready.clock.phase == Phase::Continuing {
+                match self.physical_restart_probe(ready, &search.seed)? {
+                    RestartProbe::Retry { next, last } => {
+                        iterate = last;
+                        self.stats.rejected += 1;
+                        ready = search.retry(attempt, next, min_step)?;
+                        continue;
+                    }
+                    other => other,
+                }
+            } else {
+                RestartProbe::Unneeded
+            };
+
             let point = match self.derivative_trial(&attempt, &iterate)? {
                 PhysicalTrial::NotConverged { last } => {
                     iterate = last;
@@ -105,6 +119,10 @@ impl Driver<'_> {
             };
             let decision = if let Some(next) = self.derived_storage_retry(&attempt, &point.state)? {
                 StepDecision::Retry(next)
+            } else if let Some(decision) =
+                self.restart_decision(&attempt, &point.state, &point.x, &midpoint)?
+            {
+                decision
             } else {
                 attempt.decision(&self.settings, &self.steps, |coefficients| {
                     self.truncation_limit(coefficients, &point.state, &point.x, attempt.clock.time)
@@ -120,6 +138,42 @@ impl Driver<'_> {
                     return self.accept_physical(attempt, next, point, &output);
                 }
             }
+        }
+    }
+
+    /// A physical restart uses the same error estimator as the companion
+    /// solver, but both endpoints must satisfy the derivative array and
+    /// retain the accepted clock and charge history.
+    fn physical_restart_probe(
+        &mut self,
+        ready: ReadyStep,
+        seed: &Vector,
+    ) -> SpiceResult<RestartProbe> {
+        let Some((dt, attempt)) = self.restart_midpoint(ready)? else {
+            return Ok(RestartProbe::Unneeded);
+        };
+        match self.derivative_trial(&attempt, seed)? {
+            PhysicalTrial::Converged(point) if self.accepted_guards.same_regions(&point.guards) => {
+                Ok(RestartProbe::Midpoint {
+                    dt,
+                    x: point.x,
+                    state: point.state,
+                })
+            }
+            PhysicalTrial::Converged(point) => Ok(RestartProbe::Retry {
+                next: NextStep {
+                    delta: dt,
+                    order: Order::One,
+                },
+                last: point.x,
+            }),
+            PhysicalTrial::NotConverged { last } => Ok(RestartProbe::Retry {
+                next: NextStep {
+                    delta: dt,
+                    order: Order::One,
+                },
+                last,
+            }),
         }
     }
 
