@@ -1,14 +1,16 @@
-//! Native event execution over a joint timing domain. Every feasible
-//! branch owns its model memory, actual drivers, resolved nets and queue.
+//! Native event execution over a joint timing domain.
+//!
+//! Every feasible branch owns its model memory, actual drivers, resolved nets and queue.
 //! Projected waveforms are observations only, never logical inputs.
 
 use super::timing::{
-    Arrival, DeliveryHistory, DriveTrace, EventDelta, Guarded, GuardedFrontier, GuardedReduction,
-    GuardedWaveform, Scheduled, SymbolicQueue, TimingWindow, WaveformRequest, charge,
+    Arrival, DelayWindow, DeliveryHistory, DriveTrace, EventDelta, Guarded, GuardedFrontier,
+    GuardedReduction, GuardedWaveform, Origin, Scheduled, SymbolicQueue, TimingWindow,
+    WaveformRequest, charge,
 };
 use super::{Limits, NetId, Network, SourceId, external_identity};
 use crate::devices::code_model::{
-    DelayMode, Drive, GuardedLogic, GuardedLogicState, GuardedTimingViolation, Logic,
+    DelayMode, Drive, GuardedLogic, GuardedLogicState, GuardedTimingViolation, Logic, Output,
 };
 use crate::primitives::{Real, SpiceError, SpiceResult};
 use std::collections::BTreeSet;
@@ -16,6 +18,10 @@ use std::collections::BTreeSet;
 #[derive(Clone, Copy, Debug)]
 enum Event {
     Initialize,
+    SourceRequest {
+        driver: usize,
+        output: Output,
+    },
     Drive {
         driver: usize,
         target: Drive,
@@ -82,24 +88,40 @@ impl State {
         time: &TimingWindow,
         delta: usize,
         events: &[Scheduled<Event>],
+        queue: &mut SymbolicQueue<Event>,
         budget: &mut usize,
     ) -> SpiceResult<()> {
         self.dirty.clear();
         let mut affected = BTreeSet::new();
-        charge(budget, events.len())?;
+        let mut superseded = BTreeSet::new();
+        charge(budget, events.len().saturating_mul(2))?;
+        // Qualified analog samples are posted before an equal-time timer
+        // group. Process their cancellation before delivering that group.
+        for event in events {
+            if let Event::SourceRequest { driver, output } = event.payload
+                && self.source_request(driver, output, &event.time, delta, queue)?
+            {
+                superseded.insert(driver);
+                affected.insert(network.drivers[driver]);
+            }
+        }
         for event in events {
             match event.payload {
                 Event::Initialize => self.dirty.extend(0..network.models.len()),
+                Event::SourceRequest { .. } => {}
                 Event::Drive {
                     driver,
                     target,
+                    external,
                     transport,
-                    ..
                 } => {
-                    let latest = !transport || self.delivery.accept(driver, event.sequence)?;
+                    if external.is_none() && superseded.contains(&driver) {
+                        continue;
+                    }
                     // Exact external stimuli are prescribed physical
                     // events even if the caller posted them out of order.
                     // Transport requests suppress older pending requests.
+                    let latest = !transport || self.delivery.accept(driver, event.sequence)?;
                     if latest && self.drivers[driver] != target {
                         self.drivers[driver] = target;
                         affected.insert(network.drivers[driver]);
@@ -130,6 +152,60 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    /// Return true if this source request supersedes already due
+    /// deliveries. Their queue group has been extracted but not applied.
+    fn source_request(
+        &mut self,
+        driver: usize,
+        output: Output,
+        time: &TimingWindow,
+        delta: usize,
+        queue: &mut SymbolicQueue<Event>,
+    ) -> SpiceResult<bool> {
+        let requested = self.requested[driver];
+        if requested == Some(output.drive) {
+            return Ok(false);
+        }
+        let delivered = self.drivers[driver];
+        let inertial = output.mode == DelayMode::Inertial;
+        let before = if inertial {
+            delivered
+        } else {
+            requested.unwrap_or(delivered)
+        };
+        let delay = if time.bounds().maximum() == 0. {
+            0.
+        } else {
+            output.delays.transition(before, output.drive)
+        };
+        self.requested[driver] = Some(output.drive);
+        let supersedes = inertial || delay == 0.;
+        if supersedes {
+            queue.cancel(|event| matches!(event, Event::Drive { driver: prior, external: None, .. } if *prior == driver));
+        }
+        if delay == 0. {
+            // A qualified zero-delay receiver sample participates in the
+            // current physical group rather than a later model delta.
+            self.drivers[driver] = output.drive;
+        } else if !inertial || delivered != output.drive {
+            let arrival = time.after(DelayWindow::new(delay, delay)?, Origin::independent()?)?;
+            queue.post(
+                arrival,
+                EventDelta::Propagated {
+                    cause: time.clone(),
+                    parent_delta: delta,
+                },
+                Event::Drive {
+                    driver,
+                    target: output.drive,
+                    external: None,
+                    transport: true,
+                },
+            )?;
+        }
+        Ok(supersedes)
     }
 
     fn output(
@@ -179,6 +255,47 @@ impl State {
 type Frontier = GuardedFrontier<Event, State>;
 type Reduction = GuardedReduction<Event, State>;
 
+fn waveform(frontier: &Frontier, net: NetId) -> SpiceResult<GuardedWaveform> {
+    Ok(GuardedWaveform::new(frontier.map_states(|state| {
+        DriveTrace::new(state.trace_initial[net.0], state.traces[net.0].clone())
+    })?))
+}
+
+fn possible(frontier: &Frontier, net: NetId) -> Vec<Drive> {
+    frontier
+        .states()
+        .map(|(_, state)| {
+            let drive = state.nets[net.0];
+            (drive.strength, drive.logic)
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|(strength, logic)| Drive { strength, logic })
+        .collect()
+}
+
+fn first_observation_change<V: PartialEq>(
+    accepted: &Frontier,
+    trial: &Frontier,
+    net: NetId,
+    budget: usize,
+    mut observe: impl FnMut(&[Drive]) -> SpiceResult<V>,
+) -> SpiceResult<Option<Real>> {
+    let old = observe(&possible(accepted, net))?;
+    let projection = waveform(trial, net)?.project(budget)?;
+    let start = accepted.time();
+    if observe(projection.possible_at(start)?)? != old {
+        return Ok(Some(start));
+    }
+    for change in projection.changes() {
+        let time = change.time();
+        if time > start && time <= trial.time() && observe(change.possible())? != old {
+            return Ok(Some(time));
+        }
+    }
+    Ok(None)
+}
+
 /// A fixed native network with joint guarded transactional state.
 ///
 /// Models must expose a symbolic logical binding. This is the native
@@ -226,6 +343,7 @@ impl GuardedEngine {
     }
 
     /// Last accepted observation time.
+    #[must_use = "the accepted horizon determines causal scheduling"]
     pub const fn time(&self) -> Real {
         self.accepted.time()
     }
@@ -237,6 +355,49 @@ impl GuardedEngine {
     pub fn value(&self, net: NetId) -> SpiceResult<Guarded<Drive>> {
         self.network.check_net(net)?;
         self.accepted.map_states(|state| Ok(state.nets[net.0]))
+    }
+
+    /// Last requested drive of an external output source in each branch.
+    /// This is distinct from its possibly delayed physical delivery.
+    ///
+    /// # Errors
+    /// Unknown source.
+    pub fn requested(&self, source: SourceId) -> SpiceResult<Guarded<Drive>> {
+        let driver = *self
+            .network
+            .sources
+            .get(source.0)
+            .ok_or_else(|| SpiceError::circuit("unknown digital source"))?;
+        self.accepted
+            .map_states(|state| Ok(state.requested[driver].unwrap_or(state.drivers[driver])))
+    }
+
+    /// Preview the first change in an observable function of the exact
+    /// possible drive set, not the next potentially deliverable instant.
+    ///
+    /// # Errors
+    /// Unknown net, invalid horizon, execution or projection failure.
+    pub fn preview_observation<V: PartialEq>(
+        &self,
+        net: NetId,
+        horizon: Real,
+        observe: impl FnMut(&[Drive]) -> SpiceResult<V>,
+    ) -> SpiceResult<Option<Real>> {
+        self.network.check_net(net)?;
+        let mut trial = self.accepted.clone();
+        self.advance_frontier(&mut trial, horizon)?;
+        first_observation_change(&self.accepted, &trial, net, self.limits.work, observe)
+    }
+
+    fn advance_frontier(&self, frontier: &mut Frontier, time: Real) -> SpiceResult<()> {
+        frontier.advance_to(
+            time,
+            self.limits.work,
+            self.limits.delta_cycles,
+            |time, delta, events, reduction, budget| {
+                self.group(time, delta, events, reduction, budget)
+            },
+        )
     }
 
     /// Retain the joint branch predicates on accepted timing diagnostics.
@@ -266,8 +427,8 @@ impl GuardedEngine {
         reduction: &mut Reduction,
         budget: &mut usize,
     ) -> SpiceResult<()> {
-        reduction.apply(budget, |_, _, state, budget| {
-            state.deliver(&self.network, time, delta, events, budget)
+        reduction.apply(budget, |_, queue, state, budget| {
+            state.deliver(&self.network, time, delta, events, queue, budget)
         })?;
         let dirty: BTreeSet<_> = reduction
             .states()
@@ -431,6 +592,30 @@ impl GuardedTrial<'_> {
         self.schedule_request(source, time, drive, true)
     }
 
+    /// Post a sampled source output through the native delay and
+    /// cancellation law. Use a dedicated source for this request stream.
+    /// Posting before advancement gives a qualified sample precedence over
+    /// an equal-time pending timer; posting after advancement is a later delta.
+    ///
+    /// # Errors
+    /// Invalid source, target or time, or failed trial.
+    pub fn request(&mut self, source: SourceId, time: Real, output: Output) -> SpiceResult<()> {
+        if self.failed || matches!(output.drive.logic, Logic::Rising | Logic::Falling) {
+            return Err(SpiceError::circuit("invalid guarded source output"));
+        }
+        let driver = *self
+            .engine
+            .network
+            .sources
+            .get(source.0)
+            .ok_or_else(|| SpiceError::circuit("unknown digital source"))?;
+        self.frontier.announce(
+            &TimingWindow::exact(time)?,
+            Event::SourceRequest { driver, output },
+            self.engine.limits.work,
+        )
+    }
+
     /// Cancel a request only while it is pending in every feasible branch.
     ///
     /// # Errors
@@ -447,14 +632,7 @@ impl GuardedTrial<'_> {
         if self.failed {
             return Err(SpiceError::circuit("guarded trial already failed"));
         }
-        let result = self.frontier.advance_to(
-            time,
-            self.engine.limits.work,
-            self.engine.limits.delta_cycles,
-            |time, delta, events, reduction, budget| {
-                self.engine.group(time, delta, events, reduction, budget)
-            },
-        );
+        let result = self.engine.advance_frontier(&mut self.frontier, time);
         self.failed = result.is_err();
         result
     }
@@ -476,9 +654,26 @@ impl GuardedTrial<'_> {
     /// Unknown net or invalid waveform.
     pub fn waveform(&self, net: NetId) -> SpiceResult<GuardedWaveform> {
         self.engine.network.check_net(net)?;
-        Ok(GuardedWaveform::new(self.frontier.map_states(|state| {
-            DriveTrace::new(state.trace_initial[net.0], state.traces[net.0].clone())
-        })?))
+        waveform(&self.frontier, net)
+    }
+
+    /// First change to an observable target over the already advanced trial.
+    ///
+    /// # Errors
+    /// Unknown net, invalid projection, or observation failure.
+    pub fn first_observation_change<V: PartialEq>(
+        &self,
+        net: NetId,
+        observe: impl FnMut(&[Drive]) -> SpiceResult<V>,
+    ) -> SpiceResult<Option<Real>> {
+        self.engine.network.check_net(net)?;
+        first_observation_change(
+            &self.engine.accepted,
+            &self.frontier,
+            net,
+            self.engine.limits.work,
+            observe,
+        )
     }
 
     /// Timing checks in the disposable event state.
@@ -629,6 +824,115 @@ mod tests {
                 .all(|(_, drive)| *drive == low)
         );
         trial.commit()?;
+        Ok(())
+    }
+
+    #[test]
+    fn qualified_receiver_sample_cancels_same_time_timer_before_delivery() -> SpiceResult<()> {
+        let mut network = Network::default();
+        let net = network.add_net();
+        let source = network.add_source(net)?;
+        let mut engine = GuardedEngine::new(network, Limits::default())?;
+        let low = Drive::strong(Logic::Zero);
+        let high = Drive::strong(Logic::One);
+        let output = |drive, delay| -> SpiceResult<Output> {
+            Ok(Output {
+                drive,
+                delays: Delays::new(delay, delay)?,
+                mode: DelayMode::Inertial,
+            })
+        };
+        let mut trial = engine.trial();
+        trial.request(source, 0., output(low, 0.)?)?;
+        trial.request(source, 1., output(high, 2.)?)?;
+        trial.advance_to(2.)?;
+        trial.commit()?;
+        assert!(
+            engine
+                .requested(source)?
+                .branches()
+                .all(|(_, drive)| *drive == high)
+        );
+        assert!(
+            engine
+                .value(net)?
+                .branches()
+                .all(|(_, drive)| *drive == low)
+        );
+        let mut trial = engine.trial();
+        trial.request(source, 3., output(low, 0.)?)?;
+        trial.advance_to(3.)?;
+        assert!(trial.value(net)?.branches().all(|(_, drive)| *drive == low));
+        assert!(
+            trial
+                .waveform(net)?
+                .traces()
+                .branches()
+                .all(|(_, trace)| trace.requests().is_empty())
+        );
+        drop(trial);
+        let mut trial = engine.trial();
+        trial.advance_to(3.)?;
+        assert!(
+            trial
+                .value(net)?
+                .branches()
+                .all(|(_, drive)| *drive == high)
+        );
+        trial.request(source, 3., output(low, 0.)?)?;
+        trial.advance_to(3.)?;
+        assert!(
+            trial
+                .waveform(net)?
+                .traces()
+                .branches()
+                .all(|(_, trace)| trace.requests().len() == 2)
+        );
+        trial.commit()?;
+        Ok(())
+    }
+
+    #[test]
+    fn observable_preview_skips_interior_uncertainty_and_electrically_equal_changes()
+    -> SpiceResult<()> {
+        let mut network = Network::default();
+        let net = network.add_net();
+        let source = network.add_source(net)?;
+        let mut engine = GuardedEngine::new(network, Limits::default())?;
+        let low = Drive::strong(Logic::Zero);
+        let high = Drive::strong(Logic::One);
+        let origin = Origin::shared(0);
+        let mut trial = engine.trial();
+        trial.schedule(source, 0., low)?;
+        trial.schedule_window(
+            source,
+            &TimingWindow::exact(0.)?.after(DelayWindow::new(1., 3.)?, origin)?,
+            high,
+        )?;
+        trial.advance_to(1.5)?;
+        trial.commit()?;
+        let observe = |drives: &[Drive]| -> SpiceResult<Logic> {
+            Ok(if drives.len() == 1 {
+                drives[0].logic
+            } else {
+                Logic::Unknown
+            })
+        };
+        assert_eq!(engine.preview_observation(net, 5., observe)?, Some(3.));
+        assert_eq!(engine.preview_observation(net, 5., |_| Ok(0_u8))?, None);
+        assert!(
+            engine
+                .value(net)?
+                .branches()
+                .any(|(_, drive)| *drive == low)
+        );
+        assert!(
+            engine
+                .value(net)?
+                .branches()
+                .any(|(_, drive)| *drive == high)
+        );
+        assert_eq!(engine.time(), 1.5);
         Ok(())
     }
 }
