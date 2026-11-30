@@ -4,7 +4,7 @@ mod residual;
 use ngspice_rs::devices::{Circuit, Limit, ModelContext, TransientTiming};
 use ngspice_rs::maths::Vector;
 use ngspice_rs::primitives::SpiceResult;
-pub(super) use residual::static_residual;
+use residual::static_residual;
 
 #[track_caller]
 pub(super) fn close(actual: f64, expected: f64, rel: f64, abs: f64) {
@@ -16,13 +16,15 @@ pub(super) fn close(actual: f64, expected: f64, rel: f64, abs: f64) {
 
 /// Independently compare static residual, rate and its two Jacobians. The
 /// scalar witness evaluates the unintegrated load and unswept capacitance
-/// matrix, never a discretized companion Jacobian.
+/// matrix, never a discretized companion Jacobian. Any coexisting exact
+/// charge must be linear; its signed value is independently supplied.
 pub(super) fn assert_partials(
     circuit: &Circuit,
     context: &ModelContext,
     state: &[Vector],
     scale: f64,
     intrinsic_rows: &[usize],
+    exact_charge: &[(usize, f64)],
 ) -> SpiceResult<()> {
     let run = circuit.prepare_run();
     let dae = run.prepare_physical_dae(context, TransientTiming::new(scale, 5e-6)?)?;
@@ -43,20 +45,27 @@ pub(super) fn assert_partials(
             1e-13,
         );
         close(
-            rate.residual[0].get(r).unwrap(),
+            rate.residual[0].get(r).unwrap() + point.charge[1].get(r).unwrap() / scale,
             current.get(r).unwrap() / scale,
             2e-10,
             1e-17,
         );
-        close(point.charge[0].get(r).unwrap(), 0., 0., 1e-25);
+        let expected = exact_charge
+            .iter()
+            .find(|(row, _)| *row == r)
+            .map_or(0., |(_, q)| *q);
+        close(point.charge[0].get(r).unwrap(), expected, 1e-12, 1e-25);
         for col in 0..n {
             close(
-                rate.velocity_jacobian[0].get(r, col),
+                rate.velocity_jacobian[0].get(r, col) + point.capacitance[0].get(r, col),
                 cap.get(r, col),
                 2e-10,
                 1e-23,
             );
         }
+    }
+    for v in [&point.residual[0], &point.charge[0], &rate.residual[0]] {
+        close(v.as_slice().iter().sum(), 0., 0., 1e-13);
     }
     // A series-only matrix entry has the same exact derivative in the
     // ordinary Newton stamp. Compare those directly to avoid subtracting

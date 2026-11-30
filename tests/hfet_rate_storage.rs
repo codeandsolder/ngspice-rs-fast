@@ -53,8 +53,15 @@ fn full_hfet2_physical_partials_match_unintegrated_scalar_values() -> SpiceResul
                     state[0].set(index, pol * value)?;
                     state[1].set(index, pol * slope)?;
                 }
-                physical_rate::assert_partials(&circuit, &context, &state, SCALE, &[g, dp, sp])
-                    .unwrap_or_else(|e| panic!("{family} {extra} {gs} {gd}: {e}"));
+                physical_rate::assert_partials(
+                    &circuit,
+                    &context,
+                    &state,
+                    SCALE,
+                    &[g, dp, sp],
+                    &[],
+                )
+                .unwrap_or_else(|e| panic!("{family} {extra} {gs} {gd}: {e}"));
             }
         }
     }
@@ -164,8 +171,7 @@ fn hfet_closed_bias_loop_retains_reference_charge_offsets() -> SpiceResult<()> {
     Ok(())
 }
 
-const HFET1_MODEL: &str =
-    "level=5 rdi=40 rsi=20 js1s=1e-8 js1d=1e-8 ggr=0.03 lambda=0.1 cds=2p";
+const HFET1_MODEL: &str = "level=5 rdi=40 rsi=20 js1s=1e-8 js1d=1e-8 ggr=0.03 lambda=0.1 cds=2p";
 const THERMIONIC: &str = "gatemod=1 a1=0.02 a2=0.5 mv1=3 cm3=0.17 kappa=0.1 fgds=1e6 delf=1e5";
 
 #[test]
@@ -176,8 +182,6 @@ fn hfet1_prime_prime_storage_and_thermionic_partials_match_scalar_laws() -> Spic
                 "z1 d g s zz l=1.2u w=14u m=2.3 temp=45\n.model zz {family}({HFET1_MODEL} rd=7 rs=3 rg=5 ri=1k rf=2k {extra})"
             ))?)?;
             let context = ModelContext::default();
-            let run = circuit.prepare_run();
-            let dae = run.prepare_physical_dae(&context, TransientTiming::new(SCALE, 5e-6)?)?;
             let row = |name| {
                 circuit
                     .unknowns()
@@ -196,9 +200,6 @@ fn hfet1_prime_prime_storage_and_thermionic_partials_match_scalar_laws() -> Spic
             ]
             .map(row);
             let n = circuit.unknown_count();
-            let history = circuit.state_history()?;
-            let residual =
-                |x: &Vector| physical_rate::static_residual(&circuit, &context, &history, x);
             for [gs, gd] in [[-2.5, -3.], [0.2, -0.5], [0.8, -1.], [0.2, 0.7], [1.2, 2.]] {
                 let mut state = vec![Vector::zeros(n); 4];
                 for (index, value, slope) in [
@@ -214,82 +215,18 @@ fn hfet1_prime_prime_storage_and_thermionic_partials_match_scalar_laws() -> Spic
                     state[0].set(index, pol * value)?;
                     state[1].set(index, pol * slope)?;
                 }
-                let point = dae
-                    .evaluate_taylor(&state, 0., SCALE, Limit::Right)
-                    .unwrap_or_else(|e| panic!("{family} {extra} {gs} {gd}: {e}"));
-                let rate = point.rate.as_ref().unwrap();
-                let scalar = residual(&state[0])?;
-                let cap = circuit.small_signal_system(&context, &state[0])?.e;
-                let displacement = cap.mul_vector(&state[1])?;
-                for r in 0..n {
-                    close(
-                        point.residual[0].get(r).unwrap(),
-                        scalar.get(r).unwrap(),
-                        2e-10,
-                        1e-13,
-                    );
-                    close(
-                        rate.residual[0].get(r).unwrap() + point.charge[1].get(r).unwrap() / SCALE,
-                        displacement.get(r).unwrap() / SCALE,
-                        2e-10,
-                        1e-17,
-                    );
-                    let q = if r == dp {
-                        2.3 * 2e-12 * pol * (gs - gd)
-                    } else if r == sp {
-                        -2.3 * 2e-12 * pol * (gs - gd)
-                    } else {
-                        0.
-                    };
-                    close(point.charge[0].get(r).unwrap(), q, 1e-12, 1e-25);
-                    for col in 0..n {
-                        close(
-                            rate.velocity_jacobian[0].get(r, col)
-                                + point.capacitance[0].get(r, col),
-                            cap.get(r, col),
-                            2e-10,
-                            1e-23,
-                        );
-                    }
-                }
-                // Independent state/velocity partials, including the gate
-                // modulation cross terms and distinct prime-prime drives.
-                let h = 2e-5;
-                for col in 0..n {
-                    let mut lo = state[0].clone();
-                    let mut hi = lo.clone();
-                    lo.as_mut_slice()[col] -= h;
-                    hi.as_mut_slice()[col] += h;
-                    let (fl, fh) = (residual(&lo)?, residual(&hi)?);
-                    let cl = circuit
-                        .small_signal_system(&context, &lo)?
-                        .e
-                        .mul_vector(&state[1])?;
-                    let ch = circuit
-                        .small_signal_system(&context, &hi)?
-                        .e
-                        .mul_vector(&state[1])?;
-                    for r in 0..n {
-                        close(
-                            point.conductance[0].get(r, col),
-                            (fh.get(r).unwrap() - fl.get(r).unwrap()) / (2. * h),
-                            5e-6,
-                            1e-10,
-                        );
-                        close(
-                            rate.state_jacobian[0].get(r, col),
-                            (ch.get(r).unwrap() - cl.get(r).unwrap()) / (2. * h * SCALE),
-                            5e-6,
-                            1e-15,
-                        );
-                    }
-                }
-                for v in [&point.residual[0], &point.charge[0], &rate.residual[0]] {
-                    close(v.as_slice().iter().sum(), 0., 0., 1e-13);
-                }
+                let charge = 2.3 * 2e-12 * pol * (gs - gd);
+                physical_rate::assert_partials(
+                    &circuit,
+                    &context,
+                    &state,
+                    SCALE,
+                    &[gp, dp, sp],
+                    &[(dp, charge), (sp, -charge)],
+                )
+                .unwrap_or_else(|e| panic!("{family} {extra} {gs} {gd}: {e}"));
             }
         }
     }
     Ok(())
 }
-

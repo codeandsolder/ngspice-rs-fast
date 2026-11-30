@@ -79,6 +79,7 @@ fn mesa_all_levels_and_prime_topologies_match_scalar_partials() -> SpiceResult<(
                         &state,
                         SCALE,
                         &[gp, dp, sp],
+                        &[],
                     )
                     .unwrap_or_else(|e| {
                         panic!("level {level}, {family}, {topology}, {gs}, {gd}: {e}")
