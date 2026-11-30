@@ -33,6 +33,7 @@ use crate::devices::state::IterationPhase;
 use crate::devices::traits::{
     AnalysisMode, ChargeContext, ConvergenceContext, Device, PhysicalChargeHistory, StampContext,
 };
+use crate::maths::Triplet;
 use crate::maths::taylor::{BranchCapture, Jet, ObservedDifferential, differential::Differential};
 use crate::netlist::ast::DeviceInstance;
 use crate::primitives::{NodeAppend, NodeId, NodeKind, Real, SourceLoc, SpiceError, SpiceResult};
@@ -785,10 +786,16 @@ fn load_mode(context: &StampContext<'_>) -> SpiceResult<(u32, bool)> {
     Ok((uic | base | init, true))
 }
 
+/// Bounded staging amortizes sparse trace replay without retaining a device
+/// layout or allocating a buffer for each nonlinear load.
+const STAMP_BATCH: usize = 16;
+
 /// [`LoadCkt`] over a Newton/transient load.
 struct StampHost<'h, 'c> {
     context: &'h mut StampContext<'c>,
     rows: [Option<usize>; node::COUNT],
+    pending: [Triplet; STAMP_BATCH],
+    pending_len: usize,
     mode: u32,
     limiting: bool,
     s0: [Real; state::COUNT],
@@ -819,8 +826,23 @@ impl StampHost<'_, '_> {
         0.
     }
 
+    #[inline(never)]
+    fn flush_matrix(&mut self) {
+        if self.pending_len != 0 {
+            if let Err(error) = self
+                .context
+                .matrix
+                .add_ordered(&self.pending[..self.pending_len])
+            {
+                self.fail(error);
+            }
+            self.pending_len = 0;
+        }
+    }
+
     /// Commit `CKTstate0` to the trial.
-    fn finish(self) -> SpiceResult<()> {
+    fn finish(mut self) -> SpiceResult<()> {
+        self.flush_matrix();
         if let Some(error) = self.error {
             return Err(error);
         }
@@ -929,8 +951,14 @@ impl LoadCkt for StampHost<'_, '_> {
         let (Some(r), Some(c)) = (self.row(row), self.row(col)) else {
             return;
         };
-        if let Err(error) = self.context.matrix.add(r, c, value) {
-            self.fail(error);
+        self.pending[self.pending_len] = Triplet {
+            row: r,
+            col: c,
+            value,
+        };
+        self.pending_len += 1;
+        if self.pending_len == STAMP_BATCH {
+            self.flush_matrix();
         }
     }
     fn rhs(&mut self, node: i32, value: f64) {
@@ -1408,6 +1436,12 @@ impl Device for Bsim4 {
         let mut host = StampHost {
             context,
             rows,
+            pending: [Triplet {
+                row: 0,
+                col: 0,
+                value: 0.,
+            }; STAMP_BATCH],
+            pending_len: 0,
             mode,
             limiting,
             s0,
