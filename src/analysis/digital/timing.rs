@@ -29,6 +29,50 @@ pub use waveform::{
 };
 pub use waveform_execution::DeadlineEquality;
 
+/// Delivery identity for resolved ports or drivers. A physical delta
+/// group observes only the newest posted request per port, never an
+/// intermediate value superseded in the same group.
+#[derive(Clone, Debug)]
+pub(crate) struct DeliveryHistory(Vec<Option<u64>>);
+
+impl DeliveryHistory {
+    pub(crate) fn new(ports: usize) -> Self {
+        Self(vec![None; ports])
+    }
+
+    /// The symbolic queue supplies each group in increasing posting order.
+    /// Traversing it backward applies each surviving port update once;
+    /// previously delivered newer requests suppress overtaken arrivals.
+    pub(crate) fn deliver<T>(
+        &mut self,
+        drives: &mut [crate::devices::code_model::Drive],
+        events: &[Scheduled<T>],
+        mut port: impl FnMut(&T) -> Option<(usize, crate::devices::code_model::Drive)>,
+    ) -> SpiceResult<bool> {
+        if self.0.len() != drives.len() {
+            return Err(SpiceError::circuit(
+                "symbolic delivery history dimension mismatch",
+            ));
+        }
+        let mut changed = false;
+        for event in events.iter().rev() {
+            let Some((index, target)) = port(&event.payload) else {
+                continue;
+            };
+            let prior = self
+                .0
+                .get_mut(index)
+                .ok_or_else(|| SpiceError::circuit("invalid symbolic delivery port"))?;
+            if prior.is_some_and(|sequence| sequence >= event.sequence) {
+                continue;
+            }
+            *prior = Some(event.sequence);
+            changed |= std::mem::replace(&mut drives[index], target) != target;
+        }
+        Ok(changed)
+    }
+}
+
 /// Identity of one uncertain delay variable. Reusing an identity expresses
 /// the same normalized uncertainty, not another independent random draw.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

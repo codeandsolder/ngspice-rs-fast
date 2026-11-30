@@ -393,7 +393,9 @@ struct ReductionBranch<T, S> {
     state: S,
 }
 
-/// Branch-local effects of one physical event group. Model decisions may
+/// Branch-local effects of one physical event group.
+///
+/// Model decisions may
 /// refine the incoming timing guard before applying any state changes.
 /// Every effect retains the complete joint domain, including the guard
 /// selected by the event queue.
@@ -510,6 +512,39 @@ impl<T: Clone, S: Clone> GuardedFrontier<T, S> {
         self.branches
             .branches()
             .map(|(guard, branch)| (guard, &branch.state))
+    }
+
+    /// Project the settled branch state without losing its joint guard.
+    ///
+    /// # Errors
+    /// The observation transform fails.
+    pub fn map_states<U>(
+        &self,
+        mut transform: impl FnMut(&S) -> SpiceResult<U>,
+    ) -> SpiceResult<Guarded<U>> {
+        self.branches.try_map(|branch| transform(&branch.state))
+    }
+
+    /// Cancel an identified external request only if it remains pending
+    /// in every feasible branch. A partially delivered request cannot be
+    /// retroactively cancelled in just the branches where it is still due.
+    /// Returns false without changing the frontier in that case.
+    ///
+    /// # Errors
+    /// Failure to construct the transactional branch partition.
+    pub fn cancel_pending(&mut self, matches: impl Fn(&T) -> bool) -> SpiceResult<bool> {
+        let mut all_pending = true;
+        let next = self.branches.try_map(|branch| {
+            let mut branch = branch.clone();
+            let before = branch.queue.events.len();
+            branch.queue.cancel(&matches);
+            all_pending &= before != branch.queue.events.len();
+            Ok(branch)
+        })?;
+        if all_pending {
+            self.branches = next;
+        }
+        Ok(all_pending)
     }
 
     /// Announce an external event. A request at the current observation
@@ -889,12 +924,7 @@ mod tests {
         };
         frontier.advance_to(2., 1_000_000, 32, reduce)?;
         assert_eq!(frontier.time(), 2.);
-        let at_two = Guarded::from_partitioned(
-            frontier
-                .states()
-                .map(|(guard, state)| (guard.clone(), state.clone()))
-                .collect(),
-        )?;
+        let at_two = frontier.map_states(|state| Ok(state.clone()))?;
         for (value, expected) in [(0., vec![('a', 0)]), (0.5, vec![('a', 0)]), (1., vec![])] {
             assert_eq!(
                 at_two.realize(&BTreeMap::from([(u, value)]), 100_000)?,
@@ -906,12 +936,7 @@ mod tests {
         // at that exact observation, rather than at an earlier time.
         frontier.announce(&TimingWindow::exact(2.)?, 'b', 100_000)?;
         frontier.advance_to(4., 1_000_000, 32, reduce)?;
-        let finished = Guarded::from_partitioned(
-            frontier
-                .states()
-                .map(|(guard, state)| (guard.clone(), state.clone()))
-                .collect(),
-        )?;
+        let finished = frontier.map_states(|state| Ok(state.clone()))?;
         for (value, expected) in [
             (0., vec![('a', 0), ('b', 0)]),
             (0.5, vec![('a', 0), ('b', 1)]),
@@ -1104,6 +1129,39 @@ mod tests {
         let expected = (0..32_u32).collect::<Vec<_>>();
         assert_eq!(result.branches().count(), 1);
         assert!(result.branches().all(|(_, state)| *state == expected));
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_of_external_request_is_atomic_across_realizations() -> SpiceResult<()> {
+        let origin = Origin::shared(0);
+        let mut frontier = GuardedFrontier::new(Vec::<char>::new());
+        frontier.announce(
+            &TimingWindow::exact(1.)?.after(DelayWindow::new(0., 2.)?, origin)?,
+            'a',
+            100_000,
+        )?;
+        frontier.announce(&TimingWindow::exact(4.)?, 'b', 100_000)?;
+        let reduce = |_: &TimingWindow,
+                      _: usize,
+                      events: &[Scheduled<char>],
+                      reduction: &mut GuardedReduction<char, Vec<char>>,
+                      budget: &mut usize| {
+            reduction.apply(budget, |_, _, state, _| {
+                state.extend(events.iter().map(|event| event.payload));
+                Ok(())
+            })
+        };
+        frontier.advance_to(2., 100_000, 32, reduce)?;
+        assert!(!frontier.cancel_pending(|&event| event == 'a')?);
+        assert!(frontier.cancel_pending(|&event| event == 'b')?);
+        frontier.advance_to(4., 100_000, 32, reduce)?;
+        assert!(
+            frontier
+                .map_states(|state| Ok(state.clone()))?
+                .branches()
+                .all(|(_, state)| state == &['a'])
+        );
         Ok(())
     }
 }

@@ -214,7 +214,7 @@ impl TimingCheck<Real> {
     fn evaluate(&self, now: Real, policy: ViolationPolicy) -> Option<ModelDiagnostic> {
         // Preserve the deterministic scheduler's representable deadline
         // convention. Symbolic comparisons use the full expression.
-        (now <= self.previous || now < self.previous + self.minimum).then(|| ModelDiagnostic {
+        (now <= self.previous || now < self.previous + self.minimum).then_some(ModelDiagnostic {
             fatal: matches!(policy, ViolationPolicy::Error),
             kind: self.kind,
             input: self.input,

@@ -5,8 +5,8 @@
 
 use super::queue::{Scheduled, SymbolicQueue, execute};
 use super::{
-    Arrival, DelayWindow, DriveTrace, EventDelta, Guarded, GuardedWaveform, Origin, TimingWindow,
-    WaveformRequest, charge,
+    Arrival, DelayWindow, DeliveryHistory, DriveTrace, EventDelta, Guarded, GuardedWaveform,
+    Origin, TimingWindow, WaveformRequest, charge,
 };
 use crate::devices::code_model::Drive;
 use crate::primitives::{SpiceError, SpiceResult};
@@ -15,44 +15,42 @@ use crate::primitives::{SpiceError, SpiceResult};
 struct PortRequest {
     port: usize,
     target: Drive,
-    posting: usize,
 }
 
 #[derive(Clone, Debug)]
 struct InputState {
     drives: Vec<Drive>,
-    latest: Vec<Option<usize>>,
+    delivery: DeliveryHistory,
 }
 
 impl InputState {
     fn new(drives: Vec<Drive>) -> Self {
         Self {
-            latest: vec![None; drives.len()],
+            delivery: DeliveryHistory::new(drives.len()),
             drives,
         }
     }
 
-    fn deliver(&mut self, request: PortRequest) -> bool {
-        let prior = &mut self.latest[request.port];
-        if prior.is_some_and(|index| index > request.posting) {
-            return false;
-        }
-        *prior = Some(request.posting);
-        let old = std::mem::replace(&mut self.drives[request.port], request.target);
-        old != request.target
+    fn deliver<T>(
+        &mut self,
+        events: &[Scheduled<T>],
+        mut port: impl FnMut(&T) -> Option<PortRequest>,
+    ) -> SpiceResult<bool> {
+        self.delivery.deliver(&mut self.drives, events, |payload| {
+            port(payload).map(|p| (p.port, p.target))
+        })
     }
 }
 
 fn requests(traces: &[DriveTrace]) -> SpiceResult<SymbolicQueue<PortRequest>> {
     let mut queue = SymbolicQueue::default();
     for (port, trace) in traces.iter().enumerate() {
-        for (posting, arrival) in trace.requests().iter().enumerate() {
+        for arrival in trace.requests() {
             queue.post(
                 arrival.arrival().window().clone(),
                 arrival.delta().clone(),
                 PortRequest {
                     port,
-                    posting,
                     target: arrival.arrival().to(),
                 },
             )?;
@@ -88,11 +86,7 @@ impl Combined {
         events: &[Scheduled<PortRequest>],
         function: &impl Fn(&[Drive]) -> Drive,
     ) -> SpiceResult<()> {
-        let mut changed = false;
-        for event in events {
-            changed |= self.inputs.deliver(event.payload);
-        }
-        if changed {
+        if self.inputs.deliver(events, |request| Some(*request))? {
             let target = function(&self.inputs.drives);
             if target != self.output {
                 self.transitions.push(WaveformRequest::new(
@@ -156,19 +150,19 @@ impl Inertial {
         delay: &impl Fn(Drive, Drive) -> SpiceResult<DelayWindow>,
     ) -> SpiceResult<()> {
         let mut deadline = None;
-        let mut changed = false;
         for event in events {
-            match event.payload {
-                InertialEvent::Input(request) => changed |= self.input.deliver(request),
-                InertialEvent::Deadline(target) => {
-                    if deadline.replace(target).is_some() {
-                        return Err(SpiceError::circuit(
-                            "multiple inertial deadlines in one branch",
-                        ));
-                    }
-                }
+            if let InertialEvent::Deadline(target) = event.payload
+                && deadline.replace(target).is_some()
+            {
+                return Err(SpiceError::circuit(
+                    "multiple inertial deadlines in one branch",
+                ));
             }
         }
+        let changed = self.input.deliver(events, |event| match event {
+            InertialEvent::Input(request) => Some(*request),
+            InertialEvent::Deadline(_) => None,
+        })?;
         let desired = self.input.drives[0];
         if let Some(target) = deadline {
             if self.pending.take() != Some(target) {
@@ -333,7 +327,7 @@ impl GuardedWaveform {
         let mut branches = Vec::new();
         for (guard, trace) in self.traces().branches() {
             let mut queue = SymbolicQueue::default();
-            for (posting, request) in trace.requests().iter().enumerate() {
+            for request in trace.requests() {
                 charge(&mut budget, 1)?;
                 queue.post(
                     request.arrival().window().clone(),
@@ -341,7 +335,6 @@ impl GuardedWaveform {
                     InertialEvent::Input(PortRequest {
                         port: 0,
                         target: request.arrival().to(),
-                        posting,
                     }),
                 )?;
             }
@@ -470,6 +463,30 @@ mod tests {
                 .status(100_000)?,
             super::super::GuardStatus::Impossible
         );
+        Ok(())
+    }
+
+    #[test]
+    fn same_delta_transport_group_observes_only_latest_posting() -> SpiceResult<()> {
+        let low = Drive::strong(Logic::Zero);
+        let high = Drive::strong(Logic::One);
+        let mut inputs = InputState::new(vec![low, low]);
+        let event = |sequence, port, target| -> SpiceResult<_> {
+            Ok(Scheduled {
+                time: TimingWindow::exact(1.)?,
+                delta: EventDelta::Fixed(0),
+                sequence,
+                payload: PortRequest { port, target },
+            })
+        };
+        let group = [event(1, 0, high)?, event(2, 1, high)?, event(3, 0, low)?];
+        assert!(inputs.deliver(&group, |request| Some(*request))?);
+        assert_eq!(inputs.drives, [low, high]);
+        assert!(!inputs.deliver(
+            &[event(0, 0, high)?, event(4, 1, low)?, event(5, 1, high)?],
+            |request| Some(*request)
+        )?);
+        assert_eq!(inputs.drives, [low, high]);
         Ok(())
     }
 }

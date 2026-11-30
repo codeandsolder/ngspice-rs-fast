@@ -8,8 +8,8 @@ use super::causal_history::{COMPARISON_BUDGET, InputEdge};
 use super::sequential_timing::{TimingCheck, TimingContract, TimingState, ViolationPolicy};
 use super::source_logic::{Causes, LogicKernel, LogicMemory};
 use crate::analysis::digital::timing::{
-    EventDelta, Guarded, GuardedReduction, Scheduled, SymbolicQueue, TimingGuard, TimingRelation,
-    TimingWindow,
+    DeliveryHistory, EventDelta, Guarded, GuardedReduction, Scheduled, SymbolicQueue, TimingGuard,
+    TimingRelation, TimingWindow,
 };
 use crate::primitives::{SpiceError, SpiceResult};
 
@@ -104,7 +104,7 @@ impl SymbolicViolation {
 #[derive(Clone, Debug)]
 struct LogicExecution {
     trace: LogicTrace,
-    delivered: Vec<Option<u64>>,
+    delivered: DeliveryHistory,
     checks: Vec<TimingCheck<TimingWindow>>,
     changed: bool,
     poisoned: bool,
@@ -130,7 +130,7 @@ impl LogicExecution {
                 violations: Vec::new(),
                 timing,
             },
-            delivered: vec![None; inputs.len()],
+            delivered: DeliveryHistory::new(inputs.len()),
             checks: Vec::new(),
             changed: false,
             poisoned: false,
@@ -143,20 +143,13 @@ impl LogicExecution {
         time: &TimingWindow,
         events: &[Scheduled<PortEvent>],
     ) -> SpiceResult<()> {
-        self.changed = false;
         self.poisoned = false;
         self.checks.clear();
-        for event in events {
-            let port = event.payload.port;
-            let prior = &mut self.delivered[port];
-            if prior.is_some_and(|sequence| sequence > event.sequence) {
-                continue;
-            }
-            *prior = Some(event.sequence);
-            let input = &mut self.trace.inputs[port];
-            self.changed |= *input != event.payload.edge.to;
-            *input = event.payload.edge.to;
-        }
+        self.changed = self
+            .delivered
+            .deliver(&mut self.trace.inputs, events, |event| {
+                Some((event.port, event.edge.to))
+            })?;
         if self.changed
             && let (Some(timing), Some(state)) = (&kernel.timing, &mut self.trace.timing)
         {
