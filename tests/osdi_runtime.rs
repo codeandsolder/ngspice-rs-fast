@@ -308,3 +308,108 @@ fn real_artifact_affine_callback_contract() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// Compare identical callback work with scalar and batched transport.
+/// All inputs and result arenas are allocated outside the timed interval.
+#[test]
+#[ignore = "opt-in native transport throughput measurement"]
+fn batched_native_callback_throughput() -> anyhow::Result<()> {
+    use std::{hint::black_box, time::Instant};
+
+    const LANES: usize = 256;
+    const POINTS: u32 = 32;
+    let directory = reference_directory()?;
+    for name in ["resistor", "psp103", "bsimcmg", "bsimbulk", "diode_cmc"] {
+        let module = artifact(&directory.join(format!("api-prepared/{name}.osdi")))?;
+        let descriptor = &module.schema().devices()[0];
+        let terminals = descriptor
+            .nodes
+            .iter()
+            .take_while(|node| node.binding == model_prepare_osdi::schema::NodeBinding::Terminal)
+            .count();
+        let model_binding =
+            Arc::new(module.bind_model(module.schema().bind(0, Scope::Model, vec![])?)?);
+        let binding = Arc::new(
+            model_binding
+                .bind_instance(module.schema().bind(0, Scope::Instance, vec![])?, terminals)?,
+        );
+        let mut host = NativeRuntime::start(Arc::clone(&module), &directory.join("osdi-host"))?;
+        let model = host.setup_model(model_binding, simulation())?;
+        let mut table = NodeTable::new();
+        let terminal_ids = (0..terminals)
+            .map(|i| table.intern(&format!("t{i}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut instances = Vec::with_capacity(LANES);
+        let mut solutions = Vec::with_capacity(LANES);
+        let mut states = Vec::with_capacity(LANES);
+        for lane in 0..LANES {
+            let mut instance =
+                host.setup_instance(&model, Arc::clone(&binding), 300.15, simulation())?;
+            let topology = table.transaction(|nodes| {
+                host.bind_instance(&mut instance, nodes, &format!("n{lane}"), &terminal_ids)
+            })?;
+            let bias = 0.015 + f64::from(u32::try_from(lane)?) * 1e-5;
+            solutions.push(
+                (0..topology.callback_rows().len())
+                    .map(|index| Ok(bias * f64::from(u32::try_from(index)?)))
+                    .collect::<anyhow::Result<Vec<_>>>()?,
+            );
+            states.push(vec![0.; topology.state().callback_count()]);
+            instances.push(instance);
+        }
+        let mut lanes = instances
+            .iter_mut()
+            .zip(&solutions)
+            .zip(&states)
+            .map(|((instance, solution), state)| Evaluation {
+                instance,
+                solution,
+                state,
+                context: context(NativeAnalysis::Dc),
+            })
+            .collect::<Vec<_>>();
+        let output_bits = |lanes: &[Evaluation<'_>]| -> anyhow::Result<Vec<u64>> {
+            let mut values = Vec::new();
+            for lane in lanes {
+                let output = lane.instance.output().context("missing benchmark output")?;
+                values.extend([u64::from(output.limited), output.bound_step.to_bits()]);
+                values.extend(
+                    output
+                        .conductance
+                        .iter()
+                        .chain(&output.capacitance)
+                        .chain(&output.rhs)
+                        .chain(&output.residual)
+                        .chain(&output.charge)
+                        .chain(&output.state)
+                        .chain(&output.noise)
+                        .map(|value| value.to_bits()),
+                );
+            }
+            Ok(values)
+        };
+        host.evaluate(&mut lanes)?;
+        let expected = output_bits(&lanes)?;
+        let start = Instant::now();
+        for _ in 0..POINTS {
+            for lane in &mut lanes {
+                host.evaluate(std::slice::from_mut(lane))?;
+            }
+            black_box(&lanes);
+        }
+        let scalar = start.elapsed();
+        assert_eq!(output_bits(&lanes)?, expected);
+        let start = Instant::now();
+        for _ in 0..POINTS {
+            host.evaluate(&mut lanes)?;
+            black_box(&lanes);
+        }
+        let batch = start.elapsed();
+        assert_eq!(output_bits(&lanes)?, expected);
+        eprintln!(
+            "{name}: {LANES} lanes x {POINTS} points, scalar {scalar:?}, batch {batch:?}, {:.2}x",
+            scalar.as_secs_f64() / batch.as_secs_f64()
+        );
+    }
+    Ok(())
+}
