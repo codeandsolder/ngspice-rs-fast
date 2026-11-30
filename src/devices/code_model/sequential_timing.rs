@@ -144,36 +144,85 @@ pub(super) struct TimingContract {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct TimingState {
+pub(super) struct TimingState<T = Real> {
     previous: Vec<Logic>,
-    changed: Vec<Option<Real>>,
-    capture: Option<Real>,
+    changed: Vec<Option<T>>,
+    capture: Option<T>,
 }
 
-fn check(
-    violations: &mut Vec<ModelDiagnostic>,
-    kind: &'static str,
-    input: usize,
-    previous: Option<Real>,
-    now: Real,
-    minimum: Real,
-) {
-    // Strict inequality: exact deadline equality is valid. Compare against
-    // the same representable deadline used by an event scheduler, avoiding
-    // loss from subtracting nearly equal absolute timestamps.
-    if minimum > 0.
-        && let Some(previous) = previous
-        && (now <= previous || now < previous + minimum)
-    {
-        violations.push(ModelDiagnostic {
-            fatal: false,
-            kind,
-            input,
-            elapsed: now - previous,
-            maximum_elapsed: now - previous,
+impl<T> TimingState<T> {
+    pub(super) fn equivalent_by(
+        &self,
+        other: &Self,
+        mut same: impl FnMut(&T, &T) -> SpiceResult<bool>,
+    ) -> SpiceResult<bool> {
+        if self.previous != other.previous {
+            return Ok(false);
+        }
+        for (lhs, rhs) in self
+            .changed
+            .iter()
+            .zip(&other.changed)
+            .chain(std::iter::once((&self.capture, &other.capture)))
+        {
+            match (lhs, rhs) {
+                (Some(a), Some(b)) if !same(a, b)? => return Ok(false),
+                (Some(_), None) | (None, Some(_)) => return Ok(false),
+                _ => {}
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// One physical minimum-separation check selected by the native sequential
+/// transition law. Selection is independent of the representation of time:
+/// a scalar event uses its clock, a guarded event retains its expression.
+#[derive(Clone, Debug)]
+pub(super) struct TimingCheck<T> {
+    pub(super) kind: &'static str,
+    pub(super) input: usize,
+    pub(super) previous: T,
+    pub(super) minimum: Real,
+    pub(super) poisons: bool,
+}
+
+impl<T: Clone> TimingCheck<T> {
+    fn append(
+        checks: &mut Vec<Self>,
+        kind: &'static str,
+        input: usize,
+        previous: Option<&T>,
+        minimum: Real,
+        poisons: bool,
+    ) {
+        if minimum > 0.
+            && let Some(previous) = previous
+        {
+            checks.push(Self {
+                kind,
+                input,
+                previous: previous.clone(),
+                minimum,
+                poisons,
+            });
+        }
+    }
+}
+
+impl TimingCheck<Real> {
+    fn evaluate(&self, now: Real, policy: ViolationPolicy) -> Option<ModelDiagnostic> {
+        // Preserve the deterministic scheduler's representable deadline
+        // convention. Symbolic comparisons use the full expression.
+        (now <= self.previous || now < self.previous + self.minimum).then(|| ModelDiagnostic {
+            fatal: matches!(policy, ViolationPolicy::Error),
+            kind: self.kind,
+            input: self.input,
+            elapsed: now - self.previous,
+            maximum_elapsed: now - self.previous,
             certainty: crate::analysis::digital::timing::Certainty::DefiniteViolation,
-            minimum,
-        });
+            minimum: self.minimum,
+        })
     }
 }
 
@@ -211,7 +260,7 @@ impl TimingContract {
             .all(|&minimum| minimum == 0.)
     }
 
-    pub(super) fn initial_state(&self) -> TimingState {
+    pub(super) fn initial_state<T: Clone>(&self) -> TimingState<T> {
         TimingState {
             previous: vec![Logic::Unknown; self.inputs],
             changed: vec![None; self.inputs],
@@ -227,12 +276,12 @@ impl TimingContract {
         })
     }
 
-    fn check_pulse_widths(
+    fn pulse_width_checks<T: Clone>(
         &self,
         inputs: &[Drive],
-        state: &TimingState,
-        now: Real,
-        violations: &mut Vec<ModelDiagnostic>,
+        state: &TimingState<T>,
+        capture_possible: bool,
+        checks: &mut Vec<TimingCheck<T>>,
     ) {
         let before = state.previous[self.clock];
         let after = inputs[self.clock].logic;
@@ -242,60 +291,83 @@ impl TimingContract {
                 Logic::One => self.clock_min[1],
                 Logic::Unknown | Logic::Rising | Logic::Falling => 0.,
             };
-            check(
-                violations,
+            TimingCheck::append(
+                checks,
                 "clock/gate pulse width",
                 self.clock,
-                state.changed[self.clock],
-                now,
+                state.changed[self.clock].as_ref(),
                 minimum,
+                capture_possible,
             );
         }
         if let Some(policy) = self.asynchronous {
             for (offset, active) in [policy.preset, policy.clear].into_iter().enumerate() {
                 let index = self.clock + 1 + offset;
                 if state.previous[index] == active && inputs[index].logic != active {
-                    check(
-                        violations,
+                    TimingCheck::append(
+                        checks,
                         "asynchronous pulse width",
                         index,
-                        state.changed[index],
-                        now,
+                        state.changed[index].as_ref(),
                         self.async_min[offset],
+                        true,
                     );
                 }
             }
         }
     }
 
-    /// Validate a resolved input event before a sequential state transition.
-    /// Returns true if the explicit policy requires unknown output.
-    /// State belongs to the event engine's disposable trial; a failed check
-    /// does not publish input history, timer changes or captured state.
-    pub(super) fn observe(
+    fn capture_checks<T: Clone>(&self, state: &TimingState<T>, checks: &mut Vec<TimingCheck<T>>) {
+        for (index, &minimum) in self.setup.iter().enumerate() {
+            TimingCheck::append(
+                checks,
+                "setup",
+                index,
+                state.changed[index].as_ref(),
+                minimum,
+                true,
+            );
+        }
+        if self.asynchronous.is_some() {
+            for (offset, &minimum) in self.recovery.iter().enumerate() {
+                let index = self.clock + 1 + offset;
+                TimingCheck::append(
+                    checks,
+                    "asynchronous recovery",
+                    index,
+                    state.changed[index].as_ref(),
+                    minimum,
+                    true,
+                );
+            }
+        }
+    }
+
+    /// Select checks and update history for one actual simultaneous
+    /// resolved input group. No assumption about arrival-time uncertainty
+    /// is made here; the caller evaluates each selected comparison in its
+    /// own scalar or guarded domain.
+    pub(super) fn checks<T: Clone>(
         &self,
-        context: EventContext,
+        initial: bool,
+        now: &T,
         inputs: &[Drive],
-        state: &mut TimingState,
-        diagnostics: &mut Vec<ModelDiagnostic>,
-    ) -> SpiceResult<bool> {
+        state: &mut TimingState<T>,
+    ) -> SpiceResult<Vec<TimingCheck<T>>> {
         if inputs.len() != self.inputs {
             return Err(SpiceError::circuit(
                 "sequential timing input dimension mismatch",
             ));
         }
-        if context.initial {
+        if initial {
             for (previous, input) in state.previous.iter_mut().zip(inputs) {
                 *previous = input.logic;
             }
-            // Initial levels establish history, but no observed assertion
-            // edge exists before time zero.
             state.changed.fill(None);
             state.capture = None;
-            return Ok(false);
+            return Ok(Vec::new());
         }
-        let now = context.time;
-        let mut violations = Vec::new();
+        let mut checks = Vec::new();
         let capture_possible = self.capture_possible(inputs);
         if capture_possible {
             for (index, (&previous, input)) in state
@@ -306,13 +378,13 @@ impl TimingContract {
                 .enumerate()
             {
                 if previous != input.logic {
-                    check(
-                        &mut violations,
+                    TimingCheck::append(
+                        &mut checks,
                         "hold",
                         index,
-                        state.capture,
-                        now,
+                        state.capture.as_ref(),
                         self.hold[index],
+                        true,
                     );
                 }
             }
@@ -323,56 +395,37 @@ impl TimingContract {
         }
         let before = state.previous[self.clock];
         let after = inputs[self.clock].logic;
-        self.check_pulse_widths(inputs, state, now, &mut violations);
+        self.pulse_width_checks(inputs, state, capture_possible, &mut checks);
         for (index, (previous, input)) in state.previous.iter_mut().zip(inputs).enumerate() {
             if *previous != input.logic {
-                state.changed[index] = Some(now);
+                state.changed[index] = Some(now.clone());
                 *previous = input.logic;
             }
         }
         if capture_possible && may_trigger(self.edge, before, after) {
-            for (index, &minimum) in self.setup.iter().enumerate() {
-                check(
-                    &mut violations,
-                    "setup",
-                    index,
-                    state.changed[index],
-                    now,
-                    minimum,
-                );
-            }
-            if self.asynchronous.is_some() {
-                for (offset, &minimum) in self.recovery.iter().enumerate() {
-                    let index = self.clock + 1 + offset;
-                    check(
-                        &mut violations,
-                        "asynchronous recovery",
-                        index,
-                        state.changed[index],
-                        now,
-                        minimum,
-                    );
-                }
-            }
-            state.capture = Some(now);
+            self.capture_checks(state, &mut checks);
+            state.capture = Some(now.clone());
         }
-        if violations.is_empty() {
-            return Ok(false);
-        }
-        if matches!(self.policy, ViolationPolicy::Error) {
-            for violation in &mut violations {
-                violation.fatal = true;
+        Ok(checks)
+    }
+
+    /// Validate a resolved input event before a sequential state transition.
+    /// Returns true if the explicit policy requires unknown output.
+    /// State belongs to the event engine's disposable trial.
+    pub(super) fn observe(
+        &self,
+        context: EventContext,
+        inputs: &[Drive],
+        state: &mut TimingState,
+        diagnostics: &mut Vec<ModelDiagnostic>,
+    ) -> SpiceResult<bool> {
+        let mut unknown = false;
+        for check in self.checks(context.initial, &context.time, inputs, state)? {
+            if let Some(diagnostic) = check.evaluate(context.time, self.policy) {
+                unknown |= check.poisons && matches!(self.policy, ViolationPolicy::Unknown);
+                diagnostics.push(diagnostic);
             }
         }
-        // A known preset/clear drives the result independently of a
-        // violating clock or data interval. An async-width violation is
-        // visible even when the other asynchronous input is inactive.
-        let unknown = matches!(self.policy, ViolationPolicy::Unknown)
-            && (capture_possible
-                || violations
-                    .iter()
-                    .any(|violation| violation.kind == "asynchronous pulse width"));
-        diagnostics.extend(violations);
         Ok(unknown)
     }
 }

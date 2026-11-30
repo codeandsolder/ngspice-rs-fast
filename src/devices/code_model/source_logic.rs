@@ -644,6 +644,28 @@ impl LogicKernel {
         })
     }
 
+    /// Evaluate one actual group of already qualified input drives.
+    /// The timing policy is selected by the event domain before this
+    /// common native logical transition runs.
+    pub(super) fn desired_from_qualified(
+        &self,
+        inputs: &[Drive],
+        memory: &mut LogicMemory,
+        initial: bool,
+        unknown: bool,
+    ) -> SpiceResult<(Drive, Causes)> {
+        let (mut desired, causes) =
+            self.operation
+                .desired(inputs, memory, initial, self.strength)?;
+        if unknown {
+            desired = self.strength.drive(Logic::Unknown);
+            if let Some(phase) = &mut memory.clock_ambiguity {
+                phase.force(Logic::Unknown);
+            }
+        }
+        Ok((desired, causes))
+    }
+
     pub(super) fn supports_causal_transport(&self) -> bool {
         // Zero-delay inertial scheduling has no pulse to reject. A
         // nonzero inertial path or a separate pulse filter needs causal
@@ -739,15 +761,8 @@ impl CodeModel for LogicKernel {
             (None, None) => false,
             _ => return Err(SpiceError::circuit("sequential timing state mismatch")),
         };
-        let (mut desired, causes) =
-            self.operation
-                .desired(inputs, &mut state.memory, context.initial, self.strength)?;
-        if unknown {
-            desired = self.strength.drive(Logic::Unknown);
-            if let Some(phase) = &mut state.memory.clock_ambiguity {
-                phase.force(Logic::Unknown);
-            }
-        }
+        let (desired, causes) =
+            self.desired_from_qualified(inputs, &mut state.memory, context.initial, unknown)?;
         let transition = |from, to| self.causal.delay(self.delays, causes, from, to);
         let delay = if context.initial {
             state.committed = desired;

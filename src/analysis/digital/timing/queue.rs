@@ -95,6 +95,33 @@ pub(super) struct DueGroup<T> {
 }
 
 impl<T: Clone> SymbolicQueue<T> {
+    /// Settle a finite symbolic event program to completion, retaining
+    /// the complete joint partition of its model state. This uses the
+    /// same reducer and queue as incremental observation.
+    ///
+    /// # Errors
+    /// Noncausal events, exhausted work, or reducer failure.
+    pub fn settle<S: Clone>(
+        self,
+        initial: S,
+        budget: &mut usize,
+        evaluate: impl FnMut(
+            &TimingWindow,
+            usize,
+            &[Scheduled<T>],
+            &mut GuardedReduction<T, S>,
+            &mut usize,
+        ) -> SpiceResult<()>,
+    ) -> SpiceResult<Guarded<S>> {
+        Guarded::from_partitioned(execute(
+            TimingGuard::default(),
+            self,
+            initial,
+            budget,
+            evaluate,
+        )?)
+    }
+
     /// Select only the next feasible event group. Partition first by
     /// physical time, then by delta among events tied at that time.
     /// An event beyond an observation horizon does not require resolving
@@ -108,12 +135,64 @@ impl<T: Clone> SymbolicQueue<T> {
         self.split_ready(condition, None, budget)
     }
 
+    /// Find a globally proven earliest simultaneous group without
+    /// enumerating impossible pivots. Conditional ties still go to
+    /// the complete joint ordering algorithm.
+    fn proven_first(&self, budget: &mut usize) -> SpiceResult<Option<Vec<usize>>> {
+        let Some((pivot, first)) = self.events.iter().enumerate().min_by(|(_, a), (_, b)| {
+            a.time
+                .bounds()
+                .minimum()
+                .total_cmp(&b.time.bounds().minimum())
+                .then_with(|| {
+                    a.time
+                        .bounds()
+                        .maximum()
+                        .total_cmp(&b.time.bounds().maximum())
+                })
+        }) else {
+            return Ok(None);
+        };
+        charge(budget, self.events.len())?;
+        let mut members = Vec::new();
+        for (index, event) in self.events.iter().enumerate() {
+            if index == pivot || event.time.same_expression(&first.time) {
+                members.push(index);
+            } else if event.time.bounds().minimum() <= first.time.bounds().maximum() {
+                let separation = super::relative(&event.time, &first.time, budget)?;
+                if separation.is_exact() && separation.minimum() == 0. {
+                    members.push(index);
+                } else if separation.minimum() <= 0. {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(members))
+    }
+
     fn split_ready(
         &self,
         condition: &TimingGuard,
         horizon: Option<&TimingWindow>,
         budget: &mut usize,
     ) -> SpiceResult<Vec<(TimingGuard, DueGroup<T>)>> {
+        if let Some(members) = self.proven_first(budget)? {
+            let mut first = condition.clone();
+            if let Some(horizon) = horizon {
+                let time = &self.events[members[0]].time;
+                first = first.and(TimingGuard::compare(
+                    time.clone(),
+                    horizon.clone(),
+                    TimingRelation::NoLater,
+                ));
+                if first.status_with_budget(budget)? == GuardStatus::Impossible {
+                    return Ok(Vec::new());
+                }
+            }
+            let mut branches = Vec::new();
+            self.resolve_tied_deltas(first, &members, &mut branches, budget)?;
+            return Ok(branches);
+        }
         let mut branches = Vec::new();
         for (pivot_index, pivot) in self.events.iter().enumerate() {
             charge(budget, self.events.len())?;
@@ -345,17 +424,23 @@ impl<T: Clone, S: Clone> GuardedReduction<T, S> {
         Ok(())
     }
 
+    /// Inspect branch-local state after the preceding reduction effects.
+    pub fn states(&self) -> impl Iterator<Item = &S> {
+        self.branches.iter().map(|(_, branch)| &branch.state)
+    }
+
     /// Split each current branch by a state-dependent conjunction and
     /// apply the corresponding effects only in feasible realizations.
     /// Unlike checking a marginal interval, this keeps decisions and
     /// subsequent state/queue effects in the same delay-origin domain.
+    /// A branch with no applicable predicate is preserved unchanged.
     ///
     /// # Errors
     /// Invalid predicate, infeasible work budget, or effect failure.
     pub fn split(
         &mut self,
         budget: &mut usize,
-        mut predicate: impl FnMut(&S) -> SpiceResult<TimingGuard>,
+        mut predicate: impl FnMut(&S) -> SpiceResult<Option<TimingGuard>>,
         mut operation: impl FnMut(
             &TimingGuard,
             bool,
@@ -366,7 +451,11 @@ impl<T: Clone, S: Clone> GuardedReduction<T, S> {
     ) -> SpiceResult<()> {
         let mut next = Vec::new();
         for (guard, branch) in &self.branches {
-            for (guard, selected) in guard.clone().split(&predicate(&branch.state)?, budget)? {
+            let Some(predicate) = predicate(&branch.state)? else {
+                next.push((guard.clone(), branch.clone()));
+                continue;
+            };
+            for (guard, selected) in guard.clone().split(&predicate, budget)? {
                 charge(budget, 1)?;
                 let mut branch = branch.clone();
                 operation(
@@ -920,6 +1009,7 @@ mod tests {
                             TimingRelation::Before,
                             1.,
                         )
+                        .map(Some)
                     },
                     |_, violation, queue, state, _| {
                         if violation {
@@ -941,11 +1031,11 @@ mod tests {
                 reduction.split(
                     budget,
                     |_| {
-                        Ok(TimingGuard::compare(
+                        Ok(Some(TimingGuard::compare(
                             arrival.clone(),
                             clock.clone(),
                             TimingRelation::NoLater,
-                        ))
+                        )))
                     },
                     |_, valid, _, _, _| {
                         if !valid {
@@ -985,6 +1075,35 @@ mod tests {
                 &expected
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn proven_first_handles_many_correlated_events_without_order_enumeration() -> SpiceResult<()> {
+        let root =
+            TimingWindow::exact(0.)?.after(DelayWindow::new(1., 100.)?, Origin::shared(0))?;
+        let mut queue = SymbolicQueue::default();
+        for index in (0..32_u32).rev() {
+            let offset = f64::from(index);
+            queue.post(
+                root.after(DelayWindow::new(offset, offset)?, Origin::shared(1))?,
+                EventDelta::Fixed(0),
+                index,
+            )?;
+        }
+        let result = queue.settle(
+            Vec::new(),
+            &mut 100_000,
+            |_, _, events, reduction, budget| {
+                reduction.apply(budget, |_, _, state, _| {
+                    state.extend(events.iter().map(|event| event.payload));
+                    Ok(())
+                })
+            },
+        )?;
+        let expected = (0..32_u32).collect::<Vec<_>>();
+        assert_eq!(result.branches().count(), 1);
+        assert!(result.branches().all(|(_, state)| *state == expected));
         Ok(())
     }
 }

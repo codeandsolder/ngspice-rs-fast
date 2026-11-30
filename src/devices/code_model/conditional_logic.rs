@@ -5,8 +5,12 @@
 
 use super::Drive;
 use super::causal_history::{COMPARISON_BUDGET, InputEdge};
+use super::sequential_timing::{TimingCheck, TimingContract, TimingState, ViolationPolicy};
 use super::source_logic::{Causes, LogicKernel, LogicMemory};
-use crate::analysis::digital::timing::{Conditional, OrderCase, OrderPartition, TimingWindow};
+use crate::analysis::digital::timing::{
+    EventDelta, Guarded, GuardedReduction, Scheduled, SymbolicQueue, TimingGuard, TimingRelation,
+    TimingWindow,
+};
 use crate::primitives::{SpiceError, SpiceResult};
 
 #[derive(Clone, Debug)]
@@ -38,6 +42,8 @@ pub(super) struct LogicTrace {
     pub(super) memory: LogicMemory,
     pub(super) inputs: Vec<Drive>,
     pub(super) transitions: Vec<LogicalTransition>,
+    violations: Vec<SymbolicViolation>,
+    timing: Option<TimingState<TimingWindow>>,
 }
 
 impl LogicTrace {
@@ -45,6 +51,7 @@ impl LogicTrace {
         if self.memory != other.memory
             || self.inputs != other.inputs
             || self.transitions.len() != other.transitions.len()
+            || self.violations.len() != other.violations.len()
         {
             return Ok(false);
         }
@@ -53,81 +60,215 @@ impl LogicTrace {
                 return Ok(false);
             }
         }
+        match (&self.timing, &other.timing) {
+            (Some(lhs), Some(rhs)) if !lhs.equivalent_by(rhs, same_time)? => return Ok(false),
+            (Some(_), None) | (None, Some(_)) => return Ok(false),
+            _ => {}
+        }
+        for (lhs, rhs) in self.violations.iter().zip(&other.violations) {
+            if !lhs.equivalent(rhs)? {
+                return Ok(false);
+            }
+        }
         Ok(true)
     }
 }
 
-/// For a given physical ordering, execute delta groups atomically.
-/// Transport supersession is per port: a more recently posted arrival
-/// which has already occurred prevents an obsolete earlier event from
-/// resurrecting an old state.
-fn evaluate_case(
-    kernel: &LogicKernel,
-    initial: &LogicMemory,
-    inputs: &[Drive],
-    events: &[PortEvent],
-    order: &OrderCase,
-) -> SpiceResult<LogicTrace> {
-    let mut trace = LogicTrace {
-        memory: initial.clone(),
-        inputs: inputs.to_vec(),
-        transitions: Vec::new(),
-    };
-    let mut delivered = vec![None; inputs.len()];
-    for group in order.groups() {
-        let mut members = group.clone();
-        members.sort_by(|&a, &b| {
-            let a = events[a].edge.announced;
-            let b = events[b].edge.announced;
-            a.time
-                .total_cmp(&b.time)
-                .then_with(|| a.delta.cmp(&b.delta))
-        });
-        // Distinct announcement delta groups at a coincident physical
-        // time retain their established digital ordering.
-        let mut remaining = members.as_slice();
-        while let Some((&first, _)) = remaining.split_first() {
-            let context = events[first].edge.announced;
-            let count = remaining.partition_point(|&i| {
-                let t = events[i].edge.announced;
-                t.time.partial_cmp(&context.time) == Some(core::cmp::Ordering::Equal)
-                    && t.delta == context.delta
-            });
-            let (delta, rest) = remaining.split_at(count);
-            remaining = rest;
-            let mut changed = false;
-            for &index in delta {
-                let event = &events[index];
-                let prior = &mut delivered[event.port];
-                if prior.is_some_and(|earlier| earlier > index) {
-                    continue;
-                }
-                *prior = Some(index);
-                changed |= trace.inputs[event.port] != event.edge.to;
-                trace.inputs[event.port] = event.edge.to;
-            }
-            if !changed {
+#[derive(Clone, Debug)]
+struct SymbolicViolation {
+    time: TimingWindow,
+    check: TimingCheck<TimingWindow>,
+}
+
+fn same_time(a: &TimingWindow, b: &TimingWindow) -> SpiceResult<bool> {
+    let relative = a.relative_to(b, COMPARISON_BUDGET)?;
+    Ok(relative.is_exact() && relative.minimum() == 0.)
+}
+
+impl SymbolicViolation {
+    fn equivalent(&self, other: &Self) -> SpiceResult<bool> {
+        Ok(self.check.kind == other.check.kind
+            && self.check.input == other.check.input
+            && self.check.minimum.partial_cmp(&other.check.minimum)
+                == Some(core::cmp::Ordering::Equal)
+            && self.check.poisons == other.check.poisons
+            && same_time(&self.time, &other.time)?
+            && same_time(&self.check.previous, &other.check.previous)?)
+    }
+}
+
+/// Branch-local native logic execution. Input deliveries use posting
+/// identity for transport supersession, and physical delta groups are
+/// reduced atomically. Timing violations may further refine the branch
+/// even after event ordering has been fully determined.
+#[derive(Clone, Debug)]
+struct LogicExecution {
+    trace: LogicTrace,
+    delivered: Vec<Option<u64>>,
+    checks: Vec<TimingCheck<TimingWindow>>,
+    changed: bool,
+    poisoned: bool,
+}
+
+impl LogicExecution {
+    fn new(kernel: &LogicKernel, initial: &LogicMemory, inputs: &[Drive]) -> SpiceResult<Self> {
+        let timing = kernel
+            .timing
+            .as_ref()
+            .filter(|timing| !timing.is_unconstrained())
+            .map(|timing| {
+                let mut state = timing.initial_state();
+                timing.checks(true, &TimingWindow::exact(0.)?, inputs, &mut state)?;
+                Ok::<_, SpiceError>(state)
+            })
+            .transpose()?;
+        Ok(Self {
+            trace: LogicTrace {
+                memory: initial.clone(),
+                inputs: inputs.to_vec(),
+                transitions: Vec::new(),
+                violations: Vec::new(),
+                timing,
+            },
+            delivered: vec![None; inputs.len()],
+            checks: Vec::new(),
+            changed: false,
+            poisoned: false,
+        })
+    }
+
+    fn deliver(
+        &mut self,
+        kernel: &LogicKernel,
+        time: &TimingWindow,
+        events: &[Scheduled<PortEvent>],
+    ) -> SpiceResult<()> {
+        self.changed = false;
+        self.poisoned = false;
+        self.checks.clear();
+        for event in events {
+            let port = event.payload.port;
+            let prior = &mut self.delivered[port];
+            if prior.is_some_and(|sequence| sequence > event.sequence) {
                 continue;
             }
-            let before = trace.memory.requested;
-            let (after, causes) = kernel.operation.desired(
-                &trace.inputs,
-                &mut trace.memory,
+            *prior = Some(event.sequence);
+            let input = &mut self.trace.inputs[port];
+            self.changed |= *input != event.payload.edge.to;
+            *input = event.payload.edge.to;
+        }
+        if self.changed
+            && let (Some(timing), Some(state)) = (&kernel.timing, &mut self.trace.timing)
+        {
+            self.checks = timing.checks(false, time, &self.trace.inputs, state)?;
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, kernel: &LogicKernel, time: &TimingWindow) -> SpiceResult<()> {
+        if self.changed {
+            let before = self.trace.memory.requested;
+            let (after, causes) = kernel.desired_from_qualified(
+                &self.trace.inputs,
+                &mut self.trace.memory,
                 false,
-                kernel.strength,
+                self.poisoned,
             )?;
-            trace.memory.requested = after;
+            self.trace.memory.requested = after;
             if before != after {
-                trace.transitions.push(LogicalTransition {
-                    cause: events[first].edge.window.clone(),
+                self.trace.transitions.push(LogicalTransition {
+                    cause: time.clone(),
                     causes,
                     before,
                     after,
                 });
             }
         }
+        Ok(())
     }
-    Ok(trace)
+
+    fn apply_checks(
+        reduction: &mut GuardedReduction<PortEvent, Self>,
+        time: &TimingWindow,
+        timing: &TimingContract,
+        budget: &mut usize,
+    ) -> SpiceResult<()> {
+        let count = reduction
+            .states()
+            .map(|state| state.checks.len())
+            .max()
+            .unwrap_or(0);
+        for index in 0..count {
+            reduction.split(
+                budget,
+                |state| {
+                    state
+                        .checks
+                        .get(index)
+                        .map(|check| {
+                            TimingGuard::separation(
+                                time.clone(),
+                                check.previous.clone(),
+                                TimingRelation::Before,
+                                check.minimum,
+                            )
+                        })
+                        .transpose()
+                },
+                |_, violation, _, state, _| {
+                    if violation {
+                        let check = &state.checks[index];
+                        state.poisoned |=
+                            check.poisons && matches!(timing.policy, ViolationPolicy::Unknown);
+                        state.trace.violations.push(SymbolicViolation {
+                            time: time.clone(),
+                            check: check.clone(),
+                        });
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn group(
+        kernel: &LogicKernel,
+        time: &TimingWindow,
+        events: &[Scheduled<PortEvent>],
+        reduction: &mut GuardedReduction<PortEvent, Self>,
+        budget: &mut usize,
+    ) -> SpiceResult<()> {
+        reduction.apply(budget, |_, _, state, _| state.deliver(kernel, time, events))?;
+        if let Some(timing) = &kernel.timing {
+            Self::apply_checks(reduction, time, timing, budget)?;
+        }
+        reduction.apply(budget, |_, _, state, _| state.finish(kernel, time))
+    }
+}
+
+/// The boundary-announcement adapter retains the already established
+/// announcement group order at coincident physical times. Native queue
+/// clients instead post their actual Fixed/Propagated delta semantics.
+fn announcement_deltas(events: &[PortEvent]) -> Vec<usize> {
+    let key = |index: usize| {
+        let context = events[index].edge.announced;
+        (context.time.to_bits(), context.delta)
+    };
+    let mut order: Vec<_> = (0..events.len()).collect();
+    order.sort_unstable_by_key(|&index| key(index));
+    let mut deltas = vec![0; events.len()];
+    let mut rank = 0;
+    let mut prior = None;
+    for index in order {
+        let next = key(index);
+        if prior.is_some_and(|previous| previous != next) {
+            rank += 1;
+        }
+        deltas[index] = rank;
+        prior = Some(next);
+    }
+    deltas
 }
 
 pub(super) fn conditional_trace(
@@ -135,14 +276,26 @@ pub(super) fn conditional_trace(
     initial: &LogicMemory,
     inputs: &[Drive],
     events: &[PortEvent],
-) -> SpiceResult<Conditional<LogicTrace>> {
-    let partition = OrderPartition::new(
-        events.iter().map(|e| e.edge.window.clone()).collect(),
-        COMPARISON_BUDGET,
-    )?;
-    partition.evaluate(COMPARISON_BUDGET, |order| {
-        evaluate_case(kernel, initial, inputs, events, order)
-    })
+) -> SpiceResult<Guarded<LogicTrace>> {
+    let mut queue = SymbolicQueue::default();
+    for (event, delta) in events.iter().zip(announcement_deltas(events)) {
+        queue.post(
+            event.edge.window.clone(),
+            EventDelta::Fixed(delta),
+            event.clone(),
+        )?;
+    }
+    let initial = LogicExecution::new(kernel, initial, inputs)?;
+    let mut budget = COMPARISON_BUDGET;
+    queue
+        .settle(
+            initial,
+            &mut budget,
+            |time, _, events, reduction, budget| {
+                LogicExecution::group(kernel, time, events, reduction, budget)
+            },
+        )?
+        .try_map(|state| Ok(state.trace.clone()))
 }
 
 /// Largest settled announcement prefix that is guaranteed to precede
@@ -187,10 +340,8 @@ pub(super) fn settled_prefix(
 /// complete output request sequence and the final native logical state.
 /// An infeasible but not yet excluded guard can prevent reduction; it
 /// can never make a differing feasible branch disappear.
-pub(super) fn common_trace(
-    conditional: &Conditional<LogicTrace>,
-) -> SpiceResult<Option<LogicTrace>> {
-    let mut branches = conditional.alternatives();
+pub(super) fn common_trace(conditional: &Guarded<LogicTrace>) -> SpiceResult<Option<LogicTrace>> {
+    let mut branches = conditional.branches();
     let (_, first) = branches
         .next()
         .ok_or_else(|| SpiceError::circuit("empty conditional logic trace"))?;
@@ -276,7 +427,7 @@ mod tests {
                 .collect();
             assert_eq!(sequence, if x < y { vec![high, low] } else { vec![] });
             let mut matching = 0;
-            for (guard, payload) in trace.guarded() {
+            for (guard, payload) in trace.branches() {
                 if guard.holds(&origins, 100_000)? {
                     matching += 1;
                     assert!(payload.equivalent(selected)?);
@@ -340,6 +491,49 @@ mod tests {
         ];
         assert_eq!(settled_prefix(&same, 10.)?, 0);
         assert_eq!(settled_prefix(&same, 20.)?, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn native_capture_poison_is_guarded_without_merging_clean_storage() -> SpiceResult<()> {
+        use super::super::sequential_timing::TimingSpec;
+        let low = Drive::strong(Logic::Zero);
+        let high = Drive::strong(Logic::One);
+        let origin = Origin::shared(0);
+        let data = TimingWindow::exact(0.)?.after(DelayWindow::new(1., 3.)?, origin)?;
+        let clock = TimingWindow::exact(4.)?;
+        let mut kernel = gate(GateKind::Buffer, 2);
+        kernel.operation = Operation::from_value(11., 2, None)?;
+        let mut spec = TimingSpec::default();
+        spec.set_vector("timing_setup", vec![2.])?;
+        spec.set_policy(1.)?;
+        kernel.timing = spec.bind(kernel.operation, 2)?;
+        let mut memory = LogicMemory::new(low);
+        memory.requested = kernel
+            .desired_from_qualified(&[low, low], &mut memory, true, false)?
+            .0;
+        let trace = conditional_trace(
+            &kernel,
+            &memory,
+            &[low, low],
+            &[
+                edge(0, Logic::Zero, Logic::One, data, 1.),
+                edge(1, Logic::Zero, Logic::One, clock, 4.),
+            ],
+        )?;
+        for (fraction, expected, violations) in [
+            (0., high, 0),
+            (0.5, high, 0),
+            (1., Drive::strong(Logic::Unknown), 1),
+        ] {
+            let state = trace.realize(&BTreeMap::from([(origin, fraction)]), 100_000)?;
+            assert_eq!(state.memory.requested, expected);
+            assert_eq!(state.violations.len(), violations);
+            if let Some(violation) = state.violations.first() {
+                assert_eq!(violation.check.kind, "setup");
+            }
+        }
+        assert!(common_trace(&trace)?.is_none());
         Ok(())
     }
 }
