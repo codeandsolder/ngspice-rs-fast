@@ -1216,7 +1216,7 @@ fn deferred_ltspice_exp_uses_analysis_cap_for_rc_startup_and_direct_loads() {
         ("100n 2u 0 10n", 10e-9),
         ("100n 2u", 2e-6 / 1024.),
     ] {
-        for nonlinear in ["", "D1 0 c dm\n.model dm D(IS=1e-20)\n"] {
+        for nonlinear in ["", "B1 c 0 I=1m*v(c)^2\n"] {
             let dir = tempfile::tempdir().unwrap();
             let deck = format!(
                 "EXP timing witness\nV1 a 0 DC 7 EXP(1 3 -10p 0 1u 20n)\nR1 a b 1k\nC1 b 0 1n\nI1 0 c EXP(1m 3m -10p 0 1u 20n)\nR2 c 0 1k\n{nonlinear}.op\n.tran {tran}\n.end\n"
@@ -1247,9 +1247,13 @@ fn deferred_ltspice_exp_uses_analysis_cap_for_rc_startup_and_direct_loads() {
                     } else {
                         close(plot.value("v(a)", 0).unwrap().re, startup, 1e-9);
                         close(plot.value("v(b)", 0).unwrap().re, startup, 1e-8);
-                        // Reverse-biased diode exercises nonlinear assembly
-                        // without obscuring the source current witness.
-                        close(plot.value("v(c)", 0).unwrap().re, startup, 1e-7);
+                        // KCL with the quadratic load gives x + x² = startup.
+                        let expected = if nonlinear.is_empty() {
+                            startup
+                        } else {
+                            2. * startup / (1. + 4_f64.mul_add(startup, 1.).sqrt())
+                        };
+                        close(plot.value("v(c)", 0).unwrap().re, expected, 1e-7);
                     }
                     seen += 1;
                 }
