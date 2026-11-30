@@ -23,10 +23,10 @@ fn capture_condition(
     ports: &[PortHistory],
     edge: &InputEdge,
 ) -> SpiceResult<Guarded<bool>> {
-    match timing.asynchronous {
-        Some(policy) => control_condition(policy, &ports[timing.clock + 1..], edge),
-        None => Ok(Guarded::unconditional(true)),
-    }
+    timing.asynchronous.map_or_else(
+        || Ok(Guarded::unconditional(true)),
+        |policy| control_condition(policy, &ports[timing.clock + 1..], edge),
+    )
 }
 
 /// An asynchronous mask permits synchronous capture only if both
@@ -163,7 +163,22 @@ pub(super) fn check_widths(
                 COMPARISON_BUDGET,
             )?;
             let unknown = report(timing.policy, kind, index, result, diagnostics);
-            poisoned |= unknown && (index != clock || capture_enabled(timing, ports, edge)?);
+            if unknown {
+                poisoned |= if index == clock {
+                    let enabled = capture_condition(timing, ports, edge)?;
+                    ConstraintResult::minimum_when_enabled(
+                        &edge.window,
+                        &previous.window,
+                        minimum,
+                        &enabled,
+                        COMPARISON_BUDGET,
+                    )?
+                    .certainty
+                        != Certainty::Satisfied
+                } else {
+                    true
+                };
+            }
         }
     }
     Ok(poisoned)
@@ -316,6 +331,78 @@ mod tests {
             assert!(!check_capture(&timing, &ports, &mut diagnostics, &capture)?);
             assert_eq!(diagnostics.len(), usize::from(expected.is_some()));
             assert_eq!(diagnostics.first().map(|d| d.certainty), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pulse_width_diagnostic_and_capture_poison_have_distinct_guards() -> SpiceResult<()> {
+        let low = Drive::strong(Logic::Zero);
+        let high = Drive::strong(Logic::One);
+        let timing = TimingContract {
+            inputs: 4,
+            clock: 1,
+            edge: Edge::Rising,
+            asynchronous: Some(AsyncPolicy {
+                preset: Logic::One,
+                clear: Logic::One,
+                both: Logic::Unknown,
+            }),
+            setup: vec![0.],
+            hold: vec![0.],
+            clock_min: [5., 0.],
+            async_min: [0.; 2],
+            recovery: [0.; 2],
+            policy: ViolationPolicy::Unknown,
+        };
+        let context = |time| EventContext {
+            time,
+            delta: 0,
+            initial: time == 0.,
+        };
+        let origin = Origin::shared(0);
+        for (release, expected) in [(15., false), (12., true)] {
+            let mut ports = [low, high, low, high].map(|drive| {
+                PortHistory::new(&TimedInput {
+                    drive,
+                    arrival: None,
+                })
+            });
+            let previous = TimingWindow::exact(10.)?.after(DelayWindow::new(0., 10.)?, origin)?;
+            let clear = TimingWindow::exact(release)?.after(DelayWindow::new(0., 10.)?, origin)?;
+            ports[1].observe(
+                context(10.),
+                &TimedInput {
+                    drive: high,
+                    arrival: Some(Arrival::new(high, low, previous)?),
+                },
+            )?;
+            ports[3].observe(
+                context(release),
+                &TimedInput {
+                    drive: high,
+                    arrival: Some(Arrival::new(high, low, clear)?),
+                },
+            )?;
+            let capture = ports[1].observe(
+                context(20.),
+                &TimedInput {
+                    drive: high,
+                    arrival: Some(Arrival::new(low, high, TimingWindow::exact(20.)?)?),
+                },
+            )?;
+            let mut diagnostics = Vec::new();
+            assert_eq!(
+                check_widths(
+                    &timing,
+                    &ports,
+                    &mut diagnostics,
+                    &[None, capture, None, None]
+                )?,
+                expected
+            );
+            assert_eq!(diagnostics.len(), 1);
+            assert_eq!(diagnostics[0].certainty, Certainty::PossibleViolation);
         }
         Ok(())
     }

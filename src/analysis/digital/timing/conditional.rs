@@ -3,7 +3,9 @@
 //! Relative bounds reject simple contradictions; exact joint
 //! feasibility rules out impossible orders from correlated paths.
 
-use super::{Expression, Extremum, Origin, TimingWindow, charge, proven_order, relative};
+use super::{
+    Expression, Extremum, Origin, TimingWindow, charge, proven_order, relative, relative_range,
+};
 use crate::primitives::{ExactSum, Real, SpiceError, SpiceResult};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -169,18 +171,28 @@ impl TimingGuard {
 
     pub(super) fn status_with_budget(&self, budget: &mut usize) -> SpiceResult<GuardStatus> {
         let mut uncertain = Vec::new();
+        let mut attained = false;
         for comparison in &self.comparisons {
-            let b = relative(&comparison.lhs, &comparison.rhs, budget)?;
-            let (possible, always) = comparison.relation.classify(b, comparison.offset);
+            let range = relative_range(&comparison.lhs, &comparison.rhs, budget)?;
+            let (possible, always) = comparison
+                .relation
+                .classify(range.bounds, comparison.offset);
             if !possible {
                 return Ok(GuardStatus::Impossible);
             }
             if !always {
+                attained = range.attained;
                 uncertain.push(comparison.clone());
             }
         }
         if uncertain.is_empty() {
             return Ok(GuardStatus::Always);
+        }
+        // Every point of an exact affine image is attained. If every
+        // other comparison is universal, one uncertain relation needs
+        // no joint elimination. Multiple relations still require it.
+        if uncertain.len() == 1 && attained {
+            return Ok(GuardStatus::Conditional);
         }
         if self.has_strict_cycle(budget)?
             || !super::feasibility::guard_feasible(&uncertain, budget)?
@@ -1012,6 +1024,36 @@ mod tests {
             .and(before(b, c.clone()))
             .and(before(c, a));
         assert_eq!(cycle.status(100_000)?, GuardStatus::Impossible);
+        Ok(())
+    }
+
+    #[test]
+    fn single_affine_guard_uses_exact_interval_without_elimination() -> SpiceResult<()> {
+        use super::super::DelayWindow;
+        let zero = TimingWindow::exact(0.)?;
+        let arrival = zero.after(DelayWindow::new(0., 10.)?, Origin::shared(0))?;
+        let guard = |relation| TimingGuard::separation(arrival.clone(), zero.clone(), relation, 5.);
+        for relation in [
+            TimingRelation::Before,
+            TimingRelation::Coincident,
+            TimingRelation::After,
+        ] {
+            assert_eq!(guard(relation)?.status(16)?, GuardStatus::Conditional);
+        }
+        assert_eq!(
+            guard(TimingRelation::Before)?
+                .and(guard(TimingRelation::After)?)
+                .status(100_000)?,
+            GuardStatus::Impossible
+        );
+        let rounded = zero
+            .after(DelayWindow::new(1., 2.)?, Origin::shared(1))?
+            .after(DelayWindow::new(0.1, 0.1)?, Origin::shared(2))?;
+        assert_eq!(
+            TimingGuard::separation(rounded, zero, TimingRelation::NoEarlier, 2.1)?
+                .status(100_000)?,
+            GuardStatus::Impossible
+        );
         Ok(())
     }
 }

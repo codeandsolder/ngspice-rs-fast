@@ -82,6 +82,38 @@ impl ConstraintResult {
         }
         Ok(result)
     }
+
+    /// Check a minimum separation only in enabled joint realizations.
+    ///
+    /// The relative enclosure is retained for diagnostics, while the
+    /// classification accounts for the complete enable partition.
+    ///
+    /// # Errors
+    /// Invalid requirements or exhausted timing comparison work.
+    pub fn minimum_when_enabled(
+        later: &TimingWindow,
+        earlier: &TimingWindow,
+        minimum: Real,
+        enabled: &Guarded<bool>,
+        mut budget: usize,
+    ) -> SpiceResult<Self> {
+        if enabled.branches().all(|(_, active)| *active) {
+            return Self::minimum(later, earlier, minimum, budget);
+        }
+        let range = relative_range(later, earlier, &mut budget)?;
+        let mut result = Self::from_bounds(range.bounds, minimum)?;
+        if result.certainty != Certainty::Satisfied {
+            let violation = TimingGuard::separation(
+                later.clone(),
+                earlier.clone(),
+                TimingRelation::Before,
+                minimum,
+            )?;
+            result.certainty =
+                masked_violation(enabled, result.certainty, &violation, &mut budget)?;
+        }
+        Ok(result)
+    }
 }
 
 /// A data transition checked against a clock edge. Both constraints
@@ -257,6 +289,16 @@ fn masked_aperture(
             TimingRelation::Before,
             minimum,
         )?);
+    masked_violation(enabled, enclosure, &violation, budget)
+}
+
+// The caller has established that at least one branch is disabled.
+fn masked_violation(
+    enabled: &Guarded<bool>,
+    enclosure: Certainty,
+    violation: &TimingGuard,
+    budget: &mut usize,
+) -> SpiceResult<Certainty> {
     for (guard, active) in enabled.branches() {
         super::charge(budget, 1)?;
         if *active
