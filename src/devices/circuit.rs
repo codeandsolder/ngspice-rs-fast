@@ -1204,7 +1204,8 @@ impl<'a> PreparedRun<'a> {
             let device = point.device(self.circuit, index);
             if (!time_dependent && device.depends_on_time())
                 || device.depends_on_frequency()
-                || device.small_signal_depends_on_frequency()
+                || (device.small_signal_depends_on_frequency()
+                    && (!time_dependent || device.physical_auxiliary_states().is_empty()))
                 || device.delay_line().is_some()
                 || device.has_discrete_state()
             {
@@ -1303,12 +1304,37 @@ impl<'a> PreparedRun<'a> {
         })
     }
 
+    pub(crate) fn physical_auxiliary_bindings(
+        &self,
+        context: &ModelContext,
+    ) -> SpiceResult<Vec<Vec<usize>>> {
+        let point = self.point(context)?;
+        let mut bindings = vec![Vec::new(); self.circuit.devices().len()];
+        for index in self.circuit.load_order() {
+            let device = point.device(self.circuit, index);
+            let range = self
+                .circuit
+                .state_rows(index)
+                .ok_or_else(|| SpiceError::circuit("missing physical auxiliary history range"))?;
+            for slot in device.physical_auxiliary_states() {
+                if slot.saturating_add(1) >= range.len() {
+                    return Err(SpiceError::circuit(
+                        "physical auxiliary history outside device",
+                    ));
+                }
+                bindings[index].push(range.start + slot);
+            }
+        }
+        Ok(bindings)
+    }
+
     pub(crate) fn dae_nonlinear_taylor(
         &self,
         model: &ModelContext,
         state: &[Vector],
         time: &crate::maths::taylor::Jet,
         output: &mut crate::devices::physical_dae::PhysicalDaeTaylor,
+        auxiliary: &[std::ops::Range<usize>],
     ) -> SpiceResult<()> {
         let point = self.point(model)?;
         for index in self.circuit.load_order() {
@@ -1325,6 +1351,7 @@ impl<'a> PreparedRun<'a> {
                 };
                 let mut context = crate::devices::physical_dae::TaylorContext {
                     device: index,
+                    auxiliary: auxiliary[index].clone(),
                     state_rows: self
                         .circuit
                         .state_rows(index)

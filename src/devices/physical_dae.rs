@@ -139,6 +139,8 @@ pub struct PhysicalDae<'run, 'circuit> {
     point: PhysicalDaePoint,
     storage_bindings: Vec<(usize, String)>,
     rate_bindings: Vec<RateHistoryBinding>,
+    auxiliary_slots: Vec<usize>,
+    auxiliary_rows: Vec<std::ops::Range<usize>>,
 }
 
 impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
@@ -159,6 +161,37 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         let regularization = circuit.continuation_diagonal();
         circuit.stamp_nodal_regularization(&mut linear.a, regularization)?;
         let bindings = run.physical_taylor_storage_bindings(&model)?;
+        let mut auxiliary_slots = Vec::new();
+        let mut auxiliary_rows = Vec::new();
+        let mut width = n;
+        for slots in run.physical_auxiliary_bindings(&model)? {
+            let end = width
+                .checked_add(slots.len())
+                .ok_or_else(|| SpiceError::circuit("physical auxiliary dimension overflow"))?;
+            auxiliary_rows.push(width..end);
+            width = end;
+            for slot in slots {
+                if !bindings.exact.iter().any(|binding| binding.0 == slot)
+                    || auxiliary_slots.contains(&slot)
+                {
+                    return Err(SpiceError::circuit(
+                        "invalid physical auxiliary storage binding",
+                    ));
+                }
+                auxiliary_slots.push(slot);
+            }
+        }
+        if width != n {
+            for matrix in [&mut linear.a, &mut linear.e] {
+                let mut expanded = SparseMatrix::new(width, width);
+                for term in matrix.triplets() {
+                    expanded.add(term.row, term.col, term.value)?;
+                }
+                expanded.fold_duplicates();
+                *matrix = expanded;
+            }
+        }
+
         Ok(Self {
             run,
             model,
@@ -170,6 +203,8 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             rhs: Vector::zeros(n),
             storage_bindings: bindings.exact,
             rate_bindings: bindings.rates,
+            auxiliary_slots,
+            auxiliary_rows,
             point: PhysicalDaePoint {
                 residual: Vector::zeros(n),
                 charge: Vector::zeros(n),
@@ -177,6 +212,29 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
                 capacitance: SparseMatrix::new(n, n),
             },
         })
+    }
+
+    /// Number of electrical and independent physical-only unknowns.
+    #[must_use]
+    pub fn unknown_count(&self) -> usize {
+        self.linear.a.rows()
+    }
+
+    /// Extend a conventional MNA seed with accepted physical state values.
+    pub(crate) fn extend_seed(&self, seed: &Vector, history: &[Real]) -> SpiceResult<Vector> {
+        if seed.len() != self.run.circuit().unknown_count() {
+            return Err(SpiceError::circuit("invalid physical MNA seed"));
+        }
+        let mut values = seed.as_slice().to_vec();
+        for &slot in &self.auxiliary_slots {
+            values.push(
+                *history
+                    .get(slot)
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(|| SpiceError::circuit("missing physical auxiliary seed"))?,
+            );
+        }
+        Ok(Vector::from(values))
     }
 
     pub(crate) fn storage_bindings(&self) -> &[(usize, String)] {
@@ -237,7 +295,7 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         collect_guards: bool,
     ) -> SpiceResult<PhysicalDaeTaylor> {
         use crate::maths::taylor::{Jet, MAX_ORDER};
-        let n = self.run.circuit().unknown_count();
+        let n = self.unknown_count();
         if state.is_empty()
             || state.len() > MAX_ORDER + 1
             || state
@@ -261,8 +319,13 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         };
         let mut output = PhysicalDaeTaylor::linear(&self.linear, state, forcing)?;
         output.guards = collect_guards.then(BranchTrace::default);
-        self.run
-            .dae_nonlinear_taylor(&self.model, state, &time, &mut output)?;
+        self.run.dae_nonlinear_taylor(
+            &self.model,
+            state,
+            &time,
+            &mut output,
+            &self.auxiliary_rows,
+        )?;
         if limit == Limit::Left {
             negate_odd_vectors(&mut output.residual);
             negate_odd_vectors(&mut output.charge);
@@ -320,7 +383,7 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         time: Real,
         limit: Limit,
     ) -> SpiceResult<&PhysicalDaePoint> {
-        if !self.rate_bindings.is_empty() {
+        if !self.rate_bindings.is_empty() || !self.auxiliary_slots.is_empty() {
             return Err(SpiceError::Unsupported {
                 feature: "memoryless physical DAE for non-exact storage rate laws".to_owned(),
                 location: None,
@@ -570,6 +633,7 @@ fn absolute_gradients<const N: usize>(
 /// Construction is restricted to the prepared physical DAE evaluator.
 pub struct TaylorContext<'a> {
     pub(crate) device: usize,
+    pub(crate) auxiliary: std::ops::Range<usize>,
     pub(crate) state_rows: std::ops::Range<usize>,
     pub(crate) model: &'a ModelContext,
     pub(crate) unknowns: &'a crate::devices::MnaUnknowns,
@@ -597,6 +661,7 @@ pub(super) fn with_untraced_local_taylor_context<T>(
     )?;
     evaluate(&mut TaylorContext {
         device: 0,
+        auxiliary: 0..0,
         state_rows: 0..0,
         model,
         unknowns: &crate::devices::MnaUnknowns::new(),
@@ -868,6 +933,24 @@ impl TaylorContext<'_> {
             self.record_charge(slot, &law.value, gradients)?;
         }
         Ok(())
+    }
+
+    /// Independent first-order state: tau * dz/dt + z - input = 0.
+    /// Record z rather than tau*z so numerical history uses the actual
+    /// state units. The auxiliary row is not an electrical KCL row.
+    pub(crate) fn relaxation_state<const N: usize>(
+        &mut self,
+        row: usize,
+        slot: usize,
+        state: &crate::maths::taylor::differential::Differential<N>,
+        input: &crate::maths::taylor::differential::Differential<N>,
+        controls: &[TaylorControl; N],
+        tau: Real,
+    ) -> SpiceResult<()> {
+        let residual = state.clone().add(&input.clone().scale(-1.));
+        self.local_law([Some(row), None], &residual, controls, 1., None)?;
+        self.linear_charge(Some(row), Some(row), tau)?;
+        self.record_charge(slot, &state.value, absolute_gradients(state, controls))
     }
 
     /// Stamp a multi-coordinate constitutive law using its absolute sparse
