@@ -22,14 +22,14 @@
 use super::bias::LoadBias;
 use super::{
     CHARGE, Charge_q, DEXP, EPS0, EPSSI, EXP_THRESHOLD, Instance, MAX_EXP, MIN_EXP, MM, Model,
-    SizeParam, smooth_drain, smooth_positive, sqrt,
+    SizeParam, smooth_positive, sqrt,
 };
 
 use crate::devices::bsim_physics::{
     SlopeParameters, ThresholdParameters, bsim4_body_limit, channel_conductance, channel_rolloff,
     dibl_early_voltage, effective_overdrive, impact_ionization, poly_depletion, rational_floor,
     reciprocal_floor, saturation_early_voltage, saturation_shape, saturation_voltage,
-    series_conductance, substrate_early_voltage, surface_potential,
+    series_conductance, smooth_local_drain, substrate_early_voltage, surface_potential,
 };
 use crate::maths::taylor::{Constitutive, Local, branch_call};
 use crate::primitives::SpiceResult;
@@ -697,9 +697,8 @@ pub(super) fn transport_constitutive<S: Constitutive>(
     )?
     .into_local([&drive, &bulk, &field, &resistance_product, &shape]);
     here.vdsat = saturation.primal();
-    let smoothing = smooth_drain(saturation.clone(), drain.clone(), p.delta)?;
-    let effective = smoothing.effective()?;
-    let excess = smoothing.drain_excess()?;
+    let (effective, excess) =
+        smooth_local_drain(saturation.clone(), drain.clone(), p.delta)?.effective_and_excess()?;
     here.Vdseff = effective.primal();
 
     if model.lambdaGiven && model.lambda > 0. {

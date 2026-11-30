@@ -23,7 +23,9 @@ use super::fields::{Instance, Model, SizeParam};
 use super::host::{LoadCkt, mode, state};
 #[cfg(test)]
 use crate::devices::bsim_physics::SaturationRoot;
-use crate::devices::bsim_physics::{depletion_charge, smooth_drain, smooth_positive};
+use crate::devices::bsim_physics::{
+    depletion_charge, smooth_drain, smooth_local_drain, smooth_positive,
+};
 use crate::maths::taylor::Constitutive;
 use crate::primitives::SpiceResult;
 

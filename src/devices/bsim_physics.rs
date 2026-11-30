@@ -3,7 +3,7 @@
 //! continuations select by the entire one-sided germ.
 use std::cmp::Ordering;
 
-use crate::maths::taylor::{Constitutive, branch_call, reference_product};
+use crate::maths::taylor::{Constitutive, Local, branch_call, reference_product};
 use crate::primitives::{Real, SpiceResult};
 
 const EXP_LIMIT: Real = 34.;
@@ -489,6 +489,90 @@ impl<S: Constitutive> DrainRoot<S> {
             drain_partial: saturation_excess.divide(&self.root)?,
             drain_excess,
         })
+    }
+}
+
+/// A drain root with its two reference-local input directions. Its value
+/// law is the same generic quadratic used by every other consumer. Only
+/// the stack-local Newton projection uses implicit partials directly;
+/// the underlying physical differential retains its complete value germ.
+pub(super) struct LocalDrainRoot<S, const N: usize> {
+    root: DrainRoot<S>,
+    saturation_partials: [Real; N],
+    drain_partials: [Real; N],
+}
+
+#[inline]
+pub(super) fn smooth_local_drain<S: Constitutive, const N: usize>(
+    saturation: Local<S, N>,
+    drain: Local<S, N>,
+    delta: Real,
+) -> SpiceResult<LocalDrainRoot<S, N>> {
+    Ok(LocalDrainRoot {
+        root: smooth_drain(saturation.value, drain.value, delta)?,
+        saturation_partials: saturation.partials,
+        drain_partials: drain.partials,
+    })
+}
+
+impl<S: Constitutive, const N: usize> LocalDrainRoot<S, N> {
+    #[inline]
+    fn project(&self, value: S, slopes: [Real; 2]) -> Local<S, N> {
+        let [sat, drain] = slopes;
+        Local::new(
+            value,
+            std::array::from_fn(|i| {
+                reference_product(
+                    sat,
+                    self.saturation_partials[i],
+                    drain * self.drain_partials[i],
+                )
+            }),
+        )
+    }
+
+    /// The implicit partials of the smaller quadratic root y are
+    /// (drain-y)/root and (saturation-y)/root. Evaluate the gaps without
+    /// subtracting nearly equal voltages.
+    #[inline]
+    fn slopes(&self, drain_excess: Real) -> SpiceResult<[Real; 2]> {
+        let root = self.root.root.primal();
+        let saturation_gap = positive_half_sum(
+            self.root.difference.primal(),
+            root,
+            self.root.saturation.primal() * self.root.delta,
+        )?;
+        Ok([drain_excess / root, saturation_gap / root])
+    }
+
+    #[inline]
+    pub(super) fn effective(&self) -> SpiceResult<Local<S, N>> {
+        let root = self.root.root.primal();
+        let excess = positive_half_sum(
+            self.root.drain.primal() - self.root.saturation.primal() - self.root.delta,
+            root,
+            self.root.drain.primal() * self.root.delta,
+        )?;
+        let slopes = self.slopes(excess)?;
+        Ok(self.project(self.root.effective()?, slopes))
+    }
+
+    #[inline]
+    pub(super) fn effective_and_excess(&self) -> SpiceResult<(Local<S, N>, Local<S, N>)> {
+        let excess = self.root.drain_excess()?;
+        let slopes = self.slopes(excess.primal())?;
+        let root = self.root.root.primal();
+        // 1 - dy/dd = (root - (sat-y))/root, using the conjugate
+        // half-root rather than subtracting a slope rounded to unity.
+        let complement = positive_half_sum(
+            -self.root.difference.primal(),
+            root,
+            self.root.saturation.primal() * self.root.delta,
+        )? / root;
+        Ok((
+            self.project(self.root.effective()?, slopes),
+            self.project(excess, [-slopes[0], complement]),
+        ))
     }
 }
 
@@ -2548,6 +2632,69 @@ mod tests {
                     reference.drain_excess,
                     2e-24,
                 );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn local_drain_projection_matches_implicit_gaps_and_physical_germs() -> SpiceResult<()> {
+        type Pair = Differential<2>;
+        for (sat, drain, delta) in [
+            (0.5, 0., 0.01),
+            (0.5, 0.1, 0.01),
+            (0.5, 0.5, 0.01),
+            (0.5, 1.2, 0.01),
+            (1e-8, 1., 0.01),
+            (1., 1e-18, 0.01),
+            (1e8, 1e-8, 0.01),
+            (1e-8, 1e8, 0.01),
+        ] {
+            let scalar = smooth_local_drain(
+                Local::new(sat, [1., 0.]),
+                Local::new(drain, [0., 1.]),
+                delta,
+            )?;
+            let (y, gap) = scalar.effective_and_excess()?;
+            let only_y = scalar.effective()?;
+            let independent = smooth_drain(sat, drain, delta)?.evaluate()?;
+            assert_eq!(y.value.to_bits(), independent.effective.to_bits());
+            assert_eq!(gap.value.to_bits(), independent.drain_excess.to_bits());
+            assert_eq!(only_y.value.to_bits(), y.value.to_bits());
+            for (i, expected) in [independent.saturation_partial, independent.drain_partial]
+                .into_iter()
+                .enumerate()
+            {
+                close(y.partials[i], expected, 1e-300);
+                close(only_y.partials[i], expected, 1e-300);
+                close(
+                    y.partials[i] + gap.partials[i],
+                    f64::from(u8::from(i == 1)),
+                    2e-15,
+                );
+            }
+            let sat = Pair::variable(0, Jet::affine(ORDER, sat, sat * 0.001))?;
+            let drain = Pair::variable(1, Jet::affine(ORDER, drain, drain * 0.002))?;
+            let reference = smooth_drain(sat.clone(), drain.clone(), delta)?.evaluate()?;
+            let local = smooth_local_drain(
+                Local::new(sat, [1., 0.]),
+                Local::new(drain, [0., 1.]),
+                delta,
+            )?;
+            let (y, gap) = local.effective_and_excess()?;
+            assert_eq!(
+                y.value.value.coefficients(),
+                reference.effective.value.coefficients()
+            );
+            assert_eq!(
+                gap.value.value.coefficients(),
+                reference.drain_excess.value.coefficients()
+            );
+            for (actual, expected) in y.partials.into_iter().zip([
+                reference.saturation_partial.primal(),
+                reference.drain_partial.primal(),
+            ]) {
+                close(actual, expected, 1e-300);
             }
         }
         Ok(())
