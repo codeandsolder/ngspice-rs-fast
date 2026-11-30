@@ -234,6 +234,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-prepare-osdi"
+version = "0.1.0"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=d63a8d69edb84b6749343808349f8edb9e0a84ef#d63a8d69edb84b6749343808349f8edb9e0a84ef"
+dependencies = [
+ "anyhow",
+ "model-preprocess-command",
+ "object",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "model-preprocess-command"
 version = "0.1.0"
 source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=d63a8d69edb84b6749343808349f8edb9e0a84ef#d63a8d69edb84b6749343808349f8edb9e0a84ef"
@@ -312,10 +324,12 @@ dependencies = [
  "model-kernel-vdmos",
  "model-normalize-ngspice",
  "model-prepare-mos",
+ "model-prepare-osdi",
  "model-preprocess-command",
  "model-statistics",
  "ngspice-conformance",
  "ngspice-rs-preprocess",
+ "object",
  "serde_json",
  "sha2",
  "tempfile",
@@ -340,6 +354,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "object"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11dbdb66876026054e4ffc8d757d862bdf5df5aebd5c0b95a41f17832a94f7d2"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

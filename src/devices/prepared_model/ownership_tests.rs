@@ -514,3 +514,112 @@ fn unrelated_candidate_retains_context_only_storage_preparation() {
     let point = run.point(&hotter).unwrap();
     assert!(!std::ptr::eq(address, point.device(&circuit, ordinal)));
 }
+
+#[test]
+#[ignore = "requires explicitly compiled native host and stateful ABI fixture"]
+fn native_osdi_sessions_follow_exact_setup_dependencies() -> anyhow::Result<()> {
+    use crate::devices::osdi::{AdmittedModule, NativeDevice, NativeRuntime, SimulationParameters};
+    use model_prepare_osdi::binding::Scope;
+    use sha2::{Digest, Sha256};
+    use std::{cell::RefCell, path::PathBuf, rc::Rc};
+    let directory = PathBuf::from(
+        std::env::var_os("OSDI_REFERENCE_DIR")
+            .ok_or_else(|| anyhow::anyhow!("set OSDI_REFERENCE_DIR"))?,
+    );
+    let bytes: Arc<[u8]> =
+        std::fs::read(directory.join("runtime-fixtures/stateful-03.osdi"))?.into();
+    let module = Arc::new(AdmittedModule::admit(
+        Arc::clone(&bytes),
+        Sha256::digest(&bytes).into(),
+    )?);
+    let binding = Arc::new(module.bind_model(module.schema().bind(0, Scope::Model, vec![])?)?);
+    let parameters = SimulationParameters {
+        gmin: 1e-12,
+        gdev: 1e-12,
+        nominal_temperature: 27.,
+        simulator_version: 46.,
+        source_scale: 1.,
+        epsilon: 1e-28,
+        relative_tolerance: 1e-3,
+        voltage_tolerance: 1e-6,
+        current_tolerance: 1e-12,
+    };
+    let mut runtime = NativeRuntime::start(Arc::clone(&module), &directory.join("osdi-host"))?;
+    let model = runtime.setup_model(Arc::clone(&binding), parameters)?;
+    let runtime = Rc::new(RefCell::new(runtime));
+    let mut circuit = Circuit::new();
+    let node = circuit.add_node("n")?;
+    let binding =
+        Arc::new(binding.bind_instance(module.schema().bind(0, Scope::Instance, vec![])?, 2)?);
+    let instance = runtime
+        .borrow_mut()
+        .setup_instance(&model, binding, 300.15, parameters)?;
+    NativeDevice::bind(
+        &mut circuit,
+        &runtime,
+        instance,
+        "n1",
+        Some("rc"),
+        &[node, NodeId::GROUND],
+        InstanceTemperature::circuit(27.),
+    )?;
+    circuit.add_device(Box::new(crate::devices::Resistor::new(
+        "r1",
+        [node, NodeId::GROUND],
+        1000.,
+    )?))?;
+    circuit.finalize()?;
+    let ordinal = circuit
+        .devices()
+        .iter()
+        .position(|device| device.name() == "n1")
+        .ok_or_else(|| anyhow::anyhow!("missing native device"))?;
+    let run = circuit.prepare_run();
+    let initial = ModelContext::new(27., 27.);
+    let address = |context: &ModelContext| -> anyhow::Result<*const dyn crate::devices::Device> {
+        let point = run.point(context)?;
+        Ok(point.device(&circuit, ordinal) as *const dyn crate::devices::Device)
+    };
+    let original = address(&initial)?;
+    let target = circuit.bind_resistor_target("r1")?;
+    let mut changed = initial
+        .with_frequency(1e6)
+        .with_source_factor(0.5)
+        .with_resistor_override(target.at_resistance(250.)?)?;
+    changed.gmin = 1e-9;
+    assert!(std::ptr::eq(original, address(&changed)?));
+    for next in [
+        ModelContext {
+            configured_gmin: 1e-8,
+            ..changed
+        },
+        ModelContext {
+            reltol: 2e-3,
+            configured_gmin: 1e-8,
+            ..changed
+        },
+        ModelContext {
+            temperature: 47.,
+            reltol: 2e-3,
+            configured_gmin: 1e-8,
+            ..changed
+        },
+        ModelContext {
+            temperature: 47.,
+            nominal_temperature: 37.,
+            reltol: 2e-3,
+            configured_gmin: 1e-8,
+            ..changed
+        },
+    ] {
+        let before = address(&changed)?;
+        assert!(!std::ptr::eq(before, address(&next)?));
+        changed = next;
+    }
+    let second = circuit.prepare_run();
+    assert!(!std::ptr::eq(
+        address(&changed)?,
+        second.point(&changed)?.device(&circuit, ordinal)
+    ));
+    Ok(())
+}
