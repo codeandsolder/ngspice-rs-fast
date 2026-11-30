@@ -1523,7 +1523,10 @@ impl<L: MosLevel> Device for Mosfet<L> {
         self.initial.off || self.initial.values.iter().flatten().any(|v| *v != 0.)
     }
     fn state_count(&self) -> usize {
-        if L::PHYSICAL_RATES && self.model.has_meyer_storage() {
+        // The layout belongs to the device family, not the current model
+        // values: isolated sensitivity loads may enable Meyer storage by
+        // perturbing TOX. Reserve drive history for every rate-capable MOS.
+        if L::PHYSICAL_RATES {
             slot::RATE_COUNT
         } else {
             slot::COUNT
@@ -1796,7 +1799,9 @@ impl<L: MosLevel> Device for Mosfet<L> {
             equivalent: [ceqgs, ceqgd, ceqgb],
         } = charge::integrate_gates(&e, op.overlap, states, integration, &self.name, L::LABEL)?;
 
-        if L::PHYSICAL_RATES && self.model.has_meyer_storage() {
+        if L::PHYSICAL_RATES {
+            // Initialize the reserved history even when the current model
+            // has no Meyer capacitance. Only active rates enter the DAE.
             charge::store_drives(&e, states, integration)?;
         }
 
