@@ -115,6 +115,9 @@ pub(super) fn instantiate_with_models(
         ModelBackend::Bjt => {
             crate::devices::bjt::Bjt::instantiate(instance, nodes, &model, context)
         }
+        ModelBackend::Mextram50412p1 => {
+            crate::devices::mextram::instantiate(instance, nodes, &model, context)
+        }
         ModelBackend::Mos1 => {
             crate::devices::mos1::Mos1::instantiate(instance, nodes, &model, context)
         }
@@ -163,12 +166,7 @@ pub(super) fn instantiate_with_models(
         | ModelBackend::LogicVoltage
         | ModelBackend::TimedSwitch
         | ModelBackend::PSwitch
-        | ModelBackend::ASwitch => {
-            let schema =
-                crate::devices::code_model::source::SourceModel::from_base(&model.card().base)
-                    .ok_or_else(|| SpiceError::circuit("missing registered code-model schema"))?;
-            crate::devices::code_model::source::instantiate(schema, instance, nodes, &model)
-        }
+        | ModelBackend::ASwitch => instantiate_code_model(instance, nodes, &model),
         ModelBackend::Cpl => crate::devices::cpl::CoupledLine::instantiate(instance, nodes, &model)
             .map(|line| Box::new(line) as Box<dyn Device>),
         ModelBackend::Txl => Err(SpiceError::circuit(format!(
@@ -184,6 +182,17 @@ pub(super) fn instantiate_with_models(
             instance.name
         ))),
     }
+}
+
+fn instantiate_code_model(
+    instance: &DeviceInstance,
+    nodes: &mut NodeAppend<'_>,
+    model: &crate::devices::models::ResolvedModel<'_>,
+) -> SpiceResult<Box<dyn Device>> {
+    use crate::devices::code_model::source::{SourceModel, instantiate};
+    let schema = SourceModel::from_base(&model.card().base)
+        .ok_or_else(|| SpiceError::circuit("missing registered code-model schema"))?;
+    instantiate(schema, instance, nodes, model)
 }
 
 fn instantiate(

@@ -12,7 +12,10 @@ use crate::analysis::results::{Plot, PlotFlags};
 type Candidate = (Circuit, AnalysisPlan, AnalysisContext);
 
 fn scale(circuit: &Circuit, target: &AxisTarget) -> SpiceResult<(&'static str, &'static str)> {
-    if let AxisTarget::Typed(DcAxisTarget::Parameter(_) | DcAxisTarget::Model { .. }) = target {
+    if let AxisTarget::Typed(
+        DcAxisTarget::Parameter(_) | DcAxisTarget::Model { .. } | DcAxisTarget::PreparedModel(_),
+    ) = target
+    {
         Ok(("param-sweep", "notype"))
     } else {
         let written = Written::classify(circuit, target)?;

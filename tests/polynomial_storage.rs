@@ -229,6 +229,7 @@ fn actual_pspice_preparation_preserves_scoped_model_parameters()
                 "unexpected sweep target: {target:?}"
             )))
         },
+        None,
         &work,
     )?;
     let mut count = 0;

@@ -1,4 +1,7 @@
 //! Physical Meyer storage: path integrals and independent state/rate partials.
+#[path = "support/physical_rate.rs"]
+mod physical_rate;
+
 use ngspice_rs::analysis::RunConfig;
 use ngspice_rs::devices::{Circuit, Limit, ModelContext, TransientTiming};
 use ngspice_rs::maths::Vector;
@@ -232,8 +235,6 @@ fn mos6_fractional_saturation_voltage_does_not_obscure_analytic_cutoff_germ() ->
 
 #[test]
 fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceResult<()> {
-    use ngspice_rs::devices::{AnalysisMode, LoadRequest};
-    use ngspice_rs::maths::SparseMatrix;
     // These are independent evaluations of scalar DC residual and AC
     // capacitance, not finite differences of integrated companion stamps.
     // The historical C load Jacobian is not used as the derivative oracle.
@@ -284,29 +285,8 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
                 .map(row);
                 let n = c.unknown_count();
                 let history = c.state_history()?;
-                let static_residual = |x: &Vector| -> SpiceResult<Vector> {
-                    let mut a = SparseMatrix::new(n, n);
-                    let mut rhs = Vector::zeros(n);
-                    let mut trial = history.trial();
-                    c.load(
-                        &LoadRequest {
-                            mode: AnalysisMode::OperatingPoint,
-                            solution: x,
-                            model_context: &context,
-                            integration: None,
-                            history: &history,
-                            forcing: None,
-                        },
-                        &mut a,
-                        &mut rhs,
-                        &mut trial,
-                    )?;
-                    let mut result = a.mul_vector(x)?;
-                    for (value, b) in result.as_mut_slice().iter_mut().zip(rhs.as_slice()) {
-                        *value -= b;
-                    }
-                    Ok(result)
-                };
+                let static_residual =
+                    |x: &Vector| physical_rate::static_residual(&c, &context, &history, x);
                 // Weak/strong inversion, normal/inverse, forward and reverse
                 // body bias, linear and saturated velocity-limited regions.
                 for (gate, drain, body) in [
