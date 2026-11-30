@@ -1287,6 +1287,7 @@ impl Device for Bjt {
         context: &ModelContext,
         voltage: &dyn Fn(NodeId) -> Real,
         transient: bool,
+        _state: Option<crate::devices::traits::ObservationState<'_>>,
     ) -> SpiceResult<Option<Real>> {
         // bjtask.c: the intrinsic collector/base currents are not external
         // collector/base terminal residuals when series and substrate

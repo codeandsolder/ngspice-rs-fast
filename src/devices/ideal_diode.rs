@@ -474,6 +474,7 @@ impl Device for IdealDiode {
         context: &ModelContext,
         voltage: &dyn Fn(NodeId) -> Real,
         _: bool,
+        _state: Option<crate::devices::traits::ObservationState<'_>>,
     ) -> SpiceResult<Option<Real>> {
         let bias = voltage(self.terminals[0]) - voltage(self.terminals[1]);
         let point = self.point(bias, context)?;

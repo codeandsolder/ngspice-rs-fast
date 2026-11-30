@@ -189,6 +189,7 @@ fn channel_derivatives_agree_with_central_differences() {
                             }
                         },
                         false,
+                        None,
                     )
                     .unwrap()
                     .unwrap()
@@ -237,6 +238,7 @@ fn both_hfet_levels_have_a_finite_reverse_gate_cutoff() {
                         }
                     },
                     false,
+                    None,
                 )
                 .unwrap()
                 .unwrap();
@@ -577,6 +579,7 @@ fn both_channel_derivatives_across_temperature() {
                                     }
                                 },
                                 false,
+                                None,
                             )
                             .unwrap()
                             .unwrap()

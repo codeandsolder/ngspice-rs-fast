@@ -997,6 +997,7 @@ impl Device for Jfet2 {
         context: &ModelContext,
         voltage: &dyn Fn(NodeId) -> Real,
         transient: bool,
+        _state: Option<crate::devices::traits::ObservationState<'_>>,
     ) -> SpiceResult<Option<Real>> {
         self.operating_ask(key, context, voltage, transient)
     }
