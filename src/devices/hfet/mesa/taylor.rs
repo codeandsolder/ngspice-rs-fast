@@ -96,7 +96,7 @@ impl Mesa {
         ] {
             context.candidate_state(slot, value)?;
         }
-        for ((outer, inner), conductance) in [
+        for (nodes, conductance) in [
             (n.d, n.dp),
             (n.s, n.sp),
             (n.g, n.gp),
@@ -106,7 +106,7 @@ impl Mesa {
         .into_iter()
         .zip(n.series(&derived))
         {
-            let [outer, inner] = [outer, inner].map(|node| context.unknowns.node_row(node));
+            let [outer, inner] = <[_; 2]>::from(nodes).map(|node| context.unknowns.node_row(node));
             if outer != inner {
                 for (row, sign) in [(outer, 1.), (inner, -1.)] {
                     context.linear_static(row, outer, sign * m * conductance)?;

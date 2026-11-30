@@ -739,11 +739,7 @@ impl Mesa {
             Ok(result) => result,
             Err(never) => match never {},
         };
-        let (current, gm, gds, capgs, capgd) = result;
-        if [current, gm, gds, capgs, capgd]
-            .iter()
-            .any(|v| !v.is_finite())
-        {
+        if <[Real; 5]>::from(result).iter().any(|v| !v.is_finite()) {
             return Err(self.numerical("nonfinite MESA channel equations"));
         }
         Ok(result)

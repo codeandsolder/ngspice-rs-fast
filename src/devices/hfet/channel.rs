@@ -256,7 +256,7 @@ pub(super) fn evaluate_law<T: Value>(
         ..
     } = result;
     let cgc = gate_capacitance(model, derived, instance, vgs, &channel_slope)?;
-    let [capgs, capgd] = partition_capacitances(
+    let [source_capacitance, drain_capacitance] = partition_capacitances(
         Partition {
             mc: model.mc,
             pm: model.pm,
@@ -271,8 +271,8 @@ pub(super) fn evaluate_law<T: Value>(
         cdrain,
         gm,
         gds,
-        capgs,
-        capgd,
+        capgs: source_capacitance,
+        capgd: drain_capacitance,
         saturation: Some(saturation),
     })
 }
@@ -301,10 +301,6 @@ pub(super) struct GammaResult<T> {
     pub(super) channel_slope: T,
     pub(super) normalized_density: T,
 }
-#[expect(
-    clippy::similar_names,
-    reason = "reference saturation and density equation symbols"
-)]
 #[expect(
     clippy::many_single_char_names,
     reason = "reference saturation equation symbols"
@@ -400,6 +396,7 @@ pub(super) fn gamma_transport<T: Value>(
 }
 
 /// Partition the sheet and depletion capacitance using the shared channel voltage.
+#[derive(Clone, Copy)]
 pub(super) struct Partition {
     pub(super) mc: Real,
     pub(super) pm: Real,
