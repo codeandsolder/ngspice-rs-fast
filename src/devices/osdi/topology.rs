@@ -234,11 +234,12 @@ impl BoundTopology {
 pub struct StateLayout {
     callback_count: usize,
     charge_slots: Vec<Option<[usize; 2]>>,
+    bound_step_slot: Option<usize>,
     total: usize,
 }
 
 impl StateLayout {
-    fn new(descriptor: &Device) -> SpiceResult<Self> {
+    pub(super) fn new(descriptor: &Device) -> SpiceResult<Self> {
         let callback_count = descriptor.instance.states as usize;
         let mut total = callback_count;
         let mut charge_slots = Vec::with_capacity(descriptor.nodes.len());
@@ -253,9 +254,16 @@ impl StateLayout {
                 charge_slots.push(None);
             }
         }
+        let bound_step_slot = descriptor.instance.bound_step.map(|_| total);
+        if bound_step_slot.is_some() {
+            total = total
+                .checked_add(1)
+                .ok_or_else(|| SpiceError::circuit("OSDI bound-step state count overflow"))?;
+        }
         Ok(Self {
             callback_count,
             charge_slots,
+            bound_step_slot,
             total,
         })
     }
@@ -270,6 +278,13 @@ impl StateLayout {
     #[must_use = "these slots associate integrated history with each residual"]
     pub fn charge_slots(&self) -> &[Option<[usize; 2]>] {
         &self.charge_slots
+    }
+
+    /// Optional trial-owned bound-step slot. Zero denotes an unbounded step;
+    /// finite positive values are native timestep limits in seconds.
+    #[must_use = "the bound is part of the disposable solver trial"]
+    pub const fn bound_step_slot(&self) -> Option<usize> {
+        self.bound_step_slot
     }
 
     /// Total scalar state reservation for this instance.

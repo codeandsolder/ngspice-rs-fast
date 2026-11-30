@@ -14,13 +14,21 @@ use object::Architecture;
 
 use crate::primitives::{NodeAppend, NodeId, SpiceError, SpiceResult};
 
+pub(super) mod batch;
+mod device;
+mod runtime;
 mod topology;
+pub use device::NativeDevice;
+pub use runtime::{
+    Evaluation, EvaluationContext, NativeAnalysis, NativeInstance, NativeLimiting, NativeModel,
+    NativeOutput, NativeRuntime, SimulationParameters,
+};
 pub use topology::{BoundTopology, Coordinate, InstanceTopology, StateLayout};
 
 /// A host-compatible, explicitly identified immutable module snapshot.
 ///
-/// Static ABI inspection is not a guarantee of native code safety. A future
-/// runtime must consume these exact bytes, not reopen the original file.
+/// Static ABI inspection is not a guarantee of native code safety. The
+/// runtime consumes these exact bytes, not reopen the original file.
 pub struct AdmittedModule {
     bytes: Arc<[u8]>,
     schema: ModuleSchema,

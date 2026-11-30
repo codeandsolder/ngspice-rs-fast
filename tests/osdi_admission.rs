@@ -1,6 +1,6 @@
 //! Opt-in checks against independently compiled OSDI reference artifacts.
 //!
-//! OSDI_REFERENCE_DIR points to a directory containing a sha256sums manifest
+//! `OSDI_REFERENCE_DIR` points to a directory containing a `sha256sums` manifest
 //! and the referenced files (paths relative to that directory). The reference
 //! manifest must originate from the trusted artifact preparation step, not
 //! be regenerated from the files being admitted.
@@ -91,9 +91,8 @@ fn prepared_artifact_identity_and_bindings() -> anyhow::Result<()> {
             }
             verify_circuit_binding(&instance, descriptor, terminals)?;
             eprintln!(
-                "{file}: {} ({} terminals, {} unknowns, {} collapse hints)",
+                "{file}: {} ({terminals} terminals, {} unknowns, {} collapse hints)",
                 descriptor.name,
-                terminals,
                 descriptor.nodes.len(),
                 descriptor.collapsible_nodes.len()
             );
@@ -147,7 +146,7 @@ fn verify_circuit_binding(
             OsdiNodeKind::Flow => NodeKind::BranchCurrent,
             OsdiNodeKind::Potential => NodeKind::Internal,
         };
-        assert_eq!(table.node(id).unwrap().kind, kind);
+        assert_eq!(table.node(id).map(|node| node.kind), Some(kind));
     }
     for (entry, &(row, column)) in descriptor.jacobian.iter().zip(bound.jacobian()) {
         assert_eq!(row, bound.rows()[entry.row as usize]);
@@ -177,6 +176,12 @@ fn verify_circuit_binding(
         } else {
             assert_eq!(*slots, None);
         }
+    }
+    if descriptor.instance.bound_step.is_some() {
+        assert_eq!(layout.bound_step_slot(), Some(next));
+        next += 1;
+    } else {
+        assert_eq!(layout.bound_step_slot(), None);
     }
     assert_eq!(next, layout.total());
     // A collision on the last hidden coordinate must roll back earlier
@@ -217,7 +222,9 @@ fn rejects_valid_foreign_target_artifacts() -> anyhow::Result<()> {
             fs::read(directory.join(file.trim_start().trim_start_matches('*')))?.into();
         let schema = model_prepare_osdi::schema::inspect_schema(&bytes)?;
         assert_eq!(schema.envelope().sha256, expected);
-        let error = AdmittedModule::admit(bytes, expected).unwrap_err();
+        let error = AdmittedModule::admit(bytes, expected)
+            .err()
+            .context("foreign target was admitted")?;
         assert!(error.to_string().contains("target does not match host"));
         count += 1;
     }
