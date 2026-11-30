@@ -101,6 +101,98 @@ pub(super) struct Comparison {
     pub(super) offset: Real,
 }
 
+impl Comparison {
+    // Exact nodes with the same value denote the same physical time,
+    // even if independently allocated by different observation calls.
+    fn same_time(lhs: &TimingWindow, rhs: &TimingWindow) -> bool {
+        lhs.same_expression(rhs)
+            || (lhs.bounds().is_exact()
+                && rhs.bounds().is_exact()
+                && lhs.bounds().minimum().partial_cmp(&rhs.bounds().minimum())
+                    == Some(Ordering::Equal))
+    }
+
+    fn normalize(&mut self) {
+        if self.lhs.bounds().is_exact() && !self.rhs.bounds().is_exact() {
+            std::mem::swap(&mut self.lhs, &mut self.rhs);
+            self.offset = -self.offset;
+            self.relation = match self.relation {
+                TimingRelation::Before => TimingRelation::After,
+                TimingRelation::NoLater => TimingRelation::NoEarlier,
+                TimingRelation::Coincident => TimingRelation::Coincident,
+                TimingRelation::NoEarlier => TimingRelation::NoLater,
+                TimingRelation::After => TimingRelation::Before,
+            };
+        }
+    }
+
+    // Only use a proof from the outward absolute bounds. For nonzero
+    // offsets the exact relative solver remains responsible for rounding.
+    fn tautology(&self) -> bool {
+        if Self::same_time(&self.lhs, &self.rhs) {
+            return 0_f64
+                .partial_cmp(&self.offset)
+                .is_some_and(|order| self.relation.accepts(order));
+        }
+        if self.offset != 0. {
+            return false;
+        }
+        let lhs = self.lhs.bounds();
+        let rhs = self.rhs.bounds();
+        match self.relation {
+            TimingRelation::Before => lhs.maximum() < rhs.minimum(),
+            TimingRelation::NoLater => lhs.maximum() <= rhs.minimum(),
+            TimingRelation::Coincident => false,
+            TimingRelation::NoEarlier => lhs.minimum() >= rhs.maximum(),
+            TimingRelation::After => lhs.minimum() > rhs.maximum(),
+        }
+    }
+
+    // Compare the thresholds without rounding their sum. In repeated
+    // observation, one side is the same symbolic event and the other
+    // is a changing exact horizon. Keep only the tightest half-space.
+    fn threshold_order(&self, other: &Self) -> Option<Ordering> {
+        if !Self::same_time(&self.lhs, &other.lhs) {
+            return None;
+        }
+        if Self::same_time(&self.rhs, &other.rhs) {
+            return self.offset.partial_cmp(&other.offset);
+        }
+        if self.offset.partial_cmp(&other.offset) == Some(Ordering::Equal)
+            && self.rhs.bounds().is_exact()
+            && other.rhs.bounds().is_exact()
+        {
+            return self
+                .rhs
+                .bounds()
+                .minimum()
+                .partial_cmp(&other.rhs.bounds().minimum());
+        }
+        None
+    }
+
+    fn implies(&self, other: &Self) -> bool {
+        let Some(order) = self.threshold_order(other) else {
+            return false;
+        };
+        use TimingRelation::{After, Before, Coincident, NoEarlier, NoLater};
+        match (self.relation, other.relation) {
+            (Before | NoLater | Coincident, Before | NoLater) => {
+                order == Ordering::Less
+                    || (order == Ordering::Equal
+                        && (self.relation == Before || other.relation == NoLater))
+            }
+            (After | NoEarlier | Coincident, After | NoEarlier) => {
+                order == Ordering::Greater
+                    || (order == Ordering::Equal
+                        && (self.relation == After || other.relation == NoEarlier))
+            }
+            (Coincident, Coincident) => order == Ordering::Equal,
+            _ => false,
+        }
+    }
+}
+
 /// A conjunction of physical-time comparisons on shared delay origins.
 ///
 /// Empty conjunction is true; guards from independent partitions may
@@ -114,14 +206,14 @@ impl TimingGuard {
     /// One exact physical-time comparison, preserving both expressions.
     #[must_use = "the guard constrains a joint timing realization"]
     pub fn compare(lhs: TimingWindow, rhs: TimingWindow, relation: TimingRelation) -> Self {
-        Self {
+        Self::default().and(Self {
             comparisons: vec![Comparison {
                 lhs,
                 rhs,
                 relation,
                 offset: 0.,
             }],
-        }
+        })
     }
 
     /// Compare a physical separation with an exact finite constant:
@@ -155,7 +247,15 @@ impl TimingGuard {
     /// Conjoin two guarded conditions, retaining the original expressions.
     #[must_use = "the conjunction retains upstream causal constraints"]
     pub fn and(mut self, other: Self) -> Self {
-        self.comparisons.extend(other.comparisons);
+        for mut comparison in other.comparisons {
+            comparison.normalize();
+            if comparison.tautology() || self.comparisons.iter().any(|old| old.implies(&comparison))
+            {
+                continue;
+            }
+            self.comparisons.retain(|old| !comparison.implies(old));
+            self.comparisons.push(comparison);
+        }
         self
     }
 
@@ -963,6 +1063,41 @@ pub(super) fn exact_at(
 mod tests {
     use super::super::DelayWindow;
     use super::*;
+
+    #[test]
+    fn observation_constraints_retain_only_tightest_strict_and_inclusive_bounds() -> SpiceResult<()>
+    {
+        let origin = Origin::shared(77);
+        let event = TimingWindow::exact(0.)?.after(DelayWindow::new(1., 3.)?, origin)?;
+        let mut guard = TimingGuard::default();
+        for index in 0..1000 {
+            let time = TimingWindow::exact(1. + f64::from(index) / 1000.)?;
+            guard = guard.and(TimingGuard::compare(
+                event.clone(),
+                time,
+                TimingRelation::After,
+            ));
+        }
+        guard = guard.and(TimingGuard::compare(
+            TimingWindow::exact(2.5)?,
+            event.clone(),
+            TimingRelation::NoEarlier,
+        ));
+        guard = guard.and(TimingGuard::compare(
+            event.clone(),
+            TimingWindow::exact(3.)?,
+            TimingRelation::NoLater,
+        ));
+        assert_eq!(guard.comparisons.len(), 2);
+        for (u, expected) in [(0., false), (0.5, true), (0.75, true), (1., false)] {
+            assert_eq!(
+                guard.holds(&BTreeMap::from([(origin, u)]), 100_000)?,
+                expected
+            );
+        }
+        assert_eq!(guard.status(100_000)?, GuardStatus::Conditional);
+        Ok(())
+    }
 
     #[test]
     fn pairwise_possible_orders_do_not_imply_joint_feasibility() -> SpiceResult<()> {

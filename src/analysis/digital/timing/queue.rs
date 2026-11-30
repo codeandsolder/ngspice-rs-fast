@@ -526,6 +526,51 @@ impl<T: Clone, S: Clone> GuardedFrontier<T, S> {
         })
     }
 
+    pub(in crate::analysis::digital) fn is_quiet(&self) -> bool {
+        self.branches
+            .branches()
+            .all(|(_, branch)| branch.queue.is_empty())
+    }
+
+    /// A complete partition with uniform future state no longer needs
+    /// its past timing guards. This is a semantic reduction, not a
+    /// projection of different states into one uncertain logic value.
+    /// The caller compares all live state, excluding delivery bookkeeping
+    /// which can be reset only when the queue is empty.
+    pub(in crate::analysis::digital) fn collapse_quiet(
+        &mut self,
+        equivalent: impl Fn(&S, &S) -> SpiceResult<bool>,
+        reset: impl FnOnce(&mut S),
+    ) -> SpiceResult<bool> {
+        let mut branches = self.branches.branches();
+        let Some((_, first)) = branches.next() else {
+            return Err(SpiceError::circuit("empty guarded frontier"));
+        };
+        let settled = |branch: &FrontierBranch<T, S>| {
+            branch.queue.is_empty()
+                && branch
+                    .cursor
+                    .as_ref()
+                    .is_none_or(|(time, _)| time.bounds().maximum() < self.time)
+        };
+        if !settled(first) {
+            return Ok(false);
+        }
+        for (_, branch) in branches {
+            if !settled(branch) || !equivalent(&first.state, &branch.state)? {
+                return Ok(false);
+            }
+        }
+        let mut state = first.state.clone();
+        reset(&mut state);
+        self.branches = Guarded::unconditional(FrontierBranch {
+            queue: SymbolicQueue::default(),
+            state,
+            cursor: None,
+        });
+        Ok(true)
+    }
+
     /// Read the feasible guarded states at the accepted observation.
     pub fn states(&self) -> impl Iterator<Item = (&TimingGuard, &S)> {
         self.branches

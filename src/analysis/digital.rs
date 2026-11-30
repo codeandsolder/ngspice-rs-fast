@@ -562,6 +562,7 @@ struct State {
     predictions: Vec<Option<Prediction>>,
     stats: Stats,
     diagnostics: DiagnosticLog,
+    guarded_diagnostics: std::rc::Rc<Vec<EventDiagnostic>>,
     first_fatal: Option<EventDiagnostic>,
 }
 
@@ -602,6 +603,7 @@ impl State {
             },
             stats: Stats::default(),
             diagnostics: DiagnosticLog::default(),
+            guarded_diagnostics: std::rc::Rc::new(Vec::new()),
             first_fatal: None,
         }
     }
@@ -1055,10 +1057,26 @@ impl State {
     }
 
     fn check_acceptance(&self) -> SpiceResult<()> {
-        if let Some(diagnostic) = &self.first_fatal {
+        if let Some(diagnostic) = self.first_fatal.as_ref().or_else(|| {
+            self.guarded_diagnostics
+                .iter()
+                .find(|diagnostic| diagnostic.is_fatal())
+        }) {
             return Err(SpiceError::circuit(diagnostic.to_string()));
         }
         Ok(())
+    }
+
+    fn diagnostic_records(&self) -> Vec<EventDiagnostic> {
+        let mut diagnostics = self.diagnostics.records();
+        diagnostics.extend(self.guarded_diagnostics.iter().cloned());
+        diagnostics.sort_by(|a, b| {
+            a.time
+                .total_cmp(&b.time)
+                .then_with(|| a.delta.cmp(&b.delta))
+                .then_with(|| a.model.cmp(&b.model))
+        });
+        diagnostics
     }
 
     fn charge_work(&self, before: Stats, limit: usize) -> SpiceResult<()> {
@@ -1068,7 +1086,7 @@ impl State {
         if events
             .saturating_add(evaluations)
             .saturating_add(probes)
-            .saturating_add(self.stats.diagnostics - before.diagnostics)
+            .saturating_add(self.stats.diagnostics.saturating_sub(before.diagnostics))
             > limit
         {
             return Err(SpiceError::circuit("digital event work limit exceeded"));
@@ -1375,9 +1393,13 @@ impl State {
         self.stats.events += observed.stats.events;
         self.stats.evaluations += observed.stats.evaluations;
         self.stats.rounds += observed.stats.rounds;
-        for diagnostic in observed.diagnostics {
-            self.record_diagnostic(diagnostic)?;
-        }
+        self.stats.diagnostics = self
+            .stats
+            .diagnostics
+            .saturating_sub(self.guarded_diagnostics.len())
+            .checked_add(observed.diagnostics.len())
+            .ok_or_else(|| SpiceError::circuit("digital diagnostic count overflow"))?;
+        self.guarded_diagnostics = std::rc::Rc::new(observed.diagnostics);
         changes.extend(observed.changes);
         Ok(())
     }
@@ -1578,7 +1600,7 @@ impl Engine {
     /// Chronologically ordered diagnostics from committed event evaluations.
     #[must_use = "the returned records report accepted timing violations"]
     pub fn diagnostics(&self) -> Vec<EventDiagnostic> {
-        self.accepted.diagnostics.records()
+        self.accepted.diagnostic_records()
     }
 
     /// Start a disposable trial. Dropping it leaves all accepted state and
@@ -1702,7 +1724,7 @@ impl Trial<'_> {
     /// diagnostics. Dropping the trial discards newly generated records.
     #[must_use = "the returned records describe trial timing violations"]
     pub fn diagnostics(&self) -> Vec<EventDiagnostic> {
-        self.state.diagnostics.records()
+        self.state.diagnostic_records()
     }
 
     /// Resolved net transitions in this trial, in deterministic order.

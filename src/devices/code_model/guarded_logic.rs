@@ -240,6 +240,19 @@ impl GuardedLogic {
 }
 
 impl GuardedLogicState {
+    pub(crate) fn equivalent(&self, other: &Self) -> SpiceResult<bool> {
+        if self.memory != other.memory || self.inputs != other.inputs {
+            return Ok(false);
+        }
+        match (&self.timing.history, &other.timing.history) {
+            (None, None) => Ok(true),
+            (Some(a), Some(b)) => a.equivalent_by(b, |a, b| {
+                Ok(a.same_expression(b) || (a.bounds().is_exact() && a.bounds() == b.bounds()))
+            }),
+            _ => Ok(false),
+        }
+    }
+
     pub(crate) const fn check_count(&self) -> usize {
         self.timing.count()
     }

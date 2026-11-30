@@ -59,7 +59,6 @@ struct State {
     models: Vec<GuardedLogicState>,
     dirty: BTreeSet<usize>,
     diagnostics: Vec<GuardedDiagnostic>,
-    diagnostic_start: usize,
     trace_initial: Vec<Drive>,
     traces: Vec<Vec<WaveformRequest>>,
 }
@@ -76,7 +75,6 @@ impl State {
             models: bindings.iter().map(GuardedLogic::initial_state).collect(),
             dirty: BTreeSet::new(),
             diagnostics: Vec::new(),
-            diagnostic_start: 0,
             trace_initial: vec![Drive::default(); nets],
             traces: vec![Vec::new(); nets],
         }
@@ -84,10 +82,28 @@ impl State {
 
     fn clear_traces(&mut self) {
         self.trace_initial.clone_from(&self.nets);
-        self.diagnostic_start = self.diagnostics.len();
         for trace in &mut self.traces {
             trace.clear();
         }
+    }
+
+    fn equivalent_live(&self, other: &Self) -> SpiceResult<bool> {
+        if self.drivers != other.drivers
+            || self.requested != other.requested
+            || self.nets != other.nets
+        {
+            return Ok(false);
+        }
+        for (lhs, rhs) in self.models.iter().zip(&other.models) {
+            if !lhs.equivalent(rhs)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn reset_delivery(&mut self) {
+        self.delivery = DeliveryHistory::new(self.drivers.len());
     }
 
     fn deliver(
@@ -313,6 +329,11 @@ pub struct GuardedEngine {
     network: Rc<Network>,
     bindings: Rc<[GuardedLogic]>,
     accepted: Frontier,
+    // Observing a continuously uncertain event does not itself create a
+    // causal boundary. Re-evaluate the open observation span from its
+    // latest external request (or a fully settled frontier).
+    observation_anchor: Option<Box<Frontier>>,
+    archived_diagnostics: Rc<Vec<EventDiagnostic>>,
     limits: Limits,
 }
 
@@ -350,6 +371,8 @@ impl GuardedEngine {
             network,
             bindings: bindings.into(),
             accepted,
+            observation_anchor: None,
+            archived_diagnostics: Rc::new(Vec::new()),
             limits,
         })
     }
@@ -432,7 +455,12 @@ impl GuardedEngine {
         time: Real,
         output: Output,
     ) -> SpiceResult<()> {
-        post_source_request(&mut self.accepted, driver, time, output, self.limits.work)
+        post_source_request(&mut self.accepted, driver, time, output, self.limits.work)?;
+        // An external request can depend on the accepted observation.
+        // Freeze that causal cut, including already settled equal-time
+        // groups, before replaying another observation-only span.
+        self.observation_anchor = None;
+        Ok(())
     }
 
     pub(super) fn advance_observation(
@@ -441,14 +469,43 @@ impl GuardedEngine {
         previous: &[Drive],
     ) -> SpiceResult<ObservedAdvance> {
         let start = self.time();
-        let mut frontier = self.accepted.clone();
-        frontier.edit_states(|state| {
-            state.clear_traces();
-            Ok(())
-        })?;
-        let stats = self.advance_frontier(&mut frontier, end)?;
+        if end < start {
+            return Err(SpiceError::circuit("digital observation runs backwards"));
+        }
+        let mut frontier = if let Some(anchor) = &self.observation_anchor {
+            anchor.as_ref().clone()
+        } else {
+            let mut anchor = self.accepted.clone();
+            anchor.edit_states(|state| {
+                state.clear_traces();
+                Ok(())
+            })?;
+            anchor
+        };
+        let anchor = frontier.clone();
+        let cumulative = self.advance_frontier(&mut frontier, end)?;
+        // The same physical work can be replayed as a continuous timing
+        // interval is observed. Count actual computation, including replay,
+        // but do not append duplicate diagnostic occurrences.
+        let stats = cumulative;
         let (nets, changes) = project_changes(&frontier, start, previous, self.limits.work)?;
-        let diagnostics = summarize_diagnostics(&frontier, self.limits.work)?;
+        let mut diagnostics = self.archived_diagnostics.as_ref().clone();
+        diagnostics.extend(summarize_diagnostics(&frontier, self.limits.work)?);
+        if frontier.is_quiet() {
+            // Diagnostics are complete at quiescence. Preserve their
+            // certainty and occurrence information separately from the
+            // live state, before forgetting a uniform joint partition.
+            frontier.edit_states(|state| {
+                state.clear_traces();
+                state.diagnostics.clear();
+                Ok(())
+            })?;
+            frontier.collapse_quiet(State::equivalent_live, State::reset_delivery)?;
+            self.archived_diagnostics = Rc::new(diagnostics.clone());
+            self.observation_anchor = None;
+        } else {
+            self.observation_anchor = Some(Box::new(anchor));
+        }
         self.accepted = frontier;
         Ok(ObservedAdvance {
             nets,
@@ -742,7 +799,7 @@ fn summarize_diagnostics(frontier: &Frontier, budget: usize) -> SpiceResult<Vec<
     let mut summaries = Vec::<DiagnosticSummary>::new();
     let total = frontier.states().count();
     for (branch, (_, state)) in frontier.states().enumerate() {
-        for diagnostic in &state.diagnostics[state.diagnostic_start..] {
+        for diagnostic in &state.diagnostics {
             let elapsed = diagnostic
                 .violation
                 .time
@@ -965,6 +1022,7 @@ impl GuardedTrial<'_> {
             Ok(())
         })?;
         self.engine.accepted = self.frontier;
+        self.engine.observation_anchor = None;
         Ok(())
     }
 }
@@ -1189,6 +1247,53 @@ mod tests {
                 .any(|(_, drive)| *drive == high)
         );
         assert_eq!(engine.time(), 1.5);
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_observations_do_not_create_causal_partitions() -> SpiceResult<()> {
+        let mut network = Network::default();
+        let input = network.add_net();
+        let middle = network.add_net();
+        let output = network.add_net();
+        let source = network.add_source(input)?;
+        for (from, to, max) in [(input, middle, 3.), (middle, output, 2.)] {
+            let delay = DelayWindow::new(1., max)?;
+            network.add_model(
+                WindowGate::new(GateKind::Buffer, 1, WindowDelays::binary(delay, delay))?,
+                &[from],
+                &[to],
+            )?;
+        }
+        let driver = network.sources[source.0];
+        let mut engine = GuardedEngine::new(network, Limits::default())?;
+        let low = Drive::strong(Logic::Zero);
+        let high = Drive::strong(Logic::One);
+        let sample = |drive| Output {
+            drive,
+            delays: Delays::ZERO,
+            mode: DelayMode::Transport,
+        };
+        engine.request_driver(driver, 0., sample(low))?;
+        let mut nets = engine.advance_observation(0., &[Drive::default(); 3])?.nets;
+        engine.request_driver(driver, 1., sample(high))?;
+        let mut maximum_branches = 0;
+        for i in 0..=200 {
+            let time = 1. + f64::from(i) / 25.;
+            nets = engine.advance_observation(time, &nets)?.nets;
+            let expected = if time < 3. {
+                Logic::Zero
+            } else if time < 6. {
+                Logic::Rising
+            } else {
+                Logic::One
+            };
+            assert_eq!(nets[output.0].logic, expected, "observation at {time}");
+            maximum_branches = maximum_branches.max(engine.accepted.states().count());
+        }
+        assert!(maximum_branches <= 4, "{maximum_branches} distinct states");
+        assert_eq!(engine.accepted.states().count(), 1);
+        assert!(engine.observation_anchor.is_none());
         Ok(())
     }
 }
