@@ -1261,7 +1261,7 @@ impl<'a> PreparedRun<'a> {
             let device = point.device(self.circuit, index);
             if (!time_dependent && device.depends_on_time())
                 || device.depends_on_frequency()
-                || (device.small_signal_depends_on_frequency()
+                || (!device.supports_memoryless_physical_dae()
                     && (!time_dependent || !device.supports_physical_time_law()))
                 || device.delay_line().is_some()
                 || device.has_discrete_state()

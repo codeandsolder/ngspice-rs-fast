@@ -1144,6 +1144,37 @@ impl SparseMatrix {
         self.add_untraced(row, col, value)
     }
 
+    /// Add a sequence of contributions in order, amortizing trace state
+    /// checks over the matching prefix. Unlike a fixed batch, coordinates
+    /// may change on any load. A divergence resumes the ordinary recorded
+    /// stamping path at the first differing entry, without double stamping.
+    /// Original-stamp ledgers retain every individual contribution.
+    pub(crate) fn add_ordered(&mut self, entries: &[Triplet]) -> SpiceResult<()> {
+        let mut consumed = 0;
+        if self.original.is_none()
+            && let Some(bound) = &mut self.bound
+            && bound.recording.is_none()
+            && let Some(traced) = bound.trace.entries.get(bound.cursor..bound.end)
+        {
+            for (entry, &(row, col, id)) in entries.iter().zip(traced) {
+                if entry.row != row as usize || entry.col != col as usize {
+                    break;
+                }
+                observe_column(&mut self.column_peaks, entry.col, entry.value);
+                bound.values[id as usize] += entry.value;
+                consumed += 1;
+            }
+            if consumed != 0 {
+                bound.cursor += consumed;
+                bound.view.take();
+            }
+        }
+        for entry in &entries[consumed..] {
+            self.add(entry.row, entry.col, entry.value)?;
+        }
+        Ok(())
+    }
+
     /// [`Self::add`] off the replayed trace: range check, pattern lookup
     /// (which may start this load's own trace) or a triplet.
     #[inline(never)]
@@ -2044,6 +2075,74 @@ mod tests {
                 .iter()
                 .any(|t| t.row == 0 && t.col == 2 && t.value == 7.)
         );
+    }
+
+    #[test]
+    fn ordered_batches_preserve_trace_divergence_and_contribution_order() {
+        let positions = [(0, 0), (0, 1), (1, 0), (1, 1)];
+        let original = [(0, 0, 1e16), (0, 0, -1e16), (0, 0, 1.), (1, 1, 2.)];
+        let batches = [
+            original,
+            [(0, 0, 1e16), (0, 0, 1.), (0, 0, -1e16), (1, 1, 2.)],
+            [(0, 0, 1e16), (0, 0, -1e16), (1, 0, 1.), (1, 1, 2.)],
+            [(0, 0, 1e16), (0, 0, 1.), (0, 0, -1e16), (1, 1, 3.)],
+        ];
+        for ledger in [false, true] {
+            let single_pattern = Arc::new(Pattern::new(2, positions).unwrap());
+            let batch_pattern = Arc::new(Pattern::new(2, positions).unwrap());
+            let mut single = SparseMatrix::bound(single_pattern.clone()).unwrap();
+            let mut batch = SparseMatrix::bound(batch_pattern.clone()).unwrap();
+            for entries in batches {
+                single.clear();
+                batch.clear();
+                single.record_original(ledger);
+                batch.record_original(ledger);
+                single.begin_device(0).unwrap();
+                batch.begin_device(0).unwrap();
+                for (row, col, value) in entries {
+                    single.add(row, col, value).unwrap();
+                }
+                let entries = entries.map(|(row, col, value)| Triplet { row, col, value });
+                // Exercise full matches and partial prefixes across a split.
+                batch.add_ordered(&entries[..1]).unwrap();
+                batch.add_ordered(&entries[1..]).unwrap();
+                single.begin_device(1).unwrap();
+                batch.begin_device(1).unwrap();
+                single.add(0, 1, -3.).unwrap();
+                batch.add_ordered(&[]).unwrap();
+                batch
+                    .add_ordered(&[Triplet {
+                        row: 0,
+                        col: 1,
+                        value: -3.,
+                    }])
+                    .unwrap();
+                single.record_trace().unwrap();
+                batch.record_trace().unwrap();
+                assert_eq!(single.triplets(), batch.triplets());
+                assert_eq!(single_pattern.trace(), batch_pattern.trace());
+                assert_eq!(single.original, batch.original);
+                for x in [[1., 1.], [1e-16, 1.]] {
+                    let x = Vector::from_slice(&x);
+                    assert_eq!(
+                        single.has_large_original_product(&x, 1e3),
+                        batch.has_large_original_product(&x, 1e3)
+                    );
+                }
+            }
+        }
+        // Missing positions and unbound matrices still take the ordinary path.
+        let entries = [Triplet {
+            row: 1,
+            col: 0,
+            value: 3.,
+        }];
+        let mut unbound = SparseMatrix::new(2, 2);
+        let mut overflow =
+            SparseMatrix::bound(Arc::new(Pattern::new(2, [(0, 0)]).unwrap())).unwrap();
+        unbound.add_ordered(&entries).unwrap();
+        overflow.add_ordered(&entries).unwrap();
+        assert_eq!(unbound.triplets(), overflow.triplets());
     }
 
     #[test]
