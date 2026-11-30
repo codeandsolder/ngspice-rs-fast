@@ -395,14 +395,8 @@ fn at(plot: &Plot, name: &str, t: f64) -> f64 {
 }
 
 #[test]
-#[ignore = "requires NGSPICE_BIN; independent Berkeley ACM=10 equivalent native C witness"]
-fn source_berkeley_transient_matches_live_ngspice() -> anyhow::Result<()> {
-    use ngspice_conformance::{
-        ngspice::Scratch,
-        process::{ProcessLimits, run},
-    };
-    use ngspice_rs::analysis::RawFile;
-    let binary = std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN");
+fn source_berkeley_transient_matches_independent_ngspice47() -> anyhow::Result<()> {
+    let witness = include_str!("fixtures/prepared_bsim3/berkeley-transient-ngspice47.tsv");
     for (family, sign) in [("NMOS", 1.), ("PMOS", -1.)] {
         let core = format!(
             "vd d 0 {}\nvg g 0 pwl(0 {} 10n {} 40n {} 80n {} 110n {} 150n {})\nvs s 0 0\nvb b 0 {}\nM1 d g s b nn L=1u W=5u M=2 AD=2p AS=3p PD=7u PS=9u NRD=0 NRS=0",
@@ -427,35 +421,21 @@ fn source_berkeley_transient_matches_live_ngspice() -> anyhow::Result<()> {
             AnalysisKind::Transient,
             &["0.1n", "150n", "0", "0.1n"],
         )?;
-        let dir = Scratch::new("prepared-bsim3-berkeley-c")?;
-        let native = model
-            .replace("LEVEL=53", "LEVEL=8")
-            .replace("ACM=10", "ACM=0 CAPMOD=3 XPART=0 CGBO=0");
-        fs::write(
-            dir.path().join("c.cir"),
-            format!(
-                "native reference\n{core}\n{native}\n.option temp=50 tnom=27 reltol=1e-6\n.tran 0.1n 150n 0 0.1n\n.control\nset filetype=ascii\nrun\nwrite result.raw\nquit\n.endc\n.end\n"
-            ),
-        )?;
-        let result = run(&binary, dir.path(), &["-b", "c.cir"], ProcessLimits::ORACLE)?;
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let raw = RawFile::parse(&fs::read_to_string(dir.path().join("result.raw"))?)?;
-        let reference = &raw.plots[0].plot;
-        for t in [5e-9, 20e-9, 30e-9, 50e-9, 70e-9, 90e-9, 100e-9, 140e-9] {
-            for name in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"] {
-                close(
-                    at(&ours, name, t),
-                    at(reference, name, t),
-                    1e-3,
-                    1e-12,
-                    name,
-                );
+        let mut count = 0;
+        for row in witness.lines().skip(1) {
+            let mut fields = row.split('\t');
+            if fields.next() != Some(family) {
+                continue;
             }
+            let t: f64 = fields.next().expect("sample time").parse()?;
+            for name in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"] {
+                let expected: f64 = fields.next().expect("terminal current").parse()?;
+                close(at(&ours, name, t), expected, 1e-3, 1e-12, name);
+            }
+            assert!(fields.next().is_none());
+            count += 1;
         }
+        assert_eq!(count, 8);
     }
     Ok(())
 }

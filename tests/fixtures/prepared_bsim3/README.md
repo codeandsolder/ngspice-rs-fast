@@ -1,0 +1,3 @@
+# BSIM3 source-selected Berkeley transient witness
+
+Independent ngspice 47 reference decks, run with `ngspice -b <deck>` in a scratch directory. Each ASCII raw plot contains 1524 points. The TSV records all four voltage-source currents in amperes, linearly interpolated from the two adjacent raw time samples at 5, 20, 30, 50, 70, 90, 100, and 140 ns. The HSPICE source deck uses LEVEL=53 VERSION=3.3 ACM=10 (Berkeley geometry), ambient 35 C and DTEMP=15 C. The native reference uses LEVEL=8 ACM=0 CAPMOD=3 XPART=0 CGBO=0 and 50 C. Both use the same explicit geometry, model parameters and multiplicity. Samples are away from waveform corners.
