@@ -285,6 +285,20 @@ fn prepared_behavioural_draws_are_static_and_macro_arguments_are_shared() -> Spi
 }
 
 #[test]
+fn prepared_scalar_macro_paths_preserve_independence_and_caller_capture() -> SpiceResult<()> {
+    let source = deck(
+        ".func draw(t) {simetrix_stat_unif(9,1,7,1,0,0,t)}\n.func pair(t) {draw(t)-draw(t)}\n.func twice(x) {x-x}\n.func outer(t) {pair(t)-pair(t)}\n.param a={outer(.2)} b={twice(pair(.2))} c={twice(draw(.2))}",
+    );
+    let first = ParamScope::for_netlist(&source)?;
+    let second = ParamScope::for_netlist(&source)?;
+    assert_ne!(first.get("a"), Some(0.));
+    assert_eq!(first.get("a"), second.get("a"));
+    assert_eq!(first.get("b"), Some(0.));
+    assert_eq!(first.get("c"), Some(0.));
+    Ok(())
+}
+
+#[test]
 fn prepared_nested_models_preserve_the_actual_ancestor_owner() -> SpiceResult<()> {
     let source = deck(
         ".param t=.1\n        .func draw(t) {simetrix_stat_unifl(9,1,7,1,0,0,t)}\n        .model global d(is={1e-14*draw(t)})\n        .subckt inner a b\n.param t=.9\nd1 a 0 global\nd2 b 0 local\n.ends\n        .subckt outer a b c d\n.param t=.3\n.model local d(is={1e-14*draw(t)})\n        x1 a b inner\nx2 c d inner\n.ends\n        x1 a1 b1 c1 d1 outer\nx2 a2 b2 c2 d2 outer",

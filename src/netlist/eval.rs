@@ -61,7 +61,7 @@ pub use plan::{
 };
 use statistics::{PreparedSite, Realization, Sampler};
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -1530,6 +1530,7 @@ struct Frame<'a> {
     source: ExprSource<'a>,
     call: SourceLoc,
     call_offset: Option<u64>,
+    statistical_identity: OnceCell<Option<model_statistics::Identity>>,
     outer: Option<&'a Self>,
 }
 
@@ -1547,22 +1548,20 @@ struct Env<'a> {
 impl<'a> Env<'a> {
     /// The path of static macro invocations, not evaluation order or values.
     fn statistical_expression(&self) -> Option<model_statistics::Identity> {
-        let mut identity = self
-            .expression_identity
-            .or_else(|| self.sampler.prepared_site().map(|site| site.expression))?;
-        let mut frames = Vec::new();
-        let mut frame = self.frame;
-        while let Some(active) = frame {
-            frames.push(active);
-            frame = active.outer;
+        if let Some(frame) = self.frame {
+            return *frame.statistical_identity.get_or_init(|| {
+                Some(
+                    frame
+                        .caller
+                        .statistical_expression()?
+                        .child(b"macro")
+                        .child(frame.def.name.as_bytes())
+                        .child(&frame.call_offset?.to_le_bytes()),
+                )
+            });
         }
-        for active in frames.into_iter().rev() {
-            identity = identity
-                .child(b"macro")
-                .child(active.def.name.as_bytes())
-                .child(&active.call_offset?.to_le_bytes());
-        }
-        Some(identity)
+        self.expression_identity
+            .or_else(|| self.sampler.prepared_site().map(|site| site.expression))
     }
 
     /// A name: the formals of the active calls, innermost first (C's textual
@@ -2019,6 +2018,7 @@ fn call(
             .span
             .relative_to(root.span)
             .map(|span| span.start as u64),
+        statistical_identity: OnceCell::new(),
         outer: env.frame,
     };
     let inner = Env {
