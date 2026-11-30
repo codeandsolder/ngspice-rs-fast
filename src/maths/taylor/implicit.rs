@@ -54,8 +54,12 @@ fn certify(seed: Real, coefficients: &[Jet]) -> SpiceResult<()> {
 /// Lift a selected scalar root through the implicit function theorem. Each
 /// Newton step doubles the number of correct formal coefficients. The
 /// constant coefficient stays fixed: its residual is just scalar roundoff.
-/// Partial derivatives use -P_parameter/P_root, including the complete
+/// Partial derivatives use `-P_parameter/P_root`, including the complete
 /// time dependence of both terms.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "crate-restricted visibility is required by the unreachable_pub lint"
+)]
 pub(crate) fn simple_root<const N: usize>(
     seed: Real,
     coefficients: &[Differential<N>],

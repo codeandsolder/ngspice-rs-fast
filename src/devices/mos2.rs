@@ -543,7 +543,7 @@ impl<T: Value> BaumInputs<T> {
             }
         }
         let root = baum_scalar_root(points)
-            .map(|seed| T::simple_root(seed, &coefficients))
+            .map(|seed| T::simple_root(refine_baum_root(seed, points), &coefficients))
             .transpose()?;
         if !reference_load {
             // Root presence is also a discrete region, including the source
@@ -618,7 +618,10 @@ fn baum_scalar_root([a1, b1, c1, d1]: [Real; 4]) -> Option<Real> {
         }
         let half = b1 / scale / 2.;
         let constant = d1 / scale / scale;
-        let norm = rounded_sqrt(half.mul_add(half, -constant), half * half + constant.abs());
+        let norm = rounded_sqrt(
+            half.mul_add(half, -constant),
+            half.mul_add(half, constant.abs()),
+        );
         if !norm.is_finite() {
             return None;
         }
@@ -687,6 +690,44 @@ fn baum_scalar_root([a1, b1, c1, d1]: [Real; 4]) -> Option<Real> {
         };
     }
     valid
+}
+
+/// Refine the selected positive root without changing its branch. The
+/// closed form supplies the seed; the defining polynomial supplies the
+/// correction. Stop at the best representable residual, not an absolute
+/// voltage or polynomial tolerance. Near a multiple root, the implicit
+/// evaluator will separately require a numerically resolved slope.
+fn refine_baum_root(mut root: Real, coefficients: [Real; 4]) -> Real {
+    let evaluate = |x: Real| {
+        let mut value: Real = 1.;
+        let mut slope: Real = 0.;
+        for coefficient in coefficients {
+            slope = slope.mul_add(x, value);
+            value = value.mul_add(x, coefficient);
+        }
+        (value, slope)
+    };
+    let (mut value, mut slope) = evaluate(root);
+    // The closed-form seed is already within the reference acceptance
+    // bound. Require decreasing residual magnitude and retain the local
+    // slope direction; a multiple or unresolved root is handled by the
+    // implicit continuation certificate.
+    for _ in 0..Real::MANTISSA_DIGITS {
+        let next = root - value / slope;
+        if !next.is_finite() || next <= 0. || next == root {
+            break;
+        }
+        let (next_value, next_slope) = evaluate(next);
+        if !next_value.is_finite()
+            || !next_slope.is_finite()
+            || next_value.abs() >= value.abs()
+            || next_slope.is_sign_positive() != slope.is_sign_positive()
+        {
+            break;
+        }
+        (root, value, slope) = (next, next_value, next_slope);
+    }
+    root
 }
 
 static MODEL_SCHEMA: ScalarSchema<'static> = ScalarSchema::new(MODEL);
@@ -999,19 +1040,32 @@ mod tests {
                             "{model:?}, {biases:?}: vdsat"
                         );
                         for k in 0..3 {
-                            let mut lo = biases;
-                            let mut hi = biases;
-                            let h = 2e-6;
-                            lo[k] -= h;
-                            hi[k] += h;
-                            let (lo, hi) = (scalar(lo), scalar(hi));
-                            for (law, lo, hi, name) in [
-                                (&point.current, lo.cdrain, hi.cdrain, "current"),
-                                (&point.vdsat, lo.vdsat, hi.vdsat, "vdsat"),
-                                (&point.von, lo.von, hi.von, "von"),
+                            // Richardson's centered stencil reduces both
+                            // truncation and the relative amplification of
+                            // rounded scalar root/voltage cancellation.
+                            let h = 2e-4;
+                            let sample = |delta| {
+                                let mut shifted = biases;
+                                shifted[k] += delta;
+                                scalar(shifted)
+                            };
+                            let [ll, lo, hi, hh] = [-2. * h, -h, h, 2. * h].map(sample);
+                            for (law, values, name) in [
+                                (
+                                    &point.current,
+                                    [ll.cdrain, lo.cdrain, hi.cdrain, hh.cdrain],
+                                    "current",
+                                ),
+                                (
+                                    &point.vdsat,
+                                    [ll.vdsat, lo.vdsat, hi.vdsat, hh.vdsat],
+                                    "vdsat",
+                                ),
+                                (&point.von, [ll.von, lo.von, hi.von, hh.von], "von"),
                             ] {
                                 let actual = law.gradient[k].as_ref().map_or(0., Jet::value);
-                                let expected = (hi - lo) / (2. * h);
+                                let [ll, lo, hi, hh] = values;
+                                let expected = 8_f64.mul_add(hi - lo, ll - hh) / (12. * h);
                                 let floor = if name == "current" { 1e-14 } else { 1e-9 };
                                 assert!(
                                     (actual - expected).abs() <= 2e-6 * expected.abs() + floor,

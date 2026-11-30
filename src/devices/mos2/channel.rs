@@ -241,9 +241,7 @@ pub(super) fn evaluate<T: Value>(
     let argv = overdrive.plus(&phi_min);
     let gamma = gamasd.divided_by(eta);
     let (mut vdsat, mut dsdvgs, mut dsdvbs) = if guard(5, &gamma, 0., Greater)? {
-        if !guard(6, &argv, 0., Greater)? {
-            (zero.clone(), 0., 0.)
-        } else {
+        if guard(6, &argv, 0., Greater)? {
             // Algebraically equivalent form also regular when gamma tends
             // to zero on the positive side of the branch.
             let norm = gamma.hypot_root(&argv.scaled(4.))?;
@@ -259,6 +257,8 @@ pub(super) fn evaluate<T: Value>(
                     .mul_add(dgddvb, 1. / arg1),
             );
             (voltage, dg, db)
+        } else {
+            (zero.clone(), 0., 0.)
         }
     } else {
         (overdrive.clone(), 1., 0.)
@@ -266,8 +266,8 @@ pub(super) fn evaluate<T: Value>(
     if !guard(7, &vdsat, 0., Greater)? {
         vdsat = zero.clone();
     }
-    if model.vmax > 0. {
-        if let Some(root) = (BaumInputs {
+    if model.vmax > 0.
+        && let Some(root) = (BaumInputs {
             v1: argv,
             v2: phi_min.clone(),
             xv: gate.constant(model.vmax * length).ratio(&ueff)?,
@@ -275,9 +275,8 @@ pub(super) fn evaluate<T: Value>(
             sarg3: sarg1.times(sarg1).times(sarg1),
         })
         .root(reference_load, &mut guard)?
-        {
-            vdsat = root.product_add(&root, &phi_min.scaled(-1.));
-        }
+    {
+        vdsat = root.product_add(&root, &phi_min.scaled(-1.));
     }
     let (drain_integral, drain_bias) =
         integral(phi, bulk, drain, sarg1, &drain_body.root, 8, &mut guard)?;
