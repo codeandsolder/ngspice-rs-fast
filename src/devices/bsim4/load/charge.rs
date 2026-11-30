@@ -35,7 +35,6 @@
     unused_variables,
     reason = "reference intermediate symbols retain their calculation context"
 )]
-#![expect(unused_parens, reason = "preserve C expression grouping")]
 use super::{
     DELTA_3, DELTA_4, EXP_THRESHOLD, Instance, LoadCkt, MAX_EXP, MIN_EXP, Model, SizeParam,
     depletion_charge, fabs, mode, smooth_local_drain, smooth_positive, state,
@@ -334,6 +333,7 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
 }
 
 /// Charge companion RHS current contributions.
+#[derive(Default)]
 pub(super) struct ChargeCurrents {
     pub(super) ceqqb: f64,
     pub(super) ceqqd: f64,
@@ -344,6 +344,7 @@ pub(super) struct ChargeCurrents {
 }
 
 /// Terminal and internal-node companion conductances.
+#[derive(Default)]
 pub(super) struct CapacitanceStamp {
     pub(super) gcbbb: f64,
     pub(super) gcbdb: f64,
@@ -373,6 +374,7 @@ pub(super) struct CapacitanceStamp {
 }
 
 /// Non-quasi-static charge-deficit conductances and partition derivatives.
+#[derive(Default)]
 pub(super) struct NqsStamp {
     pub(super) cqcheq: f64,
     pub(super) cqdef: f64,
@@ -404,6 +406,32 @@ pub(super) struct Companion {
     pub(super) nqs: NqsStamp,
 }
 
+const NQS_SCALE: f64 = 1e-9;
+
+impl Companion {
+    /// C line850: no time-dependent companion contributions. DC sweep
+    /// callers still prepare and store the intrinsic/extrinsic charge state
+    /// before entering this path. NQS keeps its equilibrium rate.
+    fn inactive(model: &Model, here: &mut Instance, size: &SizeParam) -> Self {
+        here.gtau = if here.trnqsMod != 0 {
+            let oxide_area = model.coxe * size.weffCV * here.nf * size.leffCV;
+            (here.gcrg / oxide_area) * NQS_SCALE
+        } else {
+            0.
+        };
+        let dxpart = if here.mode > 0 { 0.4 } else { 0.6 };
+        Self {
+            currents: ChargeCurrents::default(),
+            capacitance: CapacitanceStamp::default(),
+            nqs: NqsStamp {
+                dxpart,
+                sxpart: 1. - dxpart,
+                ..NqsStamp::default()
+            },
+        }
+    }
+}
+
 /// Assemble overlap, junction and NQS companions; small-signal initialization returns no stamp.
 pub(super) fn companion(
     model: &Model,
@@ -413,8 +441,10 @@ pub(super) fn companion(
     bias: &LoadBias,
     charges: &IntrinsicCharges,
 ) -> SpiceResult<Option<Companion>> {
+    if bias.ChargeComputationNeeded == 0 {
+        return Ok(Some(Companion::inactive(model, here, pParam)));
+    }
     let &LoadBias {
-        ChargeComputationNeeded,
         qdef,
         vbd,
         vbd_jct,
@@ -515,17 +545,9 @@ pub(super) fn companion(
     let mut Css: f64 = 0.0;
     let mut vgdx: f64 = 0.0;
     let mut vgsx: f64 = 0.0;
-    let ScalingFactor = 1.0e-9;
-    // C's `goto line850` and `goto line1000` out of the charge block are
-    // breaks out of 'charges with these flags; leaving the block normally
-    // is C's `goto line860`. (C's bypass `goto line755`/`line860` cannot
-    // happen: the port never bypasses, CKTbypass = 0.)
-    let mut goto_line850 = false;
-    'charges: {
-        if ChargeComputationNeeded == 0 {
-            goto_line850 = true;
-            break 'charges;
-        }
+    // C's charge-state update precedes the DC-sweep and small-signal
+    // exits. Only transient loads proceed to integration and line860.
+    {
         if here.rgateMod == 3 {
             vgdx = vgmd;
             vgsx = vgms;
@@ -638,7 +660,7 @@ pub(super) fn companion(
             } else {
                 qcheq = here.qchqs;
                 CoxWL = model.coxe * pParam.weffCV * here.nf * pParam.leffCV;
-                T0 = qdef * ScalingFactor / CoxWL;
+                T0 = qdef * NQS_SCALE / CoxWL;
                 here.gtg = T0 * here.gcrgg;
                 ggtg = here.gtg;
                 here.gtd = T0 * here.gcrgd;
@@ -647,7 +669,7 @@ pub(super) fn companion(
                 ggts = here.gts;
                 here.gtb = T0 * here.gcrgb;
                 ggtb = here.gtb;
-                gqdef = ScalingFactor * ag0;
+                gqdef = NQS_SCALE * ag0;
                 gcqgb = here.cqgb * ag0;
                 gcqdb = here.cqdb * ag0;
                 gcqsb = here.cqsb * ag0;
@@ -816,7 +838,7 @@ pub(super) fn companion(
             } else {
                 qcheq = here.qchqs;
                 CoxWL = model.coxe * pParam.weffCV * here.nf * pParam.leffCV;
-                T0 = qdef * ScalingFactor / CoxWL;
+                T0 = qdef * NQS_SCALE / CoxWL;
                 here.gtg = T0 * here.gcrgg;
                 ggtg = here.gtg;
                 here.gts = T0 * here.gcrgd;
@@ -825,7 +847,7 @@ pub(super) fn companion(
                 ggtd = here.gtd;
                 here.gtb = T0 * here.gcrgb;
                 ggtb = here.gtb;
-                gqdef = ScalingFactor * ag0;
+                gqdef = NQS_SCALE * ag0;
                 gcqgb = here.cqgb * ag0;
                 gcqdb = here.cqsb * ag0;
                 gcqsb = here.cqdb * ag0;
@@ -919,7 +941,7 @@ pub(super) fn companion(
             }
         }
         if here.trnqsMod != 0 {
-            ckt.set_state0(state::QCDUMP, qdef * ScalingFactor);
+            ckt.set_state0(state::QCDUMP, qdef * NQS_SCALE);
             if (ckt.mode() & mode::MODEINITTRAN) != 0 {
                 ckt.set_state1(state::QCDUMP, ckt.state0(state::QCDUMP));
             }
@@ -942,13 +964,8 @@ pub(super) fn companion(
         if (ckt.mode() & mode::MODEINITSMSIG) != 0 {
             return Ok(None);
         }
-        if ChargeComputationNeeded == 0 {
-            goto_line850 = true;
-            break 'charges;
-        }
         if (ckt.mode() & mode::MODEDCTRANCURVE) != 0 {
-            goto_line850 = true;
-            break 'charges;
+            return Ok(Some(Companion::inactive(model, here, pParam)));
         }
         if (ckt.mode() & mode::MODEINITTRAN) != 0 {
             ckt.set_state1(state::QB, ckt.state0(state::QB));
@@ -973,68 +990,7 @@ pub(super) fn companion(
             (geq, ceq) = ckt.integrate(0.0, state::QBD)?;
         }
     }
-    if goto_line850 {
-        // C label `line850:`.
-        ceqqd = 0.0;
-        ceqqb = ceqqd;
-        ceqqg = ceqqb;
-        ceqqjs = 0.0;
-        ceqqjd = ceqqjs;
-        cqdef = 0.0;
-        cqcheq = cqdef;
-        gcdbb = 0.0;
-        gcdsb = gcdbb;
-        gcddb = gcdsb;
-        gcdgb = gcddb;
-        gcsbb = 0.0;
-        gcssb = gcsbb;
-        gcsdb = gcssb;
-        gcsgb = gcsdb;
-        gcgbb = 0.0;
-        gcgsb = gcgbb;
-        gcgdb = gcgsb;
-        gcggb = gcgdb;
-        gcbbb = 0.0;
-        gcbsb = gcbbb;
-        gcbgb = gcbsb;
-        gcbdb = gcbgb;
-        gcgmbb = 0.0;
-        gcgmsb = gcgmbb;
-        gcgmdb = gcgmsb;
-        gcgmgmb = gcgmdb;
-        ceqqgmid = 0.0;
-        gcbgmb = ceqqgmid;
-        gcsgmb = gcbgmb;
-        gcdgmb = gcsgmb;
-        gcsbsb = 0.0;
-        gcdbdb = gcsbsb;
-        gcqbb = 0.0;
-        gcqsb = gcqbb;
-        gcqdb = gcqsb;
-        gcqgb = gcqdb;
-        gqdef = gcqgb;
-        ggts = 0.0;
-        ggtb = ggts;
-        ggtd = ggtb;
-        ggtg = ggtd;
-        dxpart = (if (here.mode > 0) { 0.4 } else { 0.6 });
-        sxpart = (1.0 - (dxpart));
-        ddxpart_dVs = 0.0;
-        ddxpart_dVb = ddxpart_dVs;
-        ddxpart_dVg = ddxpart_dVb;
-        ddxpart_dVd = ddxpart_dVg;
-        dsxpart_dVs = 0.0;
-        dsxpart_dVb = dsxpart_dVs;
-        dsxpart_dVg = dsxpart_dVb;
-        dsxpart_dVd = dsxpart_dVg;
-        if here.trnqsMod != 0 {
-            CoxWL = model.coxe * pParam.weffCV * here.nf * pParam.leffCV;
-            T1 = here.gcrg / CoxWL;
-            here.gtau = T1 * ScalingFactor;
-        } else {
-            here.gtau = 0.0;
-        }
-    } else {
+    {
         // C label `line860:`.
         cqgate = ckt.state0(state::CQG);
         cqbody = ckt.state0(state::CQB);
