@@ -53,7 +53,7 @@ fn full_hfet2_physical_partials_match_unintegrated_scalar_values() -> SpiceResul
                     state[0].set(index, pol * value)?;
                     state[1].set(index, pol * slope)?;
                 }
-                physical_rate::assert_partials(&circuit, &context, &state, SCALE)
+                physical_rate::assert_partials(&circuit, &context, &state, SCALE, &[g, dp, sp])
                     .unwrap_or_else(|e| panic!("{family} {extra} {gs} {gd}: {e}"));
             }
         }

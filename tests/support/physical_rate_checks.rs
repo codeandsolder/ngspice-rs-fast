@@ -22,6 +22,7 @@ pub(super) fn assert_partials(
     context: &ModelContext,
     state: &[Vector],
     scale: f64,
+    intrinsic_rows: &[usize],
 ) -> SpiceResult<()> {
     let run = circuit.prepare_run();
     let dae = run.prepare_physical_dae(context, TransientTiming::new(scale, 5e-6)?)?;
@@ -31,7 +32,8 @@ pub(super) fn assert_partials(
     let point = dae.evaluate_taylor(state, 0., scale, Limit::Right)?;
     let rate = point.rate.as_ref().unwrap();
     let scalar = residual(&state[0])?;
-    let cap = circuit.small_signal_system(context, &state[0])?.e;
+    let system = circuit.small_signal_system(context, &state[0])?;
+    let cap = &system.e;
     let current = cap.mul_vector(&state[1])?;
     for r in 0..n {
         close(
@@ -56,6 +58,9 @@ pub(super) fn assert_partials(
             );
         }
     }
+    // A series-only matrix entry has the same exact derivative in the
+    // ordinary Newton stamp. Compare those directly to avoid subtracting
+    // unrelated, potentially enormous intrinsic currents.
     // Two nested fourth-order centered stencils, independent of the
     // analytic result. The larger initial step also resolves weak series
     // partials when a large nonlinear current shares the same residual row.
@@ -77,10 +82,22 @@ pub(super) fn assert_partials(
         let [coarse, middle, fine] = pairs;
         let [coarse, middle, fine] = [coarse?, middle?, fine?];
         for r in 0..n {
+            let linear = !intrinsic_rows.contains(&r) || !intrinsic_rows.contains(&col);
+            if linear {
+                close(
+                    point.conductance[0].get(r, col),
+                    system.a.get(r, col),
+                    2e-10,
+                    1e-13,
+                );
+            }
             for (kind, actual, divisor, absolute, select) in [
                 ("static", point.conductance[0].get(r, col), 1., 1e-10, 0),
                 ("rate", rate.state_jacobian[0].get(r, col), scale, 1e-15, 1),
             ] {
+                if linear && select == 0 {
+                    continue;
+                }
                 let derivative = |pair: &((Vector, Vector), (Vector, Vector)), step: f64| {
                     let (lo, hi) = if select == 0 {
                         (&pair.0.0, &pair.1.0)
