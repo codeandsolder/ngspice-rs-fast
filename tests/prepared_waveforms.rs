@@ -1753,6 +1753,18 @@ fn prepared_trigger_controls_bind_to_each_lexical_electrical_occurrence() {
             .unwrap();
     close(plot.value("v(a)", 0).unwrap().re, 6., 1e-10);
     close(plot.value("v(b)", 0).unwrap().re, 12., 1e-10);
+    let ac = AnalysisInput::with_arguments(AnalysisKind::Ac, ["lin", "2", "1k", "2k"])
+        .resolve()
+        .unwrap()
+        .run(&mut circuit, &config.context())
+        .unwrap();
+    for index in 0..ac.point_count() {
+        for node in ["v(a)", "v(b)"] {
+            let value = ac.value(node, index).unwrap();
+            close(value.re, 2., 1e-10);
+            close(value.im, 0., 1e-10);
+        }
+    }
 }
 
 #[test]
