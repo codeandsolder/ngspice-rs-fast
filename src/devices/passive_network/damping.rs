@@ -335,6 +335,10 @@ impl DampingShunt {
 }
 
 impl Device for DampingShunt {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::THERMAL
+    }
+
     fn name(&self) -> &str {
         &self.name
     }

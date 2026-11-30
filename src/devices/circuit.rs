@@ -33,7 +33,7 @@ use crate::devices::elaboration::{
 };
 use crate::devices::linear::Forcing;
 use crate::devices::ltra::{LtraWork, LtraWorkspace};
-use crate::devices::models::ModelContext;
+use crate::devices::models::{ModelContext, PreparationDependencies};
 use crate::devices::mutual::validation::ValidationBudget;
 use crate::devices::mutual::{CouplingSite, MutualLimits, pair_count};
 use crate::devices::state::{
@@ -608,6 +608,7 @@ impl<'a> PreparedTransient<'a> {
 pub(super) struct PreparedPoint {
     context: ModelContext,
     context_valid: bool,
+    dependencies: PreparationDependencies,
     replacements: Vec<(usize, Box<dyn Device>)>,
     overlay: Vec<Option<std::num::NonZeroUsize>>,
     convergence: Option<Vec<usize>>,
@@ -738,21 +739,73 @@ impl<'a> PreparedRun<'a> {
             .try_borrow()
             .map_err(|_| SpiceError::circuit("prepared candidate transaction already active"))?;
         if let Ok(point) = std::cell::Ref::filter_map(current, |current| {
-            current
-                .as_ref()
-                .filter(|point| point.context_valid && point.context.same_preparation(context))
+            current.as_ref().filter(|point| {
+                point.context_valid
+                    && point
+                        .context
+                        .same_preparation(context, PreparationDependencies::ALL)
+            })
         }) {
             return Ok(point);
         }
         // Validate once on a context transition. Do not discard a valid
         // preparation on error (including a foreign override).
-        #[cfg(test)]
-        preparation_metrics::record(|counts| counts.contexts += 1);
         context.validate(&MODEL_CONTEXT_LOCATION)?;
-        let replacements = self.circuit.replacements(context)?;
-        self.install_point(context, replacements, std::cell::OnceCell::new())?;
+        if !self.reuse_preparation(context)? {
+            #[cfg(test)]
+            preparation_metrics::record(|counts| counts.contexts += 1);
+            let replacements = self.circuit.replacements(context)?;
+            self.install_point(context, replacements, std::cell::OnceCell::new())?;
+        }
         std::cell::Ref::filter_map(self.point.borrow(), Option::as_ref)
             .map_err(|_| SpiceError::circuit("missing prepared model context"))
+    }
+
+    // The full context still changes even if the physical recipe does not.
+    // Validate before entering this method; rejected input must not publish
+    // either a new context or a partially updated physical candidate.
+    fn reuse_preparation(&self, context: &ModelContext) -> SpiceResult<bool> {
+        let mut current = self
+            .point
+            .try_borrow_mut()
+            .map_err(|_| SpiceError::circuit("prepared candidate is borrowed"))?;
+        let Some(point) = current.as_mut().filter(|point| {
+            point.context_valid && point.context.same_preparation(context, point.dependencies)
+        }) else {
+            return Ok(false);
+        };
+        point.context = *context;
+        Ok(true)
+    }
+
+    fn preparation_dependencies(
+        &self,
+        replacements: &[(usize, Box<dyn Device>)],
+    ) -> PreparationDependencies {
+        let circuit = self.circuit;
+        let bindings = &circuit.bindings;
+        // A setter can change the concrete type. Include its original and
+        // effective dependencies, as well as native recipes without overlays.
+        bindings
+            .context_devices
+            .iter()
+            .copied()
+            .chain(bindings.prepared_devices.iter().copied())
+            .chain(bindings.mutual.degrees.keys().copied())
+            .chain(
+                bindings
+                    .derived_storage_shunts
+                    .iter()
+                    .map(|&(_, primary)| primary),
+            )
+            .chain(replacements.iter().map(|(index, _)| *index))
+            .fold(PreparationDependencies::NONE, |inputs, index| {
+                inputs
+                    .union(circuit.devices[index].preparation_dependencies())
+                    .union(
+                        effective_device(circuit, replacements, index).preparation_dependencies(),
+                    )
+            })
     }
 
     fn install_point(
@@ -831,9 +884,11 @@ impl<'a> PreparedRun<'a> {
                 overlay[*ordinal] = std::num::NonZeroUsize::new(slot + 1);
             }
         }
+        let dependencies = self.preparation_dependencies(&replacements);
         *current = Some(PreparedPoint {
             context: *context,
             context_valid: true,
+            dependencies,
             replacements,
             overlay,
             convergence,
