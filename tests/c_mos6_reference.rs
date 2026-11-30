@@ -341,3 +341,74 @@ fn classic_mos_intrinsic_transient_matches_c() {
         }
     }
 }
+
+#[test]
+fn physical_mos_intrinsic_asks_use_the_solved_charge_rates() {
+    let scratch = Scratch::new("classic-mos-physical").unwrap();
+    // In accumulation with gamma=0 the oxide is connected entirely to
+    // bulk. Three independent voltage ramps exercise both depletion
+    // branches and all three gate overlap currents. The explicit derivative
+    // chain selects the physical solver rather than companion integration.
+    let [width, length, multiplicity] = [6e-6, 1e-6, 3.];
+    let oxide = 3.9 * 8.854_214_871e-12 / 20e-9 * width * length;
+    let cqgs = multiplicity * (0.3e-9 * width) * 2e5;
+    let cqgd = multiplicity * (0.4e-9 * width) * 1e5;
+    let cqgb = multiplicity * (0.1e-9 * length + oxide) * 3e5;
+    let ig = cqgs + cqgd + cqgb;
+    for level in [1, 3, 6, 9] {
+        let gain = if level == 6 { "kc=60u" } else { "kp=60u" };
+        for (kind, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+            let deck = format!(
+                "physical MOS current asks\n\
+                 vd d 0 PWL(0 {} 1u {})\nvg g 0 PWL(0 {} 1u {})\n\
+                 vb b 0 PWL(0 {} 1u {})\n\
+                 b1 first 0 v=1u*ddt(v(g))\nb2 out 0 v=1u*ddt(v(first))\nr1 out 0 1k\n\
+                 m1 d g 0 b mn w=6u l=1u m=3\n\
+                 .model mn {kind}(level={level} vto={} phi=0.7 gamma=0 tox=20n {gain} \
+                 cbd=12p cbs=8p cgso=0.3n cgdo=0.4n cgbo=0.1n)\n\
+                 .options reltol=1e-8 abstol=1e-15 vntol=1e-10 chgtol=1e-18\n\
+                 .save v(d) v(g) v(b) v(first) v(out) i(vd) i(vg) i(vb) @m1[id] @m1[ig] @m1[ib] @m1[is]\n\
+                 .tran 20n 0.99u 0 20n\n",
+                0.6 * polarity,
+                0.7 * polarity,
+                -0.9 * polarity,
+                -0.7 * polarity,
+                -0.5 * polarity,
+                -0.6 * polarity,
+                0.7 * polarity
+            );
+            let plot = rust_deck(scratch.path(), &deck);
+            let mut checked = 0;
+            for i in 0..plot.point_count() {
+                let at = |name| plot.value(name, i).unwrap().re;
+                if at("time") <= 0. {
+                    continue;
+                }
+                // Independent voltage-source MNA currents establish the
+                // total drain and bulk currents, including the junction
+                // displacement. Remove only the drain overlap term to
+                // obtain CD; source ask is C's negative-sum convention.
+                let id = (-polarity).mul_add(at("i(vd)"), cqgd);
+                let ib = -polarity * at("i(vb)");
+                for (name, expected) in [
+                    ("@m1[id]", id),
+                    ("@m1[ib]", ib),
+                    ("@m1[ig]", ig),
+                    ("@m1[is]", -id - ib - ig),
+                    ("i(vg)", -polarity * ig),
+                    ("v(first)", 0.2 * polarity),
+                    ("v(out)", 0.),
+                ] {
+                    let got = at(name);
+                    assert!(
+                        (got - expected).abs() <= 2e-6 * expected.abs() + 1e-12,
+                        "level {level}, {kind}, {name} at {}: {got:e} != {expected:e}",
+                        at("time")
+                    );
+                }
+                checked += 1;
+            }
+            assert!(checked > 10);
+        }
+    }
+}

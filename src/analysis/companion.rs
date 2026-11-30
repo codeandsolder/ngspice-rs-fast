@@ -881,7 +881,7 @@ struct AcceptedCandidate {
 struct InitialCandidate {
     solution: Vector,
     state: TrialState,
-    reported_bias: Option<Vector>,
+    reported_bias: Option<(Vector, TrialState)>,
 }
 
 struct AcceptedPoint {
@@ -1598,9 +1598,9 @@ impl Driver<'_> {
         &self,
         solution: &Vector,
         selected: Option<&[usize]>,
-        report_bias: bool,
+        bias_trial: Option<&TrialState>,
     ) -> SpiceResult<Vec<Complex>> {
-        if self.index_aware && !report_bias {
+        if self.index_aware && bias_trial.is_none() {
             return self.observe_derivative_point(
                 solution,
                 None,
@@ -1625,10 +1625,13 @@ impl Driver<'_> {
             },
         ));
         selected.map_or_else(
-            || self.prepared.observe_real(&request, &[], forcing, None),
+            || {
+                self.prepared
+                    .observe_real(&request, &[], forcing, bias_trial)
+            },
             |indices| {
                 self.prepared
-                    .observe_real_selected(&request, &[], forcing, None, indices)
+                    .observe_real_selected(&request, &[], forcing, bias_trial, indices)
             },
         )
     }
@@ -1693,6 +1696,11 @@ impl Driver<'_> {
             true,
         )?;
         let mut point = Vec::with_capacity(output.header.variable_count());
+        let mut sample = self.output_grid(purpose, stop)?;
+        let initial_output = start == 0. && sample.as_ref().is_none_or(|grid| grid.at_sample(0.));
+        let initial_selected = selected
+            .as_ref()
+            .map(crate::analysis::results::SelectedOutput::observations);
         let mut accepted = match purpose {
             TransientRun::Shooting { seed, output, .. } => self.initialize_orbit(
                 seed,
@@ -1701,13 +1709,14 @@ impl Driver<'_> {
                     .as_ref()
                     .map(crate::analysis::results::SelectedOutput::observations),
             )?,
-            TransientRun::Ordinary | TransientRun::Seed => self.initialize()?,
+            TransientRun::Ordinary | TransientRun::Seed => {
+                self.initialize(initial_output, initial_selected)?
+            }
         };
         let initial_state = self.orbit_initial_state(purpose);
         let mut charge_scales = initial_state
             .as_ref()
             .map(|values| vec![0.0_f64; values.len()]);
-        let mut sample = self.output_grid(purpose, stop)?;
         let capture_boundary = matches!(
             purpose,
             TransientRun::Shooting {
@@ -1831,7 +1840,7 @@ impl Driver<'_> {
                     selected
                         .as_ref()
                         .map(crate::analysis::results::SelectedOutput::observations),
-                    accepted.reported_bias.is_some(),
+                    None,
                 )?;
                 &initial
             }
@@ -2515,7 +2524,11 @@ impl Driver<'_> {
     ///
     /// Nothing is committed (no accept hook, no history) until every check has
     /// passed, so a failed initialization leaves no partial state.
-    fn initialize(&mut self) -> SpiceResult<AcceptedPoint> {
+    fn initialize(
+        &mut self,
+        initial_output: bool,
+        selected: Option<&[usize]>,
+    ) -> SpiceResult<AcceptedPoint> {
         // Solve the analog and event operating point to a common fixed point.
         // The provisional digital state is rolled back if initialization
         // fails; analog integration history is committed exactly once.
@@ -2537,6 +2550,16 @@ impl Driver<'_> {
                     continue;
                 }
             }
+            // The reported DC bias may differ from the right-limit initial
+            // state. Evaluate its observations before committing the latter,
+            // while its own converged trial still belongs to this history.
+            let (reported_bias, observed) =
+                if let Some((bias, bias_trial)) = reported_bias.filter(|_| initial_output) {
+                    let observed = self.observe_initial(&bias, selected, Some(&bias_trial))?;
+                    (Some(bias), Some(observed))
+                } else {
+                    (None, None)
+                };
             let device_breaks = self.commit_point(Acceptance::Initial, &x, trial)?;
             if let Some(mixed) = self.mixed.as_deref_mut() {
                 mixed.accept_initial();
@@ -2545,7 +2568,7 @@ impl Driver<'_> {
                 cursor: AcceptedCursor::initial(&self.settings),
                 solution: x,
                 reported_bias,
-                observed: None,
+                observed,
                 device_breaks,
                 periodic_boundary: None,
             });
@@ -2676,7 +2699,7 @@ impl Driver<'_> {
                 .devices()
                 .iter()
                 .any(|device| device.exact_startup_storage().is_some())
-                .then_some(x);
+                .then_some((x, trial));
             return Ok(InitialCandidate {
                 solution,
                 state,
