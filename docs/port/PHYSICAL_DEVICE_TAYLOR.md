@@ -184,7 +184,7 @@ retain accepted charge and voltage. These models cannot in general be
 converted to memoryless F/Q kernels by integrating the AC capacitance at
 one bias or freezing a previous state.
 
-### Non-exact differential storage and classic MOS levels 1, 3, 6, 9
+### Non-exact differential storage and classic MOS levels 1, 2, 3, 6, 9
 
 The derivative-array residual is now `F + dQ/dt + R(x, dx/dt, t)`.
 For a branch one-form `R = C(x,t) dv/dt`, the local differential jet
@@ -203,7 +203,7 @@ through a discontinuous bias change. Structurally absent capacitances
 impose no rate-history constraint. Canonical slots are bound and validated
 against the declared drive, without overlapping another storage pair.
 
-MOS1, MOS3, MOS6 and MOS9 supply normal/inverse channel and Meyer capacitance equations
+MOS1, MOS2, MOS3, MOS6 and MOS9 supply normal/inverse channel and Meyer capacitance equations
 through common scalar and differential arithmetic, with physical junction
 charge and separate Meyer rates. The ordinary C-compatible companion
 remains unchanged; the physical derivative-array path uses the new law.
@@ -218,7 +218,17 @@ scalar Jacobian while differentiating the physical value laws themselves.
 MOS6 handles analytic cutoff germs without differentiating an irrelevant
 fractional-power saturation voltage.
 
-MOS2, Statz partition, Parker–Skellern delayed
+MOS2 follows the same scalar Grove–Frohman and Baum value equations. The
+physical path continues a simple selected quartic root implicitly, with
+formal Newton coefficient doubling and the exact local partial law
+`-P_parameter/P_root`. Root positivity and the quartic discriminant mark
+algebraic branch boundaries; numerical solver choices are not physical
+branches. A root not resolved to floating-point accuracy or an unresolved
+multiple root is an explicit numerical error. Derived channel shortening
+uses the regular product `lambda*VDS` at zero drain bias; the ordinary C
+load retains its historical small-voltage Newton branch and Jacobian.
+
+Statz partition, Parker–Skellern delayed
 gate/power coordinates and HFET incremental storage remain separate family
 qualification obligations. No memoryless substitute is provided.
 
