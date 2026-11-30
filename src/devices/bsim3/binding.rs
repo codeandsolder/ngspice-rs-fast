@@ -24,6 +24,15 @@ fn validated_declarations<'a>(
         .filter(|model| model.base == "prepared_bsim3_v1")
         .map(|model| (model.name.as_str(), model))
         .collect();
+    let mut names = BTreeSet::new();
+    for model in &expanded.models {
+        if markers.contains_key(model.name.as_str()) && !names.insert(model.name.as_str()) {
+            return Err(SpiceError::parse(
+                model.location.clone(),
+                "duplicate prepared BSIM3 marker declaration",
+            ));
+        }
+    }
     let Some(deck) = declarations else {
         if !markers.is_empty() {
             return Err(SpiceError::parse(
@@ -43,7 +52,7 @@ fn validated_declarations<'a>(
             "prepared BSIM3 marker/declaration identity mismatch",
         ));
     }
-    if markers.is_empty() {
+    if markers.is_empty() && deck.occurrence_order.is_empty() {
         return Ok(None);
     }
     let mut matched = BTreeSet::new();
@@ -55,11 +64,10 @@ fn validated_declarations<'a>(
         else {
             continue;
         };
-        let recipe = &deck.occurrences[anchor];
         if instance.designator != 'm'
             || instance.nodes.len() != 4
             || !instance.parameters.is_empty()
-            || !recipe.instance_name.eq_ignore_ascii_case(&instance.name)
+            || expanded.prepared_bsim3_instances.get(anchor) != Some(&instance.name)
             || !markers[anchor].parameters.is_empty()
             || !matched.insert(anchor)
         {
@@ -177,7 +185,7 @@ pub(in crate::devices) fn compile(
         .into_iter()
         .map(|(anchor, (model, artifact))| {
             let bound = BoundOccurrence::new(
-                deck.occurrences[&anchor].instance_name.clone(),
+                expanded.prepared_bsim3_instances[&anchor].clone(),
                 model,
                 artifact.artifact,
                 artifact.prepared,

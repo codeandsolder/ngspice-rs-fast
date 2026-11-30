@@ -337,3 +337,140 @@ fn source_local_temperature_and_width_scale_match_equivalent_explicit_cards() ->
     }
     Ok(())
 }
+
+#[test]
+fn ambient_changes_reprepare_existing_artifacts_and_transient_histories() -> anyhow::Result<()> {
+    let core =
+        "vd d 0 .8\nvg g 0 pwl(0 .8 10n .8 40n 1.4 80n 1.4 110n .8 150n .8)\nvs s 0 0\nvb b 0 -.2";
+    let (bundle, netlist) = produce(&format!(
+        "{core}\nM1 d g s b nn L=1u W=5u M=2 NRD=1 NRS=2 DTEMP=15\n{}\n.option temp=35 tnom=27 reltol=1e-5",
+        model("NMOS", 1., 10)
+    ))?;
+    let config = RunConfig::from_netlist(&netlist)?;
+    let mut reused = config.prepared_circuit(&netlist, declarations(&bundle))?;
+    for temperature in [35., 60., 35.] {
+        let current = config
+            .clone()
+            .at_temperature(temperature, &netlist.location)?;
+        let mut fresh = current.prepared_circuit(&netlist, declarations(&bundle))?;
+        let a = solve(
+            &mut reused,
+            &current,
+            AnalysisKind::Transient,
+            &["1n", "150n", "0", "1n"],
+        )?;
+        let b = solve(
+            &mut fresh,
+            &current,
+            AnalysisKind::Transient,
+            &["1n", "150n", "0", "1n"],
+        )?;
+        for t in [5e-9, 20e-9, 50e-9, 95e-9, 140e-9] {
+            let mut kcl = 0.;
+            for name in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"] {
+                let x = at(&a, name, t);
+                close(x, at(&b, name, t), 2e-6, 1e-12, name);
+                kcl += x;
+            }
+            close(kcl, 0., 0., 1e-11, "transient terminal KCL");
+        }
+        assert!(
+            at(&a, "i(vg)", 20e-9).abs() > 1e-9,
+            "gate displacement current"
+        );
+    }
+    Ok(())
+}
+
+fn at(plot: &Plot, name: &str, t: f64) -> f64 {
+    let time = plot.column("time").unwrap();
+    let values = plot.column(name).unwrap();
+    let hi = time.partition_point(|v| v.re < t).min(time.len() - 1);
+    let lo = hi.saturating_sub(1);
+    if lo == hi {
+        return values[lo].re;
+    }
+    let f = (t - time[lo].re) / (time[hi].re - time[lo].re);
+    (values[hi].re - values[lo].re).mul_add(f, values[lo].re)
+}
+
+#[test]
+#[ignore = "requires NGSPICE_BIN; independent Berkeley ACM=10 equivalent native C witness"]
+fn source_berkeley_transient_matches_live_ngspice() -> anyhow::Result<()> {
+    use ngspice_conformance::{
+        ngspice::Scratch,
+        process::{ProcessLimits, run},
+    };
+    use ngspice_rs::analysis::RawFile;
+    let binary = std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN");
+    for (family, sign) in [("NMOS", 1.), ("PMOS", -1.)] {
+        let core = format!(
+            "vd d 0 {}\nvg g 0 pwl(0 {} 10n {} 40n {} 80n {} 110n {} 150n {})\nvs s 0 0\nvb b 0 {}\nM1 d g s b nn L=1u W=5u M=2 AD=2p AS=3p PD=7u PS=9u NRD=0 NRS=0",
+            0.8 * sign,
+            0.8 * sign,
+            0.8 * sign,
+            1.4 * sign,
+            1.4 * sign,
+            0.8 * sign,
+            0.8 * sign,
+            -0.2 * sign
+        );
+        let model = model(family, sign, 10);
+        let (bundle, netlist) = produce(&format!(
+            "{core} DTEMP=15\n{model}\n.option temp=35 tnom=27 reltol=1e-6"
+        ))?;
+        let config = RunConfig::from_netlist(&netlist)?;
+        let mut circuit = config.prepared_circuit(&netlist, declarations(&bundle))?;
+        let ours = solve(
+            &mut circuit,
+            &config,
+            AnalysisKind::Transient,
+            &["0.1n", "150n", "0", "0.1n"],
+        )?;
+        let dir = Scratch::new("prepared-bsim3-berkeley-c")?;
+        let native = model
+            .replace("LEVEL=53", "LEVEL=8")
+            .replace("ACM=10", "ACM=0 CAPMOD=3 XPART=0 CGBO=0");
+        fs::write(
+            dir.path().join("c.cir"),
+            format!(
+                "native reference\n{core}\n{native}\n.option temp=50 tnom=27 reltol=1e-6\n.tran 0.1n 150n 0 0.1n\n.control\nset filetype=ascii\nrun\nwrite result.raw\nquit\n.endc\n.end\n"
+            ),
+        )?;
+        let result = run(&binary, dir.path(), &["-b", "c.cir"], ProcessLimits::ORACLE)?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let raw = RawFile::parse(&fs::read_to_string(dir.path().join("result.raw"))?)?;
+        let reference = &raw.plots[0].plot;
+        for t in [5e-9, 20e-9, 30e-9, 50e-9, 70e-9, 90e-9, 100e-9, 140e-9] {
+            for name in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"] {
+                close(
+                    at(&ours, name, t),
+                    at(reference, name, t),
+                    1e-3,
+                    1e-12,
+                    name,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn specialized_hierarchy_retains_distinct_source_occurrences() -> anyhow::Result<()> {
+    let (bundle, netlist) = produce(
+        ".option parhier=local defad=9p defnrd=2\n.subckt cell d g s params: width=3u vt=.5\n.model local nmos level=53 version=3.3 acm=10 vth0={vt} rsh=100\nM1 d g s s local L=1u W={width} NRD=1 NRS=2 DTEMP=15\n.ends cell\nX1 a g 0 cell width=3u vt=.5 m=2\nX2 b g 0 cell width=6u vt=.8 m=3\nVa a 0 1\nVb b 0 1\nVg g 0 1.4",
+    )?;
+    assert_eq!(bundle.bsim3.occurrences.len(), 2);
+    let config = RunConfig::from_netlist(&netlist)?;
+    let mut circuit = config.prepared_circuit(&netlist, declarations(&bundle))?;
+    let op = solve(&mut circuit, &config, AnalysisKind::OperatingPoint, &[])?;
+    let a = op.value("i(va)", 0).unwrap().re;
+    let b = op.value("i(vb)", 0).unwrap().re;
+    assert!(a < 0. && b < 0. && (a - b).abs() > 1e-8);
+    Ok(())
+}
