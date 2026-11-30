@@ -495,7 +495,7 @@ impl AnalysisMode {
 /// ([`crate::devices::Circuit::finalize`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MnaUnknowns {
-    node_rows: Vec<Option<usize>>,
+    node_rows: Vec<Option<std::num::NonZeroUsize>>,
     next_row: usize,
 }
 
@@ -539,23 +539,22 @@ impl MnaUnknowns {
     pub fn assign_deferred(&mut self, node: NodeId) -> Option<usize> {
         let slot = self.node_rows.get_mut(node.index())?;
         if slot.is_none() {
-            *slot = Some(self.next_row);
-            self.next_row += 1;
+            self.next_row = self.next_row.checked_add(1)?;
+            *slot = std::num::NonZeroUsize::new(self.next_row);
         }
-        *slot
+        slot.map(|row| row.get() - 1)
     }
 
     fn push(&mut self, node: &Node) -> Option<usize> {
         let row = if node.kind.is_unknown() {
-            let row = self.next_row;
             self.next_row += 1;
-            Some(row)
+            std::num::NonZeroUsize::new(self.next_row)
         } else {
             None
         };
         debug_assert_eq!(node.id.index(), self.node_rows.len());
         self.node_rows.push(row);
-        row
+        row.map(|row| row.get() - 1)
     }
 
     /// Assigns a row to a node that was added after the last rebuild.
@@ -566,7 +565,7 @@ impl MnaUnknowns {
             self.node_rows.push(None);
         }
         if node.id.index() < self.node_rows.len() {
-            return self.node_rows[node.id.index()];
+            return self.node_row(node.id);
         }
         self.push(node)
     }
@@ -575,7 +574,11 @@ impl MnaUnknowns {
     #[must_use = "the row identifies the matrix coordinate or a reference node"]
     #[inline]
     pub fn node_row(&self, node: NodeId) -> Option<usize> {
-        self.node_rows.get(node.index()).copied().flatten()
+        self.node_rows
+            .get(node.index())
+            .copied()
+            .flatten()
+            .map(|row| row.get() - 1)
     }
 
     /// Resolve a node at an analysis boundary. Only ground has no row;
