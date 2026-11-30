@@ -9,6 +9,7 @@ use ngspice_rs::primitives::SpiceResult;
 use std::path::Path;
 
 const SCALE: f64 = 1e-6;
+const QUADRATURE_INTERVALS: u32 = 256;
 const MODEL: &str = "level=6 cf=1p rdi=40 rsi=20 js=0.1 ggr=0.03 lambda=0.1 p=0.6";
 fn deck(body: &str) -> SpiceResult<Netlist> {
     Parser::new().parse_deck(&parse_deck_text(
@@ -187,11 +188,10 @@ fn expected_loop(family: &str, pol: f64) -> SpiceResult<([f64; 2], [f64; 2])> {
     let [a, b, c0, d0] = [0.4, 0.9, -0.5, -0.1];
     let initial = caps(a, c0)?;
     let mut increments = [0.; 2];
-    const N: u32 = 256;
     for (axis, start, end, held) in [(0, a, b, c0), (1, c0, d0, b), (0, b, a, d0), (1, d0, c0, a)] {
-        let h = (end - start) / f64::from(N);
+        let h = (end - start) / f64::from(QUADRATURE_INTERVALS);
         let mut sum = 0.;
-        for k in 0..=N {
+        for k in 0..=QUADRATURE_INTERVALS {
             let v = h.mul_add(f64::from(k), start);
             let cap = if axis == 0 {
                 caps(v, held)?[0]
@@ -199,7 +199,7 @@ fn expected_loop(family: &str, pol: f64) -> SpiceResult<([f64; 2], [f64; 2])> {
                 caps(held, v)?[1]
             };
             sum += cap
-                * if k == 0 || k == N {
+                * if k == 0 || k == QUADRATURE_INTERVALS {
                     1.
                 } else if k % 2 == 0 {
                     2.

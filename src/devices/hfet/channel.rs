@@ -330,21 +330,21 @@ fn partition_capacitances<T: Value>(
         .scaled(-1.)
         .exponential()
         .scaled_add(1. - model.pm, &vds.constant(model.pm));
-    let capgs = cgc
+    let source_capacitance = cgc
         .scaled(2. * third)
         .times(&one.minus(&a))
         .ratio(&p.offset(1.))?
         .offset(derived.cf);
     let a = vsate.ratio(&denominator)?;
     let a = a.times(&a);
-    let capgd = p
+    let drain_capacitance = p
         .scaled(2.)
         .scaled(third)
         .times(cgc)
         .times(&one.minus(&a))
         .ratio(&p.offset(1.))?
         .offset(derived.cf);
-    Ok([capgs, capgd])
+    Ok([source_capacitance, drain_capacitance])
 }
 
 /// The common sheet-density and depletion contribution to gate capacitance.
