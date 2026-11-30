@@ -611,3 +611,39 @@ fn nqs_trial_history_isolated_across_rejected_steps_and_temperature_candidates()
         assert_eq!(history.accepted(2), accepted.accepted(1));
     }
 }
+
+#[test]
+fn acnqs_only_keeps_the_quasi_static_transient_law() {
+    for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+        let solve = |acnqs| {
+            let netlist = deck(&format!(
+                "vd d 0 {}\nvg g 0 pwl(0 {} 0.4n {} 0.8n {})\nvs s 0 {}\nm1 d g s s nn l=1u w=10u m=2\n.model nn {family} level=8 capmod=3 nqsmod=0 acnqsmod={acnqs}\n.tran 1p 1n 0 1p",
+                1.4 * polarity,
+                1.2 * polarity,
+                2.9 * polarity,
+                1.8 * polarity,
+                0.4 * polarity
+            ));
+            let config = RunConfig::from_netlist(&netlist).unwrap();
+            let mut circuit = config.circuit(&netlist).unwrap();
+            assert!(
+                circuit
+                    .device("m1")
+                    .unwrap()
+                    .constitutive_nodes()
+                    .is_empty()
+            );
+            config
+                .plan_for(&netlist.analyses[0])
+                .unwrap()
+                .run(&mut circuit, &config.context())
+                .unwrap()
+        };
+        let qs = solve(0);
+        let ac = solve(1);
+        assert_eq!(qs.point_count(), ac.point_count());
+        for name in ["time", "v(d)", "v(g)", "v(s)", "i(vd)", "i(vg)", "i(vs)"] {
+            assert_eq!(qs.column(name), ac.column(name), "{family} {name}");
+        }
+    }
+}

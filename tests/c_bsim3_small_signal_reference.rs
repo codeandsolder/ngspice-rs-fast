@@ -24,7 +24,7 @@ fn run_c(tag: &str, deck: &str) -> Plot {
     let dir = scratch.path();
     fs::write(
         dir.join("c.cir"),
-        format!("{deck}\n.control\nset filetype=ascii\nrun\nwrite result.raw\nquit\n.endc\n.end\n"),
+        format!("{deck}\n.control\nset num_threads=1\nset filetype=ascii\nrun\nwrite result.raw\nquit\n.endc\n.end\n"),
     )
     .unwrap();
     let result = run(binary, dir, &["-b", "c.cir"], ProcessLimits::ORACLE).unwrap();
@@ -178,7 +178,7 @@ fn run_c_tran(tag: &str, deck: &str) -> Plot {
     fs::write(
         dir.join("c.cir"),
         format!(
-            "{cards}\n.control\nset filetype=ascii\ntran {tran}\nwrite result.raw\nquit\n.endc\n.end\n"
+            "{cards}\n.control\nset num_threads=1\nset filetype=ascii\ntran {tran}\nwrite result.raw\nquit\n.endc\n.end\n"
         ),
     )
     .unwrap();
@@ -319,7 +319,9 @@ fn nqs_transient_matches_c() {
                 let start = [0.1 * direction, 0.7, 0., -0.5].map(|v| sign * (v + 0.4));
                 let end = [0.8 * direction, 2.5, 0., (0.8 * direction).min(0.) - 0.3]
                     .map(|v| sign * (v + 0.4));
-                for (capmod, xpart) in [(0, 0.), (1, 0.5), (2, 1.), (3, 0.)] {
+                for (capmod, xpart) in
+                    (0..=3).flat_map(|capmod| [0., 0.5, 1.].map(|xpart| (capmod, xpart)))
+                {
                     let tag = format!("{family}-{direction}-{acnqs}-{capmod}-{xpart}");
                     let mut deck = format!(
                         "bsim3 nqs {tag}\nm1 d g s b nn l=1u w=10u m=2 ad=2p as=1p pd=4u ps=3u\n.model nn {family} level=8 capmod={capmod} xpart={xpart} nqsmod=1 acnqsmod={acnqs} cgdo=1e-10 cgso=2e-10 cj=1e-3 cjsw=1e-10\n.options reltol=1e-6 abstol=1e-13 vntol=1e-9\n"
@@ -346,6 +348,93 @@ fn nqs_transient_matches_c() {
                                 "{tag} {time:e} {name}: {a:e} != {b:e}"
                             );
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires NGSPICE_BIN; compare feedback-coupled NQS transients"]
+fn nqs_feedback_and_series_nodes_match_c() {
+    for (family, sign) in [("nmos", 1.), ("pmos", -1.)] {
+        for direction in [-1_f64, 1.] {
+            for acnqs in [0, 1] {
+                for capmod in 0..=3 {
+                    let tag = format!("feedback-{family}-{direction}-{acnqs}-{capmod}");
+                    let deck = format!(
+                        "bsim3 nqs {tag}\nvdd rail 0 {}\nvs s 0 {}\nvg g 0 pwl(0 {} 0.4n {} 0.8n {} 1.2n {})\nrl rail d 2k\ncl d s 10f\ncfb d g 2f\nm1 d g s s nn l=1u w=10u m=2 nrd=2 nrs=3 ad=2p as=1p pd=4u ps=3u\n.model nn {family} level=8 capmod={capmod} xpart=0 nqsmod=1 acnqsmod={acnqs} rsh=10 cgdo=1e-10 cgso=2e-10 cj=1e-3 cjsw=1e-10\n.options reltol=1e-7 abstol=1e-13 vntol=1e-9\n.tran 0.25p 1.1n 0 0.25p",
+                        sign * direction.mul_add(0.8, 0.4),
+                        sign * 0.4,
+                        sign * 1.5,
+                        sign * 2.9,
+                        sign * 2.0,
+                        sign * 2.0,
+                    );
+                    // Forward body bias is intentionally avoided in the reverse
+                    // case by binding the bulk to a separate fixed source below.
+                    let deck = if direction < 0. {
+                        deck.replace("m1 d g s s", "m1 d g s b").replace(
+                            "rl rail d 2k",
+                            &format!("vb b 0 {}\nrl rail d 2k", -sign * 0.8),
+                        )
+                    } else {
+                        deck
+                    };
+                    let reference = run_c_tran(&tag, &deck);
+                    let actual = run_rust(&deck);
+                    for time in [0.05e-9, 0.15e-9, 0.3e-9, 0.45e-9, 0.6e-9, 0.75e-9, 0.95e-9] {
+                        for name in ["v(d)", "v(m1#charge)", "i(vdd)", "i(vg)", "i(vs)"] {
+                            let a = at(&actual, name, time);
+                            let b = at(&reference, name, time);
+                            let absolute = match name {
+                                "v(d)" => 2e-6,
+                                "v(m1#charge)" => 2e-9,
+                                _ => 2e-10,
+                            };
+                            assert!(
+                                (a - b).abs() <= 2e-3 * b.abs() + absolute,
+                                "{tag} {time:e} {name}: {a:e} != {b:e}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires NGSPICE_BIN; compare native NQS initial conditions"]
+fn nqs_uic_initializes_and_advances_charge_deficit() {
+    for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+        for direction in [-1_f64, 1.] {
+            for acnqs in [0, 1] {
+                let tag = format!("uic-{family}-{direction}-{acnqs}");
+                let drain = 0.8 * direction;
+                let bulk = drain.min(0.) - 0.3;
+                let deck = format!(
+                    "bsim3 nqs {tag}\nvd d 0 {}\nvg g 0 pwl(0 {} 0.5n {})\nvs s 0 0\nvb b 0 {}\nm1 d g s b nn l=1u w=10u m=2 ic={},{},{}\n.model nn {family} level=8 capmod=3 nqsmod=1 acnqsmod={acnqs} cgdo=1e-10 cgso=2e-10\n.options reltol=1e-7 abstol=1e-13 vntol=1e-9\n.tran 0.25p 0.6n 0 0.25p uic",
+                    drain * polarity,
+                    2.5 * polarity,
+                    1.5 * polarity,
+                    bulk * polarity,
+                    drain * polarity,
+                    2.5 * polarity,
+                    bulk * polarity,
+                );
+                let reference = run_c_tran(&tag, &deck);
+                let actual = run_rust(&deck);
+                for time in [0.01e-9, 0.05e-9, 0.1e-9, 0.25e-9, 0.4e-9, 0.55e-9] {
+                    for name in ["v(m1#charge)", "i(vd)", "i(vg)", "i(vs)", "i(vb)"] {
+                        let a = at(&actual, name, time);
+                        let b = at(&reference, name, time);
+                        let absolute = if name.starts_with("v(") { 2e-9 } else { 2e-10 };
+                        assert!(
+                            (a - b).abs() <= 2e-3 * b.abs() + absolute,
+                            "{tag} {time:e} {name}: {a:e} != {b:e}"
+                        );
                     }
                 }
             }

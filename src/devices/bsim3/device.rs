@@ -703,7 +703,7 @@ impl Device for Bsim3 {
     }
 
     fn constitutive_nodes(&self) -> &[NodeId] {
-        self.deficit.as_ref().map_or(&[], std::slice::from_ref)
+        self.deficit.as_slice()
     }
 
     fn is_nonlinear(&self) -> bool {
@@ -852,7 +852,6 @@ impl Device for Bsim3 {
                 &charge,
                 &point,
                 &cached.metadata,
-                (e.mode, vgs - vbs),
                 pol * cached.metadata.multiplier,
             )?
         } else {
@@ -915,19 +914,10 @@ impl Device for Bsim3 {
         let [drain, gate, _, bulk] = cached.metadata.intrinsic_rows;
         // Producer terminal storage is signed and multiplicity-scaled. C asks
         // for its native polarity-normalized charge, including multiplicity.
-        let [qg, qb, qd] = if cached.metadata.deficit_row.is_some() {
-            [gate, bulk, drain].map(|row| point.charge[row] * self.polarity / m)
-        } else {
-            let q = c.with_overlap(
-                e.mode,
-                self.polarity * (coordinates[gate] - coordinates[bulk]),
-            );
-            [q.qg, q.qb, q.qd]
-        };
         let value = match lower.as_str() {
-            "qg" => qg,
-            "qb" => qb,
-            "qd" => qd,
+            "qg" => return Ok(Some(point.charge[gate] * self.polarity)),
+            "qb" => return Ok(Some(point.charge[bulk] * self.polarity)),
+            "qd" => return Ok(Some(point.charge[drain] * self.polarity)),
             "cgg" => c.cggb,
             "cgd" => c.cgdb,
             "cgs" => c.cgsb,
@@ -1246,7 +1236,6 @@ fn charge_history(
     c: &ChargeEvaluation,
     point: &Point<'_>,
     metadata: &Bsim3V33Metadata,
-    (mode, vgb): (i8, Real),
     scale: Real,
 ) -> SpiceResult<[Real; 7]> {
     let [drain, gate, source, bulk] = metadata.intrinsic_rows;
@@ -1258,12 +1247,7 @@ fn charge_history(
     // instantaneous extrinsic storage, not equilibrium channel charge.
     // Integrating the signed difference QSTATE linearly is equivalent to
     // integrating the native qcdump and qcheq separately with one integrator.
-    let [qb, qg, qd] = if metadata.deficit_row.is_some() {
-        [bulk, gate, drain].map(|row| point.charge[row] / scale)
-    } else {
-        let q = c.with_overlap(mode, vgb);
-        [q.qb, q.qg, q.qd]
-    };
+    let [qb, qg, qd] = [bulk, gate, drain].map(|row| point.charge[row] / scale);
     let rows = [
         (bulk, slot::QB, qb),
         (gate, slot::QG, qg),
