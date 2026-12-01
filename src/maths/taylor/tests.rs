@@ -10,7 +10,7 @@ fn series(jet: &Jet) -> SpiceResult<Series> {
         .map_err(|error| SpiceError::circuit(error.to_string()))
 }
 
-fn identical(native: &Jet, prepared: Series) {
+fn identical(native: &Jet, prepared: &Series) {
     assert_eq!(native.order(), prepared.order());
     for (degree, &value) in native.coefficients().iter().enumerate() {
         assert_eq!(
@@ -36,20 +36,20 @@ fn native_and_prepared_coefficient_storage_agree_at_every_order() -> SpiceResult
     for order in 0..=MAX_ORDER {
         let lhs = germ(order, 2., 0.125)?;
         let a = series(&lhs)?;
-        identical(&lhs.exp(), a.exp());
-        identical(&lhs.sqrt()?, a.sqrt());
-        identical(&lhs.ln()?, a.ln());
-        identical(&lhs.tanh(), a.tanh());
+        identical(&lhs.exp(), &a.exp());
+        identical(&lhs.sqrt()?, &a.sqrt());
+        identical(&lhs.ln()?, &a.ln());
+        identical(&lhs.tanh(), &a.tanh());
         for rhs_order in [0, order / 2, order, MAX_ORDER - order] {
             let rhs = germ(rhs_order, 1.25, -0.0625)?;
             let b = series(&rhs)?;
             let addend = germ(order / 3, 0.75, 0.03125)?;
             let c = series(&addend)?;
-            identical(&lhs.clone().add(&rhs), a + b);
-            identical(&lhs.clone().midpoint(&rhs), a.midpoint(b));
-            identical(&lhs.multiply(&rhs), a * b);
-            identical(&lhs.divide(&rhs)?, a / b);
-            identical(&lhs.mul_add(&rhs, &addend), a.mul_add(b, c));
+            identical(&lhs.clone().add(&rhs), &(a + b));
+            identical(&lhs.clone().midpoint(&rhs), &a.midpoint(b));
+            identical(&lhs.multiply(&rhs), &(a * b));
+            identical(&lhs.divide(&rhs)?, &(a / b));
+            identical(&lhs.mul_add(&rhs, &addend), &a.mul_add(b, c));
         }
     }
     Ok(())
@@ -69,7 +69,7 @@ fn native_germ_branch_and_domain_contract() -> SpiceResult<()> {
         assert_eq!(jet.direction(), expected);
     }
     let signed_zero = Jet::from_coefficients(vec![-0., -0., 0.])?;
-    identical(&signed_zero.sqrt()?, series(&signed_zero)?.sqrt());
+    identical(&signed_zero.sqrt()?, &series(&signed_zero)?.sqrt());
     let positive = Jet::affine(4, 2., 0.1);
     let singular = Jet::affine(4, 0., 1.);
     assert!(positive.divide(&singular).is_err());
@@ -92,7 +92,7 @@ fn native_germ_branch_and_domain_contract() -> SpiceResult<()> {
     let explicit = Jet::from_coefficients(positive.coefficients().to_vec())?;
     identical(
         &short.multiply(&explicit),
-        series(&short)? * series(&explicit)?,
+        &(series(&short)? * series(&explicit)?),
     );
     Ok(())
 }
@@ -115,7 +115,7 @@ fn saturated_tangent_keeps_the_physical_partial_germ() -> SpiceResult<()> {
         assert_eq!(value.coefficients()[1].to_bits(), expected.to_bits());
         let next = -2. * value.value() * expected;
         assert_eq!(slope.coefficients()[1].to_bits(), next.to_bits());
-        identical(&value, series(&input)?.tanh());
+        identical(&value, &series(&input)?.tanh());
     }
     Ok(())
 }
@@ -129,13 +129,13 @@ fn fused_value_and_sparse_partial_ownership_are_independent() -> SpiceResult<()>
     let result = x.clone().mul_add(&y, &z);
     identical(
         &result.value,
-        series(&x.value)?.mul_add(series(&y.value)?, series(&z.value)?),
+        &series(&x.value)?.mul_add(series(&y.value)?, series(&z.value)?),
     );
     let [Some(dx), Some(dy), None] = result.gradient else {
         return Err(SpiceError::circuit("unexpected sparse fused partials"));
     };
-    identical(&dx, series(&y.value)?.offset(1.));
-    identical(&dy, series(&x.value)?);
+    identical(&dx, &series(&y.value)?.offset(1.));
+    identical(&dy, &series(&x.value)?);
     let result = x.midpoint(&y);
     let [Some(dx), Some(dy), None] = result.gradient else {
         return Err(SpiceError::circuit("unexpected sparse midpoint partials"));
@@ -173,7 +173,7 @@ fn known_short_polynomials_keep_requested_order_without_evaluating_padding() -> 
         assert_eq!(constant_exp.active().len(), 1);
         assert_eq!(constant_exp.order(), order);
         // Padding is absent, while explicitly supplied zero is an operand.
-        let padding = scalar.clone().scale(Real::INFINITY);
+        let padding = scalar.scale(Real::INFINITY);
         assert_eq!(padding.coefficients()[1].to_bits(), 0);
         let explicit = Jet::from_coefficients(vec![-2., 0.])?.scale(Real::INFINITY);
         assert!(explicit.coefficients()[1].is_nan());
@@ -216,8 +216,8 @@ fn short_affine_trigonometric_recurrences_retain_all_requested_degrees() {
         let primal = 0.375_f64;
         let rate = -0.75_f64;
         let input = Jet::affine(order, primal, rate);
-        let (sine, cosine) = input.sin_cos();
-        let (sinh, cosh) = input.sinh_cosh();
+        let circular = input.sin_cos();
+        let hyperbolic_pair = input.sinh_cosh();
         let (sin0, cos0) = primal.sin_cos();
         let (sh0, ch0) = (primal.sinh(), primal.cosh());
         let mut factor = 1.;
@@ -232,10 +232,10 @@ fn short_affine_trigonometric_recurrences_retain_all_requested_degrees() {
                 (ch0, sh0)
             };
             for (jet, expected) in [
-                (&sine, trig.0),
-                (&cosine, trig.1),
-                (&sinh, hyperbolic.0),
-                (&cosh, hyperbolic.1),
+                (&circular.0, trig.0),
+                (&circular.1, trig.1),
+                (&hyperbolic_pair.0, hyperbolic.0),
+                (&hyperbolic_pair.1, hyperbolic.1),
             ] {
                 let expected = expected * factor;
                 let actual = jet.coefficients()[k];
@@ -287,12 +287,11 @@ fn higher_order_addend_computes_product_partials_instead_of_padding() -> SpiceRe
 
 #[test]
 fn chain_rule_uses_the_requested_order_of_the_complete_law() -> SpiceResult<()> {
+    type D = Differential<3>;
     let input = Jet::affine(1, 2., 0.25);
     let slope = Jet::affine(4, 3., 0.5);
     let value = input.compose_derivative(1., &slope);
     assert_eq!(value.coefficients(), &[1., 0.75, 0.0625, 0., 0.]);
-
-    type D = Differential<3>;
     let x = D::variable(0, Jet::affine(1, 2., 0.25))?;
     let y = D::variable(1, Jet::affine(1, 3., 0.5))?;
     let input = x.multiply(&y);

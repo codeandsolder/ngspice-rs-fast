@@ -209,7 +209,7 @@ impl Jet {
         self.active_len = self.active_len.min(order + 1);
     }
 
-    fn nonlinear_len(&self) -> usize {
+    const fn nonlinear_len(&self) -> usize {
         if self.active_len == 1 {
             1
         } else {
