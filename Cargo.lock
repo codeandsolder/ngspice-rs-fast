@@ -165,12 +165,12 @@ dependencies = [
 [[package]]
 name = "model-kernel-api"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=b9df5f92b30f5e9985ef47af5160bf11e0ba54d1#b9df5f92b30f5e9985ef47af5160bf11e0ba54d1"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591#c09e293c5d8385456594e28ce8792cfe3c197591"
 
 [[package]]
 name = "model-kernel-api"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591#c09e293c5d8385456594e28ce8792cfe3c197591"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=d541fd235749205f51305eb23b4e7c9e5ee8c905#d541fd235749205f51305eb23b4e7c9e5ee8c905"
 
 [[package]]
 name = "model-kernel-bsim"
@@ -208,9 +208,9 @@ dependencies = [
 [[package]]
 name = "model-kernel-mixed-signal"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=b9df5f92b30f5e9985ef47af5160bf11e0ba54d1#b9df5f92b30f5e9985ef47af5160bf11e0ba54d1"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=d541fd235749205f51305eb23b4e7c9e5ee8c905#d541fd235749205f51305eb23b4e7c9e5ee8c905"
 dependencies = [
- "model-kernel-api 0.1.0 (git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=b9df5f92b30f5e9985ef47af5160bf11e0ba54d1)",
+ "model-kernel-api 0.1.0 (git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=d541fd235749205f51305eb23b4e7c9e5ee8c905)",
 ]
 
 [[package]]
