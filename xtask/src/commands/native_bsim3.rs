@@ -376,7 +376,7 @@ pub(super) fn main(root: &Path, args: &[String]) -> Result<(), String> {
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--ngspice" if path.is_none() => {
-                path = Some(PathBuf::from(arguments.next().ok_or(USAGE)?))
+                path = Some(PathBuf::from(arguments.next().ok_or(USAGE)?));
             }
             "--check" if capture_mode.is_none() => capture_mode = Some(false),
             "--capture" if capture_mode.is_none() => capture_mode = Some(true),
