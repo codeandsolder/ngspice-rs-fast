@@ -193,10 +193,11 @@ Series-prime rows and the optional signed charge-deficit equation come from
 the artifact descriptor. The latter is a non-voltage coordinate scaled by
 `NQS_STATE_SCALE`, initialized at equilibrium. The solver preserves explicit
 OFF/IC start coordinates and uses the native cold-junction defaults.
-Length/width edits can change bin selection; sheet-square edits can change
-topology. Such edits re-elaborate rather than mutating an existing layout.
-Explicit nonstructural numeric instance setters use their MOS geometry
-scales; omitted values remain producer defaults.
+Length/width edits can change bin selection; sheet-square edits and negative
+XPART can change topology. Such edits re-elaborate rather than mutating an
+existing layout. Explicit nonstructural numeric instance setters use their
+MOS geometry scales; omitted values remain producer defaults. Candidate
+geometry and temperature rebinding are checked against fresh elaboration.
 
 `native_bsim3v0` exercises independent ngspice-47 DC, AC and noise
 comparisons, transient trajectories, topology rebinding, initial
