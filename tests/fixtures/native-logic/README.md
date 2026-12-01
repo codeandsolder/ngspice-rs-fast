@@ -87,3 +87,27 @@ enabled positive/negative captures, hold/set/reset/toggle behavior,
 independent complementary output paths, and simultaneous asynchronous
 preset/clear conflict and release. It uses clock paths of 2/3 ns and
 asynchronous paths of 4/5 ns.
+
+### Clocked physical analog/digital interface
+
+The synthetic PSpice 9.1 decks `explicit-interface-clock-1.cir` and
+`explicit-interface-clock-3.cir` use explicit DOUTPUT, UGATE and DINPUT
+declarations, a 1 GHz base digital clock, unit and three-tick receiver
+sampling periods, and separate destination-specific resistance slews.
+The second case exercises fractional continuous durations (2.25, 3.125,
+0.75, 1.25, 1.5 and 1 ns) without quantizing them to the digital lattice.
+Each includes a 30 kohm / 2 pF independent input load, two output
+resistance branches with 1 pF / 2 pF storage and a 1 kohm output load.
+
+The CSVs preserve the original eight-digit PSpice transient observations:
+501 requested points on the 0.1 ns grid plus the additional vendor
+terminal point at 50.000001 ns. Both use a 0.05 ps reference maximum step.
+The native source-neutral circuit is constructed directly from the
+physical parameters. A 1 ps native maximum step is sufficient: the unit
+stride native 1/0.1 ps refinement changed the output by at most 6.2 uV;
+the independent vendor 0.1/0.05 ps refinement changed it by 0.689 mV.
+The new test checks all requested output samples, prohibits spurious
+sub-femtosecond steps in these particular decks, and independently checks
+analytic input RC current on all open PWL segments. At the four ideal
+PWL slope discontinuities, it retains both one-sided current bounds and
+the actual reference observations rather than assuming a unique derivative.

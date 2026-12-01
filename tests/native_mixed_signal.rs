@@ -1604,3 +1604,6 @@ fn compound_gate_single_stage_and_constant_sources() -> SpiceResult<()> {
     }
     Ok(())
 }
+
+#[path = "native_mixed_signal/clocked_interfaces.rs"]
+mod clocked_interfaces;
