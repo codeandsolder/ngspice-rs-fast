@@ -201,7 +201,7 @@ fn finite_winding_thermal_noise_matches_vendor_spectra() {
         })
         .collect::<Vec<_>>();
     let (groups, remainder) = rows.as_chunks::<3>();
-    assert_eq!(remainder, []);
+    assert_eq!(remainder, &[] as &[Vec<Real>]);
     for group in groups {
         let [primary, secondary, load, temperature, ..] = group[0].as_slice() else {
             panic!("invalid reference row")
