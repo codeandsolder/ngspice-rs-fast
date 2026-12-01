@@ -4,6 +4,9 @@
 //! an isolated, resistive-output buffer. Capacitive rail currents are actual
 //! circuit currents, not derivatives synthesized from a differential response.
 
+mod spectral;
+pub use spectral::InputSpectralLoading;
+
 use super::rational::{LoadedVoltageSpec, PreparedLoadedVoltage};
 use crate::devices::{
     Capacitor, Circuit, Device, ResistorNoise,

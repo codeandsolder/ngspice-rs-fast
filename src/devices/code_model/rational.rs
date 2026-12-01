@@ -341,6 +341,16 @@ impl Realization {
 #[derive(Debug, Clone)]
 pub(super) struct PreparedLoadedVoltage(Arc<Realization>);
 
+/// Homogeneous frequency response of a shared-denominator realization.
+/// Numerators and denominator use the same scale; the caller can include
+/// loading before division, including at a stabilized open-loop pole.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LoadedResponse {
+    pub(super) denominator: Complex,
+    pub(super) transfer: Complex,
+    pub(super) impedance: Complex,
+}
+
 impl PreparedLoadedVoltage {
     pub(super) fn compile(spec: LoadedVoltageSpec<'_>) -> SpiceResult<Self> {
         Ok(Self(Arc::new(Realization::compile_loaded(spec)?)))
@@ -348,6 +358,58 @@ impl PreparedLoadedVoltage {
 
     pub(super) fn order(&self) -> usize {
         self.0.order()
+    }
+
+    pub(super) fn spectral(&self, angular_frequency: Real) -> SpiceResult<LoadedResponse> {
+        let model = &self.0;
+        let load = model
+            .loaded
+            .as_ref()
+            .ok_or_else(|| invalid("missing loaded material"))?;
+        let normalized = angular_frequency * model.tau;
+        if !angular_frequency.is_finite() {
+            return Err(invalid("nonfinite spectral frequency"));
+        }
+        // At high frequency evaluate the reversed polynomials after dividing
+        // all three by the same z^n. No frequency powers are materialized.
+        let reverse = normalized.abs() > 1.;
+        let variable = Complex::imaginary(if reverse {
+            if normalized.is_finite() {
+                -normalized.recip()
+            } else {
+                -angular_frequency.recip() / model.tau
+            }
+        } else {
+            normalized
+        });
+        let horner =
+            |value: Complex, coefficient: &Real| value * variable + Complex::real(*coefficient);
+        let polynomial = |coefficients: &[Real], leading: Real| {
+            if reverse {
+                coefficients.iter().fold(Complex::ZERO, horner) * variable + Complex::real(leading)
+            } else {
+                coefficients
+                    .iter()
+                    .rev()
+                    .fold(Complex::real(leading), horner)
+            }
+        };
+        let denominator = polynomial(&model.denominator, 1.);
+        let transfer =
+            polynomial(&model.output, 0.) + Complex::real(model.feedthrough) * denominator;
+        let impedance =
+            polynomial(&load.weights, 0.) + Complex::real(load.feedthrough) * denominator;
+        if [denominator, transfer, impedance]
+            .iter()
+            .any(|value| !value.is_finite())
+        {
+            return Err(invalid("nonfinite spectral polynomial"));
+        }
+        Ok(LoadedResponse {
+            denominator,
+            transfer,
+            impedance,
+        })
     }
 
     pub(super) fn bind(

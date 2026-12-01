@@ -2,6 +2,8 @@
 //! equations, including supply excitation and isolation by cascaded buffers.
 use std::{f64::consts::TAU, path::Path};
 #[path = "differential_input_network/transient.rs"]
+#[path = "differential_input_network/spectral.rs"]
+mod spectral;
 mod transient;
 
 use ngspice_rs::{
