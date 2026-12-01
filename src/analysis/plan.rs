@@ -23,13 +23,8 @@ use crate::primitives::{
 pub struct TransientWorkBudget(std::num::NonZeroUsize);
 
 impl Default for TransientWorkBudget {
-    #[expect(
-        clippy::unwrap_used,
-        reason = "the nonzero literal is checked during constant evaluation"
-    )]
     fn default() -> Self {
-        const DEFAULT: std::num::NonZeroUsize = std::num::NonZeroUsize::new(1_000_000).unwrap();
-        Self(DEFAULT)
+        Self(std::num::NonZeroUsize::MIN.saturating_add(1_000_000 - 1))
     }
 }
 

@@ -371,10 +371,10 @@ impl TransientPlan {
             clippy::cast_precision_loss,
             reason = "upward-rounded comparison is a conservative preflight only; execution charges exact integers"
         )]
-        let limit = (self.work_budget.get() as Real).next_up();
+        let limit = ((self.work_budget.get() - 1) as Real).next_up();
         if minimum > limit {
             return Err(failure(format!(
-                "work limit of {} cannot cover at least {minimum:.0} integration steps from zero to t = {:e}",
+                "work limit of {} cannot cover initialization and at least {minimum:.0} integration steps from zero to t = {:e}",
                 self.work_budget.get(),
                 self.stop
             )));

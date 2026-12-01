@@ -2182,7 +2182,7 @@ fn cli_transient_work_budget_preserves_destination_on_preflight_and_runtime_exha
     );
     let output = dir.join("keep.raw");
     fs::write(&output, b"previous output").unwrap();
-    for budget in ["20", "100"] {
+    for budget in ["20", "101"] {
         let run = cli(&[
             "simulate",
             "--format",
