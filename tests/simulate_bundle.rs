@@ -12,7 +12,8 @@ use ngspice_rs::{
     primitives::AnalysisKind,
 };
 use ngspice_rs_preprocess::{
-    Cancellation, InputFormat, Options, PreparedBundle, Request, SourceInput, WorkBudget,
+    Cancellation, InputFormat, ModelTarget, Options, PreparedBundle, Request, SourceInput,
+    WorkBudget,
     bundle::{validate, write_manifest},
     prepare,
 };
@@ -31,6 +32,14 @@ fn produced(
     format: InputFormat,
     deck: &str,
 ) -> anyhow::Result<(tempfile::TempDir, PreparedBundle, PathBuf)> {
+    produced_with_options(format, deck, &Options::default())
+}
+
+fn produced_with_options(
+    format: InputFormat,
+    deck: &str,
+    options: &Options,
+) -> anyhow::Result<(tempfile::TempDir, PreparedBundle, PathBuf)> {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("source.sp");
     fs::write(&source, deck)?;
@@ -41,7 +50,7 @@ fn produced(
             libraries: Vec::new(),
             search_paths: Vec::new(),
         },
-        &Options::default(),
+        options,
         &Cancellation::default(),
     )?;
     let output = dir.path().join("prepared");
@@ -167,7 +176,7 @@ fn repeat_waveform_and_hspice_initial_state_use_typed_declarations() -> anyhow::
     );
     let (_dir, bundle, directory) = produced(
         InputFormat::HspiceDeck,
-        "* initialized RC\nV1 in 0 0\nR1 in out 1k\nC1 out 0 1u IC=2\n.tran 1u .0005 UIC\n.end\n",
+        "* initialized RC\nV1 in 0 0\nR1 in out 1k\nC1 out 0 1u IC=2\n.option DELMAX=1u\n.tran 1u .0005 UIC\n.end\n",
     )?;
     // The rawfile must contain the decay of the initialized capacitor,
     // not the zero trajectory of a source deck with omitted initialization.
@@ -187,9 +196,13 @@ fn repeat_waveform_and_hspice_initial_state_use_typed_declarations() -> anyhow::
 
 #[test]
 fn prepared_bsim3_occurrence_executes_and_missing_recipe_is_atomic() -> anyhow::Result<()> {
-    let (_dir, bundle, directory) = produced(
+    let (_dir, bundle, directory) = produced_with_options(
         InputFormat::HspiceDeck,
         "* BSIM3\n.model n nmos level=53 version=3.3 vth0=.5\nM1 d g 0 0 n L=1u W=5u\nVd d 0 1\nVg g 0 1.4\n.op\n.end\n",
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
     )?;
     assert_eq!(bundle.bsim3.occurrences.len(), 1);
     let (_, raw) = run(&directory)?;
