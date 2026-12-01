@@ -16,8 +16,51 @@ use crate::primitives::{
     AnalysisKind, Real, SpiceResult, exact_nonnegative_integer, parse_spice_number,
 };
 
-const DEFAULT_MAX_STEPS: usize = 1_000_000;
-const MAX_STEPS_LIMIT: usize = 10_000_000;
+/// Finite execution budget for one transient analysis (or all maps of one
+/// periodic analysis). This is independent of the source timing schedule,
+/// output retention, preparation and Newton iteration limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TransientWorkBudget(std::num::NonZeroUsize);
+
+impl Default for TransientWorkBudget {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "the nonzero literal is checked during constant evaluation"
+    )]
+    fn default() -> Self {
+        const DEFAULT: std::num::NonZeroUsize = std::num::NonZeroUsize::new(1_000_000).unwrap();
+        Self(DEFAULT)
+    }
+}
+
+impl TransientWorkBudget {
+    /// A finite number of initialization, time-step and localization solves.
+    /// # Errors
+    /// Zero does not admit any execution.
+    pub fn new(limit: usize) -> SpiceResult<Self> {
+        std::num::NonZeroUsize::new(limit)
+            .map(Self)
+            .ok_or_else(|| unsupported("transient work budget must be a positive integer"))
+    }
+
+    /// Maximum work units; each unit is charged before the corresponding solve.
+    #[must_use = "the returned limit bounds transient solver work"]
+    pub const fn get(self) -> usize {
+        self.0.get()
+    }
+}
+
+impl std::str::FromStr for TransientWorkBudget {
+    type Err = crate::primitives::SpiceError;
+
+    fn from_str(text: &str) -> SpiceResult<Self> {
+        text.parse::<usize>()
+            .ok()
+            .and_then(std::num::NonZeroUsize::new)
+            .map(Self)
+            .ok_or_else(|| unsupported(format!("transient work budget must be a positive integer representable as usize, not '{text}'")))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Schedule {
@@ -132,7 +175,7 @@ struct TransientOverrides {
     trtol: Option<Real>,
     minbreak: Option<Real>,
     voltage_lte: crate::analysis::config::VoltageLteOptions,
-    max_steps: Option<usize>,
+    work_budget: Option<TransientWorkBudget>,
     tran_max_iter: Option<usize>,
     xmu: Option<Real>,
 }
@@ -171,7 +214,7 @@ pub(super) struct TransientOptions {
     pub trtol: Real,
     pub minbreak: Real,
     pub voltage_lte: Option<VoltageLte>,
-    pub max_steps: usize,
+    pub work_budget: TransientWorkBudget,
     pub tran_max_iter: usize,
     pub xmu: Real,
 }
@@ -193,7 +236,10 @@ impl TransientOverrides {
             trtol: self.trtol.or(deck.trtol).unwrap_or(7.),
             minbreak: self.minbreak.or(deck.minbreak).unwrap_or(0.),
             voltage_lte: VoltageLte::resolve(self.voltage_lte, deck.voltage_lte),
-            max_steps: self.max_steps.unwrap_or(DEFAULT_MAX_STEPS),
+            work_budget: match (self.work_budget, config.transient_work_budget()) {
+                (Some(local), Some(caller)) => local.min(caller),
+                (local, caller) => local.or(caller).unwrap_or_default(),
+            },
             tran_max_iter: self.tran_max_iter.or(deck.itl4).unwrap_or(100),
             xmu: self.xmu.or(deck.xmu).unwrap_or(DEFAULT_XMU),
         })
@@ -377,18 +423,7 @@ impl TransientOverrides {
                 }
                 self.minbreak = Some(value);
             }
-            "maxsteps" => {
-                self.max_steps = Some(
-                    text.parse::<usize>()
-                        .ok()
-                        .filter(|n| (1..=MAX_STEPS_LIMIT).contains(n))
-                        .ok_or_else(|| {
-                            unsupported(format!(
-                                "maxsteps must be an integer in 1..={MAX_STEPS_LIMIT}"
-                            ))
-                        })?,
-                );
-            }
+            "maxsteps" => self.work_budget = Some(text.parse()?),
             "tranmaxiter" => self.tran_max_iter = Some(count(text, key, 1, MAX_ITERATIONS)?),
             "xmu" => {
                 self.xmu = Some(
@@ -573,6 +608,7 @@ fn resolve_time_domain(
         } else {
             super::companion::TransientPlan::resolve(positional, options, newton)?
         };
+        settings.validate_work_budget()?;
         Ok(PlanKind::Transient { settings, uic })
     } else {
         Ok(PlanKind::PeriodicSteadyState {

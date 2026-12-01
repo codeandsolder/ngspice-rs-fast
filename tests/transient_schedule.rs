@@ -268,3 +268,44 @@ fn interpolated_grid_is_bounded_before_execution() {
         .is_ok()
     );
 }
+
+#[test]
+fn fine_step_execution_budget_does_not_change_interpolated_output()
+-> ngspice_rs::primitives::SpiceResult<()> {
+    use ngspice_rs::analysis::TransientWorkBudget;
+    let deck = parse_deck_text(
+        Path::new("fine.cir"),
+        "fine steps\nv1 in 0 1\nr1 in out 1k\nr2 out 0 1k\n.end\n",
+    );
+    let netlist = Parser::new().parse_deck(&deck)?;
+    let config = RunConfig::from_netlist(&netlist)?
+        .with_transient_work_budget(TransientWorkBudget::new(30_000)?);
+    let mut request = AnalysisInput::new(AnalysisKind::Transient);
+    request.transient_schedule = Some(TransientSchedule::new(
+        0.,
+        vec![segment(50e-6, 10e-6)],
+        vec![segment(50e-6, 2e-9)],
+        10e-6,
+        OutputSampling::Interpolate,
+    )?);
+    let plan = config.plan(request.clone())?;
+    let (plot, stats) =
+        companion_transient(&mut config.circuit(&netlist)?, &plan, &config.context())?;
+    assert!(stats.accepted >= 25_000 && stats.work_units <= 30_000);
+    assert_eq!(plot.point_count(), 6);
+    assert!(
+        plot.column("v(out)")
+            .unwrap()
+            .iter()
+            .all(|value| (value.re - 0.5).abs() < 1e-12)
+    );
+    let small = config.with_transient_work_budget(TransientWorkBudget::new(20_000)?);
+    assert!(
+        small
+            .plan(request)
+            .unwrap_err()
+            .to_string()
+            .contains("work limit of 20000")
+    );
+    Ok(())
+}

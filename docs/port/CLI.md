@@ -322,3 +322,19 @@ bytes for each logical file visit, including repeated sections. Output is
 capped by the remaining aggregate budget before the command starts.
 Any admission failure stops processing; simulation retains its atomic output
 guarantee.
+
+
+### Transient execution work budget
+
+`simulate` and `simulate-bundle` accept `--transient-work-budget N` (also
+`--transient-work-budget=N`), a positive machine-sized integer. The default
+is 1,000,000 work units per transient analysis; an explicit native `maxsteps`
+request can narrow the caller's ceiling. Long fine-step analyses can request
+larger finite budgets without modifying their source netlists or prepared
+artifacts. For example, a 50 ms transient with a 2 ns maximum step needs at
+least 25 million integration steps, plus initialization, retries and event
+probes. A request whose nominal lower bound exceeds its budget fails before
+execution. If adaptive work subsequently exhausts the ceiling, the rawfile
+transaction is abandoned and any existing destination remains unchanged.
+Output sampling, row retention, artifact preparation and Newton iteration
+limits remain independent. See [TRANSIENT.md](TRANSIENT.md).

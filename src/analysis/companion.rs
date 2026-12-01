@@ -136,6 +136,8 @@ pub struct TransientStats {
     pub device_event_landings: usize,
     /// Disposable midpoint solves used to estimate error after abrupt events.
     pub restart_error_probes: usize,
+    /// Charged initialization, integration, localization and restart work units.
+    pub work_units: usize,
 }
 
 /// Convergence and truncation tolerances. `vntol` applies to node voltages and
@@ -163,7 +165,7 @@ pub struct TransientPlan {
     method: IntegrationMethod,
     max_order: u8,
     tolerances: Tolerances,
-    max_steps: usize,
+    work_budget: super::TransientWorkBudget,
     /// Newton iterations per timepoint (`itl4`, C `CKTtranMaxIter`).
     tran_max_iter: usize,
     /// Trapezoidal weighting (`.option xmu`, C `CKTxmu`), in `[0, 0.5]`.
@@ -231,7 +233,7 @@ impl TransientPlan {
                 chgtol: options.chgtol,
                 trtol: options.trtol,
             },
-            max_steps: options.max_steps,
+            work_budget: options.work_budget,
             tran_max_iter: options.tran_max_iter,
             xmu: options.xmu,
         }
@@ -329,8 +331,8 @@ impl TransientPlan {
         self
     }
 
-    pub(super) const fn with_max_steps(mut self, steps: usize) -> Self {
-        self.max_steps = steps;
+    pub(super) const fn with_work_budget(mut self, budget: super::TransientWorkBudget) -> Self {
+        self.work_budget = budget;
         self
     }
 
@@ -338,6 +340,46 @@ impl TransientPlan {
         self.step = period / resolution;
         self.max_step = self.step;
         self.over_duration(period)
+    }
+
+    /// Resolved finite work ceiling for this request.
+    #[must_use = "the returned budget bounds transient solver work"]
+    pub const fn work_budget(&self) -> super::TransientWorkBudget {
+        self.work_budget
+    }
+
+    /// A conservative lower bound on integration work, not an estimate of
+    /// actual adaptive cost. The clock may stop within 100 ULPs and retry
+    /// arithmetic can round timestamps. Allow that slack and several ULPs
+    /// of advancement per work unit before proving a ceiling impossible.
+    pub(super) fn validate_work_budget(&self) -> SpiceResult<()> {
+        let cap = self
+            .schedule
+            .as_ref()
+            .map_or(self.max_step, TransientSchedule::maximum_ceiling);
+        if cap <= 0. || !cap.is_finite() {
+            return Err(unsupported("invalid transient integration ceiling"));
+        }
+        let ulp = self.stop - self.stop.next_down();
+        let span = (self.stop - 128. * ulp).max(0.);
+        let max_progress = (cap + 4. * ulp).next_up();
+        let minimum = (span / max_progress).next_down().ceil();
+        // Round the integer budget upward when converting to binary64;
+        // this check can decline to reject an ambiguous boundary but must
+        // never reject an executable request because of the conversion.
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "upward-rounded comparison is a conservative preflight only; execution charges exact integers"
+        )]
+        let limit = (self.work_budget.get() as Real).next_up();
+        if minimum > limit {
+            return Err(failure(format!(
+                "work limit of {} cannot cover at least {minimum:.0} integration steps from zero to t = {:e}",
+                self.work_budget.get(),
+                self.stop
+            )));
+        }
+        Ok(())
     }
 
     /// Resolved analog breakpoint merge distance (C `CKTminBreak`).
@@ -1542,6 +1584,7 @@ fn run_transient_inner(
     sink: &mut dyn PointSink,
     mixed: Option<&mut super::digital::MixedSignal>,
 ) -> SpiceResult<TransientEnd> {
+    settings.validate_work_budget()?;
     let bias = request.dc_settings().clone();
     let uic = request.uic() && !matches!(purpose, TransientRun::Shooting { .. });
     validate_uic_delay_lines(circuit, uic)?;
@@ -1728,6 +1771,7 @@ impl Driver<'_> {
         let observations = selected.map(crate::analysis::results::SelectedOutput::observations);
         match purpose {
             TransientRun::Shooting { seed, output, .. } => {
+                self.charge_work(0.)?;
                 self.initialize_orbit(seed, output, observations)
             }
             TransientRun::Ordinary | TransientRun::Seed => {
@@ -2233,15 +2277,14 @@ impl Driver<'_> {
         self.index_aware && attempt.event_start.is_some() && attempt.clock.time < self.settings.stop
     }
 
-    fn check_step_budget(&self, time: Real) -> SpiceResult<()> {
-        if self.stats.accepted + self.stats.rejected + self.stats.restart_error_probes
-            >= self.settings.max_steps
-        {
+    fn charge_work(&mut self, time: Real) -> SpiceResult<()> {
+        let limit = self.settings.work_budget.get();
+        if self.stats.work_units >= limit {
             return Err(failure(format!(
-                "work limit of {} accepted + rejected steps + restart probes reached at t = {time:e}",
-                self.settings.max_steps
+                "work limit of {limit} transient solves reached at t = {time:e}"
             )));
         }
+        self.stats.work_units += 1;
         Ok(())
     }
 
@@ -2378,7 +2421,6 @@ impl Driver<'_> {
     ) -> SpiceResult<CompanionAttempt> {
         let min_step = self.settings.min_step();
         loop {
-            self.check_step_budget(ready.clock.time)?;
             if let Some(event) = next_event {
                 ready.limit_to_event(event);
             }
@@ -2400,6 +2442,7 @@ impl Driver<'_> {
                 }
                 other => other,
             };
+            self.charge_work(ready.clock.time)?;
             return Ok(CompanionAttempt {
                 ready,
                 iterate,
@@ -2610,6 +2653,7 @@ impl Driver<'_> {
         // The provisional digital state is rolled back if initialization
         // fails; analog integration history is committed exactly once.
         for _ in 0..self.bias.newton.max_iterations {
+            self.charge_work(0.)?;
             let InitialCandidate {
                 solution: x,
                 state: trial,
@@ -2799,6 +2843,7 @@ impl Driver<'_> {
         if self.mixed.is_some() || !initial::requires_physical_transient(self.circuit) {
             return Ok(None);
         }
+        self.charge_work(0.)?;
         let request = LoadRequest {
             mode: AnalysisMode::Instantaneous { time: 0. },
             solution: x,
@@ -2994,12 +3039,13 @@ impl Driver<'_> {
     }
 
     fn derivative_event(
-        &self,
+        &mut self,
         attempt: &AttemptedStep,
         left: &TrialPoint,
         right: Option<&TrialPoint>,
         confirm_crossing: bool,
     ) -> SpiceResult<TrialPoint> {
+        self.charge_work(attempt.clock.time)?;
         let request = self.derivative_event_request(attempt, &left.x);
         let consistent = initial::consistent_derivative_event(
             &self.prepared,
@@ -3290,7 +3336,7 @@ mod step_control_tests {
             max_order: 2,
             method: IntegrationMethod::Trapezoidal,
             xmu: 0.5,
-            max_steps: 100,
+            work_budget: crate::analysis::TransientWorkBudget::new(100).unwrap(),
             tran_max_iter: 10,
             tolerances: Tolerances {
                 reltol: 1e-3,

@@ -456,6 +456,7 @@ pub struct PreparedAnalysisPlan<'a> {
     recipe: Option<&'a dyn ModelCandidateRecipe>,
     frontend: PreparedOutput,
     kinds: BTreeSet<AnalysisKind>,
+    transient_work_budget: Option<super::TransientWorkBudget>,
 }
 
 impl<'a> PreparedAnalysisPlan<'a> {
@@ -576,7 +577,17 @@ impl<'a> PreparedAnalysisPlan<'a> {
             recipe,
             frontend,
             kinds,
+            transient_work_budget: None,
         })
+    }
+
+    /// Apply a caller-owned finite transient ceiling to every independent
+    /// prepared analysis candidate. Physical timing and source fields remain
+    /// unchanged; PSS shares the ceiling across all of its shooting maps.
+    #[must_use = "the returned prepared plan carries the caller's execution budget"]
+    pub const fn with_transient_work_budget(mut self, budget: super::TransientWorkBudget) -> Self {
+        self.transient_work_budget = Some(budget);
+        self
     }
 
     fn external_deck(
@@ -653,6 +664,10 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 (circuit, config, output)
             };
         output.bind_observations(&mut circuit, kind)?;
+        let config = match self.transient_work_budget {
+            Some(limit) => config.with_transient_work_budget(limit),
+            None => config,
+        };
         Ok(CandidateExecution {
             circuit,
             config,

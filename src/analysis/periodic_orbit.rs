@@ -22,6 +22,7 @@ pub struct PeriodicOrbit {
     pub(super) charge_residual: Real,
     pub(super) accepted_steps: usize,
     pub(super) rejected_steps: usize,
+    pub(super) work_units: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +87,13 @@ impl PeriodicOrbit {
     #[must_use = "the returned count measures rejected adaptive trials during the orbit search"]
     pub const fn rejected_steps(&self) -> usize {
         self.rejected_steps
+    }
+
+    /// Charged transient work across stabilization, shooting, verification
+    /// and final emission, including initialization and localization probes.
+    #[must_use = "the returned count includes all charged periodic integration work"]
+    pub const fn work_units(&self) -> usize {
+        self.work_units
     }
 }
 
