@@ -880,7 +880,7 @@ fn gate_pencils_keep_reference_diagonal_scaling_and_statement_order() {
                     let r = parse(r);
                     if r == 0. { 0. } else { (1. / r) * area }
                 };
-                let (gdpr, gspr) = (series(rd), series(rs));
+                let (gdpr, source_series_conductance) = (series(rd), series(rs));
                 let ac = c.small_signal_system(&context, &bias).unwrap();
                 let group = ac
                     .e_groups
@@ -890,21 +890,21 @@ fn gate_pencils_keep_reference_diagonal_scaling_and_statement_order() {
                         (t.row, t.col) == (g, g)
                     })
                     .unwrap();
-                let [capgd, capgs] = group.terms else {
+                let [capgd, source_gate_capacitance] = group.terms else {
                     panic!("gate capacitance pair")
                 };
-                let (capgd, capgs) = (*capgd, *capgs);
+                let (capgd, source_gate_capacitance) = (*capgd, *source_gate_capacitance);
                 let (gg, dd, ss) = if family == "nmf" {
                     (
                         m.mul_add(ggd, ggs),
                         m.mul_add(gdpr, gds) + ggd,
-                        m.mul_add(gspr, gds) + gm + ggs,
+                        m.mul_add(source_series_conductance, gds) + gm + ggs,
                     )
                 } else {
                     (
                         m * (ggd + ggs),
                         m * (gdpr + gds + ggd),
-                        m * (gspr + gds + gm + ggs),
+                        m * (source_series_conductance + gds + gm + ggs),
                     )
                 };
                 // Independent statement order from mespzld.c / jfetpzld.c.
@@ -912,19 +912,19 @@ fn gate_pencils_keep_reference_diagonal_scaling_and_statement_order() {
                 // but evaluate its initial multiply/add with one rounding.
                 let expected = [
                     (d, d, m * gdpr, None),
-                    (g, g, gg, Some(m * (capgd + capgs))),
-                    (s, s, m * gspr, None),
+                    (g, g, gg, Some(m * (capgd + source_gate_capacitance))),
+                    (s, s, m * source_series_conductance, None),
                     (dp, dp, dd, Some(m * capgd)),
-                    (sp, sp, ss, Some(m * capgs)),
+                    (sp, sp, ss, Some(m * source_gate_capacitance)),
                     (d, dp, -(m * gdpr), None),
                     (g, dp, -(m * ggd), Some(-(m * capgd))),
-                    (g, sp, -(m * ggs), Some(-(m * capgs))),
-                    (s, sp, -(m * gspr), None),
+                    (g, sp, -(m * ggs), Some(-(m * source_gate_capacitance))),
+                    (s, sp, -(m * source_series_conductance), None),
                     (dp, d, -(m * gdpr), None),
                     (dp, g, m * (-ggd + gm), Some(-(m * capgd))),
                     (dp, sp, m * (-gds - gm), None),
-                    (sp, g, m * (-ggs - gm), Some(-(m * capgs))),
-                    (sp, s, -(m * gspr), None),
+                    (sp, g, m * (-ggs - gm), Some(-(m * source_gate_capacitance))),
+                    (sp, s, -(m * source_series_conductance), None),
                     (sp, dp, -(m * gds), None),
                 ];
                 let expected = expected

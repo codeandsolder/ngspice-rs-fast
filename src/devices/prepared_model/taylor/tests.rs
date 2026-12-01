@@ -166,7 +166,7 @@ impl ExpectedTaylor {
 }
 
 struct TaylorReference<'a, K: Kernel> {
-    artifact: &'a Artifact<K>,
+    artifact: &'a Arc<Artifact<K>>,
     rows: &'a [Vec<Option<usize>>],
     history_ranges: &'a [std::ops::Range<usize>],
     nominal: &'a [Real],

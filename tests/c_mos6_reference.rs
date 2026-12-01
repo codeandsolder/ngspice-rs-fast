@@ -351,9 +351,9 @@ fn physical_mos_intrinsic_asks_use_the_solved_charge_rates() {
     let [width, length, multiplicity] = [6e-6, 1e-6, 3.];
     let oxide = 3.9 * 8.854_214_871e-12 / 20e-9 * width * length;
     let cqgs = multiplicity * (0.3e-9 * width) * 2e5;
-    let cqgd = multiplicity * (0.4e-9 * width) * 1e5;
-    let cqgb = multiplicity * 0.1e-9f64.mul_add(length, oxide) * 3e5;
-    let ig = cqgs + cqgd + cqgb;
+    let drain_charge_current = multiplicity * (0.4e-9 * width) * 1e5;
+    let bulk_charge_current = multiplicity * 0.1e-9f64.mul_add(length, oxide) * 3e5;
+    let ig = cqgs + drain_charge_current + bulk_charge_current;
     for level in [1, 3, 6, 9] {
         let gain = if level == 6 { "kc=60u" } else { "kp=60u" };
         for (kind, polarity) in [("nmos", 1.), ("pmos", -1.)] {
@@ -387,7 +387,7 @@ fn physical_mos_intrinsic_asks_use_the_solved_charge_rates() {
                 // total drain and bulk currents, including the junction
                 // displacement. Remove only the drain overlap term to
                 // obtain CD; source ask is C's negative-sum convention.
-                let id = f64::mul_add(-polarity, at("i(vd)"), cqgd);
+                let id = f64::mul_add(-polarity, at("i(vd)"), drain_charge_current);
                 let ib = -polarity * at("i(vb)");
                 for (name, expected) in [
                     ("@m1[id]", id),

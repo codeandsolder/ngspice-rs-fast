@@ -1170,13 +1170,13 @@ mod tests {
 
     use ngspice_rs::netlist::ast::Netlist;
 
-    fn deck_breakpoints(netlist: &Netlist, step: f64, stop: f64) -> Result<Vec<f64>, String> {
+    fn deck_breakpoints(netlist: &Netlist, step: f64, end_time: f64) -> Result<Vec<f64>, String> {
         let config =
             ngspice_rs::analysis::RunConfig::from_netlist(netlist).map_err(|e| e.to_string())?;
         let circuit = config.circuit(netlist).map_err(|e| e.to_string())?;
         super::breakpoints(
             &circuit,
-            &TransientTiming::new(step, stop, step).map_err(|e| e.to_string())?,
+            &TransientTiming::new(step, end_time, step).map_err(|e| e.to_string())?,
         )
     }
 

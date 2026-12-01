@@ -2176,7 +2176,7 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
             .position(|dev| dev.name() == "j1")
             .unwrap();
         let slots = circuit.devices()[index].physical_auxiliary_states();
-        let states = circuit.state_rows(index).unwrap();
+        let history_range = circuit.state_rows(index).unwrap();
         let values = circuit.final_transient_state().unwrap();
         assert_eq!(slots.len(), 3);
         for (((slot, expected), (tau, input)), tolerance) in slots
@@ -2189,16 +2189,16 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
             ])
             .zip([1e-4, 1e-4, 1e-8])
         {
-            let state = values[states.start + slot];
-            let rate = values[states.start + slot + 1];
+            let stored_value = values[history_range.start + slot];
+            let rate = values[history_range.start + slot + 1];
             eprintln!(
-                "{method} {cap}: slot {slot}: actual {state:e}, expected {expected:e}, error {:e}, relaxation residual {:e}",
-                state - expected,
-                tau.mul_add(rate, state) - input
+                "{method} {cap}: slot {slot}: actual {stored_value:e}, expected {expected:e}, error {:e}, relaxation residual {:e}",
+                stored_value - expected,
+                tau.mul_add(rate, stored_value) - input
             );
-            close(state, expected, tolerance);
+            close(stored_value, expected, tolerance);
             close(
-                tau.mul_add(rate, state),
+                tau.mul_add(rate, stored_value),
                 input,
                 2e-8f64.mul_add(input.abs(), 1e-12),
             );

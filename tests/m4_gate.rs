@@ -186,8 +186,8 @@ fn nonlinear_charge_companion_conserves_charge_on_accepted_timepoints() {
         assert!(dt > 0.);
         integrated = (0.5 * dt).mul_add(dynamic(row) + dynamic(row - 1), integrated);
     }
-    let change = charge(p.value("v(in)", p.point_count() - 1).unwrap().re) - charge(0.2);
-    close(integrated, change, 1e-4, 1e-14);
+    let charge_delta = charge(p.value("v(in)", p.point_count() - 1).unwrap().re) - charge(0.2);
+    close(integrated, charge_delta, 1e-4, 1e-14);
 }
 #[test]
 fn all_device_charge_pairs_are_disposable_and_integrate_actual_nonlinear_q() {

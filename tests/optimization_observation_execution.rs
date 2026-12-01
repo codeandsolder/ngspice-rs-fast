@@ -47,7 +47,7 @@ fn full_and_selected(body: &str, quantities: &[&str], wanted: &[&str]) {
         .map(|card| config.plan_for(card).unwrap())
         .collect();
     assert_eq!(analyses.len(), 1);
-    let analysis = &analyses[0];
+    let selected_plan = &analyses[0];
     let mut full_circuit = config.circuit(&netlist).unwrap();
     full_circuit
         .set_observations(
@@ -57,7 +57,9 @@ fn full_and_selected(body: &str, quantities: &[&str], wanted: &[&str]) {
                 .collect::<Vec<_>>(),
         )
         .unwrap();
-    let full = analysis.run_plots(&mut full_circuit, &context).unwrap();
+    let full = selected_plan
+        .run_plots(&mut full_circuit, &context)
+        .unwrap();
     assert_eq!(full.len(), 1);
     let full = &full[0];
     let requests = ObjectiveRequests {
@@ -67,7 +69,7 @@ fn full_and_selected(body: &str, quantities: &[&str], wanted: &[&str]) {
             .collect(),
         ..ObjectiveRequests::default()
     };
-    let kind = analysis.kind();
+    let kind = selected_plan.kind();
     let plan = ScenarioPlan::new(vec![PlotObjectivePlan::bind(full, kind, requests).unwrap()]);
     assert!(plan.plots()[0].required_columns().len() < full.variable_count());
     let mut selected_circuit = config.circuit(&netlist).unwrap();

@@ -258,8 +258,8 @@ fn independent_transient_and_noise() -> Result<()> {
 #[test]
 fn source_dispatch_substrate_and_temperature_policy() -> Result<()> {
     let native_deck = native("q1 c b 0 mx\n.model mx npn(level=2)")?;
-    let resolver = ModelResolver::new(&native_deck.models)?;
-    let resolved = resolver
+    let model_catalog = ModelResolver::new(&native_deck.models)?;
+    let resolved = model_catalog
         .resolve(&native_deck.devices[0])?
         .context("native model")?;
     assert_eq!(resolved.levels().backend, ModelBackend::Bjt);
@@ -270,8 +270,8 @@ fn source_dispatch_substrate_and_temperature_policy() -> Result<()> {
         let deck = project(&format!(
             "q1 c b e mx area=2 m=3 temp=85\nq2 c b e s mx area=1 m=2\nq3 c b e s mx area=4 m=5\n.model mx {base}(level=2 mult=2 dtemp=10)"
         ))?;
-        let resolver = ModelResolver::new(&deck.models)?;
-        let resolved = resolver
+        let model_catalog = ModelResolver::new(&deck.models)?;
+        let resolved = model_catalog
             .resolve(&deck.devices[0])?
             .context("MEXTRAM model")?;
         assert_eq!(resolved.family(), family);

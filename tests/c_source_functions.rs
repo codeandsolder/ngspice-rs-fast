@@ -112,7 +112,7 @@ fn source_function_values_match_c_at_c_timepoints() {
 }
 
 fn compare_source_values(cards: &str, expected_sources: usize) {
-    let (step, stop) = (10e-6, 2e-3);
+    let (step, end_time) = (10e-6, 2e-3);
     let (plot, text) = run_c("values", cards, "tran 10u 2m", "");
     let plot = plot.unwrap_or_else(|| panic!("no C rawfile:\n{text}"));
     let netlist = rust_netlist(&format!("t\n{cards}.end\n"));
@@ -121,7 +121,7 @@ fn compare_source_values(cards: &str, expected_sources: usize) {
         .linear_system()
         .unwrap();
     system
-        .bind_transient_timing(&TransientTiming::new(step, stop, step).unwrap())
+        .bind_transient_timing(&TransientTiming::new(step, end_time, step).unwrap())
         .unwrap();
     let time: Vec<Real> = plot.column("time").unwrap().iter().map(|v| v.re).collect();
     assert!(time.len() > 200, "C wrote {} rows", time.len());

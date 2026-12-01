@@ -18,8 +18,8 @@ fn system(body: &str) -> LinearSystem {
         .linear_system()
         .unwrap()
 }
-fn timing(step: f64, stop: f64) -> TransientTiming {
-    TransientTiming::new(step, stop, step).unwrap()
+fn timing(step: f64, end_time: f64) -> TransientTiming {
+    TransientTiming::new(step, end_time, step).unwrap()
 }
 fn rhs(s: &LinearSystem, t: f64, limit: Limit) -> Vec<f64> {
     s.transient_rhs(t, limit).unwrap().as_slice().to_vec()

@@ -1558,7 +1558,7 @@ fn vdmos_tile_engine_benchmark() {
             .collect();
         (elapsed, snapshot)
     };
-    let mut tiles = Vec::new();
+    let mut batch_timings = Vec::new();
     let mut scalars = Vec::new();
     for round in 0..12 {
         let ((t, a), (s, b)) = if round % 2 == 0 {
@@ -1569,13 +1569,13 @@ fn vdmos_tile_engine_benchmark() {
         };
         assert_eq!(a, b);
         if round > 0 {
-            tiles.push(t);
+            batch_timings.push(t);
             scalars.push(s);
         }
     }
-    tiles.sort_by(f64::total_cmp);
+    batch_timings.sort_by(f64::total_cmp);
     scalars.sort_by(f64::total_cmp);
-    let (tile, scalar) = (tiles[5], scalars[5]);
+    let (tile, scalar) = (batch_timings[5], scalars[5]);
     println!(
         "VDMOS {lanes} lanes: tiled {tile:.0} ns/load, scalar {scalar:.0} ns/load, ratio {:.4}",
         tile / scalar

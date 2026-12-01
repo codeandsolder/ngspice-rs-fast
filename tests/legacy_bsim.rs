@@ -149,11 +149,11 @@ fn distinct_levels_and_hidden_series_rows_match_independent_ngspice() {
             .get(circuit.branch_rows(index).unwrap().start)
             .unwrap();
         close("direct native DC", actual_dc, native_dc[name], 2e-5, 2e-12);
-        let actual_ac = plot.value(name, 0).unwrap();
+        let complex_sample = plot.value(name, 0).unwrap();
         for (kind, actual, expected) in [
             ("dc", actual_dc, dc_ref),
-            ("ac-re", actual_ac.re, re_ref),
-            ("ac-im", actual_ac.im, im_ref),
+            ("ac-re", complex_sample.re, re_ref),
+            ("ac-im", complex_sample.im, im_ref),
         ] {
             let expected: Real = expected.parse().unwrap();
             let tolerance = 2e-5_f64.mul_add(expected.abs(), 2e-12);
@@ -595,7 +595,7 @@ fn legacy_bsim_tile_load_throughput() {
                 .collect();
             (elapsed, snapshot)
         };
-        let mut tiles = Vec::new();
+        let mut batch_timings = Vec::new();
         let mut scalars = Vec::new();
         for round in 0..8 {
             let ((a, x), (b, y)) = if round % 2 == 0 {
@@ -606,15 +606,15 @@ fn legacy_bsim_tile_load_throughput() {
             };
             assert_eq!(x, y);
             if round > 0 {
-                tiles.push(a);
+                batch_timings.push(a);
                 scalars.push(b);
             }
         }
-        tiles.sort_by(f64::total_cmp);
+        batch_timings.sort_by(f64::total_cmp);
         scalars.sort_by(f64::total_cmp);
         eprintln!(
             "BSIM level {level}: {LANES} lanes; tiled {:.3} us/load, scalar {:.3} us/load",
-            tiles[3], scalars[3]
+            batch_timings[3], scalars[3]
         );
     }
 }

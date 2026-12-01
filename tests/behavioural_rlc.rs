@@ -1565,12 +1565,12 @@ fn singular_germ_recovery_handles_high_order_and_scaled_offsets() -> SpiceResult
             "b1 x 0 i=v(x)^{power}-({offset:e}+time/{h:e})^{power}\nb2 out 0 v={h:e}*ddt(v(x))\nr1 out 0 1k\n.options reltol=1e-8 vntol=1n"
         );
         let step = format!("{:e}", h / 10.);
-        let stop = format!("{h:e}");
+        let duration = format!("{h:e}");
         for method in ["method=trap", "method=gear"] {
             let plot = run(
                 &body,
                 AnalysisKind::Transient,
-                &[&step, &stop, "0", &step, "uic", method],
+                &[&step, &duration, "0", &step, "uic", method],
             )?;
             for i in 0..plot.point_count() {
                 let u = plot.value("time", i).unwrap().re / h;

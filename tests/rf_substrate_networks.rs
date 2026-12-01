@@ -852,12 +852,13 @@ fn geometry_discontinuities_preserve_positive_elements_and_reference_planes() {
         width: 0.8e-3,
         thickness: 0.,
     };
-    let bend = wide.right_angle_corner(substrate, band).unwrap();
-    assert_eq!(bend.element_count(), 3);
+    let corner_network = wide.right_angle_corner(substrate, band).unwrap();
+    assert_eq!(corner_network.element_count(), 3);
     let expected_cap =
         1e-12 * 2e-3 * f64::mul_add(10.35f64.mul_add(4.4, 2.5), 2.5, 2.6f64.mul_add(4.4, 5.64));
     assert!(
-        bend.elements()
+        corner_network
+            .elements()
             .iter()
             .any(|e| matches!(e.element,Element::Capacitance(c) if (c-expected_cap).abs()<1e-25))
     );

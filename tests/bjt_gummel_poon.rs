@@ -79,13 +79,13 @@ fn operating_point_obeys_independent_gummel_poon_equations_and_kcl() {
         let junction = |v: f64, n: f64, is: f64| is * (v / (n * vt)).exp_m1();
         let cbe = junction(vbe, 1., 1e-15);
         let cbc = junction(vbc, 1., 1e-15);
-        let cben = f64::mul_add(gmin, vbe, junction(vbe, 1.5, 1e-14));
-        let cbcn = f64::mul_add(gmin, vbc, junction(vbc, 2., 1e-14));
+        let emitter_leakage = f64::mul_add(gmin, vbe, junction(vbe, 1.5, 1e-14));
+        let collector_leakage = f64::mul_add(gmin, vbc, junction(vbc, 2., 1e-14));
         let q1 = 1. / (1. - vbc / 50. - vbe / 10.);
         let qb = q1 * (1. + 4.0f64.mul_add(cbe / 10e-3 + cbc / 1e-3, 1.).sqrt()) / 2.;
         // The vertical substrate junction is gmin from ground to the internal collector.
-        let ic = f64::mul_add(gmin, vc, (cbe - cbc) / qb - cbc / 2. - cbcn);
-        let ib = cbe / 100. + cben + cbc / 2. + cbcn;
+        let ic = f64::mul_add(gmin, vc, (cbe - cbc) / qb - cbc / 2. - collector_leakage);
+        let ib = cbe / 100. + emitter_leakage + cbc / 2. + collector_leakage;
         close(-pol * p.value("i(vc)", 0).unwrap().re, ic, 1e-7, 1e-15);
         close(-pol * p.value("i(vb)", 0).unwrap().re, ib, 1e-7, 1e-15);
         // Series resistances: RC, RE and the qb-modulated base resistance.
@@ -926,22 +926,27 @@ fn derivative_array_with_bjt_preserves_independent_base_and_collector_charge()
             for i in 0..plot.point_count() {
                 let v = |name: &str| plot.value(name, i).unwrap().re;
                 let normalized_be = 100_f64.mul_add(v("time"), 0.6);
-                let normalized_bc = normalized_be - 0.9;
+                let collector_bias = normalized_be - 0.9;
                 let (be, gbe) = junction(normalized_be);
-                let (bc, gbc) = junction(normalized_bc);
-                let base = 1e-12f64.mul_add(normalized_be + normalized_bc, be / 100. + bc / 2.);
-                let collector = 1e-12f64.mul_add(-normalized_bc, be - bc - bc / 2.) + 0.9e-12;
+                let (bc, gbc) = junction(collector_bias);
+                let base = 1e-12f64.mul_add(normalized_be + collector_bias, be / 100. + bc / 2.);
+                let collector = 1e-12f64.mul_add(-collector_bias, be - bc - bc / 2.) + 0.9e-12;
                 let qbe_rate = 100. * 5e-9f64.mul_add(gbe, 20e-12);
-                let qbc_rate = 100. * 2e-9f64.mul_add(gbc, 30e-12);
+                let collector_charge_rate = 100. * 2e-9f64.mul_add(gbc, 30e-12);
                 close(v("v(first)"), pol * 0.1, 1e-9, 1e-10);
                 close(v("v(out)"), 0., 0., 1e-9);
                 close(
                     v("i(vb)"),
-                    -2. * pol * (base + qbe_rate + qbc_rate),
+                    -2. * pol * (base + qbe_rate + collector_charge_rate),
                     1e-6,
                     1e-13,
                 );
-                close(v("i(vc)"), -2. * pol * (collector - qbc_rate), 1e-6, 1e-13);
+                close(
+                    v("i(vc)"),
+                    -2. * pol * (collector - collector_charge_rate),
+                    1e-6,
+                    1e-13,
+                );
                 close(v("@q1[i]"), -v("i(vc)"), 1e-8, 1e-14);
             }
         }
@@ -1019,11 +1024,12 @@ fn bipolar_reverse_diffusion_and_depletion_crossings_are_localized()
                     5e-9 * gbe
                 };
                 let qbe_rate = rate * (depletion(vbe, 20e-12, 0.5) + diffusion);
-                let qbc_rate = rate * 2e-9f64.mul_add(gbc, depletion(vbc, 30e-12, 0.4));
+                let collector_charge_rate =
+                    rate * 2e-9f64.mul_add(gbc, depletion(vbc, 30e-12, 0.4));
                 close(at("@q1[i]"), -at("i(vc)"), 1e-8, 1e-13);
                 close(
                     at("i(vc)"),
-                    -2. * polarity * (collector_current - qbc_rate),
+                    -2. * polarity * (collector_current - collector_charge_rate),
                     1e-6,
                     1e-12,
                 );
@@ -1032,7 +1038,7 @@ fn bipolar_reverse_diffusion_and_depletion_crossings_are_localized()
                 if vbe.abs() > 1e-8 {
                     close(
                         at("i(vb)"),
-                        -2. * polarity * (base_current + qbe_rate + qbc_rate),
+                        -2. * polarity * (base_current + qbe_rate + collector_charge_rate),
                         1e-6,
                         1e-12,
                     );

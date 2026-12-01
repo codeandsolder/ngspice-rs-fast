@@ -286,7 +286,7 @@ impl CoupledLinePlan {
 
 #[cfg(test)]
 mod tests {
-    use super::CoupledLinePlan;
+    use super::{CoupledLineModes, CoupledLinePlan};
     use crate::devices::cpl::plan::CoupledLineLimits;
 
     fn close(actual: f64, expected: f64, tolerance: f64) {
@@ -467,7 +467,7 @@ mod tests {
         line: &CoupledLinePlan,
         modes: &CoupledLineModes,
         mode: usize,
-        lambda: Real,
+        lambda: f64,
     ) {
         let order = modes.conductors;
         for row in 0..order {

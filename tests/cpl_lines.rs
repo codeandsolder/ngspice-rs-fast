@@ -373,12 +373,14 @@ fn arbitrary_noncommuting_rlgc_matches_independent_runge_kutta_propagation() {
             state[input] = Complex::real(1.);
             for _ in 0..steps {
                 let k1 = derivative(&state);
-                let stage = std::array::from_fn(|k| state[k] + k1[k] * Complex::real(delta * 0.5));
-                let k2 = derivative(&stage);
-                let stage = std::array::from_fn(|k| state[k] + k2[k] * Complex::real(delta * 0.5));
-                let k3 = derivative(&stage);
-                let stage = std::array::from_fn(|k| state[k] + k3[k] * Complex::real(delta));
-                let k4 = derivative(&stage);
+                let rk_trial =
+                    std::array::from_fn(|k| state[k] + k1[k] * Complex::real(delta * 0.5));
+                let k2 = derivative(&rk_trial);
+                let rk_trial =
+                    std::array::from_fn(|k| state[k] + k2[k] * Complex::real(delta * 0.5));
+                let k3 = derivative(&rk_trial);
+                let rk_trial = std::array::from_fn(|k| state[k] + k3[k] * Complex::real(delta));
+                let k4 = derivative(&rk_trial);
                 for row in 0..4 {
                     state[row] = state[row]
                         + (k1[row]

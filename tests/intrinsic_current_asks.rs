@@ -147,9 +147,9 @@ fn bjt_intrinsic_collector_and_base_asks_match_c_not_terminal_residuals() {
     let terminal = plot.value("i(q1)", 0).unwrap().re;
     let alias = plot.value("@q1[current]", 0).unwrap().re;
     let c_ic = 0.005_670_346_775_742_283_5;
-    let c_ib = 5.670_346_410_422_285e-5;
+    let reference_base_current = 5.670_346_410_422_285e-5;
     assert!((intrinsic - c_ic).abs() <= c_ic.abs() * 1e-10);
-    assert!((base - c_ib).abs() <= c_ib.abs() * 1e-10);
+    assert!((base - reference_base_current).abs() <= reference_base_current.abs() * 1e-10);
     assert_eq!(terminal.to_bits(), alias.to_bits());
     let gmin_current = terminal - intrinsic;
     assert!(

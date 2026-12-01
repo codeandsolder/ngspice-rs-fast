@@ -207,8 +207,8 @@ fn gmin_matches_c_in_sweeps_and_ac() {
     let plain = |cards: &str| cards.replace(".options gmin=1u", ".options");
     let c_dc_default = run_c("gmin-dc-default", &plain(cards), "dc v1 -10 0 1");
     assert!(points_match(&rust, &c_dc_default, &["v(out)", "i(v1)"]).is_err());
-    let c_ac_default = run_c("gmin-ac-default", &plain(ac_cards), "ac dec 2 1k 1meg");
-    assert!(points_match(&rust_ac, &c_ac_default, &["v(out)", "i(v1)"]).is_err());
+    let default_frequency_response = run_c("gmin-ac-default", &plain(ac_cards), "ac dec 2 1k 1meg");
+    assert!(points_match(&rust_ac, &default_frequency_response, &["v(out)", "i(v1)"]).is_err());
 }
 
 const XMU_RC: &str = "options xmu\nv1 in 0 pulse(0 10 100u 10u 10u 300u 800u)\nr1 in out 1k\n\

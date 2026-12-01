@@ -52,22 +52,24 @@ fn permuted_sparse_real_and_complex_solves_match_direct_products() {
                 .map(|i| (f64::from(u8::try_from(i % 7).unwrap()) - 2.3) * 0.5)
                 .collect();
             let mut b_real = vec![0.; n];
-            let mut bt_real = vec![0.; n];
+            let mut transpose_rhs_real = vec![0.; n];
             let mut b_complex = vec![Complex::ZERO; n];
-            let mut bt_complex = vec![Complex::ZERO; n];
+            let mut complex_transpose_rhs = vec![Complex::ZERO; n];
             for row in 0..n {
                 for col in 0..n {
                     let x = truth[col];
                     b_real[row] = f64::mul_add(dense[row][col].re, x, b_real[row]);
-                    bt_real[col] = f64::mul_add(dense[row][col].re, truth[row], bt_real[col]);
+                    transpose_rhs_real[col] =
+                        f64::mul_add(dense[row][col].re, truth[row], transpose_rhs_real[col]);
                     b_complex[row] = b_complex[row] + dense[row][col] * Complex::real(x);
-                    bt_complex[col] = bt_complex[col] + dense[row][col] * Complex::real(truth[row]);
+                    complex_transpose_rhs[col] =
+                        complex_transpose_rhs[col] + dense[row][col] * Complex::real(truth[row]);
                 }
             }
             let lu_real = real.factorize().unwrap();
             let got = lu_real.solve(&Vector::from_slice(&b_real)).unwrap();
             let transposed = lu_real
-                .solve_transposed(&Vector::from_slice(&bt_real))
+                .solve_transposed(&Vector::from_slice(&transpose_rhs_real))
                 .unwrap();
             for (i, expected) in truth.iter().copied().enumerate() {
                 assert!(
@@ -84,7 +86,7 @@ fn permuted_sparse_real_and_complex_solves_match_direct_products() {
                 .factorize()
                 .unwrap();
             let got = lu_complex.solve(&b_complex).unwrap();
-            let transposed = lu_complex.solve_transposed(&bt_complex).unwrap();
+            let transposed = lu_complex.solve_transposed(&complex_transpose_rhs).unwrap();
             for (i, expected) in truth.iter().copied().enumerate() {
                 assert!(
                     (got[i] - Complex::real(expected)).magnitude() <= ACCEPTED_SOLVER_FORWARD_ERROR,

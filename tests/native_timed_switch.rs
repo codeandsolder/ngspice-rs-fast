@@ -604,28 +604,30 @@ fn timed_switch_dc_sweeps_retain_accepted_hysteresis() -> SpiceResult<()> {
                     .model m preprocess_timed_switch(ron=10 roff=1Meg vt=-1 vh=.5 instantaneous={instantaneous} inclusive_rise={inclusive} td_on=500n td_off=1u ic=0)\n\
                     .end\n"
                 );
-                for (start, stop, step) in
+                for (start, stop, increment) in
                     [("-2", "0", ".25"), ("0", "-2", "-.25"), ("-1", "0", ".25")]
                 {
                     let (mut c, config) = deck(&source)?;
                     let result = plan(
                         &config,
                         AnalysisKind::DcSweep,
-                        &[swept, start, stop, step, "vouter", "0", "1", "1"],
+                        &[swept, start, stop, increment, "vouter", "0", "1", "1"],
                     )?
                     .run(&mut c, &config.context())?;
                     let start: f64 = start.parse().unwrap();
                     let stop: f64 = stop.parse().unwrap();
-                    let step: f64 = step.parse().unwrap();
+                    let increment: f64 = increment.parse().unwrap();
                     let points = 1 + ngspice_rs::primitives::exact_nonnegative_integer::<usize>(
-                        ((stop - start) / step).round(),
+                        ((stop - start) / increment).round(),
                     )
                     .unwrap();
                     assert_eq!(result.point_count(), 2 * points);
                     for outer in 0..2 {
                         let mut on = false;
                         for index in 0..points {
-                            let input = exact_unsigned_real(index).unwrap().mul_add(step, start);
+                            let input = exact_unsigned_real(index)
+                                .unwrap()
+                                .mul_add(increment, start);
                             if on {
                                 on = input >= -1.5;
                             } else {
@@ -958,15 +960,19 @@ fn transport_switch_bias_matches_refined_bidirectional_reference() -> SpiceResul
         .skip(1)
     {
         let fields: Vec<_> = row.split('\t').collect();
-        let [width, delay, start, stop, step, states] = fields.as_slice() else {
+        let [width, delay, start, stop, increment, states] = fields.as_slice() else {
             panic!("malformed transport DC fixture");
         };
         let source = format!(
             "transport DC reference\nvc c 0 0\nvd p 0 1\na1 %v(c) %gd(p out) m\nrload out 0 100\n.model m preprocess_timed_switch(ron=10 roff=1000 vt=.5 vh={width} instantaneous=1 threshold_policy=1 delay_policy=2 td_on={delay} td_off={delay})\n.end\n"
         );
         let (mut c, config) = deck(&source)?;
-        let plot = plan(&config, AnalysisKind::DcSweep, &["vc", start, stop, step])?
-            .run(&mut c, &config.context())?;
+        let plot = plan(
+            &config,
+            AnalysisKind::DcSweep,
+            &["vc", start, stop, increment],
+        )?
+        .run(&mut c, &config.context())?;
         assert_eq!(plot.point_count(), states.len());
         for (index, state) in states.bytes().enumerate() {
             let expected = if state == b'1' {
@@ -993,7 +999,7 @@ fn negative_voltage_hysteresis_uses_existing_continuous_resistance_law() -> Spic
         .skip(1)
     {
         let fields: Vec<_> = row.split('\t').collect();
-        let [width, start, stop, step, voltages] = fields.as_slice() else {
+        let [width, start, stop, increment, voltages] = fields.as_slice() else {
             panic!("malformed continuous threshold reference fixture");
         };
         let width: f64 = width.parse().unwrap();
@@ -1003,8 +1009,12 @@ fn negative_voltage_hysteresis_uses_existing_continuous_resistance_law() -> Spic
             "negative voltage hysteresis reference\nvc c 0 0\nvd p 0 1\na1 %g(c) %gd(p out) m\nrload out 0 100\n.model m pswitch(cntl_off={off} cntl_on={on} r_on=10 r_off=1000 log=1 r_cntl_in=1e12)\n.options reltol=1e-8 vntol=1e-10 abstol=1e-13\n.end\n"
         );
         let (mut c, config) = deck(&source)?;
-        let plot = plan(&config, AnalysisKind::DcSweep, &["vc", start, stop, step])?
-            .run(&mut c, &config.context())?;
+        let plot = plan(
+            &config,
+            AnalysisKind::DcSweep,
+            &["vc", start, stop, increment],
+        )?
+        .run(&mut c, &config.context())?;
         let expected = voltages
             .split(',')
             .map(|value| value.parse::<f64>().unwrap())
