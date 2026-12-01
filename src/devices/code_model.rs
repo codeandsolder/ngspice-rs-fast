@@ -294,8 +294,8 @@ struct PropagationLoad {
 impl PropagationLoad {
     fn endpoint(self, nominal: Real, target: usize) -> Real {
         let extra = self.extra[target];
-        self.frequency.map_or_else(
-            || if nominal == 0. { 0. } else { nominal + extra },
+        self.frequency.map_or(
+            if nominal == 0. { 0. } else { nominal + extra },
             |frequency| {
                 let ticks = (nominal * frequency).round_ties_even();
                 if ticks == 0. {
