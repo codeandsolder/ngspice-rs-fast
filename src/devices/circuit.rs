@@ -4716,8 +4716,6 @@ impl Circuit {
         }
     }
 
-    /// Clear analysis-scoped accepted/trial state when an optimizer session
-    /// changes its candidate. Preserve finalized bindings, sparse pattern and
     /// Start one native task, including its accepted setup and temperature pass.
     /// Elaboration has already staged the first pass; a changed first-task
     /// context replaces that projection instead of advancing it twice.
@@ -4762,6 +4760,8 @@ impl Circuit {
         )
     }
 
+    /// Clear analysis-scoped accepted/trial state when an optimizer session
+    /// changes its candidate. Preserve finalized bindings, sparse pattern and
     /// prepared names; only independent simulation state is invalidated.
     pub(crate) fn clear_candidate_analysis_state(&mut self) {
         self.runtime.continuation_diagonal.set(0.);
