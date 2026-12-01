@@ -17,6 +17,8 @@ use std::sync::Arc;
 
 /// Internal AST setter introduced only by typed prepared occurrence binding.
 pub(super) const TRIGGER_CONTROL: &str = "__prepared_trigger_control";
+/// Internal occurrence clause whose validity is required, but which has no runtime role.
+pub(super) const TRIGGER_VALIDATION: &str = "__prepared_trigger_validation";
 
 #[derive(Debug, Clone)]
 struct BoundTrigger {

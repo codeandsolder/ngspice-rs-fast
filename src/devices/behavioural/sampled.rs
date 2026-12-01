@@ -78,6 +78,11 @@ impl Device for SampledCurrent {
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
         let row = self.row(context.unknowns)?;
         let control = Self::control_row(context.controls)?;
+        context.matrix.bias_equation(
+            row,
+            crate::maths::sparse::BiasEquationUnits::CURRENT,
+            None,
+        )?;
         context.matrix.add(row, row, 1.)?;
         match context.mode {
             AnalysisMode::OperatingPoint

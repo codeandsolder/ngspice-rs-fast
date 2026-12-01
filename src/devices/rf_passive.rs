@@ -56,10 +56,20 @@ impl RfLine {
         branch: usize,
         hz: f64,
         temperature: f64,
+        add: impl FnMut(usize, usize, Complex) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        let relations = self.line.relations(hz, temperature)?;
+        self.relation_entries(unknowns, branch, &relations, add)
+    }
+
+    fn relation_entries(
+        &self,
+        unknowns: &MnaUnknowns,
+        branch: usize,
+        relations: &[crate::analysis::rf_network::ModalRelation],
         mut add: impl FnMut(usize, usize, Complex) -> SpiceResult<()>,
     ) -> SpiceResult<()> {
         let n = self.line.conductors();
-        let relations = self.line.relations(hz, temperature)?;
         // KCL is independent of frequency and the modal basis.
         for (k, p) in self.ports.iter().enumerate() {
             for (node, sign) in [(p.positive, 1.), (p.negative, -1.)] {
@@ -168,7 +178,37 @@ impl Device for RfLine {
             | AnalysisMode::DcSweep
             | AnalysisMode::Instantaneous { .. } => {
                 let branch = ctx.branch(0)?;
-                self.entries(ctx.unknowns, branch, 0., ctx.temperature, |r, c, v| {
+                let relations = self.line.relations(0., ctx.temperature)?;
+                if ctx.matrix.capturing_bias_residual() {
+                    use crate::maths::sparse::BiasEquationUnits;
+                    let n = self.line.conductors();
+                    for (mode, (basis, relation)) in self
+                        .line
+                        .basis()
+                        .chunks_exact(n)
+                        .zip(relations.iter())
+                        .enumerate()
+                    {
+                        let weight = basis.iter().map(|value| value.abs()).sum::<f64>();
+                        ctx.matrix.bias_equation(
+                            branch + mode,
+                            BiasEquationUnits::weighted(
+                                weight * relation.common_current.re.abs(),
+                                0.,
+                            ),
+                            None,
+                        )?;
+                        ctx.matrix.bias_equation(
+                            branch + n + mode,
+                            BiasEquationUnits::weighted(
+                                0.,
+                                weight * relation.differential_voltage.re.abs(),
+                            ),
+                            None,
+                        )?;
+                    }
+                }
+                self.relation_entries(ctx.unknowns, branch, &relations, |r, c, v| {
                     ctx.matrix.add(r, c, v.re)
                 })
             }

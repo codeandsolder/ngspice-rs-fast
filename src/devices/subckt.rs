@@ -1113,24 +1113,42 @@ impl<'a> Expander<'a> {
                 })?;
             let forcing = super::prepared_waveform::PreparedForcing::new(resolved)?;
             if let Some(control) = forcing.trigger_control() {
-                let tree = crate::netlist::Parser::with_auto_gnd(self.netlist.auto_gnd)
-                    .parse_behavioural_expression(&control.expression, &original.location, false)?;
-                let expression = crate::netlist::behavioural::resolve_expression_at(
-                    &tree,
-                    scope,
-                    &mut self.budget,
-                    site.map(|site| site.field(b"trigger_control")),
-                )?;
-                // Feed the already-resolved expression through the same
-                // hierarchy rewrite and dynamic/current lowering as B laws.
-                instance
-                    .parameters
-                    .push(crate::netlist::ast::ParameterAssignment {
-                        name: super::sources::TRIGGER_CONTROL.to_owned(),
-                        value: control.expression.clone(),
-                        kind: ParameterKind::Behavioural(Box::new(expression)),
-                        location: original.location.clone(),
+                let parser = crate::netlist::Parser::with_auto_gnd(self.netlist.auto_gnd);
+                let mut clauses = control.expressions().enumerate().peekable();
+                while let Some((ordinal, text)) = clauses.next() {
+                    let active = clauses.peek().is_none();
+                    let tree =
+                        parser.parse_behavioural_expression(text, &original.location, false)?;
+                    let field = site.map(|site| {
+                        if active {
+                            site.field(b"trigger_control")
+                        } else {
+                            site.field(b"trigger_validation")
+                                .field(&(ordinal as u64).to_le_bytes())
+                        }
                     });
+                    let expression = crate::netlist::behavioural::resolve_expression_at(
+                        &tree,
+                        scope,
+                        &mut self.budget,
+                        field,
+                    )?;
+                    // Both kinds use the ordinary lexical/electrical rewrite.
+                    // Only the final clause survives into runtime lowering.
+                    instance
+                        .parameters
+                        .push(crate::netlist::ast::ParameterAssignment {
+                            name: if active {
+                                super::sources::TRIGGER_CONTROL
+                            } else {
+                                super::sources::TRIGGER_VALIDATION
+                            }
+                            .to_owned(),
+                            value: text.to_owned(),
+                            kind: ParameterKind::Behavioural(Box::new(expression)),
+                            location: original.location.clone(),
+                        });
+                }
             }
             self.prepared_waveforms
                 .push((instance.name.clone(), forcing));

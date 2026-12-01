@@ -393,8 +393,8 @@ fn the_remaining_boundaries_are_explicit() {
         AnalysisKind::Noise,
         &["v(2)", "vdd", "dec", "2", "1k", "10k"],
     );
-    // The 1 kOhm load's own noise, as the reference binary prints it: the
-    // card adds none of its own.
+    // The 1 kOhm load's own noise, with the C operating point solved using
+    // reltol=1e-12 and vntol=abstol=1e-15: the card adds none of its own.
     close(
         value(&plot, "inoise_spectrum", 0),
         4.071_371_529_487_329e-9,
@@ -403,7 +403,7 @@ fn the_remaining_boundaries_are_explicit() {
     );
     close(
         value(&plot, "onoise_spectrum", 0),
-        4.191_272_227_871_375e-9,
+        4.191_272_124_868_082e-9,
         1e-9,
         1e-18,
     );
@@ -760,8 +760,8 @@ fn the_level_four_transfer_function_matches_the_reference_binary() {
 ///
 /// The conducting root is not the port's invention: the same n-channel card
 /// alone, with `vgg` swept up to the same 0.5 V, is answered by the reference
-/// binary as `i(vdd) = -3.785019e-3` and `i(vgg) = -2.768870e-4` A - the
-/// values the port reaches in the two-device deck, to the last printed digit.
+/// binary at tight physical bias as `i(vdd) = -3.785017691220666e-3` and
+/// `i(vgg) = -2.768986865797173e-4` A, agreeing with the two-device deck.
 /// The p-channel device agrees between the two implementations either way
 /// (`i(vdd2) = 6.408350e-2` A).
 #[test]
@@ -782,8 +782,9 @@ fn the_mixed_polarity_level_four_operating_point_is_the_conducting_root() {
     close(value(&op, "v(1)", 0), 3., 0., 1e-15);
     close(value(&op, "v(3)", 0), -3., 0., 1e-15);
 
-    // The same n-channel card alone, swept up to the same bias: this run is
-    // bit-identical to the reference binary and carries the conducting root.
+    // The same n-channel card alone, swept up to the same bias. Compare
+    // with ngspice-47 at reltol=1e-12, vntol=abstol=1e-15, rather than
+    // requiring the default-tolerance reference's under-converged root.
     let mut c = circuit(
         "vdd 1 0 dc 3\nvgg 2 0 dc 0.5\nz1 1 2 0 n4 l=1u w=20u\n\
          .model n4 nmf level=4 rd=31 rs=31 mu=0.3 gamma=2.5 nmax=4e16 \
@@ -797,10 +798,30 @@ fn the_mixed_polarity_level_four_operating_point_is_the_conducting_root() {
     );
     assert_eq!(sweep.point_count(), 12);
     // The point at vgg = 0.5 V is index 9.
-    close(value(&sweep, "i(vdd)", 9), -3.785_019e-3, 1e-6, 1e-12);
-    close(value(&sweep, "i(vgg)", 9), -2.768_870e-4, 1e-5, 1e-12);
-    close(value(&sweep, "i(vdd)", 11), -3.972_156e-3, 1e-6, 1e-12);
-    close(value(&sweep, "i(vgg)", 11), -4.260_834e-3, 1e-6, 1e-12);
+    close(
+        value(&sweep, "i(vdd)", 9),
+        -3.785_017_691_220_666e-3,
+        1e-6,
+        1e-12,
+    );
+    close(
+        value(&sweep, "i(vgg)", 9),
+        -2.768_986_865_797_173e-4,
+        1e-5,
+        1e-12,
+    );
+    close(
+        value(&sweep, "i(vdd)", 11),
+        -3.972_155_889_776_757e-3,
+        1e-6,
+        1e-12,
+    );
+    close(
+        value(&sweep, "i(vgg)", 11),
+        -4.260_833_866_165_282e-3,
+        1e-6,
+        1e-12,
+    );
 }
 
 /// `.sens` (#164) for MESA levels 2, 3 and 4: `mesa.c`'s 61 model setters plus

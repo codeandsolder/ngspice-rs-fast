@@ -350,7 +350,7 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
         .with_context(|| label.clone())?;
     let width = artifact.descriptor().equations.len();
     assert_eq!(width, 5);
-    let mut buffer = PointBuffer::new(width)?;
+    let mut buffer = PointBuffer::new(artifact.descriptor())?;
     let mut evaluate =
         |t: f64, deficit: f64, active: bool, solved: Option<[f64; 4]>| -> Result<(f64, [f64; 4])> {
             let mut voltage = [0.; 5];

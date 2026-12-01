@@ -1216,6 +1216,7 @@ impl<L: MosLevel> Mosfet<L> {
         raw: [Real; 3],
         old: [Real; 4],
         here_von: Real,
+        exact_unlimited: bool,
     ) -> ([Real; 3], bool) {
         let [mut vbs, mut vgs, mut vds] = raw;
         let [old_vbs, old_vbd, old_vgs, old_vds] = old;
@@ -1223,15 +1224,22 @@ impl<L: MosLevel> Mosfet<L> {
         let mut vgd = vgs - vds;
         let vgdo = old_vgs - old_vds;
         let von = self.model.common().pol * here_von;
+        let changed;
         if old_vds >= 0. {
-            vgs = limiting::fetlim(vgs, old_vgs, von);
-            vds = vgs - vgd;
-            vds = limiting::limvds(vds, old_vds);
+            let gate = limiting::fetlim(vgs, old_vgs, von);
+            vds = gate - vgd;
+            let drain = limiting::limvds(vds, old_vds);
+            changed = gate != vgs || drain != vds;
+            vgs = gate;
+            vds = drain;
         } else {
-            vgd = limiting::fetlim(vgd, vgdo, von);
-            vds = vgs - vgd;
+            let gate = limiting::fetlim(vgd, vgdo, von);
+            vds = vgs - gate;
             // C skips this under `.options fixlimit`, which is not ported.
-            vds = -limiting::limvds(-vds, -old_vds);
+            let drain = -limiting::limvds(-vds, -old_vds);
+            changed = gate != vgd || drain != vds;
+            vgd = gate;
+            vds = drain;
             vgs = vgd + vds;
         }
         let check = if vds >= 0. {
@@ -1244,7 +1252,14 @@ impl<L: MosLevel> Mosfet<L> {
             vbs = vbd + vds;
             limited.limited
         };
-        ([vbs, vgs, vds], check)
+        // Reconstructing differential voltages can round even when all
+        // limiters are identities. Evaluate the original physical coordinates
+        // in that case, rather than reporting a permanently limited trial.
+        if exact_unlimited && !changed && !check {
+            (raw, false)
+        } else {
+            ([vbs, vgs, vds], check)
+        }
     }
 
     /// `mos1load.c`'s device-frame `[vbs, vgs, vds]` for this load and how
@@ -1268,6 +1283,7 @@ impl<L: MosLevel> Mosfet<L> {
         raw: [Real; 3],
         ic: [Real; 3],
         xfact: Real,
+        exact_unlimited: bool,
     ) -> ([Real; 3], Start, bool) {
         use limiting::Linearization;
         let pol = self.model.common().pol;
@@ -1308,7 +1324,7 @@ impl<L: MosLevel> Mosfet<L> {
                     return (raw, Start::Exact, false);
                 };
                 let old = [old_vbs, old_vbs - old_vds, old_vgs, old_vds];
-                let (v, check) = self.limit(op, [vbs, vgs, vds], old, von);
+                let (v, check) = self.limit(op, [vbs, vgs, vds], old, von, exact_unlimited);
                 (v, Start::Limited, check)
             }
             _ => {
@@ -1318,7 +1334,13 @@ impl<L: MosLevel> Mosfet<L> {
                 ) else {
                     return (raw, Start::Exact, false);
                 };
-                let (v, check) = self.limit(op, raw, [old_vbs, old_vbd, old_vgs, old_vds], von);
+                let (v, check) = self.limit(
+                    op,
+                    raw,
+                    [old_vbs, old_vbd, old_vgs, old_vds],
+                    von,
+                    exact_unlimited,
+                );
                 (v, Start::Limited, check)
             }
         }
@@ -1363,7 +1385,7 @@ impl<L: MosLevel> Mosfet<L> {
         let [vbs, vgs, vds] = raw;
         // DEVfetlim/DEVpnjlim/DEVlimvds leave an unchanged voltage alone
         // whatever `von` is.
-        let (limited, _) = self.limit(op, raw, [vbs, vbs - vds, vgs, vds], 0.);
+        let (limited, _) = self.limit(op, raw, [vbs, vbs - vds, vgs, vds], 0., false);
         self.evaluate(op, limited, gmin, false)
     }
 }
@@ -1791,7 +1813,14 @@ impl<L: MosLevel> Device for Mosfet<L> {
         let integration = context.integration;
         // C `xfact = CKTdelta / CKTdeltaOld[1]`; one in a `.dc` sweep.
         let xfact = integration.map_or(1., crate::maths::integrator::Coefficients::predictor_ratio);
-        let (v, start, check) = self.select(op, &context.states, raw, ic, xfact);
+        let (v, start, check) = self.select(
+            op,
+            &context.states,
+            raw,
+            ic,
+            xfact,
+            context.matrix.capturing_bias_residual(),
+        );
         let mut e = self.evaluate(op, v, context.gmin, context.states.c_jacobian())?;
         if matches!(
             context.mode,
@@ -1891,6 +1920,16 @@ impl<L: MosLevel> Device for Mosfet<L> {
         let [dp, _, sp, _] = self.inner;
         let [gdr, gsr] = self.series;
         let (gm, gds, gmbs, gbd, gbs) = (e.gm, e.gds, e.gmbs, e.gbd, e.gbs);
+        if context.matrix.capturing_bias_residual() {
+            if raw != [e.vbs, e.vgs, e.vds] {
+                context.states.report_nonconvergence()?;
+            }
+            context.bias_current_branch([b, sp], m * t * e.cbs)?;
+            context.bias_current_branch([b, dp], m * t * e.cbd)?;
+            context.bias_current_branch([dp, sp], m * t * (xnrm - xrev) * e.cdrain)?;
+            context.bias_conductance_branch([d, dp], m * gdr)?;
+            context.bias_conductance_branch([s, sp], m * gsr)?;
+        }
         context.stamp_rhs(g, -(m * (t * (ceqgs + ceqgb + ceqgd))))?;
         context.stamp_rhs(b, -(m * t.mul_add(-ceqgb, ceqbs + ceqbd)))?;
         context.stamp_rhs(dp, m * t.mul_add(ceqgd, ceqbd - cdreq))?;

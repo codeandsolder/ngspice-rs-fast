@@ -283,6 +283,11 @@ impl PassiveInitialization {
         } else if self.needs_branch() {
             let row = context.branch(0)?;
             context.matrix.add(row, row, 1.)?;
+            context.matrix.bias_equation(
+                row,
+                crate::maths::sparse::BiasEquationUnits::CURRENT,
+                None,
+            )?;
         }
         if let Some(PassiveBias::Voltage {
             voltage,
@@ -336,6 +341,11 @@ impl PassiveInitialization {
             }
         }
         if current != 0. {
+            context.matrix.bias_equation(
+                row,
+                crate::maths::sparse::BiasEquationUnits::CURRENT,
+                None,
+            )?;
             context.matrix.add(row, row, current)?;
         }
         context.rhs.add_to(row, rhs)?;

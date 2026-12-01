@@ -742,6 +742,10 @@ impl Vector {
         self.peak_stamp.value()
     }
 
+    pub(crate) fn original_stamps(&self) -> Option<&[(usize, Real)]> {
+        self.original.as_deref()
+    }
+
     pub(crate) fn original_by_row(&mut self) -> Option<&[(usize, Real)]> {
         let original = self.original.as_mut()?;
         original.sort_unstable_by_key(|&(row, _)| row);

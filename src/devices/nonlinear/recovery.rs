@@ -88,6 +88,27 @@ impl Recovery {
         let dynamic_conductance = dynamic_gain * conductance;
         let terminal_conductance = self.terminal_gain() * conductance;
         let linearized_current = junction.conductance.mul_add(-voltage, junction.current);
+        if context.matrix.capturing_bias_residual()
+            && let Some(row) = context.unknowns.node_row(self.node)
+        {
+            // The normalized DC recovery equation is a physical current
+            // balance: q/tt - I = 0, multiplied by row_weight*scale*tt.
+            let expected = equilibrium_gain * junction.current;
+            let scale = self.row_weight.abs() * coordinate.abs().max(expected.abs());
+            context.matrix.bias_equation(
+                row,
+                crate::maths::sparse::BiasEquationUnits::weighted(
+                    (self.row_weight * equilibrium_gain).abs(),
+                    0.,
+                ),
+                Some(scale),
+            )?;
+            context.matrix.physical_bias_row(
+                row,
+                self.row_weight * (coordinate - expected),
+                false,
+            )?;
+        }
         context.stamp_rhs(
             self.node,
             self.row_weight

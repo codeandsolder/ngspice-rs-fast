@@ -649,6 +649,14 @@ impl Diode {
         let cdeq = cd - linearized_current;
         let [pos, neg] = [self.terminals[0], self.terminals[1]];
         let prime = self.junction[0];
+        if context.matrix.capturing_bias_residual() {
+            let raw = context.node_voltage(prime) - context.node_voltage(neg);
+            if raw.to_bits() != v.to_bits() {
+                context.states.report_nonconvergence()?;
+            }
+            context.bias_current_branch([prime, neg], cd)?;
+            context.bias_conductance_branch([pos, prime], gspr)?;
+        }
         context.stamp_rhs(neg, cdeq)?;
         context.stamp_rhs(prime, -cdeq)?;
         context.stamp_fixed([

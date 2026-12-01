@@ -127,7 +127,7 @@ m2 d g s b m nrd=0 nrs=0 m=2\n\
             .default,
         2.
     );
-    let mut point = model_kernel_api::PointBuffer::new(first.descriptor().equations.len()).unwrap();
+    let mut point = model_kernel_api::PointBuffer::new(first.descriptor()).unwrap();
     first
         .evaluate(
             &prepared,

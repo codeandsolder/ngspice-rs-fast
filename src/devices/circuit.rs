@@ -5251,6 +5251,7 @@ impl Circuit {
                     .checked_node_row(node)?
                     .ok_or_else(|| SpiceError::circuit("prepared node bias has no physical row"))?;
                 policy.stamp(analysis, row, matrix, rhs)?;
+                matrix.capture_bias_group(rhs, request.solution)?;
             }
         }
         self.learn_pattern(matrix)?;
@@ -5339,6 +5340,7 @@ impl Circuit {
             } else {
                 device.stamp(&mut context)?;
             }
+            matrix.capture_bias_group(rhs, request.solution)?;
         }
         Ok(())
     }
@@ -6211,10 +6213,11 @@ impl Circuit {
         let existing = self.physical_elaboration_size()?;
         let limits = self.elaboration_limits;
         let mut absent = self.absent_storage.clone();
-        let network_references = crate::devices::behavioural::dynamic::NetworkReferences::collect(
-            instances,
-            &self.devices,
-        );
+        let (instances, validation) =
+            super::behavioural::dynamic::TriggerValidation::split(instances, &self.nodes, &absent)?;
+        let instances = instances.as_ref();
+        let network_references =
+            super::behavioural::dynamic::NetworkReferences::collect(instances, &self.devices);
         let present = absent.partition(instances, &self.nodes, &network_references)?;
         let mut seen: BTreeSet<String> = self
             .devices
@@ -6231,18 +6234,20 @@ impl Circuit {
             None,
         )?;
         seen.extend(absent.names.iter().cloned());
-        let instances = crate::devices::behavioural::dynamic::expand(
-            present.as_ref(),
-            &self.nodes,
+        let expansion = super::behavioural::dynamic::ExpansionInput {
+            instances: present.as_ref(),
+            nodes: &self.nodes,
             models,
-            &network_references,
-            limits
+            references: &network_references,
+            capacity: limits
                 .devices
                 .saturating_sub(existing.devices)
                 .saturating_sub(absent.names.len()),
             resistors,
-            &absent,
-        )?;
+            absent: &absent,
+        };
+        let validation = validation.compile(&expansion)?;
+        let instances = super::behavioural::dynamic::expand(&expansion)?;
         let aliases = instances.probe_aliases;
         let instances = instances.instances.as_ref();
         // All generated plans are parsed and budgeted before any of them
@@ -6269,6 +6274,7 @@ impl Circuit {
                 })?;
                 nodes.set_kind(id, NodeKind::ProbeAlias)?;
             }
+            validation.bind(devices.iter().chain(staged.iter()), &absent)?;
             absent.validate_voltage_binding(nodes)?;
             Self::validate_conditional_network_topology(
                 devices.iter().chain(staged.iter()),

@@ -9,7 +9,7 @@ use std::{
 };
 
 use model_kernel_api::{
-    Artifact, Kernel, Point,
+    Artifact, Kernel, Point, TemperatureContext,
     batch::{BatchOutput, LaneTransaction, LaneUpdate, PreparedTile},
     trial::{Convergence, ConvergenceInput, TrialInput, TrialOutcome},
 };
@@ -137,8 +137,8 @@ impl<K: Kernel> PhysicalTile for SharedTile<K> {
     }
 }
 
-/// Prebound MNA row and optional absolute-coordinate offset per local coordinate.
-pub type BoundRows = Vec<(Option<usize>, Option<Real>)>;
+/// Prebound MNA row per local coordinate.
+pub type BoundRows = Vec<Option<usize>>;
 
 /// Type-erased numerical workspace, built once from effective instances.
 pub trait Tile {
@@ -151,7 +151,7 @@ pub trait Tile {
     fn bind(&self, instances: &[&dyn Device]) -> SpiceResult<()>;
 
     /// Validate one replacement's immutable row mapping and bind its
-    /// unpublished view. Return its proposed absolute thermal offset.
+    /// unpublished view.
     /// # Errors
     /// Foreign artifacts or invalid topology.
     fn stage_lane(
@@ -159,10 +159,7 @@ pub trait Tile {
         ordinal: usize,
         instance: &dyn Device,
         unknowns: &MnaUnknowns,
-    ) -> SpiceResult<Real>;
-
-    /// Install a staged lane's offset without rebuilding its row mapping.
-    fn commit_lane(&mut self, ordinal: usize, thermal_offset: Real);
+    ) -> SpiceResult<()>;
 
     /// Evaluate every lane at the same circuit Newton/bias point.
     /// # Errors
@@ -200,7 +197,8 @@ impl<K: Kernel> BoundTile<K> {
             .map(|instance| Self::typed(artifact, *instance)?.take_prepared())
             .collect::<SpiceResult<Vec<_>>>()?;
         let prepared = PreparedTile::from_prepared(artifact, data).map_err(kernel_error)?;
-        let output = BatchOutput::new(width, instances.len()).map_err(kernel_error)?;
+        let output =
+            BatchOutput::new(artifact.descriptor(), instances.len()).map_err(kernel_error)?;
         let coordinates = vec![0.; rows.len()];
         let tile = Self {
             physical: Rc::new(RefCell::new(SharedTile {
@@ -250,14 +248,8 @@ impl<K: Kernel> BoundTile<K> {
         let mut rows = Vec::new();
         for instance in instances {
             let device = Self::typed(artifact, *instance)?;
-            for (&node, equation) in device
-                .terminals
-                .iter()
-                .zip(&artifact.descriptor().equations)
-            {
-                let offset = (equation.kind == model_kernel_api::EquationKind::Thermal)
-                    .then_some(device.temperature.circuit_celsius + super::CELSIUS_TO_KELVIN);
-                rows.push((unknowns.checked_node_row(node)?, offset));
+            for &node in &device.terminals {
+                rows.push(unknowns.checked_node_row(node)?);
             }
         }
         Ok(rows)
@@ -288,7 +280,7 @@ impl<K: Kernel> Tile for BoundTile<K> {
         ordinal: usize,
         instance: &dyn Device,
         unknowns: &MnaUnknowns,
-    ) -> SpiceResult<Real> {
+    ) -> SpiceResult<()> {
         let tile = self.physical.borrow();
         if ordinal >= tile.data.lanes() {
             return Err(SpiceError::circuit("prepared lane ordinal out of range"));
@@ -298,21 +290,13 @@ impl<K: Kernel> Tile for BoundTile<K> {
         if device.terminals.len() != rows.len() {
             return Err(SpiceError::circuit("prepared lane row count changed"));
         }
-        for (&node, &(row, _)) in device.terminals.iter().zip(rows) {
+        for (&node, &row) in device.terminals.iter().zip(rows) {
             if unknowns.checked_node_row(node)? != row {
                 return Err(SpiceError::circuit("prepared lane row mapping changed"));
             }
         }
         self.bind_view(device, ordinal);
-        Ok(device.temperature.circuit_celsius + super::CELSIUS_TO_KELVIN)
-    }
-
-    fn commit_lane(&mut self, ordinal: usize, thermal_offset: Real) {
-        for (_, offset) in &mut self.rows[ordinal * self.width..(ordinal + 1) * self.width] {
-            if let Some(offset) = offset {
-                *offset = thermal_offset;
-            }
-        }
+        Ok(())
     }
 
     fn evaluate(
@@ -320,14 +304,14 @@ impl<K: Kernel> Tile for BoundTile<K> {
         solution: &Vector,
         linearize: &mut dyn FnMut(usize, &mut [Real]) -> SpiceResult<()>,
     ) -> SpiceResult<()> {
-        for (value, &(row, offset)) in self.coordinates.iter_mut().zip(&self.rows) {
+        for (value, &row) in self.coordinates.iter_mut().zip(&self.rows) {
             let coordinate = match row {
                 Some(row) => solution.get(row).ok_or_else(|| {
                     SpiceError::circuit("prepared tile solution dimension mismatch")
                 })?,
                 None => 0.,
             };
-            *value = offset.map_or(coordinate, |offset| coordinate + offset);
+            *value = coordinate;
         }
         for (lane, coordinates) in self.coordinates.chunks_exact_mut(self.width).enumerate() {
             linearize(lane, coordinates)?;
@@ -348,18 +332,25 @@ impl<K: Kernel> Tile for BoundTile<K> {
     }
 }
 
-/// Inputs that determine a lane's preparation and thermal row offset.
+/// Inputs that determine a lane's physical preparation.
 pub struct Recipe<'a> {
     pub(super) key: Key,
     pub(super) values: &'a [Real],
-    pub(super) ambient: Real,
+    pub(super) temperature: TemperatureContext,
+}
+
+pub(super) const fn temperature_bits(value: TemperatureContext) -> [u64; 2] {
+    [
+        value.reference_kelvin.to_bits(),
+        value.ambient_rise.to_bits(),
+    ]
 }
 
 struct Lane {
     index: usize,
     key: Key,
     values: Vec<u64>,
-    ambient: u64,
+    temperature: [u64; 2],
     needs_linearization: bool,
 }
 
@@ -372,14 +363,14 @@ impl Lane {
             index,
             key: recipe.key,
             values: recipe.values.iter().map(|value| value.to_bits()).collect(),
-            ambient: recipe.ambient.to_bits(),
+            temperature: temperature_bits(recipe.temperature),
             needs_linearization: device.needs_prepared_linearization(),
         })
     }
 
     fn same_physics(&self, recipe: &Recipe<'_>) -> bool {
         self.key == recipe.key
-            && self.ambient == recipe.ambient.to_bits()
+            && self.temperature == temperature_bits(recipe.temperature)
             && self
                 .values
                 .iter()
@@ -400,18 +391,16 @@ struct LaneBinding<'a> {
     ordinal: usize,
     recipe: Recipe<'a>,
     needs_linearization: bool,
-    thermal_offset: Real,
 }
 
 impl LaneBinding<'_> {
     fn commit(self, group: &mut Group) {
         let lane = &mut group.lanes[self.ordinal];
-        lane.ambient = self.recipe.ambient.to_bits();
+        lane.temperature = temperature_bits(self.recipe.temperature);
         for (old, value) in lane.values.iter_mut().zip(self.recipe.values) {
             *old = value.to_bits();
         }
         lane.needs_linearization = self.needs_linearization;
-        group.tile.commit_lane(self.ordinal, self.thermal_offset);
     }
 }
 
@@ -444,15 +433,14 @@ impl<'a> GroupUpdate<'a> {
                 changed.push(LaneUpdate {
                     lane: ordinal,
                     values: recipe.values,
-                    ambient_kelvin: recipe.ambient,
+                    temperature: recipe.temperature,
                 });
             }
-            let thermal_offset = group.tile.stage_lane(ordinal, instance, unknowns)?;
+            group.tile.stage_lane(ordinal, instance, unknowns)?;
             lanes.push(LaneBinding {
                 ordinal,
                 recipe,
                 needs_linearization: instance.needs_prepared_linearization(),
-                thermal_offset,
             });
         }
         #[cfg(test)]
@@ -526,7 +514,7 @@ impl Plan {
     }
 
     /// Rebind every unpublished effective device to one physical owner.
-    /// All changed physical lanes and row offsets stage before any commit.
+    /// All changed physical lanes and row mappings stage before any commit.
     /// On failure the previous complete candidate remains usable.
     pub(crate) fn rebind<'a>(
         &mut self,
