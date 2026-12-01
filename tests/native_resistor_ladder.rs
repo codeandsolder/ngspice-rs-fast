@@ -459,3 +459,20 @@ fn ladder_reference_output_noise_correlation_matches_physical_resistors() -> Spi
     }
     Ok(())
 }
+
+#[test]
+fn initial_word_releases_at_start_without_retroactive_charge() -> SpiceResult<()> {
+    let body = "Vref ref 0 4\nVenable enable 0 1\nVthreshold threshold 0 .5\nA1 %vd[(0 threshold)] %vd(enable threshold) ref 0 out dac\n.model dac resistor_ladder_dac(resistance=1000 initial_bits=[1] timetol=1p)\nRload out 0 1000\nCload out 0 1n";
+    let plot = run(body, AnalysisKind::Transient, &["10n", "1u", "0", "10n"])?;
+    close(plot.value("v(out)", 0).unwrap().re, 1.);
+    let last = plot.point_count() - 1;
+    let time = plot.value("time", last).unwrap().re;
+    close(time, 1e-6);
+    let expected = (-time / 0.5e-6).exp();
+    let actual = plot.value("v(out)", last).unwrap().re;
+    assert!(
+        (actual - expected).abs() <= 0.001,
+        "{actual:e} != {expected:e}"
+    );
+    Ok(())
+}
