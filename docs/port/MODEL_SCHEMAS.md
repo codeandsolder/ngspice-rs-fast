@@ -287,8 +287,9 @@ The port's resolver selects exactly that card. Differences are explicit:
   reference becomes `<path>.<name>`. A root declaration that would join or
   shadow such a set (`.model x1.nch.7` or `.model x1.nch`) is a parse error
   instead of silently changing the selection.
-- The unused-root-model rule counts every candidate of a binned reference as
-  used (C's `inp_rem_unused_models::mark_all_binned`).
+- Every candidate of an active binned reference is demanded before selection
+  (C's `inp_rem_unused_models::mark_all_binned`). Inactive root declarations
+  remain in the catalog but are not evaluated or instantiated.
 
 To enable binning for a family (slice 10, BSIM3): make `levels()` accept the
 selector and dispatch the factory on it. `ModelResolver::resolve` already
@@ -303,8 +304,8 @@ and stages changes. On any error, existing node IDs, device ordinals and branch
 rows remain unchanged. Successful scalar insertion still requires `finalize`
 to rebuild numbering. `Circuit::from_netlist` uses this path with default context.
 The bounded passive wrapper now computes contextual effective values and delegates
-to existing R/C/L stamps, as documented in [PASSIVE_MODELS.md](PASSIVE_MODELS.md). Unused model declarations remain explicit unsupported
-inputs instead of disappearing from a successful scalar simulation. Registry capability reporting derives model-level entries from the same backend catalog.
+to existing R/C/L stamps, as documented in [PASSIVE_MODELS.md](PASSIVE_MODELS.md). Inactive declarations retain source identity without numerical evaluation or
+physical instantiation; referenced declarations still require complete support. Registry capability reporting derives model-level entries from the same backend catalog.
 
 Ordinary tests: `tests/netlist_passive_models.rs` and
 `tests/models.rs` cover syntax, scoping/order, raw AST preservation,

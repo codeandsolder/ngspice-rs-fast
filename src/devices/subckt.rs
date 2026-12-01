@@ -116,7 +116,6 @@ pub struct ExpandedNetlist {
     /// Root `.model` cards in declaration order, then each instance's renamed
     /// local models in first-reference order.
     pub models: Vec<ModelCard>,
-    pub(crate) statistical_model_origins: BTreeSet<String>,
     /// Instantiated options in expanded card order, with local expressions resolved.
     pub options: Vec<OptionCard>,
     /// Renamed, literalized initial conditions in expanded card order.
@@ -272,7 +271,6 @@ fn expand_with_prepared_output(
         prepared_resistors: BTreeMap::new(),
         bsim3: super::bsim3::binding::OccurrenceIndex::new(declarations.bsim3),
         models: Vec::new(),
-        statistical_model_origins: BTreeSet::new(),
         frontend_cards: 0,
         frontend: Frontend {
             fourier: hoisted_fourier,
@@ -317,7 +315,6 @@ fn expand_with_prepared_output(
         prepared_resistors: expander.prepared_resistors,
         prepared_bsim3_instances: expander.bsim3.into_names(),
         models: expander.models,
-        statistical_model_origins: expander.statistical_model_origins,
         options: expander.frontend.options,
         initial_conditions: expander.frontend.initial_conditions,
         nodesets: expander.frontend.nodesets,
@@ -404,13 +401,104 @@ impl<'a> PreparedIndex<'a> {
     }
 }
 
+/// Root declarations that can be bound by an instantiated device. A free
+/// model reference propagates to all active callers of its definition until
+/// a lexical frame captures it. Deduplicating (frame, reference) pairs avoids
+/// expanding instance trees merely to determine which root expressions matter.
+pub(crate) fn active_root_models(netlist: &Netlist) -> Vec<bool> {
+    let mut active = vec![false; netlist.models.len()];
+    if active.is_empty() {
+        return active;
+    }
+    let dependencies = SubcircuitDependencies::new(netlist);
+    let mut frames = Vec::with_capacity(netlist.subcircuits.len() + 1);
+    frames.push(ModelDemandFrame::new(&netlist.models));
+    frames.extend(
+        netlist
+            .subcircuits
+            .iter()
+            .map(|sub| ModelDemandFrame::new(&sub.models)),
+    );
+    let mut pending = std::collections::VecDeque::new();
+    let bodies = std::iter::once((0, &netlist.devices)).chain(
+        netlist
+            .subcircuits
+            .iter()
+            .zip(dependencies.active())
+            .enumerate()
+            .filter(|(_, (_, active))| **active)
+            .map(|(index, (sub, _))| (index + 1, &sub.devices)),
+    );
+    for (frame, devices) in bodies {
+        for device in devices {
+            let Some(name) = &device.model else { continue };
+            let name = name.to_ascii_lowercase();
+            if device.designator.eq_ignore_ascii_case(&'x') {
+                if let Some(&target) = dependencies.definitions().get(&name) {
+                    frames[target + 1].parents.insert(frame);
+                }
+            } else {
+                pending.push_back((frame, name, device.designator.eq_ignore_ascii_case(&'m')));
+            }
+        }
+    }
+    while let Some((id, name, mos)) = pending.pop_front() {
+        let frame = &mut frames[id];
+        if !frame.seen.insert((name.clone(), mos)) {
+            continue;
+        }
+        if let Some(&index) = frame.declarations.get(&name) {
+            if id == 0 {
+                active[index] = true;
+            }
+        } else if mos && frame.declarations.bins(&name).len() != 0 {
+            if id == 0 {
+                for &index in frame.declarations.bins(&name) {
+                    active[index] = true;
+                }
+            }
+        } else {
+            pending.extend(
+                frame
+                    .parents
+                    .iter()
+                    .map(|&parent| (parent, name.clone(), mos)),
+            );
+        }
+    }
+    active
+}
+
+struct ModelDemandFrame {
+    declarations: DeclarationIndex<usize>,
+    parents: BTreeSet<usize>,
+    seen: BTreeSet<(String, bool)>,
+}
+
+impl ModelDemandFrame {
+    fn new(cards: &[ModelCard]) -> Self {
+        let mut declarations = DeclarationIndex::new();
+        for (index, card) in cards.iter().enumerate() {
+            declarations.insert_first(&card.name, || index);
+        }
+        Self {
+            declarations,
+            parents: BTreeSet::new(),
+            seen: BTreeSet::new(),
+        }
+    }
+}
+
 /// One frame's model identity. Ordinary model cards are moved into the
 /// flattened deck once; statistical declarations retain their defining scope
 /// and immutable source until each physical occurrence is bound.
 #[derive(Debug)]
 enum ModelMaterial {
     Emitted(usize),
-    Pending(ModelCard),
+    Pending {
+        card: ModelCard,
+        owner: Arc<ParamScope>,
+    },
     Statistical {
         card: ModelCard,
         owner: Arc<ParamScope>,
@@ -421,7 +509,6 @@ enum ModelMaterial {
 struct LocalModel {
     name: String,
     material: ModelMaterial,
-    root: bool,
 }
 
 impl LocalModel {
@@ -567,7 +654,6 @@ struct Expander<'a> {
     bsim3: super::bsim3::binding::OccurrenceIndex<'a>,
     prepared_waveforms: Vec<(String, super::prepared_waveform::PreparedForcing)>,
     models: Vec<ModelCard>,
-    statistical_model_origins: BTreeSet<String>,
     frontend: Frontend,
     frontend_cards: usize,
     global_nodes: BTreeSet<String>,
@@ -888,13 +974,12 @@ impl<'a> Expander<'a> {
             index.insert_first(&card.name, || LocalModel {
                 name: card.name.clone(),
                 material,
-                root: true,
             });
         }
         index
     }
 
-    /// One frame's literalized models, renamed to `<path>.<name>`. They stay
+    /// One frame's models, evaluated on demand and renamed to `<path>.<name>`. They stay
     /// out of the flattened deck until a device in this frame or a descendant
     /// frame references one, so unused declarations are not invented.
     fn local_models(
@@ -913,9 +998,11 @@ impl<'a> Expander<'a> {
                         owner: Arc::clone(scope),
                     }
                 } else {
-                    ModelMaterial::Pending(card)
+                    ModelMaterial::Pending {
+                        card,
+                        owner: Arc::clone(scope),
+                    }
                 },
-                root: false,
             });
         }
         index
@@ -1412,7 +1499,7 @@ impl<'a> Expander<'a> {
                     self.emit_statistical_model(local, &name, site)?;
                     name
                 } else {
-                    self.emit_model(local);
+                    self.emit_model(local)?;
                     local.name.clone()
                 };
                 instance.model = Some(name);
@@ -1430,19 +1517,27 @@ impl<'a> Expander<'a> {
         Ok(())
     }
 
-    fn emit_model(&mut self, local: &mut LocalModel) {
+    fn emit_model(&mut self, local: &mut LocalModel) -> SpiceResult<()> {
         let material = std::mem::replace(
             &mut local.material,
             ModelMaterial::Emitted(self.models.len()),
         );
         match material {
-            ModelMaterial::Pending(mut card) => {
+            ModelMaterial::Pending { mut card, owner } => {
+                crate::netlist::elaborate::literalize_model(
+                    &mut card,
+                    &owner,
+                    &mut self.budget,
+                    None,
+                    0,
+                )?;
                 card.name.clone_from(&local.name);
                 self.emitted_locals.insert(local.name.to_ascii_lowercase());
                 self.models.push(card);
             }
             other => local.material = other,
         }
+        Ok(())
     }
 
     fn emit_statistical_model(
@@ -1455,7 +1550,17 @@ impl<'a> Expander<'a> {
             ModelMaterial::Statistical { card, owner } => {
                 crate::netlist::elaborate::realize_model(card, owner, site, &mut self.budget)?
             }
-            ModelMaterial::Pending(card) => card.clone(),
+            ModelMaterial::Pending { card, owner } => {
+                let mut bound = card.clone();
+                crate::netlist::elaborate::literalize_model(
+                    &mut bound,
+                    owner,
+                    &mut self.budget,
+                    None,
+                    0,
+                )?;
+                bound
+            }
             ModelMaterial::Emitted(index) => self
                 .models
                 .get(*index)
@@ -1464,10 +1569,6 @@ impl<'a> Expander<'a> {
         };
         name.clone_into(&mut card.name);
         self.emitted_locals.insert(name.to_ascii_lowercase());
-        if local.root {
-            self.statistical_model_origins
-                .insert(local.name.to_ascii_lowercase());
-        }
         self.models.push(card);
         Ok(())
     }
@@ -1502,7 +1603,7 @@ impl<'a> Expander<'a> {
             return Ok(Some(sampled_base));
         }
         for &id in ids {
-            self.emit_model(&mut entries[id]);
+            self.emit_model(&mut entries[id])?;
         }
         if !base.eq_ignore_ascii_case(key) {
             self.binned_bases.insert(base.to_ascii_lowercase());

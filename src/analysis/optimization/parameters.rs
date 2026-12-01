@@ -289,7 +289,9 @@ impl CircuitParameterPlan {
             source
                 .models
                 .iter()
-                .filter(|card| elaborate::model_uses_statistics(card, &scope))
+                .zip(&elaborated.active_models)
+                .filter(|(card, active)| **active && elaborate::model_uses_statistics(card, &scope))
+                .map(|(card, _)| card)
                 .flat_map(elaborate::model_expressions),
             &mut budget,
         )?;

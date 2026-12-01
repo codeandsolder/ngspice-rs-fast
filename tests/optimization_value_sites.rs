@@ -425,3 +425,22 @@ fn candidate_prepared_law_depends_on_selected_phase_and_lexical_values() {
         }
     }
 }
+
+#[test]
+fn inactive_model_expressions_do_not_participate_in_candidate_rebuilds() {
+    let source = deck(
+        ".param x=2 y=3\nv1 in 0 1\nr1 in 0 mdl\n.model mdl r(r={1000*x})\n.model unused d(is={1/(y-3)})",
+    );
+    let plan = CircuitParameterPlan::new(source, &["x", "y"]).unwrap();
+    assert_eq!(plan.sites().len(), 1);
+    let mut session = plan.session().unwrap();
+    session
+        .update(&[2., 4.], &mut EvalBudget::default())
+        .unwrap();
+    assert_eq!(session.last_site_evaluations(), 0);
+    assert_eq!(session.topology(), CandidateTopology::Reused);
+    session
+        .update(&[4., 4.], &mut EvalBudget::default())
+        .unwrap();
+    assert_eq!(session.site_value(0), Some(4000.));
+}

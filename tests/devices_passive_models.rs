@@ -402,14 +402,11 @@ fn real_stamp_uses_explicit_temperature_and_initial_conditions_remain_visible() 
 }
 
 #[test]
-fn unused_models_and_unknown_setters_cannot_disappear_behind_supported_instances() {
+fn unused_models_are_inert_but_active_unknown_setters_still_fail() {
     let n = deck("r1 a 0 mdl\n.model mdl r(r=2k)\n.model unused r(kf=1)");
-    assert!(
-        Circuit::from_netlist(&n)
-            .unwrap_err()
-            .to_string()
-            .contains("unused model declarations")
-    );
+    assert!(Circuit::from_netlist(&n).is_ok());
+    let active = deck("r1 a 0 mdl\n.model mdl r(r=2k kf=1)");
+    assert!(Circuit::from_netlist(&active).is_err());
     let mut n = deck("r1 a 0 mdl\n.model mdl r(r=2k)");
     n.devices[0].model = Some("wrong".into());
     assert!(

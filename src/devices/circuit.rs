@@ -6829,28 +6829,6 @@ impl Circuit {
         circuit.apply_prepared_waveforms(expanded.prepared_waveforms)?;
         circuit.apply_prepared_initializations(expanded.prepared_initialization)?;
         circuit.add_topology_shunts(setup.shunts)?;
-        let referenced: BTreeSet<_> = expanded
-            .devices
-            .iter()
-            .filter_map(|instance| instance.model.as_ref())
-            // A binned reference uses its whole `<name>.<n>` set (C's
-            // `mark_all_binned`), not only the selected bin.
-            .flat_map(|name| models.declarations_for(name))
-            .map(|card| card.name.to_ascii_lowercase())
-            .collect();
-        if let Some(model) = netlist.models.iter().find(|model| {
-            let name = model.name.to_ascii_lowercase();
-            !referenced.contains(&name) && !expanded.statistical_model_origins.contains(&name)
-        }) {
-            // First-declaration duplicate policy remains explicit; unused
-            // declarations cannot silently discard unsupported physics. A root
-            // model shadowed only inside a subcircuit body is unused by this
-            // rule and is reported, not dropped silently.
-            return Err(SpiceError::Unsupported {
-                feature: "unused model declarations in scalar linear elaboration".into(),
-                location: Some(model.location.clone()),
-            });
-        }
         circuit.finalize()?;
         // Reject an invalid inductive system (K coupling) before any analysis.
         circuit.prepared_mutual_terms(context)?;

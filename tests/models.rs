@@ -706,13 +706,26 @@ fn unavailable_factories_and_failures_leave_existing_circuit_state_unchanged() {
 }
 
 #[test]
-fn unused_models_still_fail_instead_of_disappearing_from_successful_simulation() {
-    let n = deck("v1 a 0 1\nr1 a 0 1k\n.model unused d(is=1e-14)");
+fn unused_models_do_not_require_evaluation_or_physics() {
+    let n = deck("v1 a 0 1\nr1 a 0 1k\n.model unused d(is={missing})\n.model other npn(bf=100)");
+    let circuit = Circuit::from_netlist(&n).unwrap();
+    assert_eq!(circuit.devices().len(), 2);
+    let active = deck("v1 a 0 1\nd1 a 0 dm\n.model dm d(is={missing})");
     assert!(
-        Circuit::from_netlist(&n)
+        Circuit::from_netlist(&active)
             .unwrap_err()
             .to_string()
-            .contains("unused model declarations")
+            .contains("missing")
+    );
+    let first = deck("v1 a 0 1\nr1 a 0 dm\n.model dm r(r=1k)\n.model dm r(r={missing})");
+    assert_eq!(
+        Circuit::from_netlist(&first)
+            .unwrap()
+            .resistor("r1")
+            .unwrap()
+            .1
+            .supplied,
+        1e3
     );
 }
 
