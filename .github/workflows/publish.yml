@@ -37,7 +37,7 @@ env:
 jobs:
   strict-rust:
     name: Shared strict Rust release gate
-    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@d8e6c99e891d008669664b0a3045ef6d164f92ba # main
+    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@fb558eb2b2e9bd20d3ba03ada0ed1638f833604a # main
     with:
       allow-test-panics: true
 
