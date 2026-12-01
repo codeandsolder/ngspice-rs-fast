@@ -377,7 +377,7 @@ fn structural_parameter_continuation_retains_switch_hysteresis() -> anyhow::Resu
     let mut count = 0;
     bound.run(&work, |result| {
         let plot = &result.plots[0];
-        let open = 1e6 / 1001000.;
+        let open = 1e6 / 1_001_000.;
         let closed = 10. / 1010.;
         assert_eq!(plot.point_count(), 8);
         assert_eq!(result.continuation_axes.len(), 1);

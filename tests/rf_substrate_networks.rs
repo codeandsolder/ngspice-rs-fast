@@ -284,7 +284,7 @@ fn geometry_matches_independent_scikit_rf_reference() {
         (cross.impedance - 376.730_313_668 / std::f64::consts::TAU * 3.5_f64.ln() / 1.5).abs()
             < 1e-12
     );
-    assert!((cross.velocity() - 299792458. / 1.5).abs() < 1e-7);
+    assert!((cross.velocity() - 299_792_458. / 1.5).abs() < 1e-7);
     let loss = coax.conductor_loss(5.8e7, 20., 0.0039).unwrap();
     assert!(loss.dc_resistance > 0. && loss.skin > 0.);
     let invalid = Coax {

@@ -783,7 +783,7 @@ fn prepared_periodic_jets_agree_with_every_generated_interval_at_wide_time_scale
                 }),
                 0.,
             ));
-            for cycle in [-1024_f64, -1., 0., 1., 1024., 1048576.] {
+            for cycle in [-1024_f64, -1., 0., 1., 1024., 1_048_576.] {
                 let begin = cycle.mul_add(period, origin);
                 let end = (cycle + 1.).mul_add(period, origin);
                 let times = wave
