@@ -403,24 +403,32 @@ mod tests {
         h.cddb = 0.5;
         h.cgdb = -(1. - 2_f64.powi(-27));
         h.gtau = 1.;
-        let mut ckt = Recorder {
-            state: vec![0.; state::COUNT],
-            ..Recorder::default()
-        };
-        ckt.state[state::QDEF] = 1.;
-        super::pz_load(&Model::default(), &h, &SizeParam::default(), &mut ckt);
-        let stamp = |row, col| {
-            ckt.real
-                .iter()
-                .filter(|&&(r, c, _)| r == row && c == col)
-                .map(|entry| entry.2)
-                .sum::<f64>()
-        };
-        let retained = stamp(h.dNodePrime, h.dNodePrime);
-        assert_eq!(retained, 2_f64.powi(-55));
-        let companion = stamp(h.sNodePrime, h.dNodePrime);
-        assert_eq!(companion, -retained);
-        assert!((retained + companion).abs() <= f64::MIN_POSITIVE);
+        for mode in [1, -1] {
+            h.mode = mode;
+            let mut ckt = Recorder {
+                state: vec![0.; state::COUNT],
+                ..Recorder::default()
+            };
+            ckt.state[state::QDEF] = 1.;
+            super::pz_load(&Model::default(), &h, &SizeParam::default(), &mut ckt);
+            let stamp = |row, col| {
+                ckt.real
+                    .iter()
+                    .filter(|&&(r, c, _)| r == row && c == col)
+                    .map(|entry| entry.2)
+                    .sum::<f64>()
+            };
+            let (local_drain, local_source) = if mode > 0 {
+                (h.dNodePrime, h.sNodePrime)
+            } else {
+                (h.sNodePrime, h.dNodePrime)
+            };
+            let retained = stamp(local_drain, local_drain);
+            assert_eq!(retained, 2_f64.powi(-55));
+            let companion = stamp(local_source, local_drain);
+            assert_eq!(companion, -retained);
+            assert!((retained + companion).abs() <= f64::MIN_POSITIVE);
+        }
     }
 
     #[test]

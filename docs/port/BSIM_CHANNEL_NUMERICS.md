@@ -120,3 +120,25 @@ cargo +nightly test --locked --test bsim4_device --test bsim4_schema --test bsim
 # With NGSPICE_BIN pointing at the pinned C executable:
 cargo +nightly test --locked --test c_bsim4_device_reference -- --ignored
 ```
+
+## Shared NQS charge partition (#280)
+
+The transient companion and pole-zero pencil consume one typed physical
+drain/source partition law. The local intrinsic drain quotient is evaluated
+from each caller's own equilibrium charge: the transient companion uses the
+cached intrinsic channel charge and pre-overlap drain charge; PZ recomputes
+equilibrium charge from its small-signal state. The inclusive low-charge
+threshold and XPART fallbacks remain unchanged.
+
+The three nonbulk derivatives use fused quotient numerators with the
+original inferred-source capacitance sum order. In reverse orientation
+the intrinsic drain derivative maps to the physical source. Reconstruct
+the bulk derivative after mapping to physical D/G/S order; then reconstruct
+the complementary fraction and its bulk derivative separately. This preserves
+the reference signed zeros and cancellation even when the three partials
+have disparate magnitudes. QS and inactive companions retain independent
+constant fractions with positive-zero derivatives.
+
+The existing NQS deficit-current, topology, integration and pole-zero stamp
+policies remain analysis-specific. The AC frequency-domain reduction is
+not replaced by the PZ pencil or the transient companion.

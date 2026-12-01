@@ -21,7 +21,7 @@ impl Orientation {
         }
     }
 
-    fn physical(self, [drain, gate, source]: [f64; 3]) -> [f64; 3] {
+    const fn physical(self, [drain, gate, source]: [f64; 3]) -> [f64; 3] {
         match self {
             Self::Forward => [drain, gate, source],
             Self::Reverse => [source, gate, drain],
@@ -43,7 +43,7 @@ impl Orientation {
 }
 
 /// Intrinsic oxide capacitance of all fingers, in the original product order.
-pub(super) fn oxide_area(model: &Model, size: &SizeParam, instance: &Instance) -> f64 {
+pub(super) const fn oxide_area(model: &Model, size: &SizeParam, instance: &Instance) -> f64 {
     model.coxe * size.weffCV * instance.nf * size.leffCV
 }
 
@@ -58,7 +58,13 @@ pub(super) struct TerminalPartials {
 }
 
 impl TerminalPartials {
-    fn from_nonbulk([drain, gate, source]: [f64; 3]) -> Self {
+    const ZERO: Self = Self {
+        drain: 0.,
+        gate: 0.,
+        source: 0.,
+        bulk: 0.,
+    };
+    const fn from_nonbulk([drain, gate, source]: [f64; 3]) -> Self {
         // Do not derive bulk in local orientation and swap afterwards:
         // the physical D+G+S grouping is the reference rounding order.
         Self {
@@ -69,7 +75,7 @@ impl TerminalPartials {
         }
     }
 
-    fn complementary(self) -> Self {
+    const fn complementary(self) -> Self {
         Self::from_nonbulk([-self.drain, -self.gate, -self.source])
     }
 }
@@ -81,14 +87,14 @@ pub(super) struct Fraction {
 }
 
 impl Fraction {
-    fn constant(value: f64) -> Self {
+    const fn constant(value: f64) -> Self {
         Self {
             value,
-            partials: TerminalPartials::default(),
+            partials: TerminalPartials::ZERO,
         }
     }
 
-    fn complementary(self) -> Self {
+    const fn complementary(self) -> Self {
         Self {
             value: 1. - self.value,
             partials: self.partials.complementary(),
@@ -105,7 +111,7 @@ pub(super) struct NqsPartition {
 impl NqsPartition {
     /// QS and inactive companions have two independent positive-zero
     /// derivative sets, not an NQS fraction and its signed complement.
-    pub(super) fn quasi_static(orientation: Orientation) -> Self {
+    pub(super) const fn quasi_static(orientation: Orientation) -> Self {
         orientation.pair(Fraction::constant(0.4), Fraction::constant(0.6))
     }
 

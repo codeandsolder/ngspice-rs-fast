@@ -337,3 +337,37 @@ vb b 0 0
         }
     }
 }
+
+/// The NQS partition affects transient charge-deficit current and the PZ
+/// pencil differently. Exercise both physical orientations without replacing
+/// either caller by the AC frequency-domain reduction.
+#[test]
+#[ignore = "requires absolute NGSPICE_BIN; NQS partition PZ and transient"]
+fn bsim4_nqs_partition_regions_match_c() {
+    let binary = PathBuf::from(std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN"));
+    assert!(binary.is_absolute());
+    for xpart in [0., 0.5, 1.] {
+        let selectors = format!("trnqsmod=1 acnqsmod=1 xpart={xpart}");
+        for reverse in [false, true] {
+            for (analysis, card) in [("pz", ".pz g 0 d 0 vol pz"), ("tran", ".tran 1p 50p 0 1p")] {
+                let label = format!("nqs-xpart-{xpart}-reverse-{reverse}-{analysis}");
+                let mut deck = amplifier(&selectors, card);
+                if reverse {
+                    deck = deck.replace("m1 d g 0 b", "m1 0 g d b");
+                }
+                if analysis == "tran" {
+                    deck = deck.replace(
+                        "vg g 0 dc 0.7 ac 1",
+                        "vg g 0 PWL(0 0.65 20p 0.65 30p 0.75 50p 0.75)",
+                    );
+                }
+                let c = c_plots(&binary, &deck, &label);
+                let rust = rust_plots(&deck);
+                assert_eq!(c.len(), rust.len(), "{label}: plot count");
+                for (c, rust) in c.iter().zip(&rust) {
+                    compare(c, rust, &label);
+                }
+            }
+        }
+    }
+}
