@@ -1,7 +1,7 @@
 //! Source-neutral composition of finite magnetic winding and passive laws.
 use super::{Material, Regularization, Transformer};
 pub use crate::devices::nonlinear_storage::SaturatingFlux;
-use crate::devices::nonlinear_storage::SaturatingInductor;
+use crate::devices::nonlinear_storage::saturating_inductor;
 use crate::devices::{
     BranchQuantity, Capacitor, Circuit, Device, Inductor, LinearContext, Resistor, ResistorNoise,
     StampContext, ThermalConductance,
@@ -278,12 +278,9 @@ impl PhysicalTransformer {
                 MagnetizingLaw::Linear(value) => {
                     Box::new(Inductor::new(name, terminals, value, m.initial_current)?)
                 }
-                MagnetizingLaw::Saturating(law) => Box::new(SaturatingInductor::new(
-                    name,
-                    terminals,
-                    law,
-                    m.initial_current,
-                )?),
+                MagnetizingLaw::Saturating(law) => {
+                    saturating_inductor(name, terminals, law, m.initial_current)?
+                }
             };
             devices.push(storage);
         }

@@ -3,7 +3,6 @@
 mod saturation;
 use model_normalize_ngspice::passive_storage::{PolynomialStorage, StoragePoint};
 pub use saturation::SaturatingFlux;
-pub(super) use saturation::SaturatingInductor;
 
 use crate::devices::{
     ConvergenceContext, Device, InitialCoordinate, InitialCoordinateHistory, InitialVoltageStorage,
@@ -225,34 +224,98 @@ impl Recipe {
 }
 
 #[derive(Debug, Clone)]
-struct PolynomialDevice {
-    name: String,
+struct PolynomialBinding {
     model_name: String,
-    terminals: [NodeId; 2],
     recipe: Recipe,
     prepared: Prepared,
-    bias: Option<Box<PassiveInitialization>>,
 }
 
-impl PolynomialDevice {
-    fn rows(&self, unknowns: &MnaUnknowns, branch: Option<usize>) -> SpiceResult<Rows> {
-        Rows::bind(self.terminals, self.recipe.kind, unknowns, branch)
+#[derive(Debug, Clone)]
+enum StorageBinding {
+    Polynomial(Box<PolynomialBinding>),
+    Saturating {
+        law: SaturatingFlux,
+        initial: Option<Real>,
+    },
+}
+
+impl StorageBinding {
+    fn polynomial(&self) -> Option<&PolynomialBinding> {
+        match self {
+            Self::Polynomial(binding) => Some(binding),
+            Self::Saturating { .. } => None,
+        }
+    }
+
+    fn kind(&self) -> Kind {
+        self.polynomial()
+            .map_or(Kind::Inductor, |binding| binding.recipe.kind)
     }
 
     fn initial(&self) -> Option<Real> {
-        passive_bias::initial_value(self.bias.as_deref(), self.recipe.setting("ic"))
+        match self {
+            Self::Polynomial(binding) => binding.recipe.setting("ic"),
+            Self::Saturating { initial, .. } => *initial,
+        }
     }
 
-    fn with_recipe(&self, recipe: Recipe, context: &ModelContext) -> SpiceResult<Self> {
-        Ok(Self {
-            name: self.name.clone(),
-            model_name: self.model_name.clone(),
-            terminals: self.terminals,
-            prepared: recipe.prepare(context)?,
-            bias: self.bias.clone(),
-            recipe,
-        })
+    fn at(&self, coordinate: Real) -> SpiceResult<StoragePoint> {
+        match self {
+            Self::Polynomial(binding) => binding.prepared.at(coordinate),
+            Self::Saturating { law, .. } => law.at(coordinate),
+        }
     }
+
+    fn taylor(&self, coordinate: Jet) -> SpiceResult<(Jet, Jet)> {
+        match self {
+            Self::Polynomial(binding) => binding.prepared.taylor(coordinate),
+            Self::Saturating { law, .. } => law.taylor(&coordinate),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct StorageDevice {
+    name: String,
+    terminals: [NodeId; 2],
+    binding: StorageBinding,
+    bias: Option<Box<PassiveInitialization>>,
+}
+
+impl StorageDevice {
+    fn rows(&self, unknowns: &MnaUnknowns, branch: Option<usize>) -> SpiceResult<Rows> {
+        Rows::bind(self.terminals, self.binding.kind(), unknowns, branch)
+    }
+
+    fn initial(&self) -> Option<Real> {
+        passive_bias::initial_value(self.bias.as_deref(), self.binding.initial())
+    }
+
+    fn with_polynomial(&self, binding: PolynomialBinding) -> Self {
+        Self {
+            name: self.name.clone(),
+            terminals: self.terminals,
+            bias: self.bias.clone(),
+            binding: StorageBinding::Polynomial(Box::new(binding)),
+        }
+    }
+}
+
+pub(super) fn saturating_inductor(
+    name: String,
+    terminals: [NodeId; 2],
+    law: SaturatingFlux,
+    initial: Option<Real>,
+) -> SpiceResult<Box<dyn Device>> {
+    if let Some(current) = initial {
+        law.at(current)?;
+    }
+    Ok(Box::new(StorageDevice {
+        name,
+        terminals,
+        binding: StorageBinding::Saturating { law, initial },
+        bias: None,
+    }))
 }
 
 #[derive(Clone, Copy)]
@@ -361,13 +424,17 @@ impl Rows {
     }
 }
 
-impl Device for PolynomialDevice {
+impl Device for StorageDevice {
     fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
-        crate::devices::models::PreparationDependencies::THERMAL
+        use crate::devices::models::PreparationDependencies;
+        match self.binding {
+            StorageBinding::Polynomial(_) => PreparationDependencies::THERMAL,
+            StorageBinding::Saturating { .. } => PreparationDependencies::NONE,
+        }
     }
 
     fn bind_passive_initialization(&mut self, policy: PassiveInitialization) -> SpiceResult<()> {
-        passive_bias::bind(&mut self.bias, self.recipe.kind.storage_kind(), policy)
+        passive_bias::bind(&mut self.bias, self.binding.kind().storage_kind(), policy)
     }
 
     fn passive_initialization(&self) -> Option<&PassiveInitialization> {
@@ -378,10 +445,12 @@ impl Device for PolynomialDevice {
         &self.name
     }
     fn model_name(&self) -> Option<&str> {
-        Some(&self.model_name)
+        self.binding
+            .polynomial()
+            .map(|binding| binding.model_name.as_str())
     }
     fn designator(&self) -> char {
-        match self.recipe.kind {
+        match self.binding.kind() {
             Kind::Capacitor => 'c',
             Kind::Inductor => 'l',
         }
@@ -424,43 +493,59 @@ impl Device for PolynomialDevice {
     }
 
     fn needs_context_preparation(&self) -> bool {
-        true
+        self.binding.polynomial().is_some()
     }
+
     fn reprepare_context(&self, context: &ModelContext) -> SpiceResult<Option<Box<dyn Device>>> {
-        let prepared = self.recipe.prepare(context)?;
-        if prepared.law == self.prepared.law {
+        let Some(binding) = self.binding.polynomial() else {
+            return Ok(None);
+        };
+        let prepared = binding.recipe.prepare(context)?;
+        if prepared.law == binding.prepared.law {
             return Ok(None);
         }
-        let mut next = self.clone();
+        let mut next = binding.clone();
         next.prepared = prepared;
-        Ok(Some(Box::new(next)))
+        Ok(Some(Box::new(self.with_polynomial(next))))
     }
+
     fn validate_dc_inputs(&self, context: &ModelContext) -> SpiceResult<()> {
-        self.recipe.prepare(context).map(|_| ())
+        self.binding.polynomial().map_or(Ok(()), |binding| {
+            binding.recipe.prepare(context).map(|_| ())
+        })
     }
+
     fn model_candidate_setters_are_stable(&self) -> bool {
-        true
+        self.binding.polynomial().is_some()
     }
+
     fn instance_parameter(&self, keyword: &str) -> Option<&'static str> {
-        let key = match (self.recipe.kind, keyword) {
-            (Kind::Capacitor, "c" | "cap") | (Kind::Inductor, "l") => self.recipe.kind.principal(),
+        let kind = self.binding.polynomial()?.recipe.kind;
+        let key = match (kind, keyword) {
+            (Kind::Capacitor, "c" | "cap") | (Kind::Inductor, "l") => kind.principal(),
             _ => keyword,
         };
-        self.recipe
-            .kind
-            .instance_schema()
+        kind.instance_schema()
             .parameters()
             .iter()
             .find(|parameter| parameter.name.eq_ignore_ascii_case(key))
             .map(|parameter| parameter.name)
     }
+
     fn with_instance_parameter(
         &self,
         keyword: &str,
         value: Real,
         context: &ModelContext,
     ) -> SpiceResult<Box<dyn Device>> {
-        let definition = self
+        let mut binding = self
+            .binding
+            .polynomial()
+            .ok_or_else(|| {
+                SpiceError::circuit("resolved magnetic storage requires re-elaboration")
+            })?
+            .clone();
+        let definition = binding
             .recipe
             .kind
             .instance_schema()
@@ -471,18 +556,18 @@ impl Device for PolynomialDevice {
         if !definition.domain.accepts(value) {
             return Err(SpiceError::circuit("invalid polynomial storage setter"));
         }
-        let mut recipe = self.recipe.clone();
-        recipe.instance.set(
+        binding.recipe.instance.set(
             definition.name,
             value,
             definition.unit,
-            recipe.location.clone(),
+            binding.recipe.location.clone(),
         )?;
-        Ok(Box::new(self.with_recipe(recipe, context)?))
+        binding.prepared = binding.recipe.prepare(context)?;
+        Ok(Box::new(self.with_polynomial(binding)))
     }
 
     fn initial_coordinates(&self, _context: &ModelContext) -> SpiceResult<Vec<InitialCoordinate>> {
-        Ok(if self.recipe.kind == Kind::Inductor {
+        Ok(if self.binding.kind() == Kind::Inductor {
             vec![InitialCoordinate {
                 coordinate: 0,
                 equation: 0,
@@ -501,14 +586,18 @@ impl Device for PolynomialDevice {
         &self,
         context: &ModelContext,
     ) -> SpiceResult<Option<InitialVoltageStorage>> {
-        if self.recipe.kind == Kind::Inductor {
+        let Some(binding) = self
+            .binding
+            .polynomial()
+            .filter(|binding| binding.recipe.kind == Kind::Capacitor)
+        else {
             return Ok(None);
-        }
+        };
         Ok(Some(InitialVoltageStorage {
             voltage: self.initial(),
             slot: 0,
             history: VoltageStorageHistory::Polynomial {
-                law: self.recipe.prepare(context)?.law,
+                law: binding.recipe.prepare(context)?.law,
                 equation_scale: -1.,
             },
             equation: Some(0),
@@ -527,7 +616,7 @@ impl Device for PolynomialDevice {
         } else {
             coordinate
         };
-        let point = self.prepared.at(x)?;
+        let point = self.binding.at(x)?;
         stamp_storage(
             rows,
             context,
@@ -548,7 +637,7 @@ impl Device for PolynomialDevice {
         bias: &Vector,
     ) -> SpiceResult<()> {
         let rows = self.rows(context.unknowns, context.branch)?;
-        rows.small_signal(context, self.prepared.at(rows.coordinate(bias)?)?)
+        rows.small_signal(context, self.binding.at(rows.coordinate(bias)?)?)
     }
 
     fn assemble_pole_zero(
@@ -561,13 +650,13 @@ impl Device for PolynomialDevice {
 
     fn assemble_nonlinear_charge(&self, context: &mut ChargeContext<'_>) -> SpiceResult<()> {
         let rows = self.rows(context.unknowns, context.branch)?;
-        let point = self.prepared.at(rows.coordinate(context.state)?)?;
+        let point = self.binding.at(rows.coordinate(context.state)?)?;
         rows.nonlinear_charge(context, point)
     }
 
     fn assemble_nonlinear_taylor(&self, context: &mut TaylorContext<'_>) -> SpiceResult<()> {
         let rows = self.rows(context.unknowns, context.branch)?;
-        rows.nonlinear_taylor(context, |coordinate| self.prepared.taylor(coordinate))
+        rows.nonlinear_taylor(context, |coordinate| self.binding.taylor(coordinate))
     }
 
     fn noise(
@@ -583,7 +672,7 @@ impl Device for PolynomialDevice {
     }
 }
 
-impl crate::devices::DeviceConvergence for PolynomialDevice {
+impl crate::devices::DeviceConvergence for StorageDevice {
     fn convergence_test(&self, context: &ConvergenceContext<'_>) -> SpiceResult<bool> {
         // With no integration the owned branch equation is linear (whether
         // physical DC or an analysis-selected bias constraint). Only the
@@ -593,7 +682,7 @@ impl crate::devices::DeviceConvergence for PolynomialDevice {
         };
         let rows = self.rows(context.unknowns, context.branch)?;
         let x = rows.coordinate(context.solution)?;
-        let point = self.prepared.at(x)?;
+        let point = self.binding.at(x)?;
         storage_converges(rows, context, self.terminals, integration, point)
     }
 }
@@ -692,12 +781,14 @@ pub(super) fn instantiate(
         location: instance.location.clone(),
     };
     let prepared = recipe.prepare(context)?;
-    Ok(Box::new(PolynomialDevice {
+    Ok(Box::new(StorageDevice {
         name: instance.name.clone(),
-        model_name: model.card().name.clone(),
         terminals: nodes.intern_array(&instance.nodes)?,
-        recipe,
-        prepared,
+        binding: StorageBinding::Polynomial(Box::new(PolynomialBinding {
+            model_name: model.card().name.clone(),
+            recipe,
+            prepared,
+        })),
         bias: None,
     }))
 }
