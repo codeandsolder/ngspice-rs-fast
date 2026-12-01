@@ -1,5 +1,6 @@
 //! Timed conductance state evolution. The solver owns accepted and tentative
 //! history: every transition is a pure calculation from the preceding point.
+use super::phase_ramp::{PhaseMotion, PhaseRamp, PhaseTiming, future};
 use crate::devices::state::BinaryEventQueue;
 use crate::primitives::{Real, SpiceError, SpiceResult};
 
@@ -143,6 +144,17 @@ impl Material {
 
     pub(super) const fn transport(self) -> bool {
         matches!(self.transition, Transition::InstantTransport)
+    }
+
+    const fn timing(self) -> PhaseTiming {
+        PhaseTiming {
+            durations: match self.transition {
+                Transition::Smooth(duration) => duration,
+                _ => [0.; 2],
+            },
+            delays: self.delay,
+            commit_equal_deadline: self.instantaneous(),
+        }
     }
 
     fn receive(self, control: Real, previous: bool) -> bool {
@@ -332,34 +344,9 @@ impl Material {
         }
         let mut next = old;
         let request = self.receive(control, old.requested);
-        if request != old.requested {
-            let edge = self.crossing(old, time, control, request);
-            if let Some(deadline) = next.deadline.filter(|&deadline| {
-                if self.instantaneous() {
-                    deadline <= edge
-                } else {
-                    certainly_before(deadline, edge)
-                }
-            }) {
-                next.start_ramp(self, deadline, next.requested)?;
-            }
-            next.requested = request;
-            if request == next.target {
-                next.deadline = None;
-            } else if next.moving_at(self, edge)? {
-                next.start_ramp(self, edge, request)?;
-            } else {
-                let delay = self.delay[usize::from(request)];
-                if delay == 0. {
-                    next.start_ramp(self, edge, request)?;
-                } else {
-                    next.deadline = Some(future(edge, delay)?);
-                }
-            }
-        }
-        if let Some(deadline) = next.deadline.filter(|&deadline| deadline <= time) {
-            next.start_ramp(self, deadline, next.requested)?;
-        }
+        let change = (request != old.requested)
+            .then(|| (self.crossing(old, time, control, request), request));
+        next.set_motion(old.motion().advance(self.timing(), time, change)?);
         next.time = time;
         next.control = control;
         Ok(next)
@@ -392,25 +379,6 @@ impl Material {
         next.time = time;
         next.control = control;
         Ok(next)
-    }
-}
-
-// A computed crossing and a computed boundary are rounded independently.
-// An adjacent representable timestamp is not sufficient evidence that the
-// physical crossing followed the boundary. Do not use TIMETOL or the source
-// breakpoint merge distance for this ordering decision: those may be much
-// larger than the physical separation. Known exact event scheduling is not
-// coalesced by this comparison.
-fn certainly_before(boundary: Real, crossing: Real) -> bool {
-    boundary.next_up() < crossing
-}
-
-fn future(time: Real, interval: Real) -> SpiceResult<Real> {
-    let end = time + interval;
-    if end.is_finite() && (interval == 0. || end > time) {
-        Ok(end)
-    } else {
-        Err(invalid("event time is outside representable range"))
     }
 }
 
@@ -461,67 +429,42 @@ impl State {
         Real::from(u8::from(self.target))
     }
 
-    fn ramp_end(self, material: Material) -> SpiceResult<Real> {
-        match material.transition {
-            Transition::InstantInertial
-            | Transition::InstantTransport
-            | Transition::InstantNoDelay => Ok(self.anchor_time),
-            Transition::Smooth(duration) => {
-                let distance = (self.target_phase() - self.anchor_phase).abs();
-                future(
-                    self.anchor_time,
-                    distance * duration[usize::from(self.target)],
-                )
-            }
+    const fn motion(self) -> PhaseMotion {
+        PhaseMotion {
+            ramp: PhaseRamp {
+                anchor_time: self.anchor_time,
+                anchor_phase: self.anchor_phase,
+                target: self.target,
+            },
+            requested: self.requested,
+            deadline: self.deadline,
         }
+    }
+
+    fn set_motion(&mut self, motion: PhaseMotion) {
+        self.anchor_time = motion.ramp.anchor_time;
+        self.anchor_phase = motion.ramp.anchor_phase;
+        self.target = motion.ramp.target;
+        self.requested = motion.requested;
+        self.deadline = motion.deadline;
     }
 
     pub(super) fn phase(self, material: Material, time: Real) -> SpiceResult<Real> {
-        let Transition::Smooth(duration) = material.transition else {
-            return Ok(self.target_phase());
-        };
-        if time >= self.ramp_end(material)? {
-            return Ok(self.target_phase());
-        }
-        let delta = (time - self.anchor_time).max(0.) / duration[usize::from(self.target)];
-        let phase = if self.target {
-            self.anchor_phase + delta
-        } else {
-            self.anchor_phase - delta
-        };
-        Ok(phase.clamp(0., 1.))
-    }
-
-    #[expect(
-        clippy::float_cmp,
-        reason = "phase rail identity is exact and determines whether the ramp has started"
-    )]
-    fn moving_at(self, material: Material, time: Real) -> SpiceResult<bool> {
-        Ok(!material.instantaneous()
-            && self.anchor_phase != self.target_phase()
-            && !certainly_before(self.ramp_end(material)?, time))
+        self.motion().value(material.timing(), time)
     }
 
     fn start_ramp(&mut self, material: Material, time: Real, target: bool) -> SpiceResult<()> {
-        self.anchor_phase = self.phase(material, time)?;
-        self.anchor_time = time;
-        self.target = target;
-        if material.instantaneous() {
-            self.anchor_phase = self.target_phase();
-        }
-        self.deadline = None;
-        self.ramp_end(material)?;
+        let mut motion = self.motion();
+        motion.ramp = motion
+            .ramp
+            .retarget(material.timing().durations, time, target)?;
+        motion.deadline = None;
+        self.set_motion(motion);
         Ok(())
     }
 
     pub(super) fn next_boundary(self, material: Material) -> SpiceResult<Option<Real>> {
-        let end = self.ramp_end(material)?;
-        Ok(self
-            .deadline
-            .into_iter()
-            .chain([end])
-            .filter(|&event| event > self.time)
-            .reduce(Real::min))
+        self.motion().next_boundary(material.timing(), self.time)
     }
 
     pub(super) const fn discrete(self) -> (bool, bool, bool, bool) {

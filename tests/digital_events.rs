@@ -2,9 +2,68 @@
 
 use ngspice_rs::analysis::digital::{Engine, Limits, Network};
 use ngspice_rs::devices::code_model::{
-    Adc, DFlipFlop, Dac, DelayMode, Delays, Drive, Gate, GateKind, Logic, Strength,
+    Adc, CodeModel, DFlipFlop, Dac, DelayMode, Delays, Drive, EventContext, Gate, GateKind, Logic,
+    Strength,
 };
 use ngspice_rs::primitives::SpiceResult;
+
+#[test]
+fn exactly_one_and_parity_match_all_binary_completions() -> SpiceResult<()> {
+    let mut cases = vec![vec![]];
+    let context = EventContext {
+        time: 0.,
+        delta: 0,
+        initial: true,
+    };
+    for arity in 1..=5 {
+        cases = cases
+            .into_iter()
+            .flat_map(|prefix| {
+                [Logic::Zero, Logic::One, Logic::Unknown].map(|logic| {
+                    let mut input = prefix.clone();
+                    input.push(logic);
+                    input
+                })
+            })
+            .collect();
+        for (kind, exactly_one) in [(GateKind::ExactlyOne, true), (GateKind::Xor, false)] {
+            let gate = Gate::new(kind, arity, Delays::new(0., 0.)?, DelayMode::Inertial)?;
+            for input in &cases {
+                // Independent truth table: enumerate every binary completion
+                // of each unknown input. A definite result must agree across
+                // all completions.
+                let mut expected = None;
+                for bits in 0..(1_usize << arity) {
+                    let completion = (0..arity).map(|i| (bits & (1 << i)) != 0);
+                    if input.iter().zip(completion.clone()).any(|(logic, high)| {
+                        *logic != Logic::Unknown && (*logic == Logic::One) != high
+                    }) {
+                        continue;
+                    }
+                    let asserted = completion.filter(|high| *high).count();
+                    let output = if if exactly_one {
+                        asserted == 1
+                    } else {
+                        asserted % 2 == 1
+                    } {
+                        Logic::One
+                    } else {
+                        Logic::Zero
+                    };
+                    expected = Some(match expected {
+                        None => output,
+                        Some(previous) if previous == output => previous,
+                        Some(_) => Logic::Unknown,
+                    });
+                }
+                let drives: Vec<_> = input.iter().copied().map(Drive::strong).collect();
+                let actual = gate.evaluate(context, &drives, &mut ())?;
+                assert_eq!(Some(actual[0].drive.logic), expected, "{kind:?} {input:?}");
+            }
+        }
+    }
+    Ok(())
+}
 
 #[test]
 fn simultaneous_drives_resolve_before_fanout() -> SpiceResult<()> {
