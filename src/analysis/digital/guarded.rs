@@ -264,7 +264,8 @@ impl State {
             // current physical group rather than a later model delta.
             self.drivers[driver] = output.drive;
         } else if !inertial || delivered != output.drive {
-            let arrival = time.after(DelayWindow::new(delay, delay)?, Origin::independent()?)?;
+            let interval = DelayWindow::new(delay, delay)?.with_grid(output.delays.grid())?;
+            let arrival = time.after(interval, Origin::independent()?)?;
             queue.post(
                 arrival,
                 EventDelta::Propagated {

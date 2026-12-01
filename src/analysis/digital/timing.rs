@@ -5,7 +5,7 @@
 //! reconvergence can cancel that common uncertainty before comparing
 //! setup/hold intervals or the order of conflicting transitions.
 
-use crate::primitives::{ExactSum, Real, SpiceError, SpiceResult};
+use crate::primitives::{ClockGrid, ExactSum, Real, SpiceError, SpiceResult};
 use std::collections::BTreeMap;
 mod conditional;
 mod feasibility;
@@ -182,7 +182,7 @@ impl Bounds {
 
 /// Nonnegative propagation interval, not a logic value or a slew rate.
 #[derive(Clone, Copy, Debug)]
-pub struct DelayWindow(Bounds);
+pub struct DelayWindow(Bounds, Option<ClockGrid>);
 
 impl DelayWindow {
     /// Construct a finite nonnegative delay interval.
@@ -193,7 +193,20 @@ impl DelayWindow {
         if minimum < 0. {
             return Err(SpiceError::circuit("negative timing delay"));
         }
-        Ok(Self(Bounds::new(minimum, maximum)?))
+        Ok(Self(Bounds::new(minimum, maximum)?, None))
+    }
+
+    pub(crate) fn with_grid(mut self, grid: Option<ClockGrid>) -> SpiceResult<Self> {
+        if let Some(clock) = grid {
+            clock.validate_duration(self.0.minimum)?;
+            clock.validate_duration(self.0.maximum)?;
+        }
+        self.1 = grid;
+        Ok(self)
+    }
+
+    pub(crate) const fn grid(self) -> Option<ClockGrid> {
+        self.1
     }
 
     /// The inclusive propagation interval.
@@ -318,6 +331,12 @@ impl TimingWindow {
         let d = delay.bounds();
         if d.minimum == 0. && d.maximum == 0. {
             return Ok(self.clone());
+        }
+        if let Some(clock) = delay.grid()
+            && d.is_exact()
+            && self.0.bounds.is_exact()
+        {
+            return Self::exact(clock.deadline(self.0.bounds.minimum, d.minimum)?);
         }
         let bounds = Bounds::new(
             self.0.bounds.minimum + d.minimum,

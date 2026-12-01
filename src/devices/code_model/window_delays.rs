@@ -50,14 +50,15 @@ impl WindowDelays {
         DelayWindow::new(
             a.bounds().minimum().min(b.bounds().minimum()),
             a.bounds().maximum().max(b.bounds().maximum()),
-        )
+        )?
+        .with_grid(a.grid().filter(|grid| Some(*grid) == b.grid()))
     }
 
     pub(super) fn transition(self, from: Drive, to: Drive) -> SpiceResult<DelayWindow> {
         let (rise, fall, impedance) = match self.0 {
             WindowDelayLaw::Exact(delays) => {
                 let d = delays.transition(from, to);
-                return DelayWindow::new(d, d);
+                return DelayWindow::new(d, d)?.with_grid(delays.grid());
             }
             WindowDelayLaw::Bounded {
                 rise,
@@ -111,7 +112,7 @@ impl WindowDelays {
         let add = |window: DelayWindow, target: usize| {
             let b = window.bounds();
             let endpoint = |value| load.endpoint(value, target);
-            DelayWindow::new(endpoint(b.minimum()), endpoint(b.maximum()))
+            DelayWindow::new(endpoint(b.minimum()), endpoint(b.maximum()))?.with_grid(load.grid()?)
         };
         let rise = add(rise, 1)?;
         let fall = add(fall, 0)?;

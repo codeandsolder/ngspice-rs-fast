@@ -138,7 +138,14 @@ including multiple pins on one net and inactive output drivers. The
 optional `load_resistance=[R_L R_H R_Z]` requests additive delay
 `R_target * C_total * ln(2)` on each nonzero propagation path, including
 causal paths. All values are finite and nonnegative. An explicitly
-zero propagation path remains zero. Analog receiver capacitance belongs
+zero propagation path remains zero. Optional positive `delay_grid_frequency`
+quantizes nominal and loading delay components independently to integer
+base-clock ticks (nearest, ties to even). A canonical clock event followed
+by a deterministic quantized delay lands on the canonical sum of the
+integer ticks, so equal clock paths reconverge at the same physical time.
+A continuous off-grid origin is not snapped to the clock. Uncertain timing
+windows retain their interval expressions and causal correlations rather than
+being collapsed into a single clock event. Analog receiver capacitance belongs
 in physical circuit elements, not the digital timing approximation.
 This is a fixed-topology fanout loading model; it does not replace
 analog RC dynamics or infer source-specific converter switching offsets.
@@ -229,9 +236,12 @@ identity changes trigger crossing localization even if the output drive
 does not change. The index is held per occurrence and committed together
 with the converged analog/event point. Rejected trials cannot change it.
 
-An optional positive `sample_frequency` selects a discrete observation
-lattice with canonical times k/f, where k is a nonnegative integer
-tick. Between ticks the accepted range identity remains unchanged.
+An optional positive `sample_frequency` selects a base observation
+clock. `sample_stride` is a positive integer number of base ticks per
+observation (default 1). Canonical times are (k * stride)/frequency,
+where k is a nonnegative integer index. Retaining the base frequency
+rather than dividing it by the stride preserves common-clock event
+identity. Between ticks the accepted range identity remains unchanged.
 The analog solver localizes relevant crossings to the first observable
 tick; excursions completed between samples do not request digital
 transitions. Continuous receivers omit this parameter. The bias

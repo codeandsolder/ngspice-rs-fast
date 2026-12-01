@@ -474,17 +474,11 @@ impl State {
                 return Ok(());
             }
         }
-        let delay = if at == Time(0) {
-            0.
+        let time = if at == Time(0) {
+            at
         } else {
-            output.delays.transition(old, output.drive)
+            Time::new(output.delays.delivery_time(at.value(), old, output.drive)?)?
         };
-        let time = Time::new(at.value() + delay)?;
-        if delay > 0. && time == at {
-            return Err(SpiceError::circuit(
-                "digital propagation delay is below time resolution",
-            ));
-        }
         let key = self.schedule(time, driver, output.drive, None)?;
         // EVTqueue_output supersedes already-posted events on this output
         // whose delivery time is at or after the newly posted event.
@@ -1619,6 +1613,10 @@ impl MixedSignal {
             return Err(SpiceError::circuit("surplus ordered receiver state"));
         }
         Ok(earliest)
+    }
+
+    pub(super) fn next_queued_event(&self) -> Option<Real> {
+        self.engine.next_event_time()
     }
 
     /// Earliest end of an accepted DAC ramp.

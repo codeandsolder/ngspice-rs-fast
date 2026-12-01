@@ -90,7 +90,7 @@ impl PulseFilter {
         self,
         now: Real,
         desired: Drive,
-        propagation: impl FnOnce(Drive, Drive) -> Real,
+        deadline: impl FnOnce(Drive, Drive) -> SpiceResult<Real>,
         requested: &mut Drive,
         delivered: &mut Drive,
         state: &mut PulseState,
@@ -113,14 +113,8 @@ impl PulseFilter {
         if desired == from {
             return Ok(());
         }
-        let delay = propagation(from, desired);
-        let due = now + delay;
-        if !due.is_finite() || (delay > 0. && due <= now) {
-            return Err(SpiceError::circuit(
-                "pulse propagation deadline outside representable time range",
-            ));
-        }
-        if delay == 0. {
+        let due = deadline(from, desired)?;
+        if due.to_bits() == now.to_bits() {
             state.schedule(now, desired);
             state.deliver(now, delivered);
         } else {
@@ -165,7 +159,7 @@ mod tests {
             self.filter.evaluate(
                 time,
                 Drive::strong(desired),
-                |from, to| self.delays.transition(from, to),
+                |from, to| self.delays.delivery_time(time, from, to),
                 &mut self.requested,
                 &mut self.delivered,
                 &mut self.state,

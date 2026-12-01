@@ -2,7 +2,7 @@
 //! not the output logic label, is the state of this receiver.
 
 use super::{Drive, Logic, crossing_time};
-use crate::primitives::{ExactSum, Real, SpiceError, SpiceResult};
+use crate::primitives::{ClockGrid, ExactSum, Real, SpiceError, SpiceResult};
 use std::sync::Arc;
 
 /// One inclusive voltage interval and the drive selected by that interval.
@@ -75,38 +75,47 @@ pub struct RangeSample {
     pub drive: Drive,
 }
 
-/// A discrete observation lattice, independent of propagation delay rounding.
-/// Canonical times are formed by dividing an integer tick by the frequency.
+/// A discrete observation lattice derived from a common physical clock.
+/// Every observation is at an integer multiple of its base tick.
 #[derive(Clone, Copy, Debug)]
-struct SamplingGrid(Real);
+struct SamplingGrid {
+    clock: ClockGrid,
+    stride: Real,
+}
 
 impl SamplingGrid {
-    fn new(frequency: Real) -> SpiceResult<Self> {
-        if !frequency.is_finite() || frequency <= 0. || !frequency.recip().is_finite() {
-            return Err(SpiceError::circuit("invalid receiver sampling frequency"));
+    fn new(frequency: Real, stride: Real) -> SpiceResult<Self> {
+        let clock = ClockGrid::new(frequency)?;
+        if stride == 0. {
+            return Err(SpiceError::circuit(
+                "receiver sampling stride must be positive",
+            ));
         }
-        Ok(Self(frequency))
+        clock.time(stride)?;
+        Ok(Self { clock, stride })
     }
 
     fn at_or_after(self, at: Real) -> SpiceResult<Real> {
-        let scaled = at * self.0;
-        // Above this limit adjacent lattice points need not have distinct
-        // binary64 representations. Reject rather than skip physical ticks.
-        if !at.is_finite() || at < 0. || !scaled.is_finite() || scaled >= 4_503_599_627_370_496. {
+        let scaled = at * self.clock.frequency();
+        if !at.is_finite() || at < 0. || !scaled.is_finite() || scaled >= ClockGrid::TICK_LIMIT {
             return Err(SpiceError::circuit(
                 "receiver sample time outside representable grid",
             ));
         }
-        let tick = scaled.floor();
-        let candidate = tick / self.0;
-        let time = if candidate < at {
-            (tick + 1.) / self.0
-        } else if tick > 0. && (tick - 1.) / self.0 >= at {
-            (tick - 1.) / self.0
+        // Never divide the frequency by the stride: that rounds a new
+        // frequency and can displace an observation from the base lattice.
+        let index = (scaled / self.stride).floor();
+        let time_at = |index: Real| (index * self.stride) / self.clock.frequency();
+        let candidate = time_at(index);
+        let selected = if candidate < at {
+            index + 1.
+        } else if index > 0. && time_at(index - 1.) >= at {
+            index - 1.
         } else {
-            candidate
+            index
         };
-        if !time.is_finite() || time < at {
+        let time = time_at(selected);
+        if selected * self.stride >= ClockGrid::TICK_LIMIT || !time.is_finite() || time < at {
             return Err(SpiceError::circuit(
                 "receiver sample grid resolution exhausted",
             ));
@@ -159,13 +168,13 @@ impl RangeReceiver {
         })
     }
 
-    /// Sample only at integer ticks of this frequency, including bias at zero.
-    /// A change that does not survive to a tick never enters event history.
+    /// Sample every `stride` ticks of the specified base clock, including bias
+    /// at zero. A change that does not survive to a tick never enters history.
     ///
     /// # Errors
-    /// Invalid or non-representable sampling frequency.
-    pub fn with_sampling_frequency(mut self, frequency: Real) -> SpiceResult<Self> {
-        self.sampling = Some(SamplingGrid::new(frequency)?);
+    /// Invalid frequency or nonpositive, nonintegral or unrepresentable stride.
+    pub fn with_sampling_grid(mut self, frequency: Real, stride: Real) -> SpiceResult<Self> {
+        self.sampling = Some(SamplingGrid::new(frequency, stride)?);
         Ok(self)
     }
 
@@ -428,7 +437,7 @@ mod tests {
 
     #[test]
     fn sampled_receiver_preserves_history_between_ticks() -> SpiceResult<()> {
-        let r = receiver(GapPolicy::Nearest)?.with_sampling_frequency(1e9)?;
+        let r = receiver(GapPolicy::Nearest)?.with_sampling_grid(1e9, 1.)?;
         let initial = r.initial_state();
         assert_eq!(r.crossing((10.1e-9, 0.), (10.3e-9, 5.), initial)?, None);
         assert_eq!(
@@ -438,7 +447,7 @@ mod tests {
         assert_eq!(r.crossing((20. / 1e9, 1.), (21. / 1e9, 2.), initial)?, None);
         assert!(r.crossing((1., 5.), (0., 5.), initial).is_err());
         for frequency in [1e9, 3e9, 7.3e6] {
-            let grid = SamplingGrid::new(frequency)?;
+            let grid = SamplingGrid::new(frequency, 1.)?;
             for tick in [1., 21., 1023., 1_125_899_906_842_624.] {
                 let at = tick / frequency;
                 assert_eq!(grid.at_or_after(at)?, at);
@@ -446,6 +455,39 @@ mod tests {
                 assert_eq!(grid.at_or_after(at.next_up())?, (tick + 1.) / frequency);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn strided_receiver_grid_retains_base_clock_identity() -> SpiceResult<()> {
+        for frequency in [1e9, 7.3e6, 3e9] {
+            for stride in [1., 3., 7., 13., 1023.] {
+                let grid = SamplingGrid::new(frequency, stride)?;
+                for index in [1., 3., 9., 1023., 1_000_000.] {
+                    let at = (index * stride) / frequency;
+                    assert_eq!(grid.at_or_after(at)?.to_bits(), at.to_bits());
+                    assert_eq!(grid.at_or_after(at.next_down())?.to_bits(), at.to_bits());
+                    let next = ((index + 1.) * stride) / frequency;
+                    assert_eq!(grid.at_or_after(at.next_up())?.to_bits(), next.to_bits());
+                }
+            }
+        }
+        for stride in [
+            0.,
+            -1.,
+            1.5,
+            Real::INFINITY,
+            Real::NAN,
+            ClockGrid::TICK_LIMIT,
+        ] {
+            assert!(SamplingGrid::new(1e9, stride).is_err());
+        }
+        let grid = SamplingGrid::new(1e9, 3.)?;
+        assert_eq!(
+            grid.at_or_after(9. / 1e9)?.to_bits(),
+            (9_f64 / 1e9).to_bits()
+        );
+        assert_ne!((3_f64 / (1e9 / 3.)).to_bits(), (9_f64 / 1e9).to_bits());
         Ok(())
     }
 

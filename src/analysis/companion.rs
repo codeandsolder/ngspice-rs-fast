@@ -684,6 +684,22 @@ impl ReadyStep {
         }
     }
 
+    /// As for ordinary source breakpoints, divide the remaining interval
+    /// before a known event when a full ordinary step would leave a short
+    /// residual. Never move an already prescribed event or output sample.
+    fn anticipate_event(&mut self, at: Real) {
+        let distance = at - self.clock.time;
+        if matches!(self.boundary, Boundary::Ordinary)
+            && self.event_landing.is_none()
+            && self.probe_landing.is_none()
+            && self.end_time() < at
+            && self.clock.next.delta * 1.9 > distance
+        {
+            self.clock.save_delta = self.clock.next.delta;
+            self.clock.next.delta = distance / 2.;
+        }
+    }
+
     /// A digital or DAC-ramp boundary is not merged into the analog source
     /// breakpoint table: distinct physical event times must not be lost to
     /// its `CKTminBreak` coalescing policy.
@@ -2032,7 +2048,11 @@ impl Driver<'_> {
                 ready.shorten(0.1 * ready.clock.save_delta);
             }
             if let Some(at) = mixed.next_ramp_boundary(time)? {
+                ready.anticipate_event(at);
                 ready.limit_to_event(at);
+            }
+            if let Some(at) = mixed.next_queued_event() {
+                ready.anticipate_event(at);
             }
         }
         Ok(())

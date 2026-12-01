@@ -1041,7 +1041,7 @@ impl CodeModel for LogicKernel {
             filter.evaluate(
                 context.time,
                 desired,
-                transition,
+                |from, to| self.delays.deadline(context.time, transition(from, to)),
                 &mut state.memory.requested,
                 &mut state.committed,
                 &mut state.pulse,
@@ -1071,14 +1071,10 @@ impl CodeModel for LogicKernel {
             } else if state.deadline.is_none() || desired != state.memory.requested {
                 state.memory.requested = desired;
                 let delay = transition(state.committed, desired);
-                let deadline = context.time + delay;
+                let deadline = self.delays.deadline(context.time, delay)?;
                 if delay == 0. {
                     state.committed = desired;
                     state.deadline = None;
-                } else if !deadline.is_finite() || deadline <= context.time {
-                    return Err(SpiceError::circuit(
-                        "logic deadline outside representable time range",
-                    ));
                 } else {
                     state.deadline = Some(deadline);
                 }
@@ -1087,7 +1083,7 @@ impl CodeModel for LogicKernel {
         };
         Ok(vec![Output {
             drive: state.committed,
-            delays: Delays::new(delay, delay)?,
+            delays: Delays::new(delay, delay)?.with_grid(self.delays.grid())?,
             mode: DelayMode::Transport,
         }])
     }

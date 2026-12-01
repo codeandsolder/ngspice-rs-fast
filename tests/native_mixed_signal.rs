@@ -879,6 +879,97 @@ fn native_propagation_grid_rounds_before_adding_fanout_load() -> SpiceResult<()>
 }
 
 #[test]
+fn common_clock_reconvergence_has_no_artificial_xor_pulse() -> SpiceResult<()> {
+    for stride in [1, 3, 7] {
+        for mode in ["inertial=1", "inertial=0"] {
+            for guarded in [false, true] {
+                let paths = |n: usize| {
+                    if guarded {
+                        format!("delay_windows=[{n}n {n}n {n}n {n}n]")
+                    } else {
+                        format!("delay={n}n")
+                    }
+                };
+                let body = format!(
+                    "vd data 0 PWL(0 0 .1n 0 .2n 5 21.1n 5 21.2n 0 42n 0)
+a1 %v(data) d r
+.model r preprocess_logic_range(ranges=[-1 2.5 0 63 2.5 6 1 63] sample_frequency=1e9 sample_stride={stride})
+a2 %d[d] a g1
+a3 %d[a] b g4
+a4 %d[d] c g5
+a5 %d[b c] q gx
+.model g1 preprocess_logic_event(operation=25 {} delay_grid_frequency=1e9 {mode})
+.model g4 preprocess_logic_event(operation=25 {} delay_grid_frequency=1e9 {mode})
+.model g5 preprocess_logic_event(operation=25 {} delay_grid_frequency=1e9 {mode})
+.model gx preprocess_logic_event(operation=23 {} delay_grid_frequency=1e9 {mode})
+a6 q out bridge
+a7 b left bridge
+a8 c right bridge
+.model bridge preprocess_logic_voltage(out_high=5)
+r1 out 0 1k
+r2 left 0 1k
+r3 right 0 1k",
+                    paths(1), paths(4), paths(5), paths(0)
+                );
+                let mut c = circuit(&body)?;
+                let plot = run(&mut c, AnalysisKind::Transient, &[".1n", "42n", "0", ".1n"])?;
+                let mut high = false;
+                for i in 0..plot.point_count() {
+                    let left = plot.value("v(left)", i).unwrap().re;
+                    let right = plot.value("v(right)", i).unwrap().re;
+                    close(left, right);
+                    close(output(&plot, i), 0.);
+                    high |= left > 2.5;
+                }
+                assert!(high, "stride={stride}, {mode}, guarded={guarded}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn sampled_digital_events_preserve_unrelated_capacitor_current() -> SpiceResult<()> {
+    let mut c = circuit(
+        "vd data 0 PWL(0 0 10.1n 0 20.1n 5 30.1n 5 40.1n 0 50n 0)
+rinput data 0 30k
+cinput data 0 2p
+vhi hi 0 5
+a1 %v(data) d r
+.model r preprocess_logic_range(ranges=[-1 1.5 0 41 2.5 6 1 41] gap_drive=[2 41] sample_frequency=1e9)
+a2 %d[d] q g
+.model g preprocess_logic_event(operation=25 delay=1n delay_grid_frequency=1e9 inertial=1)
+a3 q %gd(out 0) lo
+a4 q %gd(out hi) up
+.model lo preprocess_logic_conductance(conductance_by_state=[0 .1 1 1u 2 .01] resistance_duration=[2n 3n 1n 1n 1n 1n] resistance_geometric=1)
+.model up preprocess_logic_conductance(conductance_by_state=[0 1u 1 .05 2 .01] resistance_duration=[2n 3n 1n 1n 1n 1n] resistance_geometric=1)
+cout out 0 3p
+rload out 0 1k",
+    )?;
+    for step in [".1n", ".01n", ".001n"] {
+        let plot = run(&mut c, AnalysisKind::Transient, &[step, "50n", "0", step])?;
+        for i in 0..plot.point_count() {
+            let time = plot.value("time", i).unwrap().re;
+            let slope = if (12e-9..19e-9).contains(&time) {
+                5e8
+            } else if (32e-9..39e-9).contains(&time) {
+                -5e8
+            } else {
+                continue;
+            };
+            let voltage = plot.value("v(data)", i).unwrap().re;
+            let current = plot.value("i(vd)", i).unwrap().re;
+            let expected = -(voltage / 30_000. + 2e-12 * slope);
+            assert!(
+                (current - expected).abs() < 1e-6,
+                "step={step}, time={time:e}, current={current:e}, expected={expected:e}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn short_pulse_direction_reaches_explicit_physical_interface() -> SpiceResult<()> {
     for (operation, base, phase) in [(25, 0., 2.5), (26, 5. * 0.01 / 0.011, 4.)] {
         for (delays, latest) in [

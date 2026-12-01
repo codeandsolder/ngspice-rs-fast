@@ -1,7 +1,7 @@
 //! Native digital code-model semantics, independent of the event scheduler.
 //! Truth tables follow upstream XSPICE `d_and`, `d_or`, `d_xor` and related gates.
 
-use crate::primitives::{Real, SpiceError, SpiceResult};
+use crate::primitives::{ClockGrid, Real, SpiceError, SpiceResult, checked_deadline};
 pub mod analog;
 mod conductance;
 use conductance::{DriveTable, ResistanceLaw, ResistanceSlew};
@@ -273,6 +273,7 @@ pub struct Delays {
     rise: Real,
     fall: Real,
     impedance: Option<ImpedanceDelays>,
+    grid: Option<ClockGrid>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -292,6 +293,10 @@ struct PropagationLoad {
 }
 
 impl PropagationLoad {
+    fn grid(self) -> SpiceResult<Option<ClockGrid>> {
+        self.frequency.map(ClockGrid::new).transpose()
+    }
+
     fn endpoint(self, nominal: Real, target: usize) -> Real {
         let extra = self.extra[target];
         self.frequency.map_or(
@@ -313,6 +318,7 @@ impl Delays {
         rise: 0.,
         fall: 0.,
         impedance: None,
+        grid: None,
     };
 
     /// Construct finite, nonnegative delays.
@@ -327,6 +333,7 @@ impl Delays {
             rise,
             fall,
             impedance: None,
+            grid: None,
         })
     }
 
@@ -360,19 +367,55 @@ impl Delays {
     /// estimate. The ordinary two-state law retains its unknown-state rule.
     fn with_load(self, load: PropagationLoad) -> SpiceResult<Self> {
         let add = |path, target| load.endpoint(path, target);
-        self.impedance.map_or_else(
-            || Self::new(add(self.rise, 1), add(self.fall, 0)),
-            |paths| {
-                Self::paths([
-                    add(self.rise, 1),
-                    add(self.fall, 0),
-                    add(paths.low_to_z, 2),
-                    add(paths.high_to_z, 2),
-                    add(paths.z_to_low, 0),
-                    add(paths.z_to_high, 1),
-                ])
-            },
+        self.impedance
+            .map_or_else(
+                || Self::new(add(self.rise, 1), add(self.fall, 0)),
+                |paths| {
+                    Self::paths([
+                        add(self.rise, 1),
+                        add(self.fall, 0),
+                        add(paths.low_to_z, 2),
+                        add(paths.high_to_z, 2),
+                        add(paths.z_to_low, 0),
+                        add(paths.z_to_high, 1),
+                    ])
+                },
+            )?
+            .with_grid(load.grid()?)
+    }
+
+    pub(crate) const fn grid(self) -> Option<ClockGrid> {
+        self.grid
+    }
+
+    fn with_grid(mut self, grid: Option<ClockGrid>) -> SpiceResult<Self> {
+        if let Some(clock) = grid {
+            clock.validate_duration(self.rise)?;
+            clock.validate_duration(self.fall)?;
+            if let Some(paths) = self.impedance {
+                for duration in [
+                    paths.low_to_z,
+                    paths.high_to_z,
+                    paths.z_to_low,
+                    paths.z_to_high,
+                ] {
+                    clock.validate_duration(duration)?;
+                }
+            }
+        }
+        self.grid = grid;
+        Ok(self)
+    }
+
+    fn deadline(self, at: Real, delay: Real) -> SpiceResult<Real> {
+        self.grid.map_or_else(
+            || checked_deadline(at, delay, at + delay),
+            |grid| grid.deadline(at, delay),
         )
+    }
+
+    pub(crate) fn delivery_time(self, at: Real, previous: Drive, next: Drive) -> SpiceResult<Real> {
+        self.deadline(at, self.transition(previous, next))
     }
 
     /// Select the physical transition using both logic and drive strength.

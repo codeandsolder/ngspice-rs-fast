@@ -265,7 +265,9 @@ impl SourceModel {
             Self::LogicRange => match name {
                 "ranges" => Some(RealVector),
                 "sample_frequency" | "output_capacitance" => Some(Real),
-                "initial_range" | "gap_policy" | "override_margin" => Some(Integer),
+                "initial_range" | "gap_policy" | "override_margin" | "sample_stride" => {
+                    Some(Integer)
+                }
                 "zero_rank_competes" => Some(Boolean),
                 "gap_drive" => Some(IntegerVector),
                 _ => None,
@@ -1148,6 +1150,7 @@ fn range_material(card: &ModelCard) -> SpiceResult<RangeMaterial> {
     let mut initial = 0;
     let mut gap = None;
     let mut frequency = None;
+    let mut stride = None;
     let mut output_capacitance = 0.;
     let mut margin = None;
     let mut zero_rank = None;
@@ -1169,6 +1172,7 @@ fn range_material(card: &ModelCard) -> SpiceResult<RangeMaterial> {
                     .collect::<SpiceResult<_>>()?;
             }
             "sample_frequency" => frequency = Some(numeric_scalar(parameter)?),
+            "sample_stride" => stride = Some(numeric_scalar(parameter)?),
             "output_capacitance" => output_capacitance = nonnegative(numeric_scalar(parameter)?)?,
             "override_margin" => {
                 margin = Some(strength_margin(numeric_scalar(parameter)?)?);
@@ -1206,10 +1210,16 @@ fn range_material(card: &ModelCard) -> SpiceResult<RangeMaterial> {
         }
     }
     let receiver = RangeReceiver::new(ranges, initial, gap.unwrap_or(GapPolicy::Error))?;
-    let receiver = if let Some(frequency) = frequency {
-        receiver.with_sampling_frequency(frequency)?
-    } else {
-        receiver
+    let receiver = match (frequency, stride) {
+        (Some(frequency), stride) => {
+            receiver.with_sampling_grid(frequency, stride.unwrap_or(1.))?
+        }
+        (None, None) => receiver,
+        (None, Some(_)) => {
+            return Err(SpiceError::circuit(
+                "sample_stride requires sample_frequency",
+            ));
+        }
     };
     Ok(RangeMaterial {
         receiver,
