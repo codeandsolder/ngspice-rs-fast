@@ -104,7 +104,8 @@ fn process_extraction_uses_the_fixed_intrinsic_density_of_mos2temp() {
         let ratio = t / tn;
         let kp = 600. * cox * 1e-4 / (ratio * ratio.sqrt());
         let pbfact = |t: f64| {
-            let arg = -band_gap(t) / (2. * BOLTZMANN * t) + 1.115_087_7 / (BOLTZMANN * 2. * REFTEMP);
+            let arg =
+                -band_gap(t) / (2. * BOLTZMANN * t) + 1.115_087_7 / (BOLTZMANN * 2. * REFTEMP);
             -2. * K_OVER_Q * t * (1.5 * (t / REFTEMP).ln() + CHARGE * arg)
         };
         let tphi = t / REFTEMP * (phi - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);

@@ -103,7 +103,10 @@ fn capacitor_series_and_parallel_topology_matches_measured_admittance() -> Spice
     };
     for (input, measured) in [
         (base, Complex::new(0., 0.063_460_171_602_513_8)),
-        (series, Complex::new(0.018_294_118_115_039, 0.057_655_432_228_028_7)),
+        (
+            series,
+            Complex::new(0.018_294_118_115_039, 0.057_655_432_228_028_7),
+        ),
         (
             parallel,
             Complex::new(0.028_294_118_115_039_6, 0.089_385_518_029_285_6),
@@ -146,7 +149,10 @@ fn winding_parasitics_and_parallel_copies_match_measured_admittance() -> SpiceRe
             },
             Complex::new(0.000_281_447_653_126_163, -0.530_516_327_660_367),
         ),
-        (series, Complex::new(0.175_112_594_692_244, -0.066_015_892_924_344_5)),
+        (
+            series,
+            Complex::new(0.175_112_594_692_244, -0.066_015_892_924_344_5),
+        ),
         (
             parallel,
             Complex::new(0.185_112_594_692_246, -0.065_387_574_393_626_5),
@@ -483,7 +489,10 @@ fn voltage_current_identities_exclude_internal_shunt_from_terminal_current() -> 
 
 #[test]
 fn voltage_series_impedance_noise_uses_explicit_nonnegative_thermal_law() -> SpiceResult<()> {
-    for (r, expected) in [(1000., 2.035_687_076_996_364e-9), (-500., 5.757_792_546_071_801e-9)] {
+    for (r, expected) in [
+        (1000., 2.035_687_076_996_364e-9),
+        (-500., 5.757_792_546_071_801e-9),
+    ] {
         let (mut circuit, _) = voltage_network(r, 0., 1000., true)?;
         let noise = run(
             &mut circuit,

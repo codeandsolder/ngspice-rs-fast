@@ -1369,7 +1369,8 @@ fn matched_noncommuting_modal_cable_does_not_propagate_roundoff_as_breakpoints()
         let p = pulse(t - 0.7e-9);
         let q = pulse(t - 1.1e-9);
         assert!(
-            (a - (-0.054_018_275_760_412_925_f64).mul_add(p, 0.002_104_498_808_104_603 * q)).abs() < 5e-9
+            (a - (-0.054_018_275_760_412_925_f64).mul_add(p, 0.002_104_498_808_104_603 * q)).abs()
+                < 5e-9
         );
         assert!((b - 0.020_776_513_182_879_8 * q).abs() < 5e-9);
     }
