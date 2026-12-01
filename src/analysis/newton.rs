@@ -155,7 +155,7 @@ pub fn solve<T>(
 /// Why a fully loaded but unaccepted iterate was retained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NewtonResumeReason {
-    /// NIiter exceeded the per-solve iteration limit.
+    /// `NIiter` exceeded the per-solve iteration limit.
     IterationLimit,
     /// The loaded system could not produce a usable Newton update.
     NumericalFailure,
@@ -169,7 +169,7 @@ pub struct NewtonResume<T> {
     pub values: Vector,
     /// The device state produced by that load, not accepted history.
     pub trial: T,
-    /// The phase of that load (NIiter returns before advancing it).
+    /// The phase of that load (`NIiter` returns before advancing it).
     pub phase: IterationPhase,
     /// Whether a timestep retry may use this coordinate seed.
     pub reason: NewtonResumeReason,
@@ -183,7 +183,7 @@ pub struct NewtonFailure<T> {
     /// Load attempts, including a failed load. C checks the iteration limit
     /// after a solve, so an exhausted solve includes the over-limit pass.
     pub iterations: usize,
-    /// C's CKTrhsOld, CKTstate0 and MODEINITF at a failed numerical solve.
+    /// C's `CKTrhsOld`, `CKTstate0` and `MODEINITF` at a failed numerical solve.
     /// A continuation closing solve can resume them, while a transient
     /// retry uses only the coordinate seed of an iteration-limit failure.
     /// Errors before a complete finite load need not have a coherent state.
@@ -751,6 +751,19 @@ struct Phases<'a, T, F> {
 }
 
 impl<T, F> Phases<'_, T, F> {
+    /// Float is the only mode in which the current load may be accepted.
+    /// The first floating pass after a nodeset-fixed phase is compulsory.
+    const fn float_converged(&self, phase: IterationPhase, noncon: bool, ipass: &mut bool) -> bool {
+        if !matches!(phase, IterationPhase::Float) {
+            return false;
+        }
+        let pending = self.nodesets && *ipass;
+        if self.nodesets {
+            *ipass = false;
+        }
+        !noncon && !pending
+    }
+
     /// C's MODEINITF transition after a nonconverged/initializing load.
     /// `MODEINITFLOAT` leaves the mode unchanged; its convergence decision
     /// and special nodeset `ipass` still belong to the main iteration loop.
@@ -817,6 +830,29 @@ impl<T> Progress<T> {
             }));
         }
         error
+    }
+
+    /// Validate the solved coordinate before consuming the loaded trial.
+    /// On failure transfer the state belonging to the current load, not
+    /// the unsuccessful Newton update.
+    fn checked_trial(
+        &mut self,
+        buffers: &mut IterateBuffers,
+        trial: T,
+        phase: IterationPhase,
+        options: &NewtonOptions,
+    ) -> SpiceResult<T> {
+        match check_iteration_result(self.iterations, &buffers.next, options) {
+            Ok(()) => Ok(trial),
+            Err(error) => {
+                let reason = if buffers.next.is_finite() {
+                    NewtonResumeReason::IterationLimit
+                } else {
+                    NewtonResumeReason::NumericalFailure
+                };
+                Err(self.retain_failure(error, &mut buffers.current, trial, phase, reason))
+            }
+        }
     }
 }
 
@@ -964,24 +1000,23 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
                 ));
             }
         }
+        if phases.damped {
+            damp(
+                &mut buffers.next,
+                &buffers.current,
+                branch_rows,
+                limited_rows,
+                options.voltage_step,
+            );
+        }
+        reconstruct_storage(matrix, rhs, &mut buffers.next, phases.private_storage)?;
+        trial = progress.checked_trial(buffers, trial, phase, options)?;
         let IterateBuffers {
             current: guess,
             next,
             nominal,
             ..
         } = buffers;
-        if phases.damped {
-            damp(next, guess, branch_rows, limited_rows, options.voltage_step);
-        }
-        reconstruct_storage(matrix, rhs, next, phases.private_storage)?;
-        if let Err(error) = check_iteration_result(iterno, next, options) {
-            let reason = if next.is_finite() {
-                NewtonResumeReason::IterationLimit
-            } else {
-                NewtonResumeReason::NumericalFailure
-            };
-            return Err(progress.retain_failure(error, guess, trial, phase, reason));
-        }
         let mut noncon = if flagged || iterno == 1 {
             true
         } else {
@@ -1008,30 +1043,24 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             storage.spare_trial = Some(trial);
             continue;
         }
-        if phase == IterationPhase::Float {
-            if phases.nodesets {
-                noncon |= ipass;
-                ipass = false;
+        if phases.float_converged(phase, noncon, &mut ipass) {
+            // NIiter returns before swapping CKTrhs and CKTrhsOld:
+            // the solution ngspice keeps (CKTdump writes CKTrhsOld,
+            // the next solve starts from it) is the iterate the last
+            // load used, the one CKTstate0 belongs to.
+            // Keep the consumed predecessor as disposable scratch
+            // for the next timepoint. The returned trial still owns
+            // its previous-read snapshot; a shared slot can be
+            // poisoned/reused only after that owner releases it.
+            if storage.spare_trial.is_none() {
+                storage.spare_trial = previous.take();
             }
-            if !noncon {
-                // NIiter returns before swapping CKTrhs and CKTrhsOld:
-                // the solution ngspice keeps (CKTdump writes CKTrhsOld,
-                // the next solve starts from it) is the iterate the last
-                // load used, the one CKTstate0 belongs to.
-                // Keep the consumed predecessor as disposable scratch
-                // for the next timepoint. The returned trial still owns
-                // its previous-read snapshot; a shared slot can be
-                // poisoned/reused only after that owner releases it.
-                if storage.spare_trial.is_none() {
-                    storage.spare_trial = previous.take();
-                }
-                return Ok(NewtonSolution {
-                    values: std::mem::take(guess),
-                    trial,
-                    next: std::mem::take(next),
-                    iterations: iterno,
-                });
-            }
+            return Ok(NewtonSolution {
+                values: std::mem::take(guess),
+                trial,
+                next: std::mem::take(next),
+                iterations: iterno,
+            });
         }
         Phases::<T, F>::advance(
             phases.initial_transient,

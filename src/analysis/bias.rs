@@ -1573,9 +1573,20 @@ impl Engine<'_> {
             iterations,
             error: error.map(ToString::to_string),
         });
+        Self::stage_result(
+            result,
+            reduced && iterations >= options.max_iterations,
+            describe,
+        )
+    }
+
+    fn stage_result(
+        result: Result<NewtonSolution<TrialState>, NewtonFailure<TrialState>>,
+        cut_short: bool,
+        describe: impl FnOnce() -> String,
+    ) -> Result<NewtonSolution<TrialState>, Halt> {
         // A failure that used the whole budget-reduced allowance may only have
         // been cut short by the budget, so it ends the attempt.
-        let cut_short = reduced && iterations >= options.max_iterations;
         match result {
             Ok(solved) => Ok(solved),
             Err(NewtonFailure {
