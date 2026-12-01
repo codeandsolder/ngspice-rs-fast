@@ -14,13 +14,13 @@ use crate::devices::{
     code_model::source::{SourceModel, analog_pair, numeric_scalar, numeric_vector},
     distortion::{DeviceDistortion, DistortionContext},
     models::{PreparationKey, ResolvedModel},
-    noise::{DeviceNoise, NoiseContext, NoiseSource},
+    noise::{BOLTZMANN, DeviceNoise, NoiseContext, NoiseCoordinate, NoiseFamily, NoiseSource},
     nport::PortTerminals,
     setup::MatrixSetup,
 };
 use crate::maths::{SparseMatrix, Vector};
 use crate::netlist::ast::{DeviceInstance, ModelCard};
-use crate::primitives::{NodeAppend, NodeId, Real, SpiceError, SpiceResult};
+use crate::primitives::{Complex, NodeAppend, NodeId, Real, SpiceError, SpiceResult};
 
 /// Explicit finite winding regularization. Neither coefficient is a global
 /// solver tolerance; both belong to the selected physical/source model.
@@ -70,6 +70,19 @@ impl Edge {
 struct FiniteLaw {
     edges: Vec<Edge>,
     shunt: Real,
+}
+
+impl FiniteLaw {
+    fn incident(&self, winding: usize) -> impl Iterator<Item = (usize, Real)> {
+        [
+            winding
+                .checked_sub(1)
+                .map(|index| (index, self.edges[index].right)),
+            self.edges.get(winding).map(|edge| (winding, edge.left)),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 /// Model-declaration data shared by every occurrence.
@@ -153,7 +166,11 @@ impl Material {
             match parameter.name.as_str() {
                 "turns" => {
                     let next = numeric_vector(parameter)?;
-                    if next.len() < 2 || next.iter().any(|value| *value == 0. || !value.is_finite())
+                    if next.len() < 2
+                        || next.iter().any(|value| {
+                            let ratio = *value / next[0];
+                            *value == 0. || !value.is_finite() || !ratio.is_finite() || ratio == 0.
+                        })
                     {
                         return Err(invalid("invalid transformer turns"));
                     }
@@ -357,26 +374,16 @@ impl Transformer {
                 if let Some(row) = node {
                     add(row, branch, sign)?;
                     add(branch, row, -law.shunt * sign)?;
-                    if let Some(edge) = law.edges.get(index) {
-                        add(edge_first + index, row, edge.left * sign)?;
-                    }
-                    if let Some((edge_index, edge)) = index
-                        .checked_sub(1)
-                        .and_then(|i| law.edges.get(i).map(|edge| (i, edge)))
-                    {
-                        add(edge_first + edge_index, row, edge.right * sign)?;
+                    for (edge_index, coefficient) in law.incident(index) {
+                        add(edge_first + edge_index, row, coefficient * sign)?;
                     }
                 }
             }
-            if let Some(edge) = law.edges.get(index) {
-                add(branch, edge_first + index, -edge.left)?;
-                add(edge_first + index, edge_first + index, -edge.resistance)?;
+            for (edge_index, coefficient) in law.incident(index) {
+                add(branch, edge_first + edge_index, -coefficient)?;
             }
-            if let Some((edge_index, edge)) = index
-                .checked_sub(1)
-                .and_then(|i| law.edges.get(i).map(|edge| (i, edge)))
-            {
-                add(branch, edge_first + edge_index, -edge.right)?;
+            if let Some(edge) = law.edges.get(index) {
+                add(edge_first + index, edge_first + index, -edge.resistance)?;
             }
         }
         Ok(())
@@ -450,14 +457,8 @@ impl Device for Transformer {
         if let Some(law) = &self.material.finite {
             let edge_first = rows.start + self.ratios().len();
             rhs.add_to(rows.start + branch, -law.shunt)?;
-            if let Some(edge) = law.edges.get(branch) {
-                rhs.add_to(edge_first + branch, edge.left)?;
-            }
-            if let Some((i, edge)) = branch
-                .checked_sub(1)
-                .and_then(|i| law.edges.get(i).map(|edge| (i, edge)))
-            {
-                rhs.add_to(edge_first + i, edge.right)?;
+            for (index, coefficient) in law.incident(branch) {
+                rhs.add_to(edge_first + index, coefficient)?;
             }
             return Ok(());
         }
@@ -501,16 +502,43 @@ impl Device for Transformer {
 
     fn noise(
         &self,
-        _context: &NoiseContext<'_>,
-        _sources: &mut Vec<NoiseSource>,
+        context: &NoiseContext<'_>,
+        sources: &mut Vec<NoiseSource>,
     ) -> SpiceResult<DeviceNoise<'_>> {
-        if self.material.finite.is_some() {
-            return Err(SpiceError::not_yet_ported(
-                "finite transformer noise",
-                "independent winding regularization noise qualification",
+        let Some(law) = &self.material.finite else {
+            return Ok(DeviceNoise::Noiseless);
+        };
+        let temperature = context.circuit_kelvin();
+        if !temperature.is_finite() || temperature <= 0. {
+            return Err(SpiceError::circuit("invalid transformer noise temperature"));
+        }
+        let thermal = 4. * BOLTZMANN * temperature;
+        let count = self.ratios().len();
+        // Shunt noise enters the measured winding-current equation, so
+        // current observations and controlled sources see the same noise.
+        if law.shunt > 0. {
+            for index in 0..count {
+                sources.push(NoiseSource::generalized(
+                    &format!("shunt{index}"),
+                    thermal * law.shunt,
+                    vec![(NoiseCoordinate::Branch(index), Complex::real(1.))],
+                ));
+            }
+        }
+        // Each dissipative normalized edge has a series thermal voltage
+        // generator; the same scaling used in the constraint sets its PSD.
+        for (index, edge) in law.edges.iter().enumerate() {
+            sources.push(NoiseSource::generalized(
+                &format!("edge{index}"),
+                thermal * edge.resistance,
+                vec![(NoiseCoordinate::Branch(count + index), Complex::real(1.))],
             ));
         }
-        Ok(DeviceNoise::Noiseless)
+        Ok(DeviceNoise::Sources {
+            family: NoiseFamily::Transformer,
+            model: self.model_name(),
+            total: true,
+        })
     }
 
     fn sensitivity(

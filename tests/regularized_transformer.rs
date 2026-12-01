@@ -188,3 +188,50 @@ fn invalid_regularization_does_not_turn_into_ideal_mode() {
     assert_eq!(transformer.state_count(), 0);
     assert_eq!(transformer.branch_currents(), 3);
 }
+
+#[test]
+fn finite_winding_thermal_noise_matches_vendor_spectra() {
+    let rows = include_str!("fixtures/regularized_transformer/noise.tsv")
+        .lines()
+        .skip(1)
+        .map(|line| {
+            line.split_whitespace()
+                .map(|word| word.parse::<Real>().unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    for group in rows.chunks_exact(3) {
+        let [primary, secondary, load, temperature, ..] = group[0].as_slice() else {
+            panic!("invalid reference row")
+        };
+        let deck = parse_deck_text(
+            Path::new("finite-noise.cir"),
+            &format!(
+                "finite transformer noise\nVdrive p 0 AC 1\nRload s 0 {load}\nAtra %gd[(p 0) (s 0)] tr\n.model tr regularized_transformer(turns=[{primary} {secondary}] edge_resistance=1e-9 shunt_conductance=1e-9)\n.temp {temperature}\n.noise v(s) vdrive lin 3 100 10000\n.end\n"
+            ),
+        );
+        let netlist = Parser::new().parse_deck(&deck).unwrap();
+        let config = RunConfig::from_netlist(&netlist).unwrap();
+        let mut c = config.circuit(&netlist).unwrap();
+        let plots = config
+            .plan_for(&netlist.analyses[0])
+            .unwrap()
+            .run_plots(&mut c, &config.context())
+            .unwrap();
+        let plot = &plots[0];
+        assert_eq!(plot.point_count(), group.len());
+        for (i, row) in group.iter().enumerate() {
+            close(plot.value("frequency", i).unwrap().re, row[4]);
+            for (name, expected_psd) in [("onoise_spectrum", row[5]), ("inoise_spectrum", row[6])] {
+                let expected = expected_psd.sqrt();
+                let actual = plot.value(name, i).unwrap().re;
+                // The native C-compatible Boltzmann constant differs from
+                // the vendor's modern SI value by about 0.35 ppm in PSD.
+                assert!(
+                    (actual - expected).abs() <= 1e-6 * expected.abs(),
+                    "{name}: {actual:.17e} != {expected:.17e}"
+                );
+            }
+        }
+    }
+}
