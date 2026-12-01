@@ -29,7 +29,7 @@ fn effective(body: &str) -> Result<f64, SpiceError> {
 }
 fn close(got: f64, want: f64) {
     assert!(
-        (got - want).abs() <= 1e-12 * want.abs() + 1e-24,
+        (got - want).abs() <= 1e-12f64.mul_add(want.abs(), 1e-24),
         "{got} != {want}"
     );
 }
@@ -86,11 +86,11 @@ fn capacitor_area_sidewall_geometry_and_scalar_precedence() {
     );
     close(
         parameters(&n, 0).unwrap().nominal_value(),
-        2e-3 * 5e-6 * 8e-6 + 3e-9 * 2.0 * 13e-6,
+        (3e-9_f64 * 2.0).mul_add(13e-6, 2e-3 * 5e-6 * 8e-6),
     );
     close(
         parameters(&n, 1).unwrap().nominal_value(),
-        2e-3 * 7e-6 * 10e-6 + 3e-9 * 2.0 * 17e-6,
+        (3e-9_f64 * 2.0).mul_add(17e-6, 2e-3 * 7e-6 * 10e-6),
     );
     close(parameters(&n, 2).unwrap().nominal_value(), 7e-6);
     close(
@@ -124,7 +124,7 @@ fn temperature_coefficients_scale_and_parallel_multiplicity() {
     let p = parameters(&n, 0).unwrap();
     close(
         p.effective_value(&context).unwrap(),
-        100.0 * (1.0 + 0.001 * 55.0 * 55.0),
+        100.0 * ((0.001_f64 * 55.0).mul_add(55.0, 1.0)),
     );
     close(p.effective_value(&ModelContext::default()).unwrap(), 100.0);
     assert!(n.models[0].parameters.iter().all(|p| p.name != "tnom"));
@@ -422,13 +422,6 @@ fn model_backed_capacitors_and_inductors_own_companion_state() {
     use ngspice_rs::devices::LoadRequest;
     use ngspice_rs::maths::integrator::DEFAULT_XMU;
     use ngspice_rs::maths::{IntegrationMethod, StepHistory};
-    let n = deck("c1 a 0 cmod l=2 w=1\nl1 a 0 lmod\n.model cmod c(cj=1u)\n.model lmod l(ind=1m)");
-    let circuit = Circuit::from_netlist(&n).unwrap();
-    assert_eq!(circuit.state_rows(0), Some(0..2));
-    assert_eq!(circuit.state_rows(1), Some(2..4));
-    let mut history = circuit.state_history().unwrap();
-    let solution = Vector::from_slice(&[1.0, 0.5]);
-    let context = ModelContext::default();
     fn request<'a>(
         mode: AnalysisMode,
         integration: Option<&'a ngspice_rs::maths::Coefficients>,
@@ -445,6 +438,13 @@ fn model_backed_capacitors_and_inductors_own_companion_state() {
             forcing: None,
         }
     }
+    let n = deck("c1 a 0 cmod l=2 w=1\nl1 a 0 lmod\n.model cmod c(cj=1u)\n.model lmod l(ind=1m)");
+    let circuit = Circuit::from_netlist(&n).unwrap();
+    assert_eq!(circuit.state_rows(0), Some(0..2));
+    assert_eq!(circuit.state_rows(1), Some(2..4));
+    let mut history = circuit.state_history().unwrap();
+    let solution = Vector::from_slice(&[1.0, 0.5]);
+    let context = ModelContext::default();
     let mut trial = history.trial();
     circuit
         .load(
@@ -611,7 +611,10 @@ fn modeled_noise_uses_the_same_resistor_kernel_and_model_identity() {
             device.noise(&context, &mut modeled_sources).unwrap(),
             DeviceNoise::Noiseless
         );
-        assert!(modeled_sources.is_empty());
+        assert_eq!(
+            modeled_sources,
+            [] as [ngspice_rs::devices::noise::NoiseSource; 0]
+        );
     }
 }
 

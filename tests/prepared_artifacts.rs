@@ -118,7 +118,7 @@ fn prepared_companions_preserve_scope_and_transitive_identity() -> anyhow::Resul
             .parse_prepared_artifacts(&invalid, SourceLimits::default())
             .is_err()
     );
-    let mut invalid = bundle.clone();
+    let mut invalid = bundle;
     invalid.companions.pop();
     assert!(
         Parser::new()

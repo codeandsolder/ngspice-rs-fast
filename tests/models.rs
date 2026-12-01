@@ -169,8 +169,8 @@ fn model_symbols_do_not_share_numeric_or_ground_node_namespaces() {
     );
     let resolver = ModelResolver::new(&n.models).unwrap();
     for (i, name) in ["gnd", "0", "123"].iter().enumerate() {
-        let resolved = resolver.resolve(&n.devices[i]).unwrap().unwrap();
-        assert_eq!(resolved.card().name, *name);
+        let selection = resolver.resolve(&n.devices[i]).unwrap().unwrap();
+        assert_eq!(selection.card().name, *name);
         assert_eq!(n.devices[i].model.as_deref(), Some(*name));
     }
     assert_eq!(n.devices[0].nodes, ["0", "0"]);
@@ -342,10 +342,10 @@ fn diode_fixture_and_context_defaults_are_typed_without_simulation() {
     let n = Parser::new().parse_file(fixture).unwrap();
     let resolver = ModelResolver::new(&n.models).unwrap();
     let instance = n.device("d1").unwrap();
-    let resolved = resolver.resolve(instance).unwrap().unwrap();
+    let selection = resolver.resolve(instance).unwrap().unwrap();
     let context = ModelContext::default();
-    let model = resolved.diode_parameters(&context).unwrap();
-    let device = resolved
+    let model = selection.diode_parameters(&context).unwrap();
+    let device = selection
         .diode_instance_parameters(instance, &context)
         .unwrap();
     assert_eq!(model.saturation_current, 1e-14);
@@ -356,14 +356,14 @@ fn diode_fixture_and_context_defaults_are_typed_without_simulation() {
     assert_eq!(device.area, 1.0);
     let context = ModelContext::new(50.0, 20.0);
     assert_eq!(
-        resolved
+        selection
             .diode_parameters(&context)
             .unwrap()
             .nominal_temperature_kelvin,
         293.15
     );
     assert_eq!(
-        resolved
+        selection
             .diode_instance_parameters(instance, &context)
             .unwrap()
             .temperature_kelvin,

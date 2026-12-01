@@ -570,7 +570,7 @@ fn inactive_statistical_models_neither_bind_parameters_nor_invalidate_candidates
     use ngspice_rs::analysis::optimization::parameters::CandidateTopology;
 
     let source = deck(
-        ".param nominal=1k unused=3\nV1 in 0 1\nR1 in 0 {nominal}\n.model dormant d(is={simetrix_stat_unif(9,1,7,1,0,0,1/(unused-3))})\n.model another d(is={simetrix_stat_unif(9,1,7,1,0,0,missing)})",
+        ".param nominal=1k unused=3\nV1 in 0 1\nR1 in 0 { nominal }\n.model dormant d(is={simetrix_stat_unif(9,1,7,1,0,0,1/(unused-3))})\n.model another d(is={simetrix_stat_unif(9,1,7,1,0,0,missing)})",
     );
     let plan = CircuitParameterPlan::new(source, &["nominal", "unused"])?;
     let mut session = plan.session()?;
