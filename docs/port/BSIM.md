@@ -54,7 +54,7 @@ keeps its acceptance criteria and lands here.
    `bsim4v7/`.
 
 Explicit non-goals: BSIM-SOI (`bsim3soi_{fd,dd,pd}`, `bsimsoi`), HiSIM2/HiSIM-HV,
-and the older `bsim3v0`/`bsim3v1`
+and the older `bsim3v1`
 and `bsim4v5`/`bsim4v6`/`bsim4v7` variants. A `version=` string that selects one
 of those stays an explicit `NotYetPorted` naming its C directory - never a
 silently substituted model.
@@ -162,8 +162,9 @@ BSIM4 repeat the same shape.
   `scale^2` overflow), and IC expands in VBS/VGS/VDS fallthrough order.
 - The winnow parser/writer preserve bare dotted MOS VERSION strings. The first
   VERSION selects the directory (`inpdomod.c`/`INPfindVer`), while its setter
-  retains the last value. `3.0*`, `3.1*`, `3.2*` fail naming the correct older
-  directory rather than selecting 3.3. Quoted/expression versions remain refused;
+  retains the last value where the selected family has a VERSION setter.
+  The distinct v3.0 and v3.2 interfaces are supported; `3.1*` remains an
+  explicit unsupported family rather than silently selecting v3.3. Quoted/expression versions remain refused;
   the C probes reject those forms too. The M grammar additionally recognizes
   `nqsmod`, `acnqsmod`, `geo`, `delvto`, `mulu0`; this enables input validation,
   not a simulation backend for them.
@@ -173,6 +174,38 @@ BSIM4 repeat the same shape.
   rejection, alias/flag/default/IC precedence, overflow, version round-trips,
   real bin selection and atomic factory refusal. Opt-in
   `c_bsim3_schema_reference` checks explicit fields against C on levels 8/49.
+
+#### Native BSIM3 v3.0
+
+Levels 8 and 49 with a first VERSION selecting v3.0 bind the distinct
+`model_compact_intrinsic::bsim3v0` and `model_kernel_bsim::bsim3v0` artifact.
+VERSION is a directory selector, not a physical model setter in this
+release. The source interface is generated from the 354 model and 25
+instance table entries. Raw ordered model inputs enter producer setup before
+its setter conversions; SI instance geometry and ordered IC vectors enter
+the occurrence compiler. The model-local setup is cached by nominal
+temperature. The immutable artifact supplies the initial prepared
+candidate, and the shared prepared-device engine owns circuit assembly,
+companion storage histories, small-signal matrices, noise and physical
+Taylor evaluation. There is no v3.3 substitute or duplicated compact law.
+
+Series-prime rows and the optional signed charge-deficit equation come from
+the artifact descriptor. The latter is a non-voltage coordinate scaled by
+`NQS_STATE_SCALE`, initialized at equilibrium. The solver preserves explicit
+OFF/IC start coordinates and uses the native cold-junction defaults.
+Length/width edits can change bin selection; sheet-square edits can change
+topology. Such edits re-elaborate rather than mutating an existing layout.
+Explicit nonstructural numeric instance setters use their MOS geometry
+scales; omitted values remain producer defaults.
+
+`native_bsim3v0` exercises independent ngspice-47 DC, AC and noise
+comparisons, transient trajectories, topology rebinding, initial
+conditions and rejected history, and physical Taylor conservation.
+The reference trajectory cases use diffusion-only NQS to avoid the
+documented native drift stamping defects. Conservative producer physics
+remains the authority outside those exact reference comparisons.
+The shared prepared-device interface does not yet expose all typed
+bias-dependent native instance asks.
 
 #### Physical producer and native solver ownership
 

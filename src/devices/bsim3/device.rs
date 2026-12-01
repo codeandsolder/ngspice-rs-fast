@@ -117,7 +117,7 @@ fn kernel_error(error: model_kernel_api::Error) -> SpiceError {
     }
 }
 
-fn hash_inputs(hash: &mut Sha256, inputs: &Inputs) {
+pub(super) fn hash_inputs(hash: &mut Sha256, inputs: &Inputs) {
     for input in inputs.applied() {
         hash.update((input.parameter.name.len() as u64).to_le_bytes());
         hash.update(input.parameter.name.as_bytes());

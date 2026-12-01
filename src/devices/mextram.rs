@@ -114,7 +114,8 @@ pub(super) fn instantiate(
     let source = SourceBinding {
         model_name: model.card().name.clone(),
         designator: 'q',
-        parameters: &[],
+        setup_type: super::setup::CDeviceType::Bjt,
+        parameters: std::borrow::Cow::Borrowed(&[]),
         gmin_slot: compiled.circuit_gmin.then_some(1),
         default_nominal_temperature: None,
         model_ambient,
@@ -134,6 +135,7 @@ pub(super) fn instantiate(
             &terminals,
             &[bound.occurrence.multiplicity, bound.occurrence.gmin],
             InstanceTemperature::circuit(context.temperature),
+            None,
         )?
         .with_source(source);
         Ok(Box::new(device) as Box<dyn Device>)
