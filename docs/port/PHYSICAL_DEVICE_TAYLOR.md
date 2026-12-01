@@ -39,8 +39,11 @@ zeros. MNA scatter and history still see the full requested order. The
 prepared kernel retains bounded stack storage.
 No fixed-size conversion is necessary at the arithmetic boundary.
 
-Native binary operations retain the maximum operand order, and unary
-operations retain their input order. Singular quotients and nonregular
+Native operations retain the maximum requested operand order, including
+fused addends and the slope of a chain-rule integration. Every present
+partial is evaluated at the same requested output order, not computed at
+an earlier truncation order and padded afterward. Unary operations retain
+their input order. Singular quotients and nonregular
 square roots are errors; nonfinite coefficients are rejected at the
 evaluation boundary. Saturated tangent derivatives are anchored from the
 shared stable slope rather than from the rounded tangent. This also applies

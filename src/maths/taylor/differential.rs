@@ -44,10 +44,13 @@ impl<const N: usize> Differential<N> {
 
     /// Apply a unary law with an already computed value and derivative germ.
     pub(crate) fn lift(self, value: Jet, slope: &Jet) -> Self {
-        Self::aligned(
+        let order = value.order();
+        Self {
             value,
-            self.gradient.map(|entry| entry.map(|g| g.multiply(slope))),
-        )
+            gradient: self
+                .gradient
+                .map(|entry| entry.map(|g| g.multiply_at_order(slope, order))),
+        }
     }
 
     pub(crate) fn add(mut self, rhs: &Self) -> Self {
@@ -71,29 +74,34 @@ impl<const N: usize> Differential<N> {
         self
     }
 
-    fn product_gradient(&self, rhs: &Self) -> [Option<Jet>; N] {
+    fn product_gradient(&self, rhs: &Self, order: usize) -> [Option<Jet>; N] {
         std::array::from_fn(|index| {
             sum(
                 self.gradient[index]
                     .as_ref()
-                    .map(|g| g.multiply(&rhs.value)),
+                    .map(|g| g.multiply_at_order(&rhs.value, order)),
                 rhs.gradient[index]
                     .as_ref()
-                    .map(|g| g.multiply(&self.value)),
+                    .map(|g| g.multiply_at_order(&self.value, order)),
             )
         })
     }
 
     pub(crate) fn multiply(self, rhs: &Self) -> Self {
-        Self::aligned(self.value.multiply(&rhs.value), self.product_gradient(rhs))
+        let value = self.value.multiply(&rhs.value);
+        let gradient = self.product_gradient(rhs, value.order());
+        Self { value, gradient }
     }
 
     pub(super) fn mul_add(self, rhs: &Self, addend: &Self) -> Self {
-        let mut gradient = self.product_gradient(rhs);
+        let value = self.value.mul_add(&rhs.value, &addend.value);
+        // The addend can select a higher truncation order than either
+        // product operand. Compute those partial coefficients, not padding.
+        let mut gradient = self.product_gradient(rhs, value.order());
         for (lhs, rhs) in gradient.iter_mut().zip(&addend.gradient) {
             *lhs = sum(lhs.take(), rhs.clone());
         }
-        Self::aligned(self.value.mul_add(&rhs.value, &addend.value), gradient)
+        Self::aligned(value, gradient)
     }
 
     pub(super) fn midpoint(self, rhs: &Self) -> Self {

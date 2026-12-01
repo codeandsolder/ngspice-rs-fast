@@ -291,8 +291,9 @@ impl Jet {
         self.combine(rhs, Real::midpoint)
     }
 
-    /// The common kernels never allocate. Native jets own only their active
-    /// coefficient prefix, including explicit zeros. Infallible arithmetic
+    /// The common kernels never allocate. Native jets retain the requested
+    /// storage, but evaluate only the active prefix, including explicit zeros.
+    /// Infallible arithmetic
     /// propagates an invalid shape as a nonfinite germ for the trial boundary.
     fn computed(
         order: usize,
@@ -321,7 +322,10 @@ impl Jet {
     }
 
     pub(crate) fn multiply(&self, rhs: &Self) -> Self {
-        let order = self.order().max(rhs.order());
+        self.multiply_at_order(rhs, self.order().max(rhs.order()))
+    }
+
+    fn multiply_at_order(&self, rhs: &Self, order: usize) -> Self {
         Self::computed(order, self.product_len(rhs, order), |output| {
             coefficients::multiply(self.active(), rhs.active(), output)
         })
@@ -356,12 +360,16 @@ impl Jet {
 
     /// Integrate the chain rule from a supplied outer value and slope jet.
     pub(crate) fn compose_derivative(&self, value: Real, slope: &Self) -> Self {
+        self.compose_derivative_at_order(value, slope, self.order().max(slope.order()))
+    }
+
+    fn compose_derivative_at_order(&self, value: Real, slope: &Self, order: usize) -> Self {
         let active_len = if self.active_len == 1 {
             1
         } else {
-            self.product_len(slope, self.order())
+            self.product_len(slope, order)
         };
-        Self::computed(self.order(), active_len, |output| {
+        Self::computed(order, active_len, |output| {
             coefficients::compose_derivative(self.active(), value, slope.active(), output)
         })
     }

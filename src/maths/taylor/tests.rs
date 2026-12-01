@@ -1,6 +1,6 @@
 //! Exercise the solver storage and the producer storage through the same
 //! coefficient contract, including unequal orders and regular/singular germs.
-use super::{Jet, MAX_ORDER, differential::Differential};
+use super::{Constitutive, Jet, MAX_ORDER, differential::Differential};
 use crate::primitives::{Real, SpiceError, SpiceResult};
 use model_kernel_api::taylor::arithmetic::{Scalar, Series};
 use std::cmp::Ordering;
@@ -264,5 +264,45 @@ fn unequal_order_variable_power_expands_base_before_logarithm() -> SpiceResult<(
             assert_eq!(a.to_bits(), b.to_bits());
         }
     }
+    Ok(())
+}
+
+#[test]
+fn higher_order_addend_computes_product_partials_instead_of_padding() -> SpiceResult<()> {
+    type D = Differential<3>;
+    let x = D::variable(0, Jet::affine(1, 2., 0.25))?;
+    let y = D::variable(1, Jet::affine(1, 3., 0.5))?;
+    let first = x.clone().multiply(&y);
+    let result = first.mul_add(&x, &D::constant(4, 1.));
+    assert_eq!(result.value.coefficients(), &[13., 5., 0.4375, 0., 0.]);
+    let [Some(dx), Some(dy), None] = result.gradient else {
+        return Err(SpiceError::circuit("unexpected sparse fused partials"));
+    };
+    // Partial products have nonzero quadratic terms even when the
+    // original value and partial germs were requested only through order 1.
+    assert_eq!(dx.coefficients(), &[12., 3.5, 0.125, 0., 0.]);
+    assert_eq!(dy.coefficients(), &[4., 1., 0.0625, 0., 0.]);
+    Ok(())
+}
+
+#[test]
+fn chain_rule_uses_the_requested_order_of_the_complete_law() -> SpiceResult<()> {
+    let input = Jet::affine(1, 2., 0.25);
+    let slope = Jet::affine(4, 3., 0.5);
+    let value = input.compose_derivative(1., &slope);
+    assert_eq!(value.coefficients(), &[1., 0.75, 0.0625, 0., 0.]);
+
+    type D = Differential<3>;
+    let x = D::variable(0, Jet::affine(1, 2., 0.25))?;
+    let y = D::variable(1, Jet::affine(1, 3., 0.5))?;
+    let input = x.multiply(&y);
+    let slope = D::variable(2, Jet::affine(1, 4., 0.5))?;
+    let result = D::constant(4, 7.).with_partials([&input], [&slope]);
+    assert_eq!(result.value.coefficients(), &[7., 7., 0.4375, 0., 0.]);
+    let [Some(dx), Some(dy), None] = result.gradient else {
+        return Err(SpiceError::circuit("unexpected lifted partials"));
+    };
+    assert_eq!(dx.coefficients(), &[12., 3.5, 0.25, 0., 0.]);
+    assert_eq!(dy.coefficients(), &[8., 2., 0.125, 0., 0.]);
     Ok(())
 }
