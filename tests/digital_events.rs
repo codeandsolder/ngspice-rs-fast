@@ -987,12 +987,22 @@ fn ordinal_drive_resolution_is_order_independent_and_margin_exact() -> SpiceResu
     Ok(())
 }
 
+use ngspice_rs::analysis::digital::guarded::GuardedEngine;
+use ngspice_rs::analysis::digital::timing::{Bounds, DelayWindow, Guarded, Origin, TimingWindow};
+use ngspice_rs::devices::code_model::{WindowDelays, WindowGate};
+
+fn assert_possible(value: &Guarded<Drive>, expected: &[Drive]) {
+    assert!(
+        value.branches().all(|(_, drive)| expected.contains(drive)),
+        "unexpected feasible drive: {value:?}"
+    );
+    for expected in expected {
+        assert!(value.branches().any(|(_, drive)| drive == expected));
+    }
+}
+
 #[test]
 fn causal_arrival_boundaries_fanout_and_rollback_preserve_correlation() -> SpiceResult<()> {
-    use ngspice_rs::analysis::digital::timing::{
-        Arrival, Bounds, DelayWindow, Origin, TimingWindow,
-    };
-    use ngspice_rs::devices::code_model::{WindowDelays, WindowGate};
     let mut network = Network::default();
     let input = network.add_net();
     let data = network.add_net();
@@ -1006,69 +1016,58 @@ fn causal_arrival_boundaries_fanout_and_rollback_preserve_correlation() -> Spice
             &[net],
         )?;
     }
-    let mut engine = Engine::new(network, Limits::default())?;
+    let mut engine = GuardedEngine::new(network, Limits::default())?;
     let zero = Drive::strong(Logic::Zero);
     let one = Drive::strong(Logic::One);
     let mut init = engine.trial();
     init.schedule(source, 0., zero)?;
     let shared = TimingWindow::exact(0.)?.after(DelayWindow::new(15., 30.)?, Origin::shared(77))?;
-    let edge = Arrival::new(zero, one, shared.clone())?;
-    let cancelled = init.schedule_arrival(source, edge.clone())?;
-    assert!(init.cancel(cancelled));
-    let live = init.schedule_arrival(source, edge)?;
+    let cancelled = init.schedule_window(source, &shared, one)?;
+    assert!(init.cancel(cancelled)?);
+    let live = init.schedule_window(source, &shared, one)?;
     init.advance_to(10.)?;
     init.commit()?;
     {
         let mut rejected = engine.trial();
         rejected.advance_to(26.)?;
-        assert_eq!(rejected.value(data), Some(Drive::strong(Logic::Rising)));
-        assert_eq!(
-            rejected.arrival(data).unwrap().window().bounds(),
-            Bounds::new(25., 60.)?
-        );
-        assert!(!rejected.cancel(live));
+        assert_possible(&rejected.value(data)?, &[zero, one]);
+        assert!(!rejected.cancel(live)?);
     }
-    assert_eq!(engine.value(data), Some(zero));
-    assert_eq!(engine.next_event_time(), Some(15.));
+    assert_possible(&engine.value(data)?, &[zero]);
     let mut trial = engine.trial();
     trial.advance_to(55.)?;
-    assert_eq!(trial.value(clock), Some(Drive::strong(Logic::Rising)));
-    assert_eq!(
-        trial
-            .arrival(clock)
-            .unwrap()
-            .window()
-            .relative_to(trial.arrival(data).unwrap().window(), 100)?,
-        Bounds::new(10., 50.)?
-    );
+    assert_possible(&trial.value(clock)?, &[zero, one]);
     trial.advance_to(100.)?;
-    assert_eq!(trial.value(data), Some(one));
-    assert_eq!(trial.value(clock), Some(one));
-    assert_eq!(
-        trial
-            .arrival(clock)
-            .unwrap()
-            .window()
-            .relative_to(trial.arrival(data).unwrap().window(), 100)?,
-        Bounds::new(10., 50.)?
-    );
-    trial.commit()?;
-    assert!(
-        engine
-            .arrival(input)
-            .unwrap()
-            .window()
-            .same_expression(&shared)
-    );
-    Ok(())
+    let data_wave = trial.waveform(data)?;
+    let clock_wave = trial.waveform(clock)?;
+    for (_, data_trace) in data_wave.traces().branches() {
+        let data_arrival = data_trace.requests().last().expect("data rise").arrival();
+        assert_eq!(data_arrival.window().bounds(), Bounds::new(25., 60.)?);
+        for (_, clock_trace) in clock_wave.traces().branches() {
+            let clock_arrival = clock_trace.requests().last().expect("clock rise").arrival();
+            assert_eq!(clock_arrival.window().bounds(), Bounds::new(55., 90.)?);
+            assert_eq!(
+                clock_arrival
+                    .window()
+                    .relative_to(data_arrival.window(), 100_000)?,
+                Bounds::new(10., 50.)?
+            );
+        }
+    }
+    let input_wave = trial.waveform(input)?;
+    assert!(input_wave.traces().branches().all(|(_, trace)| {
+        trace
+            .requests()
+            .last()
+            .is_some_and(|request| request.arrival().window().same_expression(&shared))
+    }));
+    assert_possible(&trial.value(data)?, &[one]);
+    assert_possible(&trial.value(clock)?, &[one]);
+    trial.commit()
 }
 
 #[test]
 fn monotone_causal_gate_joins_previously_masked_arrivals() -> SpiceResult<()> {
-    use ngspice_rs::analysis::digital::timing::{
-        Arrival, Bounds, DelayWindow, Origin, TimingWindow,
-    };
-    use ngspice_rs::devices::code_model::{WindowDelays, WindowGate};
     let mut network = Network::default();
     let a = network.add_net();
     let b = network.add_net();
@@ -1081,7 +1080,7 @@ fn monotone_causal_gate_joins_previously_masked_arrivals() -> SpiceResult<()> {
         &[a, b],
         &[output],
     )?;
-    let mut engine = Engine::new(network, Limits::default())?;
+    let mut engine = GuardedEngine::new(network, Limits::default())?;
     let mut trial = engine.trial();
     let zero = Drive::strong(Logic::Zero);
     let one = Drive::strong(Logic::One);
@@ -1090,25 +1089,24 @@ fn monotone_causal_gate_joins_previously_masked_arrivals() -> SpiceResult<()> {
     for (source, min, max, id) in [(sa, 5., 8., 1), (sb, 6., 10., 2)] {
         let window =
             TimingWindow::exact(0.)?.after(DelayWindow::new(min, max)?, Origin::shared(id))?;
-        trial.schedule_arrival(source, Arrival::new(zero, one, window)?)?;
+        trial.schedule_window(source, &window, one)?;
     }
     trial.advance_to(7.)?;
-    assert_eq!(trial.value(output), Some(zero));
+    assert_possible(&trial.value(output)?, &[zero]);
     trial.advance_to(8.)?;
-    assert_eq!(trial.value(output), Some(Drive::strong(Logic::Rising)));
-    assert_eq!(
-        trial.arrival(output).unwrap().window().bounds(),
-        Bounds::new(8., 13.)?
-    );
+    assert_possible(&trial.value(output)?, &[zero, one]);
     trial.advance_to(13.)?;
-    assert_eq!(trial.value(output), Some(one));
+    assert_possible(&trial.value(output)?, &[one]);
+    let projected = trial.waveform(output)?.project(1_000_000)?;
+    assert_eq!(projected.possible_at(8_f64.next_down())?, &[zero]);
+    assert_eq!(projected.possible_at(8.)?, &[zero, one]);
+    assert_eq!(projected.possible_at(13_f64.next_down())?, &[zero, one]);
+    assert_eq!(projected.possible_at(13.)?, &[one]);
     trial.commit()
 }
 
 #[test]
 fn same_causal_expression_cancels_xor_reconvergence() -> SpiceResult<()> {
-    use ngspice_rs::analysis::digital::timing::{Arrival, DelayWindow, Origin, TimingWindow};
-    use ngspice_rs::devices::code_model::{WindowDelays, WindowGate};
     let mut network = Network::default();
     let input = network.add_net();
     let output = network.add_net();
@@ -1119,57 +1117,33 @@ fn same_causal_expression_cancels_xor_reconvergence() -> SpiceResult<()> {
         &[input, input],
         &[output],
     )?;
-    let mut engine = Engine::new(network, Limits::default())?;
+    let mut engine = GuardedEngine::new(network, Limits::default())?;
     let mut trial = engine.trial();
     let zero = Drive::strong(Logic::Zero);
     let one = Drive::strong(Logic::One);
     trial.schedule(source, 0., zero)?;
-    trial.schedule_arrival(
+    trial.schedule_window(
         source,
-        Arrival::new(
-            zero,
-            one,
-            TimingWindow::exact(0.)?.after(DelayWindow::new(5., 10.)?, Origin::shared(1))?,
-        )?,
+        &TimingWindow::exact(0.)?.after(DelayWindow::new(5., 10.)?, Origin::shared(1))?,
+        one,
     )?;
     trial.advance_to(20.)?;
-    assert_eq!(trial.value(output), Some(zero));
-    assert_eq!(
-        trial.changes().iter().filter(|c| c.net == output).count(),
-        1
+    assert_possible(&trial.value(output)?, &[zero]);
+    assert!(
+        trial
+            .waveform(output)?
+            .traces()
+            .branches()
+            .all(|(_, trace)| trace.requests().len() == 1)
     );
     trial.commit()
 }
 
 #[test]
-fn cumulative_arrival_overlap_preserves_later_completion_and_rollback() -> SpiceResult<()> {
-    use Logic::{Falling, One, Rising, Unknown, Zero};
-    use ngspice_rs::analysis::digital::{
-        DiagnosticDetail,
-        timing::{Bounds, DelayWindow},
-    };
-    use ngspice_rs::devices::code_model::{WindowDelays, WindowGate};
-    // The first case reproduces the overlapping edge windows in the
-    // cumulative-ambiguity illustration in the PSpice user guide.
-    // The second covers a later edge that completes first.
-    for (rise_max, fall_max, trace) in [
-        (
-            10.,
-            10.,
-            vec![
-                (0., Zero),
-                (3., Rising),
-                (10., Unknown),
-                (12., Falling),
-                (19., Zero),
-            ],
-        ),
-        (
-            18.,
-            3.,
-            vec![(0., Zero), (3., Rising), (10., Unknown), (12., Zero)],
-        ),
-    ] {
+fn overlapping_arrivals_preserve_feasible_pulses_and_rollback() -> SpiceResult<()> {
+    let low = Drive::strong(Logic::Zero);
+    let high = Drive::strong(Logic::One);
+    for (rise_max, fall_max, end) in [(10., 10., 19_f64), (18., 3., 12.)] {
         let mut network = Network::default();
         let input = network.add_net();
         let output = network.add_net();
@@ -1193,72 +1167,46 @@ fn cumulative_arrival_overlap_preserves_later_completion_and_rollback() -> Spice
             &[output],
             &[inverse],
         )?;
-        let mut engine = Engine::new(network, Limits::default())?;
+        let mut engine = GuardedEngine::new(network, Limits::default())?;
         let mut init = engine.trial();
-        for (t, logic) in [(0., Zero), (2., One), (9., Zero)] {
-            init.schedule(source, t, Drive::strong(logic))?;
+        for (t, drive) in [(0., low), (2., high), (9., low)] {
+            init.schedule(source, t, drive)?;
         }
         init.advance_to(2.)?;
         init.commit()?;
-        let mut rejected = engine.trial();
-        rejected.advance_to(11.)?;
-        assert_eq!(rejected.value(output), Some(Drive::strong(Unknown)));
-        assert_eq!(rejected.diagnostics().len(), 2);
-        drop(rejected);
-        assert!(engine.diagnostics().is_empty());
-        assert_eq!(engine.value(output), Some(Drive::strong(Zero)));
+        {
+            let mut rejected = engine.trial();
+            rejected.advance_to(11.)?;
+            assert_possible(&rejected.value(output)?, &[low, high]);
+        }
+        assert_possible(&engine.value(output)?, &[low]);
         let mut trial = engine.trial();
         trial.advance_to(30.)?;
-        let actual: Vec<_> = trial
-            .changes()
-            .iter()
-            .filter(|c| c.net == output)
-            .map(|c| (c.time, c.drive.logic))
-            .collect();
-        assert_eq!(actual, trace[1..]);
-        let actual: Vec<_> = trial
-            .changes()
-            .iter()
-            .filter(|c| c.net == inverse)
-            .map(|c| (c.time, c.drive.logic))
-            .collect();
-        let expected: Vec<_> = trace[1..]
-            .iter()
-            .map(|&(time, logic)| (time, logic.invert()))
-            .collect();
-        assert_eq!(actual, expected);
-        assert_eq!(trial.value(output), Some(Drive::strong(Zero)));
-        assert_eq!(trial.value(inverse), Some(Drive::strong(One)));
-        let diagnostics = trial.diagnostics();
-        assert_eq!(diagnostics.len(), 2);
-        for diagnostic in diagnostics {
-            let DiagnosticDetail::CumulativeAmbiguity {
-                earlier,
-                later,
-                separation,
-            } = diagnostic.detail
-            else {
-                panic!("unexpected diagnostic {diagnostic:?}");
-            };
-            assert_eq!(earlier, Bounds::new(3., 2. + rise_max)?);
-            assert_eq!(later, Bounds::new(10., 9. + fall_max)?);
-            assert_eq!(separation, Bounds::new(8. - rise_max, 6. + fall_max)?);
+        let output_wave = trial.waveform(output)?.project(1_000_000)?;
+        let inverse_wave = trial.waveform(inverse)?.project(1_000_000)?;
+        for (t, expected, inv) in [
+            (3_f64.next_down(), &[low][..], &[high][..]),
+            (3., &[low, high][..], &[low, high][..]),
+            (end.next_down(), &[low, high][..], &[low, high][..]),
+            (end, &[low][..], &[high][..]),
+        ] {
+            assert_eq!(output_wave.possible_at(t)?, expected, "at {t}");
+            assert_eq!(inverse_wave.possible_at(t)?, inv, "at {t}");
         }
+        assert_possible(&trial.value(output)?, &[low]);
+        assert_possible(&trial.value(inverse)?, &[high]);
+        assert!(trial.diagnostics()?.branches().all(|(_, ds)| ds.is_empty()));
         trial.commit()?;
     }
     Ok(())
 }
 
 #[test]
-fn absolute_overlap_diagnostic_retains_correlated_relative_pulse_width() -> SpiceResult<()> {
-    use ngspice_rs::analysis::digital::{
-        DiagnosticDetail,
-        timing::{Arrival, Bounds, DelayWindow, Origin, TimingWindow},
-    };
+fn absolute_overlap_retains_exact_correlated_relative_pulse_width() -> SpiceResult<()> {
     let mut network = Network::default();
     let output = network.add_net();
     let source = network.add_source(output)?;
-    let mut engine = Engine::new(network, Limits::default())?;
+    let mut engine = GuardedEngine::new(network, Limits::default())?;
     let low = Drive::strong(Logic::Zero);
     let high = Drive::strong(Logic::One);
     let root = TimingWindow::exact(0.)?.after(DelayWindow::new(5., 15.)?, Origin::shared(77))?;
@@ -1266,26 +1214,29 @@ fn absolute_overlap_diagnostic_retains_correlated_relative_pulse_width() -> Spic
     let fall = root.after(DelayWindow::new(5., 5.)?, Origin::shared(79))?;
     let mut trial = engine.trial();
     trial.schedule(source, 0., low)?;
-    trial.schedule_arrival(source, Arrival::new(low, high, rise)?)?;
-    trial.schedule_arrival(source, Arrival::new(high, low, fall)?)?;
+    trial.schedule_window(source, &rise, high)?;
+    trial.schedule_window(source, &fall, low)?;
     trial.advance_to(11.)?;
-    assert_eq!(trial.value(output), Some(Drive::strong(Logic::Unknown)));
-    let diagnostics = trial.diagnostics();
-    assert_eq!(diagnostics.len(), 1);
-    let DiagnosticDetail::CumulativeAmbiguity { separation, .. } = diagnostics[0].detail else {
-        panic!("missing cumulative ambiguity diagnostic");
-    };
-    assert_eq!(separation, Bounds::new(2., 2.)?);
+    assert_possible(&trial.value(output)?, &[low, high]);
     trial.advance_to(30.)?;
-    assert_eq!(trial.value(output), Some(low));
+    let waveform = trial.waveform(output)?;
+    for (_, trace) in waveform.traces().branches() {
+        let requests = trace.requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            requests[2]
+                .arrival()
+                .window()
+                .relative_to(requests[1].arrival().window(), 100_000)?,
+            Bounds::new(2., 2.)?
+        );
+    }
+    assert_possible(&trial.value(output)?, &[low]);
     trial.commit()
 }
 
 #[test]
-fn bounded_transport_cancels_both_boundaries_when_new_arrival_definitely_precedes()
--> SpiceResult<()> {
-    use ngspice_rs::analysis::digital::timing::DelayWindow;
-    use ngspice_rs::devices::code_model::{WindowDelays, WindowGate};
+fn bounded_transport_suppresses_unseen_earlier_request() -> SpiceResult<()> {
     let mut network = Network::default();
     let input = network.add_net();
     let output = network.add_net();
@@ -1299,29 +1250,26 @@ fn bounded_transport_cancels_both_boundaries_when_new_arrival_definitely_precede
         &[input],
         &[output],
     )?;
-    let mut engine = Engine::new(network, Limits::default())?;
+    let mut engine = GuardedEngine::new(network, Limits::default())?;
     let mut trial = engine.trial();
     for (time, logic) in [(0., Logic::Zero), (5., Logic::One), (6., Logic::Zero)] {
         trial.schedule(source, time, Drive::strong(logic))?;
     }
     trial.advance_to(50.)?;
-    assert_eq!(trial.value(output), Some(Drive::strong(Logic::Zero)));
-    assert_eq!(
-        trial.changes().iter().filter(|c| c.net == output).count(),
-        1
+    assert_possible(&trial.value(output)?, &[Drive::strong(Logic::Zero)]);
+    assert!(
+        trial
+            .waveform(output)?
+            .traces()
+            .branches()
+            .all(|(_, trace)| trace.requests().len() == 1)
     );
-    assert!(trial.diagnostics().is_empty());
-    assert!(trial.next_event_time().is_none());
+    assert!(trial.diagnostics()?.branches().all(|(_, ds)| ds.is_empty()));
     trial.commit()
 }
 
 #[test]
-fn shared_origin_ordered_xor_retains_both_overlapping_output_edges() -> SpiceResult<()> {
-    use ngspice_rs::analysis::digital::{
-        DiagnosticDetail,
-        timing::{Arrival, Bounds, DelayWindow, Origin, TimingWindow},
-    };
-    use ngspice_rs::devices::code_model::{WindowDelays, WindowGate};
+fn shared_origin_ordered_xor_retains_exact_pulse() -> SpiceResult<()> {
     let mut network = Network::default();
     let a = network.add_net();
     let b = network.add_net();
@@ -1334,7 +1282,7 @@ fn shared_origin_ordered_xor_retains_both_overlapping_output_edges() -> SpiceRes
         &[a, b],
         &[q],
     )?;
-    let mut engine = Engine::new(network, Limits::default())?;
+    let mut engine = GuardedEngine::new(network, Limits::default())?;
     let low = Drive::strong(Logic::Zero);
     let high = Drive::strong(Logic::One);
     let first = TimingWindow::exact(0.)?.after(DelayWindow::new(10., 20.)?, Origin::shared(77))?;
@@ -1342,30 +1290,26 @@ fn shared_origin_ordered_xor_retains_both_overlapping_output_edges() -> SpiceRes
     let mut trial = engine.trial();
     trial.schedule(sa, 0., low)?;
     trial.schedule(sb, 0., low)?;
-    trial.schedule_arrival(sa, Arrival::new(low, high, first)?)?;
-    trial.schedule_arrival(sb, Arrival::new(low, high, second)?)?;
+    trial.schedule_window(sa, &first, high)?;
+    trial.schedule_window(sb, &second, high)?;
     trial.advance_to(30.)?;
-    let actual: Vec<_> = trial
-        .changes()
-        .iter()
-        .filter(|c| c.net == q)
-        .map(|c| (c.time, c.drive.logic))
-        .collect();
-    assert_eq!(
-        actual,
-        [
-            (0., Logic::Zero),
-            (10., Logic::Rising),
-            (12., Logic::Unknown),
-            (20., Logic::Falling),
-            (22., Logic::Zero)
-        ]
-    );
-    let warnings = trial.diagnostics();
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    let DiagnosticDetail::CumulativeAmbiguity { separation, .. } = warnings[0].detail else {
-        panic!("missing timing diagnostic");
-    };
-    assert_eq!(separation, Bounds::new(2., 2.)?);
+    let waveform = trial.waveform(q)?;
+    let projection = waveform.project(1_000_000)?;
+    assert_eq!(projection.possible_at(10_f64.next_down())?, &[low]);
+    assert_eq!(projection.possible_at(10.)?, &[low, high]);
+    assert_eq!(projection.possible_at(22_f64.next_down())?, &[low, high]);
+    assert_eq!(projection.possible_at(22.)?, &[low]);
+    for (_, trace) in waveform.traces().branches() {
+        let events = trace.requests();
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events[2]
+                .arrival()
+                .window()
+                .relative_to(events[1].arrival().window(), 100_000)?,
+            Bounds::new(2., 2.)?
+        );
+    }
+    assert!(trial.diagnostics()?.branches().all(|(_, ds)| ds.is_empty()));
     trial.commit()
 }
