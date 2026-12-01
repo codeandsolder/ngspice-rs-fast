@@ -79,9 +79,20 @@ fn native_germ_branch_and_domain_contract() -> SpiceResult<()> {
     assert!(Jet::from_coefficients(vec![0., Real::NAN]).is_err());
     assert_eq!(Jet::constant(0, -0.).multiply(&positive).order(), 4);
     let short = Jet::constant(0, -0.);
+    let actual = short.multiply(&positive);
+    let expected = series(&short)?
+        * Series::from_coefficients(positive.active().iter().copied())
+            .map_err(|error| SpiceError::circuit(error.to_string()))?;
+    assert_eq!(actual.order(), positive.order());
+    for (degree, &value) in actual.coefficients().iter().enumerate() {
+        assert_eq!(value.to_bits(), expected.coefficient(degree).to_bits());
+    }
+    // Explicit zeros are different from absent padding: negative scalar
+    // multiplication retains their IEEE sign.
+    let explicit = Jet::from_coefficients(positive.coefficients().to_vec())?;
     identical(
-        &short.multiply(&positive),
-        series(&short)? * series(&positive)?,
+        &short.multiply(&explicit),
+        series(&short)? * series(&explicit)?,
     );
     Ok(())
 }
