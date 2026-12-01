@@ -276,7 +276,7 @@ fn native_loaded_transient_trajectories() -> anyhow::Result<()> {
         let case = Case::parse(&mut group[0].split_whitespace())?;
         let sign = case.sign;
         let deck = case
-            .deck(".tran 0.125p 2.1n 0 0.125p")
+            .deck(".tran 0.0625p 2.1n 0 0.0625p")
             .replace(
                 &format!("vg g 0 dc {} ac 1", 0.4 + 1.5 * sign),
                 &format!("vg g 0 sin({} {} 500meg)", 0.4 + 1.5 * sign, 0.2 * sign),
@@ -329,6 +329,98 @@ fn native_loaded_transient_trajectories() -> anyhow::Result<()> {
                 };
                 close(actual, reference, 2e-5, absolute, name, row);
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_initial_conditions_and_rejected_history() -> SpiceResult<()> {
+    use ngspice_rs::devices::{AnalysisMode, LoadRequest, StateHistory, TrialState};
+    use ngspice_rs::maths::{
+        Coefficients, IntegrationMethod, SparseMatrix, StepHistory, integrator::DEFAULT_XMU,
+    };
+
+    for (family, sign) in [("nmos", 1.), ("pmos", -1.)] {
+        for off in [false, true] {
+            let text = format!(
+                "initial v0\nm1 d g s b mm l=1u w=5u nrd=2 nrs=3 ic=({},{},{}) {}\n.model mm {family} level=8 version=3.0 nqsmod=1 rsh=25 capmod=2\n.end\n",
+                0.2 * sign,
+                0.9 * sign,
+                -0.1 * sign,
+                if off { "off" } else { "" }
+            );
+            let circuit = Circuit::from_netlist(&parse(&text)?)?;
+            let device = circuit.device("m1").unwrap();
+            let rows = device
+                .terminals()
+                .iter()
+                .map(|&node| circuit.unknowns().node_row(node).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(rows.len(), 7);
+            let mut raw = Vector::zeros(circuit.unknown_count());
+            for (&row, voltage) in rows.iter().zip([0.6, 1.8, 0.4, 0.2, 0.59, 0.41, 1e-6]) {
+                raw.set(row, voltage * sign)?;
+            }
+            let mut projected = raw.clone();
+            let s = raw.get(rows[5]).unwrap();
+            for (&row, delta) in [rows[4], rows[1], rows[3]].iter().zip([0.2, 0.9, -0.1]) {
+                projected.set(row, if off { s } else { s + delta * sign })?;
+            }
+            projected.set(rows[6], 0.)?;
+            let model = ModelContext::default();
+            let load = |history: &StateHistory,
+                        solution: &Vector,
+                        mut trial: TrialState,
+                        integration: Option<&Coefficients>|
+             -> SpiceResult<TrialState> {
+                let mode = integration.map_or(AnalysisMode::OperatingPoint, |coeff| {
+                    AnalysisMode::Transient {
+                        time: coeff.dt(),
+                        dt: coeff.dt(),
+                    }
+                });
+                let mut matrix =
+                    SparseMatrix::new(circuit.unknown_count(), circuit.unknown_count());
+                let mut rhs = Vector::zeros(circuit.unknown_count());
+                circuit.load(
+                    &LoadRequest {
+                        mode,
+                        solution,
+                        model_context: &model,
+                        integration,
+                        history,
+                        forcing: None,
+                    },
+                    &mut matrix,
+                    &mut rhs,
+                    &mut trial,
+                )?;
+                Ok(trial)
+            };
+            let mut history = circuit.state_history()?;
+            let initial = load(
+                &history,
+                &raw,
+                history.trial().with_initial_conditions(true).with_uic(true),
+                None,
+            )?;
+            let exact = load(&history, &projected, history.trial(), None)?;
+            assert_eq!(initial.values(), exact.values(), "{text}");
+            circuit.accept_point(&projected, None, &mut history, initial)?;
+            let baseline = history.accepted(1).unwrap().to_vec();
+            let coeff =
+                StepHistory::new().trial(IntegrationMethod::Trapezoidal, 1, 1e-12, DEFAULT_XMU)?;
+            let failed = load(&history, &raw, history.trial(), Some(&coeff))?;
+            assert_ne!(failed.values(), baseline);
+            assert_eq!(history.accepted(1).unwrap(), baseline);
+            drop(failed);
+            let exact_retry = load(&history, &raw, history.trial(), Some(&coeff))?;
+            let another_retry = load(&history, &raw, history.trial(), Some(&coeff))?;
+            assert_eq!(exact_retry.values(), another_retry.values());
+            circuit.accept_point(&raw, Some(coeff.dt()), &mut history, exact_retry)?;
+            assert_eq!(history.accepted(1).unwrap(), another_retry.values());
+            assert_eq!(history.accepted(2).unwrap(), baseline);
         }
     }
     Ok(())

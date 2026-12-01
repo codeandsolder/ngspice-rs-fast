@@ -430,68 +430,75 @@ fn native_v32_schema_and_exact_release_selection() {
 }
 
 #[test]
-fn native_v32_setters_match_the_producer_schema() {
-    use bsim3::{InputType, parameters_v32 as v32};
+fn native_release_setters_match_the_producer_schema() {
+    use bsim3::{InputType, parameters_v0 as v0, parameters_v32 as v32};
     use model_compact_intrinsic::{ModelVariant, ParameterScope};
-    for parameter in v32::MODEL {
-        let assignment = match parameter.input_type {
-            InputType::Real => format!("{}=0.25", parameter.name),
-            InputType::Integer => format!("{}=1", parameter.name),
-            InputType::Flag => parameter.name.to_owned(),
-            InputType::String => "version=3.2.4".into(),
-            InputType::RealVector => panic!("unexpected model vector"),
-        };
-        let (model, _) = inputs(&format!("version=3.2.4 {assignment}"), "")
-            .unwrap_or_else(|error| panic!("{}: {error}", parameter.name));
-        assert!(model.inputs.get(parameter.name).is_some());
-        assert!(
-            ModelVariant::Bsim3V32
-                .parameter(ParameterScope::Model, parameter.name)
-                .is_some()
-        );
-    }
-    for parameter in v32::INSTANCE {
-        if parameter.access == Access::Output {
-            let netlist = deck("m1 d g s b nn\n.model nn nmos level=8 version=3.2.4");
-            let resolver = ModelResolver::new(&netlist.models).unwrap();
-            let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
-            let model = bsim3::model_parameters(&resolved).unwrap();
-            let mut instance = netlist.devices[0].clone();
-            instance
-                .parameters
-                .push(ngspice_rs::netlist::ast::ParameterAssignment {
-                    name: parameter.name.into(),
-                    value: "0.25".into(),
-                    kind: ParameterKind::Scalar,
-                    location: instance.location.clone(),
-                });
-            let error = model.instance_parameters(&instance, 1.).unwrap_err();
-            assert!(
-                error.to_string().contains("ask-only"),
-                "{}: {error}",
-                parameter.name
-            );
-        } else {
-            assert!(
-                ModelVariant::Bsim3V32
-                    .parameter(ParameterScope::Instance, parameter.name)
-                    .is_some()
-            );
+    for (version, variant, model_table, instance_table) in [
+        ("3.0", ModelVariant::Bsim3V0, v0::MODEL, v0::INSTANCE),
+        ("3.2.4", ModelVariant::Bsim3V32, v32::MODEL, v32::INSTANCE),
+    ] {
+        for parameter in model_table {
             let assignment = match parameter.input_type {
                 InputType::Real => format!("{}=0.25", parameter.name),
                 InputType::Integer => format!("{}=1", parameter.name),
                 InputType::Flag => parameter.name.to_owned(),
-                InputType::RealVector => "ic=(0.1,0.2,-0.3)".into(),
-                InputType::String => panic!("unexpected instance string"),
+                InputType::String => format!("version={version}"),
+                InputType::RealVector => panic!("unexpected model vector"),
             };
+            let (model, _) = inputs(&format!("version={version} {assignment}"), "")
+                .unwrap_or_else(|error| panic!("{}: {error}", parameter.name));
+            assert!(model.inputs.get(parameter.name).is_some());
             assert!(
-                inputs("version=3.2.4", &assignment)
-                    .unwrap()
-                    .1
-                    .get(parameter.name)
-                    .is_some(),
-                "{assignment}"
+                variant
+                    .parameter(ParameterScope::Model, parameter.name)
+                    .is_some()
             );
+        }
+        for parameter in instance_table {
+            if parameter.access == Access::Output {
+                let netlist = deck(&format!(
+                    "m1 d g s b nn\n.model nn nmos level=8 version={version}"
+                ));
+                let resolver = ModelResolver::new(&netlist.models).unwrap();
+                let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+                let model = bsim3::model_parameters(&resolved).unwrap();
+                let mut instance = netlist.devices[0].clone();
+                instance
+                    .parameters
+                    .push(ngspice_rs::netlist::ast::ParameterAssignment {
+                        name: parameter.name.into(),
+                        value: "0.25".into(),
+                        kind: ParameterKind::Scalar,
+                        location: instance.location.clone(),
+                    });
+                let error = model.instance_parameters(&instance, 1.).unwrap_err();
+                assert!(
+                    error.to_string().contains("ask-only"),
+                    "{}: {error}",
+                    parameter.name
+                );
+            } else {
+                assert!(
+                    variant
+                        .parameter(ParameterScope::Instance, parameter.name)
+                        .is_some()
+                );
+                let assignment = match parameter.input_type {
+                    InputType::Real => format!("{}=0.25", parameter.name),
+                    InputType::Integer => format!("{}=1", parameter.name),
+                    InputType::Flag => parameter.name.to_owned(),
+                    InputType::RealVector => "ic=(0.1,0.2,-0.3)".into(),
+                    InputType::String => panic!("unexpected instance string"),
+                };
+                assert!(
+                    inputs(&format!("version={version}"), &assignment)
+                        .unwrap()
+                        .1
+                        .get(parameter.name)
+                        .is_some(),
+                    "{assignment}"
+                );
+            }
         }
     }
 }

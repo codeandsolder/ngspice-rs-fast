@@ -33,7 +33,7 @@ def generate(binary, scratch):
 set numdgt=17
 set wr_singlescale
 save {variables}
-tran 0.125p 2.1n 0 0.125p
+tran 0.0625p 2.1n 0 0.0625p
 wrdata transient.tsv {variables}
 quit
 .endc
