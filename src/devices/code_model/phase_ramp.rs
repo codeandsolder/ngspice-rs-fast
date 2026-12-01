@@ -77,7 +77,119 @@ impl PhaseRamp {
     }
 }
 
-pub(super) fn future(time: Real, interval: Real) -> SpiceResult<Real> {
+/// Validated directional timing supplied by the device. Receiver equality
+/// and propagation-deadline equality are independent policies.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PhaseTiming {
+    pub(super) durations: [Real; 2],
+    pub(super) delays: [Real; 2],
+    pub(super) commit_equal_deadline: bool,
+}
+
+impl PhaseTiming {
+    fn deadline_before(self, deadline: Real, edge: Real) -> bool {
+        if self.commit_equal_deadline {
+            deadline <= edge
+        } else {
+            certainly_before(deadline, edge)
+        }
+    }
+}
+
+/// A pending request and its accepted output ramp. The receiver supplies
+/// localized changes; this state owns inertial cancellation and slew.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PhaseMotion {
+    pub(super) ramp: PhaseRamp,
+    pub(super) requested: bool,
+    pub(super) deadline: Option<Real>,
+}
+
+impl PhaseMotion {
+    pub(super) const fn settled(time: Real, target: bool) -> Self {
+        Self {
+            ramp: PhaseRamp::settled(time, target),
+            requested: target,
+            deadline: None,
+        }
+    }
+
+    fn moving_at(self, timing: PhaseTiming, time: Real) -> SpiceResult<bool> {
+        Ok(timing.durations[usize::from(self.ramp.target)] > 0.
+            && !self.ramp.settled_at_anchor()
+            && !certainly_before(self.ramp.end(timing.durations)?, time))
+    }
+
+    fn start_ramp(&mut self, timing: PhaseTiming, time: Real, target: bool) -> SpiceResult<()> {
+        self.ramp = self.ramp.retarget(timing.durations, time, target)?;
+        self.deadline = None;
+        Ok(())
+    }
+
+    /// Advance from accepted history through one localized receiver edge,
+    /// if present, and every intervening propagation deadline.
+    pub(super) fn advance(
+        self,
+        timing: PhaseTiming,
+        time: Real,
+        change: Option<(Real, bool)>,
+    ) -> SpiceResult<Self> {
+        let mut next = self;
+        if let Some((edge, request)) = change {
+            if let Some(deadline) = next
+                .deadline
+                .filter(|&deadline| timing.deadline_before(deadline, edge))
+            {
+                next.start_ramp(timing, deadline, next.requested)?;
+            }
+            next.requested = request;
+            if request == next.ramp.target {
+                next.deadline = None;
+            } else if next.moving_at(timing, edge)? {
+                next.start_ramp(timing, edge, request)?;
+            } else {
+                let delay = timing.delays[usize::from(request)];
+                if delay == 0. {
+                    next.start_ramp(timing, edge, request)?;
+                } else {
+                    next.deadline = Some(future(edge, delay)?);
+                }
+            }
+        }
+        if let Some(deadline) = next.deadline.filter(|&deadline| deadline <= time) {
+            next.start_ramp(timing, deadline, next.requested)?;
+        }
+        Ok(next)
+    }
+
+    pub(super) fn value(self, timing: PhaseTiming, time: Real) -> SpiceResult<Real> {
+        self.ramp.value(timing.durations, time)
+    }
+
+    pub(super) fn next_boundary(
+        self,
+        timing: PhaseTiming,
+        time: Real,
+    ) -> SpiceResult<Option<Real>> {
+        let end = self.ramp.end(timing.durations)?;
+        Ok(self
+            .deadline
+            .into_iter()
+            .chain([end])
+            .filter(|&event| event > time)
+            .reduce(Real::min))
+    }
+}
+
+// Independently rounded crossing and ramp boundary coordinates may differ
+// by one representable timestamp. This is not a physical separation, and
+// neither the user crossing tolerance nor breakpoint merge distance belongs
+// in this decision.
+fn certainly_before(boundary: Real, crossing: Real) -> bool {
+    boundary.next_up() < crossing
+}
+
+fn future(time: Real, interval: Real) -> SpiceResult<Real> {
     let end = time + interval;
     if end.is_finite() && (interval == 0. || end > time) {
         Ok(end)
@@ -106,6 +218,71 @@ mod tests {
         assert_eq!(reversed.value(durations, 3e-6)?.to_bits(), 1_f64.to_bits());
         // Retargeting an accepted value never mutates the original trial base.
         assert!((rising.value(durations, 1.705e-6)? - 0.7).abs() < 1e-14);
+        Ok(())
+    }
+
+    fn reference_phase(case: &str, time: Real) -> SpiceResult<Real> {
+        let (name, port) = case
+            .rsplit_once('-')
+            .ok_or_else(|| SpiceError::circuit("invalid gate reference name"))?;
+        let (delays, edges): ([Real; 2], &[(Real, bool)]) = match name {
+            "interrupt" => (
+                [0.; 2],
+                &[
+                    (1.005e-6, true),
+                    (1.405e-6, false),
+                    (1.705e-6, true),
+                    (4.005e-6, false),
+                ],
+            ),
+            "delay" => (
+                [0.8e-6, 0.5e-6],
+                &[
+                    (1.005e-6, true),
+                    (1.205e-6, false),
+                    (3.005e-6, true),
+                    (5.005e-6, false),
+                ],
+            ),
+            "asymmetric" => ([0.8e-6, 0.5e-6], &[(1.005e-6, true), (3.005e-6, false)]),
+            "power" if time < 1.5e-6 => {
+                return Ok(if port == "bar" { 0. } else { 1. });
+            }
+            "power" if time >= 4.5e-6 => ([0.; 2], &[(4.5e-6, true)]),
+            _ => return Err(SpiceError::circuit("invalid live gate reference sample")),
+        };
+        let timing = PhaseTiming {
+            durations: [2e-6, 1e-6],
+            delays,
+            commit_equal_deadline: false,
+        };
+        let mut motion = PhaseMotion::settled(0., false);
+        // These are receiver edges from the authored input stimulus,
+        // not observed output event times.
+        for &(edge, requested) in edges {
+            if edge > time {
+                break;
+            }
+            motion = motion.advance(timing, edge, Some((edge, requested)))?;
+        }
+        let phase = motion.advance(timing, time, None)?.value(timing, time)?;
+        Ok(if port == "bar" { 1. - phase } else { phase })
+    }
+
+    #[test]
+    fn inertial_and_interrupted_gate_phases_match_independent_reference() -> SpiceResult<()> {
+        for row in include_str!("../../../tests/fixtures/native-phase-motion/gate-samples.csv")
+            .lines()
+            .skip(1)
+        {
+            let fields: Vec<_> = row.split(',').collect();
+            let time = fields[1].parse::<Real>().unwrap();
+            let expected = fields[2].parse::<Real>().unwrap();
+            let actual = reference_phase(fields[0], time)?;
+            // Reference timestamp uncertainty is at most 1 ps;
+            // maximum directional phase slope is 1e6 per second.
+            assert!((actual - expected).abs() <= 1e-6, "{row}: {actual:e}");
+        }
         Ok(())
     }
 

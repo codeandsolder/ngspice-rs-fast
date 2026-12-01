@@ -1,6 +1,6 @@
 //! Timed conductance state evolution. The solver owns accepted and tentative
 //! history: every transition is a pure calculation from the preceding point.
-use super::phase_ramp::{PhaseRamp, future};
+use super::phase_ramp::{PhaseMotion, PhaseRamp, PhaseTiming};
 use crate::primitives::{Real, SpiceError, SpiceResult};
 
 fn invalid(message: &str) -> SpiceError {
@@ -127,6 +127,14 @@ impl Material {
         )
     }
 
+    const fn timing(self) -> PhaseTiming {
+        PhaseTiming {
+            durations: self.transition.durations(),
+            delays: self.delay,
+            commit_equal_deadline: self.instantaneous(),
+        }
+    }
+
     fn receive(self, control: Real, previous: bool) -> bool {
         if previous {
             control >= self.threshold[0]
@@ -157,9 +165,7 @@ impl Material {
         Ok(State {
             time: 0.,
             control,
-            ramp: PhaseRamp::settled(0., bit),
-            requested: bit,
-            deadline: None,
+            motion: PhaseMotion::settled(0., bit),
             bias_reference,
         })
     }
@@ -218,14 +224,14 @@ impl Material {
         // nevertheless fall strictly inside this trial. Land on that exact
         // boundary instead of integrating over an unannounced discontinuity.
         let transition = (self.instantaneous()
-            && candidate.ramp.target != old.ramp.target
-            && candidate.ramp.anchor_time > old.time
-            && candidate.ramp.anchor_time < time)
-            .then_some(candidate.ramp.anchor_time);
-        if candidate.requested == old.requested {
+            && candidate.motion.ramp.target != old.motion.ramp.target
+            && candidate.motion.ramp.anchor_time > old.time
+            && candidate.motion.ramp.anchor_time < time)
+            .then_some(candidate.motion.ramp.anchor_time);
+        if candidate.motion.requested == old.motion.requested {
             return transition;
         }
-        let crossing = self.crossing(old, time, candidate.control, candidate.requested);
+        let crossing = self.crossing(old, time, candidate.control, candidate.motion.requested);
         // Try the exact estimated crossing before falling back to bracket
         // refinement. Once the remaining bracket is within tolerance, the
         // physical ramp anchor still uses the interpolated crossing.
@@ -233,7 +239,7 @@ impl Material {
             Some(crossing)
         } else if crossing <= old.time
             && time - old.time > self.tolerance
-            && old.control != self.threshold[usize::from(candidate.requested)]
+            && old.control != self.threshold[usize::from(candidate.motion.requested)]
         {
             let mid = old.time.midpoint(time);
             (mid > old.time && mid < time).then_some(mid)
@@ -247,50 +253,16 @@ impl Material {
         if !time.is_finite() || time < old.time || !control.is_finite() {
             return Err(invalid("invalid candidate time or control"));
         }
-        let mut next = old;
-        let request = self.receive(control, old.requested);
-        if request != old.requested {
-            let edge = self.crossing(old, time, control, request);
-            if let Some(deadline) = next.deadline.filter(|&deadline| {
-                if self.instantaneous() {
-                    deadline <= edge
-                } else {
-                    certainly_before(deadline, edge)
-                }
-            }) {
-                next.start_ramp(self, deadline, next.requested)?;
-            }
-            next.requested = request;
-            if request == next.ramp.target {
-                next.deadline = None;
-            } else if next.moving_at(self, edge)? {
-                next.start_ramp(self, edge, request)?;
-            } else {
-                let delay = self.delay[usize::from(request)];
-                if delay == 0. {
-                    next.start_ramp(self, edge, request)?;
-                } else {
-                    next.deadline = Some(future(edge, delay)?);
-                }
-            }
-        }
-        if let Some(deadline) = next.deadline.filter(|&deadline| deadline <= time) {
-            next.start_ramp(self, deadline, next.requested)?;
-        }
-        next.time = time;
-        next.control = control;
-        Ok(next)
+        let request = self.receive(control, old.motion.requested);
+        let change = (request != old.motion.requested)
+            .then(|| (self.crossing(old, time, control, request), request));
+        Ok(State {
+            time,
+            control,
+            motion: old.motion.advance(self.timing(), time, change)?,
+            ..old
+        })
     }
-}
-
-// A computed crossing and a computed boundary are rounded independently.
-// An adjacent representable timestamp is not sufficient evidence that the
-// physical crossing followed the boundary. Do not use TIMETOL or the source
-// breakpoint merge distance for this ordering decision: those may be much
-// larger than the physical separation. Known exact event scheduling is not
-// coalesced by this comparison.
-fn certainly_before(boundary: Real, crossing: Real) -> bool {
-    boundary.next_up() < crossing
 }
 
 /// Accepted state; serializable to ordinary finite device slots.
@@ -298,9 +270,7 @@ fn certainly_before(boundary: Real, crossing: Real) -> bool {
 pub(super) struct State {
     time: Real,
     control: Real,
-    ramp: PhaseRamp,
-    requested: bool,
-    deadline: Option<Real>,
+    motion: PhaseMotion,
     /// Fixed reference for a zero-time bias solve, never a tentative state.
     pub(super) bias_reference: bool,
 }
@@ -320,46 +290,30 @@ impl State {
     }
 
     pub(super) fn phase(self, material: Material, time: Real) -> SpiceResult<Real> {
-        self.ramp.value(material.transition.durations(), time)
-    }
-
-    fn moving_at(self, material: Material, time: Real) -> SpiceResult<bool> {
-        Ok(!material.instantaneous()
-            && !self.ramp.settled_at_anchor()
-            && !certainly_before(self.ramp.end(material.transition.durations())?, time))
-    }
-
-    fn start_ramp(&mut self, material: Material, time: Real, target: bool) -> SpiceResult<()> {
-        self.ramp = self
-            .ramp
-            .retarget(material.transition.durations(), time, target)?;
-        self.deadline = None;
-        Ok(())
+        self.motion.value(material.timing(), time)
     }
 
     pub(super) fn next_boundary(self, material: Material) -> SpiceResult<Option<Real>> {
-        let end = self.ramp.end(material.transition.durations())?;
-        Ok(self
-            .deadline
-            .into_iter()
-            .chain([end])
-            .filter(|&event| event > self.time)
-            .reduce(Real::min))
+        self.motion.next_boundary(material.timing(), self.time)
     }
 
     pub(super) const fn discrete(self) -> (bool, bool, bool) {
-        (self.ramp.target, self.requested, self.deadline.is_some())
+        (
+            self.motion.ramp.target,
+            self.motion.requested,
+            self.motion.deadline.is_some(),
+        )
     }
 
     pub(super) fn values(self) -> [Real; Self::SLOTS] {
         [
             self.time,
             self.control,
-            self.ramp.anchor_time,
-            self.ramp.anchor_phase,
-            self.ramp.target_phase(),
-            Real::from(u8::from(self.requested)),
-            self.deadline.unwrap_or(-1.),
+            self.motion.ramp.anchor_time,
+            self.motion.ramp.anchor_phase,
+            self.motion.ramp.target_phase(),
+            Real::from(u8::from(self.motion.requested)),
+            self.motion.deadline.unwrap_or(-1.),
             Real::from(u8::from(self.bias_reference)),
         ]
     }
@@ -397,13 +351,15 @@ impl State {
         Ok(Self {
             time,
             control,
-            ramp: PhaseRamp {
-                anchor_time,
-                anchor_phase,
-                target: target == 1.,
+            motion: PhaseMotion {
+                ramp: PhaseRamp {
+                    anchor_time,
+                    anchor_phase,
+                    target: target == 1.,
+                },
+                requested: request == 1.,
+                deadline: (deadline >= 0.).then_some(deadline),
             },
-            requested: request == 1.,
-            deadline: (deadline >= 0.).then_some(deadline),
             bias_reference: bias_reference == 1.,
         })
     }
@@ -413,8 +369,8 @@ impl State {
     }
 
     pub(super) fn discontinuity(self, material: Material, accepted: Self) -> Option<Real> {
-        (material.instantaneous() && self.ramp.target != accepted.ramp.target)
-            .then_some(self.ramp.anchor_time)
+        (material.instantaneous() && self.motion.ramp.target != accepted.motion.ramp.target)
+            .then_some(self.motion.ramp.anchor_time)
     }
 
     pub(super) fn step_conductance(
@@ -677,7 +633,7 @@ mod tests {
             // the new event at the same timestamp as the digital oracle.
             let left = material.advance(state, time, state.control)?;
             let candidate = material.advance(left, time, control)?;
-            assert_eq!(candidate.ramp.target, expected, "{row}");
+            assert_eq!(candidate.motion.ramp.target, expected, "{row}");
             assert_eq!(
                 candidate.at_conductance(material)?,
                 material.conductance(Real::from(u8::from(expected)))
@@ -754,8 +710,8 @@ mod tests {
             ..Parameters::default()
         })?;
         let at = zero.advance(zero.equilibrium(-1.)?, 1., 0.)?;
-        assert!(at.ramp.target);
-        assert!(zero.advance(at, 2., 0.)?.ramp.target);
+        assert!(at.motion.ramp.target);
+        assert!(zero.advance(at, 2., 0.)?.motion.ramp.target);
         Ok(())
     }
 
