@@ -423,40 +423,52 @@ fn temperature_sweeps_recompute_models_and_instance_temp_stays_fixed() {
 fn nonlinear_circuits_converge_at_every_resistor_point() {
     let n = netlist("v1 in 0 1\nr1 in d 1k\nd1 d 0 dm\n.model dm d(is=1e-14)");
     let mut c = Circuit::from_netlist(&n).unwrap();
-    // With ngspice's default tolerances the sweep is C's, point for point.
-    // NIiter returns the iterate its last load used (CKTrhsOld), accurate
-    // only to reltol 1e-3 / vntol 1e-6 in voltage: C ngspice (SPARSE) gives
-    // these values, whose current balance is off by up to 1.3% (at 2k, a
-    // predicted point that converged after one exact load).
-    let p = run(&mut c, &["r1", "1k", "4k", "1k"]).unwrap();
-    let c_values = [
-        0.629_440_782_414_598_1,
-        0.612_976_486_981_510_7,
-        0.602_830_341_553_060_1,
-        0.596_015_835_103_853_4,
-    ];
-    for (row, want) in c_values.iter().enumerate() {
-        close(p.value("v(d)", row).unwrap().re, *want, 1e-13, 0.);
-    }
-    // Tight requested tolerances solve the physical law itself.
-    let p = run(
-        &mut c,
-        &["r1", "1k", "4k", "1k", "rtol=1e-12", "vntol=1e-15"],
-    )
-    .unwrap();
-    assert_eq!(p.point_count(), 4);
+    // The default-tolerance reference sweep could miss physical KCL by
+    // 1.3%. Check every accepted point against the actual junction law.
+    // The tighter sweep additionally matches independent ngspice-47 roots.
     let vt = (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
-    let mut previous = f64::INFINITY;
-    for (row, supplied) in [1e3, 2e3, 3e3, 4e3].iter().enumerate() {
-        let v = p.value("v(d)", row).unwrap().re;
-        let diode = 1e-12_f64.mul_add(v, 1e-14 * (v / vt).exp_m1());
-        close((1. - v) / supplied, diode, 1e-9, 1e-15);
-        close(p.value("i(v1)", row).unwrap().re, -diode, 1e-9, 1e-15);
-        assert!(
-            v < previous,
-            "a larger series R must lower the diode voltage"
-        );
-        previous = v;
+    let reference = [
+        0.629_440_710_771_842_3,
+        0.612_658_179_730_020_7,
+        0.602_819_626_950_642_4,
+        0.595_829_970_974_293_2,
+    ];
+    for (arguments, relative, absolute, tight) in [
+        (vec!["r1", "1k", "4k", "1k"], 1e-3_f64, 1e-12, false),
+        (
+            vec!["r1", "1k", "4k", "1k", "rtol=1e-12", "vntol=1e-15"],
+            1e-9,
+            1e-15,
+            true,
+        ),
+    ] {
+        let p = run(&mut c, &arguments).unwrap();
+        assert_eq!(p.point_count(), 4);
+        let mut previous = f64::INFINITY;
+        for (row, supplied) in [1e3, 2e3, 3e3, 4e3].iter().enumerate() {
+            let v = p.value("v(d)", row).unwrap().re;
+            let diode = 1e-12_f64.mul_add(v, 1e-14 * (v / vt).exp_m1());
+            let resistor = (1. - v) / supplied;
+            assert!(
+                (resistor - diode).abs()
+                    <= relative.mul_add(resistor.abs().max(diode.abs()), absolute),
+                "R={supplied}: resistor {resistor:e}, junction {diode:e}"
+            );
+            close(
+                p.value("i(v1)", row).unwrap().re,
+                -resistor,
+                relative,
+                absolute,
+            );
+            if tight {
+                close(v, reference[row], 1e-12, 0.);
+            }
+            assert!(
+                v < previous,
+                "a larger series R must lower the diode voltage"
+            );
+            previous = v;
+        }
     }
 }
 

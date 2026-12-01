@@ -42,51 +42,57 @@ fn diode_dc_obeys_junction_law_kcl_and_matches_c() {
         .join("conformance/netlists/diode_dc.cir");
     let n = Parser::new().parse_file(path).unwrap();
     let mut c = Circuit::from_netlist(&n).unwrap();
-    // With ngspice's default Newton tolerances (reltol 1e-3, vntol 1e-6) the
-    // sweep is C's: NIiter returns the iterate its last load used
-    // (CKTrhsOld) and every point after the first starts from the
-    // MODEINITPRED extrapolation, so the result is accurate to those
-    // tolerances only (C's own 0.75 V point misses the junction law by
-    // 2.5e-5 relative), but it is the committed C golden.
-    let got = run(&mut c, AnalysisKind::DcSweep, &["v1", "0", "1", "0.25"]).unwrap();
-    let raw =
-        ngspice_rs::analysis::RawFile::parse(include_str!("../conformance/golden/diode_dc.raw"))
-            .unwrap();
-    let want = &raw.plots[0].plot;
-    assert_eq!(got.point_count(), want.point_count());
-    for point in 0..got.point_count() {
-        // At exactly zero applied voltage the strictly increasing sum
-        // v/R + Is*expm1(v/VT) + Gmin*v has its unique root at zero.
-        // The C golden's ~7.3e-29 V is an iteration-rounding artifact,
-        // not a physical offset. Retain the existing absolute tolerance
-        // against the exact root instead of requiring the artifact.
-        let zero_bias = want.value("v(in)", point).unwrap().re == 0.;
-        if zero_bias {
-            assert_eq!(got.value("v(in)", point).unwrap().re, 0.);
-        }
-        for name in ["v(out)", "i(v1)"] {
-            let (rust, c) = (
-                got.value(name, point).unwrap().re,
-                want.value(name, point).unwrap().re,
+    // Independent ngspice-47 sweep, reltol 1e-12 and vntol/abstol
+    // 1e-15. The default-tolerance C golden contains prematurely accepted
+    // iterates; the physical acceptance contract must not reproduce them.
+    let reference = [
+        (0., 0.),
+        (0.249_999_842_102_342_5, -1.578_976_574_598_441e-10),
+        (0.497_723_772_368_556_1, -2.276_227_631_443_917e-6),
+        (0.605_146_108_055_574_3, -1.448_538_919_444_257e-4),
+        (0.629_440_710_771_842_5, -3.705_592_892_281_575e-4),
+    ];
+    for (arguments, relative, absolute, tight) in [
+        (vec!["v1", "0", "1", "0.25"], 1e-3_f64, 1e-12, false),
+        (
+            vec![
+                "v1",
+                "0",
+                "1",
+                "0.25",
+                "rtol=1e-12",
+                "vntol=1e-15",
+                "abstol=1e-15",
+            ],
+            1e-9,
+            1e-15,
+            true,
+        ),
+    ] {
+        let got = run(&mut c, AnalysisKind::DcSweep, &arguments).unwrap();
+        assert_eq!(got.point_count(), reference.len());
+        for (point, &(expected_v, expected_i)) in reference.iter().enumerate() {
+            let vin = got.value("v(in)", point).unwrap().re;
+            let v = got.value("v(out)", point).unwrap().re;
+            let branch = got.value("i(v1)", point).unwrap().re;
+            let diode = 1e-12_f64.mul_add(v, 1e-14 * (v / VT).exp_m1());
+            let resistor = (vin - v) / 1e3;
+            assert!(
+                (resistor - diode).abs()
+                    <= relative.mul_add(resistor.abs().max(diode.abs()), absolute),
+                "Vin={vin}: resistor {resistor:e}, junction {diode:e}"
             );
-            // The golden is the stock (FMA) C build; the port reproduces the
-            // FMA-free build bit for bit, 1e-10 relative from it at worst.
-            close(rust, if zero_bias { 0. } else { c }, 1e-9, 1e-30);
+            close(branch, -resistor, relative, absolute);
+            if point == 0 {
+                close(vin, 0., 0., 1e-30);
+                close(v, 0., 0., 1e-30);
+                close(branch, 0., 0., 1e-30);
+            }
+            if tight {
+                close(v, expected_v, 1e-9, 1e-30);
+                close(branch, expected_i, 1e-9, 1e-30);
+            }
         }
-    }
-    // Tight requested tolerances solve the junction law and KCL themselves.
-    let got = run(
-        &mut c,
-        AnalysisKind::DcSweep,
-        &["v1", "0", "1", "0.25", "rtol=1e-12", "vntol=1e-15"],
-    )
-    .unwrap();
-    for point in 0..got.point_count() {
-        let vin = got.value("v(in)", point).unwrap().re;
-        let v = got.value("v(out)", point).unwrap().re;
-        let i = 1e-14 * ((v / VT).exp() - 1.) + 1e-12 * v;
-        close((vin - v) / 1e3, i, 1e-9, 1e-15);
-        close(got.value("i(v1)", point).unwrap().re, -i, 1e-9, 1e-15);
     }
 }
 #[test]
