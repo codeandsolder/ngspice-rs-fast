@@ -265,7 +265,7 @@ fn run_native(
             }
             circuit
         };
-        prepare_observations(&mut circuit, entry.kind, &parsed)?;
+        prepare_observations(&mut circuit, entry.kind, parsed)?;
         let mut sink = BatchOutput {
             planned,
             next: 0,
