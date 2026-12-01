@@ -18,7 +18,7 @@ permissions:
 jobs:
   rust:
     name: Nightly Rust build, tests, docs and goldens
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@370f89b231df242bb935485146923ed461321275 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
     with:
       command: |
         cargo test --workspace --locked --no-fail-fast
@@ -28,16 +28,16 @@ jobs:
 
   strict-rust:
     name: Strict Rust and workflow policy
-    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@fb558eb2b2e9bd20d3ba03ada0ed1638f833604a # main
+    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@95304674bae404a85b99e8547e605286e9ff51bd # main
     with:
       allow-test-panics: true
       cargo-args: --locked --workspace --all-targets --keep-going
 
   source-quality:
-    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@370f89b231df242bb935485146923ed461321275 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
 
   clone-regression:
-    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@370f89b231df242bb935485146923ed461321275 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
 
   # The shared strict gate already enforces the quarantine on pull requests.
   # Also enforce it for direct campaign-branch pushes and merge queues.
@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
-      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@370f89b231df242bb935485146923ed461321275 # main
+      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
         with:
           base-ref: ${{ github.event.merge_group.base_sha || github.event.before }}
           hours: "72"
