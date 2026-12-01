@@ -348,3 +348,148 @@ fn capacitive_gate_matches_explicit_passive_network_during_power_loss() -> Spice
     }
     Ok(())
 }
+
+#[test]
+fn descending_and_ascending_dc_sweeps_recompute_the_receiver() -> SpiceResult<()> {
+    // At 2.5 V above the lower rail, the strict input
+    // comparator remains low. No prior DC point may hold the old state.
+    let text = "rail gate DC sweep\nvdd dd 0 6\nvss ss 0 1\nvin in 0 0\nvq q 0 2\na1 %vd(dd ss) %v[q null] %v[in] model\n.model model rail_powered_gate(source_resistance=10 sink_resistance=20 rise_time=1u fall_time=2u rise_delay=1u fall_delay=3u)\n.end\n";
+    for args in [["vin", "1", "6", "0.5"], ["vin", "6", "1", "-0.5"]] {
+        let (mut circuit, config) = deck(text)?;
+        let plot =
+            plan(&config, AnalysisKind::DcSweep, &args)?.run(&mut circuit, &config.context())?;
+        assert_eq!(plot.point_count(), 11);
+        for index in 0..plot.point_count() {
+            let input = plot.value("v(in)", index).unwrap().re;
+            let (upper, lower) = if input > 3.5 { (-0.4, 0.) } else { (0., 0.05) };
+            close(
+                "swept supply",
+                plot.value("i(vdd)", index).unwrap().re,
+                upper,
+                1e-12,
+                1e-15,
+            );
+            close(
+                "swept return",
+                plot.value("i(vss)", index).unwrap().re,
+                lower,
+                1e-12,
+                1e-15,
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn trial_charge_slots_are_independent_and_rejections_preserve_accepted_state() -> SpiceResult<()> {
+    use ngspice_rs::devices::{AnalysisMode, LoadRequest, StateHistory, TrialState};
+    use ngspice_rs::maths::{IntegrationMethod, StepHistory, Vector};
+    let text = "rail gate rollback\nvdd dd 0 5\nvss ss 0 1\nvin in 0 0\nvq q 0 2\nvbar bar 0 3\na1 %vd(dd ss) %v[q bar] %v[in] model\n.model model rail_powered_gate(cap_upper=2n cap_lower=3n rise_time=1u fall_time=2u)\n.end\n";
+    let (circuit, config) = deck(text)?;
+    let context = config.context().model_context();
+    let ordinal = circuit
+        .devices()
+        .iter()
+        .position(|device| device.name() == "a1")
+        .unwrap();
+    let device = &circuit.devices()[ordinal];
+    let slots = device.truncation_slots();
+    assert_eq!(slots.len(), 4);
+    let range = circuit.state_rows(ordinal).unwrap();
+    let solution = |values: [f64; 5]| -> SpiceResult<Vector> {
+        let mut solution = Vector::zeros(circuit.unknown_count());
+        for (name, value) in ["dd", "ss", "in", "q", "bar"].into_iter().zip(values) {
+            let row = circuit
+                .unknowns()
+                .node_row(circuit.nodes().get(name).unwrap())
+                .unwrap();
+            solution.set(row, value)?;
+        }
+        Ok(solution)
+    };
+    let coefficients = StepHistory::new().trial(IntegrationMethod::Trapezoidal, 1, 1e-6, 0.5)?;
+    let load = |history: &StateHistory,
+                mode: AnalysisMode,
+                solution: &Vector|
+     -> SpiceResult<TrialState> {
+        let mut trial = history.trial();
+        circuit.load(
+            &LoadRequest {
+                mode,
+                solution,
+                model_context: &context,
+                integration: mode.is_transient().then_some(&coefficients),
+                history,
+                forcing: None,
+            },
+            &mut circuit.new_matrix()?,
+            &mut Vector::zeros(circuit.unknown_count()),
+            &mut trial,
+        )?;
+        Ok(trial)
+    };
+    let mut history = circuit.state_history()?;
+    let bias = solution([5., 1., 0., 2., 3.])?;
+    let first = load(&history, AnalysisMode::OperatingPoint, &bias)?;
+    circuit.accept_point(&bias, Some(0.), &mut history, first)?;
+    let accepted = history.clone();
+    let prior = [6e-9, 3e-9, 4e-9, 6e-9];
+    for (&slot, charge) in slots.iter().zip(prior) {
+        close(
+            "initial independent charge",
+            history.accepted(1).unwrap()[range.start + slot],
+            charge,
+            1e-14,
+            1e-24,
+        );
+    }
+    let mode = AnalysisMode::Transient {
+        time: 1e-6,
+        dt: 1e-6,
+    };
+    let check = |trial: &TrialState, charges: [f64; 4]| {
+        for ((&slot, charge), previous) in slots.iter().zip(charges).zip(prior) {
+            let offset = range.start + slot;
+            close(
+                "candidate charge",
+                trial.values()[offset],
+                charge,
+                1e-14,
+                1e-24,
+            );
+            close(
+                "candidate derivative",
+                trial.values()[offset + 1],
+                (charge - previous) / 1e-6,
+                1e-12,
+                1e-16,
+            );
+        }
+    };
+    let rejected = solution([6., 1., 6., 4., 2.])?;
+    let discarded = load(&history, mode, &rejected)?;
+    check(&discarded, [4e-9, 9e-9, 8e-9, 3e-9]);
+    assert_eq!(history, accepted);
+    let committed = solution([5., 0., 0., 1., 4.])?;
+    let next = load(&history, mode, &committed)?;
+    check(&next, [8e-9, 3e-9, 2e-9, 12e-9]);
+    assert_eq!(history, accepted);
+    circuit.accept_point(&committed, Some(1e-6), &mut history, next)?;
+    assert!(
+        circuit
+            .accept_point(&rejected, Some(1e-6), &mut history, discarded)
+            .is_err()
+    );
+    assert_eq!(history.depth(), 2);
+    for (&slot, charge) in slots.iter().zip([8e-9, 3e-9, 2e-9, 12e-9]) {
+        close(
+            "published charge",
+            history.accepted(1).unwrap()[range.start + slot],
+            charge,
+            1e-14,
+            1e-24,
+        );
+    }
+    Ok(())
+}
