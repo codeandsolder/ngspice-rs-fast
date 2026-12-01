@@ -170,9 +170,15 @@ transition persisting through the deadline is definite (including exact
 deadline equality). A later earlier-due transition supersedes pending
 deliveries under the usual queue ordering law. No event time is moved
 backward and trial rollback includes every pending pulse. This implements
-the deterministic short-pulse distinction illustrated by the PSpice user
-guide, chapter 7, but does not claim complete worst-case timing semantics
-for arbitrary correlated overlapping windows.
+the short-pulse distinction illustrated by the PSpice user guide, chapter
+7. In a bounded network, the candidate deadline and stimulus width are
+physical expressions. The executor partitions on deadline delivery
+and the exact width predicate, preserving every feasible result:
+suppressed excursion, qualified directional pulse, or definite level.
+An explicitly generated R/F is a native branch-local symbol (also
+available from a declared range receiver), not an observation envelope
+fed back into logic. Later-qualified deliveries supersede older pending
+symbols; every pending candidate participates in trial rollback.
 
 Ideal voltage observations and the four-state HDL interface explicitly
 project R/F to unknown at their representation boundary. A physical
@@ -279,10 +285,11 @@ An exact-delay descendant carries the incoming physical expression
 through its native propagation law. Explicit transport and inertial
 policies retain their own supersession and cancellation semantics.
 A bounded model defaults to transport; `inertial=1` selects branch-local
-inertial cancellation. An explicit `pulse_reject` is a distinct policy
-and requires a symbolic qualification law before it can join a guarded
-network. Models with no native guarded timing law are rejected rather
-than evaluated at a guessed scalar time.
+inertial cancellation. An explicit `pulse_reject` selects the distinct
+branch-local qualification policy described above, independently of
+whether propagation intervals are exact or bounded. Models with no
+native guarded timing law are rejected rather than evaluated at a
+guessed scalar time.
 
 ## Level-sensitive storage and conditional ordering
 

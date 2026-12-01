@@ -17,12 +17,18 @@ use crate::devices::code_model::{
     ModelDiagnostic, Output,
 };
 use crate::primitives::{Real, SpiceError, SpiceResult};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+mod pulse;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug)]
 enum Event {
     Initialize,
+    Pulse {
+        driver: usize,
+        target: Drive,
+        kind: pulse::Delivery,
+    },
     SourceRequest {
         driver: usize,
         output: Output,
@@ -55,6 +61,7 @@ struct State {
     drivers: Vec<Drive>,
     requested: Vec<Option<Drive>>,
     delivery: DeliveryHistory,
+    pulses: BTreeMap<usize, pulse::Runtime>,
     origins: Rc<[RequestOrigins]>,
     request_ordinals: Vec<u64>,
     nets: Vec<Drive>,
@@ -73,6 +80,7 @@ impl State {
             drivers: vec![Drive::default(); drivers],
             requested: vec![None; drivers],
             delivery: DeliveryHistory::new(drivers),
+            pulses: BTreeMap::new(),
             origins: Self::new_origins(drivers)?,
             request_ordinals: vec![0; drivers],
             nets: vec![Drive::default(); nets],
@@ -99,6 +107,16 @@ impl State {
     }
 
     fn equivalent_live(&self, other: &Self) -> SpiceResult<bool> {
+        if self
+            .pulses
+            .values()
+            .chain(other.pulses.values())
+            .any(|pulse| !pulse.idle())
+        {
+            return Err(SpiceError::circuit(
+                "quiet frontier retains pulse delivery state",
+            ));
+        }
         if self.drivers != other.drivers
             || self.requested != other.requested
             || self.nets != other.nets
@@ -117,6 +135,7 @@ impl State {
         self.delivery = DeliveryHistory::new(self.drivers.len());
         self.origins = Self::new_origins(self.drivers.len())?;
         self.request_ordinals.fill(0);
+        self.pulses.clear();
         Ok(())
     }
 
@@ -147,6 +166,23 @@ impl State {
             match event.payload {
                 Event::Initialize => self.dirty.extend(0..network.models.len()),
                 Event::SourceRequest { .. } => {}
+                Event::Pulse {
+                    driver,
+                    target,
+                    kind,
+                } => {
+                    let pulse = self
+                        .pulses
+                        .get_mut(&driver)
+                        .ok_or_else(|| SpiceError::circuit("pulse delivery lacks model state"))?;
+                    pulse.deliver(kind, event.sequence)?;
+                    if self.delivery.accept(driver, event.sequence)?
+                        && self.drivers[driver] != target
+                    {
+                        self.drivers[driver] = target;
+                        affected.insert(network.drivers[driver]);
+                    }
+                }
                 Event::Drive {
                     driver,
                     target,
@@ -255,24 +291,47 @@ impl State {
         delta: usize,
         queue: &mut SymbolicQueue<Event>,
     ) -> SpiceResult<()> {
-        let initial = time.bounds().maximum() == 0.;
+        let target = self.models[index].target();
+        let requested = self.requested[driver];
+        if requested == Some(target) {
+            return Ok(());
+        }
+        let delivered = self.drivers[driver];
+        let pulse = model.pulse_minimum().is_some() && time.bounds().maximum() != 0.;
+        let before = if pulse {
+            self.pulses
+                .get(&driver)
+                .map_or(delivered, |pulse| pulse.tail(delivered))
+        } else if model.mode() == DelayMode::Inertial {
+            delivered
+        } else {
+            requested.unwrap_or(delivered)
+        };
         let origins = self.origins[driver];
         let ordinal = self.request_ordinals[driver];
-        let Some((target, arrival)) = model.finish(
-            &mut self.models[index],
-            initial,
-            time,
-            self.drivers[driver],
-            self.requested[driver],
-            |path| origins.at(ordinal, path),
-        )?
-        else {
-            return Ok(());
-        };
+        let arrival = model.arrival(&self.models[index], time, before, |path| {
+            origins.at(ordinal, path)
+        })?;
         self.request_ordinals[driver] = ordinal
             .checked_add(1)
             .ok_or_else(|| SpiceError::circuit("native output request sequence overflow"))?;
         self.requested[driver] = Some(target);
+        if pulse {
+            if target != before {
+                self.pulses.entry(driver).or_default().start(
+                    driver,
+                    pulse::Candidate {
+                        from: before,
+                        to: target,
+                        since: time.clone(),
+                        due: arrival,
+                    },
+                    delta,
+                    queue,
+                )?;
+            }
+            return Ok(());
+        }
         if model.mode() == DelayMode::Inertial {
             queue.cancel(|event| matches!(event, Event::Drive { driver: prior, external: None, .. } if *prior == driver));
             if self.drivers[driver] == target {
@@ -604,6 +663,15 @@ impl GuardedEngine {
             Ok(())
         })?;
         self.refine_checks(index, time, delta, reduction, budget)?;
+        reduction.apply(budget, |_, _, state, _| {
+            if state.dirty.contains(&index) {
+                binding.resolve(&mut state.models[index], time.bounds().maximum() == 0.)?;
+            }
+            Ok(())
+        })?;
+        if let Some(minimum) = binding.pulse_minimum() {
+            self.refine_pulse(index, time, delta, minimum, reduction, budget)?;
+        }
         let evaluated = reduction
             .states()
             .filter(|state| state.dirty.contains(&index))
@@ -615,6 +683,40 @@ impl GuardedEngine {
             Ok(())
         })?;
         Ok(evaluated)
+    }
+
+    fn refine_pulse(
+        &self,
+        index: usize,
+        time: &TimingWindow,
+        delta: usize,
+        minimum: Real,
+        reduction: &mut Reduction,
+        budget: &mut usize,
+    ) -> SpiceResult<()> {
+        let driver = self.network.models[index].outputs[0];
+        reduction.split(
+            budget,
+            |state| {
+                if !state.dirty.contains(&index)
+                    || state.requested[driver] == Some(state.models[index].target())
+                {
+                    return Ok(None);
+                }
+                if let Some(pulse) = state.pulses.get(&driver) {
+                    pulse.predicate(time, minimum)
+                } else {
+                    Ok(None)
+                }
+            },
+            |_, qualified, queue, state, _| {
+                state
+                    .pulses
+                    .get_mut(&driver)
+                    .ok_or_else(|| SpiceError::circuit("missing pulse state"))?
+                    .reverse(driver, time, delta, qualified, queue)
+            },
+        )
     }
 
     fn refine_checks(
@@ -669,9 +771,6 @@ fn post_source_request(
     output: Output,
     budget: usize,
 ) -> SpiceResult<()> {
-    if matches!(output.drive.logic, Logic::Rising | Logic::Falling) {
-        return Err(SpiceError::circuit("invalid guarded source output"));
-    }
     frontier.announce(
         &TimingWindow::exact(time)?,
         Event::SourceRequest { driver, output },
@@ -873,7 +972,7 @@ impl GuardedTrial<'_> {
         drive: Drive,
         transport: bool,
     ) -> SpiceResult<GuardedEventId> {
-        if self.failed || matches!(drive.logic, Logic::Rising | Logic::Falling) {
+        if self.failed {
             return Err(SpiceError::circuit("invalid guarded source request"));
         }
         if time.bounds().minimum() == 0. && !time.bounds().is_exact() {
@@ -937,7 +1036,7 @@ impl GuardedTrial<'_> {
     /// # Errors
     /// Invalid source, target or time, or failed trial.
     pub fn request(&mut self, source: SourceId, time: Real, output: Output) -> SpiceResult<()> {
-        if self.failed || matches!(output.drive.logic, Logic::Rising | Logic::Falling) {
+        if self.failed {
             return Err(SpiceError::circuit("invalid guarded source output"));
         }
         let driver = *self

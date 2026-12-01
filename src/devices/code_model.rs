@@ -10,6 +10,7 @@ mod continuous_switch_device;
 mod frequency;
 mod guarded_logic;
 mod pulse;
+pub(crate) use pulse::ambiguity as pulse_ambiguity;
 mod range_receiver;
 pub mod rational;
 pub use range_receiver::{GapPolicy, RangeReceiver, RangeSample, RangeState, VoltageRange};
@@ -440,6 +441,7 @@ pub struct GuardedTimingViolation {
 pub(crate) struct GuardedLogicState {
     memory: source_logic::LogicMemory,
     timing: guarded_logic::SymbolicTiming,
+    causes: source_logic::Causes,
     inputs: Vec<Drive>,
 }
 

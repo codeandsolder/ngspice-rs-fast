@@ -163,6 +163,7 @@ impl GuardedLogic {
         GuardedLogicState {
             memory: LogicMemory::new(self.kernel.strength.drive(self.kernel.initial)),
             timing: SymbolicTiming::new(self.kernel.timing.as_ref()),
+            causes: Causes::default(),
             inputs: vec![Drive::default(); self.kernel.inputs],
         }
     }
@@ -211,23 +212,13 @@ impl GuardedLogic {
         state.timing.violation(timing, time, index)
     }
 
-    /// Return the actual logical target and its physical delivery time.
-    /// The chosen paths are evaluated on a branch's actual requested or
-    /// currently delivered drive, depending on propagation policy.
-    pub(crate) fn finish(
-        &self,
-        state: &mut GuardedLogicState,
-        initial: bool,
-        time: &TimingWindow,
-        delivered: Drive,
-        requested: Option<Drive>,
-        origin: impl FnMut(usize) -> SpiceResult<Origin>,
-    ) -> SpiceResult<Option<(Drive, TimingWindow)>> {
-        let before = if self.mode() == DelayMode::Inertial {
-            delivered
-        } else {
-            requested.unwrap_or(delivered)
-        };
+    pub(crate) fn pulse_minimum(&self) -> Option<crate::primitives::Real> {
+        self.kernel.pulse.map(super::pulse::PulseFilter::minimum)
+    }
+
+    /// Resolve the actual logical request before any propagation-policy
+    /// partition. Each branch retains its own logical memory and causes.
+    pub(crate) fn resolve(&self, state: &mut GuardedLogicState, initial: bool) -> SpiceResult<()> {
         let (target, causes) = self.kernel.desired_from_qualified(
             &state.inputs,
             &mut state.memory,
@@ -235,15 +226,25 @@ impl GuardedLogic {
             state.timing.poisoned,
         )?;
         state.memory.requested = target;
-        if requested == Some(target) {
-            return Ok(None);
-        }
-        let arrival = if initial || target == before {
-            time.clone()
+        state.causes = causes;
+        Ok(())
+    }
+
+    /// Select the physical delivery expression from the actual preceding
+    /// drive chosen by the transport, inertial or pulse qualification law.
+    pub(crate) fn arrival(
+        &self,
+        state: &GuardedLogicState,
+        time: &TimingWindow,
+        before: Drive,
+        origin: impl FnMut(usize) -> SpiceResult<Origin>,
+    ) -> SpiceResult<TimingWindow> {
+        let target = state.target();
+        if time.bounds().maximum() == 0. || target == before {
+            Ok(time.clone())
         } else {
-            self.propagate(time, causes, before, target, origin)?
-        };
-        Ok(Some((target, arrival)))
+            self.propagate(time, state.causes, before, target, origin)
+        }
     }
 
     fn propagate(
@@ -297,6 +298,10 @@ impl CodeModel for GuardedLogic {
 }
 
 impl GuardedLogicState {
+    pub(crate) const fn target(&self) -> Drive {
+        self.memory.requested
+    }
+
     pub(crate) fn equivalent(&self, other: &Self) -> SpiceResult<bool> {
         if self.memory != other.memory || self.inputs != other.inputs {
             return Ok(false);
@@ -583,3 +588,6 @@ mod tests {
 
 #[cfg(test)]
 mod sequential_tests;
+
+#[cfg(test)]
+mod pulse_tests;

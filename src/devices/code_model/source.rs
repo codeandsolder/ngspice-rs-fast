@@ -649,15 +649,8 @@ impl LogicMaterial {
         if material.window_paths.any() && material.windows.is_none() {
             material.windows = Some(super::WindowDelays::exact(material.delays));
         }
-        if material.windows.is_some() {
-            if material.pulse.is_some() {
-                return Err(SpiceError::circuit(
-                    "explicit pulse rejection requires its own bounded timing law",
-                ));
-            }
-            if !mode_given {
-                material.inertial = false;
-            }
+        if material.windows.is_some() && !mode_given {
+            material.inertial = false;
         }
         Adc::qualified(material.low, material.high, Logic::Zero, false)?;
         Ok(material)

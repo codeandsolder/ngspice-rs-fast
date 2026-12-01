@@ -75,7 +75,7 @@ impl PulseState {
 /// A possible excursion retains direction only when the electrical
 /// connection and both endpoint levels are definite. Otherwise the
 /// connected result itself is uncertain.
-fn ambiguity(from: Drive, to: Drive) -> Drive {
+pub(crate) fn ambiguity(from: Drive, to: Drive) -> Drive {
     if from.strength == Strength::HIGH_IMPEDANCE && to.strength == Strength::HIGH_IMPEDANCE {
         return Drive::default();
     }
@@ -102,6 +102,10 @@ impl PulseFilter {
             return Err(SpiceError::circuit("invalid pulse rejection threshold"));
         }
         Ok(Self { minimum })
+    }
+
+    pub(super) const fn minimum(self) -> Real {
+        self.minimum
     }
 
     /// Qualification and delivery are both model-state events; neither

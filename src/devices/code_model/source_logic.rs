@@ -702,13 +702,11 @@ impl CodeModel for LogicKernel {
     type State = LogicState;
 
     fn guarded_logic(&self) -> Option<super::GuardedLogic> {
-        self.pulse.is_none().then(|| {
-            super::GuardedLogic::from_kernel(
-                self.clone(),
-                super::WindowDelays::exact(self.delays),
-                &super::window_delays::WindowPaths::default(),
-            )
-        })
+        Some(super::GuardedLogic::from_kernel(
+            self.clone(),
+            super::WindowDelays::exact(self.delays),
+            &super::window_delays::WindowPaths::default(),
+        ))
     }
 
     fn schema(&self) -> ModelSchema {

@@ -1,7 +1,7 @@
 //! Typed causal arrivals at the event queue boundary.
 
 use super::TimingWindow;
-use crate::devices::code_model::{Drive, Logic};
+use crate::devices::code_model::Drive;
 use crate::primitives::{SpiceError, SpiceResult};
 
 /// One guaranteed transition whose physical time is bounded by an
@@ -14,16 +14,13 @@ pub struct Arrival {
 }
 
 impl Arrival {
-    /// Construct a transition between stable drives.
+    /// Construct a transition between actual branch-local drives,
+    /// including an explicitly generated directional pulse symbol.
     ///
     /// # Errors
-    /// An endpoint is itself a directional phase, or the drives agree.
+    /// The endpoints agree.
     pub fn new(from: Drive, to: Drive, window: TimingWindow) -> SpiceResult<Self> {
-        if from == to
-            || [from, to]
-                .iter()
-                .any(|d| matches!(d.logic, Logic::Rising | Logic::Falling))
-        {
+        if from == to {
             return Err(SpiceError::circuit("invalid causal transition endpoints"));
         }
         Ok(Self { window, from, to })

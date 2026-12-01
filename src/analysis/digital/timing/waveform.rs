@@ -25,7 +25,7 @@ impl WaveformRequest {
     pub const fn new(arrival: Arrival, delta: EventDelta) -> Self {
         Self { arrival, delta }
     }
-    /// Stable requested endpoints and physical arrival expression.
+    /// Requested endpoints and physical arrival expression.
     #[must_use = "the request retains physical arrival provenance"]
     pub const fn arrival(&self) -> &Arrival {
         &self.arrival
@@ -50,13 +50,8 @@ impl DriveTrace {
     /// one another; the requested endpoints must remain consistent.
     ///
     /// # Errors
-    /// A directional initial phase, or inconsistent requested endpoints.
+    /// Inconsistent requested endpoints.
     pub fn new(initial: Drive, requests: Vec<WaveformRequest>) -> SpiceResult<Self> {
-        if matches!(initial.logic, Logic::Rising | Logic::Falling) {
-            return Err(SpiceError::circuit(
-                "guarded waveform initial drive is not stable",
-            ));
-        }
         let mut prior = initial;
         for request in &requests {
             if prior != request.arrival.from() {
