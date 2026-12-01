@@ -1821,7 +1821,7 @@ mod tests {
         let run = circuit.prepare_run();
         let model = ModelContext::default();
         let hot = ModelContext::new(85., 27.);
-        let timing = TransientTiming::new(1e-12, 1e-9)?;
+        let timing = TransientTiming::new(1e-12, 1e-9, 1e-12)?;
         let row = |name| {
             circuit
                 .unknowns()

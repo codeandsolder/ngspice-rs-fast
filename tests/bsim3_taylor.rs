@@ -70,8 +70,10 @@ fn physical_taylor_matches_scalar_at_every_bound_row() -> Result<()> {
                                 "{family} cap={capmod} xpart={xpart} nqs={nqs}/{acnqs} series={nrd}/{nrs} bulk={bulk} T={temperature} dir={direction}"
                             );
                             let model = ModelContext::new(temperature, 27.);
-                            let mut dae = prepared
-                                .prepare_physical_dae(&model, TransientTiming::new(1e-12, 1e-9)?)?;
+                            let mut dae = prepared.prepare_physical_dae(
+                                &model,
+                                TransientTiming::new(1e-12, 1e-9, 1e-12)?,
+                            )?;
                             assert_eq!(dae.unknown_count(), width);
                             let mut state = vec![Vector::zeros(width); 3];
                             // For a tied body, reverse bias is deliberately small.

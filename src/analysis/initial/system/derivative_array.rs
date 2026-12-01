@@ -1271,7 +1271,7 @@ mod assembly_tests {
         let dae = run
             .prepare_physical_dae(
                 &ModelContext::default(),
-                TransientTiming::new(1., 10.).unwrap(),
+                TransientTiming::new(1., 10., 1.).unwrap(),
             )
             .unwrap();
         let state = [
