@@ -441,7 +441,7 @@ impl State {
         }
     }
 
-    fn set_motion(&mut self, motion: PhaseMotion) {
+    const fn set_motion(&mut self, motion: PhaseMotion) {
         self.anchor_time = motion.ramp.anchor_time;
         self.anchor_phase = motion.ramp.anchor_phase;
         self.target = motion.ramp.target;

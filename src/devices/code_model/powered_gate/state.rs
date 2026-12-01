@@ -15,13 +15,13 @@ pub(super) struct Sample {
 }
 
 impl Sample {
-    fn powered(self) -> bool {
+    fn powered(&self) -> bool {
         self.power >= 0.
     }
 
-    fn bits(self, count: usize) -> [Drive; MAX_INPUTS] {
+    fn bits(&self, count: usize) -> [Drive; MAX_INPUTS] {
         let mut bits = [Drive::strong(Logic::Zero); MAX_INPUTS];
-        for (drive, margin) in bits[..count].iter_mut().zip(self.inputs) {
+        for (drive, margin) in bits[..count].iter_mut().zip(self.inputs.iter().copied()) {
             drive.logic = if margin > 0. { Logic::One } else { Logic::Zero };
         }
         bits
@@ -56,7 +56,7 @@ impl State {
     }
 
     pub(super) fn initial(
-        sample: Sample,
+        sample: &Sample,
         kind: GateKind,
         count: usize,
         initial: Option<bool>,
@@ -64,7 +64,7 @@ impl State {
         let requested =
             initial.unwrap_or_else(|| kind.evaluate(&sample.bits(count)[..count]) == Logic::One);
         Self {
-            sample,
+            sample: *sample,
             motion: PhaseMotion::settled(sample.time, sample.powered() && requested),
             jump: None,
         }
@@ -121,7 +121,7 @@ impl State {
         })
     }
 
-    pub(super) fn encode(self, count: usize, values: &mut [Real]) {
+    pub(super) fn encode(&self, count: usize, values: &mut [Real]) {
         values[..HEADER].copy_from_slice(&[
             self.sample.time,
             self.sample.power,
@@ -135,7 +135,7 @@ impl State {
         values[HEADER..Self::slots(count)].copy_from_slice(&self.sample.inputs[..count]);
     }
 
-    pub(super) fn phase(self, timing: PhaseTiming, time: Real) -> SpiceResult<Option<Real>> {
+    pub(super) fn phase(&self, timing: PhaseTiming, time: Real) -> SpiceResult<Option<Real>> {
         if self.sample.powered() {
             Ok(Some(self.motion.value(timing, time)?))
         } else {
@@ -143,7 +143,7 @@ impl State {
         }
     }
 
-    pub(super) fn next_boundary(self, timing: PhaseTiming) -> SpiceResult<Option<Real>> {
+    pub(super) fn next_boundary(&self, timing: PhaseTiming) -> SpiceResult<Option<Real>> {
         if self.sample.powered() {
             self.motion.next_boundary(timing, self.sample.time)
         } else {
@@ -152,8 +152,8 @@ impl State {
     }
 
     fn edges(
-        self,
-        sample: Sample,
+        &self,
+        sample: &Sample,
         count: usize,
         tolerance: Real,
         edges: &mut [Edge; MAX_INPUTS + 1],
@@ -198,8 +198,8 @@ impl State {
     }
 
     pub(super) fn advance(
-        self,
-        sample: Sample,
+        &self,
+        sample: &Sample,
         timing: PhaseTiming,
         kind: GateKind,
         count: usize,
@@ -238,7 +238,7 @@ impl State {
         evolution.advance_motion(sample.time, None)?;
         Ok(Candidate {
             state: Self {
-                sample,
+                sample: *sample,
                 motion: evolution.motion,
                 jump: evolution.jump,
             },
@@ -277,10 +277,10 @@ impl Evolution {
             return Ok(());
         }
         let old = self.motion;
-        if let Some(boundary) = old.next_boundary(self.timing, self.start)? {
-            if boundary <= time {
-                self.record_boundary(boundary);
-            }
+        if let Some(boundary) = old.next_boundary(self.timing, self.start)?
+            && boundary <= time
+        {
+            self.record_boundary(boundary);
         }
         self.motion = old.advance(self.timing, time, change)?;
         let ramp = self.motion.ramp;
@@ -344,10 +344,10 @@ mod tests {
 
     #[test]
     fn all_receiver_crossings_are_retained_even_when_endpoint_logic_matches() -> SpiceResult<()> {
-        let old = State::initial(sample(0., 1., 1., -3.), GateKind::And, 2, None);
+        let old = State::initial(&sample(0., 1., 1., -3.), GateKind::And, 2, None);
         // The second input rises at t=3, the first falls at t=4. An
         // endpoint-only AND test would miss the whole intervening pulse.
-        let candidate = old.advance(sample(6., 1., -0.5, 3.), TIMING, GateKind::And, 2, 0.)?;
+        let candidate = old.advance(&sample(6., 1., -0.5, 3.), TIMING, GateKind::And, 2, 0.)?;
         assert_eq!(candidate.retry, Some(3.));
         assert_eq!(
             candidate.state.motion.ramp.anchor_time.to_bits(),
@@ -360,7 +360,7 @@ mod tests {
         assert_eq!(candidate.state.phase(TIMING, 6.)?, Some(0.));
         // Re-evaluating the original state with another trial does not
         // inherit the rejected pulse.
-        let other = old.advance(sample(6., 1., 1., -3.), TIMING, GateKind::And, 2, 0.)?;
+        let other = old.advance(&sample(6., 1., 1., -3.), TIMING, GateKind::And, 2, 0.)?;
         assert_eq!(other.retry, None);
         assert_eq!(other.state.phase(TIMING, 6.)?, Some(0.));
         assert_eq!(old.phase(TIMING, 0.)?, Some(0.));
@@ -369,14 +369,19 @@ mod tests {
 
     #[test]
     fn simultaneous_edges_are_atomic_and_undervoltage_resets_motion() -> SpiceResult<()> {
-        let old = State::initial(sample(0., 1., 1., -1.), GateKind::ExactlyOne, 2, None);
-        let exchanged =
-            old.advance(sample(2., 1., -1., 1.), TIMING, GateKind::ExactlyOne, 2, 0.)?;
+        let old = State::initial(&sample(0., 1., 1., -1.), GateKind::ExactlyOne, 2, None);
+        let exchanged = old.advance(
+            &sample(2., 1., -1., 1.),
+            TIMING,
+            GateKind::ExactlyOne,
+            2,
+            0.,
+        )?;
         assert_eq!(exchanged.retry, Some(1.));
         assert_eq!(exchanged.state.phase(TIMING, 2.)?, Some(1.));
         assert_eq!(exchanged.state.jump, None);
         let off = exchanged.state.advance(
-            sample(4., -1., -1., 1.),
+            &sample(4., -1., -1., 1.),
             TIMING,
             GateKind::ExactlyOne,
             2,
@@ -385,9 +390,13 @@ mod tests {
         assert_eq!(off.retry, Some(3.));
         assert_eq!(off.state.jump, Some(3.));
         assert_eq!(off.state.phase(TIMING, 4.)?, None);
-        let on = off
-            .state
-            .advance(sample(6., 1., -1., 1.), TIMING, GateKind::ExactlyOne, 2, 0.)?;
+        let on = off.state.advance(
+            &sample(6., 1., -1., 1.),
+            TIMING,
+            GateKind::ExactlyOne,
+            2,
+            0.,
+        )?;
         assert_eq!(on.state.jump, Some(5.));
         assert_eq!(on.state.phase(TIMING, 5.5)?, Some(0.5));
         assert_eq!(on.state.phase(TIMING, 6.)?, Some(1.));

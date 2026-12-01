@@ -53,11 +53,12 @@ impl RailOutputMaterial {
         complement: bool,
         gmin: Real,
     ) -> SpiceResult<RailConductances> {
-        match phase {
-            Some(phase) => self.divider.at(if complement { 1. - phase } else { phase }),
-            None => RailConductances::new(gmin * self.off[0], gmin * self.off[1]),
-        }
-        .map_err(material_error)
+        phase
+            .map_or_else(
+                || RailConductances::new(gmin * self.off[0], gmin * self.off[1]),
+                |phase| self.divider.at(if complement { 1. - phase } else { phase }),
+            )
+            .map_err(material_error)
     }
 }
 

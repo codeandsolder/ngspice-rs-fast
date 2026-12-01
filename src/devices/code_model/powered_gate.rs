@@ -114,7 +114,7 @@ struct PoweredGate {
 }
 
 impl PoweredGate {
-    fn receiver_slots(&self) -> usize {
+    const fn receiver_slots(&self) -> usize {
         State::slots(self.inputs.len())
     }
 
@@ -143,29 +143,32 @@ impl PoweredGate {
         })
     }
 
-    fn candidate(&self, sample: Sample, old: Option<State>) -> SpiceResult<Candidate> {
-        if let Some(old) = old {
-            old.advance(
-                sample,
-                self.material.timing,
-                self.material.kind,
-                self.inputs.len(),
-                self.material.tolerance,
-            )
-        } else {
-            Ok(Candidate {
-                state: State::initial(
+    fn candidate(&self, sample: &Sample, old: Option<&State>) -> SpiceResult<Candidate> {
+        old.map_or_else(
+            || {
+                Ok(Candidate {
+                    state: State::initial(
+                        sample,
+                        self.material.kind,
+                        self.inputs.len(),
+                        self.material.initial,
+                    ),
+                    retry: None,
+                })
+            },
+            |old| {
+                old.advance(
                     sample,
+                    self.material.timing,
                     self.material.kind,
                     self.inputs.len(),
-                    self.material.initial,
-                ),
-                retry: None,
-            })
-        }
+                    self.material.tolerance,
+                )
+            },
+        )
     }
 
-    fn phase(&self, state: State, old: Option<State>) -> SpiceResult<Option<Real>> {
+    fn phase(&self, state: &State, old: Option<&State>) -> SpiceResult<Option<Real>> {
         let time = state.sample.time;
         // A step landing on a discontinuity integrates the preceding law.
         // The accepted receiver and slew state nevertheless represent the right side.
@@ -187,9 +190,9 @@ impl PoweredGate {
     ) -> SpiceResult<Option<Real>> {
         let state = match states {
             Some(states) => State::decode(states, self.inputs.len())?,
-            None => self.candidate(self.sample(0., voltage)?, None)?.state,
+            None => self.candidate(&self.sample(0., voltage)?, None)?.state,
         };
-        self.phase(state, None)
+        self.phase(&state, None)
     }
 
     fn accepted(&self, context: &StampContext<'_>, time: Real) -> SpiceResult<Option<State>> {
@@ -207,7 +210,7 @@ impl PoweredGate {
         State::decode(slots, self.inputs.len()).map(Some)
     }
 
-    fn store(&self, state: State, context: &mut StampContext<'_>) -> SpiceResult<()> {
+    fn store(&self, state: &State, context: &mut StampContext<'_>) -> SpiceResult<()> {
         if !context.states.is_empty() {
             let mut slots = [0.; MAX_SLOTS];
             state.encode(self.inputs.len(), &mut slots);
@@ -339,17 +342,20 @@ impl Device for PoweredGate {
         };
         let old = self.accepted(context, time)?;
         let state = self
-            .candidate(self.sample(time, |node| context.node_voltage(node))?, old)?
+            .candidate(
+                &self.sample(time, |node| context.node_voltage(node))?,
+                old.as_ref(),
+            )?
             .state;
         let phase = self.phase(
-            state,
+            &state,
             if context.integration.is_some() {
-                old
+                old.as_ref()
             } else {
                 None
             },
         )?;
-        self.store(state, context)?;
+        self.store(&state, context)?;
         self.output.stamp(&self.name, phase, context)
     }
 
@@ -400,8 +406,8 @@ impl crate::devices::DeviceConvergence for PoweredGate {
         };
         let actual = self
             .candidate(
-                self.sample(context.time, |node| context.voltage(node))?,
-                old,
+                &self.sample(context.time, |node| context.voltage(node))?,
+                old.as_ref(),
             )?
             .state;
         let stamped = State::decode(context.states, self.inputs.len())?;
@@ -410,8 +416,8 @@ impl crate::devices::DeviceConvergence for PoweredGate {
         } else {
             None
         };
-        let expected = self.phase(actual, old)?;
-        let observed = self.phase(stamped, old)?;
+        let expected = self.phase(&actual, old.as_ref())?;
+        let observed = self.phase(&stamped, old.as_ref())?;
         if expected.is_some() != observed.is_some()
             || actual.motion.requested != stamped.motion.requested
             || actual.motion.ramp.target != stamped.motion.ramp.target
@@ -439,8 +445,8 @@ impl DeviceTransientEvents for PoweredGate {
     ) -> SpiceResult<Option<Real>> {
         let old = State::decode(context.accepted, self.inputs.len())?;
         let candidate = self.candidate(
-            self.sample(context.time, |node| context.voltage(node))?,
-            Some(old),
+            &self.sample(context.time, |node| context.voltage(node))?,
+            Some(&old),
         )?;
         candidate.state.encode(self.inputs.len(), trial);
         Ok(candidate.retry)
