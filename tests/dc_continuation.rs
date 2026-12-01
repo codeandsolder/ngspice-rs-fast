@@ -1420,7 +1420,9 @@ fn typed_fixed_source_and_custom_ladder_close_at_their_own_stage_limit() {
             expected_scales
         );
         let (closing, warmup) = report.stages.split_last().unwrap();
-        assert!(warmup.iter().all(|s| s.gmin == gmin));
+        for stage in warmup {
+            assert_eq!(stage.gmin, gmin);
+        }
         assert!(closing.is_unregularized());
         assert_original_equations_solved(report);
         close(solved.solution.values.as_slice()[0], 1., 1e-12, 1e-15);

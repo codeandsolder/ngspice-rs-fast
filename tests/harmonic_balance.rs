@@ -413,7 +413,10 @@ fn diode_rectifier_generates_dc_and_harmonics_with_physical_charge() {
     let mut cursor = 0usize;
     for index in 0..samples {
         let t = 90e-6 + (f64::from(index) + 0.5) * 10e-6 / f64::from(samples);
-        while times[cursor + 1] < t {
+        for _ in cursor + 1..times.len() {
+            if times[cursor + 1] >= t {
+                break;
+            }
             cursor += 1;
         }
         let ratio = (t - times[cursor]) / (times[cursor + 1] - times[cursor]);

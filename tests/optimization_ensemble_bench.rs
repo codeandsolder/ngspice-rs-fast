@@ -150,7 +150,7 @@ fn run(
     count: usize,
     workers: usize,
     scenario: Scenario,
-) -> (EnsembleStatistics, u64, f64) {
+) -> (EnsembleStatistics, u64, std::time::Duration) {
     let (plan, analyses, objectives) = setup(dimensions, scenario);
     let scenarios = [CandidateScenario {
         start: ScenarioStart::Independent,
@@ -187,13 +187,13 @@ fn run(
         },
     )
     .unwrap();
-    let seconds = start.elapsed().as_secs_f64();
+    let elapsed = start.elapsed();
     assert_eq!(statistics.candidates, count);
     assert_eq!(expected_id, count as u64);
     assert!(statistics.peak_active_workers <= workers);
     assert!(statistics.peak_outstanding <= workers * 2);
     assert!(statistics.peak_reorder_pending <= statistics.peak_outstanding);
-    (statistics, digest, seconds)
+    (statistics, digest, elapsed)
 }
 
 fn peak_rss_kib() -> Option<u64> {
@@ -252,8 +252,8 @@ fn large_independent_candidate_cloud() {
             }
             println!(
                 "workload=optimization_cloud,kind={scenario:?},dimensions={dimensions},directions={mode:?},candidates={count},workers={workers},elapsed_ns={},candidate_per_second={:.1},succeeded={},failed={},rebuilt={},peak_active={},peak_outstanding={},peak_reorder={},rss_peak_kib={:?},digest={digest:#018x}",
-                (elapsed * 1e9) as u128,
-                exact_unsigned_real(count).unwrap() / elapsed,
+                elapsed.as_nanos(),
+                exact_unsigned_real(count).unwrap() / elapsed.as_secs_f64(),
                 stats.succeeded,
                 stats.failed,
                 stats.rebuilt,

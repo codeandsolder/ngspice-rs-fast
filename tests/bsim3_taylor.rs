@@ -364,7 +364,10 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
     let mut z = 0.;
     for i in 0..plot.point_count() {
         let target = scalar_at(&plot, "time", i)?;
-        while time < target {
+        loop {
+            if time >= target {
+                break;
+            }
             let active = time < duration;
             let boundary = if active { target.min(duration) } else { target };
             let dt = (boundary - time).min(step / 20.);
@@ -385,7 +388,9 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
             .0;
             let d = evaluate(time + dt, dt.mul_add(c, z), active, None)?.0;
             z = (dt / 6.).mul_add(2.0f64.mul_add(c, 2.0f64.mul_add(b, a)) + d, z);
-            time += dt;
+            let next = time + dt;
+            assert!(next > time);
+            time = next;
         }
         // Exclude the exact derivative discontinuity from current
         // comparisons; the charge state itself stays continuous.

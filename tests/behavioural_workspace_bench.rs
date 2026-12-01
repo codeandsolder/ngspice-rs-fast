@@ -70,7 +70,7 @@ fn stamp_bits(circuit: &Circuit, x: &Vector, repeats: usize) -> (Vec<u64>, f64) 
             .unwrap();
         let mut checksum = 0_u64;
         for (i, value) in rhs.as_slice().iter().enumerate() {
-            checksum ^= value.to_bits().rotate_left(i as u32 % 64);
+            checksum ^= value.to_bits().rotate_left(u32::try_from(i % 64).unwrap());
         }
         black_box(checksum)
     };

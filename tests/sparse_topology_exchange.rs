@@ -33,7 +33,7 @@ fn permuted_sparse_real_and_complex_solves_match_direct_products() {
                         let value = if main {
                             10. + exact_unsigned_real(n).unwrap()
                         } else {
-                            0.125 * f64::from(((row + col) % 3) as u8 + 1)
+                            0.125 * f64::from(u8::try_from((row + col) % 3).unwrap() + 1)
                         };
                         // Duplicate triplets must sum in their original
                         // insertion order, not change stable source handles.
@@ -49,7 +49,7 @@ fn permuted_sparse_real_and_complex_solves_match_direct_products() {
                 }
             }
             let truth: Vec<_> = (0..n)
-                .map(|i| (f64::from((i % 7) as u8) - 2.3) * 0.5)
+                .map(|i| (f64::from(u8::try_from(i % 7).unwrap()) - 2.3) * 0.5)
                 .collect();
             let mut b_real = vec![0.; n];
             let mut bt_real = vec![0.; n];

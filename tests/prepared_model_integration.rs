@@ -1191,7 +1191,7 @@ fn vdmos_circuit_with(
                         true,
                         dc,
                         Complex::real(ac),
-                        if step && dc == 4. {
+                        if step && dc.to_bits() == 4_f64.to_bits() {
                             Waveform::Step {
                                 before: 4.,
                                 after: 4.5,

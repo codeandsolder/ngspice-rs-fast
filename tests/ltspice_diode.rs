@@ -759,7 +759,11 @@ fn vp_recovery_transient_storage_reaches_terminal() -> Result<()> {
             let [mode, a, s, t, _, current] = data.as_slice() else {
                 anyhow::bail!("fixture shape")
             };
-            if (*mode != 0.) != uic || *a != area || (*s != 0.) != side || (uic && *t == 0.) {
+            if (*mode != 0.) != uic
+                || a.partial_cmp(&area) != Some(std::cmp::Ordering::Equal)
+                || (*s != 0.) != side
+                || (uic && *t == 0.)
+            {
                 continue;
             }
             while row + 1 < plot.point_count()

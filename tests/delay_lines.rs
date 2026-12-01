@@ -105,7 +105,7 @@ impl DelayLine for Probe {
         history: &DelayHistory,
         context: &DelayContext<'_>,
     ) -> SpiceResult<DelayUpdate> {
-        if context.time == 98. {
+        if context.time.to_bits() == 98_f64.to_bits() {
             return Err(SpiceError::circuit("delay accept refused"));
         }
         self.log.borrow_mut().push(Event::Accept {

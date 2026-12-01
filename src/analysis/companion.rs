@@ -3396,49 +3396,58 @@ mod step_control_tests {
                     );
                 }
             }
-            for method in [
-                IntegrationMethod::Trapezoidal,
-                IntegrationMethod::Gear { order: 6 },
-            ] {
-                for order in 1..=steps.available_order(method) {
-                    let c = steps.trial(method, order, 0.2, 0.5).unwrap();
-                    let mut expected = Real::INFINITY;
-                    let k = usize::from(order);
-                    if reference.len() > k {
-                        let (multiplier, exponent) = match method {
-                            IntegrationMethod::Trapezoidal => (2., 1. / Real::from(order)),
-                            IntegrationMethod::Gear { .. } => {
-                                let mut ratio = 0.;
-                                for age in 0..=k {
-                                    ratio += c.delta_old(age).unwrap() / c.dt();
-                                }
-                                (ratio, 1. / (Real::from(order) + 1.))
+            check_voltage_history_limit(&history, &steps, &reference, &values);
+        }
+    }
+
+    fn check_voltage_history_limit(
+        history: &VoltageHistory,
+        steps: &StepHistory,
+        reference: &std::collections::VecDeque<Vector>,
+        values: &Vector,
+    ) {
+        let options = history.options;
+        for method in [
+            IntegrationMethod::Trapezoidal,
+            IntegrationMethod::Gear { order: 6 },
+        ] {
+            for order in 1..=steps.available_order(method) {
+                let c = steps.trial(method, order, 0.2, 0.5).unwrap();
+                let mut expected = Real::INFINITY;
+                let k = usize::from(order);
+                if reference.len() > k {
+                    let (multiplier, exponent) = match method {
+                        IntegrationMethod::Trapezoidal => (2., 1. / Real::from(order)),
+                        IntegrationMethod::Gear { .. } => {
+                            let mut ratio = 0.;
+                            for age in 0..=k {
+                                ratio += c.delta_old(age).unwrap() / c.dt();
                             }
-                        };
-                        for row in [0, 3] {
-                            let past: Vec<_> = reference
-                                .iter()
-                                .take(k + 1)
-                                .map(|vector| vector.as_slice()[row])
-                                .collect();
-                            let predicted = c.predict(&past).unwrap();
-                            let corrected = values.as_slice()[row];
-                            let error = (corrected - predicted).abs();
-                            if error > 0. {
-                                let tolerance = options.relative.mul_add(
-                                    corrected.abs().max(predicted.abs()),
-                                    options.absolute,
-                                );
-                                let ratio = (tolerance / error) * options.factor * multiplier;
-                                expected = expected.min(c.dt() * ratio.powf(exponent));
-                            }
+                            (ratio, 1. / (Real::from(order) + 1.))
+                        }
+                    };
+                    for row in [0, 3] {
+                        let past: Vec<_> = reference
+                            .iter()
+                            .take(k + 1)
+                            .map(|vector| vector.as_slice()[row])
+                            .collect();
+                        let predicted = c.predict(&past).unwrap();
+                        let corrected = values.as_slice()[row];
+                        let error = (corrected - predicted).abs();
+                        if error > 0. {
+                            let tolerance = options
+                                .relative
+                                .mul_add(corrected.abs().max(predicted.abs()), options.absolute);
+                            let ratio = (tolerance / error) * options.factor * multiplier;
+                            expected = expected.min(c.dt() * ratio.powf(exponent));
                         }
                     }
-                    assert_eq!(
-                        history.limit(&c, &values).unwrap().to_bits(),
-                        expected.to_bits()
-                    );
                 }
+                assert_eq!(
+                    history.limit(&c, values).unwrap().to_bits(),
+                    expected.to_bits()
+                );
             }
         }
     }

@@ -963,31 +963,12 @@ mod tests {
         assert!(value > 0. && value <= 1. && slope > 0.);
     }
 
-    #[test]
-    fn borrowed_reset_stamps_match_owned_assembly_and_validate_before_mutation() {
-        use crate::devices::linear::LinearSystem;
-        use crate::devices::sensitivity::{
-            AcSensitivityStamp, ResetStamp, ResetStamps, StampAt, StampPart, node_stamps,
-            stamp_reset,
-        };
-        use crate::devices::traits::MnaUnknowns;
-        use crate::devices::{LinearContext, ModelContext};
-
-        let mut nodes = NodeTable::new();
-        let a = nodes.intern("a").unwrap();
-        let b = nodes.intern("b").unwrap();
+    fn independent_owned_reset_stamps(
+        a: NodeId,
+        b: NodeId,
+    ) -> crate::devices::sensitivity::ResetStamps<9> {
+        use crate::devices::sensitivity::{ResetStamp, ResetStamps, StampAt, StampPart};
         let ground = NodeId::GROUND;
-        let mut unknowns = MnaUnknowns::new();
-        unknowns.rebuild(&nodes);
-        let model_context = ModelContext::new(27., 27.);
-        let real = [
-            (a, a, 1e16),
-            (a, a, -1e16),
-            (a, a, 1.),
-            (a, b, -2.),
-            (ground, a, 5.),
-        ];
-        let imaginary = [(a, b, 3.), (a, b, -4.), (b, b, -0.), (a, ground, 6.)];
         let owned_stamps = [
             ResetStamp {
                 at: StampAt::Nodes(a, a),
@@ -1035,7 +1016,34 @@ mod tests {
                 part: StampPart::Imaginary,
             },
         ];
-        let owned = ResetStamps::new("z1", owned_stamps).unwrap();
+        ResetStamps::new("z1", owned_stamps).unwrap()
+    }
+
+    #[test]
+    fn borrowed_reset_stamps_match_owned_assembly_and_validate_before_mutation() {
+        use crate::devices::linear::LinearSystem;
+        use crate::devices::sensitivity::{
+            AcSensitivityStamp, StampPart, node_stamps, stamp_reset,
+        };
+        use crate::devices::traits::MnaUnknowns;
+        use crate::devices::{LinearContext, ModelContext};
+
+        let mut nodes = NodeTable::new();
+        let a = nodes.intern("a").unwrap();
+        let b = nodes.intern("b").unwrap();
+        let ground = NodeId::GROUND;
+        let mut unknowns = MnaUnknowns::new();
+        unknowns.rebuild(&nodes);
+        let model_context = ModelContext::new(27., 27.);
+        let real = [
+            (a, a, 1e16),
+            (a, a, -1e16),
+            (a, a, 1.),
+            (a, b, -2.),
+            (ground, a, 5.),
+        ];
+        let imaginary = [(a, b, 3.), (a, b, -4.), (b, b, -0.), (a, ground, 6.)];
+        let owned = independent_owned_reset_stamps(a, b);
         let mut reference = LinearSystem::new(unknowns.len());
         let mut actual = LinearSystem::new(unknowns.len());
         for (system, reference_path) in [(&mut reference, true), (&mut actual, false)] {

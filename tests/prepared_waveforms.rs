@@ -931,16 +931,25 @@ fn signed_and_finite_sine_uses_phase_and_exact_hold_boundaries() {
         samples.extend(expected);
         for time in samples {
             for side in [Limit::Left, Limit::Right] {
-                let (elapsed, active) =
-                    if hold && (time < delay || (time == delay && side == Limit::Left)) {
-                        (0., false)
-                    } else if let Some(cap) = cap
-                        && (time > delay + cap || (time == delay + cap && side == Limit::Right))
-                    {
-                        (cap, false)
-                    } else {
-                        (time - delay, true)
-                    };
+                let (elapsed, active) = if hold
+                    && (time < delay
+                        || (time
+                            .partial_cmp(&delay)
+                            .is_some_and(std::cmp::Ordering::is_eq)
+                            && side == Limit::Left))
+                {
+                    (0., false)
+                } else if let Some(cap) = cap
+                    && (time > delay + cap
+                        || (time
+                            .partial_cmp(&(delay + cap))
+                            .is_some_and(std::cmp::Ordering::is_eq)
+                            && side == Limit::Right))
+                {
+                    (cap, false)
+                } else {
+                    (time - delay, true)
+                };
                 let (value, derivative) = at(elapsed);
                 let jet = wave.taylor_at(time, 0.125, 2, side).unwrap();
                 close(jet[0], value, 2e-13);
@@ -966,7 +975,12 @@ fn exponential_independent_delays_and_analytic_derivatives() {
             fall_tau: 0.5,
         };
         let transition = |time: f64, delay: f64, tau: f64, side| {
-            if time < delay || (time == delay && side == Limit::Left) {
+            if time < delay
+                || (time
+                    .partial_cmp(&delay)
+                    .is_some_and(std::cmp::Ordering::is_eq)
+                    && side == Limit::Left)
+            {
                 (0., 0., 0.)
             } else {
                 let e = (-(time - delay) / tau).exp();

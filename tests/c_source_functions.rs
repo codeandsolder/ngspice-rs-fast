@@ -313,7 +313,10 @@ fn interpolate(time: &[Real], value: &[Real], t: Real) -> Real {
     if k == time.len() {
         return value[k - 1];
     }
-    if time[k] == t {
+    if time[k]
+        .partial_cmp(&t)
+        .is_some_and(std::cmp::Ordering::is_eq)
+    {
         return value[k];
     }
     let (a, b) = (time[k - 1], time[k]);

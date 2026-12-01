@@ -105,7 +105,10 @@ fn sine_coefficient_error_bound(plot: &Plot, settings: FourierSettings) -> f64 {
         let offset = f64::from(i) * step;
         let x = from + offset;
         let right = times.partition_point(|&t| t < x);
-        if times[right] == x {
+        if times[right]
+            .partial_cmp(&x)
+            .is_some_and(std::cmp::Ordering::is_eq)
+        {
             continue;
         }
         let start = right

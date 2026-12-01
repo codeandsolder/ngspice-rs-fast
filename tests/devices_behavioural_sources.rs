@@ -252,8 +252,11 @@ fn values_follow_the_c_functions() {
     assert_eq!(at("hertz + v(a)"), 50.);
     // sin/cos/tan reduce their argument like C's MODULUS before evaluating.
     let x: Real = 100.;
-    let reduced =
-        x - Real::from((x / (2. * std::f64::consts::PI)) as i32) * 2. * std::f64::consts::PI;
+    let reduced = x - Real::from(
+        ngspice_rs::primitives::truncating_signed_integer::<i32>(x / (2. * std::f64::consts::PI))
+            .unwrap(),
+    ) * 2.
+        * std::f64::consts::PI;
     assert_eq!(at("sin(100 + v(a))"), reduced.sin());
 }
 

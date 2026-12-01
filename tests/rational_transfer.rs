@@ -356,7 +356,12 @@ fn native_s_xfer_matches_independent_c_ac_and_transient() -> SpiceResult<()> {
         let values = plot.column("v(out)").unwrap();
         let upper = time.partition_point(|v| v.re < t).min(time.len() - 1);
         let lower = upper.saturating_sub(1);
-        if lower == upper || time[upper].re == t {
+        if lower == upper
+            || time[upper]
+                .re
+                .partial_cmp(&t)
+                .is_some_and(std::cmp::Ordering::is_eq)
+        {
             values[upper].re
         } else {
             let fraction = (t - time[lower].re) / (time[upper].re - time[lower].re);
@@ -428,7 +433,7 @@ fn uic_transfer_output_constraints_detect_capacitor_conflicts() -> SpiceResult<(
             AnalysisKind::Transient,
             &["1u", "1m", "0", "1u", "uic"],
         );
-        if initial == 2. {
+        if initial.to_bits() == 2_f64.to_bits() {
             let plot = result?;
             assert!(plot.point_count() > 100);
         } else {
@@ -539,7 +544,7 @@ fn model_vector_candidates_invalidate_transfer_realization_transactionally() -> 
         session.update(&[gain, pole, initial], &mut EvalBudget::default())?;
         assert_eq!(
             session.topology(),
-            if gain == 2. {
+            if gain.to_bits() == 2_f64.to_bits() {
                 CandidateTopology::Reused
             } else {
                 CandidateTopology::Rebuilt

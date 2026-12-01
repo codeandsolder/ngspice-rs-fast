@@ -66,14 +66,14 @@ fn white_noise_knots_variance_covariance_and_interpolation() {
     let n = 30_000;
     let (count, average, var) =
         moments((1..=n).map(|k| p.value_at(f64::from(k) * 0.001, Limit::Right).unwrap()));
-    assert_eq!(count, n as usize);
+    assert_eq!(count, usize::try_from(n).unwrap());
     assert!(average.abs() < 0.045, "knot mean {average}");
     assert!((var - 4.).abs() < 0.15, "knot variance {var}");
     let (count, average_mid, var_mid) = moments((1..=n).map(|k| {
         p.value_at((f64::from(k) + 0.5) * 0.001, Limit::Right)
             .unwrap()
     }));
-    assert_eq!(count, n as usize);
+    assert_eq!(count, usize::try_from(n).unwrap());
     assert!(average_mid.abs() < 0.045);
     assert!((var_mid - 2.).abs() < 0.10, "midpoint variance {var_mid}");
     let q = p.clone();

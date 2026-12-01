@@ -403,62 +403,59 @@ fn producer_guards_use_intrinsic_germ_and_exact_one_sided_selection() -> TestRes
     Ok(())
 }
 
+use model_kernel_api::{Error, Point, taylor::TaylorPoint};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[derive(Debug)]
+struct GermOnly(Arc<AtomicUsize>);
+
+impl Kernel for GermOnly {
+    type Prepared = Real;
+
+    fn prepare(&self, values: &[Real], _: Real) -> model_kernel_api::Result<Real> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        if let [c] = values
+            && *c > 0.
+        {
+            Ok(*c)
+        } else {
+            Err(Error::Domain("invalid capacitance".into()))
+        }
+    }
+
+    fn evaluate(&self, _: &Real, _: &[Real], _: &mut Point<'_>) -> model_kernel_api::Result<()> {
+        Err(Error::Unsupported("unexpected scalar evaluation"))
+    }
+
+    fn evaluate_taylor(
+        &self,
+        c: &Real,
+        input: TaylorInput<'_>,
+        out: &mut TaylorPoint<'_>,
+    ) -> model_kernel_api::Result<()> {
+        out.current.fill(0.);
+        out.conductance.fill(0.);
+        for (degree, coefficients) in input.coefficients.as_chunks::<2>().0.iter().enumerate() {
+            let charge = c * (coefficients[0] - coefficients[1]);
+            out.charge[2 * degree..2 * degree + 2].copy_from_slice(&[charge, -charge]);
+            out.capacitance[4 * degree..4 * degree + 4].copy_from_slice(&if degree == 0 {
+                [*c, -*c, -*c, *c]
+            } else {
+                [0.; 4]
+            });
+        }
+        Ok(())
+    }
+}
+
 #[test]
 fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestResult {
     use crate::devices::{AnalysisMode, Forcing, LoadRequest};
     use model_kernel_api::{
-        ABI_VERSION, Descriptor, Equation, Error, Parameter, Point,
-        taylor::{TaylorCapability, TaylorPoint},
+        ABI_VERSION, Descriptor, Equation, Parameter,
+        taylor::TaylorCapability,
         trial::{TrialCapabilities, TrialPolicy},
     };
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[derive(Debug)]
-    struct GermOnly(Arc<AtomicUsize>);
-
-    impl Kernel for GermOnly {
-        type Prepared = Real;
-
-        fn prepare(&self, values: &[Real], _: Real) -> model_kernel_api::Result<Real> {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            if let [c] = values
-                && *c > 0.
-            {
-                Ok(*c)
-            } else {
-                Err(Error::Domain("invalid capacitance".into()))
-            }
-        }
-
-        fn evaluate(
-            &self,
-            _: &Real,
-            _: &[Real],
-            _: &mut Point<'_>,
-        ) -> model_kernel_api::Result<()> {
-            Err(Error::Unsupported("unexpected scalar evaluation"))
-        }
-
-        fn evaluate_taylor(
-            &self,
-            c: &Real,
-            input: TaylorInput<'_>,
-            out: &mut TaylorPoint<'_>,
-        ) -> model_kernel_api::Result<()> {
-            out.current.fill(0.);
-            out.conductance.fill(0.);
-            for (degree, coefficients) in input.coefficients.as_chunks::<2>().0.iter().enumerate() {
-                let charge = c * (coefficients[0] - coefficients[1]);
-                out.charge[2 * degree..2 * degree + 2].copy_from_slice(&[charge, -charge]);
-                out.capacitance[4 * degree..4 * degree + 4].copy_from_slice(&if degree == 0 {
-                    [*c, -*c, -*c, *c]
-                } else {
-                    [0.; 4]
-                });
-            }
-            Ok(())
-        }
-    }
 
     let count = Arc::new(AtomicUsize::new(0));
     let artifact = Artifact::new(

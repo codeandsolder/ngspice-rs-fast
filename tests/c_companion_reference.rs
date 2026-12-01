@@ -29,7 +29,12 @@ fn at(plot: &Plot, name: &str, t: f64) -> f64 {
     let column = plot.column(name).unwrap_or_else(|| panic!("no {name}"));
     let upper = time.partition_point(|v| v.re < t).min(time.len() - 1);
     let lower = upper.saturating_sub(1);
-    if upper == lower || time[upper].re == t {
+    if upper == lower
+        || time[upper]
+            .re
+            .partial_cmp(&t)
+            .is_some_and(std::cmp::Ordering::is_eq)
+    {
         return column[upper].re;
     }
     let f = (t - time[lower].re) / (time[upper].re - time[lower].re);
@@ -94,7 +99,9 @@ fn compare(
         }
     }
     assert!((times[times.len() - 1].re - stop).abs() <= 1e-9 * stop);
-    let mut instants: Vec<f64> = (0..=((stop / grid).round() as usize))
+    let mut instants: Vec<f64> = (0
+        ..=(ngspice_rs::primitives::exact_nonnegative_integer::<usize>((stop / grid).round())
+            .unwrap()))
         .map(|i| exact_unsigned_real(i).unwrap() * grid)
         .collect();
     instants.extend(breakpoints);

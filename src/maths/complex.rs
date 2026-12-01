@@ -1317,6 +1317,14 @@ impl ComplexLu {
 mod tests {
     use super::*;
 
+    fn assert_complex_solution_matches(actual: &[Complex], expected: &[Complex]) {
+        for (actual, expected) in actual.iter().zip(expected) {
+            let scale = expected.re.abs().max(expected.im.abs()).max(1.);
+            assert!((actual.re - expected.re).abs() <= 1e-12 * scale);
+            assert!((actual.im - expected.im).abs() <= 1e-12 * scale);
+        }
+    }
+
     #[test]
     fn independent_frequency_tiles_match_scalar_solve_and_transpose() {
         let positions = (0..3).flat_map(|r| (0..3).map(move |c| (r, c)));
@@ -1369,11 +1377,7 @@ mod tests {
                     } else {
                         scalar.solve(&rhs).unwrap()
                     };
-                    for (actual, expected) in actual.into_iter().zip(expected) {
-                        let scale = expected.re.abs().max(expected.im.abs()).max(1.);
-                        assert!((actual.re - expected.re).abs() <= 1e-12 * scale);
-                        assert!((actual.im - expected.im).abs() <= 1e-12 * scale);
-                    }
+                    assert_complex_solution_matches(&actual, &expected);
                 }
             }
         }
@@ -1392,11 +1396,7 @@ mod tests {
                     scalar.solve(&rhs).unwrap()
                 };
                 let actual = solution.unwrap();
-                for (a, b) in actual.iter().zip(expected) {
-                    let scale = b.re.abs().max(b.im.abs()).max(1.);
-                    assert!((a.re - b.re).abs() <= 1e-12 * scale);
-                    assert!((a.im - b.im).abs() <= 1e-12 * scale);
-                }
+                assert_complex_solution_matches(&actual, &expected);
                 // Independent physical backward-error check against A+jωE
                 // rather than trusting agreement between two LU algorithms.
                 let mut product = [Complex::ZERO; 3];

@@ -617,7 +617,10 @@ fn timed_switch_dc_sweeps_retain_accepted_hysteresis() -> SpiceResult<()> {
                     let start: f64 = start.parse().unwrap();
                     let stop: f64 = stop.parse().unwrap();
                     let step: f64 = step.parse().unwrap();
-                    let points = 1 + ((stop - start) / step).round() as usize;
+                    let points = 1 + ngspice_rs::primitives::exact_nonnegative_integer::<usize>(
+                        ((stop - start) / step).round(),
+                    )
+                    .unwrap();
                     assert_eq!(result.point_count(), 2 * points);
                     for outer in 0..2 {
                         let mut on = false;

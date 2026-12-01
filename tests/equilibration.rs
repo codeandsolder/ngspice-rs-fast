@@ -260,13 +260,17 @@ fn coefficient_rhs_solution_and_original_residual_range_failures_are_explicit() 
     assert!(EquilibratedSparseLu::new(&s, None).is_err());
     assert!(EquilibratedDenseLu::new(&d).is_err());
     assert!(EquilibratedComplexLu::from_operators(&s, &SparseMatrix::new(2, 2), 0.0).is_err());
-    for (coefficient, rhs) in [(1e-200, f64::MAX), (1e200, 1e-200), (1e200, 1e-100)] {
+    for (coefficient, rhs, residual_only) in [
+        (1e-200, f64::MAX, false),
+        (1e200, 1e-200, false),
+        (1e200, 1e-100, true),
+    ] {
         let (s, d) = matrices(&[&[coefficient]]);
         let sf = EquilibratedSparseLu::new(&s, None).unwrap();
         let df = EquilibratedDenseLu::new(&d).unwrap();
         // Third case overflows the original-unit normwise residual scale only
         // when checking a deliberately enormous candidate, not during solve.
-        if rhs == 1e-100 {
+        if residual_only {
             assert!(
                 sf.check_residual(&Vector::zeros(1), &Vector::from_slice(&[f64::MAX]))
                     .is_err()
@@ -435,12 +439,12 @@ fn original_backward_error_enabled_vs_disabled_cost() {
         let mut matrix = SparseMatrix::new(order, order);
         let mut entries = Vec::with_capacity(3 * order);
         for row in 0..order {
-            for (col, coefficient) in [
-                (row, 4.),
-                (row.saturating_sub(1), -1.),
-                ((row + 1).min(order - 1), -1.),
+            for (col, coefficient, diagonal) in [
+                (row, 4., true),
+                (row.saturating_sub(1), -1., false),
+                ((row + 1).min(order - 1), -1., false),
             ] {
-                if col == row && coefficient != 4. {
+                if col == row && !diagonal {
                     continue;
                 }
                 matrix.add(row, col, coefficient).unwrap();

@@ -664,6 +664,31 @@ mod tests {
         assert_eq!(after.value("dtemp").unwrap().to_bits(), 0_f64.to_bits());
     }
 
+    fn check_replay_baseline(
+        ordinary: &super::super::Thermal,
+        original: &super::super::Thermal,
+        replay: &super::super::Diode,
+    ) {
+        assert_eq!(ordinary.vt.to_bits(), original.vt.to_bits());
+        assert_eq!(ordinary.csat.to_bits(), original.csat.to_bits());
+        assert_eq!(
+            ordinary.conductance.to_bits(),
+            original.conductance.to_bits()
+        );
+        for (ordinary, replay) in [
+            (ordinary.ikf, original.ikf),
+            (ordinary.ikr, original.ikr),
+            (ordinary.ikp, original.ikp),
+        ] {
+            assert_eq!(ordinary.map(Real::to_bits), replay.map(Real::to_bits));
+        }
+        assert_eq!(original.ikp.map(Real::to_bits), Some(0_f64.to_bits()));
+        assert_eq!(replay.parameters.model.tlev, 2);
+        assert_eq!(replay.parameters.model.tlevc, 1);
+        assert_eq!(replay.parameters.model.nbv.to_bits(), 1.3_f64.to_bits());
+        assert_eq!(replay.parameters.model.eg.to_bits(), 1.16_f64.to_bits());
+    }
+
     #[test]
     fn setup_quantities_are_not_reconstructed_during_replay() {
         let context = ModelContext::new(79., 27.);
@@ -693,24 +718,7 @@ mod tests {
             })
             .unwrap();
         let original = replay.thermal(&context).unwrap();
-        assert_eq!(ordinary.vt.to_bits(), original.vt.to_bits());
-        assert_eq!(ordinary.csat.to_bits(), original.csat.to_bits());
-        assert_eq!(
-            ordinary.conductance.to_bits(),
-            original.conductance.to_bits()
-        );
-        for (ordinary, replay) in [
-            (ordinary.ikf, original.ikf),
-            (ordinary.ikr, original.ikr),
-            (ordinary.ikp, original.ikp),
-        ] {
-            assert_eq!(ordinary.map(Real::to_bits), replay.map(Real::to_bits));
-        }
-        assert_eq!(original.ikp.map(Real::to_bits), Some(0_f64.to_bits()));
-        assert_eq!(replay.parameters.model.tlev, 2);
-        assert_eq!(replay.parameters.model.tlevc, 1);
-        assert_eq!(replay.parameters.model.nbv.to_bits(), 1.3_f64.to_bits());
-        assert_eq!(replay.parameters.model.eg.to_bits(), 1.16_f64.to_bits());
+        check_replay_baseline(&ordinary, &original, &replay);
         let saved = replay.parameters.setup;
         for (scope, keyword, value) in [
             (ParameterScope::Model, "rs", 0.),

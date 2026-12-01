@@ -436,39 +436,7 @@ mod tests {
                 let lambda = (delay / line.length).powi(2);
                 assert!(lambda.is_finite() && lambda > 0.);
                 summed_lambdas += lambda;
-                for row in 0..order {
-                    let (mut cv, mut li) = (0.0_f64, 0.0_f64);
-                    let (mut cv_mass, mut li_mass) = (0.0_f64, 0.0_f64);
-                    for k in 0..order {
-                        let current_term =
-                            line.c.data()[row * order + k] * modes.voltage_basis[k * order + mode];
-                        let voltage_term =
-                            line.l.data()[row * order + k] * modes.current_basis[k * order + mode];
-                        cv += current_term;
-                        li += voltage_term;
-                        cv_mass += current_term.abs();
-                        li_mass += voltage_term.abs();
-                    }
-                    let expected_current = modes.current_basis[row * order + mode];
-                    let expected_voltage = lambda * modes.voltage_basis[row * order + mode];
-                    // Backward error is measured against the absolute sum
-                    // of the dot-product terms, never a near-zero component.
-                    // Component-wise relative error is undefined for a
-                    // physically valid mode containing cancellations.
-                    let budget = 64. * f64::from(u32::try_from(order).unwrap()) * f64::EPSILON;
-                    assert!(
-                        (cv - expected_current).abs()
-                            <= budget * (cv_mass + expected_current.abs()).max(f64::MIN_POSITIVE),
-                        "C V=I: {order} conductors mode={mode} row={row}, residual={:.17e}",
-                        cv - expected_current
-                    );
-                    assert!(
-                        (li - expected_voltage).abs()
-                            <= budget * (li_mass + expected_voltage.abs()).max(f64::MIN_POSITIVE),
-                        "L I=lambda V: {order} conductors mode={mode} row={row}, residual={:.17e}",
-                        li - expected_voltage
-                    );
-                }
+                check_modal_equations(&line, &modes, mode, lambda);
                 for other in 0..order {
                     let mut overlap = 0.;
                     for row in 0..order {
@@ -491,6 +459,48 @@ mod tests {
             assert!(
                 (trace_lc - summed_lambdas).abs() <= trace_lc.abs() * 5e-11,
                 "sum of modal eigenvalues differs from physical trace(LC): order={order}"
+            );
+        }
+    }
+
+    fn check_modal_equations(
+        line: &CoupledLinePlan,
+        modes: &CoupledLineModes,
+        mode: usize,
+        lambda: Real,
+    ) {
+        let order = modes.conductors;
+        for row in 0..order {
+            let (mut cv, mut li) = (0.0_f64, 0.0_f64);
+            let (mut cv_mass, mut li_mass) = (0.0_f64, 0.0_f64);
+            for k in 0..order {
+                let current_term =
+                    line.c.data()[row * order + k] * modes.voltage_basis[k * order + mode];
+                let voltage_term =
+                    line.l.data()[row * order + k] * modes.current_basis[k * order + mode];
+                cv += current_term;
+                li += voltage_term;
+                cv_mass += current_term.abs();
+                li_mass += voltage_term.abs();
+            }
+            let expected_current = modes.current_basis[row * order + mode];
+            let expected_voltage = lambda * modes.voltage_basis[row * order + mode];
+            // Backward error is measured against the absolute sum
+            // of the dot-product terms, never a near-zero component.
+            // Component-wise relative error is undefined for a
+            // physically valid mode containing cancellations.
+            let budget = 64. * f64::from(u32::try_from(order).unwrap()) * f64::EPSILON;
+            assert!(
+                (cv - expected_current).abs()
+                    <= budget * (cv_mass + expected_current.abs()).max(f64::MIN_POSITIVE),
+                "C V=I: {order} conductors mode={mode} row={row}, residual={:.17e}",
+                cv - expected_current
+            );
+            assert!(
+                (li - expected_voltage).abs()
+                    <= budget * (li_mass + expected_voltage.abs()).max(f64::MIN_POSITIVE),
+                "L I=lambda V: {order} conductors mode={mode} row={row}, residual={:.17e}",
+                li - expected_voltage
             );
         }
     }

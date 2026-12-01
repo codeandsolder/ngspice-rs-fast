@@ -251,12 +251,17 @@ fn pulse_knots(levels: [f64; 2], timing: [f64; 5], stop: f64) -> Vec<(f64, f64)>
     let ([v1, v2], [td, tr, tf, pw, per]) = (levels, timing);
     let mut knots = vec![(0., v1)];
     let mut start = td;
-    while start < stop {
+    loop {
+        if start >= stop {
+            break;
+        }
         knots.push((start, v1));
         knots.push((start + tr, v2));
         knots.push((start + tr + pw, v2));
         knots.push((start + tr + pw + tf, v1));
-        start += per;
+        let next = start + per;
+        assert!(next > start);
+        start = next;
     }
     knots.push((stop + 1., v1));
     knots
@@ -461,11 +466,11 @@ fn closed_form_errors_from(
     for (t, v) in times.iter().zip(&vin) {
         assert!(
             (model.lti.input(*t) - v).abs() < drive_tolerance
-                || model
-                    .lti
-                    .knots
-                    .windows(2)
-                    .any(|w| w[0].0 == w[1].0 && w[0].0 == *t),
+                || model.lti.knots.windows(2).any(|w| w[0]
+                    .0
+                    .partial_cmp(&w[1].0)
+                    .is_some_and(std::cmp::Ordering::is_eq)
+                    && w[0].0.partial_cmp(t).is_some_and(std::cmp::Ordering::is_eq)),
             "model drive differs from the deck at t={t:e}: {} vs {v}",
             model.lti.input(*t)
         );

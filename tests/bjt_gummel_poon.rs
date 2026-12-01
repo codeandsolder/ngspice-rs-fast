@@ -402,7 +402,7 @@ fn charges_are_disposable_and_integrate_actual_nonlinear_q() {
         let q = first[base + slot];
         let old = history.accepted(1).unwrap()[base + slot];
         close(first[base + slot + 1], (q - old) / dt, 1e-12, 1e-15);
-        if q != old {
+        if q.partial_cmp(&old) != Some(std::cmp::Ordering::Equal) {
             moved += 1;
         }
     }

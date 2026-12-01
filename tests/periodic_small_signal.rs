@@ -622,7 +622,10 @@ fn transient_phasor(
     let mut sum = Complex::ZERO;
     for index in 0..samples {
         let t = (f64::from(index) + 0.5).mul_add((stop - start) / f64::from(samples), start);
-        while time[cursor + 1].re < t {
+        for _ in cursor + 1..time.len() {
+            if time[cursor + 1].re >= t {
+                break;
+            }
             cursor += 1;
         }
         let fraction = (t - time[cursor].re) / (time[cursor + 1].re - time[cursor].re);

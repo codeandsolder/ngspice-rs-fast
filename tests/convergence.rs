@@ -270,7 +270,9 @@ fn spice3_gmin_walks_gmin_times_factor_powers_down_to_gmin() {
     for (got, want) in gmins.iter().zip(expected) {
         assert!((got - want).abs() <= 1e-12 * want, "{gmins:?}");
     }
-    assert!(report.stages.iter().all(|stage| stage.source_scale == 1.));
+    for stage in &report.stages {
+        assert_eq!(stage.source_scale, 1.);
+    }
     assert_original_equations_solved(&report);
 }
 

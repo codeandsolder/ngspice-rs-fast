@@ -292,7 +292,8 @@ fn junction_temperature_and_breakdown_follow_b3temp() {
         2e-6f64.mul_add(1e-10, 1e-12 * 1e-4),
     );
     close(junction(&nominal, 1).saturation_current_a(), 1e-14);
-    assert!(nominal.drain_area == 1e-12 && nominal.drain_perimeter == 2e-6);
+    assert_eq!(nominal.drain_area, 1e-12);
+    assert_eq!(nominal.drain_perimeter, 2e-6);
     // With zero areas and perimeters C substitutes 1e-14 A.
     let cold = setup("", "", 27.);
     close(junction(&cold, 1).saturation_current_a(), 1e-14);

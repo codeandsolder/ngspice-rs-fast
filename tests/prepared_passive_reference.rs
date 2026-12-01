@@ -198,7 +198,12 @@ fn at(plot: &Plot, name: &str, time: f64) -> f64 {
         .partition_point(|value| value.re < time)
         .min(times.len() - 1);
     let lower = upper.saturating_sub(1);
-    if upper == lower || times[upper].re == time {
+    if upper == lower
+        || times[upper]
+            .re
+            .partial_cmp(&time)
+            .is_some_and(std::cmp::Ordering::is_eq)
+    {
         return column[upper].re;
     }
     let fraction = (time - times[lower].re) / (times[upper].re - times[lower].re);

@@ -1335,7 +1335,13 @@ fn modal_trials_are_repeatable_across_rejection_and_history_pruning() {
         let wave = history.delay(0).unwrap().as_waveform().unwrap();
         assert_eq!(wave.last_time(), Some(time));
         assert!(wave.time(0).unwrap() <= time - longest);
-        assert!(wave.len() <= 2 + (longest / dt).ceil() as usize);
+        assert!(
+            wave.len()
+                <= 2 + ngspice_rs::primitives::exact_nonnegative_integer::<usize>(
+                    (longest / dt).ceil()
+                )
+                .unwrap()
+        );
     }
 }
 

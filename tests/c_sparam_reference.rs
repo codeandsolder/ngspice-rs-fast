@@ -79,10 +79,16 @@ fn sorted_names(plot: &Plot) -> Vec<String> {
 
 /// Compares every plot; `singular_z` names plots whose Z block does not exist.
 fn compare(name: &str, inputs: &DeckInputs<'_>, singular_z: bool) {
-    compare_with_bound(name, inputs, singular_z, 1e-9);
+    compare_with_bound(name, inputs, singular_z, 1e-9, false);
 }
 
-fn compare_with_bound(name: &str, inputs: &DeckInputs<'_>, singular_z: bool, relative: f64) {
+fn compare_with_bound(
+    name: &str,
+    inputs: &DeckInputs<'_>,
+    singular_z: bool,
+    relative: f64,
+    omit_internal_nodes: bool,
+) {
     let (got, want) = run_both(name, inputs);
     assert_eq!(got.len(), want.len(), "{name}: plot count");
     for (index, (got, want)) in got.plots.iter().zip(&want.plots).enumerate() {
@@ -92,7 +98,7 @@ fn compare_with_bound(name: &str, inputs: &DeckInputs<'_>, singular_z: bool, rel
         assert_eq!(
             sorted_names(got)
                 .into_iter()
-                .filter(|name| relative != 1e-6
+                .filter(|name| !omit_internal_nodes
                     || !(name.starts_with("v(q1#") || name.starts_with("v(m1#")))
                 .collect::<Vec<_>>(),
             sorted_names(want),
@@ -290,6 +296,7 @@ fn nonlinear_sp_noise_matches_c() {
         ),
         false,
         1e-6,
+        true,
     );
     compare_with_bound(
         "mos-noise",
@@ -298,6 +305,7 @@ fn nonlinear_sp_noise_matches_c() {
         ),
         false,
         1e-6,
+        true,
     );
 }
 

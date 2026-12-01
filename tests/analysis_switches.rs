@@ -374,7 +374,10 @@ fn accumulated_grids_visit_cs_dctrcurv_values() {
         .unwrap();
     let mut kelvin: f64 = 27. + 273.15;
     let mut want = vec![];
-    while (kelvin - 273.15) - 28. <= 1e3 * f64::EPSILON {
+    for _ in 0..=10 {
+        if (kelvin - 273.15) - 28. > 1e3 * f64::EPSILON {
+            break;
+        }
         want.push(kelvin - 273.15);
         kelvin += 0.1;
     }

@@ -780,7 +780,10 @@ mod tests {
     }
 
     fn waveform(name: &str) -> Vec<(Real, Real)> {
-        if let Some(width) = name.strip_prefix('w') {
+        let Some(width) = name.strip_prefix('w') else {
+            return ordinary_waveform(name);
+        };
+        {
             let end = (1000. + width.parse::<Real>().unwrap()) * 1e-9;
             vec![
                 (0., 0.),
@@ -790,7 +793,11 @@ mod tests {
                 (end + 10e-9, 0.),
                 (6e-6, 0.),
             ]
-        } else if name == "reverse" {
+        }
+    }
+
+    fn ordinary_waveform(name: &str) -> Vec<(Real, Real)> {
+        if name == "reverse" {
             vec![
                 (0., 5.),
                 (1e-6, 5.),

@@ -126,16 +126,17 @@ fn the_lc_case_equals_the_lossless_t_line() {
     // then (-1/3)(0.6) per round trip.
     let exact = |time: f64| {
         let mut v = 0.;
-        let mut k = 0;
         let mut factor = (2. / 3.) * 1.6;
-        while 2e-9f64.mul_add(-f64::from(2 * k + 1), time) > 0. {
+        for k in 0.. {
+            if 2e-9f64.mul_add(-f64::from(2 * k + 1), time) <= 0. {
+                break;
+            }
             v = f64::mul_add(
                 factor,
                 source(2e-9f64.mul_add(-f64::from(2 * k + 1), time)),
                 v,
             );
             factor *= -0.2;
-            k += 1;
         }
         v
     };

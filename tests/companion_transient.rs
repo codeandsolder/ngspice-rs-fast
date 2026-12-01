@@ -191,10 +191,15 @@ fn pulse_rc(t: f64, td: f64, tr: f64, pw: f64, tf: f64, per: f64) -> f64 {
     };
     let mut v = 0.;
     let mut start = td;
-    while start < t {
+    loop {
+        if start >= t {
+            break;
+        }
         v += (ramp(t - start) - ramp(t - start - tr)) / tr
             - (ramp(t - start - tr - pw) - ramp(t - start - tr - pw - tf)) / tf;
-        start += per;
+        let next = start + per;
+        assert!(next > start);
+        start = next;
     }
     v
 }
@@ -644,14 +649,19 @@ fn a_step_in_the_forcing_uses_the_left_limit_until_the_breakpoint_then_the_right
     let ts = times(&p);
     let jump = ts
         .iter()
-        .position(|t| *t == 1e-3)
+        .position(|t| t.to_bits() == 1e-3_f64.to_bits())
         .expect("sample on the jump");
     // The step ending on the jump sees v(in) = 0 (left limit); there is no
     // second sample at the same instant (C emits none either) and the next
     // step, which starts at the jump, sees the new level.
     assert_eq!(p.value("v(in)", jump).unwrap().re, 0.);
     assert_eq!(p.value("v(out)", jump).unwrap().re, 0.);
-    assert_eq!(ts.iter().filter(|t| **t == 1e-3).count(), 1);
+    assert_eq!(
+        ts.iter()
+            .filter(|t| t.to_bits() == 1e-3_f64.to_bits())
+            .count(),
+        1
+    );
     assert_eq!(p.value("v(in)", jump + 1).unwrap().re, 1.);
     // After the restart the first step is backward Euler and short.
     assert!(ts[jump + 1] - ts[jump] <= 0.1 * 1e-4 * (1. + 1e-9));

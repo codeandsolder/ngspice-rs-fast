@@ -7072,18 +7072,203 @@ mod tests {
         assert!(history.delay(inactive).is_some());
     }
 
+    fn initialize_ltra_history(
+        circuit: &Circuit,
+        history: &mut crate::devices::StateHistory,
+        scale: crate::primitives::Real,
+    ) {
+        use crate::devices::{
+            delay::{DelayUpdate, WaveformUpdate},
+            state::HistoryPublication,
+        };
+        use crate::primitives::Real;
+        let updates = circuit
+            .devices()
+            .iter()
+            .enumerate()
+            .map(|(ordinal, device)| {
+                let middle = if device.name() == "o3" { 0.75 } else { 1. };
+                let factor = scale * Real::from(u32::try_from(ordinal + 1).unwrap());
+                (
+                    ordinal,
+                    DelayUpdate::Waveform(WaveformUpdate {
+                        reset: Some(
+                            [0., middle, 2.]
+                                .into_iter()
+                                .map(|time| {
+                                    (
+                                        time,
+                                        vec![
+                                            factor * time,
+                                            0.5 * factor * time,
+                                            -factor * time * time,
+                                            -0.25 * factor * time,
+                                        ],
+                                    )
+                                })
+                                .collect(),
+                        ),
+                        ..WaveformUpdate::default()
+                    }),
+                )
+            })
+            .collect::<Vec<_>>();
+        let trial = history.trial();
+        history
+            .accept_transaction(
+                trial,
+                HistoryPublication::Initialize,
+                |_, _| Ok(updates),
+                |_| Ok(()),
+            )
+            .unwrap();
+    }
+
+    fn compare_ltra_attempt(
+        run: &super::PreparedRun<'_>,
+        history: &crate::devices::StateHistory,
+        time: crate::primitives::Real,
+        context: &super::ModelContext,
+        coefficients: &crate::maths::Coefficients,
+        forcing: crate::devices::Forcing,
+    ) -> Vec<u64> {
+        use super::LoadRequest;
+        use crate::maths::{SparseMatrix, Vector};
+        use crate::primitives::Real;
+        let n = run.circuit().unknown_count();
+        let before = run.ltra_work();
+        let mut attempt = run
+            .transient_attempt(history, context, time, coefficients, forcing)
+            .unwrap();
+        assert!(
+            run.transient_attempt(history, context, time, coefficients, forcing)
+                .is_err()
+        );
+        let mut result = Vec::new();
+        for iteration in 0..3_u32 {
+            let x = Vector::from_slice(
+                &(0..n)
+                    .map(|row| {
+                        0.01f64.mul_add(
+                            Real::from(u32::try_from(row).unwrap()),
+                            Real::from(iteration),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            let request: LoadRequest<'_> = attempt.request(&x);
+            let mut expected = SparseMatrix::new(n, n);
+            let mut actual = SparseMatrix::new(n, n);
+            let mut rhs_expected = Vector::zeros(n);
+            let mut rhs_actual = Vector::zeros(n);
+            let mut trial_expected = history.trial();
+            let mut trial_actual = history.trial();
+            run.load(
+                &request,
+                &mut expected,
+                &mut rhs_expected,
+                &mut trial_expected,
+            )
+            .unwrap();
+            attempt
+                .load(&x, &mut actual, &mut rhs_actual, &mut trial_actual)
+                .unwrap();
+            let signatures = |matrix: &SparseMatrix| {
+                matrix
+                    .triplets()
+                    .iter()
+                    .map(|t| (t.row, t.col, t.value.to_bits()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(signatures(&actual), signatures(&expected));
+            let bits = |rhs: &Vector| {
+                rhs.as_slice()
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(bits(&rhs_actual), bits(&rhs_expected));
+            assert_eq!(trial_actual, trial_expected);
+            let expected_obs = run
+                .observe_real(&request, &[], Some((time, forcing)), Some(&trial_expected))
+                .unwrap();
+            let actual_obs = attempt.observe(&x, &trial_actual).unwrap();
+            let obs_bits = |values: &[crate::primitives::Complex]| {
+                values
+                    .iter()
+                    .map(|value| (value.re.to_bits(), value.im.to_bits()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(obs_bits(&actual_obs), obs_bits(&expected_obs));
+            result = bits(&rhs_actual);
+        }
+        drop(attempt);
+        let after = run.ltra_work();
+        assert_eq!(after.attempts - before.attempts, 1);
+        assert_eq!(after.newton_loads - before.newton_loads, 3);
+        assert_eq!(after.line_loads - before.line_loads, 24); // 6 transient lines × 3, plus 2 isolated observations × 3
+        assert_eq!(
+            after.convolution_evaluations - before.convolution_evaluations,
+            6
+        );
+        assert_eq!(
+            after.coefficient_preparations - before.coefficient_preparations,
+            4
+        );
+        result
+    }
+
+    fn check_empty_ltra_history(
+        circuit: &Circuit,
+        run: &super::PreparedRun<'_>,
+        model: &super::ModelContext,
+        coefficients: &crate::maths::Coefficients,
+        forcing: crate::devices::Forcing,
+    ) {
+        use crate::maths::{SparseMatrix, Vector};
+        let n = circuit.unknown_count();
+        // Merely opening an attempt performs no device work. Empty histories
+        // still fail when stamping, just as with a direct one-off load.
+        let empty = circuit.state_history().unwrap();
+        let before = run.ltra_work();
+        let mut proposal = run
+            .transient_attempt(&empty, model, 2.25, coefficients, forcing)
+            .unwrap();
+        let x = Vector::zeros(n);
+        let mut matrix = SparseMatrix::new(n, n);
+        let mut rhs = Vector::zeros(n);
+        let mut trial = empty.trial();
+        let expected = run
+            .load(&proposal.request(&x), &mut matrix, &mut rhs, &mut trial)
+            .unwrap_err();
+        let actual = proposal
+            .load(&x, &mut matrix, &mut rhs, &mut trial)
+            .unwrap_err();
+        assert_eq!(actual.to_string(), expected.to_string());
+        drop(proposal);
+        let after = run.ltra_work();
+        assert_eq!(
+            after.coefficient_preparations,
+            before.coefficient_preparations
+        );
+        assert_eq!(
+            after.convolution_evaluations,
+            before.convolution_evaluations
+        );
+    }
+
     // Compare the actual production load and observation paths, not just a
     // synthetic cache lookup. Synthetic accepted histories intentionally
     // include equal-length timelines with different interior knots.
     #[test]
     fn ltra_attempts_preserve_stamps_and_separate_histories() {
-        use super::{LoadRequest, ModelContext};
+        use super::ModelContext;
         use crate::devices::{
             Forcing, Limit, StateHistory, TransientTiming,
             delay::{DelayUpdate, WaveformUpdate},
             state::HistoryPublication,
         };
-        use crate::maths::{IntegrationMethod, SparseMatrix, StepHistory, Vector};
+        use crate::maths::{IntegrationMethod, StepHistory};
         use crate::netlist::{Parser, source::parse_deck_text};
         use crate::primitives::Real;
         use std::path::Path;
@@ -7113,53 +7298,10 @@ o7 m 0 n 0 rg
         circuit
             .set_observations(&["i(o1)".into(), "i(o2)".into()])
             .unwrap();
-        let initialize = |history: &mut StateHistory, scale: Real| {
-            let updates = circuit
-                .devices()
-                .iter()
-                .enumerate()
-                .map(|(ordinal, device)| {
-                    let middle = if device.name() == "o3" { 0.75 } else { 1. };
-                    let factor = scale * Real::from(u32::try_from(ordinal + 1).unwrap());
-                    (
-                        ordinal,
-                        DelayUpdate::Waveform(WaveformUpdate {
-                            reset: Some(
-                                [0., middle, 2.]
-                                    .into_iter()
-                                    .map(|time| {
-                                        (
-                                            time,
-                                            vec![
-                                                factor * time,
-                                                0.5 * factor * time,
-                                                -factor * time * time,
-                                                -0.25 * factor * time,
-                                            ],
-                                        )
-                                    })
-                                    .collect(),
-                            ),
-                            ..WaveformUpdate::default()
-                        }),
-                    )
-                })
-                .collect::<Vec<_>>();
-            let trial = history.trial();
-            history
-                .accept_transaction(
-                    trial,
-                    HistoryPublication::Initialize,
-                    |_, _| Ok(updates),
-                    |_| Ok(()),
-                )
-                .unwrap();
-        };
         let mut history = circuit.state_history().unwrap();
-        initialize(&mut history, 1.);
+        initialize_ltra_history(&circuit, &mut history, 1.);
         let original = history.clone();
         let run = circuit.prepare_run();
-        let n = circuit.unknown_count();
         let forcing = Forcing {
             limit: Limit::Right,
             timing: TransientTiming::new(0.25, 4., 0.25).unwrap(),
@@ -7171,88 +7313,8 @@ o7 m 0 n 0 rg
         let changed_gmin = model.with_gmin(1e-6);
 
         let compare = |history: &StateHistory, time: Real, context: &ModelContext| {
-            let before = run.ltra_work();
-            let mut attempt = run
-                .transient_attempt(history, context, time, &coefficients, forcing)
-                .unwrap();
-            assert!(
-                run.transient_attempt(history, context, time, &coefficients, forcing)
-                    .is_err()
-            );
-            let mut result = Vec::new();
-            for iteration in 0..3_u32 {
-                let x = Vector::from_slice(
-                    &(0..n)
-                        .map(|row| {
-                            0.01f64.mul_add(
-                                Real::from(u32::try_from(row).unwrap()),
-                                Real::from(iteration),
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                );
-                let request: LoadRequest<'_> = attempt.request(&x);
-                let mut expected = SparseMatrix::new(n, n);
-                let mut actual = SparseMatrix::new(n, n);
-                let mut rhs_expected = Vector::zeros(n);
-                let mut rhs_actual = Vector::zeros(n);
-                let mut trial_expected = history.trial();
-                let mut trial_actual = history.trial();
-                run.load(
-                    &request,
-                    &mut expected,
-                    &mut rhs_expected,
-                    &mut trial_expected,
-                )
-                .unwrap();
-                attempt
-                    .load(&x, &mut actual, &mut rhs_actual, &mut trial_actual)
-                    .unwrap();
-                let signatures = |matrix: &SparseMatrix| {
-                    matrix
-                        .triplets()
-                        .iter()
-                        .map(|t| (t.row, t.col, t.value.to_bits()))
-                        .collect::<Vec<_>>()
-                };
-                assert_eq!(signatures(&actual), signatures(&expected));
-                let bits = |rhs: &Vector| {
-                    rhs.as_slice()
-                        .iter()
-                        .map(|value| value.to_bits())
-                        .collect::<Vec<_>>()
-                };
-                assert_eq!(bits(&rhs_actual), bits(&rhs_expected));
-                assert_eq!(trial_actual, trial_expected);
-                let expected_obs = run
-                    .observe_real(&request, &[], Some((time, forcing)), Some(&trial_expected))
-                    .unwrap();
-                let actual_obs = attempt.observe(&x, &trial_actual).unwrap();
-                let obs_bits = |values: &[crate::primitives::Complex]| {
-                    values
-                        .iter()
-                        .map(|value| (value.re.to_bits(), value.im.to_bits()))
-                        .collect::<Vec<_>>()
-                };
-                assert_eq!(obs_bits(&actual_obs), obs_bits(&expected_obs));
-                result = bits(&rhs_actual);
-            }
-            drop(attempt);
-            let after = run.ltra_work();
-            assert_eq!(after.attempts - before.attempts, 1);
-            assert_eq!(after.newton_loads - before.newton_loads, 3);
-            assert_eq!(after.line_loads - before.line_loads, 24); // 6 transient lines × 3, plus 2 isolated observations × 3
-            assert_eq!(
-                after.convolution_evaluations - before.convolution_evaluations,
-                6
-            );
-            assert_eq!(
-                after.coefficient_preparations - before.coefficient_preparations,
-                4
-            );
-            result
+            compare_ltra_attempt(&run, history, time, context, &coefficients, forcing)
         };
-
         let a = compare(&history, 2.25, &model);
         let b = compare(&history, 2.5, &model);
         assert_ne!(a, b);
@@ -7262,14 +7324,14 @@ o7 m 0 n 0 rg
         // A failed/rejected trial has not modified the original/fork.
         let mut fork = history.clone();
         fork.clear();
-        initialize(&mut fork, 3.);
+        initialize_ltra_history(&circuit, &mut fork, 3.);
         assert_ne!(a, compare(&fork, 2.25, &model));
         assert_eq!(a, compare(&history, 2.25, &model));
         // Context changes must not retain a stale numeric stamp. The LTRA
         // inputs are unchanged by gmin, which is read by the stamp itself.
         compare(&history, 2.25, &changed_gmin);
         history.clear();
-        initialize(&mut history, 2.);
+        initialize_ltra_history(&circuit, &mut history, 2.);
         assert_ne!(a, compare(&history, 2.25, &model));
         assert_eq!(a, compare(&original, 2.25, &model));
 
@@ -7301,34 +7363,7 @@ o7 m 0 n 0 rg
             .unwrap();
         assert_ne!(a, compare(&advanced, 2.25, &model));
 
-        // Merely opening an attempt performs no device work. Empty histories
-        // still fail when stamping, just as with a direct one-off load.
-        let empty = circuit.state_history().unwrap();
-        let before = run.ltra_work();
-        let mut proposal = run
-            .transient_attempt(&empty, &model, 2.25, &coefficients, forcing)
-            .unwrap();
-        let x = Vector::zeros(n);
-        let mut matrix = SparseMatrix::new(n, n);
-        let mut rhs = Vector::zeros(n);
-        let mut trial = empty.trial();
-        let expected = run
-            .load(&proposal.request(&x), &mut matrix, &mut rhs, &mut trial)
-            .unwrap_err();
-        let actual = proposal
-            .load(&x, &mut matrix, &mut rhs, &mut trial)
-            .unwrap_err();
-        assert_eq!(actual.to_string(), expected.to_string());
-        drop(proposal);
-        let after = run.ltra_work();
-        assert_eq!(
-            after.coefficient_preparations,
-            before.coefficient_preparations
-        );
-        assert_eq!(
-            after.convolution_evaluations,
-            before.convolution_evaluations
-        );
+        check_empty_ltra_history(&circuit, &run, &model, &coefficients, forcing);
         assert_eq!(a, compare(&original, 2.25, &model));
     }
 
