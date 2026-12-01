@@ -193,6 +193,7 @@ fn instantiate_backend(
         ModelBackend::RationalTransfer
         | ModelBackend::FrequencyTransfer
         | ModelBackend::LogicEvent
+        | ModelBackend::LogicConstant
         | ModelBackend::LogicRange
         | ModelBackend::LogicVoltage
         | ModelBackend::LogicConductance

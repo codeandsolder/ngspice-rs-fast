@@ -491,20 +491,86 @@ impl Enabled {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(super) struct Combinational {
+    gate: GateKind,
+    grouping: Option<(std::num::NonZeroUsize, GateKind)>,
+    enable: Option<Logic>,
+}
+
+impl Combinational {
+    const fn new(gate: GateKind, enable: Option<Logic>) -> Self {
+        Self {
+            gate,
+            grouping: None,
+            enable,
+        }
+    }
+
+    fn valid(self, inputs: usize) -> bool {
+        let Some(count) = inputs.checked_sub(usize::from(self.enable.is_some())) else {
+            return false;
+        };
+        if count == 0 {
+            return false;
+        }
+        if let Some((width, _)) = self.grouping {
+            count.is_multiple_of(width.get())
+        } else {
+            !matches!(self.gate, GateKind::Buffer | GateKind::Inverter) || count == 1
+        }
+    }
+
+    fn evaluate(self, inputs: &[Drive], strength: DriveStrengths) -> SpiceResult<Drive> {
+        let data = if let Some(active) = self.enable {
+            let (enable, data) = inputs
+                .split_last()
+                .ok_or_else(|| SpiceError::circuit("missing gate enable"))?;
+            if !enable.logic.is_binary() {
+                return Ok(strength.drive(Logic::Unknown));
+            }
+            if enable.logic != active {
+                return Ok(Drive::default());
+            }
+            data
+        } else {
+            inputs
+        };
+        let logic = super::phase_logic(|level| {
+            if let Some((width, outer)) = self.grouping {
+                outer.evaluate_levels(data.chunks_exact(width.get()).map(|group| {
+                    self.gate
+                        .evaluate_levels(group.iter().map(|drive| level(drive.logic)))
+                }))
+            } else {
+                self.gate
+                    .evaluate_levels(data.iter().map(|drive| level(drive.logic)))
+            }
+        });
+        Ok(strength.drive(logic))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Operation {
-    Gate(GateKind),
+    Combinational(Combinational),
+    Constant(Logic),
     Sr(SrPolicy),
     Clocked(Clocked),
     Enabled(Enabled),
-    TriState(Logic),
 }
 
 impl Operation {
+    pub(super) const fn gate(kind: GateKind) -> Self {
+        Self::Combinational(Combinational::new(kind, None))
+    }
+
     pub(super) fn from_value(
         value: Real,
         inputs: usize,
         asynchronous: Option<AsyncPolicy>,
         edge_enable: Option<EdgeEnablePolicy>,
+        group_width: Option<std::num::NonZeroUsize>,
+        gate_enable: Option<Logic>,
     ) -> SpiceResult<Self> {
         let clocked = |kind, trigger| {
             Self::Clocked(Clocked {
@@ -521,11 +587,23 @@ impl Operation {
                 asynchronous,
             })
         };
+        let gate = |kind| Self::Combinational(Combinational::new(kind, gate_enable));
+        let grouped = |inner, outer| -> SpiceResult<Self> {
+            Ok(Self::Combinational(Combinational {
+                gate: inner,
+                grouping: Some((
+                    group_width
+                        .ok_or_else(|| SpiceError::circuit("missing compound gate group width"))?,
+                    outer,
+                )),
+                enable: gate_enable,
+            }))
+        };
         let operation = match value {
-            0. => Self::Gate(GateKind::And),
-            1. => Self::Gate(GateKind::Or),
-            2. => Self::Gate(GateKind::Nand),
-            3. => Self::Gate(GateKind::Nor),
+            0. => gate(GateKind::And),
+            1. => gate(GateKind::Or),
+            2. => gate(GateKind::Nand),
+            3. => gate(GateKind::Nor),
             4. => Self::Sr(SrPolicy::ResetDominant),
             5. => Self::Sr(SrPolicy::SetDominant),
             6. => Self::Sr(SrPolicy::HoldOnEqual),
@@ -543,24 +621,38 @@ impl Operation {
             18. => clocked(ClockedKind::Jk, Edge::Both),
             19. => clocked(ClockedKind::Data, Edge::Both),
             20. => clocked(ClockedKind::Toggle, Edge::Both),
-            21. => Self::TriState(Logic::One),
-            22. => Self::TriState(Logic::Zero),
-            23. => Self::Gate(GateKind::Xor),
-            24. => Self::Gate(GateKind::Xnor),
-            25. => Self::Gate(GateKind::Buffer),
-            26. => Self::Gate(GateKind::Inverter),
+            21. => Self::Combinational(Combinational::new(GateKind::Buffer, Some(Logic::One))),
+            22. => Self::Combinational(Combinational::new(GateKind::Buffer, Some(Logic::Zero))),
+            23. => gate(GateKind::Xor),
+            24. => gate(GateKind::Xnor),
+            25. => gate(GateKind::Buffer),
+            26. => gate(GateKind::Inverter),
             27. => enabled(LatchKind::SetReset, Logic::One),
             28. => enabled(LatchKind::SetReset, Logic::Zero),
+            29. => grouped(GateKind::And, GateKind::Or)?,
+            30. => grouped(GateKind::And, GateKind::Nor)?,
+            31. => grouped(GateKind::Or, GateKind::And)?,
+            32. => grouped(GateKind::Or, GateKind::Nand)?,
             _ => return Err(SpiceError::circuit("unsupported native logic operation")),
         };
         let valid = match operation {
-            Self::Gate(GateKind::Buffer | GateKind::Inverter) => inputs == 1,
-            Self::Gate(_) => inputs > 0,
-            Self::Sr(_) | Self::TriState(_) => inputs == 2,
+            Self::Combinational(combination) => combination.valid(inputs),
+            Self::Constant(_) => false,
+            Self::Sr(_) => inputs == 2,
             Self::Enabled(enabled) => inputs == enabled.arity(),
             Self::Clocked(clocked) => inputs == clocked.arity(),
         };
         if !valid
+            || (group_width.is_some()
+                && !matches!(
+                    operation,
+                    Self::Combinational(Combinational {
+                        grouping: Some(_),
+                        ..
+                    })
+                ))
+            || (gate_enable.is_some()
+                && (!matches!(operation, Self::Combinational(_)) || matches!(value, 21. | 22.)))
             || (asynchronous.is_some() && !matches!(operation, Self::Clocked(_) | Self::Enabled(_)))
             || (edge_enable.is_some()
                 && !matches!(
@@ -605,20 +697,12 @@ impl Operation {
         let prior = state.requested.logic;
         let mut causes = Causes::PRIMARY;
         let logic = match (self, inputs) {
-            (Self::Gate(kind), _) => kind.evaluate(inputs),
+            (Self::Combinational(combination), _) => {
+                return Ok((combination.evaluate(inputs, strength)?, causes));
+            }
+            (Self::Constant(logic), []) => logic,
             (Self::Sr(policy), [set, reset]) => policy.next(set.logic, reset.logic, prior),
             (Self::Enabled(enabled), _) => enabled.desired(inputs, state, &mut causes)?,
-            (Self::TriState(active), [data, enable]) => {
-                if !enable.logic.is_binary() {
-                    // A conditional connection cannot be expressed as a
-                    // single exact Drive; retain uncertainty.
-                    Logic::Unknown
-                } else if enable.logic == active {
-                    data.logic
-                } else {
-                    return Ok((Drive::default(), causes));
-                }
-            }
             (Self::Clocked(clocked), _) => clocked.desired(inputs, state, initial, &mut causes)?,
             _ => return Err(SpiceError::circuit("invalid logic input dimensions")),
         };
@@ -1023,7 +1107,10 @@ mod tests {
         let pull = network.add_source(bus)?;
         network.add_model(
             LogicKernel {
-                operation: Operation::TriState(Logic::One),
+                operation: Operation::Combinational(Combinational::new(
+                    GateKind::Buffer,
+                    Some(Logic::One),
+                )),
                 inputs: 2,
                 initial: Logic::Zero,
                 delays: Delays::new(1e-6, 1e-6)?,
@@ -1105,6 +1192,8 @@ mod tests {
                         both_retained: Logic::Unknown,
                     }),
                     None,
+                    None,
+                    None,
                 )?,
                 inputs: 4,
                 initial: Logic::Zero,
@@ -1168,6 +1257,8 @@ mod tests {
                         both: Logic::Unknown,
                         both_retained: Logic::Unknown,
                     }),
+                    None,
+                    None,
                     None,
                 )?;
                 network.add_model(
@@ -1274,7 +1365,7 @@ mod tests {
         };
         network.add_model(
             kernel(
-                Operation::Gate(GateKind::Buffer),
+                Operation::gate(GateKind::Buffer),
                 1,
                 Zero,
                 Delays::new(10., 10.)?,
@@ -1285,7 +1376,7 @@ mod tests {
         )?;
         network.add_model(
             kernel(
-                Operation::Gate(GateKind::Inverter),
+                Operation::gate(GateKind::Inverter),
                 1,
                 One,
                 Delays::ZERO,
@@ -1296,7 +1387,7 @@ mod tests {
         )?;
         network.add_model(
             kernel(
-                Operation::from_value(20., 2, None, None)?,
+                Operation::from_value(20., 2, None, None, None, None)?,
                 2,
                 Zero,
                 Delays::ZERO,
@@ -1355,7 +1446,7 @@ mod tests {
         let output = network.add_net();
         let d = network.add_source(data)?;
         let c = network.add_source(clock)?;
-        let operation = Operation::from_value(11., 2, None, None)?;
+        let operation = Operation::from_value(11., 2, None, None, None, None)?;
         let mut spec = TimingSpec::default();
         spec.set_vector("timing_setup", vec![2.])?;
         spec.set_policies(vec![2.; 5])?;
@@ -1413,7 +1504,7 @@ mod tests {
         let output = network.add_net();
         let d = network.add_source(data)?;
         let c = network.add_source(clock)?;
-        let operation = Operation::from_value(11., 2, None, None)?;
+        let operation = Operation::from_value(11., 2, None, None, None, None)?;
         let mut spec = TimingSpec::default();
         spec.set_vector("timing_setup", vec![2.])?;
         network.add_model(
@@ -1476,7 +1567,7 @@ mod tests {
             let source = network.add_source(input)?;
             network.add_model(
                 LogicKernel {
-                    operation: Operation::Gate(GateKind::Buffer),
+                    operation: Operation::gate(GateKind::Buffer),
                     inputs: 1,
                     initial: Logic::Zero,
                     delays: Delays::paths([2., 3., 4., 5., 6., 7.])?,
@@ -1525,7 +1616,7 @@ mod tests {
         let source = network.add_source(input)?;
         network.add_model(
             LogicKernel {
-                operation: Operation::Gate(GateKind::And),
+                operation: Operation::gate(GateKind::And),
                 inputs: 1,
                 initial: Logic::Zero,
                 delays: Delays::new(2., 2.)?,
@@ -1576,7 +1667,7 @@ mod tests {
         let c = network.add_source(clock)?;
         network.add_model(
             LogicKernel {
-                operation: Operation::from_value(13., 2, None, None)?,
+                operation: Operation::from_value(13., 2, None, None, None, None)?,
                 inputs: 2,
                 initial: Logic::Zero,
                 delays: Delays::new(2., 2.)?,

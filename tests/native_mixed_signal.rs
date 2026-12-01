@@ -1248,3 +1248,50 @@ fn gated_sr_conflict_output_and_retention_are_independent() -> SpiceResult<()> {
     }
     Ok(())
 }
+
+#[test]
+fn compound_gate_single_stage_and_constant_sources() -> SpiceResult<()> {
+    for (operation, expected) in [(29, 1.), (30, 0.), (31, 0.), (32, 1.)] {
+        for (enable, active) in [(0, 0), (1, 1), (0, 1), (1, 0)] {
+            for bounded in [false, true] {
+                let timing = if bounded {
+                    "delay_windows=[0 1n 0 1n]"
+                } else {
+                    "delay=1n"
+                };
+                let mut c = circuit(&format!(
+                    "a1 hi high\n.model high preprocess_logic_constant(ic=1)\n\
+                     a2 lo low\n.model low preprocess_logic_constant(ic=0)\n\
+                     a3 en ctl\n.model ctl preprocess_logic_constant(ic={enable})\n\
+                     a4 %d[hi hi lo lo en] q grouped\n\
+                     .model grouped preprocess_logic_event(operation={operation} group_width=2 gate_enable={active} {timing})\n\
+                     a5 %d[lo] q weak\n.model weak preprocess_logic_event(operation=25 strength=1)\n\
+                     a6 q out bridge\n.model bridge preprocess_logic_voltage(out_high=1)\nr1 out 0 1k"
+                ))?;
+                let plot = run(&mut c, AnalysisKind::OperatingPoint, &[])?;
+                close(
+                    output(&plot, 0),
+                    if enable == active { expected } else { 0. },
+                );
+            }
+        }
+    }
+    for (ports, params) in [
+        ("%d[a b c] q", "operation=29 group_width=2"),
+        ("%d[a b] q", "operation=29"),
+        ("%d[a b] q", "operation=0 group_width=2"),
+        ("%d[a b] q", "operation=29 group_width=0"),
+        ("%d[a b] q", "operation=29 group_width=1.5"),
+        ("%d[a b] q", "operation=11 gate_enable=1"),
+        ("%d[a b] q", "operation=21 gate_enable=1"),
+    ] {
+        assert!(
+            circuit(&format!(
+                "a1 {ports} m\n.model m preprocess_logic_event({params})"
+            ))
+            .is_err(),
+            "{params}"
+        );
+    }
+    Ok(())
+}

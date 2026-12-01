@@ -106,7 +106,7 @@ impl GuardedLogic {
             return Err(SpiceError::circuit("invalid guarded gate arity"));
         }
         Ok(Self::from_gate(
-            Operation::Gate(kind),
+            Operation::gate(kind),
             inputs,
             delays,
             mode,
@@ -345,7 +345,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn dff(timing: Option<(Real, Real)>) -> SpiceResult<GuardedLogic> {
-        let operation = Operation::from_value(11., 2, None, None)?;
+        let operation = Operation::from_value(11., 2, None, None, None, None)?;
         let timing = timing
             .map(|(minimum, policy)| {
                 let mut spec = TimingSpec::default();
@@ -497,6 +497,8 @@ mod tests {
                     both: Unknown,
                     both_retained: Unknown,
                 }),
+                None,
+                None,
                 None,
             )?;
             let mut spec = TimingSpec::default();

@@ -16,6 +16,8 @@ pub enum SourceModel {
     PolarTransfer,
     /// Qualified analog receivers with event logic output.
     LogicEvent,
+    /// A fixed digital source without input terminals.
+    LogicConstant,
     /// Ordered differential-voltage ranges with independent occurrence history.
     LogicRange,
     /// Ideal digital-to-voltage bridge.
@@ -119,6 +121,8 @@ impl SourceModel {
             Some(Self::PolarTransfer)
         } else if base.eq_ignore_ascii_case("preprocess_logic_event") {
             Some(Self::LogicEvent)
+        } else if base.eq_ignore_ascii_case("preprocess_logic_constant") {
+            Some(Self::LogicConstant)
         } else if base.eq_ignore_ascii_case("preprocess_logic_range") {
             Some(Self::LogicRange)
         } else if base.eq_ignore_ascii_case("preprocess_logic_voltage") {
@@ -151,6 +155,7 @@ impl SourceModel {
             PortSpec::new(Voltage, LOGIC_INPUT, true, true),
             PortSpec::new(Digital, EVENT, false, false),
         ];
+        const CONSTANT_PORTS: &[PortSpec] = &[PortSpec::new(Digital, EVENT, false, false)];
         const RANGE_PORTS: &[PortSpec] = &[
             PortSpec::new(Voltage, ANALOG, false, false),
             PortSpec::new(Digital, EVENT, false, false),
@@ -212,6 +217,7 @@ impl SourceModel {
                 TRANSFER_PORTS
             }
             Self::LogicEvent => LOGIC_PORTS,
+            Self::LogicConstant => CONSTANT_PORTS,
             Self::LogicRange => RANGE_PORTS,
             Self::LogicVoltage => VOLTAGE_PORTS,
             Self::LogicConductance => CONDUCTANCE_PORTS,
@@ -248,8 +254,17 @@ impl SourceModel {
                 "low_policy" | "high_policy" => Some(Integer),
                 _ => None,
             },
+            Self::LogicConstant => match name {
+                "ic" | "strength" | "override_margin" => Some(Integer),
+                "strength_paths" => Some(IntegerVector),
+                "output_capacitance" => Some(Real),
+                _ => None,
+            },
             Self::LogicEvent => match name {
-                "operation" | "ic" | "strength" | "override_margin" => Some(Integer),
+                "operation" | "ic" | "strength" | "override_margin" | "group_width" => {
+                    Some(Integer)
+                }
+                "gate_enable" => Some(Boolean),
                 "delay" | "low" | "high" | "output_capacitance" | "pulse_reject" => Some(Real),
                 "input_capacitance"
                 | "load_resistance"
@@ -463,6 +478,8 @@ struct LogicMaterial {
     load_resistance: Option<[Real; 3]>,
     asynchronous: Option<AsyncPolicy>,
     edge_enable: Option<EdgeEnablePolicy>,
+    group_width: Option<std::num::NonZeroUsize>,
+    gate_enable: Option<Logic>,
     timing: TimingSpec,
     low: Real,
     high: Real,
@@ -488,6 +505,8 @@ impl Default for LogicMaterial {
             load_resistance: None,
             asynchronous: None,
             edge_enable: None,
+            group_width: None,
+            gate_enable: None,
             timing: TimingSpec::default(),
             low: 2.,
             high: 3.,
@@ -585,8 +604,8 @@ fn exact_delays(values: &[Real]) -> SpiceResult<Delays> {
 }
 
 impl LogicMaterial {
-    fn compile(card: &ModelCard) -> SpiceResult<Self> {
-        SourceModel::LogicEvent.validate_parameters(card)?;
+    fn compile(schema: SourceModel, card: &ModelCard) -> SpiceResult<Self> {
+        schema.validate_parameters(card)?;
         let mut material = Self::default();
         let mut timing_given = false;
         let mut strength_given = false;
@@ -594,6 +613,16 @@ impl LogicMaterial {
         for parameter in &card.parameters {
             match parameter.name.as_str() {
                 "operation" => material.operation = numeric_scalar(parameter)?,
+                "group_width" => {
+                    material.group_width = Some(
+                        crate::primitives::exact_nonnegative_integer::<usize>(numeric_scalar(
+                            parameter,
+                        )?)
+                        .and_then(std::num::NonZeroUsize::new)
+                        .ok_or_else(|| SpiceError::circuit("invalid compound gate group width"))?,
+                    );
+                }
+                "gate_enable" => material.gate_enable = Some(logic(numeric_scalar(parameter)?)?),
                 "delay"
                 | "delay_paths"
                 | "delay_windows"
@@ -817,6 +846,7 @@ impl LogicMaterial {
 
     fn bind(
         &self,
+        schema: SourceModel,
         terminals: &[CodeTerminal],
         nodes: &mut NodeAppend<'_>,
     ) -> SpiceResult<(LogicKernel, Vec<LogicInput>, Vec<NodeId>)> {
@@ -875,8 +905,18 @@ impl LogicMaterial {
                 });
             }
         }
-        let operation =
-            Operation::from_value(self.operation, inputs, self.asynchronous, self.edge_enable)?;
+        let operation = if schema == SourceModel::LogicConstant {
+            Operation::Constant(self.initial)
+        } else {
+            Operation::from_value(
+                self.operation,
+                inputs,
+                self.asynchronous,
+                self.edge_enable,
+                self.group_width,
+                self.gate_enable,
+            )?
+        };
         self.causal.validate(operation)?;
         if self.window_paths.gate.is_some() && !operation.has_gate_path() {
             return Err(SpiceError::circuit(
@@ -1163,14 +1203,16 @@ pub(in crate::devices) fn instantiate(
         SourceModel::IdealTransformer | SourceModel::RegularizedTransformer => {
             super::super::transformer::instantiate(instance, nodes, model)
         }
-        SourceModel::LogicEvent => {
+        SourceModel::LogicEvent | SourceModel::LogicConstant => {
             let material = model.prepare(PreparationKey::Inputs, || {
-                LogicMaterial::compile(model.card())
+                LogicMaterial::compile(schema, model.card())
             })?;
-            let [input, output] = instance.code_ports.as_slice() else {
-                return Err(SpiceError::circuit("logic port count mismatch"));
+            let (inputs, output) = match instance.code_ports.as_slice() {
+                [input, output] => (input.terminals.as_slice(), output),
+                [output] => (&[][..], output),
+                _ => return Err(SpiceError::circuit("logic port count mismatch")),
             };
-            let (kernel, inputs, terminals) = material.bind(&input.terminals, nodes)?;
+            let (kernel, inputs, terminals) = material.bind(schema, inputs, nodes)?;
             Ok(Box::new(LogicReceiverDevice {
                 name: instance.name.clone(),
                 model: model.card().name.clone(),

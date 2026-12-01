@@ -19,7 +19,7 @@ fn assert_possible(value: &Guarded<Drive>, expected: &[Drive]) {
     }
 }
 fn clock_model(setup: Real, hold: Real, policy: Real, op: Real) -> SpiceResult<GuardedLogic> {
-    let operation = Operation::from_value(op, 2, None, None)?;
+    let operation = Operation::from_value(op, 2, None, None, None, None)?;
     let mut timing = TimingSpec::default();
     timing.set_vector("timing_setup", vec![setup])?;
     timing.set_vector("timing_hold", vec![hold])?;
@@ -226,7 +226,7 @@ fn capture_combines_data_ports_under_one_origin_assignment() -> SpiceResult<()> 
     let reset = network.add_source(r)?;
     let clock = network.add_source(c)?;
     let kernel = LogicKernel {
-        operation: Operation::from_value(7., 3, None, None)?,
+        operation: Operation::from_value(7., 3, None, None, None, None)?,
         inputs: 3,
         initial: Logic::Zero,
         delays: Delays::ZERO,
@@ -260,7 +260,7 @@ fn capture_combines_data_ports_under_one_origin_assignment() -> SpiceResult<()> 
     trial.commit()
 }
 fn latch_model(op: Real, setup: Real, hold: Real, policy: Real) -> SpiceResult<GuardedLogic> {
-    let operation = Operation::from_value(op, 2, None, None)?;
+    let operation = Operation::from_value(op, 2, None, None, None, None)?;
     let mut timing = TimingSpec::default();
     timing.set_vector("timing_setup", vec![setup])?;
     timing.set_vector("timing_hold", vec![hold])?;
@@ -401,7 +401,7 @@ fn correlated_closing_aperture_is_checked_without_absolute_interval_flattening()
 
 #[test]
 fn strength_only_events_preserve_clock_width_origin() -> SpiceResult<()> {
-    let operation = Operation::from_value(15., 2, None, None)?;
+    let operation = Operation::from_value(15., 2, None, None, None, None)?;
     let mut spec = TimingSpec::default();
     spec.set_vector("timing_clock_min", vec![0., 6.])?;
     spec.set_policies(vec![2.; 5])?;
@@ -467,6 +467,8 @@ fn asynchronous_assertion_masks_independent_overlapping_latch_events() -> SpiceR
             both_retained: Logic::Unknown,
         }),
         None,
+        None,
+        None,
     )?;
     latch.kernel.inputs = 4;
     latch.kernel.invert = vec![false; 4];
@@ -517,6 +519,8 @@ fn asynchronous_mask_correlates_capture_checks_with_control_release() -> SpiceRe
                     both: Logic::Unknown,
                     both_retained: Logic::Unknown,
                 }),
+                None,
+                None,
                 None,
             )?;
             let mut spec = TimingSpec::default();

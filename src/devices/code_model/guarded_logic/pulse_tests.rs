@@ -20,7 +20,7 @@ fn pulse_network(
     let inverse = network.add_net();
     let source = network.add_source(input)?;
     let kernel = LogicKernel {
-        operation: Operation::Gate(GateKind::Buffer),
+        operation: Operation::gate(GateKind::Buffer),
         inputs: 1,
         initial: Logic::Zero,
         delays,

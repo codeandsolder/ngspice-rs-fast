@@ -27,6 +27,8 @@ fn bind(data_checks: bool) -> SpiceResult<(Network, [SourceId; 6], NetId)> {
             both_retained: Logic::Unknown,
         }),
         Some(EdgeEnablePolicy::new([Logic::One; 2])),
+        None,
+        None,
     )?;
     let mut timing = TimingSpec::default();
     timing.set_vector("timing_enable_setup", vec![2.; 2])?;

@@ -113,6 +113,8 @@ pub enum ModelFamily {
     FrequencyTransfer,
     /// Native hybrid analog receiver/event logic.
     LogicEvent,
+    /// Native fixed digital source.
+    LogicConstant,
     /// Native ordered differential receiver.
     LogicRange,
     /// Native ideal logic voltage bridge.
@@ -169,6 +171,7 @@ impl ModelFamily {
             "s_xfer" => Some(Self::RationalTransfer),
             "xfer" | "polar_xfer" => Some(Self::FrequencyTransfer),
             "preprocess_logic_event" => Some(Self::LogicEvent),
+            "preprocess_logic_constant" => Some(Self::LogicConstant),
             "preprocess_logic_range" => Some(Self::LogicRange),
             "preprocess_logic_voltage" => Some(Self::LogicVoltage),
             "preprocess_logic_conductance" => Some(Self::LogicConductance),
@@ -210,6 +213,7 @@ impl ModelFamily {
             Self::RationalTransfer
             | Self::FrequencyTransfer
             | Self::LogicEvent
+            | Self::LogicConstant
             | Self::LogicRange
             | Self::LogicVoltage
             | Self::LogicConductance
@@ -302,6 +306,8 @@ pub enum ModelBackend {
     FrequencyTransfer,
     /// Native hybrid event logic.
     LogicEvent,
+    /// Native fixed digital source.
+    LogicConstant,
     /// Native ordered differential receiver.
     LogicRange,
     /// Native ideal logic voltage bridge.
@@ -471,6 +477,8 @@ impl ModelBackend {
                     .for_family(ModelFamily::FrequencyTransfer),
                 BackendSpec::new(Self::LogicEvent, "Native hybrid event logic", &[1])
                     .for_family(ModelFamily::LogicEvent),
+                BackendSpec::new(Self::LogicConstant, "Native fixed digital source", &[1])
+                    .for_family(ModelFamily::LogicConstant),
                 BackendSpec::new(Self::LogicRange, "Native ordered range receiver", &[1])
                     .for_family(ModelFamily::LogicRange),
                 BackendSpec::new(Self::LogicVoltage, "Native logic voltage", &[1])

@@ -601,6 +601,8 @@ mod tests {
                 both_retained: Logic::Unknown,
             }),
             None,
+            None,
+            None,
         )?;
         spec.bind(operation, 4)?
             .ok_or_else(|| SpiceError::circuit("missing timing contract"))

@@ -557,30 +557,34 @@ pub enum GateKind {
     Inverter,
 }
 
+fn phase_logic(evaluate: impl Fn(fn(Logic) -> Logic) -> Logic) -> Logic {
+    let value = evaluate(Logic::instantaneous);
+    if value.is_binary() {
+        return value;
+    }
+    let start = evaluate(Logic::phase_start);
+    let end = evaluate(Logic::phase_end);
+    // Direction describes departure from the known pre-ambiguity
+    // level. A pure convergence hazard can return to that same
+    // level. Genuine X influence must not be relabelled as R/F.
+    if start.is_binary() && end.is_binary() {
+        if start == Logic::Zero {
+            Logic::Rising
+        } else {
+            Logic::Falling
+        }
+    } else {
+        Logic::Unknown
+    }
+}
+
 impl GateKind {
     fn evaluate(self, inputs: &[Drive]) -> Logic {
-        let value = self.evaluate_levels(inputs, Logic::instantaneous);
-        if value.is_binary() {
-            return value;
-        }
-        let start = self.evaluate_levels(inputs, Logic::phase_start);
-        let end = self.evaluate_levels(inputs, Logic::phase_end);
-        // Direction describes departure from the known pre-ambiguity
-        // level. A pure convergence hazard can return to that same
-        // level. Genuine X influence must not be relabelled as R/F.
-        if start.is_binary() && end.is_binary() {
-            if start == Logic::Zero {
-                Logic::Rising
-            } else {
-                Logic::Falling
-            }
-        } else {
-            Logic::Unknown
-        }
+        phase_logic(|level| self.evaluate_levels(inputs.iter().map(|drive| level(drive.logic))))
     }
 
-    fn evaluate_levels(self, inputs: &[Drive], level: impl Fn(Logic) -> Logic) -> Logic {
-        let has = |value| inputs.iter().any(|drive| level(drive.logic) == value);
+    fn evaluate_levels(self, inputs: impl Iterator<Item = Logic> + Clone) -> Logic {
+        let has = |value| inputs.clone().any(|logic| logic == value);
         let and = || {
             if has(Logic::Zero) {
                 Logic::Zero
@@ -602,13 +606,7 @@ impl GateKind {
         let xor = || {
             if has(Logic::Unknown) {
                 Logic::Unknown
-            } else if inputs
-                .iter()
-                .filter(|d| level(d.logic) == Logic::One)
-                .count()
-                % 2
-                == 1
-            {
+            } else if inputs.clone().filter(|&logic| logic == Logic::One).count() % 2 == 1 {
                 Logic::One
             } else {
                 Logic::Zero
@@ -621,8 +619,8 @@ impl GateKind {
             Self::Nand => and().invert(),
             Self::Nor => or().invert(),
             Self::Xnor => xor().invert(),
-            Self::Buffer => level(inputs[0].logic),
-            Self::Inverter => level(inputs[0].logic).invert(),
+            Self::Buffer => inputs.clone().next().unwrap_or(Logic::Unknown),
+            Self::Inverter => inputs.clone().next().unwrap_or(Logic::Unknown).invert(),
         }
     }
 }
@@ -667,7 +665,7 @@ impl CodeModel for Gate {
     fn initial_state(&self) -> Self::State {}
     fn guarded_logic(&self) -> Option<GuardedLogic> {
         Some(GuardedLogic::from_gate(
-            source_logic::Operation::Gate(self.kind),
+            source_logic::Operation::gate(self.kind),
             self.inputs,
             WindowDelays::exact(self.delays),
             self.mode,

@@ -52,7 +52,7 @@ const ASYNC: AsyncPolicy = AsyncPolicy {
 
 fn latch() -> SpiceResult<(Network, [SourceId; 5], [NetId; 2])> {
     bind(
-        Operation::from_value(27., 5, Some(ASYNC), None)?,
+        Operation::from_value(27., 5, Some(ASYNC), None, None, None)?,
         CausalPaths {
             gate: Some(Delays::new(4., 5.)?),
             preset: Some(Delays::new(6., 7.)?),
@@ -70,6 +70,8 @@ fn jk() -> SpiceResult<(Network, [SourceId; 7], [NetId; 2])> {
             7,
             Some(ASYNC),
             Some(EdgeEnablePolicy::new([Logic::One; 2])),
+            None,
+            None,
         )?,
         CausalPaths {
             gate: None,
