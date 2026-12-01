@@ -145,7 +145,7 @@ fn parse(bundle: &PreparedBundle, auto_gnd: bool) -> SpiceResult<ParsedDeck> {
                 .iter()
                 .any(|name| name.eq_ignore_ascii_case(&binding.alias)),
             ModelBindingKind::PreparedBsim3 => bundle.bsim3.models.contains_key(&binding.alias),
-            ModelBindingKind::PreparedBsim4 => false,
+            ModelBindingKind::PreparedBsim4 => bundle.bsim4.models.contains_key(&binding.alias),
         };
         if !bound {
             return Err(unsupported(format!(

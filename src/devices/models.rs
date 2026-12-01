@@ -78,6 +78,8 @@ pub enum ModelFamily {
     Pmos,
     /// An occurrence-bound physical BSIM3 artifact, not a native model card.
     PreparedBsim3,
+    /// An occurrence-bound physical BSIM4 artifact, not a native model card.
+    PreparedBsim4,
     /// Explicit source-selected N-channel EKV 2.6.
     EkvNmos,
     /// Explicit source-selected P-channel EKV 2.6.
@@ -151,6 +153,7 @@ impl ModelFamily {
             "nmos" => Some(Self::Nmos),
             "pmos" => Some(Self::Pmos),
             "prepared_bsim3_v1" => Some(Self::PreparedBsim3),
+            "prepared_bsim4_v1" => Some(Self::PreparedBsim4),
             model_kernel_ekv::pspice::NMOS_FAMILY => Some(Self::EkvNmos),
             model_kernel_ekv::pspice::PMOS_FAMILY => Some(Self::EkvPmos),
             "sw" => Some(Self::Switch),
@@ -193,7 +196,12 @@ impl ModelFamily {
             | Self::GummelPoonLegacyPnp
             | Self::MextramNpn
             | Self::MextramPnp => 'q',
-            Self::Nmos | Self::Pmos | Self::PreparedBsim3 | Self::EkvNmos | Self::EkvPmos => 'm',
+            Self::Nmos
+            | Self::Pmos
+            | Self::PreparedBsim3
+            | Self::PreparedBsim4
+            | Self::EkvNmos
+            | Self::EkvPmos => 'm',
             Self::Switch | Self::LtspiceSwitch => 's',
             Self::CurrentSwitch => 'w',
             Self::Njf | Self::Pjf => 'j',
