@@ -71,19 +71,31 @@ impl Material {
         Ok(result)
     }
 
-    fn reduce(&self, word: Word, width: u32) -> SpiceResult<R2rLadder> {
-        match word {
-            Word::Driven(word) => {
-                R2rLadder::reduce(word, width, self.high_termination, self.resistance)
-            }
-            Word::Disconnected => R2rLadder::disconnected(
-                width,
-                self.high_termination,
-                self.resistance,
-                self.off,
-                self.isolation,
-            ),
-        }
+    fn driven(&self, word: u64, width: u32) -> SpiceResult<R2rLadder> {
+        R2rLadder::reduce(word, width, self.high_termination, self.resistance)
+            .map_err(material_error)
+    }
+
+    fn disconnected(&self, width: u32) -> SpiceResult<R2rLadder> {
+        R2rLadder::disconnected(
+            width,
+            self.high_termination,
+            self.resistance,
+            self.off,
+            self.isolation,
+        )
+        .map_err(material_error)
+    }
+
+    fn disconnected_noise(&self, width: u32) -> SpiceResult<TerminalNoise> {
+        R2rLadder::disconnected_with_thermal_noise(
+            width,
+            self.high_termination,
+            self.resistance,
+            self.off,
+            self.isolation,
+        )
+        .map(|(_, noise)| noise)
         .map_err(material_error)
     }
 }
@@ -97,9 +109,32 @@ struct Ladder {
     terminals: Vec<NodeId>,
     material: std::sync::Arc<Material>,
     width: u32,
+    // These are immutable electrical reductions, not accepted/trial state.
+    disconnected: R2rLadder,
+    disconnected_noise: std::sync::OnceLock<SpiceResult<TerminalNoise>>,
 }
 
 impl Ladder {
+    fn reduction(&self, word: Word) -> SpiceResult<R2rLadder> {
+        match word {
+            Word::Driven(word) => self.material.driven(word, self.width),
+            Word::Disconnected => Ok(self.disconnected),
+        }
+    }
+
+    fn thermal_covariance(&self, word: Word) -> SpiceResult<TerminalNoise> {
+        match word {
+            Word::Driven(_) => self
+                .reduction(word)?
+                .thermal_noise()
+                .map_err(material_error),
+            Word::Disconnected => self
+                .disconnected_noise
+                .get_or_init(|| self.material.disconnected_noise(self.width))
+                .clone(),
+        }
+    }
+
     fn electrical(&self) -> [NodeId; 3] {
         [self.terminals[0], self.terminals[1], self.terminals[2]]
     }
@@ -166,8 +201,8 @@ pub(super) fn instantiate(
     {
         return Err(invalid("invalid ladder or initial word width"));
     }
-    material.reduce(Word::Driven(0), width)?;
-    material.reduce(Word::Disconnected, width)?;
+    material.driven(0, width)?;
+    let disconnected = material.disconnected(width)?;
     nodes.transaction(|nodes| {
         let mut terminals = Vec::with_capacity(5 + data.terminals.len() * 2);
         for port in [reference, return_port, output] {
@@ -183,6 +218,8 @@ pub(super) fn instantiate(
             terminals,
             material,
             width,
+            disconnected,
+            disconnected_noise: std::sync::OnceLock::new(),
         }) as Box<dyn Device>)
     })
 }
@@ -237,8 +274,7 @@ impl Device for Ladder {
         setup: &mut crate::devices::setup::MatrixSetup<'_>,
     ) -> SpiceResult<bool> {
         let first = setup.branch(0)?;
-        let reduction = self.material.reduce(Word::Driven(0), self.width)?;
-        self.entries(reduction, setup.unknowns, first, |row, col, _| {
+        self.entries(self.disconnected, setup.unknowns, first, |row, col, _| {
             setup.element(Some(row), Some(col));
             Ok(())
         })?;
@@ -249,7 +285,7 @@ impl Device for Ladder {
         let word = self.receivers().stamp_word(context)?;
         let first = context.branch(0)?;
         self.entries(
-            self.material.reduce(word, self.width)?,
+            self.reduction(word)?,
             context.unknowns,
             first,
             |row, col, value| context.matrix.add(row, col, value),
@@ -279,7 +315,7 @@ impl Device for Ladder {
             .branch
             .ok_or_else(|| invalid("missing terminal current coordinates"))?;
         self.entries(
-            self.material.reduce(word, self.width)?,
+            self.reduction(word)?,
             context.unknowns,
             first,
             |row, col, value| context.system.a.add(row, col, value),
@@ -297,18 +333,7 @@ impl Device for Ladder {
         let word = self
             .receivers()
             .frozen(context.states, |node| context.voltage(node))?;
-        let covariance = match word {
-            Word::Driven(_) => self.material.reduce(word, self.width)?.thermal_noise(),
-            Word::Disconnected => R2rLadder::disconnected_with_thermal_noise(
-                self.width,
-                self.material.high_termination,
-                self.material.resistance,
-                self.material.off,
-                self.material.isolation,
-            )
-            .map(|(_, noise)| noise),
-        }
-        .map_err(material_error)?;
+        let covariance = self.thermal_covariance(word)?;
         let temperature = context.circuit_kelvin();
         if !temperature.is_finite() || temperature <= 0. {
             return Err(invalid("invalid noise temperature"));

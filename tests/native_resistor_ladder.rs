@@ -476,3 +476,62 @@ fn initial_word_releases_at_start_without_retroactive_charge() -> SpiceResult<()
     );
     Ok(())
 }
+
+#[test]
+fn disconnected_ladder_noise_and_loading_match_explicit_network() -> SpiceResult<()> {
+    // All off-state shunts are noiseless, while the termination, two
+    // series resistors and isolation resistor remain physical noise sources.
+    // Finite reference impedance exercises both covariance coordinates.
+    let external = "Vexc src 0 dc 4 ac 1\nGref ref src ref src .001\nGload out 0 out 0 .001\nCload out 0 1n\n.temp 27";
+    let ladder = "Venable en 0 0\nA1 %vd[(0 0) (0 0) (0 0)] %vd(en 0) ref 0 out dac\n.model dac resistor_ladder_dac(resistance=1000 high_termination=1 off_conductance=.0002 isolation_conductance=.0001)";
+    let network = "Rt ref x0 1k\nR1 x0 x1 1k\nR2 x1 x2 1k\nRi x2 out 10k\nG1 x1 0 x1 0 .0002\nG2 x2 0 x2 0 .0002\nGo out 0 out 0 .0002";
+    let body = |device| format!("{external}\n{device}");
+    let implicit = body(ladder);
+    let explicit = body(network);
+    for (kind, args) in [
+        (AnalysisKind::OperatingPoint, &[][..]),
+        (AnalysisKind::Ac, &["dec", "4", "1k", "1Meg"][..]),
+    ] {
+        let actual = run(&implicit, kind, args)?;
+        let expected = run(&explicit, kind, args)?;
+        assert_eq!(actual.point_count(), expected.point_count());
+        for index in 0..actual.point_count() {
+            for name in ["v(ref)", "v(out)", "i(vexc)"] {
+                let left = actual.value(name, index).unwrap();
+                let right = expected.value(name, index).unwrap();
+                close(left.re, right.re);
+                close(left.im, right.im);
+            }
+        }
+    }
+    for observation in ["v(out)", "v(ref)"] {
+        let spectrum = |device: &str| -> SpiceResult<Vec<Real>> {
+            let source = Parser::new().parse_deck(&parse_deck_text(
+                Path::new("disconnected-noise.cir"),
+                &format!("disconnected ladder noise\n{device}\n.end\n"),
+            ))?;
+            let config = RunConfig::from_netlist(&source)?;
+            let mut circuit = config.circuit(&source)?;
+            let plan = config.plan(AnalysisInput::with_arguments(
+                AnalysisKind::Noise,
+                [observation, "vexc", "dec", "4", "1k", "1Meg"],
+            ))?;
+            let plots = plan.run_plots(&mut circuit, &config.context())?;
+            Ok((0..plots[0].point_count())
+                .map(|index| plots[0].value("onoise_spectrum", index).unwrap().re)
+                .collect())
+        };
+        let actual = spectrum(&implicit)?;
+        let expected = spectrum(&explicit)?;
+        assert_eq!(actual.len(), expected.len());
+        assert!(actual.len() > 2);
+        for (&actual, &expected) in actual.iter().zip(&expected) {
+            assert!(expected > 0.);
+            assert!(
+                (actual / expected - 1.).abs() < 1e-8,
+                "{observation}: {actual:e} != {expected:e}"
+            );
+        }
+    }
+    Ok(())
+}
