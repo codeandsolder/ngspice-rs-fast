@@ -2,9 +2,14 @@
 //! iterations. See upstream XSPICE evtqueue.c, evtiter.c and evtbackup.c.
 
 use std::collections::{BTreeMap, BTreeSet};
+mod diagnostics;
+pub mod guarded;
+pub mod timing;
+use diagnostics::DiagnosticLog;
+pub use diagnostics::{DiagnosticDetail, EventDiagnostic};
 
 use crate::devices::code_model::{
-    AutonomousAdvance, CodeModel, DelayMode, Drive, EventContext, Output,
+    AutonomousAdvance, CodeModel, DelayMode, Drive, EventContext, ModelDiagnostic, Output,
 };
 use crate::primitives::{Real, SpiceError, SpiceResult};
 
@@ -53,7 +58,7 @@ fn external_identity() -> SpiceResult<u64> {
         .map_err(|_| SpiceError::circuit("external event identity space exhausted"))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Event {
     Drive {
         driver: usize,
@@ -65,6 +70,7 @@ enum Event {
 
 #[derive(Debug, Default)]
 struct Net {
+    margin: Option<std::num::NonZeroU8>,
     drivers: Vec<usize>,
     subscribers: Vec<usize>,
 }
@@ -86,6 +92,7 @@ impl Clone for Box<dyn ModelState> {
 }
 
 trait ErasedModel: std::fmt::Debug {
+    fn guarded_logic(&self) -> Option<crate::devices::code_model::GuardedLogic>;
     fn initial_state(&self) -> Box<dyn ModelState>;
     fn next_wakeup(&self, state: &dyn ModelState) -> SpiceResult<Option<Real>>;
     fn advance_autonomous(
@@ -99,10 +106,14 @@ trait ErasedModel: std::fmt::Debug {
         context: EventContext,
         inputs: &[Drive],
         state: &mut dyn ModelState,
-    ) -> SpiceResult<Vec<Output>>;
+    ) -> SpiceResult<(Vec<Output>, Vec<ModelDiagnostic>)>;
 }
 
 impl<M: CodeModel> ErasedModel for M {
+    fn guarded_logic(&self) -> Option<crate::devices::code_model::GuardedLogic> {
+        CodeModel::guarded_logic(self)
+    }
+
     fn initial_state(&self) -> Box<dyn ModelState> {
         Box::new(CodeModel::initial_state(self))
     }
@@ -131,16 +142,18 @@ impl<M: CodeModel> ErasedModel for M {
         context: EventContext,
         inputs: &[Drive],
         state: &mut dyn ModelState,
-    ) -> SpiceResult<Vec<Output>> {
+    ) -> SpiceResult<(Vec<Output>, Vec<ModelDiagnostic>)> {
         let state = (state as &mut dyn std::any::Any)
             .downcast_mut::<M::State>()
             .ok_or_else(|| SpiceError::circuit("digital model state identity mismatch"))?;
-        CodeModel::evaluate(self, context, inputs, state)
+        let outputs = CodeModel::evaluate(self, context, inputs, state)?;
+        Ok((outputs, CodeModel::take_diagnostics(self, state)))
     }
 }
 
 #[derive(Debug)]
 struct Model {
+    name: std::sync::Arc<str>,
     kernel: Box<dyn ErasedModel>,
     inputs: Vec<NetId>,
     outputs: Vec<usize>,
@@ -154,6 +167,7 @@ pub struct Network {
     sources: Vec<usize>,
     models: Vec<Model>,
     lookahead: Vec<usize>,
+    requires_guarded: bool,
 }
 
 impl Network {
@@ -172,6 +186,27 @@ impl Network {
         if id.0 >= self.nets.len() {
             return Err(SpiceError::circuit("unknown digital net"));
         }
+        Ok(())
+    }
+
+    /// Declare the minimum rank difference required to override a
+    /// conflicting connected driver. Repeated declarations must agree.
+    ///
+    /// # Errors
+    /// Unknown net, inconsistent declaration, or rank margin above 63.
+    pub fn set_override_margin(
+        &mut self,
+        net: NetId,
+        margin: std::num::NonZeroU8,
+    ) -> SpiceResult<()> {
+        self.check_net(net)?;
+        let slot = &mut self.nets[net.0].margin;
+        if margin.get() > 63 || slot.is_some_and(|prior| prior != margin) {
+            return Err(SpiceError::circuit(
+                "inconsistent or invalid digital net strength margin",
+            ));
+        }
+        *slot = Some(margin);
         Ok(())
     }
 
@@ -205,6 +240,26 @@ impl Network {
         inputs: &[NetId],
         outputs: &[NetId],
     ) -> SpiceResult<()> {
+        self.add_named_model(
+            &format!("model#{}", self.models.len()),
+            model,
+            inputs,
+            outputs,
+        )
+    }
+
+    /// Bind a named instance for timing diagnostics, using the same port
+    /// and resource checks as an ordinary event model.
+    ///
+    /// # Errors
+    /// Unknown nets or port-count mismatch.
+    pub fn add_named_model<M: CodeModel>(
+        &mut self,
+        name: &str,
+        model: M,
+        inputs: &[NetId],
+        outputs: &[NetId],
+    ) -> SpiceResult<()> {
         if model.schema()
             != crate::devices::code_model::ModelSchema::digital(inputs.len(), outputs.len())
         {
@@ -214,6 +269,7 @@ impl Network {
             self.check_net(net)?;
         }
         let index = self.models.len();
+        self.requires_guarded |= model.requires_guarded();
         if model.requires_lookahead() {
             self.lookahead.push(index);
         }
@@ -222,6 +278,7 @@ impl Network {
         }
         let drivers = outputs.iter().map(|&net| self.add_driver(net)).collect();
         self.models.push(Model {
+            name: name.into(),
             kernel: Box::new(model),
             inputs: inputs.to_vec(),
             outputs: drivers,
@@ -259,10 +316,12 @@ pub struct Stats {
     pub rounds: usize,
     /// Autonomous horizon probes of external simulators.
     pub probes: usize,
+    /// Timing diagnostics committed during model evaluation.
+    pub diagnostics: usize,
 }
 
 /// Resolved net change after all output events at a time/delta are applied.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Change {
     /// Physical time.
     pub time: Real,
@@ -288,6 +347,7 @@ struct Group {
 
 #[derive(Clone, Debug)]
 struct State {
+    guarded: Option<Box<guarded::GuardedEngine>>,
     time: Time,
     delta: usize,
     initialized: bool,
@@ -301,11 +361,16 @@ struct State {
     models: Vec<Box<dyn ModelState>>,
     predictions: Vec<Option<Prediction>>,
     stats: Stats,
+    diagnostics: DiagnosticLog,
+    guarded_diagnostics: std::rc::Rc<Vec<EventDiagnostic>>,
+    first_fatal: Option<EventDiagnostic>,
 }
 
 impl State {
-    fn new(network: &Network) -> Self {
+    fn new(network: &Network, guarded: Option<Box<guarded::GuardedEngine>>) -> Self {
+        let symbolic = guarded.is_some();
         Self {
+            guarded,
             time: Time(0),
             delta: 0,
             initialized: false,
@@ -316,13 +381,24 @@ impl State {
             pending: vec![BTreeSet::new(); network.drivers.len()],
             wakeups: vec![None; network.models.len()],
             nets: vec![Drive::default(); network.nets.len()],
-            models: network
-                .models
-                .iter()
-                .map(|m| m.kernel.initial_state())
-                .collect(),
-            predictions: vec![None; network.models.len()],
+            models: if symbolic {
+                Vec::new()
+            } else {
+                network
+                    .models
+                    .iter()
+                    .map(|m| m.kernel.initial_state())
+                    .collect()
+            },
+            predictions: if symbolic {
+                Vec::new()
+            } else {
+                vec![None; network.models.len()]
+            },
             stats: Stats::default(),
+            diagnostics: DiagnosticLog::default(),
+            guarded_diagnostics: std::rc::Rc::new(Vec::new()),
+            first_fatal: None,
         }
     }
 
@@ -343,7 +419,7 @@ impl State {
         )
     }
 
-    fn schedule_event(&mut self, time: Time, event: Event) -> SpiceResult<Key> {
+    fn next_key(&self, time: Time) -> SpiceResult<Key> {
         if time < self.time {
             return Err(SpiceError::circuit(
                 "cannot schedule event before current time",
@@ -356,11 +432,15 @@ impl State {
         } else {
             0
         };
-        let key = Key {
+        Ok(Key {
             time,
             delta,
             sequence: self.sequence,
-        };
+        })
+    }
+
+    fn schedule_event(&mut self, time: Time, event: Event) -> SpiceResult<Key> {
+        let key = self.next_key(time)?;
         self.sequence = self
             .sequence
             .checked_add(1)
@@ -374,6 +454,11 @@ impl State {
     }
 
     fn model_output_at(&mut self, driver: usize, output: Output, at: Time) -> SpiceResult<()> {
+        if let Some(runtime) = &mut self.guarded {
+            runtime.request_driver(driver, at.value(), output)?;
+            self.desired[driver] = Some(output.drive);
+            return Ok(());
+        }
         let previous = self.desired[driver];
         if previous == Some(output.drive) {
             return Ok(());
@@ -395,7 +480,7 @@ impl State {
         let delay = if at == Time(0) {
             0.
         } else {
-            output.delays.transition(old.logic, output.drive.logic)
+            output.delays.transition(old, output.drive)
         };
         let time = Time::new(at.value() + delay)?;
         if delay > 0. && time == at {
@@ -416,11 +501,52 @@ impl State {
 }
 
 impl State {
+    fn record_diagnostic(&mut self, diagnostic: EventDiagnostic) -> SpiceResult<()> {
+        self.stats.diagnostics = self
+            .stats
+            .diagnostics
+            .checked_add(1)
+            .ok_or_else(|| SpiceError::circuit("digital diagnostic count overflow"))?;
+        if diagnostic.is_fatal() && self.first_fatal.is_none() {
+            self.first_fatal = Some(diagnostic.clone());
+        }
+        self.diagnostics.push(diagnostic);
+        Ok(())
+    }
+
+    fn check_acceptance(&self) -> SpiceResult<()> {
+        if let Some(diagnostic) = self.first_fatal.as_ref().or_else(|| {
+            self.guarded_diagnostics
+                .iter()
+                .find(|diagnostic| diagnostic.is_fatal())
+        }) {
+            return Err(SpiceError::circuit(diagnostic.to_string()));
+        }
+        Ok(())
+    }
+
+    fn diagnostic_records(&self) -> Vec<EventDiagnostic> {
+        let mut diagnostics = self.diagnostics.records();
+        diagnostics.extend(self.guarded_diagnostics.iter().cloned());
+        diagnostics.sort_by(|a, b| {
+            a.time
+                .total_cmp(&b.time)
+                .then_with(|| a.delta.cmp(&b.delta))
+                .then_with(|| a.model.cmp(&b.model))
+        });
+        diagnostics
+    }
+
     fn charge_work(&self, before: Stats, limit: usize) -> SpiceResult<()> {
         let events = self.stats.events - before.events;
         let evaluations = self.stats.evaluations - before.evaluations;
         let probes = self.stats.probes - before.probes;
-        if events.saturating_add(evaluations).saturating_add(probes) > limit {
+        if events
+            .saturating_add(evaluations)
+            .saturating_add(probes)
+            .saturating_add(self.stats.diagnostics.saturating_sub(before.diagnostics))
+            > limit
+        {
             return Err(SpiceError::circuit("digital event work limit exceeded"));
         }
         Ok(())
@@ -437,16 +563,25 @@ impl State {
             self.stats.evaluations += 1;
             self.charge_work(before, limit)?;
             let instance = &network.models[index];
+            let context = EventContext {
+                time: self.time.value(),
+                delta: self.delta,
+                initial: self.time == Time(0),
+            };
             let inputs: Vec<_> = instance.inputs.iter().map(|id| self.nets[id.0]).collect();
-            let outputs = instance.kernel.evaluate(
-                EventContext {
+            let (outputs, diagnostics) =
+                instance
+                    .kernel
+                    .evaluate(context, &inputs, self.models[index].as_mut())?;
+            for detail in diagnostics {
+                self.record_diagnostic(EventDiagnostic {
+                    model: instance.name.clone(),
                     time: self.time.value(),
                     delta: self.delta,
-                    initial: self.time == Time(0),
-                },
-                &inputs,
-                self.models[index].as_mut(),
-            )?;
+                    detail: DiagnosticDetail::Timing(detail),
+                })?;
+            }
+            self.charge_work(before, limit)?;
             self.accept_model_outputs(network, index, outputs)?;
         }
         Ok(())
@@ -467,6 +602,11 @@ impl State {
         for (&driver, output) in instance.outputs.iter().zip(outputs) {
             self.model_output(driver, output)?;
         }
+        self.update_wakeup(network, index)
+    }
+
+    fn update_wakeup(&mut self, network: &Network, index: usize) -> SpiceResult<()> {
+        let instance = &network.models[index];
         if let Some(key) = self.wakeups[index].take() {
             self.queue.remove(&key);
         }
@@ -603,6 +743,73 @@ impl State {
         Ok(())
     }
 
+    fn guarded_advance_until(
+        &mut self,
+        end: Time,
+        changes: &mut Vec<Change>,
+        mut stop: impl FnMut(&Self) -> SpiceResult<bool>,
+    ) -> SpiceResult<bool> {
+        let original = self
+            .guarded
+            .as_ref()
+            .ok_or_else(|| SpiceError::circuit("missing guarded event runtime"))?
+            .as_ref()
+            .clone();
+        let previous = self.nets.clone();
+        let mut runtime = original.clone();
+        let mut observed = runtime.advance_observation(end.value(), &previous)?;
+        let boundary = self.first_projected_boundary(&observed.changes, &mut stop)?;
+        let landed = boundary.unwrap_or(end);
+        if landed < end {
+            runtime = original;
+            observed = runtime.advance_observation(landed.value(), &previous)?;
+        }
+        self.guarded = Some(Box::new(runtime));
+        self.apply_observed(landed, observed, changes)?;
+        Ok(boundary.is_some())
+    }
+
+    fn first_projected_boundary(
+        &mut self,
+        changes: &[Change],
+        stop: &mut impl FnMut(&Self) -> SpiceResult<bool>,
+    ) -> SpiceResult<Option<Time>> {
+        for group in changes.chunk_by(|a, b| a.time.to_bits() == b.time.to_bits()) {
+            for change in group {
+                self.nets[change.net.0] = change.drive;
+            }
+            self.time = Time::new(group[0].time)?;
+            if stop(self)? {
+                return Ok(Some(self.time));
+            }
+        }
+        Ok(None)
+    }
+
+    fn apply_observed(
+        &mut self,
+        time: Time,
+        observed: guarded::ObservedAdvance,
+        changes: &mut Vec<Change>,
+    ) -> SpiceResult<()> {
+        self.time = time;
+        self.delta = 0;
+        self.initialized = true;
+        self.nets = observed.nets;
+        self.stats.events += observed.stats.events;
+        self.stats.evaluations += observed.stats.evaluations;
+        self.stats.rounds += observed.stats.rounds;
+        self.stats.diagnostics = self
+            .stats
+            .diagnostics
+            .saturating_sub(self.guarded_diagnostics.len())
+            .checked_add(observed.diagnostics.len())
+            .ok_or_else(|| SpiceError::circuit("digital diagnostic count overflow"))?;
+        self.guarded_diagnostics = std::rc::Rc::new(observed.diagnostics);
+        changes.extend(observed.changes);
+        Ok(())
+    }
+
     // Stop only after all delta cycles at a physical time settle. This
     // allows a mixed run to preview digital work independently of MNA.
     fn advance_until(
@@ -615,6 +822,9 @@ impl State {
     ) -> SpiceResult<bool> {
         if end < self.time {
             return Err(SpiceError::circuit("digital time cannot run backwards"));
+        }
+        if self.guarded.is_some() {
+            return self.guarded_advance_until(end, changes, stop);
         }
         let before = self.stats;
         while let Some(group) = self.next_group(network, end, before, limits.work)? {
@@ -655,7 +865,10 @@ impl State {
             }
             for net in affected {
                 let binding = &network.nets[net.0];
-                let resolved = Drive::resolve(binding.drivers.iter().map(|&id| self.drivers[id]));
+                let resolved = Drive::resolve_with_margin(
+                    binding.drivers.iter().map(|&id| self.drivers[id]),
+                    binding.margin.unwrap_or(std::num::NonZeroU8::MIN),
+                );
                 if self.nets[net.0] != resolved {
                     self.nets[net.0] = resolved;
                     changes.push(Change {
@@ -697,11 +910,17 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Bind a network with explicit event work limits.
+    /// Bind an exact-time network with explicit event work limits.
     ///
     /// # Errors
-    /// Zero work or delta-cycle bound.
+    /// Zero work or delta-cycle bound, or a bounded model requiring
+    /// the guarded executor.
     pub fn new(network: Network, limits: Limits) -> SpiceResult<Self> {
+        if network.requires_guarded {
+            return Err(SpiceError::circuit(
+                "bounded native models require GuardedEngine",
+            ));
+        }
         Self::from_shared(std::rc::Rc::new(network), limits)
     }
 
@@ -709,7 +928,15 @@ impl Engine {
         if limits.delta_cycles == 0 || limits.work == 0 {
             return Err(SpiceError::circuit("zero digital work limit"));
         }
-        let accepted = State::new(&network);
+        let runtime = if network.requires_guarded {
+            Some(Box::new(guarded::GuardedEngine::from_shared(
+                network.clone(),
+                limits,
+            )?))
+        } else {
+            None
+        };
+        let accepted = State::new(&network, runtime);
         Ok(Self {
             network,
             accepted,
@@ -727,6 +954,9 @@ impl Engine {
     /// Lookahead-driven models may discover earlier autonomous events.
     #[must_use = "the returned option identifies the next queued physical event for analog timestep scheduling"]
     pub fn next_event_time(&self) -> Option<Real> {
+        if let Some(runtime) = &self.accepted.guarded {
+            return runtime.next_event_bound();
+        }
         if self.accepted.initialized {
             self.accepted
                 .queue
@@ -740,7 +970,7 @@ impl Engine {
     /// True if a model can discover events only by advancing through a horizon.
     #[must_use = "the result determines whether advancement can reveal unqueued autonomous events"]
     pub fn has_lookahead(&self) -> bool {
-        !self.network.lookahead.is_empty()
+        self.accepted.guarded.is_some() || !self.network.lookahead.is_empty()
     }
 
     /// Accepted net value.
@@ -753,6 +983,12 @@ impl Engine {
     #[must_use = "the returned counters quantify committed digital engine work"]
     pub const fn stats(&self) -> Stats {
         self.accepted.stats
+    }
+
+    /// Chronologically ordered diagnostics from committed event evaluations.
+    #[must_use = "the returned records report accepted timing violations"]
+    pub fn diagnostics(&self) -> Vec<EventDiagnostic> {
+        self.accepted.diagnostic_records()
     }
 
     /// Start a disposable trial. Dropping it leaves all accepted state and
@@ -795,19 +1031,17 @@ impl Trial<'_> {
         Ok(EventId { key, identity })
     }
 
-    /// Cancel an external event if it has not yet been delivered.
+    /// Cancel a pending external event.
     pub fn cancel(&mut self, event: EventId) -> bool {
-        if self
-            .state
-            .queue
-            .get(&event.key)
-            .is_some_and(|queued| matches!(queued, Event::Drive { external: Some(id), .. } if *id == event.identity))
-        {
-            self.state.queue.remove(&event.key);
-            true
-        } else {
-            false
+        let matches = |key| {
+            self.state.queue.get(&key).is_some_and(
+            |queued| matches!(queued, Event::Drive { external: Some(id), .. } if *id == event.identity))
+        };
+        if !matches(event.key) {
+            return false;
         }
+        self.state.queue.remove(&event.key);
+        true
     }
 
     /// Evaluate all events up to and including the specified physical time.
@@ -838,6 +1072,13 @@ impl Trial<'_> {
         self.state.nets.get(net.0).copied()
     }
 
+    /// Diagnostics in the disposable event state, including prior committed
+    /// diagnostics. Dropping the trial discards newly generated records.
+    #[must_use = "the returned records describe trial timing violations"]
+    pub fn diagnostics(&self) -> Vec<EventDiagnostic> {
+        self.state.diagnostic_records()
+    }
+
     /// Resolved net transitions in this trial, in deterministic order.
     #[must_use = "the returned ordered transitions supply the trial changes for mixed-signal synchronization"]
     pub fn changes(&self) -> &[Change] {
@@ -866,13 +1107,17 @@ impl Trial<'_> {
         if self.failed {
             return Err(SpiceError::circuit("cannot commit failed digital trial"));
         }
+        self.state.check_acceptance()?;
         self.engine.accepted = self.state;
         Ok(())
     }
 }
 
 use crate::devices::Circuit;
-use crate::devices::code_model::{Adc, DacConfig, DacPort, DacRamp, DacSource, Delays};
+use crate::devices::code_model::{
+    Adc, AnalogOutputConfig, AnalogOutputDevice, DacConfig, Delays, OutputPort, OutputRamp,
+    RangeReceiver, RangeState,
+};
 use crate::maths::Vector;
 use crate::primitives::NodeId;
 
@@ -891,12 +1136,136 @@ pub struct AdcBinding {
     pub mode: DelayMode,
 }
 
+/// Ordered analog receiver coupled to an exclusively owned digital source.
 #[derive(Clone, Debug)]
-pub(crate) struct DacBinding {
+pub struct RangeBinding {
+    /// Instance name used by accepted gap diagnostics.
+    pub name: std::sync::Arc<str>,
+    /// Positive and negative analog terminals.
+    pub terminals: [NodeId; 2],
+    /// Digital source dedicated to this receiver.
+    pub source: SourceId,
+    /// Ordered voltage intervals and explicit fallback policy.
+    pub receiver: RangeReceiver,
+    /// Propagation delays.
+    pub delays: Delays,
+    /// Output cancellation policy.
+    pub mode: DelayMode,
+}
+
+#[derive(Clone, Debug)]
+enum ReceiverKind {
+    Binary(Adc),
+    Ordered {
+        name: std::sync::Arc<str>,
+        material: RangeReceiver,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ReceiverBinding {
+    terminals: [NodeId; 2],
+    source: SourceId,
+    kind: ReceiverKind,
+    delays: Delays,
+    mode: DelayMode,
+}
+
+impl From<AdcBinding> for ReceiverBinding {
+    fn from(binding: AdcBinding) -> Self {
+        Self {
+            terminals: binding.terminals,
+            source: binding.source,
+            kind: ReceiverKind::Binary(binding.thresholds),
+            delays: binding.delays,
+            mode: binding.mode,
+        }
+    }
+}
+
+impl From<RangeBinding> for ReceiverBinding {
+    fn from(binding: RangeBinding) -> Self {
+        Self {
+            terminals: binding.terminals,
+            source: binding.source,
+            kind: ReceiverKind::Ordered {
+                name: binding.name,
+                material: binding.receiver,
+            },
+            delays: binding.delays,
+            mode: binding.mode,
+        }
+    }
+}
+
+impl ReceiverBinding {
+    const fn initial_state(&self) -> Option<RangeState> {
+        match &self.kind {
+            ReceiverKind::Binary(_) => None,
+            ReceiverKind::Ordered { material, .. } => Some(material.initial_state()),
+        }
+    }
+
+    fn crossing(
+        &self,
+        start: (Real, Real),
+        end: (Real, Real),
+        previous: Drive,
+        state: Option<RangeState>,
+    ) -> SpiceResult<Option<Real>> {
+        match (&self.kind, state) {
+            (ReceiverKind::Binary(adc), None) => adc.crossing(start, end, previous.logic),
+            (ReceiverKind::Ordered { material, .. }, Some(state)) => {
+                material.crossing(start, end, state)
+            }
+            _ => Err(SpiceError::circuit("receiver state does not match binding")),
+        }
+    }
+
+    fn sample(
+        &self,
+        time: Time,
+        voltage: Real,
+        previous: Drive,
+        state: Option<&mut RangeState>,
+        diagnostics: &mut Vec<EventDiagnostic>,
+    ) -> SpiceResult<(Drive, bool)> {
+        match (&self.kind, state) {
+            (ReceiverKind::Binary(adc), None) => Ok((
+                Drive::strong(adc.sample_at(voltage, previous.logic, time == Time(0))?),
+                adc.is_qualified(),
+            )),
+            (ReceiverKind::Ordered { name, material }, Some(prior)) => {
+                let sample = material.select(voltage, *prior)?;
+                if sample.state.in_gap()
+                    && (time == Time(0) || sample.state != *prior || material.rejects_gaps())
+                {
+                    diagnostics.push(EventDiagnostic {
+                        model: name.clone(),
+                        time: time.value(),
+                        delta: 0,
+                        detail: DiagnosticDetail::RangeGap {
+                            fatal: material.rejects_gaps(),
+                            voltage,
+                            drive: sample.drive,
+                            range_index: sample.state.index(),
+                        },
+                    });
+                }
+                *prior = sample.state;
+                Ok((sample.drive, true))
+            }
+            _ => Err(SpiceError::circuit("receiver state does not match binding")),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AnalogOutputBinding {
     pub(crate) name: String,
     pub(crate) net: NetId,
-    pub(crate) config: DacConfig,
-    pub(crate) port: DacPort,
+    pub(crate) config: AnalogOutputConfig,
+    pub(crate) port: OutputPort,
 }
 
 /// Immutable source-bound topology. Each analysis receives a new event
@@ -904,16 +1273,20 @@ pub(crate) struct DacBinding {
 #[derive(Debug)]
 pub(crate) struct NativeTopology {
     network: std::rc::Rc<Network>,
-    adcs: Vec<AdcBinding>,
-    dacs: Vec<DacBinding>,
+    receivers: Vec<ReceiverBinding>,
+    analog_outputs: Vec<AnalogOutputBinding>,
 }
 
 impl NativeTopology {
-    pub(crate) fn new(network: Network, adcs: Vec<AdcBinding>, dacs: Vec<DacBinding>) -> Self {
+    pub(crate) fn new(
+        network: Network,
+        receivers: Vec<ReceiverBinding>,
+        analog_outputs: Vec<AnalogOutputBinding>,
+    ) -> Self {
         Self {
             network: std::rc::Rc::new(network),
-            adcs,
-            dacs,
+            receivers,
+            analog_outputs,
         }
     }
 
@@ -922,8 +1295,13 @@ impl NativeTopology {
             std::rc::Rc::clone(&self.network),
             Limits::default(),
         )?);
-        mixed.adcs.clone_from(&self.adcs);
-        mixed.dacs.clone_from(&self.dacs);
+        mixed.receivers.clone_from(&self.receivers);
+        mixed.range_states = self
+            .receivers
+            .iter()
+            .filter_map(ReceiverBinding::initial_state)
+            .collect();
+        mixed.analog_outputs.clone_from(&self.analog_outputs);
         Ok(mixed)
     }
 }
@@ -933,8 +1311,10 @@ impl NativeTopology {
 #[derive(Debug)]
 pub struct MixedSignal {
     engine: Engine,
-    adcs: Vec<AdcBinding>,
-    dacs: Vec<DacBinding>,
+    receivers: Vec<ReceiverBinding>,
+    analog_outputs: Vec<AnalogOutputBinding>,
+    range_states: Vec<RangeState>,
+    initial_gap_diagnostics: Vec<EventDiagnostic>,
     previous: Option<(Time, Vec<Real>)>,
     changes: Vec<Change>,
     initial_backup: Option<State>,
@@ -959,8 +1339,10 @@ impl EventPreview {
 pub(super) struct MixedPoint {
     time: Time,
     voltages: Vec<Real>,
+    range_states: Vec<RangeState>,
+    initial_gap_diagnostics: Vec<EventDiagnostic>,
     state: Option<State>,
-    ramps: Vec<DacRamp>,
+    ramps: Vec<OutputRamp>,
     changes: Vec<Change>,
     boundary: bool,
 }
@@ -972,8 +1354,10 @@ impl MixedSignal {
     pub const fn new(engine: Engine) -> Self {
         Self {
             engine,
-            adcs: Vec::new(),
-            dacs: Vec::new(),
+            receivers: Vec::new(),
+            range_states: Vec::new(),
+            initial_gap_diagnostics: Vec::new(),
+            analog_outputs: Vec::new(),
             previous: None,
             changes: Vec::new(),
             initial_backup: None,
@@ -998,13 +1382,37 @@ impl MixedSignal {
     /// # Errors
     /// Unknown or already assigned source.
     pub fn add_adc(&mut self, binding: AdcBinding) -> SpiceResult<()> {
+        self.add_receiver(binding.into())
+    }
+
+    /// Bind an ordered differential voltage receiver to an exclusive source.
+    ///
+    /// # Errors
+    /// Unknown or already assigned source.
+    pub fn add_range_receiver(&mut self, binding: RangeBinding) -> SpiceResult<()> {
+        self.add_receiver(binding.into())
+    }
+
+    fn add_receiver(&mut self, binding: ReceiverBinding) -> SpiceResult<()> {
         let driver = *self
             .engine
             .network
             .sources
             .get(binding.source.0)
             .ok_or_else(|| SpiceError::circuit("unknown ADC source"))?;
-        if self.adcs.iter().any(|adc| adc.source == binding.source)
+        if self
+            .engine
+            .accepted
+            .guarded
+            .as_ref()
+            .is_some_and(|runtime| !runtime.source_unused(driver))
+        {
+            return Err(SpiceError::circuit("ADC source must be exclusively owned"));
+        }
+        if self
+            .receivers
+            .iter()
+            .any(|receiver| receiver.source == binding.source)
             || self
                 .engine
                 .accepted
@@ -1015,7 +1423,8 @@ impl MixedSignal {
         {
             return Err(SpiceError::circuit("ADC source must be exclusively owned"));
         }
-        self.adcs.push(binding);
+        self.range_states.extend(binding.initial_state());
+        self.receivers.push(binding);
         Ok(())
     }
 
@@ -1037,17 +1446,18 @@ impl MixedSignal {
             return Err(SpiceError::circuit("DAC output terminals must differ"));
         }
         let name = name.into();
-        let port = DacPort::default();
-        circuit.add_device(Box::new(DacSource {
+        let port = OutputPort::default();
+        circuit.add_device(Box::new(AnalogOutputDevice {
             name: name.clone(),
             terminals,
             port: port.clone(),
+            config: AnalogOutputConfig::Voltage(config),
             native: None,
         }))?;
-        self.dacs.push(DacBinding {
+        self.analog_outputs.push(AnalogOutputBinding {
             name,
             net,
-            config,
+            config: AnalogOutputConfig::Voltage(config),
             port,
         });
         Ok(())
@@ -1062,8 +1472,8 @@ impl MixedSignal {
                 "mixed-signal transient requires an unused time-zero engine",
             ));
         }
-        for adc in &self.adcs {
-            if adc
+        for receiver in &self.receivers {
+            if receiver
                 .terminals
                 .iter()
                 .any(|&node| circuit.nodes().node(node).is_none())
@@ -1071,47 +1481,67 @@ impl MixedSignal {
                 return Err(SpiceError::circuit("ADC terminal is not in the circuit"));
             }
         }
-        for dac in &self.dacs {
+        for binding in &self.analog_outputs {
             let device = circuit
-                .device(&dac.name)
-                .and_then(|device| (device as &dyn std::any::Any).downcast_ref::<DacSource>())
-                .ok_or_else(|| SpiceError::circuit("DAC device is missing from the circuit"))?;
-            if !device.port.same(&dac.port) {
+                .device(&binding.name)
+                .and_then(|device| {
+                    (device as &dyn std::any::Any).downcast_ref::<AnalogOutputDevice>()
+                })
+                .ok_or_else(|| {
+                    SpiceError::circuit("analog output device is missing from the circuit")
+                })?;
+            if !device.port.same(&binding.port) {
                 return Err(SpiceError::circuit(
-                    "DAC binding belongs to a different circuit",
+                    "analog output binding belongs to a different circuit",
                 ));
             }
         }
         let ramps = self
-            .dacs
+            .analog_outputs
             .iter()
-            .map(|dac| {
-                dac.config
-                    .target(self.engine.accepted.nets[dac.net.0].logic)
-                    .map(DacRamp::initial)
+            .map(|binding| {
+                binding
+                    .config
+                    .target(self.engine.accepted.nets[binding.net.0])
+                    .map(OutputRamp::initial)
             })
             .collect::<SpiceResult<Vec<_>>>()?;
         self.initial_backup = Some(self.engine.accepted.clone());
-        for (dac, ramp) in self.dacs.iter().zip(ramps) {
-            dac.port.set(Some(ramp));
+        for (binding, ramp) in self.analog_outputs.iter().zip(ramps) {
+            binding.port.set(Some(ramp));
         }
         Ok(())
     }
 
     pub(super) fn deactivate(&mut self) {
-        for dac in &self.dacs {
-            dac.port.set(None);
+        for binding in &self.analog_outputs {
+            binding.port.set(None);
         }
         if let Some(previous) = self.initial_backup.take() {
             self.engine.accepted = previous;
             self.previous = None;
+            self.range_states = self
+                .receivers
+                .iter()
+                .filter_map(ReceiverBinding::initial_state)
+                .collect();
+            self.initial_gap_diagnostics.clear();
             self.changes.clear();
             self.boundary = false;
         }
     }
 
-    pub(super) fn accept_initial(&mut self) {
+    pub(super) fn accept_initial(&mut self) -> SpiceResult<()> {
+        let before = self.engine.accepted.stats;
+        for diagnostic in std::mem::take(&mut self.initial_gap_diagnostics) {
+            self.engine.accepted.record_diagnostic(diagnostic)?;
+        }
+        self.engine
+            .accepted
+            .charge_work(before, self.engine.limits.work)?;
+        self.engine.accepted.check_acceptance()?;
         self.initial_backup = None;
+        Ok(())
     }
 
     fn voltages(&self, circuit: &Circuit, solution: &Vector) -> SpiceResult<Vec<Real>> {
@@ -1126,10 +1556,10 @@ impl MixedSignal {
                     .ok_or_else(|| SpiceError::circuit("missing ADC analog row"))
             }
         };
-        self.adcs
+        self.receivers
             .iter()
-            .map(|adc| {
-                let v = voltage(adc.terminals[0])? - voltage(adc.terminals[1])?;
+            .map(|receiver| {
+                let v = voltage(receiver.terminals[0])? - voltage(receiver.terminals[1])?;
                 if !v.is_finite() {
                     return Err(SpiceError::circuit("nonfinite differential ADC input"));
                 }
@@ -1138,8 +1568,8 @@ impl MixedSignal {
             .collect()
     }
 
-    fn adc_previous(&self, adc: &AdcBinding) -> Drive {
-        let driver = self.engine.network.sources[adc.source.0];
+    fn receiver_previous(&self, receiver: &ReceiverBinding) -> Drive {
+        let driver = self.engine.network.sources[receiver.source.0];
         self.engine.accepted.desired[driver].unwrap_or(self.engine.accepted.drivers[driver])
     }
 
@@ -1154,14 +1584,23 @@ impl MixedSignal {
         };
         let voltages = self.voltages(circuit, solution)?;
         let mut earliest = None;
-        for ((adc, &v0), v1) in self.adcs.iter().zip(previous).zip(voltages) {
-            if let Some(crossing) = adc.thresholds.crossing(
+        let mut states = self.range_states.iter().copied();
+        for ((receiver, &v0), v1) in self.receivers.iter().zip(previous).zip(voltages) {
+            let state = match receiver.kind {
+                ReceiverKind::Binary(_) => None,
+                ReceiverKind::Ordered { .. } => states.next(),
+            };
+            if let Some(crossing) = receiver.crossing(
                 (start.value(), v0),
                 (time, v1),
-                self.adc_previous(adc).logic,
+                self.receiver_previous(receiver),
+                state,
             )? {
                 earliest = Some(earliest.map_or(crossing, |old: Real| old.min(crossing)));
             }
+        }
+        if states.next().is_some() {
+            return Err(SpiceError::circuit("surplus ordered receiver state"));
         }
         Ok(earliest)
     }
@@ -1169,8 +1608,8 @@ impl MixedSignal {
     /// Earliest end of an accepted DAC ramp.
     pub(super) fn next_ramp_boundary(&self, now: Real) -> SpiceResult<Option<Real>> {
         let mut next: Option<Real> = None;
-        for dac in &self.dacs {
-            if let Some(end) = dac.port.ramp()?.next_break(now) {
+        for binding in &self.analog_outputs {
+            if let Some(end) = binding.port.ramp()?.next_break(now) {
                 next = Some(next.map_or(end, |old| old.min(end)));
             }
         }
@@ -1181,7 +1620,7 @@ impl MixedSignal {
     /// change, rather than forcing an analog solve for every digital event.
     /// Reuse this state on acceptance if the analog endpoint is unchanged.
     pub(super) fn preview(&self, horizon: Real) -> SpiceResult<Option<EventPreview>> {
-        if self.dacs.is_empty()
+        if self.analog_outputs.is_empty()
             || (!self.engine.has_lookahead()
                 && self
                     .engine
@@ -1199,11 +1638,11 @@ impl MixedSignal {
             self.engine.limits,
             &mut changes,
             |trial| {
-                for dac in &self.dacs {
-                    let old = dac
+                for binding in &self.analog_outputs {
+                    let old = binding
                         .config
-                        .target(self.engine.accepted.nets[dac.net.0].logic)?;
-                    let new = dac.config.target(trial.nets[dac.net.0].logic)?;
+                        .target(self.engine.accepted.nets[binding.net.0])?;
+                    let new = binding.config.target(trial.nets[binding.net.0])?;
                     if old.to_bits() != new.to_bits() {
                         return Ok(true);
                     }
@@ -1239,60 +1678,87 @@ impl MixedSignal {
         let voltages = self.voltages(circuit, solution)?;
         let mut updates = Vec::new();
         let mut qualified_updates = Vec::new();
-        for (adc, &voltage) in self.adcs.iter().zip(&voltages) {
-            let previous = self.adc_previous(adc);
-            let drive = Drive::strong(adc.thresholds.sample_at(
-                voltage,
-                previous.logic,
-                end == Time(0),
-            )?);
+        let mut range_states = self.range_states.clone();
+        let mut range_diagnostics = Vec::new();
+        let mut states = range_states.iter_mut();
+        for (receiver, &voltage) in self.receivers.iter().zip(&voltages) {
+            let range_state = match receiver.kind {
+                ReceiverKind::Binary(_) => None,
+                ReceiverKind::Ordered { .. } => states.next(),
+            };
+            let previous = self.receiver_previous(receiver);
+            let (drive, qualified) =
+                receiver.sample(end, voltage, previous, range_state, &mut range_diagnostics)?;
             if drive != previous {
-                let destination = if adc.thresholds.is_qualified() {
+                let destination = if qualified {
                     &mut qualified_updates
                 } else {
                     &mut updates
                 };
                 destination.push((
-                    self.engine.network.sources[adc.source.0],
+                    self.engine.network.sources[receiver.source.0],
                     Output {
                         drive,
-                        delays: adc.delays,
-                        mode: adc.mode,
+                        delays: receiver.delays,
+                        mode: receiver.mode,
                     },
                 ));
             }
+        }
+        if states.next().is_some() {
+            return Err(SpiceError::circuit("surplus ordered receiver state"));
         }
         let events_due = (self.engine.has_lookahead() && end > self.engine.accepted.time)
             || self
                 .engine
                 .next_event_time()
                 .is_some_and(|next| next <= time);
-        let ramp_boundary = self.dacs.iter().try_fold(false, |found, dac| {
-            let ramp = dac.port.ramp()?;
-            let previous = self.engine.time();
-            Ok::<_, SpiceError>(found || ramp.next_break(previous).is_some_and(|end| end <= time))
-        })?;
+        let ramp_boundary = self
+            .analog_outputs
+            .iter()
+            .try_fold(false, |found, binding| {
+                let ramp = binding.port.ramp()?;
+                let previous = self.engine.time();
+                Ok::<_, SpiceError>(
+                    found || ramp.next_break(previous).is_some_and(|end| end <= time),
+                )
+            })?;
         let mut point = MixedPoint {
             time: end,
             voltages,
+            range_states,
+            initial_gap_diagnostics: Vec::new(),
             state: None,
             ramps: Vec::new(),
             changes: Vec::new(),
             boundary: ramp_boundary,
         };
-        if !events_due && updates.is_empty() && qualified_updates.is_empty() {
+        if end == Time(0) {
+            point.initial_gap_diagnostics = std::mem::take(&mut range_diagnostics);
+        }
+        if !events_due
+            && updates.is_empty()
+            && qualified_updates.is_empty()
+            && range_diagnostics.is_empty()
+        {
             return Ok(point);
         }
-        let state =
+        let mut state =
             self.prepare_event_state(end, preview, qualified_updates, updates, &mut point.changes)?;
+        for diagnostic in range_diagnostics {
+            state.record_diagnostic(diagnostic)?;
+        }
         state.charge_work(self.engine.accepted.stats, self.engine.limits.work)?;
-        for dac in &self.dacs {
-            let logic = state.nets[dac.net.0].logic;
-            let previous_ramp = dac.port.ramp()?;
+        // Previews can discover tentative timing failures. Only the replay
+        // with converged receiver values may prevent analog acceptance.
+        state.check_acceptance()?;
+        for binding in &self.analog_outputs {
+            let drive = state.nets[binding.net.0];
+            let previous_ramp = binding.port.ramp()?;
             let ramp = if end == Time(0) {
-                DacRamp::initial(dac.config.target(logic)?)
+                OutputRamp::initial(binding.config.target(drive)?)
             } else {
-                dac.config.retarget(previous_ramp, time, logic)?
+                binding.config.retarget(previous_ramp, time, drive)?
             };
             point.boundary |= !ramp.same_target(previous_ramp);
             point.ramps.push(ramp);
@@ -1344,8 +1810,8 @@ impl MixedSignal {
     }
 
     pub(super) fn initial_changed(&self, point: &MixedPoint) -> SpiceResult<bool> {
-        for (dac, ramp) in self.dacs.iter().zip(&point.ramps) {
-            if dac.port.ramp()?.value(0.).to_bits() != ramp.value(0.).to_bits() {
+        for (binding, ramp) in self.analog_outputs.iter().zip(&point.ramps) {
+            if binding.port.ramp()?.value(0.).to_bits() != ramp.value(0.).to_bits() {
                 return Ok(true);
             }
         }
@@ -1355,17 +1821,20 @@ impl MixedSignal {
     /// Update the initial linear source RHS to match the current mixed bias
     /// candidate; the companion system's topology and A/E remain immutable.
     pub(super) fn initial_rhs(&self, circuit: &Circuit, rhs: &mut Vector) -> SpiceResult<()> {
-        for dac in &self.dacs {
+        for binding in &self.analog_outputs {
+            if !binding.config.is_voltage() {
+                continue;
+            }
             let index = circuit
                 .devices()
                 .iter()
-                .position(|device| device.name().eq_ignore_ascii_case(&dac.name))
+                .position(|device| device.name().eq_ignore_ascii_case(&binding.name))
                 .ok_or_else(|| SpiceError::circuit("missing DAC device"))?;
             let row = circuit
                 .branch_rows(index)
                 .and_then(|mut rows| rows.next())
                 .ok_or_else(|| SpiceError::circuit("missing DAC branch row"))?;
-            let value = dac.port.ramp()?.value(0.);
+            let value = binding.port.ramp()?.value(0.);
             let slot = rhs
                 .as_mut_slice()
                 .get_mut(row)
@@ -1378,12 +1847,16 @@ impl MixedSignal {
     pub(super) fn commit_point(&mut self, point: MixedPoint) {
         if let Some(state) = point.state {
             self.engine.accepted = state;
-            for (dac, ramp) in self.dacs.iter().zip(point.ramps) {
-                dac.port.set(Some(ramp));
+            for (binding, ramp) in self.analog_outputs.iter().zip(point.ramps) {
+                binding.port.set(Some(ramp));
             }
         } else if self.engine.accepted.time < point.time {
             self.engine.accepted.time = point.time;
             self.engine.accepted.delta = 0;
+        }
+        self.range_states = point.range_states;
+        if point.time == Time(0) {
+            self.initial_gap_diagnostics = point.initial_gap_diagnostics;
         }
         self.previous = Some((point.time, point.voltages));
         self.changes.extend(point.changes);
