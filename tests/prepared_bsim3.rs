@@ -552,3 +552,6 @@ fn source_berkeley_dc_ac_match_independent_ngspice47() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[path = "prepared_bsim3/releases.rs"]
+mod releases;
