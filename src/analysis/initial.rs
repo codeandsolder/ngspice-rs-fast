@@ -1270,6 +1270,28 @@ pub(super) fn consistent_derivative_start(
         // Prescribed sources may determine it instead; after initialization
         // the actual accepted charge is retained at events.
         storage.bind_physical_histories(&dae, trial.values(), uic)?;
+        if !uic && !storage.local_charges.is_empty() {
+            // An ordinary operating-point load may skip charge evaluation.
+            // The conserved prehistory is the physical storage at the
+            // solved bias, not the scalar companion's scratch slots.
+            let seed = dae.extend_seed(request.solution, trial.values())?;
+            let prehistory = dae.evaluate_taylor(
+                std::slice::from_ref(&seed),
+                0.,
+                forcing.timing.step(),
+                crate::devices::Limit::Left,
+            )?;
+            for charge in &mut storage.local_charges {
+                charge.target = prehistory
+                    .storage
+                    .get(&charge.slot)
+                    .and_then(|sample| sample.values.first())
+                    .copied()
+                    .ok_or_else(|| {
+                        failure(format!("{}: missing physical prehistory", charge.name))
+                    })?;
+            }
+        }
         let solve = |seed: &Vector| {
             system::solve_right_limit(
                 &dae,
