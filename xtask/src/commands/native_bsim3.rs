@@ -1,6 +1,6 @@
 //! Independent ngspice 47 witnesses for the four native BSIM3 v3.2 revisions.
 
-use super::reference_table::{interpolate, numeric_rows, printed, samples, scalar};
+use super::reference_table::{Samples, numeric_rows, printed, scalar};
 use ngspice_conformance::ngspice::{self, Ngspice, OracleLimits, Scratch};
 use std::fmt::Write as _;
 use std::fs;
@@ -50,7 +50,7 @@ impl Model {
         )
     }
 
-    fn deck(self, noimod: u8, direction: Option<i8>) -> String {
+    fn deck(self, noimod: i8, direction: Option<i8>) -> String {
         let sign = f64::from(self.sign);
         let supply = if direction == Some(-1) { -0.8 } else { 1.8 } * sign;
         let bulk = match direction {
@@ -118,13 +118,12 @@ fn row(table: &mut String, key: &str, values: impl IntoIterator<Item = f64>) -> 
 }
 
 fn circuit(oracle: &Ngspice, model: Model, noimod: i8, table: &mut String) -> Result<(), String> {
-    let selector = u8::try_from(noimod).map_err(|error| error.to_string())?;
     let deck = format!(
         "Native BSIM3 v3.2 circuit reference\n{}.control\n\
          set numdgt=17\nop\nlet p0=v(d)\nlet p1=i(vd)\nlet p2=@m1[gm]\nlet p3=@m1[gds]\nlet p4=@m1[capbd]\n\
          print p0 p1 p2 p3 p4\nac dec 1 1meg 100meg\nlet a0=real(v(d))\nlet a1=imag(v(d))\n\
          wrdata ac.tsv a0 a1\nnoise v(d) vg dec 1 1meg 100meg\nsetplot noise1\nwrdata noise.tsv onoise_spectrum\nquit\n.endc\n.end\n",
-        model.deck(selector, None)
+        model.deck(noimod, None)
     );
     let capture = Capture::run(oracle, &deck)?;
     let mut values = Vec::new();
@@ -138,9 +137,13 @@ fn circuit(oracle: &Ngspice, model: Model, noimod: i8, table: &mut String) -> Re
         return Err("expected three AC and noise samples".to_owned());
     }
     for ((ac, noise), frequency) in ac.iter().zip(&noise).zip([1e6_f64, 1e7, 1e8]) {
-        if [ac[0], ac[2], noise[0]]
-            .into_iter()
-            .any(|axis| axis.to_bits() != frequency.to_bits())
+        // The native logarithmic sweep constructs successive decades by
+        // floating-point multiplication, not literal decimal frequencies.
+        // Match every reported axis exactly and admit only the few ULPs
+        // introduced by the two decade steps (not a tolerance on results).
+        if ac[0].to_bits().abs_diff(frequency.to_bits()) > 4
+            || ac[0].to_bits() != ac[2].to_bits()
+            || ac[0].to_bits() != noise[0].to_bits()
         {
             return Err(format!(
                 "invalid AC/noise frequency axis: {ac:?}, {noise:?}"
@@ -169,14 +172,10 @@ fn transient(
         model.deck(1, Some(direction))
     );
     let capture = Capture::run(oracle, &deck)?;
-    let data = samples(&capture.read("transient.tsv")?, 8 + usize::from(model.nqs))?;
+    let data = Samples::parse(&capture.read("transient.tsv")?, 8 + usize::from(model.nqs))?;
     let key = model.key(direction);
     for time in TIMES {
-        row(
-            table,
-            &key,
-            std::iter::once(time).chain(interpolate(&data, time)?),
-        )?;
+        row(table, &key, std::iter::once(time).chain(data.at(time)?))?;
     }
     Ok(())
 }
@@ -335,6 +334,10 @@ fn check_table(expected: &str, actual: &str) -> Result<(), String> {
             return Err("reference header differs".to_owned());
         }
     }
+    let mut expected = expected.peekable();
+    if expected.peek().is_none() {
+        return Err("empty committed reference table".to_owned());
+    }
     for (index, want) in expected.enumerate() {
         let got = actual
             .next()
@@ -418,6 +421,7 @@ mod tests {
     fn exact_comparison_checks_shape_keys_and_finiteness() {
         let expected = "# a\n# b\n3.2 1 2.0\n";
         assert!(check_table(expected, "# a\n# b\n3.2 1 2e0\n").is_ok());
+        assert!(check_table("# a\n# b\n", "# a\n# b\n").is_err());
         for malformed in [
             "# a\n# b\n3.2.2 1 2\n",
             "# a\n# b\n3.2 1\n",

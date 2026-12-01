@@ -30,8 +30,8 @@ charge coordinates. Reproduce all four committed tables without modifying them
 using `cargo xtask native-bsim3-fixtures --ngspice /path/to/ngspice-47 --check`.
 The command uses independent ngspice 47 KLU decks, bounded execution, isolated
 scratch storage, and exact binary64 comparison. Explicit `--capture` writes
-new evidence for review; the default is read-only. The physical laws are shared, not separate solver-side
-copies of the native model.
+new evidence for review; the default is read-only. The physical laws are
+shared, not separate solver-side copies of the native model.
 
 **BSIM4 (4.8.3, `bsim4/`, levels 14/54) is ported and simulates every
 analysis C supports for it:** `.op`, `.dc` (sources, temperature, instance

@@ -1,5 +1,5 @@
 //! Independent C reference capture for the legacy BSIM terminal witnesses.
-use super::reference_table::{interpolate, printed, samples, scalar};
+use super::reference_table::{Samples, printed, scalar};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -188,10 +188,13 @@ fn dc_ac(oracle: &Ngspice, deck: &str, names: &[String]) -> Result<String, Strin
     Ok(rows.join("\n") + "\n")
 }
 
-fn transient_rows(data: &[Vec<f64>], names: &[String]) -> Result<String, String> {
+fn transient_rows(data: &Samples, names: &[String]) -> Result<String, String> {
+    if data.width() != names.len() {
+        return Err("reference sample and signal counts differ".to_owned());
+    }
     let mut rows = vec!["# ngspice 47 KLU: time s, source, current A".to_owned()];
     for time in TIMES {
-        let sample = interpolate(data, time)?;
+        let sample = data.at(time)?;
         for (name, current) in names.iter().zip(sample) {
             rows.push(format!(
                 "{}\t{name}\t{}",
@@ -215,7 +218,7 @@ fn transient(oracle: &Ngspice, deck: &str, names: &[String]) -> Result<String, S
     run(oracle, &scratch, &text)?;
     let path = scratch.path().join("currents.dat");
     let data = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    transient_rows(&samples(&data, names.len() + 1)?, names)
+    transient_rows(&Samples::parse(&data, names.len() + 1)?, names)
 }
 
 fn noise_witness(oracle: &Ngspice, witness: Witness) -> Result<String, String> {
@@ -367,14 +370,18 @@ mod tests {
             printed("i(vd) = 2\ni(vd) = 3", "i(vd)", 2).unwrap(),
             ["2", "3"]
         );
-        assert!(samples("1 2\n0 3", 2).is_err());
-        assert!(samples("0 2\n1", 2).is_err());
-        assert!(samples("0 2\n1 inf", 2).is_err());
-        let data = samples("0 0\n1e-6 2\n3e-6 6", 2).unwrap();
+        assert!(Samples::parse("1 2\n0 3", 2).is_err());
+        assert!(Samples::parse("0 2\n1", 2).is_err());
+        assert!(Samples::parse("0 2\n1 inf", 2).is_err());
+        let data = Samples::parse("0 0\n1e-6 2\n3e-6 6", 2).unwrap();
         let table = transient_rows(&data, &["i(vd)".to_owned()]).unwrap();
         assert_eq!(table.lines().count(), 7);
         assert!(
-            transient_rows(&samples("0 0\n1e-7 2", 2).unwrap(), &["i(vd)".to_owned()]).is_err()
+            transient_rows(
+                &Samples::parse("0 0\n1e-7 2", 2).unwrap(),
+                &["i(vd)".to_owned()]
+            )
+            .is_err()
         );
     }
 }
