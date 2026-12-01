@@ -136,7 +136,7 @@ fn ordered_level_dispatch_is_lexically_resolved_and_not_native_d() -> Result<()>
         let result = plots(&deck)?;
         let current = result[0].value("i(vx)", 0).context("current")?;
         let (g, b) = if is_fn {
-            (2.0058998418824741e-14, 21.696674529336967)
+            (2.005_899_841_882_474e-14, 21.696674529336967)
         } else {
             (0.500000000000001, 0.)
         };
@@ -584,17 +584,6 @@ fn independent_sidewall_noise_sources_reach_the_terminal() -> Result<()> {
             "semiconductor noise {name}\nI1 0 out DC 5u AC 1\nD1 out 0 dm {instance}\n.model dm D({model})\n{OPTIONS}\n.op\n.ac lin 1 1k 1k\n.noise V(out) I1 lin 1 1k 1k\n.end\n"
         );
         let prepared = native_witness(&source, "");
-        if *name == "vp" {
-            // Dynamic VP is a separate state law owned by the producer.
-            let Err(error) = prepared else {
-                anyhow::bail!("unqualified dynamic recovery was admitted");
-            };
-            ensure!(
-                format!("{error:#}").contains("LTspice dynamic VP recovery"),
-                "unexpected diagnostic: {error:#}"
-            );
-            continue;
-        }
         let (_dir, config, mut circuit) = prepared.with_context(|| (*name).to_owned())?;
         let context = config.context();
         let prefix = format!("noise-side-extra-{name}\t");
@@ -718,6 +707,168 @@ fn semiconductor_perimeter_spelling_is_dialect_specific() -> Result<()> {
             close(name, -current.re, g.parse()?, 5e-7, 1e-15)?;
             close(name, -current.im, b.parse()?, 5e-7, 1e-15)?;
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn vp_recovery_transient_storage_reaches_terminal() -> Result<()> {
+    for (uic, area, side) in [
+        (false, 0.5, false),
+        (false, 0.5, true),
+        (false, 2., false),
+        (false, 2., true),
+        (true, 0.5, false),
+        (true, 0.5, true),
+        (true, 2., false),
+        (true, 2., true),
+    ] {
+        let perim = if side { 2. } else { 0. };
+        let source = format!(
+            "VP recovery\nVx x 0 PWL(0 .3 20n .3 60n .9 100n .9 120n -.2 180n -.2 220n .6 300n .6)\nD1 x 0 dm {area}\n.model dm D(Is=1e-12 N=1.5 Tt=5n Vp=.5 Rs=.1 Cjo=1n Vj=.8 M=.4 Isw=1e-10 Ns=2 Perim={perim} Cjsw=.4n Vjsw=.7 Mjsw=.4)\n.options gmin=1e-12 reltol=1e-8 abstol=1e-14 vntol=1e-11\n.tran 0 300n 0 .001n\n.end\n"
+        );
+        let (_dir, config, mut circuit) = native_witness(&source, "method=gear")?;
+        let mut req = AnalysisInput::new(AnalysisKind::Transient);
+        req.uic = uic;
+        let timing = [TimingSegment {
+            until: 300e-9,
+            step: 1e-12,
+        }];
+        req.transient_schedule = Some(TransientSchedule::new(
+            0.,
+            timing.to_vec(),
+            timing.to_vec(),
+            1e-12,
+            OutputSampling::Accepted,
+        )?);
+        let plot = config.plan(req)?.run(&mut circuit, &config.context())?;
+        let mut row = 0;
+        let mut n = 0;
+        let mut max_error = 0_f64;
+        for line in include_str!("fixtures/ltspice_diode/vp-transient.tsv")
+            .lines()
+            .skip(1)
+        {
+            let data = line
+                .split('\t')
+                .map(str::parse::<f64>)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let [mode, a, s, t, _, current] = data.as_slice() else {
+                anyhow::bail!("fixture shape")
+            };
+            if (*mode != 0.) != uic || *a != area || (*s != 0.) != side || (uic && *t == 0.) {
+                continue;
+            }
+            while row + 1 < plot.point_count()
+                && plot.value("time", row + 1).context("time")?.re < *t
+            {
+                row += 1;
+            }
+            let t0 = plot.value("time", row).context("lower time")?.re;
+            let y0 = -plot.value("i(vx)", row).context("lower current")?.re;
+            let actual = if (t0 - t).abs() <= 4. * f64::EPSILON * t0.abs().max(t.abs()) {
+                y0
+            } else {
+                let t1 = plot
+                    .value("time", row + 1)
+                    .with_context(|| {
+                        format!("upper time missing at reference {t:e}, last time {t0:e}")
+                    })?
+                    .re;
+                let y1 = -plot.value("i(vx)", row + 1).context("upper current")?.re;
+                ensure!(
+                    t0 <= *t && *t <= t1 && t1 > t0,
+                    "reference {t:e} not covered by [{t0:e}, {t1:e}]"
+                );
+                ((t - t0) / (t1 - t0)).mul_add(y1 - y0, y0)
+            };
+            max_error = max_error.max((actual - current).abs());
+            close(
+                &format!("VP uic={uic} area={area} side={side} t={t:e}"),
+                actual,
+                *current,
+                1e-5,
+                1e-7,
+            )?;
+            n += 1;
+        }
+        eprintln!("VP uic={uic} area={area} side={side}: {n} samples, maximum error {max_error:e}");
+        ensure!(n > 140);
+    }
+    Ok(())
+}
+
+#[test]
+fn vp_recovery_instances_share_only_identical_artifact_shapes() -> Result<()> {
+    let source = format!(
+        "VP recovery shapes\nV1 a 0 .6 AC 1\nV2 b 0 .6 AC 1\nV3 c 0 .6 AC 1\nV4 d 0 .6 AC 1\nV5 e 0 .6 AC 1\nV6 f 0 .6 AC 1\nD1 a 0 dm .5\nD2 b 0 dm 2\nD3 c 0 dm area=0\nD4 d 0 dm perim=2\nD5 e 0 dm temp=40\nD6 f 0 dm 2 temp=70\n.model dm D(Is=1e-12 N=1.5 Tt=5n Vp=.5 Rs=.1 Cjo=1n Isw=1e-10 Ns=2 Cjsw=.4n Rsw=4)\n{OPTIONS}\n.ac lin 1 1Meg 1Meg\n.end\n"
+    );
+    let (_dir, config, mut circuit) = native_witness(&source, "")?;
+    let key = |name| {
+        circuit
+            .devices()
+            .iter()
+            .find(|device| device.name() == name)
+            .and_then(|device| device.prepared_batch_key())
+            .with_context(|| format!("missing artifact for {name}"))
+    };
+    let ambient = key("d1")?;
+    let disabled = key("d3")?;
+    let sidewall = key("d4")?;
+    let absolute = key("d5")?;
+    ensure!(ambient == key("d2")? && absolute == key("d6")?);
+    ensure!(
+        [ambient, disabled, sidewall, absolute]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            == 4
+    );
+    let names = circuit.unknown_names();
+    for name in ["d1", "d2", "d4", "d5", "d6"] {
+        for role in ["recovery_core_current", "recovery_filtered_current"] {
+            let expected = format!("{name}#prepared_{role}");
+            ensure!(names.iter().any(|label| label == &expected), "{expected}");
+        }
+    }
+    ensure!(!names.iter().any(|label| label.starts_with("d3#prepared_")));
+    ensure!(
+        names
+            .iter()
+            .any(|label| label == "d4#prepared_sidewall_anode")
+    );
+    let ac = config
+        .plan(AnalysisInput::with_arguments(
+            AnalysisKind::Ac,
+            ["lin", "1", "1Meg", "1Meg"],
+        ))?
+        .run(&mut circuit, &config.context())?;
+    let disabled_current = ac.value("i(v3)", 0).context("disabled current")?;
+    close("disabled real current", disabled_current.re, 0., 0., 1e-18)?;
+    close(
+        "disabled imaginary current",
+        disabled_current.im,
+        0.,
+        0.,
+        1e-18,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn vp_recovery_shunts_only_electrical_voltage_coordinates() -> Result<()> {
+    let source = format!(
+        "VP recovery shunts\nV1 a 0 .6 AC 1\nD1 a 0 dm perim=2\n.model dm D(Is=1e-12 N=1.5 Tt=5n Vp=.5 Rs=.1 Cjo=1n Isw=1e-10 Ns=2 Cjsw=.4n Rsw=4)\n{OPTIONS}\n.ac lin 1 1Meg 1Meg\n.end\n"
+    );
+    let (_dir, _config, circuit) = native_witness(&source, "rshunt=1k cshunt=1p")?;
+    let diode = circuit.device("d1").context("prepared diode")?;
+    ensure!(diode.non_voltage_nodes().len() == 2);
+    for node in diode.terminals() {
+        if *node == ngspice_rs::primitives::NodeId::GROUND {
+            continue;
+        }
+        let shunt = circuit.device(&format!("r__rshunt_{}", node.index()));
+        ensure!(shunt.is_none() == diode.non_voltage_nodes().contains(node));
     }
     Ok(())
 }

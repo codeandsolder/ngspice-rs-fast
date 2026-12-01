@@ -18,31 +18,64 @@ const SPEC: Spec = Spec {
     literal_expected: 376,
 };
 
+const V32: Spec = Spec {
+    directory: "bsim3v32",
+    prefix: "BSIM3v32_",
+    command: "bsim3-schema",
+    interface_inputs: "{b3v32.c,bsim3v32def.h,b3v32mpar.c,b3v32par.c}",
+    model_table: "BSIM3v32mPTable",
+    instance_table: "BSIM3v32pTable",
+    setup_file: "b3v32set.c",
+    instance_boundary: "for (here = BSIM3v32instances",
+    model_expected: 428,
+    instance_expected: 45,
+    literal_expected: 0,
+};
+
 pub(super) fn main(root: &std::path::Path, args: &[String]) -> Result<(), String> {
     let parsed = ifparm::args(args, USAGE)?;
-    let source = parsed.source;
-    let files = [
-        "b3.c",
-        "bsim3def.h",
-        "b3mpar.c",
-        "b3par.c",
-        "b3set.c",
-        "b3temp.c",
-    ]
-    .map(|name| format!("src/spicelib/devices/bsim3/{name}"));
-    let revision = ifparm::revision(&source, &files)?;
-    let read = |name: &str| ifparm::read(&source, &SPEC, name);
-    let text = ifparm::parameters(
+    generate(
+        root,
+        &parsed,
         &SPEC,
-        &read("b3.c")?,
-        &read("bsim3def.h")?,
-        &read("b3mpar.c")?,
-        &read("b3par.c")?,
+        ["b3.c", "bsim3def.h", "b3mpar.c", "b3par.c"],
+        "src/devices/bsim3/parameters.rs",
+    )?;
+    generate(
+        root,
+        &parsed,
+        &V32,
+        ["b3v32.c", "bsim3v32def.h", "b3v32mpar.c", "b3v32par.c"],
+        "src/devices/bsim3/parameters_v32.rs",
+    )
+}
+
+fn generate(
+    root: &std::path::Path,
+    parsed: &ifparm::Args,
+    spec: &Spec,
+    names: [&str; 4],
+    output: &str,
+) -> Result<(), String> {
+    let source = &parsed.source;
+    let files = names.map(|name| format!("src/spicelib/devices/{}/{name}", spec.directory));
+    let revision = ifparm::revision(source, &files)?;
+    let [table, header, model_setters, instance_setters] =
+        names.map(|name| ifparm::read(source, spec, name));
+    let text = ifparm::parameters(
+        spec,
+        &table?,
+        &header?,
+        &model_setters?,
+        &instance_setters?,
         &revision,
     )?;
-    ifparm::emit(root, "src/devices/bsim3/parameters.rs", &text, parsed.check)?;
+    ifparm::emit(root, output, &text, parsed.check)?;
     if parsed.check {
-        println!("BSIM3 source schema facts match {revision} (429 model, 49 instance entries)");
+        println!(
+            "{} source schema facts match {revision} ({} model, {} instance entries)",
+            spec.directory, spec.model_expected, spec.instance_expected
+        );
     }
     Ok(())
 }

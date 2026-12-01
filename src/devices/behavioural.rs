@@ -182,6 +182,18 @@ impl Clone for Scratch {
     }
 }
 
+/// Compiled electrical expression and its topology bindings, independent of
+/// any source's output law. Both scalar Newton loads and physical Taylor
+/// evaluation use the same variable ordering and workspace.
+#[derive(Debug, Clone)]
+pub(super) struct RuntimeExpression {
+    name: String,
+    variables: Vec<Variable>,
+    controls: Vec<ControlReference>,
+    program: Program,
+    workspace: RefCell<Scratch>,
+}
+
 /// A behavioural source. See the [module documentation](self).
 #[derive(Debug, Clone)]
 pub struct Behavioural {
@@ -190,10 +202,7 @@ pub struct Behavioural {
     output: BehaviouralOutput,
     /// `[n+, n-]` followed by every other node the expression reads.
     terminals: Vec<NodeId>,
-    variables: Vec<Variable>,
-    controls: Vec<ControlReference>,
-    program: Program,
-    workspace: RefCell<Scratch>,
+    runtime: RuntimeExpression,
     scale: BehaviouralScale,
 }
 
@@ -222,9 +231,11 @@ impl Behavioural {
     /// The compiled expression.
     #[must_use = "the returned program contains the bound expression evaluated by the source"]
     pub const fn program(&self) -> &Program {
-        &self.program
+        &self.runtime.program
     }
+}
 
+impl RuntimeExpression {
     /// Evaluate in the reusable instance scratch, borrowing all input,
     /// matrix-column and derivative buffers for the duration of the caller.
     /// Resolving columns for each assembly is necessary: MNA numbering can
@@ -328,6 +339,24 @@ impl Behavioural {
         Ok((result, columns))
     }
 
+    /// Evaluate the qualified one-sided Boolean control and retain the same
+    /// expression guards used by ordinary behavioural constitutive laws.
+    pub(super) fn trigger_enabled(
+        &self,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<bool> {
+        let (evaluation, _) = self.bound_taylor(context)?;
+        if let Some(trace) = &mut context.output.guards {
+            trace.extend(context.device, evaluation.guards)?;
+        }
+        context.guard_compare(
+            usize::MAX,
+            &evaluation.value,
+            model_normalize_ngspice::waveform::TriggerControl::THRESHOLD,
+            std::cmp::Ordering::Greater,
+        )
+    }
+
     fn evaluation_error(&self, error: SpiceError) -> SpiceError {
         match error {
             SpiceError::Numerical { message, .. } => SpiceError::Numerical {
@@ -358,7 +387,9 @@ impl Behavioural {
             })
             .map_err(|error| self.evaluation_error(error))
     }
+}
 
+impl Behavioural {
     /// Stamps the linearised output. `rhs` is `None` for the AC Jacobian.
     fn stamp_into(
         &self,
@@ -434,6 +465,10 @@ impl Behavioural {
 }
 
 impl Device for Behavioural {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::TEMPERATURE
+    }
+
     fn initial_voltage_relations(
         &self,
         _inductors_short: bool,
@@ -453,12 +488,13 @@ impl Device for Behavioural {
         // known value independent of any Newton iterate. Do not evaluate
         // expressions reading real nodes or branches at an arbitrary bias.
         if self
+            .runtime
             .variables
             .iter()
             .all(|variable| matches!(variable, Variable::Node(node) if *node == NodeId::GROUND))
         {
-            let values = vec![0.; self.variables.len()];
-            let evaluation = self.evaluate_values(&values, 0., context)?;
+            let values = vec![0.; self.runtime.variables.len()];
+            let evaluation = self.runtime.evaluate_values(&values, 0., context)?;
             if !(factor * evaluation.value).is_finite() {
                 return Err(SpiceError::circuit(format!(
                     "{}: nonfinite independent behavioural DC forcing",
@@ -509,7 +545,7 @@ impl Device for Behavioural {
             }
             BehaviouralOutput::Current => None,
         };
-        for variable in &self.variables {
+        for variable in &self.runtime.variables {
             let column = match *variable {
                 Variable::Node(node) => setup.node(node),
                 Variable::Branch(index) => {
@@ -635,7 +671,7 @@ impl Device for Behavioural {
     }
 
     fn controlling_sources(&self) -> &[ControlReference] {
-        &self.controls
+        &self.runtime.controls
     }
 
     /// `ASRCfindBr`: a voltage B source's current can be sensed.
@@ -654,11 +690,11 @@ impl Device for Behavioural {
 
     /// `hertz` makes the DC equations frequency dependent (C `CKTvarHertz`).
     fn depends_on_frequency(&self) -> bool {
-        self.program.uses_frequency()
+        self.runtime.program.uses_frequency()
     }
 
     fn depends_on_time(&self) -> bool {
-        self.program.uses_time()
+        self.runtime.program.uses_time()
     }
 
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
@@ -673,7 +709,7 @@ impl Device for Behavioural {
             }
         };
         let factor = self.checked_factor(context.temperature)?;
-        self.with_linearization(
+        self.runtime.with_linearization(
             context.solution,
             context.unknowns,
             context.controls,
@@ -700,7 +736,7 @@ impl Device for Behavioural {
         &self,
         context: &mut crate::devices::physical_dae::TaylorContext<'_>,
     ) -> SpiceResult<()> {
-        let (evaluation, columns) = self.bound_taylor(context)?;
+        let (evaluation, columns) = self.runtime.bound_taylor(context)?;
         if let Some(trace) = &mut context.output.guards {
             trace.extend(context.device, evaluation.guards)?;
         }
@@ -748,7 +784,7 @@ impl Device for Behavioural {
     ) -> SpiceResult<()> {
         let temperature = context.model_context.temperature;
         let factor = self.checked_factor(temperature)?;
-        self.with_linearization(
+        self.runtime.with_linearization(
             bias,
             context.unknowns,
             context.controls,
@@ -810,7 +846,7 @@ impl crate::devices::DeviceConvergence for Behavioural {
         context: &crate::devices::ConvergenceContext<'_>,
     ) -> SpiceResult<bool> {
         let factor = self.checked_factor(context.model_context.temperature)?;
-        let output = self.with_linearization(
+        let output = self.runtime.with_linearization(
             context.solution,
             context.unknowns,
             context.controls,
@@ -838,7 +874,7 @@ impl crate::devices::DeviceConvergence for Behavioural {
 
         // Equal endpoint function values do not imply a correct tangent.
         // Re-evaluate only once the physical output-change test has passed.
-        let predicted = self.with_linearization(
+        let predicted = self.runtime.with_linearization(
             context.previous,
             context.unknowns,
             context.controls,
@@ -1003,18 +1039,40 @@ fn bind_expression(
     scale: BehaviouralScale,
 ) -> SpiceResult<Behavioural> {
     let location = &instance.location;
-    let program = Program::compile(&tree.root)?;
     nodes.transaction(|nodes| {
         let positive = nodes.intern(&instance.nodes[0])?;
         let negative = nodes.intern(&instance.nodes[1])?;
         if output == BehaviouralOutput::Voltage && positive == negative {
-            // ASRCsetup: "instance %s is a shorted ASRC".
             return Err(unsupported(
                 location,
                 format!("instance {} is a shorted ASRC", instance.name),
             ));
         }
         let mut terminals = vec![positive, negative];
+        let expression = RuntimeExpression::bind(&instance.name, tree, nodes, &mut terminals)?;
+        Ok(Behavioural {
+            name: instance.name.clone(),
+            designator: instance.designator,
+            output,
+            terminals,
+            runtime: expression,
+            scale,
+        })
+    })
+}
+
+impl RuntimeExpression {
+    pub(super) fn controls(&self) -> &[ControlReference] {
+        &self.controls
+    }
+
+    pub(super) fn bind(
+        name: &str,
+        tree: &BehaviouralExpression,
+        nodes: &mut NodeAppend<'_>,
+        terminals: &mut Vec<NodeId>,
+    ) -> SpiceResult<Self> {
+        let program = Program::compile(&tree.root)?;
         let mut variables = Vec::with_capacity(program.quantities().len());
         let mut controls = Vec::new();
         for quantity in program.quantities() {
@@ -1035,18 +1093,14 @@ fn bind_expression(
                 }
             }
         }
-        Ok(Behavioural {
-            name: instance.name.clone(),
-            designator: instance.designator,
-            output,
-            terminals,
+        Ok(Self {
+            name: name.to_owned(),
             variables,
             controls,
             program,
             workspace: RefCell::default(),
-            scale,
         })
-    })
+    }
 }
 
 #[cfg(test)]

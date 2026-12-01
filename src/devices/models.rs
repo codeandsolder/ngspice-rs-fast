@@ -121,6 +121,8 @@ pub enum ModelFamily {
     PSwitch,
     /// XSPICE exponential analog switch.
     ASwitch,
+    /// Native memoryless multiwinding transformer.
+    Transformer,
 }
 
 impl ModelFamily {
@@ -167,6 +169,7 @@ impl ModelFamily {
             "preprocess_timed_switch" => Some(Self::TimedSwitch),
             "pswitch" => Some(Self::PSwitch),
             "aswitch" => Some(Self::ASwitch),
+            "ideal_transformer" | "regularized_transformer" => Some(Self::Transformer),
             // `inpdomod.c` accepts the HFET spellings as the same families;
             // `level` then selects the device (5 is `hfet1/`, 6 `hfet2/`).
             "nmf" | "nhfet" => Some(Self::Nmf),
@@ -204,7 +207,8 @@ impl ModelFamily {
             | Self::LogicVoltage
             | Self::TimedSwitch
             | Self::PSwitch
-            | Self::ASwitch => 'a',
+            | Self::ASwitch
+            | Self::Transformer => 'a',
             Self::Nmf | Self::Pmf => 'z',
         }
     }
@@ -298,6 +302,8 @@ pub enum ModelBackend {
     PSwitch,
     /// XSPICE exponential analog switch.
     ASwitch,
+    /// Native memoryless multiwinding transformer.
+    Transformer,
 }
 
 /// Authoritative backend catalog entry. Selector aliases are the C levels
@@ -461,6 +467,12 @@ impl ModelBackend {
                     .for_family(ModelFamily::PSwitch),
                 BackendSpec::new(Self::ASwitch, "Continuous analog switch", &[1])
                     .for_family(ModelFamily::ASwitch),
+                BackendSpec::new(
+                    Self::Transformer,
+                    "Memoryless multiwinding transformer",
+                    &[1],
+                )
+                .for_family(ModelFamily::Transformer),
             ]
         }
     }
@@ -557,6 +569,7 @@ pub(super) enum PreparationKey {
         bulk: u8,
         sidewall: u8,
         absolute_temperature: bool,
+        recovery: bool,
     },
     PreparedTopology {
         series: bool,
@@ -1052,6 +1065,59 @@ pub struct ModelContext {
     pub noise_analysis: bool,
 }
 
+/// Context fields read by immutable device preparation and candidate setters.
+///
+/// This is separate from the numeric load contract: a device may read any
+/// field while stamping. External device implementations default to ALL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PreparationDependencies(u16);
+
+impl PreparationDependencies {
+    /// No scalar context input affects preparation.
+    pub const NONE: Self = Self(0);
+    /// Enclosing analysis and bias phase.
+    pub const ANALYSIS: Self = Self(1 << 0);
+    /// Circuit ambient temperature.
+    pub const TEMPERATURE: Self = Self(1 << 1);
+    /// Default model reference temperature.
+    pub const NOMINAL_TEMPERATURE: Self = Self(1 << 2);
+    /// Temporary junction conductance.
+    pub const GMIN: Self = Self(1 << 3);
+    /// Configured physical damping conductance.
+    pub const CONFIGURED_GMIN: Self = Self(1 << 4);
+    /// Global source geometry scale.
+    pub const GEOMETRY: Self = Self(1 << 5);
+    /// Circuit relative tolerance.
+    pub const RELTOL: Self = Self(1 << 6);
+    /// Analysis frequency.
+    pub const FREQUENCY: Self = Self(1 << 7);
+    /// Matrix pivot thresholds.
+    pub const PIVOT: Self = Self(1 << 8);
+    /// Independent source continuation factor.
+    pub const SOURCE_FACTOR: Self = Self(1 << 9);
+    /// Noise analysis and compatibility settings.
+    pub const NOISE: Self = Self(1 << 10);
+    /// Topology shunts.
+    pub const SHUNTS: Self = Self(1 << 11);
+    /// Other numeric override slots in the enclosing context. A device's own
+    /// ordered setter group is always compared separately.
+    pub const OVERRIDE_SLOTS: Self = Self(1 << 12);
+    /// Both circuit and nominal temperatures.
+    pub const THERMAL: Self = Self::TEMPERATURE.union(Self::NOMINAL_TEMPERATURE);
+    /// Every context field, including future fields.
+    pub const ALL: Self = Self(u16::MAX);
+
+    /// Combine the inputs of independent preparation operations.
+    #[must_use = "the returned mask combines both preparation dependencies"]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    const fn includes(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+}
+
 /// ngspice's default junction `gmin` (`cktntask.c`: `TSKgmin = 1e-12`).
 pub const DEFAULT_GMIN: Real = 1e-12;
 /// ngspice's default circuit relative tolerance (cktntask.c).
@@ -1178,11 +1244,17 @@ impl ModelContext {
         Ok(self)
     }
 
-    /// Exact identity of every immutable load setting. Ordinary floating
-    /// equality does not distinguish signed zero, including swept values.
-    pub(super) fn same_preparation(&self, other: &Self) -> bool {
-        // Exhaustive destructuring makes every new context field an explicit
-        // cache-key decision instead of silently reusing stale preparation.
+    /// Bit-exact identity of the selected preparation inputs. The enclosing
+    /// point includes override slots; individual setter groups need them only
+    /// when a device explicitly reads other context slots. Load-only fields
+    /// remain part of the full validation key.
+    pub(super) fn same_preparation(
+        &self,
+        other: &Self,
+        dependencies: PreparationDependencies,
+    ) -> bool {
+        // Exhaustive destructuring makes every new field an explicit key
+        // decision. Signed zero is significant, including swept values.
         let key = |context: &Self| {
             let Self {
                 analysis_kind,
@@ -1202,39 +1274,58 @@ impl ModelContext {
                 source_factor,
                 noise_analysis,
             } = *context;
+            let scalar = |dependency, value: Real| {
+                dependencies.includes(dependency).then(|| value.to_bits())
+            };
             (
-                analysis_kind,
-                bias_analysis,
-                spice3_noise,
-                noise_analysis,
+                dependencies
+                    .includes(PreparationDependencies::ANALYSIS)
+                    .then_some((analysis_kind, bias_analysis)),
+                dependencies
+                    .includes(PreparationDependencies::NOISE)
+                    .then_some((spice3_noise, noise_analysis)),
                 [
-                    temperature,
-                    nominal_temperature,
-                    gmin,
-                    configured_gmin,
-                    geometry_scale,
-                    reltol,
-                    frequency,
-                    pivot.absolute,
-                    pivot.relative,
-                    source_factor,
-                    shunts.capacitance,
-                ]
-                .map(Real::to_bits),
-                shunts.resistance.map(Real::to_bits),
-                resistor_overrides.map(|slot| {
-                    slot.map(|value| (value.topology(), value.device(), value.supplied().to_bits()))
-                }),
-                instance_overrides.map(|slot| {
-                    slot.map(|value| {
-                        (
-                            value.topology(),
-                            value.device(),
-                            value.parameter(),
-                            value.value().to_bits(),
-                        )
-                    })
-                }),
+                    scalar(PreparationDependencies::TEMPERATURE, temperature),
+                    scalar(
+                        PreparationDependencies::NOMINAL_TEMPERATURE,
+                        nominal_temperature,
+                    ),
+                    scalar(PreparationDependencies::GMIN, gmin),
+                    scalar(PreparationDependencies::CONFIGURED_GMIN, configured_gmin),
+                    scalar(PreparationDependencies::GEOMETRY, geometry_scale),
+                    scalar(PreparationDependencies::RELTOL, reltol),
+                    scalar(PreparationDependencies::FREQUENCY, frequency),
+                    scalar(PreparationDependencies::PIVOT, pivot.absolute),
+                    scalar(PreparationDependencies::PIVOT, pivot.relative),
+                    scalar(PreparationDependencies::SOURCE_FACTOR, source_factor),
+                    scalar(PreparationDependencies::SHUNTS, shunts.capacitance),
+                ],
+                dependencies
+                    .includes(PreparationDependencies::SHUNTS)
+                    .then_some(shunts.resistance.map(Real::to_bits)),
+                dependencies
+                    .includes(PreparationDependencies::OVERRIDE_SLOTS)
+                    .then(|| {
+                        resistor_overrides.map(|slot| {
+                            slot.map(|value| {
+                                (value.topology(), value.device(), value.supplied().to_bits())
+                            })
+                        })
+                    }),
+                dependencies
+                    .includes(PreparationDependencies::OVERRIDE_SLOTS)
+                    .then(|| {
+                        instance_overrides.map(|slot| {
+                            slot.map(|value| {
+                                (
+                                    value.topology(),
+                                    value.device(),
+                                    value.parameter(),
+                                    value.value().to_bits(),
+                                )
+                            })
+                        })
+                    }),
             )
         };
         key(self) == key(other)

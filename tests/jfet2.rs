@@ -429,7 +429,7 @@ fn the_transient_jacobian_matches_finite_differences_with_filters() {
                     history: &history,
                     forcing: Some(Forcing {
                         limit: Limit::Right,
-                        timing: TransientTiming::new(dt, 10. * dt).unwrap(),
+                        timing: TransientTiming::new(dt, 10. * dt, dt).unwrap(),
                     }),
                 },
                 &mut a,

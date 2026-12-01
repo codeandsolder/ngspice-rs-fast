@@ -507,8 +507,10 @@ fn physical_taylor_matches_scalar_dae_for_doping_tail_and_series_nodes() -> Resu
         ))?;
         c.finalize()?;
         let prepared = c.prepare_run();
-        let mut dae = prepared
-            .prepare_physical_dae(&ModelContext::default(), TransientTiming::new(1e-6, 1e-3)?)?;
+        let mut dae = prepared.prepare_physical_dae(
+            &ModelContext::default(),
+            TransientTiming::new(1e-6, 1e-3, 1e-6)?,
+        )?;
         let rows = ["d", "g", "s", "j1#drain", "j1#source"].map(|name| mos_jfet::row(&c, name));
         for (gate, drain) in [
             (-2.5, 0.3),

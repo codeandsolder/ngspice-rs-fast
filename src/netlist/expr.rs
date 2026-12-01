@@ -124,6 +124,22 @@ pub struct ParameterExpression {
 }
 
 impl ParameterExpression {
+    /// An explicit producer occurrence substitution already performed
+    /// its own decimal conversion. Do not apply a second native readback.
+    pub(crate) fn prepared_occurrence(&self) -> bool {
+        let mut node = &self.root;
+        while let ExprKind::Group(inner) = &node.kind {
+            node = inner;
+        }
+        matches!(
+            &node.kind,
+            ExprKind::Call {
+                function: Function::LtspiceSubstitute,
+                ..
+            }
+        )
+    }
+
     /// The expression as written, delimiters included: `{text}`, `'text'` or
     /// the bare text.
     #[must_use = "the returned spelling preserves the original expression delimiters"]

@@ -89,6 +89,8 @@ pub enum NoiseFamily {
     VoltageSwitch,
     /// Prepared native compact-model kernels.
     Prepared,
+    /// Finite winding constraint and shunt thermal generators.
+    Transformer,
 }
 
 /// A generalized source injects into native MNA equation coordinates.

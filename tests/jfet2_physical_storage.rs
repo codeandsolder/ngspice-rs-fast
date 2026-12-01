@@ -25,7 +25,7 @@ fn filter_rows_are_independent_and_preserve_electrical_kcl() -> SpiceResult<()> 
             let prepared = circuit.prepare_run();
             let model = ModelContext::default();
             let mut dae =
-                prepared.prepare_physical_dae(&model, TransientTiming::new(1e-7, 1e-5)?)?;
+                prepared.prepare_physical_dae(&model, TransientTiming::new(1e-7, 1e-5, 1e-7)?)?;
             let n = circuit.unknown_count();
             let width = n + if gate_tau > 0. { 2 } else { 0 } + usize::from(power_tau > 0.);
             assert_eq!(dae.unknown_count(), width);
@@ -215,8 +215,10 @@ fn memoryless_parameterization_retains_only_exact_drain_charge() -> SpiceResult<
     ))?;
     let circuit = Circuit::from_netlist(&deck)?;
     let run = circuit.prepare_run();
-    let mut dae =
-        run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(1e-7, 1e-5)?)?;
+    let mut dae = run.prepare_physical_dae(
+        &ModelContext::default(),
+        TransientTiming::new(1e-7, 1e-5, 1e-7)?,
+    )?;
     assert_eq!(dae.unknown_count(), circuit.unknown_count());
     let row = |name| {
         circuit

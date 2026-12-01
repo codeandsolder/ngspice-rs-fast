@@ -309,6 +309,11 @@ impl IdealDiode {
 }
 
 impl Device for IdealDiode {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        use crate::devices::models::PreparationDependencies;
+        PreparationDependencies::GMIN
+    }
+
     fn name(&self) -> &str {
         &self.name
     }

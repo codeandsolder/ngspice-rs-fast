@@ -63,6 +63,8 @@ pub struct AnalysisDamping {
     pub steady: ConductanceLaw,
     /// Small-signal conductance, including the corresponding bias.
     pub small_signal: ConductanceLaw,
+    /// Independent noise-analysis conductance, including its operating point.
+    pub noise: Option<ConductanceLaw>,
     /// Transient conductance, including startup.
     pub transient: ConductanceLaw,
     /// Whether this is a physical thermal generator rather than noiseless
@@ -75,9 +77,17 @@ impl AnalysisDamping {
         Ok(Self {
             steady: self.steady.scaled(m)?,
             small_signal: self.small_signal.scaled(m)?,
+            noise: self.noise.map(|law| law.scaled(m)).transpose()?,
             transient: self.transient.scaled(m)?,
             noisy: self.noisy,
         })
+    }
+
+    const fn small_signal_for(self, analysis: Option<AnalysisKind>) -> ConductanceLaw {
+        match (analysis, self.noise) {
+            (Some(AnalysisKind::Noise), Some(law)) => law,
+            _ => self.small_signal,
+        }
     }
 
     const fn law(self, analysis: Option<AnalysisKind>) -> ConductanceLaw {
@@ -92,7 +102,7 @@ impl AnalysisDamping {
                 | AnalysisKind::PoleZero
                 | AnalysisKind::SParameter
                 | AnalysisKind::HarmonicBalance,
-            ) => self.small_signal,
+            ) => self.small_signal_for(analysis),
             _ => self.steady,
         }
     }
@@ -100,7 +110,7 @@ impl AnalysisDamping {
     const fn stamp_law(self, mode: AnalysisMode, analysis: Option<AnalysisKind>) -> ConductanceLaw {
         match mode {
             AnalysisMode::Instantaneous { .. } | AnalysisMode::Transient { .. } => self.transient,
-            AnalysisMode::Ac { .. } => self.small_signal,
+            AnalysisMode::Ac { .. } => self.small_signal_for(analysis),
             _ => self.law(analysis),
         }
     }
@@ -128,6 +138,9 @@ impl StorageDampingLaw {
             AnalysisDamping {
                 steady: coefficient("dc"),
                 small_signal: coefficient("ac"),
+                noise: values
+                    .contains_key(format!("pn_gterminal_{basis}_noise").as_str())
+                    .then(|| coefficient("noise")),
                 transient: coefficient("tran"),
                 noisy: false,
             }
@@ -208,7 +221,7 @@ impl StorageDampingSpec {
         let g = self.law.evaluate(
             |law| {
                 if small_signal {
-                    law.small_signal
+                    law.small_signal_for(context.model_context.analysis_kind)
                 } else {
                     law.law(context.model_context.analysis_kind)
                 }
@@ -325,6 +338,7 @@ impl DampingShunt {
             damping: AnalysisDamping {
                 steady: law,
                 small_signal: law,
+                noise: None,
                 transient: law,
                 noisy: noise.noisy,
             },
@@ -335,6 +349,10 @@ impl DampingShunt {
 }
 
 impl Device for DampingShunt {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::THERMAL
+    }
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -404,7 +422,10 @@ impl Device for DampingShunt {
                 .spec
                 .assemble(context, derived.values(context.model_context)?, true);
         }
-        let g = self.conductance(|law| law.small_signal, context.model_context)?;
+        let g = self.conductance(
+            |law| law.small_signal_for(context.model_context.analysis_kind),
+            context.model_context,
+        )?;
         assemble_conductance(self.terminals, g, context)
     }
 
@@ -447,7 +468,10 @@ impl Device for DampingShunt {
         context: &NoiseContext<'_>,
         sources: &mut Vec<NoiseSource>,
     ) -> SpiceResult<DeviceNoise<'_>> {
-        let g = self.conductance(|law| law.small_signal, context.model_context)?;
+        let g = self.conductance(
+            |law| law.small_signal_for(Some(AnalysisKind::Noise)),
+            context.model_context,
+        )?;
         resistor_noise(self.terminals, g, &self.noise, None, context, None, sources)
     }
 }

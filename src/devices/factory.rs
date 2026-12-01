@@ -187,7 +187,8 @@ pub(super) fn instantiate_with_models(
         | ModelBackend::LogicVoltage
         | ModelBackend::TimedSwitch
         | ModelBackend::PSwitch
-        | ModelBackend::ASwitch => instantiate_code_model(instance, nodes, &model),
+        | ModelBackend::ASwitch
+        | ModelBackend::Transformer => instantiate_code_model(instance, nodes, &model),
         ModelBackend::Cpl => crate::devices::cpl::CoupledLine::instantiate(instance, nodes, &model)
             .map(|line| Box::new(line) as Box<dyn Device>),
         ModelBackend::Txl => Err(SpiceError::circuit(format!(
@@ -384,14 +385,16 @@ enum PortSetter {
     Phase,
 }
 
-struct SourceSetters {
+struct SourceSetters<'a> {
     inputs: SourceInputs,
+    trigger: Option<&'a crate::netlist::bexpr::BehaviouralExpression>,
     port: PortSetters,
     distortion: [Option<crate::devices::distortion::DistortionInput>; 2],
 }
 
-fn parse_source_setters(instance: &DeviceInstance) -> SpiceResult<SourceSetters> {
+fn parse_source_setters(instance: &DeviceInstance) -> SpiceResult<SourceSetters<'_>> {
     let mut inputs = SourceInputs::default();
+    let mut trigger = None;
     // C applies waveform setters in order, so the last one wins.
     // PWL `td=` (any order) and `r=` (applies to the PWL already set), as the
     // ordered VSRC_TD/VSRC_R setters of vsrcpar.c/isrcpar.c.
@@ -401,6 +404,17 @@ fn parse_source_setters(instance: &DeviceInstance) -> SpiceResult<SourceSetters>
     // `distof1`/`distof2` (magnitude, phase), each setter replacing both.
     let mut distortion: [Option<crate::devices::distortion::DistortionInput>; 2] = [None, None];
     for p in &instance.parameters {
+        if p.name == crate::devices::sources::TRIGGER_CONTROL
+            && let ParameterKind::Behavioural(expression) = &p.kind
+        {
+            if trigger.replace(expression.as_ref()).is_some() {
+                return Err(SpiceError::parse(
+                    p.location.clone(),
+                    "duplicate prepared trigger control",
+                ));
+            }
+            continue;
+        }
         if let ParameterKind::Waveform(source) = &p.kind {
             if let Some((_, at)) = &pwl_repeat {
                 // C keeps r='s knot index from the earlier PWL: refuse rather
@@ -470,6 +484,7 @@ fn parse_source_setters(instance: &DeviceInstance) -> SpiceResult<SourceSetters>
     }
     Ok(SourceSetters {
         inputs,
+        trigger,
         port,
         distortion,
     })
@@ -508,10 +523,13 @@ fn validate_pwl_repeat(
 /// cannot be silently discarded by the network binder.
 pub(super) fn voltage_network_inputs(instance: &DeviceInstance) -> SpiceResult<SourceInputs> {
     let setters = parse_source_setters(instance)?;
-    if setters.port.any.is_some() || setters.distortion.iter().any(Option::is_some) {
+    if setters.trigger.is_some()
+        || setters.port.any.is_some()
+        || setters.distortion.iter().any(Option::is_some)
+    {
         return Err(SpiceError::parse(
             instance.location.clone(),
-            "voltage network does not accept RF or distortion port setters",
+            "voltage network does not accept trigger, RF or distortion port setters",
         ));
     }
     Ok(setters.inputs)
@@ -523,6 +541,7 @@ fn instantiate_source(
 ) -> SpiceResult<Box<dyn Device>> {
     let SourceSetters {
         inputs,
+        trigger,
         port,
         distortion,
     } = parse_source_setters(instance)?;
@@ -535,9 +554,17 @@ fn instantiate_source(
             nodes.intern(&instance.nodes[0])?,
             nodes.intern(&instance.nodes[1])?,
         ];
-        let source = excitation
+        let mut source = excitation
             .bind(&instance.name, terminals)
             .with_distortion(distortion[0], distortion[1])?;
+        if let Some(expression) = trigger {
+            if rf.is_some() || power_function {
+                return Err(SpiceError::circuit(
+                    "prepared trigger cannot control an RF port",
+                ));
+            }
+            source.bind_trigger_control(expression, nodes)?;
+        }
         let device: Box<dyn Device> = match rf {
             Some(rf) => Box::new(source.with_port(rf.bind(instance, nodes)?)?),
             // A PORT setter without an enabled port still selects C's

@@ -277,6 +277,14 @@ impl TransientPlan {
         self.stop
     }
 
+    /// Resolved analysis timing for native and prepared independent sources.
+    ///
+    /// # Errors
+    /// Invalid time bounds or integration ceiling.
+    pub fn forcing_timing(&self) -> SpiceResult<TransientTiming> {
+        TransientTiming::new(self.step, self.stop, self.max_step)
+    }
+
     /// The requested integration family and effective Gear order.
     #[must_use = "the returned integration rule determines the companion equations and effective Gear order"]
     pub const fn method(&self) -> IntegrationMethod {
@@ -1162,6 +1170,11 @@ struct EventDevice<'a> {
     rows: std::ops::Range<usize>,
 }
 
+struct ClockEventSource {
+    forcing: crate::devices::prepared_waveform::PreparedForcing,
+    rows: std::ops::Range<usize>,
+}
+
 struct Driver<'a> {
     circuit: &'a Circuit,
     prepared: crate::devices::PreparedRun<'a>,
@@ -1183,6 +1196,7 @@ struct Driver<'a> {
     /// charge it hands `CKTterr` (`truncation_slots`), fixed for the run.
     truncation: Vec<TruncationDevice<'a>>,
     event_devices: Vec<EventDevice<'a>>,
+    clocked_sources: Vec<ClockEventSource>,
     voltage_history: Option<VoltageHistory>,
     stats: TransientStats,
     /// Reuse the ordinary Newton MNA/RHS/trial storage across timepoint
@@ -1490,6 +1504,33 @@ fn validate_uic_delay_lines(circuit: &Circuit, uic: bool) -> SpiceResult<()> {
     Ok(())
 }
 
+fn clocked_event_sources(
+    circuit: &Circuit,
+    timing: &TransientTiming,
+    mixed: bool,
+) -> SpiceResult<Vec<ClockEventSource>> {
+    let clocked_sources = circuit
+        .devices()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, device)| device.clocked_forcing().map(|forcing| (index, forcing)))
+        .map(|(index, forcing)| {
+            Ok(ClockEventSource {
+                forcing: forcing.bind_transient(timing.max_step())?,
+                rows: circuit
+                    .state_rows(index)
+                    .ok_or_else(|| failure("missing clocked source history range"))?,
+            })
+        })
+        .collect::<SpiceResult<Vec<_>>>()?;
+    if mixed && !clocked_sources.is_empty() {
+        return Err(unsupported(
+            "runtime-triggered sources require physical event localization with mixed-signal integration",
+        ));
+    }
+    Ok(clocked_sources)
+}
+
 fn run_transient_inner(
     circuit: &mut Circuit,
     request: &AnalysisPlan,
@@ -1514,7 +1555,7 @@ fn run_transient_inner(
     } else {
         circuit.linear_system_with_context(&model_context)?
     };
-    let timing = TransientTiming::new(settings.step, settings.stop)?;
+    let timing = settings.forcing_timing()?;
     system.bind_transient_timing(&timing)?;
     if !matches!(purpose, TransientRun::Ordinary) {
         if let Some(source) = system.sources.iter().find(|source| {
@@ -1544,6 +1585,7 @@ fn run_transient_inner(
     let limited_rows = crate::analysis::bias::limited_rows(circuit);
     let truncation = truncation_devices(circuit)?;
     let event_devices = event_devices(circuit)?;
+    let clocked_sources = clocked_event_sources(circuit, &timing, mixed.is_some())?;
     // A timed receiver must not miss a whole pulse because the ordinary
     // analog breakpoint table coalesced its two known source corners.
     let physical_events = (!event_devices.is_empty())
@@ -1568,6 +1610,7 @@ fn run_transient_inner(
         limited_rows,
         truncation,
         event_devices,
+        clocked_sources,
         voltage_history: settings
             .voltage_lte
             .map(|options| VoltageHistory::new(circuit, options)),
@@ -2149,12 +2192,39 @@ impl Driver<'_> {
         Ok(preview)
     }
 
-    fn next_physical_event(&mut self, time: Real) -> Option<Real> {
-        let events = self.physical_events.as_mut()?;
-        while events.peek().is_some_and(|&event| event <= time) {
-            events.next();
+    fn next_physical_event(&mut self, time: Real) -> SpiceResult<Option<Real>> {
+        let mut next = if let Some(events) = self.physical_events.as_mut() {
+            while events
+                .peek()
+                .is_some_and(|event| event.as_ref().is_ok_and(|&event| event <= time))
+            {
+                events.next();
+            }
+            events.peek().cloned().transpose()?
+        } else {
+            None::<Real>
+        };
+        if !self.clocked_sources.is_empty() {
+            let history = self
+                .history
+                .accepted(1)
+                .ok_or_else(|| failure("missing accepted clock history"))?;
+            for source in &self.clocked_sources {
+                let state = crate::devices::prepared_waveform::TriggerHistory::decode(
+                    history
+                        .get(source.rows.clone())
+                        .ok_or_else(|| failure("invalid clock history window"))?,
+                )?;
+                if let Some(at) =
+                    source
+                        .forcing
+                        .clocked_next_event(state.clock, time, self.settings.stop)?
+                {
+                    next = Some(next.map_or(at, |prior| prior.min(at)));
+                }
+            }
         }
-        events.peek().copied()
+        Ok(next)
     }
 
     fn crosses_physical_event(&self, attempt: &AttemptedStep) -> bool {
@@ -2194,7 +2264,7 @@ impl Driver<'_> {
         output: OutputSelection<'_>,
     ) -> SpiceResult<AcceptedPoint> {
         let min_step = self.settings.min_step();
-        let physical_event = self.next_physical_event(ready.clock.time);
+        let physical_event = self.next_physical_event(ready.clock.time)?;
         let device_boundary = self.next_device_boundary(ready.clock.time)?;
         let next_event = physical_event
             .into_iter()
@@ -2724,7 +2794,7 @@ impl Driver<'_> {
         trial: &TrialState,
         uic: bool,
     ) -> SpiceResult<Option<(Vector, TrialState)>> {
-        if self.mixed.is_some() || !initial::has_derived_storage(self.circuit) {
+        if self.mixed.is_some() || !initial::requires_physical_transient(self.circuit) {
             return Ok(None);
         }
         let request = LoadRequest {
@@ -2850,16 +2920,16 @@ impl Driver<'_> {
         }
     }
 
-    fn derivative_event(
-        &self,
+    const fn derivative_event_request<'a>(
+        &'a self,
         attempt: &AttemptedStep,
-        left: &TrialPoint,
-    ) -> SpiceResult<TrialPoint> {
-        let request = LoadRequest {
+        solution: &'a Vector,
+    ) -> LoadRequest<'a> {
+        LoadRequest {
             mode: AnalysisMode::Instantaneous {
                 time: attempt.clock.time,
             },
-            solution: &left.x,
+            solution,
             model_context: &self.model_context,
             integration: None,
             history: &self.history,
@@ -2867,16 +2937,89 @@ impl Driver<'_> {
                 limit: crate::devices::Limit::Right,
                 timing: self.timing,
             }),
+        }
+    }
+
+    fn verify_derivative_event(
+        &self,
+        attempt: &AttemptedStep,
+        left: &TrialPoint,
+        right: &mut TrialPoint,
+    ) -> SpiceResult<bool> {
+        // A right candidate was evaluated against the accepted clock
+        // epoch. If the left germ advances a clock, recompute the right
+        // side against that epoch instead of reusing stale forcing.
+        if !self.clocked_sources.is_empty() {
+            let accepted = self
+                .history
+                .accepted(1)
+                .ok_or_else(|| failure("missing accepted clock history"))?;
+            for source in &self.clocked_sources {
+                let previous = accepted
+                    .get(source.rows.clone())
+                    .ok_or_else(|| failure("invalid accepted clock history"))?;
+                let current = left
+                    .state
+                    .values()
+                    .get(source.rows.clone())
+                    .ok_or_else(|| failure("invalid event clock history"))?;
+                if previous
+                    .iter()
+                    .zip(current)
+                    .any(|(a, b)| a.to_bits() != b.to_bits())
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        let request = self.derivative_event_request(attempt, &left.x);
+        let Some(overrides) = initial::verified_derivative_event(
+            &self.prepared,
+            &request,
+            &left.state,
+            &right.x,
+            &right.state,
+            self.physical_tolerances(),
+        )?
+        else {
+            return Ok(false);
         };
+        for (slot, value) in overrides {
+            self.history
+                .set_candidate_slot(&mut right.state, slot, value)?;
+        }
+        Ok(true)
+    }
+
+    fn derivative_event(
+        &self,
+        attempt: &AttemptedStep,
+        left: &TrialPoint,
+        right: Option<&TrialPoint>,
+        confirm_crossing: bool,
+    ) -> SpiceResult<TrialPoint> {
+        let request = self.derivative_event_request(attempt, &left.x);
         let consistent = initial::consistent_derivative_event(
             &self.prepared,
             &request,
             &left.state,
+            right.map_or(&left.x, |point| &point.x),
             self.physical_tolerances(),
             self.settings.tran_max_iter,
-            left.seed.guess(),
+            right.map_or(&left.seed, |point| &point.seed).guess(),
         )?;
-        self.physical_candidate(&request, consistent)
+        let point = self.physical_candidate(&request, consistent)?;
+        if confirm_crossing
+            && let Some(right) = right
+            && point.guards.same_regions(&left.guards)
+            && !right.guards.same_regions(&left.guards)
+        {
+            return Err(failure(format!(
+                "constitutive right-limit germ did not cross the confirmed branch at t = {:e}",
+                attempt.clock.time
+            )));
+        }
+        Ok(point)
     }
 
     fn derivative_trial(

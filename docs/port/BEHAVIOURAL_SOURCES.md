@@ -86,6 +86,24 @@ body `x*2` is 4), free names resolve at the call site, a `.func` may redefine a
 built-in function, and `v(name)`/`i(name)` inside a body name the node/source
 literally (C does not substitute formals there; verified).
 
+## Prepared LTspice numeric phases
+
+Explicit producer operations are distinct from native behavioral grammar.
+`ltspice_runtime_value(number_or_name)` preserves a source literal's decoded
+binary64 bits, or binds a parameter using the shared 15-significant-digit
+LTspice substitution. A macro formal resolves its actual in the caller's
+lexical context, so neither the caller nor callee changes the other's
+numeric policy. Unbound runtime symbols remain symbolic.
+
+`ltspice_phase_select(static,runtime)` selects after symbolic expansion
+of the runtime branch: discarded macro actuals do not introduce runtime
+dependencies. A selected static substitution is evaluated once with the
+scalar grammar and retains its exact result; a selected invalid-phase
+marker is an error. The inactive alternative does not contribute solver
+nodes or evaluation errors. Explicit occurrence-bound scalar setters
+retain the producer's binary64 value through literalization and candidate
+readback; unmarked native setters retain their existing conversion.
+
 ## Functions
 
 The complete `inpptree.c` table: `abs acos acosh asin asinh atan atanh cos

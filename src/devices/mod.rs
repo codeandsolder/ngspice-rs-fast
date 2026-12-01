@@ -48,6 +48,7 @@ pub mod breaks;
 pub mod bsim3;
 pub mod bsim4;
 mod bsim_model_inputs;
+mod bsim_physics;
 mod legacy_bsim;
 pub use breaks::{BreakTable, SourceBreaks};
 pub mod circuit;
@@ -111,6 +112,7 @@ pub mod subckt;
 pub mod sweep;
 pub mod switch;
 pub mod tline;
+pub mod transformer;
 pub mod txl;
 pub mod urc;
 pub use functions::{

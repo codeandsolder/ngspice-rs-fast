@@ -28,5 +28,11 @@ The `noise-side-extra` tables retain the independent current-biased LTspice
 24.0.12 semiconductor witnesses from the earlier #258 checkpoint: dominant
 bulk or sidewall resistance, multiplicity, series count, and flicker noise.
 They include bias voltage, AC gain and total input/output noise; the VP case
-is retained as an explicit unsupported dynamic-state diagnostic, not silently
-interpreted as a static diode.
+exercises the accepted prepared dynamic recovery artifact.
+
+The vp-transient table is copied unchanged from producer revision
+27088b5b8c8b08eb5244bb3e95e11d7222f2f1dc. It covers eight independent
+LTspice reference runs (OP/UIC, area 0.5/2, absent/present sidewall).
+The native witness selects Gear and a 1 ps integration ceiling;
+comparison uses bracketed accepted-point interpolation, including exact
+endpoints. Only the vendor UIC bookkeeping sample at t=0 is excluded.

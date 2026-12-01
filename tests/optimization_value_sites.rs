@@ -326,7 +326,7 @@ fn waveform_candidate_sites_rebuild_and_restore_immutable_forcing() {
         session.update(&coords, &mut EvalBudget::default()).unwrap();
         let mut system = session.circuit_mut().linear_system().unwrap();
         system
-            .bind_transient_timing(&TransientTiming::new(0.015625, 2.).unwrap())
+            .bind_transient_timing(&TransientTiming::new(0.015625, 2., 0.015625).unwrap())
             .unwrap();
         let actual = system.sources[0]
             .waveform
@@ -342,7 +342,7 @@ fn waveform_candidate_sites_rebuild_and_restore_immutable_forcing() {
     );
     let mut system = session.circuit_mut().linear_system().unwrap();
     system
-        .bind_transient_timing(&TransientTiming::new(0.015625, 2.).unwrap())
+        .bind_transient_timing(&TransientTiming::new(0.015625, 2., 0.015625).unwrap())
         .unwrap();
     assert_eq!(
         system.sources[0]
@@ -370,5 +370,58 @@ fn conditional_macro_parameter_sites_restore_after_branch_switch() {
     ] {
         session.update(&values, &mut EvalBudget::default()).unwrap();
         assert_eq!(session.site_value(0), Some(expected));
+    }
+}
+
+#[test]
+fn prepared_occurrence_readback_matches_fresh_scalar_and_candidate_rebinding() {
+    use model_normalize_ngspice::ltspice::substitute_parameter;
+    let source = deck(
+        ".param p=0.3\nv1 in 0 {ltspice_substitute(p)}\nr1 in 0 {p+1}\nr2 in 0 {ltspice_phase_select(ltspice_substitute(p),ltspice_runtime_value(p))}",
+    );
+    let plan = CircuitParameterPlan::new(source, &["p"]).unwrap();
+    let mut session = plan.session().unwrap();
+    assert_eq!(plan.sites().len(), 3);
+    for p in [0.3_f64, 0.7, 0.3] {
+        session.update(&[p], &mut EvalBudget::default()).unwrap();
+        let expected = substitute_parameter(p).unwrap();
+        assert_eq!(session.site_value(0).unwrap().to_bits(), expected.to_bits());
+        assert_eq!(session.site_value(2).unwrap().to_bits(), expected.to_bits());
+        let fresh = ngspice_rs::netlist::elaborate::literalize(&deck(&format!(
+            ".param p={p}\nv1 in 0 {{ltspice_substitute(p)}}\nr1 in 0 {{p+1}}\nr2 in 0 {{ltspice_phase_select(ltspice_substitute(p),ltspice_runtime_value(p))}}",
+        ))).unwrap();
+        for (index, site) in fresh.sites.iter().enumerate() {
+            assert_eq!(
+                session.site_value(index).unwrap().to_bits(),
+                site.read_back.to_bits()
+            );
+        }
+    }
+}
+
+#[test]
+fn candidate_prepared_law_depends_on_selected_phase_and_lexical_values() {
+    use ngspice_rs::analysis::AnalysisInput;
+    use ngspice_rs::primitives::AnalysisKind;
+    let source = deck(
+        ".param p=0.3\n.func discard(x) {0}\nv1 in 0 0\nB1 a 0 v=ltspice_phase_select(ltspice_substitute(p+discard(v(nonexistent))),ltspice_runtime_value(p)+discard(v(nonexistent)))\nB2 b 0 v=v(in)+ltspice_runtime_value(p)",
+    );
+    let plan = CircuitParameterPlan::new(source, &["p"]).unwrap();
+    let mut session = plan.session().unwrap();
+    let op = AnalysisInput::new(AnalysisKind::OperatingPoint)
+        .resolve()
+        .unwrap();
+    for p in [0.3_f64, 0.7, 0.3] {
+        session.update(&[p], &mut EvalBudget::default()).unwrap();
+        let context = session.analysis_context();
+        let plot = op.run(session.circuit_mut(), &context).unwrap();
+        let expected = model_normalize_ngspice::ltspice::substitute_parameter(p).unwrap();
+        for name in ["v(a)", "v(b)"] {
+            assert_eq!(
+                plot.value(name, 0).unwrap().re.to_bits(),
+                expected.to_bits(),
+                "{name}"
+            );
+        }
     }
 }
