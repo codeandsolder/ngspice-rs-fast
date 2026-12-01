@@ -68,9 +68,9 @@ for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-
     # Cargo metadata may conservatively include extra workspace features.
     (cd "$root" && cargo tree --locked --offline -p ngspice-rs --target "$target" \
         --edges normal,no-proc-macro --prefix none --format '{p}' --color never) > "$scratch/tree"
-    while read -r dependency version _; do
+    while read -r dependency dependency_version _; do
         [[ "$dependency" != ngspice-rs ]] || continue
-        jq -e --arg name "$dependency" --arg version "${version#v}" '
+        jq -e --arg name "$dependency" --arg version "${dependency_version#v}" '
             any(.dependencies[]; .name == $name and .version == $version)
         ' "$notices/index.json" >/dev/null
     done < "$scratch/tree"
