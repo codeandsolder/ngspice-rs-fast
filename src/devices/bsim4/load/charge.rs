@@ -562,16 +562,15 @@ pub(super) fn companion(
         ag0 = ckt.ag(0);
         let forward = here.mode > 0;
         let orientation = Orientation::from_forward(forward);
-        let nqs_scale;
-        if here.trnqsMod == 0 {
+        let nqs_scale = if here.trnqsMod == 0 {
             partition = NqsPartition::quasi_static(orientation);
-            nqs_scale = 0.;
+            0.
         } else {
             let coxwl = oxide_area(model, pParam, here);
             partition =
                 NqsPartition::equilibrium(orientation, model.xpart, coxwl, here.qchqs, qdrn, here);
-            nqs_scale = qdef * NQS_SCALE / coxwl;
-        }
+            qdef * NQS_SCALE / coxwl
+        };
         if forward {
             if here.trnqsMod == 0 {
                 qdrn -= qgdo;

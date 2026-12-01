@@ -21,13 +21,6 @@ impl Orientation {
         }
     }
 
-    const fn physical(self, [drain, gate, source]: [f64; 3]) -> [f64; 3] {
-        match self {
-            Self::Forward => [drain, gate, source],
-            Self::Reverse => [source, gate, drain],
-        }
-    }
-
     const fn pair(self, local_drain: Fraction, local_source: Fraction) -> NqsPartition {
         match self {
             Self::Forward => NqsPartition {
@@ -127,7 +120,7 @@ impl NqsPartition {
         local_drain_charge: f64,
         h: &Instance,
     ) -> Self {
-        let local_drain = if channel_charge.abs() <= 1e-5 * oxide_area {
+        if channel_charge.abs() <= 1e-5 * oxide_area {
             let value = if xpart < 0.5 {
                 0.4
             } else if xpart > 0.5 {
@@ -135,24 +128,36 @@ impl NqsPartition {
             } else {
                 0.5
             };
-            Fraction::constant(value)
-        } else {
-            let value = local_drain_charge / channel_charge;
-            let drain = [h.cddb, h.cdgb, h.cdsb];
-            let source = [
-                -(h.cgdb + h.cddb + h.cbdb),
-                -(h.cggb + h.cdgb + h.cbgb),
-                -(h.cgsb + h.cdsb + h.cbsb),
-            ];
-            let local = std::array::from_fn(|index| {
-                value.mul_add(-(drain[index] + source[index]), drain[index]) / channel_charge
-            });
-            Fraction {
-                value,
-                partials: TerminalPartials::from_nonbulk(orientation.physical(local)),
+            let fraction = Fraction::constant(value);
+            return orientation.pair(fraction, fraction.complementary());
+        }
+        let value = local_drain_charge / channel_charge;
+        let quotient = |own: f64, other: f64| value.mul_add(-(own + other), own) / channel_charge;
+        let d = quotient(h.cddb, -(h.cgdb + h.cddb + h.cbdb));
+        let g = quotient(h.cdgb, -(h.cggb + h.cdgb + h.cbgb));
+        let s = quotient(h.cdsb, -(h.cgsb + h.cdsb + h.cbsb));
+        match orientation {
+            Orientation::Forward => {
+                let drain = Fraction {
+                    value,
+                    partials: TerminalPartials::from_nonbulk([d, g, s]),
+                };
+                Self {
+                    drain,
+                    source: drain.complementary(),
+                }
             }
-        };
-        orientation.pair(local_drain, local_drain.complementary())
+            Orientation::Reverse => {
+                let source = Fraction {
+                    value,
+                    partials: TerminalPartials::from_nonbulk([s, g, d]),
+                };
+                Self {
+                    drain: source.complementary(),
+                    source,
+                }
+            }
+        }
     }
 }
 
