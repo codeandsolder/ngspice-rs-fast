@@ -544,6 +544,60 @@ fn reference_taylor_law(
     }
 }
 
+fn check_taylor_rows(
+    rows: [usize; 4],
+    series: impl Fn(usize) -> Real,
+    gradient: impl Fn(usize, usize) -> Real,
+    reference: [Real; 5],
+) {
+    let [cp, cn, positive, negative] = rows;
+    let [conductance, slope, voltage, input_g, control] = reference;
+    let expected = voltage * conductance;
+
+    for (label, actual, reference, relative, absolute) in [
+        ("output current", series(positive), expected, 1e-9, 1e-11),
+        ("negative current", series(negative), -expected, 1e-9, 1e-11),
+        (
+            "output derivative",
+            gradient(positive, positive),
+            conductance,
+            1e-9,
+            1e-11,
+        ),
+        (
+            "output reverse derivative",
+            gradient(positive, negative),
+            -conductance,
+            1e-9,
+            1e-11,
+        ),
+        (
+            "control derivative",
+            gradient(positive, cp),
+            voltage * slope,
+            1e-8,
+            1e-11,
+        ),
+        (
+            "control reverse derivative",
+            gradient(positive, cn),
+            -voltage * slope,
+            1e-8,
+            1e-11,
+        ),
+        ("input loading", series(cp), input_g * control, 1e-10, 1e-13),
+        (
+            "input loading derivative",
+            gradient(cp, cn),
+            -input_g,
+            1e-10,
+            1e-13,
+        ),
+    ] {
+        close(label, actual, reference, relative, absolute);
+    }
+}
+
 #[test]
 fn continuous_physical_taylor_preserves_all_laws_and_one_sided_joins() -> SpiceResult<()> {
     use ngspice_rs::devices::{Limit, TransientTiming};
@@ -621,64 +675,13 @@ fn continuous_physical_taylor_preserves_all_laws_and_one_sided_joins() -> SpiceR
                     let (conductance, slope) =
                         reference_taylor_law(fraction_at_time, width, logarithmic, cubic, bounded);
                     let voltage = 0.04_f64.mul_add(tau, -2.);
-                    let expected = voltage * conductance;
-                    close(
-                        "output current",
-                        series(&result.residual, positive),
-                        expected,
-                        1e-9,
-                        1e-11,
-                    );
-                    close(
-                        "negative current",
-                        series(&result.residual, negative),
-                        -expected,
-                        1e-9,
-                        1e-11,
-                    );
-                    close(
-                        "output derivative",
-                        gradient(positive, positive),
-                        conductance,
-                        1e-9,
-                        1e-11,
-                    );
-                    close(
-                        "output reverse derivative",
-                        gradient(positive, negative),
-                        -conductance,
-                        1e-9,
-                        1e-11,
-                    );
-                    close(
-                        "control derivative",
-                        gradient(positive, cp),
-                        voltage * slope,
-                        1e-8,
-                        1e-11,
-                    );
-                    close(
-                        "control reverse derivative",
-                        gradient(positive, cn),
-                        -voltage * slope,
-                        1e-8,
-                        1e-11,
-                    );
                     let input_g = if model == "pswitch" { 0.005 } else { 0. };
                     let control = width.mul_add(fraction_at_time, off);
-                    close(
-                        "input loading",
-                        series(&result.residual, cp),
-                        input_g * control,
-                        1e-10,
-                        1e-13,
-                    );
-                    close(
-                        "input loading derivative",
-                        gradient(cp, cn),
-                        -input_g,
-                        1e-10,
-                        1e-13,
+                    check_taylor_rows(
+                        rows,
+                        |row| series(&result.residual, row),
+                        gradient,
+                        [conductance, slope, voltage, input_g, control],
                     );
                 }
             }

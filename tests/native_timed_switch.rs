@@ -850,9 +850,7 @@ impl<'a> TransportCase<'a> {
             .collect::<Vec<_>>()
             .as_chunks::<2>()
             .0
-            .iter()
-            .copied()
-            .collect();
+            .to_vec();
         let t = times(plot);
         let on = |index| value(plot, "v(out)", index) > 1.25;
         assert_eq!(on(0), self.initial, "{} {control} initial state", self.name);
