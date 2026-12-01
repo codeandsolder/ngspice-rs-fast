@@ -63,14 +63,44 @@ pub struct RationalSpec<'a> {
     pub initial: Option<&'a [Real]>,
 }
 
+/// A loaded differential voltage transfer with a shared dynamic denominator.
+///
+/// The terminal law is Vout=H(s)Vin+Z(s)Iout, where Iout enters the
+/// positive output terminal. Both proper numerators use the same normalized
+/// frequency and descending coefficient order.
+#[derive(Debug, Clone, Copy)]
+pub struct LoadedVoltageSpec<'a> {
+    /// Open-circuit voltage transfer numerator.
+    pub transfer_numerator: &'a [Real],
+    /// Driving-point output impedance numerator in ohms.
+    pub impedance_numerator: &'a [Real],
+    /// Common denominator of both responses.
+    pub denominator: &'a [Real],
+    /// Positive reference angular frequency in rad/s.
+    pub frequency_scale: Real,
+    /// Optional explicit observable canonical coordinates, lowest row first.
+    /// Without these, nonzero poles start at equilibrium and origin-pole
+    /// coordinates start at zero.
+    pub initial: Option<&'a [Real]>,
+}
+
+#[derive(Debug, Clone)]
+struct LoadedOutput {
+    // Impedance input weights in observable canonical coordinates.
+    weights: Vec<Real>,
+    feedthrough: Real,
+}
+
 /// An immutable, normalized state-space realization of a proper rational
 /// function. No root finding, pole cancellation, or transient allocations.
 #[derive(Debug, Clone)]
 struct Realization {
     // D(z)=z^n+a[n-1]z^(n-1)+...+a[0], z=s/omega.
     denominator: Vec<Real>,
-    // C_i=b_i-d*a_i, so y=C*x+d*u.
+    // b_i-d*a_i: output weights in controllable form; command input
+    // weights in loaded observable form.
     output: Vec<Real>,
+    loaded: Option<LoadedOutput>,
     feedthrough: Real,
     input_gain: Real,
     tau: Real,
@@ -263,11 +293,34 @@ impl Realization {
         Ok(Self {
             denominator,
             output,
+            loaded: None,
             feedthrough,
             input_gain: spec.gain,
             tau,
             initial,
         })
+    }
+
+    fn compile_loaded(spec: LoadedVoltageSpec<'_>) -> SpiceResult<Self> {
+        let common = RationalSpec {
+            numerator: spec.transfer_numerator,
+            denominator: spec.denominator,
+            frequency_scale: spec.frequency_scale,
+            gain: 1.,
+            input_offset: 0.,
+            initial: spec.initial,
+        };
+        let mut command = Self::compile(common)?;
+        let impedance = Self::compile(RationalSpec {
+            numerator: spec.impedance_numerator,
+            initial: None,
+            ..common
+        })?;
+        command.loaded = Some(LoadedOutput {
+            weights: impedance.output,
+            feedthrough: impedance.feedthrough,
+        });
+        Ok(command)
     }
 
     const fn order(&self) -> usize {
@@ -324,6 +377,33 @@ impl RationalTransfer {
         })
     }
 
+    /// Bind one voltage output with a finite rational driving-point impedance.
+    ///
+    /// Both command and load current excite the same observable realization;
+    /// state histories, integration and the AC pencil are shared.
+    ///
+    /// # Errors
+    /// Invalid or unrepresentable polynomials, initial coordinates, frequency
+    /// scale, or a shorted output.
+    pub fn loaded_voltage(
+        name: impl Into<String>,
+        output: [NodeId; 2],
+        input: [NodeId; 2],
+        spec: LoadedVoltageSpec<'_>,
+    ) -> SpiceResult<Self> {
+        if output[0] == output[1] {
+            return Err(invalid("shorted voltage output"));
+        }
+        Ok(Self {
+            name: name.into(),
+            terminals: [output[0], output[1], input[0], input[1]],
+            output: PortLaw::Voltage,
+            input: PortLaw::Voltage,
+            model: Arc::new(Realization::compile_loaded(spec)?),
+            input_offset: 0.,
+        })
+    }
+
     /// Number of dynamic states in the retained realization.
     #[must_use = "the order determines the number of retained dynamic states"]
     pub fn order(&self) -> usize {
@@ -359,30 +439,67 @@ impl RationalTransfer {
         for (node, sign) in input {
             term(branch, node, sign * self.model.feedthrough)?;
         }
-        for (index, &coefficient) in self.model.output.iter().enumerate() {
-            term(branch, Some(branch + 1 + index), -coefficient)?;
-        }
-        for index in 0..self.order() {
-            let row = branch + 1 + index;
-            if dc && index < self.model.initial.len() {
-                term(row, Some(row), 1.)?;
-                continue;
+        if let Some(load) = &self.model.loaded {
+            self.loaded_entries(branch, input, dc, load, &mut term)?;
+        } else {
+            for (index, &coefficient) in self.model.output.iter().enumerate() {
+                term(branch, Some(branch + 1 + index), -coefficient)?;
             }
-            if index + 1 == self.order() {
-                for (column, &coefficient) in self.model.denominator.iter().enumerate() {
-                    term(row, Some(branch + 1 + column), coefficient)?;
+            for index in 0..self.order() {
+                let row = branch + 1 + index;
+                if dc && index < self.model.initial.len() {
+                    term(row, Some(row), 1.)?;
+                    continue;
                 }
-                for (node, sign) in input {
-                    term(row, node, sign * self.model.input_gain)?;
+                if index + 1 == self.order() {
+                    for (column, &coefficient) in self.model.denominator.iter().enumerate() {
+                        term(row, Some(branch + 1 + column), coefficient)?;
+                    }
+                    for (node, sign) in input {
+                        term(row, node, sign * self.model.input_gain)?;
+                    }
+                } else {
+                    term(row, Some(row + 1), -1.)?;
                 }
-            } else {
-                term(row, Some(row + 1), -1.)?;
             }
         }
         if !dc {
             for index in 0..self.order() {
                 let row = branch + 1 + index;
                 emit(row, row, self.model.tau, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    // Transpose the controllable companion matrix for a single observable
+    // output. Each proper numerator contributes an independent input vector,
+    // with no duplicated denominator states or input differentiation.
+    fn loaded_entries(
+        &self,
+        branch: usize,
+        input: [(Option<usize>, Real); 2],
+        dc: bool,
+        load: &LoadedOutput,
+        mut term: impl FnMut(usize, Option<usize>, Real) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        term(branch, Some(branch), -load.feedthrough)?;
+        if self.order() != 0 {
+            term(branch, Some(branch + self.order()), -1.)?;
+        }
+        for (index, &coefficient) in self.model.denominator.iter().enumerate() {
+            let row = branch + 1 + index;
+            if dc && index < self.model.initial.len() {
+                term(row, Some(row), 1.)?;
+                continue;
+            }
+            term(row, Some(branch + self.order()), coefficient)?;
+            if index != 0 {
+                term(row, Some(row - 1), -1.)?;
+            }
+            term(row, Some(branch), -load.weights[index])?;
+            for (node, sign) in input {
+                term(row, node, sign * self.model.output[index])?;
             }
         }
         Ok(())
@@ -458,11 +575,17 @@ impl Device for RationalTransfer {
 
     fn initial_voltage_relations(
         &self,
-        _inductors_short: bool,
+        inductors_short: bool,
     ) -> Vec<crate::devices::InitialVoltageRelation> {
         use crate::devices::{InitialVoltageLaw, InitialVoltageRelation};
         let mut relations = Vec::new();
-        if self.output == PortLaw::Voltage {
+        if self.output == PortLaw::Voltage
+            && self
+                .model
+                .loaded
+                .as_ref()
+                .is_none_or(|load| !inductors_short && load.feedthrough == 0.)
+        {
             relations.push(InitialVoltageRelation {
                 terminals: [self.terminals[0], self.terminals[1]],
                 law: InitialVoltageLaw::Controlled,
