@@ -53,7 +53,7 @@ fn independent_driven_reference() -> SpiceResult<()> {
             ret,
             output,
             iref,
-            iret,
+            return_current,
             iout,
         ] = fields.as_slice()
         else {
@@ -65,7 +65,11 @@ fn independent_driven_reference() -> SpiceResult<()> {
             "Vref ref 0 {reference}\nVret ret 0 {ret}\nVout out 0 {output}\nVhigh high 0 1\nVthreshold threshold 0 .5\nA1 %vd[{inputs}] %vd(high threshold) ref ret out dac\n.model dac resistor_ladder_dac(resistance={resistance} high_termination={termination})"
         );
         let plot = run(&body, AnalysisKind::OperatingPoint, &[])?;
-        for (name, expected) in [("i(vref)", iref), ("i(vret)", iret), ("i(vout)", iout)] {
+        for (name, expected) in [
+            ("i(vref)", iref),
+            ("i(vret)", return_current),
+            ("i(vout)", iout),
+        ] {
             close(-plot.value(name, 0).unwrap().re, expected.parse().unwrap());
         }
         close(plot.value("i(a1)", 0).unwrap().re, iout.parse().unwrap());
@@ -325,11 +329,8 @@ fn ladder_and_buffer_independent_noise_generators() -> SpiceResult<()> {
     let plots = plan.run_plots(&mut circuit, &config.context())?;
     // The target impedance is 1 kΩ. The independent current generators
     // enter the input and output, while command noise sees the driver gain.
-    let gain = 0.1 / 0.101;
-    let expected = ((gain * 1e-9_f64).powi(2)
-        + (gain * 1e3 * 2e-12_f64).powi(2)
-        + (2e-12_f64 / 0.101).powi(2))
-    .sqrt();
+    let gain: Real = 0.1 / 0.101;
+    let expected = (gain * 1e-9).hypot(gain * 1e3 * 2e-12).hypot(2e-12 / 0.101);
     for index in 0..plots[0].point_count() {
         let actual = plots[0].value("onoise_spectrum", index).unwrap().re;
         assert!(
@@ -411,7 +412,7 @@ fn power_transitions_change_the_physical_rc_time_constant() -> SpiceResult<()> {
         (1.45e-6, 1.),
         (2.5e-6, (-1_f64).exp()),
         (4.45e-6, (-2.95_f64).exp()),
-        (5.5e-6, 1. - (1. - (-3_f64).exp()) * (-2_f64).exp()),
+        (5.5e-6, (1. - (-3_f64).exp()).mul_add(-(-2_f64).exp(), 1.)),
     ] {
         let actual = at(time);
         assert!(

@@ -177,9 +177,13 @@ significant first), a differential enable receiver, reference, return, and
 output. A strictly positive differential input selects the high state; equality
 selects low. The material resistance and optional high termination determine
 the complete three-terminal conductance matrix, including reference loading.
-Finite off and isolation conductances are explicit. An optional initial
-physical word and enable state apply at bias/startup; subsequent receiver
-samples are held only in solver-owned accepted/trial history.
+`off_conductance` and `isolation_conductance` select the disconnected
+network (both default to zero). The optional Boolean vector `initial_bits`
+(one entry per data receiver) and Boolean `initial_power` override physical
+receiver states at bias/startup. Subsequent samples are held only in
+solver-owned accepted/trial history. `timetol` bounds localization of
+trial-discovered crossings; it is not propagation delay. `thermal=0`
+explicitly disables ladder thermal noise (enabled by default).
 
 ```spice
 Aword %vd[(b0 threshold) (b1 threshold)] %vd(enable threshold) ref ret target ladder

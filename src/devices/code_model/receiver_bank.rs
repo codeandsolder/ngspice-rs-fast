@@ -56,7 +56,7 @@ impl ReceiverBank<'_> {
             return Ok(Word::Disconnected);
         }
         let bits = if initial {
-            self.initial_bits.unwrap_or(&samples[2..])
+            self.initial_bits.unwrap_or_else(|| &samples[2..])
         } else {
             &samples[2..]
         };
@@ -149,7 +149,7 @@ impl ReceiverBank<'_> {
         Ok(word)
     }
 
-    fn old<'a>(&self, context: &'a ConvergenceContext<'_>) -> SpiceResult<Option<&'a [Real]>> {
+    fn old<'a>(context: &'a ConvergenceContext<'_>) -> SpiceResult<Option<&'a [Real]>> {
         if context.integration.is_some() && context.time > 0. {
             Ok(Some(
                 context
@@ -166,11 +166,11 @@ impl ReceiverBank<'_> {
     pub(super) fn converged_word(&self, context: &ConvergenceContext<'_>) -> SpiceResult<Word> {
         let mut storage = [0.; 66];
         let actual = self.samples(&mut storage, context.time, |node| context.voltage(node))?;
-        self.step_word(self.old(context)?, actual)
+        self.step_word(Self::old(context)?, actual)
     }
 
     pub(super) fn convergence_test(&self, context: &ConvergenceContext<'_>) -> SpiceResult<bool> {
-        Ok(self.converged_word(context)? != self.step_word(self.old(context)?, context.states)?)
+        Ok(self.converged_word(context)? != self.step_word(Self::old(context)?, context.states)?)
     }
 
     pub(super) fn refine_trial(
