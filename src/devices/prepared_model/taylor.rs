@@ -22,14 +22,14 @@ use crate::{
 };
 
 #[derive(Debug)]
-pub(super) struct Workspace {
+pub(in crate::devices) struct Workspace {
     order: usize,
     coordinates: Vec<Real>,
     output: TaylorBuffer,
 }
 
 impl Workspace {
-    fn new(width: usize, order: usize) -> SpiceResult<Self> {
+    pub(in crate::devices) fn new(width: usize, order: usize) -> SpiceResult<Self> {
         let output = TaylorBuffer::new(width, order).map_err(kernel_error)?;
         Ok(Self {
             order,
@@ -95,7 +95,7 @@ fn stamp_output(
     context: &mut TaylorContext<'_>,
     rows: &[Option<usize>],
     equations: &[model_kernel_api::Equation],
-    capability: Capability,
+    history: impl Fn(usize) -> Option<(usize, Real)>,
     point: &TaylorPoint<'_>,
 ) -> SpiceResult<()> {
     let width = rows.len();
@@ -117,9 +117,15 @@ fn stamp_output(
             &charge,
             equations[i].kind == EquationKind::Electrical,
         )?;
-        if capability == Capability::Computed {
+        if let Some((slot, scale)) = history(i) {
             let gradients = charge_gradients(point, width, order, i, rows)?;
-            context.record_charge(2 * i, &charge, gradients)?;
+            context.record_charge(
+                slot,
+                &charge.scale(scale),
+                gradients
+                    .into_iter()
+                    .map(|(column, gradient)| (column, gradient.scale(scale))),
+            )?;
         }
         if let Some(row) = row {
             for (j, &column) in rows.iter().enumerate() {
@@ -166,6 +172,66 @@ fn record_guards(context: &mut TaylorContext<'_>, point: &TaylorPoint<'_>) -> Sp
     Ok(())
 }
 
+/// Shared physical ABI projection, including the owning device's independent
+/// history units. No model-specific constitutive evaluation is performed here.
+pub(in crate::devices) struct Projection<'a> {
+    pub name: &'a str,
+    pub terminals: &'a [NodeId],
+    pub descriptor: &'a model_kernel_api::Descriptor,
+    pub thermal_offset: Real,
+}
+
+impl Projection<'_> {
+    pub(in crate::devices) fn stamp(
+        &self,
+        context: &mut TaylorContext<'_>,
+        workspace: &mut Option<Workspace>,
+        history: impl Fn(usize) -> Option<(usize, Real)>,
+        evaluate: impl FnOnce(TaylorInput<'_>, &mut TaylorPoint<'_>) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        let order = context.time.order();
+        if !matches!(self.descriptor.taylor, TaylorCapability::Computed { max_order } if order <= max_order)
+        {
+            return Err(SpiceError::Unsupported {
+                feature: format!("physical Taylor order {order} for {}", self.name),
+                location: None,
+            });
+        }
+        let rows = self
+            .terminals
+            .iter()
+            .map(|&node| context.unknowns.checked_node_row(node))
+            .collect::<SpiceResult<Vec<_>>>()?;
+        if workspace.as_ref().is_none_or(|value| value.order != order) {
+            *workspace = Some(Workspace::new(rows.len(), order)?);
+        }
+        let Workspace {
+            coordinates,
+            output,
+            ..
+        } = workspace
+            .as_mut()
+            .ok_or_else(|| SpiceError::circuit("missing prepared Taylor workspace"))?;
+        gather_coordinates(
+            context,
+            &rows,
+            &self.descriptor.equations,
+            self.thermal_offset,
+            coordinates,
+        )?;
+        let mut point = output.point();
+        evaluate(
+            TaylorInput {
+                order,
+                coefficients: coordinates,
+            },
+            &mut point,
+        )?;
+        stamp_output(context, &rows, &self.descriptor.equations, history, &point)?;
+        record_guards(context, &point)
+    }
+}
+
 impl<K: Kernel> PreparedDevice<K> {
     pub(super) fn visit_physical_histories(
         &self,
@@ -195,70 +261,42 @@ impl<K: Kernel> PreparedDevice<K> {
             context.model.gmin,
         )?;
         let descriptor = self.artifact.descriptor();
-        let order = context.time.order();
-        match descriptor.taylor {
-            TaylorCapability::Computed { max_order } if order <= max_order => {}
-            _ => {
-                return Err(SpiceError::Unsupported {
-                    feature: format!("physical Taylor order {order} for {}", self.name),
-                    location: None,
-                });
-            }
-        }
-        let width = self.terminals.len();
-        let rows = self
-            .terminals
-            .iter()
-            .map(|&node| context.unknowns.checked_node_row(node))
-            .collect::<SpiceResult<Vec<_>>>()?;
         let mut workspace = self.taylor_workspace.borrow_mut();
-        if workspace.as_ref().is_none_or(|value| value.order != order) {
-            *workspace = Some(Workspace::new(width, order)?);
-        }
-        let Workspace {
-            coordinates,
-            output,
-            ..
-        } = workspace
-            .as_mut()
-            .ok_or_else(|| SpiceError::circuit("missing prepared Taylor workspace"))?;
-        gather_coordinates(
-            context,
-            &rows,
-            &descriptor.equations,
-            self.temperature.circuit_celsius + CELSIUS_TO_KELVIN,
-            coordinates,
-        )?;
-        let mut point = output.point();
-        let input = TaylorInput {
-            order,
-            coefficients: coordinates,
+        let projection = Projection {
+            name: &self.name,
+            terminals: &self.terminals,
+            descriptor,
+            thermal_offset: self.temperature.circuit_celsius + CELSIUS_TO_KELVIN,
         };
         self.ensure_physical()?;
-        match &*self.physical.borrow() {
-            Physical::Scalar(data) => self.artifact.evaluate_taylor(data, input, &mut point),
-            Physical::Lane(lane) => lane.taylor(input, &mut point),
-            Physical::Seed(_) | Physical::Pending(_) => {
-                return Err(SpiceError::circuit("unbound prepared recipe"));
-            }
-        }
-        .map_err(evaluation_error)?;
-        stamp_output(
+        projection.stamp(
             context,
-            &rows,
-            &descriptor.equations,
-            descriptor.charge,
-            &point,
+            &mut workspace,
+            |i| (descriptor.charge == Capability::Computed).then_some((2 * i, 1.)),
+            |input, point| {
+                match &*self.physical.borrow() {
+                    Physical::Scalar(data) => self.artifact.evaluate_taylor(data, input, point),
+                    Physical::Lane(lane) => lane.taylor(input, point),
+                    Physical::Seed(_) | Physical::Pending(_) => {
+                        return Err(SpiceError::circuit("unbound prepared recipe"));
+                    }
+                }
+                .map_err(evaluation_error)
+            },
         )?;
         // An exact physical germ is an exact trial, even when its
         // coefficient-zero scalar would select a different branch.
         if self.trial_workspace.is_some() {
             let offset = self.charge_state_count();
-            for (index, &coordinate) in coordinates[..width].iter().enumerate() {
+            let coordinates = &workspace
+                .as_ref()
+                .ok_or_else(|| SpiceError::circuit("missing prepared Taylor workspace"))?
+                .coordinates;
+            for (index, &coordinate) in coordinates[..self.terminals.len()].iter().enumerate() {
                 context.candidate_state(offset + index, coordinate)?;
             }
-            context.candidate_state(offset + width, 1.)?;
+            context.candidate_state(offset + self.terminals.len(), 1.)?;
         }
-        record_guards(context, &point)
+        Ok(())
     }
 }

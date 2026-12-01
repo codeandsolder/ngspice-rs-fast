@@ -24,7 +24,9 @@ use super::{Inputs, ModelParameters, Value, producer};
 use crate::devices::limiting::{fetlim, limvds, pnjlim};
 use crate::devices::models::{ModelContext, ResolvedModel};
 use crate::devices::nonlinear::{JunctionPoint, junction_companion};
+use crate::devices::prepared_model::taylor::{Projection, Workspace};
 use crate::devices::state::{DeviceState, IterationPhase};
+use crate::devices::traits::PhysicalChargeHistory;
 use crate::devices::traits::{Device, StampContext};
 use crate::netlist::ast::DeviceInstance;
 use crate::primitives::{NodeAppend, NodeId, NodeKind, Real, SourceLoc, SpiceError, SpiceResult};
@@ -212,6 +214,29 @@ impl Cached {
             .evaluate_observed(&self.prepared, coordinates, out)
             .map_err(kernel_error)
     }
+
+    /// The reference Newton tangents need not be the exact derivatives of
+    /// the conservative value law. Physical DAE evaluation uses the same
+    /// order-zero differential kernel as its higher-order trajectory.
+    fn evaluate_physical(&self, coordinates: &[Real], out: &mut Point<'_>) -> SpiceResult<()> {
+        use model_kernel_api::taylor::{GuardTrace, TaylorInput, TaylorPoint};
+        self.artifact
+            .evaluate_taylor(
+                &self.prepared,
+                TaylorInput {
+                    order: 0,
+                    coefficients: coordinates,
+                },
+                &mut TaylorPoint {
+                    current: out.current,
+                    charge: out.charge,
+                    conductance: out.conductance,
+                    capacitance: out.capacitance,
+                    guards: &mut GuardTrace::default(),
+                },
+            )
+            .map_err(kernel_error)
+    }
 }
 
 /// Native source data is retained only when a model's nominal temperature
@@ -286,6 +311,7 @@ pub struct Bsim3 {
     ac_nqs: bool,
     native: Option<Box<NativeRecipe>>,
     output: RefCell<PointBuffer>,
+    taylor_workspace: RefCell<Option<Workspace>>,
     location: SourceLoc,
     polarity: Real,
     off: bool,
@@ -460,6 +486,7 @@ impl Bsim3 {
             polarity: Real::from(cached.metadata.polarity),
             native,
             output: RefCell::new(output),
+            taylor_workspace: RefCell::new(None),
             location: instance.location.clone(),
             off,
             ic,
@@ -881,8 +908,15 @@ impl Device for Bsim3 {
         let ratio = context
             .integration
             .map_or(1., crate::maths::integrator::Coefficients::predictor_ratio);
-        let ([vbs, vgs, vds], start, check) =
-            Self::select(&cached, &context.states, raw, ic, self.off, pol, ratio);
+        let physical = matches!(
+            context.mode,
+            crate::devices::AnalysisMode::Instantaneous { .. }
+        );
+        let ([vbs, vgs, vds], start, check) = if physical {
+            (raw, Start::Exact, false)
+        } else {
+            Self::select(&cached, &context.states, raw, ic, self.off, pol, ratio)
+        };
         let mut coordinates = [0.; 7];
         let rows = cached.metadata.intrinsic_rows;
         for (row, value) in rows.into_iter().zip([vds, vgs, 0., vbs]) {
@@ -923,6 +957,9 @@ impl Device for Bsim3 {
             cached.require_charge(&self.location)?;
         }
         let observed = cached.evaluate(coordinates, &mut point)?;
+        if physical {
+            cached.evaluate_physical(coordinates, &mut point)?;
+        }
         let e = observed.dc;
         let report = match start {
             Start::Junction => true,
@@ -1044,6 +1081,66 @@ impl Device for Bsim3 {
         Ok(Some(value * m))
     }
 
+    fn supports_memoryless_physical_dae(&self) -> bool {
+        self.cache.borrow().metadata.charge_mode.available()
+    }
+
+    fn physical_charge_histories(
+        &self,
+        visit: &mut dyn FnMut(PhysicalChargeHistory) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        let cached = self.cache.borrow();
+        cached
+            .metadata
+            .charge_mode
+            .require()
+            .map_err(|error| producer::physical_error(&error, &self.location))?;
+        let [drain, gate, source, bulk] = cached.metadata.intrinsic_rows;
+        let scale = self.polarity * cached.metadata.multiplier;
+        for (row, slot) in [(bulk, slot::QB), (gate, slot::QG), (drain, slot::QD)] {
+            visit(PhysicalChargeHistory {
+                slot,
+                electrical: Some(([self.terminals[row], self.terminals[source]], scale)),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn assemble_nonlinear_taylor(
+        &self,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<()> {
+        let cached = self.ensure(
+            context.model.temperature,
+            context.model.nominal_temperature,
+            context.model.gmin,
+        )?;
+        let [drain, gate, _, bulk] = cached.metadata.intrinsic_rows;
+        let scale = (self.polarity * cached.metadata.multiplier).recip();
+        Projection {
+            name: &self.name,
+            terminals: &self.terminals,
+            descriptor: cached.artifact.descriptor(),
+            thermal_offset: 0.,
+        }
+        .stamp(
+            context,
+            &mut self.taylor_workspace.borrow_mut(),
+            |row| {
+                [(bulk, slot::QB), (gate, slot::QG), (drain, slot::QD)]
+                    .into_iter()
+                    .find(|&(index, _)| index == row)
+                    .map(|(_, slot)| (slot, scale))
+            },
+            |input, output| {
+                cached
+                    .artifact
+                    .evaluate_taylor(&cached.prepared, input, output)
+                    .map_err(kernel_error)
+            },
+        )
+    }
+
     fn assemble_nonlinear_charge(
         &self,
         context: &mut crate::devices::traits::ChargeContext<'_>,
@@ -1054,7 +1151,7 @@ impl Device for Bsim3 {
         let coordinates = self.coordinates(|node| context.voltage(node));
         let mut buffer = self.output.borrow_mut();
         let mut point = buffer.point();
-        cached.evaluate(&coordinates[..self.terminals.len()], &mut point)?;
+        cached.evaluate_physical(&coordinates[..self.terminals.len()], &mut point)?;
         let width = self.terminals.len();
         for (i, &node) in self.terminals.iter().enumerate() {
             if let Some(row) = context.unknowns.node_row(node) {
