@@ -9,7 +9,7 @@ use diagnostics::DiagnosticLog;
 pub use diagnostics::{DiagnosticDetail, EventDiagnostic};
 
 use crate::devices::code_model::{
-    AutonomousAdvance, CodeModel, DelayMode, Drive, EventContext, Logic, ModelDiagnostic, Output,
+    AutonomousAdvance, CodeModel, DelayMode, Drive, EventContext, ModelDiagnostic, Output,
 };
 use crate::primitives::{Real, SpiceError, SpiceResult};
 

@@ -276,6 +276,45 @@ impl Delays {
             },
         )
     }
+
+    /// Select the physical transition using both logic and drive strength.
+    /// An unknown endpoint of an explicitly specified Z path uses the later
+    /// of its two possible known transitions. Ordinary XSPICE rise/fall
+    /// timing retains the previous-state rule for unknown transitions.
+    #[must_use = "the returned delay determines the scheduled transition time"]
+    pub fn transition(self, previous: Drive, next: Drive) -> Real {
+        if let Some(paths) = self.impedance {
+            let old_z = previous.strength == Strength::HIGH_IMPEDANCE;
+            let new_z = next.strength == Strength::HIGH_IMPEDANCE;
+            match (old_z, new_z) {
+                (true, true) => return 0.,
+                (false, true) => {
+                    return match previous.logic {
+                        Logic::Zero => paths.low_to_z,
+                        Logic::One => paths.high_to_z,
+                        Logic::Unknown | Logic::Rising | Logic::Falling => {
+                            paths.low_to_z.max(paths.high_to_z)
+                        }
+                    };
+                }
+                (true, false) => {
+                    return match next.logic {
+                        Logic::Zero => paths.z_to_low,
+                        Logic::One => paths.z_to_high,
+                        Logic::Unknown | Logic::Rising | Logic::Falling => {
+                            paths.z_to_low.max(paths.z_to_high)
+                        }
+                    };
+                }
+                (false, false) => {}
+            }
+        }
+        match next.logic {
+            Logic::One | Logic::Rising => self.rise,
+            Logic::Unknown if previous.logic == Logic::Zero => self.rise,
+            Logic::Zero | Logic::Falling | Logic::Unknown => self.fall,
+        }
+    }
 }
 
 /// Desired output and its propagation policy.
