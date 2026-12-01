@@ -118,13 +118,13 @@ impl Logic {
     }
 }
 
-/// Ordinal drive strength, from disconnected (0) to forcing (63).
+/// Ordinal drive strength, from high impedance (0) to forcing (63).
 /// Resistance quantization is a producer policy, not an engine assumption.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Strength(u8);
 
 impl Strength {
-    /// Disconnected output.
+    /// Rank zero; contention participation is controlled by the net policy.
     pub const HIGH_IMPEDANCE: Self = Self(0);
     /// Lowest connected rank.
     pub const RESISTIVE: Self = Self(1);
@@ -151,6 +151,47 @@ impl Strength {
     }
 }
 
+/// Select whether zero-rank drivers are absent or participate at the
+/// bottom of the strength scale when stronger competing drives exist.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ZeroRank {
+    /// A disconnected output does not participate in contention.
+    #[default]
+    Disconnected,
+    /// Rank-zero outputs compete as unknown, regardless of latent polarity.
+    Competing,
+}
+
+/// Net-wide ordinal contention policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResolutionPolicy {
+    margin: std::num::NonZeroU8,
+    zero_rank: ZeroRank,
+}
+
+impl Default for ResolutionPolicy {
+    fn default() -> Self {
+        Self {
+            margin: std::num::NonZeroU8::MIN,
+            zero_rank: ZeroRank::Disconnected,
+        }
+    }
+}
+
+impl ResolutionPolicy {
+    /// A margin of 64 prevents even the strongest output from
+    /// overriding any conflicting connected driver.
+    ///
+    /// # Errors
+    /// A margin greater than 64 ranks.
+    pub fn new(margin: std::num::NonZeroU8, zero_rank: ZeroRank) -> SpiceResult<Self> {
+        if margin.get() > 64 {
+            return Err(SpiceError::circuit("invalid digital net strength margin"));
+        }
+        Ok(Self { margin, zero_rank })
+    }
+}
+
 /// State and strength of a digital output.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Drive {
@@ -173,28 +214,36 @@ impl Drive {
     /// Resolve concurrent drives using exact ordinal strength comparison.
     #[must_use = "the resolved drive is the result of all concurrent outputs"]
     pub fn resolve(drives: impl IntoIterator<Item = Self>) -> Self {
-        Self::resolve_with_margin(drives, std::num::NonZeroU8::MIN)
+        Self::resolve_with_policy(drives, ResolutionPolicy::default())
     }
 
     /// Resolve all competing states together. A differing state within the
     /// declared rank margin of the strongest driver makes the net unknown.
     /// No pairwise fold: the result is independent of driver iteration order.
     #[must_use = "the resolved drive is the result of all concurrent outputs"]
-    pub fn resolve_with_margin(
+    pub fn resolve_with_policy(
         drives: impl IntoIterator<Item = Self>,
-        margin: std::num::NonZeroU8,
+        policy: ResolutionPolicy,
     ) -> Self {
-        let mut ranks = [Strength::HIGH_IMPEDANCE; 5];
+        let mut ranks = [None; 5];
         for drive in drives {
-            let index = drive.logic.index();
-            ranks[index] = ranks[index].max(drive.strength);
+            let logic = if drive.strength == Strength::HIGH_IMPEDANCE {
+                match policy.zero_rank {
+                    ZeroRank::Disconnected => continue,
+                    ZeroRank::Competing => Logic::Unknown,
+                }
+            } else {
+                drive.logic
+            };
+            let slot = &mut ranks[logic.index()];
+            *slot = Some(slot.map_or(drive.strength, |prior: Strength| prior.max(drive.strength)));
         }
-        let strength = ranks.into_iter().max().unwrap_or_default();
+        let strength = ranks.into_iter().flatten().max().unwrap_or_default();
         if strength == Strength::HIGH_IMPEDANCE {
             return Self::default();
         }
-        let competes = |rank: Strength| {
-            rank != Strength::HIGH_IMPEDANCE && strength.rank() - rank.rank() < margin.get()
+        let competes = |rank: Option<Strength>| {
+            rank.is_some_and(|rank| strength.rank() - rank.rank() < policy.margin.get())
         };
         let logic = match ranks.map(competes) {
             [true, false, false, false, false] => Logic::Zero,

@@ -960,7 +960,8 @@ fn ordinal_drive_resolution_is_order_independent_and_margin_exact() -> SpiceResu
     let strongest = rank(Logic::One, 35)?;
     let competing = rank(Logic::Zero, 32)?;
     let weaker = rank(Logic::One, 30)?;
-    let margin = NonZeroU8::new(4).unwrap();
+    use ngspice_rs::devices::code_model::{ResolutionPolicy, ZeroRank};
+    let margin = ResolutionPolicy::new(NonZeroU8::new(4).unwrap(), ZeroRank::Disconnected)?;
     let expected = rank(Logic::Unknown, 35)?;
     for drives in [
         [strongest, competing, weaker],
@@ -970,20 +971,31 @@ fn ordinal_drive_resolution_is_order_independent_and_margin_exact() -> SpiceResu
         [weaker, strongest, competing],
         [weaker, competing, strongest],
     ] {
-        assert_eq!(Drive::resolve_with_margin(drives, margin), expected);
+        assert_eq!(Drive::resolve_with_policy(drives, margin), expected);
     }
     assert_eq!(
-        Drive::resolve_with_margin([strongest, rank(Logic::Zero, 31)?], margin),
+        Drive::resolve_with_policy([strongest, rank(Logic::Zero, 31)?], margin),
         strongest,
     );
     assert_eq!(
-        Drive::resolve_with_margin([strongest, rank(Logic::Unknown, 32)?], margin),
+        Drive::resolve_with_policy([strongest, rank(Logic::Unknown, 32)?], margin),
         expected,
     );
     assert_eq!(
-        Drive::resolve_with_margin([rank(Logic::Zero, 0)?, rank(Logic::One, 0)?], margin),
+        Drive::resolve_with_policy([rank(Logic::Zero, 0)?, rank(Logic::One, 0)?], margin),
         Drive::default(),
     );
+    let policy = ResolutionPolicy::new(NonZeroU8::new(8).unwrap(), ZeroRank::Competing)?;
+    for latent in [Logic::Zero, Logic::One, Logic::Unknown] {
+        assert_eq!(
+            Drive::resolve_with_policy([rank(latent, 0)?, rank(Logic::One, 4)?], policy),
+            rank(Logic::Unknown, 4)?
+        );
+        assert_eq!(
+            Drive::resolve_with_policy([rank(latent, 0)?, rank(Logic::One, 8)?], policy),
+            rank(Logic::One, 8)?
+        );
+    }
     Ok(())
 }
 

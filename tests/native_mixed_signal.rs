@@ -260,7 +260,7 @@ fn scoped_arrays_and_typed_port_validation() -> SpiceResult<()> {
         "strength_paths=[0 64 1]",
         "strength=1 strength_paths=[0 1 1]",
         "override_margin=0",
-        "override_margin=64",
+        "override_margin=65",
         "load_resistance=[1 2]",
         "load_resistance=[1 2 -3]",
         "input_capacitance=[1p]",
@@ -752,6 +752,37 @@ fn level_specific_strength_and_net_margin() -> SpiceResult<()> {
             .to_string()
             .contains("strength margin")
     );
+    Ok(())
+}
+
+#[test]
+fn rank_zero_contention_in_scalar_and_guarded_networks() -> SpiceResult<()> {
+    for (competing, margin, rank, expected) in [
+        (0, 8, 4, 5.),
+        (1, 8, 4, 2.5),
+        (1, 8, 8, 5.),
+        (1, 64, 63, 2.5),
+        (1, 8, 0, 2.5),
+    ] {
+        for (timing, latent) in [
+            ("delay=0", 0),
+            ("delay=0", 1),
+            ("delay_windows=[0 1n 0 1n]", 0),
+            ("delay_windows=[0 1n 0 1n]", 1),
+        ] {
+            let mut c = circuit(&format!(
+                "a1 bus low\n.model low preprocess_logic_constant(ic={latent} strength_paths=[0 0 0] override_margin={margin} zero_rank_competes={competing})\n\
+                 a2 bus high\n.model high preprocess_logic_constant(ic=1 strength_paths=[{rank} {rank} {rank}] override_margin={margin} zero_rank_competes={competing})\n\
+                 a3 %d[bus] q buf\n.model buf preprocess_logic_event(operation=25 {timing})\n\
+                 a4 q out bridge\n.model bridge preprocess_logic_voltage(out_high=5)\nr1 out 0 1k"
+            ))?;
+            let actual = output(&run(&mut c, AnalysisKind::OperatingPoint, &[])?, 0);
+            assert!(
+                (actual - expected).abs() < 1e-8,
+                "competing={competing} margin={margin} rank={rank} timing={timing} latent={latent}: {actual} != {expected}"
+            );
+        }
+    }
     Ok(())
 }
 

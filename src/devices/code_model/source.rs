@@ -257,6 +257,7 @@ impl SourceModel {
             Self::LogicConstant => match name {
                 "ic" | "strength" | "override_margin" => Some(Integer),
                 "strength_paths" => Some(IntegerVector),
+                "zero_rank_competes" => Some(Boolean),
                 "output_capacitance" => Some(Real),
                 _ => None,
             },
@@ -264,7 +265,7 @@ impl SourceModel {
                 "operation" | "ic" | "strength" | "override_margin" | "group_width" => {
                     Some(Integer)
                 }
-                "gate_enable" => Some(Boolean),
+                "gate_enable" | "zero_rank_competes" => Some(Boolean),
                 "delay" | "low" | "high" | "output_capacitance" | "pulse_reject" => Some(Real),
                 "input_capacitance"
                 | "load_resistance"
@@ -473,6 +474,7 @@ struct LogicMaterial {
     initial: Logic,
     strength: DriveStrengths,
     margin: Option<std::num::NonZeroU8>,
+    zero_rank: Option<super::ZeroRank>,
     input_capacitance: Option<Vec<Real>>,
     output_capacitance: Real,
     load_resistance: Option<[Real; 3]>,
@@ -500,6 +502,7 @@ impl Default for LogicMaterial {
             initial: Logic::Zero,
             strength: DriveStrengths::uniform(Strength::STRONG),
             margin: None,
+            zero_rank: None,
             input_capacitance: None,
             output_capacitance: 0.,
             load_resistance: None,
@@ -648,6 +651,13 @@ impl LogicMaterial {
                     }
                 }
                 "ic" => material.initial = three_logic(numeric_scalar(parameter)?)?,
+                "zero_rank_competes" => {
+                    material.zero_rank = Some(if binary(numeric_scalar(parameter)?)? {
+                        super::ZeroRank::Competing
+                    } else {
+                        super::ZeroRank::Disconnected
+                    })
+                }
                 "strength" | "strength_paths" | "override_margin" | "input_capacitance"
                 | "output_capacitance" | "load_resistance" => {
                     material.bind_electrical_parameter(parameter, &mut strength_given)?;
@@ -808,9 +818,12 @@ impl LogicMaterial {
             }
             "override_margin" => {
                 self.margin = Some(
-                    std::num::NonZeroU8::new(rank(numeric_scalar(parameter)?)?.rank()).ok_or_else(
-                        || SpiceError::circuit("digital net strength margin must be nonzero"),
-                    )?,
+                    crate::primitives::exact_nonnegative_integer::<u8>(numeric_scalar(parameter)?)
+                        .filter(|&value| value <= 64)
+                        .and_then(std::num::NonZeroU8::new)
+                        .ok_or_else(|| {
+                            SpiceError::circuit("invalid digital net strength margin")
+                        })?,
                 );
             }
             "input_capacitance" => {
@@ -972,7 +985,7 @@ struct LogicReceiverDevice {
     kernel: LogicKernel,
     windows: Option<super::WindowDelays>,
     window_paths: WindowPaths,
-    margin: Option<std::num::NonZeroU8>,
+    resolution: Option<super::ResolutionPolicy>,
     output_capacitance: Real,
     load_resistance: Option<[Real; 3]>,
     inputs: Vec<LogicInput>,
@@ -1221,7 +1234,14 @@ pub(in crate::devices) fn instantiate(
                 kernel,
                 windows: material.windows,
                 window_paths: material.window_paths,
-                margin: material.margin,
+                resolution: if material.margin.is_some() || material.zero_rank.is_some() {
+                    Some(super::ResolutionPolicy::new(
+                        material.margin.unwrap_or(std::num::NonZeroU8::MIN),
+                        material.zero_rank.unwrap_or_default(),
+                    )?)
+                } else {
+                    None
+                },
                 output_capacitance: material.output_capacitance,
                 load_resistance: material.load_resistance,
                 inputs,
@@ -1344,8 +1364,8 @@ fn bind_receiver(
     limits: ElaborationLimits,
 ) -> SpiceResult<()> {
     let output = digital_net(network, names, &device.output, limits.nodes)?;
-    if let Some(margin) = device.margin {
-        network.set_override_margin(output, margin)?;
+    if let Some(policy) = device.resolution {
+        network.set_resolution(output, policy)?;
     }
     let mut inputs = Vec::with_capacity(device.inputs.len());
     let zero = Delays::ZERO;

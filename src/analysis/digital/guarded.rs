@@ -212,9 +212,9 @@ impl State {
                     .len()
                     .saturating_add(binding.subscribers.len()),
             )?;
-            let drive = Drive::resolve_with_margin(
+            let drive = Drive::resolve_with_policy(
                 binding.drivers.iter().map(|&driver| self.drivers[driver]),
-                binding.margin.unwrap_or(std::num::NonZeroU8::MIN),
+                binding.resolution.unwrap_or_default(),
             );
             let previous = std::mem::replace(&mut self.nets[net.0], drive);
             if previous != drive {

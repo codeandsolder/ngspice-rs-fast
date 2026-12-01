@@ -10,6 +10,7 @@ pub use diagnostics::{DiagnosticDetail, EventDiagnostic};
 
 use crate::devices::code_model::{
     AutonomousAdvance, CodeModel, DelayMode, Drive, EventContext, ModelDiagnostic, Output,
+    ResolutionPolicy,
 };
 use crate::primitives::{Real, SpiceError, SpiceResult};
 
@@ -70,7 +71,7 @@ enum Event {
 
 #[derive(Debug, Default)]
 struct Net {
-    margin: Option<std::num::NonZeroU8>,
+    resolution: Option<ResolutionPolicy>,
     drivers: Vec<usize>,
     subscribers: Vec<usize>,
 }
@@ -189,24 +190,20 @@ impl Network {
         Ok(())
     }
 
-    /// Declare the minimum rank difference required to override a
-    /// conflicting connected driver. Repeated declarations must agree.
+    /// Declare the net-wide contention policy. Repeated declarations
+    /// must agree, independent of the order of occurrence binding.
     ///
     /// # Errors
-    /// Unknown net, inconsistent declaration, or rank margin above 63.
-    pub fn set_override_margin(
-        &mut self,
-        net: NetId,
-        margin: std::num::NonZeroU8,
-    ) -> SpiceResult<()> {
+    /// Unknown net or inconsistent resolution declaration.
+    pub fn set_resolution(&mut self, net: NetId, policy: ResolutionPolicy) -> SpiceResult<()> {
         self.check_net(net)?;
-        let slot = &mut self.nets[net.0].margin;
-        if margin.get() > 63 || slot.is_some_and(|prior| prior != margin) {
+        let slot = &mut self.nets[net.0].resolution;
+        if slot.is_some_and(|prior| prior != policy) {
             return Err(SpiceError::circuit(
-                "inconsistent or invalid digital net strength margin",
+                "inconsistent digital net strength margin or zero-rank policy",
             ));
         }
-        *slot = Some(margin);
+        *slot = Some(policy);
         Ok(())
     }
 
@@ -865,9 +862,9 @@ impl State {
             }
             for net in affected {
                 let binding = &network.nets[net.0];
-                let resolved = Drive::resolve_with_margin(
+                let resolved = Drive::resolve_with_policy(
                     binding.drivers.iter().map(|&id| self.drivers[id]),
-                    binding.margin.unwrap_or(std::num::NonZeroU8::MIN),
+                    binding.resolution.unwrap_or_default(),
                 );
                 if self.nets[net.0] != resolved {
                     self.nets[net.0] = resolved;
