@@ -6,6 +6,7 @@
 //! the observed envelope of documented captures. Missing data is an error.
 
 pub mod bsim3v0;
+pub mod reference_table;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;

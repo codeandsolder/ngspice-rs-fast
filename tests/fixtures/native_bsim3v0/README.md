@@ -8,11 +8,13 @@ ELM=0 to avoid native drift stamp defects; positive diffusion areas,
 ALPHA0=0, JS=0 and GMIN=0 isolate the independently qualified dynamic law.
 The source is biased at nonzero common-mode voltage.
 
-Regenerate with the independent native executable and an existing scratch
-directory:
+Check the committed tables with the independent ngspice-47 KLU executable.
+The Rust fixture tool shares the case definitions with the numerical tests,
+uses isolated scratch directories, and compares every finite binary64 value
+(including signed zero). Checking is the default and does not change files.
 
 ```sh
-uv run --no-project python -B tests/fixtures/native_bsim3v0/generate.py /path/to/ngspice /path/to/scratch > tests/fixtures/native_bsim3v0/circuit.tsv
+cargo xtask native-bsim3v0-fixtures --ngspice /path/to/ngspice --check
 ```
 
 The transient matrix contains 48 circuits and eight sample times each.
@@ -21,6 +23,9 @@ refining the initially discrepant body-current sample from 0.125 ps to
 0.0625 ps and 0.03125 ps reduced the solver/native difference from 26 pA
 to approximately 1 fA, with the original comparison tolerance unchanged.
 
+Explicitly regenerate both tables (or select `--table circuit` /
+`--table transient`) with:
+
 ```sh
-uv run --no-project python -B tests/fixtures/native_bsim3v0/transient.py /path/to/ngspice /path/to/scratch > tests/fixtures/native_bsim3v0/transient.tsv
+cargo xtask native-bsim3v0-fixtures --ngspice /path/to/ngspice --capture
 ```
