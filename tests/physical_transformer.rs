@@ -58,7 +58,7 @@ fn coefficients(winding: Regularization) -> PhysicalTransformerParameters {
 
 fn finite(count: usize) -> Regularization {
     Regularization {
-        edge_resistance: 1e-9 / (count - 1) as Real,
+        edge_resistance: 1e-9 / Real::from(u32::try_from(count - 1).unwrap()),
         shunt_conductance: 1e-9,
     }
 }
@@ -121,20 +121,20 @@ fn combined_parasitics_match_native_common_mode_and_differential_ac() -> SpiceRe
         let cases = &data[offset..offset + 12 * count];
         offset += 12 * count;
         for group in cases.chunks_exact(count) {
-            let r = &group[0];
-            let mut p = coefficients(finite(count));
-            p.magnetizing = Some(MagnetizingBranch {
-                law: MagnetizingLaw::Linear(r[5]),
+            let material = &group[0];
+            let mut parameters = coefficients(finite(count));
+            parameters.magnetizing = Some(MagnetizingBranch {
+                law: MagnetizingLaw::Linear(material[5]),
                 initial_current: None,
             });
-            p.series_inductance = r[6];
-            p.series_resistance = r[7];
-            p.primary_capacitance = r[8];
-            p.magnetizing_conductance = r[9];
-            p.insulation_conductance = r[10];
-            p.series_conductance = r[11];
+            parameters.series_inductance = material[6];
+            parameters.series_resistance = material[7];
+            parameters.primary_capacitance = material[8];
+            parameters.magnetizing_conductance = material[9];
+            parameters.insulation_conductance = material[10];
+            parameters.series_conductance = material[11];
             let transformer =
-                PhysicalTransformer::prepare(group.iter().map(|r| r[4]).collect(), p)?;
+                PhysicalTransformer::prepare(group.iter().map(|r| r[4]).collect(), parameters)?;
             let mut deck = String::new();
             let mut nodes = Vec::new();
             for (i, r) in group.iter().enumerate() {
@@ -146,16 +146,16 @@ fn combined_parasitics_match_native_common_mode_and_differential_ac() -> SpiceRe
                         voltage.im.atan2(voltage.re).to_degrees(),
                     )
                 };
-                let (a, b) = source(differential);
-                let (c, d) = source(negative);
-                writeln!(deck,"Vw{i} p{i} m{i} DC 0 AC {a:.17e} {b:.17e}\nVcm{i} m{i} 0 DC 0 AC {c:.17e} {d:.17e}").unwrap();
+                let (diff_amplitude, diff_phase) = source(differential);
+                let (common_amplitude, common_phase) = source(negative);
+                writeln!(deck,"Vw{i} p{i} m{i} DC 0 AC {diff_amplitude:.17e} {diff_phase:.17e}\nVcm{i} m{i} 0 DC 0 AC {common_amplitude:.17e} {common_phase:.17e}").unwrap();
                 nodes.push((format!("p{i}"), format!("m{i}")));
             }
-            let (mut c, config) = circuit(&deck)?;
-            bind(&mut c, &transformer, "atra", &nodes)?;
-            let frequency = format!("{:.17e}", r[3]);
+            let (mut circuit, config) = circuit(&deck)?;
+            bind(&mut circuit, &transformer, "atra", &nodes)?;
+            let frequency = format!("{:.17e}", material[3]);
             let plot = run(
-                &mut c,
+                &mut circuit,
                 &config,
                 AnalysisKind::Ac,
                 &["lin", "1", &frequency, &frequency],
@@ -237,28 +237,28 @@ fn saturated_flux_conserves_storage_under_voltage_ramps_and_reversal() -> SpiceR
         "fixtures/physical_transformer/flux-transient.tsv"
     ));
     for group in data.chunk_by(|a, b| a[0].to_bits() == b[0].to_bits()) {
-        let r = &group[0];
-        let law = SaturatingFlux::new(r[1], r[2], r[3])?;
-        let mut p = coefficients(finite(2));
-        p.magnetizing = Some(MagnetizingBranch {
+        let material = &group[0];
+        let law = SaturatingFlux::new(material[1], material[2], material[3])?;
+        let mut parameters = coefficients(finite(2));
+        parameters.magnetizing = Some(MagnetizingBranch {
             law: MagnetizingLaw::Saturating(law),
             initial_current: Some(0.),
         });
-        let transformer = PhysicalTransformer::prepare(vec![1., -2.], p)?;
+        let transformer = PhysicalTransformer::prepare(vec![1., -2.], parameters)?;
         // DC-zero voltage source and inductor are parallel ideal shorts,
         // so choose a prescribed initial magnetic current rather than
         // asking a singular OP to determine it.
-        let (mut c, config) = circuit(
+        let (mut circuit, config) = circuit(
             "Vdrive p 0 PWL(0 0 100u 1 1.1m 1 1.3m -1 2.3m -1 2.4m 0 3m 0)\nRref s 0 1e30\n.options reltol=1e-8 abstol=1e-11 vntol=1e-9",
         )?;
         bind(
-            &mut c,
+            &mut circuit,
             &transformer,
             "atra",
             &[("p".into(), "0".into()), ("s".into(), "0".into())],
         )?;
         let plot = run(
-            &mut c,
+            &mut circuit,
             &config,
             AnalysisKind::Transient,
             &["0.5u", "3m", "0", "0.5u"],
@@ -275,14 +275,17 @@ fn saturated_flux_conserves_storage_under_voltage_ramps_and_reversal() -> SpiceR
             (2.4e-3, 0.),
             (3e-3, 0.),
         ];
-        for (t, current) in times.iter().zip(values.iter()) {
-            let t = t.re;
+        for (time, current) in times.iter().zip(values.iter()) {
+            let time = time.re;
             let mut target = 0.;
             for pair in knots.windows(2) {
-                let (a, va) = pair[0];
-                let (b, vb) = pair[1];
-                let dt = (t.min(b) - a).max(0.);
-                target += dt * (va + 0.5 * (vb - va) * dt / (b - a));
+                let (start, start_voltage) = pair[0];
+                let (end, end_voltage) = pair[1];
+                let dt = (time.min(end) - start).max(0.);
+                target = dt.mul_add(
+                    start_voltage + 0.5 * (end_voltage - start_voltage) * dt / (end - start),
+                    target,
+                );
             }
             close(law.evaluate(current.re)?.0, target, 3e-9, 1e-6);
         }
@@ -307,7 +310,7 @@ fn saturated_flux_conserves_storage_under_voltage_ramps_and_reversal() -> SpiceR
             let current = ((t - ta) / (tb - ta)).mul_add(cb - ca, ca);
             // Remove the native finite core's open-secondary shunt from
             // the measured total primary terminal current.
-            let expected = r[7] - r[5] * 1e-9 + r[6] * 2e-9;
+            let expected = r[6].mul_add(2e-9, r[5].mul_add(-1e-9, r[7]));
             close(
                 law.evaluate(current)?.0,
                 law.evaluate(expected)?.0,
@@ -322,52 +325,52 @@ fn saturated_flux_conserves_storage_under_voltage_ramps_and_reversal() -> SpiceR
 #[test]
 fn saturating_flux_taylor_matches_signed_equation_at_high_order() -> SpiceResult<()> {
     let law = SaturatingFlux::new(0.004, 0.0007, 0.4)?;
-    let mut p = coefficients(finite(2));
-    p.magnetizing = Some(MagnetizingBranch {
+    let mut parameters = coefficients(finite(2));
+    parameters.magnetizing = Some(MagnetizingBranch {
         law: MagnetizingLaw::Saturating(law),
         initial_current: None,
     });
-    let transformer = PhysicalTransformer::prepare(vec![2., -3.], p)?;
-    let (mut c, _) = circuit("R1 p 0 1\nR2 s 0 1")?;
+    let transformer = PhysicalTransformer::prepare(vec![2., -3.], parameters)?;
+    let (mut circuit, _) = circuit("R1 p 0 1\nR2 s 0 1")?;
     bind(
-        &mut c,
+        &mut circuit,
         &transformer,
         "atra",
         &[("p".into(), "0".into()), ("s".into(), "0".into())],
     )?;
-    let device = c
+    let device = circuit
         .devices()
         .iter()
         .position(|device| device.name() == "atra#magnetizing_l")
         .unwrap();
-    let row = c.branch_rows(device).unwrap().start;
-    let run = c.prepare_run();
+    let row = circuit.branch_rows(device).unwrap().start;
+    let run = circuit.prepare_run();
     let dae = run.prepare_physical_dae(
         &ModelContext::default(),
         TransientTiming::new(1e-6, 1e-3, 1e-6)?,
     )?;
     for center in [-3., -0.4, 0., 0.4, 3.] {
-        let mut state = vec![Vector::zeros(c.unknown_count()); 65];
+        let mut state = vec![Vector::zeros(circuit.unknown_count()); 65];
         state[0].set(row, center)?;
         state[1].set(row, 0.05)?;
         state[2].set(row, -0.01)?;
         for limit in [Limit::Left, Limit::Right] {
             let jet = dae.evaluate_taylor(&state, 0., 1e-6, limit)?;
             for t in [-0.8_f64, 0., 0.8] {
-                let i = (-0.01 * t).mul_add(t, 0.05_f64.mul_add(t, center));
-                let (flux, differential) = law.evaluate(i)?;
-                let q = jet
+                let current = (-0.01 * t).mul_add(t, 0.05_f64.mul_add(t, center));
+                let (flux, differential) = law.evaluate(current)?;
+                let charge = jet
                     .charge
                     .iter()
                     .rev()
                     .fold(0., |sum: Real, v| sum.mul_add(t, v.get(row).unwrap()));
-                let g = jet
+                let tangent = jet
                     .capacitance
                     .iter()
                     .rev()
                     .fold(0., |sum: Real, m| sum.mul_add(t, m.get(row, row)));
-                close(q, -flux, 2e-16, 2e-13);
-                close(g, -differential, 2e-16, 2e-13);
+                close(charge, -flux, 2e-16, 2e-13);
+                close(tangent, -differential, 2e-16, 2e-13);
             }
         }
     }

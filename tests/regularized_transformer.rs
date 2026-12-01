@@ -83,7 +83,7 @@ fn driven_windings_match_independent_terminal_current_measurements() {
             write!(ports, "(p{i} m{i}) ").unwrap();
             write!(turns, "{turns_i} ").unwrap();
         }
-        let resistance = 1e-9 / (n - 1) as Real;
+        let resistance = 1e-9 / Real::from(u32::try_from(n - 1).unwrap());
         writeln!(body,"Atra %gd[{ports}] tr\n.model tr regularized_transformer(turns=[{turns}] edge_resistance={resistance:.17e} shunt_conductance=1e-9)").unwrap();
         let mut c = circuit(&body);
         let system = c.linear_system().unwrap();
@@ -112,7 +112,7 @@ fn regularized_winding_controls_and_dynamic_analyses() {
     let netlist = Parser::new().parse_deck(&deck).unwrap();
     let config = RunConfig::from_netlist(&netlist).unwrap();
     let shunt = 1e-9;
-    let factor = -2. / (1. + 0.4 * (1. + shunt));
+    let factor = -2. / (0.4_f64.mul_add(1. + shunt, 1.));
     for analysis in &netlist.analyses {
         let mut c = config.circuit(&netlist).unwrap();
         let plot = config
@@ -200,7 +200,9 @@ fn finite_winding_thermal_noise_matches_vendor_spectra() {
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    for group in rows.chunks_exact(3) {
+    let (groups, remainder) = rows.as_chunks::<3>();
+    assert!(remainder.is_empty());
+    for group in groups {
         let [primary, secondary, load, temperature, ..] = group[0].as_slice() else {
             panic!("invalid reference row")
         };
