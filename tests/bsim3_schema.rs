@@ -125,7 +125,7 @@ fn generated_tables_preserve_every_entry_alias_and_setter_field() {
     assert_eq!(off.c_given, None);
     assert_eq!(
         parameters::SOURCE_REVISION,
-        "059066b532f7073fccf4173ef269309eafdc7f0c"
+        "fa6c2a236507fd440c671de237cad4f49a4e6b68"
     );
 }
 
@@ -303,11 +303,7 @@ fn version_selection_is_textual_first_wins_and_round_trips() {
             );
         }
     }
-    for (version, directory) in [
-        ("3.0", "bsim3v0/"),
-        ("3.1", "bsim3v1/"),
-        ("3.2.4", "bsim3v32/"),
-    ] {
+    for (version, directory) in [("3.0", "bsim3v0/"), ("3.1", "bsim3v1/")] {
         let error = inputs(&format!("version={version} version=3.3.0"), "").unwrap_err();
         assert!(error.is_not_yet_ported(), "{error}");
         assert!(error.to_string().contains(directory), "{error}");
@@ -372,5 +368,121 @@ fn validated_levels_build_a_real_device_with_charge_state() {
         assert_eq!(circuit.devices()[0].state_count(), 28);
         // Unknowns are assigned when the circuit is finalized.
         assert_eq!(circuit.devices()[0].terminals().len(), 4);
+    }
+}
+
+#[test]
+fn native_v32_schema_and_exact_release_selection() {
+    use bsim3::parameters_v32 as v32;
+    use model_compact_intrinsic::{Bsim3Revision, bsim3v32::Revision};
+    assert_eq!(v32::MODEL.len(), 428);
+    assert_eq!(v32::INSTANCE.len(), 45);
+    assert_eq!(v32::SOURCE_REVISION, parameters::SOURCE_REVISION);
+    for (first, last, expected) in [
+        ("3.2.4", "3.2", Bsim3Revision::V32(Revision::V320)),
+        ("3.2", "3.2.2", Bsim3Revision::V32(Revision::V322)),
+        ("3.2", "3.23", Bsim3Revision::V32(Revision::V323)),
+        ("3.2", "3.24suffix", Bsim3Revision::V32(Revision::V324)),
+        ("3.2.4.0", "3.2.4.0", Bsim3Revision::V32(Revision::V320)),
+        ("3.24default", "3.2.4", Bsim3Revision::V33),
+    ] {
+        let (model, _) = inputs(&format!("version={first} version={last}"), "").unwrap();
+        assert_eq!(
+            model
+                .model_defaults(&ModelContext::default())
+                .unwrap()
+                .revision(),
+            expected
+        );
+    }
+    let (model, instance) =
+        inputs("version=3.2.4 lmlt=1.2", "ic=(0.1,0.2,-0.3) ic=(0.4) nrd=0").unwrap();
+    close(real(&model.inputs, "lmlt"), 1.2);
+    assert_eq!(
+        instance
+            .initial_conditions()
+            .map(|value| value.map(f64::to_bits)),
+        [
+            Some(0.4_f64.to_bits()),
+            Some(0.2_f64.to_bits()),
+            Some((-0.3_f64).to_bits())
+        ]
+    );
+    assert!(instance.get("nrs").is_none());
+    close(real(&instance, "nrd"), 0.);
+    for invalid in ["acnqsmod=1", "lintnoi=1n"] {
+        assert!(
+            inputs(&format!("version=3.2.4 {invalid}"), "").is_err(),
+            "{invalid}"
+        );
+    }
+    assert!(inputs("version=3.3.0 lmlt=1.2", "").is_err());
+    assert!(inputs("version=3.2.4", "icvds=0.1").is_err());
+}
+
+#[test]
+fn native_v32_setters_match_the_producer_schema() {
+    use bsim3::{InputType, parameters_v32 as v32};
+    use model_compact_intrinsic::{ModelVariant, ParameterScope};
+    for parameter in v32::MODEL {
+        let assignment = match parameter.input_type {
+            InputType::Real => format!("{}=0.25", parameter.name),
+            InputType::Integer => format!("{}=1", parameter.name),
+            InputType::Flag => parameter.name.to_owned(),
+            InputType::String => "version=3.2.4".into(),
+            InputType::RealVector => panic!("unexpected model vector"),
+        };
+        let (model, _) = inputs(&format!("version=3.2.4 {assignment}"), "")
+            .unwrap_or_else(|error| panic!("{}: {error}", parameter.name));
+        assert!(model.inputs.get(parameter.name).is_some());
+        assert!(
+            ModelVariant::Bsim3V32
+                .parameter(ParameterScope::Model, parameter.name)
+                .is_some()
+        );
+    }
+    for parameter in v32::INSTANCE {
+        if parameter.access == Access::Output {
+            let netlist = deck("m1 d g s b nn\n.model nn nmos level=8 version=3.2.4");
+            let resolver = ModelResolver::new(&netlist.models).unwrap();
+            let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+            let model = bsim3::model_parameters(&resolved).unwrap();
+            let mut instance = netlist.devices[0].clone();
+            instance
+                .parameters
+                .push(ngspice_rs::netlist::ast::ParameterAssignment {
+                    name: parameter.name.into(),
+                    value: "0.25".into(),
+                    kind: ParameterKind::Scalar,
+                    location: instance.location.clone(),
+                });
+            let error = model.instance_parameters(&instance, 1.).unwrap_err();
+            assert!(
+                error.to_string().contains("ask-only"),
+                "{}: {error}",
+                parameter.name
+            );
+        } else {
+            assert!(
+                ModelVariant::Bsim3V32
+                    .parameter(ParameterScope::Instance, parameter.name)
+                    .is_some()
+            );
+            let assignment = match parameter.input_type {
+                InputType::Real => format!("{}=0.25", parameter.name),
+                InputType::Integer => format!("{}=1", parameter.name),
+                InputType::Flag => parameter.name.to_owned(),
+                InputType::RealVector => "ic=(0.1,0.2,-0.3)".into(),
+                InputType::String => panic!("unexpected instance string"),
+            };
+            assert!(
+                inputs("version=3.2.4", &assignment)
+                    .unwrap()
+                    .1
+                    .get(parameter.name)
+                    .is_some(),
+                "{assignment}"
+            );
+        }
     }
 }

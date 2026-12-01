@@ -225,6 +225,8 @@ pub enum Value {
     Flag(bool),
     /// Unchanged bare string spelling.
     String(String),
+    /// Aggregate IC setter for a family without public scalar IC keywords.
+    InitialConditions(Vec<Real>),
 }
 
 /// One applied setter and its source, including repeated and alias setters.
@@ -315,6 +317,21 @@ impl Inputs {
                     "IC expects VDS[,VGS[,VBS]] in order",
                 ));
             }
+            if names.iter().any(|name| self.table().get(name).is_none()) {
+                let values = components
+                    .iter()
+                    .map(|component| {
+                        finite_literal(&ParameterAssignment {
+                            name: component.name.clone(),
+                            value: component.value.text.clone(),
+                            kind: ParameterKind::Scalar,
+                            location: component.value.location.clone(),
+                        })
+                    })
+                    .collect::<SpiceResult<Vec<_>>>()?;
+                self.push(descriptor, Value::InitialConditions(values), &p.location);
+                return Ok(());
+            }
             for component in components.iter().rev() {
                 self.apply(
                     &ParameterAssignment {
@@ -370,14 +387,46 @@ impl Inputs {
                 ));
             }
         };
-        let applied = Arc::make_mut(&mut self.applied);
-        applied.last.insert(descriptor.id, applied.ordered.len());
-        applied.ordered.push(AppliedParameter {
-            parameter: descriptor,
-            value,
-            location: p.location.clone(),
-        });
+        self.push(descriptor, value, &p.location);
         Ok(())
+    }
+
+    fn push(&mut self, parameter: &'static Parameter, value: Value, location: &SourceLoc) {
+        let applied = Arc::make_mut(&mut self.applied);
+        applied.last.insert(parameter.id, applied.ordered.len());
+        applied.ordered.push(AppliedParameter {
+            parameter,
+            value,
+            location: location.clone(),
+        });
+    }
+
+    /// Final VDS/VGS/VBS values, retaining omitted components and native
+    /// prefix overwrite semantics for repeated IC vectors.
+    #[must_use]
+    pub fn initial_conditions(&self) -> [Option<Real>; 3] {
+        let mut result = [None; 3];
+        for applied in self.applied() {
+            match &applied.value {
+                Value::InitialConditions(values) => {
+                    for (dst, value) in result.iter_mut().zip(values) {
+                        *dst = Some(*value);
+                    }
+                }
+                Value::Real(value) => {
+                    if let Some(index) = self
+                        .device
+                        .ic_names
+                        .iter()
+                        .position(|name| *name == applied.parameter.canonical)
+                    {
+                        result[index] = Some(*value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        result
     }
 }
 
@@ -418,6 +467,7 @@ mod indexed_tests {
     fn generated_indexes_match_first_linear_keyword_and_alias() {
         for device in [
             &crate::devices::bsim3::DEVICE,
+            &crate::devices::bsim3::DEVICE_V32,
             &crate::devices::bsim4::DEVICE,
         ] {
             for table in [&device.model, &device.instance] {
