@@ -1,7 +1,7 @@
 //! Transactional sequential timing checks. This is a deterministic contract
 //! over resolved input events, not a simulator-specific timing-corner model.
 
-use super::source_logic::{AsyncPolicy, Edge, Operation};
+use super::source_logic::{AsyncPolicy, Edge, EdgeEnablePolicy, Operation};
 use super::{Drive, EventContext, Logic, ModelDiagnostic};
 use crate::primitives::{Real, SpiceError, SpiceResult};
 
@@ -20,6 +20,8 @@ pub(super) enum ViolationPolicy {
 pub(super) enum CheckKind {
     Setup,
     Hold,
+    EnableSetup,
+    EnableHold,
     ClockWidth,
     AsyncWidth,
     Recovery,
@@ -30,6 +32,8 @@ impl CheckKind {
         match self {
             Self::Setup => "setup",
             Self::Hold => "hold",
+            Self::EnableSetup => "clock enable setup",
+            Self::EnableHold => "clock enable hold",
             Self::ClockWidth => "clock/gate pulse width",
             Self::AsyncWidth => "asynchronous pulse width",
             Self::Recovery => "asynchronous recovery",
@@ -38,8 +42,8 @@ impl CheckKind {
 
     const fn index(self) -> usize {
         match self {
-            Self::Setup => 0,
-            Self::Hold => 1,
+            Self::Setup | Self::EnableSetup => 0,
+            Self::Hold | Self::EnableHold => 1,
             Self::ClockWidth => 2,
             Self::AsyncWidth => 3,
             Self::Recovery => 4,
@@ -79,6 +83,8 @@ impl ViolationPolicies {
 pub(super) struct TimingSpec {
     setup: Option<Vec<Real>>,
     hold: Option<Vec<Real>>,
+    enable_setup: Option<[Real; 2]>,
+    enable_hold: Option<[Real; 2]>,
     clock_min: Option<[Real; 2]>,
     async_min: Option<[Real; 2]>,
     recovery: Option<[Real; 2]>,
@@ -98,6 +104,8 @@ impl TimingSpec {
         match name {
             "timing_setup" => self.setup = Some(values),
             "timing_hold" => self.hold = Some(values),
+            "timing_enable_setup" => self.enable_setup = Some(pair(values)?),
+            "timing_enable_hold" => self.enable_hold = Some(pair(values)?),
             "timing_clock_min" => self.clock_min = Some(pair(values)?),
             "timing_async_min" => self.async_min = Some(pair(values)?),
             "timing_recovery" => self.recovery = Some(pair(values)?),
@@ -120,6 +128,8 @@ impl TimingSpec {
     ) -> SpiceResult<Option<TimingContract>> {
         if self.setup.is_none()
             && self.hold.is_none()
+            && self.enable_setup.is_none()
+            && self.enable_hold.is_none()
             && self.clock_min.is_none()
             && self.async_min.is_none()
             && self.recovery.is_none()
@@ -127,12 +137,13 @@ impl TimingSpec {
         {
             return Ok(None);
         }
-        let (clock, edge, asynchronous) = match operation {
-            Operation::Clocked {
-                kind,
-                trigger,
-                asynchronous,
-            } => (kind.arity() - 1, trigger, asynchronous),
+        let (clock, edge, asynchronous, edge_enable) = match operation {
+            Operation::Clocked(clocked) => (
+                clocked.kind.arity() - 1,
+                clocked.trigger,
+                clocked.asynchronous,
+                clocked.edge_enable,
+            ),
             // Transparent latches capture the final data at the closing
             // edge. Setup/hold are relative to that edge, not the opening.
             Operation::Enabled {
@@ -146,6 +157,7 @@ impl TimingSpec {
                     Edge::Rising
                 },
                 asynchronous,
+                None,
             ),
             _ => {
                 return Err(SpiceError::circuit(
@@ -156,6 +168,11 @@ impl TimingSpec {
         if asynchronous.is_none() && (self.async_min.is_some() || self.recovery.is_some()) {
             return Err(SpiceError::circuit(
                 "asynchronous timing requires preset/clear ports",
+            ));
+        }
+        if edge_enable.is_none() && (self.enable_setup.is_some() || self.enable_hold.is_some()) {
+            return Err(SpiceError::circuit(
+                "enable timing requires independent edge-enable ports",
             ));
         }
         let data = |values: &Option<Vec<Real>>| -> SpiceResult<Vec<Real>> {
@@ -172,6 +189,9 @@ impl TimingSpec {
             clock,
             edge,
             asynchronous,
+            edge_enable,
+            enable_setup: self.enable_setup.unwrap_or([0.; 2]),
+            enable_hold: self.enable_hold.unwrap_or([0.; 2]),
             setup: data(&self.setup)?,
             hold: data(&self.hold)?,
             clock_min: self.clock_min.unwrap_or([0.; 2]),
@@ -188,6 +208,9 @@ pub(super) struct TimingContract {
     pub(super) clock: usize,
     pub(super) edge: Edge,
     pub(super) asynchronous: Option<AsyncPolicy>,
+    pub(super) edge_enable: Option<EdgeEnablePolicy>,
+    pub(super) enable_setup: [Real; 2],
+    pub(super) enable_hold: [Real; 2],
     pub(super) setup: Vec<Real>,
     pub(super) hold: Vec<Real>,
     pub(super) clock_min: [Real; 2],
@@ -201,6 +224,7 @@ pub(super) struct TimingState<T = Real> {
     previous: Vec<Logic>,
     changed: Vec<Option<T>>,
     capture: Option<T>,
+    enable_capture: [Option<T>; 2],
 }
 
 impl<T> TimingState<T> {
@@ -217,6 +241,7 @@ impl<T> TimingState<T> {
             .iter()
             .zip(&other.changed)
             .chain(std::iter::once((&self.capture, &other.capture)))
+            .chain(self.enable_capture.iter().zip(&other.enable_capture))
         {
             match (lhs, rhs) {
                 (Some(a), Some(b)) if !same(a, b)? => return Ok(false),
@@ -307,6 +332,8 @@ impl TimingContract {
         self.setup
             .iter()
             .chain(&self.hold)
+            .chain(&self.enable_setup)
+            .chain(&self.enable_hold)
             .chain(&self.clock_min)
             .chain(&self.async_min)
             .chain(&self.recovery)
@@ -318,13 +345,18 @@ impl TimingContract {
             previous: vec![Logic::Unknown; self.inputs],
             changed: vec![None; self.inputs],
             capture: None,
+            enable_capture: [None, None],
         }
+    }
+
+    const fn async_start(&self) -> usize {
+        self.clock + 1 + if self.edge_enable.is_some() { 2 } else { 0 }
     }
 
     fn capture_possible(&self, inputs: &[Drive]) -> bool {
         self.asynchronous.is_none_or(|policy| {
-            let preset = inputs[self.clock + 1].logic;
-            let clear = inputs[self.clock + 2].logic;
+            let preset = inputs[self.async_start()].logic;
+            let clear = inputs[self.async_start() + 1].logic;
             preset != policy.preset && clear != policy.clear
         })
     }
@@ -355,7 +387,7 @@ impl TimingContract {
         }
         if let Some(policy) = self.asynchronous {
             for (offset, active) in [policy.preset, policy.clear].into_iter().enumerate() {
-                let index = self.clock + 1 + offset;
+                let index = self.async_start() + offset;
                 if state.previous[index] == active && inputs[index].logic != active {
                     TimingCheck::append(
                         checks,
@@ -383,7 +415,7 @@ impl TimingContract {
         }
         if self.asynchronous.is_some() {
             for (offset, &minimum) in self.recovery.iter().enumerate() {
-                let index = self.clock + 1 + offset;
+                let index = self.async_start() + offset;
                 TimingCheck::append(
                     checks,
                     CheckKind::Recovery,
@@ -394,6 +426,62 @@ impl TimingContract {
                 );
             }
         }
+    }
+
+    fn enable_hold_checks<T: Clone>(
+        &self,
+        inputs: &[Drive],
+        state: &TimingState<T>,
+        checks: &mut Vec<TimingCheck<T>>,
+    ) {
+        if self.edge_enable.is_some() {
+            for offset in 0..2 {
+                let index = self.clock + 1 + offset;
+                if state.previous[index] != inputs[index].logic {
+                    TimingCheck::append(
+                        checks,
+                        CheckKind::EnableHold,
+                        index,
+                        state.enable_capture[offset].as_ref(),
+                        self.enable_hold[offset],
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    fn enabled_capture<T: Clone>(
+        &self,
+        inputs: &[Drive],
+        [before, after]: [Logic; 2],
+        now: &T,
+        state: &mut TimingState<T>,
+        checks: &mut Vec<TimingCheck<T>>,
+    ) -> bool {
+        let Some(policy) = self.edge_enable else {
+            return may_trigger(self.edge, before, after);
+        };
+        let mut captured = false;
+        for (offset, edge) in [Edge::Rising, Edge::Falling].into_iter().enumerate() {
+            if may_trigger(edge, before, after) {
+                let index = self.clock + 1 + offset;
+                let enabled = policy.may_enable(offset, inputs[index]);
+                TimingCheck::append(
+                    checks,
+                    CheckKind::EnableSetup,
+                    index,
+                    state.changed[index].as_ref(),
+                    self.enable_setup[offset],
+                    enabled,
+                );
+                if enabled {
+                    state.enable_capture[offset] = Some(now.clone());
+                    captured = true;
+                }
+            }
+        }
+        captured
     }
 
     /// Select checks and update history for one actual simultaneous
@@ -418,6 +506,7 @@ impl TimingContract {
             }
             state.changed.fill(None);
             state.capture = None;
+            state.enable_capture = [None, None];
             return Ok(Vec::new());
         }
         let mut checks = Vec::new();
@@ -441,10 +530,12 @@ impl TimingContract {
                     );
                 }
             }
+            self.enable_hold_checks(inputs, state, &mut checks);
         } else {
             // A known asynchronous assertion supersedes the pending
             // synchronous storage capture and its hold interval.
             state.capture = None;
+            state.enable_capture = [None, None];
         }
         let before = state.previous[self.clock];
         let after = inputs[self.clock].logic;
@@ -455,7 +546,9 @@ impl TimingContract {
                 *previous = input.logic;
             }
         }
-        if capture_possible && may_trigger(self.edge, before, after) {
+        if capture_possible
+            && self.enabled_capture(inputs, [before, after], now, state, &mut checks)
+        {
             self.capture_checks(state, &mut checks);
             state.capture = Some(now.clone());
         }
@@ -509,6 +602,7 @@ mod tests {
                 clear: Logic::One,
                 both: Logic::Unknown,
             }),
+            None,
         )?;
         spec.bind(operation, 4)?
             .ok_or_else(|| SpiceError::circuit("missing timing contract"))

@@ -56,3 +56,15 @@ rejection threshold and a 4 ns propagation deadline, threshold and
 deadline equality, zero rejection threshold, inversion, and a 1 ns
 asymmetric return delay. The native regression uses the same timing
 units and checks all four output columns against the guarded executor.
+
+### Independent positive/negative edge enables
+
+The synthetic PSpice 9.1 decks `dual_edge_enables.cir` and
+`dual_edge_disabled.cir` exercise DFFDE with independent POSENA/NEGENA.
+The CSV files record all 111 and 71 integer-nanosecond observations
+respectively (preset/clear columns follow the explicit STIM declarations).
+Each compares Q against a second device with timing checks disabled.
+The diagnostic CSV files transcribe the vendor warning time, relevant
+zero-based native input index, required interval and observed interval:
+16 warnings in the enabled case and five setup-only warnings in the
+disabled case. The latter also tests asynchronous-clear suppression.

@@ -721,7 +721,7 @@ impl CodeModel for DFlipFlop {
                 clock.logic,
                 state.q,
                 &mut state.ambiguity,
-                |_| Ok(data.logic.instantaneous()),
+                |_, _| Ok(data.logic.instantaneous()),
             )?;
         } else if state.clock != Logic::One && clock.logic == Logic::One {
             state.q = data.logic.instantaneous();

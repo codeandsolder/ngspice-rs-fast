@@ -345,7 +345,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn dff(timing: Option<(Real, Real)>) -> SpiceResult<GuardedLogic> {
-        let operation = Operation::from_value(11., 2, None)?;
+        let operation = Operation::from_value(11., 2, None, None)?;
         let timing = timing
             .map(|(minimum, policy)| {
                 let mut spec = TimingSpec::default();
@@ -496,6 +496,7 @@ mod tests {
                     clear: Zero,
                     both: Unknown,
                 }),
+                None,
             )?;
             let mut spec = TimingSpec::default();
             spec.set_vector("timing_setup", vec![2.])?;
@@ -591,3 +592,6 @@ mod sequential_tests;
 
 #[cfg(test)]
 mod pulse_tests;
+
+#[cfg(test)]
+mod edge_enable_tests;

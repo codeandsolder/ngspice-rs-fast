@@ -1,0 +1,63 @@
+PSpice dual edge independent clock enables
+V1 1 0 5
+R1 1 0 1k
+Ud STIM(1,1) $G_DPWR $G_DGND d io1
++ 0ns 1
++ 15ns 0
++ 25ns 1
++ 35ns 0
++ 45ns 1
++ 55ns 0
++ 65ns 1
++ 75ns 0
++ 85ns 1
++ 95ns 0
+Uclk STIM(1,1) $G_DPWR $G_DGND clk io1
++ 0ns 0
++ 10ns 1
++ 20ns 0
++ 30ns 1
++ 40ns 0
++ 50ns 1
++ 60ns 0
++ 70ns 1
++ 80ns 0
++ 90ns 1
++ 100ns 0
+Ucep STIM(1,1) $G_DPWR $G_DGND cep io1
++ 0ns 0
++ 9ns 1
++ 11ns 0
++ 19ns 1
++ 21ns 0
++ 29ns 1
++ 31ns 0
++ 49ns 1
++ 51ns 0
++ 59ns 1
++ 61ns 0
++ 69ns 1
++ 71ns 0
+Ucen STIM(1,1) $G_DPWR $G_DGND cen io1
++ 0ns 0
++ 19ns 1
++ 21ns 0
++ 29ns 1
++ 31ns 0
++ 39ns 1
++ 41ns 0
++ 59ns 1
++ 61ns 0
++ 69ns 1
++ 71ns 0
++ 79ns 1
++ 81ns 0
+Uchk DFFDE(1) $G_DPWR $G_DGND $D_HI $D_HI clk cep cen d q qb tchk io1
+Uzero DFFDE(1) $G_DPWR $G_DGND $D_HI $D_HI clk cep cen d qz qbz tzero io1
+.MODEL io1 UIO()
+.MODEL tchk UEFF(TSUCECLKTY=2ns THCECLKTY=2ns TPCLKQLHTY=1ns TPCLKQHLTY=1ns)
+.MODEL tzero UEFF(TPCLKQLHTY=1ns TPCLKQHLTY=1ns)
+.OPTIONS DIGINITSTATE=0 DIGERRLIMIT=100 DIGMNTYMX=2
+.TRAN 1ns 110ns
+.PRINT TRAN D(d) D(clk) D(cep) D(cen) D(q) D(qz)
+.END

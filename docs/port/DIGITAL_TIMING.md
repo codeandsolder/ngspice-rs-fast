@@ -29,11 +29,17 @@ Disabled tri-state output disconnects; an unknown enable is represented
 by an uncertain connected drive, since the current three-valued engine
 cannot represent a conditional drive. `ic=2` initializes storage to X.
 The optional `async_policy=[preset_active clear_active both_result]`
-adds preset and clear after the clock port. Active levels are 0 or 1,
+adds preset and clear after the clock and any edge-enable ports. Active levels are 0 or 1,
 simultaneous result 0, 1 or 2 (unknown). Async controls dominate capture;
 clock history advances while they are asserted. Ambiguous clock transitions
 and uncertain set/reset/enable inputs retain known results when every
 possible binary outcome agrees.
+
+Dual-edge storage optionally declares `edge_enable=[positive_active negative_active]`
+with binary active levels. Its input order is data ports, clock, positive-edge
+enable, negative-edge enable, then optional preset and clear. Each enable
+qualifies only its corresponding capture; changing an enable does not generate
+a clock transition. With no enable declaration, both edges are unconditional.
 
 These are explicit generic primitives. The ideal voltage bridge remains a
 logic observation/conversion (X or a completely undriven net maps to the
@@ -48,7 +54,12 @@ input transitions. `timing_setup` and `timing_hold` each contain one interval
 per data port. `timing_clock_min=[low high]` specifies minimum observed clock
 or gate widths. `timing_async_min=[preset clear]` specifies minimum asserted
 widths, and `timing_recovery=[preset clear]` specifies release-to-capture
-intervals. A transparent latch checks setup/hold at its closing edge. Initial
+intervals. `timing_enable_setup` and `timing_enable_hold` each contain two
+intervals in positive-/negative-edge order and require explicit edge-enable
+ports. The relevant enable has a setup check even at a disabled edge; its
+hold check and the data aperture apply only to a possible capture. Async
+assertion suppresses these synchronous checks. Enable checks use the setup
+and hold violation policies respectively. A transparent latch checks setup/hold at its closing edge. Initial
 logic levels establish state but do not claim a transition prior to time zero.
 Exact deadline equality passes, including explicitly disabled zero intervals.
 Known asserted asynchronous controls supersede synchronous captures.

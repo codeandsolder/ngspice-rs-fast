@@ -256,12 +256,13 @@ impl SourceModel {
                 | "timing_hold"
                 | "timing_clock_min"
                 | "timing_async_min"
+                | "timing_enable_setup"
+                | "timing_enable_hold"
                 | "timing_recovery" => Some(RealVector),
                 "inertial" => Some(Boolean),
                 "inverted" => Some(BooleanVector),
-                "rx_ic" | "async_policy" | "strength_paths" | "timing_violation" => {
-                    Some(IntegerVector)
-                }
+                "rx_ic" | "async_policy" | "edge_enable" | "strength_paths"
+                | "timing_violation" => Some(IntegerVector),
                 _ => None,
             },
             Self::LogicRange => match name {
@@ -418,7 +419,9 @@ fn validate_value(
 
 use super::pulse::PulseFilter;
 use super::sequential_timing::TimingSpec;
-use super::source_logic::{AsyncPolicy, CausalPaths, DriveStrengths, LogicKernel, Operation};
+use super::source_logic::{
+    AsyncPolicy, CausalPaths, DriveStrengths, EdgeEnablePolicy, LogicKernel, Operation,
+};
 use super::window_delays::WindowPaths;
 use super::{
     Adc, AnalogOutputConfig, AnalogOutputDevice, ConductanceConfig, DacConfig, DelayMode, Delays,
@@ -450,6 +453,7 @@ struct LogicMaterial {
     output_capacitance: Real,
     load_resistance: Option<[Real; 3]>,
     asynchronous: Option<AsyncPolicy>,
+    edge_enable: Option<EdgeEnablePolicy>,
     timing: TimingSpec,
     low: Real,
     high: Real,
@@ -474,6 +478,7 @@ impl Default for LogicMaterial {
             output_capacitance: 0.,
             load_resistance: None,
             asynchronous: None,
+            edge_enable: None,
             timing: TimingSpec::default(),
             low: 2.,
             high: 3.,
@@ -618,7 +623,22 @@ impl LogicMaterial {
                         both: three_logic(both)?,
                     });
                 }
-                "timing_setup" | "timing_hold" | "timing_clock_min" | "timing_async_min"
+                "edge_enable" => {
+                    let [rise, fall]: [Real; 2] =
+                        numeric_vector(parameter)?.try_into().map_err(|_| {
+                            SpiceError::circuit(
+                                "edge_enable requires rising and falling enable levels",
+                            )
+                        })?;
+                    material.edge_enable =
+                        Some(EdgeEnablePolicy::new([logic(rise)?, logic(fall)?]));
+                }
+                "timing_setup"
+                | "timing_hold"
+                | "timing_enable_setup"
+                | "timing_enable_hold"
+                | "timing_clock_min"
+                | "timing_async_min"
                 | "timing_recovery" => {
                     material
                         .timing
@@ -845,7 +865,8 @@ impl LogicMaterial {
                 });
             }
         }
-        let operation = Operation::from_value(self.operation, inputs, self.asynchronous)?;
+        let operation =
+            Operation::from_value(self.operation, inputs, self.asynchronous, self.edge_enable)?;
         self.causal.validate(operation)?;
         if self.window_paths.gate.is_some() && !operation.has_gate_path() {
             return Err(SpiceError::circuit(

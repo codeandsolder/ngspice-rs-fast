@@ -110,29 +110,33 @@ pub(super) enum Edge {
 }
 
 impl Edge {
-    pub(super) fn capture(
+    fn capture(
         self,
         before: Logic,
         after: Logic,
         previous: Logic,
-        captured: Logic,
-    ) -> Logic {
-        // No observed change is not an edge, including a timer wakeup
-        // while a receiver remains unknown.
+        capture: impl Fn(Logic, bool) -> SpiceResult<Logic>,
+    ) -> SpiceResult<Logic> {
+        // No observed change is not an edge, including a timer wakeup.
         if before == after {
-            return previous;
+            return Ok(previous);
         }
-        consensus(possible(before).iter().flat_map(|&before| {
-            possible(after).iter().map(move |&after| {
-                let trigger = before != after
-                    && match self {
-                        Self::Rising => after == Logic::One,
-                        Self::Falling => after == Logic::Zero,
-                        Self::Both => true,
-                    };
-                if trigger { captured } else { previous }
-            })
-        }))
+        let mut result = None;
+        for &before in possible(before) {
+            for &after in possible(after) {
+                let rising = after == Logic::One;
+                let next = if before != after && self.on(rising) {
+                    capture(previous, rising)?
+                } else {
+                    previous
+                };
+                if result.is_some_and(|value| value != next) {
+                    return Ok(Logic::Unknown);
+                }
+                result = Some(next);
+            }
+        }
+        Ok(result.unwrap_or(Logic::Unknown))
     }
 }
 
@@ -164,19 +168,19 @@ impl Edge {
         current: Logic,
         prior: Logic,
         uncertainty: &mut Option<ClockAmbiguity>,
-        capture: impl Fn(Logic) -> SpiceResult<Logic>,
+        capture: impl Fn(Logic, bool) -> SpiceResult<Logic>,
     ) -> SpiceResult<Logic> {
         if let Some(mut phase) = *uncertainty {
             if current == phase.phase || current.is_binary() {
                 let rising = phase.phase == Logic::Rising;
                 let leading = if self.on(rising) {
-                    capture(phase.before)?
+                    capture(phase.before, rising)?
                 } else {
                     phase.before
                 };
                 phase.leading = consensus([phase.leading, leading]);
                 let both = if self.on(!rising) {
-                    capture(phase.leading)?
+                    capture(phase.leading, !rising)?
                 } else {
                     phase.leading
                 };
@@ -200,12 +204,12 @@ impl Edge {
         if matches!(current, Logic::Rising | Logic::Falling) {
             let rising = current == Logic::Rising;
             let leading = if self.on(rising) {
-                capture(prior)?
+                capture(prior, rising)?
             } else {
                 prior
             };
             let both = if self.on(!rising) {
-                capture(leading)?
+                capture(leading, !rising)?
             } else {
                 leading
             };
@@ -217,7 +221,7 @@ impl Edge {
             });
             return Ok(consensus([prior, leading, both]));
         }
-        Ok(self.capture(previous, current, prior, capture(prior)?))
+        self.capture(previous, current, prior, capture)
     }
 }
 
@@ -251,15 +255,105 @@ impl AsyncPolicy {
     }
 }
 
+/// Independent active levels for positive- and negative-edge enables.
+/// These qualify captures, not clock transitions; changing an enable
+/// alone cannot fabricate a clock edge.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct EdgeEnablePolicy {
+    active: [Logic; 2],
+}
+
+impl EdgeEnablePolicy {
+    pub(super) const fn new(active: [Logic; 2]) -> Self {
+        Self { active }
+    }
+
+    pub(super) fn may_enable(self, index: usize, input: Drive) -> bool {
+        possible(input.logic).contains(&self.active[index])
+    }
+
+    fn select(self, rising: bool, input: Drive, prior: Logic, capture: Logic) -> Logic {
+        let active = self.active[usize::from(!rising)];
+        consensus(possible(input.logic).iter().map(
+            |&level| {
+                if level == active { capture } else { prior }
+            },
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Clocked {
+    pub(super) kind: ClockedKind,
+    pub(super) trigger: Edge,
+    pub(super) asynchronous: Option<AsyncPolicy>,
+    pub(super) edge_enable: Option<EdgeEnablePolicy>,
+}
+
+impl Clocked {
+    const fn enable_count(self) -> usize {
+        if self.edge_enable.is_some() { 2 } else { 0 }
+    }
+
+    const fn arity(self) -> usize {
+        self.kind.arity() + self.enable_count() + if self.asynchronous.is_some() { 2 } else { 0 }
+    }
+
+    fn desired(
+        self,
+        inputs: &[Drive],
+        state: &mut LogicMemory,
+        initial: bool,
+        causes: &mut Causes,
+    ) -> SpiceResult<Logic> {
+        let prior = state.requested.logic;
+        let (synchronous, trailing) = inputs
+            .split_at_checked(self.kind.arity())
+            .ok_or_else(|| SpiceError::circuit("invalid clocked input arity"))?;
+        let (enables, controls) = trailing
+            .split_at_checked(self.enable_count())
+            .ok_or_else(|| SpiceError::circuit("missing edge enable ports"))?;
+        let clock = synchronous
+            .last()
+            .ok_or_else(|| SpiceError::circuit("missing clock input"))?
+            .logic;
+        let previous_clock = std::mem::replace(&mut state.clock, clock);
+        let normal = if initial {
+            state.clock_ambiguity = None;
+            prior
+        } else {
+            self.trigger.timed_capture(
+                previous_clock,
+                clock,
+                prior,
+                &mut state.clock_ambiguity,
+                |prior, rising| {
+                    let captured = self.kind.capture(synchronous, prior)?;
+                    Ok(self.edge_enable.map_or(captured, |policy| {
+                        policy.select(rising, enables[usize::from(!rising)], prior, captured)
+                    }))
+                },
+            )?
+        };
+        let result = apply_async(self.asynchronous, controls, normal, prior, state, causes)?;
+        if let (Some(policy), [preset, clear], Some(phase)) =
+            (self.asynchronous, controls, &mut state.clock_ambiguity)
+            && (preset.logic == policy.preset
+                || clear.logic == policy.clear
+                || !preset.logic.is_binary()
+                || !clear.logic.is_binary())
+        {
+            phase.force(result);
+        }
+        Ok(result)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Operation {
     Gate(GateKind),
     Sr(SrPolicy),
-    Clocked {
-        kind: ClockedKind,
-        trigger: Edge,
-        asynchronous: Option<AsyncPolicy>,
-    },
+    Clocked(Clocked),
     Enabled {
         active: Logic,
         asynchronous: Option<AsyncPolicy>,
@@ -272,11 +366,15 @@ impl Operation {
         value: Real,
         inputs: usize,
         asynchronous: Option<AsyncPolicy>,
+        edge_enable: Option<EdgeEnablePolicy>,
     ) -> SpiceResult<Self> {
-        let clocked = |kind, trigger| Self::Clocked {
-            kind,
-            trigger,
-            asynchronous,
+        let clocked = |kind, trigger| {
+            Self::Clocked(Clocked {
+                kind,
+                trigger,
+                asynchronous,
+                edge_enable,
+            })
         };
         let operation = match value {
             0. => Self::Gate(GateKind::And),
@@ -319,16 +417,22 @@ impl Operation {
             Self::Gate(_) => inputs > 0,
             Self::Sr(_) | Self::TriState(_) => inputs == 2,
             Self::Enabled { .. } => inputs == 2 + if asynchronous.is_some() { 2 } else { 0 },
-            Self::Clocked { kind, .. } => {
-                inputs == kind.arity() + if asynchronous.is_some() { 2 } else { 0 }
-            }
+            Self::Clocked(clocked) => inputs == clocked.arity(),
         };
         if !valid
             || (asynchronous.is_some()
-                && !matches!(operation, Self::Clocked { .. } | Self::Enabled { .. }))
+                && !matches!(operation, Self::Clocked(_) | Self::Enabled { .. }))
+            || (edge_enable.is_some()
+                && !matches!(
+                    operation,
+                    Self::Clocked(Clocked {
+                        trigger: Edge::Both,
+                        ..
+                    })
+                ))
         {
             return Err(SpiceError::circuit(
-                "invalid native logic input arity or asynchronous policy",
+                "invalid native logic input arity or control policy",
             ));
         }
         Ok(operation)
@@ -341,10 +445,10 @@ impl Operation {
     pub(super) const fn has_async_paths(self) -> bool {
         matches!(
             self,
-            Self::Clocked {
+            Self::Clocked(Clocked {
                 asynchronous: Some(_),
                 ..
-            } | Self::Enabled {
+            }) | Self::Enabled {
                 asynchronous: Some(_),
                 ..
             }
@@ -411,45 +515,7 @@ impl Operation {
                     return Ok((Drive::default(), causes));
                 }
             }
-            (
-                Self::Clocked {
-                    kind,
-                    trigger,
-                    asynchronous,
-                },
-                _,
-            ) => {
-                let (synchronous, controls) = inputs.split_at(kind.arity());
-                let clock = synchronous
-                    .last()
-                    .ok_or_else(|| SpiceError::circuit("missing clock input"))?
-                    .logic;
-                let previous_clock = std::mem::replace(&mut state.clock, clock);
-                let normal = if initial {
-                    state.clock_ambiguity = None;
-                    prior
-                } else {
-                    trigger.timed_capture(
-                        previous_clock,
-                        clock,
-                        prior,
-                        &mut state.clock_ambiguity,
-                        |prior| kind.capture(synchronous, prior),
-                    )?
-                };
-                let result =
-                    apply_async(asynchronous, controls, normal, prior, state, &mut causes)?;
-                if let (Some(policy), [preset, clear], Some(phase)) =
-                    (asynchronous, controls, &mut state.clock_ambiguity)
-                    && (preset.logic == policy.preset
-                        || clear.logic == policy.clear
-                        || !preset.logic.is_binary()
-                        || !clear.logic.is_binary())
-                {
-                    phase.force(result);
-                }
-                result
-            }
+            (Self::Clocked(clocked), _) => clocked.desired(inputs, state, initial, &mut causes)?,
             _ => return Err(SpiceError::circuit("invalid logic input dimensions")),
         };
         Ok((strength.drive(logic), causes))
@@ -915,6 +981,7 @@ mod tests {
                         clear: Logic::One,
                         both: Logic::Unknown,
                     }),
+                    None,
                 )?,
                 inputs: 4,
                 initial: Logic::Zero,
@@ -977,6 +1044,7 @@ mod tests {
                         clear: Logic::One,
                         both: Logic::Unknown,
                     }),
+                    None,
                 )?;
                 network.add_model(
                     LogicKernel {
@@ -1104,7 +1172,7 @@ mod tests {
         )?;
         network.add_model(
             kernel(
-                Operation::from_value(20., 2, None)?,
+                Operation::from_value(20., 2, None, None)?,
                 2,
                 Zero,
                 Delays::ZERO,
@@ -1163,7 +1231,7 @@ mod tests {
         let output = network.add_net();
         let d = network.add_source(data)?;
         let c = network.add_source(clock)?;
-        let operation = Operation::from_value(11., 2, None)?;
+        let operation = Operation::from_value(11., 2, None, None)?;
         let mut spec = TimingSpec::default();
         spec.set_vector("timing_setup", vec![2.])?;
         spec.set_policies(vec![2.; 5])?;
@@ -1221,7 +1289,7 @@ mod tests {
         let output = network.add_net();
         let d = network.add_source(data)?;
         let c = network.add_source(clock)?;
-        let operation = Operation::from_value(11., 2, None)?;
+        let operation = Operation::from_value(11., 2, None, None)?;
         let mut spec = TimingSpec::default();
         spec.set_vector("timing_setup", vec![2.])?;
         network.add_model(
@@ -1384,7 +1452,7 @@ mod tests {
         let c = network.add_source(clock)?;
         network.add_model(
             LogicKernel {
-                operation: Operation::from_value(13., 2, None)?,
+                operation: Operation::from_value(13., 2, None, None)?,
                 inputs: 2,
                 initial: Logic::Zero,
                 delays: Delays::new(2., 2.)?,
