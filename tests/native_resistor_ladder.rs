@@ -394,7 +394,7 @@ fn physical_ladder_thermal_noise_matches_norton_equivalent() -> SpiceResult<()> 
 #[test]
 fn power_transitions_change_the_physical_rc_time_constant() -> SpiceResult<()> {
     let body = "Vref ref 0 4\nVhigh high 0 1\nVenable enable 0 PWL(0 1 1u 1 2u 0 4u 0 5u 1 6u 1)\nVthreshold threshold 0 .5\nA1 %vd[(high threshold)] %vd(enable threshold) ref 0 out dac\n.model dac resistor_ladder_dac(resistance=1000 timetol=1p)\nRload out 0 1000\nCload out 0 1n";
-    let plot = run(body, AnalysisKind::Transient, &["10n", "6u", "0", "100n"])?;
+    let plot = run(body, AnalysisKind::Transient, &["10n", "6u", "0", "10n"])?;
     let times = (0..plot.point_count())
         .map(|index| plot.value("time", index).unwrap().re)
         .collect::<Vec<_>>();
@@ -417,6 +417,43 @@ fn power_transitions_change_the_physical_rc_time_constant() -> SpiceResult<()> {
         assert!(
             (actual - expected).abs() <= 0.003,
             "time {time:e}: {actual:e} != {expected:e}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn ladder_reference_output_noise_correlation_matches_physical_resistors() -> SpiceResult<()> {
+    // A one-bit high ladder with low termination is exactly two 2 kΩ
+    // resistors. A finite reference impedance exposes their off-diagonal
+    // thermal covariance; a stiff reference would hide the correlation.
+    let external =
+        "Vexc src 0 dc 4 ac 1\nGref ref src ref src 0.001\nGload out 0 out 0 0.001\n.temp 27";
+    let ladder = "Vhigh high 0 1\nVthreshold threshold 0 .5\nA1 %vd[(high threshold)] %vd(high threshold) ref 0 out dac\n.model dac resistor_ladder_dac(resistance=1000)";
+    let resistors = "R1 ref out 2k\nR2 out 0 2k";
+    let mut spectra = Vec::new();
+    for device in [ladder, resistors] {
+        let source = Parser::new().parse_deck(&parse_deck_text(
+            Path::new("ladder-noise-correlation.cir"),
+            &format!("ladder noise correlation\n{external}\n{device}\n.end\n"),
+        ))?;
+        let config = RunConfig::from_netlist(&source)?;
+        let mut circuit = config.circuit(&source)?;
+        let plan = config.plan(AnalysisInput::with_arguments(
+            AnalysisKind::Noise,
+            ["v(out)", "vexc", "lin", "2", "1k", "2k"],
+        ))?;
+        let plots = plan.run_plots(&mut circuit, &config.context())?;
+        spectra.push(
+            (0..plots[0].point_count())
+                .map(|index| plots[0].value("onoise_spectrum", index).unwrap().re)
+                .collect::<Vec<_>>(),
+        );
+    }
+    for (&actual, &expected) in spectra[0].iter().zip(&spectra[1]) {
+        assert!(
+            (actual / expected - 1.).abs() < 1e-8,
+            "{actual:e} != {expected:e}"
         );
     }
     Ok(())
