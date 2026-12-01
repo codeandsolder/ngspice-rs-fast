@@ -532,8 +532,7 @@ fn prepare_parsed(
     let scope = if parsed.netlist.subcircuits.iter().any(has_frontend) {
         let literal = crate::netlist::elaborate::literalize(&parsed.netlist)?;
         let expanded = crate::devices::subckt::expand_with_prepared_output(
-            &literal.netlist,
-            &literal.scope,
+            (&literal).into(),
             crate::devices::subckt::SubcircuitLimits::default(),
             &parsed.output,
             &parsed.measurements,

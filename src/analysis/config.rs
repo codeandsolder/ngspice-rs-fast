@@ -484,8 +484,7 @@ impl RunConfig {
             )?;
             let expand = |dependencies: &crate::netlist::SubcircuitDependencies| {
                 crate::devices::subckt::expand_prepared(
-                    &literal.netlist,
-                    &literal.scope,
+                    (&literal).into(),
                     crate::devices::subckt::SubcircuitLimits::default(),
                     crate::devices::subckt::ExpansionBindings {
                         declarations: crate::devices::subckt::PreparedDeclarations::default(),

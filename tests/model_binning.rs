@@ -37,8 +37,7 @@ fn elaborate(body: &str) -> SpiceError {
         .expect_err("this deck must be rejected during resolution")
 }
 
-/// The model card the resolver selects for a root-level instance. Used where
-/// an unused bin declaration would trip the circuit's unused-model check.
+/// The model card the resolver selects for a root-level instance.
 fn selected_resolved(body: &str) -> String {
     let netlist = parse(body);
     let resolver = ModelResolver::new(&netlist.models).unwrap();
@@ -585,7 +584,7 @@ fn geometry_sweep_rebinds_overlapping_bins_and_structural_nodes() {
     for (row, &want) in reference.iter().enumerate() {
         let current = plot.value("i(vd)", row).unwrap().re;
         assert!(
-            (current - want).abs() <= 1e-12 + 1e-3 * want.abs(),
+            (current - want).abs() <= 1e-3f64.mul_add(want.abs(), 1e-12),
             "independent ngspice row {row}: {current:e} vs {want:e}"
         );
         let drain = plot.value("v(m1#drain)", row).unwrap().re;
@@ -603,14 +602,14 @@ fn geometry_sweep_rebinds_overlapping_bins_and_structural_nodes() {
         let current = plot.value("i(vd)", row).unwrap().re;
         let want = expected.value("i(vd)", 0).unwrap().re;
         assert!(
-            (current - want).abs() <= 1e-10 + 1e-6 * want.abs(),
+            (current - want).abs() <= 1e-6f64.mul_add(want.abs(), 1e-10),
             "row {row}: {current:e} vs {want:e}"
         );
         for variable in expected.variables() {
             let actual = plot.value(&variable.name, row).unwrap();
             let want = expected.value(&variable.name, 0).unwrap();
             assert!(
-                (actual.re - want.re).abs() <= 1e-9 + 1e-6 * want.re.abs(),
+                (actual.re - want.re).abs() <= 1e-6f64.mul_add(want.re.abs(), 1e-9),
                 "row {row}: {}: {actual:?} vs {want:?}",
                 variable.name
             );
@@ -627,4 +626,21 @@ fn geometry_sweep_rebinds_overlapping_bins_and_structural_nodes() {
     .unwrap();
     assert!(absent.run(&mut circuit, &context).is_err());
     assert_eq!(before, op.run(&mut circuit, &context).unwrap());
+}
+
+#[test]
+fn retained_bin_expressions_are_validated_without_instantiating_dormant_models() {
+    let body = "m1 d g 0 0 nch w=1u l=1u\n.model nch nmos level=8\n.model nch.1 nmos level=8 lmin={missing}\n";
+    assert!(elaborate(body).to_string().contains("missing"));
+    let unrelated = body.replace("nch.1", "dormant.1");
+    assert_eq!(selected(&unrelated), "nch");
+    let local_exact = format!(
+        "x1 d g inv\n.subckt inv a b\n{}\n.ends\n",
+        body.replace("m1 d g", "m1 a b")
+    );
+    assert!(elaborate(&local_exact).to_string().contains("missing"));
+    let unselected = "m1 d g 0 0 nch w=1u l=1u\n.model nch.1 nmos level=8 lmin=.5u lmax=1.5u wmin=.5u wmax=2u\n.model nch.2 nmos level=8 lmin=1.5u lmax=3u wmin=.5u wmax=2u vth0={missing}\n";
+    assert!(elaborate(unselected).to_string().contains("missing"));
+    let local = "x1 d g inv\n.subckt inv a b\nm1 a b 0 0 nch w=1u l=1u\n.model nch.1 nmos level=8 lmin=0.5u lmax=2u wmin=0.5u wmax=2u\n.ends\n.model nch nmos level=1 vto={missing}\n";
+    assert_eq!(selected_named(local, "m.x1.m1"), "x1.nch.1");
 }

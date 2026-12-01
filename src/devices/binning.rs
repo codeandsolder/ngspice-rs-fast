@@ -98,15 +98,20 @@ impl<T> DeclarationIndex<T> {
         }
     }
 
-    pub(super) fn insert_first(&mut self, name: &str, make: impl FnOnce() -> T) {
-        if let Entry::Vacant(slot) = self.names.entry(folded(name).into_owned()) {
-            let id = self.entries.len();
-            if let Some(base) = bin_base(slot.key()) {
-                self.bins.entry(base.to_owned()).or_default().push(id);
+    pub(super) fn get_or_insert_with(&mut self, name: &str, make: impl FnOnce() -> T) -> &mut T {
+        let id = match self.names.entry(folded(name).into_owned()) {
+            Entry::Occupied(slot) => *slot.get(),
+            Entry::Vacant(slot) => {
+                let id = self.entries.len();
+                if let Some(base) = bin_base(slot.key()) {
+                    self.bins.entry(base.to_owned()).or_default().push(id);
+                }
+                self.entries.push(make());
+                slot.insert(id);
+                id
             }
-            self.entries.push(make());
-            slot.insert(id);
-        }
+        };
+        &mut self.entries[id]
     }
 
     pub(super) fn get(&self, name: &str) -> Option<&T> {
