@@ -1,0 +1,36 @@
+PSpice gated SR storage semantics
+V1 1 0 5
+R1 1 0 1k
+Uset STIM(1,1) $G_DPWR $G_DGND set io1
++ 0ns 0
++ 5ns 1
++ 15ns 0
++ 25ns 1
++ 45ns 0
++ 60ns 1
++ 75ns 0
+Ureset STIM(1,1) $G_DPWR $G_DGND reset io1
++ 0ns 0
++ 20ns 1
++ 35ns 0
++ 40ns 1
++ 50ns 0
++ 65ns 1
++ 80ns 0
+Ugate STIM(1,1) $G_DPWR $G_DGND gate io1
++ 0ns 0
++ 10ns 1
++ 30ns 0
++ 55ns 1
++ 85ns 0
+Uclear STIM(1,1) $G_DPWR $G_DGND clear io1
++ 0ns 1
++ 70ns 0
++ 72ns 1
+Uchk SRFF(1) $G_DPWR $G_DGND $D_HI clear gate set reset q qb tm io1
+.MODEL io1 UIO()
+.MODEL tm UGFF(TPDQLHTY=2ns TPDQHLTY=3ns TPGQLHTY=4ns TPGQHLTY=5ns TPPCQLHTY=6ns TPPCQHLTY=7ns)
+.OPTIONS DIGINITSTATE=0 DIGERRLIMIT=100 DIGMNTYMX=2
+.TRAN 1ns 100ns
+.PRINT TRAN D(set) D(reset) D(gate) D(clear) D(q) D(qb)
+.END
