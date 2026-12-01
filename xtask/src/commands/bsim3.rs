@@ -32,6 +32,20 @@ const V32: Spec = Spec {
     literal_expected: 0,
 };
 
+const V0: Spec = Spec {
+    directory: "bsim3v0",
+    prefix: "BSIM3v0_",
+    command: "bsim3-schema",
+    interface_inputs: "{b3v0.c,bsim3v0def.h,b3v0mpar.c,b3v0par.c}",
+    model_table: "BSIM3v0mPTable",
+    instance_table: "BSIM3v0pTable",
+    setup_file: "b3v0set.c",
+    instance_boundary: "for (here = BSIM3v0instances",
+    model_expected: 354,
+    instance_expected: 25,
+    literal_expected: 0,
+};
+
 pub(super) fn main(root: &std::path::Path, args: &[String]) -> Result<(), String> {
     let parsed = ifparm::args(args, USAGE)?;
     generate(
@@ -47,6 +61,13 @@ pub(super) fn main(root: &std::path::Path, args: &[String]) -> Result<(), String
         &V32,
         ["b3v32.c", "bsim3v32def.h", "b3v32mpar.c", "b3v32par.c"],
         "src/devices/bsim3/parameters_v32.rs",
+    )?;
+    generate(
+        root,
+        &parsed,
+        &V0,
+        ["b3v0.c", "bsim3v0def.h", "b3v0mpar.c", "b3v0par.c"],
+        "src/devices/bsim3/parameters_v0.rs",
     )
 }
 
