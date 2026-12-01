@@ -20,7 +20,7 @@ use crate::devices::{
 };
 
 pub mod batch;
-mod taylor;
+pub(super) mod taylor;
 use crate::maths::Vector;
 use crate::primitives::{Complex, NodeAppend, NodeId, NodeKind, Real, SpiceError, SpiceResult};
 
