@@ -4,7 +4,7 @@
 //! choices. The solver binds electrical coordinates and stamps their chain
 //! derivatives. It never evaluates an alternative current limiter.
 mod command;
-use command::{BoundCommand, CommandPoint, MAX_TERMINALS, Point, Voltages};
+use command::{BoundCommand, CommandPoint, MAX_TERMINALS, Point, SampleMode, Voltages};
 pub use command::{CommandInput, CommandSpec, EnableInput, Multiplier};
 
 use crate::devices::{
@@ -296,7 +296,12 @@ impl Device for RailDriver {
             return Err(invalid("small-signal assembly requires a bias"));
         }
         let values = self.values(context.unknowns, context.solution)?;
-        let points = self.physical(&self.command.sample(&values)?)?;
+        let mode = if context.mode.is_bias() {
+            SampleMode::Bias
+        } else {
+            SampleMode::Dynamic
+        };
+        let points = self.physical(&self.command.sample(&values, mode)?)?;
         self.entries(points, |row, col, gradient| {
             context.stamp(row, col, gradient)
         })?;
@@ -320,7 +325,7 @@ impl Device for RailDriver {
         bias: &Vector,
     ) -> SpiceResult<()> {
         let values = self.values(context.unknowns, bias)?;
-        let points = self.ac(&self.command.sample(&values)?)?;
+        let points = self.ac(&self.command.sample(&values, SampleMode::Spectral)?)?;
         self.entries(points, |row, col, gradient| {
             if let (Some(row), Some(col)) = (
                 context.unknowns.node_row(row),
@@ -391,8 +396,13 @@ impl DeviceConvergence for RailDriver {
         let previous = self.values(context.unknowns, context.previous)?;
         let current = self.values(context.unknowns, context.solution)?;
         let delta = std::array::from_fn(|index| current[index] - previous[index]);
-        let old = self.physical(&self.command.sample(&previous)?)?;
-        let new = self.physical(&self.command.sample(&current)?)?;
+        let mode = if context.mode.is_bias() {
+            SampleMode::Bias
+        } else {
+            SampleMode::Dynamic
+        };
+        let old = self.physical(&self.command.sample(&previous, mode)?)?;
+        let new = self.physical(&self.command.sample(&current, mode)?)?;
         for (prior, actual) in old.into_iter().zip(new) {
             let predicted = linear_prediction(prior, &delta, prior.value)?;
             let tolerance = context

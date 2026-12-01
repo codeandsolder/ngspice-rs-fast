@@ -49,6 +49,8 @@ pub struct AmplifierStage {
     pub bounds: [Option<Real>; 2],
     /// Optional minimum rail span for this stage only.
     pub minimum_supply: Option<Real>,
+    /// Explicit oriented equilibrium command voltage for this stage.
+    pub bias_command: Option<Real>,
     /// Additional noiseless per-rail conductance per configured GMIN.
     pub gmin_scale: [Real; 2],
 }
@@ -138,6 +140,7 @@ impl AmplifierStage {
                     output_bounds: self.bounds,
                     enable,
                     minimum_supply: self.minimum_supply,
+                    bias_command: self.bias_command,
                 },
                 small_signal: self.small_signal,
             },

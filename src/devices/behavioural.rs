@@ -877,7 +877,7 @@ impl crate::devices::DeviceConvergence for Behavioural {
             context.solution,
             context.unknowns,
             context.controls,
-            context.time,
+            context.mode.time(),
             context.model_context,
             |linearization| Ok(factor * linearization.evaluation.value),
         )?;
@@ -905,7 +905,7 @@ impl crate::devices::DeviceConvergence for Behavioural {
             context.previous,
             context.unknowns,
             context.controls,
-            context.time,
+            context.mode.time(),
             context.model_context,
             |linearization| Ok(linearization.predict(context.solution, factor)),
         )?;

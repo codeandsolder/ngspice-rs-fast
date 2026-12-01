@@ -2267,7 +2267,7 @@ fn kernel_trial_policy_preserves_reference_provenance_and_exact_acceptance() {
             trial: &last_exact,
             history: &history,
             model_context: &context,
-            time: 0.,
+            mode: AnalysisMode::OperatingPoint,
             integration: None,
             reltol: 1e-8,
             abstol: 1e-12,

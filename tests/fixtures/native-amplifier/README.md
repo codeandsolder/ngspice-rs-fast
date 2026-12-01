@@ -15,4 +15,15 @@ values are retained exactly (the final sample replaces the nominal
 second-to-last logarithmic interval endpoint in the original sweep).
 
 SHA256: ac.tsv 86ad0bf3d7eb81d3919cbf944ad67d9edf98bd4992347bb4a9fe6e051482c627
-SHA256: material.tsv 5a8b6db77b58718d4702be2eb29c9f68fb4b5190320ef7b870ac4268cedea5e5
+SHA256: material.tsv 8f3f20928737244eddc826fe925d4938271e7ca9a49e12dd0b60f2cef402de0e
+
+
+The equilibrium-command fixture ic.tsv retains 32 OP and 192 AC points
+from 128 additional independent decks. Each family, both signed gain
+orientations, explicit zero/nonzero IC, absent/present multiplier, and
+enabled/disabled conditions were measured. The AC perturbation bases are
+input, multiplier and output. All use midrail forced output, +/-0.1 V
+command bounds relative to that output and a 0.2 V multiplier offset.
+The actual equilibrium override and live AC tangents are independent.
+
+SHA256: ic.tsv 01f0fa0222a2c61c55c3a347428729c532b844e8e31700d21552582f5c32774d

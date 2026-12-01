@@ -496,6 +496,15 @@ pub struct ObservationState<'a> {
 }
 
 impl AnalysisMode {
+    /// Absolute physical time, zero for equilibrium and spectral loads.
+    #[must_use = "the load time determines time-dependent constitutive equations"]
+    pub const fn time(self) -> Real {
+        match self {
+            Self::Transient { time, .. } | Self::Instantaneous { time } => time,
+            _ => 0.,
+        }
+    }
+
     /// True for the AC and noise analyses, where everything is complex and the
     /// system is loaded at `omega = 2 pi f`.
     #[must_use = "AC and real-valued loads require different stamping paths"]
@@ -728,8 +737,8 @@ pub struct ConvergenceContext<'a> {
     pub phase: crate::devices::IterationPhase,
     /// Temperatures, `gmin` and frequency of the solve.
     pub model_context: &'a crate::devices::ModelContext,
-    /// The time of a transient solve, zero otherwise (C `CKTtime`).
-    pub time: Real,
+    /// The physical load mode whose Newton stamp is being checked.
+    pub mode: AnalysisMode,
     /// C `CKTreltol`.
     pub reltol: Real,
     /// C `CKTabstol`.

@@ -652,7 +652,7 @@ fn behavioural_convergence_uses_physical_output_and_newton_defect() {
                 history: &history,
                 trial: &trial,
                 model_context: &model_context,
-                time: 0.,
+                mode: AnalysisMode::OperatingPoint,
                 integration: None,
                 reltol: 1e-3,
                 abstol: 1e-12,

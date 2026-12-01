@@ -2106,8 +2106,8 @@ pub struct ConvergenceRequest<'a> {
     pub trial: &'a TrialState,
     /// Temperatures and `gmin` of the solve.
     pub model_context: &'a ModelContext,
-    /// Transient time, zero otherwise.
-    pub time: Real,
+    /// The physical load mode of the last Newton stamp.
+    pub mode: AnalysisMode,
     /// Companion formula for the current transient step.
     pub integration: Option<&'a Coefficients>,
     /// C `CKTreltol`.
@@ -3748,7 +3748,7 @@ impl Circuit {
                 state_range: self.bindings.state_rows[index].clone(),
                 phase: request.trial.phase(),
                 model_context: request.model_context,
-                time: request.time,
+                mode: request.mode,
                 reltol: request.reltol,
                 abstol: request.abstol,
                 vntol: request.vntol,

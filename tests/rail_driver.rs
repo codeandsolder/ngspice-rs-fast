@@ -84,6 +84,7 @@ fn command(nodes: [NodeId; 10]) -> CommandSpec {
             threshold: Some(0.),
         }),
         minimum_supply: None,
+        bias_command: None,
     }
 }
 

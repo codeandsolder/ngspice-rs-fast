@@ -66,6 +66,11 @@ pub struct CommandSpec {
     pub enable: Option<EnableInput>,
     /// Optional minimum supply span; equality is active.
     pub minimum_supply: Option<Real>,
+    /// Explicit equilibrium command voltage after polarity, bounds and
+    /// multiplication. During AC the override selects the branch, but the
+    /// live input coordinates determine its qualified small-signal tangent.
+    /// Transient physical loads, including UIC, ignore this override.
+    pub bias_command: Option<Real>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -177,7 +182,17 @@ pub(super) struct BoundCommand {
     bounds: [Option<Real>; 2],
     enable: Option<(usize, Option<Real>)>,
     minimum_supply: Option<Real>,
+    bias_command: Option<Real>,
     pub(super) rails: [usize; 3],
+}
+
+/// The physical load and the qualified spectral linearization need
+/// different command coordinates when an equilibrium override is present.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum SampleMode {
+    Bias,
+    Dynamic,
+    Spectral,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -187,6 +202,7 @@ pub(super) struct CommandPoint {
     affine: Option<Point>,
     multiplier: Point,
     magnitude: Real,
+    override_current: Option<Real>,
     pub(super) drops: [Point; 2],
     pub(super) powered: bool,
 }
@@ -218,17 +234,27 @@ impl CommandPoint {
     }
 
     pub(super) fn selector(&self) -> SpiceResult<Point> {
-        self.current(self.selected, self.selected)
+        self.override_current.map_or_else(
+            || self.current(self.selected, self.selected),
+            |value| Point::constant(value).checked(),
+        )
     }
 
     pub(super) fn affine(&self) -> SpiceResult<Option<Point>> {
+        if self.override_current.is_some() {
+            return Ok(None);
+        }
         self.affine
             .map(|point| self.current(point, point))
             .transpose()
     }
 
     pub(super) fn unclamped(&self) -> SpiceResult<Point> {
-        self.current(self.selected, self.raw)
+        let mut point = self.current(self.selected, self.raw)?;
+        if let Some(value) = self.override_current {
+            point.value = value;
+        }
+        point.checked()
     }
 }
 
@@ -240,6 +266,9 @@ impl BoundCommand {
     ) -> SpiceResult<Self> {
         if !spec.transconductance.is_finite()
             || spec.transconductance == 0.
+            || spec.bias_command.is_some_and(|value| {
+                !value.is_finite() || !(value * spec.transconductance.abs()).is_finite()
+            })
             || spec
                 .output_bounds
                 .into_iter()
@@ -304,6 +333,7 @@ impl BoundCommand {
             bounds: spec.output_bounds,
             enable,
             minimum_supply: spec.minimum_supply,
+            bias_command: spec.bias_command,
             rails,
         })
     }
@@ -365,7 +395,7 @@ impl BoundCommand {
         (selected, None)
     }
 
-    pub(super) fn sample(self, values: &Voltages) -> SpiceResult<CommandPoint> {
+    pub(super) fn sample(self, values: &Voltages, mode: SampleMode) -> SpiceResult<CommandPoint> {
         let [upper, output, lower] = self.rails.map(|index| Point::variable(index, values));
         let midpoint = upper.value.midpoint(lower.value);
         let powered = self.enable.is_none_or(|(index, threshold)| {
@@ -387,6 +417,27 @@ impl BoundCommand {
                 affine: None,
                 multiplier: Point::constant(1.),
                 magnitude: 1.,
+                override_current: None,
+                drops,
+                powered,
+            });
+        }
+        let override_current = if matches!(mode, SampleMode::Dynamic) {
+            None
+        } else {
+            self.bias_command.map(|volts| volts * self.gain.abs())
+        };
+        // Bias evaluates only the explicit constant command; its Newton
+        // derivative does not depend on the input, multiplier or clamps.
+        if matches!(mode, SampleMode::Bias) && override_current.is_some() {
+            let zero = Point::constant(0.);
+            return Ok(CommandPoint {
+                raw: zero,
+                selected: zero,
+                affine: None,
+                multiplier: Point::constant(1.),
+                magnitude: 1.,
+                override_current,
                 drops,
                 powered,
             });
@@ -408,6 +459,7 @@ impl BoundCommand {
             affine: affine.map(Point::checked).transpose()?,
             multiplier: multiplier.checked()?,
             magnitude: self.gain.abs(),
+            override_current,
             drops,
             powered,
         })

@@ -532,7 +532,12 @@ impl CircuitNewton<'_, '_> {
                     trial,
                     history,
                     model_context: context,
-                    time,
+                    mode: integration.map_or(AnalysisMode::OperatingPoint, |coefficients| {
+                        AnalysisMode::Transient {
+                            time,
+                            dt: coefficients.dt(),
+                        }
+                    }),
                     integration,
                     reltol: options.reltol,
                     abstol: options.abstol,

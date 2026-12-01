@@ -378,7 +378,7 @@ impl Device for TimedSwitch {
 
 impl crate::devices::DeviceConvergence for TimedSwitch {
     fn convergence_test(&self, context: &ConvergenceContext<'_>) -> SpiceResult<bool> {
-        let time = context.time;
+        let time = context.mode.time();
         let control = self.control(
             context.unknowns,
             context.branch,
