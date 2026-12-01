@@ -8,9 +8,9 @@ For AC, the original ngspice analytic imaginary currents are preserved in the st
 
 ## Exact source releases and loaded circuits
 
-`releases.py` generates `releases-ngspice47.tsv` from standalone ngspice-47
+`.github/scripts/generate_prepared_bsim3_releases.py` generates `releases-ngspice47.tsv` from standalone ngspice-47
 with one thread and explicit matched physical parameters. Regenerate using
-`uv run --no-project python tests/fixtures/prepared_bsim3/releases.py /usr/bin/ngspice`
+`uv run --no-project python -B .github/scripts/generate_prepared_bsim3_releases.py /usr/bin/ngspice`
 from the repository root; the generator uses an isolated temporary directory.
 The 32 cases cover both exact releases (3.2.4 and 3.3.0), both polarities,
 CAPMOD 0–3 and NQSMOD 0/1. A 2 kΩ load and 500 fF output capacitance make
@@ -38,7 +38,7 @@ impulse. At 250 ps the latter reference gives 0.9351205062710681 V; both native
 and prepared Rust give 0.9351205243084163 V.
 
 Regenerate the separate 160-row physically consistent UIC witness with
-`uv run --no-project python tests/fixtures/prepared_bsim3/releases.py /usr/bin/ngspice --consistent-uic`.
+`uv run --no-project python -B .github/scripts/generate_prepared_bsim3_releases.py /usr/bin/ngspice --consistent-uic`.
 The generator verifies the initial terminal voltages and zero NQS deficit in
 C before releasing the constraints. Both UIC trajectories use a 0.125 ps
 integration ceiling. The actual solver uses UIC, not a forced

@@ -559,8 +559,8 @@ mod bsim_physical;
 #[test]
 fn prepared_source_occurrence_retains_physical_taylor_histories() -> anyhow::Result<()> {
     for (family, polarity) in [("NMOS", 1.), ("PMOS", -1.)] {
-        // The current HSPICE source contract qualifies CAPMOD=3 only.
-        // Native capmod 0..3 are all exercised by the shared circuit suite.
+        // Exercise the common CAPMOD=3 germ with distributed series nodes.
+        // The release-specific circuit suite covers all four CAPMOD selectors.
         for (nrd, nrs, bulk) in [(0, 0, "b"), (2, 3, "b"), (2, 3, "s")] {
             let body = format!(
                 "M1 d g s {bulk} nn L=1u W=5u M=2 AD=2p AS=3p PD=7u PS=9u NRD={nrd} NRS={nrs} DTEMP=15\n{} CAPMOD=3\n.option temp=50 tnom=27",
