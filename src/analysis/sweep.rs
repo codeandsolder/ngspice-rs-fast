@@ -1522,7 +1522,7 @@ mod grid_tests {
             )
             .unwrap();
             let prepared = circuit.prepare_run();
-            take();
+            let _ = take();
             let axes = bind_axes(&circuit, &plan).unwrap();
             let binding = take();
             assert_eq!(binding.bindings, bindings, "{args}: {binding:?}");

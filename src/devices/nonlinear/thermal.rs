@@ -207,13 +207,17 @@ mod tests {
     use crate::primitives::SpiceError;
 
     #[test]
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "independent bit-exact C junction correction reference requires separate multiplication and addition"
+    )]
     fn silicon_junction_correction_preserves_c_capacitance_factors() {
         let reference_shift = |t: Real| {
             let vt = t * K_OVER_Q;
             let kt = BOLTZMANN * t;
             let gap = 1.16 - (7.02e-4 * t * t) / (t + 1108.);
             let arg = -gap / (kt + kt) + 1.115_087_7 / (BOLTZMANN * (REFTEMP + REFTEMP));
-            -2. * vt * CHARGE.mul_add(arg, 1.5 * (t / REFTEMP).ln())
+            -2. * vt * (1.5 * (t / REFTEMP).ln() + CHARGE * arg)
         };
         let mut rounded_differently = false;
         for tnom in [255.15, 300.15, 335.15] {
@@ -222,7 +226,7 @@ mod tests {
                 let actual = SiliconTemperature::new(temp);
                 for pot in [0.6, 0.77, 1.2] {
                     let pbo = (pot - reference_shift(tnom)) / (tnom / REFTEMP);
-                    let potential = (temp / REFTEMP).mul_add(pbo, reference_shift(temp));
+                    let potential = (temp / REFTEMP) * pbo + reference_shift(temp);
                     let gmaold = (pot - pbo) / pbo;
                     let gmanew = (potential - pbo) / pbo;
                     let correction = actual.potential.junction(&nominal.potential, pot);
@@ -232,10 +236,8 @@ mod tests {
                         potential.to_bits()
                     );
                     for m in [0., 0.33, 0.5, 0.999] {
-                        let nominal_denom =
-                            f64::mul_add(m, 4e-4f64.mul_add(tnom - REFTEMP, -gmaold), 1.);
-                        let actual_factor =
-                            f64::mul_add(m, 4e-4f64.mul_add(temp - REFTEMP, -gmanew), 1.);
+                        let nominal_denom = 1. + m * (4e-4 * (tnom - REFTEMP) - gmaold);
+                        let actual_factor = 1. + m * (4e-4 * (temp - REFTEMP) - gmanew);
                         let factors = correction.factors(m);
                         assert_eq!(factors[0].to_bits(), (1. / nominal_denom).to_bits());
                         assert_eq!(factors[1].to_bits(), actual_factor.to_bits());

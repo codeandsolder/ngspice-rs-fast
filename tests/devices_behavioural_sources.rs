@@ -208,6 +208,10 @@ fn caret_and_pow_share_identical_derivative_values() {
 }
 
 #[test]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "C MODULUS truncates the quotient and subtracts a separately rounded product"
+)]
 fn values_follow_the_c_functions() {
     let at = |text: &str| value(text, &[("a", 0.)]);
     // PTdivide moves the divisor by gmin * 1e-20 away from zero.
@@ -247,11 +251,8 @@ fn values_follow_the_c_functions() {
     assert_eq!(at("hertz + v(a)"), 50.);
     // sin/cos/tan reduce their argument like C's MODULUS before evaluating.
     let x: Real = 100.;
-    let reduced = f64::mul_add(
-        Real::from((x / (2. * std::f64::consts::PI)) as i32) * 2.,
-        -std::f64::consts::PI,
-        x,
-    );
+    let reduced =
+        x - Real::from((x / (2. * std::f64::consts::PI)) as i32) * 2. * std::f64::consts::PI;
     assert_eq!(at("sin(100 + v(a))"), reduced.sin());
 }
 

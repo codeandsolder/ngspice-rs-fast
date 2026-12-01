@@ -1643,6 +1643,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "the linear-search reference deliberately preserves the separately rounded C interpolation"
+    )]
     fn pwl_binary_lookup_preserves_linear_search_bits() {
         let knots: Vec<_> = (0..257)
             .map(|i| {
@@ -1665,7 +1669,7 @@ mod tests {
                                 y
                             } else {
                                 let fraction = (t - a) / (b - a);
-                                f64::mul_add(fraction, y - x, x)
+                                x + fraction * (y - x)
                             }
                         })
                     })
@@ -1820,6 +1824,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "the original iterator computes each repeated knot using separately rounded coordinates"
+    )]
     fn indexed_window_matches_original_delayed_repeat_iterator() {
         let knots = vec![(-0., 0.), (0.0012, 1.), (0.0025, 0.), (0.0031, 2.)];
         for delay in [-0.000_013, 0., 0.000_013] {
@@ -1829,7 +1837,7 @@ mod tests {
             for cycle in 0..=100 {
                 let first = if cycle == 0 { 0 } else { 2 };
                 for &(knot, _) in &knots[first..] {
-                    let t = f64::mul_add(period, Real::from(cycle), delay + knot);
+                    let t = delay + knot + period * Real::from(cycle);
                     if complete.last().is_none_or(|last| t > *last) {
                         complete.push(t);
                     }

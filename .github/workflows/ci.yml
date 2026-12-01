@@ -31,6 +31,7 @@ jobs:
     uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@fb558eb2b2e9bd20d3ba03ada0ed1638f833604a # main
     with:
       allow-test-panics: true
+      cargo-args: --locked --workspace --all-targets --keep-going
 
   source-quality:
     uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@370f89b231df242bb935485146923ed461321275 # main

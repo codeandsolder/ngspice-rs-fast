@@ -589,6 +589,10 @@ fn physical_taylor_left_and_right_germs_use_same_time_coordinate() -> SpiceResul
 }
 
 #[test]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "exact scheduled corner coordinates must retain the scheduler’s separately rounded offset and cycle product"
+)]
 fn delayed_pulse_germs_agree_with_every_scheduled_corner() -> SpiceResult<()> {
     let delay = 17e-6;
     let rise = 3e-6;
@@ -607,7 +611,7 @@ fn delayed_pulse_germs_agree_with_every_scheduled_corner() -> SpiceResult<()> {
     for (index, time) in corners.into_iter().enumerate() {
         let edge = index % 4;
         let cycle = f64::from(u32::try_from(index / 4).unwrap());
-        assert_eq!(time, delay + f64::mul_add(period, cycle, offsets[edge]));
+        assert_eq!(time, delay + (period * cycle + offsets[edge]));
         for (limit, slope) in [
             (Limit::Left, slopes[edge]),
             (Limit::Right, slopes[edge + 1]),
