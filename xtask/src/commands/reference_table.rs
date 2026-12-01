@@ -73,3 +73,34 @@ pub(super) fn read(
     }
     Ok(rows)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_reader_checks_dimensions_count_and_axis() -> Result<(), String> {
+        let scratch = Scratch::new("reference-table-test")?;
+        let path = scratch.path().join("samples.tsv");
+        for (text, width, count) in [
+            ("0 1\n0 2\n", 2, None),
+            ("1 2\n0 1\n", 2, None),
+            ("0 1\n1 NaN\n", 2, None),
+            ("0 1\n1 2\n", 3, None),
+            ("0 1\n1 2\n", 2, Some(3)),
+        ] {
+            fs::write(&path, text).map_err(|error| error.to_string())?;
+            assert!(read(&scratch, "samples.tsv", width, count).is_err());
+        }
+        fs::write(&path, "0 1\n1 2\n").map_err(|error| error.to_string())?;
+        assert_eq!(
+            read(&scratch, "samples.tsv", 2, Some(2))?,
+            vec![vec![0., 1.], vec![1., 2.]]
+        );
+        assert!(numeric_rows("", 2).is_err());
+        assert!(numeric_rows("\n", 0).is_err());
+        assert_eq!(printed("x=1\nxy=2\nx = 3\n", "x", 2)?, ["1", "3"]);
+        assert!(printed("x=1\n", "x", 2).is_err());
+        Ok(())
+    }
+}
