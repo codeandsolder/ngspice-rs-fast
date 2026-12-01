@@ -254,7 +254,7 @@ impl Jet {
     }
 
     pub(crate) fn check(&self) -> SpiceResult<()> {
-        if self.coefficients.iter().any(|value| !value.is_finite()) {
+        if self.active().iter().any(|value| !value.is_finite()) {
             Err(SpiceError::circuit("nonfinite local Taylor coefficients"))
         } else {
             Ok(())
@@ -274,22 +274,21 @@ impl Jet {
     }
 
     /// Keep the requested germ order independently of operand degree.
-    pub(crate) fn add(mut self, rhs: &Self) -> Self {
+    fn combine(mut self, rhs: &Self, operation: impl Fn(Real, Real) -> Real) -> Self {
         self.resize_order(self.order().max(rhs.order()));
         self.active_len = self.active_len.max(rhs.active_len);
         for (index, value) in self.coefficients[..self.active_len].iter_mut().enumerate() {
-            *value += rhs.active().get(index).copied().unwrap_or(0.);
+            *value = operation(*value, rhs.active().get(index).copied().unwrap_or(0.));
         }
         self
     }
 
-    pub(crate) fn midpoint(mut self, rhs: &Self) -> Self {
-        self.resize_order(self.order().max(rhs.order()));
-        self.active_len = self.active_len.max(rhs.active_len);
-        for (index, value) in self.coefficients[..self.active_len].iter_mut().enumerate() {
-            *value = value.midpoint(rhs.active().get(index).copied().unwrap_or(0.));
-        }
-        self
+    pub(crate) fn add(self, rhs: &Self) -> Self {
+        self.combine(rhs, std::ops::Add::add)
+    }
+
+    pub(crate) fn midpoint(self, rhs: &Self) -> Self {
+        self.combine(rhs, Real::midpoint)
     }
 
     /// The common kernels never allocate. Native jets own only their active
@@ -399,16 +398,23 @@ impl Jet {
     }
 
     pub(crate) fn power(&self, exponent: &Self) -> SpiceResult<Self> {
+        // Only unequal-order inputs require extending the base before its
+        // nonlinear expansion. Equal-order circuit evaluations do not clone
+        // a temporary padded base just to take its logarithm.
+        let mut expanded;
+        let base = if self.order() < exponent.order() {
+            expanded = self.clone();
+            expanded.resize_order(exponent.order());
+            &expanded
+        } else {
+            self
+        };
         if exponent.is_constant()
             && let Some(integer) =
                 crate::primitives::numeric::exact_signed_integer::<i64>(exponent.value())
         {
-            let mut base = self.clone();
-            base.resize_order(self.order().max(exponent.order()));
             return base.integer_power(integer);
         }
-        let mut base = self.clone();
-        base.resize_order(self.order().max(exponent.order()));
         let result = base.ln()?.multiply(exponent).exp();
         result.check()?;
         Ok(result)

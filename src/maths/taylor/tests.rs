@@ -209,3 +209,60 @@ fn unequal_order_sparse_partials_follow_requested_value_order() -> SpiceResult<(
     }
     Ok(())
 }
+
+#[test]
+fn short_affine_trigonometric_recurrences_retain_all_requested_degrees() {
+    for order in 0..=MAX_ORDER {
+        let primal = 0.375_f64;
+        let rate = -0.75_f64;
+        let input = Jet::affine(order, primal, rate);
+        let (sine, cosine) = input.sin_cos();
+        let (sinh, cosh) = input.sinh_cosh();
+        let (sin0, cos0) = primal.sin_cos();
+        let (sh0, ch0) = (primal.sinh(), primal.cosh());
+        let mut factor = 1.;
+        for (k, degree) in (0..=order).zip(0_u32..) {
+            if degree != 0 {
+                factor *= rate / f64::from(degree);
+            }
+            let trig = [(sin0, cos0), (cos0, -sin0), (-sin0, -cos0), (-cos0, sin0)][k % 4];
+            let hyperbolic = if k.is_multiple_of(2) {
+                (sh0, ch0)
+            } else {
+                (ch0, sh0)
+            };
+            for (jet, expected) in [
+                (&sine, trig.0),
+                (&cosine, trig.1),
+                (&sinh, hyperbolic.0),
+                (&cosh, hyperbolic.1),
+            ] {
+                let expected = expected * factor;
+                let actual = jet.coefficients()[k];
+                assert!(
+                    (actual - expected).abs() <= 4e-14 * expected.abs(),
+                    "order {order} degree {degree}: {actual:e} != {expected:e}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unequal_order_variable_power_expands_base_before_logarithm() -> SpiceResult<()> {
+    let short = Jet::affine(1, 2., 0.25);
+    let full = Jet::affine(8, 2., 0.25);
+    for exponent in [
+        Jet::constant(8, 3.),
+        Jet::constant(8, -2.),
+        Jet::affine(8, 1.5, 0.125),
+    ] {
+        let actual = short.power(&exponent)?;
+        let expected = full.power(&exponent)?;
+        assert_eq!(actual.order(), 8);
+        for (&a, &b) in actual.coefficients().iter().zip(expected.coefficients()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+    }
+    Ok(())
+}
