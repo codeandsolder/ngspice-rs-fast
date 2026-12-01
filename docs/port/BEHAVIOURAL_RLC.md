@@ -253,8 +253,15 @@ including the additional initial and companion constraint rows.
 
 During a smooth transient step, the physical array is completed with
 independent companion constraints, in physical-before-derived order.
-Redundant numerical derivative constraints are not imposed: they would
-differentiate the integration error of an already determined quantity.
+The independent storage basis is selected from the instantaneous value
+gradients of the stored quantities, projected through the physical array.
+Only the selected quantities receive numerical companion equations.
+Selecting directly from differentiated companion Jacobians is incorrect:
+a nonlinear redundant history (e.g. q2 = q1²) has a derivative-gradient
+term which can make its discretization error appear to supply an
+independent equation. In a coupled circuit this can displace an actual
+dynamic coordinate, such as a separate feedback capacitor. All original
+physical rows remain mandatory; dependent companion rows are not imposed.
 Accepted history stores the independently evaluated storage rates.
 Mandatory initial conditions are checked in the units of the stored
 quantity (including differential voltage, not common-mode voltage);
@@ -264,7 +271,18 @@ floor.
 At an independent-source breakpoint the solver integrates to the left
 limit and solves the right limit while preserving physical storage.
 Derivative input discontinuities that require impulses are rejected
-rather than approximated by large finite rates. A successful event
+rather than approximated by large finite rates. Constitutive branch
+localization retains the independently converged bracketing germs.
+A failed intermediate integration probe within the existing minimum
+timestep resolution need not destroy a confirmed bracket. The old
+germ supplies the event storage constraints; the new germ is reused
+only if it was evaluated on the right and its canonical storage
+satisfies every continuity constraint in its physical units. Otherwise
+the right-limit array is solved with those constraints and the new
+germ as a disposable seed. No numerical companion roundoff floor
+applies to event continuity. Non-exact accumulated charges retain
+their left-hand integration constants. Distinct representable roots
+remain separate when their intermediate probes are resolvable. A successful event
 starts fresh integration history on the right; the final endpoint retains
 its left limit. Non-UIC initialization also checks continuity from the
 DC prehistory (the prepared source contract supplies its own right-hand

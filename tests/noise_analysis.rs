@@ -679,3 +679,86 @@ fn behavioural_noise_is_explicit_and_has_physical_temperature_and_resistance_pol
     let error = error_of(&deck("-2000", "noisy=1"));
     assert!(error.contains("thermal resistance"), "{error}");
 }
+
+#[test]
+fn physical_damping_noise_phase_has_its_own_bias_transfer_and_thermal_density() {
+    use ngspice_rs::primitives::Complex;
+    use std::f64::consts::TAU;
+    // The resistor and winding shunt are the only dissipative elements.
+    // Their parallel conductance determines the output noise independently
+    // of the AC-analysis conductance or the transient startup policy.
+    for (fields, noise_g) in [
+        ("", 0.02),
+        ("pn_gterminal_noise_g=0", 0.),
+        ("pn_gterminal_noise_gmin=40000", 0.04),
+        (
+            "pn_gterminal_noise_g=.01 pn_gterminal_noise_gmin=40000",
+            0.05,
+        ),
+    ] {
+        let deck = format!(
+            "damping phase\nv1 in 0 dc 1 ac 1\nr1 in out 10\n\
+             c1 out 0 1u m=2 pn_gterminal_dc=.01 pn_gterminal_ac=.02 \
+             pn_gterminal_tran=.03 pn_gterminal_noise=1 {fields}\n\
+             .option gmin=1u keepopinfo\n.noise v(out) v1 lin 3 100 300\n.ac lin 3 100 300\n.op\n.tran 1u 20u\n.end\n"
+        );
+        let plots = run_at(&deck, 0).unwrap();
+        let bias = &plots[0];
+        close(
+            bias.value("v(out)", 0).unwrap().re,
+            0.1 / (0.1 + 2. * noise_g),
+            1e-10,
+        );
+        let spectrum = &plots[1];
+        for (i, frequency) in column(spectrum, "frequency").into_iter().enumerate() {
+            let g = 0.1 + 2. * noise_g;
+            let denominator = g.hypot(TAU * frequency * 2e-6);
+            let current_noise = (4. * BOLTZMANN * KELVIN * g).sqrt();
+            close(
+                spectrum.value("onoise_spectrum", i).unwrap().re,
+                current_noise / denominator,
+                1e-10,
+            );
+            close(
+                spectrum.value("inoise_spectrum", i).unwrap().re,
+                current_noise / 0.1,
+                1e-10,
+            );
+        }
+        let ac = run_at(&deck, 1).unwrap();
+        let expected = Complex::real(0.1) / Complex::new(0.14, TAU * 100. * 2e-6);
+        assert!((ac.last().unwrap().value("v(out)", 0).unwrap() - expected).magnitude() < 1e-10);
+        close(
+            run_at(&deck, 2).unwrap()[0].value("v(out)", 0).unwrap().re,
+            0.1 / 0.12,
+            1e-10,
+        );
+        for value in column(&run_at(&deck, 3).unwrap()[0], "v(out)") {
+            close(value, 0.1 / 0.16, 1e-8);
+        }
+    }
+}
+
+#[test]
+fn storage_derived_noise_phase_is_not_a_thermal_generator() {
+    let deck = "derived damping\nv1 in 0 dc 1 ac 1\nr1 in out 10\n\
+                c1 out 0 1u m=2 pn_gterminal_positive_storage_ac=1e4 \
+                pn_gterminal_positive_storage_noise=2e4\n\
+                .option keepopinfo\n.noise v(out) v1 lin 3 100 300\n.end\n";
+    let plots = run(deck);
+    close(plots[0].value("v(out)", 0).unwrap().re, 0.1 / 0.14, 1e-10);
+    for (i, frequency) in column(&plots[1], "frequency").into_iter().enumerate() {
+        let denominator = 0.14_f64.hypot(std::f64::consts::TAU * frequency * 2e-6);
+        let current_noise = (4. * BOLTZMANN * KELVIN * 0.1).sqrt();
+        close(
+            plots[1].value("onoise_spectrum", i).unwrap().re,
+            current_noise / denominator,
+            1e-10,
+        );
+        close(
+            plots[1].value("inoise_spectrum", i).unwrap().re,
+            current_noise / 0.1,
+            1e-10,
+        );
+    }
+}

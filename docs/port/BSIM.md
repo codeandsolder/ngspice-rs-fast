@@ -7,9 +7,9 @@ setter. The v3.2 and v3.3 source schemas are distinct; a v3.2 card does not
 admit ACNQSMOD or LINTNOI. The solver owns physical series-prime and NQS
 coordinates, sparse stamping, limiting, integration history and diagnostics.
 All CAPMOD 0–3 modes and native QS/NQS AC, DC and transient behavior are
-qualified for v3.2, with NOIMOD 1–4 noise including NQS. Native v3.3 QS noise
-and first-order NQS state/AC remain supported with their existing admission
-boundaries. Negative XPART, unqualified charge selectors and unsupported
+qualified for v3.2, with NOIMOD 1–4 noise including NQS. Native v3.3 QS
+noise, independent NQS state/AC selectors, and exact augmented physical
+Taylor germs are supported with their existing admission boundaries. Negative XPART, unqualified charge selectors and unsupported
 analysis modes fail explicitly.
 
 Native v3.2 setup and temperature events are separate from speculative
@@ -217,7 +217,7 @@ The accepted v3.3 physical implementation lives in `model-compact-intrinsic::bsi
 
 DC is available even for unqualified storage modes. CAPMOD 0–3 use their distinct qualified quasi-static laws. Other charge selectors and negative XPART explicitly refuse charge-dependent analyses; ACM source/drain geometry remains unsupported. Sensitivity is unsupported. The device is linear for distortion, as in C.
 
-For `NQSMOD=1`, the solver binds the producer's signed `charge_deficit` coordinate (`1e-9 C` per unit), after the series primes, as a constitutive unknown rather than an electrical voltage. The external terminals remain D/G/S/B. The state starts at zero in the operating point; the producer returns the complete augmented F/Q/J, and the companion integrator owns the accepted state and storage-rate history. The state equation is checked in amperes, not against an ordinary voltage tolerance. Electrical shunts do not target the state. Terminal charge and observations consume the same producer Q, with extrinsic storage only for transient NQS. For `ACNQSMOD=1`, the frequency-specific complex matrix replaces the ordinary small-signal stamp at the equilibrium point; this does not change time storage. If NQSMOD also selects a transient state, the AC law pins the reserved coordinate. No frequency-domain capacitance enters the transient history. NQS noise and ACNQS pole-zero are explicit unsupported analyses. The derivative-array Taylor path awaits the independently qualified augmented producer jets (#340).
+For `NQSMOD=1`, the solver binds the producer's signed `charge_deficit` coordinate (`1e-9 C` per unit), after the series primes, as a constitutive unknown rather than an electrical voltage. The external terminals remain D/G/S/B. The state starts at zero in the operating point; the producer returns the complete augmented F/Q/J, and the companion integrator owns the accepted state and storage-rate history. The state equation is checked in amperes, not against an ordinary voltage tolerance. Electrical shunts do not target the state. Terminal charge and observations consume the same producer Q, with extrinsic storage only for transient NQS. For `ACNQSMOD=1`, the frequency-specific complex matrix replaces the ordinary small-signal stamp at the equilibrium point; this does not change time storage. If NQSMOD also selects a transient state, the AC law pins the reserved coordinate. No frequency-domain capacitance enters the transient history. NQS noise and ACNQS pole-zero are explicit unsupported analyses. The v3.3 derivative-array path binds the producer's exact order-0–64 F/Q/G/C germs, including the signed deficit coordinate. Each coefficient of electrical bias is referenced to the intrinsic source; the deficit is never voltage-referenced. The shared prepared bridge sums aliased MNA rows and columns, and records the three independent electrical charge pairs QB/QG/QD plus QSTATE in their native polarity/multiplicity normalization. QSTATE has no electrical incidence and participates in timestep control alongside the electrical charge pairs. ACNQSMOD alone uses the quasi-static time germ and the independent frequency-specific small signal. Executed physical guards are forwarded by site identity; candidate histories are disposable until the solver accepts the coupled limit. The v3.2 revision has its own scalar setup and storage laws, but does not advertise this Taylor capability.
 
 The `bsim3_{defaults,setup,dc,device,schema}` tests cover source binding and native loading. Opt-in `c_bsim3_{schema,setup,dc,charge,device,small_signal}_reference` and `c_noise_reference::bsim3_noise_sources_match_c_batch_mode` compare against the C reference. Producer tests separately qualify physical derivatives and noise spectra; solver reference tests verify actual circuit behavior. Goldens under `m11_bsim3_{op,dc,ac,tran}` exercise end-to-end simulation.
 
@@ -228,7 +228,7 @@ The `bsim3_{defaults,setup,dc,device,schema}` tests cover source binding and nat
 | B3-0 tables/schema | done for the generated interface facts and explicit setters; the **physical-unit audit is partial** (`Parameter::input_unit` still returns `None` for unaudited keywords) |
 | B3-1 temperature/instance setup | done (`b3temp.c`, `b3set.c` defaults, `b3check.c` diagnostics) |
 | B3-2 DC load | done, differentially verified |
-| B3-3 charges and transient | done for `capMod=0–3`/QS and first-order NQS state binding |
+| B3-3 charges and transient | done for `capMod=0–3`/QS and NQS state binding; v3.3 exact derivative-array qualification in #340 |
 | B3-4 small signal / noise | done for `.dc`, `.ac`, `.pz`, `.tf`, `.noise` and `.disto` (linear, as C); `.sens` refused |
 | B3-5 goldens and binning coverage | done: `m11_bsim3_{op,dc,ac,tran}` and `m11_bsim4_{op,dc,ac,pz,noise,tran,bin_dc}` under `xtask golden verify` (binning end to end in `m11_bsim4_bin_dc`) |
 | B4-0 tables/schema | done |
@@ -237,7 +237,7 @@ The `bsim3_{defaults,setup,dc,device,schema}` tests cover source binding and nat
 
 ### Next: what remains
 
-1. **NQS follow-ups:** independently qualify noise, ACNQS pole-zero and the exact augmented Taylor/derivative-array binding (#340).
+1. **NQS follow-ups:** independently qualify v3.3 NQS noise and ACNQS pole-zero; exact augmented v3.3 Taylor binding is implemented in #340.
 2. **Bit-level fidelity** (#193). BSIM3 is a reimplementation, so its arithmetic
    is not C's operation order: the `m11_bsim3_tran` fixture needs
    `reltol=1e-5` because at the default tolerance its step sequence drifts

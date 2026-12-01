@@ -441,3 +441,233 @@ fn nqs_uic_initializes_and_advances_charge_deficit() {
         }
     }
 }
+
+macro_rules! nqs_feedback_case {
+    ($name:ident, $family:literal, $polarity:expr, $direction:expr, $capmod:expr, $xpart:expr, $acnqs:expr, $temperature:expr) => {
+        #[test]
+        #[ignore = "requires NGSPICE_BIN; compare coupled physical NQS derivative-array trajectories"]
+        fn $name() {
+            nqs_feedback($family, $polarity, $direction, $capmod, $xpart, $acnqs, $temperature);
+        }
+    };
+}
+
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_nmos_reverse_capmod_0,
+    "nmos",
+    1.,
+    -1.,
+    0,
+    0.,
+    0,
+    27.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_nmos_reverse_capmod_1,
+    "nmos",
+    1.,
+    -1.,
+    1,
+    0.5,
+    1,
+    85.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_nmos_reverse_capmod_2,
+    "nmos",
+    1.,
+    -1.,
+    2,
+    1.,
+    0,
+    27.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_nmos_reverse_capmod_3,
+    "nmos",
+    1.,
+    -1.,
+    3,
+    0.,
+    1,
+    85.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_nmos_forward_capmod_0,
+    "nmos",
+    1.,
+    1.,
+    0,
+    0.,
+    0,
+    27.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_nmos_forward_capmod_1,
+    "nmos",
+    1.,
+    1.,
+    1,
+    0.5,
+    1,
+    85.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_nmos_forward_capmod_2,
+    "nmos",
+    1.,
+    1.,
+    2,
+    1.,
+    0,
+    27.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_nmos_forward_capmod_3,
+    "nmos",
+    1.,
+    1.,
+    3,
+    0.,
+    1,
+    85.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_pmos_reverse_capmod_0,
+    "pmos",
+    -1.,
+    -1.,
+    0,
+    0.,
+    0,
+    27.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_pmos_reverse_capmod_1,
+    "pmos",
+    -1.,
+    -1.,
+    1,
+    0.5,
+    1,
+    85.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_pmos_reverse_capmod_2,
+    "pmos",
+    -1.,
+    -1.,
+    2,
+    1.,
+    0,
+    27.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_pmos_reverse_capmod_3,
+    "pmos",
+    -1.,
+    -1.,
+    3,
+    0.,
+    1,
+    85.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_pmos_forward_capmod_0,
+    "pmos",
+    -1.,
+    1.,
+    0,
+    0.,
+    0,
+    27.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_pmos_forward_capmod_1,
+    "pmos",
+    -1.,
+    1.,
+    1,
+    0.5,
+    1,
+    85.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_pmos_forward_capmod_2,
+    "pmos",
+    -1.,
+    1.,
+    2,
+    1.,
+    0,
+    27.
+);
+nqs_feedback_case!(
+    nqs_derivative_array_feedback_pmos_forward_capmod_3,
+    "pmos",
+    -1.,
+    1.,
+    3,
+    0.,
+    1,
+    85.
+);
+
+fn nqs_feedback(
+    family: &str,
+    polarity: f64,
+    direction: f64,
+    capmod: i32,
+    xpart: f64,
+    acnqs: i32,
+    temperature: f64,
+) {
+    let tag = format!("physical-array-{family}-{direction}-{capmod}-{xpart}-{acnqs}-{temperature}");
+    // The independent C run has exactly the physical feedback
+    // circuit. Only the solver run adds an isolated differentiator,
+    // whose derived storage obligates the coupled array path.
+    let text = format!(
+        "BSIM3 {tag}\nvdd rail 0 {}\nvs s 0 {}\nvb b 0 {}\nvg g 0 pwl(0 {} 0.1n {} 0.2n {} 0.3n {})\nrl rail d 2k\ncl d s 10f\ncfb d g 2f\nm1 d g s b nn l=1u w=10u m=2 nrd=2 nrs=3 ad=2p as=1p pd=4u ps=3u\n.model nn {family} level=8 capmod={capmod} xpart={xpart} nqsmod=1 acnqsmod={acnqs} rsh=10 cgdo=1e-10 cgso=2e-10 cj=1e-3 cjsw=1e-10\n.temp {temperature}\n.options method=gear reltol=1e-7 abstol=1e-13 vntol=1e-9 chgtol=1e-18\n.tran 0.125p 0.25n 0 0.125p",
+        polarity * direction.mul_add(0.8, 0.4),
+        polarity * 0.4,
+        polarity * (-0.9),
+        polarity * 1.5,
+        polarity * 2.9,
+        polarity * 2.,
+        polarity * 2.
+    );
+    let reference = run_c_tran(&tag, &text);
+    let driven = text.replace(
+        ".tran 0.125p",
+        "b1 rate 0 v=1n*ddt(v(g))\nr1 rate 0 1k\n.tran 0.125p",
+    );
+    let actual = run_rust(&driven);
+    for time in [
+        0.025e-9, 0.05e-9, 0.075e-9, 0.125e-9, 0.15e-9, 0.175e-9, 0.225e-9,
+    ] {
+        let slope = if time < 0.1e-9 {
+            14.
+        } else if time < 0.2e-9 {
+            -9.
+        } else {
+            0.
+        };
+        assert!(
+            (at(&actual, "v(rate)", time) - polarity * slope).abs() < 1e-6,
+            "{tag}: derivative drive at {time:e}"
+        );
+        for name in ["v(d)", "v(m1#charge)", "i(vdd)", "i(vg)", "i(vs)", "i(vb)"] {
+            let a = at(&actual, name, time);
+            let b = at(&reference, name, time);
+            let absolute = match name {
+                "v(d)" => 2e-6,
+                "v(m1#charge)" => 2e-9,
+                _ => 2e-10,
+            };
+            assert!(
+                (a - b).abs() <= 2e-3 * b.abs() + absolute,
+                "{tag} {time:e} {name}: {a:e} != {b:e}"
+            );
+        }
+    }
+}
