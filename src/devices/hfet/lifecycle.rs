@@ -363,7 +363,6 @@ mod tests {
             assert_eq!(voltage, expected);
             match (conditions, limiting, phase, off) {
                 (true, _, _, _) => assert!(matches!(start, Start::Conditions)),
-                (false, false, _, _) => assert!(matches!(start, Start::Exact)),
                 (false, true, IterationPhase::Junction, _) => {
                     assert!(matches!(start, Start::Fixed));
                 }

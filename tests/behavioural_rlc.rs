@@ -565,7 +565,7 @@ fn controlled_nonlinear_charge_preserves_history_through_stiff_transition() -> S
             let current = plot.value("i(c1)", index).unwrap().re;
             let u = v - control;
             let charge = 1e-6 * 0.5f64.mul_add(u.powi(3), u);
-            integral = f64::mul_add((0.5e-3 * (v + previous.1)), t - previous.0, integral);
+            integral = f64::mul_add(0.5e-3 * (v + previous.1), t - previous.0, integral);
             previous = (t, v);
             max_balance = max_balance.max((charge + integral).abs());
             max_kcl = max_kcl.max((current + v / 1000.).abs());
@@ -702,7 +702,7 @@ fn derivative_array_resolves_current_controls_and_algebraic_coupling() -> SpiceR
             let x = 1000.0f64.mul_add(plot.value("time", point).unwrap().re, 2.);
             close(
                 plot.value("v(first)", point).unwrap().re,
-                f64::mul_add((3. * x), -x, 2.),
+                f64::mul_add(3. * x, -x, 2.),
                 1e-9,
             );
             close(plot.value("v(out)", point).unwrap().re, -6. * x, 1e-9);

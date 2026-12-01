@@ -86,11 +86,11 @@ fn capacitor_area_sidewall_geometry_and_scalar_precedence() {
     );
     close(
         parameters(&n, 0).unwrap().nominal_value(),
-        f64::mul_add((3e-9 * 2.0), 13e-6, 2e-3 * 5e-6 * 8e-6),
+        f64::mul_add(3e-9 * 2.0, 13e-6, 2e-3 * 5e-6 * 8e-6),
     );
     close(
         parameters(&n, 1).unwrap().nominal_value(),
-        f64::mul_add((3e-9 * 2.0), 17e-6, 2e-3 * 7e-6 * 10e-6),
+        f64::mul_add(3e-9 * 2.0, 17e-6, 2e-3 * 7e-6 * 10e-6),
     );
     close(parameters(&n, 2).unwrap().nominal_value(), 7e-6);
     close(
@@ -124,7 +124,7 @@ fn temperature_coefficients_scale_and_parallel_multiplicity() {
     let p = parameters(&n, 0).unwrap();
     close(
         p.effective_value(&context).unwrap(),
-        100.0 * f64::mul_add((0.001 * 55.0), 55.0, 1.0),
+        100.0 * f64::mul_add(0.001 * 55.0, 55.0, 1.0),
     );
     close(p.effective_value(&ModelContext::default()).unwrap(), 100.0);
     assert!(n.models[0].parameters.iter().all(|p| p.name != "tnom"));

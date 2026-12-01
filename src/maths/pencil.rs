@@ -39,7 +39,9 @@ use crate::primitives::{Complex, Real, SpiceResult};
 mod search;
 
 #[cfg(test)]
-pub(crate) use search::report_c_trace;
+pub(crate) fn report_c_trace(load: &PencilLoad, name: &str, trace: &str) {
+    search::report_c_trace(load, name, trace);
+}
 
 /// The roots of a pencil, see [`pencil_roots`].
 #[derive(Debug, Clone, PartialEq)]

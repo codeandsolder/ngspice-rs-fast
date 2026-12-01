@@ -2880,8 +2880,8 @@ mod junction_preparation_tests {
                                     forward_threshold: 2e-12,
                                     reverse_threshold: ratio
                                         * f64::mul_add(
-                                            ((if side == 0 { 1e-6 } else { 2e-6 })
-                                                * (if side == 0 { 1.0 } else { 4.0 })),
+                                            (if side == 0 { 1e-6 } else { 2e-6 })
+                                                * (if side == 0 { 1.0 } else { 4.0 }),
                                             1e-10,
                                             area * density + perimeter * 1e-10,
                                         ),

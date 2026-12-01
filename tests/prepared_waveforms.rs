@@ -524,7 +524,7 @@ fn prepared_sine_jets_respect_delay_hold_and_exact_analytic_derivatives() {
             2.,
             3. * phase,
             -3. * damping * phase,
-            3. * f64::mul_add((0.5 * damping * damping), phase, -(phase.powi(3) / 6.)),
+            3. * f64::mul_add(0.5 * damping * damping, phase, -(phase.powi(3) / 6.)),
         ];
         for limit in [Limit::Left, Limit::Right] {
             let actual = wave.taylor_at(-0.25, 0.125, 3, limit).unwrap();

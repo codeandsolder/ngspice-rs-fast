@@ -1912,7 +1912,7 @@ mod tests {
                         for j in 0..2 {
                             let sign = if i == j { 1. } else { -1. };
                             let hessian = f64::mul_add(
-                                (f64::mul_add(slope_q, first, -op.czgd) * curvature),
+                                f64::mul_add(slope_q, first, -op.czgd) * curvature,
                                 sign,
                                 f64::mul_add(slope_q, second, curvature_q * first * first)
                                     * effective_gradient[i]

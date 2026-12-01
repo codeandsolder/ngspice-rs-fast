@@ -114,7 +114,7 @@ fn diode_harmonics_follow_the_exponential_taylor_coefficients() {
     // stamp: `i1 0 a ... distof1 A` pulls 0.5 A out of `a`.
     let h1 = -0.5 * amplitude / g;
     let h2 = -c2 * h1 * h1 / g;
-    let h3 = -f64::mul_add((c3 * h1 * h1), h1, c2 * 2. * h1 * h2) / g;
+    let h3 = -f64::mul_add(c3 * h1 * h1, h1, c2 * 2. * h1 * h2) / g;
     for plot in &plots {
         assert_eq!(column(plot, "frequency").len(), 5);
     }
@@ -156,7 +156,7 @@ fn diode_intermodulation_follows_the_volterra_kernels() {
     let sum = -c2 * x * y / g;
     let h2 = -c2 * x * x / g;
     // dloadfns.c D1n2F12: (c2 (4 X M + 2 B X2) + 3 c3 X^2 B) / 3.
-    let third = -f64::mul_add((3. * c3 * x * x), y, c2 * (4. * x * sum + 2. * y * h2)) / 3. / g;
+    let third = -f64::mul_add(3. * c3 * x * x, y, c2 * (4. * x * sum + 2. * y * h2)) / 3. / g;
     for value in column(&plots[0], "v(a)") {
         close(value, 4. * sum, 1e-9);
     }

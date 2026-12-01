@@ -857,7 +857,7 @@ fn geometry_discontinuities_preserve_positive_elements_and_reference_planes() {
     };
     let bend = wide.right_angle_corner(substrate, band).unwrap();
     assert_eq!(bend.element_count(), 3);
-    let expected_cap = 1e-12 * 2e-3 * f64::mul_add((10.35 * 4.4 + 2.5), 2.5, 2.6 * 4.4 + 5.64);
+    let expected_cap = 1e-12 * 2e-3 * f64::mul_add(10.35 * 4.4 + 2.5, 2.5, 2.6 * 4.4 + 5.64);
     assert!(
         bend.elements()
             .iter()

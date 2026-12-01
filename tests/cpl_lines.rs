@@ -1882,7 +1882,7 @@ fn resistor_delay_reference() -> Vec<[f64; 4]> {
                     let mut outgoing = 0.;
                     for (source, &gain) in transmission[mode].iter().enumerate() {
                         outgoing += f64::mul_add(
-                            (f64::from(u8::from(mode == source)) - gain),
+                            f64::from(u8::from(mode == source)) - gain,
                             incident[tick][stage][side][source],
                             gain * incident[tick][stage][1 - side][source],
                         );

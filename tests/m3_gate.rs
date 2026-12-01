@@ -60,7 +60,7 @@ impl Fixture {
         let mut request = self.input();
         request
             .arguments
-            .extend(extra.iter().map(|s| s.to_string()));
+            .extend(extra.iter().map(ToString::to_string));
         let request = self.config.plan(request)?;
         let mut circuit = self.config.circuit(&self.netlist)?;
         companion_transient(&mut circuit, &request, &self.config.context())
@@ -73,7 +73,7 @@ impl Fixture {
         let mut request = self.input();
         request
             .arguments
-            .extend(extra.iter().map(|s| s.to_string()));
+            .extend(extra.iter().map(ToString::to_string));
         let request = self.config.plan(request)?;
         let mut circuit = self.config.circuit(&self.netlist)?;
         request.run(&mut circuit, &self.config.context())
@@ -124,8 +124,17 @@ fn expm(m: &[Vec<f64>]) -> Vec<Vec<f64>> {
         .iter()
         .map(|row| row.iter().map(|v| v.abs()).sum::<f64>())
         .fold(0., f64::max);
-    let squarings = (norm / 0.25).log2().ceil().max(0.) as u32;
-    let scale = 0.5_f64.powi(squarings as i32);
+    assert!(norm.is_finite(), "matrix norm must be finite");
+    let mut scaled_norm = norm;
+    let mut squarings = 0_i32;
+    loop {
+        if scaled_norm <= 0.25 {
+            break;
+        }
+        scaled_norm *= 0.5;
+        squarings += 1;
+    }
+    let scale = 0.5_f64.powi(squarings);
     let scaled: Vec<Vec<f64>> = m
         .iter()
         .map(|row| row.iter().map(|v| v * scale).collect())
@@ -389,7 +398,7 @@ fn coupled() -> Model {
     // E v' = [(vin - va)/R1 ; -vb/R2], E = [[c1+c12, -c12], [-c12, c2+c12]].
     let (r1, r2, c1, c12, c2) = (1e3, 1e3, 1e-6, 2e-6, 1e-6);
     let coupling_squared = c12 * c12;
-    let det = f64::mul_add((c1 + c12), c2 + c12, -coupling_squared);
+    let det = f64::mul_add(c1 + c12, c2 + c12, -coupling_squared);
     let inv = [[(c2 + c12) / det, c12 / det], [c12 / det, (c1 + c12) / det]];
     Model {
         lti: Lti {
@@ -629,7 +638,7 @@ fn energy_balance_holds_for_rc_rl_and_rlc_drives() {
             10.,
             |p, k| {
                 f64::mul_add(
-                    (0.5 * 1e-6),
+                    0.5 * 1e-6,
                     column(p, "v(out)")[k].powi(2),
                     0.5 * 1e-3 * column(p, "i(l1)")[k].powi(2),
                 )
@@ -641,7 +650,7 @@ fn energy_balance_holds_for_rc_rl_and_rlc_drives() {
             10.,
             |p, k| {
                 f64::mul_add(
-                    (0.5 * 1e-6),
+                    0.5 * 1e-6,
                     column(p, "v(out)")[k].powi(2),
                     0.5 * 1e-3 * column(p, "i(l1)")[k].powi(2),
                 )
@@ -986,7 +995,7 @@ fn rlc_ac_sweep_matches_the_closed_form_and_the_c_data() {
             assert_eq!(f.im, 0.);
             // `.ac lin 100 100 10k`: f_k = 100 + 100 k.
             assert!(
-                (f.re - 100.0f64.mul_add(k as f64, 100.)).abs() <= 1e-9,
+                (f.re - 100.0f64.mul_add(f64::from(u32::try_from(k).unwrap()), 100.)).abs() <= 1e-9,
                 "{label} {k}"
             );
             let h = rlc_transfer(f.re);

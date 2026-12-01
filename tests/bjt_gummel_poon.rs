@@ -706,7 +706,7 @@ fn bipolar_and_diode_fixed_stamps_replay_the_unbound_matrix() {
             let mut x = bias.clone();
             for (k, element) in x.as_mut_slice().iter_mut().enumerate() {
                 *element = f64::mul_add(
-                    (0.0001 * (f64::from(step) + 1.)),
+                    0.0001 * (f64::from(step) + 1.),
                     (k % 3) as f64 - 1.,
                     *element,
                 );

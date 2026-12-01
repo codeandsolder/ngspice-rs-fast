@@ -328,7 +328,7 @@ fn prepared_polar_interpolates_log_magnitude_and_linear_unwrapped_phase() -> Spi
             Complex::real(13.),
         );
         for (f, magnitude, degrees) in [
-            (50., 1., 170.),
+            (50., 1., 170_f64),
             (100., 1., 170.),
             (1000., 10., 170. + 360. * 900. / 9900.),
             (10000., 100., 530.),

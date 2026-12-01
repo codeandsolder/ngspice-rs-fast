@@ -155,7 +155,7 @@ fn assert_cubic(roots: &[Complex], coefficients: [Real; 4]) {
             + Complex::real(a0);
         let radius = root.magnitude();
         let bound = f64::mul_add(
-            ((a3.abs() * radius + a2.abs()) * radius + a1.abs()),
+            (a3.abs() * radius + a2.abs()) * radius + a1.abs(),
             radius,
             a0.abs(),
         );
@@ -197,7 +197,7 @@ fn a_notch_finds_all_poles_and_zeros() {
         &roots(&plot, "pole"),
         [
             g1 + g2,
-            f64::mul_add((l * g1), g2, c2),
+            f64::mul_add(l * g1, g2, c2),
             l * f64::mul_add(c1, g1 + g2, g1 * c2),
             l * c1 * c2,
         ],
@@ -445,7 +445,7 @@ fn simulate_writes_c_layout_and_composes_with_other_analyses() {
         &roots(&raw.plots[3].plot, "pole"),
         [
             g1 + g2,
-            f64::mul_add((l * g1), g2, c1 + ct),
+            f64::mul_add(l * g1, g2, c1 + ct),
             l * f64::mul_add(g2, c1, g1 * ct),
             l * c1 * ct,
         ],

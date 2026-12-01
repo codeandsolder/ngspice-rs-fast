@@ -134,7 +134,8 @@ impl CircuitComponents {
 // Test-only counters at the actual shared preparation operations, not a
 // synthetic estimate from point counts. Thread-local for parallel unit tests.
 #[cfg(test)]
-pub(crate) mod preparation_metrics {
+#[doc(hidden)]
+pub mod preparation_metrics {
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
     pub struct Counts {
         pub(crate) name_lookups: usize,

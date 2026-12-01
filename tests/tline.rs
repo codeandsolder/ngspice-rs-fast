@@ -120,7 +120,7 @@ fn an_open_line_doubles_at_the_far_end_and_returns_at_two_td() {
         f64::midpoint(1., gamma) * source(t - 2e-9)
     });
     let near = worst(&plot, "v(a)", |t| {
-        f64::mul_add((0.5 * gamma), source(t - 4e-9), 0.5 * source(t))
+        f64::mul_add(0.5 * gamma, source(t - 4e-9), 0.5 * source(t))
     });
     assert!(far < 1e-9, "{far}");
     assert!(near < 1e-9, "{near}");
@@ -170,7 +170,7 @@ fn a_mismatched_line_rings_to_the_resistive_divider() {
     for k in 0..6 {
         expected += term;
         // Plateau just before the next arrival at (2k + 3) TD.
-        let t = f64::mul_add((2. * f64::from(k) + 3.), 1e-9, -1e-12);
+        let t = f64::mul_add(2. * f64::from(k) + 3., 1e-9, -1e-12);
         let index = times.partition_point(|x| *x < t) - 1;
         assert!(
             (v[index] - expected).abs() < 1e-9,
