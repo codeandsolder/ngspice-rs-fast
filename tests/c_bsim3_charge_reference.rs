@@ -7,7 +7,7 @@
 //! from C charge values because its CTM product rule is incorrect; conservation
 //! gives the intrinsic source column in the selected conduction direction.
 #[path = "support/bsim3_reference.rs"]
-mod reference;
+pub mod reference;
 
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};

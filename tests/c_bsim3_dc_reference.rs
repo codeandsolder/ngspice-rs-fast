@@ -2,7 +2,7 @@
 //! operating-point values. C supplies the converged internal bias, so this
 //! isolates the load physics from solver wiring that does not exist yet.
 #[path = "support/bsim3_reference.rs"]
-mod reference;
+pub mod reference;
 
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};

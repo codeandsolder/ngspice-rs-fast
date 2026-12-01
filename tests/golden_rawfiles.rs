@@ -11,7 +11,7 @@
 //! for the one difference that is inherent to the format.
 
 #[path = "support/golden_expected_schema.rs"]
-mod expected_schema;
+pub mod expected_schema;
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -11,7 +11,7 @@
 use std::path::Path;
 
 #[path = "support/bsim_physical.rs"]
-mod bsim_physical;
+pub mod bsim_physical;
 
 use ngspice_rs::analysis::{Plot, RunConfig};
 use ngspice_rs::netlist::Parser;

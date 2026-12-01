@@ -3,7 +3,7 @@
 //! difference Jacobians, gate charge, observations and explicit gaps.
 //! C-golden comparisons live in `xtask golden verify` (`m10_jfet_*`).
 #[path = "support/mos_jfet.rs"]
-mod mos_jfet;
+pub mod mos_jfet;
 use mos_jfet::{close, entry, value};
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot, RunConfig};
 use ngspice_rs::devices::{Circuit, ModelContext};

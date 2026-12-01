@@ -5,7 +5,7 @@
 //! pole-zero, noise, distortion or sensitivity routines). C-golden
 //! comparisons (`m10_mos6_*`) live in `xtask golden verify`.
 #[path = "support/mos_jfet.rs"]
-mod mos_jfet;
+pub mod mos_jfet;
 use mos_jfet::{bias, close, entry, op, residual, row};
 use ngspice_rs::analysis::Plot;
 use ngspice_rs::devices::{AnalysisMode, Circuit, LoadRequest, ModelContext};

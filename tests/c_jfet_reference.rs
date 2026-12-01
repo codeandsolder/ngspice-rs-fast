@@ -25,7 +25,7 @@ use ngspice_rs::analysis::{Plot, RawFile};
 use ngspice_rs::cli::simulate;
 
 #[path = "support/c_parameter_sweep.rs"]
-mod c_parameter_sweep;
+pub mod c_parameter_sweep;
 
 /// Runs `deck` (title, cards and analysis, no `.end`) in C and in the port's
 /// `simulate` front end; returns (port, C) plots.

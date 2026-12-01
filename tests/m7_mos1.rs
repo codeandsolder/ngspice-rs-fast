@@ -3,7 +3,7 @@
 //! restatements of `mos1temp.c`/`mos1load.c`/`DEVqmeyer` and finite
 //! differences. C-golden comparisons live in `xtask golden verify`.
 #[path = "support/mos_jfet.rs"]
-mod mos_jfet;
+pub mod mos_jfet;
 use mos_jfet::{bias, close, entry, op, residual, row};
 use ngspice_rs::devices::{
     AnalysisMode, Circuit, Forcing, Limit, LoadRequest, ModelContext, StateHistory, TransientTiming,

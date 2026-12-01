@@ -1,7 +1,7 @@
 //! MESA coefficients depend on prime-node biases, but their independent
 //! rate drives are the prime-prime voltages. KS adds a third control.
 #[path = "support/physical_rate_checks.rs"]
-mod physical_rate;
+pub mod physical_rate;
 use ngspice_rs::analysis::RunConfig;
 use ngspice_rs::devices::{Circuit, Limit, ModelContext, TransientTiming};
 use ngspice_rs::maths::Vector;

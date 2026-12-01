@@ -68,7 +68,7 @@ fn point_deck(deck: &str, inner: (&str, f64), outer: (&str, f64), index: usize) 
 
 /// Run Rust's nested `.dc` and independent fresh C operating points for
 /// each parameter combination. The inner parameter varies fastest.
-pub(super) fn nested(
+pub fn nested(
     tag: &str,
     deck: &str,
     inner: (&str, &[f64]),

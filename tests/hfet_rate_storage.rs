@@ -1,6 +1,6 @@
 //! HFET incremental storage, scalar and physical derivative-array cross-checks.
 #[path = "support/physical_rate_checks.rs"]
-mod physical_rate;
+pub mod physical_rate;
 use ngspice_rs::analysis::RunConfig;
 use ngspice_rs::devices::{Circuit, Limit, ModelContext, TransientTiming};
 use ngspice_rs::maths::Vector;

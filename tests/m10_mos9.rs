@@ -8,7 +8,7 @@
 //! `tests/c_noise_reference.rs` and `tests/c_pole_zero.rs` compare MOS9
 //! `.noise` and `.pz` with live C.
 #[path = "support/mos_jfet.rs"]
-mod mos_jfet;
+pub mod mos_jfet;
 use mos_jfet::{bias, close, row};
 use ngspice_rs::analysis::Plot;
 use ngspice_rs::devices::{Circuit, ModelContext};

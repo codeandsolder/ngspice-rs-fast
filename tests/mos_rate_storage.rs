@@ -1,6 +1,6 @@
 //! Physical Meyer storage: path integrals and independent state/rate partials.
 #[path = "support/physical_rate.rs"]
-mod physical_rate;
+pub mod physical_rate;
 
 use ngspice_rs::analysis::RunConfig;
 use ngspice_rs::devices::{Circuit, Limit, ModelContext, TransientTiming};

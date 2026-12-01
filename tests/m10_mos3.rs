@@ -5,7 +5,7 @@
 //! in `xtask golden verify`; `tests/c_noise_reference.rs` compares MOS3
 //! `.noise` with live C.
 #[path = "support/mos_jfet.rs"]
-mod mos_jfet;
+pub mod mos_jfet;
 use mos_jfet::{bias, close, entry, op, row};
 use ngspice_rs::analysis::Plot;
 use ngspice_rs::devices::{Circuit, ModelContext};

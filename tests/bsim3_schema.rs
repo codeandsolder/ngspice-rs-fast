@@ -10,7 +10,7 @@ use ngspice_rs::netlist::source::parse_deck_text;
 use ngspice_rs::primitives::SpiceResult;
 
 #[path = "support/model_schema_contract.rs"]
-mod model_schema_contract;
+pub mod model_schema_contract;
 
 use model_schema_contract::SchemaContract;
 

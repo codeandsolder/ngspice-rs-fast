@@ -2,7 +2,7 @@
 //! C's, including internal-node circuits (RSH/NRD/NRS) and PMOS polarity.
 //! `.dc`, `.ac` and `.tran` are compared in `c_bsim3_small_signal_reference.rs`.
 #[path = "support/bsim3_reference.rs"]
-mod reference;
+pub mod reference;
 
 use model_compact_intrinsic::bsim3v33::Bias;
 use ngspice_conformance::ngspice::Scratch;

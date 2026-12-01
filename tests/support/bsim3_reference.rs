@@ -10,7 +10,7 @@ use ngspice_conformance::{
 };
 use std::{fmt::Write as _, fs, path::Path};
 
-pub(super) struct BodyProbe<'a> {
+pub struct BodyProbe<'a> {
     pub binary: &'a Path,
     pub model: &'a str,
     pub instance: &'a str,

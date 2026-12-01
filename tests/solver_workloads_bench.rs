@@ -2,9 +2,9 @@
 use std::time::Duration;
 
 #[path = "performance_workloads/decks.rs"]
-mod decks;
+pub mod decks;
 #[path = "performance_workloads/matrix.rs"]
-mod matrix;
+pub mod matrix;
 
 fn report(workload: &str, phase: &str, operations: u32, elapsed: Duration) {
     println!(
