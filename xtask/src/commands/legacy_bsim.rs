@@ -1,4 +1,5 @@
 //! Independent C reference capture for the legacy BSIM terminal witnesses.
+use super::reference_table::{numeric_rows, printed, scalar};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -135,17 +136,6 @@ fn deck(equivalent: bool, transient: bool) -> (String, Vec<String>) {
     (lines.join("\n"), names)
 }
 
-fn scalar(text: &str) -> Result<f64, String> {
-    let value = text
-        .trim()
-        .parse::<f64>()
-        .map_err(|error| format!("invalid reference scalar {text:?}: {error}"))?;
-    if !value.is_finite() {
-        return Err(format!("nonfinite reference scalar {text:?}"));
-    }
-    Ok(value)
-}
-
 // The witness format uses a signed, at least two-digit decimal exponent.
 fn scientific(value: f64) -> Result<String, String> {
     let text = format!("{value:.17e}");
@@ -154,23 +144,6 @@ fn scientific(value: f64) -> Result<String, String> {
         .ok_or_else(|| format!("nonfinite reference value {value}"))?;
     let exponent = exponent.parse::<i32>().map_err(|error| error.to_string())?;
     Ok(format!("{mantissa}e{exponent:+03}"))
-}
-
-fn printed<'a>(log: &'a str, name: &str, count: usize) -> Result<Vec<&'a str>, String> {
-    let values: Vec<_> = log
-        .lines()
-        .filter_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            (key.trim() == name).then_some(value.trim())
-        })
-        .collect();
-    if values.len() != count {
-        return Err(format!(
-            "expected {count} values for {name}, got {}\n{log}",
-            values.len()
-        ));
-    }
-    Ok(values)
 }
 
 fn run(oracle: &Ngspice, scratch: &Scratch, text: &str) -> Result<String, String> {
@@ -219,20 +192,7 @@ fn samples(text: &str, width: usize) -> Result<Vec<Vec<f64>>, String> {
     if width == 0 {
         return Err("transient samples require a time column".to_owned());
     }
-    let mut rows = Vec::new();
-    for line in text.lines() {
-        let row: Vec<_> = line
-            .split_whitespace()
-            .map(scalar)
-            .collect::<Result<_, _>>()?;
-        if row.len() != width {
-            return Err(format!(
-                "expected {width} transient columns, got {}",
-                row.len()
-            ));
-        }
-        rows.push(row);
-    }
+    let rows = numeric_rows(text, width)?;
     if rows.len() < 2 || rows.windows(2).any(|pair| pair[0][0] > pair[1][0]) {
         return Err("invalid transient sample axis".to_owned());
     }

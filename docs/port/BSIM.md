@@ -28,6 +28,8 @@ transient circuits with both channel orientations, and repeated setup,
 temperature sweeps and reset. Native references include internal prime and
 charge coordinates. The physical laws are shared, not separate solver-side
 copies of the native model.
+Reproduce all four fixture tables without modifying them using
+`cargo xtask native-bsim3-fixtures --ngspice /path/to/ngspice --check`.
 
 **BSIM4 (4.8.3, `bsim4/`, levels 14/54) is ported and simulates every
 analysis C supports for it:** `.op`, `.dc` (sources, temperature, instance
