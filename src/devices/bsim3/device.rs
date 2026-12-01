@@ -1191,7 +1191,9 @@ impl Device for Bsim3 {
                         incidence
                     {
                         for ((outer, inner), current) in series {
-                            if outer != inner && (positive, negative) == (outer, inner) {
+                            let distinct = outer != inner;
+                            let same_branch = (positive, negative) == (outer, inner);
+                            if distinct && same_branch {
                                 return current;
                             }
                         }

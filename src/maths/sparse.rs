@@ -64,12 +64,12 @@ impl BiasEquationUnits {
         }
     }
 
-    fn absolute(self, current: Real, voltage: Real) -> Real {
+    const fn absolute(self, current: Real, voltage: Real) -> Real {
         self.current
             .mul_add(current, self.voltage.mul_add(voltage, self.floor))
     }
 
-    fn merge(self, other: Self) -> Self {
+    const fn merge(self, other: Self) -> Self {
         Self {
             current: self.current.max(other.current),
             voltage: self.voltage.max(other.voltage),

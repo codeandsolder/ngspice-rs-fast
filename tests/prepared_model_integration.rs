@@ -1049,6 +1049,68 @@ impl Kernel for ElectrothermalKernel {
 
 const ELECTROTHERMAL_PARAMETERS: [Real; 8] = [1e-3, 0.02, 1e-6, 2e-7, 0.1, 1e-3, 5e-4, 1e-6];
 
+// The MNA temperature-rise coordinate is representable even when adding it
+// to the ambient rounds back to the ambient. A physical heat balance must
+// not mistake that absolute-temperature quantization for zero heat flow.
+#[test]
+fn sub_ulp_temperature_rise_has_physical_heat_balance() {
+    let model = Artifact::new(electrothermal_descriptor(), ElectrothermalKernel).unwrap();
+    let mut parameters = ELECTROTHERMAL_PARAMETERS;
+    parameters[1] = 0.;
+    let voltage: Real = 1e-10;
+    let power = parameters[0] * voltage.powi(2);
+    let expected = power / parameters[4];
+    assert_eq!((300.15 + expected).to_bits(), 300.15_f64.to_bits());
+    for lanes in [1, 2] {
+        let mut circuit = Circuit::new();
+        let mut temperatures = Vec::new();
+        for lane in 0..lanes {
+            let input = circuit.add_node(&format!("input{lane}")).unwrap();
+            let temperature = circuit.add_node(&format!("heat{lane}")).unwrap();
+            let recovery = circuit.add_node(&format!("recovery{lane}")).unwrap();
+            temperatures.push(format!("v(heat{lane})"));
+            circuit
+                .add_device(Box::new(
+                    IndependentSource::new(
+                        &format!("v{lane}"),
+                        [input, NodeId::GROUND],
+                        true,
+                        voltage,
+                        Complex::ZERO,
+                        Waveform::Constant(voltage),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap();
+            circuit
+                .add_device(Box::new(
+                    PreparedDevice::new(
+                        &model,
+                        &format!("x{lane}"),
+                        vec![input, NodeId::GROUND, temperature, recovery],
+                        &parameters,
+                        InstanceTemperature::circuit(27.),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap();
+        }
+        circuit.finalize().unwrap();
+        let plan = AnalysisInput::new(AnalysisKind::OperatingPoint)
+            .resolve()
+            .unwrap();
+        let result = plan.run(&mut circuit, &AnalysisContext::default()).unwrap();
+        for name in temperatures {
+            let rise = result.value(&name, 0).unwrap().re;
+            let heat = parameters[4] * rise;
+            assert!(
+                (heat - power).abs() <= 1e-3 * power,
+                "{name}: {rise:e}, expected {expected:e}"
+            );
+        }
+    }
+}
+
 fn electrothermal_descriptor() -> Descriptor {
     let equations: Vec<_> = [
         ("p", EquationKind::Electrical),
