@@ -204,7 +204,7 @@ pub(in crate::devices) fn compile(
     let fingerprint = fingerprint(deck, scope, context);
     let mut budget = EvalBudget::default();
     let artifacts = deck
-        .compile_candidate(
+        .compile_bsim3_candidate(
             HspiceMosCandidateContext {
                 temperature_k: context.temperature + 273.15,
                 nominal_temperature_k: context.nominal_temperature + 273.15,

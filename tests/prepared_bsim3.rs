@@ -102,7 +102,7 @@ fn physical_occurrence_currents_and_admittance_match_the_producer_at_solved_node
                 let scope = ParamScope::for_netlist(&netlist)?;
                 let context = config.context().model_context();
                 let mut budget = EvalBudget::default();
-                let mut artifacts = bundle.bsim3.compile_candidate(
+                let mut artifacts = bundle.bsim3.compile_bsim3_candidate(
                     HspiceMosCandidateContext {
                         temperature_k: context.temperature + 273.15,
                         nominal_temperature_k: context.nominal_temperature + 273.15,
