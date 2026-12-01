@@ -1239,7 +1239,7 @@ fn deferred_ltspice_exp_uses_analysis_cap_for_rc_startup_and_direct_loads() {
                 .unwrap();
             let work = WorkBudget::default();
             let plan = PreparedAnalysisPlan::bind(
-                ngspice_rs::netlist::ParsedDeck::electrical_only(netlist),
+                ngspice_rs::analysis::prepared_plan::PreparedInput::electrical_only(netlist),
                 bundle.analysis_plan.as_ref().unwrap(),
                 PreparedDeclarations {
                     waveforms: &bundle.waveforms,
@@ -1437,7 +1437,7 @@ fn nested_prepared_repeat_uses_exact_events_and_physical_slopes() {
     }
     let work = model_preprocess_command::WorkBudget::default();
     let plan = ngspice_rs::analysis::prepared_plan::PreparedAnalysisPlan::bind(
-        ngspice_rs::netlist::ParsedDeck::electrical_only(netlist),
+        ngspice_rs::analysis::prepared_plan::PreparedInput::electrical_only(netlist),
         bundle.analysis_plan.as_ref().unwrap(),
         ngspice_rs::devices::subckt::PreparedDeclarations {
             waveforms: &bundle.waveforms,

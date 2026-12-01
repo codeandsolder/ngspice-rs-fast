@@ -23,12 +23,13 @@ use super::{
 };
 use crate::devices::circuit::CandidateEdit;
 use crate::devices::subckt::PreparedDeclarations;
+use crate::netlist::ast::Netlist;
 use crate::netlist::eval::{EvalBudget, ParamScope};
-use crate::netlist::{ParsedDeck, ast::Netlist};
 use crate::primitives::{AnalysisKind, Real, SourceLoc, SpiceError, SpiceResult};
 
 mod frontend;
-pub use frontend::PreparedOutput;
+use frontend::Frontend;
+pub use frontend::{PreparedInput, PreparedOutput, SourceOutput, SourceOutputBinding};
 
 /// An explicitly resolved target in the electrical artifact's namespace.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -159,7 +160,7 @@ pub struct PreparedElectricalCandidate {
     /// Exact coordinates represented by this electrical preparation.
     pub coordinates: Vec<PreparedModelCoordinate>,
     /// Candidate-specific parsed electrical deck, frontend and attached initialization policy.
-    pub parsed: ParsedDeck,
+    pub input: PreparedInput,
     /// Candidate-specific waveform declarations.
     pub waveforms: Vec<model_normalize_ngspice::waveform::PreparedWaveform>,
     /// Candidate-specific piecewise-linear resistor declarations.
@@ -184,7 +185,7 @@ pub trait ModelCandidateRecipe {
     ) -> SpiceResult<PreparedElectricalCandidate>;
 }
 
-fn location(entry: &PlanEntry) -> SourceLoc {
+pub(crate) fn location(entry: &PlanEntry) -> SourceLoc {
     let (path, line) = match &entry.origin {
         DirectiveOrigin::Source {
             path, first_line, ..
@@ -454,7 +455,7 @@ pub struct PreparedAnalysisPlan<'a> {
     jobs: Vec<Job<'a>>,
     source: &'a SourcePlan,
     recipe: Option<&'a dyn ModelCandidateRecipe>,
-    frontend: PreparedOutput,
+    frontend: Frontend,
     kinds: BTreeSet<AnalysisKind>,
 }
 
@@ -470,7 +471,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
     /// Invalid plan or electrical artifact, unqualified directive or target,
     /// invalid coordinate grid, duplicate target or exceeded job budget.
     pub fn bind(
-        parsed: ParsedDeck,
+        input: PreparedInput,
         plan: &'a SourcePlan,
         declarations: PreparedDeclarations<'_>,
         mut resolve: impl FnMut(&PlanEntry, &SweepTarget) -> SpiceResult<NativeTarget>,
@@ -484,7 +485,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 "prepared analysis requires an executable nonsampled deck",
             ));
         }
-        let (source, frontend) = PreparedOutput::split(parsed);
+        let (source, frontend) = Frontend::split(input, plan)?;
         validate_initialization(&source, plan)?;
         let nominal = ParamScope::for_netlist(&source)?;
         let mut budget = EvalBudget::for_netlist(&source)?;
@@ -495,6 +496,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
         for (index, entry) in plan.entries.iter().enumerate() {
             if !entry.is_analysis() {
                 if entry.disposition == Disposition::RequiresBinding
+                    && !frontend.bound(index)
                     && !matches!(&entry.directive, Directive::Sweep { axis } if axis.execution == SweepExecution::Independent)
                 {
                     return Err(at(
@@ -583,7 +585,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
         candidate: &Repetition<'_>,
         work: &WorkBudget,
         budget: &mut EvalBudget,
-    ) -> SpiceResult<Option<(CandidateDeckPlan, PreparedOutput)>> {
+    ) -> SpiceResult<Option<(CandidateDeckPlan, Frontend)>> {
         if candidate.models.is_empty() {
             return Ok(None);
         }
@@ -609,7 +611,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 "prepared candidate coordinate identity mismatch",
             ));
         }
-        let (netlist, frontend) = PreparedOutput::split(prepared.parsed);
+        let (netlist, frontend) = Frontend::split(prepared.input, self.source)?;
         validate_initialization(&netlist, self.source)?;
         CandidateDeckPlan::compile(
             netlist,

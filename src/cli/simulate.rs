@@ -85,6 +85,7 @@ pub struct Report {
     /// One entry per plot, in rawfile (ngspice batch) order.
     pub plots: Vec<PlotReport>,
     spool: Option<TextSpool>,
+    order: &'static str,
 }
 
 /// What one analysis of a run produced.
@@ -296,6 +297,7 @@ fn run_native(
         format,
         plots,
         spool,
+        order: "ngspice batch order",
     })
 }
 
@@ -710,7 +712,7 @@ pub fn write_report(report: &mut Report, to: &mut impl Write) -> SpiceResult<()>
             report.plots.len()
         );
         let names: Vec<&str> = report.plots.iter().map(|plot| plot.name.as_str()).collect();
-        let _ = writeln!(out, "plots:     {} (ngspice batch order)", names.join(" "));
+        let _ = writeln!(out, "plots:     {} ({})", names.join(" "), report.order);
         report_write(to, &out)?;
         for plot in &report.plots {
             out.clear();

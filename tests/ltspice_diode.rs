@@ -50,7 +50,7 @@ fn plots(source: &str) -> Result<Vec<Plot>> {
         .context("missing typed source analysis plan")?;
     let budget = WorkBudget::default();
     let plan = PreparedAnalysisPlan::bind(
-        ngspice_rs::netlist::ParsedDeck::electrical_only(deck),
+        ngspice_rs::analysis::prepared_plan::PreparedInput::electrical_only(deck),
         source_plan,
         PreparedDeclarations {
             waveforms: &bundle.waveforms,

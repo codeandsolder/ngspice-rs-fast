@@ -156,6 +156,8 @@ fn parse(bundle: &PreparedBundle, auto_gnd: bool) -> SpiceResult<ParsedDeck> {
     Ok(parsed)
 }
 
+mod source_output;
+
 fn resolve_device<'a>(
     bundle: &PreparedBundle,
     netlist: &'a Netlist,
@@ -262,9 +264,10 @@ impl ModelCandidateRecipe for Recipe<'_> {
             )
             .map_err(artifact_error)?;
         let parsed = parse(&bundle, self.auto_gnd)?;
+        let input = source_output::bind(&bundle, parsed, self.auto_gnd)?;
         Ok(PreparedElectricalCandidate {
             coordinates: coordinates.to_vec(),
-            parsed,
+            input,
             waveforms: bundle.waveforms,
             pwl_resistors: bundle.pwl_resistors,
             bsim3: Some(bundle.bsim3),
@@ -309,8 +312,9 @@ pub fn run_bundle(
     });
     let title = parsed.netlist.title.clone();
     let identity = parsed.netlist.clone();
+    let input = source_output::bind(&bundle, parsed, auto_gnd)?;
     let plan = PreparedAnalysisPlan::bind(
-        parsed,
+        input,
         source,
         declarations(&bundle),
         |entry, target| resolve(&bundle, &identity, entry, target),
@@ -403,5 +407,6 @@ fn execute(
         format,
         plots,
         spool,
+        order: "source plan and independent candidate order",
     })
 }

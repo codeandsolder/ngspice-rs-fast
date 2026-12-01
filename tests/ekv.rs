@@ -440,7 +440,7 @@ fn scoped_models_and_structural_sweeps_use_source_analysis_plan() -> Result<()> 
         .context("missing source analysis plan")?;
     let work = model_preprocess_command::WorkBudget::default();
     let plan = PreparedAnalysisPlan::bind(
-        ngspice_rs::netlist::ParsedDeck::electrical_only(netlist),
+        ngspice_rs::analysis::prepared_plan::PreparedInput::electrical_only(netlist),
         source,
         PreparedDeclarations {
             waveforms: &bundle.waveforms,

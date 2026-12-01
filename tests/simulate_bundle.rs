@@ -12,7 +12,8 @@ use ngspice_rs::{
     primitives::AnalysisKind,
 };
 use ngspice_rs_preprocess::{
-    Cancellation, InputFormat, Options, PreparedBundle, Request, SourceInput, WorkBudget,
+    Cancellation, InputFormat, ModelTarget, Options, PreparedBundle, Request, SourceInput,
+    WorkBudget,
     bundle::{validate, write_manifest},
     prepare,
 };
@@ -41,7 +42,10 @@ fn produced(
             libraries: Vec::new(),
             search_paths: Vec::new(),
         },
-        &Options::default(),
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
         &Cancellation::default(),
     )?;
     let output = dir.path().join("prepared");
@@ -167,7 +171,7 @@ fn repeat_waveform_and_hspice_initial_state_use_typed_declarations() -> anyhow::
     );
     let (_dir, bundle, directory) = produced(
         InputFormat::HspiceDeck,
-        "* initialized RC\nV1 in 0 0\nR1 in out 1k\nC1 out 0 1u IC=2\n.tran 1u .0005 UIC\n.end\n",
+        "* initialized RC\nV1 in 0 0\nR1 in out 1k\nC1 out 0 1u IC=2\n.tran 1u .0005 UIC\n.option DELMAX=1u\n.end\n",
     )?;
     // The rawfile must contain the decay of the initialized capacitor,
     // not the zero trajectory of a source deck with omitted initialization.
@@ -235,5 +239,32 @@ fn malformed_and_incomplete_bundles_never_replace_existing_output() -> anyhow::R
     fs::remove_file(directory.join(bundle.primary.filename))?;
     assert!(run_bundle(&directory, &output, true, Some(RawFormat::Ascii)).is_err());
     assert_eq!(fs::read(output)?, b"existing output");
+    Ok(())
+}
+
+#[test]
+fn extracted_ltspice_save_is_bound_for_every_independent_candidate() -> anyhow::Result<()> {
+    let (_dir, bundle, directory) = produced(
+        InputFormat::LtspiceDeck,
+        "Prepared selection\n.param r=1k\nV1 in 0 2\nR1 in out {r}\nR2 out 0 1k\n.step param r list 1k 3k\n.tran 0 .002 0 .0001\n.save V(out) I(R1)\n.end\n",
+    )?;
+    assert!(
+        bundle
+            .analysis_plan
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| entry.command == ".SAVE")
+    );
+    let (_, raw) = run(&directory)?;
+    assert_eq!(raw.plots.len(), 2);
+    for (index, raw) in raw.plots.iter().enumerate() {
+        let plot = &raw.plot;
+        let expected = [1., 0.5][index];
+        close(plot.value("v(out)", 0).unwrap().re, expected, 1e-10);
+        close(plot.value("i(r1)", 0).unwrap().re, expected / 1000., 1e-12);
+        assert!(plot.variable_index("v(in)").is_none());
+    }
     Ok(())
 }
