@@ -188,7 +188,7 @@ pub(super) fn instantiate_with_models(
         | ModelBackend::TimedSwitch
         | ModelBackend::PSwitch
         | ModelBackend::ASwitch
-        | ModelBackend::IdealTransformer => instantiate_code_model(instance, nodes, &model),
+        | ModelBackend::Transformer => instantiate_code_model(instance, nodes, &model),
         ModelBackend::Cpl => crate::devices::cpl::CoupledLine::instantiate(instance, nodes, &model)
             .map(|line| Box::new(line) as Box<dyn Device>),
         ModelBackend::Txl => Err(SpiceError::circuit(format!(

@@ -130,7 +130,7 @@ fn has_native_current(
                     model.levels().backend,
                     crate::devices::models::ModelBackend::RationalTransfer
                         | crate::devices::models::ModelBackend::FrequencyTransfer
-                        | crate::devices::models::ModelBackend::IdealTransformer
+                        | crate::devices::models::ModelBackend::Transformer
                 )
             }) || instance
                 .parameters
@@ -228,7 +228,7 @@ fn native_transformer(
     Ok(instance.designator == 'a'
         && models
             .resolve(instance)?
-            .is_some_and(|model| model.family() == crate::devices::ModelFamily::IdealTransformer))
+            .is_some_and(|model| model.family() == crate::devices::ModelFamily::Transformer))
 }
 
 fn measured_targets(

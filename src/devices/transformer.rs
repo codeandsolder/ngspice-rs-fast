@@ -1,15 +1,17 @@
-//! Memoryless, lossless multiwinding ideal transformer.
+//! Memoryless multiwinding transformer constraints.
 //!
 //! With signed turns ratios `r_i = N_i/N_0` and currents entering the
 //! positive terminals, `v_i = r_i v_0` and `sum(r_i i_i) = 0`.
 //! All winding currents are explicit MNA unknowns. No magnetic storage,
-//! leakage inductance, or artificial conductance is introduced.
+//! leakage inductance, or artificial conductance is introduced in ideal mode.
+//! Finite mode couples adjacent turns-normalized voltages through an
+//! explicit resistance, with independent differential shunts.
 
 use std::sync::Arc;
 
 use crate::devices::{
     BranchQuantity, Device, LinearContext, MnaUnknowns, StampContext,
-    code_model::source::{SourceModel, analog_pair, numeric_vector},
+    code_model::source::{SourceModel, analog_pair, numeric_scalar, numeric_vector},
     distortion::{DeviceDistortion, DistortionContext},
     models::{PreparationKey, ResolvedModel},
     noise::{DeviceNoise, NoiseContext, NoiseSource},
@@ -20,21 +22,72 @@ use crate::maths::{SparseMatrix, Vector};
 use crate::netlist::ast::{DeviceInstance, ModelCard};
 use crate::primitives::{NodeAppend, NodeId, Real, SpiceError, SpiceResult};
 
-/// Model-declaration data shared by every occurrence. The turns are
-/// normalized once; model preparation never owns instance nodes or errors.
+/// Explicit finite winding regularization. Neither coefficient is a global
+/// solver tolerance; both belong to the selected physical/source model.
+#[derive(Debug, Clone, Copy)]
+pub struct Regularization {
+    /// Resistance between adjacent turns-normalized winding voltages.
+    pub edge_resistance: Real,
+    /// Differential shunt conductance of every winding.
+    pub shunt_conductance: Real,
+}
+
+/// One scaled reciprocal edge: q is a scaled edge current, so the two
+/// terminal-current coefficients and two voltage coefficients are identical.
+#[derive(Debug)]
+struct Edge {
+    left: Real,
+    right: Real,
+    resistance: Real,
+}
+
+impl Edge {
+    fn new(
+        left: Real,
+        right: Real,
+        resistance: Real,
+        invalid: &impl Fn(&str) -> SpiceError,
+    ) -> SpiceResult<Self> {
+        let scale = left.abs().min(right.abs());
+        let coefficients = [scale / left, -scale / right];
+        let scaled_root = resistance.sqrt() * scale;
+        let resistance = scaled_root * scaled_root;
+        if !resistance.is_finite()
+            || resistance <= 0.
+            || coefficients.iter().any(|&v| !v.is_finite() || v == 0.)
+        {
+            return Err(invalid("unrepresentable scaled transformer edge"));
+        }
+        Ok(Self {
+            left: coefficients[0],
+            right: coefficients[1],
+            resistance,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct FiniteLaw {
+    edges: Vec<Edge>,
+    shunt: Real,
+}
+
+/// Model-declaration data shared by every occurrence.
 #[derive(Debug)]
 struct Material {
     ratios: Vec<Real>,
+    finite: Option<FiniteLaw>,
 }
 
 impl Material {
     fn new(
         mut turns: impl ExactSizeIterator<Item = Real>,
+        regularization: Option<Regularization>,
         invalid: impl Fn(&str) -> SpiceError,
     ) -> SpiceResult<Self> {
         let count = turns.len();
-        if count < 2 {
-            return Err(invalid("ideal transformer requires at least two windings"));
+        if count < 2 || count.checked_mul(2).is_none() {
+            return Err(invalid("invalid transformer winding count"));
         }
         let reference = turns
             .next()
@@ -47,49 +100,102 @@ impl Material {
             .try_reserve_exact(count)
             .map_err(|_| invalid("cannot allocate winding ratios"))?;
         ratios.push(1.);
-        for turns in turns {
-            let ratio = turns / reference;
-            if !turns.is_finite() || !ratio.is_finite() || ratio == 0. {
+        let mut finite = if let Some(settings) = regularization {
+            if !settings.edge_resistance.is_finite()
+                || settings.edge_resistance <= 0.
+                || !settings.shunt_conductance.is_finite()
+                || settings.shunt_conductance < 0.
+            {
+                return Err(invalid("invalid finite transformer regularization"));
+            }
+            let mut edges = Vec::new();
+            edges
+                .try_reserve_exact(count - 1)
+                .map_err(|_| invalid("cannot allocate winding edges"))?;
+            Some(FiniteLaw {
+                edges,
+                shunt: settings.shunt_conductance,
+            })
+        } else {
+            None
+        };
+        let mut previous = reference;
+        for value in turns {
+            let ratio = value / reference;
+            if !value.is_finite() || !ratio.is_finite() || ratio == 0. {
                 return Err(invalid(
                     "turns and relative turns must be finite and nonzero",
                 ));
             }
             ratios.push(ratio);
+            if let Some((law, settings)) = finite.as_mut().zip(regularization) {
+                law.edges.push(Edge::new(
+                    previous,
+                    value,
+                    settings.edge_resistance,
+                    &invalid,
+                )?);
+            }
+            previous = value;
         }
-        Ok(Self { ratios })
+        Ok(Self { ratios, finite })
     }
 
     fn compile(card: &ModelCard) -> SpiceResult<Self> {
-        SourceModel::IdealTransformer.validate_parameters(card)?;
-        let mut material: Option<Self> = None;
+        let schema = SourceModel::from_base(&card.base)
+            .ok_or_else(|| SpiceError::parse(card.location.clone(), "invalid transformer model"))?;
+        schema.validate_parameters(card)?;
+        let mut turns: Option<Vec<Real>> = None;
+        let mut resistance = None;
+        let mut shunt = None;
         for parameter in &card.parameters {
             let invalid = |message: &str| SpiceError::parse(parameter.location.clone(), message);
-            let next = Self::new(numeric_vector(parameter)?.into_iter(), invalid)?;
-            if material
-                .as_ref()
-                .is_some_and(|previous| previous.ratios.len() != next.ratios.len())
-            {
-                return Err(invalid(
-                    "duplicate turns vectors have different winding counts",
-                ));
+            match parameter.name.as_str() {
+                "turns" => {
+                    let next = numeric_vector(parameter)?;
+                    if next.len() < 2 || next.iter().any(|value| *value == 0. || !value.is_finite())
+                    {
+                        return Err(invalid("invalid transformer turns"));
+                    }
+                    if turns
+                        .as_ref()
+                        .is_some_and(|previous| previous.len() != next.len())
+                    {
+                        return Err(invalid(
+                            "duplicate turns vectors have different winding counts",
+                        ));
+                    }
+                    turns = Some(next);
+                }
+                "edge_resistance" => resistance = Some(numeric_scalar(parameter)?),
+                "shunt_conductance" => shunt = Some(numeric_scalar(parameter)?),
+                _ => return Err(invalid("unregistered transformer parameter")),
             }
-            material = Some(next);
         }
-        material
-            .ok_or_else(|| SpiceError::parse(card.location.clone(), "missing transformer turns"))
+        let invalid = |message: &str| SpiceError::parse(card.location.clone(), message);
+        let turns = turns.ok_or_else(|| invalid("missing transformer turns"))?;
+        let regularization = if schema == SourceModel::RegularizedTransformer {
+            Some(Regularization {
+                edge_resistance: resistance.ok_or_else(|| invalid("missing edge resistance"))?,
+                shunt_conductance: shunt.ok_or_else(|| invalid("missing shunt conductance"))?,
+            })
+        } else {
+            None
+        };
+        Self::new(turns.into_iter(), regularization, invalid)
     }
 }
 
-/// Ideal transformer with ordered, independently connected windings.
+/// Transformer with ordered, independently connected windings.
 #[derive(Debug, Clone)]
-pub struct IdealTransformer {
+pub struct Transformer {
     name: String,
     model: Option<String>,
     terminals: Vec<NodeId>,
     material: Arc<Material>,
 }
 
-impl IdealTransformer {
+impl Transformer {
     /// Construct from signed, finite, nonzero turns and ordered terminal pairs.
     ///
     /// # Errors
@@ -99,6 +205,30 @@ impl IdealTransformer {
         let name = name.into();
         let material = Arc::new(Material::new(
             windings.iter().map(|&(_, turns)| turns),
+            None,
+            |message| SpiceError::circuit(format!("{name}: {message}")),
+        )?);
+        Self::bind(
+            name,
+            None,
+            material,
+            windings.iter().map(|&(port, _)| Ok(port)),
+        )
+    }
+
+    /// Construct a finite transformer, retaining absolute signed turns.
+    ///
+    /// # Errors
+    /// Invalid terminal pairs, turns, regularization or numerical scaling.
+    pub fn new_regularized(
+        name: impl Into<String>,
+        windings: &[(PortTerminals, Real)],
+        regularization: Regularization,
+    ) -> SpiceResult<Self> {
+        let name = name.into();
+        let material = Arc::new(Material::new(
+            windings.iter().map(|&(_, turns)| turns),
+            Some(regularization),
             |message| SpiceError::circuit(format!("{name}: {message}")),
         )?);
         Self::bind(
@@ -157,12 +287,15 @@ impl IdealTransformer {
         mut add: impl FnMut(usize, usize, Real) -> SpiceResult<()>,
     ) -> SpiceResult<()> {
         if first
-            .checked_add(self.ratios().len())
+            .checked_add(self.branch_currents())
             .is_none_or(|end| end > unknowns.len())
         {
             return Err(SpiceError::circuit(
                 "missing transformer winding-current rows",
             ));
+        }
+        if let Some(law) = &self.material.finite {
+            return self.finite_entries(unknowns, first, law, add);
         }
         let reference_p = unknowns.checked_node_row(self.terminals[0])?;
         let reference_n = unknowns.checked_node_row(self.terminals[1])?;
@@ -205,6 +338,50 @@ impl IdealTransformer {
         Ok(())
     }
 
+    // Current rows remain explicit for all windings, including their shunt
+    // currents. Auxiliary edge rows avoid large cancelling nodal entries.
+    fn finite_entries(
+        &self,
+        unknowns: &MnaUnknowns,
+        first: usize,
+        law: &FiniteLaw,
+        mut add: impl FnMut(usize, usize, Real) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        let edge_first = first + self.ratios().len();
+        for (index, pair) in self.terminals.as_chunks::<2>().0.iter().enumerate() {
+            let branch = first + index;
+            let p = unknowns.checked_node_row(pair[0])?;
+            let n = unknowns.checked_node_row(pair[1])?;
+            add(branch, branch, 1.)?;
+            for (node, sign) in [(p, 1.), (n, -1.)] {
+                if let Some(row) = node {
+                    add(row, branch, sign)?;
+                    add(branch, row, -law.shunt * sign)?;
+                    if let Some(edge) = law.edges.get(index) {
+                        add(edge_first + index, row, edge.left * sign)?;
+                    }
+                    if let Some((edge_index, edge)) = index
+                        .checked_sub(1)
+                        .and_then(|i| law.edges.get(i).map(|edge| (i, edge)))
+                    {
+                        add(edge_first + edge_index, row, edge.right * sign)?;
+                    }
+                }
+            }
+            if let Some(edge) = law.edges.get(index) {
+                add(branch, edge_first + index, -edge.left)?;
+                add(edge_first + index, edge_first + index, -edge.resistance)?;
+            }
+            if let Some((edge_index, edge)) = index
+                .checked_sub(1)
+                .and_then(|i| law.edges.get(i).map(|edge| (i, edge)))
+            {
+                add(branch, edge_first + edge_index, -edge.right)?;
+            }
+        }
+        Ok(())
+    }
+
     fn stamp_into(
         &self,
         matrix: &mut SparseMatrix,
@@ -219,7 +396,7 @@ impl IdealTransformer {
     }
 }
 
-impl Device for IdealTransformer {
+impl Device for Transformer {
     fn name(&self) -> &str {
         &self.name
     }
@@ -238,13 +415,20 @@ impl Device for IdealTransformer {
 
     fn branch_currents(&self) -> usize {
         self.ratios().len()
+            + self
+                .material
+                .finite
+                .as_ref()
+                .map_or(0, |law| law.edges.len())
     }
 
     fn branch_quantity(&self, branch: usize) -> BranchQuantity {
         if branch == 0 {
             BranchQuantity::Current
-        } else {
+        } else if branch < self.ratios().len() {
             BranchQuantity::WindingCurrent(branch)
+        } else {
+            BranchQuantity::ConstraintCurrent(branch - self.ratios().len())
         }
     }
 
@@ -258,10 +442,24 @@ impl Device for IdealTransformer {
         branch: usize,
         rhs: &mut Vector,
     ) -> SpiceResult<()> {
-        if rows.len() != self.ratios().len() || branch >= rows.len() {
+        if rows.len() != self.branch_currents() || branch >= self.ratios().len() {
             return Err(SpiceError::circuit(
                 "invalid transformer voltage probe binding",
             ));
+        }
+        if let Some(law) = &self.material.finite {
+            let edge_first = rows.start + self.ratios().len();
+            rhs.add_to(rows.start + branch, -law.shunt)?;
+            if let Some(edge) = law.edges.get(branch) {
+                rhs.add_to(edge_first + branch, edge.left)?;
+            }
+            if let Some((i, edge)) = branch
+                .checked_sub(1)
+                .and_then(|i| law.edges.get(i).map(|edge| (i, edge)))
+            {
+                rhs.add_to(edge_first + i, edge.right)?;
+            }
+            return Ok(());
         }
         if branch == 0 {
             // v0_internal = v0_external - 1: the perturbation belongs
@@ -306,6 +504,12 @@ impl Device for IdealTransformer {
         _context: &NoiseContext<'_>,
         _sources: &mut Vec<NoiseSource>,
     ) -> SpiceResult<DeviceNoise<'_>> {
+        if self.material.finite.is_some() {
+            return Err(SpiceError::not_yet_ported(
+                "finite transformer noise",
+                "independent winding regularization noise qualification",
+            ));
+        }
         Ok(DeviceNoise::Noiseless)
     }
 
@@ -348,7 +552,7 @@ pub(super) fn instantiate(
             let [positive, negative] = analog_pair(terminal, nodes)?;
             Ok(PortTerminals { positive, negative })
         });
-        Ok(Box::new(IdealTransformer::bind(
+        Ok(Box::new(Transformer::bind(
             instance.name.clone(),
             Some(model.card().name.clone()),
             material,

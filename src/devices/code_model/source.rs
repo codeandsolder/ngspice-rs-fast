@@ -26,6 +26,8 @@ pub enum SourceModel {
     ASwitch,
     /// Exact native multiwinding ideal transformer.
     IdealTransformer,
+    /// Finite ordered winding constraint with explicit regularization.
+    RegularizedTransformer,
 }
 
 /// Static parameter representation accepted by a source model.
@@ -122,6 +124,8 @@ impl SourceModel {
             Some(Self::ASwitch)
         } else if base.eq_ignore_ascii_case("ideal_transformer") {
             Some(Self::IdealTransformer)
+        } else if base.eq_ignore_ascii_case("regularized_transformer") {
+            Some(Self::RegularizedTransformer)
         } else {
             None
         }
@@ -184,7 +188,7 @@ impl SourceModel {
         const TRANSFORMER_PORTS: &[PortSpec] =
             &[PortSpec::new(ConductanceDifferential, BRANCH, true, false)];
         match self {
-            Self::IdealTransformer => TRANSFORMER_PORTS,
+            Self::IdealTransformer | Self::RegularizedTransformer => TRANSFORMER_PORTS,
             Self::PSwitch => PSWITCH_PORTS,
             Self::ASwitch => ASWITCH_PORTS,
             Self::RationalTransfer | Self::FrequencyTransfer | Self::PolarTransfer => {
@@ -203,6 +207,11 @@ impl SourceModel {
         use ParameterShape::{Boolean, BooleanVector, Integer, IntegerVector, Real, RealVector};
         match self {
             Self::IdealTransformer => (name == "turns").then_some(RealVector),
+            Self::RegularizedTransformer => match name {
+                "turns" => Some(RealVector),
+                "edge_resistance" | "shunt_conductance" => Some(Real),
+                _ => None,
+            },
             Self::RationalTransfer => match name {
                 "num_coeff" | "den_coeff" | "int_ic" => Some(RealVector),
                 "gain" | "denormalized_freq" | "in_offset" => Some(Real),
@@ -315,7 +324,7 @@ impl SourceModel {
     }
 }
 
-pub(super) fn numeric_scalar(parameter: &ParameterAssignment) -> SpiceResult<Real> {
+pub(in crate::devices) fn numeric_scalar(parameter: &ParameterAssignment) -> SpiceResult<Real> {
     parse_spice_number(&parameter.value)
         .filter(|value| value.is_finite() && parameter.kind == ParameterKind::Scalar)
         .ok_or_else(|| {
@@ -577,7 +586,7 @@ pub(in crate::devices) fn instantiate(
 ) -> SpiceResult<Box<dyn Device>> {
     schema.validate_ports(instance)?;
     match schema {
-        SourceModel::IdealTransformer => {
+        SourceModel::IdealTransformer | SourceModel::RegularizedTransformer => {
             super::super::transformer::instantiate(instance, nodes, model)
         }
         SourceModel::LogicEvent => {
