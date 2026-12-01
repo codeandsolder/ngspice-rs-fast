@@ -104,9 +104,13 @@ fn physical_taylor_matches_scalar_at_every_bound_row() -> Result<()> {
                                     .get(name)
                                     .and_then(|node| circuit.unknowns().node_row(node))
                                 {
-                                    let value = state[0].get(row).context("row")? + polarity * drop;
-                                    let slope =
-                                        state[1].get(row).context("row")? + 0.0003 * polarity;
+                                    let value = f64::mul_add(
+                                        polarity,
+                                        drop,
+                                        state[0].get(row).context("row")?,
+                                    );
+                                    let slope = 0.0003f64
+                                        .mul_add(polarity, state[1].get(row).context("row")?);
                                     state[0].set(prime, value)?;
                                     state[1].set(prime, slope)?;
                                 }
@@ -121,74 +125,7 @@ fn physical_taylor_matches_scalar_at_every_bound_row() -> Result<()> {
                                     .evaluate_taylor(&state, 0., 1e-12, side)
                                     .with_context(|| label.clone())?;
                                 let scalar = dae.evaluate(&state[0], 0., side)?;
-                                for row in 0..width {
-                                    close(
-                                        jet.residual[0].as_slice()[row],
-                                        scalar.residual.as_slice()[row],
-                                        3e-8,
-                                        1e-12,
-                                        &label,
-                                    );
-                                    close(
-                                        jet.charge[0].as_slice()[row],
-                                        scalar.charge.as_slice()[row],
-                                        3e-8,
-                                        1e-25,
-                                        &label,
-                                    );
-                                    for col in 0..width {
-                                        close(
-                                            jet.conductance[0].get(row, col),
-                                            scalar.conductance.get(row, col),
-                                            3e-8,
-                                            1e-12,
-                                            &label,
-                                        );
-                                        close(
-                                            jet.capacitance[0].get(row, col),
-                                            scalar.capacitance.get(row, col),
-                                            3e-8,
-                                            1e-24,
-                                            &label,
-                                        );
-                                    }
-                                    let derivative = |matrix: &ngspice_rs::maths::SparseMatrix| {
-                                        (0..width)
-                                            .map(|col| {
-                                                matrix.get(row, col) * state[1].as_slice()[col]
-                                            })
-                                            .sum::<f64>()
-                                    };
-                                    close(
-                                        jet.residual[1].as_slice()[row],
-                                        derivative(&jet.conductance[0]),
-                                        3e-8,
-                                        1e-13,
-                                        &label,
-                                    );
-                                    close(
-                                        jet.charge[1].as_slice()[row],
-                                        derivative(&jet.capacitance[0]),
-                                        3e-8,
-                                        1e-25,
-                                        &label,
-                                    );
-                                }
-                                for vector in jet.residual.iter().chain(&jet.charge) {
-                                    let sum = vector
-                                        .as_slice()
-                                        .iter()
-                                        .enumerate()
-                                        .filter(|(row, _)| Some(*row) != deficit)
-                                        .map(|(_, value)| value)
-                                        .sum::<f64>();
-                                    let norm = vector
-                                        .as_slice()
-                                        .iter()
-                                        .map(|value| value.abs())
-                                        .sum::<f64>();
-                                    close(sum, 0., 0., 1e-12_f64.mul_add(norm, 1e-15), &label);
-                                }
+                                verify_bound_germ(&jet, scalar, &state[1], deficit, &label);
                                 witnesses += 1;
                             }
                         }
@@ -277,37 +214,28 @@ struct TrajectoryCase {
 }
 
 fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
+    let (netlist, ramp) = trajectory_input(case, step)?;
+    let ReferenceRamp {
+        begin,
+        end,
+        slope,
+        duration,
+    } = ramp;
     let TrajectoryCase {
         family,
-        polarity,
         direction,
         capmod,
         xpart,
         acnqs,
         temperature,
+        polarity,
     } = case;
-    let duration = 0.2e-9;
-    let begin = [direction * 0.1 + 0.4, 1.3, 0.4, -0.5].map(|v| polarity * v);
-    let end = [direction * 0.8 + 0.4, 2.9, 0.4, -0.8].map(|v| polarity * v);
-    let slope = std::array::from_fn::<_, 4, _>(|i| (end[i] - begin[i]) / duration);
-    let mut body = format!(
-        "m1 d g s b nn l=1u w=10u m=2 ad=2p as=1p pd=4u ps=3u\n.model nn {family} level=8 capmod={capmod} xpart={xpart} nqsmod=1 acnqsmod={acnqs} cgdo=1e-10 cgso=2e-10 cj=1e-3 cjsw=1e-10\n.temp {temperature}\n.options method=gear reltol=1e-7 abstol=1e-13 vntol=1e-9 chgtol=1e-18\nb1 rate 0 v=1n*ddt(v(g))\nr1 rate 0 1k\n"
-    );
-    for (i, pin) in ["d", "g", "s", "b"].into_iter().enumerate() {
-        writeln!(
-            body,
-            "v{pin} {pin} 0 pwl(0 {} {duration:e} {} 1n {})",
-            begin[i], end[i], end[i]
-        )?;
-    }
-    writeln!(body, ".tran {step:e} 0.24n 0 {step:e}")?;
-    let netlist = deck(&body)?;
     let config = RunConfig::from_netlist(&netlist)?;
     let model = config.context().model_context();
     let resolver = ModelResolver::new(&netlist.models)?;
     let instance = &netlist.devices[0];
-    let resolved = resolver.resolve(instance)?.context("missing model")?;
-    let (artifact, prepared) = bsim3::model_parameters(&resolved)?
+    let selection = resolver.resolve(instance)?.context("missing model")?;
+    let (artifact, prepared) = bsim3::model_parameters(&selection)?
         .physical_model(&model)?
         .compile_occurrence(instance, [11; 16])?;
     let mut circuit = config.circuit(&netlist)?;
@@ -356,67 +284,8 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
                 worst = format!("{name} t={time:e}: {actual:e} vs {expected:e}");
             }
         };
-    let mut time = 0.;
-    let mut z = 0.;
-    for i in 0..plot.point_count() {
-        let target = scalar_at(&plot, "time", i)?;
-        while time < target {
-            let active = time < duration;
-            let boundary = if active { target.min(duration) } else { target };
-            let dt = (boundary - time).min(step / 20.);
-            let a = evaluate(time, z, active, None)?.0;
-            let b = evaluate(time + 0.5 * dt, (0.5 * dt).mul_add(a, z), active, None)?.0;
-            let c = evaluate(time + 0.5 * dt, (0.5 * dt).mul_add(b, z), active, None)?.0;
-            let d = evaluate(time + dt, dt.mul_add(c, z), active, None)?.0;
-            z = (dt / 6.).mul_add(a + 2. * b + 2. * c + d, z);
-            time += dt;
-        }
-        // Exclude the exact derivative discontinuity from current
-        // comparisons; the charge state itself stays continuous.
-        let got = scalar_at(&plot, "v(m1#charge)", i)?;
-        record(got, z, 1e-3, 2e-9, target, "deficit");
-        if target > step && (target - duration).abs() > step {
-            let (_, expected) = evaluate(target, z, target < duration, None)?;
-            // The prescribed ramp is the independent trajectory oracle.
-            // Instantaneous branch parity must use the actual solved pin
-            // coordinates: one ULP of PWL rounding can select the opposite
-            // side of the discontinuous small-channel partition switch.
-            let mut solved = [0.; 4];
-            for (row, name) in ["v(d)", "v(g)", "v(s)", "v(b)"].into_iter().enumerate() {
-                solved[row] = scalar_at(&plot, name, i)?;
-                close(
-                    solved[row],
-                    slope[row].mul_add(target.min(duration), begin[row]),
-                    1e-7,
-                    1e-9,
-                    &label,
-                );
-            }
-            let (_, at_solved_deficit) = evaluate(target, got, target < duration, Some(solved))?;
-            close(
-                scalar_at(&plot, "v(rate)", i)?,
-                if target < duration {
-                    1e-9 * slope[1]
-                } else {
-                    0.
-                },
-                1e-7,
-                1e-8,
-                &label,
-            );
-            for (row, name) in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"].into_iter().enumerate() {
-                let actual = -scalar_at(&plot, name, i)?;
-                close(
-                    actual,
-                    at_solved_deficit[row],
-                    1e-6,
-                    2e-12,
-                    &format!("{label}, t={target:e}, {name} at solved deficit"),
-                );
-                record(actual, expected[row], 2e-3, 2e-10, target, name);
-            }
-        }
-    }
+    let (time, z) =
+        compare_trajectory_samples(&plot, &ramp, step, &label, &mut evaluate, &mut record)?;
     let states = circuit
         .final_transient_state()
         .context("missing accepted state")?;
@@ -460,4 +329,214 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
     assert!(rate.is_finite());
     eprintln!("{label}, step={step:e}: max normalized error {error:e}; {worst}");
     Ok(error)
+}
+
+fn verify_bound_germ(
+    jet: &ngspice_rs::devices::physical_dae::PhysicalDaeTaylor,
+    scalar: &ngspice_rs::devices::physical_dae::PhysicalDaePoint,
+    direction: &Vector,
+    deficit: Option<usize>,
+    label: &str,
+) {
+    let width = direction.as_slice().len();
+    for row in 0..width {
+        close(
+            jet.residual[0].as_slice()[row],
+            scalar.residual.as_slice()[row],
+            3e-8,
+            1e-12,
+            label,
+        );
+        close(
+            jet.charge[0].as_slice()[row],
+            scalar.charge.as_slice()[row],
+            3e-8,
+            1e-25,
+            label,
+        );
+        for col in 0..width {
+            close(
+                jet.conductance[0].get(row, col),
+                scalar.conductance.get(row, col),
+                3e-8,
+                1e-12,
+                label,
+            );
+            close(
+                jet.capacitance[0].get(row, col),
+                scalar.capacitance.get(row, col),
+                3e-8,
+                1e-24,
+                label,
+            );
+        }
+        let derivative = |matrix: &ngspice_rs::maths::SparseMatrix| {
+            (0..width)
+                .map(|col| matrix.get(row, col) * direction.as_slice()[col])
+                .sum::<f64>()
+        };
+        close(
+            jet.residual[1].as_slice()[row],
+            derivative(&jet.conductance[0]),
+            3e-8,
+            1e-13,
+            label,
+        );
+        close(
+            jet.charge[1].as_slice()[row],
+            derivative(&jet.capacitance[0]),
+            3e-8,
+            1e-25,
+            label,
+        );
+    }
+    for vector in jet.residual.iter().chain(&jet.charge) {
+        let sum = vector
+            .as_slice()
+            .iter()
+            .enumerate()
+            .filter(|(row, _)| Some(*row) != deficit)
+            .map(|(_, value)| value)
+            .sum::<f64>();
+        let norm = vector
+            .as_slice()
+            .iter()
+            .map(|value| value.abs())
+            .sum::<f64>();
+        close(sum, 0., 0., 1e-12_f64.mul_add(norm, 1e-15), label);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ReferenceRamp {
+    begin: [f64; 4],
+    end: [f64; 4],
+    slope: [f64; 4],
+    duration: f64,
+}
+
+fn trajectory_input(case: TrajectoryCase, step: f64) -> Result<(Netlist, ReferenceRamp)> {
+    let TrajectoryCase {
+        family,
+        polarity,
+        direction,
+        capmod,
+        xpart,
+        acnqs,
+        temperature,
+    } = case;
+    let duration = 0.2e-9;
+    let begin = [direction.mul_add(0.1, 0.4), 1.3, 0.4, -0.5].map(|v| polarity * v);
+    let end = [direction.mul_add(0.8, 0.4), 2.9, 0.4, -0.8].map(|v| polarity * v);
+    let slope = std::array::from_fn::<_, 4, _>(|i| (end[i] - begin[i]) / duration);
+    let mut body = format!(
+        "m1 d g s b nn l=1u w=10u m=2 ad=2p as=1p pd=4u ps=3u\n.model nn {family} level=8 capmod={capmod} xpart={xpart} nqsmod=1 acnqsmod={acnqs} cgdo=1e-10 cgso=2e-10 cj=1e-3 cjsw=1e-10\n.temp {temperature}\n.options method=gear reltol=1e-7 abstol=1e-13 vntol=1e-9 chgtol=1e-18\nb1 rate 0 v=1n*ddt(v(g))\nr1 rate 0 1k\n"
+    );
+    for (i, pin) in ["d", "g", "s", "b"].into_iter().enumerate() {
+        writeln!(
+            body,
+            "v{pin} {pin} 0 pwl(0 {} {duration:e} {} 1n {})",
+            begin[i], end[i], end[i]
+        )?;
+    }
+    writeln!(body, ".tran {step:e} 0.24n 0 {step:e}")?;
+    Ok((
+        deck(&body)?,
+        ReferenceRamp {
+            begin,
+            end,
+            slope,
+            duration,
+        },
+    ))
+}
+
+fn compare_trajectory_samples(
+    plot: &Plot,
+    ramp: &ReferenceRamp,
+    step: f64,
+    label: &str,
+    evaluate: &mut impl FnMut(f64, f64, bool, Option<[f64; 4]>) -> Result<(f64, [f64; 4])>,
+    record: &mut impl FnMut(f64, f64, f64, f64, f64, &str),
+) -> Result<(f64, f64)> {
+    let ReferenceRamp {
+        begin,
+        slope,
+        duration,
+        ..
+    } = *ramp;
+    let mut time = 0.;
+    let mut z = 0.;
+    for i in 0..plot.point_count() {
+        let target = scalar_at(plot, "time", i)?;
+        loop {
+            if time >= target {
+                break;
+            }
+            let active = time < duration;
+            let boundary = if active { target.min(duration) } else { target };
+            let remaining = boundary - time;
+            let delta = remaining.min(step / 20.);
+            let next_time = if remaining <= step / 20. {
+                boundary
+            } else {
+                time + delta
+            };
+            anyhow::ensure!(next_time > time, "RK4 reference time cannot advance");
+            let midpoint = 0.5_f64.mul_add(delta, time);
+            let half = 0.5 * delta;
+            let k1 = evaluate(time, z, active, None)?.0;
+            let k2 = evaluate(midpoint, half.mul_add(k1, z), active, None)?.0;
+            let k3 = evaluate(midpoint, half.mul_add(k2, z), active, None)?.0;
+            let k4 = evaluate(next_time, delta.mul_add(k3, z), active, None)?.0;
+            z = (delta / 6.).mul_add(2.0_f64.mul_add(k3, 2.0_f64.mul_add(k2, k1)) + k4, z);
+            time = next_time;
+        }
+        // Exclude the exact derivative discontinuity from current
+        // comparisons; the charge state itself stays continuous.
+        let got = scalar_at(plot, "v(m1#charge)", i)?;
+        record(got, z, 1e-3, 2e-9, target, "deficit");
+        if target > step && (target - duration).abs() > step {
+            let (_, expected) = evaluate(target, z, target < duration, None)?;
+            // The prescribed ramp is the independent trajectory oracle.
+            // Instantaneous branch parity must use the actual solved pin
+            // coordinates: one ULP of PWL rounding can select the opposite
+            // side of the discontinuous small-channel partition switch.
+            let mut solved = [0.; 4];
+            for (row, name) in ["v(d)", "v(g)", "v(s)", "v(b)"].into_iter().enumerate() {
+                solved[row] = scalar_at(plot, name, i)?;
+                close(
+                    solved[row],
+                    slope[row].mul_add(target.min(duration), begin[row]),
+                    1e-7,
+                    1e-9,
+                    label,
+                );
+            }
+            let (_, at_solved_deficit) = evaluate(target, got, target < duration, Some(solved))?;
+            close(
+                scalar_at(plot, "v(rate)", i)?,
+                if target < duration {
+                    1e-9 * slope[1]
+                } else {
+                    0.
+                },
+                1e-7,
+                1e-8,
+                label,
+            );
+            for (row, name) in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"].into_iter().enumerate() {
+                let actual = -scalar_at(plot, name, i)?;
+                close(
+                    actual,
+                    at_solved_deficit[row],
+                    1e-6,
+                    2e-12,
+                    &format!("{label}, t={target:e}, {name} at solved deficit"),
+                );
+                record(actual, expected[row], 2e-3, 2e-10, target, name);
+            }
+        }
+    }
+    Ok((time, z))
 }

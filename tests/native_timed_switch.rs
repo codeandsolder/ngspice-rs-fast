@@ -352,8 +352,7 @@ fn zero_delay_narrow_pulse_and_analytic_branch_jacobian() -> SpiceResult<()> {
     Ok(())
 }
 
-#[test]
-fn instantaneous_inertial_pulses_match_independent_scheduler() -> SpiceResult<()> {
+fn instantaneous_inertial_source() -> String {
     use std::fmt::Write as _;
     // Each analog ramp has a threshold root at the exact binary timestamp
     // of an independently scheduled digital event. Keep the nonzero common
@@ -378,7 +377,7 @@ fn instantaneous_inertial_pulses_match_independent_scheduler() -> SpiceResult<()
         old = next;
     }
     wave.push_str(" 20u -1)");
-    let source = format!(
+    format!(
         "instantaneous inertial pulse matrix\n\
         vref rtn 0 .75\n\
         vdrive control rtn {wave}\n\
@@ -395,7 +394,12 @@ fn instantaneous_inertial_pulses_match_independent_scheduler() -> SpiceResult<()
         .end\n",
         2_f64.powi(-20),
         2_f64.powi(-21)
-    );
+    )
+}
+
+#[test]
+fn instantaneous_inertial_pulses_match_independent_scheduler() -> SpiceResult<()> {
+    let source = instantaneous_inertial_source();
     let reference: Vec<(f64, bool)> =
         include_str!("fixtures/native-timed-switch/instant-inertial.csv")
             .lines()
@@ -603,25 +607,27 @@ fn timed_switch_dc_sweeps_retain_accepted_hysteresis() -> SpiceResult<()> {
                     .model m preprocess_timed_switch(ron=10 roff=1Meg vt=-1 vh=.5 instantaneous={instantaneous} inclusive_rise={inclusive} td_on=500n td_off=1u ic=0)\n\
                     .end\n"
                 );
-                for (start, stop, step) in
-                    [("-2", "0", ".25"), ("0", "-2", "-.25"), ("-1", "0", ".25")]
-                {
+                for (first, last, increment) in [(-8_i32, 0, 1_i32), (0, -8, -1), (-4, 0, 1)] {
+                    let start = (f64::from(first) / 4.).to_string();
+                    let end = (f64::from(last) / 4.).to_string();
+                    let step = (f64::from(increment) / 4.).to_string();
                     let (mut c, config) = deck(&source)?;
                     let result = plan(
                         &config,
                         AnalysisKind::DcSweep,
-                        &[swept, start, stop, step, "vouter", "0", "1", "1"],
+                        &[swept, &start, &end, &step, "vouter", "0", "1", "1"],
                     )?
                     .run(&mut c, &config.context())?;
-                    let start: f64 = start.parse().unwrap();
-                    let stop: f64 = stop.parse().unwrap();
-                    let step: f64 = step.parse().unwrap();
-                    let points = 1 + ((stop - start) / step).round() as usize;
+                    let count = first.abs_diff(last) / increment.unsigned_abs() + 1;
+                    let points = usize::try_from(count).unwrap();
                     assert_eq!(result.point_count(), 2 * points);
                     for outer in 0..2 {
                         let mut on = false;
-                        for index in 0..points {
-                            let input = start + index as f64 * step;
+                        for index in 0..count {
+                            let input = f64::from(increment)
+                                .mul_add(f64::from(index), f64::from(first))
+                                / 4.;
+                            let index = usize::try_from(index).unwrap();
                             if on {
                                 on = input >= -1.5;
                             } else {
@@ -664,14 +670,14 @@ fn instantaneous_stiff_switch_rc_converges_to_piecewise_physical_solution() -> S
     let g1 = 0.1;
     let load = 1e-3;
     let cap = 1e-9;
-    let tau0 = cap / (g0 + load);
+    let tau0: f64 = cap / (g0 + load);
     let tau1 = cap / (g1 + load);
     let steady0 = g0 / (g0 + load);
     let steady1 = g1 / (g1 + load);
     let rise = 1.101e-6;
     let fall = 4.101e-6;
     // Exact convolution of the initial 1 ns linear source ramp with RC.
-    let initial = steady0 * (1. + tau0 / 1e-9 * (-1e-9_f64 / tau0).exp_m1());
+    let initial = steady0 * ((tau0 / 1e-9).mul_add((-1e-9_f64 / tau0).exp_m1(), 1.));
     let evolve = |initial: f64, steady: f64, dt: f64, tau: f64| {
         (initial - steady).mul_add((-dt / tau).exp(), steady)
     };
@@ -679,7 +685,7 @@ fn instantaneous_stiff_switch_rc_converges_to_piecewise_physical_solution() -> S
     let before_fall = evolve(before_rise, steady1, fall - rise, tau1);
     let expected = |time: f64| {
         if time < 1e-9 {
-            steady0 * (time / 1e-9 + tau0 / 1e-9 * (-time / tau0).exp_m1())
+            steady0 * ((tau0 / 1e-9).mul_add((-time / tau0).exp_m1(), time / 1e-9))
         } else if time < rise {
             evolve(initial, steady0, time - 1e-9, tau0)
         } else if time < fall {
@@ -689,14 +695,14 @@ fn instantaneous_stiff_switch_rc_converges_to_piecewise_physical_solution() -> S
         }
     };
     for step in ["100n", "1n"] {
-        let (mut c, config) = deck(source)?;
-        let p = plan(&config, AnalysisKind::Transient, &["1n", "8u", "0", step])?;
-        let (plot, stats) = companion_transient(&mut c, &p, &config.context())?;
-        let t = times(&plot);
+        let (mut circuit, config) = deck(source)?;
+        let analysis = plan(&config, AnalysisKind::Transient, &["1n", "8u", "0", step])?;
+        let (plot, stats) = companion_transient(&mut circuit, &analysis, &config.context())?;
+        let timestamps = times(&plot);
         // Compare integration error at real solver knots. In particular,
         // interpolating a stiff exponential onto an arbitrary output grid
         // creates a separate error even for an exact integrated solution.
-        for (index, &at) in t.iter().enumerate() {
+        for (index, &at) in timestamps.iter().enumerate() {
             close(
                 &format!("RC accepted point {at:e}, step {step}"),
                 value(&plot, "v(out)", index),
@@ -717,19 +723,20 @@ fn instantaneous_stiff_switch_rc_converges_to_piecewise_physical_solution() -> S
             fall + 1e-6,
             8e-6,
         ] {
-            let index = t.partition_point(|&time| time < at);
+            let index = timestamps.partition_point(|&time| time < at);
             let reference = if index == 0 {
-                expected(t[0])
-            } else if index == t.len() {
-                expected(t[index - 1])
+                expected(timestamps[0])
+            } else if index == timestamps.len() {
+                expected(timestamps[index - 1])
             } else {
-                let a = expected(t[index - 1]);
-                let b = expected(t[index]);
-                a + (b - a) * (at - t[index - 1]) / (t[index] - t[index - 1])
+                let left = expected(timestamps[index - 1]);
+                let right = expected(timestamps[index]);
+                left + (right - left) * (at - timestamps[index - 1])
+                    / (timestamps[index] - timestamps[index - 1])
             };
             close(
                 &format!("RC sampled at {at:e}, step {step}"),
-                interpolate(&plot, &t, "v(out)", at),
+                interpolate(&plot, &timestamps, "v(out)", at),
                 reference,
                 0.002,
                 2e-5,
@@ -837,14 +844,13 @@ impl<'a> TransportCase<'a> {
     }
 
     fn verify(&self, plot: &Plot, control: &str) {
-        let knots: Vec<[f64; 2]> = self
+        let samples: Vec<f64> = self
             .waveform
             .split_whitespace()
-            .map(|value| value.parse::<f64>().unwrap())
-            .collect::<Vec<_>>()
-            .chunks_exact(2)
-            .map(|pair| [pair[0], pair[1]])
+            .map(|value| value.parse().unwrap())
             .collect();
+        let (knots, remainder) = samples.as_chunks::<2>();
+        assert!(remainder.is_empty());
         let t = times(plot);
         let on = |index| value(plot, "v(out)", index) > 1.25;
         assert_eq!(on(0), self.initial, "{} {control} initial state", self.name);
@@ -872,7 +878,7 @@ impl<'a> TransportCase<'a> {
             } else {
                 self.center - self.width
             };
-            let deadline = reference.physical_deadline(&knots, boundary, self.delay);
+            let deadline = reference.physical_deadline(knots, boundary, self.delay);
             assert!(
                 (before - deadline).abs().min((after - deadline).abs()) <= 2e-15,
                 "{} {control}: exact boundary {deadline:e} not landed in [{before:e}, {after:e}]",
@@ -954,14 +960,14 @@ fn transport_switch_bias_matches_refined_bidirectional_reference() -> SpiceResul
         .skip(1)
     {
         let fields: Vec<_> = row.split('\t').collect();
-        let [width, delay, start, stop, step, states] = fields.as_slice() else {
+        let [width, delay, start, end, step, states] = fields.as_slice() else {
             panic!("malformed transport DC fixture");
         };
         let source = format!(
             "transport DC reference\nvc c 0 0\nvd p 0 1\na1 %v(c) %gd(p out) m\nrload out 0 100\n.model m preprocess_timed_switch(ron=10 roff=1000 vt=.5 vh={width} instantaneous=1 threshold_policy=1 delay_policy=2 td_on={delay} td_off={delay})\n.end\n"
         );
         let (mut c, config) = deck(&source)?;
-        let plot = plan(&config, AnalysisKind::DcSweep, &["vc", start, stop, step])?
+        let plot = plan(&config, AnalysisKind::DcSweep, &["vc", start, end, step])?
             .run(&mut c, &config.context())?;
         assert_eq!(plot.point_count(), states.len());
         for (index, state) in states.bytes().enumerate() {
@@ -989,7 +995,7 @@ fn negative_voltage_hysteresis_uses_existing_continuous_resistance_law() -> Spic
         .skip(1)
     {
         let fields: Vec<_> = row.split('\t').collect();
-        let [width, start, stop, step, voltages] = fields.as_slice() else {
+        let [width, start, end, step, voltages] = fields.as_slice() else {
             panic!("malformed continuous threshold reference fixture");
         };
         let width: f64 = width.parse().unwrap();
@@ -999,7 +1005,7 @@ fn negative_voltage_hysteresis_uses_existing_continuous_resistance_law() -> Spic
             "negative voltage hysteresis reference\nvc c 0 0\nvd p 0 1\na1 %g(c) %gd(p out) m\nrload out 0 100\n.model m pswitch(cntl_off={off} cntl_on={on} r_on=10 r_off=1000 log=1 r_cntl_in=1e12)\n.options reltol=1e-8 vntol=1e-10 abstol=1e-13\n.end\n"
         );
         let (mut c, config) = deck(&source)?;
-        let plot = plan(&config, AnalysisKind::DcSweep, &["vc", start, stop, step])?
+        let plot = plan(&config, AnalysisKind::DcSweep, &["vc", start, end, step])?
             .run(&mut c, &config.context())?;
         let expected = voltages
             .split(',')
