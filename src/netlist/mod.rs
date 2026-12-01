@@ -64,16 +64,7 @@ pub const C_REFERENCE: &str =
 /// and writer. No source-dialect defaults are selected here.
 pub(crate) fn network_parameter(designator: char, name: &str) -> bool {
     if matches!(designator, 'c' | 'l' | 'v')
-        && matches!(
-            name,
-            "pn_control"
-                | "pn_report_dc"
-                | "pn_report_ac"
-                | "pn_report_tran"
-                | "pn_report_dc_g"
-                | "pn_report_ac_g"
-                | "pn_report_tran_g"
-        )
+        && (name == "pn_control" || reporting_parameter(designator, name))
     {
         return true;
     }
@@ -90,9 +81,6 @@ pub(crate) fn network_parameter(designator: char, name: &str) -> bool {
             name,
             "pn_storage_tc"
                 | "pn_storage_tnom"
-                | "pn_report_dc_rparallel_factor"
-                | "pn_report_ac_rparallel_factor"
-                | "pn_report_tran_rparallel_factor"
                 | "pn_rseries"
                 | "pn_lseries"
                 | "pn_rseries_shunt"
@@ -104,10 +92,14 @@ pub(crate) fn network_parameter(designator: char, name: &str) -> bool {
                 | "pn_bias_op"
                 | "pn_bias_dc"
                 | "pn_bias_ac"
+                | "pn_bias_noise"
+                | "pn_storage_bias_aggregate"
+                | "pn_storage_bias_exclude_shunt"
                 | "pn_bias_tran"
                 | "pn_terminal_bias_op"
                 | "pn_terminal_bias_dc"
                 | "pn_terminal_bias_ac"
+                | "pn_terminal_bias_noise"
                 | "pn_terminal_bias_tran"
                 | "pn_exact_ic"
                 | "pn_parallel_ic"
@@ -154,4 +146,15 @@ pub(crate) fn network_parameter(designator: char, name: &str) -> bool {
         ),
         _ => false,
     }
+}
+
+fn reporting_parameter(designator: char, name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("pn_report_") else {
+        return false;
+    };
+    let (phase, term) = rest.split_once('_').unwrap_or((rest, ""));
+    matches!(phase, "dc" | "ac" | "tran" | "init")
+        && (matches!(term, "" | "g")
+            || (matches!(designator, 'c' | 'l')
+                && matches!(term, "rparallel_factor" | "storage_g" | "rstorage_factor")))
 }

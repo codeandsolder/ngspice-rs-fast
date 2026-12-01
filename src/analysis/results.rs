@@ -151,7 +151,7 @@ impl SelectedOutput {
             } else if column < self.first_report {
                 unknown(column - self.first_unknown)
             } else if column < self.first_observation {
-                self.reports[column - self.first_report].evaluate(&mut unknown)
+                self.reports[column - self.first_report].evaluate(scale, &mut unknown)
             } else {
                 let value = observations[observation];
                 observation += 1;

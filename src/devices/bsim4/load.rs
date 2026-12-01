@@ -59,9 +59,6 @@ const CONST_VT0: f64 = 1.380_648_52e-23 * (27.0 + 273.15) / CHARGE;
 fn sqrt(x: f64) -> f64 {
     x.sqrt()
 }
-const fn fabs(x: f64) -> f64 {
-    x.abs()
-}
 /// `b4ld.c`'s `DEXP(A, B, C)` macro: returns `(B, C)`.
 fn DEXP<S: Constitutive>(argument: S) -> (S, S) {
     use std::cmp::Ordering;

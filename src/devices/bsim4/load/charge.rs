@@ -35,9 +35,10 @@
     unused_variables,
     reason = "reference intermediate symbols retain their calculation context"
 )]
+use super::super::nqs_partition::{NqsPartition, Orientation, oxide_area};
 use super::{
     DELTA_3, DELTA_4, EXP_THRESHOLD, Instance, LoadCkt, MAX_EXP, MIN_EXP, Model, SizeParam,
-    depletion_charge, fabs, mode, smooth_local_drain, smooth_positive, state,
+    depletion_charge, mode, smooth_local_drain, smooth_positive, state,
 };
 use super::{
     bias::LoadBias,
@@ -87,7 +88,7 @@ pub(super) fn intrinsic(
         here.cqdb = -(here.cgdb + here.cbdb);
         here.cqsb = -(here.cgsb + here.cbsb);
         here.cqbb = -(here.cqgb + here.cqdb + here.cqsb);
-        let coxwl = model.coxe * pParam.weffCV * here.nf * pParam.leffCV;
+        let coxwl = oxide_area(model, pParam, here);
         let rate = here.gcrg / coxwl;
         here.gtau = rate * 1e-9;
         if here.acnqsMod != 0 {
@@ -377,17 +378,9 @@ pub(super) struct CapacitanceStamp {
 #[derive(Default)]
 pub(super) struct NqsStamp {
     pub(super) partition_coupled: bool,
+    pub(super) partition: NqsPartition,
     pub(super) cqcheq: f64,
     pub(super) cqdef: f64,
-    pub(super) ddxpart_dVb: f64,
-    pub(super) ddxpart_dVd: f64,
-    pub(super) ddxpart_dVg: f64,
-    pub(super) ddxpart_dVs: f64,
-    pub(super) dsxpart_dVb: f64,
-    pub(super) dsxpart_dVd: f64,
-    pub(super) dsxpart_dVg: f64,
-    pub(super) dsxpart_dVs: f64,
-    pub(super) dxpart: f64,
     pub(super) gcqbb: f64,
     pub(super) gcqdb: f64,
     pub(super) gcqgb: f64,
@@ -397,7 +390,6 @@ pub(super) struct NqsStamp {
     pub(super) ggtg: f64,
     pub(super) ggts: f64,
     pub(super) gqdef: f64,
-    pub(super) sxpart: f64,
 }
 
 /// Companion terms required for the final ordered stamp.
@@ -415,18 +407,17 @@ impl Companion {
     /// before entering this path. NQS keeps its equilibrium rate.
     fn inactive(model: &Model, here: &mut Instance, size: &SizeParam) -> Self {
         here.gtau = if here.trnqsMod != 0 {
-            let oxide_area = model.coxe * size.weffCV * here.nf * size.leffCV;
+            let oxide_area = oxide_area(model, size, here);
             (here.gcrg / oxide_area) * NQS_SCALE
         } else {
             0.
         };
-        let dxpart = if here.mode > 0 { 0.4 } else { 0.6 };
+        let partition = NqsPartition::quasi_static(Orientation::from_forward(here.mode > 0));
         Self {
             currents: ChargeCurrents::default(),
             capacitance: CapacitanceStamp::default(),
             nqs: NqsStamp {
-                dxpart,
-                sxpart: 1. - dxpart,
+                partition,
                 ..NqsStamp::default()
             },
         }
@@ -506,13 +497,11 @@ pub(super) fn companion(
     let mut cqgate: f64 = 0.0;
     let mut cqbody: f64 = 0.0;
     let mut cqdrn: f64 = 0.0;
-    let mut CoxWL: f64 = 0.0;
     let mut T0: f64 = 0.0;
     let mut T1: f64 = 0.0;
     let mut T2: f64 = 0.0;
     let mut T3: f64 = 0.0;
     let mut T4: f64 = 0.0;
-    let mut qcheq: f64 = 0.0;
     let mut gqdef: f64 = 0.0;
     let mut cqdef: f64 = 0.0;
     let mut cqcheq: f64 = 0.0;
@@ -520,32 +509,17 @@ pub(super) fn companion(
     let mut gcqsb: f64 = 0.0;
     let mut gcqgb: f64 = 0.0;
     let mut gcqbb: f64 = 0.0;
-    let mut dxpart: f64 = 0.0;
-    let mut sxpart: f64 = 0.0;
     let mut ggtg: f64 = 0.0;
     let mut ggtd: f64 = 0.0;
     let mut ggts: f64 = 0.0;
     let mut ggtb: f64 = 0.0;
-    let mut ddxpart_dVd: f64 = 0.0;
-    let mut ddxpart_dVg: f64 = 0.0;
-    let mut ddxpart_dVb: f64 = 0.0;
-    let mut ddxpart_dVs: f64 = 0.0;
-    let mut dsxpart_dVd: f64 = 0.0;
-    let mut dsxpart_dVg: f64 = 0.0;
-    let mut dsxpart_dVb: f64 = 0.0;
-    let mut dsxpart_dVs: f64 = 0.0;
     let mut qgdo: f64 = 0.0;
     let mut qgso: f64 = 0.0;
     let mut cgdo: f64 = 0.0;
     let mut cgso: f64 = 0.0;
-    let mut Cdg: f64 = 0.0;
-    let mut Cdd: f64 = 0.0;
-    let mut Cds: f64 = 0.0;
-    let mut Csg: f64 = 0.0;
-    let mut Csd: f64 = 0.0;
-    let mut Css: f64 = 0.0;
     let mut vgdx: f64 = 0.0;
     let mut vgsx: f64 = 0.0;
+    let partition;
     // C's charge-state update precedes the DC-sweep and small-signal
     // exits. Only transient loads proceed to integration and line860.
     {
@@ -586,7 +560,18 @@ pub(super) fn companion(
         here.cgso = cgso;
         here.qgso = qgso;
         ag0 = ckt.ag(0);
-        if here.mode > 0 {
+        let forward = here.mode > 0;
+        let orientation = Orientation::from_forward(forward);
+        let nqs_scale = if here.trnqsMod == 0 {
+            partition = NqsPartition::quasi_static(orientation);
+            0.
+        } else {
+            let coxwl = oxide_area(model, pParam, here);
+            partition =
+                NqsPartition::equilibrium(orientation, model.xpart, coxwl, here.qchqs, qdrn, here);
+            qdef * NQS_SCALE / coxwl
+        };
+        if forward {
             if here.trnqsMod == 0 {
                 qdrn -= qgdo;
                 if here.rgateMod == 3 {
@@ -648,20 +633,8 @@ pub(super) fn companion(
                 ggtb = ggts;
                 ggtd = ggtb;
                 ggtg = ggtd;
-                sxpart = 0.6;
-                dxpart = 0.4;
-                ddxpart_dVs = 0.0;
-                ddxpart_dVb = ddxpart_dVs;
-                ddxpart_dVg = ddxpart_dVb;
-                ddxpart_dVd = ddxpart_dVg;
-                dsxpart_dVs = 0.0;
-                dsxpart_dVb = dsxpart_dVs;
-                dsxpart_dVg = dsxpart_dVb;
-                dsxpart_dVd = dsxpart_dVg;
             } else {
-                qcheq = here.qchqs;
-                CoxWL = model.coxe * pParam.weffCV * here.nf * pParam.leffCV;
-                T0 = qdef * NQS_SCALE / CoxWL;
+                T0 = nqs_scale;
                 here.gtg = T0 * here.gcrgg;
                 ggtg = here.gtg;
                 here.gtd = T0 * here.gcrgd;
@@ -675,36 +648,6 @@ pub(super) fn companion(
                 gcqdb = here.cqdb * ag0;
                 gcqsb = here.cqsb * ag0;
                 gcqbb = here.cqbb * ag0;
-                if fabs(qcheq) <= 1.0e-5 * CoxWL {
-                    if model.xpart < 0.5 {
-                        dxpart = 0.4;
-                    } else if model.xpart > 0.5 {
-                        dxpart = 0.0;
-                    } else {
-                        dxpart = 0.5;
-                    }
-                    ddxpart_dVs = 0.0;
-                    ddxpart_dVb = ddxpart_dVs;
-                    ddxpart_dVg = ddxpart_dVb;
-                    ddxpart_dVd = ddxpart_dVg;
-                } else {
-                    dxpart = qdrn / qcheq;
-                    Cdd = here.cddb;
-                    Csd = -(here.cgdb + here.cddb + here.cbdb);
-                    ddxpart_dVd = dxpart.mul_add(-(Cdd + Csd), Cdd) / qcheq;
-                    Cdg = here.cdgb;
-                    Csg = -(here.cggb + here.cdgb + here.cbgb);
-                    ddxpart_dVg = dxpart.mul_add(-(Cdg + Csg), Cdg) / qcheq;
-                    Cds = here.cdsb;
-                    Css = -(here.cgsb + here.cdsb + here.cbsb);
-                    ddxpart_dVs = dxpart.mul_add(-(Cds + Css), Cds) / qcheq;
-                    ddxpart_dVb = -(ddxpart_dVd + ddxpart_dVg + ddxpart_dVs);
-                }
-                sxpart = 1.0 - dxpart;
-                dsxpart_dVd = -ddxpart_dVd;
-                dsxpart_dVg = -ddxpart_dVg;
-                dsxpart_dVs = -ddxpart_dVs;
-                dsxpart_dVb = -(dsxpart_dVd + dsxpart_dVg + dsxpart_dVs);
                 if here.rgateMod == 3 {
                     gcgmgmb = (cgdo + cgso + pParam.cgbo) * ag0;
                     gcgmdb = -cgdo * ag0;
@@ -826,20 +769,8 @@ pub(super) fn companion(
                 ggtb = ggts;
                 ggtd = ggtb;
                 ggtg = ggtd;
-                sxpart = 0.4;
-                dxpart = 0.6;
-                ddxpart_dVs = 0.0;
-                ddxpart_dVb = ddxpart_dVs;
-                ddxpart_dVg = ddxpart_dVb;
-                ddxpart_dVd = ddxpart_dVg;
-                dsxpart_dVs = 0.0;
-                dsxpart_dVb = dsxpart_dVs;
-                dsxpart_dVg = dsxpart_dVb;
-                dsxpart_dVd = dsxpart_dVg;
             } else {
-                qcheq = here.qchqs;
-                CoxWL = model.coxe * pParam.weffCV * here.nf * pParam.leffCV;
-                T0 = qdef * NQS_SCALE / CoxWL;
+                T0 = nqs_scale;
                 here.gtg = T0 * here.gcrgg;
                 ggtg = here.gtg;
                 here.gts = T0 * here.gcrgd;
@@ -853,36 +784,6 @@ pub(super) fn companion(
                 gcqdb = here.cqsb * ag0;
                 gcqsb = here.cqdb * ag0;
                 gcqbb = here.cqbb * ag0;
-                if fabs(qcheq) <= 1.0e-5 * CoxWL {
-                    if model.xpart < 0.5 {
-                        sxpart = 0.4;
-                    } else if model.xpart > 0.5 {
-                        sxpart = 0.0;
-                    } else {
-                        sxpart = 0.5;
-                    }
-                    dsxpart_dVs = 0.0;
-                    dsxpart_dVb = dsxpart_dVs;
-                    dsxpart_dVg = dsxpart_dVb;
-                    dsxpart_dVd = dsxpart_dVg;
-                } else {
-                    sxpart = qdrn / qcheq;
-                    Css = here.cddb;
-                    Cds = -(here.cgdb + here.cddb + here.cbdb);
-                    dsxpart_dVs = sxpart.mul_add(-(Css + Cds), Css) / qcheq;
-                    Csg = here.cdgb;
-                    Cdg = -(here.cggb + here.cdgb + here.cbgb);
-                    dsxpart_dVg = sxpart.mul_add(-(Csg + Cdg), Csg) / qcheq;
-                    Csd = here.cdsb;
-                    Cdd = -(here.cgsb + here.cdsb + here.cbsb);
-                    dsxpart_dVd = sxpart.mul_add(-(Csd + Cdd), Csd) / qcheq;
-                    dsxpart_dVb = -(dsxpart_dVd + dsxpart_dVg + dsxpart_dVs);
-                }
-                dxpart = 1.0 - sxpart;
-                ddxpart_dVd = -dsxpart_dVd;
-                ddxpart_dVg = -dsxpart_dVg;
-                ddxpart_dVs = -dsxpart_dVs;
-                ddxpart_dVb = -(ddxpart_dVd + ddxpart_dVg + ddxpart_dVs);
                 if here.rgateMod == 3 {
                     gcgmgmb = (cgdo + cgso + pParam.cgbo) * ag0;
                     gcgmdb = -cgdo * ag0;
@@ -1013,7 +914,10 @@ pub(super) fn companion(
             T0 = ggtg * vgb - ggtd * vbd - ggts * vbs;
             ceqqg += T0;
             T1 = qdef * here.gtau;
-            ceqqd -= dxpart * T0 + T1 * (ddxpart_dVg * vgb - ddxpart_dVd * vbd - ddxpart_dVs * vbs);
+            ceqqd -= partition.drain.value * T0
+                + T1 * (partition.drain.partials.gate * vgb
+                    - partition.drain.partials.drain * vbd
+                    - partition.drain.partials.source * vbs);
             cqdef = ckt.state0(state::CQCDUMP) - gqdef * qdef;
             cqcheq = ckt.state0(state::CQCHEQ) - (gcqgb * vgb - gcqdb * vbd - gcqsb * vbs) + T0;
         }
@@ -1068,17 +972,9 @@ pub(super) fn companion(
         },
         nqs: NqsStamp {
             partition_coupled: here.trnqsMod != 0,
+            partition,
             cqcheq,
             cqdef,
-            ddxpart_dVb,
-            ddxpart_dVd,
-            ddxpart_dVg,
-            ddxpart_dVs,
-            dsxpart_dVb,
-            dsxpart_dVd,
-            dsxpart_dVg,
-            dsxpart_dVs,
-            dxpart,
             gcqbb,
             gcqdb,
             gcqgb,
@@ -1088,7 +984,6 @@ pub(super) fn companion(
             ggtg,
             ggts,
             gqdef,
-            sxpart,
         },
     }))
 }
