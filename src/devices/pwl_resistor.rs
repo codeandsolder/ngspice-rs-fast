@@ -362,6 +362,21 @@ impl Device for PwlResistor {
         };
         let segment = hint.map_or_else(|| self.curve.segment(x), |i| &self.curve.segments[i]);
         context.states.set(0, x)?;
+        if context.matrix.capturing_bias_residual() {
+            use crate::maths::sparse::BiasEquationUnits;
+            let (_, actual) = self.curve.coordinates(voltage, current);
+            let expected = segment.slope.mul_add(x, segment.intercept);
+            let units = match self.curve.axis {
+                Axis::Voltage => BiasEquationUnits::CURRENT,
+                Axis::Current => BiasEquationUnits::VOLTAGE,
+            };
+            context
+                .matrix
+                .bias_equation(row, units, Some(actual.abs().max(expected.abs())))?;
+            context
+                .matrix
+                .physical_bias_row(row, actual - expected, true)?;
+        }
         self.stamp_matrix(context.matrix, context.unknowns, row, segment)?;
         context.rhs.add_to(row, segment.intercept)
     }
