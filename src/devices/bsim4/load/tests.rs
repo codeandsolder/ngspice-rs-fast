@@ -1244,8 +1244,8 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                     drop(traced);
                     assert!(!capture.into_inner().finish()?.is_empty());
                     let mut residual = [0.; node::COUNT];
-                    for ([from, to], current) in point.currents {
-                        let current = current * p * instance.m * instance.mult_i;
+                    for ([from, to], current, scale) in point.currents {
+                        let current = current * p * scale;
                         residual[from.cast_unsigned() as usize] += current;
                         residual[to.cast_unsigned() as usize] -= current;
                     }
