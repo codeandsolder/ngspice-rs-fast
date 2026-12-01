@@ -175,3 +175,26 @@ fn known_short_polynomials_keep_requested_order_without_evaluating_padding() -> 
     assert_eq!(result.coefficients(), full.coefficients());
     Ok(())
 }
+
+#[test]
+fn unequal_order_sparse_partials_follow_requested_value_order() -> SpiceResult<()> {
+    type D = Differential<3>;
+    let a = D::variable(0, Jet::affine(1, 2., 0.25))?;
+    let b = D::variable(1, Jet::affine(8, 3., -0.5))?;
+    let c = D::variable(0, Jet::affine(2, 1., 0.125))?;
+    for result in [
+        a.clone().add(&b),
+        a.clone().midpoint(&b),
+        a.clone().multiply(&b),
+        a.clone().divide(&b)?,
+        a.mul_add(&b, &c),
+    ] {
+        assert_eq!(result.value.order(), 8);
+        let [Some(dx), Some(dy), None] = result.gradient else {
+            return Err(SpiceError::circuit("unexpected sparse partial ownership"));
+        };
+        assert_eq!(dx.order(), 8);
+        assert_eq!(dy.order(), 8);
+    }
+    Ok(())
+}
