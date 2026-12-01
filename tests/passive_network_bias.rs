@@ -254,3 +254,150 @@ fn coupled_inductors_use_exact_initial_currents_for_both_fluxes() -> SpiceResult
     }
     Ok(())
 }
+
+#[test]
+fn aggregate_storage_local_bias_excludes_leakage_but_preserves_series_and_observation()
+-> SpiceResult<()> {
+    for copies in [0.5, 1., 2.] {
+        for series in [0., 17.] {
+            for initial in [-0.1, 0., 0.1] {
+                let rs = series / copies;
+                let leak = copies / 113.;
+                let initial_report = if series == 0. {
+                    "pn_report_init=2 pn_report_init_rstorage_factor=1"
+                } else {
+                    ""
+                };
+                let plots = simulate(&format!(
+                    "v1 s 0 1 ac 1\nr1 s p 2\nc1 p 0 1u m={copies} ic={initial} pn_rseries={series} pn_rstorage_shunt=113 \
+                    pn_storage_bias_aggregate=1 pn_storage_bias_exclude_shunt=1 \
+                    pn_bias_op=1000 pn_bias_dc=1000 pn_bias_ac=1000 pn_bias_tran=1000 pn_bias_noise=1000 \
+                    pn_report_dc=2 pn_report_dc_rstorage_factor=1 {initial_report}\n\
+                    .op\n.dc v1 0 1 .5\n.ac lin 3 100 300\n.tran 1n 100n 0 1n"
+                ))?;
+                let bias = |source: f64| {
+                    let current = (source - initial) / (2. + rs + 1e-3);
+                    (source - 2. * current, initial + current * 1e-3, current)
+                };
+                let check = |plot: &Plot, index, source| {
+                    let (port, storage, current) = bias(source);
+                    close(at(plot, "v(p)", index), Complex::real(port), 1e-10);
+                    close(at(plot, "i(v1)", index), Complex::real(-current), 1e-10);
+                    close(
+                        at(plot, "i(c1)", index),
+                        Complex::real(storage * leak),
+                        1e-10,
+                    );
+                };
+                check(&plots[0], 0, 1.);
+                for (i, source) in [0., 0.5, 1.].into_iter().enumerate() {
+                    check(&plots[1], i, source);
+                }
+                for (i, f) in [100., 200., 300.].into_iter().enumerate() {
+                    let y = Complex::new(leak, TAU * f * copies * 1e-6);
+                    let impedance = Complex::real(rs) + Complex::real(1.) / y;
+                    let transfer = impedance / (Complex::real(2.) + impedance);
+                    close(at(&plots[2], "v(p)", i), transfer, 1e-10);
+                    close(
+                        at(&plots[2], "i(c1)", i),
+                        (Complex::real(1.) - transfer) / Complex::real(2.),
+                        1e-10,
+                    );
+                }
+                let tran = &plots[3];
+                let (port, storage, current) = bias(1.);
+                close(at(tran, "v(p)", 0), Complex::real(port), 1e-10);
+                close(
+                    at(tran, "i(c1)", 0),
+                    Complex::real(if series == 0. {
+                        storage * leak
+                    } else {
+                        current
+                    }),
+                    1e-10,
+                );
+                let total = 2. + rs;
+                let asymptote = 1. / (1. + total * leak);
+                let tau = copies * 1e-6 / (1. / total + leak);
+                for i in 1..tran.point_count() {
+                    let time = at(tran, "time", i).re;
+                    let vc = asymptote + (storage - asymptote) * (-time / tau).exp();
+                    let current = (1. - vc) / total;
+                    close(at(tran, "v(p)", i), Complex::real(1. - 2. * current), 2e-6);
+                    close(at(tran, "i(c1)", i), Complex::real(current), 1e-6);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn aggregate_winding_bias_is_independent_of_parallel_copy_count() -> SpiceResult<()> {
+    for copies in [0.5, 1., 2.] {
+        for series in [0., 17.] {
+            for initial in [-0.1, 0., 0.1] {
+                let rs = series / copies;
+                let gp = copies / 113.;
+                let g = 1e-7;
+                let factor = 1. + g * rs;
+                let plots = simulate(&format!(
+                    "v1 s 0 1 ac 1\nr1 s p 2\nl1 p 0 1m m={copies} ic={initial} pn_rseries={series} pn_rparallel=113 \
+                    pn_storage_bias_aggregate=1 pn_bias_op={g} pn_bias_dc={g} pn_bias_ac={g} pn_bias_noise={g} pn_bias_tran={g} pn_report_dc=1 pn_control=0\n\
+                    .op\n.dc v1 0 1 .5\n.ac lin 3 100 300\n.tran 1n 100n 0 1n"
+                ))?;
+                let bias = |source: f64| {
+                    let voltage = (source * 0.5 - initial / factor) / (0.5 + gp + g / factor);
+                    let current = (initial + g * voltage) / factor;
+                    (voltage, current)
+                };
+                let check = |plot: &Plot, index, source| {
+                    let (voltage, current) = bias(source);
+                    close(at(plot, "v(p)", index), Complex::real(voltage), 1e-10);
+                    close(
+                        at(plot, "i(l1#intrinsic)", index),
+                        Complex::real(current),
+                        1e-10,
+                    );
+                    close(
+                        at(plot, "i(l1)", index),
+                        Complex::real(current + gp * voltage),
+                        1e-10,
+                    );
+                };
+                check(&plots[0], 0, 1.);
+                for (i, source) in [0., 0.5, 1.].into_iter().enumerate() {
+                    check(&plots[1], i, source);
+                }
+                for (i, f) in [100., 200., 300.].into_iter().enumerate() {
+                    let y = Complex::real(gp)
+                        + Complex::real(1.) / Complex::new(rs, TAU * f * 1e-3 / copies);
+                    let transfer = Complex::real(1.) / (Complex::real(1.) + Complex::real(2.) * y);
+                    close(at(&plots[2], "v(p)", i), transfer, 1e-10);
+                }
+                check(&plots[3], 0, 1.);
+                let (_, i0) = bias(1.);
+                let rth = 2. / (1. + 2. * gp);
+                let vth = 1. / (1. + 2. * gp);
+                let total = rth + rs;
+                let tau = 1e-3 / copies / total;
+                let steady = vth / total;
+                for i in 1..plots[3].point_count() {
+                    let time = at(&plots[3], "time", i).re;
+                    let current = steady + (i0 - steady) * (-time / tau).exp();
+                    close(
+                        at(&plots[3], "i(l1#intrinsic)", i),
+                        Complex::real(current),
+                        2e-7,
+                    );
+                    close(
+                        at(&plots[3], "v(p)", i),
+                        Complex::real(vth - rth * current),
+                        4e-7,
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
