@@ -299,6 +299,10 @@ R2 b 0 1k
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "the fixture contains literal SPICE parameter expressions, not Rust format placeholders"
+)]
 fn explicit_root_candidate_rebinds_without_changing_source_rows_or_ac() {
     use std::sync::Arc;
 

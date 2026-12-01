@@ -413,9 +413,9 @@ fn nqs_ac_matches_prepared_admittance_in_all_selector_modes() {
                 let netlist = deck(&format!(
                     "{mos}\n{source}\n.options reltol=1e-9\n.ac dec 1 1meg 1t"
                 ));
-                let resolver = ModelResolver::new(&netlist.models).unwrap();
+                let model_catalog = ModelResolver::new(&netlist.models).unwrap();
                 let instance = &netlist.devices[0];
-                let resolved = resolver.resolve(instance).unwrap().unwrap();
+                let resolved = model_catalog.resolve(instance).unwrap().unwrap();
                 let context = ModelContext::default();
                 let (artifact, prepared) = bsim3::model_parameters(&resolved)
                     .unwrap()

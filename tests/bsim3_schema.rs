@@ -63,8 +63,8 @@ fn inputs(model: &str, instance: &str) -> SpiceResult<(ModelParameters, Inputs)>
     let netlist = deck(&format!(
         "m1 drain gate source bulk nn {instance}\n.model nn nmos level=8 {model}"
     ));
-    let resolver = ModelResolver::new(&netlist.models)?;
-    let resolved = resolver.resolve(&netlist.devices[0])?.unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models)?;
+    let resolved = model_catalog.resolve(&netlist.devices[0])?.unwrap();
     let model = bsim3::model_parameters(&resolved)?;
     let instance = model.instance_parameters(&netlist.devices[0], 1.)?;
     Ok((model, instance))
@@ -147,9 +147,10 @@ fn aliases_flags_order_and_source_locations_survive_validation() {
     let netlist =
         deck("m1 d g s b nn\n.model nn nmos level=49 vth0=0.3 VTHO=0.4 vth0=0.5 pmos nmos pmos");
     let before = netlist.clone();
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
     let model =
-        bsim3::model_parameters(&resolver.resolve(&netlist.devices[0]).unwrap().unwrap()).unwrap();
+        bsim3::model_parameters(&model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap())
+            .unwrap();
     assert_eq!(model.polarity, -1);
     assert_eq!(real(&model.inputs, "vth0"), 0.5);
     assert_eq!(real(&model.inputs, "VTHO"), 0.5);
@@ -250,9 +251,10 @@ fn model_instance_defaults_and_ic_keep_c_precedence_and_scaling_order() {
     close(real(&instance, "icvgs"), 0.4);
     assert_eq!(instance.get("off").unwrap().value, Value::Flag(true));
     let netlist = deck("m1 d g s b nn ad=1e-200 as=0 pd=1e-200\n.model nn nmos level=8");
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
     let plain =
-        bsim3::model_parameters(&resolver.resolve(&netlist.devices[0]).unwrap().unwrap()).unwrap();
+        bsim3::model_parameters(&model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap())
+            .unwrap();
     let scaled = plain
         .instance_parameters(&netlist.devices[0], 1e200)
         .unwrap();
@@ -280,8 +282,8 @@ fn version_selection_is_textual_first_wins_and_round_trips() {
             let netlist = deck(&format!(
                 "m1 d g s b nn\n.model nn nmos level={level} version={version} version=3.2.4"
             ));
-            let resolver = ModelResolver::new(&netlist.models).unwrap();
-            let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+            let model_catalog = ModelResolver::new(&netlist.models).unwrap();
+            let resolved = model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap();
             assert_eq!(bsim3::select_version(resolved.card()).unwrap(), version);
             let model = bsim3::model_parameters(&resolved).unwrap();
             assert_eq!(
@@ -328,10 +330,10 @@ fn pdk_shaped_cards_reach_the_schema_after_real_bin_selection() {
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(Path::new("bsim3_schema.cir"), text))
         .unwrap();
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
     for (name, selected, polarity) in [("m1", "nch.1", 1), ("m2", "pcore", -1)] {
         let instance = netlist.device(name).unwrap();
-        let resolved = resolver.resolve(instance).unwrap().unwrap();
+        let resolved = model_catalog.resolve(instance).unwrap().unwrap();
         assert_eq!(resolved.card().name, selected);
         let model = bsim3::model_parameters(&resolved).unwrap();
         assert_eq!(model.polarity, polarity);
@@ -359,10 +361,14 @@ fn validated_levels_build_a_real_device_with_charge_state() {
         let netlist = deck(&format!(
             "m1 newd newg news newb nn l=1u w=2u\n.model nn nmos level={level} version=3.3.0 tox=4n"
         ));
-        let resolver = ModelResolver::new(&netlist.models).unwrap();
+        let model_catalog = ModelResolver::new(&netlist.models).unwrap();
         let mut circuit = Circuit::new();
         circuit
-            .add_instance(&netlist.devices[0], &resolver, &ModelContext::default())
+            .add_instance(
+                &netlist.devices[0],
+                &model_catalog,
+                &ModelContext::default(),
+            )
             .unwrap();
         assert_eq!(circuit.devices().len(), 1);
         // Ground plus the four external nodes.
@@ -447,8 +453,8 @@ fn native_v32_setters_match_the_producer_schema() {
     for parameter in v32::INSTANCE {
         if parameter.access == Access::Output {
             let netlist = deck("m1 d g s b nn\n.model nn nmos level=8 version=3.2.4");
-            let resolver = ModelResolver::new(&netlist.models).unwrap();
-            let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+            let model_catalog = ModelResolver::new(&netlist.models).unwrap();
+            let resolved = model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap();
             let model = bsim3::model_parameters(&resolved).unwrap();
             let mut instance = netlist.devices[0].clone();
             instance

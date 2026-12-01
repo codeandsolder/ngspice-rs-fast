@@ -65,8 +65,8 @@ fn inputs(model: &str, instance: &str) -> SpiceResult<(ModelParameters, Inputs)>
     let netlist = deck(&format!(
         "m1 drain gate source bulk nn {instance}\n.model nn nmos level=14 {model}"
     ));
-    let resolver = ModelResolver::new(&netlist.models)?;
-    let resolved = resolver.resolve(&netlist.devices[0])?.unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models)?;
+    let resolved = model_catalog.resolve(&netlist.devices[0])?.unwrap();
     let model = bsim4::model_parameters(&resolved)?;
     let instance = model.instance_parameters(&netlist.devices[0], 1.)?;
     Ok((model, instance))
@@ -182,9 +182,10 @@ fn aliases_flags_order_and_source_locations_survive_validation() {
     let netlist =
         deck("m1 d g s b nn\n.model nn nmos level=54 vth0=0.3 VTHO=0.4 vth0=0.5 pmos nmos pmos");
     let before = netlist.clone();
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
     let model =
-        bsim4::model_parameters(&resolver.resolve(&netlist.devices[0]).unwrap().unwrap()).unwrap();
+        bsim4::model_parameters(&model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap())
+            .unwrap();
     assert_eq!(model.polarity, -1);
     assert_eq!(real(&model.inputs, "vth0"), 0.5);
     assert_eq!(real(&model.inputs, "VTHO"), 0.5);
@@ -259,9 +260,10 @@ fn setter_conversions_follow_c_thresholds_and_integer_rounding() {
 #[test]
 fn instance_geometry_scales_once_and_areas_left_to_right() {
     let netlist = deck("m1 d g s b nn l=1u w=2u ad=1p as=2p pd=3u ps=4u\n.model nn nmos level=14");
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
     let model =
-        bsim4::model_parameters(&resolver.resolve(&netlist.devices[0]).unwrap().unwrap()).unwrap();
+        bsim4::model_parameters(&model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap())
+            .unwrap();
     let instance = model.instance_parameters(&netlist.devices[0], 2.).unwrap();
     close(real(&instance, "l"), 2e-6);
     close(real(&instance, "w"), 4e-6);
@@ -277,9 +279,10 @@ fn the_card_takes_four_terminals_as_c_inp2m_does() {
     // three-terminal form nor a fifth node is accepted; the fifth
     // `BSIM4names` entry ("Charge") is C's internal node.
     let netlist = deck("m1 d g s b nn\n.model nn nmos level=14");
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
     let model =
-        bsim4::model_parameters(&resolver.resolve(&netlist.devices[0]).unwrap().unwrap()).unwrap();
+        bsim4::model_parameters(&model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap())
+            .unwrap();
     assert!(model.instance_parameters(&netlist.devices[0], 1.).is_ok());
     // The textual grammar rejects the other shapes before the device sees them.
     for nodes in ["d g s", "d g s b q"] {
@@ -306,8 +309,8 @@ fn version_strings_select_or_refuse_the_right_c_directory() {
         let netlist = deck(&format!(
             "m1 d g s b nn\n.model nn nmos level=14 version={version}"
         ));
-        let resolver = ModelResolver::new(&netlist.models).unwrap();
-        let error = resolver
+        let model_catalog = ModelResolver::new(&netlist.models).unwrap();
+        let error = model_catalog
             .resolve(&netlist.devices[0])
             .and_then(|resolved| bsim4::model_parameters(&resolved.unwrap()))
             .unwrap_err();
@@ -318,9 +321,9 @@ fn version_strings_select_or_refuse_the_right_c_directory() {
         let netlist = deck(&format!(
             "m1 d g s b nn\n.model nn nmos level=14 version={version}"
         ));
-        let resolver = ModelResolver::new(&netlist.models).unwrap();
+        let model_catalog = ModelResolver::new(&netlist.models).unwrap();
         assert!(
-            bsim4::model_parameters(&resolver.resolve(&netlist.devices[0]).unwrap().unwrap())
+            bsim4::model_parameters(&model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap())
                 .is_ok(),
             "{version}"
         );
@@ -343,10 +346,14 @@ fn the_factory_builds_the_device_with_cs_internal_nodes() {
         let netlist = deck(&format!(
             "m1 d g s b nn l=1u w=2u\n.model nn nmos level={level} rgatemod=1 rbodymod=1"
         ));
-        let resolver = ModelResolver::new(&netlist.models).unwrap();
+        let model_catalog = ModelResolver::new(&netlist.models).unwrap();
         let mut circuit = Circuit::new();
         circuit
-            .add_instance(&netlist.devices[0], &resolver, &ModelContext::default())
+            .add_instance(
+                &netlist.devices[0],
+                &model_catalog,
+                &ModelContext::default(),
+            )
             .unwrap();
         assert_eq!(circuit.devices().len(), 1, "level {level}");
         // `b4set.c` creates the gate node, then the body network, with
@@ -372,10 +379,14 @@ fn a_fatal_parameter_check_creates_no_device() {
     // `b4check.c`: a nonpositive TOXE is fatal, and `b4temp.c` returns
     // E_BADPARM before C simulates anything.
     let netlist = deck("m1 d g s b nn l=1u w=2u\n.model nn nmos level=14 toxe=-1e-9");
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
     let mut circuit = Circuit::new();
     let error = circuit
-        .add_instance(&netlist.devices[0], &resolver, &ModelContext::default())
+        .add_instance(
+            &netlist.devices[0],
+            &model_catalog,
+            &ModelContext::default(),
+        )
         .unwrap_err();
     assert!(!error.is_not_yet_ported(), "{error}");
     assert!(error.to_string().contains("Toxe"), "{error}");
@@ -386,10 +397,14 @@ fn a_fatal_parameter_check_creates_no_device() {
 #[test]
 fn an_invalid_setter_is_reported_before_any_setup() {
     let netlist = deck("m1 d g s b nn l=1u\n.model nn nmos level=14 notaparameter=1");
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
     let mut circuit = Circuit::new();
     let error = circuit
-        .add_instance(&netlist.devices[0], &resolver, &ModelContext::default())
+        .add_instance(
+            &netlist.devices[0],
+            &model_catalog,
+            &ModelContext::default(),
+        )
         .unwrap_err();
     assert!(!error.is_not_yet_ported(), "{error}");
     assert!(error.to_string().contains("notaparameter"), "{error}");

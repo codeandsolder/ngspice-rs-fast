@@ -140,9 +140,9 @@ fn channel_reversal(
     // than guessing an interval from VDS alone. CAPMOD=1 has an additional
     // saturation boundary very close to the drain/source exchange.
     let bsim3 = if level == 8 {
-        let resolver = ModelResolver::new(&deck.models)?;
+        let model_catalog = ModelResolver::new(&deck.models)?;
         let instance = &deck.devices[0];
-        let resolved = resolver.resolve(instance)?.unwrap();
+        let resolved = model_catalog.resolve(instance)?.unwrap();
         Some(
             bsim3::model_parameters(&resolved)?
                 .physical_model(&ModelContext::default())?

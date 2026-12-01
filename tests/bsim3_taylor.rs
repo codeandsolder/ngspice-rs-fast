@@ -308,9 +308,9 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
     let netlist = deck(&body)?;
     let config = RunConfig::from_netlist(&netlist)?;
     let model = config.context().model_context();
-    let resolver = ModelResolver::new(&netlist.models)?;
+    let model_catalog = ModelResolver::new(&netlist.models)?;
     let instance = &netlist.devices[0];
-    let resolved = resolver.resolve(instance)?.context("missing model")?;
+    let resolved = model_catalog.resolve(instance)?.context("missing model")?;
     let (artifact, prepared) = bsim3::model_parameters(&resolved)?
         .physical_model(&model)?
         .compile_occurrence(instance, [11; 16])?;

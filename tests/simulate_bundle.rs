@@ -253,6 +253,10 @@ fn malformed_and_incomplete_bundles_never_replace_existing_output() -> anyhow::R
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "the fixture contains literal SPICE parameter expressions, not Rust format placeholders"
+)]
 fn source_frontend_resolves_measurements_per_candidate_before_selection() -> anyhow::Result<()> {
     let (_dir, bundle, directory) = produced(
         InputFormat::LtspiceDeck,

@@ -213,6 +213,10 @@ fn overlap_changes_noise_transfer_not_the_physical_generators() -> anyhow::Resul
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "the fixture contains literal SPICE parameter expressions, not Rust format placeholders"
+)]
 fn candidate_geometry_and_model_rebinding_matches_fresh_setup() -> anyhow::Result<()> {
     use ngspice_rs::analysis::optimization::parameters::CircuitParameterPlan;
     use ngspice_rs::netlist::eval::EvalBudget;

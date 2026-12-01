@@ -17,14 +17,14 @@ fn model_resolver_and_diode_defaults_match_c_setup() {
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(Path::new("model_schemas.cir"), PROBE))
         .unwrap();
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
     let context = ModelContext::default();
     let mut expected = BTreeMap::new();
     for instance in &netlist.devices {
         if instance.designator != 'd' {
             continue;
         }
-        let resolved = resolver.resolve(instance).unwrap().unwrap();
+        let resolved = model_catalog.resolve(instance).unwrap().unwrap();
         let model = resolved.diode_parameters(&context).unwrap();
         let device = resolved
             .diode_instance_parameters(instance, &context)
@@ -51,7 +51,7 @@ fn model_resolver_and_diode_defaults_match_c_setup() {
     assert_eq!(expected["@explicit[level]"], 1.0);
     assert_eq!(expected["@dexplicit[temp]"], 40.0);
     assert_eq!(
-        resolver
+        model_catalog
             .resolve(netlist.device("q1").unwrap())
             .unwrap()
             .unwrap()
@@ -60,7 +60,7 @@ fn model_resolver_and_diode_defaults_match_c_setup() {
         2
     );
     assert_eq!(
-        resolver
+        model_catalog
             .resolve(netlist.device("m1").unwrap())
             .unwrap()
             .unwrap()

@@ -80,6 +80,7 @@ pub fn op(circuit: &mut Circuit) -> Plot {
 ///
 /// # Panics
 /// If the variable or sample does not exist.
+#[must_use]
 pub fn value(plot: &Plot, name: &str, point: usize) -> f64 {
     let index = plot
         .variable_index(name)
@@ -159,6 +160,7 @@ pub enum JacobianMatrices {
 }
 
 /// Check every node voltage column against a central difference of A(x)*x-b(x).
+///
 /// Explicit skip policies retain known C-model approximations without hiding
 /// the other rows/columns or weakening their model-specific tolerances.
 ///

@@ -1278,6 +1278,10 @@ fn braced_and_quoted_option_values_evaluate_against_params() {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "the fixture contains literal SPICE parameter expressions, not Rust format placeholders"
+)]
 fn option_expression_failures_are_explicit() {
     let undefined = config(".options temp={nope}").unwrap_err();
     assert!(matches!(undefined, SpiceError::Parse { .. }), "{undefined}");

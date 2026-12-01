@@ -60,8 +60,8 @@ fn run_rust(card: &str, instance: &str) -> Result<Vec<String>, String> {
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(Path::new("probe.cir"), &text))
         .unwrap();
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
+    let resolved = model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap();
     match bsim3::model_parameters(&resolved).unwrap().setup_instance(
         &netlist.devices[0],
         1.,
@@ -147,10 +147,10 @@ fn model_resets_persist_across_instances_like_c() {
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(Path::new("shared.cir"), &text))
         .unwrap();
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
     let context = ModelContext::new(27., 27.);
     let mut shared =
-        bsim3::model_parameters(&resolver.resolve(&netlist.devices[0]).unwrap().unwrap())
+        bsim3::model_parameters(&model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap())
             .unwrap()
             .physical_model(&context)
             .unwrap();

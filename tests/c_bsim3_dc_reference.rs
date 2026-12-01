@@ -203,8 +203,8 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(Path::new("probe.cir"), &text))
         .unwrap();
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
+    let resolved = model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap();
     let params = bsim3::model_parameters(&resolved).unwrap();
     let context = ModelContext::new(case.temp, 27.);
     let prepared = params

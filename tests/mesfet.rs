@@ -579,10 +579,13 @@ fn an_off_instance_starts_held_and_converges() {
     // solution and need not land exactly on the on-instance point (C leaves
     // the held start only in a transient, through its operating-point
     // fallback). Both must still converge to the same conducting region.
-    let body = "vdd vdd 0 5\nrl vdd d 1k\nvg g 0 -0.5\nz1 d g 0 zm{off}\n\
-                .model zm nmf(vto=-1.8 beta=3m)";
-    let mut on = circuit(&body.replace("{off}", "")).unwrap();
-    let mut off = circuit(&body.replace("{off}", " off")).unwrap();
+    let body = |off: &str| {
+        format!(
+            "vdd vdd 0 5\nrl vdd d 1k\nvg g 0 -0.5\nz1 d g 0 zm{off}\n.model zm nmf(vto=-1.8 beta=3m)"
+        )
+    };
+    let mut on = circuit(&body("")).unwrap();
+    let mut off = circuit(&body(" off")).unwrap();
     let on = run(&mut on, AnalysisKind::OperatingPoint, &[]);
     let off = run(&mut off, AnalysisKind::OperatingPoint, &[]);
     close(value(&off, "v(d)", 0), value(&on, "v(d)", 0), 1e-2, 1e-9);

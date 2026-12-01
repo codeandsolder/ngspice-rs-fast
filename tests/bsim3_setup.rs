@@ -21,8 +21,8 @@ fn try_setup(card: &str, instance: &str, temperature: f64) -> Result<InstanceSet
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(Path::new("setup.cir"), &text))
         .unwrap();
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
+    let resolved = model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap();
     bsim3::model_parameters(&resolved).unwrap().setup_instance(
         &netlist.devices[0],
         1.,
@@ -318,10 +318,10 @@ fn shared_model_resets_apply_once_across_instances_like_c() {
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(Path::new("shared.cir"), text))
         .unwrap();
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
     let context = ModelContext::new(27., 27.);
     let mut shared =
-        bsim3::model_parameters(&resolver.resolve(&netlist.devices[0]).unwrap().unwrap())
+        bsim3::model_parameters(&model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap())
             .unwrap()
             .physical_model(&context)
             .unwrap();

@@ -7,7 +7,7 @@
 //!
 //! C bins only BSIM3/BSIM4/HiSIM models. Each deck runs `op` and
 //! `show all : model` in C, and the bin C bound (or its "could not find a
-//! valid modelname" failure) is compared with the card the port's resolver
+//! valid modelname" failure) is compared with the card the port's model_catalog
 //! selects after subcircuit expansion (or its parse error). C spells a
 //! subcircuit-local model `x1:nch.1`; the port flattens it to `x1.nch.1`.
 //!
@@ -79,13 +79,13 @@ fn rust_selection(body: &str) -> Option<String> {
         ngspice_rs::devices::subckt::SubcircuitLimits::default(),
     )
     .unwrap();
-    let resolver = ModelResolver::new(&expanded.models).unwrap();
+    let model_catalog = ModelResolver::new(&expanded.models).unwrap();
     let device = expanded
         .devices
         .iter()
         .find(|device| device.designator == 'm')
         .unwrap();
-    match resolver.resolve(device) {
+    match model_catalog.resolve(device) {
         Ok(resolved) => Some(resolved.unwrap().card().name.clone()),
         Err(error) => {
             let message = error.to_string();

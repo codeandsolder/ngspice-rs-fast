@@ -551,6 +551,10 @@ fn polynomial_exact_history_is_independent_of_reported_bias() {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "the fixture contains literal SPICE parameter expressions, not Rust format placeholders"
+)]
 fn parameter_candidates_rebind_the_source_prepared_bias() {
     use model_normalize_ngspice::passive_ic::{
         InitialConditions, PassiveInitialCondition, PassiveKind,

@@ -93,8 +93,8 @@ fn families_and_forward_resolution_are_not_backend_availability() {
         }
     }
     let n = deck("r1 a 0 1k\nv1 a 0 1");
-    let resolver = ModelResolver::new(&n.models).unwrap();
-    assert!(resolver.resolve(&n.devices[0]).unwrap().is_none());
+    let model_catalog = ModelResolver::new(&n.models).unwrap();
+    assert!(model_catalog.resolve(&n.devices[0]).unwrap().is_none());
     assert!(Circuit::from_netlist(&n).is_ok());
 }
 
@@ -102,8 +102,8 @@ fn families_and_forward_resolution_are_not_backend_availability() {
 fn first_declaration_wins_case_insensitively_without_rewriting_ast() {
     let n = deck("d1 a 0 MDL\n.model mdl d(is=1e-14 is=2e-14)\n.model MDL npn(is=9e-14)");
     let original = n.clone();
-    let resolver = ModelResolver::new(&n.models).unwrap();
-    let model = resolver.resolve(&n.devices[0]).unwrap().unwrap();
+    let model_catalog = ModelResolver::new(&n.models).unwrap();
+    let model = model_catalog.resolve(&n.devices[0]).unwrap().unwrap();
     assert_eq!(model.card().location.line, 3);
     assert_eq!(model.card().parameters.len(), 2);
     assert_eq!(
@@ -113,7 +113,7 @@ fn first_declaration_wins_case_insensitively_without_rewriting_ast() {
             .saturation_current,
         2e-14
     );
-    assert_eq!(resolver.model("MDL").unwrap(), &n.models[0]);
+    assert_eq!(model_catalog.model("MDL").unwrap(), &n.models[0]);
     assert_eq!(n, original);
     let next = deck("d1 a 0 mdl");
     assert!(
@@ -167,16 +167,16 @@ fn model_symbols_do_not_share_numeric_or_ground_node_namespaces() {
     let n = deck(
         "d1 gnd 0 gnd\nd2 gnd 0 0\nd3 123 0 123\n.model gnd d(is=1e-14)\n.model 0 d(is=2e-14)\n.model 123 d(is=3e-14)",
     );
-    let resolver = ModelResolver::new(&n.models).unwrap();
+    let model_catalog = ModelResolver::new(&n.models).unwrap();
     for (i, name) in ["gnd", "0", "123"].iter().enumerate() {
-        let resolved = resolver.resolve(&n.devices[i]).unwrap().unwrap();
+        let resolved = model_catalog.resolve(&n.devices[i]).unwrap().unwrap();
         assert_eq!(resolved.card().name, *name);
         assert_eq!(n.devices[i].model.as_deref(), Some(*name));
     }
     assert_eq!(n.devices[0].nodes, ["0", "0"]);
     assert_ne!(
-        resolver.model("gnd").unwrap().parameters,
-        resolver.model("0").unwrap().parameters
+        model_catalog.model("gnd").unwrap().parameters,
+        model_catalog.model("0").unwrap().parameters
     );
 }
 
@@ -340,9 +340,9 @@ fn diode_fixture_and_context_defaults_are_typed_without_simulation() {
         .unwrap()
         .join("conformance/netlists/diode_dc.cir");
     let n = Parser::new().parse_file(fixture).unwrap();
-    let resolver = ModelResolver::new(&n.models).unwrap();
+    let model_catalog = ModelResolver::new(&n.models).unwrap();
     let instance = n.device("d1").unwrap();
-    let resolved = resolver.resolve(instance).unwrap().unwrap();
+    let resolved = model_catalog.resolve(instance).unwrap().unwrap();
     let context = ModelContext::default();
     let model = resolved.diode_parameters(&context).unwrap();
     let device = resolved
@@ -635,10 +635,10 @@ fn unavailable_factories_and_failures_leave_existing_circuit_state_unchanged() {
         "r2 new 0 1k tc=1",
     ] {
         let n = deck(body);
-        let resolver = ModelResolver::new(&n.models).unwrap();
+        let model_catalog = ModelResolver::new(&n.models).unwrap();
         assert!(
             circuit
-                .add_instance(&n.devices[0], &resolver, &ModelContext::default())
+                .add_instance(&n.devices[0], &model_catalog, &ModelContext::default())
                 .is_err(),
             "{body}"
         );

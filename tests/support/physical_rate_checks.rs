@@ -18,8 +18,9 @@ pub fn close(actual: f64, expected: f64, rel: f64, abs: f64) {
     );
 }
 
-/// Independently compare static residual, rate and its two Jacobians. The
-/// scalar witness evaluates the unintegrated load and unswept capacitance
+/// Independently compare static residual, rate and its two Jacobians.
+///
+/// The scalar witness evaluates the unintegrated load and unswept capacitance
 /// matrix, never a discretized companion Jacobian. Any coexisting exact
 /// charge must be linear; its signed value is independently supplied.
 ///

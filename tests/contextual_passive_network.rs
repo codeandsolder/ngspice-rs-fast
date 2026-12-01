@@ -356,6 +356,10 @@ fn malformed_or_nonfinite_contextual_recipes_fail_even_when_removed() {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "the fixture contains literal SPICE parameter expressions, not Rust format placeholders"
+)]
 fn candidate_vector_rebinding_is_transactional_and_matches_fresh_elaboration() -> SpiceResult<()> {
     use ngspice_rs::{
         analysis::optimization::parameters::CircuitParameterPlan, netlist::eval::EvalBudget,

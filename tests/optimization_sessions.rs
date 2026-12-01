@@ -327,6 +327,10 @@ fn parallel_tail_resource_limit_and_rebuilt_topology_are_explicit() {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "the fixture contains literal SPICE parameter expressions, not Rust format placeholders"
+)]
 fn deck_analysis_expressions_rebind_per_candidate_without_stale_timing() {
     let source = deck(
         ".param r=1k stop=10u\nv1 in 0 10\nr1 in out {r}\nr2 out 0 1k\nc1 out 0 1u\n.tran 1u {stop}",

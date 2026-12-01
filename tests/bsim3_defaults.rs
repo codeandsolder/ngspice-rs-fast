@@ -13,8 +13,8 @@ fn model(card: &str, family: &str) -> ModelDefaults {
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(Path::new("defaults.cir"), &text))
         .unwrap();
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
+    let resolved = model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap();
     bsim3::model_parameters(&resolved)
         .unwrap()
         .model_defaults(&ModelContext::new(27., 27.))
@@ -27,8 +27,8 @@ fn numbered(card: &str, family: &str, temperature: f64, nominal: f64) -> ModelDe
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(Path::new("defaults.cir"), &text))
         .unwrap();
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
+    let resolved = model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap();
     bsim3::model_parameters(&resolved)
         .unwrap()
         .model_defaults(&ModelContext::new(temperature, nominal))
@@ -257,8 +257,8 @@ fn defaults_do_not_enable_simulation_or_mutate_the_input_projection() {
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(Path::new("atomic.cir"), text))
         .unwrap();
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
+    let resolved = model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap();
     let input = bsim3::model_parameters(&resolved).unwrap();
     let defaults = input.model_defaults(&ModelContext::new(27., 27.)).unwrap();
     close(defaults.get("toxm").unwrap(), 8e-9);

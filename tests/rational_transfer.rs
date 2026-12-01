@@ -423,7 +423,7 @@ fn uic_transfer_coordinates_preserve_free_response_and_input_forcing() -> SpiceR
 
 #[test]
 fn uic_transfer_output_constraints_detect_capacitor_conflicts() -> SpiceResult<()> {
-    for initial in [2., 1.] {
+    for (initial, consistent) in [(2., true), (1., false)] {
         let deck = parsed(&format!(
             "v1 in 0 dc 3\na1 in out mdl\nr1 out 0 1k\nc1 out 0 1u ic={initial}\n.model mdl s_xfer(num_coeff=[1] den_coeff=[1 1] denormalized_freq=1000 int_ic=[2])"
         ))?;
@@ -433,7 +433,7 @@ fn uic_transfer_output_constraints_detect_capacitor_conflicts() -> SpiceResult<(
             AnalysisKind::Transient,
             &["1u", "1m", "0", "1u", "uic"],
         );
-        if initial.to_bits() == 2_f64.to_bits() {
+        if consistent {
             let plot = result?;
             assert!(plot.point_count() > 100);
         } else {
@@ -530,6 +530,10 @@ fn physical_integrator_initial_values_survive_extreme_frequency_normalization() 
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "the fixture contains literal SPICE parameter expressions, not Rust format placeholders"
+)]
 fn model_vector_candidates_invalidate_transfer_realization_transactionally() -> SpiceResult<()> {
     use ngspice_rs::analysis::optimization::parameters::{CandidateTopology, CircuitParameterPlan};
     use ngspice_rs::netlist::eval::EvalBudget;

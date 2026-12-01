@@ -15,7 +15,7 @@ use ngspice_rs::primitives::{SpiceError, SpiceResult};
 
 use ngspice_rs::devices::bsim3::{Access, InputType, Inputs, Parameter, Value};
 
-/// Independent expected generated parameter tables, input constructors and resolver contract.
+/// Independent expected generated parameter tables, input constructors and model_catalog contract.
 pub struct SchemaContract {
     pub(super) family: &'static str,
     pub(super) level: u8,
@@ -237,8 +237,8 @@ impl SchemaContract {
             Path::new("bsim-shared-contract.cir"),
             &deck,
         ))?;
-        let resolver = ModelResolver::new(&parsed.models)?;
-        let resolved = resolver
+        let model_catalog = ModelResolver::new(&parsed.models)?;
+        let resolved = model_catalog
             .resolve(&parsed.devices[0])?
             .ok_or_else(|| SpiceError::circuit("missing contract model"))?;
         let mut device = parsed.devices[0].clone();

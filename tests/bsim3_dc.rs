@@ -13,8 +13,8 @@ fn prepared(card: &str, instance: &str) -> PreparedInstance {
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(Path::new("dc.cir"), &text))
         .unwrap();
-    let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    let model_catalog = ModelResolver::new(&netlist.models).unwrap();
+    let resolved = model_catalog.resolve(&netlist.devices[0]).unwrap().unwrap();
     let params = bsim3::model_parameters(&resolved).unwrap();
     let context = ModelContext::new(27., 27.);
     params

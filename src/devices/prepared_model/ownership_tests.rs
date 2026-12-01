@@ -521,9 +521,7 @@ fn unrelated_candidate_retains_context_only_storage_preparation() {
     assert!(!std::ptr::eq(address, point.device(&circuit, ordinal)));
 }
 
-#[test]
-#[ignore = "requires explicitly compiled native host and stateful ABI fixture"]
-fn native_osdi_sessions_follow_exact_setup_dependencies() -> anyhow::Result<()> {
+fn stateful_osdi_fixture() -> anyhow::Result<Circuit> {
     use crate::devices::osdi::{AdmittedModule, NativeDevice, NativeRuntime, SimulationParameters};
     use model_prepare_osdi::binding::Scope;
     use sha2::{Digest, Sha256};
@@ -575,6 +573,13 @@ fn native_osdi_sessions_follow_exact_setup_dependencies() -> anyhow::Result<()> 
         1000.,
     )?))?;
     circuit.finalize()?;
+    Ok(circuit)
+}
+
+#[test]
+#[ignore = "requires explicitly compiled native host and stateful ABI fixture"]
+fn native_osdi_sessions_follow_exact_setup_dependencies() -> anyhow::Result<()> {
+    let circuit = stateful_osdi_fixture()?;
     let ordinal = circuit
         .devices()
         .iter()

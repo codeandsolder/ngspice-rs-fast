@@ -1,4 +1,5 @@
 //! Independently reviewed variable-order schemas shared by C rawfile fixtures.
+//!
 //! Only exact complete column lists belong here. Numerical expectations,
 //! fixture metadata, and model-specific checks remain in `golden_rawfiles.rs`.
 

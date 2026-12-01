@@ -221,6 +221,10 @@ fn exact_release_consistent_uic_matches_independent_charge_start() -> Result<()>
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "the fixture contains literal SPICE parameter expressions, not Rust format placeholders"
+)]
 fn selected_release_start_settings_and_candidate_switch_are_transactional() -> Result<()> {
     let (bundle, netlist) = produce(
         ".param width=3u\n.model n.1 nmos level=49 version=3.24 lmin=1u lmax=2u wmin=1u wmax=5u vth0=.5 wmlt=2 lmlt=.8 nqsmod=1\n.model n.2 nmos level=53 version=3.3 lmin=1u lmax=2u wmin=5u wmax=10u vth0=.8 wmlt=.5 lmlt=1.2 capmod=1\nM1 d g s s n L=1u W={width} IC=(0.2,0.9,-0.1) NRD=0 NRS=0\nVd d 0 1\nVg g 0 1.4\nVs s 0 0",
