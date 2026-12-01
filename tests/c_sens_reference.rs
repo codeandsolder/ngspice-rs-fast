@@ -108,60 +108,13 @@ fn compare_with_c(name: &str, inputs: &DeckInputs<'_>, tolerance: Tolerance) {
     compare_with_c_and_qpscale(name, inputs, tolerance, &[]);
 }
 
-fn compare_with_c_and_qpscale(
+fn compare_sensitivity_plots(
     name: &str,
-    inputs: &DeckInputs<'_>,
+    got: &RawFile,
+    want: &RawFile,
     tolerance: Tolerance,
     qpscale_instances: &[&str],
 ) {
-    let binary = std::env::var_os("NGSPICE_BIN").expect("set absolute NGSPICE_BIN");
-    assert!(Path::new(&binary).is_absolute());
-    let scratch = Scratch::new("c-sens-reference").unwrap();
-    let directory = scratch.path();
-    let deck = directory.join("deck.cir");
-    fs::write(&deck, inputs.reference()).unwrap();
-
-    let c = run(
-        &binary,
-        directory,
-        &["-b", "-r", "c.raw", "deck.cir"],
-        ProcessLimits::ORACLE,
-    )
-    .expect("the C ngspice runs");
-    let log = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&c.stdout),
-        String::from_utf8_lossy(&c.stderr)
-    );
-    assert!(c.status.success(), "{name}: ngspice failed:\n{log}");
-    assert!(
-        !log.contains("aborted") && !log.contains("Error"),
-        "{name}: ngspice reported a problem:\n{log}"
-    );
-    let rust_deck = directory.join("rust.cir");
-    fs::write(&rust_deck, inputs.rust()).unwrap();
-    let rust = run(
-        std::env::var_os("CARGO_BIN_EXE_spice-rs").expect("Cargo supplies the test executable"),
-        directory,
-        &[
-            std::ffi::OsStr::new("simulate"),
-            std::ffi::OsStr::new("--output"),
-            directory.join("rust.raw").as_os_str(),
-            rust_deck.as_os_str(),
-        ],
-        ProcessLimits::ORACLE,
-    )
-    .expect("spice-rs runs");
-    assert!(
-        rust.status.success(),
-        "{name}: {}",
-        String::from_utf8_lossy(&rust.stderr)
-    );
-
-    let bytes = fs::read(directory.join("c.raw")).unwrap();
-    assert_eq!(RawFormat::detect(&bytes).unwrap(), RawFormat::Binary);
-    let want = RawFile::parse_bytes(&bytes).expect("the C batch rawfile parses");
-    let got = RawFile::load(directory.join("rust.raw")).unwrap();
     assert_eq!(got.len(), want.len(), "{name}: plot count");
     for (index, (got, want)) in got.plots.iter().zip(&want.plots).enumerate() {
         let (got, want) = (&got.plot, &want.plot);
@@ -232,6 +185,63 @@ fn compare_with_c_and_qpscale(
             }
         }
     }
+}
+
+fn compare_with_c_and_qpscale(
+    name: &str,
+    inputs: &DeckInputs<'_>,
+    tolerance: Tolerance,
+    qpscale_instances: &[&str],
+) {
+    let binary = std::env::var_os("NGSPICE_BIN").expect("set absolute NGSPICE_BIN");
+    assert!(Path::new(&binary).is_absolute());
+    let scratch = Scratch::new("c-sens-reference").unwrap();
+    let directory = scratch.path();
+    let deck = directory.join("deck.cir");
+    fs::write(&deck, inputs.reference()).unwrap();
+
+    let c = run(
+        &binary,
+        directory,
+        &["-b", "-r", "c.raw", "deck.cir"],
+        ProcessLimits::ORACLE,
+    )
+    .expect("the C ngspice runs");
+    let log = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&c.stdout),
+        String::from_utf8_lossy(&c.stderr)
+    );
+    assert!(c.status.success(), "{name}: ngspice failed:\n{log}");
+    assert!(
+        !log.contains("aborted") && !log.contains("Error"),
+        "{name}: ngspice reported a problem:\n{log}"
+    );
+    let rust_deck = directory.join("rust.cir");
+    fs::write(&rust_deck, inputs.rust()).unwrap();
+    let rust = run(
+        std::env::var_os("CARGO_BIN_EXE_spice-rs").expect("Cargo supplies the test executable"),
+        directory,
+        &[
+            std::ffi::OsStr::new("simulate"),
+            std::ffi::OsStr::new("--output"),
+            directory.join("rust.raw").as_os_str(),
+            rust_deck.as_os_str(),
+        ],
+        ProcessLimits::ORACLE,
+    )
+    .expect("spice-rs runs");
+    assert!(
+        rust.status.success(),
+        "{name}: {}",
+        String::from_utf8_lossy(&rust.stderr)
+    );
+
+    let bytes = fs::read(directory.join("c.raw")).unwrap();
+    assert_eq!(RawFormat::detect(&bytes).unwrap(), RawFormat::Binary);
+    let want = RawFile::parse_bytes(&bytes).expect("the C batch rawfile parses");
+    let got = RawFile::load(directory.join("rust.raw")).unwrap();
+    compare_sensitivity_plots(name, &got, &want, tolerance, qpscale_instances);
 }
 
 /// Literal and model-backed resistors, V/I sources and E/F/G/H, with the

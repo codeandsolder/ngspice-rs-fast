@@ -234,16 +234,85 @@ fn mos6_fractional_saturation_voltage_does_not_obscure_analytic_cutoff_germ() ->
     Ok(())
 }
 
+// These are independent evaluations of scalar DC residual and AC
+// capacitance, not finite differences of integrated companion stamps.
+// The historical C load Jacobian is not used as the derivative oracle.
+const CLASSIC_RATE_SCALE: f64 = 1e-6;
+// Reconstructing DC residuals from a*x-rhs cancels the series
+// conductance terms. Use a larger centered step to resolve the
+// sub-nanoampere weak-inversion partials without relaxing the bound.
+const CLASSIC_RATE_DIFFERENCE_STEP: f64 = 2e-5;
+
+fn compare_classic_mos_rates(
+    device_circuit: &Circuit,
+    context: &ModelContext,
+    state: &[Vector],
+    point: &ngspice_rs::devices::physical_dae::PhysicalDaeTaylor,
+    static_residual: &impl Fn(&Vector) -> SpiceResult<Vector>,
+    label: &str,
+) -> SpiceResult<()> {
+    let dimension = device_circuit.unknown_count();
+    let rates = point.rate.as_ref().unwrap();
+    let scalar = static_residual(&state[0])?;
+    let ss = device_circuit.small_signal_system(context, &state[0])?;
+    let scalar_rate = ss.e.mul_vector(&state[1])?;
+    for row_index in 0..dimension {
+        close(
+            point.residual[0].get(row_index).unwrap(),
+            scalar.get(row_index).unwrap(),
+            2e-13,
+        );
+        close(
+            rates.residual[0].get(row_index).unwrap()
+                + point.charge[1].get(row_index).unwrap() / CLASSIC_RATE_SCALE,
+            scalar_rate.get(row_index).unwrap() / CLASSIC_RATE_SCALE,
+            2e-13,
+        );
+        for col in 0..dimension {
+            close(
+                rates.velocity_jacobian[0].get(row_index, col)
+                    + point.capacitance[0].get(row_index, col),
+                ss.e.get(row_index, col),
+                2e-20,
+            );
+        }
+    }
+    for col in 0..dimension {
+        let (mut lo, mut hi) = (state[0].clone(), state[0].clone());
+        lo.as_mut_slice()[col] -= CLASSIC_RATE_DIFFERENCE_STEP;
+        hi.as_mut_slice()[col] += CLASSIC_RATE_DIFFERENCE_STEP;
+        let (fl, fh) = (static_residual(&lo)?, static_residual(&hi)?);
+        let cl = device_circuit
+            .small_signal_system(context, &lo)?
+            .e
+            .mul_vector(&state[1])?;
+        let ch = device_circuit
+            .small_signal_system(context, &hi)?
+            .e
+            .mul_vector(&state[1])?;
+        for row_index in 0..dimension {
+            let expected = (fh.get(row_index).unwrap() - fl.get(row_index).unwrap())
+                / (2. * CLASSIC_RATE_DIFFERENCE_STEP);
+            let actual = point.conductance[0].get(row_index, col);
+            assert!(
+                (actual - expected).abs() <= 2e-6f64.mul_add(expected.abs(), 2e-11),
+                "{label} row={row_index} col={col}: G {actual:e} != {expected:e}"
+            );
+            let expected = (ch.get(row_index).unwrap() - cl.get(row_index).unwrap())
+                / (2. * CLASSIC_RATE_DIFFERENCE_STEP * CLASSIC_RATE_SCALE);
+            let actual = rates.state_jacobian[0].get(row_index, col)
+                + point.capacitance[1].get(row_index, col) / CLASSIC_RATE_SCALE;
+            assert!(
+                (actual - expected).abs() <= 1e-5f64.mul_add(expected.abs(), 1e-12),
+                "{label} row={row_index} col={col}: dI/dx {actual:e} != {expected:e}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceResult<()> {
-    // These are independent evaluations of scalar DC residual and AC
-    // capacitance, not finite differences of integrated companion stamps.
-    // The historical C load Jacobian is not used as the derivative oracle.
-    const SCALE: f64 = 1e-6;
-    // Reconstructing DC residuals from a*x-rhs cancels the series
-    // conductance terms. Use a larger centered step to resolve the
-    // sub-nanoampere weak-inversion partials without relaxing the bound.
-    const H: f64 = 2e-5;
     let context = ModelContext::default();
     let mos3_effects = [
         "gamma=0.4 theta=0.12",
@@ -272,8 +341,10 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
                     polarity * 0.8
                 ))?)?;
                 let run = device_circuit.prepare_run();
-                let dae =
-                    run.prepare_physical_dae(&context, TransientTiming::new(SCALE, 5e-6, SCALE)?)?;
+                let dae = run.prepare_physical_dae(
+                    &context,
+                    TransientTiming::new(CLASSIC_RATE_SCALE, 5e-6, CLASSIC_RATE_SCALE)?,
+                )?;
                 let row = |name| {
                     device_circuit
                         .unknowns()
@@ -326,68 +397,18 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
                         state[1].set(index, polarity * slope)?;
                     }
                     let point = dae
-                        .evaluate_taylor(&state, 0., SCALE, Limit::Right)
+                        .evaluate_taylor(&state, 0., CLASSIC_RATE_SCALE, Limit::Right)
                         .unwrap_or_else(|err| {
                             panic!("{level} {family} {effects} {gate} {drain} {body}: {err:?}")
                         });
-                    let rates = point.rate.as_ref().unwrap();
-                    let scalar = static_residual(&state[0])?;
-                    let ss = device_circuit.small_signal_system(&context, &state[0])?;
-                    let scalar_rate = ss.e.mul_vector(&state[1])?;
-                    for row_index in 0..dimension {
-                        close(
-                            point.residual[0].get(row_index).unwrap(),
-                            scalar.get(row_index).unwrap(),
-                            2e-13,
-                        );
-                        close(
-                            rates.residual[0].get(row_index).unwrap()
-                                + point.charge[1].get(row_index).unwrap() / SCALE,
-                            scalar_rate.get(row_index).unwrap() / SCALE,
-                            2e-13,
-                        );
-                        for col in 0..dimension {
-                            close(
-                                rates.velocity_jacobian[0].get(row_index, col)
-                                    + point.capacitance[0].get(row_index, col),
-                                ss.e.get(row_index, col),
-                                2e-20,
-                            );
-                        }
-                    }
-                    for col in 0..dimension {
-                        let (mut lo, mut hi) = (state[0].clone(), state[0].clone());
-                        lo.as_mut_slice()[col] -= H;
-                        hi.as_mut_slice()[col] += H;
-                        let (fl, fh) = (static_residual(&lo)?, static_residual(&hi)?);
-                        let cl = device_circuit
-                            .small_signal_system(&context, &lo)?
-                            .e
-                            .mul_vector(&state[1])?;
-                        let ch = device_circuit
-                            .small_signal_system(&context, &hi)?
-                            .e
-                            .mul_vector(&state[1])?;
-                        for row_index in 0..dimension {
-                            let expected = (fh.get(row_index).unwrap()
-                                - fl.get(row_index).unwrap())
-                                / (2. * H);
-                            let actual = point.conductance[0].get(row_index, col);
-                            assert!(
-                                (actual - expected).abs() <= 2e-6f64.mul_add(expected.abs(), 2e-11),
-                                "level={level} {family} {effects} gate={gate} drain={drain} row={row_index} col={col}: G {actual:e} != {expected:e}"
-                            );
-                            let expected = (ch.get(row_index).unwrap()
-                                - cl.get(row_index).unwrap())
-                                / (2. * H * SCALE);
-                            let actual = rates.state_jacobian[0].get(row_index, col)
-                                + point.capacitance[1].get(row_index, col) / SCALE;
-                            assert!(
-                                (actual - expected).abs() <= 1e-5f64.mul_add(expected.abs(), 1e-12),
-                                "level={level} {family} {effects} gate={gate} drain={drain} row={row_index} col={col}: dI/dx {actual:e} != {expected:e}"
-                            );
-                        }
-                    }
+                    compare_classic_mos_rates(
+                        &device_circuit,
+                        &context,
+                        &state,
+                        &point,
+                        &static_residual,
+                        &format!("level={level} {family} {effects} gate={gate} drain={drain}"),
+                    )?;
                 }
             }
         }

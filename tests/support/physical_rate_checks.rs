@@ -18,6 +18,24 @@ pub fn close(actual: f64, expected: f64, rel: f64, abs: f64) {
     );
 }
 
+fn assert_conserved(values_by_kind: &[(&str, &Vector)]) {
+    // KCL is homogeneous in the stamped branch magnitudes. Account for
+    // rounding in the node accumulations and the final reduction, rather
+    // than comparing cancellation of megampere extrapolations to a fixed
+    // sub-picoampere absolute tolerance.
+    for (kind, v) in values_by_kind {
+        let values = v.as_slice();
+        let magnitude: f64 = values.iter().map(|value| value.abs()).sum();
+        let imbalance: f64 = values.iter().sum();
+        let terms = f64::from(u32::try_from(values.len()).unwrap());
+        let budget = (terms + 8.) * f64::EPSILON * magnitude;
+        assert!(
+            imbalance.abs() <= budget,
+            "{kind} KCL: {imbalance:e} exceeds roundoff {budget:e}; node values {values:?}"
+        );
+    }
+}
+
 /// Independently compare static residual, rate and its two Jacobians.
 ///
 /// The scalar witness evaluates the unintegrated load and unswept capacitance
@@ -75,25 +93,11 @@ pub fn assert_partials(
             );
         }
     }
-    // KCL is homogeneous in the stamped branch magnitudes. Account for
-    // rounding in the node accumulations and the final reduction, rather
-    // than comparing cancellation of megampere extrapolations to a fixed
-    // sub-picoampere absolute tolerance.
-    for (kind, v) in [
+    assert_conserved(&[
         ("static current", &point.residual[0]),
         ("exact charge", &point.charge[0]),
         ("storage current", &rate.residual[0]),
-    ] {
-        let values = v.as_slice();
-        let magnitude: f64 = values.iter().map(|value| value.abs()).sum();
-        let imbalance: f64 = values.iter().sum();
-        let terms = f64::from(u32::try_from(values.len()).unwrap());
-        let budget = (terms + 8.) * f64::EPSILON * magnitude;
-        assert!(
-            imbalance.abs() <= budget,
-            "{kind} KCL: {imbalance:e} exceeds roundoff {budget:e}; node values {values:?}"
-        );
-    }
+    ]);
     // A series-only matrix entry has the same exact derivative in the
     // ordinary Newton stamp. Compare those directly to avoid subtracting
     // unrelated, potentially enormous intrinsic currents.

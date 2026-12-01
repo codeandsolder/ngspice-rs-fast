@@ -11,6 +11,63 @@ fn close(actual: f64, expected: f64, absolute: f64, label: &str) {
     );
 }
 
+fn compare_sample(
+    taylor: &ngspice_rs::devices::physical_dae::PhysicalDaeTaylor,
+    scalar: &ngspice_rs::devices::physical_dae::PhysicalDaePoint,
+    rows: &[usize],
+    time: f64,
+    label: &str,
+) {
+    for &row in rows {
+        let f = taylor
+            .residual
+            .iter()
+            .rev()
+            .fold(0., |v: f64, a| v.mul_add(time, a.get(row).unwrap()));
+        let q = taylor
+            .charge
+            .iter()
+            .rev()
+            .fold(0., |v: f64, a| v.mul_add(time, a.get(row).unwrap()));
+        close(
+            f,
+            scalar.residual.get(row).unwrap(),
+            1e-12,
+            &format!("{label} F[{row}]"),
+        );
+        close(
+            q,
+            scalar.charge.get(row).unwrap(),
+            1e-21,
+            &format!("{label} Q[{row}]"),
+        );
+        for &col in rows {
+            let g = taylor
+                .conductance
+                .iter()
+                .rev()
+                .fold(0., |v: f64, a| v.mul_add(time, a.get(row, col)));
+            let cap = taylor
+                .capacitance
+                .iter()
+                .rev()
+                .fold(0., |v: f64, a| v.mul_add(time, a.get(row, col)));
+            close(
+                g,
+                scalar.conductance.get(row, col),
+                1e-11,
+                &format!("{label} G[{row},{col}]"),
+            );
+            close(
+                cap,
+                scalar.capacitance.get(row, col),
+                1e-20,
+                &format!("{label} C[{row},{col}]"),
+            );
+        }
+    }
+}
+
 /// Compare scalar and Taylor physical stamps and conservation for each BSIM bias branch.
 ///
 /// # Errors
@@ -82,54 +139,7 @@ pub fn verify_germ(c: &Circuit, model: &ModelContext, polarity: f64) -> SpiceRes
                     )?;
                 }
                 let scalar = dae.evaluate(&sample, t * 1e-6, Limit::Right)?;
-                for &row in &rows {
-                    let f = taylor
-                        .residual
-                        .iter()
-                        .rev()
-                        .fold(0., |v: f64, a| v.mul_add(t, a.get(row).unwrap()));
-                    let q = taylor
-                        .charge
-                        .iter()
-                        .rev()
-                        .fold(0., |v: f64, a| v.mul_add(t, a.get(row).unwrap()));
-                    close(
-                        f,
-                        scalar.residual.get(row).unwrap(),
-                        1e-12,
-                        &format!("{label} F[{row}]"),
-                    );
-                    close(
-                        q,
-                        scalar.charge.get(row).unwrap(),
-                        1e-21,
-                        &format!("{label} Q[{row}]"),
-                    );
-                    for &col in &rows {
-                        let g = taylor
-                            .conductance
-                            .iter()
-                            .rev()
-                            .fold(0., |v: f64, a| v.mul_add(t, a.get(row, col)));
-                        let cap = taylor
-                            .capacitance
-                            .iter()
-                            .rev()
-                            .fold(0., |v: f64, a| v.mul_add(t, a.get(row, col)));
-                        close(
-                            g,
-                            scalar.conductance.get(row, col),
-                            1e-11,
-                            &format!("{label} G[{row},{col}]"),
-                        );
-                        close(
-                            cap,
-                            scalar.capacitance.get(row, col),
-                            1e-20,
-                            &format!("{label} C[{row},{col}]"),
-                        );
-                    }
-                }
+                compare_sample(&taylor, scalar, &rows, t, &label);
             }
             for (f, q) in taylor.residual.iter().zip(&taylor.charge) {
                 close(

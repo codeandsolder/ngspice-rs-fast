@@ -109,33 +109,18 @@ fn coupled_derivative_array_transient_uses_mos_physical_charge()
     Ok(())
 }
 
-/// Exercise the branch-event machinery in a coupled derivative-array
-/// transient, with a physical drain/source exchange in the middle of a
-/// smooth forcing interval rather than at an independent source knot.
-fn channel_reversal(
-    level: i32,
-    cap: i32,
-    family: &str,
-    polarity: f64,
-    method: &str,
-) -> anyhow::Result<()> {
-    use model_kernel_api::taylor::{TaylorBuffer, TaylorInput};
-    use ngspice_rs::devices::{
-        Circuit, Limit, ModelContext, ModelResolver, TransientTiming, bsim3,
-    };
-    use ngspice_rs::maths::Vector;
-    const GATE: f64 = 1.4;
-    const BODY: f64 = -0.5;
-    const INITIAL_DRAIN: f64 = -0.02;
-    const RATE: f64 = 2000.;
+const REVERSAL_GATE: f64 = 1.4;
+const REVERSAL_BODY: f64 = -0.5;
+const REVERSAL_INITIAL_DRAIN: f64 = -0.02;
+const REVERSAL_RATE: f64 = 2000.;
 
-    let model = format!(
-        "m1 d g s b nch l=1u w=10u m=2 ad=10p as=12p pd=12u ps=14u\n.model nch {family} level={level} capmod={cap} cgdo=1n cgso=2n cgbo=1n"
-    );
-    let deck = Parser::new().parse_deck(&parse_deck_text(
-        Path::new("mos-reversal-reference.cir"),
-        &format!("MOS reversal reference\n{model}\n.end"),
-    ))?;
+fn reversal_regions(
+    deck: &ngspice_rs::netlist::ast::Netlist,
+    level: i32,
+    polarity: f64,
+) -> anyhow::Result<impl FnMut(f64) -> anyhow::Result<Vec<(u16, bool)>>> {
+    use model_kernel_api::taylor::{TaylorBuffer, TaylorInput};
+    use ngspice_rs::devices::{ModelContext, ModelResolver, bsim3};
     // Inspect the producer's actual executed branch identities, rather
     // than guessing an interval from VDS alone. CAPMOD=1 has an additional
     // saturation boundary very close to the drain/source exchange.
@@ -152,14 +137,19 @@ fn channel_reversal(
         None
     };
     let mut trace_buffer = TaylorBuffer::new(4, 0)?;
-    let mut regions = |drain: f64| -> anyhow::Result<Vec<(u16, bool)>> {
+    Ok(move |drain: f64| -> anyhow::Result<Vec<(u16, bool)>> {
         let mut point = trace_buffer.point();
         if let Some((artifact, prepared)) = &bsim3 {
             artifact.evaluate_taylor(
                 prepared,
                 TaylorInput {
                     order: 0,
-                    coefficients: &[polarity * drain, polarity * GATE, 0., polarity * BODY],
+                    coefficients: &[
+                        polarity * drain,
+                        polarity * REVERSAL_GATE,
+                        0.,
+                        polarity * REVERSAL_BODY,
+                    ],
                 },
                 &mut point,
             )?;
@@ -172,7 +162,53 @@ fn channel_reversal(
         } else {
             Ok(Vec::new())
         }
-    };
+    })
+}
+
+fn same_region_stencil(
+    drain: f64,
+    regions: &mut impl FnMut(f64) -> anyhow::Result<Vec<(u16, bool)>>,
+) -> anyhow::Result<Option<f64>> {
+    let base_region = regions(drain)?;
+    // The native orientation predicate is VDS < 0, not its sign bit:
+    // negative zero belongs to the forward branch as well.
+    let reverse = drain < 0.;
+    let h = if reverse { -1e-5 } else { 1e-5 };
+    for h in [h, -h] {
+        let first = drain + h;
+        let second = 2.0f64.mul_add(h, drain);
+        if (first < 0.) == reverse
+            && (second < 0.) == reverse
+            && regions(first)? == base_region
+            && regions(second)? == base_region
+        {
+            return Ok(Some(h));
+        }
+    }
+    Ok(None)
+}
+
+/// Exercise the branch-event machinery in a coupled derivative-array
+/// transient, with a physical drain/source exchange in the middle of a
+/// smooth forcing interval rather than at an independent source knot.
+fn channel_reversal(
+    level: i32,
+    cap: i32,
+    family: &str,
+    polarity: f64,
+    method: &str,
+) -> anyhow::Result<()> {
+    use ngspice_rs::devices::{Circuit, Limit, ModelContext, TransientTiming};
+    use ngspice_rs::maths::Vector;
+
+    let model = format!(
+        "m1 d g s b nch l=1u w=10u m=2 ad=10p as=12p pd=12u ps=14u\n.model nch {family} level={level} capmod={cap} cgdo=1n cgso=2n cgbo=1n"
+    );
+    let deck = Parser::new().parse_deck(&parse_deck_text(
+        Path::new("mos-reversal-reference.cir"),
+        &format!("MOS reversal reference\n{model}\n.end"),
+    ))?;
+    let mut regions = reversal_regions(&deck, level, polarity)?;
     let mut reference = Circuit::from_netlist(&deck)?;
     reference.finalize()?;
     let prepared = reference.prepare_run();
@@ -188,7 +224,10 @@ fn channel_reversal(
     });
     let scalar = |drain: f64| -> Result<Vector, ngspice_rs::primitives::SpiceError> {
         let mut state = Vector::zeros(reference.unknown_count());
-        for (row, value) in rows.into_iter().zip([drain, GATE, 0., BODY]) {
+        for (row, value) in rows
+            .into_iter()
+            .zip([drain, REVERSAL_GATE, 0., REVERSAL_BODY])
+        {
             state.set(row, polarity * value)?;
         }
         Ok(state)
@@ -196,10 +235,10 @@ fn channel_reversal(
 
     let text = format!(
         "MOS reversal derivative array\nvd d 0 PWL(0 {} 40u {})\nvg g 0 {}\nvs s 0 0\nvb b 0 {}\n{model}\nb1 first 0 v=1m*ddt(v(d))\nb2 out 0 v=1m*ddt(v(first))\nr1 out 0 1k\n.options method={method} reltol=1e-8 vntol=1n\n.tran 1u 20u 0 1u uic\n.end",
-        polarity * INITIAL_DRAIN,
-        polarity * RATE.mul_add(40e-6, INITIAL_DRAIN),
-        polarity * GATE,
-        polarity * BODY,
+        polarity * REVERSAL_INITIAL_DRAIN,
+        polarity * REVERSAL_RATE.mul_add(40e-6, REVERSAL_INITIAL_DRAIN),
+        polarity * REVERSAL_GATE,
+        polarity * REVERSAL_BODY,
     );
     let netlist =
         Parser::new().parse_deck(&parse_deck_text(Path::new("mos-reversal.cir"), &text))?;
@@ -213,7 +252,7 @@ fn channel_reversal(
     for i in 0..plot.point_count() {
         let value = |name| plot.value(name, i).unwrap().re;
         let time = value("time");
-        let nominal_drain = RATE.mul_add(time, INITIAL_DRAIN);
+        let nominal_drain = REVERSAL_RATE.mul_add(time, REVERSAL_INITIAL_DRAIN);
         let drain = polarity * (value("v(d)") - value("v(s)"));
         assert!((drain - nominal_drain).abs() <= 1e-9);
         sides[usize::from(drain >= 0.)] = true;
@@ -225,40 +264,25 @@ fn channel_reversal(
         let residual = point.residual.clone();
         let charge = point.charge.clone();
         let capacitance = point.capacitance.clone();
-        // Check the instantaneous physical current at every accepted
-        // point. Additionally check independent charge differences where
-        // the entire second-order stencil stays in the same executed
-        // constitutive region. A finite difference crossing a physical
-        // guard does not measure the local derivative.
-        let base_region = regions(drain)?;
-        let mut sample = None;
-        // The native orientation predicate is VDS < 0, not its sign bit:
-        // negative zero belongs to the forward branch as well.
-        let reverse = drain < 0.;
-        let h = if reverse { -1e-5 } else { 1e-5 };
-        for h in [h, -h] {
+        // Use an independent charge stencil only within the executed constitutive region.
+        let sample = if let Some(h) = same_region_stencil(drain, &mut regions)? {
             let first = drain + h;
             let second = 2.0f64.mul_add(h, drain);
-            if (first < 0.) == reverse
-                && (second < 0.) == reverse
-                && regions(first)? == base_region
-                && regions(second)? == base_region
-            {
-                let q1 = dae
-                    .evaluate(&scalar(first)?, time, Limit::Right)?
-                    .charge
-                    .clone();
-                let q2 = dae
-                    .evaluate(&scalar(second)?, time, Limit::Right)?
-                    .charge
-                    .clone();
-                sample = Some((h, q1, q2));
-                sampled_sides[usize::from(drain >= 0.)] = true;
-                break;
-            }
-        }
+            let q1 = dae
+                .evaluate(&scalar(first)?, time, Limit::Right)?
+                .charge
+                .clone();
+            let q2 = dae
+                .evaluate(&scalar(second)?, time, Limit::Right)?
+                .charge
+                .clone();
+            sampled_sides[usize::from(drain >= 0.)] = true;
+            Some((h, q1, q2))
+        } else {
+            None
+        };
         for (row, measured) in rows.into_iter().zip(actual) {
-            let expected = (polarity * RATE)
+            let expected = (polarity * REVERSAL_RATE)
                 .mul_add(-capacitance.get(row, rows[0]), -residual.get(row).unwrap());
             let check = |expected: f64, witness: &str| {
                 assert!(
@@ -274,12 +298,17 @@ fn channel_reversal(
                     .mul_add(q1.get(row).unwrap() - q0, -(q2.get(row).unwrap() - q0))
                     / (2. * h);
                 check(
-                    RATE.mul_add(-derivative, -residual.get(row).unwrap()),
+                    REVERSAL_RATE.mul_add(-derivative, -residual.get(row).unwrap()),
                     "independent charge difference",
                 );
             }
         }
-        assert!((polarity * RATE).mul_add(-1e-3, value("v(first)")).abs() <= 1e-9);
+        assert!(
+            (polarity * REVERSAL_RATE)
+                .mul_add(-1e-3, value("v(first)"))
+                .abs()
+                <= 1e-9
+        );
         assert!(value("v(out)").abs() <= 1e-8);
     }
     assert_eq!(sides, [true; 2]);

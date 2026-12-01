@@ -125,32 +125,69 @@ fn rejects_invalid_schedules_and_conflicting_requests() {
     assert!(request.resolve().is_err());
 }
 
+use ngspice_rs::analysis::{Plot, PointSink, companion_transient_into};
+use ngspice_rs::primitives::{Complex, SpiceResult};
+#[derive(Default)]
+struct Selected {
+    column: Vec<usize>,
+    values: Vec<Complex>,
+}
+impl PointSink for Selected {
+    fn begin(&mut self, header: &Plot) -> SpiceResult<()> {
+        self.column.push(header.variable_index("v(out)").unwrap());
+        Ok(())
+    }
+    fn selected_columns(&self) -> Option<&[usize]> {
+        Some(&self.column)
+    }
+    fn point(&mut self, values: &[Complex]) -> SpiceResult<()> {
+        assert_eq!(values.len(), 1);
+        self.values.push(values[0]);
+        Ok(())
+    }
+    fn end(&mut self) -> SpiceResult<()> {
+        Ok(())
+    }
+}
+
+fn verify_interpolated_samples(reference: &Plot, plot: &Plot, start: f64) {
+    let reference_times = reference
+        .column("time")
+        .unwrap()
+        .iter()
+        .map(|v| v.re)
+        .collect::<Vec<_>>();
+    for index in 0..plot.point_count() {
+        let t = plot.value("time", index).unwrap().re;
+        assert!(t >= start);
+        let right = reference_times.partition_point(|value| *value < t);
+        assert!(right < reference_times.len());
+        let expected = if reference_times[right].to_bits() == t.to_bits() {
+            reference.value("v(out)", right).unwrap().re
+        } else {
+            assert!(right > 0);
+            let left = right - 1;
+            let fraction =
+                (t - reference_times[left]) / (reference_times[right] - reference_times[left]);
+            f64::mul_add(
+                fraction,
+                reference.value("v(out)", right).unwrap().re,
+                (1. - fraction) * reference.value("v(out)", left).unwrap().re,
+            )
+        };
+        assert!((plot.value("v(out)", index).unwrap().re - expected).abs() < 1e-14);
+    }
+    assert_eq!(
+        plot.value("time", plot.point_count() - 1)
+            .unwrap()
+            .re
+            .to_bits(),
+        1.5e-3_f64.to_bits()
+    );
+}
+
 #[test]
 fn interpolated_output_never_changes_the_accepted_trajectory() {
-    use ngspice_rs::analysis::{Plot, PointSink, companion_transient_into};
-    use ngspice_rs::primitives::{Complex, SpiceResult};
-    #[derive(Default)]
-    struct Selected {
-        column: Vec<usize>,
-        values: Vec<Complex>,
-    }
-    impl PointSink for Selected {
-        fn begin(&mut self, header: &Plot) -> SpiceResult<()> {
-            self.column.push(header.variable_index("v(out)").unwrap());
-            Ok(())
-        }
-        fn selected_columns(&self) -> Option<&[usize]> {
-            Some(&self.column)
-        }
-        fn point(&mut self, values: &[Complex]) -> SpiceResult<()> {
-            assert_eq!(values.len(), 1);
-            self.values.push(values[0]);
-            Ok(())
-        }
-        fn end(&mut self) -> SpiceResult<()> {
-            Ok(())
-        }
-    }
     let text =
         "sample policy\nv1 in 0 1\nr1 in out 1k\nc1 out 0 1u ic=0\n.options reltol=1e-5\n.end\n";
     let netlist = Parser::new()
@@ -189,39 +226,7 @@ fn interpolated_output_never_changes_the_accepted_trajectory() {
             )
             .unwrap();
             assert_eq!(stats, actual_stats);
-            let reference_times = reference
-                .column("time")
-                .unwrap()
-                .iter()
-                .map(|v| v.re)
-                .collect::<Vec<_>>();
-            for index in 0..plot.point_count() {
-                let t = plot.value("time", index).unwrap().re;
-                assert!(t >= start);
-                let right = reference_times.partition_point(|value| *value < t);
-                assert!(right < reference_times.len());
-                let expected = if reference_times[right].to_bits() == t.to_bits() {
-                    reference.value("v(out)", right).unwrap().re
-                } else {
-                    assert!(right > 0);
-                    let left = right - 1;
-                    let fraction = (t - reference_times[left])
-                        / (reference_times[right] - reference_times[left]);
-                    f64::mul_add(
-                        fraction,
-                        reference.value("v(out)", right).unwrap().re,
-                        (1. - fraction) * reference.value("v(out)", left).unwrap().re,
-                    )
-                };
-                assert!((plot.value("v(out)", index).unwrap().re - expected).abs() < 1e-14);
-            }
-            assert_eq!(
-                plot.value("time", plot.point_count() - 1)
-                    .unwrap()
-                    .re
-                    .to_bits(),
-                1.5e-3_f64.to_bits()
-            );
+            verify_interpolated_samples(&reference, &plot, start);
 
             // A selected sink requesting no scale still receives the same
             // interpolated physical column; the wrapper negotiates time

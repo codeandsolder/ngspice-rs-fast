@@ -758,6 +758,74 @@ fn bipolar_and_diode_fixed_stamps_replay_the_unbound_matrix() {
     }
 }
 
+fn verify_bjt_scalar_jacobian(
+    dae: &mut ngspice_rs::devices::physical_dae::PhysicalDae<'_, '_>,
+    jet: &ngspice_rs::devices::physical_dae::PhysicalDaeTaylor,
+    bias: &Vector,
+    label: &str,
+) -> ngspice_rs::primitives::SpiceResult<()> {
+    // Differentiate the independent scalar residual with a
+    // fourth-order centered stencil. The ordinary load forms
+    // F as G*x-rhs, so cancellation limits the accuracy of
+    // small derivatives in a row carrying large substrate
+    // current. Bound that roundoff separately from truncation.
+    let h = 1e-3;
+    for col in 0..bias.len() {
+        let mut samples = Vec::new();
+        for step in [-2_f64, -1., 1., 2.] {
+            let mut sample = bias.clone();
+            sample.set(col, step.mul_add(h, sample.get(col).unwrap()))?;
+            let point = dae.evaluate(&sample, 0., Limit::Right)?;
+            let scales = (0..sample.len())
+                .map(|row| {
+                    point.residual.get(row).unwrap().abs()
+                        + sample
+                            .as_slice()
+                            .iter()
+                            .enumerate()
+                            .map(|(i, v)| (point.conductance.get(row, i) * v).abs())
+                            .sum::<f64>()
+                })
+                .collect::<Vec<_>>();
+            samples.push((point.residual.clone(), point.charge.clone(), scales));
+        }
+        let stencil = |component: usize, row: usize| {
+            let value = |i: usize| {
+                let sample = &samples[i];
+                if component == 0 {
+                    sample.0.get(row).unwrap()
+                } else {
+                    sample.1.get(row).unwrap()
+                }
+            };
+            8.0f64.mul_add(value(2) - value(1), -(value(3) - value(0))) / (12. * h)
+        };
+        for row in 0..bias.len() {
+            // 32 eps covers the sparse stamp accumulation,
+            // matrix-vector product and subtraction; the stencil
+            // amplifies point error by at most 1.5/h.
+            let scale = samples
+                .iter()
+                .map(|sample| sample.2[row])
+                .fold(0_f64, f64::max);
+            let roundoff = 48. * f64::EPSILON * scale / h;
+            let exact = jet.conductance[0].get(row, col);
+            let numeric = stencil(0, row);
+            assert!(
+                (exact - numeric).abs() <= 2e-6f64.mul_add(numeric.abs(), 1e-10) + roundoff,
+                "{label} dF[{row},{col}]: {exact:e} != {numeric:e} (roundoff {roundoff:e})"
+            );
+            close(
+                jet.capacitance[0].get(row, col),
+                stencil(1, row),
+                2e-6,
+                1e-19,
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn physical_taylor_reconstructs_multivariate_gummel_poon_equations()
 -> Result<(), ngspice_rs::primitives::SpiceError> {
@@ -828,66 +896,12 @@ fn physical_taylor_reconstructs_multivariate_gummel_poon_equations()
                         );
                     }
                 }
-                // Differentiate the independent scalar residual with a
-                // fourth-order centered stencil. The ordinary load forms
-                // F as G*x-rhs, so cancellation limits the accuracy of
-                // small derivatives in a row carrying large substrate
-                // current. Bound that roundoff separately from truncation.
-                let h = 1e-3;
-                for col in 0..c.unknown_count() {
-                    let mut samples = Vec::new();
-                    for step in [-2_f64, -1., 1., 2.] {
-                        let mut sample = state[0].clone();
-                        sample.set(col, step.mul_add(h, sample.get(col).unwrap()))?;
-                        let point = dae.evaluate(&sample, 0., Limit::Right)?;
-                        let scales = (0..sample.len())
-                            .map(|row| {
-                                point.residual.get(row).unwrap().abs()
-                                    + sample
-                                        .as_slice()
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, v)| (point.conductance.get(row, i) * v).abs())
-                                        .sum::<f64>()
-                            })
-                            .collect::<Vec<_>>();
-                        samples.push((point.residual.clone(), point.charge.clone(), scales));
-                    }
-                    let stencil = |component: usize, row: usize| {
-                        let value = |i: usize| {
-                            let sample = &samples[i];
-                            if component == 0 {
-                                sample.0.get(row).unwrap()
-                            } else {
-                                sample.1.get(row).unwrap()
-                            }
-                        };
-                        8.0f64.mul_add(value(2) - value(1), -(value(3) - value(0))) / (12. * h)
-                    };
-                    for row in 0..c.unknown_count() {
-                        // 32 eps covers the sparse stamp accumulation,
-                        // matrix-vector product and subtraction; the stencil
-                        // amplifies point error by at most 1.5/h.
-                        let scale = samples
-                            .iter()
-                            .map(|sample| sample.2[row])
-                            .fold(0_f64, f64::max);
-                        let roundoff = 48. * f64::EPSILON * scale / h;
-                        let exact = jet.conductance[0].get(row, col);
-                        let numeric = stencil(0, row);
-                        assert!(
-                            (exact - numeric).abs()
-                                <= 2e-6f64.mul_add(numeric.abs(), 1e-10) + roundoff,
-                            "{family} {subs} {base} {collector} dF[{row},{col}]: {exact:e} != {numeric:e} (roundoff {roundoff:e})"
-                        );
-                        close(
-                            jet.capacitance[0].get(row, col),
-                            stencil(1, row),
-                            2e-6,
-                            1e-19,
-                        );
-                    }
-                }
+                verify_bjt_scalar_jacobian(
+                    &mut dae,
+                    &jet,
+                    &state[0],
+                    &format!("{family} {subs} {base} {collector}"),
+                )?;
             }
         }
     }

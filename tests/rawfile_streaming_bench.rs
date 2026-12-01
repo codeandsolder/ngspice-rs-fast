@@ -89,6 +89,61 @@ fn c_loads_file(ngspice: &std::ffi::OsStr, dir: &Path, filename: &str, checks: &
     }
 }
 
+fn verify_rootless_pz(ngspice: &std::ffi::OsStr, dir: &Path) {
+    for format in [RawFormat::Ascii, RawFormat::Binary] {
+        let name = if format == RawFormat::Ascii {
+            "pz_ascii.raw"
+        } else {
+            "pz_binary.raw"
+        };
+        let mut writer =
+            RawFileTransaction::create(dir.join(name), format, BinaryByteOrder::LittleEndian)
+                .unwrap();
+        writer
+            .begin_plot(short_header(
+                "pz1",
+                "Pole-Zero Analysis",
+                PlotFlags::Real,
+                &[],
+            ))
+            .unwrap();
+        writer.push_point(&[]).unwrap();
+        writer.finish_plot().unwrap();
+        writer.publish().unwrap();
+        let bytes = fs::read(dir.join(name)).unwrap();
+        let parsed = RawFileReader::new(bytes.as_slice()).read().unwrap();
+        assert_eq!(parsed.plots[0].plot.point_count(), 1);
+        assert_eq!(parsed.plots[0].plot.variable_count(), 0);
+        // C raw_read itself cannot materialize a plot with no vectors.
+        // In ASCII it rejects C's own rootless-PZ "0<TAB>" row; binary has
+        // no bytes for that row and may report "no data read". The Rust
+        // decoder must retain the authentic one-row/zero-column shape.
+        let script = dir.join("load.cir");
+        fs::write(
+            &script,
+            format!(
+                "Rootless PZ reader limit\n.control\nload {}\nquit\n.endc\n.end\n",
+                dir.join(name).display()
+            ),
+        )
+        .unwrap();
+        let result = run(ngspice, dir, &["-b", "load.cir"], ProcessLimits::ORACLE).unwrap();
+        assert!(result.status.success());
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stdout.contains("Loading raw data file"),
+            "{stdout}\n{stderr}"
+        );
+        if format == RawFormat::Ascii {
+            assert!(
+                stderr.contains("strange line in rawfile"),
+                "C unexpectedly changed zero-column ASCII semantics:\n{stdout}\n{stderr}"
+            );
+        }
+    }
+}
+
 /// Verify C's load path, not merely the Rust rawfile decoder. The little-
 /// endian binary payload and ASCII counts both use the same padded decimal
 /// header, while a rootless PZ one-row/no-column plot has no payload.
@@ -167,58 +222,7 @@ fn c_reads_backpatched_counts_in_both_formats() {
         c_loads_file(&ngspice, dir, name, &[]);
     }
 
-    for format in [RawFormat::Ascii, RawFormat::Binary] {
-        let name = if format == RawFormat::Ascii {
-            "pz_ascii.raw"
-        } else {
-            "pz_binary.raw"
-        };
-        let mut writer =
-            RawFileTransaction::create(dir.join(name), format, BinaryByteOrder::LittleEndian)
-                .unwrap();
-        writer
-            .begin_plot(short_header(
-                "pz1",
-                "Pole-Zero Analysis",
-                PlotFlags::Real,
-                &[],
-            ))
-            .unwrap();
-        writer.push_point(&[]).unwrap();
-        writer.finish_plot().unwrap();
-        writer.publish().unwrap();
-        let bytes = fs::read(dir.join(name)).unwrap();
-        let parsed = RawFileReader::new(bytes.as_slice()).read().unwrap();
-        assert_eq!(parsed.plots[0].plot.point_count(), 1);
-        assert_eq!(parsed.plots[0].plot.variable_count(), 0);
-        // C raw_read itself cannot materialize a plot with no vectors.
-        // In ASCII it rejects C's own rootless-PZ "0<TAB>" row; binary has
-        // no bytes for that row and may report "no data read". The Rust
-        // decoder must retain the authentic one-row/zero-column shape.
-        let script = dir.join("load.cir");
-        fs::write(
-            &script,
-            format!(
-                "Rootless PZ reader limit\n.control\nload {}\nquit\n.endc\n.end\n",
-                dir.join(name).display()
-            ),
-        )
-        .unwrap();
-        let result = run(&ngspice, dir, &["-b", "load.cir"], ProcessLimits::ORACLE).unwrap();
-        assert!(result.status.success());
-        let stdout = String::from_utf8_lossy(&result.stdout);
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(
-            stdout.contains("Loading raw data file"),
-            "{stdout}\n{stderr}"
-        );
-        if format == RawFormat::Ascii {
-            assert!(
-                stderr.contains("strange line in rawfile"),
-                "C unexpectedly changed zero-column ASCII semantics:\n{stdout}\n{stderr}"
-            );
-        }
-    }
+    verify_rootless_pz(&ngspice, dir);
 }
 
 fn rows_payload() -> (usize, usize, [Complex; 16]) {
