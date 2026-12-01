@@ -169,6 +169,8 @@ pub enum BranchQuantity {
     Current,
     /// Oriented current of a non-reference transformer winding.
     WindingCurrent(usize),
+    /// Scaled auxiliary current enforcing a finite winding constraint.
+    ConstraintCurrent(usize),
     /// Differential capacitor voltage rate.
     VoltageRate,
     /// Differential inductor current rate.
@@ -213,6 +215,9 @@ impl BranchQuantity {
         match self {
             Self::Current => (format!("i({name})"), "current"),
             Self::WindingCurrent(index) => (format!("i({name}:winding{index})"), "current"),
+            Self::ConstraintCurrent(index) => {
+                (format!("constraint_current({name},{index})"), "current")
+            }
             Self::VoltageRate => (format!("dvdt({name})"), "voltage/s"),
             Self::CurrentRate => (format!("didt({name})"), "current/s"),
             Self::Charge => (format!("q({name})"), "charge"),

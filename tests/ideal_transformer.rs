@@ -1,7 +1,7 @@
 //! Independent power, polarity and loading checks for exact transformer constraints.
 use std::path::Path;
 
-use ngspice_rs::devices::{Circuit, Device, nport::PortTerminals, transformer::IdealTransformer};
+use ngspice_rs::devices::{Circuit, Device, nport::PortTerminals, transformer::Transformer};
 use ngspice_rs::netlist::{Parser, source::parse_deck_text};
 use ngspice_rs::primitives::{NodeId, Real};
 
@@ -31,7 +31,7 @@ fn signed_three_winding_ratios_and_power_balance() {
     let s = c.add_node("s").unwrap();
     let t = c.add_node("t").unwrap();
     let g = NodeId::GROUND;
-    let transformer = IdealTransformer::new(
+    let transformer = Transformer::new(
         "atr",
         &[(port(p, g), 2.), (port(s, g), 4.), (port(t, g), -1.)],
     )
@@ -63,13 +63,13 @@ fn invalid_turns_and_degenerate_ports_are_rejected() {
     let p = port(NodeId::new(1), NodeId::GROUND);
     let s = port(NodeId::new(2), NodeId::GROUND);
     for turns in [0., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert!(IdealTransformer::new("atr", &[(p, 1.), (s, turns)]).is_err());
+        assert!(Transformer::new("atr", &[(p, 1.), (s, turns)]).is_err());
     }
-    assert!(IdealTransformer::new("atr", &[(p, 1.)]).is_err());
-    assert!(IdealTransformer::new("atr", &[(p, f64::MIN_POSITIVE), (s, f64::MAX)]).is_err());
-    assert!(IdealTransformer::new("atr", &[(p, f64::MAX), (s, f64::MIN_POSITIVE)]).is_err());
+    assert!(Transformer::new("atr", &[(p, 1.)]).is_err());
+    assert!(Transformer::new("atr", &[(p, f64::MIN_POSITIVE), (s, f64::MAX)]).is_err());
+    assert!(Transformer::new("atr", &[(p, f64::MAX), (s, f64::MIN_POSITIVE)]).is_err());
     assert!(
-        IdealTransformer::new(
+        Transformer::new(
             "atr",
             &[(p, 1.), (port(NodeId::GROUND, NodeId::GROUND), 1.)]
         )
@@ -507,7 +507,7 @@ R3 q 0 1k",
     );
     let device = |name| {
         (c.device(name).unwrap() as &dyn std::any::Any)
-            .downcast_ref::<IdealTransformer>()
+            .downcast_ref::<Transformer>()
             .unwrap()
     };
     let first = device("a1");

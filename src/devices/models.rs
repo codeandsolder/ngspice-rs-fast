@@ -121,8 +121,8 @@ pub enum ModelFamily {
     PSwitch,
     /// XSPICE exponential analog switch.
     ASwitch,
-    /// Native lossless, memoryless transformer.
-    IdealTransformer,
+    /// Native memoryless multiwinding transformer.
+    Transformer,
 }
 
 impl ModelFamily {
@@ -169,7 +169,7 @@ impl ModelFamily {
             "preprocess_timed_switch" => Some(Self::TimedSwitch),
             "pswitch" => Some(Self::PSwitch),
             "aswitch" => Some(Self::ASwitch),
-            "ideal_transformer" => Some(Self::IdealTransformer),
+            "ideal_transformer" | "regularized_transformer" => Some(Self::Transformer),
             // `inpdomod.c` accepts the HFET spellings as the same families;
             // `level` then selects the device (5 is `hfet1/`, 6 `hfet2/`).
             "nmf" | "nhfet" => Some(Self::Nmf),
@@ -208,7 +208,7 @@ impl ModelFamily {
             | Self::TimedSwitch
             | Self::PSwitch
             | Self::ASwitch
-            | Self::IdealTransformer => 'a',
+            | Self::Transformer => 'a',
             Self::Nmf | Self::Pmf => 'z',
         }
     }
@@ -302,8 +302,8 @@ pub enum ModelBackend {
     PSwitch,
     /// XSPICE exponential analog switch.
     ASwitch,
-    /// Native lossless, memoryless transformer.
-    IdealTransformer,
+    /// Native memoryless multiwinding transformer.
+    Transformer,
 }
 
 /// Authoritative backend catalog entry. Selector aliases are the C levels
@@ -468,11 +468,11 @@ impl ModelBackend {
                 BackendSpec::new(Self::ASwitch, "Continuous analog switch", &[1])
                     .for_family(ModelFamily::ASwitch),
                 BackendSpec::new(
-                    Self::IdealTransformer,
-                    "Ideal multiwinding transformer",
+                    Self::Transformer,
+                    "Memoryless multiwinding transformer",
                     &[1],
                 )
-                .for_family(ModelFamily::IdealTransformer),
+                .for_family(ModelFamily::Transformer),
             ]
         }
     }
