@@ -732,7 +732,7 @@ fn adaptive_gmin_closes_after_singular_regularized_negative_conductance() {
     close(report.stages[0].gmin, 0.01 / 1.00001, 1e-14, 0.);
     assert!(!report.stages[0].converged());
     assert_original_equations_solved(report);
-    close(solved.solution.values.as_slice()[0], 0.500005, 1e-12, 1e-12);
+    close(solved.solution.values.as_slice()[0], 0.500_005, 1e-12, 1e-12);
 }
 
 #[test]
