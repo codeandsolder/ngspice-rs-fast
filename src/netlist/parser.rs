@@ -313,6 +313,22 @@ impl Parser {
         let (deck, cards) = resolution::resolve(path.as_ref(), limits, admission)?;
         scopes::assemble(&deck, &cards, self.auto_gnd, false)
     }
+
+    /// Parse only the electrical artifacts of an already admitted prepared
+    /// bundle, retaining their exact portable names as lexical identities.
+    /// Includes resolve exclusively from the supplied immutable snapshots.
+    /// Typed execution declarations must be bound by the caller before solving.
+    ///
+    /// # Errors
+    /// Invalid artifact reference, syntax, source graph or source-work limits.
+    pub fn parse_prepared_artifacts(
+        self,
+        bundle: &ngspice_rs_preprocess::PreparedBundle,
+        limits: SourceLimits,
+    ) -> SpiceResult<ParsedDeck> {
+        let (deck, cards) = resolution::resolve_prepared(bundle, limits)?;
+        scopes::assemble(&deck, &cards, self.auto_gnd, false)
+    }
 }
 
 /// Parses one unevaluated parameter expression.
