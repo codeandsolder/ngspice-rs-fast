@@ -111,7 +111,7 @@ impl Samples {
     }
 
     /// Number of dependent columns, excluding the independent time coordinate.
-    #[must_use]
+    #[must_use = "the returned width identifies the number of dependent sample columns"]
     pub fn width(&self) -> usize {
         self.rows[0].len() - 1
     }
