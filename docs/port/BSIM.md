@@ -514,3 +514,20 @@ Done; see [BSIM4](#bsim4).
 B3-0, because it is where the size is: if 429 schema entries plus the `(keyword,
 field, unit)` map cannot be generated and reviewed, the rest of the plan needs
 re-scoping before any load is written.
+
+### Shared BSIM4 edge leakage
+
+The drain and source edge adapters supply independent GIDL/GISL coefficients
+and side-local voltages to one scalar/Taylor constitutive law. Both material
+selectors and both GIDL modes share the oxide-field calculation. Mode zero
+uses the reverse-junction cubic body factor; mode one uses the exponential
+body factor with its configured clamp. The field exponential retains the
+reference cutoff and linear tail. At the body clamp, the mode-one C stamp
+retains its local body partial even though the physical voltage germ is flat
+on the clamped side. The two derivatives are intentionally not conflated.
+
+The edge-law tests independently evaluate the scalar formula and its local
+finite-difference partials, including directional clamp germs. The circuit
+reference matrix checks both polarities, terminal orientations, material and
+leakage selectors, with asymmetric coefficients and independent gate/body
+sweeps and AC terminal-current conservation.

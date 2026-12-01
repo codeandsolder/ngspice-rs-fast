@@ -59,7 +59,8 @@ fn close(actual: f64, expected: f64, relative: f64, absolute: f64) {
 fn reference(mode: i32, material: i32, p: EdgeLeakage, [gate, edge, junction]: [f64; 3]) -> f64 {
     let gate_factor = if mode == 0 { 1. } else { p.gate };
     let material_shift = if material == 0 { 0. } else { SHIFT };
-    let drive = (edge - gate_factor * gate - p.offset + material_shift) / OXIDE;
+    let numerator = (-gate_factor).mul_add(gate, edge) - p.offset + material_shift;
+    let drive = numerator / OXIDE;
     if drive <= 0. || p.amplitude <= 0. || p.field <= 0. {
         return 0.;
     }
@@ -74,11 +75,7 @@ fn reference(mode: i32, material: i32, p: EdgeLeakage, [gate, edge, junction]: [
             return 0.;
         }
         let body = (junction - p.shift).min(CLAMP);
-        let argument = if body == 0. {
-            EXPL_THRESHOLD
-        } else {
-            p.exponent / body
-        };
+        let argument = p.exponent / body;
         if argument < EXPL_THRESHOLD {
             argument.exp()
         } else {
@@ -249,6 +246,60 @@ fn body_clamp_preserves_reference_stamp_but_flattens_physical_germ() -> SpiceRes
                 assert_ne!(coefficients[1], 0.);
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn clamp_boundary_selects_the_directional_germ() -> SpiceResult<()> {
+    for parameters in [DRAIN, SOURCE] {
+        let parameters = EdgeLeakage {
+            shift: 0.,
+            ..parameters
+        };
+        let mode = model(1, 0);
+        let prepared = size();
+        let scalar = evaluate(1, 0, parameters, [-0.6, 0.9, CLAMP])?;
+        assert_ne!(scalar.partials[2], 0.);
+        for direction in [-1., 1.] {
+            let voltage = Differential::<1>::constant(4, 0.9);
+            let gate = Differential::<1>::constant(4, -0.6);
+            let junction = Differential::<1>::variable(0, Jet::affine(4, CLAMP, direction))?;
+            let result = edge_leakage(
+                &mode,
+                &prepared,
+                &voltage,
+                (gate, GATE_SLOPE),
+                junction,
+                parameters,
+                OXIDE,
+            )?;
+            let coefficients = result.value.value.coefficients();
+            close(coefficients[0], scalar.value, 3e-14, 0.);
+            close(result.partials[2], scalar.partials[2], 3e-14, 0.);
+            if direction > 0. {
+                assert!(coefficients[1..].iter().all(|&value| value == 0.));
+            } else {
+                close(coefficients[1], direction * scalar.partials[2], 3e-14, 0.);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn body_exponential_tails_have_zero_body_partial() -> SpiceResult<()> {
+    for exponent in [-3., 30.] {
+        let parameters = EdgeLeakage {
+            shift: 0.,
+            exponent,
+            ..DRAIN
+        };
+        let point = [-0.6, 0.9, CLAMP];
+        let result = evaluate(1, 0, parameters, point)?;
+        close(result.value, reference(1, 0, parameters, point), 3e-14, 0.);
+        assert_eq!(result.partials[2], 0.);
+        assert_eq!(result.value > 0., exponent < 0.);
     }
     Ok(())
 }
