@@ -42,11 +42,10 @@ pub(super) fn local_drain_fraction<S: Constitutive>(
     channel: &S,
     drain: S,
 ) -> SpiceResult<S> {
-    if let Some(value) = partition_fallback(channel, xpart, oxide_area) {
-        Ok(channel.constant(value))
-    } else {
-        drain.divide(channel)
-    }
+    partition_fallback(channel, xpart, oxide_area).map_or_else(
+        || drain.divide(channel),
+        |value| Ok(channel.constant(value)),
+    )
 }
 
 #[derive(Clone, Copy)]

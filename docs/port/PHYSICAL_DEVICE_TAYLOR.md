@@ -233,9 +233,12 @@ multiplicity. Drain and source receive the orientation-aware partitions of
 the relaxation current and the gate receives their negative sum, scaled
 by the terminal charge multiplier. Intrinsic quasi-static terminal charge
 is replaced by this coupling; junction and overlap storage remains.
-The equilibrium and deficit charges are separate non-electrical history
-pairs. The low-charge partition comparisons use the same guarded threshold
-as the scalar companion; AC NQS selection remains independent.
+The signed difference is the independent non-electrical physical storage
+pair; equilibrium and deficit observations retain their separate reference
+companion value/rate pairs without imposing two continuity constraints on
+one channel state. The low-charge partition comparisons use the same
+guarded threshold as the scalar companion; AC NQS selection remains
+independent.
 
 BSIM3 v3.3 uses the prepared physical producer for all four quasi-static
 charge modes and the exact augmented NQS equations. The native v3.2 setup

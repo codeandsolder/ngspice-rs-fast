@@ -545,17 +545,23 @@ impl Bsim4 {
         // A static physical point has no integration companion. Initialize
         // inactive coordinates and provisional rates explicitly; the accepted
         // derivative-array candidate replaces the active history rates.
-        let mut states = [0.; state::COUNT];
+        let mut states = [0.; state::NQS_COUNT];
+        if let Some([qeq, qdump]) = point.nqs_history {
+            states[state::QCHEQ] = qeq.value.value();
+            states[state::QCDUMP] = qdump.value.value();
+        }
         for (slot, _, law) in point.charges {
             states[slot] = law.value.value();
         }
         for (slot, value) in point.auxiliary {
             states[slot] = value;
         }
-        for (slot, value) in states.into_iter().enumerate() {
-            context.states.set(slot, value)?;
-        }
-        Ok(())
+        let count = if here.trnqsMod == 0 {
+            state::COUNT
+        } else {
+            state::NQS_COUNT
+        };
+        context.states.write_prefix(&states[..count])
     }
 
     /// `h`'s node fields after `CKTpzSetup` has re-run `BSIM4setup`
@@ -858,7 +864,18 @@ impl StampHost<'_, '_> {
         if let Some(error) = self.error {
             return Err(error);
         }
-        self.context.states.write_prefix(&self.s0)
+        self.context.states.write_prefix(&self.s0)?;
+        if self.context.states.len() == state::NQS_COUNT {
+            self.context.states.set(
+                state::QSTATE,
+                self.s0[state::QCDUMP] - self.s0[state::QCHEQ],
+            )?;
+            self.context.states.set(
+                state::QSTATE + 1,
+                self.s0[state::CQCDUMP] - self.s0[state::CQCHEQ],
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -1360,7 +1377,11 @@ impl Device for Bsim4 {
     }
 
     fn state_count(&self) -> usize {
-        state::COUNT
+        if self.any_setup().is_some_and(|p| p.instance.trnqsMod != 0) {
+            state::NQS_COUNT
+        } else {
+            state::COUNT
+        }
     }
 
     fn c_device_type(&self) -> crate::devices::setup::CDeviceType {
@@ -1546,6 +1567,10 @@ impl Device for Bsim4 {
                 polarity * load::physical::charge_multiplier(&here, slot),
                 Some(slot),
             )?;
+        }
+        if let Some([qeq, qdump]) = point.nqs_history {
+            context.candidate_pair(state::QCHEQ, &qeq.inner.value)?;
+            context.candidate_pair(state::QCDUMP, &qdump.inner.value)?;
         }
         for (slot, value) in point.auxiliary {
             context.candidate_state(slot, value)?;

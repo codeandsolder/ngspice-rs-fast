@@ -23,32 +23,32 @@ pub(in crate::devices::bsim4) fn charge_layout(
         (here.rgateMod == 3).then_some((state::QGMID, [here.gNodeMid, source])),
         (here.rbodyMod != 0).then_some((state::QBS, [here.sbNode, source])),
         (here.rbodyMod != 0).then_some((state::QBD, [here.dbNode, source])),
-        (here.trnqsMod != 0).then_some((state::QCHEQ, [here.qNode, node::GROUND])),
-        (here.trnqsMod != 0).then_some((state::QCDUMP, [here.qNode, node::GROUND])),
+        (here.trnqsMod != 0).then_some((state::QSTATE, [here.qNode, node::GROUND])),
     ]
     .into_iter()
     .flatten()
 }
 
 /// The hidden charge-deficit equation is normalized independently of the
-/// electrical terminal currents and charges. Its equilibrium charge enters
-/// with negative incidence, while the deficit charge enters positively.
+/// electrical terminal currents and charges.
 pub(in crate::devices::bsim4) const fn charge_multiplier(here: &Instance, slot: usize) -> Real {
     match slot {
-        state::QCHEQ => -here.m,
-        state::QCDUMP => here.m,
+        state::QSTATE => here.m,
         _ => here.mult_q * here.m,
     }
 }
 
 pub(in crate::devices::bsim4) const fn hidden_history(slot: usize) -> bool {
-    matches!(slot, state::QCHEQ | state::QCDUMP)
+    slot == state::QSTATE
 }
 
 pub(in crate::devices::bsim4) struct PhysicalPoint<S> {
     pub(in crate::devices::bsim4) currents: Vec<([i32; 2], S, Real)>,
     pub(in crate::devices::bsim4) charges: Vec<(usize, [i32; 2], S)>,
     pub(in crate::devices::bsim4) auxiliary: Vec<(usize, Real)>,
+    /// Separate reference companion observations; only their signed
+    /// difference is independent physical storage.
+    pub(in crate::devices::bsim4) nqs_history: Option<[S; 2]>,
 }
 
 /// Evaluate at polarity-normalized voltages relative to source prime.
@@ -268,10 +268,12 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
         (state::QDEF, qdef.primal()),
         (state::QS, qs.primal()),
     ];
+    let qstate = qdump.add(&qcheq.clone().scale(-1.));
     let mut point = PhysicalPoint {
         currents,
         charges: Vec::new(),
         auxiliary,
+        nqs_history: (here.trnqsMod != 0).then_some([qcheq, qdump]),
     };
     if here.rbodyMod == 0 {
         point
@@ -287,8 +289,7 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
             state::QGMID => &qmid,
             state::QBS => &qbs,
             state::QBD => &qbd,
-            state::QCHEQ => &qcheq,
-            state::QCDUMP => &qdump,
+            state::QSTATE => &qstate,
             _ => unreachable!("BSIM4 physical charge layout"),
         };
         point.charges.push((slot, rows, law.clone()));

@@ -371,3 +371,38 @@ fn bsim4_nqs_partition_regions_match_c() {
         }
     }
 }
+
+/// Compare the augmented physical transient against the ordinary C NQS
+/// companion. The two derivative sources force the physical derivative
+/// array without changing the transistor's electrical circuit.
+#[test]
+#[ignore = "requires absolute NGSPICE_BIN; augmented BSIM4 NQS transient"]
+fn bsim4_augmented_physical_transient_matches_c() {
+    let binary = PathBuf::from(std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN"));
+    assert!(binary.is_absolute());
+    for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+        for drain in [0.4, -0.4] {
+            for (cap, xpart, acnqs) in [(0, 0., 0), (1, 0.5, 1), (2, 1., 0)] {
+                let label = format!("{family} d={drain} cap={cap} xpart={xpart}");
+                let deck = format!(
+                    "Augmented BSIM4 transient\nvd d 0 {}\nvg g 0 PWL(0 {} 50p {})\nvs s 0 {}\nvb b 0 {}\nm1 d g s b mm l=0.1u w=2u m=2\n.model mm {family} level=54 capmod={cap} trnqsmod=1 acnqsmod={acnqs} xpart={xpart} vth0={} toxe=2n cgdo=1n cgso=2n cgbo=1n\n.options reltol=1e-8 abstol=1e-15 vntol=1e-9\n.save v(d) v(g) v(s) v(b) i(vd) i(vg) i(vs) i(vb) v(m1#charge)\n.tran 0.1p 50p 0 0.1p\n.end\n",
+                    polarity * (drain + 0.1),
+                    polarity * 1.1,
+                    polarity * 1.2,
+                    polarity * 0.1,
+                    polarity * -0.6,
+                    polarity * 0.5,
+                );
+                let physical = deck.replace(
+                    ".tran ",
+                    "b1 first 0 v=1p*ddt(v(g))\nb2 out 0 v=1p*ddt(v(first))\nr1 out 0 1k\n.tran ",
+                );
+                let c = c_plots(&binary, &deck, &label);
+                let rust = rust_plots(&physical);
+                assert_eq!(c.len(), 1, "{label}: C plot count");
+                assert_eq!(rust.len(), 1, "{label}: Rust plot count");
+                compare(&c[0], &rust[0], &label);
+            }
+        }
+    }
+}
