@@ -52,73 +52,73 @@ fn signed_storage_and_loss_match_independent_ac_witnesses() -> SpiceResult<()> {
     for (card, re, im) in [
         (
             "c1 p 0 2u pn_rseries=-2",
-            0.3716902792754108,
-            -0.6249912365375416,
+            0.371_690_279_275_410_8,
+            -0.624_991_236_537_541_6,
         ),
         (
             "c1 p 0 2u pn_rparallel=-20",
-            0.2733529969952181,
-            -0.6870110137575443,
+            0.273_352_996_995_218_1,
+            -0.687_011_013_757_544_3,
         ),
         (
             "c1 p 0 2u pn_cparallel=-1u",
-            0.7169568003248977,
-            -0.4504772433683886,
+            0.716_956_800_324_897_7,
+            -0.450_477_243_368_388_6,
         ),
         (
             "c1 p 0 2u pn_lseries=-3m pn_cparallel=2p",
-            0.9974154863547918,
-            -0.05077237373243457,
+            0.997_415_486_354_791_8,
+            -0.050_772_373_732_434_57,
         ),
         (
             "c1 p 0 2u pn_lseries=3m pn_gseries_ac=-.05 pn_cparallel=2p",
-            1.752518514224599,
-            -0.4509691608164983,
+            1.752_518_514_224_599,
+            -0.450_969_160_816_498_3,
         ),
         (
             "c1 p 0 2u pn_lseries=-3m pn_gseries_ac=-.05 pn_cparallel=2p",
-            1.497007811313457,
-            -0.5111864628262530,
+            1.497_007_811_313_457,
+            -0.511_186_462_826_253_0,
         ),
         (
             "c1 p 0 2u pn_rseries=-2 pn_cparallel=-1u",
-            0.8779491368181177,
-            -0.6915044441942596,
+            0.877_949_136_818_117_7,
+            -0.691_504_444_194_259_6,
         ),
         (
             "l1 p 0 3m pn_rseries=-2",
-            0.9977524665457234,
-            0.0529562594148951,
+            0.997_752_466_545_723_4,
+            0.052_956_259_414_895_1,
         ),
         (
             "l1 p 0 3m pn_rseries=1m pn_rparallel=-20",
-            1.977733752088942,
-            0.2098439503836435,
+            1.977_733_752_088_942,
+            0.209_843_950_383_643_5,
         ),
         (
             "l1 p 0 3m pn_rseries=1m pn_cparallel=-1u",
-            0.6829362707329332,
-            0.4653322776678149,
+            0.682_936_270_732_933_2,
+            0.465_332_277_667_814_9,
         ),
         (
             "c1 p 0 -2u pn_rseries=0",
-            0.3877266367391514,
-            0.4872316614323186,
+            0.387_726_636_739_151_4,
+            0.487_231_661_432_318_6,
         ),
         (
             "l1 p 0 -3m pn_rseries=0",
-            0.9971934217275060,
-            -0.0529027540955512,
+            0.997_193_421_727_506_0,
+            -0.052_902_754_095_551_2,
         ),
         (
             "c1 p 0 2u m=-2 pn_rseries=0",
-            0.1366764984976091,
-            0.3435055068787721,
+            0.136_676_498_497_609_1,
+            0.343_505_506_878_772_1,
         ),
         (
             "l1 p 0 3m m=-2 pn_rseries=0",
-            0.9888674202791085,
-            -0.1049220919999672,
+            0.988_867_420_279_108_5,
+            -0.104_922_091_999_967_2,
         ),
     ] {
         let plot = first(&format!(
@@ -134,15 +134,15 @@ fn signed_bias_and_damping_are_physical_equations() -> SpiceResult<()> {
     for (card, expected) in [
         (
             "c1 p 0 2u ic=.75 pn_rseries=-2 pn_terminal_bias_op=1000 pn_exact_ic=1",
-            0.7501249875012499,
+            0.750_124_987_501_249_9,
         ),
         (
             "c1 p 0 2u ic=.1 pn_rparallel=-20 pn_terminal_bias_op=1000",
-            0.1001899810018998,
+            0.100_189_981_001_899_8,
         ),
         (
             "l1 p 0 3m ic=.75 pn_rseries=-2 pn_terminal_bias_op={1e-12/3m}",
-            -5.499999981666667,
+            -5.499_999_981_666_667,
         ),
         (
             "l1 p 0 3m ic=.1 pn_rparallel=-20 pn_terminal_bias_op=-.05",
@@ -160,8 +160,8 @@ fn signed_bias_and_damping_are_physical_equations() -> SpiceResult<()> {
 #[test]
 fn signed_noise_selection_never_changes_electrical_coefficients() -> SpiceResult<()> {
     for (device, want) in [
-        ("c1 p 0 2u", 2.128643511035140e-10),
-        ("l1 p 0 3m", 5.725653305296391e-10),
+        ("c1 p 0 2u", 2.128_643_511_035_140e-10),
+        ("l1 p 0 3m", 5.725_653_305_296_391e-10),
     ] {
         let body =
             format!("v1 s 0 ac 1\nr1 s p 10 noisy=0\n{device} pn_rseries=0 pn_rparallel=-20");
@@ -176,7 +176,7 @@ fn signed_noise_selection_never_changes_electrical_coefficients() -> SpiceResult
         );
         close(
             at(&plot, "inoise_spectrum", 0)?,
-            Complex::real(2.878896273035901e-10),
+            Complex::real(2.878_896_273_035_901e-10),
             3e-4,
             1e-22,
         );
@@ -246,8 +246,8 @@ fn signed_transient_storage_uses_exact_history_and_stable_signed_dynamics() -> S
         "v1 s 0 2\nr1 s p -10\nl1 p 0 -3m ic=-.05 pn_rseries=0 pn_exact_ic=1\n.tran 1u 600u 0 1u",
     )?;
     for (plot, name, reference) in [
-        (&cap, "v(p)", 1.796997918135468),
-        (&ind, "i(l1)", -0.1796997450230323),
+        (&cap, "v(p)", 1.796_997_918_135_468),
+        (&ind, "i(l1)", -0.179_699_745_023_032_3),
     ] {
         close(
             at(plot, name, plot.point_count() - 1)?,

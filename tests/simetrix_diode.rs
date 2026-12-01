@@ -1,5 +1,5 @@
 //! Source-selected diode integration. The physical references are independent
-//! SIMetrix Elements measurements and analytic electrical witnesses.
+//! `SIMetrix` Elements measurements and analytic electrical witnesses.
 use std::{path::Path, sync::Arc};
 
 use model_kernel_diode::MODEL_FAMILY;
@@ -89,13 +89,13 @@ fn source_projection_matches_measured_high_injection_and_recombination() {
     let circuit = Circuit::from_netlist_with_context(&netlist, &context).unwrap();
     close(
         dc_current(&circuit, &context, "v1"),
-        0.02043710934,
+        0.020_437_109_34,
         2e-8,
         1e-14,
     );
     close(
         dc_current(&circuit, &context, "v2"),
-        -1.9465217221e-7,
+        -1.946_521_722_1e-7,
         2e-8,
         1e-14,
     );
@@ -131,10 +131,10 @@ fn source_projection_matches_measured_complex_ac_and_native_d_is_unchanged() {
         .run_plots(&mut circuit, &context)
         .unwrap();
     let current = plots[0].value("i(v1)", 0).unwrap();
-    close(current.re.hypot(current.im), 3.3757714353, 2e-7, 1e-12);
+    close(current.re.hypot(current.im), 3.375_771_435_3, 2e-7, 1e-12);
     close(
         (-current.im).atan2(-current.re).to_degrees(),
-        7.1812044151,
+        7.181_204_415_1,
         2e-7,
         1e-8,
     );
@@ -274,7 +274,12 @@ fn transient_charge_and_noise_are_physical() {
         let time = plots[0].value("time", row).unwrap().re;
         if (0.2e-6..0.8e-6).contains(&time) {
             let current = -plots[0].value("i(v1)", row).unwrap().re;
-            close(current, 1e-4 + time * 1e5 * context.gmin, 1e-6, 1e-12);
+            close(
+                current,
+                (time * 1e5).mul_add(context.gmin, 1e-4),
+                1e-6,
+                1e-12,
+            );
             checked += 1;
         }
     }
@@ -405,8 +410,10 @@ fn series_device_observations_and_noise_transfer_use_external_terminals() {
     let series_gain = 1000. / 2100_f64;
     let density = 4.
         * temperature
-        * (ngspice_rs::devices::noise::BOLTZMANN * 1000. * external_gain.powi(2)
-            + model_kernel_diode::BOLTZMANN * 100. * series_gain.powi(2));
+        * (model_kernel_diode::BOLTZMANN * 100.).mul_add(
+            series_gain.powi(2),
+            ngspice_rs::devices::noise::BOLTZMANN * 1000. * external_gain.powi(2),
+        );
     for row in 0..plots[0].point_count() {
         close(
             plots[0].value("onoise_spectrum", row).unwrap().re,
@@ -467,8 +474,10 @@ fn direct_newton_limits_forward_and_avalanche_junctions_in_scalar_and_tiles() {
     let vt = model_kernel_diode::K_OVER_Q * 300.15;
     for (source, current) in [(100., forward), (-100., reverse)] {
         let voltage = (-1000_f64).mul_add(current, source);
-        let expected =
-            1e-12 * (voltage / vt).exp_m1() - 1e-3 * ((-voltage - 5.) / vt).exp() + 1e-15 * voltage;
+        let expected = 1e-15f64.mul_add(
+            voltage,
+            1e-12 * (voltage / vt).exp_m1() - 1e-3 * ((-voltage - 5.) / vt).exp(),
+        );
         close(current, expected, 1e-7, 1e-12);
     }
 }
@@ -482,10 +491,10 @@ fn measured_temperature_precedence_survives_native_binding() {
     let context = ModelContext::new(65., 27.).with_gmin(1e-15);
     let circuit = Circuit::from_netlist_with_context(&netlist, &context).unwrap();
     for (source, expected) in [
-        ("v1", 0.0002837231788),
-        ("v2", 0.0006053763324),
-        ("v3", 0.00005462818211),
-        ("v4", 0.00004584224507),
+        ("v1", 0.000_283_723_178_8),
+        ("v2", 0.000_605_376_332_4),
+        ("v3", 0.000_054_628_182_11),
+        ("v4", 0.000_045_842_245_07),
     ] {
         close(
             dc_current(&circuit, &context, source),
@@ -560,7 +569,7 @@ fn source_selected_temperature_sweep_matches_measured_precedence() {
     .unwrap()
     .run_plots(&mut circuit, &context)
     .unwrap();
-    for (row, (temperature, current)) in [(65., 0.0001627732692), (72., 0.0002837231788)]
+    for (row, (temperature, current)) in [(65., 0.000_162_773_269_2), (72., 0.000_283_723_178_8)]
         .into_iter()
         .enumerate()
     {
@@ -578,7 +587,7 @@ fn source_selected_temperature_sweep_matches_measured_precedence() {
         );
         close(
             -plots[0].value("i(v2)", row).unwrap().re,
-            0.00004584224507,
+            0.000_045_842_245_07,
             2e-8,
             1e-14,
         );
@@ -609,12 +618,12 @@ fn measured_nonlinear_transient_currents_survive_companion_integration() {
         .map(|row| plot.value("time", row).unwrap().re)
         .collect::<Vec<_>>();
     for (sample, current) in [
-        (200e-9, 0.0010652108),
-        (250e-9, 0.0017486154),
-        (350e-9, 0.0463989921),
-        (450e-9, -0.001618402),
-        (500e-9, -0.001065295),
-        (550e-9, -0.000914098),
+        (200e-9, 0.001_065_210_8),
+        (250e-9, 0.001_748_615_4),
+        (350e-9, 0.046_398_992_1),
+        (450e-9, -0.001_618_402),
+        (500e-9, -0.001_065_295),
+        (550e-9, -0.000_914_098),
         (650e-9, -1.31986e-7),
     ] {
         let high = times.partition_point(|time| *time < sample);
@@ -658,11 +667,11 @@ fn measured_recombination_noise_matches_generalized_sources() {
         .unwrap();
     close(
         dc_current(&circuit, &context, "v1"),
-        0.0007839686942,
+        0.000_783_968_694_2,
         2e-8,
         1e-14,
     );
-    for (frequency, expected) in [(1., 8.123194e-9), (1e3, 2.57366e-10), (1e6, 1.78101e-11)] {
+    for (frequency, expected) in [(1., 8.123_194e-9), (1e3, 2.57366e-10), (1e6, 1.78101e-11)] {
         let mut sources = Vec::new();
         diode
             .noise(
@@ -688,7 +697,7 @@ fn measured_recombination_noise_matches_generalized_sources() {
             .iter()
             .position(|source| source.suffix == "_shot")
             .unwrap();
-        close(densities[shot].sqrt(), 1.584972e-11, 2e-6, 1e-18);
+        close(densities[shot].sqrt(), 1.584_972e-11, 2e-6, 1e-18);
         close(densities.iter().sum::<Real>().sqrt(), expected, 2e-6, 1e-18);
     }
 }
@@ -733,7 +742,7 @@ fn physical_derivative_array_localizes_prepared_diode_depletion_crossings() {
                 let at_join = c0 * 0.5_f64.powf(-0.4);
                 at_join * (1. + (v - threshold) * 0.4 / (0.8 - threshold))
             };
-            let expected = c * slope + config.context().gmin * v;
+            let expected = config.context().gmin.mul_add(v, c * slope);
             close(at("@d1[i]"), expected, 2e-6, 2e-13);
             close(-at("i(v1)"), expected, 2e-6, 2e-13);
             close(at("@d1[p]"), v * expected, 2e-6, 2e-13);

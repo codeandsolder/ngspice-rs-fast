@@ -116,7 +116,9 @@ fn a_series_rlc_has_a_conjugate_pole_pair_positive_part_first() {
     assert!(roots(&plot, "zero").is_empty());
     let (sigma, omega) = (
         -r / (2.0 * l),
-        (1.0 / (l * c) - (r / (2.0 * l)).powi(2)).sqrt(),
+        (r / (2.0 * l))
+            .mul_add(-(r / (2.0 * l)), 1.0 / (l * c))
+            .sqrt(),
     );
     assert_close(poles[0], sigma, omega, 1e-12);
     // C's PZpost writes the conjugate right after, as an exact mirror.
@@ -132,8 +134,8 @@ fn a_two_pole_rc_ladder_matches_its_characteristic_polynomial() {
     )
     .unwrap();
     // H = 1 / (a s^2 + b s + 1).
-    let (a, b) = (r1 * r2 * c1 * c2, r1 * c1 + r2 * c2 + r1 * c2);
-    let disc = (b * b - 4.0 * a).sqrt();
+    let (a, b) = (r1 * r2 * c1 * c2, f64::mul_add(r1, c2, r1 * c1 + r2 * c2));
+    let disc = 4.0f64.mul_add(-a, b * b).sqrt();
     let poles = roots(&plot, "pole");
     assert_eq!(plot.variables().len(), 2, "pol computes no zeros");
     // Ascending real part, as C lists them.
@@ -152,7 +154,11 @@ fn assert_cubic(roots: &[Complex], coefficients: [Real; 4]) {
             * root
             + Complex::real(a0);
         let radius = root.magnitude();
-        let bound = ((a3.abs() * radius + a2.abs()) * radius + a1.abs()) * radius + a0.abs();
+        let bound = f64::mul_add(
+            ((a3.abs() * radius + a2.abs()) * radius + a1.abs()),
+            radius,
+            a0.abs(),
+        );
         assert!(
             value.magnitude() <= 1e-10 * bound,
             "polynomial residual {value} at {root}"
@@ -191,8 +197,8 @@ fn a_notch_finds_all_poles_and_zeros() {
         &roots(&plot, "pole"),
         [
             g1 + g2,
-            c2 + l * g1 * g2,
-            l * (g1 * c2 + c1 * (g1 + g2)),
+            f64::mul_add((l * g1), g2, c2),
+            l * f64::mul_add(c1, g1 + g2, g1 * c2),
             l * c1 * c2,
         ],
     );
@@ -439,8 +445,8 @@ fn simulate_writes_c_layout_and_composes_with_other_analyses() {
         &roots(&raw.plots[3].plot, "pole"),
         [
             g1 + g2,
-            c1 + ct + l * g1 * g2,
-            l * (g1 * ct + g2 * c1),
+            f64::mul_add((l * g1), g2, c1 + ct),
+            l * f64::mul_add(g2, c1, g1 * ct),
             l * c1 * ct,
         ],
     );

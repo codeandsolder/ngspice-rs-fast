@@ -179,13 +179,16 @@ fn source_functions_bind_with_c_defaults_and_signs() {
     // SIN: FREQ = 1/stop = 1 Hz.
     let t = 0.125;
     let rhs = rhs(&s, t, Limit::Right);
-    assert!((rhs[3] - (1. + 2. * (2. * PI * t).sin())).abs() < 1e-12);
+    assert!((rhs[3] - 2.0f64.mul_add((2. * PI * t).sin(), 1.)).abs() < 1e-12);
     // EXP: TD1 = TAU1 = step, TD2 = 2*step, TAU2 = step.
     let exp = |t: f64| (1. - (-(t - 1e-3) / 1e-3).exp()) - (1. - (-(t - 2e-3) / 1e-3).exp());
     assert!((rhs[2] - exp(t)).abs() < 1e-12);
     // SFFM: FC = 5 Hz, FM = 500 Hz, MDI limited to 0.01; I1 flows a -> b.
-    let sffm = 1e-3 * ((2. * PI * 5. * t) + 0.01 * (2. * PI * 500. * t).sin()).sin();
-    let am = (1e-3 + 0.5 * (2. * PI * 1e3 * t).sin()) * (2. * PI * 1e4 * t).sin();
+    let sffm = 1e-3
+        * 0.01f64
+            .mul_add((2. * PI * 500. * t).sin(), 2. * PI * 5. * t)
+            .sin();
+    let am = 0.5f64.mul_add((2. * PI * 1e3 * t).sin(), 1e-3) * (2. * PI * 1e4 * t).sin();
     assert!((rhs[0] + sffm).abs() < 1e-15);
     assert!((rhs[1] - sffm + am).abs() < 1e-15);
     // Corners the port lands on: EXP TD1/TD2; SIN/SFFM/AM delays are zero.
@@ -420,7 +423,7 @@ fn expression_coefficients_match_literal_physics_for_every_waveform_family() {
                 "{expression}"
             );
             assert_eq!(actual.dc_rhs(None).unwrap(), expected.dc_rhs(None).unwrap());
-            let binding = timing(0.015625, 1.);
+            let binding = timing(0.015_625, 1.);
             actual.bind_transient_timing(&binding).unwrap();
             expected.bind_transient_timing(&binding).unwrap();
             for sample in [0., 0.0625, 0.125, 0.1875, 0.5, 0.75] {
@@ -439,7 +442,7 @@ fn waveform_coefficients_bind_to_nested_occurrences_not_definition_defaults() {
     let mut s = system(
         ".subckt inner x y params: height=1 period=1\nv1 x 0 pwl(0 0 {period/2} {height} {period} 0) r=0\ni1 y 0 pulse(0 {height/1000} 0 {period/8} {period/8} {period/2} {period})\n.ends\n.subckt outer x y params: a=1 b=1\nx1 x y inner height={a} period={b}\n.ends\nx1 a b outer a=2 b=.5\nx2 c d outer a=4 b=1\nr1 a 0 1k\nr2 b 0 1k\nr3 c 0 1k\nr4 d 0 1k",
     );
-    s.bind_transient_timing(&timing(0.015625, 2.)).unwrap();
+    s.bind_transient_timing(&timing(0.015_625, 2.)).unwrap();
     // Physical voltage/current pairs at the same time reflect independent
     // parameter values and periods, with current-source sign handled by MNA.
     let expected = system(
@@ -447,7 +450,7 @@ fn waveform_coefficients_bind_to_nested_occurrences_not_definition_defaults() {
     );
     let mut expected = expected;
     expected
-        .bind_transient_timing(&timing(0.015625, 2.))
+        .bind_transient_timing(&timing(0.015_625, 2.))
         .unwrap();
     for (actual, want) in s.sources.iter().zip(&expected.sources) {
         assert_eq!(actual.kind, want.kind);

@@ -185,8 +185,11 @@ fn interpolated_output_never_changes_the_accepted_trajectory() {
                     let left = right - 1;
                     let fraction = (t - reference_times[left])
                         / (reference_times[right] - reference_times[left]);
-                    (1. - fraction) * reference.value("v(out)", left).unwrap().re
-                        + fraction * reference.value("v(out)", right).unwrap().re
+                    f64::mul_add(
+                        fraction,
+                        reference.value("v(out)", right).unwrap().re,
+                        (1. - fraction) * reference.value("v(out)", left).unwrap().re,
+                    )
                 };
                 assert!((plot.value("v(out)", index).unwrap().re - expected).abs() < 1e-14);
             }

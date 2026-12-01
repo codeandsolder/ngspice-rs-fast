@@ -163,8 +163,8 @@ fn grouped_and_ungrouped_terms_with_gaps_preserve_frequency_assembly() {
     with_terms(&mut e, &mut groups, (0, 0), &[1.5, -0.5], 2., 3., false);
     e.add(0, 0, -0.125).unwrap();
     for omega in [0.125, 1., 2., 32.] {
-        let grouped = omega * 1.5 + omega * (-0.5);
-        let imag = omega * 0.25 + (2. * grouped / 3.) + omega * (-0.125);
+        let grouped = f64::mul_add(omega, (-0.5), omega * 1.5);
+        let imag = f64::mul_add(omega, (-0.125), omega * 0.25 + (2. * grouped / 3.));
         let actual = group_value(&e, &groups, omega);
         let expected = Complex::new(1., 0.) / Complex::new(2., imag);
         assert!((actual.re - expected.re).abs() < 1e-12);
@@ -196,10 +196,9 @@ fn benchmark_many_grouped_stamps_and_arena_reuse() {
         }
     }
     eprintln!(
-        "packed groups: {RUNS} assemblies x {GROUPS} groups x {} source terms: {:?}, capacities {:?}",
+        "packed groups: {RUNS} assemblies x {GROUPS} groups x {} source terms: {:?}, capacities {initial_capacity:?}",
         TERMS.len(),
-        start.elapsed(),
-        initial_capacity
+        start.elapsed()
     );
 }
 

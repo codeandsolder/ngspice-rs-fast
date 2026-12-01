@@ -15,11 +15,11 @@ use ngspice_rs::netlist::source::parse_deck_text;
 use ngspice_rs::primitives::{NodeKind, SpiceError, SpiceResult};
 use std::path::Path;
 
-const BOLTZMANN: f64 = 1.38064852e-23;
-const CHARGE: f64 = 1.6021766208e-19;
+const BOLTZMANN: f64 = 1.380_648_52e-23;
+const CHARGE: f64 = 1.602_176_620_8e-19;
 const K_OVER_Q: f64 = BOLTZMANN / CHARGE;
 const REFTEMP: f64 = 300.15;
-const EPS0: f64 = 8.854214871e-12;
+const EPS0: f64 = 8.854_214_871e-12;
 const GMIN: f64 = 1e-12;
 
 const FIXTURE: mos_jfet::Fixture = mos_jfet::Fixture {
@@ -50,9 +50,10 @@ fn grove_frohman(beta: f64, vgs: f64, vbin: f64, gamma: f64, phi: f64, clfact: f
     } else {
         vgs - vbin
     };
-    beta * ((vgs - vbin - vdsat / 2.) * vdsat
-        - gamma * ((vdsat + phi).powf(1.5) - phi.powf(1.5)) / 1.5)
-        / clfact
+    beta * (vgs - vbin - vdsat / 2.).mul_add(
+        vdsat,
+        -(gamma * ((vdsat + phi).powf(1.5) - phi.powf(1.5)) / 1.5),
+    ) / clfact
 }
 
 #[test]
@@ -72,7 +73,7 @@ fn the_simplest_level_two_card_is_the_square_law_with_c_defaults() {
         let p = op(&mut c);
         close(
             -p.value("i(vd)", 0).unwrap().re,
-            0.5 * kp * 5. * (3f64 - 0.8).powi(2) + 1e-14 + 4. * GMIN,
+            4.0f64.mul_add(GMIN, 0.5 * kp * 5. * (3f64 - 0.8).powi(2) + 1e-14),
             1e-9,
             1e-18,
         );
@@ -97,23 +98,30 @@ fn process_extraction_uses_the_fixed_intrinsic_density_of_mos2temp() {
         let density: f64 = 1e16 * 1e6;
         let phi = (2. * vtnom * (density / 1.45e16).ln()).max(0.1);
         let gamma = (2. * 11.7 * EPS0 * CHARGE * density).sqrt() / cox;
-        let vfb = (3.25 + 0.5 * eg - 0.5 * eg) - (3.25 + 0.5 * eg + 0.5 * phi);
-        let vto = vfb + gamma * phi.sqrt() + phi;
+        let vfb = 0.5f64.mul_add(-eg, 3.25 + 0.5 * eg) - 0.5f64.mul_add(phi, 3.25 + 0.5 * eg);
+        let vto = gamma.mul_add(phi.sqrt(), vfb) + phi;
         // The device runs at 27 C: KP and PHI scale from TNOM.
         let t = REFTEMP;
         let ratio = t / tn;
         let kp = 600. * cox * 1e-4 / (ratio * ratio.sqrt());
         let pbfact = |t: f64| {
-            let arg = -band_gap(t) / (2. * BOLTZMANN * t) + 1.1150877 / (BOLTZMANN * 2. * REFTEMP);
-            -2. * K_OVER_Q * t * (1.5 * (t / REFTEMP).ln() + CHARGE * arg)
+            let arg =
+                -band_gap(t) / (2. * BOLTZMANN * t) + 1.115_087_7 / (BOLTZMANN * 2. * REFTEMP);
+            -2. * K_OVER_Q * t * CHARGE.mul_add(arg, 1.5 * (t / REFTEMP).ln())
         };
         let tphi = t / REFTEMP * (phi - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);
-        let vbi = vto - gamma * phi.sqrt() + 0.5 * (eg - band_gap(t)) + 0.5 * (tphi - phi);
+        let vbi = 0.5f64.mul_add(
+            tphi - phi,
+            vto - gamma * phi.sqrt() + 0.5 * (eg - band_gap(t)),
+        );
         let is = 1e-14 * (-band_gap(t) / (K_OVER_Q * t) + eg / vtnom).exp();
         let p = op(&mut c);
         close(
             -p.value("i(vd)", 0).unwrap().re,
-            grove_frohman(kp * 5., 3., vbi, gamma, tphi, 1. - 0.01 * 4.) + is + 4. * GMIN,
+            4.0f64.mul_add(
+                GMIN,
+                grove_frohman(kp * 5., 3., vbi, gamma, tphi, 1. - 0.01 * 4.) + is,
+            ),
             1e-9,
             1e-18,
         );

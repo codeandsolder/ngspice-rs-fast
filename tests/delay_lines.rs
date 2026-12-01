@@ -43,7 +43,7 @@ struct Probe {
 }
 
 impl Device for Probe {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "probe"
     }
     fn designator(&self) -> char {

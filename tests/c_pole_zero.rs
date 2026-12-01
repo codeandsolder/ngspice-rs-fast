@@ -100,7 +100,7 @@ fn same_roots(ours: &Plot, theirs: &Plot) -> Result<(), String> {
     for kind in ["pole", "zero"] {
         let mut free = roots(ours, kind);
         for c in roots(theirs, kind) {
-            let bound = 1e-6 * c.magnitude() + 1e-9 * scale;
+            let bound = 1e-9f64.mul_add(scale, 1e-6 * c.magnitude());
             let nearest = free
                 .iter()
                 .enumerate()

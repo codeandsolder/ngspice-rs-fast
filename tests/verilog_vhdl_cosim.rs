@@ -773,7 +773,7 @@ fn run_hdl_feedback(simulator: ReplaySimulator, precision: i32) -> SpiceResult<V
         .collect();
     assert_eq!(transitions.len(), 7, "{transitions:?}");
     assert!(
-        (transitions[0] - (100e-6 * 3_f64.ln() + 1.5e-6)).abs() < 100e-9,
+        (transitions[0] - 100e-6f64.mul_add(3_f64.ln(), 1.5e-6)).abs() < 100e-9,
         "{transitions:?}"
     );
     for pair in transitions.windows(2) {

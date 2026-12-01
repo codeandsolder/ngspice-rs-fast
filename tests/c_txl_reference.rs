@@ -63,7 +63,7 @@ fn check_capture(name: &str) {
             let column = *indices
                 .get(variable.name.as_str())
                 .and_then(|matches| matches.get(*seen))
-                .unwrap_or_else(|| panic!("{name}: missing {} occurrence {}", variable.name, seen));
+                .unwrap_or_else(|| panic!("{name}: missing {} occurrence {seen}", variable.name));
             assert_eq!(got.variables()[column].unit, variable.unit);
             permutation.push(column);
             *seen += 1;
@@ -75,12 +75,11 @@ fn check_capture(name: &str) {
                 for (value, expected) in
                     [(c[column].re, capture[j].re), (c[column].im, capture[j].im)]
                 {
-                    let bound = 1e-14 * expected.abs() + 1e-300;
+                    let bound = 1e-14f64.mul_add(expected.abs(), 1e-300);
                     assert!(
                         (value - expected).abs() <= bound,
-                        "{name}: plot {i}, point {point}, {}[{}]: C {value:e}, ASCII {expected:e}, bound {bound:e}",
-                        want.variables()[j].name,
-                        j
+                        "{name}: plot {i}, point {point}, {}[{j}]: C {value:e}, ASCII {expected:e}, bound {bound:e}",
+                        want.variables()[j].name
                     );
                 }
             }

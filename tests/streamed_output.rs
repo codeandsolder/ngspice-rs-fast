@@ -463,7 +463,7 @@ fn atomic_transaction_matches_stored_and_streamed_encodings() {
             }
             let completed = transaction.finish_plot().unwrap();
             assert_eq!(completed.point_count, raw.plot.point_count());
-            assert!(completed.header.plot.point_count() == 0);
+            assert_eq!(completed.header.plot.point_count(), 0);
         }
         assert_eq!(fs::read_to_string(&output).unwrap(), "PREVIOUS");
         transaction.publish().unwrap();

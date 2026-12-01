@@ -138,9 +138,9 @@ fn every_function_value_and_valid_derivative_matches_live_c() {
                 // slopes on the negative-base branch.
                 if part == "derivative" && bias < 0. {
                     let slope = match *expression {
-                        "acosh(2 + v(in)^2)" => {
-                            Some(2. * bias / ((2. + bias * bias).powi(2) - 1.).sqrt())
-                        }
+                        "acosh(2 + v(in)^2)" => Some(
+                            2. * bias / (2. + bias * bias).mul_add(2. + bias * bias, -1.).sqrt(),
+                        ),
                         "pow(v(in), 3)"
                         | "v(in)**3"
                         | "ternary_fcn(v(in) > 0, v(in)^2, v(in)^3)" => Some(3. * bias * bias),
@@ -165,7 +165,7 @@ fn every_function_value_and_valid_derivative_matches_live_c() {
                     };
                 }
                 for (a, b) in [(ours.re, theirs.re), (ours.im, theirs.im)] {
-                    if (a - b).abs() > 1e-12 * b.abs() + 1e-15 {
+                    if (a - b).abs() > 1e-12f64.mul_add(b.abs(), 1e-15) {
                         failures.push(format!(
                             "{expression} at v(in) = {bias}: {part} Rust {a:e}, C {b:e}"
                         ));
@@ -217,9 +217,9 @@ fn phase_correct_nested_macros_match_native_op_dc_ac_and_transient() {
         assert!(plot.point_count() > 50);
         for point in 0..plot.point_count() {
             let time = plot.value("time", point).unwrap().re;
-            let x = 0.6 + 300.0 * time;
+            let x = 300.0f64.mul_add(time, 0.6);
             for (name, expected) in [
-                ("v(y)", 2.0 * x + 3.0),
+                ("v(y)", 2.0f64.mul_add(x, 3.0)),
                 ("v(z)", 0.0),
                 ("v(q)", x),
                 ("v(ref)", 1.0),

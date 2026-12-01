@@ -2639,11 +2639,15 @@ mod tests {
                             - weighted * weighted * 0.5 / denominator)
                     } else if partition < 0.5 {
                         -0.5 * c / (width * width)
-                            * (u * f64::mul_add(
+                            * f64::mul_add(
                                 u,
-                                u - 4. * weighted / 3.,
-                                2. * weighted * weighted / 3.,
-                            ) - 2. * weighted * weighted * weighted / 15.)
+                                f64::mul_add(
+                                    u,
+                                    u - 4. * weighted / 3.,
+                                    2. * weighted * weighted / 3.,
+                                ),
+                                -(2. * weighted * weighted * weighted / 15.),
+                            )
                     } else {
                         -gate * 0.5
                     };

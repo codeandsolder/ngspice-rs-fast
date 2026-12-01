@@ -51,7 +51,7 @@ fn phase(plot: &Plot, name: &str, point: usize) -> (f64, f64) {
 }
 fn close(a: f64, b: f64, relative: f64, absolute: f64) {
     assert!(
-        (a - b).abs() <= relative * b.abs() + absolute,
+        (a - b).abs() <= relative.mul_add(b.abs(), absolute),
         "{a:e} != {b:e}"
     );
 }
@@ -117,8 +117,8 @@ fn a_pmf_mesa_model_simulates_as_nmf() {
 fn the_operating_point_matches_the_reference_binary() {
     let mut c = circuit(&probe("nmf(level=2)")).unwrap();
     let plot = run(&mut c, AnalysisKind::DcSweep, &["vgs", "-1.2", "0", "1.2"]);
-    close(value(&plot, "i(vids)", 0), 1.659047e-05, 1e-5, 1e-15);
-    close(value(&plot, "i(vids)", 1), 1.926577e-03, 1e-5, 0.);
+    close(value(&plot, "i(vids)", 0), 1.659_047e-05, 1e-5, 1e-15);
+    close(value(&plot, "i(vids)", 1), 1.926_577e-03, 1e-5, 0.);
     close(value(&plot, "v(2)", 1), 0.5, 0., 1e-12);
 
     let mut c = circuit(
@@ -127,7 +127,7 @@ fn the_operating_point_matches_the_reference_binary() {
     )
     .unwrap();
     let plot = run(&mut c, AnalysisKind::OperatingPoint, &[]);
-    close(value(&plot, "i(vids)", 0), 3.203192e-04, 1e-5, 0.);
+    close(value(&plot, "i(vids)", 0), 3.203_192e-04, 1e-5, 0.);
 }
 
 /// `mesaask.c` at `vg = 0`, `vd = 0.5`, from the same binary. The junctions
@@ -152,13 +152,13 @@ fn the_device_asks_match_the_reference_binary() {
     ])
     .unwrap();
     let plot = run(&mut c, AnalysisKind::DcSweep, &["vgs", "0", "0.4", "0.4"]);
-    close(value(&plot, "@z1[gm]", 0), 2.671573e-03, 1e-5, 0.);
-    close(value(&plot, "@z1[gds]", 0), 1.113757e-03, 1e-5, 0.);
-    close(value(&plot, "@z1[cd]", 0), 1.926577e-03, 1e-5, 0.);
+    close(value(&plot, "@z1[gm]", 0), 2.671_573e-03, 1e-5, 0.);
+    close(value(&plot, "@z1[gds]", 0), 1.113_757e-03, 1e-5, 0.);
+    close(value(&plot, "@z1[cd]", 0), 1.926_577e-03, 1e-5, 0.);
     close(value(&plot, "@z1[cg]", 0), -1.01219e-09, 1e-5, 1e-15);
     close(value(&plot, "@z1[cgd]", 0), -1.01219e-09, 1e-5, 1e-15);
-    close(value(&plot, "@z1[ggs]", 0), 6.406188e-09, 1e-5, 1e-15);
-    close(value(&plot, "@z1[ggd]", 0), 3.940594e-10, 1e-5, 1e-15);
+    close(value(&plot, "@z1[ggs]", 0), 6.406_188e-09, 1e-5, 1e-15);
+    close(value(&plot, "@z1[ggd]", 0), 3.940_594e-10, 1e-5, 1e-15);
     close(value(&plot, "@z1[vgs]", 0), 0., 0., 1e-15);
     close(value(&plot, "@z1[vgd]", 0), -0.5, 0., 1e-12);
     // `MESAask` leaves LENGTH alone and scales WIDTH by M.
@@ -175,7 +175,7 @@ fn the_device_asks_match_the_reference_binary() {
 fn the_device_depth_setter_is_an_assignment_not_a_flag() {
     let mut c = circuit(&probe("nmf(level=2 d=0.24u)")).unwrap();
     let plot = run(&mut c, AnalysisKind::OperatingPoint, &[]);
-    close(value(&plot, "i(vids)", 0), 4.162441e-04, 1e-5, 0.);
+    close(value(&plot, "i(vids)", 0), 4.162_441e-04, 1e-5, 0.);
     close(value(&plot, "v(2)", 0), 0.5, 0., 1e-12);
 }
 
@@ -397,13 +397,13 @@ fn the_remaining_boundaries_are_explicit() {
     // card adds none of its own.
     close(
         value(&plot, "inoise_spectrum", 0),
-        4.071371529487329e-9,
+        4.071_371_529_487_329e-9,
         1e-9,
         1e-18,
     );
     close(
         value(&plot, "onoise_spectrum", 0),
-        4.191272227871375e-9,
+        4.191_272_227_871_375e-9,
         1e-9,
         1e-18,
     );
@@ -456,11 +456,31 @@ fn the_transient_load_matches_the_reference_binary() {
     let plot = run(&mut c, AnalysisKind::Transient, &["0.05n", "4n"]);
     assert_eq!(plot.point_count(), 100);
     close(value(&plot, "time", 0), 0., 1e-12, 1e-15);
-    close(value(&plot, "i(vids)", 0), 7.420938031561e-6, 1e-5, 1e-12);
-    close(value(&plot, "v(z1#gate)", 0), -1.499961991175, 1e-9, 1e-12);
+    close(
+        value(&plot, "i(vids)", 0),
+        7.420_938_031_561e-6,
+        1e-5,
+        1e-12,
+    );
+    close(
+        value(&plot, "v(z1#gate)", 0),
+        -1.499_961_991_175,
+        1e-9,
+        1e-12,
+    );
     close(value(&plot, "time", 99), 4e-9, 1e-9, 1e-15);
-    close(value(&plot, "i(vids)", 99), 7.487777405496e-6, 1e-4, 1e-12);
-    close(value(&plot, "v(z1#gate)", 99), -1.499959662869, 1e-7, 1e-9);
+    close(
+        value(&plot, "i(vids)", 99),
+        7.487_777_405_496e-6,
+        1e-4,
+        1e-12,
+    );
+    close(
+        value(&plot, "v(z1#gate)", 99),
+        -1.499_959_662_869,
+        1e-7,
+        1e-9,
+    );
 }
 
 /// The charge storage is what makes the drain current move when the gate
@@ -482,7 +502,7 @@ fn the_transient_load_integrates_the_gate_charges() {
     // Half way up the rise the gate charge is still being pushed through
     // `rg`, so the drain current leads the DC curve of the same deck.
     let moving = value(&plot, "i(vids)", 30);
-    close(moving, 1.005292358136e-4, 1e-6, 1e-12);
+    close(moving, 1.005_292_358_136e-4, 1e-6, 1e-12);
     let mut flat = circuit(
         "vdd 1 0 dc 3\nvids 1 2 dc 0\nvg 3 0 dc -1.2375\n\
          z1 2 3 0 zm l=1u w=20u\n.model zm nmf(level=2 rd=31 rs=31 rg=10)\n\
@@ -510,14 +530,14 @@ fn the_small_signal_sweep_matches_the_reference_binary() {
     .unwrap();
     let plot = run(&mut c, AnalysisKind::Ac, &["dec", "2", "1meg", "1g"]);
     let (re, im) = phase(&plot, "i(vds)", 0);
-    close(re, -4.718125954256094e-05, 1e-12, 1e-18);
-    close(im, -2.062884307211449e-08, 1e-12, 1e-18);
+    close(re, -4.718_125_954_256_094e-05, 1e-12, 1e-18);
+    close(im, -2.062_884_307_211_449e-08, 1e-12, 1e-18);
     let (re, im) = phase(&plot, "i(vds)", 6);
-    close(re, -4.718328428487106e-05, 1e-12, 1e-18);
-    close(im, -2.062883685225082e-05, 1e-12, 1e-18);
+    close(re, -4.718_328_428_487_106e-05, 1e-12, 1e-18);
+    close(im, -2.062_883_685_225_082e-05, 1e-12, 1e-18);
     // The internal node `rg` creates is part of the small-signal plot.
     let (re, _) = phase(&plot, "v(z2#gate)", 0);
-    close(re, -7.225285158125405e-07, 1e-9, 1e-15);
+    close(re, -7.225_285_158_125_405e-07, 1e-9, 1e-15);
 }
 
 /// `mesa2` (level 3): the two-population channel with the four regions of
@@ -922,11 +942,11 @@ fn frequency_dependent_lambda_is_reloaded() {
             false,
             "",
             [
-                (-2.019521668040206e-05, -6.830638538097089e-10),
-                (-2.019521688748231e-05, -2.160037565370963e-09),
-                (-2.019525643634736e-05, -6.830638538097090e-09),
-                (-3.205998725742427e-05, -2.160037565370963e-08),
-                (-3.251239780921653e-05, -6.830638538097091e-08),
+                (-2.019_521_668_040_206e-05, -6.830_638_538_097_089e-10),
+                (-2.019_521_688_748_231e-05, -2.160_037_565_370_963e-09),
+                (-2.019_525_643_634_736e-05, -6.830_638_538_097_090e-09),
+                (-3.205_998_725_742_427e-05, -2.160_037_565_370_963e-08),
+                (-3.251_239_780_921_653e-05, -6.830_638_538_097_091e-08),
             ],
         ),
         (
@@ -936,11 +956,11 @@ fn frequency_dependent_lambda_is_reloaded() {
             false,
             "",
             [
-                (-1.608590015680866e-04, -9.610965282836244e-09),
-                (-1.608589954983067e-04, -3.039254080656693e-08),
-                (-1.608578362718916e-04, -9.610965282836245e-08),
-                (1.869121784068795e-04, -3.039254080656693e-07),
-                (2.001728942722686e-04, -9.610965282836246e-07),
+                (-1.608_590_015_680_866e-04, -9.610_965_282_836_244e-09),
+                (-1.608_589_954_983_067e-04, -3.039_254_080_656_693e-08),
+                (-1.608_578_362_718_916e-04, -9.610_965_282_836_245e-08),
+                (1.869_121_784_068_795e-04, -3.039_254_080_656_693e-07),
+                (2.001_728_942_722_686e-04, -9.610_965_282_836_246e-07),
             ],
         ),
         (
@@ -950,11 +970,11 @@ fn frequency_dependent_lambda_is_reloaded() {
             true,
             "",
             [
-                (-1.488341360912510e-03, 9.610965282836244e-09),
-                (-1.488341358229582e-03, 3.039254080656693e-08),
-                (-1.488340845835226e-03, 9.610965282836245e-08),
-                (-1.334621615346711e-03, 3.039254080656693e-07),
-                (-1.328760192703826e-03, 9.610965282836246e-07),
+                (-1.488_341_360_912_510e-03, 9.610_965_282_836_244e-09),
+                (-1.488_341_358_229_582e-03, 3.039_254_080_656_693e-08),
+                (-1.488_340_845_835_226e-03, 9.610_965_282_836_245e-08),
+                (-1.334_621_615_346_711e-03, 3.039_254_080_656_693e-07),
+                (-1.328_760_192_703_826e-03, 9.610_965_282_836_246e-07),
             ],
         ),
         (
@@ -964,11 +984,11 @@ fn frequency_dependent_lambda_is_reloaded() {
             false,
             "",
             [
-                (-1.461648312636689e-04, -8.202659714097062e-10),
-                (-1.461648329140718e-04, -2.593908756785229e-09),
-                (-1.461651481134262e-04, -8.202659714097063e-09),
-                (-2.407255227499467e-04, -2.593908756785229e-08),
-                (-2.443311765074676e-04, -8.202659714097064e-08),
+                (-1.461_648_312_636_689e-04, -8.202_659_714_097_062e-10),
+                (-1.461_648_329_140_718e-04, -2.593_908_756_785_229e-09),
+                (-1.461_651_481_134_262e-04, -8.202_659_714_097_063e-09),
+                (-2.407_255_227_499_467e-04, -2.593_908_756_785_229e-08),
+                (-2.443_311_765_074_676e-04, -8.202_659_714_097_064e-08),
             ],
         ),
         (
@@ -978,11 +998,11 @@ fn frequency_dependent_lambda_is_reloaded() {
             true,
             "",
             [
-                (-1.696773118425916e-03, 8.202659714097062e-10),
-                (-1.696773122397231e-03, 2.593908756785229e-09),
-                (-1.696773880852102e-03, 8.202659714097063e-09),
-                (-1.924311709468819e-03, 2.593908756785229e-08),
-                (-1.932987887306350e-03, 8.202659714097064e-08),
+                (-1.696_773_118_425_916e-03, 8.202_659_714_097_062e-10),
+                (-1.696_773_122_397_231e-03, 2.593_908_756_785_229e-09),
+                (-1.696_773_880_852_102e-03, 8.202_659_714_097_063e-09),
+                (-1.924_311_709_468_819e-03, 2.593_908_756_785_229e-08),
+                (-1.932_987_887_306_350e-03, 8.202_659_714_097_064e-08),
             ],
         ),
         (
@@ -992,11 +1012,11 @@ fn frequency_dependent_lambda_is_reloaded() {
             false,
             "alpha=0.2",
             [
-                (-2.019384144492923e-05, -6.830638538097089e-10),
-                (-2.019384165201931e-05, -2.160037565370963e-09),
-                (-2.019388120276134e-05, -6.830638538097090e-09),
-                (-3.205917511970839e-05, -2.160037565370963e-08),
-                (-3.251160714274320e-05, -6.830638538097091e-08),
+                (-2.019_384_144_492_923e-05, -6.830_638_538_097_089e-10),
+                (-2.019_384_165_201_931e-05, -2.160_037_565_370_963e-09),
+                (-2.019_388_120_276_134e-05, -6.830_638_538_097_090e-09),
+                (-3.205_917_511_970_839e-05, -2.160_037_565_370_963e-08),
+                (-3.251_160_714_274_320e-05, -6.830_638_538_097_091e-08),
             ],
         ),
         (
@@ -1006,11 +1026,11 @@ fn frequency_dependent_lambda_is_reloaded() {
             true,
             "alpha=0.2",
             [
-                (-2.449903197293907e-04, 6.830638538097089e-10),
-                (-2.449903202325611e-04, 2.160037565370963e-09),
-                (-2.449904163296848e-04, 6.830638538097090e-09),
-                (-2.738197266961984e-04, 2.160037565370963e-08),
-                (-2.749190086274442e-04, 6.830638538097091e-08),
+                (-2.449_903_197_293_907e-04, 6.830_638_538_097_089e-10),
+                (-2.449_903_202_325_611e-04, 2.160_037_565_370_963e-09),
+                (-2.449_904_163_296_848e-04, 6.830_638_538_097_090e-09),
+                (-2.738_197_266_961_984e-04, 2.160_037_565_370_963e-08),
+                (-2.749_190_086_274_442e-04, 6.830_638_538_097_091e-08),
             ],
         ),
     ];
@@ -1031,12 +1051,12 @@ fn frequency_dependent_lambda_is_reloaded() {
         for (row, (re, im)) in expected.into_iter().enumerate() {
             let actual = plot.value("i(vds)", row).unwrap();
             assert!(
-                (actual.re - re).abs() <= 1e-6 * re.abs() + 1e-12,
+                (actual.re - re).abs() <= 1e-6f64.mul_add(re.abs(), 1e-12),
                 "{name} row {row}: real {} != {re}",
                 actual.re
             );
             assert!(
-                (actual.im - im).abs() <= 1e-6 * im.abs() + 1e-15,
+                (actual.im - im).abs() <= 1e-6f64.mul_add(im.abs(), 1e-15),
                 "{name} row {row}: imag {} != {im}",
                 actual.im
             );

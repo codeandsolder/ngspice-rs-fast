@@ -80,7 +80,10 @@ fn real(inputs: &Inputs, name: &str) -> f64 {
     }
 }
 fn close(a: f64, b: f64) {
-    assert!((a - b).abs() <= b.abs() * 1e-14 + 1e-30, "{a:e} != {b:e}");
+    assert!(
+        (a - b).abs() <= b.abs().mul_add(1e-14, 1e-30),
+        "{a:e} != {b:e}"
+    );
 }
 
 #[test]
@@ -192,7 +195,7 @@ fn setter_conversions_follow_c_thresholds_and_integer_rounding() {
     .unwrap();
     close(real(&model.inputs, "tnom"), 323.15);
     close(real(&model.inputs, "nch"), 1e15);
-    close(real(&model.inputs, "ngate"), 1.000002e18);
+    close(real(&model.inputs, "ngate"), 1.000_002e18);
     close(real(&model.inputs, "lnch"), 1e15);
     close(real(&model.inputs, "lngate"), 1.1e17);
     assert_eq!(model.inputs.get("capmod").unwrap().value, Value::Integer(3));

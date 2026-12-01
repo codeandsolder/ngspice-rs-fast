@@ -735,7 +735,7 @@ fn lending_rows_match_collected_data_with_small_input_buffers() {
         let mut decoder = RawFileReader::new(input).with_byte_order(order);
         for expected_plot in &expected.plots {
             let mut rows = decoder.next_plot().unwrap().unwrap();
-            assert!(rows.header().plot.point_count() == 0);
+            assert_eq!(rows.header().plot.point_count(), 0);
             assert_eq!(rows.point_count(), expected_plot.plot.point_count());
             let mut address = None;
             for expected_row in expected_plot.plot.rows() {

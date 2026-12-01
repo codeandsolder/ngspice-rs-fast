@@ -45,7 +45,7 @@ fn re(plot: &Plot, name: &str, point: usize) -> f64 {
 
 fn close(got: f64, want: f64, relative: f64) {
     assert!(
-        (got - want).abs() <= relative * want.abs() + 1e-15,
+        (got - want).abs() <= relative.mul_add(want.abs(), 1e-15),
         "{got} != {want}"
     );
 }
@@ -174,7 +174,7 @@ const TRANSIENT: &str = "vin in 0 pulse(0 1 1m 1n 1n 1 2)\nr1 in a 1k\nc1 a 0 1u
 
 fn second_order(t: f64) -> f64 {
     let s = (t - 1e-3 - 0.5e-9).max(0.0) / 1e-3;
-    2.0 * (1.0 - (1.0 + s) * (-s).exp())
+    2.0 * (1.0 + s).mul_add(-(-s).exp(), 1.0)
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn transients_match_analytic_responses() {
         let relative = 1e-9;
         let near = |got: f64, want: f64| {
             assert!(
-                (got - want).abs() <= relative * want.abs() + 1e-12,
+                (got - want).abs() <= f64::mul_add(relative, want.abs(), 1e-12),
                 "t={t}: {got} vs {want}"
             );
         };

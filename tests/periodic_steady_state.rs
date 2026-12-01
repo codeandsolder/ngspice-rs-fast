@@ -261,11 +261,11 @@ fn phase_zero_observations_replay_the_verified_transient_boundary() {
         let ix = time.value("@c1[i]", index).unwrap().re;
         let iy = time.value("@c2[i]", index).unwrap().re;
         assert!(
-            (ix + 1e-3 * y).abs() < 5e-6,
+            1e-3f64.mul_add(y, ix).abs() < 5e-6,
             "i(C1) at {index}: {ix}, y={y}"
         );
         assert!(
-            (iy - 1e-3 * x).abs() < 5e-6,
+            1e-3f64.mul_add(-x, iy).abs() < 5e-6,
             "i(C2) at {index}: {iy}, x={x}"
         );
     }

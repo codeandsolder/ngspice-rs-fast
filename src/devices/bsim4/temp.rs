@@ -2745,9 +2745,10 @@ mod junction_preparation_tests {
         let saturation = if (input.area <= 0.0) && (input.perimeter <= 0.0) {
             0.0
         } else {
-            input.area * input.area_density
-                + input.perimeter * input.sidewall_density
-                + input.width * input.fingers * input.gate_sidewall_density
+            (input.width * input.fingers).mul_add(
+                input.gate_sidewall_density,
+                input.area * input.area_density + input.perimeter * input.sidewall_density,
+            )
         };
         if saturation > 0.0 {
             match input.diode_mode {
@@ -2786,8 +2787,10 @@ mod junction_preparation_tests {
                         ratio = 10.0;
                         result.warning = Some(Warning::ReverseThresholdTooSmall);
                     }
-                    let voltage = -input.breakdown_voltage
-                        - nvtm * log((ratio - 1.0) / input.breakdown_factor);
+                    let voltage = nvtm.mul_add(
+                        -log((ratio - 1.0) / input.breakdown_factor),
+                        -input.breakdown_voltage,
+                    );
                     let t1 =
                         input.breakdown_factor * exp(-(input.breakdown_voltage + voltage) / nvtm);
                     result.reverse = Some(ReverseLimit {
@@ -2876,11 +2879,12 @@ mod junction_preparation_tests {
                                     breakdown_factor: if side == 0 { 1.5 } else { 0.5 },
                                     forward_threshold: 2e-12,
                                     reverse_threshold: ratio
-                                        * (area * density
-                                            + perimeter * 1e-10
-                                            + (if side == 0 { 1e-6 } else { 2e-6 })
-                                                * (if side == 0 { 1.0 } else { 4.0 })
-                                                * 1e-10),
+                                        * f64::mul_add(
+                                            ((if side == 0 { 1e-6 } else { 2e-6 })
+                                                * (if side == 0 { 1.0 } else { 4.0 })),
+                                            1e-10,
+                                            area * density + perimeter * 1e-10,
+                                        ),
                                     diode_mode: mode,
                                 };
                                 compare_prepared(

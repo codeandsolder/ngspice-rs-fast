@@ -191,10 +191,9 @@ fn benchmark_repeated_multi_source_small_signal() {
         black_box(system);
     }
     println!(
-        "source_count={} repeats=1000 shared_handles={} elapsed_ms={:.3} \
+        "source_count={} repeats=1000 shared_handles={reused} elapsed_ms={:.3} \
          source_vec_allocations=1000 source_row_allocations=0 source_name_allocations=0 source_waveform_allocations=0",
         first.sources.len(),
-        reused,
         start.elapsed().as_secs_f64() * 1000.,
     );
     assert_eq!(reused, 1000 * first.sources.len() * 2);

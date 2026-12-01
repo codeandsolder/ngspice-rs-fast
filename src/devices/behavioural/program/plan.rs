@@ -565,7 +565,7 @@ mod tests {
                             }),
                             bits(&expected),
                             "{text} at {point:?}"
-                        )
+                        );
                     }
                     (Err(actual), Err(expected)) => assert_eq!(
                         actual.to_string(),
@@ -702,7 +702,7 @@ mod tests {
                             gradient: actual.gradient.to_vec()
                         }),
                         bits(&expected)
-                    )
+                    );
                 }
                 (Err(actual), Err(expected)) => {
                     assert_eq!(actual.to_string(), expected.to_string());

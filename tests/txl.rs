@@ -72,7 +72,7 @@ fn txl(c: &Circuit) -> &dyn ngspice_rs::devices::traits::Device {
 }
 fn close(a: f64, b: f64, relative: f64, absolute: f64) {
     assert!(
-        (a - b).abs() <= relative * b.abs() + absolute,
+        (a - b).abs() <= relative.mul_add(b.abs(), absolute),
         "{a:e} != {b:e}"
     );
 }
@@ -506,12 +506,12 @@ fn fallback_rc_first_moment_matches_the_analytic_ladder() {
         if a >= 1e-9 - 1e-18 {
             let fa = 1. - value(&plot, "v(2)", i - 1) / dc_gain;
             let fb = 1. - value(&plot, "v(2)", i) / dc_gain;
-            area += (b - a) * 0.5 * (fa + fb);
+            area = ((b - a) * 0.5).mul_add(fa + fb, area);
         }
     }
     // 0.01 ns max step resolves the ~0.75 ns RC moment; the bound includes
     // trapezoidal quadrature and companion discretization, not C fitting.
-    close(area, (9.8 / 1.3) * 1e-10 + 0.05e-9, 1e-3, 1e-15);
+    close(area, f64::mul_add((9.8 / 1.3), 1e-10, 0.05e-9), 1e-3, 1e-15);
     close(
         value(&plot, "v(2)", plot.point_count() - 1),
         dc_gain,

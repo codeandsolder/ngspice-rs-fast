@@ -102,7 +102,7 @@ fn compare(tag: &str, cards: &str, asks: &[&str], relative: Real) {
             (relative, 1e-15)
         };
         assert!(
-            (got - want).abs() <= rel * want.abs() + abs,
+            (got - want).abs() <= f64::mul_add(rel, want.abs(), abs),
             "{tag}: {name}: port {got:e}, C {want:e}"
         );
         compared += 1;

@@ -10,7 +10,7 @@ use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
 use ngspice_rs::primitives::AnalysisKind;
 use std::path::Path;
-const VT: f64 = (1.38064852e-23 / 1.6021766208e-19) * 300.15;
+const VT: f64 = (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
 fn circuit(body: &str) -> Circuit {
     let n = Parser::new()
         .parse_deck(&parse_deck_text(
@@ -31,7 +31,7 @@ fn run(
 }
 fn close(a: f64, b: f64, relative: f64, absolute: f64) {
     assert!(
-        (a - b).abs() <= relative * b.abs() + absolute,
+        (a - b).abs() <= relative.mul_add(b.abs(), absolute),
         "{a:e} != {b:e}"
     );
 }
@@ -84,7 +84,7 @@ fn diode_dc_obeys_junction_law_kcl_and_matches_c() {
     for point in 0..got.point_count() {
         let vin = got.value("v(in)", point).unwrap().re;
         let v = got.value("v(out)", point).unwrap().re;
-        let i = 1e-14 * ((v / VT).exp() - 1.) + 1e-12 * v;
+        let i = 1e-12f64.mul_add(v, 1e-14 * ((v / VT).exp() - 1.));
         close((vin - v) / 1e3, i, 1e-9, 1e-15);
         close(got.value("i(v1)", point).unwrap().re, -i, 1e-9, 1e-15);
     }
@@ -98,7 +98,7 @@ fn bjt_forward_reverse_gain_kcl_and_polarity_are_physical() {
             pol * 0.62
         ));
         let p = run(&mut c, AnalysisKind::OperatingPoint, &[]).unwrap();
-        let ibe = 1e-14 * ((0.62 / VT).exp() - 1.);
+        let ibe = 1e-14 * (0.62 / VT).exp_m1();
         let vbc = 0.62 - 2.;
         let arg = (3. * VT / (vbc * std::f64::consts::E)).powi(3);
         let ibc = -1e-14 * (1. + arg);
@@ -110,8 +110,12 @@ fn bjt_forward_reverse_gain_kcl_and_polarity_are_physical() {
         } else {
             (0., 1e-12 * -0.62)
         };
-        let ic = pol * (ibe - 1.5 * ibc - 1e-12 * vbc) + substrate_c;
-        let ib = pol * (ibe / 80. + ibc / 2. + 1e-12 * (0.62 + vbc)) + substrate_b;
+        let ic = f64::mul_add(pol, ibe - 1.5 * ibc - 1e-12 * vbc, substrate_c);
+        let ib = f64::mul_add(
+            pol,
+            ibe / 80. + ibc / 2. + 1e-12 * (0.62 + vbc),
+            substrate_b,
+        );
         close(-p.value("i(vc)", 0).unwrap().re, ic, 1e-8, 1e-12);
         close(-p.value("i(vb)", 0).unwrap().re, ib, 1e-8, 1e-12);
         close(
@@ -129,11 +133,10 @@ fn mos1_cutoff_linear_saturation_reversal_and_polarity_follow_square_law() {
     for (family, pol) in [("nmos", 1.), ("pmos", -1.)] {
         for (vd, vg) in [(0.2_f64, 0.), (0.2, 2.), (2., 2.), (-0.2, 2.), (-2., 2.)] {
             let mut c = circuit(&format!(
-                "vd d 0 {}\nvg g 0 {}\nvb bulk 0 {}\nm1 d g 0 bulk mm w=10u l=1u\n.model mm {family}(vto={} kp=1e-4 lambda=0.02)",
+                "vd d 0 {}\nvg g 0 {}\nvb bulk 0 {}\nm1 d g 0 bulk mm w=10u l=1u\n.model mm {family}(vto={pol} kp=1e-4 lambda=0.02)",
                 pol * vd,
                 pol * vg,
-                pol * vd.min(0.),
-                pol
+                pol * vd.min(0.)
             ));
             let p = run(&mut c, AnalysisKind::OperatingPoint, &[]).unwrap();
             let vds = f64::abs(vd);
@@ -142,18 +145,18 @@ fn mos1_cutoff_linear_saturation_reversal_and_polarity_follow_square_law() {
             let channel = if over <= 0. {
                 0.
             } else if vds >= over {
-                0.5 * 1e-3 * over * over * (1. + 0.02 * vds)
+                0.5 * 1e-3 * over * over * 0.02f64.mul_add(vds, 1.)
             } else {
-                1e-3 * vds * (over - 0.5 * vds) * (1. + 0.02 * vds)
+                1e-3 * vds * 0.5f64.mul_add(-vds, over) * 0.02f64.mul_add(vds, 1.)
             };
             let body = if vd < 0. {
                 0.
             } else if vd >= 3. * VT {
                 1e-14
             } else {
-                -1e-14 * ((-vd / VT).exp() - 1.)
+                -1e-14 * (-vd / VT).exp_m1()
             };
-            let expected = pol * (vd.signum() * channel + body + 1e-12 * vd.max(0.));
+            let expected = pol * 1e-12f64.mul_add(vd.max(0.), vd.signum() * channel + body);
             close(-p.value("i(vd)", 0).unwrap().re, expected, 1e-8, 1e-12);
             close(p.value("i(vg)", 0).unwrap().re, 0., 0., 1e-15);
         }
@@ -173,13 +176,13 @@ fn nonlinear_charge_companion_conserves_charge_on_accepted_timepoints() {
     let charge = |v: f64| 2e-6 * (1. - (1. - v).sqrt());
     let dynamic = |row: usize| {
         let v = p.value("v(in)", row).unwrap().re;
-        -p.value("i(v1)", row).unwrap().re - (1e-14 * ((v / VT).exp() - 1.) + 1e-12 * v)
+        -p.value("i(v1)", row).unwrap().re - 1e-12f64.mul_add(v, 1e-14 * ((v / VT).exp() - 1.))
     };
     let mut integrated = 0.;
     for row in 1..p.point_count() {
         let dt = p.value("time", row).unwrap().re - p.value("time", row - 1).unwrap().re;
         assert!(dt > 0.);
-        integrated += 0.5 * dt * (dynamic(row) + dynamic(row - 1));
+        integrated = (0.5 * dt).mul_add(dynamic(row) + dynamic(row - 1), integrated);
     }
     let change = charge(p.value("v(in)", p.point_count() - 1).unwrap().re) - charge(0.2);
     close(integrated, change, 1e-4, 1e-14);
@@ -519,7 +522,7 @@ fn gmin_stepping_resolves_a_singular_initial_jacobian_without_accepting_trials()
             setup.conductance(self.nodes[0], self.nodes[1]);
             Ok(true)
         }
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "x1"
         }
         fn designator(&self) -> char {
@@ -542,8 +545,8 @@ fn gmin_stepping_resolves_a_singular_initial_jacobian_without_accepting_trials()
             context.stamp(b, b, g)?;
             context.stamp(a, b, -g)?;
             context.stamp(b, a, -g)?;
-            context.stamp_rhs(a, g * v - v * v * v)?;
-            context.stamp_rhs(b, v * v * v - g * v)
+            context.stamp_rhs(a, (v * v).mul_add(-v, g * v))?;
+            context.stamp_rhs(b, g.mul_add(-v, v * v * v))
         }
         fn assemble_small_signal(
             &self,

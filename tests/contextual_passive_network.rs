@@ -49,55 +49,55 @@ fn temperature_polynomials_match_independent_frequency_witnesses() -> SpiceResul
             "c1 p 0 2u pn_rseries=5 pn_storage_tc=.01",
             27.,
             27.,
-            Complex::new(0.4797550849386705, -0.2759984995014461),
+            Complex::new(0.479_755_084_938_670_5, -0.275_998_499_501_446_1),
         ),
         (
             "c1 p 0 2u pn_rseries=5 pn_storage_tc=.01",
             127.,
             27.,
-            Complex::new(0.3771577201505801, -0.1652140460077680),
+            Complex::new(0.377_157_720_150_580_1, -0.165_214_046_007_768_0),
         ),
         (
             "c1 p 0 2u pn_rseries=5 pn_storage_tc=.01 temp=27",
             127.,
             50.,
-            Complex::new(0.5479296714032754, -0.3114685169755245),
+            Complex::new(0.547_929_671_403_275_4, -0.311_468_516_975_524_5),
         ),
         (
             "c1 p 0 2u pn_rseries=5 pn_storage_tc=.01 temp=127",
             27.,
             50.,
-            Complex::new(0.3882872619512899, -0.1833467156548587),
+            Complex::new(0.388_287_261_951_289_9, -0.183_346_715_654_858_7),
         ),
         (
             "c1 p 0 2u pn_rseries=0 pn_storage_tc=(.01 .0001 .000001)",
             127.,
             27.,
-            Complex::new(0.03807176084762064, -0.1913695427009801),
+            Complex::new(0.038_071_760_847_620_64, -0.191_369_542_700_980_1),
         ),
         (
             "l1 p 0 3m pn_rseries=5 pn_storage_tc=.01 pn_storage_tnom=27",
             27.,
             50.,
-            Complex::new(0.9958048501119162, 0.05271780827644847),
+            Complex::new(0.995_804_850_111_916_2, 0.052_717_808_276_448_47),
         ),
         (
             "l1 p 0 3m pn_rseries=5 pn_storage_tc=.01 pn_storage_tnom=27",
             127.,
             50.,
-            Complex::new(0.9989462392581887, 0.02648389604092536),
+            Complex::new(0.998_946_239_258_188_7, 0.026_483_896_040_925_36),
         ),
         (
             "l1 p 0 3m pn_rseries=1m pn_storage_tc=.01 pn_storage_tnom=50",
             127.,
             27.,
-            Complex::new(0.9991023550498043, 0.02994577479745143),
+            Complex::new(0.999_102_355_049_804_3, 0.029_945_774_797_451_43),
         ),
         (
             "l1 p 0 3m pn_rseries=1m pn_storage_tc=.01 .0001 pn_storage_tnom=27",
             127.,
             50.,
-            Complex::new(0.9996873468177956, 0.01767835309071601),
+            Complex::new(0.999_687_346_817_795_6, 0.017_678_353_090_716_01),
         ),
     ] {
         let plot = simulate(&format!(
@@ -111,11 +111,11 @@ fn temperature_polynomials_match_independent_frequency_witnesses() -> SpiceResul
 #[test]
 fn contextual_leakage_and_storage_follow_signed_effective_value() -> SpiceResult<()> {
     for (base, m, tc, local, expected) in [
-        (1e9, 1., 0.01, "", 1.96078431372549),
-        (1e9, 1., 0.01, "temp=27", 1.98019801980198),
+        (1e9, 1., 0.01, "", 1.960_784_313_725_49),
+        (1e9, 1., 0.01, "temp=27", 1.980_198_019_801_98),
         (1e9, 1., -0.01, "", 2.),
-        (-1e9, 1., -0.02, "", 1.98019801980198),
-        (1e9, -2., -0.02, "", 1.96078431372549),
+        (-1e9, 1., -0.02, "", 1.980_198_019_801_98),
+        (1e9, -2., -0.02, "", 1.960_784_313_725_49),
         (1e9, -2., 0.01, "", 2.),
     ] {
         let plot = simulate(&format!(
@@ -129,7 +129,7 @@ fn contextual_leakage_and_storage_follow_signed_effective_value() -> SpiceResult
         ))?;
         close(
             at(&plot, "v(p)", 0)?,
-            Complex::real(0.6451612903225805),
+            Complex::real(0.645_161_290_322_580_5),
             2e-9,
             1e-12,
         );
@@ -251,13 +251,13 @@ fn only_main_storage_is_temperature_scaled_and_local_noise_temperature_is_used()
     for (card, cold, hot) in [
         (
             "c1 p 0 2u pn_rseries=5 pn_rparallel=20 pn_lseries=3m pn_gseries_ac=.05 pn_gseries_noise=1 pn_cparallel=1u pn_storage_tc=.01",
-            1.898036047878347e-10,
-            2.191526331574124e-10,
+            1.898_036_047_878_347e-10,
+            2.191_526_331_574_124e-10,
         ),
         (
             "l1 p 0 3m pn_rseries=5 pn_rparallel=20 pn_cparallel=1u pn_storage_tc=.01 pn_storage_tnom=27",
-            1.793036704573182e-10,
-            2.070291107454709e-10,
+            1.793_036_704_573_182e-10,
+            2.070_291_107_454_709e-10,
         ),
     ] {
         // Noise scales thermally at fixed storage: explicit nominal reference
@@ -283,11 +283,11 @@ fn mutual_base_selection_is_independent_of_contextual_self_storage() -> SpiceRes
     for (selector, expected) in [
         (
             "pn_coupling_nominal=1",
-            Complex::new(0.07379578375932881, 0.1590673616189068),
+            Complex::new(0.073_795_783_759_328_81, 0.159_067_361_618_906_8),
         ),
         (
             "pn_coupling_nominal=0",
-            Complex::new(0.1037397687879336, 0.2244266146480546),
+            Complex::new(0.103_739_768_787_933_6, 0.224_426_614_648_054_6),
         ),
     ] {
         let plot = simulate(&format!(
@@ -420,15 +420,15 @@ fn terminal_damping_can_remain_active_during_soft_voltage_bias() -> SpiceResult<
     for (card, expected) in [
         (
             "c1 p 0 1e9 ic=.5 pn_rseries=5 pn_terminal_bias_op=.2 pn_gterminal_dc=.001 pn_gterminal_during_bias=1",
-            0.9966777408637874,
+            0.996_677_740_863_787_4,
         ),
         (
             "c1 p 0 1e9 ic=.5 pn_rseries=5 pn_terminal_bias_op=.2 pn_storage_tc=.01 pn_gterminal_positive_storage_dc=1e-12 pn_gterminal_during_bias=1",
-            0.9933774834437087,
+            0.993_377_483_443_708_7,
         ),
         (
             "c1 p 0 1e9 ic=.5 pn_rseries=5 pn_terminal_bias_op=.2 pn_gterminal_dc=.001 m=3 pn_gterminal_during_bias=1",
-            0.9900990099009901,
+            0.990_099_009_900_990_1,
         ),
         (
             "c1 p 0 1e9 ic=.5 pn_rseries=5 pn_terminal_bias_op=.2 pn_rparallel=20",
@@ -480,7 +480,7 @@ fn direct_primary_sweeps_rebind_derived_conductance_without_reelaboration() -> S
         "v1 s 0 2\nr1 s p 10\nc1 p 0 1e9 pn_storage_tc=.01 pn_gterminal_positive_storage_dc=1e-12\n.temp 127\n.dc @c1[capacitance] -1e9 1e9 1e9",
     )?;
     assert_eq!(plot.point_count(), 3);
-    for (row, want) in [2., 2., 1.96078431372549].into_iter().enumerate() {
+    for (row, want) in [2., 2., 1.960_784_313_725_49].into_iter().enumerate() {
         close(at(&plot, "v(p)", row)?, Complex::real(want), 2e-9, 1e-12);
     }
     let plot = simulate(
@@ -488,7 +488,7 @@ fn direct_primary_sweeps_rebind_derived_conductance_without_reelaboration() -> S
     )?;
     assert_eq!(plot.point_count(), 3);
     for (row, nominal) in [1e-10, 2e-10, 3e-10].into_iter().enumerate() {
-        let want = 2. / (1. + 10. * (1. / 5. + 1e-12 / nominal));
+        let want = 2. / 10.0f64.mul_add(1. / 5. + 1e-12 / nominal, 1.);
         close(at(&plot, "v(p)", row)?, Complex::real(want), 2e-9, 1e-12);
     }
     Ok(())
@@ -497,14 +497,14 @@ fn direct_primary_sweeps_rebind_derived_conductance_without_reelaboration() -> S
 #[test]
 fn inverse_nominal_leakage_follows_base_sign_and_copy_scaling() -> SpiceResult<()> {
     for (base, m, tc, expected) in [
-        (1e-10, 1., 0.01, 0.6451612903225805),
-        (1e-10, 1., -0.01, 0.6451612903225805),
-        (1e-10, 1., -0.02, 0.6451612903225805),
-        (-1e-10, 1., -0.02, 0.6666666666666666),
+        (1e-10, 1., 0.01, 0.645_161_290_322_580_5),
+        (1e-10, 1., -0.01, 0.645_161_290_322_580_5),
+        (1e-10, 1., -0.02, 0.645_161_290_322_580_5),
+        (-1e-10, 1., -0.02, 0.666_666_666_666_666_6),
         // The inverse of aggregate L scales by the number of copies;
         // series resistance is also scaled, exactly once.
         (1e-10, 2., 0.01, 2. / 5.2),
-        (-1e-10, -1., 0.01, 2. / (1. + 10. * (-0.2 + 0.01))),
+        (-1e-10, -1., 0.01, 2. / 10.0f64.mul_add(-0.2 + 0.01, 1.)),
     ] {
         let plot = simulate(&format!(
             "v1 s 0 2\nr1 s p 10\nl1 p 0 {base} m={m} pn_rseries=5 pn_storage_tc={tc} pn_storage_tnom=27 pn_gterminal_positive_nominal_inverse_dc=1e-12\n.temp 127\n.op"
@@ -595,7 +595,7 @@ fn physical_winding_sensitivity_tracks_both_self_and_mutual_terms() -> SpiceResu
             deck(0.003, 0.5)
         ))?;
         for (name, positive, negative, step) in [
-            ("l1", deck(0.00300003, 0.5), deck(0.00299997, 0.5), 3e-8),
+            ("l1", deck(0.003_000_03, 0.5), deck(0.002_999_97, 0.5), 3e-8),
             ("k1", deck(0.003, 0.50001), deck(0.003, 0.49999), 1e-5),
         ] {
             let up = simulate(&format!("{positive}\n.ac lin 1 100 100"))?;

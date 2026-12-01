@@ -26,7 +26,7 @@ fn c_values(log: &str) -> BTreeMap<String, f64> {
 
 fn close(actual: f64, expected: f64, relative: f64, absolute: f64, label: &str) {
     assert!(
-        (actual - expected).abs() <= relative * expected.abs() + absolute,
+        (actual - expected).abs() <= relative.mul_add(expected.abs(), absolute),
         "{label}: Rust {actual:.12e}, C {expected:.12e}"
     );
 }

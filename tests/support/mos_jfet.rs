@@ -66,7 +66,7 @@ pub(crate) fn value(plot: &Plot, name: &str, point: usize) -> f64 {
 
 pub(crate) fn close(actual: f64, expected: f64, relative: f64, absolute: f64) {
     assert!(
-        (actual - expected).abs() <= relative * expected.abs() + absolute,
+        (actual - expected).abs() <= relative.mul_add(expected.abs(), absolute),
         "{actual:e} != {expected:e}"
     );
 }
@@ -104,7 +104,11 @@ pub(crate) fn entry(matrix: &SparseMatrix, row: usize, col: usize) -> f64 {
 pub(crate) fn residual(a: &SparseMatrix, b: &Vector, x: &Vector) -> Vec<f64> {
     let mut result: Vec<f64> = b.as_slice().iter().map(|v| -v).collect();
     for triplet in a.triplets() {
-        result[triplet.row] += triplet.value * x.as_slice()[triplet.col];
+        result[triplet.row] = f64::mul_add(
+            triplet.value,
+            x.as_slice()[triplet.col],
+            result[triplet.row],
+        );
     }
     result
 }
@@ -180,7 +184,7 @@ pub(crate) fn check_dc_jacobian(
             {
                 assert!(analytic.is_finite(), "{body}: row={r}, column={col}");
                 assert!(
-                    (numerical - analytic).abs() <= relative * analytic.abs() + absolute,
+                    (numerical - analytic).abs() <= relative.mul_add(analytic.abs(), absolute),
                     "{body}: row={r}, column={col}: {numerical:e} != {analytic:e}"
                 );
             }

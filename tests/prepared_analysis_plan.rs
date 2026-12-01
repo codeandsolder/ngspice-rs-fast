@@ -68,8 +68,8 @@ fn hspice_nested_transient_rebinds_timing_and_keeps_source_order() -> anyhow::Re
     plan.run(&work, |result| {
         assert_eq!(result.ordinal, count);
         assert_eq!(result.entry_index, 0);
-        let duration = (10. + 5. * (count % 3) as f64) * 1e-9;
-        let temp = 25. + 25. * (count / 3) as f64;
+        let duration = 5.0f64.mul_add((count % 3) as f64, 10.) * 1e-9;
+        let temp = 25.0f64.mul_add((count / 3) as f64, 25.);
         assert!((result.coordinates[0].value - duration).abs() < 1e-22);
         assert!((result.coordinates[1].value - temp).abs() < 1e-12);
         let plot = &result.plots[0];
@@ -81,7 +81,10 @@ fn hspice_nested_transient_rebinds_timing_and_keeps_source_order() -> anyhow::Re
             .collect::<Vec<_>>();
         assert!(time[0] >= 12e-9 - 1e-22);
         assert!((time.last().unwrap() - 30e-9).abs() < 1e-22);
-        assert!(time.iter().any(|&value| (value - duration).abs() < 1e-22) == (duration >= 12e-9));
+        assert_eq!(
+            time.iter().any(|&value| (value - duration).abs() < 1e-22),
+            (duration >= 12e-9)
+        );
         assert!(
             plot.column("v(out)")
                 .unwrap()
@@ -164,9 +167,11 @@ fn hspice_nested_ac_binds_shared_device_parameters_and_temperature() -> anyhow::
     )?;
     let mut count = 0;
     plan.run(&work, |result| {
-        let r = 1000. * (1 + count % 2) as f64;
+        let r = 1000. * f64::from(1 + count % 2);
         assert!((result.coordinates[0].value - r).abs() < 1e-12);
-        assert!((result.coordinates[1].value - (25. + 50. * (count / 2) as f64)).abs() < 1e-12);
+        assert!(
+            (result.coordinates[1].value - 50.0f64.mul_add((count / 2) as f64, 25.)).abs() < 1e-12
+        );
         check_rc(&result.plots[0], r);
         count += 1;
         Ok(())
@@ -181,8 +186,8 @@ fn check_rc(plot: &ngspice_rs::analysis::Plot, resistance: f64) {
     for (index, frequency) in f.iter().enumerate() {
         let x = std::f64::consts::TAU * frequency.re * 1e-6 * resistance;
         let actual = plot.value("v(out)", index).unwrap();
-        assert!((actual.re - 2. / (4. + x * x)).abs() < 1e-10);
-        assert!((actual.im + x / (4. + x * x)).abs() < 1e-10);
+        assert!((actual.re - 2. / x.mul_add(x, 4.)).abs() < 1e-10);
+        assert!((actual.im + x / x.mul_add(x, 4.)).abs() < 1e-10);
     }
 }
 
@@ -231,11 +236,11 @@ fn native_typed_ac_axes_recompute_temperature_sensitive_shared_model() -> anyhow
     )?;
     let mut count = 0;
     bound.run(&work, |result| {
-        let r = 1000. * (1 + count % 2) as f64;
-        let temperature = 25. + 50. * (count / 2) as f64;
+        let r = 1000. * f64::from(1 + count % 2);
+        let temperature = 50.0f64.mul_add((count / 2) as f64, 25.);
         assert!((result.coordinates[0].value - r).abs() < 1e-12);
         assert!((result.coordinates[1].value - temperature).abs() < 1e-12);
-        check_rc(&result.plots[0], r * (1. + 0.01 * (temperature - 25.)));
+        check_rc(&result.plots[0], r * 0.01f64.mul_add(temperature - 25., 1.));
         count += 1;
         Ok(())
     })?;
@@ -293,7 +298,11 @@ fn source_initialization_cannot_be_omitted_or_bound_for_the_wrong_analysis() -> 
     let mut count = 0;
     plan.run(&work, |result| {
         let plot = &result.plots[0];
-        for (name, expected) in [("v(cp)", 7.8125), ("v(cn)", 4.375), ("v(lp)", -19.9999998)] {
+        for (name, expected) in [
+            ("v(cp)", 7.8125),
+            ("v(cn)", 4.375),
+            ("v(lp)", -19.999_999_8),
+        ] {
             assert!((plot.value(name, 0).unwrap().re - expected).abs() < 1e-5);
         }
         count += 1;
@@ -373,7 +382,7 @@ fn structural_parameter_continuation_retains_switch_hysteresis() -> anyhow::Resu
     let mut count = 0;
     bound.run(&work, |result| {
         let plot = &result.plots[0];
-        let open = 1e6 / 1001000.;
+        let open = 1e6 / 1_001_000.;
         let closed = 10. / 1010.;
         assert_eq!(plot.point_count(), 8);
         assert_eq!(result.continuation_axes.len(), 1);
@@ -461,7 +470,9 @@ fn hspice_parameter_dc_continuation_inside_independent_sweeps() -> anyhow::Resul
         assert_eq!(result.ordinal, count);
         let resistance = 1000. * (1 + count % 2) as f64;
         assert!((result.coordinates[0].value - resistance).abs() < 1e-12);
-        assert!((result.coordinates[1].value - (25. + 50. * (count / 2) as f64)).abs() < 1e-12);
+        assert!(
+            (result.coordinates[1].value - 50.0f64.mul_add((count / 2) as f64, 25.)).abs() < 1e-12
+        );
         assert_eq!(result.continuation_axes.len(), 1);
         assert_eq!(
             &*result.continuation_axes[0].coordinates,
@@ -500,9 +511,9 @@ fn hspice_nested_ac_uses_level_three_junction_temperature_and_model_rebind() -> 
     // temperature and saturation-current pair; 1 kHz branch admittance.
     // Use emitted VJ=PHP=0.8 and DCAP=2 (FC=FCS=0), not native defaults.
     let expected = [
-        (-1.079_754_939_368_119_4e-2, -1.727_875_959_474_386_1e-8),
-        (-2.159_509_878_636_238_5e-2, -1.727_875_959_474_386_1e-8),
-        (-2.547_261_813_395_175_2e-1, -1.889_437_189_278_249e-8),
+        (-1.079_754_939_368_119_4e-2, -1.727_875_959_474_386e-8),
+        (-2.159_509_878_636_238_5e-2, -1.727_875_959_474_386e-8),
+        (-2.547_261_813_395_175e-1, -1.889_437_189_278_249e-8),
         (-5.094_523_626_780_351e-1, -1.889_437_189_278_249e-8),
     ];
     let mut count = 0;
@@ -514,11 +525,12 @@ fn hspice_nested_ac_uses_level_three_junction_temperature_and_model_rebind() -> 
         for (row, factor) in [1., 2., 3.].into_iter().enumerate() {
             let actual = plot.value("i(v1)", row).unwrap();
             assert!(
-                (actual.re - g).abs() <= 1e-9 * g.abs() + 1e-15,
+                (actual.re - g).abs() <= 1e-9f64.mul_add(g.abs(), 1e-15),
                 "{actual:?} vs {g} at {count}/{row}"
             );
             assert!(
-                (actual.im - factor * b).abs() <= 1e-9 * (factor * b).abs() + 1e-20,
+                f64::mul_add(factor, -b, actual.im).abs()
+                    <= 1e-9f64.mul_add((factor * b).abs(), 1e-20),
                 "{actual:?} vs {} at {count}/{row}",
                 factor * b
             );
@@ -685,7 +697,7 @@ fn source_model_independent_ac_matches_explicit_rc_transfer() -> anyhow::Result<
         for (index, f) in [100., 200., 300.].into_iter().enumerate() {
             let a = 1. + rg / load;
             let b = std::f64::consts::TAU * f * rg * 1e-6;
-            let norm = a * a + b * b;
+            let norm = b.mul_add(b, a * a);
             let value = result.plots[0].value("v(out)", index).unwrap();
             assert!((value.re - a / norm).abs() < 1e-10);
             assert!((value.im + b / norm).abs() < 1e-10);
@@ -848,7 +860,7 @@ fn produce_model_recipe(
     let child = dir.path().join("sim.lib");
     fs::write(
         &child,
-        r#"*#SIMETRIX
+        r"*#SIMETRIX
 .model global NMOS(LEVEL=1 VTO=.6 KP=180u CGSO=100p CGDO=100p)
 .subckt cell d g
 M1 d g 0 0 global L=2u W=3u
@@ -857,12 +869,12 @@ M1 d g 0 0 global L=2u W=3u
 .model global NMOS(LEVEL=1 VTO=.6 KP=180u RG=40 CGSO=100p CGDO=100p)
 M1 d g 0 0 global L=2u W=3u
 .ends local
-"#,
+",
     )?;
     fs::write(
         &root,
         format!(
-            r#"Mixed model sweep
+            r"Mixed model sweep
 .inc sim.lib
 Vd1 d1 0 2
 Vd2 d2 0 2
@@ -872,7 +884,7 @@ X1 d1 g1 cell
 X2 d2 g2 local
 {directives}
 .end
-"#
+"
         ),
     )?;
     let bundle = prepare(
@@ -910,7 +922,7 @@ fn explicit_mos_reference(
         ("ga", format!("Rg1 g1 ga {rg}\n"))
     };
     let deck = native_deck(&format!(
-        r#"Explicit native reference
+        r"Explicit native reference
 .temp 27
 Vd1 d1 0 2
 Vd2 d2 0 2
@@ -922,7 +934,7 @@ Vg2 g2 0 DC 1.5 AC 1
 M1 d1 {gate} 0 0 ma L=2u W=3u
 M2 d2 gb 0 0 mb L=2u W=3u
 .end
-"#
+"
     ))?;
     let config = RunConfig::from_netlist(&deck)?;
     let mut circuit = config.circuit(&deck)?;
@@ -951,7 +963,7 @@ fn compare_mos_current(
         let expected = expected.value(name, expected_row).unwrap();
         for (a, e) in [(actual.re, expected.re), (actual.im, expected.im)] {
             assert!(
-                (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+                (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
                 "{name}: {a:e} != {e:e}"
             );
         }

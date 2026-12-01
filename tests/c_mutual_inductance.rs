@@ -92,7 +92,7 @@ fn coupled_ac_matches_c() {
                 let b = want.value(&variable.name, point).unwrap();
                 let error = (a - b).magnitude();
                 assert!(
-                    error <= 1e-10 * b.magnitude() + 1e-15,
+                    error <= 1e-10f64.mul_add(b.magnitude(), 1e-15),
                     "{what}: {}[{point}] Rust {a} != C {b}",
                     variable.name
                 );

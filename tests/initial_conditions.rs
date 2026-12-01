@@ -110,7 +110,9 @@ fn uic_rl_current_matches_the_analytic_decay_and_has_the_branch_current_sign() {
         let current = column(&plot, "i(l1)");
         assert!((current[0] - i0).abs() < 1e-3, "{label}: {}", current[0]);
         if terminals == "a 0" {
-            let error = max_error(&plot, "i(l1)", |t| 0.1 + (i0 - 0.1) * (-t / 1e-3).exp());
+            let error = max_error(&plot, "i(l1)", |t| {
+                f64::mul_add((i0 - 0.1), (-t / 1e-3).exp(), 0.1)
+            });
             assert!(error < 5e-6, "{label}: error {error:e}");
             println!("uic RL: max current error {error:.3e} A");
             // Positive current from a down to ground: v(a) = L di/dt drop. At
@@ -135,12 +137,16 @@ fn uic_series_rlc_with_inductor_and_capacitor_ic_matches_the_analytic_response()
     let (r, l, c) = (10_f64, 1e-3_f64, 1e-6_f64);
     let (v0, i0) = (1.5_f64, 0.04_f64);
     let alpha = r / (2. * l);
-    let wd = (1. / (l * c) - alpha * alpha).sqrt();
-    let b = (i0 / c + alpha * v0) / wd;
-    let vc = |t: f64| (-alpha * t).exp() * (v0 * (wd * t).cos() + b * (wd * t).sin());
+    let wd = f64::mul_add(alpha, -alpha, 1. / (l * c)).sqrt();
+    let b = f64::mul_add(alpha, v0, i0 / c) / wd;
+    let vc = |t: f64| (-alpha * t).exp() * f64::mul_add(b, (wd * t).sin(), v0 * (wd * t).cos());
     let current = |t: f64| {
         let dv = (-alpha * t).exp()
-            * ((-alpha * v0 + b * wd) * (wd * t).cos() + (-alpha * b - wd * v0) * (wd * t).sin());
+            * f64::mul_add(
+                (-alpha * b - wd * v0),
+                (wd * t).sin(),
+                (-alpha * v0 + b * wd) * (wd * t).cos(),
+            );
         c * dv
     };
     let deck = "t\nv1 a 0 0\nl1 a b 1m ic=0.04\nr1 b out 10\nc1 out 0 1u ic=1.5\n\
@@ -170,7 +176,7 @@ fn ic_without_uic_is_enforced_during_the_bias_then_released() {
     assert_eq!(column(&plot, "v(out)")[0], 0.25);
     assert_eq!(column(&plot, "v(in)")[0], 1.);
     assert!((column(&plot, "i(v1)")[0] + 0.75e-3).abs() < 1e-15);
-    let error = max_error(&plot, "v(out)", |t| 1. - 0.75 * (-t / 1e-3).exp());
+    let error = max_error(&plot, "v(out)", |t| 0.75f64.mul_add(-(-t / 1e-3).exp(), 1.));
     assert!(error < 1e-5, "{error:e}");
     println!("bias .ic: max error {error:.3e} V");
     // Instance ic= is ignored without uic (capload.c uses it only for
@@ -410,7 +416,7 @@ struct Probe {
     log: Log,
 }
 impl Device for Probe {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "x1"
     }
     fn designator(&self) -> char {
@@ -582,7 +588,7 @@ fn nonlinear_uic_checker_resolves_feedback_and_differential_storage_together() {
     // x^2+x=3. Unlike a tangent about zero, the real nonlinear circuit
     // determines x and its squared output before accepting history.
     let x = (13_f64.sqrt() - 1.) / 2.;
-    let voltage = 1. + x * x;
+    let voltage = x.mul_add(x, 1.);
     let plot = run(&deck(voltage)).unwrap();
     let last = plot.point_count() - 1;
     assert!((plot.value("v(out)", last).unwrap().re - voltage).abs() < 1e-5);

@@ -55,10 +55,10 @@ fn residual(values: &[f64; 7], gmin: f64, x: &[f64]) -> f64 {
         *v = -*v;
     }
     for (&(row, col), &value) in POSITIONS.iter().zip(values) {
-        r[row] += value * x[col];
+        r[row] = f64::mul_add(value, x[col], r[row]);
     }
     for (row, value) in r.iter_mut().enumerate() {
-        *value += gmin * x[row];
+        *value = gmin.mul_add(x[row], *value);
     }
     r.iter().fold(0.0_f64, |m, v| m.max(v.abs()))
 }

@@ -782,8 +782,8 @@ mod tests {
             product_integral(a, height, a, height),
             (1. - peak) * product_integral(height, b, height, b),
         );
-        let formula = product_integral(a, b, a, b)
-            + 2. * chord_tent(a, b, peak) * correction[0]
+        let formula = (2. * chord_tent(a, b, peak))
+            .mul_add(correction[0], product_integral(a, b, a, b))
             + correction[0] * correction[0] / 3.;
         assert!((integrated - formula).abs() < 1e-14);
     }

@@ -570,8 +570,11 @@ fn pumped_diode_shot_noise_has_cyclostationary_sideband_covariance() {
             (0..4096).fold(Complex::ZERO, |sum, i| {
                 let phase = TAU * f64::from(i) / 4096.;
                 let voltage = 0.025_f64.mul_add(phase.sin(), 0.45);
-                let current = 1e-12 * (voltage / (BOLTZMANN * 300.15 / CHARGE)).exp_m1()
-                    + context.gmin * voltage;
+                let current = f64::mul_add(
+                    context.gmin,
+                    voltage,
+                    1e-12 * (voltage / (BOLTZMANN * 300.15 / CHARGE)).exp_m1(),
+                );
                 let amplitude = (2. * CHARGE * current.abs()).sqrt() / 4096.;
                 let (sin, cos) = (-f64::from(k) * phase).sin_cos();
                 sum + Complex::new(amplitude * cos, amplitude * sin)
@@ -766,7 +769,7 @@ struct CoherentThermal {
     fail: bool,
 }
 impl ngspice_rs::devices::Device for CoherentThermal {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "ncoherent"
     }
     fn designator(&self) -> char {

@@ -223,7 +223,7 @@ fn workload(sites: usize) -> Netlist {
     let mut input = String::from(".param x=1 y=2\nv1 in 0 1\n");
     for i in 0..sites {
         let variable = if i == 0 { "x" } else { "y" };
-        input.push_str(&format!("r{} in 0 {{{}+{}}}\n", i + 1, 1000 + i, variable));
+        input.push_str(&format!("r{} in 0 {{{}+{variable}}}\n", i + 1, 1000 + i));
     }
     deck(&input)
 }
@@ -239,7 +239,7 @@ fn benchmark_ten_thousand_candidates_and_one_hundred_twenty_eight_sites() {
     let mut rounded = 0;
     for i in 0..10_000 {
         session
-            .update(&[i as f64 + 2., 2.], &mut EvalBudget::default())
+            .update(&[f64::from(i) + 2., 2.], &mut EvalBudget::default())
             .unwrap();
         evaluated += session.last_site_evaluations();
         rounded += session.last_site_roundings();
@@ -326,7 +326,7 @@ fn waveform_candidate_sites_rebuild_and_restore_immutable_forcing() {
         session.update(&coords, &mut EvalBudget::default()).unwrap();
         let mut system = session.circuit_mut().linear_system().unwrap();
         system
-            .bind_transient_timing(&TransientTiming::new(0.015625, 2., 0.015625).unwrap())
+            .bind_transient_timing(&TransientTiming::new(0.015_625, 2., 0.015_625).unwrap())
             .unwrap();
         let actual = system.sources[0]
             .waveform
@@ -342,7 +342,7 @@ fn waveform_candidate_sites_rebuild_and_restore_immutable_forcing() {
     );
     let mut system = session.circuit_mut().linear_system().unwrap();
     system
-        .bind_transient_timing(&TransientTiming::new(0.015625, 2., 0.015625).unwrap())
+        .bind_transient_timing(&TransientTiming::new(0.015_625, 2., 0.015_625).unwrap())
         .unwrap();
     assert_eq!(
         system.sources[0]

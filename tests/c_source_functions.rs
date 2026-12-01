@@ -286,7 +286,7 @@ fn four_of_a_sin_driven_clipper_matches_c() {
     assert!(thd > 5., "C THD {thd} %");
     let ours_percent = ours.thd * 100.;
     assert!(
-        (ours_percent - thd).abs() <= 0.01 * thd + 0.05,
+        (ours_percent - thd).abs() <= 0.01f64.mul_add(thd, 0.05),
         "THD: port {ours_percent} %, C {thd} %"
     );
     assert_eq!(rows.len(), 9, "{output}");
@@ -297,7 +297,7 @@ fn four_of_a_sin_driven_clipper_matches_c() {
             .find(|h| h.order == order)
             .unwrap_or_else(|| panic!("no harmonic {order}"));
         assert!(
-            (harmonic.amplitude - magnitude).abs() <= 0.01 * magnitude + 1e-4,
+            (harmonic.amplitude - magnitude).abs() <= 0.01f64.mul_add(magnitude, 1e-4),
             "harmonic {order}: port {}, C {magnitude}",
             harmonic.amplitude
         );
@@ -482,11 +482,11 @@ fn polar_ac_coefficients_and_phase_overrides_match_c() {
                 let c = plot.column(node).unwrap()[0];
                 let bound = 8. * Real::EPSILON * a.magnitude().max(1.);
                 assert!(
-                    (a.re - sign * c.re).abs() <= bound,
+                    f64::mul_add(sign, -c.re, a.re).abs() <= bound,
                     "{name} {phase}: real {a:?} != {c:?}"
                 );
                 assert!(
-                    (a.im - sign * c.im).abs() <= bound,
+                    f64::mul_add(sign, -c.im, a.im).abs() <= bound,
                     "{name} {phase}: imag {a:?} != {c:?}"
                 );
             }

@@ -141,7 +141,7 @@ fn mixed_bound_and_overflow_couplings_match_independent_dense_traversal() {
         let mut plain = SparseMatrix::new(n, n);
         let mut dense = vec![vec![0.; n]; n];
         for step in 0..(2 * n) {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let r = ((seed >> 32) as usize) % n;
             let c = ((seed >> 48) as usize) % n;
             let value = f64::from(((seed >> 16) % 15) as u8) - 7.;

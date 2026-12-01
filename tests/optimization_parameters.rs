@@ -181,7 +181,9 @@ fn one_hundred_twenty_eight_typed_resistor_sites_keep_numeric_fidelity_and_aba_s
         }
         deck(&body)
     };
-    let starting: Vec<_> = (0..N).map(|index| 1000. + index as f64 * 7.).collect();
+    let starting: Vec<_> = (0..N)
+        .map(|index| (index as f64).mul_add(7., 1000.))
+        .collect();
     let names: Vec<_> = (0..N).map(|index| format!("p{index}")).collect();
     let inputs: Vec<_> = names.iter().map(String::as_str).collect();
     let plan = CircuitParameterPlan::new(netlist(&starting), &inputs).unwrap();
@@ -189,12 +191,12 @@ fn one_hundred_twenty_eight_typed_resistor_sites_keep_numeric_fidelity_and_aba_s
     let a: Vec<_> = starting
         .iter()
         .enumerate()
-        .map(|(index, value)| value * (1. + (index % 13) as f64 * 0.001))
+        .map(|(index, value)| value * ((index % 13) as f64).mul_add(0.001, 1.))
         .collect();
     let b: Vec<_> = starting
         .iter()
         .enumerate()
-        .map(|(index, value)| value * (1. + (index % 11) as f64 * 0.002))
+        .map(|(index, value)| value * ((index % 11) as f64).mul_add(0.002, 1.))
         .collect();
     for values in [&a, &b, &a, &starting] {
         session.update(values, &mut EvalBudget::default()).unwrap();
@@ -645,7 +647,7 @@ fn independent_temperature_uses_current_parameter_scope_and_fresh_model_setup() 
         let plot = request.run(&mut circuit, &config.context()).unwrap();
         close(
             plot.value("i(v1)", 0).unwrap().re,
-            -2. / (r * (1. + 0.01 * (temp - 27.))),
+            -2. / (r * 0.01f64.mul_add(temp - 27., 1.)),
         );
     }
     assert!(

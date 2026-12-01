@@ -124,7 +124,7 @@ esac
         let input = plot.plot.column("v(in)").unwrap();
         let output = plot.plot.column("v(out)").unwrap();
         for (input, output) in input.iter().zip(output) {
-            assert!((output.re - input.re * 0.5).abs() < 1e-12);
+            assert!(f64::mul_add(input.re, -0.5, output.re).abs() < 1e-12);
             checked += 1;
         }
     }
@@ -333,9 +333,9 @@ printf '%s\n' 'command output' 'v1 in 0 2' 'r1 in 0 1k' '.op' '.end'
     }
     let command = executable(
         directory,
-        r#"
+        r"
 printf '%s\n' 'control output' 'v1 in 0 2' 'r1 in 0 1k' '.control' 'op' 'print v(in)' '.endc' '.end'
-"#,
+",
     );
     let output = std::process::Command::new(binary)
         .arg("control")

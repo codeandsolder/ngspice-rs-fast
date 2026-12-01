@@ -23,7 +23,7 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 
-const VT: f64 = (1.38064852e-23 / 1.6021766208e-19) * 300.15;
+const VT: f64 = (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
 /// 1 mA through a 1 mA-saturation diode: direct Newton needs more than four
 /// iterations, while source stepping converges within four at every stage.
 const DIFFICULT: &str = "i1 0 a 1m\nd1 a 0 dm\n.model dm d(is=1m)";
@@ -54,7 +54,7 @@ fn circuit(body: &str) -> Circuit {
 }
 fn close(a: f64, b: f64, relative: f64, absolute: f64) {
     assert!(
-        (a - b).abs() <= relative * b.abs() + absolute,
+        (a - b).abs() <= relative.mul_add(b.abs(), absolute),
         "{a:e} != {b:e}"
     );
 }
@@ -102,7 +102,7 @@ fn attempts(report: &DcReport) -> Vec<(DcStrategy, AttemptOutcome)> {
 /// The unmodified diode equation `Id(v) = 1 mA`, including the fixed 1e-12 S
 /// junction gmin, evaluated independently of the solver.
 fn diode_residual(v: f64) -> f64 {
-    1e-3 * ((v / VT).exp() - 1.) + 1e-12 * v - 1e-3
+    1e-12f64.mul_add(v, 1e-3 * ((v / VT).exp() - 1.)) - 1e-3
 }
 fn assert_original_equations_solved(report: &DcReport) {
     let last = report.stages.last().unwrap();
@@ -138,7 +138,7 @@ impl ngspice_rs::devices::Device for Cubic {
         setup.conductance(self.nodes[0], self.nodes[1]);
         Ok(true)
     }
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "x1"
     }
     fn designator(&self) -> char {
@@ -158,8 +158,8 @@ impl ngspice_rs::devices::Device for Cubic {
         context.stamp(b, b, g)?;
         context.stamp(a, b, -g)?;
         context.stamp(b, a, -g)?;
-        context.stamp_rhs(a, g * v - v * v * v)?;
-        context.stamp_rhs(b, v * v * v - g * v)
+        context.stamp_rhs(a, (v * v).mul_add(-v, g * v))?;
+        context.stamp_rhs(b, g.mul_add(-v, v * v * v))
     }
     fn assemble_small_signal(
         &self,
@@ -204,7 +204,7 @@ struct Rejecting {
     accepted: Rc<Cell<usize>>,
 }
 impl ngspice_rs::devices::Device for Rejecting {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "x1"
     }
     fn designator(&self) -> char {

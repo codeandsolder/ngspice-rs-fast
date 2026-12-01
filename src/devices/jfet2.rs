@@ -1790,9 +1790,10 @@ mod tests {
                         let dpave = (1. - hd)
                             * (1. - hg)
                                 .mul_add(gradient(&power, index + 2), gradient(&power, index));
-                        gradient(&current, index)
-                            + (1. - hg) * gradient(&current, index + 2)
-                            + dpave * gradient(&current, 4)
+                        dpave.mul_add(
+                            gradient(&current, 4),
+                            gradient(&current, index) + (1. - hg) * gradient(&current, index + 2),
+                        )
                     };
                     let close = |actual: Real, expected: Real| {
                         assert!(
@@ -1910,11 +1911,13 @@ mod tests {
                         close(cap[i].value.value(), [scalar_gs, scalar_gd][i]);
                         for j in 0..2 {
                             let sign = if i == j { 1. } else { -1. };
-                            let hessian =
+                            let hessian = f64::mul_add(
+                                (f64::mul_add(slope_q, first, -op.czgd) * curvature),
+                                sign,
                                 f64::mul_add(slope_q, second, curvature_q * first * first)
                                     * effective_gradient[i]
-                                    * effective_gradient[j]
-                                    + f64::mul_add(slope_q, first, -op.czgd) * curvature * sign;
+                                    * effective_gradient[j],
+                            );
                             let actual = cap[i].gradient[j].as_ref().map_or(0., Jet::value);
                             close(actual, hessian);
                         }

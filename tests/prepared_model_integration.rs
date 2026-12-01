@@ -78,10 +78,10 @@ impl Kernel for PolynomialKernel {
         };
         let v = positive - negative;
         let v2 = v * v;
-        let current = prepared.g * v + prepared.cubic * v * v2;
-        let conductance = prepared.g + 3. * prepared.cubic * v2;
-        let charge = prepared.c * v + prepared.charge_cubic * v * v2;
-        let capacitance = prepared.c + 3. * prepared.charge_cubic * v2;
+        let current = (prepared.cubic * v).mul_add(v2, prepared.g * v);
+        let conductance = (3. * prepared.cubic).mul_add(v2, prepared.g);
+        let charge = (prepared.charge_cubic * v).mul_add(v2, prepared.c * v);
+        let capacitance = (3. * prepared.charge_cubic).mul_add(v2, prepared.c);
         out.current.copy_from_slice(&[current, -current]);
         out.conductance
             .copy_from_slice(&[conductance, -conductance, -conductance, conductance]);
@@ -103,7 +103,7 @@ impl Kernel for PolynomialKernel {
             return Err(Error::Shape("polynomial noise input"));
         };
         let voltage = positive - negative;
-        let conductance = prepared.g + 3. * prepared.cubic * voltage * voltage;
+        let conductance = (3. * prepared.cubic * voltage).mul_add(voltage, prepared.g);
         sink.push(Source {
             name: "thermal",
             density: 4.
@@ -238,10 +238,13 @@ fn homogeneous_tile_matches_scalar_equations_and_conserves_kcl_and_charge() {
         .unwrap();
     for (lane, data) in prepared.iter().enumerate() {
         let v = voltage[2 * lane] - voltage[2 * lane + 1];
-        close(out.current[2 * lane], data.g * v + data.cubic * v.powi(3));
+        close(
+            out.current[2 * lane],
+            f64::mul_add(data.cubic, v.powi(3), data.g * v),
+        );
         close(
             out.charge[2 * lane],
-            data.c * v + data.charge_cubic * v.powi(3),
+            f64::mul_add(data.charge_cubic, v.powi(3), data.c * v),
         );
     }
     assert!(BatchOutput::new(usize::MAX, 2).is_err());
@@ -290,12 +293,15 @@ fn prepared_model_stamps_exact_newton_equations_and_ac_linearization() {
     assert_eq!(c.state_len(), 4);
     let history = c.state_history().unwrap();
     let (matrix, rhs, trial) = load(&c, &history, &[0.5, 0.], None);
-    let i = 1e-3 * 0.5 + 2e-4 * (0.5_f64).powi(3);
-    let g = 1e-3 + 3. * 2e-4 * 0.5_f64.powi(2);
+    let i = 2e-4f64.mul_add((0.5_f64).powi(3), 1e-3 * 0.5);
+    let g = f64::mul_add((3. * 2e-4), 0.5_f64.powi(2), 1e-3);
     close(matrix.get(0, 0), g);
     close(matrix.get(0, 1), -g);
-    close(rhs.as_slice()[0], -i + g * 0.5);
-    close(trial.values()[0], 1e-6 * 0.5 + 2e-7 * 0.5_f64.powi(3));
+    close(rhs.as_slice()[0], g.mul_add(0.5, -i));
+    close(
+        trial.values()[0],
+        2e-7f64.mul_add(0.5_f64.powi(3), 1e-6 * 0.5),
+    );
     assert_eq!(trial.values()[1], 0.);
 
     let system = c
@@ -305,7 +311,7 @@ fn prepared_model_stamps_exact_newton_equations_and_ac_linearization() {
             None,
         )
         .unwrap();
-    let capacitance = 1e-6 + 3. * 2e-7 * 0.5_f64.powi(2);
+    let capacitance = f64::mul_add((3. * 2e-7), 0.5_f64.powi(2), 1e-6);
     close(system.a.get(0, 0), g);
     close(system.e.get(0, 0), capacitance);
     close(system.e.get(0, 1), -capacitance);
@@ -335,7 +341,7 @@ fn transient_accept_reject_and_candidate_reprepare_are_isolated() {
     let (_, _, accepted_trial) = load(&c, &history, &[0.75, 0.], Some(&coefficients));
     assert_eq!(
         accepted_trial.values()[0],
-        1e-6 * 0.75 + 2e-7 * 0.75_f64.powi(3)
+        2e-7f64.mul_add(0.75_f64.powi(3), 1e-6 * 0.75)
     );
     c.accept_point(
         &Vector::from_slice(&[0.75, 0.]),
@@ -353,12 +359,15 @@ fn transient_accept_reject_and_candidate_reprepare_are_isolated() {
         &[0.5, 0.],
         None,
     );
-    close(matrix.get(0, 0), 2e-3 + 3. * 2e-4 * 0.5_f64.powi(2));
+    close(
+        matrix.get(0, 0),
+        f64::mul_add((3. * 2e-4), 0.5_f64.powi(2), 2e-3),
+    );
     close(
         load(&c, &c.state_history().unwrap(), &[0.5, 0.], None)
             .0
             .get(0, 0),
-        1e-3 + 3. * 2e-4 * 0.5_f64.powi(2),
+        f64::mul_add((3. * 2e-4), 0.5_f64.powi(2), 1e-3),
     );
 }
 
@@ -404,7 +413,7 @@ fn real_operating_point_driver_accepts_prepared_native_device() {
         .unwrap();
     let result = plan.run(&mut circuit, &AnalysisContext::default()).unwrap();
     let voltage = result.value("v(out)", 0).unwrap().re;
-    let current = 1e-3 * voltage + 2e-4 * voltage.powi(3);
+    let current = 2e-4f64.mul_add(voltage.powi(3), 1e-3 * voltage);
     // Default Newton tolerances are ngspice's, not machine-precision solve
     // tolerances; check the physical KCL residual against that solve policy.
     let residual = (1. - voltage) / 1000. - current;
@@ -538,7 +547,7 @@ fn prepared_model_noise_is_source_backed_not_assumed_zero() {
                 *density,
                 4. * ngspice_rs::devices::noise::BOLTZMANN
                     * 300.15
-                    * (1e-3 + 3. * 2e-4 * 0.4_f64.powi(2)),
+                    * f64::mul_add((3. * 2e-4), 0.4_f64.powi(2), 1e-3),
             );
             assert_eq!(injections.len(), 2);
         }
@@ -608,7 +617,7 @@ fn noise_driver_consumes_prepared_model_generators_and_ac_charge() {
         let omega_c = 2. * std::f64::consts::PI * frequency * 1e-6;
         let total_g = 2e-3_f64;
         let density = 4. * ngspice_rs::devices::noise::BOLTZMANN * 300.15 * total_g
-            / (total_g * total_g + omega_c * omega_c);
+            / omega_c.mul_add(omega_c, total_g * total_g);
         assert!(
             (actual - density.sqrt()).abs() < density.sqrt() * 1e-9,
             "f={frequency:e}, observed={actual:e}, reference={:e}",
@@ -650,7 +659,7 @@ b1 out 0 i=0.001*v(out)+0.0002*v(out)^3
             .unwrap();
         let mut digest = 0.;
         for index in 0..iterations {
-            let bias = 0.1 + 0.01 * (index % 50) as f64;
+            let bias = 0.01f64.mul_add((index % 50) as f64, 0.1);
             let mut solution = Vector::zeros(n);
             solution.as_mut_slice()[output] = bias;
             let mut matrix = SparseMatrix::new(n, n);
@@ -845,8 +854,11 @@ impl Kernel for ElectrothermalKernel {
         let thermal = thermal - prepared.ambient_kelvin;
         let v = positive - negative;
         let g = prepared.g
-            * (1.
-                + prepared.temperature_coefficient * (prepared.ambient_kelvin - 300.15 + thermal));
+            * f64::mul_add(
+                prepared.temperature_coefficient,
+                prepared.ambient_kelvin - 300.15 + thermal,
+                1.,
+            );
         if g <= 0. {
             return Err(Error::Domain(
                 "negative physical electrothermal conductivity".into(),
@@ -857,7 +869,7 @@ impl Kernel for ElectrothermalKernel {
         let flow = [
             i,
             -i,
-            prepared.heat_conductance * thermal - i * v,
+            f64::mul_add(i, -v, prepared.heat_conductance * thermal),
             prepared.relaxation_conductance * (recovery - v),
         ];
         output.current.copy_from_slice(&flow);
@@ -872,14 +884,14 @@ impl Kernel for ElectrothermalKernel {
             0.,
             -2. * g * v,
             2. * g * v,
-            prepared.heat_conductance - dgdt * v * v,
+            f64::mul_add((dgdt * v), -v, prepared.heat_conductance),
             0.,
             -prepared.relaxation_conductance,
             prepared.relaxation_conductance,
             0.,
             prepared.relaxation_conductance,
         ]);
-        let q = prepared.c * v + prepared.coupling * recovery;
+        let q = f64::mul_add(prepared.c, v, prepared.coupling * recovery);
         output.charge.copy_from_slice(&[
             q,
             -q,
@@ -1046,7 +1058,7 @@ fn prepared_electrothermal_recovery_equations_stamp_into_real_mna_rows() {
     close(mna.get(thermal_row, p_row), -2. * g * 0.5);
     close(
         mna.get(thermal_row, thermal_row),
-        0.1 - dgdt * 0.5_f64.powi(2),
+        dgdt.mul_add(-0.5_f64.powi(2), 0.1),
     );
     close(mna.get(recovery_row, p_row), -5e-4);
     close(mna.get(recovery_row, recovery_row), 5e-4);
@@ -1081,11 +1093,11 @@ fn prepared_electrothermal_recovery_equations_stamp_into_real_mna_rows() {
     close(loaded.get(p_row, recovery_row), coeff.ag()[0] * 2e-7);
     close(
         loaded.get(thermal_row, thermal_row),
-        0.1 - dgdt * 0.75_f64.powi(2) + coeff.ag()[0] * 1e-3,
+        coeff.ag()[0].mul_add(1e-3, 0.1 - dgdt * 0.75_f64.powi(2)),
     );
     close(
         loaded.get(recovery_row, recovery_row),
-        5e-4 + coeff.ag()[0] * 1e-6 * 5e-4,
+        (coeff.ag()[0] * 1e-6).mul_add(5e-4, 5e-4),
     );
     close(discarded.values()[4], 1e-3 * 10.);
     close(discarded.values()[6], 1e-6 * 5e-4 * 0.3);
@@ -1440,7 +1452,7 @@ fn check_vdmos_reference(output: &str) {
             .get(circuit.branch_rows(lane * 3).unwrap().start)
             .unwrap();
         assert!(
-            (actual - reference).abs() <= 1e-6 * reference.abs() + 1e-10,
+            (actual - reference).abs() <= 1e-6f64.mul_add(reference.abs(), 1e-10),
             "{name}: {actual:e} vs {reference:e}"
         );
     }
@@ -1928,12 +1940,12 @@ fn kernel_trial_policy_preserves_reference_provenance_and_exact_acceptance() {
         );
         assert_eq!(history.depth(), 0);
         let x: Real = 0.1;
-        let g = 1e-3 + 6e-4 * x * x;
-        let i = 1e-3 * x + 2e-4 * x.powi(3);
+        let g = (6e-4 * x).mul_add(x, 1e-3);
+        let i = 2e-4f64.mul_add(x.powi(3), 1e-3 * x);
         for lane in 0..count {
             close(cold.values()[7 * lane + 4], x);
             close(matrix.get(lane, lane), g);
-            close(rhs.as_slice()[lane], g * x - i);
+            close(rhs.as_slice()[lane], g.mul_add(x, -i));
         }
         let (_, _, limited) = trial_load(
             &circuit,
@@ -1980,14 +1992,14 @@ fn kernel_trial_policy_preserves_reference_provenance_and_exact_acceptance() {
         assert_eq!(history.accepted(1).unwrap(), accepted);
         for lane in 0..count {
             let x: Real = 2.125;
-            let stored = 1e-6 * x + 2e-7 * x.powi(3);
-            let accepted_charge = 1e-6 * 2. + 2e-7 * 8.;
-            let current = 1e-3 * x + 2e-4 * x.powi(3) + (stored - accepted_charge) / 1e-6;
-            let jac = 1e-3 + 6e-4 * x * x + (1e-6 + 6e-7 * x * x) / 1e-6;
+            let stored = 2e-7f64.mul_add(x.powi(3), 1e-6 * x);
+            let accepted_charge = 2e-7f64.mul_add(8., 1e-6 * 2.);
+            let current = 2e-4f64.mul_add(x.powi(3), 1e-3 * x) + (stored - accepted_charge) / 1e-6;
+            let jac = (6e-4 * x).mul_add(x, 1e-3) + (6e-7 * x).mul_add(x, 1e-6) / 1e-6;
             close(rejected.values()[7 * lane + 4], x);
             close(rejected.values()[7 * lane], stored);
             close(matrix.get(lane, lane), jac);
-            close(rhs.as_slice()[lane], jac * x - current);
+            close(rhs.as_slice()[lane], jac.mul_add(x, -current));
         }
         assert_eq!(history.accepted(1).unwrap(), accepted);
         let explicit = history
@@ -2353,7 +2365,7 @@ fn fixed_ambient_tile_updates_thermal_row_offsets_without_physical_preparation()
         .unwrap();
         matrix.fold_duplicates();
         let rise = temperature - 27. + 10.;
-        let g = ELECTROTHERMAL_PARAMETERS[0] * (1. + 0.02 * rise);
+        let g = ELECTROTHERMAL_PARAMETERS[0] * 0.02f64.mul_add(rise, 1.);
         for [p, t, _] in &rows {
             close(matrix.get(*p, *p), g);
             close(

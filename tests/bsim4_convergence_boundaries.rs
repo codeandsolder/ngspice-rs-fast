@@ -1,5 +1,5 @@
 //! Independent physical BSIM4 sensitivity references. The C-compatible
-//! .sens oracle is covered separately in tests/bsim4_sens.rs.
+//! .sens oracle is covered separately in `tests/bsim4_sens.rs`.
 use std::path::Path;
 
 use ngspice_rs::analysis::RunConfig;
@@ -37,7 +37,7 @@ fn vth_sensitivity_matches_independent_central_richardson_derivative() {
     let central = |step| (op(vth0 + step) - op(vth0 - step)) / (2. * step);
     let coarse = central(h);
     let fine = central(h * 0.5);
-    let richardson = (4. * fine - coarse) / 3.;
+    let richardson = 4.0f64.mul_add(fine, -coarse) / 3.;
     let physical = run(vth0, ".sens v(drain) m1:vth0 physical", "v(m1:vth0)");
     assert!(coarse.is_finite() && fine.is_finite() && physical.is_finite());
     assert!(
@@ -46,11 +46,11 @@ fn vth_sensitivity_matches_independent_central_richardson_derivative() {
     );
     let refinement = (coarse - fine).abs();
     assert!(
-        refinement <= fine.abs() * 0.02 + 1e-5,
+        refinement <= f64::mul_add(fine.abs(), 0.02, 1e-5),
         "central derivative is not converged: coarse={coarse:.17e}, fine={fine:.17e}"
     );
     assert!(
-        (physical - richardson).abs() <= richardson.abs() * 0.02 + 1e-4,
+        (physical - richardson).abs() <= f64::mul_add(richardson.abs(), 0.02, 1e-4),
         "BSIM4 physical derivative {physical:.17e} versus independent Richardson {richardson:.17e}"
     );
 }

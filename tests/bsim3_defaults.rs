@@ -37,7 +37,7 @@ fn numbered(card: &str, family: &str, temperature: f64, nominal: f64) -> ModelDe
 
 fn close(actual: f64, expected: f64) {
     assert!(
-        (actual - expected).abs() <= expected.abs() * 1e-15 + 1e-300,
+        (actual - expected).abs() <= expected.abs().mul_add(1e-15, 1e-300),
         "{actual:e} != {expected:e}"
     );
 }
@@ -168,12 +168,12 @@ fn oxide_capacitance_and_overlap_defaults_match_the_setup_formulas() {
     let m = model("tox=10n xj=0.15u dlc=10n cgdl=1e-12 cgsl=2e-12", "nmos");
     let cox = EPS_OX / 10e-9;
     close(m.oxide_capacitance, cox);
-    close(m.get("cgdo").unwrap(), 10e-9 * cox - 1e-12);
-    close(m.get("cgso").unwrap(), 10e-9 * cox - 2e-12);
+    close(m.get("cgdo").unwrap(), 10e-9f64.mul_add(cox, -1e-12));
+    close(m.get("cgso").unwrap(), 10e-9f64.mul_add(cox, -2e-12));
     close(m.get("cgbo").unwrap(), 0.);
     close(
         m.get("cf").unwrap(),
-        2. * EPS_OX / PI * (1. + 0.4e-6 / 10e-9_f64).ln(),
+        2. * EPS_OX / PI * (0.4e-6 / 10e-9_f64).ln_1p(),
     );
 
     // DLC given but nonpositive selects C's XJ branch.

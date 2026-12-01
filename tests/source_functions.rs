@@ -56,7 +56,7 @@ fn exp_rc(t: f64, td1: f64, tau1: f64, tau: f64) -> f64 {
         return 0.;
     }
     let s = t - td1;
-    1. - (tau1 * (-s / tau1).exp() - tau * (-s / tau).exp()) / (tau1 - tau)
+    1. - tau.mul_add(-(-s / tau).exp(), tau1 * (-s / tau1).exp()) / (tau1 - tau)
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn exp_rc_follows_the_analytic_response_with_trap_and_gear() {
             let near_corner = *t > 0.2e-3 && *t < 0.215e-3;
             let absolute = if near_corner { 1e-4 } else { 5e-5 };
             assert!(
-                (v - want).abs() <= 2e-3 * want.abs() + absolute,
+                (v - want).abs() <= 2e-3f64.mul_add(want.abs(), absolute),
                 "{label} t={t}: {v} vs {want}"
             );
             let source = if *t <= 0.2e-3 {
@@ -122,11 +122,17 @@ fn sffm_am_pulse_count_and_repeated_pwl_drive_their_nodes_exactly() {
         let sffm = if s < 0. || (s == 0. && !right) {
             0.
         } else {
-            0.1 + ((2. * PI * 5e3 * s + PI / 6.) + 2. * (2. * PI * 500. * s + PI / 2.).sin()).sin()
+            0.1 + 2.0f64
+                .mul_add(
+                    (2. * PI * 500. * s + PI / 2.).sin(),
+                    2. * PI * 5e3 * s + PI / 6.,
+                )
+                .sin()
         };
         assert!((a[i] - sffm).abs() < 1e-9, "sffm t={t}: {} vs {sffm}", a[i]);
         delay_samples += usize::from(s == 0.);
-        let am = 1e3 * (1e-3 + 0.5e-3 * (2. * PI * 500. * t).sin()) * (2. * PI * 5e3 * t).sin();
+        let am =
+            1e3 * 0.5e-3f64.mul_add((2. * PI * 500. * t).sin(), 1e-3) * (2. * PI * 5e3 * t).sin();
         assert!((b[i] - am).abs() < 1e-9, "am t={t}");
         // Two pulses (0.1-0.54 ms and 0.6-1.04 ms), then 0 V.
         if t > 1.1e-3 {
@@ -168,7 +174,7 @@ fn four_of_a_sin_driven_rc_has_the_analytic_spectrum() {
     let wt = 2. * PI * 1e3 * 1e-4;
     for (result, gain, phase) in [
         (&results[0], 1., 0.),
-        (&results[1], 1. / (1. + wt * wt).sqrt(), -wt.atan()),
+        (&results[1], 1. / wt.mul_add(wt, 1.).sqrt(), -wt.atan()),
     ] {
         let fundamental = &result.harmonics[0];
         assert_eq!(fundamental.order, 1);
@@ -202,7 +208,7 @@ fn sawtooth_rc(t: f64) -> f64 {
     let ramp = |v0: f64, s: f64| {
         // Solution of v' = (s/P - v)/tau from v(0) = v0.
         let k = tau / period;
-        s / period - k + (v0 + k) * (-s / tau).exp()
+        (v0 + k).mul_add((-s / tau).exp(), s / period - k)
     };
     let mut v = 0.;
     let mut start = 0.;

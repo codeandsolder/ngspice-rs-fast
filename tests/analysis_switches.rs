@@ -40,7 +40,7 @@ fn column(plot: &Plot, name: &str) -> Vec<Real> {
 
 fn close(got: Real, want: Real, relative: Real) {
     assert!(
-        (got - want).abs() <= relative * want.abs() + 1e-15,
+        (got - want).abs() <= relative.mul_add(want.abs(), 1e-15),
         "{got} != {want}"
     );
 }
@@ -358,8 +358,8 @@ fn accumulated_grids_visit_cs_dctrcurv_values() {
         value += 0.1;
     }
     assert_eq!(up, want);
-    assert_eq!(up[10], 0.9999999999999999);
-    assert_eq!(up[20], 2.0000000000000004);
+    assert_eq!(up[10], 0.999_999_999_999_999_9);
+    assert_eq!(up[20], 2.000_000_000_000_000_4);
     // The exact grid differs there; continuous devices keep using it.
     assert_eq!(spec(v(), 0., 2., 0.1).grid().unwrap()[10], 1.);
     let down = spec(v(), 3., 0., -0.1).accumulated_grid().unwrap();
@@ -404,7 +404,7 @@ fn decimal_sweeps_decide_thresholds_at_cs_accumulated_values() {
     )
     .unwrap();
     let sweep = column(&plot, "v(v-sweep)");
-    assert_eq!(sweep[10], 0.9999999999999999);
+    assert_eq!(sweep[10], 0.999_999_999_999_999_9);
     let a = column(&plot, "v(a)");
     close(a[10], OPEN, 1e-12);
     close(a[11], CLOSED, 1e-12);

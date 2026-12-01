@@ -232,8 +232,10 @@ mod tests {
                         potential.to_bits()
                     );
                     for m in [0., 0.33, 0.5, 0.999] {
-                        let nominal_denom = f64::mul_add(m, 4e-4 * (tnom - REFTEMP) - gmaold, 1.);
-                        let actual_factor = f64::mul_add(m, 4e-4 * (temp - REFTEMP) - gmanew, 1.);
+                        let nominal_denom =
+                            f64::mul_add(m, 4e-4f64.mul_add(tnom - REFTEMP, -gmaold), 1.);
+                        let actual_factor =
+                            f64::mul_add(m, 4e-4f64.mul_add(temp - REFTEMP, -gmanew), 1.);
                         let factors = correction.factors(m);
                         assert_eq!(factors[0].to_bits(), (1. / nominal_denom).to_bits());
                         assert_eq!(factors[1].to_bits(), actual_factor.to_bits());

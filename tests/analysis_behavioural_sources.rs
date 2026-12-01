@@ -35,7 +35,7 @@ fn value(plot: &Plot, name: &str, point: usize) -> f64 {
 
 fn close(got: f64, want: f64, relative: f64) {
     assert!(
-        (got - want).abs() <= relative * want.abs() + 1e-12,
+        (got - want).abs() <= relative.mul_add(want.abs(), 1e-12),
         "{got} != {want}"
     );
 }
@@ -45,7 +45,7 @@ fn a_nonlinear_operating_point_satisfies_the_device_equations() {
     // A diode-like B current from a 1 V source through 1k: the solved node
     // must satisfy KCL with the exponential (to Newton tolerance).
     let deck = "vin in 0 dc 1\nr1 in a 1k\nb1 a 0 i=1e-14*(exp(v(a)/0.025852)-1)";
-    let kcl = |a: f64| (1. - a) / 1e3 - 1e-14 * ((a / 0.025852).exp() - 1.);
+    let kcl = |a: f64| 1e-14f64.mul_add(-((a / 0.025852).exp() - 1.), (1. - a) / 1e3);
     // ngspice's NIiter defaults (reltol 1e-3, vntol 1e-6) stop once the
     // update is within tolerance and return the iterate the last load used
     // (CKTrhsOld). C ngspice (SPARSE) gives v(a) = 0.6291468590192147 for
@@ -109,8 +109,12 @@ fn dc_sweeps_follow_the_expression_and_temper() {
     )
     .unwrap();
     for point in 0..plot.point_count() {
-        let x = -2. + 0.5 * point as f64;
-        close(value(&plot, "v(o)", point), x * x + 2. * x - 1., 1e-9);
+        let x = 0.5f64.mul_add(point as f64, -2.);
+        close(
+            value(&plot, "v(o)", point),
+            2.0f64.mul_add(x, x * x) - 1.,
+            1e-9,
+        );
     }
     // `temper` is the circuit temperature in Celsius; tc1 uses T - 27 C.
     let plot = run(
@@ -123,7 +127,7 @@ fn dc_sweeps_follow_the_expression_and_temper() {
         close(value(&plot, "v(o)", point), temperature, 1e-12);
         close(
             value(&plot, "v(p)", point),
-            1. + 0.01 * (temperature - 27.),
+            0.01f64.mul_add(temperature - 27., 1.),
             1e-12,
         );
     }
@@ -197,7 +201,7 @@ fn transient_time_functions_are_evaluated_at_each_accepted_time() {
         // vntol (1e-3, 1e-6 V), as in ngspice.
         let p = value(&plot, "v(p)", point);
         assert!(
-            (p - o * o).abs() <= 1e-3 * (o * o) + 1e-6,
+            o.mul_add(-o, p).abs() <= 1e-3f64.mul_add(o * o, 1e-6),
             "{p} != {}",
             o * o
         );
@@ -492,7 +496,7 @@ fn nonlinear_current_probe_preserves_the_manufactured_transient_solution() {
         for point in 0..plot.point_count() {
             let t = value(&plot, "time", point);
             let v = value(&plot, "v(out)", point);
-            let exact = 1e-5 * (1. + (t / 1e-3).powi(2));
+            let exact = 1e-5 * (t / 1e-3).mul_add(t / 1e-3, 1.);
             assert!(
                 (v - exact).abs() <= 5e-3 * exact,
                 "t={t:e}, {connection}: {v:e} != {exact:e}"
@@ -586,8 +590,8 @@ fn wide_polynomial_matches_independent_quadratic_and_directional_jacobian() {
     for i in 0..DIM {
         let c = (i % 7) as f64 - 3.;
         coefficients.push(c.to_string());
-        expected += c * x[i];
-        slope += c * direction[i];
+        expected = c.mul_add(x[i], expected);
+        slope = c.mul_add(direction[i], slope);
     }
     // Independently enumerate the dense quadratic, not the production
     // sparse cursor. More than 256 nonzero terms as well as written ones.
@@ -595,8 +599,8 @@ fn wide_polynomial_matches_independent_quadratic_and_directional_jacobian() {
         for j in i..DIM {
             let c = ((i + j) % 7) as f64 - 3.;
             coefficients.push(c.to_string());
-            expected += c * x[i] * x[j];
-            slope += c * (direction[i] * x[j] + x[i] * direction[j]);
+            expected = (c * x[i]).mul_add(x[j], expected);
+            slope = c.mul_add(direction[i] * x[j] + x[i] * direction[j], slope);
         }
     }
     assert_eq!(coefficients.len(), 561);
@@ -621,8 +625,14 @@ fn sparse_high_degree_polynomial_preserves_signed_powers_ac_and_transient() {
         ".param k=0.25\neout out 0 poly(1) in 0 {}\nrload out 0 1k",
         coefficients.join(" ")
     );
-    let expected = |x: f64| 1. + 0.25 * x - 0.5 * x.powi(33) + 2. * x.powi(300) + 3. * x.powi(301);
-    let derivative = |x: f64| 0.25 - 16.5 * x.powi(32) + 600. * x.powi(299) + 903. * x.powi(300);
+    let expected = |x: f64| {
+        3.0f64.mul_add(
+            x.powi(301),
+            1. + 0.25 * x - 0.5 * x.powi(33) + 2. * x.powi(300),
+        )
+    };
+    let derivative =
+        |x: f64| 903.0f64.mul_add(x.powi(300), 0.25 - 16.5 * x.powi(32) + 600. * x.powi(299));
     let body = format!("vin in 0 dc -1 ac 1\n{law}");
     let op = run(&body, AnalysisKind::OperatingPoint, &[]).unwrap();
     close(value(&op, "v(out)", 0), expected(-1.), 1e-12);

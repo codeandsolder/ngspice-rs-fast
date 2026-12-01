@@ -99,10 +99,10 @@ fn same(ours: &Plot, c: &Plot, relative: f64, absolute: f64) {
             .unwrap_or_else(|| panic!("C has no {name}: {:?}", c.variables()));
         for (point, (a, b)) in ours.rows().zip(c.rows()).enumerate() {
             let (x, y) = (a[i], b[k]);
-            let error = ((x.re - y.re).powi(2) + (x.im - y.im).powi(2)).sqrt();
-            let scale = (y.re * y.re + y.im * y.im).sqrt();
+            let error = (x.re - y.re).hypot(x.im - y.im);
+            let scale = y.re.hypot(y.im);
             assert!(
-                error <= relative * scale + absolute,
+                error <= relative.mul_add(scale, absolute),
                 "{name}[{point}]: port {x:?}, C {y:?}"
             );
         }

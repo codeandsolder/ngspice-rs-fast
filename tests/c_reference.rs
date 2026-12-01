@@ -221,7 +221,7 @@ fn parsed_flags_and_ic_vectors_match_live_c_setter_order() {
         for parameter in &device.parameters {
             match &parameter.kind {
                 ParameterKind::Scalar => {
-                    assignments(&mut expected, &device.name, std::slice::from_ref(parameter))
+                    assignments(&mut expected, &device.name, std::slice::from_ref(parameter));
                 }
                 ParameterKind::Flag => {
                     // MOS1 OFF is input-only (IP, not IOP) despite an ask

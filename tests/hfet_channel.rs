@@ -35,7 +35,7 @@ fn compare(reference: &Plot, actual: &Plot, label: &str) {
             let [re, im] = batch_reference_sample(column, name, [b.re, b.im]);
             let b = Complex::new(re, im);
             assert!(
-                (*a - b).magnitude() <= 1e-6 * b.magnitude() + 1e-12,
+                (*a - b).magnitude() <= 1e-6f64.mul_add(b.magnitude(), 1e-12),
                 "{label}: {name}: {a} != {b}"
             );
         }
@@ -96,7 +96,7 @@ fn both_hfet_channels_match_c_at_forward_and_reverse_bias() {
     }
 }
 
-/// Unlike C HFETAload's sticky inverse flag, the orientation belongs to
+/// Unlike C `HFETAload`'s sticky inverse flag, the orientation belongs to
 /// each instance. Reordering unrelated devices must not change their bias.
 #[test]
 fn mixed_orientation_instances_are_independent() {

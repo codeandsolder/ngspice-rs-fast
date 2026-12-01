@@ -1232,7 +1232,7 @@ mod tests {
                 // Affine for order one, quadratic otherwise. All samples
                 // and the independent analytic derivative are exact dyadics.
                 let curvature = if order == 1 { 0. } else { 0.5 };
-                let value = |t: f64| t.mul_add(3. + curvature * t, 2.);
+                let value = |t: f64| t.mul_add(f64::mul_add(curvature, t, 3.), 2.);
                 let mut time = 0.;
                 let accepted = c.deltas[..c.charge_history_len()]
                     .iter()

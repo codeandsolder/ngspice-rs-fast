@@ -66,7 +66,7 @@ fn compare(tag: &str, deck: &str) {
                 .unwrap_or_else(|| panic!("{tag}: Rust has no {name}"));
             let theirs = c.value(&name, point).unwrap();
             for (a, b) in [(ours.re, theirs.re), (ours.im, theirs.im)] {
-                let bound = 1e-6 * b.abs() + 1e-12;
+                let bound = 1e-6f64.mul_add(b.abs(), 1e-12);
                 assert!(
                     (a - b).abs() <= bound,
                     "{tag}: {name}[{point}] Rust {ours:?}, C {theirs:?}, bound {bound:e}"

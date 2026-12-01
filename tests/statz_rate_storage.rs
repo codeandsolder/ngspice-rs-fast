@@ -43,14 +43,14 @@ fn oracle_on_side(
     let high = 0.5 * (gs + gd + span);
     let low = 0.5 * (gs + gd - span);
     let weights = [
-        0.5 * (1. + difference / span),
+        f64::midpoint(1., difference / span),
         0.5 * (1. - difference / span),
     ];
     let high_curvature = 0.5 * width * width / span.powi(3);
     let threshold_difference = high - VTO;
     let threshold_span = threshold_difference.hypot(0.2);
     let bounded = 0.5 * (high + VTO + threshold_span);
-    let slope = 0.5 * (1. + threshold_difference / threshold_span);
+    let slope = f64::midpoint(1., threshold_difference / threshold_span);
     let curvature = 0.02 / threshold_span.powi(3);
     let (depletion, slope_q, curvature_q) = if cgs == 0. {
         (0., 0., 0.)
@@ -58,7 +58,7 @@ fn oracle_on_side(
         let voltage = bounded.min(0.5);
         let root = (1. - voltage / pb).sqrt();
         (
-            cgs * (2. * pb * (1. - root) + (bounded - voltage) / root),
+            cgs * (2. * pb).mul_add(1. - root, (bounded - voltage) / root),
             cgs / root,
             if below_clamp.unwrap_or(bounded < 0.5) {
                 cgs / (2. * pb * root.powi(3))
@@ -67,8 +67,8 @@ fn oracle_on_side(
             },
         )
     };
-    let first = slope_q * slope - cgd;
-    let second = curvature_q * slope * slope + slope_q * curvature;
+    let first = f64::mul_add(slope_q, slope, -cgd);
+    let second = f64::mul_add(slope_q, curvature, curvature_q * slope * slope);
     Charge {
         total: cgd.mul_add(low, depletion),
         partials: weights.map(|w| first.mul_add(w, cgd)),
@@ -85,7 +85,7 @@ fn oracle_on_side(
 
 fn close(actual: f64, expected: f64, absolute: f64) {
     assert!(
-        (actual - expected).abs() <= absolute + 2e-12 * expected.abs(),
+        (actual - expected).abs() <= 2e-12f64.mul_add(expected.abs(), absolute),
         "{actual:e} != {expected:e}"
     );
 }

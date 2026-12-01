@@ -86,10 +86,10 @@ fn same(ours: &Plot, c: &Plot, absolute: f64) {
             .unwrap_or_else(|| panic!("C has no {name}: {:?}", c.variables()));
         for (point, (a, b)) in ours.rows().zip(c.rows()).enumerate() {
             let (x, y) = (a[i], b[k]);
-            let error = ((x.re - y.re).powi(2) + (x.im - y.im).powi(2)).sqrt();
-            let scale = (y.re * y.re + y.im * y.im).sqrt();
+            let error = (x.re - y.re).hypot(x.im - y.im);
+            let scale = y.re.hypot(y.im);
             assert!(
-                error <= 1e-6 * scale + absolute,
+                error <= 1e-6f64.mul_add(scale, absolute),
                 "{name}[{point}]: port {x:?}, C {y:?}"
             );
         }
@@ -165,7 +165,7 @@ fn uic_transient_matches_c() {
         for (point, (a, b)) in ours.rows().zip(c.rows()).enumerate() {
             let (x, y) = (a[i].re, b[k].re);
             assert!(
-                (x - y).abs() <= 1e-3 * y.abs() + floor,
+                (x - y).abs() <= 1e-3f64.mul_add(y.abs(), floor),
                 "{name}[{point}]: port {x}, C {y}"
             );
         }
@@ -227,7 +227,7 @@ fn classic_mos_intrinsic_op_matches_captured_c() {
             3,
             9.133_470_726_803_669e-4,
             -3.394_570_995_346_575e-12,
-            -9.133_470_692_857_960e-4,
+            -9.133_470_692_857_96e-4,
             9.133_470_726_803_705e-4,
         ),
         (
@@ -241,7 +241,7 @@ fn classic_mos_intrinsic_op_matches_captured_c() {
             9,
             9.133_470_726_803_669e-4,
             -3.394_570_995_346_575e-12,
-            -9.133_470_692_857_960e-4,
+            -9.133_470_692_857_96e-4,
             9.133_470_726_803_705e-4,
         ),
     ] {
@@ -257,7 +257,7 @@ fn classic_mos_intrinsic_op_matches_captured_c() {
             ] {
                 let got = plot.value(name, 0).unwrap().re;
                 assert!(
-                    (got - expected).abs() <= 1e-6 * expected.abs() + 1e-15,
+                    (got - expected).abs() <= 1e-6f64.mul_add(expected.abs(), 1e-15),
                     "level {level}, polarity {polarity}, {name}: Rust {got:e}, C {expected:e}"
                 );
             }
@@ -316,10 +316,9 @@ fn classic_mos_intrinsic_transient_matches_c() {
         for polarity in [1., -1.] {
             let deck = format!(
                 "classic MOS transient observations\n\
-                vd d 0 PWL(0 {} 2n {})\nvg g 0 PWL(0 {} 2n {})\nvs s 0 0\n\
+                vd d 0 PWL(0 {} 2n {polarity})\nvg g 0 PWL(0 {} 2n {})\nvs s 0 0\n\
                 vb b 0 PWL(0 {} 2n {})\n{}\n.tran 20p 2n 0 5p\n",
                 0.4 * polarity,
-                polarity,
                 2.2 * polarity,
                 2.6 * polarity,
                 -0.8 * polarity,
@@ -333,7 +332,7 @@ fn classic_mos_intrinsic_transient_matches_c() {
                     let x = sample(&ours, name, time);
                     let y = sample(&c, name, time);
                     assert!(
-                        (x - y).abs() <= 1e-3 * y.abs() + 1e-12,
+                        (x - y).abs() <= 1e-3f64.mul_add(y.abs(), 1e-12),
                         "level {level}, polarity {polarity}, {name} at {time}: Rust {x:e}, C {y:e}"
                     );
                 }
@@ -353,7 +352,7 @@ fn physical_mos_intrinsic_asks_use_the_solved_charge_rates() {
     let oxide = 3.9 * 8.854_214_871e-12 / 20e-9 * width * length;
     let cqgs = multiplicity * (0.3e-9 * width) * 2e5;
     let cqgd = multiplicity * (0.4e-9 * width) * 1e5;
-    let cqgb = multiplicity * (0.1e-9 * length + oxide) * 3e5;
+    let cqgb = multiplicity * 0.1e-9f64.mul_add(length, oxide) * 3e5;
     let ig = cqgs + cqgd + cqgb;
     for level in [1, 3, 6, 9] {
         let gain = if level == 6 { "kc=60u" } else { "kp=60u" };
@@ -400,7 +399,7 @@ fn physical_mos_intrinsic_asks_use_the_solved_charge_rates() {
                 ] {
                     let got = at(name);
                     assert!(
-                        (got - expected).abs() <= 2e-6 * expected.abs() + 1e-12,
+                        (got - expected).abs() <= 2e-6f64.mul_add(expected.abs(), 1e-12),
                         "level {level}, {kind}, {name} at {}: {got:e} != {expected:e}",
                         at("time")
                     );

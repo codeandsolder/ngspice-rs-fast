@@ -79,7 +79,7 @@ fn typed_resistor_temperature_and_nested_source_sweeps_match_c() {
                 let b = want.value(reference, row).unwrap().re;
                 // Static LU/temperature arithmetic, not a relaxed nonlinear bound.
                 assert!(
-                    (a - b).abs() <= 1e-12 * b.abs() + 1e-15,
+                    (a - b).abs() <= 1e-12f64.mul_add(b.abs(), 1e-15),
                     "{tag}, {ours}, row {row}: Rust={a:e}, C={b:e}"
                 );
             }

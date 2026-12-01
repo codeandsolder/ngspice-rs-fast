@@ -373,7 +373,7 @@ rc c 0 10k
     );
 }
 
-/// DIOsetup's conductance and instance knees survive DIOparam/DIOtemp
+/// `DIOsetup`'s conductance and instance knees survive DIOparam/DIOtemp
 /// perturbations, including a zero perimeter and model defaults overridden
 /// by instance geometry. Do not reconstruct them by inverting or rescaling.
 #[test]

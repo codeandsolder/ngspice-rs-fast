@@ -83,7 +83,10 @@ fn real(inputs: &Inputs, name: &str) -> f64 {
     }
 }
 fn close(a: f64, b: f64) {
-    assert!((a - b).abs() <= b.abs() * 1e-14 + 1e-30, "{a:e} != {b:e}");
+    assert!(
+        (a - b).abs() <= b.abs().mul_add(1e-14, 1e-30),
+        "{a:e} != {b:e}"
+    );
 }
 
 #[test]
@@ -142,8 +145,10 @@ fn literal_defaults_are_the_generated_c_facts() {
         literals
             .iter()
             .find(|(keyword, _)| *keyword == name)
-            .map(|(_, value)| *value)
-            .unwrap_or_else(|| panic!("no literal default for {name}"))
+            .map_or_else(
+                || panic!("no literal default for {name}"),
+                |(_, value)| *value,
+            )
     };
     // Spot checks that pin C's setup order and a few load-bearing defaults.
     assert_eq!(literals[0].0, "mobmod");
@@ -227,7 +232,7 @@ fn setter_conversions_follow_c_thresholds_and_integer_rounding() {
     close(real(&model.inputs, "tnom"), 323.15);
     close(real(&model.inputs, "ndep"), 1e15);
     close(real(&model.inputs, "nsd"), 1e18);
-    close(real(&model.inputs, "ngate"), 1.000002e18);
+    close(real(&model.inputs, "ngate"), 1.000_002e18);
     close(real(&model.inputs, "lndep"), 1e15);
     close(real(&model.inputs, "lnsd"), 1.1e18);
     assert_eq!(model.inputs.get("capmod").unwrap().value, Value::Integer(3));

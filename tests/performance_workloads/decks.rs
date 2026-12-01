@@ -352,7 +352,7 @@ fn verify_compact(plot: &Plot) {
     for i in 0..plot.point_count() {
         for node in ["v(d0)", "v(d1)"] {
             let v = plot.value(node, i).unwrap().re;
-            assert!((-1e-6..=1.200001).contains(&v), "{node} at {i}: {v}");
+            assert!((-1e-6..=1.200_001).contains(&v), "{node} at {i}: {v}");
         }
     }
 }
@@ -438,7 +438,7 @@ pub(super) fn compact_modes() {
             for k in 0..=last {
                 let value = sign * plot.value(&node, k).unwrap().re;
                 assert!(
-                    (-1e-6..=1.200001).contains(&value),
+                    (-1e-6..=1.200_001).contains(&value),
                     "{node} at {k}: {value}"
                 );
             }
@@ -465,7 +465,7 @@ fn verify_rf(plot: &Plot) {
     for i in 0..plot.point_count() {
         let a = plot.value("S_1_2", i).unwrap();
         let b = plot.value("S_2_1", i).unwrap();
-        assert!((a - b).magnitude() < 1e-9 && a.magnitude() <= 1.000001);
+        assert!((a - b).magnitude() < 1e-9 && a.magnitude() <= 1.000_001);
     }
 }
 
@@ -592,7 +592,7 @@ pub(super) fn parameters() {
 
 pub(super) fn smoke() {
     run("smoke_rc", &rc_text(4, 100), |p| {
-        assert!(p.point_count() > 10)
+        assert!(p.point_count() > 10);
     });
     let mixed = nonlinear_text(2, 4);
     run("smoke_nonlinear", &mixed, verify_inverter);

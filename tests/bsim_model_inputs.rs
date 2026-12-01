@@ -34,7 +34,7 @@ fn close(inputs: &Inputs, name: &str, expected: f64) {
     let Value::Real(actual) = inputs.get(name).unwrap().value else {
         panic!("expected real setter {name}");
     };
-    assert!((actual - expected).abs() <= expected.abs() * 1e-14 + 1e-30);
+    assert!((actual - expected).abs() <= expected.abs().mul_add(1e-14, 1e-30));
 }
 
 #[test]

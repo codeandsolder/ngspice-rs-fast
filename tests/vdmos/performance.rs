@@ -72,8 +72,8 @@ fn prepared_kernel_batch_throughput() {
                     vds: 0.1 + 14.0 * ((i * 31 % 131) as f64) / 131.0,
                     vds_external: 0.2 + 13.0 * ((i * 31 % 131) as f64) / 131.0,
                     vdiode: -0.2 + 0.8 * ((i * 13 % 97) as f64) / 97.0,
-                    recovery_node: 1e-3 + 1e-4 * ((i * 11 % 19) as f64),
-                    temperature: 290.0 + 0.02 * x,
+                    recovery_node: 1e-4f64.mul_add((i * 11 % 19) as f64, 1e-3),
+                    temperature: 0.02f64.mul_add(x, 290.0),
                 }
             })
             .collect();

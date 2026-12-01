@@ -141,7 +141,7 @@ fn assert_plots_match(
         let expected = want.column(&variable.name).expect("the column exists");
         for (point, (a, b)) in actual.iter().zip(&expected).enumerate() {
             assert!(
-                (*a - *b).magnitude() <= relative * b.magnitude() + absolute,
+                (*a - *b).magnitude() <= relative.mul_add(b.magnitude(), absolute),
                 "{name}: '{}' point {point}: {a} != {b}",
                 variable.name
             );
@@ -997,7 +997,13 @@ fn an_ac_print_card_prints_the_complex_components() {
         let phase = plot.value("vp(out)", point).unwrap().re;
         assert!((phase - out.im.atan2(out.re)).abs() < 1e-15);
         assert!(
-            (plot.value("vdb(out)", point).unwrap().re - 20.0 * magnitude.log10()).abs() < 1e-12
+            20.0f64
+                .mul_add(
+                    -magnitude.log10(),
+                    plot.value("vdb(out)", point).unwrap().re
+                )
+                .abs()
+                < 1e-12
         );
     }
     // The selected columns still reproduce the committed C golden's data.
@@ -1007,16 +1013,16 @@ fn an_ac_print_card_prints_the_complex_components() {
         let expected = want.column(name).expect("the golden has it");
         for (point, (a, b)) in got.iter().zip(&expected).enumerate() {
             assert!(
-                (*a - *b).magnitude() <= 1e-10 * b.magnitude() + 1e-12,
+                (*a - *b).magnitude() <= 1e-10f64.mul_add(b.magnitude(), 1e-12),
                 "{name} at point {point}: {a} != {b}"
             );
         }
     }
     // The C golden pins the physical values (C: vm(out) = 8.467330e-01 and
     // vp(out) = -5.60982e-01 rad at 100 Hz).
-    assert!((plot.value("vm(out)", 0).unwrap().re - 0.8467330).abs() < 1e-6);
-    assert!((plot.value("vp(out)", 0).unwrap().re + 0.5609821).abs() < 1e-6);
-    assert!((plot.value("vdb(out)", 0).unwrap().re + 1.4450701).abs() < 1e-6);
+    assert!((plot.value("vm(out)", 0).unwrap().re - 0.846_733_0).abs() < 1e-6);
+    assert!((plot.value("vp(out)", 0).unwrap().re + 0.560_982_1).abs() < 1e-6);
+    assert!((plot.value("vdb(out)", 0).unwrap().re + 1.445_070_1).abs() < 1e-6);
     // And the table prints the computed components: a component that is real at
     // every point is one number (the rawfile spells that column `re,0.0`).
     assert!(
@@ -1404,14 +1410,17 @@ fn a_four_card_transforms_the_final_period_and_leaves_the_rawfile_alone() {
     for order in [7, 9] {
         let (magnitude, _) = four_harmonic(&report, "Fourier analysis for v(in):", order);
         let expected = 2.0 / (f64::from(order) * std::f64::consts::PI);
-        assert!((magnitude - expected).abs() < 0.005 * expected + 1e-6);
+        assert!((magnitude - expected).abs() < 0.005f64.mul_add(expected, 1e-6));
     }
 
     // Compare the transfer-function phase, not an absolute output phase:
     // subtract the source's phase to cancel the discrete square wave's phase
     // bias and the common window reference. The lowpass delay is -atan(w*RC).
-    let gain =
-        |frequency: f64| (1.0 + (2.0 * std::f64::consts::PI * frequency * 1e-3).powi(2)).sqrt();
+    let gain = |frequency: f64| {
+        (2.0 * std::f64::consts::PI * frequency * 1e-3)
+            .mul_add(2.0 * std::f64::consts::PI * frequency * 1e-3, 1.0)
+            .sqrt()
+    };
     let (filtered, phase) = four_harmonic(&report, "Fourier analysis for v(out):", 1);
     let expected = 2.0 / std::f64::consts::PI / gain(1e3);
     assert!(
@@ -1478,7 +1487,9 @@ fn a_transformed_vector_the_output_selection_dropped_is_still_transformed() {
     assert_eq!(plot.value("v(out)", 0), None, "v(out) was not written");
     // The hidden vector is still transformed by the lowpass, not merely listed.
     let (filtered, _) = four_harmonic(&report, "Fourier analysis for v(out):", 1);
-    let gain = (1.0 + (2.0 * std::f64::consts::PI * 1e3 * 1e-3).powi(2)).sqrt();
+    let gain = (2.0 * std::f64::consts::PI * 1e3 * 1e-3)
+        .mul_add(2.0 * std::f64::consts::PI * 1e3 * 1e-3, 1.0)
+        .sqrt();
     let expected = 2.0 / std::f64::consts::PI / gain;
     assert!(
         (filtered - expected).abs() < 0.003,
@@ -1636,7 +1647,7 @@ fn the_m6_gate_deck_runs_every_analysis_end_to_end() {
     };
     let close = |what: &str, got: f64, want: f64, relative: f64| {
         assert!(
-            (got - want).abs() <= relative * want.abs() + 1e-9,
+            (got - want).abs() <= relative.mul_add(want.abs(), 1e-9),
             "{what}: {got} != {want}"
         );
     };

@@ -62,9 +62,9 @@ fn bsim4_with_intrinsic_and_terminal_asks() -> Plot {
 fn bsim4_intrinsic_cd_and_gm_match_independent_c_oracle() {
     let plot = bsim4_with_intrinsic_and_terminal_asks();
     for (name, expected) in [
-        ("@m1[id]", 2.743483712211524e-4_f64),
-        ("@m1[gm]", 8.464358463227711e-4),
-        ("@m1[ibd]", -1.300009999988938e-12),
+        ("@m1[id]", 2.743_483_712_211_524e-4_f64),
+        ("@m1[gm]", 8.464_358_463_227_711e-4),
+        ("@m1[ibd]", -1.300_009_999_988_938e-12),
         ("@m1[igd]", 0.),
         ("@m1[isub]", 0.),
     ] {
@@ -72,7 +72,7 @@ fn bsim4_intrinsic_cd_and_gm_match_independent_c_oracle() {
             .value(name, 0)
             .unwrap_or_else(|| panic!("missing {name}"));
         assert!(
-            (got.re - expected).abs() <= expected.abs() * 1e-8 + 3e-18,
+            (got.re - expected).abs() <= f64::mul_add(expected.abs(), 1e-8, 3e-18),
             "{name}: Rust {:e}, C {expected:e}",
             got.re
         );
@@ -99,23 +99,23 @@ fn jfet_and_mesfet_intrinsic_currents_match_independent_c_reference() {
         (
             "JFET native asks with series resistors and gate junction\nvd d 0 4\nvg g 0 -0.5\nvs s 0 0\nj1 d g s jm area=2 m=3\n.model jm njf(vto=-2 beta=1e-3 lambda=0.02 rd=10 rs=5 is=1e-12 pb=0.8)\n.options abstol=1e-15 reltol=1e-8\n.save @j1[id] @j1[ig] @j1[is] @j1[igd] i(vd) i(vg) i(vs)\n.op\n.end\n",
             &[
-                ("@j1[id]", 1.433910643688377e-2),
-                ("@j1[ig]", -2.696311055610332e-11),
-                ("@j1[is]", -1.433910640992066e-2),
-                ("@j1[igd]", -1.942830291161683e-11),
-                ("i(vd)", -1.433910643688341e-2),
-                ("i(vg)", 2.696311055610332e-11),
+                ("@j1[id]", 1.433_910_643_688_377e-2),
+                ("@j1[ig]", -2.696_311_055_610_332e-11),
+                ("@j1[is]", -1.433_910_640_992_066e-2),
+                ("@j1[igd]", -1.942_830_291_161_683e-11),
+                ("i(vd)", -1.433_910_643_688_341e-2),
+                ("i(vg)", 2.696_311_055_610_332e-11),
             ][..],
         ),
         (
             "MESFET native asks with series resistors and gate junction\nvd d 0 4\nvg g 0 -0.5\nvs s 0 0\nz1 d g s zm area=2 m=3\n.model zm nmf(vto=-2 beta=1e-3 lambda=0.02 b=0.3 alpha=2.5 rd=10 rs=5 is=1e-12)\n.options abstol=1e-15 reltol=1e-8\n.save @z1[cd] @z1[cg] @z1[is] @z1[cgd] i(vd) i(vg) i(vs)\n.op\n.end\n",
             &[
-                ("@z1[cd]", 9.956747847058347e-3),
-                ("@z1[cg]", -2.697404387981658e-11),
-                ("@z1[is]", -9.956747820084303e-3),
+                ("@z1[cd]", 9.956_747_847_058_347e-3),
+                ("@z1[cg]", -2.697_404_387_981_658e-11),
+                ("@z1[is]", -9.956_747_820_084_303e-3),
                 ("@z1[cgd]", -1.945_021_471_215_92e-11),
-                ("i(vd)", -9.956747847058356e-3),
-                ("i(vg)", 2.697404387981658e-11),
+                ("i(vd)", -9.956_747_847_058_356e-3),
+                ("i(vg)", 2.697_404_387_981_658e-11),
             ][..],
         ),
     ] {
@@ -126,7 +126,7 @@ fn jfet_and_mesfet_intrinsic_currents_match_independent_c_reference() {
                 .value(name, 0)
                 .unwrap_or_else(|| panic!("missing native C ask {name}"));
             assert!(
-                (value.re - reference).abs() <= reference.abs() * 2e-6 + 5e-16,
+                (value.re - reference).abs() <= f64::mul_add(reference.abs(), 2e-6, 5e-16),
                 "{name}: Rust {:e}, C {reference:e}",
                 value.re
             );

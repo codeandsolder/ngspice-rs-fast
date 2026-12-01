@@ -32,7 +32,7 @@ fn try_setup(card: &str, instance: &str, temperature: f64) -> Result<InstanceSet
 
 fn close(actual: f64, expected: f64) {
     assert!(
-        (actual - expected).abs() <= expected.abs() * 1e-13 + 1e-30,
+        (actual - expected).abs() <= expected.abs().mul_add(1e-13, 1e-30),
         "{actual:e} != {expected:e}"
     );
 }
@@ -87,8 +87,8 @@ fn geometry_subtracts_size_dependent_deltas_per_binning_unit() {
     let dw = 30e-9 + 2e-18 / 1e-6;
     close(m.pparam("dl").unwrap(), dl);
     close(m.pparam("dw").unwrap(), dw);
-    close(m.leff, 1e-6 - 2. * dl);
-    close(m.weff, 2e-6 - 2. * dw);
+    close(m.leff, 2.0f64.mul_add(-dl, 1e-6));
+    close(m.weff, 2.0f64.mul_add(-dw, 2e-6));
     let metres = setup("lint=20n ll=1e-18 binunit=0", "l=1u w=2u pd=4u ps=4u", 27.);
     close(metres.leff, m.leff);
     // BINUNIT selects micron- or metre-scaled coefficient inverses: the C
@@ -157,7 +157,7 @@ fn potential_and_threshold_derivations_are_self_consistent() {
     close(m.pparam("phis3").unwrap(), sqrt_phi * phi);
     // VFB is derived from the given VTH0, and VTH0 is left as given.
     close(vth0, 0.7);
-    close(m.pparam("vfb").unwrap(), 0.7 - phi - k1 * sqrt_phi);
+    close(m.pparam("vfb").unwrap(), k1.mul_add(-sqrt_phi, 0.7 - phi));
     // K1/K2 come from the doping defaults consistently.
     let npeak = m.pparam("npeak").unwrap();
     let nsub = m.pparam("nsub").unwrap();
@@ -289,7 +289,7 @@ fn junction_temperature_and_breakdown_follow_b3temp() {
     let nominal = setup("js=1e-4 jsw=1e-10 nj=1 xti=3", "l=1u w=2u ad=1p pd=2u", 27.);
     close(
         junction(&nominal, 0).saturation_current_a(),
-        1e-12 * 1e-4 + 2e-6 * 1e-10,
+        2e-6f64.mul_add(1e-10, 1e-12 * 1e-4),
     );
     close(junction(&nominal, 1).saturation_current_a(), 1e-14);
     assert!(nominal.drain_area == 1e-12 && nominal.drain_perimeter == 2e-6);

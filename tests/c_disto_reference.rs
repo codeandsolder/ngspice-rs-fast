@@ -105,7 +105,7 @@ fn compare(name: &str, inputs: &DeckInputs<'_>) {
                 let reference = ngspice_rs::primitives::Complex::new(re, im);
                 let difference = (*a - reference).magnitude();
                 assert!(
-                    difference <= 1e-6 * reference.magnitude() + floor,
+                    difference <= 1e-6f64.mul_add(reference.magnitude(), floor),
                     "{name}: plot {index} '{}' point {point}: {a} != {b}",
                     variable.name
                 );

@@ -859,13 +859,20 @@ mod tests {
                     &mut got.point_mut(point).unwrap()[1].im
                 };
                 let bound = tolerance.bound(*value);
-                *value += 0.5 * bound;
+                *value = 0.5f64.mul_add(bound, *value);
                 plots(&got, &want, &[], tolerance, None, None).unwrap();
                 *if component == "re" {
                     &mut got.point_mut(point).unwrap()[1].re
                 } else {
                     &mut got.point_mut(point).unwrap()[1].im
-                } += 2.0 * bound;
+                } = 2.0f64.mul_add(
+                    bound,
+                    *if component == "re" {
+                        &mut got.point_mut(point).unwrap()[1].re
+                    } else {
+                        &mut got.point_mut(point).unwrap()[1].im
+                    },
+                );
                 let error = plots(&got, &want, &[], tolerance, None, None).unwrap_err();
                 assert!(error.contains(&format!("v(out).{component}")), "{error}");
                 assert!(error.contains("first:") && error.contains("worst"));

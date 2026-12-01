@@ -58,7 +58,7 @@ fn solve(circuit: &mut Circuit) -> Vector {
 
 fn close(got: Real, want: Real) {
     assert!(
-        (got - want).abs() <= 1e-12 * want.abs() + 1e-15,
+        (got - want).abs() <= 1e-12f64.mul_add(want.abs(), 1e-15),
         "{got} != {want}"
     );
 }

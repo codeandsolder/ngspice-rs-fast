@@ -159,7 +159,7 @@ fn per_instance_summaries_follow_c_names_order_and_sampling() {
     let total = column(integrated, "v(onoise_total)")[0];
     let r2 = column(integrated, "v(onoise_total_r2)")[0];
     let r1_total = column(integrated, "v(onoise_total_r1)")[0];
-    close(total * total, r1_total * r1_total + r2 * r2, 1e-12);
+    close(total * total, r2.mul_add(r2, r1_total * r1_total), 1e-12);
 }
 
 #[test]
@@ -210,8 +210,8 @@ r2 out 0 rf
     assert_eq!(frequencies, [1e200, 2e200]);
     let powers = column(spectrum, "onoise_r2_1overf");
     close(powers[0].powi(2), 2.5, 1e-12);
-    close(powers[1].powi(2), 2.5 * 2_f64.powf(1.5), 1e-12);
-    let expected = 1e200 * (2_f64.powf(2.5) - 1.);
+    close(powers[1].powi(2), 2.5 * 1.5f64.exp2(), 1e-12);
+    let expected = 1e200 * (2.5f64.exp2() - 1.);
     let integrated = &plots[1];
     close(
         column(integrated, "v(onoise_total_r2_1overf)")[0].powi(2),
@@ -379,7 +379,7 @@ struct Unported {
 }
 
 impl Device for Unported {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "x1"
     }
     fn designator(&self) -> char {
@@ -706,12 +706,12 @@ fn physical_damping_noise_phase_has_its_own_bias_transfer_and_thermal_density() 
         let bias = &plots[0];
         close(
             bias.value("v(out)", 0).unwrap().re,
-            0.1 / (0.1 + 2. * noise_g),
+            0.1 / 2.0f64.mul_add(noise_g, 0.1),
             1e-10,
         );
         let spectrum = &plots[1];
         for (i, frequency) in column(spectrum, "frequency").into_iter().enumerate() {
-            let g = 0.1 + 2. * noise_g;
+            let g = 2.0f64.mul_add(noise_g, 0.1);
             let denominator = g.hypot(TAU * frequency * 2e-6);
             let current_noise = (4. * BOLTZMANN * KELVIN * g).sqrt();
             close(
@@ -770,12 +770,12 @@ fn storage_local_noise_bias_does_not_remove_physical_noise_generators() {
     let current = 0.9 / (2. + 8.5 + 0.001);
     close(
         plots[0].value("v(p)", 0).unwrap().re,
-        1. - 2. * current,
+        2.0f64.mul_add(-current, 1.),
         1e-10,
     );
     close(
         plots[0].value("i(c1)", 0).unwrap().re,
-        (0.1 + current * 0.001) * 2. / 113.,
+        f64::mul_add(current, 0.001, 0.1) * 2. / 113.,
         1e-10,
     );
     use ngspice_rs::primitives::Complex;

@@ -40,7 +40,7 @@ fn column(p: &Plot, name: &str) -> Vec<f64> {
 }
 fn close(got: f64, want: f64, relative: f64, absolute: f64) {
     assert!(
-        (got - want).abs() <= relative * want.abs() + absolute,
+        (got - want).abs() <= relative.mul_add(want.abs(), absolute),
         "{got:e} != {want:e}"
     );
 }
@@ -74,10 +74,10 @@ fn diode_area_follows_the_junction_law() {
     assert_eq!(plot.variables()[0].unit, "voltage");
     let (current, is): (f64, f64) = (1e-3, 1e-14);
     let v = column(&plot, "v(a)");
-    let nvt = v[0] / (current / is + 1.).ln();
+    let nvt = v[0] / (current / is).ln_1p();
     for (area, v) in column(&plot, "v(param-sweep)").iter().zip(&v) {
         // gmin (1e-12 S) carries < 1e-12 A of the 1 mA.
-        close(*v, nvt * (current / (is * area) + 1.).ln(), 1e-12, 0.);
+        close(*v, nvt * (current / (is * area)).ln_1p(), 1e-12, 0.);
     }
     assert_eq!(v.len(), 15);
     assert!(v.windows(2).all(|w| w[1] < w[0]));

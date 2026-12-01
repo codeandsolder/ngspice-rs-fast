@@ -72,7 +72,7 @@ fn same_rows(ours: &Plot, theirs: &Plot, relative: f64, absolute: f64) {
             .enumerate()
         {
             assert!(
-                (*x - y).magnitude() <= relative * y.magnitude() + absolute,
+                (*x - y).magnitude() <= relative.mul_add(y.magnitude(), absolute),
                 "{name}[{k}]: port {x:?}, C {y:?}"
             );
         }

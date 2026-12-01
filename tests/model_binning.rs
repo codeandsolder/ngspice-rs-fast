@@ -585,7 +585,7 @@ fn geometry_sweep_rebinds_overlapping_bins_and_structural_nodes() {
     for (row, &want) in reference.iter().enumerate() {
         let current = plot.value("i(vd)", row).unwrap().re;
         assert!(
-            (current - want).abs() <= 1e-12 + 1e-3 * want.abs(),
+            (current - want).abs() <= 1e-3f64.mul_add(want.abs(), 1e-12),
             "independent ngspice row {row}: {current:e} vs {want:e}"
         );
         let drain = plot.value("v(m1#drain)", row).unwrap().re;
@@ -603,14 +603,14 @@ fn geometry_sweep_rebinds_overlapping_bins_and_structural_nodes() {
         let current = plot.value("i(vd)", row).unwrap().re;
         let want = expected.value("i(vd)", 0).unwrap().re;
         assert!(
-            (current - want).abs() <= 1e-10 + 1e-6 * want.abs(),
+            (current - want).abs() <= 1e-6f64.mul_add(want.abs(), 1e-10),
             "row {row}: {current:e} vs {want:e}"
         );
         for variable in expected.variables() {
             let actual = plot.value(&variable.name, row).unwrap();
             let want = expected.value(&variable.name, 0).unwrap();
             assert!(
-                (actual.re - want.re).abs() <= 1e-9 + 1e-6 * want.re.abs(),
+                (actual.re - want.re).abs() <= 1e-6f64.mul_add(want.re.abs(), 1e-9),
                 "row {row}: {}: {actual:?} vs {want:?}",
                 variable.name
             );

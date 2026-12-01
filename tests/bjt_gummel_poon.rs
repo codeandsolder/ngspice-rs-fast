@@ -14,7 +14,7 @@ use std::path::Path;
 
 use ngspice_conformance::fixtures;
 
-const VT: f64 = (1.38064852e-23 / 1.6021766208e-19) * 300.15;
+const VT: f64 = (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
 
 fn netlist(body: &str) -> ngspice_rs::netlist::ast::Netlist {
     Parser::new()
@@ -35,7 +35,7 @@ fn run(c: &mut Circuit, kind: AnalysisKind, args: &[&str]) -> Plot {
 }
 fn close(a: f64, b: f64, relative: f64, absolute: f64) {
     assert!(
-        (a - b).abs() <= relative * b.abs() + absolute,
+        (a - b).abs() <= relative.mul_add(b.abs(), absolute),
         "{a:e} != {b:e}"
     );
 }
@@ -51,7 +51,7 @@ fn entry(matrix: &SparseMatrix, row: usize, col: usize) -> f64 {
 #[test]
 fn operating_point_obeys_independent_gummel_poon_equations_and_kcl() {
     let model = "is=1e-15 bf=100 br=2 vaf=50 var=10 ikf=10m ikr=1m ise=1e-14 ne=1.5 isc=1e-14 nc=2 rb=100 rbm=10 re=2 rc=5";
-    let legacy_vt = (1.3806226e-23 / 1.6021918e-19) * 300.15;
+    let legacy_vt = (1.380_622_6e-23 / 1.602_191_8e-19) * 300.15;
     for (family, pol, vt) in [
         ("npn", 1., VT),
         ("pnp", -1., VT),
@@ -75,21 +75,21 @@ fn operating_point_obeys_independent_gummel_poon_equations_and_kcl() {
         let (vb, vc, ve) = (v("q1#base"), v("q1#collcx"), v("q1#emitter"));
         let (vbe, vbc) = (vb - ve, vb - vc);
         let gmin = 1e-12;
-        let junction = |v: f64, n: f64, is: f64| is * ((v / (n * vt)).exp() - 1.);
+        let junction = |v: f64, n: f64, is: f64| is * (v / (n * vt)).exp_m1();
         let cbe = junction(vbe, 1., 1e-15);
         let cbc = junction(vbc, 1., 1e-15);
-        let cben = junction(vbe, 1.5, 1e-14) + gmin * vbe;
-        let cbcn = junction(vbc, 2., 1e-14) + gmin * vbc;
+        let cben = f64::mul_add(gmin, vbe, junction(vbe, 1.5, 1e-14));
+        let cbcn = f64::mul_add(gmin, vbc, junction(vbc, 2., 1e-14));
         let q1 = 1. / (1. - vbc / 50. - vbe / 10.);
-        let qb = q1 * (1. + (1. + 4. * (cbe / 10e-3 + cbc / 1e-3)).sqrt()) / 2.;
+        let qb = q1 * (1. + 4.0f64.mul_add(cbe / 10e-3 + cbc / 1e-3, 1.).sqrt()) / 2.;
         // The vertical substrate junction is gmin from ground to the internal collector.
-        let ic = (cbe - cbc) / qb - cbc / 2. - cbcn + gmin * vc;
+        let ic = f64::mul_add(gmin, vc, (cbe - cbc) / qb - cbc / 2. - cbcn);
         let ib = cbe / 100. + cben + cbc / 2. + cbcn;
         close(-pol * p.value("i(vc)", 0).unwrap().re, ic, 1e-7, 1e-15);
         close(-pol * p.value("i(vb)", 0).unwrap().re, ib, 1e-7, 1e-15);
         // Series resistances: RC, RE and the qb-modulated base resistance.
         close(ic, (3. - vc) / 5., 1e-7, 1e-15);
-        close(ib + ic - gmin * vc, ve / 2., 1e-7, 1e-15);
+        close(f64::mul_add(gmin, -vc, ib + ic), ve / 2., 1e-7, 1e-15);
         close(ib, (0.78 - vb) / (10. + 90. / qb), 1e-7, 1e-15);
         assert!(qb > 1.05, "high injection and Early effect act: qb = {qb}");
     }
@@ -104,24 +104,24 @@ fn mixed_thermal_conventions_match_independent_saturation_currents() {
     for (temp, legacy_ic, native_ic, legacy_ib, native_ib) in [
         (
             -30.,
-            0.009273769520897595,
-            0.009268867219610736,
-            0.00010078238320271607,
-            0.00010071085939234458,
+            0.009_273_769_520_897_595,
+            0.009_268_867_219_610_736,
+            0.000_100_782_383_202_716_07,
+            0.000_100_710_859_392_344_58,
         ),
         (
             27.,
-            0.10677327952666454,
-            0.10672691389191268,
-            0.005358872646165118,
-            0.005354550361926742,
+            0.106_773_279_526_664_54,
+            0.106_726_913_891_912_68,
+            0.005_358_872_646_165_118,
+            0.005_354_550_361_926_742,
         ),
         (
             95.,
-            0.5772918837663642,
-            0.5770333602215145,
-            0.13844845897562896,
-            0.13832637287993252,
+            0.577_291_883_766_364_2,
+            0.577_033_360_221_514_5,
+            0.138_448_458_975_628_96,
+            0.138_326_372_879_932_52,
         ),
     ] {
         let mut deck = String::new();
@@ -274,7 +274,7 @@ fn load_on(
 fn residual(a: &SparseMatrix, b: &Vector, x: &Vector) -> Vec<f64> {
     let mut r: Vec<f64> = b.as_slice().iter().map(|v| -v).collect();
     for t in a.triplets() {
-        r[t.row] += t.value * x.as_slice()[t.col];
+        r[t.row] = f64::mul_add(t.value, x.as_slice()[t.col], r[t.row]);
     }
     r
 }
@@ -296,7 +296,7 @@ fn newton_and_companion_jacobians_are_exact() {
             // Move off the solution so every branch carries a nonzero residual.
             let mut x = bias.clone();
             for (i, value) in x.as_mut_slice().iter_mut().enumerate() {
-                *value += 0.003 * ((i % 5) as f64 - 2.);
+                *value = 0.003f64.mul_add((i % 5) as f64 - 2., *value);
             }
             let dt = 1e-9;
             let coefficients = StepHistory::new()
@@ -655,7 +655,9 @@ fn sensitivity_matches_the_reference_on_the_fixture_card() {
                 .map(|raw| column(&raw.plots[0].plot, &variable.name)),
         )
         .unwrap();
-        if (actual - reference).abs() > 1e-6 * reference.abs() + 1e-9 || !actual.is_finite() {
+        if (actual - reference).abs() > 1e-6f64.mul_add(reference.abs(), 1e-9)
+            || !actual.is_finite()
+        {
             mismatches.push(format!("{}: {actual:e} != {reference:e}", variable.name));
         }
     }
@@ -703,7 +705,11 @@ fn bipolar_and_diode_fixed_stamps_replay_the_unbound_matrix() {
         for step in 0..6 {
             let mut x = bias.clone();
             for (k, element) in x.as_mut_slice().iter_mut().enumerate() {
-                *element += 0.0001 * (f64::from(step) + 1.) * ((k % 3) as f64 - 1.);
+                *element = f64::mul_add(
+                    (0.0001 * (f64::from(step) + 1.)),
+                    (k % 3) as f64 - 1.,
+                    *element,
+                );
             }
             let integration = (step % 2 != 0).then_some(&coeff);
             let (plain, rhs, state) = load(&c, &x, &history, &context, integration);
@@ -848,7 +854,7 @@ fn physical_taylor_reconstructs_multivariate_gummel_poon_equations()
                                 sample.1.get(row).unwrap()
                             }
                         };
-                        (8. * (value(2) - value(1)) - (value(3) - value(0))) / (12. * h)
+                        8.0f64.mul_add(value(2) - value(1), -(value(3) - value(0))) / (12. * h)
                     };
                     for row in 0..c.unknown_count() {
                         // 32 eps covers the sparse stamp accumulation,
@@ -862,7 +868,8 @@ fn physical_taylor_reconstructs_multivariate_gummel_poon_equations()
                         let exact = jet.conductance[0].get(row, col);
                         let numeric = stencil(0, row);
                         assert!(
-                            (exact - numeric).abs() <= 2e-6 * numeric.abs() + 1e-10 + roundoff,
+                            (exact - numeric).abs()
+                                <= 2e-6f64.mul_add(numeric.abs(), 1e-10) + roundoff,
                             "{family} {subs} {base} {collector} dF[{row},{col}]: {exact:e} != {numeric:e} (roundoff {roundoff:e})"
                         );
                         close(
@@ -915,10 +922,10 @@ fn derivative_array_with_bjt_preserves_independent_base_and_collector_charge()
                 let normalized_bc = normalized_be - 0.9;
                 let (be, gbe) = junction(normalized_be);
                 let (bc, gbc) = junction(normalized_bc);
-                let base = be / 100. + bc / 2. + 1e-12 * (normalized_be + normalized_bc);
-                let collector = be - bc - bc / 2. - 1e-12 * normalized_bc + 0.9e-12;
-                let qbe_rate = 100. * (20e-12 + 5e-9 * gbe);
-                let qbc_rate = 100. * (30e-12 + 2e-9 * gbc);
+                let base = 1e-12f64.mul_add(normalized_be + normalized_bc, be / 100. + bc / 2.);
+                let collector = 1e-12f64.mul_add(-normalized_bc, be - bc - bc / 2.) + 0.9e-12;
+                let qbe_rate = 100. * 5e-9f64.mul_add(gbe, 20e-12);
+                let qbc_rate = 100. * 2e-9f64.mul_add(gbc, 30e-12);
                 close(v("v(first)"), pol * 0.1, 1e-9, 1e-10);
                 close(v("v(out)"), 0., 0., 1e-9);
                 close(
@@ -943,9 +950,9 @@ fn bipolar_reverse_diffusion_and_depletion_crossings_are_localized()
     let initial = -0.2;
     let collector = 0.1;
     let expected_times = [
-        (-3. * VT - initial) / rate,
+        (-3.0f64).mul_add(VT, -initial) / rate,
         -initial / rate,
-        (collector - 3. * VT - initial) / rate,
+        (3.0f64.mul_add(-VT, collector) - initial) / rate,
         (0.4 - initial) / rate,
         (collector + 0.4 - initial) / rate,
     ];
@@ -994,16 +1001,16 @@ fn bipolar_reverse_diffusion_and_depletion_crossings_are_localized()
                 let (be, gbe) = junction(vbe);
                 let (bc, gbc) = junction(vbc);
                 let inverse_qb = 1. - vbc / 10.;
-                let base_current = be / 100. + bc / 2. + 1e-12 * (vbe + vbc);
+                let base_current = 1e-12f64.mul_add(vbe + vbc, be / 100. + bc / 2.);
                 let collector_current =
-                    (be - bc) * inverse_qb - bc / 2. - 1e-12 * vbc + 1e-12 * collector;
+                    1e-12f64.mul_add(collector, (be - bc) * inverse_qb - bc / 2. - 1e-12 * vbc);
                 let diffusion = if vbe > 0. {
-                    5e-9 * (gbe * inverse_qb - be / 10.)
+                    5e-9 * f64::mul_add(gbe, inverse_qb, -(be / 10.))
                 } else {
                     5e-9 * gbe
                 };
                 let qbe_rate = rate * (depletion(vbe, 20e-12, 0.5) + diffusion);
-                let qbc_rate = rate * (depletion(vbc, 30e-12, 0.4) + 2e-9 * gbc);
+                let qbc_rate = rate * 2e-9f64.mul_add(gbc, depletion(vbc, 30e-12, 0.4));
                 close(at("@q1[i]"), -at("i(vc)"), 1e-8, 1e-13);
                 close(
                     at("i(vc)"),

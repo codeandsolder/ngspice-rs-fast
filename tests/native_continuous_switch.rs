@@ -85,9 +85,9 @@ fn continuous_dc_sweep_all_laws_threshold_directions_and_terminal_loading() -> S
             (8, 1. - t, -2.),
         ] {
             let g = match port {
-                1 | 2 => 100_f64.powf(fraction.powi(2) * (3. - 2. * fraction)) / 1000.,
+                1 | 2 => 100_f64.powf(fraction.powi(2) * 2.0f64.mul_add(-fraction, 3.)) / 1000.,
                 5 | 6 => 100_f64.powf(fraction) / 1000.,
-                _ => (1000. * (1. - fraction) + 10. * fraction).recip(),
+                _ => 10.0f64.mul_add(fraction, 1000. * (1. - fraction)).recip(),
             };
             let name = format!("i(vb{port})");
             close(
@@ -142,7 +142,11 @@ fn ac_is_the_signed_derivative_of_dc_current_including_clamped_regions() -> Spic
         for c in [1.5, 2.25, 3., 3.75, 4.5] {
             let dc = |direction: Real| {
                 run(
-                    &differential_deck(model, c + direction * h * 0.3, -2. + direction * h * 0.7),
+                    &differential_deck(
+                        model,
+                        (direction * h).mul_add(0.3, c),
+                        (direction * h).mul_add(0.7, -2.),
+                    ),
                     AnalysisKind::OperatingPoint,
                     &[],
                 )
@@ -267,8 +271,8 @@ A1 %gd(c 0) %gd(out 0) m
     for index in 0..plot.point_count() {
         let control = value(&plot, "v(c)", index);
         let t = ((control - 2.) / 2.).clamp(0., 1.);
-        let g = 100_f64.powf(t.powi(2) * (3. - 2. * t)) / 1000.;
-        let expected = (1. + 100. * g).recip();
+        let g = 100_f64.powf(t.powi(2) * 2.0f64.mul_add(-t, 3.)) / 1000.;
+        let expected = 100.0f64.mul_add(g, 1.).recip();
         close(
             "loaded resistance",
             value(&plot, "v(out)", index),
@@ -452,7 +456,7 @@ W1 p2 0 Vsen mi
         let c = value(&plot, "v(c)", index);
         let t = ((c - 2.) / 2.).clamp(0., 1.);
         for (name, fraction, voltage) in [("i(vb1)", t, 1.), ("i(vb2)", 1. - t, -2.)] {
-            let g = 100_f64.powf(fraction.powi(2) * (3. - 2. * fraction)) / 1000.;
+            let g = 100_f64.powf(fraction.powi(2) * 2.0f64.mul_add(-fraction, 3.)) / 1000.;
             close(name, value(&plot, name, index), -voltage * g, 1e-9, 1e-12);
         }
         close(
@@ -510,7 +514,7 @@ fn continuous_physical_taylor_preserves_all_laws_and_one_sided_joins() -> SpiceR
             // Include the bounded joins and the unbounded floor. The
             // reference below is independent of the engine's local germs.
             let floor = if logarithmic {
-                (1e-12_f64).ln() / (0.01_f64).ln()
+                (1e-12_f64).log((0.01_f64))
             } else {
                 (1e-9 - 1000.) / (10. - 1000.)
             };
@@ -531,7 +535,7 @@ fn continuous_physical_taylor_preserves_all_laws_and_one_sided_joins() -> SpiceR
                 } else {
                     0.002
                 };
-                state[1].set(cp, rate * width + 0.04)?;
+                state[1].set(cp, f64::mul_add(rate, width, 0.04))?;
                 state[1].set(cn, 0.04)?;
                 state[1].set(p, 0.03)?;
                 state[1].set(n, -0.01)?;
@@ -554,7 +558,7 @@ fn continuous_physical_taylor_preserves_all_laws_and_one_sided_joins() -> SpiceR
                     let flat = bounded && (t < 0. || t > 1.);
                     let (g, dg) = if logarithmic {
                         let (exponent, slope) = if cubic {
-                            (x * x * (3. - 2. * x), 6. * x * (1. - x))
+                            (x * x * 2.0f64.mul_add(-x, 3.), 6. * x * (1. - x))
                         } else {
                             (x, 1.)
                         };

@@ -6,7 +6,7 @@ use ngspice_rs::primitives::SpiceResult;
 #[track_caller]
 fn close(actual: f64, expected: f64, absolute: f64, label: &str) {
     assert!(
-        (actual - expected).abs() <= absolute + 3e-7 * actual.abs().max(expected.abs()),
+        (actual - expected).abs() <= 3e-7f64.mul_add(actual.abs().max(expected.abs()), absolute),
         "{label}: actual {actual:e}, expected {expected:e}"
     );
 }

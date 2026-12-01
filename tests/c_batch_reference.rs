@@ -115,7 +115,7 @@ fn compare_with_c_batch(name: &str, inputs: &DeckInputs<'_>) {
                 let reference = ngspice_rs::primitives::Complex::new(re, im);
                 let difference = (*a - reference).magnitude();
                 assert!(
-                    difference <= 1e-9 * reference.magnitude() + 1e-12,
+                    difference <= 1e-9f64.mul_add(reference.magnitude(), 1e-12),
                     "{name}: plot {index} '{want_name}' point {point}: {a} != {b}"
                 );
             }

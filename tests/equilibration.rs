@@ -19,7 +19,7 @@ fn matrices(values: &[&[f64]]) -> (SparseMatrix, Matrix) {
 
 fn close(got: f64, expected: f64) {
     assert!(
-        (got - expected).abs() <= 1e-13 * expected.abs() + 1e-28,
+        (got - expected).abs() <= 1e-13f64.mul_add(expected.abs(), 1e-28),
         "{got} != {expected}"
     );
 }
@@ -56,14 +56,17 @@ fn mixed_voltage_current_column_scales_pivot_repeated_rhs_and_owned_snapshots() 
             close(x.as_slice()[0], expected[0]);
             close(x.as_slice()[1], expected[1]);
             close(1e20 * x.as_slice()[1], b[0]);
-            close(x.as_slice()[0] + 2e20 * x.as_slice()[1], b[1]);
+            close(2e20f64.mul_add(x.as_slice()[1], x.as_slice()[0]), b[1]);
             let error = sf.check_residual(&rhs, &x).unwrap();
             // Metadata is in original equation units, not R*M*C coordinates.
             let tol = 128.0 * f64::EPSILON * 2.0;
-            close(error.row_bounds[0], tol * (1e20 * x.max_abs() + b[0].abs()));
+            close(
+                error.row_bounds[0],
+                tol * 1e20f64.mul_add(x.max_abs(), b[0].abs()),
+            );
             close(
                 error.row_bounds[1],
-                tol * ((1.0 + 2e20) * x.max_abs() + b[1].abs()),
+                tol * f64::mul_add((1.0 + 2e20), x.max_abs(), b[1].abs()),
             );
             assert!(
                 error
@@ -133,11 +136,11 @@ fn complex_frequency_assembly_pivot_scales_phases_and_snapshot() {
         let tol = 128.0 * f64::EPSILON * 2.0;
         close(
             error.row_bounds[0],
-            tol * (1e20 * max_x + rhs[0].magnitude()),
+            tol * 1e20f64.mul_add(max_x, rhs[0].magnitude()),
         );
         close(
             error.row_bounds[1],
-            tol * ((1.0 + 2e20) * max_x + rhs[1].magnitude()),
+            tol * f64::mul_add((1.0 + 2e20), max_x, rhs[1].magnitude()),
         );
         assert!(
             error
@@ -349,7 +352,7 @@ fn curtis_reid_balancing_solves_the_behavioural_zero_start_cycle() {
     assert!(refined.quality.maximum <= 1e-12);
     let x = &refined.solution;
     assert_eq!(x.as_slice()[0], 2.0);
-    assert!((x.as_slice()[1] / (-1e99 + 1e32 * 2.0) - 1.0).abs() < 1e-15);
+    assert!((x.as_slice()[1] / 1e32f64.mul_add(2.0, -1e99) - 1.0).abs() < 1e-15);
     assert!((x.as_slice()[2] + 2e-3).abs() < 1e-18);
     assert!((x.as_slice()[3] / 1e96 - 1.0).abs() < 1e-15);
     balanced.check_residual(&rhs, x).unwrap();
