@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BinaryEvent {
-    pub(crate) time: Real,
-    pub(crate) target: bool,
+pub(in crate::devices) struct BinaryEvent {
+    pub(in crate::devices) time: Real,
+    pub(in crate::devices) target: bool,
 }
 
 /// Variable-length immutable-on-share event history. Only a disposable
