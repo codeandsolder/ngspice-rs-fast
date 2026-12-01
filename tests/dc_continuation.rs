@@ -1635,7 +1635,7 @@ fn typed_fixed_source_and_custom_ladder_close_at_their_own_stage_limit() {
         (
             custom_ladder(Vec::new(), Some(SourceStepping::uniform(4, 1e-8).unwrap())),
             vec![0., 0.25, 0.5, 0.75, 1., 1.],
-            1e-8,
+            1e-8_f64,
         ),
     ] {
         let continuation = ContinuationPolicy {
