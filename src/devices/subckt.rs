@@ -777,7 +777,7 @@ impl<'a> Expander<'a> {
                     if let Some(expression) = setting.expression.take() {
                         let value = scope.evaluate(&expression, &mut self.budget)?;
                         setting.value = Some(crate::netlist::ast::PositionedValue {
-                            text: crate::netlist::elaborate::format_literal(value),
+                            text: crate::netlist::elaborate::format_evaluated(&expression, value),
                             location: setting.location.clone(),
                         });
                     }

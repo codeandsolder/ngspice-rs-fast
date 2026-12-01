@@ -42,6 +42,7 @@ pub(super) struct Ctx<'a> {
     pub shadowing: &'a [String],
     /// Control vectors and variables may share names with callable functions.
     pub control_names: bool,
+    pub prepared_scalar: bool,
 }
 
 impl Ctx<'_> {
@@ -154,6 +155,7 @@ pub(super) fn into_error(origin: SourcePosition<'_>, total: usize, fail: Fail) -
         remaining_nodes: MAX_TREE_NODES,
         shadowing: &[],
         control_names: false,
+        prepared_scalar: false,
     }
     .location(fail.remaining);
     if fail.unsupported {
@@ -550,14 +552,20 @@ fn identifier_or_call(input: &mut In<'_>) -> Res<Built<Expr>> {
         return prepared_phase(input, start, lowered);
     }
     let Some(function) = Function::from_name(&lowered) else {
+        if input.state.prepared_scalar && matches!(lowered.as_str(), "v" | "i") {
+            return prepared_probe(input, start, lowered);
+        }
         return user_call(input, start, lowered);
     };
     ws.parse_next(input)?;
     let open = input.eof_offset();
     literal("(").void().parse_next(input)?;
     enter(input, open)?;
-    let arguments: Vec<Built<Expr>> =
-        separated(1.., conditional, (ws, literal(","))).parse_next(input)?;
+    let previous = input.state.prepared_scalar;
+    input.state.prepared_scalar |= function == Function::LtspiceSubstitute;
+    let arguments = separated(1.., conditional, (ws, literal(","))).parse_next(input);
+    input.state.prepared_scalar = previous;
+    let arguments: Vec<Built<Expr>> = arguments?;
     close(input, open)?;
     leave(input);
     if arguments.len() != function.arity() {
@@ -591,7 +599,10 @@ fn prepared_phase(input: &mut In<'_>, start: usize, name: String) -> Res<Built<E
     literal("(").void().parse_next(input)?;
     enter(input, open)?;
     let selected = if name == LTSPICE_PHASE_SELECT {
-        let value = conditional(input)?;
+        let previous = std::mem::replace(&mut input.state.prepared_scalar, true);
+        let value = conditional(input);
+        input.state.prepared_scalar = previous;
+        let value = value?;
         ws.parse_next(input)?;
         if opt(literal(",")).parse_next(input)?.is_none() {
             return Err(cut(
@@ -622,9 +633,68 @@ fn prepared_phase(input: &mut In<'_>, start: usize, name: String) -> Res<Built<E
     }
 }
 
+/// Electrical probe node names are not scalar identifiers. A prepared
+/// static alternative can still pass a probe as a discarded macro actual.
+/// Preserve arity and reject a selected probe at evaluation, rather than
+/// imposing scalar token syntax on a node name.
+fn prepared_probe(input: &mut In<'_>, start: usize, name: String) -> Res<Built<Expr>> {
+    let checkpoint = input.checkpoint();
+    let remaining = input.state.remaining_nodes;
+    let depth = input.state.depth;
+    if let Ok(value) = user_call(input, start, name.clone()) {
+        return Ok(value);
+    }
+    input.reset(&checkpoint);
+    input.state.remaining_nodes = remaining;
+    input.state.depth = depth;
+    ws.parse_next(input)?;
+    let open = input.eof_offset();
+    literal("(").void().parse_next(input)?;
+    enter(input, open)?;
+    let mut args = Vec::new();
+    loop {
+        ws.parse_next(input)?;
+        let at = input.eof_offset();
+        let node: &str = take_while(1.., |c: char| {
+            !c.is_ascii_whitespace() && !matches!(c, '(' | ')' | ',')
+        })
+        .parse_next(input)?;
+        if node.is_empty() {
+            return Err(cut(at, "empty electrical probe operand"));
+        }
+        let span = span(input, at, input.eof_offset());
+        args.push(
+            input
+                .state
+                .node(at, 0, || Expr {
+                    kind: ExprKind::UserCall {
+                        name: LTSPICE_INVALID_PHASE.to_owned(),
+                        arguments: Vec::new(),
+                    },
+                    span,
+                })?
+                .node,
+        );
+        ws.parse_next(input)?;
+        if opt(literal(",")).parse_next(input)?.is_none() {
+            break;
+        }
+    }
+    close(input, open)?;
+    leave(input);
+    let span = span(input, start, input.eof_offset());
+    input.state.node(start, 1, || Expr {
+        kind: ExprKind::UserCall {
+            name,
+            arguments: args,
+        },
+        span,
+    })
+}
+
 /// Skip one syntactically balanced argument without interpreting it in the
 /// wrong phase. The input byte and nesting limits still apply.
-fn skip_phase_payload(input: &mut In<'_>) -> Res<()> {
+pub(super) fn skip_phase_payload(input: &mut In<'_>) -> Res<()> {
     let start = input.eof_offset();
     let mut depth = 0usize;
     for (offset, byte) in input.input.bytes().enumerate() {
@@ -769,6 +839,7 @@ fn parse_with_names(
             remaining_nodes,
             shadowing,
             control_names,
+            prepared_scalar: false,
         },
     };
     let run = |input: &mut In<'_>| -> Res<Built<Expr>> {

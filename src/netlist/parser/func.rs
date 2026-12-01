@@ -83,6 +83,7 @@ pub(super) fn definition(
             remaining_nodes: crate::netlist::expr::MAX_TREE_NODES,
             shadowing: &[],
             control_names: false,
+            prepared_scalar: false,
         },
     };
     let card = match card(&mut input, spelling, &raw.location, auto_gnd) {
