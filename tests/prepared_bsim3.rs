@@ -321,21 +321,21 @@ fn source_local_temperature_and_width_scale_match_equivalent_explicit_cards() ->
     ))?;
     let lc = RunConfig::from_netlist(&ln)?;
     let ec = RunConfig::from_netlist(&en)?;
-    let mut l = lc.prepared_circuit(&ln, declarations(&local))?;
-    let mut e = ec.prepared_circuit(&en, declarations(&explicit))?;
+    let mut local_circuit = lc.prepared_circuit(&ln, declarations(&local))?;
+    let mut explicit_circuit = ec.prepared_circuit(&en, declarations(&explicit))?;
     for (kind, args) in [
         (AnalysisKind::OperatingPoint, vec![]),
         (AnalysisKind::Ac, vec!["lin", "5", "1k", "1meg"]),
     ] {
-        let a = solve(&mut l, &lc, kind, &args)?;
-        let b = solve(&mut e, &ec, kind, &args)?;
-        assert_eq!(a.point_count(), b.point_count());
-        for idx in 0..a.point_count() {
+        let local_plot = solve(&mut local_circuit, &lc, kind, &args)?;
+        let explicit_plot = solve(&mut explicit_circuit, &ec, kind, &args)?;
+        assert_eq!(local_plot.point_count(), explicit_plot.point_count());
+        for idx in 0..local_plot.point_count() {
             for name in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"] {
-                let x = a.value(name, idx).unwrap();
-                let y = b.value(name, idx).unwrap();
-                close(x.re, y.re, 1e-8, 1e-13, name);
-                close(x.im, y.im, 1e-8, 1e-13, name);
+                let local_value = local_plot.value(name, idx).unwrap();
+                let explicit_value = explicit_plot.value(name, idx).unwrap();
+                close(local_value.re, explicit_value.re, 1e-8, 1e-13, name);
+                close(local_value.im, explicit_value.im, 1e-8, 1e-13, name);
             }
         }
     }

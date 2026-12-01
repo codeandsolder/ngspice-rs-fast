@@ -459,46 +459,53 @@ impl ngspice_rs::devices::DeviceConvergence for PreparationProbe {
 #[test]
 fn prepared_point_reuses_ordered_setters_for_load_convergence_and_observation() {
     use ngspice_rs::devices::ConvergenceRequest;
-    let mut c = Circuit::new();
+    let mut device_circuit = Circuit::new();
     let preparations = std::rc::Rc::new(std::cell::Cell::new(0));
-    let node = c.add_node("a").unwrap();
-    c.add_device(Box::new(PreparationProbe {
-        nodes: [node, NodeId::GROUND],
-        value: 1.,
-        preparations: preparations.clone(),
-    }))
-    .unwrap();
-    c.finalize().unwrap();
-    c.set_observations(&["@rprobe[value]".into()]).unwrap();
+    let node = device_circuit.add_node("a").unwrap();
+    device_circuit
+        .add_device(Box::new(PreparationProbe {
+            nodes: [node, NodeId::GROUND],
+            value: 1.,
+            preparations: preparations.clone(),
+        }))
+        .unwrap();
+    device_circuit.finalize().unwrap();
+    device_circuit
+        .set_observations(&["@rprobe[value]".into()])
+        .unwrap();
     let base = ModelContext::default();
-    let x = c.instance_override("rprobe", "x", 2., &base).unwrap();
-    let y = c.instance_override("rprobe", "y", 3., &base).unwrap();
-    let a = base
-        .with_instance_override(x)
-        .unwrap()
-        .with_instance_override(y)
+    let x_override = device_circuit
+        .instance_override("rprobe", "x", 2., &base)
         .unwrap();
-    let b = base
-        .with_instance_override(y)
-        .unwrap()
-        .with_instance_override(x)
+    let y_override = device_circuit
+        .instance_override("rprobe", "y", 3., &base)
         .unwrap();
-    let run = c.prepare_run();
-    let history = c.state_history().unwrap();
+    let xy_context = base
+        .with_instance_override(x_override)
+        .unwrap()
+        .with_instance_override(y_override)
+        .unwrap();
+    let yx_context = base
+        .with_instance_override(y_override)
+        .unwrap()
+        .with_instance_override(x_override)
+        .unwrap();
+    let run = device_circuit.prepare_run();
+    let history = device_circuit.state_history().unwrap();
     let before = history.accepted(1).map(<[f64]>::to_vec);
     let zero = Vector::zeros(1);
     preparations.set(0);
     for (model, value, count) in [
-        (a, 123., 2),
-        (a, 123., 2),
-        (b, 132., 4),
-        (a, 123., 6),
-        (a.with_frequency(-0.), 123., 8),
-        (a, 123., 10),
+        (xy_context, 123., 2),
+        (xy_context, 123., 2),
+        (yx_context, 132., 4),
+        (xy_context, 123., 6),
+        (xy_context.with_frequency(-0.), 123., 8),
+        (xy_context, 123., 10),
         (
             ModelContext {
                 temperature: 47.,
-                ..a
+                ..xy_context
             },
             123.,
             12,
@@ -514,7 +521,7 @@ fn prepared_point_reuses_ordered_setters_for_load_convergence_and_observation() 
         };
         for _ in 0..8 {
             let mut trial = history.trial();
-            let mut matrix = c.new_matrix().unwrap();
+            let mut matrix = device_circuit.new_matrix().unwrap();
             run.load(&request, &mut matrix, &mut Vector::zeros(1), &mut trial)
                 .unwrap();
             assert_eq!(matrix.get(0, 0), value);
@@ -553,8 +560,8 @@ fn prepared_point_reuses_ordered_setters_for_load_convergence_and_observation() 
         assert_eq!(preparations.get(), count);
         assert_eq!(history.accepted(1).map(<[f64]>::to_vec), before);
     }
-    let mut duplicate = a;
-    duplicate.instance_overrides = [Some(x), Some(x)];
+    let mut duplicate = xy_context;
+    duplicate.instance_overrides = [Some(x_override), Some(x_override)];
     assert!(
         run.observe_parameters(&duplicate)
             .unwrap_err()
@@ -563,7 +570,7 @@ fn prepared_point_reuses_ordered_setters_for_load_convergence_and_observation() 
     );
     let last = ModelContext {
         temperature: 47.,
-        ..a
+        ..xy_context
     };
     let count = preparations.get();
     assert_eq!(
@@ -572,12 +579,16 @@ fn prepared_point_reuses_ordered_setters_for_load_convergence_and_observation() 
     );
     assert_eq!(preparations.get(), count);
     assert_eq!(
-        c.prepare_run().observe_parameters(&last).unwrap(),
+        device_circuit
+            .prepare_run()
+            .observe_parameters(&last)
+            .unwrap(),
         [Complex::real(123.)]
     );
     assert_eq!(preparations.get(), count + 2);
     assert_eq!(
-        c.device("rprobe")
+        device_circuit
+            .device("rprobe")
             .unwrap()
             .observation_parameter("value", &base)
             .unwrap(),

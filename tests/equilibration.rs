@@ -161,32 +161,36 @@ fn complex_frequency_assembly_pivot_scales_phases_and_snapshot() {
 
 #[test]
 fn duplicate_cancellation_and_exact_pattern_symbolic_reuse() {
-    let (mut s, _) = matrices(&[&[2e-20, 1e-20], &[0.0, 3e20]]);
-    s.add(1, 0, 1e300).unwrap();
-    s.add(1, 0, -1e300).unwrap();
-    let saved = s.clone();
-    let f = EquilibratedSparseLu::new(&s, None).unwrap();
-    assert_eq!(s, saved);
-    s.add(0, 0, 2e-20).unwrap();
-    let reused = EquilibratedSparseLu::new(&s, Some(f.symbolic())).unwrap();
-    let b = Vector::from_slice(&[6e-20, 6e20]);
-    let x = reused.solve(&b).unwrap();
-    close(x.as_slice()[0], 1.0);
-    close(x.as_slice()[1], 2.0);
-    s.add(0, 1, -1e-20).unwrap();
-    assert!(EquilibratedSparseLu::new(&s, Some(f.symbolic())).is_err());
-    EquilibratedSparseLu::new(&s, None).unwrap();
+    let (mut sparse_matrix, _) = matrices(&[&[2e-20, 1e-20], &[0.0, 3e20]]);
+    sparse_matrix.add(1, 0, 1e300).unwrap();
+    sparse_matrix.add(1, 0, -1e300).unwrap();
+    let saved = sparse_matrix.clone();
+    let factor = EquilibratedSparseLu::new(&sparse_matrix, None).unwrap();
+    assert_eq!(sparse_matrix, saved);
+    sparse_matrix.add(0, 0, 2e-20).unwrap();
+    let reused = EquilibratedSparseLu::new(&sparse_matrix, Some(factor.symbolic())).unwrap();
+    let rhs = Vector::from_slice(&[6e-20, 6e20]);
+    let solution = reused.solve(&rhs).unwrap();
+    close(solution.as_slice()[0], 1.0);
+    close(solution.as_slice()[1], 2.0);
+    sparse_matrix.add(0, 1, -1e-20).unwrap();
+    assert!(EquilibratedSparseLu::new(&sparse_matrix, Some(factor.symbolic())).is_err());
+    EquilibratedSparseLu::new(&sparse_matrix, None).unwrap();
     // Unscaled symbolic metadata is compatible when the assembled pattern matches.
-    let (s, _) = matrices(&[&[2.0, 1.0], &[0.0, 3.0]]);
-    EquilibratedSparseLu::new(&s, Some(s.factorize().unwrap().symbolic())).unwrap();
+    let (sparse_matrix, _) = matrices(&[&[2.0, 1.0], &[0.0, 3.0]]);
+    EquilibratedSparseLu::new(
+        &sparse_matrix,
+        Some(sparse_matrix.factorize().unwrap().symbolic()),
+    )
+    .unwrap();
     // Fold E before frequency multiplication: cancelling original duplicates
     // must not overflow separately or invent complex structural entries.
     let (a, _) = matrices(&[&[1.0]]);
     let (mut e, _) = matrices(&[&[f64::MAX]]);
     e.add(0, 0, -f64::MAX).unwrap();
-    let f = EquilibratedComplexLu::from_operators(&a, &e, 2.0).unwrap();
+    let factor = EquilibratedComplexLu::from_operators(&a, &e, 2.0).unwrap();
     assert_eq!(
-        f.solve(&[Complex::real(3.0)]).unwrap(),
+        factor.solve(&[Complex::real(3.0)]).unwrap(),
         vec![Complex::real(3.0)]
     );
 }

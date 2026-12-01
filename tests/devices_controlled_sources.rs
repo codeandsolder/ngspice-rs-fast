@@ -304,10 +304,16 @@ fn setter_order_and_multiplier_follow_vccsparam() {
 
 #[test]
 fn programmatic_construction_validates_kinds_and_gains() {
-    let (a, b) = (NodeId::GROUND, NodeId::GROUND);
+    let (ground_a, ground_b) = (NodeId::GROUND, NodeId::GROUND);
     assert!(
-        ControlledSource::voltage_controlled("e1", ControlledKind::Cccs, [a, b], [a, b], 1.0)
-            .is_err()
+        ControlledSource::voltage_controlled(
+            "e1",
+            ControlledKind::Cccs,
+            [ground_a, ground_b],
+            [ground_a, ground_b],
+            1.0
+        )
+        .is_err()
     );
     let control = ControlReference {
         name: "v1".into(),
@@ -317,31 +323,37 @@ fn programmatic_construction_validates_kinds_and_gains() {
         ControlledSource::current_controlled(
             "g1",
             ControlledKind::Vccs,
-            [a, b],
+            [ground_a, ground_b],
             control.clone(),
             1.0
         )
         .is_err()
     );
     let mut nodes = ngspice_rs::primitives::NodeTable::new();
-    let (p, n) = (nodes.intern("p").unwrap(), nodes.intern("n").unwrap());
+    let (positive, negative) = (nodes.intern("p").unwrap(), nodes.intern("n").unwrap());
     assert!(
         ControlledSource::current_controlled(
             "f1",
             ControlledKind::Cccs,
-            [p, n],
+            [positive, negative],
             control,
             Real::NAN
         )
         .is_err()
     );
-    let g = ControlledSource::voltage_controlled("g1", ControlledKind::Vccs, [p, n], [p, n], 2.0)
-        .unwrap();
-    assert_eq!(g.designator(), 'g');
-    assert_eq!(g.terminals().len(), 4);
-    assert_eq!(g.branch_currents(), 0);
-    assert_eq!(g.findable_branch(), None);
-    assert!(!g.is_nonlinear());
+    let source = ControlledSource::voltage_controlled(
+        "g1",
+        ControlledKind::Vccs,
+        [positive, negative],
+        [positive, negative],
+        2.0,
+    )
+    .unwrap();
+    assert_eq!(source.designator(), 'g');
+    assert_eq!(source.terminals().len(), 4);
+    assert_eq!(source.branch_currents(), 0);
+    assert_eq!(source.findable_branch(), None);
+    assert!(!source.is_nonlinear());
 }
 
 #[test]

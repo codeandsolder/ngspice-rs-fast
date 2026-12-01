@@ -597,11 +597,11 @@ impl Device for Probe {
             _ => 0.,
         };
         context.states.set(0, counter)?;
-        let [a, b] = self.terminals;
-        context.stamp(a, a, 1e-3)?;
-        context.stamp(b, b, 1e-3)?;
-        context.stamp(a, b, -1e-3)?;
-        context.stamp(b, a, -1e-3)
+        let [positive, negative] = self.terminals;
+        context.stamp(positive, positive, 1e-3)?;
+        context.stamp(negative, negative, 1e-3)?;
+        context.stamp(positive, negative, -1e-3)?;
+        context.stamp(negative, positive, -1e-3)
     }
     fn assemble_linear(&self, context: &mut LinearContext<'_>) -> SpiceResult<()> {
         context.nodal(self.terminals, 1e-3, false)
@@ -689,15 +689,18 @@ impl Device for Cubic {
         true
     }
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
-        let [a, b] = self.terminals;
-        let v = context.node_voltage(a) - context.node_voltage(b);
-        let (i, g) = (self.k * v * v * v, 3. * self.k * v * v);
-        context.stamp(a, a, g)?;
-        context.stamp(b, b, g)?;
-        context.stamp(a, b, -g)?;
-        context.stamp(b, a, -g)?;
-        context.stamp_rhs(a, f64::mul_add(g, v, -i))?;
-        context.stamp_rhs(b, f64::mul_add(g, -v, i))
+        let [positive, negative] = self.terminals;
+        let voltage = context.node_voltage(positive) - context.node_voltage(negative);
+        let (current, conductance) = (
+            self.k * voltage * voltage * voltage,
+            3. * self.k * voltage * voltage,
+        );
+        context.stamp(positive, positive, conductance)?;
+        context.stamp(negative, negative, conductance)?;
+        context.stamp(positive, negative, -conductance)?;
+        context.stamp(negative, positive, -conductance)?;
+        context.stamp_rhs(positive, f64::mul_add(conductance, voltage, -current))?;
+        context.stamp_rhs(negative, f64::mul_add(conductance, -voltage, current))
     }
     fn assemble_linear(&self, _context: &mut LinearContext<'_>) -> SpiceResult<()> {
         Ok(())
@@ -748,49 +751,57 @@ impl Device for Oscillator {
 #[test]
 fn nonlinear_trials_iterate_to_convergence_and_non_convergence_shrinks_the_step() {
     // C dv/dt = (V - v)/R - k v^3, integrated with fine RK4 as the reference.
-    let (r, cap, k) = (1e3, 1e-6, 1e-3);
-    let rhs = |v: f64, source: f64| (k * v * v).mul_add(-v, (source - v) / r) / cap;
+    let (resistance, cap, k) = (1e3, 1e-6, 1e-3);
+    let rhs = |voltage: f64, source: f64| {
+        (k * voltage * voltage).mul_add(-voltage, (source - voltage) / resistance) / cap
+    };
     let reference = |t: f64| {
-        let mut v = 0.;
-        let (n, now) = (20_000_usize, 1e-3);
+        let mut voltage = 0.;
+        let (substeps, now) = (20_000_usize, 1e-3);
         if t <= now {
             return 0.;
         }
-        let h = (t - now) / exact_unsigned_real(n).unwrap();
-        for _ in 0..n {
-            let k1 = rhs(v, 1.);
-            let k2 = rhs((0.5 * h).mul_add(k1, v), 1.);
-            let k3 = rhs((0.5 * h).mul_add(k2, v), 1.);
-            let k4 = rhs(h.mul_add(k3, v), 1.);
-            v = (h / 6.).mul_add(2.0f64.mul_add(k3, 2.0f64.mul_add(k2, k1)) + k4, v);
+        let h = (t - now) / exact_unsigned_real(substeps).unwrap();
+        for _ in 0..substeps {
+            let k1 = rhs(voltage, 1.);
+            let k2 = rhs((0.5 * h).mul_add(k1, voltage), 1.);
+            let k3 = rhs((0.5 * h).mul_add(k2, voltage), 1.);
+            let k4 = rhs(h.mul_add(k3, voltage), 1.);
+            voltage = (h / 6.).mul_add(2.0f64.mul_add(k3, 2.0f64.mul_add(k2, k1)) + k4, voltage);
         }
-        v
+        voltage
     };
-    let mut c = circuit(RC);
-    step_at(&mut c, 1e-3);
-    let out = c.add_node("out").unwrap();
-    c.add_device(Box::new(Cubic {
-        terminals: [out, NodeId::GROUND],
-        k,
-    }))
+    let mut device_circuit = circuit(RC);
+    step_at(&mut device_circuit, 1e-3);
+    let out = device_circuit.add_node("out").unwrap();
+    device_circuit
+        .add_device(Box::new(Cubic {
+            terminals: [out, NodeId::GROUND],
+            k,
+        }))
+        .unwrap();
+    let (plot, stats) = run(
+        &mut device_circuit,
+        &["0.1m", "4m", "0", "0.025m", "rtol=1e-4"],
+    )
     .unwrap();
-    let (p, stats) = run(&mut c, &["0.1m", "4m", "0", "0.025m", "rtol=1e-4"]).unwrap();
-    let error = max_error(&p, "v(out)", reference);
+    let error = max_error(&plot, "v(out)", reference);
     // C ngspice on the equivalent deck (B-source cubic load, same .tran and
     // reltol) reaches 9.7428e-5 against this reference; the port follows
     // dctran's step control, so the bound is set from C's error.
     assert!(error < 1.5e-4, "error {error:e}, {stats:?}");
     // The cubic load pulls the final value well below the linear RC's 1 V.
-    assert!(p.value("v(out)", p.point_count() - 1).unwrap().re < 0.8);
+    assert!(plot.value("v(out)", plot.point_count() - 1).unwrap().re < 0.8);
 
-    let mut c = circuit(RC);
-    step_at(&mut c, 1e-3);
-    let out = c.add_node("out").unwrap();
-    c.add_device(Box::new(Oscillator {
-        terminals: [out, NodeId::GROUND],
-    }))
-    .unwrap();
-    let error = error_text(run(&mut c, &["0.1m", "4m"]));
+    let mut device_circuit = circuit(RC);
+    step_at(&mut device_circuit, 1e-3);
+    let out = device_circuit.add_node("out").unwrap();
+    device_circuit
+        .add_device(Box::new(Oscillator {
+            terminals: [out, NodeId::GROUND],
+        }))
+        .unwrap();
+    let error = error_text(run(&mut device_circuit, &["0.1m", "4m"]));
     assert!(error.contains("timestep too small"), "{error}");
 }
 

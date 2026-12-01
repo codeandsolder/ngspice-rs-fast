@@ -137,9 +137,9 @@ fn diode_harmonics_follow_the_exponential_taylor_coefficients() {
 #[test]
 fn diode_intermodulation_follows_the_volterra_kernels() {
     let stage = DiodeStage::STAGE;
-    let (a, b) = (2e-6, 1e-6);
+    let (first_amplitude, second_amplitude) = (2e-6, 1e-6);
     let plots = run(&stage.deck(
-        &format!("distof1 {a} distof2 {b}"),
+        &format!("distof1 {first_amplitude} distof2 {second_amplitude}"),
         ".disto oct 1 1k 4k 0.9",
     ));
     let titles: Vec<&str> = plots.iter().map(|p| p.plotname.as_str()).collect();
@@ -151,17 +151,20 @@ fn diode_intermodulation_follows_the_volterra_kernels() {
             "DISTORTION - IM: 2f1-f2"
         ]
     );
-    let (g, c2, c3) = stage.coefficients();
-    let (x, y) = (-0.5 * a / g, -0.5 * b / g);
-    let sum = -c2 * x * y / g;
-    let h2 = -c2 * x * x / g;
+    let (conductance, c2, c3) = stage.coefficients();
+    let (first_response, second_response) = (
+        -0.5 * first_amplitude / conductance,
+        -0.5 * second_amplitude / conductance,
+    );
+    let sum = -c2 * first_response * second_response / conductance;
+    let h2 = -c2 * first_response * first_response / conductance;
     // dloadfns.c D1n2F12: (c2 (4 X M + 2 B X2) + 3 c3 X^2 B) / 3.
     let third = -f64::mul_add(
-        3. * c3 * x * x,
-        y,
-        c2 * f64::mul_add(2. * y, h2, 4. * x * sum),
+        3. * c3 * first_response * first_response,
+        second_response,
+        c2 * f64::mul_add(2. * second_response, h2, 4. * first_response * sum),
     ) / 3.
-        / g;
+        / conductance;
     for value in column(&plots[0], "v(a)") {
         close(value, 4. * sum, 1e-9);
     }

@@ -107,7 +107,7 @@ fn sffm_am_pulse_count_and_repeated_pwl_drive_their_nodes_exactly() {
          v3 d 0 pwl(0 0 0.5m 1 1m 0.5) r=0.5m td=0.2m\nr4 d 0 1k\n.tran 10u 2m",
     );
     let time = column(&plot, "time");
-    let (a, b, c, d) = (
+    let (sffm_samples, am_samples, pulse_samples, pwl_samples) = (
         column(&plot, "v(a)"),
         column(&plot, "v(b)"),
         column(&plot, "v(c)"),
@@ -132,14 +132,18 @@ fn sffm_am_pulse_count_and_repeated_pwl_drive_their_nodes_exactly() {
                 )
                 .sin()
         };
-        assert!((a[i] - sffm).abs() < 1e-9, "sffm t={t}: {} vs {sffm}", a[i]);
+        assert!(
+            (sffm_samples[i] - sffm).abs() < 1e-9,
+            "sffm t={t}: {} vs {sffm}",
+            sffm_samples[i]
+        );
         delay_samples += usize::from(s == 0.);
         let am =
             1e3 * 0.5e-3f64.mul_add((2. * PI * 500. * t).sin(), 1e-3) * (2. * PI * 5e3 * t).sin();
-        assert!((b[i] - am).abs() < 1e-9, "am t={t}");
+        assert!((am_samples[i] - am).abs() < 1e-9, "am t={t}");
         // Two pulses (0.1-0.54 ms and 0.6-1.04 ms), then 0 V.
         if t > 1.1e-3 {
-            assert_eq!(c[i], 0., "pulse t={t}");
+            assert_eq!(pulse_samples[i], 0., "pulse t={t}");
         }
         // Repeating [0.5 ms, 1 ms] of the PWL from 1.2 ms: 1 -> 0.5 V ramps.
         if t > 1.2e-3 - 1e-12 {
@@ -147,10 +151,18 @@ fn sffm_am_pulse_count_and_repeated_pwl_drive_their_nodes_exactly() {
             if local.min(0.5e-3 - local) < 1e-12 {
                 // A repetition boundary: left limit 0.5 V, right limit 1 V.
                 let want = if right { 1. } else { 0.5 };
-                assert!((d[i] - want).abs() < 1e-9, "pwl boundary t={t}: {}", d[i]);
+                assert!(
+                    (pwl_samples[i] - want).abs() < 1e-9,
+                    "pwl boundary t={t}: {}",
+                    pwl_samples[i]
+                );
             } else {
                 let want = 1. - local / 1e-3;
-                assert!((d[i] - want).abs() < 1e-9, "pwl t={t}: {} vs {want}", d[i]);
+                assert!(
+                    (pwl_samples[i] - want).abs() < 1e-9,
+                    "pwl t={t}: {} vs {want}",
+                    pwl_samples[i]
+                );
             }
         }
     }

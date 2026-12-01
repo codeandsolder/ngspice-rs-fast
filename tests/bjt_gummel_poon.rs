@@ -296,35 +296,36 @@ fn newton_and_companion_jacobians_are_exact() {
         let body = FULL
             .replace("rb=200 rbm=20 irb=0.1m", "rb=200")
             .replace(".model qm npn(", &format!(".model qm {family}("));
-        let c = circuit(&body);
+        let device_circuit = circuit(&body);
         for temperature in [27., 90.] {
             let context = ModelContext::new(temperature, 27.);
-            let (bias, history) = solved(&c, &context);
+            let (bias, history) = solved(&device_circuit, &context);
             // Move off the solution so every branch carries a nonzero residual.
-            let mut x = bias;
-            for (i, value) in x.as_mut_slice().iter_mut().enumerate() {
+            let mut test_bias = bias;
+            for (i, value) in test_bias.as_mut_slice().iter_mut().enumerate() {
                 *value = 0.003f64.mul_add(exact_unsigned_real(i % 5).unwrap() - 2., *value);
             }
             let dt = 1e-9;
             let coefficients = StepHistory::new()
                 .trial(IntegrationMethod::Trapezoidal, 1, dt, DEFAULT_XMU)
                 .unwrap();
-            for k in [None, Some(&coefficients)] {
-                let (a, _, _) = load(&c, &x, &history, &context, k);
-                let n = c.unknown_count();
-                for col in 0..n {
-                    let h = 1e-6;
-                    let mut low = x.clone();
-                    let mut high = x.clone();
-                    low.as_mut_slice()[col] -= h;
-                    high.as_mut_slice()[col] += h;
-                    let (al, bl, _) = load(&c, &low, &history, &context, k);
-                    let (ah, bh, _) = load(&c, &high, &history, &context, k);
+            for integration in [None, Some(&coefficients)] {
+                let (matrix, _, _) =
+                    load(&device_circuit, &test_bias, &history, &context, integration);
+                let dimension = device_circuit.unknown_count();
+                for col in 0..dimension {
+                    let difference_step = 1e-6;
+                    let mut low = test_bias.clone();
+                    let mut high = test_bias.clone();
+                    low.as_mut_slice()[col] -= difference_step;
+                    high.as_mut_slice()[col] += difference_step;
+                    let (al, bl, _) = load(&device_circuit, &low, &history, &context, integration);
+                    let (ah, bh, _) = load(&device_circuit, &high, &history, &context, integration);
                     let rl = residual(&al, &bl, &low);
                     let rh = residual(&ah, &bh, &high);
-                    for row in 0..n {
-                        let numerical = (rh[row] - rl[row]) / (2. * h);
-                        let analytic = entry(&a, row, col);
+                    for row in 0..dimension {
+                        let numerical = (rh[row] - rl[row]) / (2. * difference_step);
+                        let analytic = entry(&matrix, row, col);
                         close(numerical, analytic, 2e-5, 1e-9);
                     }
                 }

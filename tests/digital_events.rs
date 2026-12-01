@@ -373,22 +373,25 @@ fn analog_code_models_share_companion_history_and_ac_pencil() -> SpiceResult<()>
         .resolve()?;
     let (plot, _) = companion_transient(&mut circuit, &plan, &AnalysisContext::default())?;
     let last = plot.point_count() - 1;
-    let t = plot.value("time", last).unwrap().re;
-    let v = |node| plot.value(node, last).unwrap().re;
-    assert!((v("v(amp)") + 1.5).abs() < 1e-10);
+    let final_time = plot.value("time", last).unwrap().re;
+    let voltage_at_end = |node| plot.value(node, last).unwrap().re;
+    assert!((voltage_at_end("v(amp)") + 1.5).abs() < 1e-10);
     // For a linear ramp of length r followed by a unit step hold, the
     // first-order response is 2 - 2*tau/r*(1-exp(-r/tau))*exp(-(t-r)/tau).
     let tau: f64 = 100e-6;
-    let r: f64 = 1e-6;
-    let filtered = (2. * tau / r * (-r / tau).exp_m1()).mul_add((-(t - r) / tau).exp(), 2.);
-    assert!((v("v(filt)") - filtered).abs() < 2e-4);
+    let ramp_duration: f64 = 1e-6;
+    let filtered = (2. * tau / ramp_duration * (-ramp_duration / tau).exp_m1())
+        .mul_add((-(final_time - ramp_duration) / tau).exp(), 2.);
+    assert!((voltage_at_end("v(filt)") - filtered).abs() < 2e-4);
     assert!(
-        (v("v(integ)") - 1000.0f64.mul_add(t - r / 2., 0.1)).abs() < 2e-5,
+        (voltage_at_end("v(integ)") - 1000.0f64.mul_add(final_time - ramp_duration / 2., 0.1))
+            .abs()
+            < 2e-5,
         "actual integrator voltage {}",
-        v("v(integ)")
+        voltage_at_end("v(integ)")
     );
     let ac = circuit.linear_system_with_context(&ModelContext::default())?;
-    for (name, node, a, e) in [
+    for (name, node, static_coefficient, rate_coefficient) in [
         ("again", "amp", 1., 0.),
         ("afilter", "filt", 1., tau),
         ("aint", "integ", 0., 1.),
@@ -403,8 +406,8 @@ fn analog_code_models_share_companion_history_and_ac_pencil() -> SpiceResult<()>
             .unknowns()
             .node_row(circuit.nodes().get(node).unwrap())
             .unwrap();
-        assert_eq!(ac.a.get(branch, row), a);
-        assert_eq!(ac.e.get(branch, row), e);
+        assert_eq!(ac.a.get(branch, row), static_coefficient);
+        assert_eq!(ac.e.get(branch, row), rate_coefficient);
     }
     let ac_plan =
         AnalysisInput::with_arguments(AnalysisKind::Ac, ["lin", "3", "100", "10000"]).resolve()?;

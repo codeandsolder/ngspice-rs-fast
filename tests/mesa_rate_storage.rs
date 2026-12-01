@@ -146,19 +146,24 @@ fn mesa_regular_zero_drain_germs_and_nonanalytic_exponents() -> SpiceResult<()> 
 fn mesa_closed_bias_loop_retains_accumulated_charges() -> SpiceResult<()> {
     for level in [2, 3, 4] {
         let model = format!(".model mm nmf(level={level} m=3 mc=3)");
-        let c = Circuit::from_netlist(&deck(&format!(
+        let reference_circuit = Circuit::from_netlist(&deck(&format!(
             "z1 d g 0 mm l=1u w=10u ts=30 td=40\n{model}"
         ))?)?;
-        let row = |name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
-        let [g, d] = ["g", "d"].map(row);
+        let row = |name| {
+            reference_circuit
+                .unknowns()
+                .node_row(reference_circuit.nodes().get(name).unwrap())
+                .unwrap()
+        };
+        let [gate_row, drain_row] = ["g", "d"].map(row);
         let context = ModelContext::default();
         let caps = |gs: f64, gd: f64| -> SpiceResult<[f64; 2]> {
-            let mut x = Vector::zeros(c.unknown_count());
-            x.set(g, gs)?;
-            x.set(d, gs - gd)?;
-            let e = c.small_signal_system(&context, &x)?.e;
-            let drain = -e.get(g, d);
-            Ok([e.get(g, g) - drain, drain])
+            let mut bias = Vector::zeros(reference_circuit.unknown_count());
+            bias.set(gate_row, gs)?;
+            bias.set(drain_row, gs - gd)?;
+            let capacitance = reference_circuit.small_signal_system(&context, &bias)?.e;
+            let drain = -capacitance.get(gate_row, drain_row);
+            Ok([capacitance.get(gate_row, gate_row) - drain, drain])
         };
         let [a, b, c0, d0] = [-0.8, -0.4, -1.6, -1.2];
         let (offset, increments) = physical_rate::rectangle(caps, [a, b, c0, d0])?;

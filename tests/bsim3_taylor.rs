@@ -280,6 +280,33 @@ struct TrajectoryCase {
     temperature: f64,
 }
 
+/// One independent fourth-order Runge-Kutta step, with the caller selecting the active side of the ramp.
+fn reference_rk4_step(
+    time: f64,
+    deficit: f64,
+    dt: f64,
+    active: bool,
+    evaluate: &mut impl FnMut(f64, f64, bool, Option<[f64; 4]>) -> Result<(f64, [f64; 4])>,
+) -> Result<f64> {
+    let k1 = evaluate(time, deficit, active, None)?.0;
+    let k2 = evaluate(
+        0.5f64.mul_add(dt, time),
+        (0.5 * dt).mul_add(k1, deficit),
+        active,
+        None,
+    )?
+    .0;
+    let k3 = evaluate(
+        0.5f64.mul_add(dt, time),
+        (0.5 * dt).mul_add(k2, deficit),
+        active,
+        None,
+    )?
+    .0;
+    let k4 = evaluate(time + dt, dt.mul_add(k3, deficit), active, None)?.0;
+    Ok((dt / 6.).mul_add(2.0f64.mul_add(k3, 2.0f64.mul_add(k2, k1)) + k4, deficit))
+}
+
 fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
     let TrajectoryCase {
         family,
@@ -325,7 +352,7 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
     assert_eq!(width, 5);
     let mut buffer = PointBuffer::new(width)?;
     let mut evaluate =
-        |t: f64, z: f64, active: bool, solved: Option<[f64; 4]>| -> Result<(f64, [f64; 4])> {
+        |t: f64, deficit: f64, active: bool, solved: Option<[f64; 4]>| -> Result<(f64, [f64; 4])> {
             let mut voltage = [0.; 5];
             for i in 0..4 {
                 voltage[i] = slope[i].mul_add(t.min(duration), begin[i]);
@@ -333,7 +360,7 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
             if let Some(solved) = solved {
                 voltage[..4].copy_from_slice(&solved);
             }
-            voltage[4] = z;
+            voltage[4] = deficit;
             let mut point = buffer.point();
             artifact.evaluate(&prepared, &voltage, &mut point)?;
             let drive = if active { slope } else { [0.; 4] };
@@ -361,7 +388,7 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
             }
         };
     let mut time = 0.;
-    let mut z = 0.;
+    let mut deficit = 0.;
     for i in 0..plot.point_count() {
         let target = scalar_at(&plot, "time", i)?;
         loop {
@@ -371,23 +398,7 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
             let active = time < duration;
             let boundary = if active { target.min(duration) } else { target };
             let dt = (boundary - time).min(step / 20.);
-            let a = evaluate(time, z, active, None)?.0;
-            let b = evaluate(
-                0.5f64.mul_add(dt, time),
-                (0.5 * dt).mul_add(a, z),
-                active,
-                None,
-            )?
-            .0;
-            let c = evaluate(
-                0.5f64.mul_add(dt, time),
-                (0.5 * dt).mul_add(b, z),
-                active,
-                None,
-            )?
-            .0;
-            let d = evaluate(time + dt, dt.mul_add(c, z), active, None)?.0;
-            z = (dt / 6.).mul_add(2.0f64.mul_add(c, 2.0f64.mul_add(b, a)) + d, z);
+            deficit = reference_rk4_step(time, deficit, dt, active, &mut evaluate)?;
             let next = time + dt;
             assert!(next > time);
             time = next;
@@ -395,9 +406,9 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
         // Exclude the exact derivative discontinuity from current
         // comparisons; the charge state itself stays continuous.
         let got = scalar_at(&plot, "v(m1#charge)", i)?;
-        record(got, z, 1e-3, 2e-9, target, "deficit");
+        record(got, deficit, 1e-3, 2e-9, target, "deficit");
         if target > step && (target - duration).abs() > step {
-            let (_, expected) = evaluate(target, z, target < duration, None)?;
+            let (_, expected) = evaluate(target, deficit, target < duration, None)?;
             // The prescribed ramp is the independent trajectory oracle.
             // Instantaneous branch parity must use the actual solved pin
             // coordinates: one ULP of PWL rounding can select the opposite
@@ -449,13 +460,13 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
     let slots = circuit.state_rows(ordinal).context("missing history")?;
     record(
         states[slots.start + 28],
-        z,
+        deficit,
         1e-3,
         2e-9,
         time,
         "final deficit",
     );
-    let (rate, _) = evaluate(time, z, false, None)?;
+    let (rate, _) = evaluate(time, deficit, false, None)?;
     let mut point = buffer.point();
     let final_z = states[slots.start + 28];
     artifact.evaluate(

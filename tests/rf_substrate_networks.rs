@@ -69,27 +69,37 @@ fn dc_and_zero_length_are_constraints_not_artificial_shunts() {
 
 #[test]
 fn unequal_coupled_modes_preserve_power_and_reciprocity() {
-    let p = LineMode::new(mode(50., 2e8)).unwrap();
-    let q = LineMode::new(mode(70., 1.6e8)).unwrap();
+    let first_mode = LineMode::new(mode(50., 2e8)).unwrap();
+    let second_mode = LineMode::new(mode(70., 1.6e8)).unwrap();
     let angle = 0.37_f64;
     let (sin, cos) = angle.sin_cos();
-    let line = PreparedLine::modal(vec![p, q], vec![cos, sin, -sin, cos], 0.1, band()).unwrap();
-    let first = PreparedLine::single(p, 0.1, band()).unwrap();
-    let second = PreparedLine::single(q, 0.1, band()).unwrap();
+    let line = PreparedLine::modal(
+        vec![first_mode, second_mode],
+        vec![cos, sin, -sin, cos],
+        0.1,
+        band(),
+    )
+    .unwrap();
+    let first = PreparedLine::single(first_mode, 0.1, band()).unwrap();
+    let second = PreparedLine::single(second_mode, 0.1, band()).unwrap();
     for hz in [0., 1e6, 5e8, 1e9, 1e10] {
-        let s = line.scattering(hz, 27., 50.).unwrap();
-        let a = first.scattering(hz, 27., 50.).unwrap().get(1, 0).unwrap();
-        let b = second.scattering(hz, 27., 50.).unwrap().get(1, 0).unwrap();
+        let scattering = line.scattering(hz, 27., 50.).unwrap();
+        let first_transmission = first.scattering(hz, 27., 50.).unwrap().get(1, 0).unwrap();
+        let second_transmission = second.scattering(hz, 27., 50.).unwrap().get(1, 0).unwrap();
         close(
-            s.get(2, 1).unwrap(),
-            Complex::real(sin * cos) * (a - b),
+            scattering.get(2, 1).unwrap(),
+            Complex::real(sin * cos) * (first_transmission - second_transmission),
             2e-14,
         );
         for i in 0..4 {
             for j in 0..4 {
-                close(s.get(i, j).unwrap(), s.get(j, i).unwrap(), 1e-15);
+                close(
+                    scattering.get(i, j).unwrap(),
+                    scattering.get(j, i).unwrap(),
+                    1e-15,
+                );
                 let dot = (0..4).fold(Complex::ZERO, |sum, k| {
-                    sum + s.get(k, i).unwrap().conj() * s.get(k, j).unwrap()
+                    sum + scattering.get(k, i).unwrap().conj() * scattering.get(k, j).unwrap()
                 });
                 close(dot, Complex::real(if i == j { 1. } else { 0. }), 2e-14);
             }
@@ -518,15 +528,15 @@ fn passive_junction_binding_is_atomic_and_preserves_floating_ports() {
 
 #[test]
 fn cached_relation_and_material_queries_are_context_correct() {
-    let mut p = mode(50., 2e8);
-    p.resistance = 4.;
-    p.resistance_temperature_coefficient = 0.004;
-    let m = LineMode::new(p)
+    let mut parameters = mode(50., 2e8);
+    parameters.resistance = 4.;
+    parameters.resistance_temperature_coefficient = 0.004;
+    let first_mode = LineMode::new(parameters)
         .unwrap()
         .with_dielectric_loss(1e9, 0.02, 1. / (TAU * 1e9))
         .unwrap();
-    let (_, y) = m.rlgc(1e9, 27.).unwrap();
-    assert!((y.re / y.im - 0.02).abs() < 1e-14);
+    let (_, shunt_admittance) = first_mode.rlgc(1e9, 27.).unwrap();
+    assert!((shunt_admittance.re / shunt_admittance.im - 0.02).abs() < 1e-14);
     let ideal = LineMode::new(mode(50., 2e8))
         .unwrap()
         .propagation(1e9, 27.)
@@ -537,26 +547,32 @@ fn cached_relation_and_material_queries_are_context_correct() {
         Complex::new(50., 0.),
         1e-13,
     );
-    let n = PreparedLine::single(m, 1., band()).unwrap();
-    let a = n.relations(1e9, 27.).unwrap();
-    let b = n.relations(1e9, 27.).unwrap();
-    assert!(Arc::ptr_eq(&a, &b));
-    let hot = n.relations(1e9, 77.).unwrap();
-    assert!(!Arc::ptr_eq(&a, &hot));
+    let single_line = PreparedLine::single(first_mode, 1., band()).unwrap();
+    let first_relation = single_line.relations(1e9, 27.).unwrap();
+    let cached_relation = single_line.relations(1e9, 27.).unwrap();
+    assert!(Arc::ptr_eq(&first_relation, &cached_relation));
+    let hot = single_line.relations(1e9, 77.).unwrap();
+    assert!(!Arc::ptr_eq(&first_relation, &hot));
     assert_ne!(
-        a[0].reflections(50.).unwrap(),
+        first_relation[0].reflections(50.).unwrap(),
         hot[0].reflections(50.).unwrap()
     );
-    let [even, odd] = a[0].reflections(f64::MAX).unwrap();
+    let [even, odd] = first_relation[0].reflections(f64::MAX).unwrap();
     assert!(even.magnitude() <= 1. + 2e-15 && odd.magnitude() <= 1. + 2e-15);
-    let [even, odd] = a[0].reflections(f64::MIN_POSITIVE).unwrap();
+    let [even, odd] = first_relation[0].reflections(f64::MIN_POSITIVE).unwrap();
     assert!(even.magnitude() <= 1. + 2e-15 && odd.magnitude() <= 1. + 2e-15);
-    let q = LineMode::new(mode(70., 1.6e8)).unwrap();
-    let u = std::f64::consts::FRAC_1_SQRT_2;
-    let coupled = PreparedLine::modal(vec![m, q], vec![u, u, u, -u], 1., band()).unwrap();
+    let second_mode = LineMode::new(mode(70., 1.6e8)).unwrap();
+    let transform = std::f64::consts::FRAC_1_SQRT_2;
+    let coupled = PreparedLine::modal(
+        vec![first_mode, second_mode],
+        vec![transform, transform, transform, -transform],
+        1.,
+        band(),
+    )
+    .unwrap();
     let (series, shunt) = coupled.rlgc_matrices(1e9, 27.).unwrap();
-    let (z1, y1) = m.rlgc(1e9, 27.).unwrap();
-    let (z2, y2) = q.rlgc(1e9, 27.).unwrap();
+    let (z1, y1) = first_mode.rlgc(1e9, 27.).unwrap();
+    let (z2, y2) = second_mode.rlgc(1e9, 27.).unwrap();
     close(
         series.get(0, 1).unwrap(),
         (z1 - z2) * Complex::real(0.5),

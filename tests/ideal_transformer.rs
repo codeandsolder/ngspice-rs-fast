@@ -26,36 +26,48 @@ fn port(positive: NodeId, negative: NodeId) -> PortTerminals {
 
 #[test]
 fn signed_three_winding_ratios_and_power_balance() {
-    let mut c = circuit("vin p 0 3\nr1 s 0 1k\nr2 t 0 2k");
-    let p = c.add_node("p").unwrap();
-    let s = c.add_node("s").unwrap();
-    let t = c.add_node("t").unwrap();
-    let g = NodeId::GROUND;
+    let mut device_circuit = circuit("vin p 0 3\nr1 s 0 1k\nr2 t 0 2k");
+    let primary = device_circuit.add_node("p").unwrap();
+    let secondary = device_circuit.add_node("s").unwrap();
+    let tertiary = device_circuit.add_node("t").unwrap();
+    let ground = NodeId::GROUND;
     let transformer = Transformer::new(
         "atr",
-        &[(port(p, g), 2.), (port(s, g), 4.), (port(t, g), -1.)],
+        &[
+            (port(primary, ground), 2.),
+            (port(secondary, ground), 4.),
+            (port(tertiary, ground), -1.),
+        ],
     )
     .unwrap();
     assert_eq!(transformer.ratios(), &[1., 2., -0.5]);
     assert_eq!(transformer.state_count(), 0);
-    c.add_device(Box::new(transformer)).unwrap();
-    let system = c.linear_system().unwrap();
+    device_circuit.add_device(Box::new(transformer)).unwrap();
+    let system = device_circuit.linear_system().unwrap();
     let solution = system.a.solve(&system.dc_rhs(None).unwrap()).unwrap();
-    let v = |node| solution.as_slice()[c.unknowns().node_row(node).unwrap()];
-    let index = c.devices().iter().position(|d| d.name() == "atr").unwrap();
-    let rows = c.branch_rows(index).unwrap();
+    let voltage = |node| solution.as_slice()[device_circuit.unknowns().node_row(node).unwrap()];
+    let index = device_circuit
+        .devices()
+        .iter()
+        .position(|d| d.name() == "atr")
+        .unwrap();
+    let rows = device_circuit.branch_rows(index).unwrap();
     let currents = &solution.as_slice()[rows];
-    close(v(p), 3.);
-    close(v(s), 6.);
-    close(v(t), -1.5);
+    close(voltage(primary), 3.);
+    close(voltage(secondary), 6.);
+    close(voltage(tertiary), -1.5);
     for (&actual, expected) in currents.iter().zip([0.012_375, -0.006, 0.000_75]) {
         close(actual, expected);
     }
     close(
         f64::mul_add(
-            v(t),
+            voltage(tertiary),
             currents[2],
-            f64::mul_add(v(s), currents[1], v(p) * currents[0]),
+            f64::mul_add(
+                voltage(secondary),
+                currents[1],
+                voltage(primary) * currents[0],
+            ),
         ),
         0.,
     );

@@ -125,10 +125,15 @@ fn ac_gains_are_real_and_frequency_independent() {
         g1 0 o2 in 0 1m\nr2 o2 0 1k\n\
         f1 0 o3 vin 2\nr3 o3 0 1k\n\
         h1 o4 0 vin 100\nr4 o4 0 1k";
-    let mut c = circuit(body).unwrap();
-    let p = run(&mut c, AnalysisKind::Ac, &["dec", "2", "1", "1meg"]).unwrap();
-    assert!(p.point_count() >= 2);
-    for point in 0..p.point_count() {
+    let mut device_circuit = circuit(body).unwrap();
+    let plot = run(
+        &mut device_circuit,
+        AnalysisKind::Ac,
+        &["dec", "2", "1", "1meg"],
+    )
+    .unwrap();
+    assert!(plot.point_count() >= 2);
+    for point in 0..plot.point_count() {
         for (name, want) in [
             ("v(o1)", 3.0),
             ("v(o2)", 1.0),
@@ -137,30 +142,35 @@ fn ac_gains_are_real_and_frequency_independent() {
             ("i(e1)", -3e-3),
             ("i(h1)", 1e-4),
         ] {
-            let value = p.value(name, point).unwrap();
+            let value = plot.value(name, point).unwrap();
             close(value.re, want, 1e-12);
             assert!(value.im.abs() < 1e-15, "{name}: {value:?}");
         }
     }
     // A capacitor makes the controlled response frequency dependent only
     // through the controlling quantity: an E-buffered RC pole.
-    let mut c = circuit(
+    let mut device_circuit = circuit(
         "vin in 0 dc 0 ac 1\nr1 in a 1k\nc1 a 0 1u\ne1 b 0 a 0 2\nrb b 0 1k\nvs b c 0\n\
          rc c 0 1k\nh1 d 0 vs 1k\nrd d 0 1k",
     )
     .unwrap();
-    let p = run(&mut c, AnalysisKind::Ac, &["lin", "3", "100", "300"]).unwrap();
+    let plot = run(
+        &mut device_circuit,
+        AnalysisKind::Ac,
+        &["lin", "3", "100", "300"],
+    )
+    .unwrap();
     for point in 0..3 {
-        let w = 2.0 * std::f64::consts::PI * re(&p, "frequency", point);
-        let pole = ngspice_rs::primitives::Complex::new(1.0, w * 1e-3);
+        let omega = 2.0 * std::f64::consts::PI * re(&plot, "frequency", point);
+        let pole = ngspice_rs::primitives::Complex::new(1.0, omega * 1e-3);
         let va = ngspice_rs::primitives::Complex::real(1.0) / pole;
-        let b = p.value("v(b)", point).unwrap();
-        close(b.re, 2.0 * va.re, 1e-12);
-        close(b.im, 2.0 * va.im, 1e-12);
-        let d = p.value("v(d)", point).unwrap();
+        let buffer_voltage = plot.value("v(b)", point).unwrap();
+        close(buffer_voltage.re, 2.0 * va.re, 1e-12);
+        close(buffer_voltage.im, 2.0 * va.im, 1e-12);
+        let output_voltage = plot.value("v(d)", point).unwrap();
         // i(vs) = v(b)/1k, so v(d) = 1k i(vs) = v(b).
-        close(d.re, b.re, 1e-12);
-        close(d.im, b.im, 1e-12);
+        close(output_voltage.re, buffer_voltage.re, 1e-12);
+        close(output_voltage.im, buffer_voltage.im, 1e-12);
     }
 }
 
@@ -179,36 +189,36 @@ fn second_order(t: f64) -> f64 {
 
 #[test]
 fn transients_match_analytic_responses() {
-    let mut c = circuit(TRANSIENT).unwrap();
+    let mut device_circuit = circuit(TRANSIENT).unwrap();
     let args = vec!["10u", "6m"];
-    let p = run(&mut c, AnalysisKind::Transient, &args).unwrap();
+    let plot = run(&mut device_circuit, AnalysisKind::Transient, &args).unwrap();
     let mut worst: f64 = 0.0;
-    for point in 0..p.point_count() {
-        let t = re(&p, "time", point);
-        let (a, b, cc) = (
-            re(&p, "v(a)", point),
-            re(&p, "v(b)", point),
-            re(&p, "v(c)", point),
+    for point in 0..plot.point_count() {
+        let time = re(&plot, "time", point);
+        let (first_voltage, buffer_voltage, cc) = (
+            re(&plot, "v(a)", point),
+            re(&plot, "v(b)", point),
+            re(&plot, "v(c)", point),
         );
-        let ivs = re(&p, "i(vs)", point);
+        let ivs = re(&plot, "i(vs)", point);
         let relative = 1e-9;
         let near = |got: f64, want: f64| {
             assert!(
                 (got - want).abs() <= f64::mul_add(relative, want.abs(), 1e-12),
-                "t={t}: {got} vs {want}"
+                "t={time}: {got} vs {want}"
             );
         };
-        near(b, 2.0 * a);
+        near(buffer_voltage, 2.0 * first_voltage);
         near(ivs, cc / 1e3);
-        near(re(&p, "v(o4)", point), 2e3 * ivs);
-        near(re(&p, "v(o5)", point), 100.0 * ivs);
-        near(re(&p, "i(e1)", point), -b / 1e3);
-        near(re(&p, "i(h1)", point), -100.0 * ivs / 1e3);
-        worst = worst.max((cc - second_order(t)).abs());
+        near(re(&plot, "v(o4)", point), 2e3 * ivs);
+        near(re(&plot, "v(o5)", point), 100.0 * ivs);
+        near(re(&plot, "i(e1)", point), -buffer_voltage / 1e3);
+        near(re(&plot, "i(h1)", point), -100.0 * ivs / 1e3);
+        worst = worst.max((cc - second_order(time)).abs());
     }
     // Integration error only: the default tolerances on a 10 us grid.
     assert!(worst < 2e-3, "worst {worst}");
-    close(re(&p, "time", p.point_count() - 1), 6e-3, 1e-12);
+    close(re(&plot, "time", plot.point_count() - 1), 6e-3, 1e-12);
 }
 
 #[test]

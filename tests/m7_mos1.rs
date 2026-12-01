@@ -65,81 +65,86 @@ const SATURATED: &str = "vd d 0 3\nvg g 0 2\nvb b 0 -0.5\nm1 d g 0 b mm w=10u l=
 
 #[test]
 fn operating_point_meyer_charge_and_ac_capacitance_are_two_halves_plus_overlap() {
-    let c = circuit(SATURATED);
-    let solved = bias(&c);
+    let device_circuit = circuit(SATURATED);
+    let solved = bias(&device_circuit);
     let cox = 3.9 * EPS0 / 20e-9 * 1.8e-6 * 10e-6;
     let (ovs, ovd, ovb) = (0.4e-9 * 10e-6, 0.3e-9 * 10e-6, 0.2e-9 * 1.8e-6);
-    let s = mos_states(&c, solved.trial.values());
+    let stored_states = mos_states(&device_circuit, solved.trial.values());
     // mos1load.c (TRANOP): q = v * (2 half + overlap). Saturation: the
     // gate-source half is Cox/3, the others are zero.
-    close(s[4], 2. * (2. * cox / 3. + ovs), 1e-12, 0.);
+    close(stored_states[4], 2. * (2. * cox / 3. + ovs), 1e-12, 0.);
     // vgd = 2 - 3 = -1 V.
-    close(s[6], -ovd, 1e-12, 0.);
-    close(s[8], 2.5 * ovb, 1e-12, 0.);
+    close(stored_states[6], -ovd, 1e-12, 0.);
+    close(stored_states[8], 2.5 * ovb, 1e-12, 0.);
     for derivative in [5, 7, 9] {
-        assert_eq!(s[derivative], 0.);
+        assert_eq!(stored_states[derivative], 0.);
     }
     // mos1acld.c: the same capacitances, j omega times.
-    let system = c
+    let system = device_circuit
         .small_signal_system(&ModelContext::default(), &solved.values)
         .unwrap();
-    let (g, d, b) = (row(&c, "g"), row(&c, "d"), row(&c, "b"));
+    let (gate_row, drain_row, bulk_row) = (
+        row(&device_circuit, "g"),
+        row(&device_circuit, "d"),
+        row(&device_circuit, "b"),
+    );
     close(
-        entry(&system.e, g, g),
+        entry(&system.e, gate_row, gate_row),
         2. * cox / 3. + ovs + ovd + ovb,
         1e-12,
         0.,
     );
-    close(entry(&system.e, g, d), -ovd, 1e-12, 0.);
-    close(entry(&system.e, g, b), -ovb, 1e-12, 0.);
-    close(entry(&system.e, d, d), ovd, 1e-12, 0.);
+    close(entry(&system.e, gate_row, drain_row), -ovd, 1e-12, 0.);
+    close(entry(&system.e, gate_row, bulk_row), -ovb, 1e-12, 0.);
+    close(entry(&system.e, drain_row, drain_row), ovd, 1e-12, 0.);
 }
 
 fn transient_load(
-    c: &Circuit,
+    device_circuit: &Circuit,
     history: &StateHistory,
     coefficients: &Coefficients,
-    x: &Vector,
+    bias_vector: &Vector,
 ) -> (SparseMatrix, Vector, ngspice_rs::devices::TrialState) {
-    let n = c.unknown_count();
+    let dimension = device_circuit.unknown_count();
     let dt = coefficients.dt();
-    let mut a = SparseMatrix::new(n, n);
-    let mut b = Vector::zeros(n);
+    let mut matrix = SparseMatrix::new(dimension, dimension);
+    let mut rhs = Vector::zeros(dimension);
     let mut trial = history.trial();
-    c.load(
-        &LoadRequest {
-            mode: AnalysisMode::Transient { time: dt, dt },
-            solution: x,
-            model_context: &ModelContext::default(),
-            integration: Some(coefficients),
-            history,
-            forcing: Some(Forcing {
-                limit: Limit::Right,
-                timing: TransientTiming::new(dt, 10. * dt, dt).unwrap(),
-            }),
-        },
-        &mut a,
-        &mut b,
-        &mut trial,
-    )
-    .unwrap();
-    (a, b, trial)
+    device_circuit
+        .load(
+            &LoadRequest {
+                mode: AnalysisMode::Transient { time: dt, dt },
+                solution: bias_vector,
+                model_context: &ModelContext::default(),
+                integration: Some(coefficients),
+                history,
+                forcing: Some(Forcing {
+                    limit: Limit::Right,
+                    timing: TransientTiming::new(dt, 10. * dt, dt).unwrap(),
+                }),
+            },
+            &mut matrix,
+            &mut rhs,
+            &mut trial,
+        )
+        .unwrap();
+    (matrix, rhs, trial)
 }
 
 #[test]
 fn transient_meyer_charge_advances_with_the_averaged_half_capacitances() {
     // Linear region (small vds): every Meyer half depends on the bias.
-    let c = circuit(
+    let device_circuit = circuit(
         "vd d 0 0.2\nvg g 0 2\nvb b 0 0\nm1 d g 0 b mm w=10u l=2u\n\
          .model mm nmos(vto=0.8 kp=50u tox=20n cgso=0.4n cgdo=0.3n)",
     );
-    let solved = bias(&c);
-    let mut history = c.state_history().unwrap();
+    let solved = bias(&device_circuit);
+    let mut history = device_circuit.state_history().unwrap();
     history.initialize(solved.trial).unwrap();
     let cox = 3.9 * EPS0 / 20e-9 * 2e-6 * 10e-6;
     let (ovs, ovd) = (0.4e-9 * 10e-6, 0.3e-9 * 10e-6);
     let (gs1, gd1) = meyer_linear(2. - 0.8, 0.2, cox);
-    let old = mos_states(&c, history.accepted(1).unwrap()).to_vec();
+    let old = mos_states(&device_circuit, history.accepted(1).unwrap()).to_vec();
     // State layout: charges (each followed by its current) at 4/6/8,
     // DEVqmeyer halves at 14/15/16 (mos1.rs `slot`).
     close(old[14], gs1, 1e-12, 0.);
@@ -148,28 +153,33 @@ fn transient_meyer_charge_advances_with_the_averaged_half_capacitances() {
     close(old[6], 1.8 * 2.0f64.mul_add(gd1, ovd), 1e-12, 0.);
     // Move the gate and drain: the new charge is the old one plus the voltage
     // step times (half(new) + half(old) + overlap).
-    let mut x = solved.values;
-    x.as_mut_slice()[row(&c, "g")] = 2.3;
-    x.as_mut_slice()[row(&c, "d")] = 0.35;
+    let mut bias_vector = solved.values;
+    bias_vector.as_mut_slice()[row(&device_circuit, "g")] = 2.3;
+    bias_vector.as_mut_slice()[row(&device_circuit, "d")] = 0.35;
     let dt = 1e-9;
     let coefficients = StepHistory::new()
         .trial(IntegrationMethod::Trapezoidal, 1, dt, DEFAULT_XMU)
         .unwrap();
-    let (a, _, trial) = transient_load(&c, &history, &coefficients, &x);
-    let s = mos_states(&c, trial.values());
+    let (matrix, _, trial) = transient_load(&device_circuit, &history, &coefficients, &bias_vector);
+    let stored_states = mos_states(&device_circuit, trial.values());
     let (gs, gd) = meyer_linear(2.3 - 0.8, 0.35, cox);
-    close(s[14], gs, 1e-12, 0.);
-    close(s[15], gd, 1e-12, 0.);
+    close(stored_states[14], gs, 1e-12, 0.);
+    close(stored_states[15], gd, 1e-12, 0.);
     let qgs = f64::mul_add(2.3 - 2., gs + gs1 + ovs, old[4]);
     let qgd = f64::mul_add((2.3 - 0.35) - 1.8, gd + gd1 + ovd, old[6]);
-    close(s[4], qgs, 1e-12, 0.);
-    close(s[6], qgd, 1e-12, 0.);
+    close(stored_states[4], qgs, 1e-12, 0.);
+    close(stored_states[6], qgd, 1e-12, 0.);
     // Backward Euler: the derivative is (q - q1) / dt and the companion
     // conductance is the averaged capacitance / dt (mos1load.c NIintegrate).
-    close(s[5], (qgs - old[4]) / dt, 1e-10, 0.);
-    close(s[7], (qgd - old[6]) / dt, 1e-10, 0.);
-    let (g, d) = (row(&c, "g"), row(&c, "d"));
-    close(entry(&a, g, d), -(gd + gd1 + ovd) / dt, 1e-12, 0.);
+    close(stored_states[5], (qgs - old[4]) / dt, 1e-10, 0.);
+    close(stored_states[7], (qgd - old[6]) / dt, 1e-10, 0.);
+    let (gate_row, drain_row) = (row(&device_circuit, "g"), row(&device_circuit, "d"));
+    close(
+        entry(&matrix, gate_row, drain_row),
+        -(gd + gd1 + ovd) / dt,
+        1e-12,
+        0.,
+    );
 }
 
 /// `r(x) = A(x) x - b(x)` of one load, for finite differences.
@@ -178,13 +188,13 @@ fn transient_companion_jacobian_is_exact_where_the_meyer_halves_are_constant() {
     // Saturation: the halves are Cox/3, 0, 0 regardless of a small
     // perturbation; junction depletion charge, series resistance and the
     // channel all have exact derivatives.
-    let c = circuit(
+    let device_circuit = circuit(
         "vd d 0 3\nvg g 0 2\nvb b 0 -0.5\nm1 d g 0 b mm w=10u l=2u ad=20p as=20p pd=24u ps=24u\n\
          .model mm nmos(vto=0.8 kp=50u gamma=0.5 phi=0.7 lambda=0.03 tox=20n rd=40 rs=30\n\
          + cj=0.5m cjsw=0.4n mjsw=0.33 cgso=0.4n cgdo=0.3n cgbo=0.2n)",
     );
-    let solved = bias(&c);
-    let mut history = c.state_history().unwrap();
+    let solved = bias(&device_circuit);
+    let mut history = device_circuit.state_history().unwrap();
     history.initialize(solved.trial).unwrap();
     let dt = 1e-9;
     let mut steps = StepHistory::new();
@@ -195,24 +205,24 @@ fn transient_companion_jacobian_is_exact_where_the_meyer_halves_are_constant() {
     let coefficients = steps
         .trial(IntegrationMethod::Trapezoidal, 2, dt, DEFAULT_XMU)
         .unwrap();
-    let mut x = solved.values;
-    x.as_mut_slice()[row(&c, "g")] += 0.05;
-    x.as_mut_slice()[row(&c, "d")] -= 0.1;
-    let (a, _, _) = transient_load(&c, &history, &coefficients, &x);
-    let n = c.unknown_count();
-    for col in 0..n {
-        let h = 1e-6;
-        let mut low = x.clone();
-        let mut high = x.clone();
-        low.as_mut_slice()[col] -= h;
-        high.as_mut_slice()[col] += h;
-        let (al, bl, _) = transient_load(&c, &history, &coefficients, &low);
-        let (ah, bh, _) = transient_load(&c, &history, &coefficients, &high);
+    let mut bias_vector = solved.values;
+    bias_vector.as_mut_slice()[row(&device_circuit, "g")] += 0.05;
+    bias_vector.as_mut_slice()[row(&device_circuit, "d")] -= 0.1;
+    let (matrix, _, _) = transient_load(&device_circuit, &history, &coefficients, &bias_vector);
+    let dimension = device_circuit.unknown_count();
+    for col in 0..dimension {
+        let difference_step = 1e-6;
+        let mut low = bias_vector.clone();
+        let mut high = bias_vector.clone();
+        low.as_mut_slice()[col] -= difference_step;
+        high.as_mut_slice()[col] += difference_step;
+        let (al, bl, _) = transient_load(&device_circuit, &history, &coefficients, &low);
+        let (ah, bh, _) = transient_load(&device_circuit, &history, &coefficients, &high);
         let rl = residual(&al, &bl, &low);
         let rh = residual(&ah, &bh, &high);
-        for r in 0..n {
-            let numerical = (rh[r] - rl[r]) / (2. * h);
-            close(numerical, entry(&a, r, col), 1e-6, 1e-9);
+        for row_index in 0..dimension {
+            let numerical = (rh[row_index] - rl[row_index]) / (2. * difference_step);
+            close(numerical, entry(&matrix, row_index, col), 1e-6, 1e-9);
         }
     }
 }
@@ -442,42 +452,43 @@ fn new_m7_fixtures_parse_write_parse_with_a_fixed_point() {
 fn meyer_predictor_preserves_history_and_initial_transient_omits_gate_companions() {
     use ngspice_rs::devices::IterationPhase;
 
-    let c = circuit(
+    let device_circuit = circuit(
         "m1 d g s b mm w=10u l=2u\n\
          .model mm nmos(vto=0.8 kp=50u tox=20n phi=0.7)",
     );
-    let n = c.unknown_count();
+    let dimension = device_circuit.unknown_count();
     let context = ModelContext::default();
-    let mut history = c.state_history().unwrap();
+    let mut history = device_circuit.state_history().unwrap();
     let point = |vg, vd, vb| {
-        let mut x = Vector::zeros(n);
+        let mut bias_vector = Vector::zeros(dimension);
         for (terminal, value) in [("g", vg), ("d", vd), ("s", 0.), ("b", vb)] {
-            x.as_mut_slice()[row(&c, terminal)] = value;
+            bias_vector.as_mut_slice()[row(&device_circuit, terminal)] = value;
         }
-        x
+        bias_vector
     };
     let mut steps = StepHistory::new();
     for (vg, vd, vb, dt) in [(0.2, 0.3, -0.1, 0.7e-9), (2.1, 0.5, -0.2, 1.1e-9)] {
-        let x = point(vg, vd, vb);
-        let mut a = SparseMatrix::new(n, n);
-        let mut b = Vector::zeros(n);
+        let bias_vector = point(vg, vd, vb);
+        let mut matrix = SparseMatrix::new(dimension, dimension);
+        let mut rhs = Vector::zeros(dimension);
         let mut trial = history.trial();
-        c.load_device(
-            0,
-            c.devices()[0].as_ref(),
-            &LoadRequest {
-                mode: AnalysisMode::OperatingPoint,
-                solution: &x,
-                model_context: &context,
-                integration: None,
-                history: &history,
-                forcing: None,
-            },
-            &mut a,
-            &mut b,
-            &mut trial,
-        )
-        .unwrap();
+        device_circuit
+            .load_device(
+                0,
+                device_circuit.devices()[0].as_ref(),
+                &LoadRequest {
+                    mode: AnalysisMode::OperatingPoint,
+                    solution: &bias_vector,
+                    model_context: &context,
+                    integration: None,
+                    history: &history,
+                    forcing: None,
+                },
+                &mut matrix,
+                &mut rhs,
+                &mut trial,
+            )
+            .unwrap();
         history.commit(trial).unwrap();
         let coefficients = steps
             .trial(IntegrationMethod::Trapezoidal, 1, dt, DEFAULT_XMU)
@@ -488,7 +499,7 @@ fn meyer_predictor_preserves_history_and_initial_transient_omits_gate_companions
         history.accepted(1).unwrap().to_vec(),
         history.accepted(2).unwrap().to_vec(),
     ];
-    let x = point(1.7, 0.9, -0.3);
+    let bias_vector = point(1.7, 0.9, -0.3);
     let dt = 0.9e-9;
     for method in [
         IntegrationMethod::Trapezoidal,
@@ -497,30 +508,31 @@ fn meyer_predictor_preserves_history_and_initial_transient_omits_gate_companions
         let coefficients = steps.trial(method, 2, dt, DEFAULT_XMU).unwrap();
         let ratio = coefficients.predictor_ratio();
         for initial in [true, false] {
-            let mut a = SparseMatrix::new(n, n);
-            let mut b = Vector::zeros(n);
+            let mut matrix = SparseMatrix::new(dimension, dimension);
+            let mut rhs = Vector::zeros(dimension);
             let mut trial = history
                 .trial_in(IterationPhase::Predict, None)
                 .unwrap()
                 .with_device_limiting(false)
                 .with_initial_transient(initial);
-            c.load_device(
-                0,
-                c.devices()[0].as_ref(),
-                &LoadRequest {
-                    mode: AnalysisMode::Transient { time: dt, dt },
-                    solution: &x,
-                    model_context: &context,
-                    integration: Some(&coefficients),
-                    history: &history,
-                    forcing: None,
-                },
-                &mut a,
-                &mut b,
-                &mut trial,
-            )
-            .unwrap();
-            let state = mos_states(&c, trial.values());
+            device_circuit
+                .load_device(
+                    0,
+                    device_circuit.devices()[0].as_ref(),
+                    &LoadRequest {
+                        mode: AnalysisMode::Transient { time: dt, dt },
+                        solution: &bias_vector,
+                        model_context: &context,
+                        integration: Some(&coefficients),
+                        history: &history,
+                        forcing: None,
+                    },
+                    &mut matrix,
+                    &mut rhs,
+                    &mut trial,
+                )
+                .unwrap();
+            let state = mos_states(&device_circuit, trial.values());
             let mut conductance = [0.; 3];
             for (k, slot) in [4, 6, 8].into_iter().enumerate() {
                 let q1 = past[0][slot];
@@ -543,13 +555,16 @@ fn meyer_predictor_preserves_history_and_initial_transient_omits_gate_companions
                     conductance[k] = expected.conductance;
                 }
             }
-            let g = row(&c, "g");
+            let gate_row = row(&device_circuit, "g");
             let diagonal = conductance[1] + conductance[0] + conductance[2];
             if diagonal == 0. {
                 // SparseMatrix omits zero stamps; an empty f64 sum is -0.
-                assert_eq!(entry(&a, g, g), 0.);
+                assert_eq!(entry(&matrix, gate_row, gate_row), 0.);
             } else {
-                assert_eq!(entry(&a, g, g).to_bits(), diagonal.to_bits());
+                assert_eq!(
+                    entry(&matrix, gate_row, gate_row).to_bits(),
+                    diagonal.to_bits()
+                );
             }
             // An uncommitted predictor does not change either accepted vector.
             assert_eq!(history.accepted(1).unwrap(), past[0]);

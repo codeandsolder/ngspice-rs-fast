@@ -227,11 +227,13 @@ fn loop_charge(family: &str, pol: f64, method: &str, step: &str) -> SpiceResult<
 
 #[test]
 fn closed_statz_bias_loop_preserves_total_charge_but_changes_its_partition() -> SpiceResult<()> {
-    let [a, b, c, d] = [-1.2, -0.8, -1.9, -1.4];
-    let q = |gs, gd| oracle([gs, gd], [5e-12, 1e-12], 1.2).total;
+    let [gs_start, gs_end, gd_start, gd_end] = [-1.2, -0.8, -1.9, -1.4];
+    let total_charge = |gs, gd| oracle([gs, gd], [5e-12, 1e-12], 1.2).total;
     // Integrate each straight segment exactly using the total-charge
     // potential: only the branch whose drive changes accumulates charge.
-    let expected = q(b, c) - q(a, c) + q(a, d) - q(b, d);
+    let expected = total_charge(gs_end, gd_start) - total_charge(gs_start, gd_start)
+        + total_charge(gs_start, gd_end)
+        - total_charge(gs_end, gd_end);
     assert!(expected.abs() > 1e-14);
     for (family, pol) in [("nmf", 1.), ("pmf", -1.)] {
         for method in ["trap", "gear"] {

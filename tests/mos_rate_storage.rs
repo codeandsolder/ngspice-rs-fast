@@ -267,15 +267,20 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
     ] {
         for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
             for effects in effects {
-                let c = Circuit::from_netlist(&deck(&format!(
+                let device_circuit = Circuit::from_netlist(&deck(&format!(
                     "m1 d g s b mm w=10u l=2u m=2.3\n.model mm {family}(level={level} vto={} phi=0.6 kp=50u tox=20n rd=7 rs=3 cbd=12p cbs=8p cgso=0.4n cgdo=0.3n cgbo=0.2n {effects})",
                     polarity * 0.8
                 ))?)?;
-                let run = c.prepare_run();
+                let run = device_circuit.prepare_run();
                 let dae =
                     run.prepare_physical_dae(&context, TransientTiming::new(SCALE, 5e-6, SCALE)?)?;
-                let row = |name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
-                let [d, g, s, b, dp, sp] = [
+                let row = |name| {
+                    device_circuit
+                        .unknowns()
+                        .node_row(device_circuit.nodes().get(name).unwrap())
+                        .unwrap()
+                };
+                let [drain_row, gate_row, source_row, bulk_row, dp, sp] = [
                     "d",
                     "g",
                     "s",
@@ -284,10 +289,11 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
                     "m1#internal#source",
                 ]
                 .map(row);
-                let n = c.unknown_count();
-                let history = c.state_history()?;
-                let static_residual =
-                    |x: &Vector| physical_rate::static_residual(&c, &context, &history, x);
+                let dimension = device_circuit.unknown_count();
+                let history = device_circuit.state_history()?;
+                let static_residual = |x: &Vector| {
+                    physical_rate::static_residual(&device_circuit, &context, &history, x)
+                };
                 // Weak/strong inversion, normal/inverse, forward and reverse
                 // body bias, linear and saturated velocity-limited regions.
                 for (gate, drain, body) in [
@@ -299,14 +305,22 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
                     (2.1, -2., -0.2),
                 ] {
                     let (low, high) = if drain > 0. { (sp, dp) } else { (dp, sp) };
-                    let mut state = vec![Vector::zeros(n); 4];
+                    let mut state = vec![Vector::zeros(dimension); 4];
                     for (index, value, slope) in [
                         (low, 0., 0.015),
                         (high, drain.abs(), -0.022),
-                        (g, gate, 0.031),
-                        (b, body, -0.018),
-                        (d, if drain > 0. { drain + 0.03 } else { -0.03 }, 0.01),
-                        (s, if drain > 0. { -0.02 } else { -drain + 0.02 }, -0.04),
+                        (gate_row, gate, 0.031),
+                        (bulk_row, body, -0.018),
+                        (
+                            drain_row,
+                            if drain > 0. { drain + 0.03 } else { -0.03 },
+                            0.01,
+                        ),
+                        (
+                            source_row,
+                            if drain > 0. { -0.02 } else { -drain + 0.02 },
+                            -0.04,
+                        ),
                     ] {
                         state[0].set(index, polarity * value)?;
                         state[1].set(index, polarity * slope)?;
@@ -318,56 +332,59 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
                         });
                     let rates = point.rate.as_ref().unwrap();
                     let scalar = static_residual(&state[0])?;
-                    let ss = c.small_signal_system(&context, &state[0])?;
+                    let ss = device_circuit.small_signal_system(&context, &state[0])?;
                     let scalar_rate = ss.e.mul_vector(&state[1])?;
-                    for r in 0..n {
+                    for row_index in 0..dimension {
                         close(
-                            point.residual[0].get(r).unwrap(),
-                            scalar.get(r).unwrap(),
+                            point.residual[0].get(row_index).unwrap(),
+                            scalar.get(row_index).unwrap(),
                             2e-13,
                         );
                         close(
-                            rates.residual[0].get(r).unwrap()
-                                + point.charge[1].get(r).unwrap() / SCALE,
-                            scalar_rate.get(r).unwrap() / SCALE,
+                            rates.residual[0].get(row_index).unwrap()
+                                + point.charge[1].get(row_index).unwrap() / SCALE,
+                            scalar_rate.get(row_index).unwrap() / SCALE,
                             2e-13,
                         );
-                        for col in 0..n {
+                        for col in 0..dimension {
                             close(
-                                rates.velocity_jacobian[0].get(r, col)
-                                    + point.capacitance[0].get(r, col),
-                                ss.e.get(r, col),
+                                rates.velocity_jacobian[0].get(row_index, col)
+                                    + point.capacitance[0].get(row_index, col),
+                                ss.e.get(row_index, col),
                                 2e-20,
                             );
                         }
                     }
-                    for col in 0..n {
+                    for col in 0..dimension {
                         let (mut lo, mut hi) = (state[0].clone(), state[0].clone());
                         lo.as_mut_slice()[col] -= H;
                         hi.as_mut_slice()[col] += H;
                         let (fl, fh) = (static_residual(&lo)?, static_residual(&hi)?);
-                        let cl = c
+                        let cl = device_circuit
                             .small_signal_system(&context, &lo)?
                             .e
                             .mul_vector(&state[1])?;
-                        let ch = c
+                        let ch = device_circuit
                             .small_signal_system(&context, &hi)?
                             .e
                             .mul_vector(&state[1])?;
-                        for r in 0..n {
-                            let expected = (fh.get(r).unwrap() - fl.get(r).unwrap()) / (2. * H);
-                            let actual = point.conductance[0].get(r, col);
+                        for row_index in 0..dimension {
+                            let expected = (fh.get(row_index).unwrap()
+                                - fl.get(row_index).unwrap())
+                                / (2. * H);
+                            let actual = point.conductance[0].get(row_index, col);
                             assert!(
                                 (actual - expected).abs() <= 2e-6f64.mul_add(expected.abs(), 2e-11),
-                                "level={level} {family} {effects} gate={gate} drain={drain} row={r} col={col}: G {actual:e} != {expected:e}"
+                                "level={level} {family} {effects} gate={gate} drain={drain} row={row_index} col={col}: G {actual:e} != {expected:e}"
                             );
-                            let expected =
-                                (ch.get(r).unwrap() - cl.get(r).unwrap()) / (2. * H * SCALE);
-                            let actual = rates.state_jacobian[0].get(r, col)
-                                + point.capacitance[1].get(r, col) / SCALE;
+                            let expected = (ch.get(row_index).unwrap()
+                                - cl.get(row_index).unwrap())
+                                / (2. * H * SCALE);
+                            let actual = rates.state_jacobian[0].get(row_index, col)
+                                + point.capacitance[1].get(row_index, col) / SCALE;
                             assert!(
                                 (actual - expected).abs() <= 1e-5f64.mul_add(expected.abs(), 1e-12),
-                                "level={level} {family} {effects} gate={gate} drain={drain} row={r} col={col}: dI/dx {actual:e} != {expected:e}"
+                                "level={level} {family} {effects} gate={gate} drain={drain} row={row_index} col={col}: dI/dx {actual:e} != {expected:e}"
                             );
                         }
                     }

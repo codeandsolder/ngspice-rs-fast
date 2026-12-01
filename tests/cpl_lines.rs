@@ -10,8 +10,24 @@ use ngspice_rs::devices::cpl::plan::{CoupledLineLimits, CoupledLinePlan};
 use ngspice_rs::maths::Matrix;
 use ngspice_rs::primitives::{Complex, NodeId, NodeTable};
 
-fn model(n: usize, length: f64, r: &[f64], l: &[f64], g: &[f64], c: &[f64]) -> CoupledLinePlan {
-    CoupledLinePlan::from_packed(n, length, r, l, g, c, CoupledLineLimits::default()).unwrap()
+fn model(
+    conductors: usize,
+    length: f64,
+    resistance: &[f64],
+    inductance: &[f64],
+    conductance: &[f64],
+    capacitance: &[f64],
+) -> CoupledLinePlan {
+    CoupledLinePlan::from_packed(
+        conductors,
+        length,
+        resistance,
+        inductance,
+        conductance,
+        capacitance,
+        CoupledLineLimits::default(),
+    )
+    .unwrap()
 }
 #[track_caller]
 fn near(actual: Complex, expected: Complex, relative: f64) {

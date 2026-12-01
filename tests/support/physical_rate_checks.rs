@@ -173,12 +173,17 @@ pub fn assert_partials(
 /// Propagates errors from the scalar capacitance evaluator at any quadrature point.
 pub fn rectangle(
     caps: impl Fn(f64, f64) -> SpiceResult<[f64; 2]>,
-    [a, b, c, d]: [f64; 4],
+    [first_start, first_end, second_start, second_end]: [f64; 4],
 ) -> SpiceResult<([f64; 2], [f64; 2])> {
     const INTERVALS: u32 = 256;
-    let initial = caps(a, c)?;
+    let initial = caps(first_start, second_start)?;
     let mut increments = [0.; 2];
-    for (axis, start, end, held) in [(0, a, b, c), (1, c, d, b), (0, b, a, d), (1, d, c, a)] {
+    for (axis, start, end, held) in [
+        (0, first_start, first_end, second_start),
+        (1, second_start, second_end, first_end),
+        (0, first_end, first_start, second_end),
+        (1, second_end, second_start, first_start),
+    ] {
         let step = (end - start) / f64::from(INTERVALS);
         let mut sum = 0.;
         for k in 0..=INTERVALS {
@@ -202,5 +207,8 @@ pub fn rectangle(
         }
         increments[axis] += sum * step / 3.;
     }
-    Ok(([initial[0] * a, initial[1] * c], increments))
+    Ok((
+        [initial[0] * first_start, initial[1] * second_start],
+        increments,
+    ))
 }

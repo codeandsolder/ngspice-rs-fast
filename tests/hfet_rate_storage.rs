@@ -109,19 +109,24 @@ fn hfet2_zero_drain_has_regular_integer_power_one_sided_germs() -> SpiceResult<(
 /// Independent scalar quadrature of each non-exact one-form along a
 /// rectangle, with no numerical integration companion in the oracle.
 fn expected_loop(family: &str, pol: f64, model: &str) -> SpiceResult<([f64; 2], [f64; 2])> {
-    let c = Circuit::from_netlist(&deck(&format!(
+    let reference_circuit = Circuit::from_netlist(&deck(&format!(
         "z1 d g 0 zz l=1u w=10u\n.model zz {family}({model})"
     ))?)?;
-    let row = |name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
-    let [g, d] = ["g", "d"].map(row);
+    let row = |name| {
+        reference_circuit
+            .unknowns()
+            .node_row(reference_circuit.nodes().get(name).unwrap())
+            .unwrap()
+    };
+    let [gate_row, drain_row] = ["g", "d"].map(row);
     let context = ModelContext::default();
     let caps = |gs: f64, gd: f64| -> SpiceResult<[f64; 2]> {
-        let mut x = Vector::zeros(c.unknown_count());
-        x.set(g, pol * gs)?;
-        x.set(d, pol * (gs - gd))?;
-        let e = c.small_signal_system(&context, &x)?.e;
-        let gd = -e.get(g, d);
-        Ok([e.get(g, g) - gd, gd])
+        let mut bias = Vector::zeros(reference_circuit.unknown_count());
+        bias.set(gate_row, pol * gs)?;
+        bias.set(drain_row, pol * (gs - gd))?;
+        let capacitance = reference_circuit.small_signal_system(&context, &bias)?.e;
+        let gd = -capacitance.get(gate_row, drain_row);
+        Ok([capacitance.get(gate_row, gate_row) - gd, gd])
     };
     physical_rate::rectangle(caps, [0.4, 0.9, -0.5, -0.1])
 }

@@ -695,14 +695,15 @@ fn instantaneous_stiff_switch_rc_converges_to_piecewise_physical_solution() -> S
         }
     };
     for step in ["100n", "1n"] {
-        let (mut c, config) = deck(source)?;
-        let p = plan(&config, AnalysisKind::Transient, &["1n", "8u", "0", step])?;
-        let (plot, stats) = companion_transient(&mut c, &p, &config.context())?;
-        let t = times(&plot);
+        let (mut device_circuit, config) = deck(source)?;
+        let analysis_plan = plan(&config, AnalysisKind::Transient, &["1n", "8u", "0", step])?;
+        let (plot, stats) =
+            companion_transient(&mut device_circuit, &analysis_plan, &config.context())?;
+        let time_samples = times(&plot);
         // Compare integration error at real solver knots. In particular,
         // interpolating a stiff exponential onto an arbitrary output grid
         // creates a separate error even for an exact integrated solution.
-        for (index, &at) in t.iter().enumerate() {
+        for (index, &at) in time_samples.iter().enumerate() {
             close(
                 &format!("RC accepted point {at:e}, step {step}"),
                 value(&plot, "v(out)", index),
@@ -723,19 +724,21 @@ fn instantaneous_stiff_switch_rc_converges_to_piecewise_physical_solution() -> S
             fall + 1e-6,
             8e-6,
         ] {
-            let index = t.partition_point(|&time| time < at);
+            let index = time_samples.partition_point(|&time| time < at);
             let reference = if index == 0 {
-                expected(t[0])
-            } else if index == t.len() {
-                expected(t[index - 1])
+                expected(time_samples[0])
+            } else if index == time_samples.len() {
+                expected(time_samples[index - 1])
             } else {
-                let a = expected(t[index - 1]);
-                let b = expected(t[index]);
-                a + (b - a) * (at - t[index - 1]) / (t[index] - t[index - 1])
+                let left_reference = expected(time_samples[index - 1]);
+                let right_reference = expected(time_samples[index]);
+                left_reference
+                    + (right_reference - left_reference) * (at - time_samples[index - 1])
+                        / (time_samples[index] - time_samples[index - 1])
             };
             close(
                 &format!("RC sampled at {at:e}, step {step}"),
-                interpolate(&plot, &t, "v(out)", at),
+                interpolate(&plot, &time_samples, "v(out)", at),
                 reference,
                 0.002,
                 2e-5,

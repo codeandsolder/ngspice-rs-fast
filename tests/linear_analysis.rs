@@ -353,24 +353,34 @@ fn step(c: &mut Circuit) {
 /// Coupled capacitances with a nondiagonal, nonsingular mass block.
 #[test]
 fn coupled_capacitance_network_matches_its_modal_solution() {
-    let mut c = circuit("v1 in 0 0\nr1 in a 1k\nc1 a 0 1u\nc12 a b 2u\nc2 b 0 1u\nr2 b 0 1k");
-    step(&mut c);
-    let p = transient(&mut c).unwrap();
+    let mut device_circuit =
+        circuit("v1 in 0 0\nr1 in a 1k\nc1 a 0 1u\nc12 a b 2u\nc2 b 0 1u\nr2 b 0 1k");
+    step(&mut device_circuit);
+    let plot = transient(&mut device_circuit).unwrap();
     // E^-1 G has modes (1,1) at 1000/s and (1,-1) at 200/s.
-    for i in 0..p.point_count() {
-        let t = p.value("time", i).unwrap().re;
-        let (want_a, want_b) = if t < 0.001 {
+    for i in 0..plot.point_count() {
+        let time = plot.value("time", i).unwrap().re;
+        let (want_a, want_b) = if time < 0.001 {
             (0., 0.)
         } else {
-            let (fast, slow) = ((-1e3 * (t - 0.001)).exp(), (-200. * (t - 0.001)).exp());
+            let (fast, slow) = (
+                (-1e3 * (time - 0.001)).exp(),
+                (-200. * (time - 0.001)).exp(),
+            );
             (0.5f64.mul_add(-(fast + slow), 1.), 0.5 * (slow - fast))
         };
-        let a = p.value("v(a)", i).unwrap().re;
-        let b = p.value("v(b)", i).unwrap().re;
+        let voltage_a = plot.value("v(a)", i).unwrap().re;
+        let voltage_b = plot.value("v(b)", i).unwrap().re;
         // Trapezoidal truncation error, which C ngspice shares: worst 3.7e-5 V
         // on v(a) and 3.6e-5 V on v(b), here and in C on the same deck (1 ns
         // PULSE edge for the ideal step).
-        assert!((a - want_a).abs() < 1e-4, "t={t} v(a)={a} want {want_a}");
-        assert!((b - want_b).abs() < 1e-4, "t={t} v(b)={b} want {want_b}");
+        assert!(
+            (voltage_a - want_a).abs() < 1e-4,
+            "t={time} v(a)={voltage_a} want {want_a}"
+        );
+        assert!(
+            (voltage_b - want_b).abs() < 1e-4,
+            "t={time} v(b)={voltage_b} want {want_b}"
+        );
     }
 }
