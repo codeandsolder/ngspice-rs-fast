@@ -378,7 +378,7 @@ fn strength_only_events_preserve_clock_width_origin() -> SpiceResult<()> {
     spec.set_policies(vec![2.; 5])?;
     let mut latch = latch_model(15., 0., 0., 2.)?;
     latch.kernel.timing = spec.bind(operation, 2)?;
-    let (mut engine, data, gate, q) = two_input_engine(latch)?;
+    let (mut engine, data, gate, _q) = two_input_engine(latch)?;
     let low = Drive::strong(Logic::Zero);
     let high = Drive::strong(Logic::One);
     let mut trial = engine.trial();
