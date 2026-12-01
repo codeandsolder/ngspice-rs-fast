@@ -16,3 +16,11 @@ constants. The loaded tables exercise the small-resistance constraint
 limit without large cancelling nodal conductances. The driven tables test
 all winding currents and common-mode isolation independently of ideal ratio
 constraints. No noise or optional magnetic model is inferred from them.
+
+`noise.tsv` contains independent vendor input- and output-referred PSDs
+for six two-winding configurations, with temperatures from -40 to 125 °C,
+signed and different absolute turns, and 1 ohm to 1 Gohm load resistance.
+The predicted equilibrium thermal noise of the finite edge and winding
+shunts matches the measured total PSD to floating-point rounding; the
+native tests use the shared C-compatible Boltzmann constant rather than
+introducing a source-specific temperature constant.
