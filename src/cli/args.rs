@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::analysis::{AnalysisSupport, DRIVERS};
 use crate::devices::Registry;
 use crate::netlist::parser::load_classified_with_admission;
-use crate::netlist::{Deck, RawCard, SourceLimits};
+use crate::netlist::{Deck, RawCard, SourceAdmission, SourceLimits};
 
 mod preprocessing;
 use crate::primitives::{AnalysisKind as Kind, SpiceError, SpiceResult};
