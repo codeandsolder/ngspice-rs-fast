@@ -208,6 +208,31 @@ pub fn format_literal(value: Real) -> String {
     crate::primitives::format_spice_number(value)
 }
 
+/// The occurrence boundary is carried by the parsed expression, never
+/// by a deck-wide dialect flag.
+pub(crate) fn format_evaluated(
+    expression: &crate::netlist::expr::ParameterExpression,
+    value: Real,
+) -> String {
+    if expression.prepared_occurrence() {
+        value.to_string()
+    } else {
+        format_literal(value)
+    }
+}
+
+/// The same readback policy for candidates that need no text allocation.
+pub(crate) fn read_back_evaluated(
+    expression: &crate::netlist::expr::ParameterExpression,
+    value: Real,
+) -> Option<Real> {
+    if expression.prepared_occurrence() {
+        value.is_finite().then_some(value)
+    } else {
+        crate::primitives::value::round_numparam_literal(value)
+    }
+}
+
 /// Resolve `.param` cards and literalize all top-level sites with default limits.
 ///
 /// # Errors
@@ -492,7 +517,7 @@ fn literalize_hints(
                     other => other,
                 })?;
             // Numparam's text, read back with correct rounding as the card is.
-            let text = format_literal(value);
+            let text = format_evaluated(expression, value);
             let read_back = if let Some(sites) = sites.as_deref_mut() {
                 let site = ResolvedSite::record(
                     kind(ci, ei),
@@ -600,7 +625,7 @@ fn literalize_parameters(
                 ),
                 other => other,
             })?;
-        let text = format_literal(value);
+        let text = format_evaluated(expression, value);
         if let Some(sites) = sites.as_deref_mut() {
             let mut record = ResolvedSite::record(
                 owner.site(index, None),
@@ -641,7 +666,7 @@ fn literalize_vector_entry(
             ),
             other => other,
         })?;
-    let text = format_literal(value);
+    let text = format_evaluated(&expression, value);
     if let Some(sites) = sites {
         let mut record =
             ResolvedSite::record(kind, entry.source.text.clone(), &expression, value, &text)?;
@@ -713,7 +738,7 @@ fn literalize_analysis_into(
                 ),
                 other => other,
             })?;
-        let formatted = format_literal(value);
+        let formatted = format_evaluated(&e.expression, value);
         if let Some((sites, analysis)) = &mut sites {
             sites.push(ResolvedSite::record(
                 SiteKind::AnalysisArgument {

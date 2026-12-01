@@ -416,3 +416,26 @@ fn analysis_expression_positions_and_numeric_rounding_are_explicit() {
         "{err}"
     );
 }
+
+#[test]
+fn prepared_phase_scalar_selection_is_lazy_and_preserves_static_conversion() {
+    // The skipped runtime payload need not even be a scalar expression.
+    let actual = value(
+        ".param p={ltspice_phase_select(ltspice_substitute(0.3),v(x:out)+missing)}",
+        "p",
+    );
+    let expected = model_normalize_ngspice::native_scalar::Function::LtspiceSubstitute
+        .evaluate(&[0.3])
+        .unwrap();
+    assert_eq!(actual.to_bits(), expected.to_bits());
+    assert_eq!(
+        value(
+            ".param p={ternary_fcn(1,2,ltspice_invalid_phase(v(x:out)))}",
+            "p"
+        ),
+        2.0
+    );
+    let error =
+        scope(".param p={ltspice_phase_select(ltspice_invalid_phase(v(x:out)),3)}").unwrap_err();
+    assert!(error.contains("selected LTspice numeric phase"), "{error}");
+}

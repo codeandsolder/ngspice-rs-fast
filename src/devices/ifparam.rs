@@ -403,7 +403,7 @@ impl Inputs {
 
     /// Final VDS/VGS/VBS values, retaining omitted components and native
     /// prefix overwrite semantics for repeated IC vectors.
-    #[must_use]
+    #[must_use = "the returned initial conditions determine the instance startup state"]
     pub fn initial_conditions(&self) -> [Option<Real>; 3] {
         let mut result = [None; 3];
         for applied in self.applied() {

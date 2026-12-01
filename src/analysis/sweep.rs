@@ -1220,6 +1220,84 @@ pub(super) fn run(
     )
 }
 
+// dctrcurv.c initially applies each axis in source order. Both
+// resistor initialization and temperature assignment call CKTtemp.
+fn initialize_sweep_temperature(
+    circuit: &Circuit,
+    axes: &[BoundAxis],
+    mut model: ModelContext,
+) -> SpiceResult<()> {
+    for axis in axes {
+        match axis.binding {
+            AxisBinding::Temperature => {
+                model.temperature = axis.spec.start()?;
+                circuit.native_temperature_pass(&model)?;
+            }
+            AxisBinding::Resistor(_) => circuit.native_temperature_pass(&model)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+struct FixedSweepOutput {
+    output: crate::analysis::linear::LinearOutput,
+    selected: Option<crate::analysis::results::SelectedOutput>,
+    point: Vec<Complex>,
+}
+
+impl FixedSweepOutput {
+    fn begin(
+        circuit: &Circuit,
+        axis: &BoundAxis,
+        sink: &mut dyn crate::analysis::PointSink,
+    ) -> SpiceResult<Self> {
+        let output = plot(
+            circuit,
+            "dc1",
+            "DC transfer characteristic",
+            // C writes only the inner axis' scale; an outer axis has no vector.
+            Some(axis.spec.target.scale()),
+            false,
+            crate::devices::passive_network::ReportPhase::Steady,
+        )?;
+        sink.begin(&output.header)?;
+        let selected = crate::analysis::results::SelectedOutput::bind(
+            sink,
+            &output,
+            circuit.unknown_count(),
+            true,
+        )?;
+        let point = Vec::with_capacity(output.header.variable_count());
+        Ok(Self {
+            output,
+            selected,
+            point,
+        })
+    }
+
+    fn emit(
+        &mut self,
+        sink: &mut dyn crate::analysis::PointSink,
+        coordinate: Real,
+        solution: &Vector,
+        observed: Vec<Complex>,
+    ) -> SpiceResult<()> {
+        if let Some(selected) = self.selected.as_mut() {
+            selected.real(sink, Some(coordinate), solution.as_slice(), &observed)
+        } else {
+            self.point.clear();
+            self.point.push(Complex::real(coordinate));
+            self.point
+                .extend(solution.as_slice().iter().map(|v| Complex::real(*v)));
+            self.output.append_reports(&mut self.point);
+            self.point.extend(observed);
+            self.output.header.check_point(&self.point)?;
+            sink.point(&self.point)
+        }
+    }
+}
+
 fn run_fixed(
     circuit: &Circuit,
     request: &AnalysisPlan,
@@ -1255,23 +1333,7 @@ fn run_fixed(
     })?;
     // C order: the first axis is the inner (fast) loop, the second the outer.
     let GridPair { inner, outer } = GridPair::new(grids);
-    let output = plot(
-        circuit,
-        "dc1",
-        "DC transfer characteristic",
-        // C writes only the inner axis' scale; an outer axis has no vector.
-        Some(axes[0].spec.target.scale()),
-        false,
-        crate::devices::passive_network::ReportPhase::Steady,
-    )?;
-    let result = &output.header;
-    sink.begin(result)?;
-    let mut selected = crate::analysis::results::SelectedOutput::bind(
-        sink,
-        &output,
-        circuit.unknown_count(),
-        true,
-    )?;
+    let mut output = FixedSweepOutput::begin(circuit, &axes[0], sink)?;
     let mut previous = Vector::zeros(circuit.unknown_count());
     let mut workspace = crate::analysis::newton::CircuitNewtonWorkspace::default();
     // dctrcurv.c rotates the state vectors before every point, so a point's
@@ -1281,23 +1343,10 @@ fn run_fixed(
     for hint in hints.nodesets {
         previous.as_mut_slice()[hint.row] = hint.value;
     }
-    let mut point = Vec::with_capacity(result.variable_count());
     let temperature_axis = axes
         .iter()
         .position(|axis| matches!(axis.binding, AxisBinding::Temperature));
-    // dctrcurv.c initially applies each axis in source order. Both
-    // resistor initialization and temperature assignment call CKTtemp.
-    let mut initial_model = context.model_context();
-    for axis in axes {
-        match axis.binding {
-            AxisBinding::Temperature => {
-                initial_model.temperature = axis.spec.start()?;
-                circuit.native_temperature_pass(&initial_model)?;
-            }
-            AxisBinding::Resistor(_) => circuit.native_temperature_pass(&initial_model)?,
-            _ => {}
-        }
-    }
+    initialize_sweep_temperature(circuit, axes, context.model_context())?;
     let mut initial_point = true;
     for outer_value in outer {
         // dctrcurv.c: when the inner sweep wraps to its start for the next
@@ -1335,7 +1384,7 @@ fn run_fixed(
                 history: &history,
                 forcing: None,
             };
-            let observed = if let Some(output) = selected.as_ref() {
+            let observed = if let Some(output) = output.selected.as_ref() {
                 solver.prepared.observe_real_selected(
                     &load,
                     overrides,
@@ -1356,17 +1405,7 @@ fn run_fixed(
             if first_point {
                 history.retain_latest();
             }
-            if let Some(output) = selected.as_mut() {
-                output.real(sink, Some(inner_value), x.as_slice(), &observed)?;
-            } else {
-                point.clear();
-                point.push(Complex::real(inner_value));
-                point.extend(x.as_slice().iter().map(|v| Complex::real(*v)));
-                output.append_reports(&mut point);
-                point.extend(observed);
-                result.check_point(&point)?;
-                sink.point(&point)?;
-            }
+            output.emit(sink, inner_value, &x, observed)?;
             workspace.recycle_current(std::mem::replace(&mut previous, x));
         }
     }

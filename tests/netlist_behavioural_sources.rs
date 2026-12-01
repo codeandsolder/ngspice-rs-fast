@@ -760,3 +760,49 @@ fn value_separator_is_optional_only_for_delimited_native_eg_forms() {
         round_trip(line);
     }
 }
+
+#[test]
+fn prepared_phase_expands_only_the_selected_occurrence() {
+    let deck = resolved(
+        ".func discard(x) {0}\n\
+         B1 a 0 v=ltspice_phase_select(ltspice_substitute(discard(v(node:out))+(.3-3/10)*1e16),discard(v(node:out))+(ltspice_runtime_value(0.30000000000000004)-3/10)*1e16)\n\
+         B2 b 0 v=ltspice_phase_select(ltspice_invalid_phase(v(x)),v(x)+ltspice_runtime_value(0.30000000000000004))",
+    );
+    let static_law = expression(&deck.devices[0], "v");
+    assert_eq!(shape(&static_law.root), "0");
+    assert!(!static_law.root.uses_runtime());
+    let runtime_law = expression(&deck.devices[1], "v");
+    assert_eq!(shape(&runtime_law.root), "(v(x) + 0.30000000000000004)");
+    assert!(runtime_law.root.uses_runtime());
+    let error = literalize(&parse(
+        "B1 a 0 v=ltspice_phase_select(ltspice_invalid_phase(1),2)",
+    ))
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("selected LTspice numeric phase"),
+        "{error}"
+    );
+}
+
+#[test]
+fn prepared_runtime_leaf_preserves_its_lexical_numeric_policy() {
+    let deck = resolved(
+        ".param p=0.3 time=0.3\n\
+         .func native(x) {x+0.30000000000000004}\n\
+         .func prepared(x) {ltspice_runtime_value(x)+ltspice_runtime_value(0.30000000000000004)}\n\
+         B1 a 0 v=native(ltspice_runtime_value(0.30000000000000004))\n\
+         B2 b 0 v=prepared(0.30000000000000004)\n\
+         B3 c 0 v=ltspice_runtime_value(p)\n\
+         B4 d 0 v=ltspice_runtime_value(time)",
+    );
+    for (device, expected) in deck.devices.iter().zip([
+        "(0.30000000000000004 + 0.3)",
+        "(0.3 + 0.30000000000000004)",
+        "0.30000000000000004",
+        "0.30000000000000004",
+    ]) {
+        let law = expression(device, "v");
+        assert_eq!(shape(&law.root), expected, "{}", device.name);
+        assert!(!law.root.uses_runtime());
+    }
+}
