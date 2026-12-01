@@ -16,6 +16,7 @@ pub(super) struct Material {
     delay: [Real; 2],
     threshold: [Real; 2],
     rising_boundary: RisingBoundary,
+    threshold_policy: ThresholdPolicy,
     tolerance: Real,
     initial: bool,
 }
@@ -44,6 +45,16 @@ pub(super) enum RisingBoundary {
     Inclusive,
 }
 
+/// Receiver comparison semantics are independent of propagation scheduling.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) enum ThresholdPolicy {
+    #[default]
+    Schmitt,
+    /// Inclusive upper-threshold bias, inclusive rising/strict falling at
+    /// zero delay, armed threshold crossings for positive transport delay.
+    UpperBiasCrossing,
+}
+
 /// Cold parameters, in off/on or falling/rising order.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Parameters {
@@ -53,6 +64,7 @@ pub(super) struct Parameters {
     pub(super) center: Real,
     pub(super) hysteresis: Real,
     pub(super) rising_boundary: RisingBoundary,
+    pub(super) threshold_policy: ThresholdPolicy,
     pub(super) tolerance: Real,
     pub(super) initial: bool,
 }
@@ -66,6 +78,7 @@ impl Default for Parameters {
             center: 0.5,
             hysteresis: 1.,
             rising_boundary: RisingBoundary::Strict,
+            threshold_policy: ThresholdPolicy::Schmitt,
             tolerance: 10e-12,
             initial: false,
         }
@@ -79,6 +92,13 @@ impl Material {
         {
             return Err(invalid(
                 "nonzero instantaneous delay requires a qualified cancellation policy",
+            ));
+        }
+        if matches!(p.threshold_policy, ThresholdPolicy::UpperBiasCrossing)
+            && !matches!(p.transition, Transition::InstantTransport)
+        {
+            return Err(invalid(
+                "armed threshold crossing requires instantaneous transport",
             ));
         }
         let conductance = p.resistance.map(Real::recip);
@@ -108,6 +128,7 @@ impl Material {
             delay: p.delay,
             threshold,
             rising_boundary: p.rising_boundary,
+            threshold_policy: p.threshold_policy,
             tolerance: p.tolerance,
             initial: p.initial,
         })
@@ -127,12 +148,38 @@ impl Material {
     fn receive(self, control: Real, previous: bool) -> bool {
         if previous {
             control >= self.threshold[0]
+        } else if matches!(self.threshold_policy, ThresholdPolicy::UpperBiasCrossing) {
+            control >= self.threshold[1]
         } else {
             match self.rising_boundary {
                 RisingBoundary::Strict => control > self.threshold[1],
                 RisingBoundary::Inclusive => control >= self.threshold[1],
             }
         }
+    }
+
+    #[expect(
+        clippy::float_cmp,
+        reason = "equality marks an actual threshold contact, not a voltage tolerance"
+    )]
+    fn receiver(self, old: State, time: Real, control: Real) -> (bool, bool) {
+        if !matches!(self.threshold_policy, ThresholdPolicy::UpperBiasCrossing)
+            || self.delay == [0.; 2]
+        {
+            return (self.receive(control, old.requested), false);
+        }
+        let boundary = self.threshold[usize::from(!old.requested)];
+        let rising = old.control < boundary && control >= boundary;
+        let falling = old.control > boundary && control <= boundary;
+        // Landing on a falling crossing and immediately continuing along
+        // that same crossing must not create another edge merely because the
+        // integrator landed exactly on the root. A genuine finite equality
+        // dwell rearms the threshold, as does a new arrival from below.
+        let departing = old.control == boundary && control < boundary && !old.falling_contact;
+        let requested = old.requested ^ (rising || falling || departing);
+        let falling_contact = control == boundary
+            && (falling || (old.falling_contact && old.control == boundary && time == old.time));
+        (requested, falling_contact)
     }
 
     pub(super) fn equilibrium(self, control: Real) -> SpiceResult<State> {
@@ -150,7 +197,11 @@ impl Material {
             return Err(invalid("nonfinite control value"));
         }
         let bias_reference = reference.unwrap_or(self.initial);
-        let bit = self.receive(control, bias_reference);
+        let bit = if matches!(self.threshold_policy, ThresholdPolicy::UpperBiasCrossing) {
+            control >= self.threshold[1]
+        } else {
+            self.receive(control, bias_reference)
+        };
         Ok(State {
             time: 0.,
             control,
@@ -160,6 +211,7 @@ impl Material {
             requested: bit,
             deadline: None,
             bias_reference,
+            falling_contact: false,
         })
     }
 
@@ -319,7 +371,8 @@ impl Material {
             return Err(invalid("transport queue does not match accepted deadline"));
         }
         let mut next = old;
-        let request = self.receive(control, old.requested);
+        let (request, falling_contact) = self.receiver(old, time, control);
+        next.falling_contact = falling_contact;
         if request != old.requested {
             let edge = self.crossing(old, time, control, request);
             let deadline = future(edge, self.delay[usize::from(request)])?;
@@ -369,10 +422,12 @@ pub(super) struct State {
     deadline: Option<Real>,
     /// Fixed reference for a zero-time bias solve, never a tentative state.
     pub(super) bias_reference: bool,
+    /// Suppress repeated detection of one falling root on the next step.
+    falling_contact: bool,
 }
 
 impl State {
-    pub(super) const SLOTS: usize = 8;
+    pub(super) const SLOTS: usize = 9;
     pub(super) const TARGET_SLOT: usize = 4;
     pub(super) const BIAS_REFERENCE_SLOT: usize = 7;
 
@@ -452,8 +507,13 @@ impl State {
             .reduce(Real::min))
     }
 
-    pub(super) const fn discrete(self) -> (bool, bool, bool) {
-        (self.target, self.requested, self.deadline.is_some())
+    pub(super) const fn discrete(self) -> (bool, bool, bool, bool) {
+        (
+            self.target,
+            self.requested,
+            self.deadline.is_some(),
+            self.falling_contact,
+        )
     }
 
     pub(super) fn values(self) -> [Real; Self::SLOTS] {
@@ -466,6 +526,7 @@ impl State {
             Real::from(u8::from(self.requested)),
             self.deadline.unwrap_or(-1.),
             Real::from(u8::from(self.bias_reference)),
+            Real::from(u8::from(self.falling_contact)),
         ]
     }
 
@@ -483,6 +544,7 @@ impl State {
             request,
             deadline,
             bias_reference,
+            falling_contact,
         ] = values
         else {
             return Err(invalid("invalid state dimension"));
@@ -495,6 +557,7 @@ impl State {
             || !matches!(target, 0. | 1.)
             || !matches!(request, 0. | 1.)
             || !matches!(bias_reference, 0. | 1.)
+            || !matches!(falling_contact, 0. | 1.)
             || (deadline != -1. && deadline <= time)
         {
             return Err(invalid("invalid accepted switch state"));
@@ -508,6 +571,7 @@ impl State {
             requested: request == 1.,
             deadline: (deadline >= 0.).then_some(deadline),
             bias_reference: bias_reference == 1.,
+            falling_contact: falling_contact == 1.,
         })
     }
 
@@ -870,7 +934,7 @@ mod tests {
         })?;
         let initial = material.equilibrium(-5.)?;
         let equality = material.advance(initial, 3., -2., &mut BinaryEventQueue::default())?;
-        assert_eq!(equality.discrete(), (false, false, false));
+        assert_eq!(equality.discrete(), (false, false, false, false));
         let candidate = material.advance(equality, 7., -1., &mut BinaryEventQueue::default())?;
         assert_eq!(material.retry_at(equality, candidate), Some(5.));
         let landed = material.advance(equality, 5., -1.5, &mut BinaryEventQueue::default())?;
@@ -921,9 +985,10 @@ mod tests {
             ..Parameters::default()
         })?;
         let at = zero.advance(
-            zero.equilibrium(-1., &mut BinaryEventQueue::default())?,
+            zero.equilibrium(-1.)?,
             1.,
             0.,
+            &mut BinaryEventQueue::default(),
         )?;
         assert!(at.target);
         assert!(

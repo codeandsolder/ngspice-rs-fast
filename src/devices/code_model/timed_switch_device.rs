@@ -1,7 +1,9 @@
 //! Native physical binding for the prepared timed-switch schema.
 use super::source::{SourceModel, numeric_scalar};
 use super::switch_control::{SwitchControl, read_pair};
-use super::timed_switch::{Material, Parameters, RisingBoundary, State, Transition};
+use super::timed_switch::{
+    Material, Parameters, RisingBoundary, State, ThresholdPolicy, Transition,
+};
 use crate::devices::noise::{DeviceNoise, NoiseContext, NoiseFamily, NoiseKind, NoiseSource};
 use crate::devices::state::BinaryEventQueue;
 use crate::devices::traits::{
@@ -23,6 +25,7 @@ pub(super) fn compile(card: &ModelCard) -> SpiceResult<Material> {
     let mut explicit_duration = false;
     let mut instantaneous = false;
     let mut delay_policy = None;
+    let mut explicit_rising_boundary = false;
     for parameter in &card.parameters {
         let value = numeric_scalar(parameter)?;
         match parameter.name.as_str() {
@@ -38,7 +41,15 @@ pub(super) fn compile(card: &ModelCard) -> SpiceResult<Material> {
             }
             "instantaneous" => instantaneous = matches!(value, 1.),
             "delay_policy" if matches!(value, 0. | 1. | 2.) => delay_policy = Some(value),
+            "threshold_policy" if matches!(value, 0. | 1.) => {
+                p.threshold_policy = if matches!(value, 1.) {
+                    ThresholdPolicy::UpperBiasCrossing
+                } else {
+                    ThresholdPolicy::Schmitt
+                };
+            }
             "inclusive_rise" => {
+                explicit_rising_boundary = true;
                 p.rising_boundary = if matches!(value, 1.) {
                     RisingBoundary::Inclusive
                 } else {
@@ -78,6 +89,12 @@ pub(super) fn compile(card: &ModelCard) -> SpiceResult<Material> {
         }
         Transition::Smooth(duration)
     };
+    if explicit_rising_boundary && matches!(p.threshold_policy, ThresholdPolicy::UpperBiasCrossing)
+    {
+        return Err(SpiceError::circuit(
+            "armed threshold policy defines its own comparison boundaries",
+        ));
+    }
     Material::compile(p)
 }
 

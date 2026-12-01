@@ -724,3 +724,170 @@ fn instantaneous_stiff_switch_rc_converges_to_piecewise_physical_solution() -> S
     }
     Ok(())
 }
+
+#[test]
+fn transport_switch_matches_independent_edge_brackets() -> SpiceResult<()> {
+    for row in include_str!("fixtures/native-timed-switch/transport-reference.tsv")
+        .lines()
+        .skip(1)
+    {
+        let fields: Vec<_> = row.split('\t').collect();
+        let [
+            name,
+            kind,
+            threshold,
+            hysteresis,
+            delay,
+            stop,
+            initial,
+            waveform,
+            edges,
+        ] = fields.as_slice()
+        else {
+            panic!("malformed transport reference fixture");
+        };
+        let initial = *initial == "1";
+        let expected: Vec<_> = edges
+            .split(';')
+            .filter(|edge| !edge.is_empty())
+            .map(|edge| {
+                let mut values = edge.split(',');
+                let lower = values.next().unwrap().parse::<f64>().unwrap();
+                let upper = values.next().unwrap().parse::<f64>().unwrap();
+                let target = values.next().unwrap() == "1";
+                (lower, upper, target)
+            })
+            .collect();
+        let [center, width] = [threshold, hysteresis].map(|s| s.parse::<f64>().unwrap());
+        let numeric: Vec<f64> = waveform
+            .split_whitespace()
+            .map(|value| value.parse().unwrap())
+            .collect();
+        let mut requested = initial;
+        let mut deadlines = Vec::new();
+        for pair in numeric.chunks_exact(2).collect::<Vec<_>>().windows(2) {
+            let [t0, v0] = [pair[0][0], pair[0][1]];
+            let [t1, v1] = [pair[1][0], pair[1][1]];
+            let boundary = if requested {
+                center - width
+            } else {
+                center + width
+            };
+            if (requested && v1 < boundary) || (!requested && v1 > boundary) {
+                requested = !requested;
+                deadlines.push(
+                    (t1 - t0).mul_add((boundary - v0) / (v1 - v0), t0)
+                        + delay.parse::<f64>().unwrap(),
+                );
+            }
+        }
+        let exact_crossings = !name.starts_with("plateau_")
+            && !name.starts_with("equality_")
+            && !name.starts_with("initial_")
+            && !name.starts_with("zero_hyst");
+        if exact_crossings {
+            assert_eq!(deadlines.len(), expected.len(), "{name}");
+        }
+        // Independent source experiments used named current sensing. Also
+        // exercise the native local ammeter on exactly the same control law.
+        let controls = if *kind == "current" {
+            &["named", "local"][..]
+        } else {
+            &["voltage"][..]
+        };
+        for control in controls {
+            let (sense, port, scale) = match *control {
+                "named" => (
+                    "gdrv rtn sensor c rtn 1m\nvsense sensor rtn 0",
+                    "%vnam(vsense)",
+                    1e-3,
+                ),
+                "local" => ("gdrv rtn sensor c rtn 1m", "%id(sensor rtn)", 1e-3),
+                _ => ("", "%vd(c rtn)", 1.),
+            };
+            let source = format!(
+                "transport reference {name}\nvref rtn 0 .75\nvd p rtn 1\nvg c rtn PWL({waveform})\n{sense}\na1 {port} %gd(p out) m\nrload out rtn 100\n.model m preprocess_timed_switch(ron=10 roff=1000 vt={} vh={} instantaneous=1 threshold_policy=1 delay_policy=2 td_on={delay} td_off={delay})\n.end\n",
+                center * scale,
+                width * scale,
+            );
+            let (mut c, config) = deck(&source)?;
+            let p = plan(&config, AnalysisKind::Transient, &["1n", stop, "0", "3.7n"])?;
+            let (plot, stats) = companion_transient(&mut c, &p, &config.context())?;
+            let t = times(&plot);
+            let on = |index| value(&plot, "v(out)", index) > 1.25;
+            assert_eq!(on(0), initial, "{name} {control} initial state");
+            let actual: Vec<_> = (1..t.len())
+                .filter(|&i| on(i - 1) != on(i))
+                .map(|i| (t[i - 1], t[i], on(i)))
+                .collect();
+            assert_eq!(actual.len(), expected.len(), "{name} {control}: {actual:?}");
+            for (index, ((before, after, target), &(lower, upper, reference))) in
+                actual.into_iter().zip(&expected).enumerate()
+            {
+                assert_eq!(target, reference, "{name} {control}");
+                assert!(
+                    before <= upper + 2e-15 && after >= lower - 2e-15,
+                    "{name} {control}: native [{before:e}, {after:e}], vendor [{lower:e}, {upper:e}]"
+                );
+                if exact_crossings {
+                    let deadline = deadlines[index];
+                    assert!(
+                        (before - deadline).abs().min((after - deadline).abs()) <= 2e-15,
+                        "{name} {control}: exact boundary {deadline:e} not landed in [{before:e}, {after:e}]"
+                    );
+                }
+            }
+            for i in 0..t.len() {
+                let expected_voltage = 0.75 + if on(i) { 100. / 110. } else { 100. / 1100. };
+                close(
+                    "instantaneous conducting rail",
+                    value(&plot, "v(out)", i),
+                    expected_voltage,
+                    1e-9,
+                    1e-12,
+                );
+            }
+            // Zero-delay crossings are discovered during refinement, not
+            // pre-announced accepted deadlines. Constant controls have no events.
+            if delay.parse::<f64>().unwrap() > 0. && !expected.is_empty() {
+                assert!(stats.device_event_landings > 0, "{name} {control}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn transport_switch_bias_matches_refined_bidirectional_reference() -> SpiceResult<()> {
+    for row in include_str!("fixtures/native-timed-switch/transport-dc.tsv")
+        .lines()
+        .skip(1)
+    {
+        let fields: Vec<_> = row.split('\t').collect();
+        let [width, delay, start, stop, step, states] = fields.as_slice() else {
+            panic!("malformed transport DC fixture");
+        };
+        let source = format!(
+            "transport DC reference\nvc c 0 0\nvd p 0 1\na1 %v(c) %gd(p out) m\nrload out 0 100\n.model m preprocess_timed_switch(ron=10 roff=1000 vt=.5 vh={width} instantaneous=1 threshold_policy=1 delay_policy=2 td_on={delay} td_off={delay})\n.end\n"
+        );
+        let (mut c, config) = deck(&source)?;
+        let plot = plan(&config, AnalysisKind::DcSweep, &["vc", start, stop, step])?
+            .run(&mut c, &config.context())?;
+        assert_eq!(plot.point_count(), states.len());
+        for (index, state) in states.bytes().enumerate() {
+            let expected = if state == b'1' {
+                100. / 110.
+            } else {
+                100. / 1100.
+            };
+            close(
+                "refined bidirectional upper bias",
+                value(&plot, "v(out)", index),
+                expected,
+                1e-9,
+                1e-12,
+            );
+        }
+    }
+    Ok(())
+}
