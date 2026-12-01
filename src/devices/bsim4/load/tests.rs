@@ -1111,12 +1111,18 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
 /// ordinary scalar stamp, not the physical evaluator's own reconstruction.
 #[test]
 fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
-    for polarity in [-1, 1] {
+    for (polarity, trnqs, xpart) in [-1, 1].into_iter().flat_map(|polarity| {
+        [(0, 0.), (1, 0.), (1, 0.5), (1, 1.)].map(|(trnqs, xpart)| (polarity, trnqs, xpart))
+    }) {
         for cap in 0..=2 {
             for (gate, body, rds) in [(0, 0, 0), (1, 1, 0), (2, 0, 1), (3, 2, 1)] {
                 let model = Model {
                     r#type: polarity,
                     typeGiven: true,
+                    trnqsMod: trnqs,
+                    trnqsModGiven: true,
+                    xpart,
+                    xpartGiven: true,
                     capMod: cap,
                     capModGiven: true,
                     dioMod: cap,
@@ -1162,7 +1168,7 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                     sourcePerimeterGiven: true,
                     drainPerimeter: 3e-6,
                     drainPerimeterGiven: true,
-                    ..super::super::acld::tests::shaped(gate, body, 0)
+                    ..super::super::acld::tests::shaped(gate, body, trnqs)
                 };
                 let set::PreparedSetup {
                     mut model,
@@ -1193,7 +1199,7 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                         -0.2,
                         -0.21,
                         -0.18,
-                        0.,
+                        if trnqs == 0 { 0. } else { 1e-6 },
                     ]
                     .map(|x| p * x);
                     let mut scalar = instance.clone();
@@ -1203,6 +1209,14 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                     let mut transient = junction_trace(mode::MODETRAN, voltage);
                     super::load(&model, &mut scalar, &size, &parameters, &mut transient)?;
 
+                    let normalized = |n: i32| {
+                        let v = voltage[n.cast_unsigned() as usize];
+                        p * if n == node::Q {
+                            v
+                        } else {
+                            v - voltage[instance.sNodePrime.cast_unsigned() as usize]
+                        }
+                    };
                     let mut physical = instance.clone();
                     let point = super::physical::evaluate(
                         &model,
@@ -1210,10 +1224,7 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                         &size,
                         &parameters,
                         dc.gmin(),
-                        |n| {
-                            p * (voltage[n.cast_unsigned() as usize]
-                                - voltage[instance.sNodePrime.cast_unsigned() as usize])
-                        },
+                        normalized,
                     )?;
                     // The same mode/topology matrix must also have unique
                     // structural comparison identities in a traced germ.
@@ -1230,11 +1241,7 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                         dc.gmin(),
                         |n| {
                             ObservedDifferential::new(
-                                Differential::<1>::constant(
-                                    0,
-                                    p * (voltage[n.cast_unsigned() as usize]
-                                        - voltage[instance.sNodePrime.cast_unsigned() as usize]),
-                                ),
+                                Differential::<1>::constant(0, normalized(n)),
                                 Some(&capture),
                             )
                         },
@@ -1244,19 +1251,39 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                     drop(traced);
                     assert!(!capture.into_inner().finish()?.is_empty());
                     let mut residual = [0.; node::COUNT];
-                    for ([from, to], current, scale) in point.currents {
-                        let current = current * p * scale;
-                        residual[from.cast_unsigned() as usize] += current;
-                        residual[to.cast_unsigned() as usize] -= current;
+                    let mut stamp = |[from, to]: [i32; 2], value: f64| {
+                        if from != node::GROUND {
+                            residual[from.cast_unsigned() as usize] += value;
+                        }
+                        if to != node::GROUND {
+                            residual[to.cast_unsigned() as usize] -= value;
+                        }
+                    };
+                    for (nodes, current, scale) in point.currents {
+                        stamp(nodes, current * p * scale);
                     }
+                    // The transient trace starts with zero accepted charges.
+                    // Its residual is exactly F + ag0 Q at this sample.
+                    if trnqs != 0 {
+                        for &(slot, nodes, value) in &point.charges {
+                            stamp(
+                                nodes,
+                                value
+                                    * p
+                                    * super::physical::charge_multiplier(&instance, slot)
+                                    * transient.ag(0),
+                            );
+                        }
+                    }
+                    let reference = if trnqs == 0 { &dc } else { &transient };
                     let label = format!(
-                        "polarity={polarity} cap={cap} gate={gate} body={body} rds={rds} drain={drain} vg={gate_voltage}"
+                        "trnqs={trnqs} xpart={xpart} polarity={polarity} cap={cap} gate={gate} body={body} rds={rds} drain={drain} vg={gate_voltage}"
                     );
                     for (row, value) in residual.into_iter().enumerate() {
-                        let expected = dc.matrix[row]
+                        let expected = reference.matrix[row]
                             .iter()
                             .zip(voltage)
-                            .fold(-dc.rhs[row], |sum, (g, v)| g.mul_add(v, sum));
+                            .fold(-reference.rhs[row], |sum, (g, v)| g.mul_add(v, sum));
                         assert!(
                             (value - expected).abs()
                                 <= 1e-12 + 1e-7 * value.abs().max(expected.abs()),
@@ -1264,12 +1291,26 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                         );
                     }
                     for (slot, _, value) in point.charges {
-                        let expected = transient.s0[slot];
+                        let expected = if slot == state::QSTATE {
+                            transient.s0[state::QCDUMP] - transient.s0[state::QCHEQ]
+                        } else {
+                            transient.s0[slot]
+                        };
                         assert!(
                             (value - expected).abs()
                                 <= 1e-24 + 1e-9 * value.abs().max(expected.abs()),
                             "{label} Q[{slot}]: {value:e} vs {expected:e}"
                         );
+                    }
+                    if let Some([qeq, qdump]) = point.nqs_history {
+                        for (value, slot) in [(qeq, state::QCHEQ), (qdump, state::QCDUMP)] {
+                            let expected = transient.s0[slot];
+                            assert!(
+                                (value - expected).abs()
+                                    <= 1e-24 + 1e-9 * value.abs().max(expected.abs()),
+                                "{label} Q[{slot}]: {value:e} vs {expected:e}"
+                            );
+                        }
                     }
                     let source_charge = point
                         .auxiliary
