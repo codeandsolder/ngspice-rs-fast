@@ -174,11 +174,12 @@ fn exact_release_loaded_transients_match_ngspice() -> Result<()> {
                     .has_start_settings(),
                 uic
             );
-            let mut args = vec!["0.5p", "1.1n", "0", "0.5p"];
-            if uic {
-                args.push("uic");
-            }
-            let plot = solve(&mut circuit, &config, AnalysisKind::Transient, &args)?;
+            let mut request = AnalysisInput::with_arguments(
+                AnalysisKind::Transient,
+                ["0.5p", "1.1n", "0", "0.5p"],
+            );
+            request.uic = uic;
+            let plot = config.plan(request)?.run(&mut circuit, &config.context())?;
             for row in reference {
                 let data = row
                     .split_whitespace()
