@@ -4,10 +4,10 @@ use ngspice_rs::maths::Vector;
 use ngspice_rs::primitives::SpiceResult;
 
 #[track_caller]
-fn close(actual: f64, expected: f64, absolute: f64) {
+fn close(actual: f64, expected: f64, absolute: f64, label: &str) {
     assert!(
         (actual - expected).abs() <= absolute + 3e-7 * actual.abs().max(expected.abs()),
-        "actual {actual:e}, expected {expected:e}"
+        "{label}: actual {actual:e}, expected {expected:e}"
     );
 }
 
@@ -52,7 +52,7 @@ pub(super) fn verify_germ(c: &Circuit, model: &ModelContext, polarity: f64) -> S
         }
         let taylor = dae.evaluate_taylor(&state, 0., 1e-6, Limit::Right)?;
         for t in [0., 0.125, 0.5] {
-            eprintln!("germ p={polarity} gate={gate} drain={drain} body={body} t={t}");
+            let label = format!("p={polarity} gate={gate} drain={drain} body={body} t={t}");
             let mut sample = Vector::zeros(c.unknown_count());
             for &row in &rows {
                 sample.set(
@@ -74,8 +74,18 @@ pub(super) fn verify_germ(c: &Circuit, model: &ModelContext, polarity: f64) -> S
                     .iter()
                     .rev()
                     .fold(0., |v: f64, a| v.mul_add(t, a.get(row).unwrap()));
-                close(f, scalar.residual.get(row).unwrap(), 1e-12);
-                close(q, scalar.charge.get(row).unwrap(), 1e-21);
+                close(
+                    f,
+                    scalar.residual.get(row).unwrap(),
+                    1e-12,
+                    &format!("{label} F[{row}]"),
+                );
+                close(
+                    q,
+                    scalar.charge.get(row).unwrap(),
+                    1e-21,
+                    &format!("{label} Q[{row}]"),
+                );
                 for &col in &rows {
                     let g = taylor
                         .conductance
@@ -87,14 +97,34 @@ pub(super) fn verify_germ(c: &Circuit, model: &ModelContext, polarity: f64) -> S
                         .iter()
                         .rev()
                         .fold(0., |v: f64, a| v.mul_add(t, a.get(row, col)));
-                    close(g, scalar.conductance.get(row, col), 1e-11);
-                    close(cap, scalar.capacitance.get(row, col), 1e-20);
+                    close(
+                        g,
+                        scalar.conductance.get(row, col),
+                        1e-11,
+                        &format!("{label} G[{row},{col}]"),
+                    );
+                    close(
+                        cap,
+                        scalar.capacitance.get(row, col),
+                        1e-20,
+                        &format!("{label} C[{row},{col}]"),
+                    );
                 }
             }
         }
         for (f, q) in taylor.residual.iter().zip(&taylor.charge) {
-            close(rows.iter().map(|&row| f.get(row).unwrap()).sum(), 0., 1e-10);
-            close(rows.iter().map(|&row| q.get(row).unwrap()).sum(), 0., 1e-21);
+            close(
+                rows.iter().map(|&row| f.get(row).unwrap()).sum(),
+                0.,
+                1e-10,
+                "coefficient KCL",
+            );
+            close(
+                rows.iter().map(|&row| q.get(row).unwrap()).sum(),
+                0.,
+                1e-21,
+                "coefficient charge conservation",
+            );
         }
     }
     Ok(())
