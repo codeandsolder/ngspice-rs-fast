@@ -10,6 +10,7 @@
 
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -39,8 +40,8 @@ fn evaluate(expr: &Expr, names: &BTreeMap<&str, f64>) -> f64 {
                 BinaryOp::Pow => x.abs().powf(y),
                 BinaryOp::Rem => x % y,
                 BinaryOp::IntDiv => (x / y).abs().trunc(),
-                BinaryOp::Eq => f64::from(x == y),
-                BinaryOp::Ne => f64::from(x != y),
+                BinaryOp::Eq => f64::from(exact_real_eq(x, y)),
+                BinaryOp::Ne => f64::from(!exact_real_eq(x, y)),
                 BinaryOp::Lt => f64::from(x < y),
                 BinaryOp::Le => f64::from(x <= y),
                 BinaryOp::Gt => f64::from(x > y),

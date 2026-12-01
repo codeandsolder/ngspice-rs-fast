@@ -5,8 +5,9 @@
 //! on one continuous span. No artificial perturbation of repeated times and
 //! no global-coordinate power-basis fit are necessary.
 
-use super::ordered_samples::{Location, OrderedAxis, SampleError, same_coordinate};
+use super::ordered_samples::{Location, OrderedAxis, SampleError};
 use super::reduction::CompensatedSum;
+use crate::primitives::numeric::exact_real_eq;
 use crate::primitives::{Real, SpiceError, SpiceResult};
 use std::ops::Range;
 
@@ -57,7 +58,7 @@ impl PolynomialPlan {
                 times
                     .windows(2)
                     .enumerate()
-                    .filter_map(|(i, pair)| same_coordinate(pair[0], pair[1]).then_some(i))
+                    .filter_map(|(i, pair)| exact_real_eq(pair[0], pair[1]).then_some(i))
             };
             jumps
                 .try_reserve_exact(boundaries().count())

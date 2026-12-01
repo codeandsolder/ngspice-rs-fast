@@ -1,7 +1,7 @@
 //! Coordinate-indexed direct objectives over a monotonic accepted stream.
 
 use super::{BoundObservation, ObservationReduction, ObservationState};
-use crate::analysis::ordered_samples::same_coordinate;
+use crate::primitives::numeric::exact_real_eq;
 use crate::primitives::{Complex, Real, SpiceResult};
 use std::ops::Range;
 
@@ -71,7 +71,7 @@ impl QueryRows {
                 let mut hi = lo;
                 while targets
                     .get(hi)
-                    .is_some_and(|target| same_coordinate(target.0, x))
+                    .is_some_and(|target| exact_real_eq(target.0, x))
                 {
                     hi += 1;
                 }
@@ -84,7 +84,7 @@ impl QueryRows {
                     hi -= 1;
                 }
                 let mut lo = hi;
-                while lo > 0 && same_coordinate(targets[lo - 1].0, x) {
+                while lo > 0 && exact_real_eq(targets[lo - 1].0, x) {
                     lo -= 1;
                 }
                 (lo..end, lo..hi)
@@ -123,7 +123,7 @@ impl QueryRows {
         for &(at, index) in &plan.targets[visit] {
             let state = &mut states[index];
             let observation = &bound[index];
-            if !same_coordinate(at, x)
+            if !exact_real_eq(at, x)
                 && let Some(previous_x) = self.previous_x
             {
                 state.observe(observation, &self.previous, Some(previous_x), None);

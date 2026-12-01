@@ -36,12 +36,11 @@ use crate::netlist::ast::{
 };
 use crate::primitives::{AnalysisKind, Complex, Real, SpiceError, SpiceResult};
 
-use super::ordered_samples::{
-    AxisError, OrderedAxis, SampleError, SampleWindow, column_names, same_coordinate,
-};
+use super::ordered_samples::{AxisError, OrderedAxis, SampleError, SampleWindow, column_names};
 use super::reduction::ScaledSquares;
 use crate::analysis::results::Plot;
 use crate::analysis::selection::{self, Column};
+use crate::primitives::numeric::exact_real_eq;
 use crate::primitives::{ExactSum, positive_axis_span};
 
 /// One named measurement result.
@@ -1095,8 +1094,8 @@ fn derivative_value(
     card: &MeasureCard,
 ) -> SpiceResult<Real> {
     let value = if let Some(points) = triple
-        && !same_coordinate(points[0].1, points[1].1)
-        && !same_coordinate(points[1].1, points[2].1)
+        && !exact_real_eq(points[0].1, points[1].1)
+        && !exact_real_eq(points[1].1, points[2].1)
     {
         let [(i0, t0), (i1, t1), (i2, t2)] = points;
         let y0 = sample(i0)?;
@@ -1282,7 +1281,7 @@ impl CrossingSelector {
         if before_high == after_high {
             return Ok(());
         }
-        let x = if super::ordered_samples::same_coordinate(x0, x1) {
+        let x = if exact_real_eq(x0, x1) {
             x1
         } else {
             interpolate_crossing(x0, before, x1, after)
@@ -1369,14 +1368,14 @@ fn statistic_unit(statistic: MeasureStatistic, unit: &str, axis: &str) -> String
 /// overflowing scalar residual. The exact fallback operates directly on the
 /// signed four-product coordinate numerator and four-value denominator.
 fn interpolate_crossing(x0: Real, before: CrossingSample, x1: Real, after: CrossingSample) -> Real {
-    if same_coordinate(before.lhs, before.rhs) {
+    if exact_real_eq(before.lhs, before.rhs) {
         return x0;
     }
-    if same_coordinate(after.lhs, after.rhs) {
+    if exact_real_eq(after.lhs, after.rhs) {
         return x1;
     }
     // Scalar thresholds preserve the original ordinary-regime interpolation.
-    if same_coordinate(before.rhs, after.rhs) {
+    if exact_real_eq(before.rhs, after.rhs) {
         return interpolate_axis(x0, before.lhs, x1, after.lhs, before.rhs);
     }
     let first = before.lhs - before.rhs;
@@ -1408,10 +1407,10 @@ fn interpolate_crossing(x0: Real, before: CrossingSample, x1: Real, after: Cross
 /// the threshold) and a positive bracket width, so there is never a division by
 /// a zero span.
 fn interpolate_axis(x0: Real, y0: Real, x1: Real, y1: Real, y: Real) -> Real {
-    if same_coordinate(y, y0) {
+    if exact_real_eq(y, y0) {
         return x0;
     }
-    if same_coordinate(y, y1) {
+    if exact_real_eq(y, y1) {
         return x1;
     }
     let interpolate = super::ordered_samples::interpolate;

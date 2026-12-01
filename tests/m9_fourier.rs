@@ -5,6 +5,7 @@ use ngspice_rs::analysis::fourier::FourierSettings;
 use ngspice_rs::analysis::{Plot, PlotFlags, Variable, fourier};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use ngspice_rs::primitives::{AnalysisKind, Complex};
 use std::fs;
 use std::path::Path;
@@ -105,7 +106,7 @@ fn sine_coefficient_error_bound(plot: &Plot, settings: FourierSettings) -> f64 {
         let offset = f64::from(i) * step;
         let x = from + offset;
         let right = times.partition_point(|&t| t < x);
-        if times[right] == x {
+        if exact_real_eq(times[right], x) {
             continue;
         }
         let start = right

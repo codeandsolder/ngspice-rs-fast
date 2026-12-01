@@ -7,12 +7,12 @@ use super::{
     Measurement, Window, axis_name, descending_axis, missing_axis, nonfinite, nonfinite_axis,
     span_width, unsupported,
 };
-use crate::analysis::ordered_samples::same_coordinate;
 use crate::analysis::results::Plot;
 use crate::analysis::selection::{Column, resolve_request};
 use crate::netlist::ast::{
     MeasureCard, MeasureEvent, MeasureRequest, MeasureStatistic, MeasureTransition, MeasureWindow,
 };
+use crate::primitives::numeric::exact_real_eq;
 use crate::primitives::{AnalysisKind, Complex, Real, SpiceError, SpiceResult};
 
 mod local_query;
@@ -191,7 +191,7 @@ impl PointQuery {
         x: Real,
         sample: impl FnOnce() -> SpiceResult<Complex>,
     ) {
-        if same_coordinate(x, self.at) {
+        if exact_real_eq(x, self.at) {
             let current = sample().map_err(QueryFailure::Invalid).map(|value| {
                 if self.real_only {
                     Complex::real(value.re)
@@ -205,7 +205,7 @@ impl PointQuery {
                 self.result = Some(current);
             } else if let Some(Ok(first)) = self.result {
                 self.result = Some(current.and_then(|next| {
-                    if same_coordinate(first.re, next.re) && same_coordinate(first.im, next.im) {
+                    if exact_real_eq(first.re, next.re) && exact_real_eq(first.im, next.im) {
                         Ok(first)
                     } else {
                         Err(QueryFailure::Discontinuous)

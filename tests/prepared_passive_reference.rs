@@ -1,6 +1,7 @@
 //! Independently measured source-prepared passive initialization witnesses.
 //! Electrical fixtures and CSV values are pinned to the producer revision
 //! recorded in fixtures/passive-ic/README.md. No circuit is hand rewritten.
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use std::{fs, path::Path};
 
 use ngspice_rs::{
@@ -199,7 +200,7 @@ fn at(plot: &Plot, name: &str, time: f64) -> f64 {
         .partition_point(|value| value.re < time)
         .min(times.len() - 1);
     let lower = upper.saturating_sub(1);
-    if upper == lower || times[upper].re == time {
+    if upper == lower || exact_real_eq(times[upper].re, time) {
         return column[upper].re;
     }
     let fraction = (time - times[lower].re) / (times[upper].re - times[lower].re);

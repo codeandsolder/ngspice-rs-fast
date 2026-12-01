@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use super::results::Plot;
+use crate::primitives::numeric::exact_real_eq;
 use crate::primitives::{Real, SpiceError, SpiceResult};
 
 #[derive(Debug)]
@@ -89,7 +90,7 @@ impl<'a> OrderedAxis<'a> {
     }
 
     pub(super) fn has_duplicates(&self) -> bool {
-        self.values.windows(2).any(|w| same_coordinate(w[0], w[1]))
+        self.values.windows(2).any(|w| exact_real_eq(w[0], w[1]))
     }
 
     /// The exact group is a range (including signed zeros), never a snapped
@@ -191,7 +192,7 @@ impl Location {
             Self::Exact(group) => {
                 let first = get(group.start)?;
                 for index in group.start + 1..group.end {
-                    if !same_coordinate(get(index)?, first) {
+                    if !exact_real_eq(get(index)?, first) {
                         return Err(SampleError::Discontinuous);
                     }
                 }
@@ -228,12 +229,6 @@ const fn segment(values: &[Real], left: usize) -> Segment {
         x0: values[left],
         x1: values[left + 1],
     }
-}
-
-/// Shared exact coordinate identity. Signed zeros coincide, adjacent floats
-/// do not, and unordered operands are not agreement.
-pub(super) fn same_coordinate(left: Real, right: Real) -> bool {
-    left.partial_cmp(&right) == Some(std::cmp::Ordering::Equal)
 }
 
 /// A nonempty stored-sample window with explicit policy-specific views.
@@ -307,10 +302,10 @@ pub(super) fn interpolate(x0: Real, y0: Real, x1: Real, y1: Real, x: Real) -> Re
     if ![x0, y0, x1, y1, x].into_iter().all(Real::is_finite) {
         return Real::NAN;
     }
-    if same_coordinate(x, x0) {
+    if exact_real_eq(x, x0) {
         return y0;
     }
-    if same_coordinate(x, x1) {
+    if exact_real_eq(x, x1) {
         return y1;
     }
     // Keep the common case on the conditioned, fused binary64 kernel.
@@ -457,7 +452,7 @@ mod tests {
         );
         let event_segments = window
             .event_segments()
-            .map(|s| (s.left, s.right(), super::same_coordinate(s.x0, s.x1)))
+            .map(|s| (s.left, s.right(), super::exact_real_eq(s.x0, s.x1)))
             .collect::<Vec<_>>();
         assert_eq!(event_segments, [(0, 1, false), (1, 2, true), (2, 3, false)]);
         assert!(axis.sample_window(2.25, 2.75).is_none());

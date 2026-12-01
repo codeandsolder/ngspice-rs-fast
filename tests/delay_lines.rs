@@ -2,6 +2,7 @@
 //! (`devices::delay`, `Circuit::accept_transient_point`, the companion
 //! driver's breakpoint queue), exercised with a probe device independent of
 //! the transmission line that first uses it.
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
@@ -105,7 +106,7 @@ impl DelayLine for Probe {
         history: &DelayHistory,
         context: &DelayContext<'_>,
     ) -> SpiceResult<DelayUpdate> {
-        if context.time == 98. {
+        if exact_real_eq(context.time, 98.) {
             return Err(SpiceError::circuit("delay accept refused"));
         }
         self.log.borrow_mut().push(Event::Accept {

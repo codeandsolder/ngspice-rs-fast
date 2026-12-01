@@ -4,6 +4,7 @@ use ngspice_rs::maths::{
     EquilibratedComplexLu, EquilibratedDenseLu, EquilibratedSparseLu, Matrix, SparseMatrix, Vector,
 };
 use ngspice_rs::primitives::Complex;
+use ngspice_rs::primitives::numeric::exact_real_eq;
 
 fn matrices(values: &[&[f64]]) -> (SparseMatrix, Matrix) {
     let mut sparse = SparseMatrix::new(values.len(), values[0].len());
@@ -266,7 +267,7 @@ fn coefficient_rhs_solution_and_original_residual_range_failures_are_explicit() 
         let df = EquilibratedDenseLu::new(&d).unwrap();
         // Third case overflows the original-unit normwise residual scale only
         // when checking a deliberately enormous candidate, not during solve.
-        if rhs == 1e-100 {
+        if exact_real_eq(rhs, 1e-100) {
             assert!(
                 sf.check_residual(&Vector::zeros(1), &Vector::from_slice(&[f64::MAX]))
                     .is_err()
@@ -440,7 +441,7 @@ fn original_backward_error_enabled_vs_disabled_cost() {
                 (row.saturating_sub(1), -1.),
                 ((row + 1).min(order - 1), -1.),
             ] {
-                if col == row && coefficient != 4. {
+                if col == row && !exact_real_eq(coefficient, 4.) {
                     continue;
                 }
                 matrix.add(row, col, coefficient).unwrap();

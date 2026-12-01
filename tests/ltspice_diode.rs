@@ -1,4 +1,5 @@
 //! Independent source-family, topology and electrical witnesses for #258.
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -759,7 +760,11 @@ fn vp_recovery_transient_storage_reaches_terminal() -> Result<()> {
             let [mode, a, s, t, _, current] = data.as_slice() else {
                 anyhow::bail!("fixture shape")
             };
-            if (*mode != 0.) != uic || *a != area || (*s != 0.) != side || (uic && *t == 0.) {
+            if (*mode != 0.) != uic
+                || !exact_real_eq(*a, area)
+                || (*s != 0.) != side
+                || (uic && *t == 0.)
+            {
                 continue;
             }
             while row + 1 < plot.point_count()

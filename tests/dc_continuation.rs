@@ -18,6 +18,7 @@ use ngspice_rs::maths::{SparseMatrix, Vector};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::ast::Netlist;
 use ngspice_rs::netlist::source::parse_deck_text;
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use ngspice_rs::primitives::{AnalysisKind, SpiceError, SpiceResult};
 use std::cell::Cell;
 use std::path::Path;
@@ -1420,7 +1421,7 @@ fn typed_fixed_source_and_custom_ladder_close_at_their_own_stage_limit() {
             expected_scales
         );
         let (closing, warmup) = report.stages.split_last().unwrap();
-        assert!(warmup.iter().all(|s| s.gmin == gmin));
+        assert!(warmup.iter().all(|s| exact_real_eq(s.gmin, gmin)));
         assert!(closing.is_unregularized());
         assert_original_equations_solved(report);
         close(solved.solution.values.as_slice()[0], 1., 1e-12, 1e-15);

@@ -1,4 +1,5 @@
 //! Trial-versus-accepted state ownership through the production circuit API.
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -39,7 +40,7 @@ impl Device for Accumulator {
     }
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
         let v = context.node_voltage(self.terminals[0]);
-        if v == 13.0 {
+        if exact_real_eq(v, 13.0) {
             return Err(SpiceError::circuit("evaluation failed"));
         }
         let previous = context.states.accepted(1, 0).unwrap_or(0.0);

@@ -28,6 +28,7 @@
 use ngspice_conformance::fixtures::DeckInputs;
 use ngspice_conformance::ngspice::{BATCH_REFERENCE, Ngspice, Scratch};
 use ngspice_conformance::process::{ProcessLimits, run};
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use std::fs;
 
 use ngspice_rs::analysis::{Plot, RawFile};
@@ -92,7 +93,7 @@ fn compare_with_bound(name: &str, inputs: &DeckInputs<'_>, singular_z: bool, rel
         assert_eq!(
             sorted_names(got)
                 .into_iter()
-                .filter(|name| relative != 1e-6
+                .filter(|name| !exact_real_eq(relative, 1e-6)
                     || !(name.starts_with("v(q1#") || name.starts_with("v(m1#")))
                 .collect::<Vec<_>>(),
             sorted_names(want),

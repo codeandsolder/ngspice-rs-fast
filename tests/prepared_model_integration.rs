@@ -2,6 +2,7 @@
 //! The analytic polynomial is a source-compiler stand-in; the physical
 //! equations live outside the engine and are only called through Kernel.
 
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::sync::Arc;
 
@@ -1193,7 +1194,7 @@ fn vdmos_circuit_with(
                         true,
                         dc,
                         Complex::real(ac),
-                        if step && dc == 4. {
+                        if step && exact_real_eq(dc, 4.) {
                             Waveform::Step {
                                 before: 4.,
                                 after: 4.5,

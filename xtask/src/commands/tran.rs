@@ -578,7 +578,7 @@ mod tests {
     }
     /// 0 for t<5, 3 + t after: a true jump of 3 V plus a ramp, at t = 5.
     fn jump(t: f64, right: bool) -> f64 {
-        if t < 5.0 || (t == 5.0 && !right) {
+        if t < 5.0 || (ngspice_rs::primitives::numeric::exact_real_eq(t, 5.0) && !right) {
             0.0
         } else {
             3.0 + t
@@ -587,7 +587,7 @@ mod tests {
     fn jump_plot(step: f64) -> Plot {
         let mut rows = Vec::new();
         for t in times(step) {
-            if t == 5.0 {
+            if ngspice_rs::primitives::numeric::exact_real_eq(t, 5.0) {
                 rows.push((t, jump(t, false)));
                 rows.push((t, jump(t, true)));
             } else {
@@ -1008,12 +1008,18 @@ mod tests {
         // Interpolating across the jump would pass 4.5..5.5 values wrongly; the
         // plots above only agree because each side is handled on its own.
         let mut bad_right = jump_plot(0.5);
-        let last_at_five = bad_right.rows().rposition(|row| row[0].re == 5.0).unwrap();
+        let last_at_five = bad_right
+            .rows()
+            .rposition(|row| ngspice_rs::primitives::numeric::exact_real_eq(row[0].re, 5.0))
+            .unwrap();
         bad_right.point_mut(last_at_five).unwrap()[1] = Complex::real(8.5);
         let error = run(&bad_right, &want, &[5.0]).unwrap_err();
         assert!(error.contains("(Right)"), "{error}");
         let mut bad_left = jump_plot(0.5);
-        let first_at_five = bad_left.rows().position(|row| row[0].re == 5.0).unwrap();
+        let first_at_five = bad_left
+            .rows()
+            .position(|row| ngspice_rs::primitives::numeric::exact_real_eq(row[0].re, 5.0))
+            .unwrap();
         bad_left.point_mut(first_at_five).unwrap()[1] = Complex::real(0.5);
         let error = run(&bad_left, &want, &[5.0]).unwrap_err();
         assert!(error.contains("(Left)"), "{error}");
@@ -1025,7 +1031,10 @@ mod tests {
         // sample at 5 is both limits, so the C jump (0 vs 8) must be caught.
         let want = jump_plot(0.5);
         let mut smeared = jump_plot(0.5);
-        let first = smeared.rows().position(|r| r[0].re == 5.0).unwrap();
+        let first = smeared
+            .rows()
+            .position(|r| ngspice_rs::primitives::numeric::exact_real_eq(r[0].re, 5.0))
+            .unwrap();
         assert!(smeared.remove_point(first));
         let error = run(&smeared, &want, &[5.0]).unwrap_err();
         assert!(error.contains("(Left)"), "{error}");

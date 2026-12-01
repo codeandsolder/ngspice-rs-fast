@@ -4,8 +4,8 @@
 
 use super::interpolate;
 use crate::analysis::measure::{derivative_value, nonfinite, unsupported};
-use crate::analysis::ordered_samples::same_coordinate;
 use crate::netlist::ast::MeasureCard;
+use crate::primitives::numeric::exact_real_eq;
 use crate::primitives::{Real, SpiceError, SpiceResult};
 use std::sync::Arc;
 
@@ -112,7 +112,7 @@ impl Group {
                 .clone()
                 .map_err(LocalFailure::Invalid)
                 .and_then(|value| {
-                    if same_coordinate(first, value) {
+                    if exact_real_eq(first, value) {
                         Ok(first)
                     } else {
                         Err(LocalFailure::Discontinuous)
@@ -210,13 +210,13 @@ impl LocalHistory {
             *slot = Some(current.clone());
         }
         if let Some(group) = &mut self.group
-            && same_coordinate(group.x, x)
+            && exact_real_eq(group.x, x)
         {
             group.include(&current);
             // The selected query may have landed on the first sample of a
             // group; validate later duplicates even after its crossing.
             if let Some((at, selected)) = &mut self.selected
-                && same_coordinate(*at, x)
+                && exact_real_eq(*at, x)
             {
                 selected.value = LocationValue::Exact(group.value.clone());
             }
@@ -232,12 +232,12 @@ impl LocalHistory {
         if self
             .selected
             .as_ref()
-            .is_some_and(|(x, _)| same_coordinate(*x, at))
+            .is_some_and(|(x, _)| exact_real_eq(*x, at))
         {
             return;
         }
         for group in [&self.group, &self.preceding].into_iter().flatten() {
-            if same_coordinate(group.x, at) {
+            if exact_real_eq(group.x, at) {
                 self.selected = Some((at, group.located()));
                 return;
             }
@@ -271,7 +271,7 @@ impl LocalHistory {
         }
         let located = self
             .selected
-            .filter(|(x, _)| same_coordinate(*x, at))
+            .filter(|(x, _)| exact_real_eq(*x, at))
             .ok_or_else(|| {
                 unsupported(card, "AT= is outside the local measurement bracket".into())
             })?

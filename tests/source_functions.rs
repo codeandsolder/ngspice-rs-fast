@@ -1,6 +1,7 @@
 //! SIN/EXP/SFFM/AM sources, the PULSE count and PWL `td=`/`r=` (#94, #95)
 //! through the production deck -> runner path: OP time-zero values, analytic
 //! transient responses (trap and Gear-2), and `.four` of a SIN drive.
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use std::f64::consts::PI;
 use std::path::Path;
 
@@ -117,7 +118,7 @@ fn sffm_am_pulse_count_and_repeated_pwl_drive_their_nodes_exactly() {
     for i in 0..time.len() {
         let t = time[i];
         // A repeated time marks a jump: the second sample is the right limit.
-        let right = i > 0 && time[i - 1] == t;
+        let right = i > 0 && exact_real_eq(time[i - 1], t);
         let s = t - 0.1e-3;
         let sffm = if s < 0. || (s == 0. && !right) {
             0.
@@ -250,7 +251,7 @@ fn a_discontinuous_repeated_pwl_ramps_every_repetition() {
             vout[i]
         );
     }
-    let at = |when: f64| time.iter().position(|t| *t == when).unwrap();
+    let at = |when: f64| time.iter().position(|t| exact_real_eq(*t, when)).unwrap();
     assert_eq!(vin[at(1e-3)], 1.);
     assert_eq!(vin[at(2e-3)], 0.);
     // Every later repetition reaches the top of the ramp again.

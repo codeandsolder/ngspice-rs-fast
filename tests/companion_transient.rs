@@ -3,6 +3,7 @@
 //!
 //! Accuracy is judged against closed-form solutions, never against the step
 //! sequence of another simulator.
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::cell::RefCell;
 use std::path::Path;
@@ -646,14 +647,14 @@ fn a_step_in_the_forcing_uses_the_left_limit_until_the_breakpoint_then_the_right
     let ts = times(&p);
     let jump = ts
         .iter()
-        .position(|t| *t == 1e-3)
+        .position(|t| exact_real_eq(*t, 1e-3))
         .expect("sample on the jump");
     // The step ending on the jump sees v(in) = 0 (left limit); there is no
     // second sample at the same instant (C emits none either) and the next
     // step, which starts at the jump, sees the new level.
     assert_eq!(p.value("v(in)", jump).unwrap().re, 0.);
     assert_eq!(p.value("v(out)", jump).unwrap().re, 0.);
-    assert_eq!(ts.iter().filter(|t| **t == 1e-3).count(), 1);
+    assert_eq!(ts.iter().filter(|t| exact_real_eq(**t, 1e-3)).count(), 1);
     assert_eq!(p.value("v(in)", jump + 1).unwrap().re, 1.);
     // After the restart the first step is backward Euler and short.
     assert!(ts[jump + 1] - ts[jump] <= 0.1 * 1e-4 * (1. + 1e-9));

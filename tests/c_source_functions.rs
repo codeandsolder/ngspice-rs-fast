@@ -24,6 +24,7 @@
 
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use std::fs;
 use std::path::Path;
 
@@ -313,7 +314,7 @@ fn interpolate(time: &[Real], value: &[Real], t: Real) -> Real {
     if k == time.len() {
         return value[k - 1];
     }
-    if time[k] == t {
+    if exact_real_eq(time[k], t) {
         return value[k];
     }
     let (a, b) = (time[k - 1], time[k]);

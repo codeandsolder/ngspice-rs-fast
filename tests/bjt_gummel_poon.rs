@@ -9,6 +9,7 @@ use ngspice_rs::maths::integrator::{Coefficients, DEFAULT_XMU, IntegrationMethod
 use ngspice_rs::maths::{SparseMatrix, Vector};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use ngspice_rs::primitives::{AnalysisKind, NodeKind};
 use std::path::Path;
 
@@ -401,7 +402,7 @@ fn charges_are_disposable_and_integrate_actual_nonlinear_q() {
         let q = first[base + slot];
         let old = history.accepted(1).unwrap()[base + slot];
         close(first[base + slot + 1], (q - old) / dt, 1e-12, 1e-15);
-        if q != old {
+        if !exact_real_eq(q, old) {
             moved += 1;
         }
     }

@@ -17,6 +17,13 @@ pub fn c_integer(value: Real) -> Option<i64> {
     exact_signed_integer::<i32>((0.5 + value).floor()).map(i64::from)
 }
 
+/// Exact IEEE-754 value equality for coordinate identity and protocol sentinels.
+/// Signed zeros coincide, adjacent finite floats do not, and NaNs never agree.
+#[must_use = "the result determines exact numeric value identity"]
+pub fn exact_real_eq(left: Real, right: Real) -> bool {
+    left.partial_cmp(&right) == Some(std::cmp::Ordering::Equal)
+}
+
 /// Convert an already integral, nonnegative `f64` to a checked integer
 /// type without silently saturating an out-of-range value.
 ///
@@ -345,6 +352,16 @@ mod tests {
         for value in [0., -0., f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
             assert_eq!(binary_exponent(value), None);
         }
+    }
+
+    #[test]
+    fn exact_real_equality_preserves_ieee_value_identity() {
+        assert!(super::exact_real_eq(0., -0.));
+        assert!(!super::exact_real_eq(0., f64::from_bits(1)));
+        assert!(!super::exact_real_eq(1., 1_f64.next_up()));
+        assert!(!super::exact_real_eq(f64::NAN, f64::NAN));
+        assert!(super::exact_real_eq(f64::INFINITY, f64::INFINITY));
+        assert!(!super::exact_real_eq(f64::INFINITY, f64::NEG_INFINITY));
     }
 
     #[test]

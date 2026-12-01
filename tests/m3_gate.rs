@@ -24,6 +24,7 @@
 //!
 //! Still out of scope until the dependencies land: higher-index source
 //! constraints (#29), nonlinear charge (M4) and subcircuits (M5).
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use std::path::{Path, PathBuf};
 
 use ngspice_rs::analysis::{
@@ -456,7 +457,7 @@ fn closed_form_errors_from(
                     .lti
                     .knots
                     .windows(2)
-                    .any(|w| w[0].0 == w[1].0 && w[0].0 == *t),
+                    .any(|w| exact_real_eq(w[0].0, w[1].0) && exact_real_eq(w[0].0, *t)),
             "model drive differs from the deck at t={t:e}: {} vs {v}",
             model.lti.input(*t)
         );

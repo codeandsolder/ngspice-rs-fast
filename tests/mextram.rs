@@ -1,4 +1,5 @@
 //! Independent 504.12.1 circuit qualification through the `PSpice` producer.
+use ngspice_rs::primitives::numeric::exact_real_eq;
 use std::{fmt::Write as _, path::Path};
 
 use anyhow::{Context, Result, ensure};
@@ -199,7 +200,7 @@ fn independent_transient_and_noise() -> Result<()> {
             .collect::<Result<Vec<_>>>()?;
         let witnesses = transient
             .iter()
-            .filter(|row| row[0] == case_index)
+            .filter(|row| exact_real_eq(row[0], case_index))
             .collect::<Vec<_>>();
         assert!(witnesses.len() >= 48);
         for witness in witnesses {
@@ -229,7 +230,7 @@ fn independent_transient_and_noise() -> Result<()> {
         let plot = &plots[0];
         let witnesses = noise
             .iter()
-            .filter(|row| row[0] == case_index)
+            .filter(|row| exact_real_eq(row[0], case_index))
             .collect::<Vec<_>>();
         assert_eq!(plot.point_count(), witnesses.len());
         for (i, witness) in witnesses.into_iter().enumerate() {
