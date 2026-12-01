@@ -99,6 +99,17 @@ fn arbitrary_order_transfer_matches_complex_polynomial() -> SpiceResult<()> {
     Ok(())
 }
 
+// Integral of the unit step response of two equal real poles.
+fn integrated_second_order_step(time: f64, tau: f64) -> f64 {
+    if time > 0. {
+        2.0_f64
+            .mul_add(tau, time)
+            .mul_add((-time / tau).exp_m1(), 2. * time)
+    } else {
+        0.
+    }
+}
+
 #[test]
 fn second_order_step_uses_real_companion_history() -> SpiceResult<()> {
     let tau = 100e-6_f64;
@@ -109,13 +120,7 @@ fn second_order_step_uses_real_companion_history() -> SpiceResult<()> {
         PortLaw::Voltage,
     )?;
     // Ramp is an integral of steps: integrate 1-(1+t/tau)e^(-t/tau).
-    let primitive = |t: f64| {
-        if t > 0. {
-            t + (t + 2. * tau) * (-t / tau).exp() - 2. * tau
-        } else {
-            0.
-        }
-    };
+    let primitive = |time| integrated_second_order_step(time, tau);
     for method in ["method=trap", "method=gear"] {
         let plot = run(
             &mut c,
@@ -356,7 +361,7 @@ fn native_s_xfer_matches_independent_c_ac_and_transient() -> SpiceResult<()> {
         let values = plot.column("v(out)").unwrap();
         let upper = time.partition_point(|v| v.re < t).min(time.len() - 1);
         let lower = upper.saturating_sub(1);
-        if lower == upper || time[upper].re == t {
+        if lower == upper || time[upper].re.partial_cmp(&t) == Some(std::cmp::Ordering::Equal) {
             values[upper].re
         } else {
             let fraction = (t - time[lower].re) / (time[upper].re - time[lower].re);
@@ -365,14 +370,7 @@ fn native_s_xfer_matches_independent_c_ac_and_transient() -> SpiceResult<()> {
     };
     let fine = RawFile::parse(&fs::read_to_string(dir.join("fine.raw")).unwrap()).unwrap();
     let fine = &fine.plots[0].plot;
-    let primitive = |t: f64| {
-        let tau = 100e-6;
-        if t > 0. {
-            t + (t + 2. * tau) * (-t / tau).exp() - 2. * tau
-        } else {
-            0.
-        }
-    };
+    let primitive = |time| integrated_second_order_step(time, 100e-6);
     let mut errors = [0_f64; 3];
     for index in 0..=1000 {
         let time = f64::from(index) * 1e-6;
@@ -428,7 +426,7 @@ fn uic_transfer_output_constraints_detect_capacitor_conflicts() -> SpiceResult<(
             AnalysisKind::Transient,
             &["1u", "1m", "0", "1u", "uic"],
         );
-        if initial == 2. {
+        if matches!(initial, 2.) {
             let plot = result?;
             assert!(plot.point_count() > 100);
         } else {
@@ -535,11 +533,11 @@ fn model_vector_candidates_invalidate_transfer_realization_transactionally() -> 
     let plan = CircuitParameterPlan::new(source, &["g", "p", "initial"])?;
     assert_eq!(plan.sites().len(), 4);
     let mut session = plan.session()?;
-    for (gain, pole, initial) in [(2., 1., 0.4), (3., 2., 0.6), (2., 1., 0.4)] {
-        session.update(&[gain, pole, initial], &mut EvalBudget::default())?;
+    for (gain, pole, initial_state) in [(2., 1., 0.4), (3., 2., 0.6), (2., 1., 0.4)] {
+        session.update(&[gain, pole, initial_state], &mut EvalBudget::default())?;
         assert_eq!(
             session.topology(),
-            if gain == 2. {
+            if matches!(gain, 2.) {
                 CandidateTopology::Reused
             } else {
                 CandidateTopology::Rebuilt
@@ -551,7 +549,7 @@ fn model_vector_candidates_invalidate_transfer_realization_transactionally() -> 
             .run(session.circuit_mut(), &context)?;
         close(
             op.value("v(out)", 0).unwrap(),
-            Complex::real(gain * initial),
+            Complex::real(gain * initial_state),
             1e-12,
         );
         let ac = AnalysisInput::with_arguments(AnalysisKind::Ac, ["lin", "1", "100", "100"])
@@ -583,7 +581,7 @@ fn typed_a_ports_roundtrip_without_flattening_domains() -> SpiceResult<()> {
         "a1 %vd[(a GND) (b 0) %v c d %vd(e f)] %d(~GND) logic\na2 %d(d) %gd(out ref) switch",
     )?;
     let ports = &netlist.devices[0].code_ports;
-    assert!(netlist.devices[0].nodes.is_empty());
+    assert_eq!(netlist.devices[0].nodes, [] as [String; 0]);
     assert_eq!(ports.len(), 2);
     assert_eq!(
         ports[0].terminals[0].kind,
@@ -737,7 +735,7 @@ fn loaded_transient_uses_the_physical_feedback_pole() -> SpiceResult<()> {
     let loaded_tau = tau / 2.5;
     let integral = |t: f64| {
         if t > 0. {
-            0.4 * (t + loaded_tau * (-t / loaded_tau).exp_m1())
+            0.4 * (loaded_tau.mul_add((-t / loaded_tau).exp_m1(), t))
         } else {
             0.
         }
@@ -844,11 +842,15 @@ fn loaded_compensation_transient_matches_scalar_ode() -> SpiceResult<()> {
         [
             y[1],
             y[2],
-            (forcing - 1.5 * y[0] - 12. * y[1] - 41.75 * y[2]) / 68.75,
+            41.75_f64.mul_add(
+                -y[2],
+                12.0_f64.mul_add(-y[1], 1.5_f64.mul_add(-y[0], forcing)),
+            ) / 68.75,
         ]
     };
-    let advance =
-        |y: [f64; 3], k: [f64; 3], h: f64| -> [f64; 3] { std::array::from_fn(|i| y[i] + h * k[i]) };
+    let advance = |y: [f64; 3], k: [f64; 3], h: f64| -> [f64; 3] {
+        std::array::from_fn(|i| h.mul_add(k[i], y[i]))
+    };
     for method in ["method=trap", "method=gear"] {
         let tran = run(
             &mut c,
@@ -860,19 +862,29 @@ fn loaded_compensation_transient_matches_scalar_ode() -> SpiceResult<()> {
         assert!(tran.point_count() > 1000);
         for index in 0..tran.point_count() {
             let target = tran.value("time", index).unwrap().re * spec.frequency_scale;
-            while t < target {
+            loop {
+                if t >= target {
+                    break;
+                }
                 let rising = t < 1.;
                 let mut next = target.min(t + 0.002);
                 if rising {
                     next = next.min(1.);
                 }
+                assert!(
+                    next > t && next.is_finite(),
+                    "reference step failed to advance"
+                );
                 let h = next - t;
                 let k1 = derivative(t, y, rising);
                 let k2 = derivative(t + h / 2., advance(y, k1, h / 2.), rising);
                 let k3 = derivative(t + h / 2., advance(y, k2, h / 2.), rising);
                 let k4 = derivative(next, advance(y, k3, h), rising);
                 y = std::array::from_fn(|i| {
-                    y[i] + h / 6. * (k1[i] + 2. * k2[i] + 2. * k3[i] + k4[i])
+                    (h / 6.).mul_add(
+                        2.0_f64.mul_add(k3[i], 2.0_f64.mul_add(k2[i], k1[i])) + k4[i],
+                        y[i],
+                    )
                 });
                 t = next;
             }
@@ -883,7 +895,7 @@ fn loaded_compensation_transient_matches_scalar_ode() -> SpiceResult<()> {
             );
             close(
                 tran.value("i(transfer)", index).unwrap(),
-                Complex::real(-0.5 * y[0] - 3. * y[1]),
+                Complex::real(3.0_f64.mul_add(-y[1], -0.5 * y[0])),
                 2e-4,
             );
         }

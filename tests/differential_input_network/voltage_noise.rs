@@ -142,8 +142,8 @@ impl<'a> Observation<'a> {
             let miller = injection / (Complex::real(g1) + sc);
             let gain = match self.sense {
                 "out" => (sc - Complex::real(gm2)) * miller,
-                "dd" => Complex::real(0.5 * (gm2 + g1)) * miller + upper,
-                "ss" => Complex::real(0.5 * (gm2 + g1)) * miller + lower,
+                "dd" => Complex::real(f64::midpoint(gm2, g1)) * miller + upper,
+                "ss" => Complex::real(f64::midpoint(gm2, g1)) * miller + lower,
                 "non" => Complex::ZERO,
                 other => panic!("unexpected measured terminal {other}"),
             };
