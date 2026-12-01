@@ -662,7 +662,7 @@ fn source_bound_sequential_timing_policies() -> SpiceResult<()> {
             assert!((warnings[0].timing().unwrap().elapsed - 50e-9).abs() <= 1e-12);
         } else {
             assert!(result.unwrap_err().to_string().contains("setup violation"));
-            assert!(c.last_digital_diagnostics().is_empty());
+            assert_eq!(c.last_digital_diagnostics(), []);
         }
     }
     Ok(())
@@ -690,7 +690,7 @@ fn powered_digital_output_conductance_and_supply_current() -> SpiceResult<()> {
              a3 q %gd(out lo) low\n.model low preprocess_logic_conductance(conductance=[.02 0 .003 .002 0 .0003 0])\n\
              {conflicting_driver}\nrload out 0 1k"
         ))?;
-        let expected = (7. * high - 2. * low) / (high + low + 0.001);
+        let expected = 2.0_f64.mul_add(-low, 7. * high) / (high + low + 0.001);
         let plot = run(&mut c, AnalysisKind::OperatingPoint, &[])?;
         close(output(&plot, 0), expected);
         close(plot.value("i(vhi)", 0).unwrap().re, high * (expected - 7.));
@@ -713,15 +713,19 @@ fn powered_output_reacts_to_strength_only_transitions() -> SpiceResult<()> {
     let fall = 2.001e-6;
     let strong = 5. * 0.01 / 0.011;
     let weak = 2.5;
-    let at_fall = strong + (weak - strong) * (-0.011_f64 * (fall - rise) / 1e-9).exp();
+    let at_fall = f64::mul_add(
+        weak - strong,
+        (-0.011_f64 * (fall - rise) / 1e-9).exp(),
+        strong,
+    );
     for index in 0..plot.point_count() {
         let time = plot.value("time", index).unwrap().re;
         let expected = if time <= rise {
             weak
         } else if time <= fall {
-            strong + (weak - strong) * (-0.011 * (time - rise) / 1e-9).exp()
+            f64::mul_add(weak - strong, (-0.011 * (time - rise) / 1e-9).exp(), strong)
         } else {
-            weak + (at_fall - weak) * (-0.002 * (time - fall) / 1e-9).exp()
+            (at_fall - weak).mul_add((-0.002 * (time - fall) / 1e-9).exp(), weak)
         };
         assert!(
             (output(&plot, index) - expected).abs() < 0.005,
@@ -809,7 +813,7 @@ fn explicit_receiver_policy_and_driver_loading_share_event_nets() -> SpiceResult
         .find(|&i| output(&plot, i) > 2.5)
         .expect("missing loaded output edge");
     let time = plot.value("time", edge).unwrap().re;
-    let expected = 111.5e-9 + 100. * 25e-12 * std::f64::consts::LN_2;
+    let expected = f64::mul_add(100. * 25e-12, std::f64::consts::LN_2, 111.5e-9);
     assert!(
         (time - expected).abs() <= 0.11e-9,
         "{time:e} != {expected:e}"
@@ -823,7 +827,7 @@ fn digital_fanout_loading_is_occurrence_based_and_respects_zero_paths() -> Spice
         "vd data 0 PWL(0 0 1u 0 1002n 4 3u 4 3002n 0 5u 0)\n         a1 %v[data] bus driver\n.model driver preprocess_logic_event(operation=25 delay_paths=[10n 0] output_capacitance=2n load_resistance=[100 20 0])\n         a2 %v[data 0] bus off\n.model off preprocess_logic_event(operation=21 output_capacitance=4n)\n         a3 %d[bus bus] q load\n.model load preprocess_logic_event(operation=0 input_capacitance=[3n 5n])\n         a4 q out bridge\n.model bridge preprocess_logic_voltage(out_high=5)\nr1 out 0 1k",
     )?;
     let plot = run(&mut c, AnalysisKind::Transient, &["1n", "5u", "0", "1n"])?;
-    let expected_rise = 1.0015e-6 + 10e-9 + 20. * 14e-9 * std::f64::consts::LN_2;
+    let expected_rise = f64::mul_add(20. * 14e-9, std::f64::consts::LN_2, 1.0015e-6 + 10e-9);
     let expected_fall = 3.001e-6;
     let edges: Vec<_> = (1..plot.point_count())
         .filter(|&i| (output(&plot, i) > 2.5) != (output(&plot, i - 1) > 2.5))
@@ -870,7 +874,7 @@ fn native_propagation_grid_rounds_before_adding_fanout_load() -> SpiceResult<()>
             // Native analog threshold at 3 V is 101.5ns; only the
             // propagation components, not receiver time, are quantized.
             assert!(
-                (time - (101.5 + expected) * 1e-9).abs() <= 0.11e-9,
+                f64::mul_add(101.5 + expected, -1e-9, time).abs() <= 0.11e-9,
                 "nominal={nominal} load={load} {timing}: {time}"
             );
         }
@@ -959,7 +963,7 @@ rload out 0 1k",
             };
             let voltage = plot.value("v(data)", i).unwrap().re;
             let current = plot.value("i(vd)", i).unwrap().re;
-            let expected = -(voltage / 30_000. + 2e-12 * slope);
+            let expected = -2e-12_f64.mul_add(slope, voltage / 30_000.);
             assert!(
                 (current - expected).abs() < 1e-6,
                 "step={step}, time={time:e}, current={current:e}, expected={expected:e}"
@@ -1080,7 +1084,7 @@ fn ordered_receiver_preserves_range_identity_through_equal_logic_and_differentia
             seen[region] = true;
         }
         assert!(seen.into_iter().all(|value| value));
-        assert!(c.last_digital_diagnostics().is_empty());
+        assert_eq!(c.last_digital_diagnostics(), []);
     }
     Ok(())
 }
@@ -1144,7 +1148,7 @@ fn sampled_receiver_rejects_subtick_pulses_and_lands_on_observation_grid() -> Sp
             seen[region] = true;
         }
         assert!(seen.into_iter().all(|value| value), "{delay}: {seen:?}");
-        assert!(c.last_digital_diagnostics().is_empty());
+        assert_eq!(c.last_digital_diagnostics(), []);
     }
     Ok(())
 }
@@ -1187,7 +1191,7 @@ fn ordered_receiver_gap_diagnostics_and_nearest_midpoint_are_transactional() -> 
             .to_string()
             .contains("outside all ranges")
     );
-    assert!(c.last_digital_diagnostics().is_empty());
+    assert_eq!(c.last_digital_diagnostics(), []);
     Ok(())
 }
 
@@ -1230,7 +1234,7 @@ fn ranked_electrical_drive_table_distinguishes_intermediate_strengths() -> Spice
     // electrical values. Keep the receiver's ordinal rank through binding.
     let values = std::iter::once("0".to_owned())
         .chain((1..=63).flat_map(|rank| {
-            (0..5).map(move |logic| format!("{}", (rank * 5 + logic) as f64 * 1e-5))
+            (0..5).map(move |logic| format!("{}", f64::from(rank * 5 + logic) * 1e-5))
         }))
         .collect::<Vec<_>>()
         .join(" ");
@@ -1370,7 +1374,7 @@ fn independent_physical_driver_branches_retain_charge_after_disconnect() -> Spic
             (2, held * (-(t - connected) / (1e-9 / 0.0101)).exp())
         };
         assert!(
-            (output(&plot, i) - expected).abs() <= 0.002 * expected.abs() + 20e-6,
+            (output(&plot, i) - expected).abs() <= 0.002_f64.mul_add(expected.abs(), 20e-6),
             "{t:e}: {} != {expected}",
             output(&plot, i)
         );

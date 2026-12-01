@@ -373,19 +373,20 @@ fn analog_code_models_share_companion_history_and_ac_pencil() -> SpiceResult<()>
         .resolve()?;
     let (plot, _) = companion_transient(&mut circuit, &plan, &AnalysisContext::default())?;
     let last = plot.point_count() - 1;
-    let t = plot.value("time", last).unwrap().re;
-    let v = |node| plot.value(node, last).unwrap().re;
-    assert!((v("v(amp)") + 1.5).abs() < 1e-10);
+    let time = plot.value("time", last).unwrap().re;
+    let voltage = |node| plot.value(node, last).unwrap().re;
+    assert!((voltage("v(amp)") + 1.5).abs() < 1e-10);
     // For a linear ramp of length r followed by a unit step hold, the
     // first-order response is 2 - 2*tau/r*(1-exp(-r/tau))*exp(-(t-r)/tau).
     let tau: f64 = 100e-6;
-    let r: f64 = 1e-6;
-    let filtered = 2. + 2. * tau / r * (-r / tau).exp_m1() * (-(t - r) / tau).exp();
-    assert!((v("v(filt)") - filtered).abs() < 2e-4);
+    let ramp: f64 = 1e-6;
+    let filtered =
+        (2. * tau / ramp * (-ramp / tau).exp_m1()).mul_add((-(time - ramp) / tau).exp(), 2.);
+    assert!((voltage("v(filt)") - filtered).abs() < 2e-4);
     assert!(
-        (v("v(integ)") - (0.1 + 1000. * (t - r / 2.))).abs() < 2e-5,
+        (voltage("v(integ)") - 1000.0_f64.mul_add(time - ramp / 2., 0.1)).abs() < 2e-5,
         "actual integrator voltage {}",
-        v("v(integ)")
+        voltage("v(integ)")
     );
     let ac = circuit.linear_system_with_context(&ModelContext::default())?;
     for (name, node, a, e) in [
@@ -410,15 +411,15 @@ fn analog_code_models_share_companion_history_and_ac_pencil() -> SpiceResult<()>
         AnalysisInput::with_arguments(AnalysisKind::Ac, ["lin", "3", "100", "10000"]).resolve()?;
     let response = ac_plan.run(&mut circuit, &AnalysisContext::default())?;
     for row in 0..response.point_count() {
-        let w = std::f64::consts::TAU * response.value("frequency", row).unwrap().re;
-        let x = w * tau;
+        let omega = std::f64::consts::TAU * response.value("frequency", row).unwrap().re;
+        let normalized = omega * tau;
         let gain = response.value("v(amp)", row).unwrap();
         let filter = response.value("v(filt)", row).unwrap();
         let integral = response.value("v(integ)", row).unwrap();
         assert!((gain.re + 2.).abs() < 1e-10 && gain.im.abs() < 1e-10);
-        assert!((filter.re - 2. / (1. + x * x)).abs() < 1e-10);
-        assert!((filter.im + 2. * x / (1. + x * x)).abs() < 1e-10);
-        assert!(integral.re.abs() < 1e-10 && (integral.im + 1000. / w).abs() < 1e-10);
+        assert!((filter.re - 2. / normalized.mul_add(normalized, 1.)).abs() < 1e-10);
+        assert!((filter.im + 2. * normalized / normalized.mul_add(normalized, 1.)).abs() < 1e-10);
+        assert!(integral.re.abs() < 1e-10 && (integral.im + 1000. / omega).abs() < 1e-10);
     }
     Ok(())
 }
@@ -493,7 +494,7 @@ fn mixed_schmitt_feedback_oscillates_with_physical_delays() -> SpiceResult<()> {
     // RC rises from zero to 2 V with a 3 V asymptote. Later half-cycles
     // traverse the Schmitt band with finite bridge propagation and slew.
     assert!(
-        (transitions[0] - (100e-6 * 3_f64.ln() + 1.5e-6)).abs() < 100e-9,
+        (transitions[0] - (100e-6_f64.mul_add(3_f64.ln(), 1.5e-6))).abs() < 100e-9,
         "{transitions:?}"
     );
     for pair in transitions.windows(2) {
@@ -950,6 +951,7 @@ fn six_physical_paths_include_strength_and_disconnection() -> SpiceResult<()> {
 
 #[test]
 fn ordinal_drive_resolution_is_order_independent_and_margin_exact() -> SpiceResult<()> {
+    use ngspice_rs::devices::code_model::{ResolutionPolicy, ZeroRank};
     use std::num::NonZeroU8;
     let rank = |logic, level| -> SpiceResult<Drive> {
         Ok(Drive {
@@ -960,7 +962,6 @@ fn ordinal_drive_resolution_is_order_independent_and_margin_exact() -> SpiceResu
     let strongest = rank(Logic::One, 35)?;
     let competing = rank(Logic::Zero, 32)?;
     let weaker = rank(Logic::One, 30)?;
-    use ngspice_rs::devices::code_model::{ResolutionPolicy, ZeroRank};
     let margin = ResolutionPolicy::new(NonZeroU8::new(4).unwrap(), ZeroRank::Disconnected)?;
     let expected = rank(Logic::Unknown, 35)?;
     for drives in [
