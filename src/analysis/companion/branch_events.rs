@@ -79,7 +79,7 @@ impl Driver<'_> {
                         // interval, not across the zero-duration transition.
                         let integrated = (left_time > start.time).then(|| {
                             let mut step = Self::branch_probe_step(start, &attempt, left_time);
-                            if left_time == time {
+                            if left_time.to_bits() == time.to_bits() {
                                 step.limit_to_event(time);
                             }
                             step
