@@ -73,7 +73,7 @@ impl RailDriver {
     pub fn new(
         name: impl Into<String>,
         terminals: [NodeId; 3],
-        spec: RailDriverSpec,
+        spec: &RailDriverSpec,
     ) -> SpiceResult<Self> {
         let name = name.into();
         if name.is_empty() {

@@ -82,7 +82,7 @@ impl Point {
         }
     }
 
-    fn variable(index: usize, values: &Voltages) -> Self {
+    const fn variable(index: usize, values: &Voltages) -> Self {
         let mut point = Self::constant(values[index]);
         point.gradient[index] = 1.;
         point
@@ -259,13 +259,17 @@ impl BoundCommand {
             return Err(invalid("invalid command material"));
         }
         let mut bind = |node| {
-            if let Some(index) = nodes.iter().position(|existing| *existing == node) {
-                index
-            } else {
-                let index = nodes.len();
-                nodes.push(node);
-                index
-            }
+            nodes
+                .iter()
+                .position(|existing| *existing == node)
+                .map_or_else(
+                    || {
+                        let index = nodes.len();
+                        nodes.push(node);
+                        index
+                    },
+                    |index| index,
+                )
         };
         let rails = terminals.map(&mut bind);
         let input = match spec.input {

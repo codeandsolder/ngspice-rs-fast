@@ -61,8 +61,9 @@ pub struct PreparedDifferentialInput {
     size: ElaborationSize,
 }
 
-/// Ordered electrical candidates for the two differential inputs. Only the
-/// primary pair carries the physical capacitance matrix and phase filter.
+/// Ordered electrical candidates for the two differential inputs.
+///
+/// Only the primary pair carries the physical capacitance matrix and phase filter.
 /// Additional candidates have an unloaded copy of the bandwidth pole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputCandidates {
@@ -74,7 +75,7 @@ pub struct InputCandidates {
 
 impl InputCandidates {
     /// A differential input with no secondary candidates.
-    #[must_use]
+    #[must_use = "the candidate set defines the input wiring"]
     pub const fn primary(nodes: [NodeId; 2]) -> Self {
         Self {
             primary: nodes,

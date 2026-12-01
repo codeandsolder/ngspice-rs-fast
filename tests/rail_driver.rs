@@ -115,7 +115,7 @@ fn forced(
     circuit.add_device(Box::new(RailDriver::new(
         "driver",
         [nodes[0], nodes[1], nodes[2]],
-        RailDriverSpec {
+        &RailDriverSpec {
             material,
             command: bind(nodes),
             small_signal: policy,
@@ -409,7 +409,7 @@ fn secondary_candidates_keep_primary_loading_and_use_unloaded_bandwidth() -> Tes
         circuit.add_device(Box::new(RailDriver::new(
             "driver",
             [nodes[0], nodes[1], nodes[2]],
-            RailDriverSpec {
+            &RailDriverSpec {
                 material: driver,
                 command: spec,
                 small_signal: selected(1e-5),
