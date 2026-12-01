@@ -537,13 +537,13 @@ impl Combinational {
         };
         let logic = super::phase_logic(|level| {
             if let Some((width, outer)) = self.grouping {
-                outer.evaluate_levels(data.chunks_exact(width.get()).map(|group| {
+                outer.evaluate_levels(&data.chunks_exact(width.get()).map(|group| {
                     self.gate
-                        .evaluate_levels(group.iter().map(|drive| level(drive.logic)))
+                        .evaluate_levels(&group.iter().map(|drive| level(drive.logic)))
                 }))
             } else {
                 self.gate
-                    .evaluate_levels(data.iter().map(|drive| level(drive.logic)))
+                    .evaluate_levels(&data.iter().map(|drive| level(drive.logic)))
             }
         });
         Ok(strength.drive(logic))
