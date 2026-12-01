@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use ngspice_rs::analysis::config::RunConfig;
-use ngspice_rs::analysis::optimization::parameters::CircuitParameterPlan;
+use ngspice_rs::analysis::optimization::parameters::{CircuitCandidate, CircuitParameterPlan};
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
 use ngspice_rs::devices::Circuit;
 use ngspice_rs::netlist::{
@@ -23,10 +23,19 @@ fn deck(body: &str) -> Netlist {
         .unwrap()
 }
 
-fn op(circuit: &mut Circuit) -> SpiceResult<Plot> {
+fn operating_point(circuit: &mut Circuit, context: &AnalysisContext) -> SpiceResult<Plot> {
     AnalysisInput::with_arguments(AnalysisKind::OperatingPoint, std::iter::empty::<&str>())
         .resolve()?
-        .run(circuit, &AnalysisContext::default())
+        .run(circuit, context)
+}
+
+fn op(circuit: &mut Circuit) -> SpiceResult<Plot> {
+    operating_point(circuit, &AnalysisContext::default())
+}
+
+fn candidate_op(candidate: &mut CircuitCandidate<'_>) -> SpiceResult<Plot> {
+    let context = candidate.analysis_context();
+    operating_point(candidate.circuit_mut(), &context)
 }
 
 #[test]
@@ -99,19 +108,8 @@ fn candidate_aba_retains_the_normalized_realization_on_dependent_sites() -> Spic
     );
     let plan = CircuitParameterPlan::new(source, &["nominal"])?;
     let mut session = plan.session()?;
-    let run = |session: &mut ngspice_rs::analysis::optimization::parameters::CircuitCandidate<
-        '_,
-    >|
-     -> SpiceResult<f64> {
-        let context = session.analysis_context();
-        Ok(
-            AnalysisInput::with_arguments(AnalysisKind::OperatingPoint, std::iter::empty::<&str>())
-                .resolve()?
-                .run(session.circuit_mut(), &context)?
-                .value("i(v1)", 0)
-                .unwrap()
-                .re,
-        )
+    let run = |session: &mut CircuitCandidate<'_>| -> SpiceResult<f64> {
+        Ok(candidate_op(session)?.value("i(v1)", 0).unwrap().re)
     };
     let a = run(&mut session)?;
     session.update(&[2000.], &mut EvalBudget::default())?;
@@ -145,15 +143,8 @@ fn behavioural_candidates_keep_draws_across_reelaboration_and_hierarchy() -> Spi
     );
     let plan = CircuitParameterPlan::new(source, &["nominal"])?;
     let mut candidate = plan.session()?;
-    let run = |candidate: &mut ngspice_rs::analysis::optimization::parameters::CircuitCandidate<
-        '_,
-    >|
-     -> SpiceResult<[f64; 4]> {
-        let context = candidate.analysis_context();
-        let plot =
-            AnalysisInput::with_arguments(AnalysisKind::OperatingPoint, std::iter::empty::<&str>())
-                .resolve()?
-                .run(candidate.circuit_mut(), &context)?;
+    let run = |candidate: &mut CircuitCandidate<'_>| -> SpiceResult<[f64; 4]> {
+        let plot = candidate_op(candidate)?;
         Ok(["v(a1)", "v(b1)", "v(a2)", "v(b2)"].map(|name| plot.value(name, 0).unwrap().re))
     };
     let first = run(&mut candidate)?;
@@ -197,18 +188,12 @@ fn prepared_parameters_and_device_fields_are_occurrence_bound() -> SpiceResult<(
     );
     let plan = CircuitParameterPlan::new(source, &["n"])?;
     let mut session = plan.session()?;
-    let a = op(session.circuit_mut())?.value("i(v1)", 0).unwrap().re;
+    let a = candidate_op(&mut session)?.value("i(v1)", 0).unwrap().re;
     session.update(&[2000.], &mut EvalBudget::default())?;
-    let context = session.analysis_context();
-    let b = AnalysisInput::with_arguments(AnalysisKind::OperatingPoint, std::iter::empty::<&str>())
-        .resolve()?
-        .run(session.circuit_mut(), &context)?
-        .value("i(v1)", 0)
-        .unwrap()
-        .re;
+    let b = candidate_op(&mut session)?.value("i(v1)", 0).unwrap().re;
     assert!(2.0_f64.mul_add(b, -a).abs() < 1e-12, "{a} {b}");
     session.update(&[1000.], &mut EvalBudget::default())?;
-    assert_eq!(a, op(session.circuit_mut())?.value("i(v1)", 0).unwrap().re);
+    assert_eq!(a, candidate_op(&mut session)?.value("i(v1)", 0).unwrap().re);
     Ok(())
 }
 
@@ -441,7 +426,7 @@ fn prepared_model_candidate_rebuild_and_parallel_sessions_match_fresh_elaboratio
             threads.spawn(move || -> SpiceResult<()> {
                 let mut session = plan.session()?;
                 session.update(&[nominal], &mut EvalBudget::default())?;
-                let plot = op(session.circuit_mut())?;
+                let plot = candidate_op(&mut session)?;
                 let (a, b) = current(nominal)?;
                 assert_eq!(
                     (a, b),
@@ -589,18 +574,27 @@ fn inactive_statistical_models_neither_bind_parameters_nor_invalidate_candidates
     );
     let plan = CircuitParameterPlan::new(source, &["nominal", "unused"])?;
     let mut session = plan.session()?;
-    let baseline = op(session.circuit_mut())?;
-    session.update(&[1000., 4.], &mut EvalBudget::default())?;
-    assert_eq!(session.last_site_evaluations(), 0);
-    assert_eq!(session.topology(), CandidateTopology::Reused);
+    let baseline = candidate_op(&mut session)?.value("i(v1)", 0).unwrap().re;
+    assert_eq!(baseline, -0.001);
+    for (nominal, unused, expected_evaluations) in [
+        (1000., 4., 0),
+        (2000., 3., 1),
+        (2000., 5., 0),
+        (1000., 3., 1),
+    ] {
+        session.update(&[nominal, unused], &mut EvalBudget::default())?;
+        assert_eq!(session.last_site_evaluations(), expected_evaluations);
+        assert_eq!(session.topology(), CandidateTopology::Reused);
+        let fresh = deck(&format!("V1 in 0 1\nR1 in 0 {nominal}"));
+        let mut circuit = RunConfig::from_netlist(&fresh)?.circuit(&fresh)?;
+        assert_eq!(
+            candidate_op(&mut session)?.value("i(v1)", 0),
+            op(&mut circuit)?.value("i(v1)", 0)
+        );
+    }
     assert_eq!(
-        op(session.circuit_mut())?.value("i(v1)", 0),
-        baseline.value("i(v1)", 0)
-    );
-    session.update(&[2000., 3.], &mut EvalBudget::default())?;
-    assert_eq!(
-        op(session.circuit_mut())?.value("i(v1)", 0).unwrap().re,
-        -0.0005
+        candidate_op(&mut session)?.value("i(v1)", 0).unwrap().re,
+        baseline
     );
     let active = deck(
         ".param unused=3\nV1 in 0 .5\nD1 in 0 dormant\n.model dormant d(is={1e-14*simetrix_stat_unif(9,1,7,1,0,0,1/(unused-3))})",
