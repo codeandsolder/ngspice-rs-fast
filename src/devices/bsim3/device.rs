@@ -117,36 +117,6 @@ fn kernel_error(error: model_kernel_api::Error) -> SpiceError {
     }
 }
 
-pub(super) fn hash_inputs(hash: &mut Sha256, inputs: &Inputs) {
-    for input in inputs.applied() {
-        hash.update((input.parameter.name.len() as u64).to_le_bytes());
-        hash.update(input.parameter.name.as_bytes());
-        match &input.value {
-            Value::Real(v) => {
-                hash.update([0]);
-                hash.update(v.to_bits().to_le_bytes());
-            }
-            Value::Integer(v) => {
-                hash.update([1]);
-                hash.update(v.to_le_bytes());
-            }
-            Value::Flag(v) => hash.update([2, u8::from(*v)]),
-            Value::String(v) => {
-                hash.update([3]);
-                hash.update((v.len() as u64).to_le_bytes());
-                hash.update(v.as_bytes());
-            }
-            Value::InitialConditions(values) => {
-                hash.update([4]);
-                hash.update((values.len() as u64).to_le_bytes());
-                for value in values {
-                    hash.update(value.to_bits().to_le_bytes());
-                }
-            }
-        }
-    }
-}
-
 impl Cached {
     fn compile(
         params: &ModelParameters,
@@ -190,16 +160,7 @@ impl Cached {
         hash.update([u8::from(
             params.selected.variant() == model_compact_intrinsic::ModelVariant::Bsim3V32,
         )]);
-        hash.update(params.polarity.to_le_bytes());
-        hash_inputs(&mut hash, &params.inputs);
-        hash.update(b"occurrence");
-        hash_inputs(&mut hash, inputs);
-        hash.update(context.nominal_temperature.to_bits().to_le_bytes());
-        hash.update(context.temperature.to_bits().to_le_bytes());
-        hash.update(context.gmin.to_bits().to_le_bytes());
-        let digest = hash.finalize();
-        let mut fingerprint = [0; 16];
-        fingerprint.copy_from_slice(&digest[..16]);
+        let fingerprint = super::fingerprint::finish(hash, params, inputs, context);
         let (artifact, prepared) =
             physical.compile_staged(inputs, &instance.location, fingerprint, occurrence)?;
         let metadata = artifact.metadata(&prepared).map_err(kernel_error)?;

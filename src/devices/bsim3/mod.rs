@@ -134,6 +134,7 @@ pub(crate) mod v0;
 pub(crate) mod binding;
 /// Native solver state and loading policy.
 pub mod device;
+mod fingerprint;
 /// Generated `IFparm` order, identifiers and setter/given-field mappings.
 pub mod parameters;
 /// Exact native v3.2 input and ask schema.

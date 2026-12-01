@@ -9,9 +9,7 @@ use model_kernel_api::Descriptor;
 use model_kernel_bsim::bsim3v0::{Bsim3V0Metadata, artifact};
 use sha2::{Digest, Sha256};
 
-use super::{
-    Inputs, ModelParameters, PhysicalInputs, device::hash_inputs, producer::parameter_value,
-};
+use super::{Inputs, ModelParameters, PhysicalInputs, producer::parameter_value};
 use crate::devices::{
     Device, ModelContext, ModelFamily, ResolvedModel,
     models::PreparationKey,
@@ -54,17 +52,7 @@ fn occurrence_fingerprint(
 ) -> [u8; 16] {
     let mut hash = Sha256::new();
     hash.update(b"bsim3/native/v0");
-    hash.update(params.polarity.to_le_bytes());
-    hash_inputs(&mut hash, &params.inputs);
-    hash.update(b"occurrence");
-    hash_inputs(&mut hash, inputs);
-    hash.update(context.nominal_temperature.to_bits().to_le_bytes());
-    hash.update(context.temperature.to_bits().to_le_bytes());
-    hash.update(context.gmin.to_bits().to_le_bytes());
-    let digest = hash.finalize();
-    let mut fingerprint = [0; 16];
-    fingerprint.copy_from_slice(&digest[..16]);
-    fingerprint
+    super::fingerprint::finish(hash, params, inputs, context)
 }
 
 fn source_binding(
