@@ -36,7 +36,7 @@ fn unsupported(feature: impl Into<String>) -> SpiceError {
     }
 }
 
-fn artifact_error(error: anyhow::Error) -> SpiceError {
+fn artifact_error(error: &anyhow::Error) -> SpiceError {
     SpiceError::circuit(format!("{error:#}"))
 }
 
@@ -69,7 +69,7 @@ fn validate_capabilities(bundle: &PreparedBundle) -> SpiceResult<()> {
             CodeModelRuntime::Logic => {}
         }
     }
-    if bundle.bsim4 != Default::default() {
+    if bundle.bsim4 != model_prepare_mos::HspiceMosDeck::default() {
         return Err(unsupported(
             "prepared BSIM4 occurrence binding is not available",
         ));
@@ -240,7 +240,7 @@ impl ModelCandidateRecipe for Recipe<'_> {
         coordinates: &[PreparedModelCoordinate],
         work: &WorkBudget,
     ) -> SpiceResult<PreparedElectricalCandidate> {
-        work.check().map_err(artifact_error)?;
+        work.check().map_err(|error| artifact_error(&error))?;
         let points = coordinates
             .iter()
             .map(|point| ModelSweepCoordinate {
@@ -260,7 +260,7 @@ impl ModelCandidateRecipe for Recipe<'_> {
                 },
                 &Cancellation::default(),
             )
-            .map_err(artifact_error)?;
+            .map_err(|error| artifact_error(&error))?;
         let parsed = parse(&bundle, self.auto_gnd)?;
         Ok(PreparedElectricalCandidate {
             coordinates: coordinates.to_vec(),
@@ -285,7 +285,7 @@ pub fn run_bundle(
     format: Option<RawFormat>,
 ) -> SpiceResult<Report> {
     let work = WorkBudget::default();
-    let bundle = read_bundle(directory, &work).map_err(artifact_error)?;
+    let bundle = read_bundle(directory, &work).map_err(|error| artifact_error(&error))?;
     let parsed = parse(&bundle, auto_gnd)?;
     let Some(source) = &bundle.analysis_plan else {
         if bundle.model_sweep_recipe.is_some() {
@@ -295,7 +295,7 @@ pub fn run_bundle(
         }
         let declarations = declarations(&bundle);
         let (parsed, scope) = prepare_parsed(parsed, declarations)?;
-        let mut report = run_native(parsed, &scope, output, format, |config, netlist| {
+        let mut report = run_native(&parsed, &scope, output, format, |config, netlist| {
             config.prepared_circuit(netlist, declarations)
         })?;
         report.deck = directory.to_path_buf();

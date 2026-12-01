@@ -364,24 +364,8 @@ pub fn run(args: &Args) -> SpiceResult<()> {
                 &mut std::io::stdout().lock(),
             )?;
         }
-        Command::Simulate => {
-            let deck = required_path(args, args.netlist.as_deref(), "netlist")?;
-            let output = required_path(args, args.output.as_deref(), "--output")?;
-            let mut report = crate::cli::simulate::run_with_admission(
-                deck,
-                output,
-                args.auto_gnd,
-                args.format,
-                admission.as_ref(),
-            )?;
-            crate::cli::simulate::write_report(&mut report, &mut std::io::stdout().lock())?;
-        }
-        Command::SimulateBundle => {
-            let directory = required_path(args, args.netlist.as_deref(), "bundle directory")?;
-            let output = required_path(args, args.output.as_deref(), "--output")?;
-            let mut report =
-                crate::cli::simulate::run_bundle(directory, output, args.auto_gnd, args.format)?;
-            crate::cli::simulate::write_report(&mut report, &mut std::io::stdout().lock())?;
+        Command::Simulate | Command::SimulateBundle => {
+            run_simulation(args, admission.as_ref())?;
         }
         Command::Summary | Command::Cards | Command::Tokens => {
             let path = required_path(args, args.netlist.as_deref(), "netlist")?;
@@ -444,6 +428,24 @@ pub fn run(args: &Args) -> SpiceResult<()> {
         }
     }
     Ok(())
+}
+
+fn run_simulation(args: &Args, admission: Option<&SourceAdmission>) -> SpiceResult<()> {
+    let output = required_path(args, args.output.as_deref(), "--output")?;
+    let mut report = if args.command == Command::SimulateBundle {
+        let directory = required_path(args, args.netlist.as_deref(), "bundle directory")?;
+        crate::cli::simulate::run_bundle(directory, output, args.auto_gnd, args.format)?
+    } else {
+        let deck = required_path(args, args.netlist.as_deref(), "netlist")?;
+        crate::cli::simulate::run_with_admission(
+            deck,
+            output,
+            args.auto_gnd,
+            args.format,
+            admission,
+        )?
+    };
+    crate::cli::simulate::write_report(&mut report, &mut std::io::stdout().lock())
 }
 
 fn required_path<'a>(args: &Args, path: Option<&'a Path>, name: &str) -> SpiceResult<&'a Path> {

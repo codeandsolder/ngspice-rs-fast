@@ -197,11 +197,11 @@ pub fn run_with_admission(
     admission: Option<&SourceAdmission>,
 ) -> SpiceResult<Report> {
     let (parsed, scope) = prepare_deck(deck, auto_gnd, admission)?;
-    run_native(parsed, &scope, output, format, RunConfig::circuit)
+    run_native(&parsed, &scope, output, format, RunConfig::circuit)
 }
 
 fn run_native(
-    parsed: ParsedDeck,
+    parsed: &ParsedDeck,
     scope: &ParamScope,
     output: &Path,
     format: Option<RawFormat>,
