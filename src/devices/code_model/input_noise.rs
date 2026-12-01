@@ -102,7 +102,9 @@ impl WhiteFlickerNoise {
 }
 
 /// Equivalent input-referred voltage noise, transported to a single
-/// physical current-injection coordinate. The nonlinear driver supplies
+/// physical current-injection coordinate.
+///
+/// The nonlinear driver supplies
 /// its independently evaluated command tangent and destination at bias.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InputVoltageNoise {
