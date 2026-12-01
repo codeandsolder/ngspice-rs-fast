@@ -1507,7 +1507,11 @@ mod tests {
             max_iterations: 2,
             ..NewtonOptions::default()
         };
-        let build = |value: Real, next: Real, phase, previous| -> SpiceResult<_> {
+        let build = |value: Real,
+                     next: Real,
+                     phase: IterationPhase,
+                     previous: Option<&TrialState>|
+         -> SpiceResult<_> {
             let mut trial = history.trial_in(phase, previous)?;
             history.device(&mut trial, 0..1)?.set(0, value)?;
             let mut matrix = SparseMatrix::new(1, 1);
