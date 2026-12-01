@@ -67,10 +67,26 @@ current at the Miller node rather than exciting the input rail network.
 
 The test evaluates the shared native spectral input projection and
 white/flicker generator, then applies the independently characterized
-linear short-circuit observation transfer. It requires a relative error
-of at most 1e-7 (plus 1e-55 A²/Hz absolute) for 420 measurements. The 84
-phase-filtered RROPAMP supply observations are retained but are not yet
-qualified: the independently derived linear rail transfer has a known
-residual, up to 0.60% relative at tiny PSD. These observations belong to
-the final shared driver/noise integration test, not a relaxed tolerance
-on this spectral component.
+linear short-circuit observation transfer. Phase-compensated RROPAMP
+uses a single coherent command generator with both physical supply
+returns. Its two signed return weights are the first-stage branch
+command derivatives, multiplied by the same complex input response.
+Uncompensated RROPAMP and MULTGMAMP retain the ground-referenced
+command generator. The phase-active symmetric zero-differential
+stage therefore has equal rail-return weights and, under full
+compliance, each rail PSD is one quarter of the output PSD.
+
+`input-voltage-noise-rescaled.csv` retains 1,596 original PSD values
+from independent repeats of all six phase-filtered supply measurements
+at 19 ideal current-to-voltage observation gains (10^-9 to 10^9, one
+per decade). Each measurement observes the identical forced-terminal
+circuit; only the ideal measurement gain changes. Normalize each PSD
+by the square of that gain. The original unit-gain values are retained
+in the first fixture and must belong to the independently measured
+interval. The acceptance tolerance remains 1e-7 relative plus
+1e-55 A²/Hz absolute, applied to the measured interval where repeats
+exist. This accounts for demonstrated cancellation in the reference
+at tiny rail-noise powers, rather than a fitted tolerance or omitted
+frequencies. At 100 MHz the phase-and-buffer case's normalized rail
+PSD varies with observation gain while its output PSD is invariant.
+All 504 original observations participate.

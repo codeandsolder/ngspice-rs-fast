@@ -101,11 +101,28 @@ impl WhiteFlickerNoise {
     }
 }
 
-/// Equivalent input-referred voltage noise, transported to a single
-/// physical current-injection coordinate.
+/// Bias-local return topology of an equivalent input-voltage generator.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum InputVoltageDrive {
+    /// A ground-referenced command current.
+    Ground {
+        /// Signed command transconductance.
+        tangent: Real,
+    },
+    /// A coherent command current with two physical supply returns.
+    Rails {
+        /// Supply terminals, in the same order as the command tangents.
+        rails: [NodeId; 2],
+        /// Signed branch command derivatives before spectral filtering.
+        tangents: [Real; 2],
+    },
+}
+
+/// Equivalent input-referred voltage noise, transported through the
+/// prepared input network to the command-current injection coordinate.
 ///
-/// The nonlinear driver supplies
-/// its independently evaluated command tangent and destination at bias.
+/// The nonlinear driver supplies its independently evaluated command
+/// derivatives and return topology at the accepted bias point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InputVoltageNoise {
     /// Input-referred voltage PSD law.
@@ -123,10 +140,13 @@ impl InputVoltageNoise {
                 || input.spectral_depends_on_frequency(self.loading))
     }
 
-    /// Produce the independent current generator with its coherent complex
-    /// command gain. No fictitious current is injected into the input rails.
-    /// The injection coordinate and identity stay fixed even when the gain
-    /// is zero; only an absent input-voltage law omits the generator.
+    /// Produce one independent generator with coherent command and return
+    /// currents. The rail-returned law preserves the correlation between
+    /// both branch currents; splitting it into independent generators
+    /// would change the physical terminal covariance.
+    ///
+    /// The injection coordinates and identity stay fixed even when the
+    /// gains are zero; only an absent input-voltage law omits the generator.
     ///
     /// # Errors
     /// Invalid spectral material, unrepresentable response or nonfinite
@@ -135,7 +155,7 @@ impl InputVoltageNoise {
         self,
         input: &PreparedDifferentialInput,
         context: &ModelContext,
-        command_gain: Real,
+        drive: InputVoltageDrive,
         destination: NodeId,
     ) -> SpiceResult<Option<NoiseSource>> {
         if !self.law.active() {
@@ -145,26 +165,38 @@ impl InputVoltageNoise {
             return Err(invalid("invalid voltage-noise frequency"));
         }
         let density = self.law.density(context.frequency)?;
-        if !command_gain.is_finite() {
+        let tangents = match drive {
+            InputVoltageDrive::Ground { tangent } => [tangent, 0.],
+            InputVoltageDrive::Rails { tangents, .. } => tangents,
+        };
+        if tangents.iter().any(|tangent| !tangent.is_finite()) {
             return Err(invalid("nonfinite voltage-noise command tangent"));
         }
-        let gain = if command_gain == 0. {
+        let response = if tangents == [0.; 2] {
             Complex::ZERO
         } else {
-            let response = input.differential_response(
+            input.differential_response(
                 TAU * context.frequency,
                 context.configured_gmin,
                 self.loading,
-            )?;
-            Complex::real(command_gain) * response
+            )?
         };
-        if !gain.is_finite() {
+        let [upper, lower] = tangents.map(|tangent| Complex::real(tangent) * response);
+        let gain = upper + lower;
+        if !gain.is_finite() || !upper.is_finite() || !lower.is_finite() {
             return Err(invalid("nonfinite voltage-noise injection gain"));
+        }
+        let mut injections = vec![(NoiseCoordinate::Node(destination), gain)];
+        if let InputVoltageDrive::Rails { rails, .. } = drive {
+            injections.extend([
+                (NoiseCoordinate::Node(rails[0]), -upper),
+                (NoiseCoordinate::Node(rails[1]), -lower),
+            ]);
         }
         Ok(Some(NoiseSource::generalized(
             "input_voltage",
             density,
-            vec![(NoiseCoordinate::Node(destination), gain)],
+            injections,
         )))
     }
 }
