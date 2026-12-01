@@ -124,9 +124,16 @@ ranks 1–62 in the resistive class and rank 63 in the forcing class.
 The engine does not infer a resistance from an ordinal or choose a
 source dialect's quantization/overdrive conversion.
 
-`input_capacitance=[...]` declares one digital input capacitance per
-terminal; `output_capacitance` declares output capacitance. The
-flattened topology sums every attached digital terminal occurrence once,
+For logic-event gates, `input_capacitance=[...]` declares one digital
+input capacitance per terminal; `output_capacitance` declares output
+capacitance. Ordered range receivers also support `output_capacitance`,
+and conductance bridges accept a scalar `input_capacitance` for their
+single digital terminal. A physical driver represented by two
+conductance branches must declare its digital input capacitance only
+once. Range receivers may declare the same net-wide `override_margin`
+and `zero_rank_competes` policies as logic gates. All declarations on
+the same net must agree. The flattened topology sums every attached
+digital terminal occurrence once,
 including multiple pins on one net and inactive output drivers. The
 optional `load_resistance=[R_L R_H R_Z]` requests additive delay
 `R_target * C_total * ln(2)` on each nonzero propagation path, including
@@ -222,6 +229,14 @@ identity changes trigger crossing localization even if the output drive
 does not change. The index is held per occurrence and committed together
 with the converged analog/event point. Rejected trials cannot change it.
 
+An optional positive `sample_frequency` selects a discrete observation
+lattice with canonical times k/f, where k is a nonnegative integer
+tick. Between ticks the accepted range identity remains unchanged.
+The analog solver localizes relevant crossings to the first observable
+tick; excursions completed between samples do not request digital
+transitions. Continuous receivers omit this parameter. The bias
+scan still occurs at time zero.
+
 The generic ordered-range rule corresponds to the cyclic search described
 in the PSpice reference guide (digital/analog interface devices). Initial
 index and nearest tie behavior are explicit generic choices pending
@@ -246,6 +261,17 @@ explicit grouped `conductance` table. Supply Z first, followed by
 L/H/X/R/F conductances in siemens for each connected rank in ascending
 order. Rank-specific tables are shared by occurrences, with inversion
 applied at each port. A strength rank is not itself a resistance law.
+
+For a physical driver whose resistance depends on the state rather than
+rank, use `conductance_by_state=[state conductance ...]`. Codes 0–5
+identify L, H, X, R, F and Z respectively. Only explicitly declared
+states exist. Duplicate codes, nonfinite or negative conductance and an
+empty table are invalid. An unmodeled state fails when a converged bias
+point or an accepted event requests it; an intermediate bias iterate is
+not an accepted request. Optional `initial_state` must select a declared
+state. It overrides the bias conductance until the actual digital state
+label changes, not merely its strength. Both the initial hold and the
+conductance ramp belong to the same rollback-safe accepted event state.
 
 An optional `resistance_duration=[L H X R F Z]` vector in seconds and
 `resistance_shape` (positive, dimensionless duration/time-constant

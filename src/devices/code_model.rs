@@ -294,18 +294,17 @@ struct PropagationLoad {
 impl PropagationLoad {
     fn endpoint(self, nominal: Real, target: usize) -> Real {
         let extra = self.extra[target];
-        if let Some(frequency) = self.frequency {
-            let ticks = (nominal * frequency).round_ties_even();
-            if ticks == 0. {
-                0.
-            } else {
-                (ticks + (extra * frequency).round_ties_even()) / frequency
-            }
-        } else if nominal == 0. {
-            0.
-        } else {
-            nominal + extra
-        }
+        self.frequency.map_or_else(
+            || if nominal == 0. { 0. } else { nominal + extra },
+            |frequency| {
+                let ticks = (nominal * frequency).round_ties_even();
+                if ticks == 0. {
+                    0.
+                } else {
+                    (ticks + (extra * frequency).round_ties_even()) / frequency
+                }
+            },
+        )
     }
 }
 
@@ -655,10 +654,10 @@ fn phase_logic(evaluate: impl Fn(fn(Logic) -> Logic) -> Logic) -> Logic {
 
 impl GateKind {
     fn evaluate(self, inputs: &[Drive]) -> Logic {
-        phase_logic(|level| self.evaluate_levels(inputs.iter().map(|drive| level(drive.logic))))
+        phase_logic(|level| self.evaluate_levels(&inputs.iter().map(|drive| level(drive.logic))))
     }
 
-    fn evaluate_levels(self, inputs: impl Iterator<Item = Logic> + Clone) -> Logic {
+    fn evaluate_levels(self, inputs: &(impl Iterator<Item = Logic> + Clone)) -> Logic {
         let has = |value| inputs.clone().any(|logic| logic == value);
         let and = || {
             if has(Logic::Zero) {

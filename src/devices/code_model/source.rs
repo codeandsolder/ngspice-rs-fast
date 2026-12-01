@@ -229,7 +229,7 @@ impl SourceModel {
     /// model binding, after source expressions have been evaluated.
     #[must_use = "the shape determines how the static setter must be interpreted"]
     pub fn parameter(self, name: &str) -> Option<ParameterShape> {
-        use ParameterShape::{Boolean, BooleanVector, Integer, IntegerVector, Real, RealVector};
+        use ParameterShape::{Boolean, Integer, IntegerVector, Real, RealVector};
         match self {
             Self::IdealTransformer => (name == "turns").then_some(RealVector),
             Self::RegularizedTransformer => match name {
@@ -261,40 +261,7 @@ impl SourceModel {
                 "output_capacitance" => Some(Real),
                 _ => None,
             },
-            Self::LogicEvent => match name {
-                "operation" | "ic" | "strength" | "override_margin" | "group_width" => {
-                    Some(Integer)
-                }
-                "gate_enable" | "zero_rank_competes" => Some(Boolean),
-                "delay"
-                | "low"
-                | "high"
-                | "output_capacitance"
-                | "pulse_reject"
-                | "delay_grid_frequency" => Some(Real),
-                "input_capacitance"
-                | "load_resistance"
-                | "delay_paths"
-                | "delay_windows"
-                | "delay_gate"
-                | "delay_preset"
-                | "delay_clear"
-                | "delay_gate_windows"
-                | "delay_preset_windows"
-                | "delay_clear_windows"
-                | "timing_setup"
-                | "timing_hold"
-                | "timing_clock_min"
-                | "timing_async_min"
-                | "timing_enable_setup"
-                | "timing_enable_hold"
-                | "timing_recovery" => Some(RealVector),
-                "inertial" => Some(Boolean),
-                "inverted" => Some(BooleanVector),
-                "rx_ic" | "async_policy" | "edge_enable" | "strength_paths"
-                | "timing_violation" => Some(IntegerVector),
-                _ => None,
-            },
+            Self::LogicEvent => Self::logic_event_parameter(name),
             Self::LogicRange => match name {
                 "ranges" => Some(RealVector),
                 "sample_frequency" | "output_capacitance" => Some(Real),
@@ -332,6 +299,42 @@ impl SourceModel {
                 "instantaneous" | "inclusive_rise" => Some(Boolean),
                 _ => None,
             },
+        }
+    }
+
+    fn logic_event_parameter(name: &str) -> Option<ParameterShape> {
+        use ParameterShape::{Boolean, BooleanVector, Integer, IntegerVector, Real, RealVector};
+        match name {
+            "operation" | "ic" | "strength" | "override_margin" | "group_width" => Some(Integer),
+            "gate_enable" | "zero_rank_competes" | "inertial" => Some(Boolean),
+            "delay"
+            | "low"
+            | "high"
+            | "output_capacitance"
+            | "pulse_reject"
+            | "delay_grid_frequency" => Some(Real),
+            "input_capacitance"
+            | "load_resistance"
+            | "delay_paths"
+            | "delay_windows"
+            | "delay_gate"
+            | "delay_preset"
+            | "delay_clear"
+            | "delay_gate_windows"
+            | "delay_preset_windows"
+            | "delay_clear_windows"
+            | "timing_setup"
+            | "timing_hold"
+            | "timing_clock_min"
+            | "timing_async_min"
+            | "timing_enable_setup"
+            | "timing_enable_hold"
+            | "timing_recovery" => Some(RealVector),
+            "inverted" => Some(BooleanVector),
+            "rx_ic" | "async_policy" | "edge_enable" | "strength_paths" | "timing_violation" => {
+                Some(IntegerVector)
+            }
+            _ => None,
         }
     }
 
@@ -702,44 +705,24 @@ impl LogicMaterial {
                 }
                 "ic" => material.initial = three_logic(numeric_scalar(parameter)?)?,
                 "zero_rank_competes" => {
-                    material.zero_rank = Some(zero_rank_policy(numeric_scalar(parameter)?)?)
+                    material.zero_rank = Some(zero_rank_policy(numeric_scalar(parameter)?)?);
                 }
                 "strength" | "strength_paths" | "override_margin" | "input_capacitance"
                 | "output_capacitance" | "load_resistance" => {
                     material.bind_electrical_parameter(parameter, &mut strength_given)?;
                 }
-                "async_policy" => {
-                    let [preset, clear, both, retained]: [Real; 4] = numeric_vector(parameter)?.try_into()
-                        .map_err(|_| SpiceError::circuit("async_policy requires preset level, clear level, simultaneous output and retained bit"))?;
-                    material.asynchronous = Some(AsyncPolicy {
-                        preset: logic(preset)?,
-                        clear: logic(clear)?,
-                        both: three_logic(both)?,
-                        both_retained: three_logic(retained)?,
-                    });
-                }
-                "edge_enable" => {
-                    let [rise, fall]: [Real; 2] =
-                        numeric_vector(parameter)?.try_into().map_err(|_| {
-                            SpiceError::circuit(
-                                "edge_enable requires rising and falling enable levels",
-                            )
-                        })?;
-                    material.edge_enable =
-                        Some(EdgeEnablePolicy::new([logic(rise)?, logic(fall)?]));
-                }
-                "timing_setup"
+                "async_policy"
+                | "edge_enable"
+                | "timing_setup"
                 | "timing_hold"
                 | "timing_enable_setup"
                 | "timing_enable_hold"
                 | "timing_clock_min"
                 | "timing_async_min"
-                | "timing_recovery" => {
-                    material
-                        .timing
-                        .set_vector(&parameter.name, numeric_vector(parameter)?)?;
+                | "timing_recovery"
+                | "timing_violation" => {
+                    material.bind_sequential_parameter(parameter)?;
                 }
-                "timing_violation" => material.timing.set_policies(numeric_vector(parameter)?)?,
                 "low" => material.low = numeric_scalar(parameter)?,
                 "high" => material.high = numeric_scalar(parameter)?,
                 "inverted" => {
@@ -769,6 +752,45 @@ impl LogicMaterial {
         }
         Adc::qualified(material.low, material.high, Logic::Zero, false)?;
         Ok(material)
+    }
+
+    fn bind_sequential_parameter(&mut self, parameter: &ParameterAssignment) -> SpiceResult<()> {
+        match parameter.name.as_str() {
+            "async_policy" => {
+                let [preset, clear, both, retained]: [Real; 4] = numeric_vector(parameter)?.try_into()
+                        .map_err(|_| SpiceError::circuit("async_policy requires preset level, clear level, simultaneous output and retained bit"))?;
+                self.asynchronous = Some(AsyncPolicy {
+                    preset: logic(preset)?,
+                    clear: logic(clear)?,
+                    both: three_logic(both)?,
+                    both_retained: three_logic(retained)?,
+                });
+            }
+            "edge_enable" => {
+                let [rise, fall]: [Real; 2] =
+                    numeric_vector(parameter)?.try_into().map_err(|_| {
+                        SpiceError::circuit("edge_enable requires rising and falling enable levels")
+                    })?;
+                self.edge_enable = Some(EdgeEnablePolicy::new([logic(rise)?, logic(fall)?]));
+            }
+            "timing_setup"
+            | "timing_hold"
+            | "timing_enable_setup"
+            | "timing_enable_hold"
+            | "timing_clock_min"
+            | "timing_async_min"
+            | "timing_recovery" => {
+                self.timing
+                    .set_vector(&parameter.name, numeric_vector(parameter)?)?;
+            }
+            "timing_violation" => self.timing.set_policies(numeric_vector(parameter)?)?,
+            _ => {
+                return Err(SpiceError::circuit(
+                    "unregistered sequential timing parameter",
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn bind_delay_parameter(

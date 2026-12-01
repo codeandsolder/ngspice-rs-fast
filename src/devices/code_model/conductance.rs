@@ -35,7 +35,7 @@ impl DriveTable {
         let logic = drive.logic;
         match self {
             Self::States { values, .. } => values[state_index(drive)].ok_or_else(|| {
-                SpiceError::circuit(format!("unmodeled electrical drive state {:?}", drive))
+                SpiceError::circuit(format!("unmodeled electrical drive state {drive:?}"))
             }),
             Self::Ranked(values) => Ok(values[if rank == 0 {
                 0
@@ -78,7 +78,7 @@ impl DriveTable {
             // the converged time-zero drive is validated separately.
             return initial
                 .and_then(|index| values[index])
-                .or(values[state_index(drive)])
+                .or_else(|| values[state_index(drive)])
                 .or_else(|| values.iter().flatten().copied().next())
                 .ok_or_else(|| SpiceError::circuit("empty electrical state table"));
         }

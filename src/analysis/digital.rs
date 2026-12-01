@@ -1603,18 +1603,16 @@ impl MixedSignal {
                 (time, v1),
                 self.receiver_previous(receiver),
                 state,
-            )? {
-                if crossing.time < time
-                    && (crossing.exact || time - crossing.time > minimum_step)
-                    && earliest.is_none_or(|old| {
-                        crossing.time < old.time
-                            || (crossing.time.to_bits() == old.time.to_bits()
-                                && crossing.exact
-                                && !old.exact)
-                    })
-                {
-                    earliest = Some(crossing);
-                }
+            )? && crossing.time < time
+                && (crossing.exact || time - crossing.time > minimum_step)
+                && earliest.is_none_or(|old| {
+                    crossing.time < old.time
+                        || (crossing.time.to_bits() == old.time.to_bits()
+                            && crossing.exact
+                            && !old.exact)
+                })
+            {
+                earliest = Some(crossing);
             }
         }
         if states.next().is_some() {

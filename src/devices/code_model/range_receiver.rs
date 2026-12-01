@@ -289,10 +289,10 @@ impl RangeReceiver {
         // The accepted analog point may have crossed a threshold between
         // ticks. Compare its voltage to the last *sampled* range, not a
         // continuously updated receiver history.
-        let crossing = if self.select(start.1, previous)?.state != previous {
-            Some(start.0)
-        } else {
+        let crossing = if self.select(start.1, previous)?.state == previous {
             continuous
+        } else {
+            Some(start.0)
         };
         let Some(at) = crossing else {
             return Ok(None);
