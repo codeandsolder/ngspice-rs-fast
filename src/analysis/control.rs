@@ -347,6 +347,7 @@ impl<'a> ControlSession<'a> {
             Some(std::sync::Arc::new(self.scope()?.clone())),
         )?;
         let old = self.circuit();
+        circuit.inherit_native_bsim3_history(old);
         let edits = self
             .edits
             .iter()

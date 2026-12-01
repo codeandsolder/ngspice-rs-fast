@@ -161,7 +161,7 @@ impl Cached {
             inputs,
             context,
             occurrence.as_ref(),
-            0,
+            None,
         )
     }
 
@@ -172,11 +172,16 @@ impl Cached {
         inputs: &Inputs,
         context: &ModelContext,
         occurrence: Option<&OccurrenceState>,
-        generation: u64,
+        history: Option<([u8; 16], u8)>,
     ) -> SpiceResult<Self> {
         let mut hash = Sha256::new();
-        hash.update(b"bsim3/native/4");
-        hash.update(generation.to_le_bytes());
+        hash.update(b"bsim3/native/5");
+        if let Some((predecessor, event)) = history {
+            hash.update([1, event]);
+            hash.update(predecessor);
+        } else {
+            hash.update([0]);
+        }
         if let Some(state) = occurrence {
             hash.update(state.length().to_bits().to_le_bytes());
         }
@@ -268,7 +273,6 @@ struct AcceptedV32 {
     physical: producer::PhysicalModel,
     occurrence: OccurrenceState,
     cache: Rc<Cached>,
-    generation: u64,
 }
 
 /// Already prepared physical occurrence. The immutable cache is shared with
@@ -325,6 +329,17 @@ pub(in crate::devices) enum NativeSetupEvent {
     NextTask,
     Temperature,
     Reset,
+}
+
+impl NativeSetupEvent {
+    const fn history_tag(self) -> u8 {
+        match self {
+            Self::FirstTask => 0,
+            Self::NextTask => 1,
+            Self::Temperature => 2,
+            Self::Reset => 3,
+        }
+    }
 }
 
 /// One BSIM3 instance. Holds the defaulted model and effective parameters per
@@ -402,13 +417,12 @@ impl Bsim3 {
             &inputs,
             context,
             occurrence.as_ref(),
-            0,
+            None,
         )?);
         let accepted_v32 = occurrence.map(|occurrence| AcceptedV32 {
             physical: next.clone(),
             occurrence,
             cache: Rc::clone(&cached),
-            generation: 0,
         });
         let off = inputs
             .get("off")
@@ -570,7 +584,7 @@ impl Bsim3 {
                         &native.inputs,
                         &context,
                         Some(&accepted.occurrence),
-                        accepted.generation,
+                        Some((accepted.cache.artifact.descriptor().fingerprint, 4)),
                     )?
                 } else {
                     Cached::compile(
@@ -595,19 +609,28 @@ impl Bsim3 {
         Ok(Rc::clone(&cache))
     }
 
+    pub(in crate::devices) fn has_native_v32_history(&self) -> bool {
+        self.accepted_v32.borrow().is_some()
+    }
+
     /// One actual C setup/temperature event, in declaration occurrence order.
     /// Models share the previous final model-check snapshot. Compile all
     /// replacements before publishing any history, and never touch history
     /// from a scalar load or speculative preflight.
     pub(in crate::devices) fn advance_native_v32(
         devices: &[crate::devices::ElaboratedDevice],
+        indices: &[usize],
         context: &ModelContext,
         event: NativeSetupEvent,
     ) -> SpiceResult<()> {
         use std::collections::BTreeMap;
+        if indices.is_empty() {
+            return Ok(());
+        }
         let mut models = BTreeMap::new();
         let mut active = Vec::new();
-        for entry in devices {
+        for &index in indices {
+            let entry = &devices[index];
             let Some(device) = (entry.as_ref() as &dyn std::any::Any).downcast_ref::<Self>() else {
                 continue;
             };
@@ -650,10 +673,15 @@ impl Bsim3 {
                     .ok_or_else(|| SpiceError::circuit("missing native BSIM3 reset occurrence"))?,
                 NativeSetupEvent::FirstTask | NativeSetupEvent::Temperature => previous.occurrence,
             };
-            let generation = previous
-                .generation
-                .checked_add(1)
-                .ok_or_else(|| SpiceError::circuit("BSIM3 setup generation overflow"))?;
+            let history = if matches!(event, NativeSetupEvent::FirstTask | NativeSetupEvent::Reset)
+            {
+                None
+            } else {
+                Some((
+                    previous.cache.artifact.descriptor().fingerprint,
+                    event.history_tag(),
+                ))
+            };
             let cache = Rc::new(Cached::compile_staged(
                 &native.params,
                 physical,
@@ -661,7 +689,7 @@ impl Bsim3 {
                 &native.inputs,
                 context,
                 Some(&occurrence),
-                generation,
+                history,
             )?);
             if cache.metadata.intrinsic_rows != previous.cache.metadata.intrinsic_rows
                 || cache.metadata.deficit_row != previous.cache.metadata.deficit_row
@@ -677,7 +705,6 @@ impl Bsim3 {
                     physical: physical.clone(),
                     occurrence,
                     cache,
-                    generation,
                 },
             ));
         }
@@ -702,8 +729,14 @@ impl Bsim3 {
         }
         let history = previous.accepted_v32.borrow().clone();
         if let Some(history) = history {
-            *self.cache.borrow_mut() = Rc::clone(&history.cache);
-            *self.accepted_v32.borrow_mut() = Some(history);
+            let mut cache = self.cache.borrow_mut();
+            if cache.metadata.intrinsic_rows == history.cache.metadata.intrinsic_rows
+                && cache.metadata.deficit_row == history.cache.metadata.deficit_row
+                && cache.metadata.charge_mode == history.cache.metadata.charge_mode
+            {
+                *cache = Rc::clone(&history.cache);
+                *self.accepted_v32.borrow_mut() = Some(history);
+            }
         }
     }
 

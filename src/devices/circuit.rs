@@ -275,6 +275,7 @@ struct TopologyBindings {
     stochastic_sources: Vec<usize>,
     prepared_devices: Vec<usize>,
     native_devices: Vec<usize>,
+    native_bsim3_v32: Vec<usize>,
     context_devices: Vec<usize>,
     derived_storage_shunts: Vec<(usize, usize)>,
     native_mixed: Option<crate::analysis::digital::NativeTopology>,
@@ -3047,6 +3048,17 @@ impl Circuit {
             .copied()
             .filter(|&index| super::osdi::batch::native(self.devices[index].as_ref()).is_some())
             .collect();
+        self.bindings.native_bsim3_v32 = self
+            .devices
+            .iter()
+            .enumerate()
+            .filter_map(|(index, device)| {
+                (device.as_ref() as &dyn std::any::Any)
+                    .downcast_ref::<super::bsim3::device::Bsim3>()
+                    .filter(|device| device.has_native_v32_history())
+                    .map(|_| index)
+            })
+            .collect();
         self.bindings.context_devices = self
             .bindings
             .order
@@ -4359,7 +4371,12 @@ impl Circuit {
         } else {
             NativeSetupEvent::FirstTask
         };
-        Bsim3::advance_native_v32(&self.devices, context, event)?;
+        Bsim3::advance_native_v32(
+            &self.devices,
+            &self.bindings.native_bsim3_v32,
+            context,
+            event,
+        )?;
         self.native_task_started.set(true);
         Ok(())
     }
@@ -4367,7 +4384,12 @@ impl Circuit {
     /// Restore the source-native setup projection before the next task.
     pub(crate) fn reset_native_task(&self, context: &ModelContext) -> SpiceResult<()> {
         use super::bsim3::device::{Bsim3, NativeSetupEvent};
-        Bsim3::advance_native_v32(&self.devices, context, NativeSetupEvent::Reset)?;
+        Bsim3::advance_native_v32(
+            &self.devices,
+            &self.bindings.native_bsim3_v32,
+            context,
+            NativeSetupEvent::Reset,
+        )?;
         self.native_task_started.set(false);
         Ok(())
     }
@@ -4375,7 +4397,12 @@ impl Circuit {
     /// One real native temperature event; does not apply LMLT.
     pub(crate) fn native_temperature_pass(&self, context: &ModelContext) -> SpiceResult<()> {
         use super::bsim3::device::{Bsim3, NativeSetupEvent};
-        Bsim3::advance_native_v32(&self.devices, context, NativeSetupEvent::Temperature)
+        Bsim3::advance_native_v32(
+            &self.devices,
+            &self.bindings.native_bsim3_v32,
+            context,
+            NativeSetupEvent::Temperature,
+        )
     }
 
     /// prepared names; only independent simulation state is invalidated.
@@ -4993,6 +5020,26 @@ impl Circuit {
         Ok(Some(next))
     }
 
+    /// Reuse accepted native physical histories across a same-source
+    /// control topology rebuild. Artifact row layout, not global matrix
+    /// numbering, determines whether each immutable kernel remains usable.
+    pub(crate) fn inherit_native_bsim3_history(&self, previous: &Self) {
+        use super::bsim3::device::Bsim3;
+        for &index in &self.bindings.native_bsim3_v32 {
+            let entry = &self.devices[index];
+            if let Some(old) = previous.device(entry.name())
+                && let (Some(next), Some(old)) = (
+                    (entry.as_ref() as &dyn std::any::Any).downcast_ref::<Bsim3>(),
+                    (old as &dyn std::any::Any).downcast_ref::<Bsim3>(),
+                )
+            {
+                next.inherit_native_v32(old);
+            }
+        }
+        self.native_task_started
+            .set(previous.native_task_started.get());
+    }
+
     /// Takes over `previous`'s matrix (C's one `CKTmatrix`, with its pivot
     /// order and reorder flags), carried state vector (C's `CKTstate0`) and
     /// final transient load snapshot (instance fields such as MOS junction
@@ -5014,17 +5061,7 @@ impl Circuit {
         if !self.compatible_topology(previous) {
             return;
         }
-        for (next, old) in self.devices.iter().zip(&previous.devices) {
-            use super::bsim3::device::Bsim3;
-            if let (Some(next), Some(old)) = (
-                (next.as_ref() as &dyn std::any::Any).downcast_ref::<Bsim3>(),
-                (old.as_ref() as &dyn std::any::Any).downcast_ref::<Bsim3>(),
-            ) {
-                next.inherit_native_v32(old);
-            }
-        }
-        self.native_task_started
-            .set(previous.native_task_started.get());
+        self.inherit_native_bsim3_history(previous);
         self.runtime
             .continuation_diagonal
             .set(previous.continuation_diagonal());

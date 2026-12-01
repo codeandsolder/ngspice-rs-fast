@@ -198,3 +198,113 @@ fn native_repeated_setup_and_temperature_lifecycle() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+fn interpolated(plot: &Plot, times: &[f64], name: &str, time: f64) -> f64 {
+    let right = times.partition_point(|&sample| sample < time);
+    assert!(
+        right > 0 && right < times.len(),
+        "{time:e} outside transient grid"
+    );
+    let left = right - 1;
+    let a = value(plot, name, left).re;
+    let b = value(plot, name, right).re;
+    let fraction = (time - times[left]) / (times[right] - times[left]);
+    fraction.mul_add(b - a, a)
+}
+
+fn transient_deck(case: &Case<'_>, direction: i32) -> String {
+    let sign = case.sign;
+    let supply = if direction > 0 { 1.8 } else { -0.8 };
+    let bulk = if direction > 0 { -0.3 } else { -1.1 };
+    case.deck(".tran 0.5p 2.1n 0 0.5p")
+        .replace(
+            &format!("vd supply 0 {}", 1.8 * sign),
+            &format!("vd supply 0 {}", supply * sign),
+        )
+        .replace(
+            &format!("vg g 0 dc {} ac 1", 1.5 * sign),
+            &format!("vg g 0 sin({} {} 500meg)", 1.5 * sign, 0.3 * sign),
+        )
+        .replace(
+            &format!("vb b 0 {}", -0.25 * sign),
+            &format!("vb b 0 {}", bulk * sign),
+        )
+        .replace(
+            "reltol=1e-9 abstol=1e-15 vntol=1e-12",
+            "reltol=1e-6 abstol=1e-12 vntol=1e-8",
+        )
+}
+
+#[test]
+fn native_loaded_transient_trajectories() -> anyhow::Result<()> {
+    let rows = include_str!("fixtures/native_bsim3v32/transient.tsv")
+        .lines()
+        .filter(|row| !row.starts_with('#'))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1024);
+    for group in rows.as_chunks::<8>().0 {
+        let mut fields = group[0].split_whitespace();
+        let case = Case {
+            version: fields.next().ok_or_else(|| anyhow::anyhow!("revision"))?,
+            sign: fields
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("polarity"))?
+                .parse()?,
+            nqs: fields
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("NQS"))?
+                .parse()?,
+            capmod: fields
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("CAPMOD"))?
+                .parse()?,
+            noimod: 1,
+        };
+        let direction: i32 = fields
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("orientation"))?
+            .parse()?;
+        let plots = run(&transient_deck(&case, direction))?;
+        let plot = &plots[0];
+        let times = plot
+            .column("time")
+            .ok_or_else(|| anyhow::anyhow!("transient time"))?
+            .iter()
+            .map(|value| value.re)
+            .collect::<Vec<_>>();
+        let names = [
+            "v(d)",
+            "v(m1#drain)",
+            "v(m1#source)",
+            "i(vd)",
+            "i(vg)",
+            "i(vs)",
+            "i(vb)",
+            "v(m1#charge)",
+        ];
+        for row in group {
+            let expected = row
+                .split_whitespace()
+                .skip(5)
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(expected.len(), if case.nqs == 1 { 9 } else { 8 });
+            for (index, (name, reference)) in names.into_iter().zip(&expected[1..]).enumerate() {
+                let absolute = match index {
+                    0..=2 => 1e-8,
+                    3..=6 => 1e-12,
+                    _ => 1e-9,
+                };
+                close(
+                    interpolated(plot, &times, name, expected[0]),
+                    *reference,
+                    2e-5,
+                    absolute,
+                    name,
+                    row,
+                );
+            }
+        }
+    }
+    Ok(())
+}
