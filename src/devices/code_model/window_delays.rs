@@ -2,7 +2,7 @@
 
 use super::{Delays, Drive, Logic, PropagationLoad, Strength};
 use crate::analysis::digital::timing::DelayWindow;
-use crate::primitives::{Real, SpiceResult};
+use crate::primitives::SpiceResult;
 
 /// Directional inclusive propagation intervals.
 #[derive(Clone, Copy, Debug)]
