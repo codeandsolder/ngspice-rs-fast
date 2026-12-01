@@ -1,6 +1,7 @@
 //! Diode physics (#86) through the production analysis paths, checked against
 //! independent closed forms rather than C. C-golden comparisons of the same
 //! physics (`m7_*` fixtures) live in `xtask golden verify`.
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use ngspice_rs::analysis::{Plot, RunConfig};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
@@ -88,7 +89,7 @@ fn temperature_sweep_follows_the_saturation_current_law() {
     let tn = 35. + 273.15;
     let mut previous = f64::INFINITY;
     for point in 0..p.point_count() {
-        let celsius = 15.0f64.mul_add(point as f64, -40.);
+        let celsius = 15.0f64.mul_add(exact_real_from_unsigned(point).expect("fixture integer is exactly representable"), -40.);
         let t = celsius + 273.15;
         let vte = 1.05 * K_OVER_Q * t;
         let is = 2e-14 * f64::mul_add(2.5 / 1.05, (t / tn).ln(), (t / tn - 1.) * 1.2 / vte).exp();
@@ -151,7 +152,7 @@ fn transient_conserves_the_temperature_adjusted_depletion_charge() {
     let current = p.column("i(v1)").unwrap();
     let mut delivered = 0.;
     for k in 1..time.len() {
-        delivered = (0.5 * (current[k].re + current[k - 1].re))
+        delivered = f64::midpoint(current[k].re, current[k - 1].re)
             .mul_add(time[k].re - time[k - 1].re, delivered);
     }
     let dt = 77. + 273.15 - 300.15;
@@ -349,7 +350,7 @@ fn soft_recovery_transient_conserves_physical_charge_independent_of_coordinate_s
                 );
                 if i > first {
                     let previous = input[i - 1].re + conduction;
-                    integral = (0.5 * (recovery + previous))
+                    integral = f64::midpoint(recovery, previous)
                         .mul_add(time[i].re - time[i - 1].re, integral);
                 }
             }

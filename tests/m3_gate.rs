@@ -24,6 +24,7 @@
 //!
 //! Still out of scope until the dependencies land: higher-index source
 //! constraints (#29), nonlinear charge (M4) and subcircuits (M5).
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use ngspice_rs::primitives::numeric::exact_real_eq;
 use std::path::{Path, PathBuf};
 
@@ -570,7 +571,7 @@ fn companion_and_c_data_match_the_closed_form_within_measured_budgets() {
 fn cumulative(t: &[f64], y: &[f64]) -> Vec<f64> {
     let mut out = vec![0.];
     for k in 1..t.len() {
-        out.push((0.5 * (y[k] + y[k - 1])).mul_add(t[k] - t[k - 1], out[k - 1]));
+        out.push(f64::midpoint(y[k], y[k - 1]).mul_add(t[k] - t[k - 1], out[k - 1]));
     }
     out
 }
@@ -987,7 +988,7 @@ fn rlc_ac_sweep_matches_the_closed_form_and_the_c_data() {
             assert_eq!(f.im, 0.);
             // `.ac lin 100 100 10k`: f_k = 100 + 100 k.
             assert!(
-                (f.re - 100.0f64.mul_add(k as f64, 100.)).abs() <= 1e-9,
+                (f.re - 100.0f64.mul_add(exact_real_from_unsigned(k).expect("fixture integer is exactly representable"), 100.)).abs() <= 1e-9,
                 "{label} {k}"
             );
             let h = rlc_transfer(f.re);

@@ -74,8 +74,8 @@ fn hspice_nested_transient_rebinds_timing_and_keeps_source_order() -> anyhow::Re
     plan.run(&work, |result| {
         assert_eq!(result.ordinal, count);
         assert_eq!(result.entry_index, 0);
-        let duration = 5.0f64.mul_add((count % 3) as f64, 10.) * 1e-9;
-        let temp = 25.0f64.mul_add((count / 3) as f64, 25.);
+        let duration = 5.0f64.mul_add(exact_real_from_unsigned(count % 3).expect("fixture integer is exactly representable"), 10.) * 1e-9;
+        let temp = 25.0f64.mul_add(exact_real_from_unsigned(count / 3).expect("fixture integer is exactly representable"), 25.);
         assert!((result.coordinates[0].value - duration).abs() < 1e-22);
         assert!((result.coordinates[1].value - temp).abs() < 1e-12);
         let plot = &result.plots[0];
@@ -188,7 +188,7 @@ fn hspice_nested_ac_binds_shared_device_parameters_and_temperature() -> anyhow::
         let r = 1000. * f64::from(1 + count % 2);
         assert!((result.coordinates[0].value - r).abs() < 1e-12);
         assert!(
-            (result.coordinates[1].value - 50.0f64.mul_add((count / 2) as f64, 25.)).abs() < 1e-12
+            (result.coordinates[1].value - 50.0f64.mul_add(f64::from(count / 2), 25.)).abs() < 1e-12
         );
         check_rc(&result.plots[0], r);
         count += 1;
@@ -254,8 +254,8 @@ fn native_typed_ac_axes_recompute_temperature_sensitive_shared_model() -> anyhow
     )?;
     let mut count = 0;
     bound.run(&work, |result| {
-        let r = 1000. * (1 + count % 2) as f64;
-        let temperature = 50.0f64.mul_add((count / 2) as f64, 25.);
+        let r = 1000. * f64::from(1 + count % 2);
+        let temperature = 50.0f64.mul_add(f64::from(count / 2), 25.);
         assert!((result.coordinates[0].value - r).abs() < 1e-12);
         assert!((result.coordinates[1].value - temperature).abs() < 1e-12);
         check_rc(&result.plots[0], r * 0.01f64.mul_add(temperature - 25., 1.));
@@ -495,7 +495,7 @@ fn hspice_parameter_dc_continuation_inside_independent_sweeps() -> anyhow::Resul
                 .expect("fixture integer is exactly representable");
         assert!((result.coordinates[0].value - resistance).abs() < 1e-12);
         assert!(
-            (result.coordinates[1].value - 50.0f64.mul_add((count / 2) as f64, 25.)).abs() < 1e-12
+            (result.coordinates[1].value - 50.0f64.mul_add(exact_real_from_unsigned(count / 2).expect("fixture integer is exactly representable"), 25.)).abs() < 1e-12
         );
         assert_eq!(result.continuation_axes.len(), 1);
         assert_eq!(

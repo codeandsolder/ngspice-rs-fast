@@ -303,7 +303,7 @@ fn nonlinear_lc_uic_conserves_charge_balance_and_energy() -> SpiceResult<()> {
         close(i + ic, 0., 1e-9);
         largest_current = largest_current.max(i.abs());
         let e = 1e-3f64.mul_add(
-            0.5 * i * i + 250. * i.powi(4),
+            250.0f64.mul_add(i.powi(4), 0.5 * i * i),
             1e-6 * 0.25f64.mul_add(v.powi(4), 0.5 * v * v),
         );
         close(e, initial_energy, 1e-3 * initial_energy);
@@ -1754,7 +1754,7 @@ fn behavioural_event_preserves_independent_semiconductor_charge_histories() -> S
                 let current = 1e-12f64.mul_add(voltage, sat * (voltage / thermal).exp_m1());
                 let conductance = (sat / thermal).mul_add((voltage / thermal).exp(), 1e-12);
                 1000.0f64.mul_add(
-                    cap * (1. - voltage / potential).powf(-grading) + transit * conductance,
+                    transit.mul_add(conductance, cap * (1. - voltage / potential).powf(-grading)),
                     current,
                 )
             };
@@ -1803,7 +1803,7 @@ fn singular_germ_recovers_distinct_semiconductor_histories() -> SpiceResult<()> 
                 let current = 1e-12f64.mul_add(voltage, sat * (voltage / thermal).exp_m1());
                 let conductance = (sat / thermal).mul_add((voltage / thermal).exp(), 1e-12);
                 1e5f64.mul_add(
-                    cap * (1. - voltage / potential).powf(-grading) + transit * conductance,
+                    transit.mul_add(conductance, cap * (1. - voltage / potential).powf(-grading)),
                     current,
                 )
             };

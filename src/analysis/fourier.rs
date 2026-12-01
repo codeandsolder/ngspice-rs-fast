@@ -364,7 +364,7 @@ mod tests {
     fn sine(amplitude: Real, harmonic: u32, phase: Real) -> impl Fn(Real) -> Real {
         move |time: Real| {
             amplitude
-                * (TAU * (harmonic as Real) * FUNDAMENTAL)
+                * (TAU * Real::from(harmonic) * FUNDAMENTAL)
                     .mul_add(time, phase)
                     .sin()
         }

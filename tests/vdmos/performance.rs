@@ -90,7 +90,7 @@ fn prepared_kernel_batch_throughput() {
                             * exact_real_from_unsigned(i * 13 % 97)
                                 .expect("fixture integer is exactly representable")
                             / 97.0,
-                    recovery_node: 1e-4f64.mul_add((i * 11 % 19) as f64, 1e-3),
+                    recovery_node: 1e-4f64.mul_add(exact_real_from_unsigned(i * 11 % 19).expect("fixture integer is exactly representable"), 1e-3),
                     temperature: 0.02f64.mul_add(x, 290.0),
                 }
             })

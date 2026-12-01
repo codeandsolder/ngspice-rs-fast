@@ -12,6 +12,7 @@
 //! `xtask::compare::TRAN`): two correct trap/Gear solutions of one circuit can
 //! legitimately differ by about the accuracy ngspice itself targets. The decks
 //! use `tmax = tau/100` so linear resampling adds far less than that.
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use ngspice_rs::analysis::{AnalysisContext, Plot, RawFile, RunConfig};
@@ -85,7 +86,7 @@ fn compare(tag: &str, deck: &str, first: f64, grid: f64, stop: f64, vectors: &[&
     for name in vectors {
         let floor = if name.starts_with('i') { 1e-12 } else { 1e-6 };
         for k in 0..=count {
-            let t = (k as f64).mul_add(grid, first);
+            let t = exact_real_from_unsigned(k).expect("fixture integer is exactly representable").mul_add(grid, first);
             let (ours, theirs) = (at(&rust, name, t), at(&c, name, t));
             let bound = 1e-3f64.mul_add(theirs.abs(), floor);
             worst = worst.max((ours - theirs).abs() / bound);

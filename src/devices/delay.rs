@@ -601,8 +601,8 @@ mod tests {
                 })
                 .unwrap();
         }
-        assert_ne!(history.times.as_slices().1, []);
-        assert_ne!(history.values.as_slices().1, []);
+        assert!(!history.times.as_slices().1.is_empty());
+        assert!(!history.values.as_slices().1.is_empty());
         let view = history.samples::<2>().unwrap();
         let times = view.times();
         let mut targets = vec![

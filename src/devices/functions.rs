@@ -1479,7 +1479,7 @@ mod tests {
             2.0f64
                 .mul_add(
                     (2. * PI * 10.).mul_add(s, 90f64.to_radians()).sin(),
-                    2. * PI * 100. * s + 30f64.to_radians(),
+                    (2. * PI * 100.).mul_add(s, 30f64.to_radians()),
                 )
                 .sin(),
             1.,

@@ -1148,7 +1148,7 @@ mod tests {
         assert_eq!(plot.point_count(), 2);
         plot.clear_points();
         assert_eq!(plot.rows().len(), 0);
-        assert_eq!(plot.cells(), []);
+        assert!(plot.cells().is_empty());
         assert!(Arc::ptr_eq(copy.schema(), plot.schema()));
     }
 
@@ -1193,11 +1193,11 @@ mod tests {
         rootless.reserve_points(1).unwrap();
         rootless.push_point(&[]).unwrap();
         assert_eq!(rootless.point_count(), 1);
-        assert_eq!(rootless.cells(), []);
+        assert!(rootless.cells().is_empty());
         assert_eq!(rootless.row(0), Some([].as_slice()));
         assert_eq!(rootless.rows().count(), 1);
         assert_eq!(rootless.rows_mut().count(), 1);
-        assert_eq!(rootless.point_mut(0).unwrap(), []);
+        assert!(rootless.point_mut(0).unwrap().is_empty());
         assert!(rootless.push_point(&[]).is_err());
         assert!(rootless.clone().with_cells(2, vec![]).is_err());
         assert!(rootless.remove_point(0));

@@ -2747,7 +2747,7 @@ mod junction_preparation_tests {
         } else {
             (input.width * input.fingers).mul_add(
                 input.gate_sidewall_density,
-                input.area * input.area_density + input.perimeter * input.sidewall_density,
+                input.perimeter.mul_add(input.sidewall_density, input.area * input.area_density),
             )
         };
         if saturation > 0.0 {
@@ -2883,7 +2883,7 @@ mod junction_preparation_tests {
                                             (if side == 0 { 1e-6 } else { 2e-6 })
                                                 * (if side == 0 { 1.0 } else { 4.0 }),
                                             1e-10,
-                                            area * density + perimeter * 1e-10,
+                                            f64::mul_add(perimeter, 1e-10, area * density),
                                         ),
                                     diode_mode: mode,
                                 };

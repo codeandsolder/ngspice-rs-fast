@@ -173,8 +173,8 @@ fn aliases_flags_order_and_source_locations_survive_validation() {
 fn input_projection_does_not_invent_setup_defaults_or_units() {
     let (model, instance) = inputs("", "").unwrap();
     assert_eq!(model.polarity, 1);
-    assert_eq!(model.inputs.applied(), []);
-    assert_eq!(instance.applied(), []);
+    assert!(model.inputs.applied().is_empty());
+    assert!(instance.applied().is_empty());
     for name in ["tox", "tnom", "capmod", "u0"] {
         assert!(model.inputs.get(name).is_none());
     }

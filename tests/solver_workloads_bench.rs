@@ -130,7 +130,7 @@ fn independent_complex_factor_crossover() {
         let mut c = SparseMatrix::bound(Arc::clone(&pattern)).unwrap();
         for row in 0..size {
             g.add(row, row, 3.).unwrap();
-            c.add(row, row, ((row % 7) as f64).mul_add(0.001, 0.01))
+            c.add(row, row, exact_real_from_unsigned(row % 7).expect("fixture integer is exactly representable").mul_add(0.001, 0.01))
                 .unwrap();
             if row + 1 < size {
                 g.add(row, row + 1, -0.25).unwrap();
@@ -144,7 +144,7 @@ fn independent_complex_factor_crossover() {
                         &pattern,
                         &g,
                         &c,
-                        (i as f64 + 1.).powi(2).mul_add(0.03125, 0.01),
+                        (exact_real_from_unsigned(i).expect("fixture integer is exactly representable") + 1.).powi(2).mul_add(0.03125, 0.01),
                     )
                     .unwrap()
                     .unwrap()
@@ -171,7 +171,7 @@ fn independent_complex_factor_crossover() {
             let packed_elapsed = start.elapsed();
             assert_eq!(scalar.len(), packed.len());
             let rhs: Vec<_> = (0..size)
-                .map(|i| Complex::new((i as f64).mul_add(0.01, 1.), -0.1))
+                .map(|i| Complex::new(exact_real_from_unsigned(i).expect("fixture integer is exactly representable").mul_add(0.01, 1.), -0.1))
                 .collect();
             let mut worst = 0.0_f64;
             for (reference, candidate) in scalar.iter().zip(&packed) {
@@ -237,7 +237,7 @@ fn independent_complex_mesh_crossover() {
         let mut g = SparseMatrix::bound(Arc::clone(&pattern)).unwrap();
         let mut c = SparseMatrix::bound(Arc::clone(&pattern)).unwrap();
         for node in 0..size {
-            g.add(node, node, ((node % 5) as f64).mul_add(0.125, 4.))
+            g.add(node, node, exact_real_from_unsigned(node % 5).expect("fixture integer is exactly representable").mul_add(0.125, 4.))
                 .unwrap();
             c.add(
                 node,
@@ -266,7 +266,7 @@ fn independent_complex_mesh_crossover() {
                         &pattern,
                         &g,
                         &c,
-                        (i as f64 + 1.).powi(2).mul_add(0.03125, 0.01),
+                        (exact_real_from_unsigned(i).expect("fixture integer is exactly representable") + 1.).powi(2).mul_add(0.03125, 0.01),
                     )
                     .unwrap()
                     .unwrap()
@@ -296,7 +296,7 @@ fn independent_complex_mesh_crossover() {
             let packed_elapsed = start.elapsed();
             assert_eq!(scalar.len(), packed.len());
             let rhs: Vec<_> = (0..size)
-                .map(|i| Complex::new((i as f64).mul_add(0.001, 1.), -0.1))
+                .map(|i| Complex::new(exact_real_from_unsigned(i).expect("fixture integer is exactly representable").mul_add(0.001, 1.), -0.1))
                 .collect();
             let mut worst = 0.0_f64;
             for (reference, candidate) in scalar.iter().zip(&packed) {

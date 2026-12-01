@@ -126,7 +126,7 @@ fn sffm_am_pulse_count_and_repeated_pwl_drive_their_nodes_exactly() {
             0.1 + 2.0f64
                 .mul_add(
                     (2. * PI * 500.).mul_add(s, PI / 2.).sin(),
-                    2. * PI * 5e3 * s + PI / 6.,
+                    (2. * PI * 5e3).mul_add(s, PI / 6.),
                 )
                 .sin()
         };

@@ -119,10 +119,10 @@ fn bjt_forward_reverse_gain_kcl_and_polarity_are_physical() {
         } else {
             (0., 1e-12 * -0.62)
         };
-        let ic = f64::mul_add(pol, 1.5f64.mul_add(-ibc, ibe) - 1e-12 * vbc, substrate_c);
+        let ic = f64::mul_add(pol, 1e-12f64.mul_add(-vbc, 1.5f64.mul_add(-ibc, ibe)), substrate_c);
         let ib = f64::mul_add(
             pol,
-            ibe / 80. + ibc / 2. + 1e-12 * (0.62 + vbc),
+            1e-12f64.mul_add(0.62 + vbc, ibe / 80. + ibc / 2.),
             substrate_b,
         );
         close(-p.value("i(vc)", 0).unwrap().re, ic, 1e-8, 1e-12);

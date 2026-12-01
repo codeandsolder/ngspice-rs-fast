@@ -110,7 +110,7 @@ fn dc_sweeps_follow_the_expression_and_temper() {
     )
     .unwrap();
     for point in 0..plot.point_count() {
-        let x = 0.5f64.mul_add(point as f64, -2.);
+        let x = 0.5f64.mul_add(exact_real_from_unsigned(point).expect("fixture integer is exactly representable"), -2.);
         close(
             value(&plot, "v(o)", point),
             2.0f64.mul_add(x, x * x) - 1.,
@@ -608,7 +608,7 @@ fn wide_polynomial_matches_independent_quadratic_and_directional_jacobian() {
                 - 3.;
             coefficients.push(c.to_string());
             expected = (c * x[i]).mul_add(x[j], expected);
-            slope = c.mul_add(direction[i] * x[j] + x[i] * direction[j], slope);
+            slope = c.mul_add(f64::mul_add(x[i], direction[j], direction[i] * x[j]), slope);
         }
     }
     assert_eq!(coefficients.len(), 561);

@@ -38,7 +38,7 @@ fn moments(values: impl Iterator<Item = f64>) -> (usize, f64, f64) {
     for value in values {
         n += 1;
         let delta = value - mean;
-        mean += delta / n as f64;
+        mean += delta / exact_real_from_unsigned(n).expect("fixture integer is exactly representable");
         square = f64::mul_add(delta, value - mean, square);
     }
     (
