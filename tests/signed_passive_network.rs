@@ -290,3 +290,154 @@ fn invalid_scaling_and_indefinite_coupling_remain_diagnostic() -> SpiceResult<()
     }
     Ok(())
 }
+
+/// Transfer of one independently selected Johnson generator through the
+/// signed electrical circuit. The expected density uses the exact lumped
+/// network transfer, rather than a second simulation of the same stamp.
+fn check_thermal_site(
+    body: &str,
+    flag: &str,
+    gain: Complex,
+    transfer: Complex,
+    conductance_magnitude: f64,
+    temperature: f64,
+) -> SpiceResult<()> {
+    use ngspice_rs::devices::noise::{BOLTZMANN, CELSIUS_TO_KELVIN};
+
+    let analysis = ".noise v(p) v1 lin 2 10k 20k";
+    let want = (4. * BOLTZMANN * (temperature + CELSIUS_TO_KELVIN) * conductance_magnitude).sqrt()
+        * transfer.magnitude();
+    let plot = first(&format!("{body} {flag}=1\n{analysis}"))?;
+    close(
+        at(&plot, "onoise_spectrum", 0)?,
+        Complex::real(want),
+        2e-10,
+        1e-22,
+    );
+    close(
+        at(&plot, "inoise_spectrum", 0)?,
+        Complex::real(want / gain.magnitude()),
+        2e-10,
+        1e-22,
+    );
+    let invalid = first(&format!("{body}\n{analysis}"));
+    assert!(
+        invalid.is_err_and(|e| e.to_string().contains("undefined thermal noise")),
+        "{body}"
+    );
+    // Selecting a different loss site must not silently enable this one.
+    let other = if flag == "pn_rparallel_noise_abs" {
+        "pn_rseries_noise_abs"
+    } else {
+        "pn_rparallel_noise_abs"
+    };
+    assert!(
+        first(&format!("{body} {other}=1\n{analysis}"))
+            .is_err_and(|e| e.to_string().contains("undefined thermal noise")),
+        "{body}"
+    );
+    let quiet = first(&format!("{body} {flag}=1 pn_noiseless=1\n{analysis}"))?;
+    close(at(&quiet, "onoise_spectrum", 0)?, Complex::real(0.), 0., 0.);
+    let ac = first(&format!("{body} {flag}=1\n.ac lin 1 10k 10k"))?;
+    close(at(&ac, "v(p)", 0)?, gain, 1e-10, 1e-12);
+    Ok(())
+}
+
+#[test]
+fn signed_series_and_shunt_thermal_sites_have_independent_magnitude_policies() -> SpiceResult<()> {
+    let w = TAU * 1e4;
+    let one = Complex::real(1.);
+    let drive = Complex::real(10.);
+    for copies in [0.5, 2.] {
+        for temperature in [-40., 77.] {
+            for (device, storage) in [
+                ("c1 p 0 2u", Complex::new(0., -1. / (w * 2e-6 * copies))),
+                ("l1 p 0 3m", Complex::new(0., w * 3e-3 / copies)),
+                ("c1 p 0 -2u", Complex::new(0., 1. / (w * 2e-6 * copies))),
+                ("l1 p 0 -3m", Complex::new(0., -w * 3e-3 / copies)),
+            ] {
+                let body = format!(
+                    "v1 s 0 ac 1\nr1 s p 10 noisy=0\n{device} m={copies} temp={temperature}"
+                );
+                let r = -2. / copies;
+                let impedance = Complex::real(r) + storage;
+                let gain = impedance / (drive + impedance);
+                check_thermal_site(
+                    &format!("{body} pn_rseries=-2"),
+                    "pn_rseries_noise_abs",
+                    gain,
+                    drive * Complex::real(r) / (drive + impedance),
+                    (1. / r).abs(),
+                    temperature,
+                )?;
+
+                let g = -copies / 37.;
+                let shunted = one / (one / storage + Complex::real(g));
+                let gain = shunted / (drive + shunted);
+                let transfer = one / (one / drive + one / shunted);
+                for (field, flag) in [
+                    ("pn_rstorage_shunt=-37", "pn_rstorage_shunt_noise_abs"),
+                    ("pn_rparallel=-37", "pn_rparallel_noise_abs"),
+                    (
+                        "pn_gstorage_ac={-1/37} pn_gstorage_noise=1",
+                        "pn_gstorage_noise_abs",
+                    ),
+                    (
+                        "pn_gterminal_ac={-1/37} pn_gterminal_noise=1",
+                        "pn_gterminal_noise_abs",
+                    ),
+                ] {
+                    check_thermal_site(
+                        &format!("{body} {field}"),
+                        flag,
+                        gain,
+                        transfer,
+                        g.abs(),
+                        temperature,
+                    )?;
+                }
+
+                let auxiliary =
+                    one / (one / Complex::new(0., w * 4e-3 / copies) + Complex::real(g));
+                let impedance = auxiliary + storage;
+                let gain = impedance / (drive + impedance);
+                for (field, flag) in [
+                    ("pn_rseries_shunt=-37", "pn_rseries_shunt_noise_abs"),
+                    (
+                        "pn_gseries_ac={-1/37} pn_gseries_noise=1",
+                        "pn_gseries_noise_abs",
+                    ),
+                ] {
+                    check_thermal_site(
+                        &format!("{body} pn_lseries=4m {field}"),
+                        flag,
+                        gain,
+                        auxiliary * drive / (drive + impedance),
+                        g.abs(),
+                        temperature,
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn derived_damping_is_noiseless_by_default_and_explicitly_selectable() -> SpiceResult<()> {
+    let base = "v1 s 0 ac 1\nr1 s p 10 noisy=0\nc1 p 0 2u m=2 temp=77 \
+                pn_gterminal_positive_storage_ac=-1e4";
+    let plot = first(&format!("{base}\n.noise v(p) v1 lin 2 10k 20k"))?;
+    close(at(&plot, "onoise_spectrum", 0)?, Complex::real(0.), 0., 0.);
+    let admittance = Complex::new(-0.04, TAU * 1e4 * 4e-6);
+    let transfer = Complex::real(1.) / (Complex::real(0.1) + admittance);
+    check_thermal_site(
+        &format!("{base} pn_gterminal_derived_noise=1"),
+        "pn_gterminal_derived_noise_abs",
+        Complex::real(0.1) * transfer,
+        transfer,
+        0.04,
+        77.,
+    )?;
+    Ok(())
+}
