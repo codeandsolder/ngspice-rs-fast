@@ -1,0 +1,8 @@
+Candidate geometry
+.param width=2 oxide=10000
+v1 a 0 dc 0 ac 1
+d1 a 0 dm w={width} l=3 m=2 wm={width} lm=4
+.model dm d(level=3 is=1e-14 cjo=1p xom={oxide} xw=.5 xm=.2)
+.option scale=.1
+.ac lin 3 1k 3k
+.end

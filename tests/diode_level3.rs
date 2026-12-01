@@ -216,9 +216,7 @@ fn overlap_changes_noise_transfer_not_the_physical_generators() -> anyhow::Resul
 fn candidate_geometry_and_model_rebinding_matches_fresh_setup() -> anyhow::Result<()> {
     use ngspice_rs::analysis::optimization::parameters::CircuitParameterPlan;
     use ngspice_rs::netlist::eval::EvalBudget;
-    let source = "Candidate geometry\n.param width=2 oxide=10000\n\
-        v1 a 0 dc 0 ac 1\nd1 a 0 dm w={width} l=3 m=2 wm={width} lm=4\n\
-        .model dm d(level=3 is=1e-14 cjo=1p xom={oxide} xw=.5 xm=.2)\n.option scale=.1\n.ac lin 3 1k 3k\n.end\n";
+    let source = include_str!("fixtures/parameterized/diode-level3-geometry.cir");
     let n = Parser::new().parse_deck(&parse_deck_text(Path::new("candidate.cir"), source))?;
     let request = RunConfig::from_netlist(&n)?.plan_for(&n.analyses[0])?;
     let parameters = CircuitParameterPlan::new(n, &["width", "oxide"])?;

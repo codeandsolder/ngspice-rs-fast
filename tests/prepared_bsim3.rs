@@ -206,7 +206,7 @@ fn physical_occurrence_currents_and_admittance_match_the_producer_at_solved_node
 #[test]
 fn lexical_binning_candidates_rebind_and_reject_invalid_width_transactionally() -> anyhow::Result<()>
 {
-    let body = ".param width=3u\n.model n.1 nmos level=53 version=3.3 lmin=1u lmax=2u wmin=1u wmax=5u vth0=.5 wmlt=2 rsh=0\n.model n.2 nmos level=53 version=3.3 lmin=1u lmax=2u wmin=5u wmax=10u vth0=.8 wmlt=.5 rsh=25\nM1 d g s s n L=1u W={width} AD=0 NRD=1 NRS=2 DTEMP=10\nVd d 0 1\nVg g 0 1.4\nVs s 0 0";
+    let body = include_str!("fixtures/prepared_bsim3/lexical-binning.inc");
     let (bundle, netlist) = produce(body)?;
     let plan = CircuitParameterPlan::with_declarations(netlist, &["width"], declarations(&bundle))?;
     let mut session = plan.session()?;

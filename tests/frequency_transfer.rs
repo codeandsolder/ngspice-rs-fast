@@ -158,9 +158,9 @@ fn invalid_tables_and_unsupported_analyses_are_rejected() -> SpiceResult<()> {
 fn scoped_coefficients_and_candidate_isolation() -> SpiceResult<()> {
     use ngspice_rs::analysis::optimization::parameters::CircuitParameterPlan;
     use ngspice_rs::netlist::eval::EvalBudget;
-    let deck = parse(
-        ".param g=2 f=100\n.subckt filter in out params: gainv=1\na1 in out mdl\n.model mdl xfer(r_i=true table=[{f} {gainv*g} 0 {3*f} 0 {gainv*g}])\n.ends filter\nv1 in 0 dc 1 ac 1\nx1 in a filter gainv=1\nx2 in b filter gainv=3\nr1 a 0 1\nr2 b 0 1",
-    )?;
+    let deck = parse(include_str!(
+        "fixtures/parameterized/frequency-transfer.inc"
+    ))?;
     let plan = CircuitParameterPlan::new(deck, &["g", "f"])?;
     let mut session = plan.session()?;
     for (g, f) in [(2., 100.), (4., 50.), (2., 100.)] {
@@ -485,9 +485,7 @@ fn prepared_polar_fir_matches_independent_three_tap_sinusoid_and_pulse() -> Spic
 fn prepared_polar_lexical_occurrences_and_transactional_candidates() -> SpiceResult<()> {
     use ngspice_rs::analysis::optimization::parameters::CircuitParameterPlan;
     use ngspice_rs::netlist::eval::EvalBudget;
-    let deck = parse(
-        ".param f=100 db=20\n.subckt filter in out params: gainv=1\na1 in out mdl\n.model mdl polar_xfer(table=[{f} 0 0 {100*f} {db} 360] dc_gain=1 scale={gainv} low_policy=1 high_policy=1)\n.ends filter\nv1 in 0 dc 1 ac 1\nx1 in a filter gainv=1\nx2 in b filter gainv=-3\nr1 a 0 1\nr2 b 0 1",
-    )?;
+    let deck = parse(include_str!("fixtures/parameterized/polar-transfer.inc"))?;
     let plan = CircuitParameterPlan::new(deck, &["f", "db"])?;
     let mut session = plan.session()?;
     for (f, db, invalid) in [

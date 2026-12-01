@@ -360,7 +360,7 @@ fn candidate_vector_rebinding_is_transactional_and_matches_fresh_elaboration() -
     use ngspice_rs::{
         analysis::optimization::parameters::CircuitParameterPlan, netlist::eval::EvalBudget,
     };
-    let body = "v1 s 0 2 ac 1\nr1 s p 10\nc1 p 0 2u pn_storage_tc={tc} {quadratic} pn_gterminal_positive_storage_dc=1e-12\n.temp 127\n.ac lin 1 10k 10k";
+    let body = include_str!("fixtures/passive_network/parameterized-storage.inc");
     let source = parse(&format!(".param tc=.01 quadratic=0\n{body}"))?;
     let plan = CircuitParameterPlan::new(source, &["tc", "quadratic"])?;
     let mut session = plan.session()?;

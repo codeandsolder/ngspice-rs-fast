@@ -530,9 +530,7 @@ fn model_vector_candidates_invalidate_transfer_realization_transactionally() -> 
     use ngspice_rs::analysis::optimization::parameters::{CandidateTopology, CircuitParameterPlan};
     use ngspice_rs::netlist::eval::EvalBudget;
 
-    let source = parsed(
-        ".param g=2 p=1 initial=0.4\nv1 in 0 dc 1 ac 1\na1 in out mdl\nr1 out 0 1k\n.model mdl s_xfer(num_coeff=[{g}] den_coeff=[{p} {p}] denormalized_freq=1000 int_ic=[{initial}])",
-    )?;
+    let source = parsed(include_str!("fixtures/parameterized/rational-transfer.inc"))?;
     let plan = CircuitParameterPlan::new(source, &["g", "p", "initial"])?;
     assert_eq!(plan.sites().len(), 4);
     let mut session = plan.session()?;

@@ -736,7 +736,9 @@ fn independent_edits_rebuild_models_geometry_and_source_values_together() {
 
 #[test]
 fn independent_sweeps_need_no_physically_valid_nominal_circuit() {
-    let source = deck(".param width=0\nv1 in 0 1\nr1 in 0 rm l=2u w={width}\n.model rm r(rsh=100)");
+    let source = deck(include_str!(
+        "fixtures/parameterized/invalid-nominal-geometry.inc"
+    ));
     assert!(CircuitParameterPlan::new(source.clone(), &["width"]).is_err());
     let plan = CandidateDeckPlan::new(source, &["width"], PreparedDeclarations::default()).unwrap();
     let mut session = plan.session();

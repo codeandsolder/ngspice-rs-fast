@@ -331,9 +331,7 @@ fn parallel_tail_resource_limit_and_rebuilt_topology_are_explicit() {
 
 #[test]
 fn deck_analysis_expressions_rebind_per_candidate_without_stale_timing() {
-    let source = deck(
-        ".param r=1k stop=10u\nv1 in 0 10\nr1 in out {r}\nr2 out 0 1k\nc1 out 0 1u\n.tran 1u {stop}",
-    );
+    let source = deck(include_str!("fixtures/parameterized/transient-timing.inc"));
     let cards = source.analyses.clone();
     let config = RunConfig::from_netlist(&source).unwrap();
     let analysis = config.plan_for(&cards[0]).unwrap();
