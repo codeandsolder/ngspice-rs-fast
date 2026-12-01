@@ -406,6 +406,7 @@ impl DeviceTransientEvents for Ladder {
         &self,
         context: &TransientEventContext<'_>,
         trial: &mut [Real],
+        _events: &mut crate::devices::state::BinaryEventQueue,
     ) -> SpiceResult<Option<Real>> {
         self.receivers().refine_trial(context, trial)
     }
