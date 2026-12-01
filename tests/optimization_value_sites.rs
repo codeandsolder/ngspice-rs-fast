@@ -444,3 +444,25 @@ fn inactive_model_expressions_do_not_participate_in_candidate_rebuilds() {
         .unwrap();
     assert_eq!(session.site_value(0), Some(4000.));
 }
+
+#[test]
+fn retained_duplicate_expressions_are_candidate_validation_sites() {
+    use ngspice_rs::analysis::AnalysisInput;
+    use ngspice_rs::primitives::AnalysisKind;
+    let source =
+        deck(".param y=4\nv1 in 0 1\nr1 in 0 dm\n.model dm r(r=1k)\n.model dm r(r={1000/(y-3)})");
+    let plan = CircuitParameterPlan::new(source, &["y"]).unwrap();
+    assert_eq!(plan.sites().len(), 1);
+    let mut session = plan.session().unwrap();
+    assert!(session.update(&[3.], &mut EvalBudget::default()).is_err());
+    assert_eq!(session.site_value(0), Some(1000.));
+    session.update(&[5.], &mut EvalBudget::default()).unwrap();
+    assert_eq!(session.site_value(0), Some(500.));
+    let context = session.analysis_context();
+    let plot = AnalysisInput::new(AnalysisKind::OperatingPoint)
+        .resolve()
+        .unwrap()
+        .run(session.circuit_mut(), &context)
+        .unwrap();
+    assert_eq!(plot.value("i(v1)", 0).unwrap().re, -0.001);
+}

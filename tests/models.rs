@@ -717,7 +717,15 @@ fn unused_models_do_not_require_evaluation_or_physics() {
             .to_string()
             .contains("missing")
     );
-    let first = deck("v1 a 0 1\nr1 a 0 dm\n.model dm r(r=1k)\n.model dm r(r={missing})");
+    let duplicate_invalid =
+        deck("v1 a 0 1\nr1 a 0 dm\n.model dm r(r=1k)\n.model dm r(r={missing})");
+    assert!(
+        Circuit::from_netlist(&duplicate_invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("missing")
+    );
+    let first = deck("v1 a 0 1\nr1 a 0 dm\n.model dm r(r=1k)\n.model dm r(r=2k not_a_setter=1)");
     assert_eq!(
         Circuit::from_netlist(&first)
             .unwrap()

@@ -629,9 +629,18 @@ fn geometry_sweep_rebinds_overlapping_bins_and_structural_nodes() {
 }
 
 #[test]
-fn unreferenced_bins_and_shadowed_outer_bins_are_not_evaluated() {
+fn retained_bin_expressions_are_validated_without_instantiating_dormant_models() {
     let body = "m1 d g 0 0 nch w=1u l=1u\n.model nch nmos level=8\n.model nch.1 nmos level=8 lmin={missing}\n";
-    assert_eq!(selected(body), "nch");
+    assert!(elaborate(body).to_string().contains("missing"));
+    let unrelated = body.replace("nch.1", "dormant.1");
+    assert_eq!(selected(&unrelated), "nch");
+    let local_exact = format!(
+        "x1 d g inv\n.subckt inv a b\n{}\n.ends",
+        body.replace("m1 d g", "m1 a b")
+    );
+    assert!(elaborate(&local_exact).to_string().contains("missing"));
+    let unselected = "m1 d g 0 0 nch w=1u l=1u\n.model nch.1 nmos level=8 lmin=.5u lmax=1.5u wmin=.5u wmax=2u\n.model nch.2 nmos level=8 lmin=1.5u lmax=3u wmin=.5u wmax=2u vth0={missing}";
+    assert!(elaborate(unselected).to_string().contains("missing"));
     let local = "x1 d g inv\n.subckt inv a b\nm1 a b 0 0 nch w=1u l=1u\n.model nch.1 nmos level=8 lmin=0.5u lmax=2u wmin=0.5u wmax=2u\n.ends\n.model nch nmos level=1 vto={missing}\n";
     assert_eq!(selected_named(local, "m.x1.m1"), "x1.nch.1");
 }

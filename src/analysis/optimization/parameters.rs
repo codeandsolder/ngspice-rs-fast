@@ -293,7 +293,7 @@ impl CircuitParameterPlan {
             source
                 .models
                 .iter()
-                .zip(&elaborated.active_models)
+                .zip(&elaborated.model_demand.root.bound)
                 .filter(|(card, active)| **active && elaborate::model_uses_statistics(card, &scope))
                 .map(|(card, _)| card)
                 .flat_map(elaborate::model_expressions),

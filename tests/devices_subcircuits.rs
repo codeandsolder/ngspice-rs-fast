@@ -535,6 +535,16 @@ fn inactive_models_respect_shadowing_and_defining_scope() {
          v1 in 0 10\nx1 in out div\nr2 out 0 1k\n.op",
     );
     assert!(active.unwrap_err().to_string().contains("missing"));
+    let duplicate = ".subckt div a b\n.model dm r(r=1k)\n.model dm r(r={missing})\nr1 a b dm\n.ends div\nv1 in 0 10\nx1 in out div\nr2 out 0 1k\n.op";
+    assert!(
+        circuit(duplicate)
+            .unwrap_err()
+            .to_string()
+            .contains("missing")
+    );
+    let valid_duplicate = duplicate.replace("{missing}", "2k");
+    let mut c = circuit(&valid_duplicate).unwrap();
+    assert_eq!(node_voltage(&mut c, "out"), 5.0);
 }
 
 #[test]

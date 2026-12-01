@@ -6773,8 +6773,7 @@ impl Circuit {
         // device is built, so a deck that fails to elaborate never leaves a
         // partial circuit behind (#18).
         let mut expanded = crate::devices::subckt::expand_prepared(
-            netlist,
-            &elaborated.scope,
+            (&elaborated).into(),
             crate::devices::subckt::SubcircuitLimits {
                 max_devices: elaboration_limits.devices,
                 ..Default::default()

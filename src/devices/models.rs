@@ -674,7 +674,7 @@ impl<'a> ModelResolver<'a> {
             if card.name.is_empty() {
                 return Err(SpiceError::parse(card.location.clone(), "empty model name"));
             }
-            declarations.insert_first(&card.name, || Declaration::new(card));
+            declarations.get_or_insert_with(&card.name, || Declaration::new(card));
         }
         Ok(Self {
             declarations,

@@ -102,8 +102,12 @@ renamed to `<path>.<name>` (`x1.am`, `x1.xi.am`) and appear in the flattened
 model list in first-reference order, after the root cards. Unused local
 declarations are not emitted; an unresolved reference keeps its written name and
 is reported by `ModelResolver` with the instance location. Root declarations remain visible in the catalog, but only declarations
-reachable through instantiated devices are numerically evaluated. Local values
-are evaluated on demand in their defining instance scope.
+retained by references from instantiated devices are numerically evaluated.
+Ordinary expressions in all retained duplicate names and matching bin families
+are evaluated in their defining scope, even when only one card is physically
+selected. Dormant declarations remain in the source catalog. Prepared
+statistical expressions require a physical occurrence and are not sampled
+for nonselected duplicate cards.
 
 An `M` reference also matches a frame's binning set, as `subckt.c` compares
 with `model_name_match`: when a frame has no `<name>` but declares

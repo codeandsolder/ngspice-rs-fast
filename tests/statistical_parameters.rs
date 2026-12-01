@@ -606,3 +606,19 @@ fn inactive_statistical_models_neither_bind_parameters_nor_invalidate_candidates
     );
     Ok(())
 }
+
+#[test]
+fn nonselected_prepared_duplicate_does_not_bind_statistical_dependencies() -> SpiceResult<()> {
+    let source = deck(
+        ".param unused=3\nv1 in 0 1\nr1 in 0 active\n.model active r(r=1k)\n.model active r(r={simetrix_stat_unif(9,1,7,1,0,0,1/(unused-3)+missing)})",
+    );
+    let plan = CircuitParameterPlan::new(source, &["unused"])?;
+    let mut session = plan.session()?;
+    session.update(&[4.], &mut EvalBudget::default())?;
+    assert_eq!(session.last_site_evaluations(), 0);
+    assert_eq!(
+        candidate_op(&mut session)?.value("i(v1)", 0).unwrap().re,
+        -0.001
+    );
+    Ok(())
+}

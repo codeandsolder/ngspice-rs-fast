@@ -148,8 +148,8 @@ pub struct ElaboratedNetlist {
     pub scope: Arc<ParamScope>,
     /// Every replaced site in deck order.
     pub sites: Vec<ResolvedSite>,
-    /// Root model declarations reachable through an active lexical reference.
-    pub(crate) active_models: Vec<bool>,
+    /// Source-declaration retention and physical occurrence demand.
+    pub(crate) model_demand: crate::devices::subckt::ModelDemandPlan,
 }
 
 /// One `.ic`/`.nodeset` entry with a finite value (see
@@ -265,12 +265,14 @@ pub fn literalize_with(
     let mut out = netlist.clone();
     let mut sites = Vec::new();
     literalize_devices(&mut out.devices, &scope, budget, Some(&mut sites))?;
-    let active_models = crate::devices::subckt::active_root_models(&out);
-    for (index, (model, active)) in out.models.iter_mut().zip(&active_models).enumerate() {
-        if *active && !model_uses_statistics(model, &scope) {
-            literalize_model(model, &scope, budget, Some(&mut sites), index)?;
-        }
-    }
+    let model_demand = crate::devices::subckt::ModelDemandPlan::new(&out);
+    literalize_models(
+        &mut out.models,
+        &model_demand.root.retained,
+        &scope,
+        budget,
+        Some(&mut sites),
+    )?;
     for (ai, (before, card)) in netlist.analyses.iter().zip(&mut out.analyses).enumerate() {
         literalize_analysis_into(before, card, &scope, budget, Some((&mut sites, ai)))?;
     }
@@ -292,7 +294,7 @@ pub fn literalize_with(
         netlist: out,
         scope,
         sites,
-        active_models,
+        model_demand,
     })
 }
 
@@ -356,23 +358,30 @@ fn literalize_devices(
     Ok(())
 }
 
-/// Resolve an ordinary declaration in its defining parameter scope, retaining
-/// source ordinals when the caller records the root's numerical sites.
-pub(crate) fn literalize_model(
-    model: &mut ModelCard,
+/// Resolve all retained ordinary declarations in their defining parameter
+/// scope, including duplicates and nonselected bins. Prepared statistical
+/// models still need an actual occurrence to realize their draws.
+fn literalize_models(
+    models: &mut [ModelCard],
+    retained: &[bool],
     scope: &ParamScope,
     budget: &mut EvalBudget,
-    sites: Option<&mut Vec<ResolvedSite>>,
-    index: usize,
+    mut sites: Option<&mut Vec<ResolvedSite>>,
 ) -> SpiceResult<()> {
-    literalize_parameters(
-        &mut model.parameters,
-        scope,
-        budget,
-        sites,
-        (ParameterOwner::Model(index), None),
-    )?;
-    refresh_source_level(model)
+    for (index, (model, active)) in models.iter_mut().zip(retained).enumerate() {
+        if !*active || model_uses_statistics(model, scope) {
+            continue;
+        }
+        literalize_parameters(
+            &mut model.parameters,
+            scope,
+            budget,
+            sites.as_deref_mut(),
+            (ParameterOwner::Model(index), None),
+        )?;
+        refresh_source_level(model)?;
+    }
+    Ok(())
 }
 
 // Native selector grammar remains literal-only. The LTspice marker retains
@@ -452,6 +461,7 @@ pub(crate) struct LiteralizedBody {
 pub(crate) fn literalize_body(
     body: &Subcircuit,
     scope: &ParamScope,
+    retained_models: &[bool],
     budget: &mut EvalBudget,
 ) -> SpiceResult<LiteralizedBody> {
     let mut values = LiteralizedBody {
@@ -461,6 +471,7 @@ pub(crate) fn literalize_body(
         nodesets: body.nodesets.clone(),
     };
     literalize_devices(&mut values.devices, scope, budget, None)?;
+    literalize_models(&mut values.models, retained_models, scope, budget, None)?;
     literalize_hints(
         &mut values.initial_conditions,
         scope,

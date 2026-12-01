@@ -287,9 +287,11 @@ The port's resolver selects exactly that card. Differences are explicit:
   reference becomes `<path>.<name>`. A root declaration that would join or
   shadow such a set (`.model x1.nch.7` or `.model x1.nch`) is a parse error
   instead of silently changing the selection.
-- Every candidate of an active binned reference is demanded before selection
-  (C's `inp_rem_unused_models::mark_all_binned`). Inactive root declarations
-  remain in the catalog but are not evaluated or instantiated.
+- All exact-name duplicates and matching numeric-suffix bin cards of a
+  retained model family undergo ordinary expression evaluation before
+  physical selection (C's `inp_rem_unused_models::mark_all_binned`), even
+  when an exact name wins. Only selected cards supply physical parameters.
+  Dormant root declarations remain in the catalog without evaluation.
 
 To enable binning for a family (slice 10, BSIM3): make `levels()` accept the
 selector and dispatch the factory on it. `ModelResolver::resolve` already
