@@ -137,12 +137,11 @@ fn unknown_unimplemented_and_conflicting_options_are_errors() {
             "{options}"
         );
     }
-    for options in [
+    {
         // srcsteps/gminsteps/gminfactor/itl1 are implemented (tests/dc_continuation.rs);
         // itl2/itl4/itl6/gmin/xmu and the documented no-ops in tests/options_coverage.rs;
         // noopiter in tests/convergence.rs.
-        ".options bypass=1",
-    ] {
+        let options = ".options bypass=1";
         assert!(
             config(options).unwrap_err().is_not_yet_ported(),
             "{options}"

@@ -7,7 +7,7 @@
 //!
 //! C bins only BSIM3/BSIM4/HiSIM models. Each deck runs `op` and
 //! `show all : model` in C, and the bin C bound (or its "could not find a
-//! valid modelname" failure) is compared with the card the port's model_catalog
+//! valid modelname" failure) is compared with the card the port's model resolver
 //! selects after subcircuit expansion (or its parse error). C spells a
 //! subcircuit-local model `x1:nch.1`; the port flattens it to `x1.nch.1`.
 //!

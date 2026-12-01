@@ -75,7 +75,7 @@ fn point_deck(deck: &str, inner: (&str, f64), outer: (&str, f64), index: usize) 
 ///
 /// # Panics
 /// If the pinned C reference is unavailable, the sweep grid is invalid, or either engine fails to produce the expected results.
-#[must_use]
+#[must_use = "the nested tag identifies the reference case"]
 pub fn nested(tag: &str, deck: &str, inner: (&str, &[f64]), outer: (&str, &[f64])) -> (Plot, Plot) {
     let binary = Ngspice::pinned().expect("pinned C reference");
     assert!(!inner.1.is_empty() && !outer.1.is_empty());

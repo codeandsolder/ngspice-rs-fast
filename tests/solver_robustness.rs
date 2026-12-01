@@ -242,7 +242,10 @@ fn ill_conditioned_source_currents_are_common_mode_invariant() {
                 );
             }
             let b = value(&plot, "v(b)");
-            assert!((b - (common + 1000. * expected)).abs() <= 4. * f64::EPSILON * (common + 1.));
+            assert!(
+                (b - 1000.0f64.mul_add(expected, common)).abs()
+                    <= 4. * f64::EPSILON * (common + 1.)
+            );
             // The ideal short's local constitutive drop is bounded by the
             // representation of separately rounded absolute node voltages.
             let effective_r = if resistance == 0. { 1e-12 } else { resistance };

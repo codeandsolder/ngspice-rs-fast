@@ -762,7 +762,7 @@ fn nonlinear_trials_iterate_to_convergence_and_non_convergence_shrinks_the_step(
             let k2 = rhs((0.5 * h).mul_add(k1, v), 1.);
             let k3 = rhs((0.5 * h).mul_add(k2, v), 1.);
             let k4 = rhs(h.mul_add(k3, v), 1.);
-            v = (h / 6.).mul_add(2.0f64.mul_add(k3, k1 + 2. * k2) + k4, v);
+            v = (h / 6.).mul_add(2.0f64.mul_add(k3, 2.0f64.mul_add(k2, k1)) + k4, v);
         }
         v
     };

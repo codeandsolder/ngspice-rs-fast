@@ -117,25 +117,25 @@ fn a_requested_reorder_factors_again() {
 
 #[test]
 fn a_complex_factorization_in_the_shared_frame_invalidates_the_factors() {
-    let p = pattern();
-    solve(&p, &A, false, 0.0);
-    solve(&p, &A, false, 0.0);
+    let shared_pattern = pattern();
+    solve(&shared_pattern, &A, false, 0.0);
+    solve(&shared_pattern, &A, false, 0.0);
     // An AC factorization of A + j omega E on the same pattern (the
     // circuit's one SPARSE frame) overwrites the frame's factors.
-    let a = bound(&p, &A);
-    let mut e = SparseMatrix::new(3, 3);
+    let conductance = bound(&shared_pattern, &A);
+    let mut capacitance = SparseMatrix::new(3, 3);
     for row in 0..3 {
-        e.add(row, row, 1e-3).unwrap();
+        capacitance.add(row, row, 1e-3).unwrap();
     }
-    let ac = ComplexMatrix::from_operators_on(&p, &a, &e, 2.0e3)
+    let ac = ComplexMatrix::from_operators_on(&shared_pattern, &conductance, &capacitance, 2.0e3)
         .unwrap()
         .expect("stamps inside the pattern");
     let lu = ac.factorize().unwrap();
-    let z = lu
+    let complex_solution = lu
         .solve(&[Complex::real(1.0), Complex::real(-2.0), Complex::real(0.5)])
         .unwrap();
-    assert!(z.iter().any(|v| v.im != 0.0));
-    let x = solve(&p, &A, false, 0.0);
+    assert!(complex_solution.iter().any(|v| v.im != 0.0));
+    let x = solve(&shared_pattern, &A, false, 0.0);
     assert!(residual(&A, 0.0, &x) < 1e-15, "{x:?}");
 }
 

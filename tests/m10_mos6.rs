@@ -57,7 +57,12 @@ fn power_law(
     } else {
         (phi.sqrt() - vbs / (2. * phi.sqrt())).max(0.)
     };
-    let vgon = vgs - f64::mul_add(sigma, -vds, f64::mul_add(gamma1, -vbs, vbi + gamma * sarg));
+    let vgon = vgs
+        - f64::mul_add(
+            sigma,
+            -vds,
+            f64::mul_add(gamma1, -vbs, f64::mul_add(gamma, sarg, vbi)),
+        );
     if vgon <= 0. {
         return 0.;
     }
@@ -191,7 +196,7 @@ fn process_extraction_and_temperature_follow_mos6temp() {
         let tphi = t / REFTEMP * (phi - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);
         let vbi = 0.5f64.mul_add(
             tphi - phi,
-            0.5f64.mul_add(eg1 - band_gap(t), vto - gamma * phi.sqrt()),
+            0.5f64.mul_add(eg1 - band_gap(t), f64::mul_add(gamma, -phi.sqrt(), vto)),
         );
         let expected = power_law(
             kc / (ratio * ratio.sqrt()) * 5.,

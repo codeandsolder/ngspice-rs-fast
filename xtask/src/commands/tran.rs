@@ -585,10 +585,8 @@ mod tests {
         for t in times(step) {
             if t.to_bits() == 5.0_f64.to_bits() {
                 rows.push((t, jump(t, false)));
-                rows.push((t, jump(t, true)));
-            } else {
-                rows.push((t, jump(t, true)));
             }
+            rows.push((t, jump(t, true)));
         }
         plot(&rows)
     }

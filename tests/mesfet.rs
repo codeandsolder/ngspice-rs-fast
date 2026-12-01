@@ -515,7 +515,7 @@ fn transient_gate_charge_delays_the_common_source_stage() {
     let index = |t: f64| {
         plot.rows()
             .position(|p| p[0].re >= t)
-            .unwrap_or(plot.point_count() - 1)
+            .unwrap_or_else(|| plot.point_count() - 1)
     };
     // 2 ns after the edge the gate lags the 0 V source level (RG CGS ~ 10 ns).
     let early = value(&plot, "v(g)", index(13e-9));

@@ -106,7 +106,7 @@ fn process_extraction_uses_the_tnom_intrinsic_density_of_mos3temp() {
         let tphi = t / REFTEMP * (phi - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);
         let vbi = 0.5f64.mul_add(
             tphi - phi,
-            0.5f64.mul_add(eg - band_gap(t), vto - gamma * phi.sqrt()),
+            0.5f64.mul_add(eg - band_gap(t), f64::mul_add(gamma, -phi.sqrt(), vto)),
         );
         let vth = gamma.mul_add(tphi.sqrt(), vbi);
         let fbody = 0.5 * gamma / (2. * tphi.sqrt());

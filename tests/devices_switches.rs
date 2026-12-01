@@ -235,37 +235,41 @@ fn initial_flags_decide_inside_the_band_and_float_flips_report_nonconvergence() 
 #[test]
 fn current_switches_sense_their_controlling_branch() {
     // i(vs) is the unknown in the branch row; the switch closes above IT+IH.
-    let c = circuit(
+    let device_circuit = circuit(
         "vin in 0 1\nr1 in a 1k\nw1 a 0 vs wm\nvs s 0 0\nrs s 0 1\n\
          .model wm csw(it=1m ih=0.2m ron=5)",
     )
     .unwrap();
-    let history = c.state_history().unwrap();
-    let branch = c.branch_rows(3).unwrap().start;
-    let n = c.unknown_count();
-    let a = c.unknowns().node_row(c.nodes().get("a").unwrap()).unwrap();
-    for (current, closed) in [(1.3e-3, true), (1.1e-3, false), (-5e-3, false)] {
-        let mut x = Vector::zeros(n);
-        x.as_mut_slice()[branch] = current;
-        let mut matrix = SparseMatrix::new(n, n);
-        let mut trial = history.trial_in(IterationPhase::Predict, None).unwrap();
-        c.load(
-            &LoadRequest {
-                mode: AnalysisMode::OperatingPoint,
-                solution: &x,
-                model_context: &ModelContext::default(),
-                integration: None,
-                history: &history,
-                forcing: None,
-            },
-            &mut matrix,
-            &mut Vector::zeros(n),
-            &mut trial,
-        )
+    let history = device_circuit.state_history().unwrap();
+    let branch = device_circuit.branch_rows(3).unwrap().start;
+    let dimension = device_circuit.unknown_count();
+    let terminal_row = device_circuit
+        .unknowns()
+        .node_row(device_circuit.nodes().get("a").unwrap())
         .unwrap();
+    for (current, closed) in [(1.3e-3, true), (1.1e-3, false), (-5e-3, false)] {
+        let mut bias = Vector::zeros(dimension);
+        bias.as_mut_slice()[branch] = current;
+        let mut matrix = SparseMatrix::new(dimension, dimension);
+        let mut trial = history.trial_in(IterationPhase::Predict, None).unwrap();
+        device_circuit
+            .load(
+                &LoadRequest {
+                    mode: AnalysisMode::OperatingPoint,
+                    solution: &bias,
+                    model_context: &ModelContext::default(),
+                    integration: None,
+                    history: &history,
+                    forcing: None,
+                },
+                &mut matrix,
+                &mut Vector::zeros(dimension),
+                &mut trial,
+            )
+            .unwrap();
         matrix.fold_duplicates();
-        let g = matrix.get(a, a) - 1e-3;
-        close(g, if closed { 0.2 } else { 1e-12 });
+        let conductance = matrix.get(terminal_row, terminal_row) - 1e-3;
+        close(conductance, if closed { 0.2 } else { 1e-12 });
         // Slot 1 records the control value.
         assert_eq!(trial.values()[1], current);
     }

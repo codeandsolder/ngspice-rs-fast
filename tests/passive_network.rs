@@ -612,7 +612,7 @@ fn explicit_damping_distinguishes_bias_frequency_and_time_domain() -> SpiceResul
         AnalysisKind::Transient,
         &["100n", "30u", "0", "100n"],
     )?;
-    for v in tran.column("v(port)").unwrap().iter() {
+    for v in &tran.column("v(port)").unwrap() {
         assert!((v.re - 1. / 1.3).abs() <= 1e-8, "{v:?}");
     }
     let op = run(&mut circuit, AnalysisKind::OperatingPoint, &[])?;

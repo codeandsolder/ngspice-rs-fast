@@ -61,7 +61,12 @@ ipulse n22 0 pulse(0 1m 0.1m 10u 10u 50u 0.2m 2)
 ";
 
 fn loads() -> String {
-    (1..=22).map(|k| format!("r{k} n{k} 0 1k\n")).collect()
+    use std::fmt::Write as _;
+    let mut deck = String::new();
+    for k in 1..=22 {
+        writeln!(deck, "r{k} n{k} 0 1k").unwrap();
+    }
+    deck
 }
 
 /// Runs `cards` (title and `.end` added) under `analysis` in C, returning the

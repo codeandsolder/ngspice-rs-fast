@@ -594,12 +594,12 @@ fn source_functions_pulse_count_and_pwl_options_round_trip() {
 
 #[test]
 fn waveform_maximum_field_count_round_trips() {
+    use std::fmt::Write as _;
     let mut deck = String::from("title\nv1 a 0 PwL(");
     for i in 0..2048 {
         if i != 0 {
             deck.push(' ');
         }
-        use std::fmt::Write as _;
         write!(deck, "{i} 1m").unwrap();
     }
     deck.push_str(")\ni1 a 0 SiNe(0 1m 1k 0 0 90)\n.end\n");
@@ -870,6 +870,7 @@ fn spelling_and_grouping_are_not_algebraic_equivalence() {
 
 #[test]
 fn deferred_subcircuit_measurement_ignores_physical_source_maps() {
+    use ngspice_rs::netlist::ast::MeasureRequest;
     let a = parse("t\n.subckt s a b\nr1 a b 1k\n.meas tran x find v(a)\n+ at={1m}\n.ends\n.end\n");
     let b = parse(
         "t\n\n* relocated\n.subckt s a b\nr1 a b 1k\n.meas tran x find v(a) at={1m}\n.ends\n.end\n",
@@ -877,7 +878,6 @@ fn deferred_subcircuit_measurement_ignores_physical_source_maps() {
     assert_ne!(a, b);
     assert!(semantic_eq(&a, &b), "{:?}", semantic_diff(&a, &b));
     let mut changed = b.clone();
-    use ngspice_rs::netlist::ast::MeasureRequest;
     let MeasureRequest::Deferred { auto_gnd, .. } =
         &mut changed.subcircuits[0].measurements[0].request
     else {

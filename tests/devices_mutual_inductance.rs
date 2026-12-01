@@ -386,7 +386,7 @@ fn bounded_circuit(body: &str, limits: MutualLimits) -> SpiceResult<Circuit> {
     Circuit::from_netlist_with_mutual_limits(&netlist, &ModelContext::default(), limits)
 }
 
-fn resource_error(error: SpiceError, expected: &str) {
+fn resource_error(error: &SpiceError, expected: &str) {
     assert!(
         matches!(
             error,
@@ -409,12 +409,12 @@ fn pair_and_group_limits_are_preflighted_before_expansion() {
     }
     large.push_str(" 0.01");
     resource_error(
-        bounded_circuit(&large, MutualLimits::default()).unwrap_err(),
+        &bounded_circuit(&large, MutualLimits::default()).unwrap_err(),
         "mutual pair limit exceeded",
     );
     let overlap = "l1 a 0 1\nl2 b 0 1\nl3 c 0 1\nl4 d 0 1\nk1 l1 l2 l3 0.1\nk2 l2 l3 l4 0.1";
     resource_error(
-        bounded_circuit(
+        &bounded_circuit(
             overlap,
             MutualLimits {
                 pairs: 5,
@@ -425,7 +425,7 @@ fn pair_and_group_limits_are_preflighted_before_expansion() {
         "k2: mutual pair limit exceeded",
     );
     resource_error(
-        bounded_circuit(
+        &bounded_circuit(
             overlap,
             MutualLimits {
                 group_inductors: 3,
@@ -445,7 +445,7 @@ fn pair_and_group_limits_are_preflighted_before_expansion() {
     )
     .unwrap();
     resource_error(
-        bounded_circuit(
+        &bounded_circuit(
             overlap,
             MutualLimits {
                 storage_bytes: 0,
@@ -456,7 +456,7 @@ fn pair_and_group_limits_are_preflighted_before_expansion() {
         "mutual storage limit exceeded",
     );
     resource_error(
-        bounded_circuit(
+        &bounded_circuit(
             overlap,
             MutualLimits {
                 validation_work: 0,
@@ -493,11 +493,11 @@ fn failed_binding_does_not_publish_partial_terms_or_setup() {
     circuit
         .add_instances(&netlist.devices, &models, &ModelContext::default())
         .unwrap();
-    resource_error(circuit.finalize().unwrap_err(), "mutual pair limit");
+    resource_error(&circuit.finalize().unwrap_err(), "mutual pair limit");
     assert!(circuit.mutual_terms(&ModelContext::default()).is_err());
     assert!(circuit.setup_elements(2).is_err());
     assert!(circuit.new_matrix().is_err());
-    resource_error(circuit.finalize().unwrap_err(), "mutual pair limit");
+    resource_error(&circuit.finalize().unwrap_err(), "mutual pair limit");
 }
 
 #[test]

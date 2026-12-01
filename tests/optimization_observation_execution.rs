@@ -270,41 +270,33 @@ fn benchmark_real_producer_selection() {
         full_circuit.set_observations(&queries).unwrap();
         let mut selected_circuit = config.circuit(&netlist).unwrap();
         selected_circuit.set_observations(&queries).unwrap();
+        let mut selected = || {
+            let start = Instant::now();
+            let answer = plan
+                .run(
+                    std::slice::from_ref(&analysis),
+                    &mut selected_circuit,
+                    &context,
+                    &scope,
+                )
+                .unwrap();
+            selected_time += start.elapsed();
+            accepted = answer[0].accepted_points;
+            retained_cells = answer[0].retained_cells;
+            black_box(answer);
+        };
+        let mut full = || {
+            let start = Instant::now();
+            black_box(analysis.run_plots(&mut full_circuit, &context).unwrap());
+            full_time += start.elapsed();
+        };
         // Alternate order to reduce systematic heat/cache bias.
         if i % 2 == 0 {
-            let start = Instant::now();
-            let answer = plan
-                .run(
-                    std::slice::from_ref(&analysis),
-                    &mut selected_circuit,
-                    &context,
-                    &scope,
-                )
-                .unwrap();
-            selected_time += start.elapsed();
-            accepted = answer[0].accepted_points;
-            retained_cells = answer[0].retained_cells;
-            black_box(answer);
-            let start = Instant::now();
-            black_box(analysis.run_plots(&mut full_circuit, &context).unwrap());
-            full_time += start.elapsed();
+            selected();
+            full();
         } else {
-            let start = Instant::now();
-            black_box(analysis.run_plots(&mut full_circuit, &context).unwrap());
-            full_time += start.elapsed();
-            let start = Instant::now();
-            let answer = plan
-                .run(
-                    std::slice::from_ref(&analysis),
-                    &mut selected_circuit,
-                    &context,
-                    &scope,
-                )
-                .unwrap();
-            selected_time += start.elapsed();
-            accepted = answer[0].accepted_points;
-            retained_cells = answer[0].retained_cells;
-            black_box(answer);
+            full();
+            selected();
         }
     }
     assert_eq!(accepted, full_plot.point_count());

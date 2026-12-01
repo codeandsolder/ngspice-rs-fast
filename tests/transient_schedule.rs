@@ -129,6 +129,28 @@ fn rejects_invalid_schedules_and_conflicting_requests() {
 fn interpolated_output_never_changes_the_accepted_trajectory() {
     use ngspice_rs::analysis::{Plot, PointSink, companion_transient_into};
     use ngspice_rs::primitives::{Complex, SpiceResult};
+    #[derive(Default)]
+    struct Selected {
+        column: Vec<usize>,
+        values: Vec<Complex>,
+    }
+    impl PointSink for Selected {
+        fn begin(&mut self, header: &Plot) -> SpiceResult<()> {
+            self.column.push(header.variable_index("v(out)").unwrap());
+            Ok(())
+        }
+        fn selected_columns(&self) -> Option<&[usize]> {
+            Some(&self.column)
+        }
+        fn point(&mut self, values: &[Complex]) -> SpiceResult<()> {
+            assert_eq!(values.len(), 1);
+            self.values.push(values[0]);
+            Ok(())
+        }
+        fn end(&mut self) -> SpiceResult<()> {
+            Ok(())
+        }
+    }
     let text =
         "sample policy\nv1 in 0 1\nr1 in out 1k\nc1 out 0 1u ic=0\n.options reltol=1e-5\n.end\n";
     let netlist = Parser::new()
@@ -204,28 +226,6 @@ fn interpolated_output_never_changes_the_accepted_trajectory() {
             // A selected sink requesting no scale still receives the same
             // interpolated physical column; the wrapper negotiates time
             // internally and strips it before delivery.
-            #[derive(Default)]
-            struct Selected {
-                column: Vec<usize>,
-                values: Vec<Complex>,
-            }
-            impl PointSink for Selected {
-                fn begin(&mut self, header: &Plot) -> SpiceResult<()> {
-                    self.column.push(header.variable_index("v(out)").unwrap());
-                    Ok(())
-                }
-                fn selected_columns(&self) -> Option<&[usize]> {
-                    Some(&self.column)
-                }
-                fn point(&mut self, values: &[Complex]) -> SpiceResult<()> {
-                    assert_eq!(values.len(), 1);
-                    self.values.push(values[0]);
-                    Ok(())
-                }
-                fn end(&mut self) -> SpiceResult<()> {
-                    Ok(())
-                }
-            }
             let mut selected = Selected::default();
             let selected_stats = companion_transient_into(
                 &mut config.circuit(&netlist).unwrap(),

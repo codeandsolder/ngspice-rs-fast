@@ -629,13 +629,16 @@ fn sparse_high_degree_polynomial_preserves_signed_powers_ac_and_transient() {
     let expected = |x: f64| {
         3.0f64.mul_add(
             x.powi(301),
-            2.0f64.mul_add(x.powi(300), 1. + 0.25 * x - 0.5 * x.powi(33)),
+            2.0f64.mul_add(
+                x.powi(300),
+                0.5f64.mul_add(-x.powi(33), 0.25f64.mul_add(x, 1.)),
+            ),
         )
     };
     let derivative = |x: f64| {
         903.0f64.mul_add(
             x.powi(300),
-            600.0f64.mul_add(x.powi(299), 0.25 - 16.5 * x.powi(32)),
+            600.0f64.mul_add(x.powi(299), 16.5f64.mul_add(-x.powi(32), 0.25)),
         )
     };
     let body = format!("vin in 0 dc -1 ac 1\n{law}");

@@ -630,6 +630,7 @@ fn noise_driver_consumes_prepared_model_generators_and_ac_charge() {
 #[test]
 #[ignore = "opt-in release benchmark of real engine loads; never a timing assertion"]
 fn prepared_kernel_load_benchmark_against_in_tree_behavioural_model() {
+    const REPEATS: usize = 10_000;
     use std::hint::black_box;
     use std::path::Path;
     use std::time::Instant;
@@ -685,7 +686,6 @@ b1 out 0 i=0.001*v(out)+0.0002*v(out)^3
         }
         (start.elapsed(), digest)
     };
-    const REPEATS: usize = 10_000;
     let (a_time, a_digest) = load_one(&native, REPEATS);
     let (b_time, b_digest) = load_one(&behavioural, REPEATS);
     close(a_digest, b_digest);

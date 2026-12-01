@@ -1023,9 +1023,52 @@ fn scalar_channel_charge(
     Ok([tr.unscaled_drain_current, q.qgate, q.qbulk, q.qdrn])
 }
 
+fn differential_channel_charge(
+    fixture: &PhysicalFixture,
+    initial: [f64; 3],
+    rates: [f64; 3],
+) -> SpiceResult<[crate::maths::taylor::differential::Differential<3>; 4]> {
+    use crate::maths::taylor::{Jet, differential::Differential};
+    let variables = [0, 1, 2]
+        .map(|i| Differential::<3>::variable(i, Jet::affine(8, initial[i], rates[i])).unwrap());
+    let [vg, vd, vb] = variables;
+    let mut instance = fixture.instance.clone();
+    let e = super::channel::electrostatics_constitutive(
+        &fixture.model,
+        &mut instance,
+        &fixture.size,
+        &fixture.parameters.electrostatics,
+        vb.clone(),
+        vg.clone(),
+        vd.clone(),
+    )?;
+    let transport = super::channel::transport_constitutive(
+        &fixture.model,
+        &mut instance,
+        &fixture.size,
+        &fixture.parameters.transport,
+        [vb, vg, vd.clone(), vd, Differential::constant(8, 0.)],
+        &e,
+    )?;
+    let charge = super::charge::intrinsic_constitutive(
+        &fixture.model,
+        &mut instance,
+        &fixture.size,
+        true,
+        &e,
+        &transport,
+    )?;
+    Ok([
+        transport.unscaled_drain_current,
+        charge.qgate,
+        charge.qbulk,
+        charge.qdrn,
+    ])
+}
+
 #[test]
 fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -> SpiceResult<()> {
-    use crate::maths::taylor::{Jet, differential::Differential};
+    use crate::maths::taylor::Jet;
 
     fn at(jet: &Jet, t: f64) -> f64 {
         jet.coefficients()
@@ -1070,43 +1113,7 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
                     [1.2, -0.3, -0.7],
                 ] {
                     let rates = [0.002, -0.001, 0.0007];
-                    let variables = [0, 1, 2].map(|i| {
-                        Differential::<3>::variable(i, Jet::affine(8, initial[i], rates[i]))
-                            .unwrap()
-                    });
-                    let [vg, vd, vb] = variables;
-                    let mut instance = fixture.instance.clone();
-                    let e = super::channel::electrostatics_constitutive(
-                        &fixture.model,
-                        &mut instance,
-                        &fixture.size,
-                        &fixture.parameters.electrostatics,
-                        vb.clone(),
-                        vg.clone(),
-                        vd.clone(),
-                    )?;
-                    let transport = super::channel::transport_constitutive(
-                        &fixture.model,
-                        &mut instance,
-                        &fixture.size,
-                        &fixture.parameters.transport,
-                        [vb, vg, vd.clone(), vd, Differential::constant(8, 0.)],
-                        &e,
-                    )?;
-                    let charge = super::charge::intrinsic_constitutive(
-                        &fixture.model,
-                        &mut instance,
-                        &fixture.size,
-                        true,
-                        &e,
-                        &transport,
-                    )?;
-                    let laws = [
-                        transport.unscaled_drain_current,
-                        charge.qgate,
-                        charge.qbulk,
-                        charge.qdrn,
-                    ];
+                    let laws = differential_channel_charge(&fixture, initial, rates)?;
                     let scalar = |point| scalar_channel_charge(&fixture, point);
                     for t in [0., 0.25, 0.5] {
                         let sample = std::array::from_fn(|i| rates[i].mul_add(t, initial[i]));

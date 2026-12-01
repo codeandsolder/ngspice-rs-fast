@@ -66,8 +66,7 @@ impl DiodeStage {
     /// The bias by bisection of the (monotonic) closed form.
     fn bias(&self) -> f64 {
         let vte = self.vte();
-        let f =
-            |v: f64| GMIN.mul_add(v, self.is.mul_add((v / vte).exp() - 1., v / self.r)) - self.i0;
+        let f = |v: f64| GMIN.mul_add(v, self.is.mul_add((v / vte).exp_m1(), v / self.r)) - self.i0;
         let (mut low, mut high) = (0., 2.);
         for _ in 0..200 {
             let mid = f64::midpoint(low, high);
@@ -234,7 +233,7 @@ mod binding {
     #[derive(Debug)]
     struct Terms {
         nodes: [NodeId; 2],
-        terms: Vec<DistortionTerm>,
+        products: Vec<DistortionTerm>,
         probe: Option<NodeId>,
     }
 
@@ -255,7 +254,7 @@ mod binding {
             if let Some(node) = self.probe {
                 context.voltage(node)?;
             }
-            Ok(DeviceDistortion::Terms(self.terms.clone()))
+            Ok(DeviceDistortion::Terms(self.products.clone()))
         }
     }
 
@@ -276,7 +275,7 @@ mod binding {
         circuit
             .add_device(Box::new(Terms {
                 nodes: [a, NodeId::GROUND],
-                terms,
+                products: terms,
                 probe,
             }))
             .unwrap();

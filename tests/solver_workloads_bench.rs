@@ -287,10 +287,10 @@ fn independent_complex_mesh_crossover() {
             let scalar: Vec<_> = matrices
                 .iter()
                 .map(|matrix| {
-                    let factor = match previous.as_ref() {
-                        Some(old) => matrix.factorize_reusing(old).unwrap(),
-                        None => matrix.factorize().unwrap(),
-                    };
+                    let factor = previous.as_ref().map_or_else(
+                        || matrix.factorize().unwrap(),
+                        |old| matrix.factorize_reusing(old).unwrap(),
+                    );
                     previous = Some(factor.clone());
                     black_box(factor)
                 })

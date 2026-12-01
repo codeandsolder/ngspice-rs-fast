@@ -101,6 +101,7 @@ fn operating_point_obeys_independent_gummel_poon_equations_and_kcl() {
 /// intentionally fixed at 27 C; the actual junction temperature varies.
 #[test]
 fn mixed_thermal_conventions_match_independent_saturation_currents() {
+    use std::fmt::Write as _;
     let body = "is=3e-13 bf=150 br=9 ikf=.018 ikr=.06 vaf=55 var=22 ise=4e-14 ne=1.4 isc=2e-13 nc=1.3 tnom=27";
     for (temp, legacy_ic, native_ic, legacy_ib, native_ib) in [
         (
@@ -126,7 +127,6 @@ fn mixed_thermal_conventions_match_independent_saturation_currents() {
         ),
     ] {
         let mut deck = String::new();
-        use std::fmt::Write as _;
         let cases = [
             ("npn", 1., native_ic, native_ib),
             ("pnp", -1., native_ic, native_ib),
@@ -238,44 +238,44 @@ fn load(
 }
 
 fn load_on(
-    c: &Circuit,
-    x: &Vector,
+    circuit: &Circuit,
+    bias: &Vector,
     history: &StateHistory,
     context: &ModelContext,
     coefficients: Option<&Coefficients>,
-    mut a: SparseMatrix,
+    mut matrix: SparseMatrix,
 ) -> (SparseMatrix, Vector, Vec<f64>) {
-    let n = c.unknown_count();
-    let mut b = Vector::zeros(n);
+    let dimension = circuit.unknown_count();
+    let mut rhs = Vector::zeros(dimension);
     let mut trial = history.trial();
-    let (mode, forcing) = match coefficients {
-        Some(k) => (
+    let (mode, forcing) = coefficients.map_or((AnalysisMode::OperatingPoint, None), |coeff| {
+        (
             AnalysisMode::Transient {
-                time: k.dt(),
-                dt: k.dt(),
+                time: coeff.dt(),
+                dt: coeff.dt(),
             },
             Some(Forcing {
                 limit: Limit::Right,
-                timing: TransientTiming::new(k.dt(), 10. * k.dt(), k.dt()).unwrap(),
+                timing: TransientTiming::new(coeff.dt(), 10. * coeff.dt(), coeff.dt()).unwrap(),
             }),
-        ),
-        None => (AnalysisMode::OperatingPoint, None),
-    };
-    c.load(
-        &LoadRequest {
-            mode,
-            solution: x,
-            model_context: context,
-            integration: coefficients,
-            history,
-            forcing,
-        },
-        &mut a,
-        &mut b,
-        &mut trial,
-    )
-    .unwrap();
-    (a, b, trial.values().to_vec())
+        )
+    });
+    circuit
+        .load(
+            &LoadRequest {
+                mode,
+                solution: bias,
+                model_context: context,
+                integration: coefficients,
+                history,
+                forcing,
+            },
+            &mut matrix,
+            &mut rhs,
+            &mut trial,
+        )
+        .unwrap();
+    (matrix, rhs, trial.values().to_vec())
 }
 
 fn residual(a: &SparseMatrix, b: &Vector, x: &Vector) -> Vec<f64> {
@@ -1016,7 +1016,7 @@ fn bipolar_reverse_diffusion_and_depletion_crossings_are_localized()
                 let base_current = 1e-12f64.mul_add(vbe + vbc, be / 100. + bc / 2.);
                 let collector_current = 1e-12f64.mul_add(
                     collector,
-                    1e-12f64.mul_add(-vbc, (be - bc) * inverse_qb - bc / 2.),
+                    1e-12f64.mul_add(-vbc, f64::mul_add(be - bc, inverse_qb, -(bc / 2.))),
                 );
                 let diffusion = if vbe > 0. {
                     5e-9 * f64::mul_add(gbe, inverse_qb, -(be / 10.))

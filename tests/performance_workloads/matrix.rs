@@ -347,11 +347,10 @@ pub fn frequency_ensemble(width: u32, height: u32, count: u32) {
                     rhs[t.row] = rhs[t.row] + Complex::imaginary(t.value * omega) * exact[t.col];
                 }
                 let start = Instant::now();
-                let lu = if let Some(old) = &previous {
-                    m.factorize_reusing(old).unwrap()
-                } else {
-                    m.factorize().unwrap()
-                };
+                let lu = previous.as_ref().map_or_else(
+                    || m.factorize().unwrap(),
+                    |old| m.factorize_reusing(old).unwrap(),
+                );
                 factor += start.elapsed();
                 work += lu.factor_work();
                 let storage = lu.factor_storage();

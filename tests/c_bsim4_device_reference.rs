@@ -395,7 +395,7 @@ fn edge_kcl(plot: &Plot, label: &str) {
             let scale: f64 = components.iter().map(|x| x.abs()).sum();
             let residual: f64 = components.iter().sum();
             assert!(
-                residual.abs() <= 1e-10 * scale + 1e-15,
+                residual.abs() <= 1e-10f64.mul_add(scale, 1e-15),
                 "{label}: KCL {index}: {components:?}"
             );
         }
@@ -422,7 +422,7 @@ fn asymmetric_gidl_gisl_both_polarities_and_modes_match_c() {
                     // mode-one enhancement clamp independently.
                     let body_sweep = format!(
                         ".save all @m1[igidl] @m1[igisl]\n.dc vb {} {} {}",
-                        polarity * -1.,
+                        -polarity,
                         polarity * 0.1,
                         polarity * 0.05
                     );

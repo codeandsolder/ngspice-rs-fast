@@ -843,14 +843,16 @@ impl<'a> TransportCase<'a> {
     }
 
     fn verify(&self, plot: &Plot, control: &str) {
-        let knots: Vec<[f64; 2]> = self
+        let waveform = self
             .waveform
             .split_whitespace()
             .map(|value| value.parse::<f64>().unwrap())
-            .collect::<Vec<_>>()
-            .chunks_exact(2)
-            .map(|pair| [pair[0], pair[1]])
-            .collect();
+            .collect::<Vec<_>>();
+        let (knots, remainder) = waveform.as_chunks::<2>();
+        assert!(
+            remainder.is_empty(),
+            "waveform fixture has an incomplete pair"
+        );
         let t = times(plot);
         let on = |index| value(plot, "v(out)", index) > 1.25;
         assert_eq!(on(0), self.initial, "{} {control} initial state", self.name);
@@ -878,7 +880,7 @@ impl<'a> TransportCase<'a> {
             } else {
                 self.center - self.width
             };
-            let deadline = reference.physical_deadline(&knots, boundary, self.delay);
+            let deadline = reference.physical_deadline(knots, boundary, self.delay);
             assert!(
                 (before - deadline).abs().min((after - deadline).abs()) <= 2e-15,
                 "{} {control}: exact boundary {deadline:e} not landed in [{before:e}, {after:e}]",

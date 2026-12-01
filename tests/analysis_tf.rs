@@ -203,8 +203,8 @@ fn a_finite_gain_non_inverting_amplifier_matches_its_closed_form() {
             m[0][2].mul_add(
                 m[1][1].mul_add(-m[2][0], m[1][0] * m[2][1]),
                 m[0][1].mul_add(
-                    -(m[1][0] * m[2][2] - m[1][2] * m[2][0]),
-                    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]),
+                    m[1][2].mul_add(m[2][0], -(m[1][0] * m[2][2])),
+                    m[0][0] * m[1][1].mul_add(m[2][2], -(m[1][2] * m[2][1])),
                 ),
             )
         };

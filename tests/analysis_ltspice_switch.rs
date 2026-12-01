@@ -686,27 +686,28 @@ fn physical_switch_reference(
         (limit.map_or(current, |l| current.clamp(-l, l)), shifted)
     } else {
         let l = limit.unwrap_or(10.);
-        let current = if let Some(epsilon) = epsilon {
-            let forward = -shifted;
-            if forward <= 0. {
-                0.
-            } else if epsilon == 0. {
-                -l * (g * forward / l).tanh()
-            } else {
-                let a = g * epsilon / l;
-                let mut join = a / 2.;
-                for _ in 0..10 {
-                    join -= ((2. * join).sinh() - a) / (2. * (2. * join).cosh());
-                }
-                if voltage > -offset - epsilon {
-                    -l * join.tanh() * (forward / epsilon).powi(2)
+        let current = epsilon.map_or_else(
+            || l * (g * voltage / l).tanh(),
+            |epsilon| {
+                let forward = -shifted;
+                if forward <= 0. {
+                    0.
+                } else if epsilon == 0. {
+                    -l * (g * forward / l).tanh()
                 } else {
-                    -l * (g * (-offset - epsilon - voltage) / l + join).tanh()
+                    let a = g * epsilon / l;
+                    let mut join = a / 2.;
+                    for _ in 0..10 {
+                        join -= ((2. * join).sinh() - a) / (2. * (2. * join).cosh());
+                    }
+                    if voltage > -offset - epsilon {
+                        -l * join.tanh() * (forward / epsilon).powi(2)
+                    } else {
+                        -l * (g * (-offset - epsilon - voltage) / l + join).tanh()
+                    }
                 }
-            }
-        } else {
-            l * (g * voltage / l).tanh()
-        };
+            },
+        );
         (current, voltage)
     };
     leakage.mul_add(1e-12, active)

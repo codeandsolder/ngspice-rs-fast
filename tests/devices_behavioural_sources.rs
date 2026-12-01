@@ -462,7 +462,7 @@ fn residual(circuit: &Circuit, x: &Vector) -> Vec<Real> {
 fn newton_residuals_are_consistent_with_their_jacobians() {
     // The linearised load A(x0) x0 - b(x0) is the physical residual, and its
     // finite-difference Jacobian is A(x0) for every row a B source touches.
-    let c = circuit(
+    let device_circuit = circuit(
         "vin in 0 dc 1\nrin in 0 1k\nvx x 0 dc 0.5\nrx x 0 2k\n\
          b1 o1 0 v=exp(v(in,x))*i(vx) + sqrt(1 + v(o2)^2) m=2 tc1=1m temp=40\n\
          r1 o1 0 1k\n\
@@ -471,25 +471,28 @@ fn newton_residuals_are_consistent_with_their_jacobians() {
          e1 o4 0 value={v(o1)*v(o3) + i(b1)*100}\nr4 o4 0 1k",
     )
     .unwrap();
-    let n = c.unknown_count();
-    let mut x = Vector::zeros(n);
-    for (row, value) in x.as_mut_slice().iter_mut().enumerate() {
+    let dimension = device_circuit.unknown_count();
+    let mut bias = Vector::zeros(dimension);
+    for (row, value) in bias.as_mut_slice().iter_mut().enumerate() {
         *value = 0.05f64.mul_add(
             -exact_unsigned_real(row % 3).unwrap(),
             0.17f64.mul_add(exact_unsigned_real(row).unwrap(), 0.3),
         );
     }
-    let (a, _) = load(&c, &x, &ModelContext::default());
-    let dense = |row: usize, col: usize| a.get(row, col);
-    for col in 0..n {
-        let h = 1e-6 * x.as_slice()[col].abs().max(1.);
-        let mut up = x.clone();
-        up.as_mut_slice()[col] += h;
-        let mut down = x.clone();
-        down.as_mut_slice()[col] -= h;
-        let (ru, rd) = (residual(&c, &up), residual(&c, &down));
-        for row in 0..n {
-            let numeric = (ru[row] - rd[row]) / (2. * h);
+    let (matrix, _) = load(&device_circuit, &bias, &ModelContext::default());
+    let dense = |row: usize, col: usize| matrix.get(row, col);
+    for col in 0..dimension {
+        let difference_step = 1e-6 * bias.as_slice()[col].abs().max(1.);
+        let mut up = bias.clone();
+        up.as_mut_slice()[col] += difference_step;
+        let mut down = bias.clone();
+        down.as_mut_slice()[col] -= difference_step;
+        let (ru, rd) = (
+            residual(&device_circuit, &up),
+            residual(&device_circuit, &down),
+        );
+        for row in 0..dimension {
+            let numeric = (ru[row] - rd[row]) / (2. * difference_step);
             let analytic = dense(row, col);
             assert!(
                 (numeric - analytic).abs() <= 1e-6 * analytic.abs().max(1.),
@@ -501,29 +504,39 @@ fn newton_residuals_are_consistent_with_their_jacobians() {
 
 #[test]
 fn voltage_and_current_outputs_stamp_like_asrcload() {
-    let c = circuit(
+    let device_circuit = circuit(
         "vin in 0 dc 1\nrin in 0 1k\nb1 o 0 v=3*v(in)^2 m=2\nr1 o 0 1k\n\
          b2 p q i=5m*v(in)^3\nrp p 0 1k\nrq q 0 1k",
     )
     .unwrap();
-    let n = c.unknown_count();
-    let mut x = Vector::zeros(n);
-    let (input, o, p, q) = (row(&c, "in"), row(&c, "o"), row(&c, "p"), row(&c, "q"));
-    x.as_mut_slice()[input] = 0.5;
-    let (a, b) = load(&c, &x, &ModelContext::default());
-    let k = branch(&c, "b1");
+    let dimension = device_circuit.unknown_count();
+    let mut bias = Vector::zeros(dimension);
+    let (input, output_row, positive_row, negative_row) = (
+        row(&device_circuit, "in"),
+        row(&device_circuit, "o"),
+        row(&device_circuit, "p"),
+        row(&device_circuit, "q"),
+    );
+    bias.as_mut_slice()[input] = 0.5;
+    let (matrix, rhs) = load(&device_circuit, &bias, &ModelContext::default());
+    let branch_row = branch(&device_circuit, "b1");
     // v(o) - m f = m (f - f' x0): f = 0.75, f' = 3 at 0.5, m = 2.
-    assert_eq!(a.get(o, k), 1.);
-    assert_eq!(a.get(k, o), 1.);
-    assert_eq!(a.get(k, input), -6.);
-    assert!(2.0f64.mul_add(-(0.75 - 1.5), b.as_slice()[k]).abs() < 1e-15);
+    assert_eq!(matrix.get(output_row, branch_row), 1.);
+    assert_eq!(matrix.get(branch_row, output_row), 1.);
+    assert_eq!(matrix.get(branch_row, input), -6.);
+    assert!(
+        2.0f64
+            .mul_add(-(0.75 - 1.5), rhs.as_slice()[branch_row])
+            .abs()
+            < 1e-15
+    );
     // The current 5m v^3 flows from p through the source to q.
-    let g = 15e-3 * 0.25;
-    assert!((a.get(p, input) - g).abs() < 1e-18);
-    assert!((a.get(q, input) + g).abs() < 1e-18);
-    let equivalent = f64::mul_add(g, -0.5, 5e-3 * 0.125);
-    assert!((b.as_slice()[p] + equivalent).abs() < 1e-18);
-    assert!((b.as_slice()[q] - equivalent).abs() < 1e-18);
+    let conductance = 15e-3 * 0.25;
+    assert!((matrix.get(positive_row, input) - conductance).abs() < 1e-18);
+    assert!((matrix.get(negative_row, input) + conductance).abs() < 1e-18);
+    let equivalent = f64::mul_add(conductance, -0.5, 5e-3 * 0.125);
+    assert!((rhs.as_slice()[positive_row] + equivalent).abs() < 1e-18);
+    assert!((rhs.as_slice()[negative_row] - equivalent).abs() < 1e-18);
 }
 
 #[test]

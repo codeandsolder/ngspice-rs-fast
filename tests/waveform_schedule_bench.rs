@@ -21,6 +21,7 @@ fn system(deck: &str) -> LinearSystem {
 #[test]
 #[ignore = "opt-in waveform scheduling benchmark"]
 fn sparse_sources_and_large_pwl_deck() {
+    const LARGE_KNOTS: u32 = 65_536;
     const SOURCES: u32 = 4096;
     // Match the parser's existing maximum of 4096 numeric fields.
     const KNOTS: u32 = 2048;
@@ -85,7 +86,6 @@ fn sparse_sources_and_large_pwl_deck() {
     let large = system(&deck);
     benchmark_lookup(&large.sources[0].waveform, KNOTS);
     // The programmatic waveform API has no parser field limit.
-    const LARGE_KNOTS: u32 = 65_536;
     let large_waveform = Waveform::Pwl(
         PwlSource::plain(
             (0..LARGE_KNOTS)

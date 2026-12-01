@@ -102,8 +102,8 @@ fn malformed_and_unsupported_switch_cards_are_positioned_errors() {
         assert!(got.contains(message), "{text}: {got}");
         assert_eq!(error.is_not_yet_ported(), not_yet, "{text}: {got}");
         let location = match &error {
-            SpiceError::Parse { location, .. } => location.clone(),
-            SpiceError::Unsupported {
+            SpiceError::Parse { location, .. }
+            | SpiceError::Unsupported {
                 location: Some(location),
                 ..
             } => location.clone(),

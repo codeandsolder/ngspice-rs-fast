@@ -80,7 +80,7 @@ pub fn op(circuit: &mut Circuit) -> Plot {
 ///
 /// # Panics
 /// If the variable or sample does not exist.
-#[must_use]
+#[must_use = "the returned sample is the reference value to compare"]
 pub fn value(plot: &Plot, name: &str, point: usize) -> f64 {
     let index = plot
         .variable_index(name)

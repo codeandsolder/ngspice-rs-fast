@@ -220,11 +220,12 @@ fn mos6_fractional_saturation_voltage_does_not_obscure_analytic_cutoff_germ() ->
                     -bulk_slope,
                     1e-20,
                 );
-                for degree in 0..64 {
-                    let sum: f64 = rates.residual[degree].as_slice().iter().sum();
+                assert!(rates.residual.len() >= 64);
+                for (degree, residual) in rates.residual.iter().take(64).enumerate() {
+                    let sum: f64 = residual.as_slice().iter().sum();
                     close(sum, 0., 1e-16);
                     if degree > 1 {
-                        close(rates.residual[degree].get(gate).unwrap(), 0., 1e-16);
+                        close(residual.get(gate).unwrap(), 0., 1e-16);
                     }
                 }
             }
@@ -449,7 +450,7 @@ fn meyer_capable_state_layout_does_not_depend_on_oxide_selection() -> SpiceResul
             let mut c = config.circuit(&n)?;
             let index = c.devices().iter().position(|d| d.name() == "m1").unwrap();
             let slots = c.state_rows(index).unwrap();
-            let first = *layout.get_or_insert(slots.len());
+            let first = *layout.get_or_insert_with(|| slots.len());
             assert_eq!(slots.len(), first, "level {level}, {oxide}");
             let mut rates = 0;
             c.devices()[index].physical_rate_histories(&mut |_| {

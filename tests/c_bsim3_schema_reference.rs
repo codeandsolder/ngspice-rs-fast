@@ -2,6 +2,7 @@
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -37,7 +38,8 @@ fn model_defaults_match_all_c_numeric_fields() {
             .map(|p| (format!("@nn[{}]", p.name), model.get(p.name).unwrap())).collect();
         assert_eq!(expected.len(), 422);
         let queries: Vec<_> = expected.keys().cloned().collect();
-        let commands = queries.chunks(24).map(|chunk| format!("print {}\n", chunk.join(" "))).collect::<String>();
+        let mut commands = String::new();
+        for chunk in queries.chunks(24) { writeln!(commands, "print {}", chunk.join(" ")).unwrap(); }
         let polarity = f64::from(model.polarity);
         let text = format!("BSIM3 model defaults\nvd d 0 {}\nvg g 0 {polarity}\nm1 d g 0 0 nn l=1u w=2u\n{model_line}\n.options tnom={nominal} temp=37\n.control\nset numdgt=17\nop\n{commands}quit\n.endc\n.end\n", 0.1 * polarity);
         let directory = Scratch::new("c-bsim3-schema-reference").unwrap();

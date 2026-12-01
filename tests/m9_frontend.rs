@@ -110,7 +110,9 @@ fn scoped_cards_round_trip_and_expand_in_instance_order() {
         expanded
             .devices
             .iter()
-            .all(|device| !device.nodes.iter().any(|node| node.ends_with(".rail")))
+            .all(|device| !device.nodes.iter().any(|node| node
+                .rsplit_once('.')
+                .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("rail"))))
     );
     let config = RunConfig::from_netlist(&parsed.netlist).unwrap();
     let request = config.plan_for(&parsed.netlist.analyses[0]).unwrap();

@@ -193,17 +193,18 @@ fn unintegrated_physical_dae_matches_nonlinear_charge_equations() -> SpiceResult
             .unwrap();
         circuit.branch_rows(i).unwrap().start
     };
-    let (a, b, v, bv, q) = (row("a"), row("b"), branch("v1"), branch("b1"), branch("c2"));
-    let mut x = Vector::zeros(circuit.unknown_count());
+    let (node_a, node_b, voltage_branch, behavioural_branch, charge_branch) =
+        (row("a"), row("b"), branch("v1"), branch("b1"), branch("c2"));
+    let mut bias = Vector::zeros(circuit.unknown_count());
     for (row, value) in [
-        (a, 2.),
-        (b, 5.),
-        (v, -2e-3),
-        (bv, -6e-3),
-        (q, 1e-3),
-        (q + 1, 26e-6),
+        (node_a, 2.),
+        (node_b, 5.),
+        (voltage_branch, -2e-3),
+        (behavioural_branch, -6e-3),
+        (charge_branch, 1e-3),
+        (charge_branch + 1, 26e-6),
     ] {
-        x.set(row, value)?;
+        bias.set(row, value)?;
     }
     let run = circuit.prepare_run();
     let mut dae = run.prepare_physical_dae(
@@ -216,27 +217,30 @@ fn unintegrated_physical_dae_matches_nonlinear_charge_equations() -> SpiceResult
             "{actual:e} != {expected:e}"
         );
     };
-    let point = dae.evaluate(&x, 5e-4, Limit::Right)?;
+    let point = dae.evaluate(&bias, 5e-4, Limit::Right)?;
     for (r, expected) in [
-        (a, -2e-3),
-        (b, 0.),
-        (v, 0.),
-        (bv, 0.5),
-        (q, 0.5e-6),
-        (q + 1, 1e-3),
+        (node_a, -2e-3),
+        (node_b, 0.),
+        (voltage_branch, 0.),
+        (behavioural_branch, 0.5),
+        (charge_branch, 0.5e-6),
+        (charge_branch + 1, 1e-3),
     ] {
         close(point.residual.as_slice()[r], expected);
     }
-    close(point.charge.as_slice()[a], 4e-6);
-    close(point.charge.as_slice()[q + 1], -26e-6);
-    close(point.capacitance.get(a, a), 2e-6);
-    close(point.capacitance.get(q + 1, q + 1), -1.);
-    close(point.conductance.get(bv, a), -4.);
-    close(point.conductance.get(q, b), -10e-6);
-    let point = dae.evaluate(&x, 1e-3, Limit::Right)?;
-    close(point.residual.as_slice()[v], -1.);
-    close(point.residual.as_slice()[bv], 0.);
-    close(point.residual.as_slice()[q], 0.);
+    close(point.charge.as_slice()[node_a], 4e-6);
+    close(point.charge.as_slice()[charge_branch + 1], -26e-6);
+    close(point.capacitance.get(node_a, node_a), 2e-6);
+    close(
+        point.capacitance.get(charge_branch + 1, charge_branch + 1),
+        -1.,
+    );
+    close(point.conductance.get(behavioural_branch, node_a), -4.);
+    close(point.conductance.get(charge_branch, node_b), -10e-6);
+    let point = dae.evaluate(&bias, 1e-3, Limit::Right)?;
+    close(point.residual.as_slice()[voltage_branch], -1.);
+    close(point.residual.as_slice()[behavioural_branch], 0.);
+    close(point.residual.as_slice()[charge_branch], 0.);
     Ok(())
 }
 

@@ -177,7 +177,7 @@ fn run(
                     let observation = &scenarios[0][0].observations[0];
                     match observation.value.as_ref().ok()? {
                         ObservationValue::Scalar(point) => Some(point.value.re.to_bits()),
-                        _ => None,
+                        ObservationValue::Trace(_) => None,
                     }
                 })
                 .unwrap_or(u64::MAX);

@@ -169,8 +169,8 @@ fn run(name: &str, text: &str, verify: impl Fn(&Plot)) {
 }
 
 fn load_kernel(name: &str, text: &str, repeats: u32) {
-    let (_, config, plan, mut circuit) = setup(name, text);
     const FINALIZE_REPEATS: u32 = 10_000;
+    let (_, config, plan, mut circuit) = setup(name, text);
     let start = Instant::now();
     for _ in 0..FINALIZE_REPEATS {
         black_box(&mut circuit).finalize().unwrap();
