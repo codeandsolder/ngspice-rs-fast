@@ -29,7 +29,7 @@ pub(in crate::devices) struct Workspace {
 }
 
 impl Workspace {
-    pub(in crate::devices) fn new(width: usize, order: usize) -> SpiceResult<Self> {
+    fn new(width: usize, order: usize) -> SpiceResult<Self> {
         let output = TaylorBuffer::new(width, order).map_err(kernel_error)?;
         Ok(Self {
             order,

@@ -226,11 +226,21 @@ trajectory supplies accepted local charge rates. BSIM4's frequency-specific AC
 reassembly does not imply time-domain memory. Transient NQS modes are
 explicitly outside this implementation.
 
-BSIM3 now uses the prepared physical producer. Its quasi-static Taylor
-capability (all four charge modes) is tracked in
-[preprocess #129](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/129),
-with the consumer binding in [#270](https://github.com/codeandsolder/ngspice-rs-fast/issues/270).
-Do not reintroduce a solver-local copy of those constitutive laws.
+Native and source-bound BSIM3 use the prepared physical producer. Its
+quasi-static Taylor capability (all four native charge modes) is provided by
+[preprocess #129](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/129).
+The specialized BSIM3 device uses the same prepared Taylor projection as
+other artifact-backed devices, including mapped coordinate aliases, analytic
+F/Q/J series and executed guard sites. Its three independent physical histories
+are the existing bulk, gate and drain charge/rate pairs at the intrinsic nodes,
+normalized by signed polarity and multiplicity. Source displacement current
+is the opposite sum. Prime-node series branches remain electrical rows with
+zero storage. Scalar instantaneous residual and charge use the order-zero
+physical derivative law, distinct from reference-specific ordinary Newton
+and AC tangents. The existing ordinary transient companion is unchanged.
+The current HSPICE source contract only qualifies CAPMOD=3; the native
+solver supports CAPMOD 0–3. Augmented NQS Taylor is a separate producer
+and consumer qualification, not an equilibrium charge approximation.
 
 ## Boundary of memoryless storage
 

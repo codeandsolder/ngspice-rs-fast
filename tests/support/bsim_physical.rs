@@ -10,7 +10,7 @@ fn close(actual: f64, expected: f64, absolute: f64) {
     );
 }
 
-pub fn verify_germ(c: &Circuit, model: &ModelContext, polarity: f64) -> SpiceResult<()> {
+pub(super) fn verify_germ(c: &Circuit, model: &ModelContext, polarity: f64) -> SpiceResult<()> {
     let prepared = c.prepare_run();
     let mut dae = prepared.prepare_physical_dae(model, TransientTiming::new(1e-6, 1e-3, 1e-6)?)?;
     let nodes = c.device("m1").unwrap().terminals();
@@ -42,7 +42,7 @@ pub fn verify_germ(c: &Circuit, model: &ModelContext, polarity: f64) -> SpiceRes
                 _ if name.contains("gate") => gate,
                 _ if name.contains("source") => 0.,
                 _ if name.contains("body") => body,
-                _ => panic!("unexpected BSIM4 internal node {name}"),
+                _ => panic!("unexpected BSIM internal node {name}"),
             };
             let slope = [0.002, -0.003, 0.004, -0.001][i % 4];
             state[0].set(row, polarity * nominal)?;
