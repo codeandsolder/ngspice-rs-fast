@@ -39,6 +39,27 @@ pub fn scalar(text: &str) -> Result<f64, String> {
     Ok(value)
 }
 
+/// Extract exactly the requested number of named native print values.
+///
+/// # Errors
+/// The native log has an unexpected number of matching assignments.
+pub fn printed<'a>(log: &'a str, name: &str, count: usize) -> Result<Vec<&'a str>, String> {
+    let values: Vec<_> = log
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == name).then_some(value.trim())
+        })
+        .collect();
+    if values.len() != count {
+        return Err(format!(
+            "expected {count} values for {name}, got {}\n{log}",
+            values.len()
+        ));
+    }
+    Ok(values)
+}
+
 /// Read rectangular whitespace-separated finite values.
 ///
 /// # Errors
@@ -87,6 +108,12 @@ impl Samples {
             return Err("invalid transient sample axis".into());
         }
         Ok(Self { rows })
+    }
+
+    /// Number of dependent columns, excluding the independent time coordinate.
+    #[must_use]
+    pub fn width(&self) -> usize {
+        self.rows[0].len() - 1
     }
 
     /// Interpolate between the adjacent native samples, preserving the
@@ -266,6 +293,8 @@ mod tests {
     #[test]
     fn samples_validate_shape_and_interpolate_repeated_coordinates() -> Result<(), String> {
         let samples = Samples::parse("0 1 2\n1 3 6\n1 4 8\n2 5 10", 3)?;
+        assert_eq!(samples.width(), 2);
+        assert!(Samples::parse("0\n1", 1).is_err());
         assert_eq!(samples.at(0.)?, [1., 2.]);
         assert_eq!(samples.at(1.)?, [3., 6.]);
         assert_eq!(samples.at(1.5)?, [4.5, 9.]);

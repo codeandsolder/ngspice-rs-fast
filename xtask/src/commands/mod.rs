@@ -7,6 +7,7 @@ mod golden;
 mod ifparm;
 mod legacy_bsim;
 mod mextram;
+mod native_bsim3;
 mod native_bsim3v0;
 mod snapshots;
 mod tran;
@@ -38,6 +39,8 @@ USAGE:
                                            capture/check independent BSIM1/2 C witnesses
     cargo xtask native-bsim3v0-fixtures [--ngspice <PATH>] [--check | --capture] [--table <circuit|transient>]
                                            capture/check independent BSIM3 v3.0 witnesses
+    cargo xtask native-bsim3-fixtures [--ngspice <PATH>] [--check | --capture]
+                                           reproduce/check native BSIM3 v3.2 witnesses
     cargo xtask mextram-fixtures --isothermal <OSDI> --thermal <OSDI> [--ngspice <PATH>] [--check]
                                            capture/check independent MEXTRAM OSDI witnesses
     cargo xtask ci                         fmt --check, clippy -D warnings, test
@@ -68,6 +71,7 @@ pub fn run(root: &Path, arguments: &[String]) -> ExitCode {
         Some("ci") => ci::main(root),
         Some("legacy-bsim-fixtures") => legacy_bsim::main(root, &arguments[1..]),
         Some("native-bsim3v0-fixtures") => native_bsim3v0::main(root, &arguments[1..]),
+        Some("native-bsim3-fixtures") => native_bsim3::main(root, &arguments[1..]),
         Some("mextram-fixtures") => mextram::main(root, &arguments[1..]),
         Some("bsim3-schema") => bsim3::main(root, &arguments[1..]),
         Some("bsim4-schema") => bsim4::main(root, &arguments[1..]),
