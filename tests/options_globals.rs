@@ -114,7 +114,7 @@ fn ground_is_always_global_and_empty_global_cards_fail() {
     let n = parse("r1 a 0 1k\n.end\n").unwrap();
     assert!(n.is_global_node("0"));
     assert!(!n.is_global_node("a"));
-    assert!(n.global_node_names().is_empty());
+    assert_eq!(n.global_node_names(), [] as [&str; 0]);
     assert!(matches!(
         parse(".global\n.end\n"),
         Err(SpiceError::Parse { .. })
@@ -130,8 +130,14 @@ fn subcircuit_bodies_do_not_silently_drop_options_or_globals() {
             netlist.subcircuits[0].options.len() + netlist.subcircuits[0].globals.len(),
             1
         );
-        assert!(netlist.options.is_empty());
-        assert!(netlist.globals.is_empty());
+        assert_eq!(
+            netlist.options,
+            [] as [ngspice_rs::netlist::ast::OptionCard; 0]
+        );
+        assert_eq!(
+            netlist.globals,
+            [] as [ngspice_rs::netlist::ast::GlobalCard; 0]
+        );
     }
 }
 

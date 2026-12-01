@@ -84,7 +84,7 @@ fn diode_dc_obeys_junction_law_kcl_and_matches_c() {
     for point in 0..got.point_count() {
         let vin = got.value("v(in)", point).unwrap().re;
         let v = got.value("v(out)", point).unwrap().re;
-        let i = 1e-12f64.mul_add(v, 1e-14 * ((v / VT).exp() - 1.));
+        let i = 1e-12f64.mul_add(v, 1e-14 * (v / VT).exp_m1());
         close((vin - v) / 1e3, i, 1e-9, 1e-15);
         close(got.value("i(v1)", point).unwrap().re, -i, 1e-9, 1e-15);
     }
@@ -110,10 +110,10 @@ fn bjt_forward_reverse_gain_kcl_and_polarity_are_physical() {
         } else {
             (0., 1e-12 * -0.62)
         };
-        let ic = f64::mul_add(pol, ibe - 1.5 * ibc - 1e-12 * vbc, substrate_c);
+        let ic = f64::mul_add(pol, 1e-12f64.mul_add(-vbc, ibe - 1.5 * ibc), substrate_c);
         let ib = f64::mul_add(
             pol,
-            ibe / 80. + ibc / 2. + 1e-12 * (0.62 + vbc),
+            1e-12f64.mul_add(0.62 + vbc, ibe / 80. + ibc / 2.),
             substrate_b,
         );
         close(-p.value("i(vc)", 0).unwrap().re, ic, 1e-8, 1e-12);
@@ -156,7 +156,8 @@ fn mos1_cutoff_linear_saturation_reversal_and_polarity_follow_square_law() {
             } else {
                 -1e-14 * (-vd / VT).exp_m1()
             };
-            let expected = pol * 1e-12f64.mul_add(vd.max(0.), vd.signum() * channel + body);
+            let expected =
+                pol * 1e-12f64.mul_add(vd.max(0.), f64::mul_add(vd.signum(), channel, body));
             close(-p.value("i(vd)", 0).unwrap().re, expected, 1e-8, 1e-12);
             close(p.value("i(vg)", 0).unwrap().re, 0., 0., 1e-15);
         }
@@ -176,7 +177,7 @@ fn nonlinear_charge_companion_conserves_charge_on_accepted_timepoints() {
     let charge = |v: f64| 2e-6 * (1. - (1. - v).sqrt());
     let dynamic = |row: usize| {
         let v = p.value("v(in)", row).unwrap().re;
-        -p.value("i(v1)", row).unwrap().re - 1e-12f64.mul_add(v, 1e-14 * ((v / VT).exp() - 1.))
+        -p.value("i(v1)", row).unwrap().re - 1e-12f64.mul_add(v, 1e-14 * (v / VT).exp_m1())
     };
     let mut integrated = 0.;
     for row in 1..p.point_count() {
@@ -200,7 +201,7 @@ fn all_device_charge_pairs_are_disposable_and_integrate_actual_nonlinear_q() {
         let solved = ngspice_rs::analysis::bias::solve_dc(
             &c,
             &context,
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None,
@@ -396,7 +397,7 @@ fn transistor_small_signal_jacobians_are_derivatives_of_the_dc_equations() {
         let bias = ngspice_rs::analysis::bias::solve_dc(
             &c,
             &context,
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None,
@@ -582,7 +583,7 @@ fn gmin_stepping_resolves_a_singular_initial_jacobian_without_accepting_trials()
     let solved = ngspice_rs::analysis::bias::solve_dc(
         &c,
         &ModelContext::default(),
-        &Default::default(),
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
         &[],
         None,
         None,
@@ -601,7 +602,7 @@ fn continuation_never_accepts_a_regularized_nonunique_final_circuit() {
         ngspice_rs::analysis::bias::solve_dc(
             &c,
             &ModelContext::default(),
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None

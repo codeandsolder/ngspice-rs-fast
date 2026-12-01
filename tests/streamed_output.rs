@@ -508,7 +508,7 @@ fn behavioural_impulse_never_publishes_rejected_stream_points() {
             error.to_string().contains("derivative input jumps"),
             "{method}: {error}"
         );
-        assert!(recorder.plots.is_empty());
+        assert_eq!(recorder.plots, [] as [ngspice_rs::analysis::Plot; 0]);
         let partial = recorder.header.as_ref().expect("accepted stream prefix");
         assert!(partial.point_count() > 2);
         let mut previous = -1.;

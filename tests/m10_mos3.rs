@@ -63,7 +63,7 @@ fn the_simplest_level_three_card_is_the_square_law_with_c_defaults() {
         let junction = 4.0f64.mul_add(GMIN, -reverse(1e-14, -4., vt));
         close(
             -p.value("i(vd)", 0).unwrap().re,
-            f64::mul_add((0.5 * kp * 5.), (3f64 - 0.8).powi(2), junction),
+            f64::mul_add(0.5 * kp * 5., (3f64 - 0.8).powi(2), junction),
             1e-9,
             1e-18,
         );
@@ -91,7 +91,8 @@ fn process_extraction_uses_the_tnom_intrinsic_density_of_mos3temp() {
         let density: f64 = 1e16 * 1e6;
         let phi = (2. * vtnom * (density / ni).ln()).max(0.1);
         let gamma = (2. * 11.7 * EPS0 * CHARGE * density).sqrt() / cox;
-        let vfb = 0.5f64.mul_add(-eg, 3.25 + 0.5 * eg) - 0.5f64.mul_add(phi, 3.25 + 0.5 * eg);
+        let vfb = 0.5f64.mul_add(-eg, 0.5f64.mul_add(eg, 3.25))
+            - 0.5f64.mul_add(phi, 0.5f64.mul_add(eg, 3.25));
         let vto = gamma.mul_add(phi.sqrt(), vfb) + phi;
         // The device runs at 27 C: KP and PHI scale from TNOM.
         let t = REFTEMP;
@@ -105,7 +106,7 @@ fn process_extraction_uses_the_tnom_intrinsic_density_of_mos3temp() {
         let tphi = t / REFTEMP * (phi - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);
         let vbi = 0.5f64.mul_add(
             tphi - phi,
-            vto - gamma * phi.sqrt() + 0.5 * (eg - band_gap(t)),
+            0.5f64.mul_add(eg - band_gap(t), vto - gamma * phi.sqrt()),
         );
         let vth = gamma.mul_add(tphi.sqrt(), vbi);
         let fbody = 0.5 * gamma / (2. * tphi.sqrt());

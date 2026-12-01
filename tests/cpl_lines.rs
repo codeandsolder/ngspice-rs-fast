@@ -1095,7 +1095,7 @@ fn noncommuting_three_conductor_modal_transport_matches_independent_reciprocal_b
         let expected = [
             0.0256 * a,
             0.128f64.mul_add(b, 0.00512 * a),
-            0.64f64.mul_add(c, 0.001024 * a + 0.0256 * b),
+            0.64f64.mul_add(c, 0.0256f64.mul_add(b, 0.001024 * a)),
         ];
         for (output, target) in outputs.iter().zip(expected) {
             let actual = output[index];
@@ -1372,7 +1372,7 @@ fn matched_noncommuting_modal_cable_does_not_propagate_roundoff_as_breakpoints()
             (a - (-0.054_018_275_760_412_925_f64).mul_add(p, 0.002_104_498_808_104_603 * q)).abs()
                 < 5e-9
         );
-        assert!(0.0207765131828798f64.mul_add(-q, b).abs() < 5e-9);
+        assert!(0.020_776_513_182_879_8_f64.mul_add(-q, b).abs() < 5e-9);
     }
 }
 

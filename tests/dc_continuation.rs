@@ -102,7 +102,7 @@ fn attempts(report: &DcReport) -> Vec<(DcStrategy, AttemptOutcome)> {
 /// The unmodified diode equation `Id(v) = 1 mA`, including the fixed 1e-12 S
 /// junction gmin, evaluated independently of the solver.
 fn diode_residual(v: f64) -> f64 {
-    1e-12f64.mul_add(v, 1e-3 * ((v / VT).exp() - 1.)) - 1e-3
+    1e-12f64.mul_add(v, 1e-3 * (v / VT).exp_m1()) - 1e-3
 }
 fn assert_original_equations_solved(report: &DcReport) {
     let last = report.stages.last().unwrap();
@@ -747,7 +747,10 @@ fn impossible_ideal_source_loops_fail_boundedly_without_a_regularized_answer() {
         )
         .unwrap_err();
         assert!(matches!(failure.report.outcome, DcOutcome::Exhausted));
-        assert!(!failure.report.stages.is_empty());
+        assert_ne!(
+            failure.report.stages,
+            [] as [ngspice_rs::analysis::bias::DcStage; 0]
+        );
         assert!(
             failure
                 .report
@@ -1133,7 +1136,10 @@ fn request_arguments_resolve_and_invalid_ones_fail() {
     )
     .unwrap_err();
     assert_eq!(failure.report.outcome, DcOutcome::Rejected);
-    assert!(failure.report.stages.is_empty());
+    assert_eq!(
+        failure.report.stages,
+        [] as [ngspice_rs::analysis::bias::DcStage; 0]
+    );
     for bad in [
         "continuation=dynamic",
         "adaptiter=0",

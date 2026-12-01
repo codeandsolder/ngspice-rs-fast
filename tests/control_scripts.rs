@@ -338,7 +338,7 @@ fn spectrum_matches_analytic_sinusoid_dc_and_nyquist() {
     let plot = waveform((0..64).map(|i| f64::from(i) / 64.), |t| {
         0.25f64.mul_add(
             (std::f64::consts::TAU * 32. * t).cos(),
-            1.25 + 2. * (std::f64::consts::TAU * 5. * t).sin(),
+            2.0f64.mul_add((std::f64::consts::TAU * 5. * t).sin(), 1.25),
         )
     });
     let spectrum = fft(

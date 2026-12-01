@@ -469,7 +469,7 @@ fn newton_residuals_are_consistent_with_their_jacobians() {
     let n = c.unknown_count();
     let mut x = Vector::zeros(n);
     for (row, value) in x.as_mut_slice().iter_mut().enumerate() {
-        *value = 0.05f64.mul_add(-((row % 3) as Real), 0.3 + 0.17 * row as Real);
+        *value = 0.05f64.mul_add(-((row % 3) as Real), 0.17f64.mul_add(row as Real, 0.3));
     }
     let (a, _) = load(&c, &x, &ModelContext::default());
     let dense = |row: usize, col: usize| a.get(row, col);
@@ -529,7 +529,7 @@ fn the_ac_jacobian_is_the_bias_point_derivative() {
     let (input, p) = (row(&c, "in"), row(&c, "p"));
     assert_eq!(system.a.get(branch(&c, "b1"), input), -3.);
     assert!(2e-3f64.mul_add(0.5_f64.exp(), system.a.get(p, input)).abs() < 1e-18);
-    assert!(system.e.triplets().is_empty());
+    assert_eq!(system.e.triplets(), []);
 }
 
 #[test]

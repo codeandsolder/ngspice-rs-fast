@@ -45,7 +45,7 @@ fn a_nonlinear_operating_point_satisfies_the_device_equations() {
     // A diode-like B current from a 1 V source through 1k: the solved node
     // must satisfy KCL with the exponential (to Newton tolerance).
     let deck = "vin in 0 dc 1\nr1 in a 1k\nb1 a 0 i=1e-14*(exp(v(a)/0.025852)-1)";
-    let kcl = |a: f64| 1e-14f64.mul_add(-((a / 0.025852).exp() - 1.), (1. - a) / 1e3);
+    let kcl = |a: f64| 1e-14f64.mul_add(-(a / 0.025852).exp_m1(), (1. - a) / 1e3);
     // ngspice's NIiter defaults (reltol 1e-3, vntol 1e-6) stop once the
     // update is within tolerance and return the iterate the last load used
     // (CKTrhsOld). C ngspice (SPARSE) gives v(a) = 0.6291468590192147 for
@@ -600,7 +600,7 @@ fn wide_polynomial_matches_independent_quadratic_and_directional_jacobian() {
             let c = ((i + j) % 7) as f64 - 3.;
             coefficients.push(c.to_string());
             expected = (c * x[i]).mul_add(x[j], expected);
-            slope = c.mul_add(direction[i] * x[j] + x[i] * direction[j], slope);
+            slope = c.mul_add(f64::mul_add(x[i], direction[j], direction[i] * x[j]), slope);
         }
     }
     assert_eq!(coefficients.len(), 561);
@@ -628,11 +628,15 @@ fn sparse_high_degree_polynomial_preserves_signed_powers_ac_and_transient() {
     let expected = |x: f64| {
         3.0f64.mul_add(
             x.powi(301),
-            1. + 0.25 * x - 0.5 * x.powi(33) + 2. * x.powi(300),
+            2.0f64.mul_add(x.powi(300), 1. + 0.25 * x - 0.5 * x.powi(33)),
         )
     };
-    let derivative =
-        |x: f64| 903.0f64.mul_add(x.powi(300), 0.25 - 16.5 * x.powi(32) + 600. * x.powi(299));
+    let derivative = |x: f64| {
+        903.0f64.mul_add(
+            x.powi(300),
+            600.0f64.mul_add(x.powi(299), 0.25 - 16.5 * x.powi(32)),
+        )
+    };
     let body = format!("vin in 0 dc -1 ac 1\n{law}");
     let op = run(&body, AnalysisKind::OperatingPoint, &[]).unwrap();
     close(value(&op, "v(out)", 0), expected(-1.), 1e-12);

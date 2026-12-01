@@ -303,8 +303,8 @@ fn nonlinear_lc_uic_conserves_charge_balance_and_energy() -> SpiceResult<()> {
         close(i + ic, 0., 1e-9);
         largest_current = largest_current.max(i.abs());
         let e = 1e-3f64.mul_add(
-            0.5 * i * i + 250. * i.powi(4),
-            1e-6 * (0.5 * v * v + 0.25 * v.powi(4)),
+            250.0f64.mul_add(i.powi(4), 0.5 * i * i),
+            1e-6 * 0.25f64.mul_add(v.powi(4), 0.5 * v * v),
         );
         close(e, initial_energy, 1e-3 * initial_energy);
     }
@@ -544,7 +544,7 @@ fn controlled_nonlinear_charge_preserves_history_through_stiff_transition() -> S
     let end = 0.500_001e-3;
     // After the ramp, dq/dv = 1 uF * (1 + 1.5*(v-1)^2).
     // Integrate dq/dt = -v/R analytically.
-    let primitive = |v: f64| (0.75 * v).mul_add(v, 2.5 * v.ln() - 3. * v);
+    let primitive = |v: f64| (0.75 * v).mul_add(v, 3.0f64.mul_add(-v, 2.5 * v.ln()));
     for method in ["method=trap", "method=gear"] {
         let plot = run(
             deck,
@@ -1754,7 +1754,7 @@ fn behavioural_event_preserves_independent_semiconductor_charge_histories() -> S
                 let current = 1e-12f64.mul_add(voltage, sat * (voltage / thermal).exp_m1());
                 let conductance = (sat / thermal).mul_add((voltage / thermal).exp(), 1e-12);
                 1000.0f64.mul_add(
-                    cap * (1. - voltage / potential).powf(-grading) + transit * conductance,
+                    transit.mul_add(conductance, cap * (1. - voltage / potential).powf(-grading)),
                     current,
                 )
             };
@@ -1803,7 +1803,7 @@ fn singular_germ_recovers_distinct_semiconductor_histories() -> SpiceResult<()> 
                 let current = 1e-12f64.mul_add(voltage, sat * (voltage / thermal).exp_m1());
                 let conductance = (sat / thermal).mul_add((voltage / thermal).exp(), 1e-12);
                 1e5f64.mul_add(
-                    cap * (1. - voltage / potential).powf(-grading) + transit * conductance,
+                    transit.mul_add(conductance, cap * (1. - voltage / potential).powf(-grading)),
                     current,
                 )
             };

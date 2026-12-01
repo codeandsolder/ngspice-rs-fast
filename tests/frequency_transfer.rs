@@ -429,7 +429,7 @@ fn prepared_polar_fir_matches_independent_three_tap_sinusoid_and_pulse() -> Spic
     use std::fmt::Write as _;
     for k in 1..=4 {
         let angle = f64::from(k) * std::f64::consts::FRAC_PI_4;
-        let re = 0.2f64.mul_add((2. * angle).cos(), 0.5 + 0.3 * angle.cos());
+        let re = 0.2f64.mul_add((2. * angle).cos(), 0.3f64.mul_add(angle.cos(), 0.5));
         let im = 0.2f64.mul_add(-(2. * angle).sin(), -0.3 * angle.sin());
         write!(
             table,
@@ -468,7 +468,7 @@ fn prepared_polar_fir_matches_independent_three_tap_sinusoid_and_pulse() -> Spic
         for index in 0..plot.point_count() {
             let t = plot.value("time", index).unwrap().re;
             let expected = 2.0f64.mul_add(
-                0.5 * input(t) + 0.3 * input(t - 1e-6) + 0.2 * input(t - 2e-6),
+                0.2f64.mul_add(input(t - 2e-6), 0.5 * input(t) + 0.3 * input(t - 1e-6)),
                 7.,
             );
             let actual = plot.value("v(out)", index).unwrap().re;

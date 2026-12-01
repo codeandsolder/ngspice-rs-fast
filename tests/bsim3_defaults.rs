@@ -90,7 +90,10 @@ fn literal_defaults_are_applied_but_given_bits_stay_honest() {
     // Flags have no C given bit (`IF_FLAG` writes the value directly), so the
     // given query is numeric-only by design; polarity carries the selector.
     assert_eq!(nmos.version, "3.3.0");
-    assert!(nmos.warnings.is_empty());
+    assert_eq!(
+        nmos.warnings,
+        [] as [model_compact_intrinsic::bsim3v33::ModelWarning; 0]
+    );
 }
 
 #[test]

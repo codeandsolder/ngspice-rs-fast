@@ -1476,9 +1476,12 @@ mod tests {
         assert!(close(f.value_at(0.2, R).unwrap(), right));
         let s: Real = 0.0123;
         let want = 2.0f64.mul_add(
-            ((2. * PI * 100.).mul_add(s, 30f64.to_radians())
-                + 2. * (2. * PI * 10.).mul_add(s, 90f64.to_radians()).sin())
-            .sin(),
+            2.0f64
+                .mul_add(
+                    (2. * PI * 10.).mul_add(s, 90f64.to_radians()).sin(),
+                    (2. * PI * 100.).mul_add(s, 30f64.to_radians()),
+                )
+                .sin(),
             1.,
         );
         assert!(close(f.value_at(0.2 + s, L).unwrap(), want));

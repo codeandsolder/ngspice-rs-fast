@@ -284,7 +284,7 @@ fn series_resistance_creates_internal_nodes_carrying_the_drain_current() {
     // Bulk (ground) junctions: the drain one is reverse biased beyond -3 Vt
     // (constant -IS), the source one sits at -v(m1#source).
     let vt = K_OVER_Q * REFTEMP;
-    let bulk_to_source = GMIN.mul_add(-source, 1e-14 * ((-source / vt).exp() - 1.));
+    let bulk_to_source = GMIN.mul_add(-source, 1e-14 * (-source / vt).exp_m1());
     // RSH * NRD = 100 ohm drain carries the whole drain-terminal current;
     // the explicit RS = 60 ohm carries the channel plus the source junction.
     close((d - drain) / 100., id, 1e-9, 1e-18);
@@ -309,8 +309,8 @@ fn process_extraction_follows_mos1temp() {
     let phi = (2. * vtnom * (density / 1.45e16).ln()).max(0.1);
     let eg = band_gap(tnom);
     let gamma = (2. * 11.7 * EPS0 * CHARGE * density).sqrt() / cox;
-    let wkfng = 0.5f64.mul_add(-eg, 3.25 + 0.5 * eg);
-    let vfb = wkfng - 0.5f64.mul_add(phi, 3.25 + 0.5 * eg);
+    let wkfng = 0.5f64.mul_add(-eg, 0.5f64.mul_add(eg, 3.25));
+    let vfb = wkfng - 0.5f64.mul_add(phi, 0.5f64.mul_add(eg, 3.25));
     let vto = gamma.mul_add(phi.sqrt(), vfb) + phi;
     let p = op(&mut c);
     let id = 0.5 * kp * 5. * (3. - vto).powi(2);
@@ -327,14 +327,17 @@ fn process_extraction_follows_mos1temp() {
         "vd d 0 4\nvg g 0 3\nm1 d g 0 0 mm w=10u l=2u\n\
          .model mm nmos(tox=25n nsub=1e16 tpg=-1 nss=1e11 kp=40u)",
     );
-    let vfb = 0.5f64.mul_add(eg, 3.25 + 0.5 * eg)
-        - 0.5f64.mul_add(phi, 3.25 + 0.5 * eg)
+    let vfb = 0.5f64.mul_add(eg, 0.5f64.mul_add(eg, 3.25))
+        - 0.5f64.mul_add(phi, 0.5f64.mul_add(eg, 3.25))
         - 1e11 * 1e4 * CHARGE / cox;
     let vto = gamma.mul_add(phi.sqrt(), vfb) + phi;
     let p = op(&mut c);
     close(
         -p.value("i(vd)", 0).unwrap().re,
-        4.0f64.mul_add(GMIN, 0.5 * 40e-6 * 5. * (3. - vto).powi(2) + 1e-14),
+        4.0f64.mul_add(
+            GMIN,
+            f64::mul_add((0.5 * 40e-6 * 5.), (3. - vto).powi(2), 1e-14),
+        ),
         1e-9,
         1e-15,
     );
@@ -350,12 +353,12 @@ fn temperature_scales_kp_threshold_and_saturation_current_per_mos1temp() {
     let ratio = t / tn;
     let kp = 60e-6 / (ratio * ratio.sqrt());
     let tphi = t / REFTEMP * (0.65 - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);
-    let vbi = 0.5f64.mul_add(tphi - 0.65, 0.9 + 0.5 * (band_gap(tn) - band_gap(t)));
+    let vbi = 0.5f64.mul_add(tphi - 0.65, 0.5f64.mul_add(band_gap(tn) - band_gap(t), 0.9));
     let is = 1e-13 * (-band_gap(t) / (K_OVER_Q * t) + band_gap(tn) / (K_OVER_Q * tn)).exp();
     let p = op(&mut c);
     close(
         -p.value("i(vd)", 0).unwrap().re,
-        4.0f64.mul_add(GMIN, 0.5 * kp * 5. * (3. - vbi).powi(2) + is),
+        4.0f64.mul_add(GMIN, f64::mul_add((0.5 * kp * 5.), (3. - vbi).powi(2), is)),
         1e-9,
         1e-15,
     );
@@ -366,7 +369,10 @@ fn temperature_scales_kp_threshold_and_saturation_current_per_mos1temp() {
     let p = op(&mut nominal);
     close(
         -p.value("i(vd)", 0).unwrap().re,
-        4.0f64.mul_add(GMIN, 0.5 * 60e-6 * 5. * (3f64 - 0.9).powi(2) + 1e-13),
+        4.0f64.mul_add(
+            GMIN,
+            f64::mul_add((0.5 * 60e-6 * 5.), (3f64 - 0.9).powi(2), 1e-13),
+        ),
         1e-12,
         1e-15,
     );

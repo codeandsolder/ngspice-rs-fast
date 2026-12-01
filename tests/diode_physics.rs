@@ -32,7 +32,7 @@ fn real(plot: &Plot, name: &str, point: usize) -> f64 {
 
 /// `diotemp.c` breakdown matching, stopped like C at RELTOL (`CKTreltol`).
 fn matched_breakdown(bv: f64, ibv: f64, is: f64, vt: f64, nbv: f64, reltol: f64) -> f64 {
-    let mut x = (nbv * vt).mul_add(-(1. + ibv / is).ln(), bv);
+    let mut x = (nbv * vt).mul_add(-(ibv / is).ln_1p(), bv);
     for _ in 0..25 {
         x = (nbv * vt).mul_add(-(ibv / is + 1. - x / vt).ln(), bv);
         let matched = is * (((bv - x) / (nbv * vt)).exp_m1() + x / vt);
@@ -98,7 +98,7 @@ fn temperature_sweep_follows_the_saturation_current_law() {
         let current = 1e-3;
         let mut vd = vte * (current / is).ln_1p();
         for _ in 0..50 {
-            let f = GMIN.mul_add(vd, is * ((vd / vte).exp() - 1.)) - current;
+            let f = GMIN.mul_add(vd, is * (vd / vte).exp_m1()) - current;
             vd -= f / (is * (vd / vte).exp() / vte + GMIN);
         }
         let expected = f64::mul_add(current, rs, vd);
@@ -151,7 +151,7 @@ fn transient_conserves_the_temperature_adjusted_depletion_charge() {
     let current = p.column("i(v1)").unwrap();
     let mut delivered = 0.;
     for k in 1..time.len() {
-        delivered = (0.5 * (current[k].re + current[k - 1].re))
+        delivered = f64::midpoint(current[k].re, current[k - 1].re)
             .mul_add(time[k].re - time[k - 1].re, delivered);
     }
     let dt = 77. + 273.15 - 300.15;
@@ -261,7 +261,7 @@ fn soft_recovery_ac_has_the_physical_relaxation_pole() {
                 .exp();
         let g = is * (0.7 / vt).exp() / vt + GMIN;
         let dt = temp - 27.;
-        let tt = 100e-9 * f64::mul_add(1e-5 * dt, dt, 1. + 0.003 * dt);
+        let tt = 100e-9 * f64::mul_add(1e-5 * dt, dt, 0.003f64.mul_add(dt, 1.));
         for k in 0..p.point_count() {
             let wtt = std::f64::consts::TAU * real(&p, "frequency", k) * tt;
             let x = vp * wtt;
@@ -317,9 +317,10 @@ fn soft_recovery_transient_conserves_physical_charge_independent_of_coordinate_s
     let initial_q = tt * current(initial_v);
     let exponential = saturation * (initial_v / vt).exp() * ((-k * ramp_duration).exp() - decay)
         / k.mul_add(-tau, 1.);
-    let linear = GMIN * (initial_v + rate * tau).mul_add(-decay, final_v + rate * tau);
+    let linear =
+        GMIN * f64::mul_add(rate, tau, initial_v).mul_add(-decay, f64::mul_add(rate, tau, final_v));
     let final_q = tt.mul_add(
-        exponential - saturation * (1. - decay) + linear,
+        f64::mul_add(saturation, -(1. - decay), exponential) + linear,
         initial_q * decay,
     );
     let equilibrium = tt * current(final_v);
@@ -348,7 +349,7 @@ fn soft_recovery_transient_conserves_physical_charge_independent_of_coordinate_s
                 );
                 if i > first {
                     let previous = input[i - 1].re + conduction;
-                    integral = (0.5 * (recovery + previous))
+                    integral = f64::midpoint(recovery, previous)
                         .mul_add(time[i].re - time[i - 1].re, integral);
                 }
             }
@@ -494,7 +495,7 @@ fn diode_recovery_state_participates_in_physical_derivative_array() {
             let current = (GMIN * slope).mul_add(t, 1e-8 * (a * t).exp_m1());
             let qdot = (1e-6 * GMIN * slope).mul_add(
                 1. - decay,
-                1e-6 * 1e-8 * a / (1. + a * tau) * (exponential - decay),
+                1e-6 * 1e-8 * a / a.mul_add(tau, 1.) * (exponential - decay),
             );
             assert!((real(&p, "v(first)", i) - 0.05).abs() < 1e-10);
             assert!(real(&p, "v(out)", i).abs() < 1e-10);

@@ -1792,7 +1792,8 @@ mod tests {
                                 .mul_add(gradient(&power, index + 2), gradient(&power, index));
                         dpave.mul_add(
                             gradient(&current, 4),
-                            gradient(&current, index) + (1. - hg) * gradient(&current, index + 2),
+                            (1. - hg)
+                                .mul_add(gradient(&current, index + 2), gradient(&current, index)),
                         )
                     };
                     let close = |actual: Real, expected: Real| {

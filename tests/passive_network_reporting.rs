@@ -243,7 +243,7 @@ c2 p2 0 2u pn_rseries=5 pn_rparallel=100 pn_cparallel=1u pn_lseries=3m pn_gserie
         ("v(p1)", 0.758_402_715_483_577_3),
         ("i(l1)", 0.120_798_642_258_250_8),
         ("v(p2)", 0.726_085_590_810_741_9),
-        ("i(c2)", 0.136_957_204_594_637_0),
+        ("i(c2)", 0.136_957_204_594_637),
     ] {
         close(
             plot.value(name, last).unwrap(),
@@ -447,7 +447,7 @@ fn series_inductor_shunt_noise_uses_frequency_domain_multiplicity() -> SpiceResu
             "onoise_spectrum",
             [
                 1.768_349_869_679_772e-10,
-                1.580_738_710_815_810e-10,
+                1.580_738_710_815_81e-10,
                 1.520_717_676_270_345e-10,
             ],
         ),

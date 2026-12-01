@@ -474,10 +474,9 @@ mod tests {
     #[test]
     fn a_card_without_vectors_or_without_cards_has_no_result() {
         let plot = tran(&on_grid(sine(1.0, 1, 0.0)));
-        assert!(
-            resolve(&plot, AnalysisKind::Transient, &[])
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            resolve(&plot, AnalysisKind::Transient, &[]).unwrap(),
+            [] as [crate::analysis::fourier::FourierAnalysis; 0]
         );
     }
 

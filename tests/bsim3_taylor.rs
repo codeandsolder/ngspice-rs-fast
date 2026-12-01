@@ -384,7 +384,7 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
             )?
             .0;
             let d = evaluate(time + dt, dt.mul_add(c, z), active, None)?.0;
-            z = (dt / 6.).mul_add(2.0f64.mul_add(c, a + 2. * b) + d, z);
+            z = (dt / 6.).mul_add(2.0f64.mul_add(c, 2.0f64.mul_add(b, a)) + d, z);
             time += dt;
         }
         // Exclude the exact derivative discontinuity from current

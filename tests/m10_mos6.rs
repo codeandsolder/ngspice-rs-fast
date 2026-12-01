@@ -56,12 +56,13 @@ fn power_law(
     } else {
         (phi.sqrt() - vbs / (2. * phi.sqrt())).max(0.)
     };
-    let vgon = vgs - f64::mul_add(sigma, -vds, vbi + gamma * sarg - gamma1 * vbs);
+    let vgon = vgs - f64::mul_add(sigma, -vds, f64::mul_add(gamma1, -vbs, vbi + gamma * sarg));
     if vgon <= 0. {
         return 0.;
     }
     let vdsat = kv * vgon.powf(nv);
-    let mut id = betac * vgon.powf(nc) * f64::mul_add(lambda0 - lambda1 * vbs, vds, 1.);
+    let mut id =
+        betac * vgon.powf(nc) * f64::mul_add(f64::mul_add(lambda1, -vbs, lambda0), vds, 1.);
     if vdsat > vds {
         let x = vds / vdsat;
         id *= (2. - x) * x;
@@ -82,7 +83,7 @@ fn the_simplest_level_six_card_is_linear_in_the_gate_overdrive_with_c_defaults()
         ));
         close(
             id,
-            f64::mul_add(vds, GMIN, betac * factor + 1e-14),
+            f64::mul_add(vds, GMIN, f64::mul_add(betac, factor, 1e-14)),
             1e-9,
             1e-18,
         );
@@ -176,8 +177,8 @@ fn process_extraction_and_temperature_follow_mos6temp() {
         let density: f64 = 1e22;
         let phi = (2. * vtnom * (density / 1.45e16).ln()).max(0.1);
         let gamma = (2. * 11.7 * EPS0 * CHARGE * density).sqrt() / cox;
-        let vfb = 0.5f64.mul_add(-eg1, 3.25 + 0.5 * eg1)
-            - 0.5f64.mul_add(phi, 3.25 + 0.5 * eg1)
+        let vfb = 0.5f64.mul_add(-eg1, 0.5f64.mul_add(eg1, 3.25))
+            - 0.5f64.mul_add(phi, 0.5f64.mul_add(eg1, 3.25))
             - 1e10 * 1e4 * CHARGE / cox;
         let vto = gamma.mul_add(phi.sqrt(), vfb) + phi;
         let ratio: f64 = t / tn;
@@ -189,7 +190,7 @@ fn process_extraction_and_temperature_follow_mos6temp() {
         let tphi = t / REFTEMP * (phi - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);
         let vbi = 0.5f64.mul_add(
             tphi - phi,
-            vto - gamma * phi.sqrt() + 0.5 * (eg1 - band_gap(t)),
+            0.5f64.mul_add(eg1 - band_gap(t), vto - gamma * phi.sqrt()),
         );
         let expected = power_law(
             kc / (ratio * ratio.sqrt()) * 5.,

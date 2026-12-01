@@ -96,7 +96,7 @@ fn the_expansion_follows_urcsetup_names_and_order() {
     // The instance itself stays, without terminals or load, as in C.
     let line = c.device("u1").unwrap();
     assert_eq!(line.designator(), 'u');
-    assert!(line.terminals().is_empty());
+    assert_eq!(line.terminals(), []);
     assert_eq!(parameter(&c, "u1", "l"), 1e-5);
     assert_eq!(parameter(&c, "u1", "n"), 3.);
     // Topology: rlo1 from the first terminal, the last section meets in hi3,
@@ -117,8 +117,8 @@ fn the_expansion_follows_urcsetup_names_and_order() {
     assert_eq!(terminal_names("u1#chi2"), ["u1#hi2", "ref"]);
     // Values: r0 = 10 ohms, c0 = 1e-17 F, p = 1.5, geometric by section.
     let (p, r0, c0): (Real, Real, Real) = (1.5, 1e-5 * 1000., 1e-5 * 1e-12);
-    let r1 = (r0 * (p - 1.)) / 2.0f64.mul_add(p.powf(3.), -2.);
-    let c1 = (c0 * (p - 1.)) / f64::mul_add(p.powf(2.), p + 1., -2.);
+    let r1 = (r0 * (p - 1.)) / 2.0f64.mul_add(p.powi(3), -2.);
+    let c1 = (c0 * (p - 1.)) / f64::mul_add(p.powi(2), p + 1., -2.);
     // The ladder is normalized by actual positive geometric weights rather
     // than subtracting nearly equal powers of K. That changes only the last
     // bits of individual coefficients, without changing the physical model.

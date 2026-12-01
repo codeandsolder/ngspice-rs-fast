@@ -138,10 +138,22 @@ fn unused_definitions_do_not_emit_frontend_requests() {
     )
     .unwrap();
     assert!(expanded.output.is_empty());
-    assert!(expanded.measurements.is_empty());
-    assert!(expanded.fourier.is_empty());
-    assert!(expanded.initial_conditions.is_empty());
-    assert!(expanded.nodesets.is_empty());
+    assert_eq!(
+        expanded.measurements,
+        [] as [ngspice_rs::netlist::ast::MeasureCard; 0]
+    );
+    assert_eq!(
+        expanded.fourier,
+        [] as [ngspice_rs::netlist::ast::FourierCard; 0]
+    );
+    assert_eq!(
+        expanded.initial_conditions,
+        [] as [ngspice_rs::netlist::ast::NodeHintCard; 0]
+    );
+    assert_eq!(
+        expanded.nodesets,
+        [] as [ngspice_rs::netlist::ast::NodeHintCard; 0]
+    );
     assert_eq!(expanded.options.len(), 2);
 }
 

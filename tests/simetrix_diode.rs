@@ -476,7 +476,10 @@ fn direct_newton_limits_forward_and_avalanche_junctions_in_scalar_and_tiles() {
         let voltage = (-1000_f64).mul_add(current, source);
         let expected = 1e-15f64.mul_add(
             voltage,
-            1e-12 * (voltage / vt).exp_m1() - 1e-3 * ((-voltage - 5.) / vt).exp(),
+            1e-3f64.mul_add(
+                -((-voltage - 5.) / vt).exp(),
+                1e-12 * (voltage / vt).exp_m1(),
+            ),
         );
         close(current, expected, 1e-7, 1e-12);
     }

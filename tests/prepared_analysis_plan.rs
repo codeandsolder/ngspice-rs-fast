@@ -170,7 +170,8 @@ fn hspice_nested_ac_binds_shared_device_parameters_and_temperature() -> anyhow::
         let r = 1000. * f64::from(1 + count % 2);
         assert!((result.coordinates[0].value - r).abs() < 1e-12);
         assert!(
-            (result.coordinates[1].value - 50.0f64.mul_add((count / 2) as f64, 25.)).abs() < 1e-12
+            (result.coordinates[1].value - 50.0f64.mul_add(f64::from(count / 2), 25.)).abs()
+                < 1e-12
         );
         check_rc(&result.plots[0], r);
         count += 1;
@@ -237,7 +238,7 @@ fn native_typed_ac_axes_recompute_temperature_sensitive_shared_model() -> anyhow
     let mut count = 0;
     bound.run(&work, |result| {
         let r = 1000. * f64::from(1 + count % 2);
-        let temperature = 50.0f64.mul_add((count / 2) as f64, 25.);
+        let temperature = 50.0f64.mul_add(f64::from(count / 2), 25.);
         assert!((result.coordinates[0].value - r).abs() < 1e-12);
         assert!((result.coordinates[1].value - temperature).abs() < 1e-12);
         check_rc(&result.plots[0], r * 0.01f64.mul_add(temperature - 25., 1.));

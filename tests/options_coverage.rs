@@ -458,7 +458,7 @@ fn voltage_lte_controls_add_a_predictor_bound_without_removing_charge_control() 
             let time = tight.value("time", index).unwrap().re;
             let (sin, cos) = (omega_tau * 1000. * time).sin_cos();
             let expected =
-                omega_tau.mul_add((-1000. * time).exp(), sin - omega_tau * cos) / divisor;
+                omega_tau.mul_add((-1000. * time).exp(), omega_tau.mul_add(-cos, sin)) / divisor;
             close(tight.value("v(out)", index).unwrap().re, expected, 0., 2e-5);
         }
     }
@@ -1004,7 +1004,7 @@ fn existing_effective_options_are_still_applied() {
         (Some(2), Some(4), Some(5.))
     );
     assert_eq!(c.applied().len(), 12);
-    assert!(c.ignored().is_empty());
+    assert_eq!(c.ignored(), []);
 }
 
 #[test]

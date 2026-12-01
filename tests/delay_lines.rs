@@ -280,7 +280,7 @@ fn failed_acceptance_leaves_every_history_unchanged() {
     let requested = circuit
         .accept_transient_point(&x, 0., &mut history, first, &acceptance(true))
         .unwrap();
-    assert!(requested.is_empty());
+    assert_eq!(requested, [] as [f64; 0]);
     assert!(history.depth() > 1);
     for age in 2..=history.depth() {
         assert_eq!(history.accepted(age), history.accepted(1));

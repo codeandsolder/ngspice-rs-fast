@@ -170,7 +170,7 @@ fn a_mismatched_line_rings_to_the_resistive_divider() {
     for k in 0..6 {
         expected += term;
         // Plateau just before the next arrival at (2k + 3) TD.
-        let t = f64::mul_add(2. * f64::from(k) + 3., 1e-9, -1e-12);
+        let t = f64::mul_add(2.0f64.mul_add(f64::from(k), 3.), 1e-9, -1e-12);
         let index = times.partition_point(|x| *x < t) - 1;
         assert!(
             (v[index] - expected).abs() < 1e-9,

@@ -1814,7 +1814,7 @@ fn ascii_plot_is_routed_and_failures_publish_nothing() {
     .unwrap();
     let run = simulate(&raw, &deck);
     assert!(!run.status.success());
-    assert!(run.stdout.is_empty());
+    assert_eq!(run.stdout, [] as [u8; 0]);
     assert_eq!(fs::read(&raw).unwrap(), before);
 }
 

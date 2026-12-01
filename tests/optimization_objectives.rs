@@ -918,7 +918,7 @@ fn last_ground_observation_on_axisless_plot_needs_no_raw_columns() {
         },
     )
     .unwrap();
-    assert!(bound.required_columns().is_empty());
+    assert_eq!(bound.required_columns(), []);
     let plan = ScenarioPlan::new(vec![bound]);
     assert_eq!(
         finish(&plan, &full, &scope).observations[0].value,
@@ -1185,7 +1185,7 @@ fn streaming_extreme_rms_crossing_and_derivative_keep_conditioned_arithmetic() {
             },
         )
         .unwrap();
-        assert!(bound.retained_columns().is_empty());
+        assert_eq!(bound.retained_columns(), []);
         let actual = finish(&ScenarioPlan::new(vec![bound]), &full, &scope);
         assert_eq!(actual.retained_cells, 0);
         let measurements = actual.measurements.unwrap();
@@ -1344,7 +1344,7 @@ fn extreme_crossings_match_between_retained_and_objective_only_streaming() {
             },
         )
         .unwrap();
-        assert!(bound.retained_columns().is_empty());
+        assert_eq!(bound.retained_columns(), []);
         let streamed = finish(&ScenarioPlan::new(vec![bound]), &full, &scope);
         assert_eq!(streamed.retained_cells, 0);
         let retained = measure::resolve(&full, AnalysisKind::Transient, &parsed.measurements);

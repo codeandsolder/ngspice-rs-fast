@@ -52,7 +52,11 @@ fn signed_three_winding_ratios_and_power_balance() {
         close(actual, expected);
     }
     close(
-        f64::mul_add(v(t), currents[2], v(p) * currents[0] + v(s) * currents[1]),
+        f64::mul_add(
+            v(t),
+            currents[2],
+            f64::mul_add(v(s), currents[1], v(p) * currents[0]),
+        ),
         0.,
     );
     assert_eq!(system.e.nnz(), 0);

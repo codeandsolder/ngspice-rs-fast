@@ -578,7 +578,7 @@ fn companion_and_c_data_match_the_closed_form_within_measured_budgets() {
 fn cumulative(t: &[f64], y: &[f64]) -> Vec<f64> {
     let mut out = vec![0.];
     for k in 1..t.len() {
-        out.push((0.5 * (y[k] + y[k - 1])).mul_add(t[k] - t[k - 1], out[k - 1]));
+        out.push(f64::midpoint(y[k], y[k - 1]).mul_add(t[k] - t[k - 1], out[k - 1]));
     }
     out
 }

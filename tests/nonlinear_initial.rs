@@ -250,7 +250,12 @@ fn start_settings_need_device_limiting() {
             AnalysisInput::with_arguments(AnalysisKind::OperatingPoint, ["limiting=global"]);
         let error = request
             .resolve()
-            .and_then(|plan| plan.run(&mut circuit, &Default::default()))
+            .and_then(|plan| {
+                plan.run(
+                    &mut circuit,
+                    &ngspice_rs::analysis::driver::AnalysisContext::default(),
+                )
+            })
             .unwrap_err();
         assert!(error.to_string().contains("limiting=global"), "{error}");
     }

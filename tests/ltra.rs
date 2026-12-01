@@ -129,7 +129,11 @@ fn the_lc_case_equals_the_lossless_t_line() {
         let mut k = 0;
         let mut factor = (2. / 3.) * 1.6;
         while 2e-9f64.mul_add(-f64::from(2 * k + 1), time) > 0. {
-            v = f64::mul_add(factor, source(time - 2e-9 * f64::from(2 * k + 1)), v);
+            v = f64::mul_add(
+                factor,
+                source(2e-9f64.mul_add(-f64::from(2 * k + 1), time)),
+                v,
+            );
             factor *= -0.2;
             k += 1;
         }

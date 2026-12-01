@@ -768,7 +768,7 @@ fn replacement_can_add_and_remove_convergence_capability() {
             .add_device(Box::new(PreparationProbe {
                 nodes: [node, NodeId::GROUND],
                 value: initial,
-                preparations: Default::default(),
+                preparations: std::rc::Rc::default(),
             }))
             .unwrap();
         circuit.finalize().unwrap();

@@ -173,6 +173,7 @@ pub mod preparation_metrics {
         });
     }
 
+    #[must_use = "the returned counters record the operations since the last reset"]
     pub fn take() -> Counts {
         COUNTS.with(|cell| cell.replace(Counts::default()))
     }
@@ -7038,7 +7039,7 @@ mod tests {
             AnalysisInput::with_arguments(AnalysisKind::Transient, ["2n", "200n", "0", "2n"])
                 .resolve()
                 .unwrap();
-        super::preparation_metrics::take();
+        let _ = super::preparation_metrics::take();
         let (_, stats) =
             companion_transient(&mut circuit, &plan, &AnalysisContext::default()).unwrap();
         let counts = super::preparation_metrics::take();

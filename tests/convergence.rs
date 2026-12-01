@@ -181,7 +181,7 @@ fn device_limiting_solves_an_overdriven_junction_directly_at_an_exact_point() {
     };
     let (va, vb): (f64, f64) = (x.as_slice()[row("a")], x.as_slice()[row("b")]);
     assert!((va - 10.).abs() < 1e-12);
-    let diode = 1e-12f64.mul_add(vb, 1e-14 * ((vb / VT).exp() - 1.));
+    let diode = 1e-12f64.mul_add(vb, 1e-14 * (vb / VT).exp_m1());
     let resistor = va - vb;
     assert!(
         (diode - resistor).abs() <= 1e-5 * resistor,

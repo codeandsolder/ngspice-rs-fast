@@ -1429,10 +1429,9 @@ mod tests {
             assert_eq!(work.loaded[1].epoch, work.epoch);
             assert!(work.loaded.iter().all(|load| !load.currents.is_empty()));
         }
-        assert!(
-            run.observe_parameters_selected(&model, &[])
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            run.observe_parameters_selected(&model, &[]).unwrap(),
+            [] as [crate::primitives::value::Complex; 0]
         );
         assert!(run.observe_parameters_selected(&model, &[2]).is_err());
     }

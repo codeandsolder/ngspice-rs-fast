@@ -111,7 +111,7 @@ fn second_order_step_uses_real_companion_history() -> SpiceResult<()> {
     // Ramp is an integral of steps: integrate 1-(1+t/tau)e^(-t/tau).
     let primitive = |t: f64| {
         if t > 0. {
-            2.0f64.mul_add(-tau, t + (t + 2. * tau) * (-t / tau).exp())
+            2.0f64.mul_add(-tau, (t + 2. * tau).mul_add((-t / tau).exp(), t))
         } else {
             0.
         }
@@ -368,7 +368,7 @@ fn native_s_xfer_matches_independent_c_ac_and_transient() -> SpiceResult<()> {
     let primitive = |t: f64| {
         let tau = 100e-6;
         if t > 0. {
-            2.0f64.mul_add(-tau, t + (t + 2. * tau) * (-t / tau).exp())
+            2.0f64.mul_add(-tau, (t + 2. * tau).mul_add((-t / tau).exp(), t))
         } else {
             0.
         }
@@ -583,7 +583,7 @@ fn typed_a_ports_roundtrip_without_flattening_domains() -> SpiceResult<()> {
         "a1 %vd[(a GND) (b 0) %v c d %vd(e f)] %d(~GND) logic\na2 %d(d) %gd(out ref) switch",
     )?;
     let ports = &netlist.devices[0].code_ports;
-    assert!(netlist.devices[0].nodes.is_empty());
+    assert_eq!(netlist.devices[0].nodes, [] as [std::string::String; 0]);
     assert_eq!(ports.len(), 2);
     assert_eq!(
         ports[0].terminals[0].kind,

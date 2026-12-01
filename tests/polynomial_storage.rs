@@ -89,7 +89,7 @@ fn transient_ramps_integrate_the_polynomial_and_reverse_sign() -> SpiceResult<()
                 continue;
             }
             let x = 2000.0f64.mul_add(time, -1.);
-            let coefficient = f64::mul_add(0.3 * x, x, 1. + 0.2 * x);
+            let coefficient = f64::mul_add(0.3 * x, x, 0.2f64.mul_add(x, 1.));
             close(
                 tran.value("i(vc)", index).unwrap().re,
                 -2e-3 * coefficient,
@@ -284,7 +284,7 @@ fn ramp_power_integrates_to_stored_energy() -> SpiceResult<()> {
         }
         previous = Some((t, p));
     }
-    let primitive = f64::mul_add(0.3 / 4., 16., 0.5 * 4. + 0.2 / 3. * 8.);
+    let primitive = f64::mul_add(0.3 / 4., 16., f64::mul_add((0.2 / 3.), 8., 0.5 * 4.));
     close(energy[0], 1e-6 * primitive, 2e-8);
     close(energy[1], 1e-3 * primitive, 2e-5);
     Ok(())

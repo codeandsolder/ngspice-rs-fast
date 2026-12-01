@@ -97,8 +97,8 @@ fn family_polarity_multiplier_and_errors_remain_explicit() {
         let netlist = deck(level, "pmos", "m=7", "").unwrap();
         let (model, polarity, instance) = prepare(&netlist, level, 1.).unwrap();
         assert_eq!(polarity, -1);
-        assert!(model.applied().is_empty());
-        assert!(instance.applied().is_empty());
+        assert_eq!(model.applied(), []);
+        assert_eq!(instance.applied(), []);
         for scale in [0., -1., f64::NAN, f64::INFINITY] {
             assert!(prepare(&netlist, level, scale).is_err());
         }

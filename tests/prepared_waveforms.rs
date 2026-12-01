@@ -345,9 +345,9 @@ fn explicit_root_candidate_rebinds_without_changing_source_rows_or_ac() {
         .unwrap();
         let mut circuit = Circuit::from_prepared_netlist_with_limits(
             &netlist,
-            &Default::default(),
-            Default::default(),
-            Default::default(),
+            &ngspice_rs::devices::models::ModelContext::default(),
+            ngspice_rs::devices::MutualLimits::default(),
+            ngspice_rs::devices::ElaborationLimits::default(),
             Some(Arc::new(scope)),
             ngspice_rs::devices::subckt::PreparedDeclarations {
                 waveforms: &declarations,
@@ -373,7 +373,10 @@ fn explicit_root_candidate_rebinds_without_changing_source_rows_or_ac() {
             AnalysisInput::with_arguments(AnalysisKind::OperatingPoint, std::iter::empty::<&str>())
                 .resolve()
                 .unwrap()
-                .run(&mut circuit, &Default::default())
+                .run(
+                    &mut circuit,
+                    &ngspice_rs::analysis::driver::AnalysisContext::default(),
+                )
                 .unwrap();
         close(
             op.value("v(a)", 0).unwrap().re,
@@ -383,7 +386,12 @@ fn explicit_root_candidate_rebinds_without_changing_source_rows_or_ac() {
         let plan = AnalysisInput::with_arguments(AnalysisKind::Transient, ["10u", "100u"])
             .resolve()
             .unwrap();
-        let plot = plan.run(&mut circuit, &Default::default()).unwrap();
+        let plot = plan
+            .run(
+                &mut circuit,
+                &ngspice_rs::analysis::driver::AnalysisContext::default(),
+            )
+            .unwrap();
         close(plot.value("v(a)", 0).unwrap().re, height, 1e-12);
     }
 }
@@ -682,7 +690,7 @@ fn prepared_signed_sine_drives_nested_derivatives_and_kcl() {
             let (sin, cos) = (omega * elapsed).sin_cos();
             let first = amplitude * decay.mul_add(-sin, omega * cos);
             let second = amplitude
-                * (2. * decay * omega).mul_add(-cos, (decay * decay - omega * omega) * sin);
+                * (2. * decay * omega).mul_add(-cos, omega.mul_add(-omega, decay * decay) * sin);
             close(plot.value("v(first)", index).unwrap().re, first, 1e-8);
             close(plot.value("v(out)", index).unwrap().re, second, 1e-8);
             close(

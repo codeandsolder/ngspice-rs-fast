@@ -135,7 +135,7 @@ fn thermal_reduction_divides_by_one_plus_delta_power() {
     close(cold, 2e-3 * 1.5 * 1.5, 1e-7, 0.);
     close(
         channel(delta),
-        cold / f64::mul_add((delta / 2. * vds), cold, 1.),
+        cold / f64::mul_add(delta / 2. * vds, cold, 1.),
         1e-9,
         1e-15,
     );
@@ -194,7 +194,7 @@ fn ac_without_time_constants_is_frequency_independent_conductance() {
     let solved = ngspice_rs::analysis::bias::solve_dc(
         &c,
         &ModelContext::default(),
-        &Default::default(),
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
         &[],
         None,
         None,
@@ -397,7 +397,7 @@ fn the_transient_jacobian_matches_finite_differences_with_filters() {
         let solved = ngspice_rs::analysis::bias::solve_dc(
             &c,
             &ModelContext::default(),
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None,

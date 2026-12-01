@@ -55,7 +55,7 @@ fn temperature_polynomials_match_independent_frequency_witnesses() -> SpiceResul
             "c1 p 0 2u pn_rseries=5 pn_storage_tc=.01",
             127.,
             27.,
-            Complex::new(0.377_157_720_150_580_1, -0.165_214_046_007_768_0),
+            Complex::new(0.377_157_720_150_580_1, -0.165_214_046_007_768),
         ),
         (
             "c1 p 0 2u pn_rseries=5 pn_storage_tc=.01 temp=27",

@@ -169,7 +169,7 @@ fn rlc_underdamped_reference_and_pwl_breakpoints() {
         let w = 750_000_f64.sqrt();
         let want = (-500. * t)
             .exp()
-            .mul_add(-((w * t).cos() + 500. / w * (w * t).sin()), 1.);
+            .mul_add(-(500. / w).mul_add((w * t).sin(), (w * t).cos()), 1.);
         // Trapezoidal truncation error after the step, which C ngspice shares:
         // worst 1.3e-4 V here and in C on the same deck (1 ns PULSE edge).
         assert!((p.value("v(out)", i).unwrap().re - want).abs() < 3e-4);

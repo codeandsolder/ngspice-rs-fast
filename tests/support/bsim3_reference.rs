@@ -10,7 +10,7 @@ use ngspice_conformance::{
 };
 use std::{fmt::Write as _, fs, path::Path};
 
-pub(super) struct BodyProbe<'a> {
+pub struct BodyProbe<'a> {
     pub binary: &'a Path,
     pub model: &'a str,
     pub instance: &'a str,
@@ -94,7 +94,10 @@ impl BodyProbe<'_> {
                 asks[column]
             );
             let derivative = |a: usize, b: usize, c: usize, step: f64| {
-                2.0f64.mul_add(y[c] - y[0], 18. * (y[a] - y[0]) - 9. * (y[b] - y[0])) / (6. * step)
+                2.0f64.mul_add(
+                    y[c] - y[0],
+                    9.0f64.mul_add(-(y[b] - y[0]), 18. * (y[a] - y[0])),
+                ) / (6. * step)
             };
             let coarse: f64 = derivative(2, 4, 5, h);
             let fine: f64 = derivative(1, 2, 3, h * 0.5);

@@ -143,9 +143,9 @@ fn uic_series_rlc_with_inductor_and_capacitor_ic_matches_the_analytic_response()
     let current = |t: f64| {
         let dv = (-alpha * t).exp()
             * f64::mul_add(
-                -alpha * b - wd * v0,
+                f64::mul_add(wd, -v0, -alpha * b),
                 (wd * t).sin(),
-                (-alpha * v0 + b * wd) * (wd * t).cos(),
+                f64::mul_add(b, wd, -alpha * v0) * (wd * t).cos(),
             );
         c * dv
     };

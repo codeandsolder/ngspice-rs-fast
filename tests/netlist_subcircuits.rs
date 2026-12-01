@@ -83,7 +83,7 @@ fn names_are_local_and_x_targets_are_not_resolved_or_flattened() {
     assert_eq!(n.subcircuits.len(), 2);
     assert_eq!(n.subcircuits[1].subcircuits[0].name, "same");
     assert_eq!(n.devices[0].model.as_deref(), Some("missing"));
-    assert!(n.devices[0].nodes.is_empty());
+    assert_eq!(n.devices[0].nodes, [] as [std::string::String; 0]);
 }
 
 #[test]

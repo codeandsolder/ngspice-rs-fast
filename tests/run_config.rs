@@ -25,7 +25,10 @@ fn defaults_are_unchanged() {
     assert_eq!(c.context(), AnalysisContext::default());
     assert_eq!(c.context().temperature, 27.0);
     assert_eq!(c.context().nominal_temperature, 27.0);
-    assert_eq!(*c.transient(), Default::default());
+    assert_eq!(
+        *c.transient(),
+        ngspice_rs::analysis::config::TransientSettings::default()
+    );
     assert!(c.applied().is_empty() && c.method().is_none() && c.maxord().is_none());
     let tran = AnalysisInput::with_arguments(AnalysisKind::Transient, ["1u", "1m"]);
     assert_eq!(c.plan(tran.clone()).unwrap(), tran.resolve().unwrap());

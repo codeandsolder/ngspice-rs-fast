@@ -1275,9 +1275,15 @@ mod tests {
     #[test]
     fn non_source_devices_and_out_of_range_corners_are_ignored() {
         let netlist = deck("v1 in 0 dc 1");
-        assert!(deck_breakpoints(&netlist, 1.0, 5.0).unwrap().is_empty());
+        assert_eq!(
+            deck_breakpoints(&netlist, 1.0, 5.0).unwrap(),
+            [] as [f64; 0]
+        );
         let netlist = deck("v1 in 0 pwl(0 0 9 1)");
-        assert!(deck_breakpoints(&netlist, 1.0, 5.0).unwrap().is_empty());
+        assert_eq!(
+            deck_breakpoints(&netlist, 1.0, 5.0).unwrap(),
+            [] as [f64; 0]
+        );
     }
 
     #[test]

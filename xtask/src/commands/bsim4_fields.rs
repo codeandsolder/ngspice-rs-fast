@@ -707,7 +707,7 @@ mod tests {
         let syntax = syn::parse_file(source).unwrap();
         let mut visitor = InstanceWrites {
             owner: "h",
-            fields: Default::default(),
+            fields: std::collections::BTreeSet::default(),
         };
         let path = std::path::Path::new(".");
         item_writes(&syntax.items, path, path, &mut visitor).unwrap();

@@ -139,7 +139,10 @@ fn every_function_value_and_valid_derivative_matches_live_c() {
                 if part == "derivative" && bias < 0. {
                     let slope = match *expression {
                         "acosh(2 + v(in)^2)" => Some(
-                            2. * bias / (2. + bias * bias).mul_add(2. + bias * bias, -1.).sqrt(),
+                            2. * bias
+                                / f64::mul_add(bias, bias, 2.)
+                                    .mul_add(f64::mul_add(bias, bias, 2.), -1.)
+                                    .sqrt(),
                         ),
                         "pow(v(in), 3)"
                         | "v(in)**3"
