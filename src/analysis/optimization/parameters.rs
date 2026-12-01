@@ -22,7 +22,6 @@ use crate::netlist::eval::{
     ParameterScopeId, ParameterScopeSpec,
 };
 use crate::netlist::expr::ParameterExpression;
-use crate::primitives::value::round_numparam_literal;
 use crate::primitives::{Complex, Real, SourceLoc, SpiceError, SpiceResult};
 use model_normalize_ngspice::{pwl_resistor::PreparedPwlResistor, waveform::PreparedWaveform};
 
@@ -84,7 +83,7 @@ pub struct CandidateDeckPlan {
     dependencies: crate::netlist::SubcircuitDependencies,
     waveforms: Vec<PreparedWaveform>,
     pwl_resistors: Vec<PreparedPwlResistor>,
-    bsim3: Option<model_prepare_mos::HspiceBsim3Deck>,
+    bsim3: Option<model_prepare_mos::HspiceMosDeck>,
     parameters: ParameterPlan,
     root: ParameterScopeId,
 }
@@ -151,6 +150,13 @@ impl CandidateDeckPlan {
         }
     }
 
+    pub(crate) fn bindings(&self) -> crate::devices::subckt::ExpansionBindings<'_> {
+        crate::devices::subckt::ExpansionBindings {
+            declarations: self.declarations(),
+            dependencies: &self.dependencies,
+        }
+    }
+
     fn elaborate(
         &self,
         context: &ModelContext,
@@ -163,10 +169,7 @@ impl CandidateDeckPlan {
             crate::devices::MutualLimits::default(),
             crate::devices::ElaborationLimits::default(),
             Some(scope),
-            crate::devices::subckt::ExpansionBindings {
-                declarations: self.declarations(),
-                dependencies: &self.dependencies,
-            },
+            self.bindings(),
             edits,
         )
     }
@@ -728,7 +731,7 @@ impl CircuitCandidate<'_> {
                 Ok(value) if value.is_finite() => value,
                 _ => return Ok(None),
             };
-            let Some(value) = round_numparam_literal(raw) else {
+            let Some(value) = elaborate::read_back_evaluated(&site.expression, raw) else {
                 return Ok(None);
             };
             Ok(Some(Complex::real(value - base)))
@@ -894,9 +897,10 @@ impl CircuitCandidate<'_> {
                     self.site_values[index]
                 } else {
                     // Preserve numparam decimal read-back for device setters.
-                    let value = round_numparam_literal(raw).ok_or_else(|| {
-                        SpiceError::circuit("candidate scalar cannot be read back")
-                    })?;
+                    let value =
+                        elaborate::read_back_evaluated(&site.expression, raw).ok_or_else(|| {
+                            SpiceError::circuit("candidate scalar cannot be read back")
+                        })?;
                     roundings += 1;
                     self.site_updates.push(SiteUpdate { index, raw, value });
                     value

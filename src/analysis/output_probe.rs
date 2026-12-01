@@ -177,20 +177,22 @@ pub(super) fn bind(circuit: &Circuit, output: &Output, card: Card) -> SpiceResul
             })
         }
         Output::Current { source } => {
-            let device = device_index(circuit, source).ok_or_else(|| {
+            let (device, branch) = circuit.current_reference(source).ok_or_else(|| {
                 card.not_found(format_args!(
                     "{} output source {source} is not in the circuit",
                     card.keyword()
                 ))
             })?;
-            let branch = circuit.devices()[device].findable_branch().ok_or_else(|| {
-                crate::analysis::linear::unsupported(format!(
-                    "{} i({source}): the device has no findable branch current (only \
+            let branch = branch
+                .or_else(|| circuit.devices()[device].findable_branch())
+                .ok_or_else(|| {
+                    crate::analysis::linear::unsupported(format!(
+                        "{} i({source}): the device has no findable branch current (only \
                      independent voltage sources, E/H sources and voltage B sources can be \
                      sensed, as by CKTfndBranch; C would silently read ground)",
-                    card.keyword()
-                ))
-            })?;
+                        card.keyword()
+                    ))
+                })?;
             let row = circuit
                 .branch_rows(device)
                 .and_then(|mut rows| rows.nth(branch))

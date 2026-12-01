@@ -46,6 +46,7 @@ mod geo;
 mod host;
 mod load;
 mod noise;
+mod nqs_partition;
 /// Generated `IFparm` order, identifiers and setter/given-field mappings.
 pub mod parameters;
 mod pzld;

@@ -2,7 +2,7 @@
 use std::fs;
 
 use model_kernel_api::PointBuffer;
-use model_prepare_mos::HspiceBsim3CandidateContext;
+use model_prepare_mos::HspiceMosCandidateContext;
 use ngspice_rs::analysis::{
     AnalysisInput, Plot, RunConfig, optimization::parameters::CircuitParameterPlan,
 };
@@ -38,7 +38,7 @@ fn produce(body: &str) -> anyhow::Result<(PreparedBundle, Netlist)> {
     for artifact in bundle.artifacts() {
         fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
     }
-    let netlist = Parser::new().parse_file(&dir.path().join(&bundle.primary.filename))?;
+    let netlist = Parser::new().parse_file(dir.path().join(&bundle.primary.filename))?;
     Ok((bundle, netlist))
 }
 
@@ -102,8 +102,8 @@ fn physical_occurrence_currents_and_admittance_match_the_producer_at_solved_node
                 let scope = ParamScope::for_netlist(&netlist)?;
                 let context = config.context().model_context();
                 let mut budget = EvalBudget::default();
-                let mut artifacts = bundle.bsim3.compile_candidate(
-                    HspiceBsim3CandidateContext {
+                let mut artifacts = bundle.bsim3.compile_bsim3_candidate(
+                    HspiceMosCandidateContext {
                         temperature_k: context.temperature + 273.15,
                         nominal_temperature_k: context.nominal_temperature + 273.15,
                         gmin: context.gmin,
@@ -552,3 +552,29 @@ fn source_berkeley_dc_ac_match_independent_ngspice47() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[path = "support/bsim_physical.rs"]
+mod bsim_physical;
+
+#[test]
+fn prepared_source_occurrence_retains_physical_taylor_histories() -> anyhow::Result<()> {
+    for (family, polarity) in [("NMOS", 1.), ("PMOS", -1.)] {
+        // Exercise the common CAPMOD=3 germ with distributed series nodes.
+        // The release-specific circuit suite covers all four CAPMOD selectors.
+        for (nrd, nrs, bulk) in [(0, 0, "b"), (2, 3, "b"), (2, 3, "s")] {
+            let body = format!(
+                "M1 d g s {bulk} nn L=1u W=5u M=2 AD=2p AS=3p PD=7u PS=9u NRD={nrd} NRS={nrs} DTEMP=15\n{} CAPMOD=3\n.option temp=50 tnom=27",
+                model(family, polarity, 10)
+            );
+            let (bundle, netlist) = produce(&body)?;
+            let config = RunConfig::from_netlist(&netlist)?;
+            let mut circuit = config.prepared_circuit(&netlist, declarations(&bundle))?;
+            circuit.finalize()?;
+            bsim_physical::verify_germ(&circuit, &config.context().model_context(), polarity)?;
+        }
+    }
+    Ok(())
+}
+
+#[path = "prepared_bsim3/releases.rs"]
+mod releases;

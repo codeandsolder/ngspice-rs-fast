@@ -112,12 +112,20 @@ fn c_plots(binary: &Path, deck: &str, label: &str) -> Vec<Plot> {
 }
 
 fn rust_plots(deck: &str) -> Vec<Plot> {
-    let netlist = Parser::new()
-        .parse_deck(&parse_deck_text(Path::new("bsim4.cir"), deck))
+    let parsed = Parser::new()
+        .parse_deck_with_output(&parse_deck_text(Path::new("bsim4.cir"), deck))
         .unwrap();
-    let config = RunConfig::from_netlist(&netlist).unwrap();
+    let netlist = &parsed.netlist;
+    let config = RunConfig::from_netlist(netlist).unwrap();
     let request = config.plan_for(&netlist.analyses[0]).unwrap();
-    let mut circuit = config.circuit(&netlist).unwrap();
+    let mut circuit = config.circuit(netlist).unwrap();
+    let observations = ngspice_rs::analysis::observations::requests(
+        request.kind(),
+        &parsed.output,
+        &parsed.measurements,
+        &parsed.fourier,
+    );
+    circuit.set_observations(&observations).unwrap();
     request.run_plots(&mut circuit, &config.context()).unwrap()
 }
 
@@ -138,9 +146,17 @@ fn compare(c: &Plot, rust: &Plot, label: &str) {
             );
             ngspice_rs::primitives::Complex::new(re, im)
         });
+        // C rawfiles wrap native current/voltage asks in a unit-bearing
+        // vector name. The port retains the actual @device[field] identity.
+        let port_name = name
+            .strip_prefix("i(")
+            .or_else(|| name.strip_prefix("v("))
+            .and_then(|inner| inner.strip_suffix(')'))
+            .filter(|inner| inner.starts_with('@'))
+            .unwrap_or(name);
         let actual = rust
-            .column(name)
-            .unwrap_or_else(|| panic!("{label}: port has no {name}"));
+            .column(port_name)
+            .unwrap_or_else(|| panic!("{label}: port has no {port_name}"));
         let scale = expected
             .clone()
             .map(|v| v.re.abs().max(v.im.abs()))
@@ -209,16 +225,55 @@ fn nested_temperature_and_width_sweeps_match_c() {
     // Both inner axes return to their starting value when the outer one
     // advances. Cached snapshots must restore preparation-owned fields,
     // while load-only fields continue from the preceding operating point.
-    for (label, card) in [
-        ("temp-inner", ".dc temp 27 47 20 @m1[w] 0.3u 0.6u 0.3u"),
-        ("width-inner", ".dc @m1[w] 0.3u 0.6u 0.3u temp 27 47 20"),
+    for (label, card, points) in [
+        (
+            "temp-inner",
+            ".dc temp 27 47 20 @m1[w] 0.3u 0.6u 0.3u",
+            [(27., 0.3e-6), (47., 0.3e-6), (27., 0.6e-6), (47., 0.6e-6)],
+        ),
+        (
+            "width-inner",
+            ".dc @m1[w] 0.3u 0.6u 0.3u temp 27 47 20",
+            [(27., 0.3e-6), (27., 0.6e-6), (47., 0.3e-6), (47., 0.6e-6)],
+        ),
     ] {
-        let deck = amplifier("", card);
-        let c = c_plots(&binary, &deck, label);
-        let rust = rust_plots(&deck);
-        assert_eq!(c.len(), rust.len(), "{label}: plot count");
-        for (c, rust) in c.iter().zip(&rust) {
-            compare(c, rust, label);
+        let rust = rust_plots(&amplifier("", card));
+        assert_eq!(rust.len(), 1, "{label}: plot count");
+        let rust = &rust[0];
+        assert_eq!(
+            rust.point_count(),
+            points.len(),
+            "{label}: grid point count"
+        );
+        // C's DC transfer dispatcher supports source, resistor and
+        // temperature sweeps, not arbitrary MOS instance parameters.
+        // Independently prepare a C circuit at every point instead.
+        for (index, (temperature, width)) in points.into_iter().enumerate() {
+            let axis = if label == "temp-inner" {
+                temperature
+            } else {
+                width
+            };
+            let row = rust.row(index).unwrap();
+            assert!(
+                (row[0].re - axis).abs() <= axis.abs() * 1e-12,
+                "{label}: axis {index}"
+            );
+            let point_label = format!("{label}-{index}-T{temperature}-W{width:e}");
+            let deck = amplifier("", ".op")
+                .replace("w=0.5u", &format!("w={width:e}"))
+                .replace("\n.op\n", &format!("\n.temp {temperature}\n.op\n"));
+            let c = c_plots(&binary, &deck, &point_label);
+            assert_eq!(c.len(), 1, "{point_label}: C plot count");
+            assert_eq!(c[0].point_count(), 1, "{point_label}: C point count");
+            let mut point = Plot::new(
+                &rust.name,
+                &rust.plotname,
+                rust.flags(),
+                rust.variables().to_vec(),
+            );
+            point.push_point(row).unwrap();
+            compare(&c[0], &point, &point_label);
         }
     }
 }
@@ -244,6 +299,202 @@ fn bsim4_forward_reverse_ac_matches_c() {
             assert_eq!(c.len(), rust.len(), "{label}: plot count");
             for (c, rust) in c.iter().zip(&rust) {
                 compare(c, rust, &label);
+            }
+        }
+    }
+}
+
+/// Nonzero source/drain trap-assisted tunnelling with asymmetric geometry.
+/// Every subset of the three prepared terms is independently compared to C.
+#[test]
+#[ignore = "requires absolute NGSPICE_BIN; mixed-density BSIM4 junction sweeps"]
+fn mixed_trap_assisted_tunneling_matches_c() {
+    let binary = PathBuf::from(std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN"));
+    assert!(binary.is_absolute());
+    for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+        for mask in 0..8 {
+            let density = |index, active| if mask & (1 << index) != 0 { active } else { 0. };
+            for temperature in [27., 85.] {
+                let area_source = density(0, 0.2);
+                let side_source = density(1, 2e-7);
+                let gate_source = density(2, 3e-7);
+                let area_drain = density(0, 0.4);
+                let side_drain = density(1, 5e-7);
+                let gate_drain = density(2, 7e-7);
+                let deck = format!(
+                    "BSIM4 mixed junction tunneling
+vd d 0 {}
+vg g 0 {}
+vs s 0 0
+vb b 0 0
+                     m1 d g s b nch l=1u w=10u nf=2 ad=10p as=12p pd=12u ps=14u
+                     .model nch {family} level=54 version=4.8.3 capmod=2 diomod=2
+                     + jtss={area_source:e} jtssws={side_source:e} jtsswgs={gate_source:e}
+                     + jtsd={area_drain:e} jtsswd={side_drain:e} jtsswgd={gate_drain:e}
+                     + njts=7 njtssw=12 njtsswg=15 njtsd=8 njtsswd=13 njtsswgd=16
+                     + vtss=4 vtssws=5 vtsswgs=6 vtsd=5 vtsswd=6 vtsswgd=7
+                     .temp {temperature}
+.dc vb {} {} {}
+.end
+",
+                    polarity * 0.25,
+                    polarity * 0.1,
+                    polarity * -3.,
+                    polarity * 0.1,
+                    polarity * 0.1,
+                );
+                let label = format!("{family}-mask-{mask}-T{temperature}");
+                let c = c_plots(&binary, &deck, &label);
+                let rust = rust_plots(&deck);
+                assert_eq!(c.len(), 1, "{label}: C plot count");
+                assert_eq!(rust.len(), 1, "{label}: Rust plot count");
+                compare(&c[0], &rust[0], &label);
+            }
+        }
+    }
+}
+
+fn edge_deck(
+    family: &str,
+    polarity: f64,
+    mode: i32,
+    material: i32,
+    reverse: bool,
+    analysis: &str,
+) -> String {
+    let (drain, source) = if reverse { (0., 0.9) } else { (0.9, 0.) };
+    format!(
+        "Asymmetric BSIM4 edge leakage
+vd d 0 {}
+vg g 0 {} ac 1
+vs s 0 {}
+vb b 0 {}
+m1 d g s b nch l=1u w=2u nf=2 m=3 ad=2p as=3p pd=7u ps=9u
+.model nch {family} level=54 version=4.8.3 capmod=2
++ gidlmod={mode} mtrlmod={material} eot=1.2n toxe=1.2n toxp=1.2n toxm=1.2n
++ igcmod=0 igbmod=0 alpha0=0 beta0=0 ngate=0
++ agidl=2e-6 bgidl=1.7e8 cgidl=.002 egidl=.2 rgidl=.7 fgidl=.1 kgidl=.07
++ agisl=7e-7 bgisl=3.2e8 cgisl=.004 egisl=.35 rgisl=1.2 fgisl=-.05 kgisl=-.04
++ gidlclamp=-.02
+.options reltol=1e-8 abstol=1e-15
+{analysis}
+.end
+",
+        polarity * drain,
+        polarity * -0.8,
+        polarity * source,
+        polarity * -0.3,
+    )
+}
+
+fn edge_kcl(plot: &Plot, label: &str) {
+    for index in 0..plot.point_count() {
+        let currents =
+            ["i(vd)", "i(vg)", "i(vs)", "i(vb)"].map(|name| plot.value(name, index).unwrap());
+        for components in [currents.map(|c| c.re), currents.map(|c| c.im)] {
+            let scale: f64 = components.iter().map(|x| x.abs()).sum();
+            let residual: f64 = components.iter().sum();
+            assert!(
+                residual.abs() <= 1e-10 * scale + 1e-15,
+                "{label}: KCL {index}: {components:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires absolute NGSPICE_BIN; asymmetric BSIM4 edge leakage DC and AC"]
+fn asymmetric_gidl_gisl_both_polarities_and_modes_match_c() {
+    let binary = PathBuf::from(std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN"));
+    assert!(binary.is_absolute());
+    for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+        for mode in [0, 1] {
+            for material in [0, 1] {
+                let mut exercised = [false; 2];
+                for reverse in [false, true] {
+                    let gate_sweep = format!(
+                        ".save all @m1[igidl] @m1[igisl]\n.dc vg {} {} {}",
+                        polarity * -2.,
+                        polarity * 1.2,
+                        polarity * 0.1
+                    );
+                    // Body sweep traverses both reverse junctions and the
+                    // mode-one enhancement clamp independently.
+                    let body_sweep = format!(
+                        ".save all @m1[igidl] @m1[igisl]\n.dc vb {} {} {}",
+                        polarity * -1.,
+                        polarity * 0.1,
+                        polarity * 0.05
+                    );
+                    for (name, analysis) in [
+                        ("gate", gate_sweep.as_str()),
+                        ("body", body_sweep.as_str()),
+                        ("ac", ".ac lin 3 1Meg 1G"),
+                    ] {
+                        let label = format!(
+                            "{family}-mode{mode}-material{material}-reverse{reverse}-{name}"
+                        );
+                        let deck = edge_deck(family, polarity, mode, material, reverse, analysis);
+                        let c = c_plots(&binary, &deck, &label);
+                        let rust = rust_plots(&deck);
+                        assert_eq!(c.len(), 1, "{label}: C plot count");
+                        assert_eq!(rust.len(), 1, "{label}: Rust plot count");
+                        compare(&c[0], &rust[0], &label);
+                        edge_kcl(&rust[0], &label);
+                        if name != "ac" {
+                            for (active, side) in
+                                exercised.iter_mut().zip(["@m1[igidl]", "@m1[igisl]"])
+                            {
+                                // A particular material and bias can legitimately
+                                // turn one edge off. Require both edges to be
+                                // active across the full selector sweep set.
+                                *active |= rust[0]
+                                    .column(side)
+                                    .unwrap()
+                                    .into_iter()
+                                    .any(|value| value.re.abs() > 1e-10);
+                            }
+                        }
+                    }
+                }
+                assert_eq!(
+                    exercised, [true; 2],
+                    "{family}-mode{mode}-material{material}"
+                );
+            }
+        }
+    }
+}
+
+/// The NQS partition affects transient charge-deficit current and the PZ
+/// pencil differently. Exercise both physical orientations without replacing
+/// either caller by the AC frequency-domain reduction.
+#[test]
+#[ignore = "requires absolute NGSPICE_BIN; NQS partition PZ and transient"]
+fn bsim4_nqs_partition_regions_match_c() {
+    let binary = PathBuf::from(std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN"));
+    assert!(binary.is_absolute());
+    for xpart in [0., 0.5, 1.] {
+        let selectors = format!("trnqsmod=1 acnqsmod=1 xpart={xpart}");
+        for reverse in [false, true] {
+            for (analysis, card) in [("pz", ".pz g 0 d 0 vol pz"), ("tran", ".tran 1p 50p 0 1p")] {
+                let label = format!("nqs-xpart-{xpart}-reverse-{reverse}-{analysis}");
+                let mut deck = amplifier(&selectors, card);
+                if reverse {
+                    deck = deck.replace("m1 d g 0 b", "m1 0 g d b");
+                }
+                if analysis == "tran" {
+                    deck = deck.replace(
+                        "vg g 0 dc 0.7 ac 1",
+                        "vg g 0 PWL(0 0.65 20p 0.65 30p 0.75 50p 0.75)",
+                    );
+                }
+                let c = c_plots(&binary, &deck, &label);
+                let rust = rust_plots(&deck);
+                assert_eq!(c.len(), rust.len(), "{label}: plot count");
+                for (c, rust) in c.iter().zip(&rust) {
+                    compare(c, rust, &label);
+                }
             }
         }
     }

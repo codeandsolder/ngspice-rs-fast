@@ -18,12 +18,24 @@ pub enum CurrentReference {
 ///
 /// This term is an output convention only. It never changes KCL, noise,
 /// charge, flux, convergence, or any controlled device's physical load.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CurrentReportingLaw {
-    /// Physical current coordinate to report.
-    pub reference: CurrentReference,
+    /// Optional physical current coordinate. None selects an observation-only law.
+    pub reference: Option<CurrentReference>,
     /// Signed additive conductance multiplying the external differential voltage.
     pub voltage_conductance: Real,
+    /// Signed additive conductance multiplying the primary storage voltage.
+    pub storage_voltage_conductance: Real,
+}
+
+impl Default for CurrentReportingLaw {
+    fn default() -> Self {
+        Self {
+            reference: Some(CurrentReference::Terminal),
+            voltage_conductance: 0.,
+            storage_voltage_conductance: 0.,
+        }
+    }
 }
 
 /// Explicit current conventions for each kind of analysis output.
@@ -35,14 +47,21 @@ pub struct CurrentReporting {
     pub small_signal: CurrentReportingLaw,
     /// Time-domain reporting.
     pub transient: CurrentReportingLaw,
+    /// Optional override at the ordinary transient's initial point only.
+    pub initial: Option<CurrentReportingLaw>,
 }
 
 impl CurrentReporting {
+    fn laws(self) -> impl Iterator<Item = CurrentReportingLaw> {
+        [self.steady, self.small_signal, self.transient]
+            .into_iter()
+            .chain(self.initial)
+    }
+
     pub(super) fn validate(self) -> SpiceResult<Self> {
-        if [self.steady, self.small_signal, self.transient]
-            .iter()
-            .any(|law| !law.voltage_conductance.is_finite())
-        {
+        if self.laws().any(|law| {
+            !law.voltage_conductance.is_finite() || !law.storage_voltage_conductance.is_finite()
+        }) {
             return Err(SpiceError::circuit(
                 "nonfinite reported-current conductance",
             ));
@@ -51,17 +70,17 @@ impl CurrentReporting {
     }
 
     pub(super) fn needs_primary(self) -> bool {
-        [self.steady, self.small_signal, self.transient]
-            .iter()
-            .any(|law| law.reference == CurrentReference::Primary)
+        self.laws()
+            .any(|law| law.reference == Some(CurrentReference::Primary))
     }
 }
 
-/// Normalized scalar contract. Relative parallel-resistor factors multiply
-/// the actual aggregate physical shunt conductance after multiplicity.
+/// Normalized scalar contract. Relative resistor factors multiply actual
+/// aggregate physical conductances after multiplicity.
 pub(super) fn parse(
     values: &BTreeMap<&str, Real>,
     parallel_conductance: Real,
+    storage_conductance: Real,
 ) -> SpiceResult<Option<CurrentReporting>> {
     if !values.keys().any(|key| key.starts_with("pn_report_")) {
         return Ok(None);
@@ -74,11 +93,12 @@ pub(super) fn parse(
                 .unwrap_or(default)
         };
         let reference = match get("", 1.) {
-            0. => CurrentReference::Primary,
-            1. => CurrentReference::Terminal,
+            0. => Some(CurrentReference::Primary),
+            1. => Some(CurrentReference::Terminal),
+            2. => None,
             _ => {
                 return Err(SpiceError::circuit(
-                    "reported current selector must be 0 (primary) or 1 (terminal)",
+                    "reported current selector must be 0 (primary), 1 (terminal) or 2 (observation only)",
                 ));
             }
         };
@@ -86,12 +106,19 @@ pub(super) fn parse(
             reference,
             voltage_conductance: get("_rparallel_factor", 0.)
                 .mul_add(parallel_conductance, get("_g", 0.)),
+            storage_voltage_conductance: get("_rstorage_factor", 0.)
+                .mul_add(storage_conductance, get("_storage_g", 0.)),
         })
     };
     CurrentReporting {
         steady: law("dc")?,
         small_signal: law("ac")?,
         transient: law("tran")?,
+        initial: values
+            .keys()
+            .any(|key| key.starts_with("pn_report_init"))
+            .then(|| law("init"))
+            .transpose()?,
     }
     .validate()
     .map(Some)
@@ -117,6 +144,7 @@ pub(in crate::devices) struct CurrentReportSpec {
     pub(in crate::devices) original: String,
     pub(in crate::devices) primary: String,
     pub(in crate::devices) terminals: [NodeId; 2],
+    pub(in crate::devices) storage_terminals: Option<[NodeId; 2]>,
     pub(in crate::devices) reporting: Option<CurrentReporting>,
     pub(in crate::devices) control: Option<CurrentReference>,
 }

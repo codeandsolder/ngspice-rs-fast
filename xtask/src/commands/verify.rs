@@ -1449,8 +1449,7 @@ fn compare_plot(
             let want = stream::collect_plot(rows)?;
             let transient = request.transient().ok_or("expected a transient plan")?;
             let (step, final_time) = (transient.step(), transient.stop());
-            let timing = ngspice_rs::devices::TransientTiming::new(step, final_time)
-                .map_err(|e| e.to_string())?;
+            let timing = transient.forcing_timing().map_err(|e| e.to_string())?;
             let mut breakpoints = tran::breakpoints(circuit, &timing)?;
             if !offsets.is_empty() {
                 breakpoints = tran::echoes(&breakpoints, offsets, final_time)?;

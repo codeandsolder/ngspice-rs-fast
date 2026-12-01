@@ -23,9 +23,12 @@ use super::{
 };
 use crate::devices::circuit::CandidateEdit;
 use crate::devices::subckt::PreparedDeclarations;
-use crate::netlist::ast::Netlist;
 use crate::netlist::eval::{EvalBudget, ParamScope};
+use crate::netlist::{ParsedDeck, ast::Netlist};
 use crate::primitives::{AnalysisKind, Real, SourceLoc, SpiceError, SpiceResult};
+
+mod frontend;
+pub use frontend::PreparedOutput;
 
 /// An explicitly resolved target in the electrical artifact's namespace.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -155,14 +158,14 @@ pub struct PreparedModelCoordinate {
 pub struct PreparedElectricalCandidate {
     /// Exact coordinates represented by this electrical preparation.
     pub coordinates: Vec<PreparedModelCoordinate>,
-    /// Candidate-specific electrical deck and attached initialization policy.
-    pub netlist: Netlist,
+    /// Candidate-specific parsed electrical deck, frontend and attached initialization policy.
+    pub parsed: ParsedDeck,
     /// Candidate-specific waveform declarations.
     pub waveforms: Vec<model_normalize_ngspice::waveform::PreparedWaveform>,
     /// Candidate-specific piecewise-linear resistor declarations.
     pub pwl_resistors: Vec<model_normalize_ngspice::pwl_resistor::PreparedPwlResistor>,
     /// Candidate-specific occurrence-bound physical MOS recipes.
-    pub bsim3: Option<model_prepare_mos::HspiceBsim3Deck>,
+    pub bsim3: Option<model_prepare_mos::HspiceMosDeck>,
 }
 
 /// Source-neutral interface to immutable physical candidate preparation.
@@ -431,6 +434,14 @@ pub struct PreparedResult<'a> {
     /// Bound DC continuation grids, in inner-to-outer order. Each axis
     /// corresponds to the original typed declaration in `entry.directive`.
     pub continuation_axes: Vec<DcSweepAxis>,
+    /// Native analysis kind of this independent repetition.
+    pub kind: AnalysisKind,
+    /// Whether its first plot is a retained bias point.
+    pub retains_bias: bool,
+    /// Configuration and resolved scalar scope of this repetition.
+    pub config: RunConfig,
+    /// Candidate-specific expanded output declarations.
+    pub output: PreparedOutput,
     /// Every plot produced by this one independent run, in driver order.
     pub plots: Vec<Plot>,
 }
@@ -443,6 +454,8 @@ pub struct PreparedAnalysisPlan<'a> {
     jobs: Vec<Job<'a>>,
     source: &'a SourcePlan,
     recipe: Option<&'a dyn ModelCandidateRecipe>,
+    frontend: PreparedOutput,
+    kinds: BTreeSet<AnalysisKind>,
 }
 
 impl<'a> PreparedAnalysisPlan<'a> {
@@ -457,7 +470,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
     /// Invalid plan or electrical artifact, unqualified directive or target,
     /// invalid coordinate grid, duplicate target or exceeded job budget.
     pub fn bind(
-        source: Netlist,
+        parsed: ParsedDeck,
         plan: &'a SourcePlan,
         declarations: PreparedDeclarations<'_>,
         mut resolve: impl FnMut(&PlanEntry, &SweepTarget) -> SpiceResult<NativeTarget>,
@@ -471,16 +484,19 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 "prepared analysis requires an executable nonsampled deck",
             ));
         }
+        let (source, frontend) = PreparedOutput::split(parsed, plan, work)?;
         validate_initialization(&source, plan)?;
         let nominal = ParamScope::for_netlist(&source)?;
         let mut budget = EvalBudget::for_netlist(&source)?;
         let mut jobs = Vec::new();
+        let mut kinds = BTreeSet::new();
         let mut parameters = BTreeSet::new();
         let mut total = 0usize;
         for (index, entry) in plan.entries.iter().enumerate() {
             if !entry.is_analysis() {
                 if entry.disposition == Disposition::RequiresBinding
                     && !matches!(&entry.directive, Directive::Sweep { axis } if axis.execution == SweepExecution::Independent)
+                    && !frontend::source_frontend(entry)
                 {
                     return Err(at(
                         entry,
@@ -535,6 +551,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
             }
             let dc_targets =
                 bind_continuation_targets(entry, &mut resolve, &mut seen, &mut parameters, recipe)?;
+            kinds.insert(selection(entry)?.0);
             let job = Job {
                 entry_index: index,
                 entry,
@@ -557,6 +574,8 @@ impl<'a> PreparedAnalysisPlan<'a> {
             jobs,
             source: plan,
             recipe,
+            frontend,
+            kinds,
         })
     }
 
@@ -565,7 +584,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
         candidate: &Repetition<'_>,
         work: &WorkBudget,
         budget: &mut EvalBudget,
-    ) -> SpiceResult<Option<CandidateDeckPlan>> {
+    ) -> SpiceResult<Option<(CandidateDeckPlan, PreparedOutput)>> {
         if candidate.models.is_empty() {
             return Ok(None);
         }
@@ -591,9 +610,10 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 "prepared candidate coordinate identity mismatch",
             ));
         }
-        validate_initialization(&prepared.netlist, self.source)?;
+        let (netlist, frontend) = PreparedOutput::split(prepared.parsed, self.source, work)?;
+        validate_initialization(&netlist, self.source)?;
         CandidateDeckPlan::compile(
-            prepared.netlist,
+            netlist,
             &[],
             PreparedDeclarations {
                 waveforms: &prepared.waveforms,
@@ -602,7 +622,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
             },
             budget,
         )
-        .map(Some)
+        .map(|deck| Some((deck, frontend)))
     }
 
     fn prepare_candidate(
@@ -611,17 +631,33 @@ impl<'a> PreparedAnalysisPlan<'a> {
         session: &mut IndependentCandidate<'_>,
         work: &WorkBudget,
         budget: &mut EvalBudget,
-    ) -> SpiceResult<(crate::devices::Circuit, RunConfig)> {
-        if let Some(deck) = self.external_deck(candidate, work, budget)? {
-            deck.session().prepare(&[], None, &candidate.edits, budget)
-        } else {
-            session.prepare(
-                &candidate.values,
-                candidate.temperature,
-                &candidate.edits,
-                budget,
-            )
-        }
+        kind: AnalysisKind,
+    ) -> SpiceResult<CandidateExecution> {
+        let (mut circuit, config, output) =
+            if let Some((deck, frontend)) = self.external_deck(candidate, work, budget)? {
+                let (circuit, config) =
+                    deck.session()
+                        .prepare(&[], None, &candidate.edits, budget)?;
+                let output = frontend.resolve(&deck, &config, budget, kind, &self.kinds)?;
+                (circuit, config, output)
+            } else {
+                let (circuit, config) = session.prepare(
+                    &candidate.values,
+                    candidate.temperature,
+                    &candidate.edits,
+                    budget,
+                )?;
+                let output =
+                    self.frontend
+                        .resolve(&self.circuit, &config, budget, kind, &self.kinds)?;
+                (circuit, config, output)
+            };
+        output.bind_observations(&mut circuit, kind)?;
+        Ok(CandidateExecution {
+            circuit,
+            config,
+            output,
+        })
     }
 
     fn candidate_config(
@@ -631,7 +667,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
         work: &WorkBudget,
         budget: &mut EvalBudget,
     ) -> SpiceResult<RunConfig> {
-        if let Some(deck) = self.external_deck(candidate, work, budget)? {
+        if let Some((deck, _)) = self.external_deck(candidate, work, budget)? {
             deck.session().resolve_config(&[], None, budget)
         } else {
             session.resolve_config(&candidate.values, candidate.temperature, budget)
@@ -675,59 +711,136 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 for (target, coordinate) in job.targets.iter().zip(&coordinates) {
                     candidate.apply(&self.circuit, target, coordinate.value, coordinate.entry)?;
                 }
-                let (plots, continuation_axes) =
-                    if matches!(&job.entry.directive, Directive::DcSweep { .. }) {
-                        if job.dc_targets.iter().any(NativeTarget::structural) {
-                            let nominal =
-                                self.candidate_config(&candidate, &session, work, &mut budget)?;
-                            let axes = bind_dc_axes(job, &nominal, work, &mut budget)?;
-                            let request = dc_plan(job.entry, &nominal, axes.clone())?;
-                            total_points = charge_points(total_points, &request, job.entry)?;
-                            let plot = super::sweep::structural::run(&request, |point| {
-                                let mut next = candidate.clone();
-                                for (target, value) in job.dc_targets.iter().zip(point) {
-                                    next.apply(&self.circuit, target, value, job.entry)?;
-                                }
-                                let (circuit, config) =
-                                    self.prepare_candidate(&next, &mut session, work, &mut budget)?;
-                                let plan = dc_plan(job.entry, &config, axes.clone())?;
-                                Ok((circuit, plan, config.context()))
-                            })?;
-                            (vec![plot], axes)
-                        } else {
-                            let (mut circuit, config) = self.prepare_candidate(
-                                &candidate,
-                                &mut session,
-                                work,
-                                &mut budget,
-                            )?;
-                            let axes = bind_dc_axes(job, &config, work, &mut budget)?;
-                            let request = dc_plan(job.entry, &config, axes.clone())?;
-                            total_points = charge_points(total_points, &request, job.entry)?;
-                            (request.run_plots(&mut circuit, &config.context())?, axes)
-                        }
-                    } else {
-                        let (mut circuit, config) =
-                            self.prepare_candidate(&candidate, &mut session, work, &mut budget)?;
-                        let request = bind_request(job, &config, &mut budget)?;
-                        total_points = charge_points(total_points, &request, job.entry)?;
-                        (
-                            request.run_plots(&mut circuit, &config.context())?,
-                            Vec::new(),
-                        )
-                    };
+                let completed = self.run_repetition(
+                    job,
+                    &candidate,
+                    &mut session,
+                    work,
+                    &mut budget,
+                    &mut total_points,
+                )?;
                 result(PreparedResult {
                     entry_index: job.entry_index,
                     entry: job.entry,
                     ordinal,
                     coordinates,
-                    continuation_axes,
-                    plots,
+                    continuation_axes: completed.continuation_axes,
+                    kind: completed.kind,
+                    retains_bias: completed.retains_bias,
+                    config: completed.config,
+                    output: completed.output,
+                    plots: completed.plots,
                 })?;
             }
         }
         Ok(())
     }
+
+    fn run_repetition(
+        &self,
+        job: &Job<'_>,
+        candidate: &Repetition<'_>,
+        session: &mut IndependentCandidate<'_>,
+        work: &WorkBudget,
+        budget: &mut EvalBudget,
+        total_points: &mut usize,
+    ) -> SpiceResult<CompletedRepetition> {
+        let kind = selection(job.entry)?.0;
+        if matches!(&job.entry.directive, Directive::DcSweep { .. })
+            && job.dc_targets.iter().any(NativeTarget::structural)
+        {
+            return self.run_structural_dc(job, candidate, session, work, budget, total_points);
+        }
+        let CandidateExecution {
+            mut circuit,
+            config,
+            output,
+        } = self.prepare_candidate(candidate, session, work, budget, kind)?;
+        let (request, continuation_axes) =
+            if matches!(&job.entry.directive, Directive::DcSweep { .. }) {
+                let axes = bind_dc_axes(job, &config, work, budget)?;
+                (dc_plan(job.entry, &config, axes.clone())?, axes)
+            } else {
+                (bind_request(job, &config, budget)?, Vec::new())
+            };
+        *total_points = charge_points(*total_points, &request, job.entry)?;
+        let plots = request.run_plots(&mut circuit, &config.context())?;
+        Ok(CompletedRepetition {
+            kind: request.kind(),
+            retains_bias: request.retains_bias(),
+            config,
+            output,
+            plots,
+            continuation_axes,
+        })
+    }
+
+    fn run_structural_dc(
+        &self,
+        job: &Job<'_>,
+        candidate: &Repetition<'_>,
+        session: &mut IndependentCandidate<'_>,
+        work: &WorkBudget,
+        budget: &mut EvalBudget,
+        total_points: &mut usize,
+    ) -> SpiceResult<CompletedRepetition> {
+        let nominal = self.candidate_config(candidate, session, work, budget)?;
+        let axes = bind_dc_axes(job, &nominal, work, budget)?;
+        let request = dc_plan(job.entry, &nominal, axes.clone())?;
+        *total_points = charge_points(*total_points, &request, job.entry)?;
+        let mut frontend = None;
+        let plot = super::sweep::structural::run(&request, |point| {
+            let mut next = candidate.clone();
+            for (target, value) in job.dc_targets.iter().zip(point) {
+                next.apply(&self.circuit, target, value, job.entry)?;
+            }
+            let CandidateExecution {
+                circuit,
+                config,
+                output,
+            } = self.prepare_candidate(&next, session, work, budget, AnalysisKind::DcSweep)?;
+            // One continuation plot has one frontend schema. Re-preparation
+            // may change the electrical topology but not the requested vectors
+            // or objectives between rows of that same plot.
+            if let Some(expected) = &frontend {
+                if expected != &output {
+                    return Err(at(
+                        job.entry,
+                        "prepared DC output changes between continuation points",
+                    ));
+                }
+            } else {
+                frontend = Some(output);
+            }
+            let plan = dc_plan(job.entry, &config, axes.clone())?;
+            Ok((circuit, plan, config.context()))
+        })?;
+        let output =
+            frontend.ok_or_else(|| at(job.entry, "missing prepared DC continuation point"))?;
+        Ok(CompletedRepetition {
+            kind: AnalysisKind::DcSweep,
+            retains_bias: false,
+            config: nominal,
+            output,
+            plots: vec![plot],
+            continuation_axes: axes,
+        })
+    }
+}
+
+struct CandidateExecution {
+    circuit: crate::devices::Circuit,
+    config: RunConfig,
+    output: PreparedOutput,
+}
+
+struct CompletedRepetition {
+    kind: AnalysisKind,
+    retains_bias: bool,
+    config: RunConfig,
+    output: PreparedOutput,
+    plots: Vec<Plot>,
+    continuation_axes: Vec<DcSweepAxis>,
 }
 
 fn charge_points(total: usize, request: &AnalysisPlan, entry: &PlanEntry) -> SpiceResult<usize> {

@@ -91,7 +91,7 @@ pub struct PreparedDeclarations<'a> {
     /// Exact piecewise-linear resistor laws and advisory segment hints.
     pub pwl_resistors: &'a [model_normalize_ngspice::pwl_resistor::PreparedPwlResistor],
     /// Occurrence-bound physical MOS recipes accompanying prepared model anchors.
-    pub bsim3: Option<&'a model_prepare_mos::HspiceBsim3Deck>,
+    pub bsim3: Option<&'a model_prepare_mos::HspiceMosDeck>,
 }
 
 /// Lexical topology and electrical declarations for an immutable source deck.
@@ -213,7 +213,7 @@ pub(crate) fn expand_prepared(
     )
 }
 
-fn expand_with_prepared_output(
+pub(crate) fn expand_with_prepared_output(
     netlist: &Netlist,
     root: &Arc<ParamScope>,
     limits: SubcircuitLimits,
@@ -730,11 +730,25 @@ impl<'a> Expander<'a> {
             }
             occurrence.push_str(&instance.name);
         }
-        let device = self
-            .descendant_instance(definition, leaf)
-            .filter(|device| device.designator != 'x')
-            .ok_or_else(invalid)?;
-        Ok(device_name(&device.name, device.designator, &occurrence))
+        let (device, winding) = if let Some(device) = self.descendant_instance(definition, leaf) {
+            (device, None)
+        } else {
+            let (base, branch) = super::traits::winding_reference(leaf).ok_or_else(invalid)?;
+            (
+                self.descendant_instance(definition, base)
+                    .ok_or_else(invalid)?,
+                Some(branch),
+            )
+        };
+        if device.designator == 'x' {
+            return Err(invalid());
+        }
+        let mut name = device_name(&device.name, device.designator, &occurrence);
+        if let Some(branch) = winding {
+            use std::fmt::Write as _;
+            write!(name, ":winding{branch}").map_err(|_| invalid())?;
+        }
+        Ok(name)
     }
 
     fn directive(
@@ -763,7 +777,7 @@ impl<'a> Expander<'a> {
                     if let Some(expression) = setting.expression.take() {
                         let value = scope.evaluate(&expression, &mut self.budget)?;
                         setting.value = Some(crate::netlist::ast::PositionedValue {
-                            text: crate::netlist::elaborate::format_literal(value),
+                            text: crate::netlist::elaborate::format_evaluated(&expression, value),
                             location: setting.location.clone(),
                         });
                     }
@@ -985,14 +999,14 @@ impl<'a> Expander<'a> {
                 ));
             }
             self.rewrite_model(&mut instance, scope, locals)?;
+            instance.name = device_name(&instance.name, instance.designator, path);
+            self.bind_prepared_waveform(original, directives.definition, &mut instance, scope)?;
             self.rewrite_parameter_references(
                 &mut instance,
                 &terminals.analog,
                 path,
                 directives.definition,
             )?;
-            instance.name = device_name(&instance.name, instance.designator, path);
-            self.bind_prepared_waveform(original, directives.definition, &instance, scope)?;
             self.bsim3.bind(original, &instance)?;
             if let Some(resistor) = self.resistors.get(original, directives.definition)
                 && self
@@ -1070,7 +1084,7 @@ impl<'a> Expander<'a> {
         &mut self,
         original: &DeviceInstance,
         definition: &str,
-        instance: &DeviceInstance,
+        instance: &mut DeviceInstance,
         scope: &Arc<ParamScope>,
     ) -> SpiceResult<()> {
         if let Some(declaration) = self.waveforms.get(original, definition) {
@@ -1097,10 +1111,29 @@ impl<'a> Expander<'a> {
                         format!("prepared source {}: {error}", instance.name),
                     )
                 })?;
-            self.prepared_waveforms.push((
-                instance.name.clone(),
-                super::prepared_waveform::PreparedForcing::new(resolved)?,
-            ));
+            let forcing = super::prepared_waveform::PreparedForcing::new(resolved)?;
+            if let Some(control) = forcing.trigger_control() {
+                let tree = crate::netlist::Parser::with_auto_gnd(self.netlist.auto_gnd)
+                    .parse_behavioural_expression(&control.expression, &original.location, false)?;
+                let expression = crate::netlist::behavioural::resolve_expression_at(
+                    &tree,
+                    scope,
+                    &mut self.budget,
+                    site.map(|site| site.field(b"trigger_control")),
+                )?;
+                // Feed the already-resolved expression through the same
+                // hierarchy rewrite and dynamic/current lowering as B laws.
+                instance
+                    .parameters
+                    .push(crate::netlist::ast::ParameterAssignment {
+                        name: super::sources::TRIGGER_CONTROL.to_owned(),
+                        value: control.expression.clone(),
+                        kind: ParameterKind::Behavioural(Box::new(expression)),
+                        location: original.location.clone(),
+                    });
+            }
+            self.prepared_waveforms
+                .push((instance.name.clone(), forcing));
         }
         Ok(())
     }

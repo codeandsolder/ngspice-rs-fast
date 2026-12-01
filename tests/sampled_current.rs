@@ -360,8 +360,10 @@ fn physical_dae_and_taylor_use_the_exact_residual_not_the_ac_tangent() -> SpiceR
         .ok_or_else(|| SpiceError::circuit("missing control branch row"))?
         .start;
     let run = c.prepare_run();
-    let mut dae =
-        run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(1e-6, 1e-3)?)?;
+    let mut dae = run.prepare_physical_dae(
+        &ModelContext::default(),
+        TransientTiming::new(1e-6, 1e-3, 1e-6)?,
+    )?;
     let mut state = vec![Vector::zeros(c.unknown_count()); 3];
     for (x, (sample, physical)) in state.iter_mut().zip([(2., 3.), (-3., 1.), (0.5, -0.5)]) {
         x.set(row, sample)?;

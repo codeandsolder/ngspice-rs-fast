@@ -492,6 +492,12 @@ impl NativeDevice {
 }
 
 impl Device for NativeDevice {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        use crate::devices::models::PreparationDependencies as Inputs;
+        Inputs::THERMAL
+            .union(Inputs::CONFIGURED_GMIN)
+            .union(Inputs::RELTOL)
+    }
     fn name(&self) -> &str {
         &self.name
     }

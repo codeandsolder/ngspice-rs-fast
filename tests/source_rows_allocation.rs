@@ -68,7 +68,7 @@ fn ground_duplicate_and_branch_rows_preserve_sign_and_order() {
         assert!(system.sources.capacity() >= system.sources.len());
         assert_eq!(rows(&system, "i1"), [(a, -1.)]);
         assert_eq!(rows(&system, "i2"), [(a, -1.), (a, 1.)]);
-        assert_eq!(rows(&system, "i3"), []);
+        assert!(rows(&system, "i3").is_empty());
         assert_eq!(rows(&system, "i4"), [(b, 1.)]);
         assert_eq!(rows(&system, "v1").len(), 1);
         assert_eq!(rows(&system, "v1")[0].1, 1.);
@@ -156,7 +156,7 @@ fn transient_binding_must_not_modify_original_immutable_waveform() {
     let before = a
         .transient_rhs(0.5, ngspice_rs::devices::Limit::Right)
         .unwrap();
-    b.bind_transient_timing(&ngspice_rs::devices::TransientTiming::new(0.1, 1.).unwrap())
+    b.bind_transient_timing(&ngspice_rs::devices::TransientTiming::new(0.1, 1., 0.1).unwrap())
         .unwrap();
     let after = b
         .transient_rhs(0.5, ngspice_rs::devices::Limit::Right)

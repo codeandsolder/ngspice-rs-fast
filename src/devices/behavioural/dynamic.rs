@@ -130,6 +130,7 @@ fn has_native_current(
                     model.levels().backend,
                     crate::devices::models::ModelBackend::RationalTransfer
                         | crate::devices::models::ModelBackend::FrequencyTransfer
+                        | crate::devices::models::ModelBackend::Transformer
                 )
             }) || instance
                 .parameters
@@ -208,6 +209,28 @@ impl<'a> NetworkReferences<'a> {
     }
 }
 
+/// Index winding reads by their physical instance, not by the full branch
+/// spelling. This preserves linear source traversal even for large winding sets.
+fn winding_reads(reads: &BTreeMap<String, SourceLoc>) -> BTreeMap<&str, Vec<(&str, usize)>> {
+    let mut by_device: BTreeMap<&str, Vec<(&str, usize)>> = BTreeMap::new();
+    for name in reads.keys() {
+        if let Some((base, winding)) = crate::devices::traits::winding_reference(name) {
+            by_device.entry(base).or_default().push((name, winding));
+        }
+    }
+    by_device
+}
+
+fn native_transformer(
+    instance: &DeviceInstance,
+    models: &crate::devices::models::ModelResolver<'_>,
+) -> SpiceResult<bool> {
+    Ok(instance.designator == 'a'
+        && models
+            .resolve(instance)?
+            .is_some_and(|model| model.family() == crate::devices::ModelFamily::Transformer))
+}
+
 fn measured_targets(
     instances: &[DeviceInstance],
     models: &crate::devices::models::ModelResolver<'_>,
@@ -228,26 +251,54 @@ fn measured_targets(
             targets.instantaneous.insert(name.clone());
         }
     }
+    let winding_reads = winding_reads(reads);
     for device in references.existing {
         let name = device.name().to_ascii_lowercase();
+        let transformer = device.branch_currents() > 1
+            && device.branch_quantity(1) == crate::devices::BranchQuantity::WindingCurrent(1);
+        if transformer && let Some(windings) = winding_reads.get(name.as_str()) {
+            for &(reference, branch) in windings {
+                if branch < device.branch_currents() {
+                    targets.instantaneous.insert(reference.to_owned());
+                }
+            }
+        }
         if reads.contains_key(&name)
-            && is_instantaneous_branch(device.designator(), device.findable_branch().is_some())
+            && (transformer
+                || is_instantaneous_branch(device.designator(), device.findable_branch().is_some()))
         {
             targets.instantaneous.insert(name);
         }
     }
     for (index, instance) in instances.iter().enumerate() {
         let name = instance.name.to_ascii_lowercase();
-        let Some(location) = reads.get(&name) else {
+        let location = reads.get(&name);
+        let windings = winding_reads.get(name.as_str());
+        if location.is_none() && windings.is_none() {
+            continue;
+        }
+        let transformer = native_transformer(instance, models)?;
+        if transformer && let Some(windings) = windings {
+            for &(reference, _) in windings {
+                // Invalid indices still fail at finalized control binding.
+                targets.instantaneous.insert(reference.to_owned());
+            }
+        }
+        let Some(location) = location else {
             continue;
         };
-        if is_instantaneous_branch(
-            instance.designator,
-            instance.parameters.iter().any(|p| p.name == "v"),
-        ) {
+        if transformer
+            || is_instantaneous_branch(
+                instance.designator,
+                instance.parameters.iter().any(|p| p.name == "v"),
+            )
+        {
             targets.instantaneous.insert(name.clone());
         }
-        if !resistors.contains_key(&instance.name) && !has_native_current(instance, models)? {
+        if !transformer
+            && !resistors.contains_key(&instance.name)
+            && !has_native_current(instance, models)?
+        {
             // A series probe reads the first physical terminal. A terminal-less
             // object or a collapsed/unknown port cannot be sensed this way.
             if instance.nodes.is_empty() || (instance.designator == 'a' && instance.model.is_some())

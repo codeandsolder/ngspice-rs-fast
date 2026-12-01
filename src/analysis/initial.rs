@@ -1055,14 +1055,15 @@ pub(super) fn check_impulse_free(
     }
 }
 
-/// Whether this circuit has explicitly derived, rather than physical,
-/// initial storage. Ordinary RLC and charge-law circuits keep their established
+/// Whether initialization needs exact physical germs for derived storage
+/// or accepted-state source clocks. Other circuits retain their ordinary
 /// operating-point and UIC initialization path.
-pub(super) fn has_derived_storage(circuit: &Circuit) -> bool {
+pub(super) fn requires_physical_transient(circuit: &Circuit) -> bool {
     circuit.devices().iter().any(|device| {
-        device
-            .initial_expression_storage()
-            .is_some_and(|storage| storage.policy == InitialStoragePolicy::Derived)
+        device.clocked_forcing().is_some()
+            || device
+                .initial_expression_storage()
+                .is_some_and(|storage| storage.policy == InitialStoragePolicy::Derived)
     })
 }
 
@@ -1248,7 +1249,7 @@ pub(super) fn consistent_derivative_start(
     options: &crate::analysis::newton::NewtonOptions,
 ) -> SpiceResult<Option<DerivativePoint>> {
     let circuit = prepared.circuit();
-    if !has_derived_storage(circuit) {
+    if !requires_physical_transient(circuit) {
         return Ok(None);
     }
     let forcing = request
@@ -1317,7 +1318,14 @@ pub(super) fn consistent_derivative_start(
     match result {
         // Existing ordinary transient loads remain available for device
         // families that have not yet acquired a high-order physical kernel.
-        Err(SpiceError::Unsupported { .. }) => Ok(None),
+        Err(SpiceError::Unsupported { .. })
+            if !circuit
+                .devices()
+                .iter()
+                .any(|device| device.clocked_forcing().is_some()) =>
+        {
+            Ok(None)
+        }
         other => other.map(Some),
     }
 }
@@ -1353,7 +1361,9 @@ pub(super) fn consistent_derivative_step(
         .ok_or_else(|| failure("missing derivative step history"))?;
     let mut storage =
         ImpulseStorage::collect(circuit, request.solution, request.model_context, values)?;
-    let dae = prepared.prepare_physical_dae(request.model_context, forcing.timing)?;
+    let dae = prepared
+        .prepare_physical_dae(request.model_context, forcing.timing)?
+        .with_clock_history(values);
     storage.bind_physical_histories(&dae, values, false)?;
     let right = match system::solve_step(
         &dae, circuit, request, &storage, tolerances, iterations, guess,
@@ -1387,12 +1397,62 @@ pub(super) fn consistent_derivative_step(
     }))
 }
 
+/// Build the same event constraints for verification and Newton recovery.
+fn event_storage(
+    circuit: &Circuit,
+    request: &LoadRequest<'_>,
+    left: &crate::devices::TrialState,
+    dae: &crate::devices::physical_dae::PhysicalDae<'_, '_>,
+) -> SpiceResult<ImpulseStorage> {
+    let mut storage = ImpulseStorage::collect(
+        circuit,
+        request.solution,
+        request.model_context,
+        left.values(),
+    )?;
+    storage.retain_operating_point(request.solution);
+    storage.bind_physical_histories(dae, left.values(), false)?;
+    Ok(storage)
+}
+
+/// A solved right germ needs no additional Newton iteration if it already
+/// satisfies all physical storage continuity constraints. Only non-exact
+/// accumulated charges (which are not constitutive coordinates) need their
+/// integration constants restored for the zero-duration transition.
+pub(super) fn verified_derivative_event(
+    prepared: &PreparedRun<'_>,
+    request: &LoadRequest<'_>,
+    left: &crate::devices::TrialState,
+    right: &Vector,
+    trial: &crate::devices::TrialState,
+    tolerances: Tolerances,
+) -> SpiceResult<Option<Vec<(usize, Real)>>> {
+    let forcing = request
+        .forcing
+        .ok_or_else(|| failure("missing derivative event timing"))?;
+    let dae = prepared
+        .prepare_physical_dae(request.model_context, forcing.timing)?
+        .with_clock_history(left.values());
+    let storage = event_storage(prepared.circuit(), request, left, &dae)?;
+    if !system::event_continuity_matches(&storage, right, trial.values(), tolerances)? {
+        return Ok(None);
+    }
+    Ok(Some(
+        storage
+            .rate_histories
+            .iter()
+            .map(|rate| (rate.slot, rate.charge_target))
+            .collect(),
+    ))
+}
+
 /// Cross an event without changing physical or derivative-input storage.
 /// The left point is a disposable, already validated integration candidate.
 pub(super) fn consistent_derivative_event(
     prepared: &PreparedRun<'_>,
     request: &LoadRequest<'_>,
     left: &crate::devices::TrialState,
+    seed: &Vector,
     tolerances: Tolerances,
     iterations: usize,
     guess: DerivativeGuess<'_>,
@@ -1404,15 +1464,14 @@ pub(super) fn consistent_derivative_event(
     let crate::devices::AnalysisMode::Instantaneous { time } = request.mode else {
         return Err(failure("invalid derivative event mode"));
     };
-    let mut storage = ImpulseStorage::collect(
-        circuit,
-        request.solution,
-        request.model_context,
-        left.values(),
-    )?;
-    storage.retain_operating_point(request.solution);
-    let dae = prepared.prepare_physical_dae(request.model_context, forcing.timing)?;
-    storage.bind_physical_histories(&dae, left.values(), false)?;
+    let dae = prepared
+        .prepare_physical_dae(request.model_context, forcing.timing)?
+        .with_clock_history(left.values());
+    let storage = event_storage(circuit, request, left, &dae)?;
+    let request = &LoadRequest {
+        solution: seed,
+        ..*request
+    };
     let right = match system::solve_event(
         &dae,
         request,

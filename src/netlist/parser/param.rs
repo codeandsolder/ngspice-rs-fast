@@ -87,6 +87,7 @@ fn assignments(card: &RawCard, start: usize) -> SpiceResult<Vec<ParamAssignment>
             remaining_nodes: crate::netlist::expr::MAX_TREE_NODES,
             shadowing: &[],
             control_names: false,
+            prepared_scalar: false,
         },
     };
     match list(&mut input) {

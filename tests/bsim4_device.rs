@@ -10,6 +10,9 @@
 //! differ).
 use std::path::Path;
 
+#[path = "support/bsim_physical.rs"]
+mod bsim_physical;
+
 use ngspice_rs::analysis::{Plot, RunConfig};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
@@ -833,4 +836,66 @@ cl out 0 2f
             );
         }
     }
+}
+
+#[test]
+fn physical_taylor_preserves_terminal_incidence_and_split_charge_histories()
+-> Result<(), ngspice_rs::primitives::SpiceError> {
+    use ngspice_rs::devices::{Circuit, ModelContext};
+    for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+        for (cap, rgate, rbody, rds, gidl) in [
+            (0, 0, 0, 0, 0),
+            (1, 1, 1, 0, 1),
+            (2, 2, 0, 1, 0),
+            (2, 3, 2, 1, 1),
+        ] {
+            let text = format!(
+                "BSIM4 physical terminal incidence\nm1 d g s b nch l=1u w=10u nf=2 m=3 nrd=2 nrs=3 ad=10p as=12p pd=12u ps=14u\n.model nch {family} level=54 capmod={cap} rgatemod={rgate} rbodymod={rbody} rdsmod={rds} gidlmod={gidl} igcmod=1 igbmod=1 rsh=10 rshg=2 rsw=100 rdw=100 rbpb=5 rbpd=15 rbps=15 rbdb=15 rbsb=15 cjs=1m cjd=2m cjsws=1n cjswd=1n cgdo=1n cgso=2n cgbo=1n agidl=2e-4 bgidl=2e8 cgidl=2e-4 egidl=0.1 agisl=2e-4 bgisl=2e8 cgisl=2e-4 egisl=0.1 alpha0=1e-8 beta0=0.1\n.end"
+            );
+            let deck = Parser::new()
+                .parse_deck(&parse_deck_text(Path::new("bsim4-physical.cir"), &text))?;
+            let mut c = Circuit::from_netlist(&deck)?;
+            c.finalize()?;
+            bsim_physical::verify_germ(&c, &ModelContext::default(), polarity)?;
+        }
+    }
+    Ok(())
+}
+
+/// Frequency-specific AC reassembly is not evidence of transient memory.
+/// Only the charge-deficit state needs a separate time-domain law.
+#[test]
+fn physical_dae_admission_distinguishes_ac_and_transient_nqs()
+-> Result<(), ngspice_rs::primitives::SpiceError> {
+    use ngspice_rs::devices::{Circuit, ModelContext, TransientTiming};
+    use ngspice_rs::primitives::SpiceError;
+
+    for transient_nqs in [0, 1] {
+        for ac_nqs in [0, 1] {
+            let text = format!(
+                "BSIM4 physical capability\nvd d 0 0.5\nvg g 0 1.2\nm1 d g 0 0 mm l=1u w=10u\n.model mm nmos level=54 capmod=2 trnqsmod={transient_nqs} acnqsmod={ac_nqs}\n.end"
+            );
+            let deck = Parser::new()
+                .parse_deck(&parse_deck_text(Path::new("bsim4-capability.cir"), &text))?;
+            let mut circuit = Circuit::from_netlist(&deck)?;
+            circuit.finalize()?;
+            let run = circuit.prepare_run();
+            let physical = run.prepare_physical_dae(
+                &ModelContext::default(),
+                TransientTiming::new(1e-6, 1e-3, 1e-6)?,
+            );
+            if transient_nqs == 0 {
+                assert!(
+                    physical.is_ok(),
+                    "AC NQS {ac_nqs} should not block the quasi-static time law"
+                );
+            } else {
+                assert!(
+                    matches!(physical, Err(SpiceError::Unsupported { feature, .. }) if feature.contains("m1")),
+                    "charge-deficit state must not be admitted as memoryless"
+                );
+            }
+        }
+    }
+    Ok(())
 }

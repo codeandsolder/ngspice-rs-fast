@@ -25,13 +25,28 @@ use super::{
     charge::{CapacitanceStamp, ChargeCurrents, Companion, NqsStamp},
 };
 
+use super::super::nqs_partition::NqsPartition;
 use super::reduction::{mixed, residual, sum};
+
+/// A quasi-static or inactive companion has structurally zero partition
+/// terms and finite, nonnegative partition weights. Its remaining term is
+/// the capacitance, with the original addition's positive-zero identity.
+/// Preserve the complete ordered reduction if the NQS terms are active or
+/// the charge-deficit product is nonfinite.
+#[inline]
+fn partition_entry(coupled: bool, capacitance: f64, terms: [(f64, f64); 3]) -> f64 {
+    if coupled {
+        residual(terms)
+    } else {
+        capacitance + 0.
+    }
+}
 
 /// Emit C line900 RHS and matrix contributions without coalescing or reordering.
 pub(super) fn apply(
     model: &Model,
     here: &Instance,
-    ckt: &mut dyn LoadCkt,
+    ckt: &mut impl LoadCkt,
     bias: &LoadBias,
     cdrain: f64,
     companion: &Companion,
@@ -91,15 +106,8 @@ pub(super) fn apply(
             NqsStamp {
                 mut cqcheq,
                 mut cqdef,
-                ddxpart_dVb,
-                ddxpart_dVd,
-                ddxpart_dVg,
-                ddxpart_dVs,
-                dsxpart_dVb,
-                dsxpart_dVd,
-                dsxpart_dVg,
-                dsxpart_dVs,
-                dxpart,
+                partition_coupled,
+                partition: NqsPartition { drain, source },
                 gcqbb,
                 gcqdb,
                 gcqgb,
@@ -109,7 +117,6 @@ pub(super) fn apply(
                 ggtg,
                 ggts,
                 gqdef,
-                sxpart,
             },
     } = companion;
     let mut ceqgstot: f64;
@@ -551,6 +558,7 @@ pub(super) fn apply(
     }
     geltd = here.grgeltd;
     T1 = qdef * here.gtau;
+    let coupled = partition_coupled || !T1.is_finite();
     if here.rgateMod == 1 {
         ckt.matrix(here.gNodeExt, here.gNodeExt, mult_i * geltd);
         ckt.matrix(here.gNodePrime, here.gNodeExt, -(mult_i * geltd));
@@ -691,7 +699,11 @@ pub(super) fn apply(
             ),
             (
                 mult_q,
-                residual([(T1, ddxpart_dVd), (gcddb, 1.), (dxpart, ggtd)]),
+                partition_entry(
+                    coupled,
+                    gcddb,
+                    [(T1, drain.partials.drain), (gcddb, 1.), (drain.value, ggtd)],
+                ),
             ),
         ),
     );
@@ -703,7 +715,11 @@ pub(super) fn apply(
             (mult_i, sum([Gm, -gdtotg, gbdpg, -gIdtotg])),
             (
                 mult_q,
-                residual([(dxpart, ggtg), (T1, ddxpart_dVg), (gcdgb, 1.)]),
+                partition_entry(
+                    coupled,
+                    gcdgb,
+                    [(drain.value, ggtg), (T1, drain.partials.gate), (gcdgb, 1.)],
+                ),
             ),
         ),
     );
@@ -714,7 +730,15 @@ pub(super) fn apply(
             (mult_i, sum([here.gds, gdtots, gIdtots, FwdSum, -gbdpsp])),
             (
                 -mult_q,
-                residual([(dxpart, ggts), (T1, ddxpart_dVs), (gcdsb, 1.)]),
+                partition_entry(
+                    coupled,
+                    gcdsb,
+                    [
+                        (drain.value, ggts),
+                        (T1, drain.partials.source),
+                        (gcdsb, 1.),
+                    ],
+                ),
             ),
         )),
     );
@@ -725,7 +749,11 @@ pub(super) fn apply(
             (mult_i, sum([gjbd, gdtotb, -Gmbs, -gbdpb, gIdtotb])),
             (
                 -mult_q,
-                residual([(dxpart, ggtb), (gcdbb, 1.), (T1, ddxpart_dVb)]),
+                partition_entry(
+                    coupled,
+                    gcdbb,
+                    [(drain.value, ggtb), (gcdbb, 1.), (T1, drain.partials.bulk)],
+                ),
             ),
         )),
     );
@@ -738,7 +766,15 @@ pub(super) fn apply(
             (mult_i, sum([here.gds, gstotd, RevSum, -gbspdp, gIstotd])),
             (
                 -mult_q,
-                residual([(T1, dsxpart_dVd), (sxpart, ggtd), (gcsdb, 1.)]),
+                partition_entry(
+                    coupled,
+                    gcsdb,
+                    [
+                        (T1, source.partials.drain),
+                        (source.value, ggtd),
+                        (gcsdb, 1.),
+                    ],
+                ),
             ),
         )),
     );
@@ -748,7 +784,15 @@ pub(super) fn apply(
         mixed(
             (
                 mult_q,
-                residual([(gcsgb, 1.), (sxpart, ggtg), (T1, dsxpart_dVg)]),
+                partition_entry(
+                    coupled,
+                    gcsgb,
+                    [
+                        (gcsgb, 1.),
+                        (source.value, ggtg),
+                        (T1, source.partials.gate),
+                    ],
+                ),
             ),
             (mult_i, sum([gbspg, -Gm, -gstotg, -gIstotg])),
         ),
@@ -763,7 +807,15 @@ pub(super) fn apply(
             ),
             (
                 mult_q,
-                residual([(sxpart, ggts), (T1, dsxpart_dVs), (gcssb, 1.)]),
+                partition_entry(
+                    coupled,
+                    gcssb,
+                    [
+                        (source.value, ggts),
+                        (T1, source.partials.source),
+                        (gcssb, 1.),
+                    ],
+                ),
             ),
         ),
     );
@@ -775,7 +827,15 @@ pub(super) fn apply(
             (mult_i, sum([gjbs, gstotb, Gmbs, -gbspb, gIstotb])),
             (
                 -mult_q,
-                residual([(gcsbb, 1.), (sxpart, ggtb), (T1, dsxpart_dVb)]),
+                partition_entry(
+                    coupled,
+                    gcsbb,
+                    [
+                        (gcsbb, 1.),
+                        (source.value, ggtb),
+                        (T1, source.partials.bulk),
+                    ],
+                ),
             ),
         )),
     );
@@ -871,8 +931,63 @@ pub(super) fn apply(
         ckt.matrix(here.qNode, here.dNodePrime, m * (ggtd - gcqdb));
         ckt.matrix(here.qNode, here.sNodePrime, m * (ggts - gcqsb));
         ckt.matrix(here.qNode, here.bNodePrime, m * (ggtb - gcqbb));
-        ckt.matrix(here.dNodePrime, here.qNode, mult_q * (dxpart * here.gtau));
-        ckt.matrix(here.sNodePrime, here.qNode, mult_q * (sxpart * here.gtau));
+        ckt.matrix(
+            here.dNodePrime,
+            here.qNode,
+            mult_q * (drain.value * here.gtau),
+        );
+        ckt.matrix(
+            here.sNodePrime,
+            here.qNode,
+            mult_q * (source.value * here.gtau),
+        );
         ckt.matrix(here.gNodePrime, here.qNode, -(mult_q * (here.gtau)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{partition_entry, residual};
+
+    #[test]
+    fn uncoupled_partition_preserves_ordered_capacitance_bits() {
+        for deficit in [-f64::MAX, -1., -0., 0., 1., f64::MAX] {
+            for cap in [
+                -f64::MAX,
+                -1.,
+                -f64::MIN_POSITIVE,
+                -f64::from_bits(1),
+                -0.,
+                0.,
+                f64::from_bits(1),
+                f64::MIN_POSITIVE,
+                1.,
+                f64::MAX,
+            ] {
+                let a = (deficit, 0.);
+                let b = (cap, 1.);
+                let c = (0.4, 0.);
+                for terms in [
+                    [a, b, c],
+                    [a, c, b],
+                    [b, a, c],
+                    [b, c, a],
+                    [c, a, b],
+                    [c, b, a],
+                ] {
+                    assert_eq!(
+                        partition_entry(false, cap, terms).to_bits(),
+                        residual(terms).to_bits()
+                    );
+                    assert_eq!(
+                        partition_entry(true, cap, terms).to_bits(),
+                        residual(terms).to_bits()
+                    );
+                }
+            }
+        }
+        for nonfinite in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            assert!(partition_entry(true, 1., [(nonfinite, 0.), (1., 1.), (0.4, 0.)]).is_nan());
+        }
     }
 }

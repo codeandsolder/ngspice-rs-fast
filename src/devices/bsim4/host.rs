@@ -152,8 +152,6 @@ pub(super) trait LoadCkt {
     fn limiting(&self) -> bool;
     /// `CKTgmin`.
     fn gmin(&self) -> f64;
-    /// `CKTtemp` in kelvin.
-    fn temp(&self) -> f64;
     /// `CKTag[i]` (zero outside transient).
     fn ag(&self, i: usize) -> f64;
     /// `CKTdelta` (zero outside transient).

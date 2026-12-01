@@ -58,7 +58,7 @@ fn at(time: f64, limit: Limit) -> (AnalysisMode, Option<Forcing>) {
         AnalysisMode::Transient { time, dt: 1e-6 },
         Some(Forcing {
             limit,
-            timing: TransientTiming::new(1e-6, 1e-3).unwrap(),
+            timing: TransientTiming::new(1e-6, 1e-3, 1e-6).unwrap(),
         }),
     )
 }
@@ -143,7 +143,7 @@ fn unintegrated_physical_dae_respects_time_and_source_event_side() {
     let mut dae = run
         .prepare_physical_dae(
             &ModelContext::default(),
-            TransientTiming::new(1e-6, 1e-3).unwrap(),
+            TransientTiming::new(1e-6, 1e-3, 1e-6).unwrap(),
         )
         .unwrap();
     let x = Vector::from(vec![2., 0.]);
@@ -208,7 +208,7 @@ fn unintegrated_physical_dae_matches_nonlinear_charge_equations() -> SpiceResult
     let run = circuit.prepare_run();
     let mut dae = run.prepare_physical_dae(
         &config.context().model_context(),
-        TransientTiming::new(1e-6, 1e-3)?,
+        TransientTiming::new(1e-6, 1e-3, 1e-6)?,
     )?;
     let close = |actual: f64, expected: f64| {
         assert!(
@@ -284,8 +284,10 @@ fn exact_source_jets_choose_the_physical_side_at_corners_and_jumps() -> SpiceRes
     }
     let circuit = circuit(true, pulse);
     let run = circuit.prepare_run();
-    let mut dae =
-        run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(0.1, 10.)?)?;
+    let mut dae = run.prepare_physical_dae(
+        &ModelContext::default(),
+        TransientTiming::new(0.1, 10., 0.1)?,
+    )?;
     let x = Vector::from(vec![3., -0.003]);
     let left = dae.evaluate(&x, 0., Limit::Left)?;
     assert_eq!(left.residual.as_slice(), &[0., 2.]);
@@ -298,7 +300,7 @@ fn exact_source_jets_choose_the_physical_side_at_corners_and_jumps() -> SpiceRes
 fn analytic_waveform_jets_do_not_differentiate_rounded_samples() -> SpiceResult<()> {
     use ngspice_rs::devices::{AmSpec, ExpSpec, FunctionSpec, SffmSpec, SineSpec};
     use std::f64::consts::TAU;
-    let timing = TransientTiming::new(1e-6, 1e-2)?;
+    let timing = TransientTiming::new(1e-6, 1e-2, 1e-6)?;
     let sine = Waveform::FunctionDefaults(FunctionSpec::Sine(SineSpec {
         offset: 2.,
         amplitude: 3.,
@@ -464,7 +466,7 @@ fn physical_taylor_equations_preserve_nonlinear_coefficients_and_gradients() -> 
     let run = circuit.prepare_run();
     let mut dae = run.prepare_physical_dae(
         &config.context().model_context(),
-        TransientTiming::new(1e-6, 1e-3)?,
+        TransientTiming::new(1e-6, 1e-3, 1e-6)?,
     )?;
     let time = 0.;
     let scale = 1e-3;
@@ -557,7 +559,7 @@ fn physical_taylor_left_and_right_germs_use_same_time_coordinate() -> SpiceResul
     let run = circuit.prepare_run();
     let dae = run.prepare_physical_dae(
         &config.context().model_context(),
-        TransientTiming::new(1e-6, 2e-3)?,
+        TransientTiming::new(1e-6, 2e-3, 1e-6)?,
     )?;
     let mut state = vec![Vector::zeros(circuit.unknown_count()); 4];
     state[0].set(b, 1.)?;
@@ -600,7 +602,7 @@ fn delayed_pulse_germs_agree_with_every_scheduled_corner() -> SpiceResult<()> {
     let corners = waveform
         .breakpoints_in(0., delay + 8. * period)?
         .take(32)
-        .collect::<Vec<_>>();
+        .collect::<SpiceResult<Vec<_>>>()?;
     assert_eq!(corners.len(), 32);
     for (index, time) in corners.into_iter().enumerate() {
         let edge = index % 4;
@@ -643,7 +645,7 @@ fn delayed_repeating_pwl_germs_follow_exact_iterator_coordinates() -> SpiceResul
     let corners = waveform
         .breakpoints_in(0., delay + last + 8. * (last - first))?
         .take(20)
-        .collect::<Vec<_>>();
+        .collect::<SpiceResult<Vec<_>>>()?;
     for (index, time) in corners.into_iter().enumerate() {
         let (l, r) = match index {
             0 => ([1., 0.], [1., 1e-6 / first]),
@@ -678,7 +680,9 @@ fn delayed_repeating_pwl_germs_follow_exact_iterator_coordinates() -> SpiceResul
 fn truncated_pulse_retains_correct_left_limit_at_period_and_count_cut() -> SpiceResult<()> {
     let waveform =
         Waveform::Pulse(Pulse::new(2., 4., 17e-6, 10e-6, 10e-6, 5e-6, 7e-6)?.with_count(2.5)?);
-    let corners = waveform.breakpoints_in(0., 100e-6)?.collect::<Vec<_>>();
+    let corners = waveform
+        .breakpoints_in(0., 100e-6)?
+        .collect::<SpiceResult<Vec<_>>>()?;
     for &time in corners.iter().take(3).skip(1) {
         let left = waveform.taylor_at(time, 1e-6, 1, Limit::Left)?;
         let right = waveform.taylor_at(time, 1e-6, 1, Limit::Right)?;

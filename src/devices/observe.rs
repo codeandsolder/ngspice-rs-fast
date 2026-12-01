@@ -503,7 +503,10 @@ impl ObservationPlan {
             let (instance, key) = query(&name)?;
             if name.starts_with("i(")
                 && (circuit.intrinsic_current_device_index(instance).is_some()
-                    || circuit.is_absent_storage(instance))
+                    || circuit.is_absent_storage(instance)
+                    || circuit
+                        .current_reference(instance)
+                        .is_some_and(|(_, branch)| branch.is_some()))
             {
                 continue;
             }
@@ -543,13 +546,35 @@ impl ObservationPlan {
             if plan.queries.len() >= 1024 {
                 return Err(gap("more than 1024 requested quantities"));
             }
-            let power = matches!(key, "p" | "power");
-            let selector = if let Some(port) = terminal(key).or_else(|| power.then_some(0)) {
+            let selector = plan.bind_selector(circuit, index, key, &name)?;
+            plan.queries.push(Observation {
+                unit: unit(device.designator(), key),
+                name,
+                target: ObservationTarget::Physical {
+                    device: index,
+                    selector,
+                },
+            });
+        }
+        Ok(plan)
+    }
+
+    fn bind_selector(
+        &mut self,
+        circuit: &Circuit,
+        index: usize,
+        key: &str,
+        name: &str,
+    ) -> SpiceResult<Selector> {
+        let device = circuit.devices()[index].as_ref();
+        let power = matches!(key, "p" | "power");
+        Ok(
+            if let Some(port) = terminal(key).or_else(|| power.then_some(0)) {
                 let terminals = device.external_terminals();
                 if power && terminals.len() != 2 {
-                    return Err(gap(&name));
+                    return Err(gap(name));
                 }
-                let node = terminals.get(port).ok_or_else(|| gap(&name))?;
+                let node = terminals.get(port).ok_or_else(|| gap(name))?;
                 if terminals
                     .iter()
                     .filter(|terminal| *terminal == node)
@@ -558,13 +583,13 @@ impl ObservationPlan {
                 {
                     return Err(gap(&format!("{name}: coincident terminals")));
                 }
-                let load = *plan.load_by_device.entry(index).or_insert_with(|| {
-                    let load = plan.loads.len();
-                    plan.loads
+                let load = *self.load_by_device.entry(index).or_insert_with(|| {
+                    let load = self.loads.len();
+                    self.loads
                         .push(TerminalLayout::new(circuit, index, terminals));
                     load
                 });
-                let slot = plan.loads[load].ports[port];
+                let slot = self.loads[load].ports[port];
                 if power {
                     Selector::Power {
                         load,
@@ -581,17 +606,8 @@ impl ObservationPlan {
                 Selector::SourceDc
             } else {
                 Selector::Parameter(key.into())
-            };
-            plan.queries.push(Observation {
-                unit: unit(device.designator(), key),
-                name,
-                target: ObservationTarget::Physical {
-                    device: index,
-                    selector,
-                },
-            });
-        }
-        Ok(plan)
+            },
+        )
     }
 
     pub(super) fn physical_rows(&self, device: usize) -> Option<&[usize]> {
@@ -1391,10 +1407,10 @@ mod tests {
             assert!(work.loaded[1].currents.is_empty());
             assert_eq!(work.loaded[1].epoch, 0);
         }
-        assert_eq!(
+        assert!(
             run.observe_real_selected(&request, &[], None, None, &[])
-                .unwrap(),
-            []
+                .unwrap()
+                .is_empty()
         );
         assert_eq!([first.get(), second.get()], [baseline[0] + 1, baseline[1]]);
         assert_eq!(

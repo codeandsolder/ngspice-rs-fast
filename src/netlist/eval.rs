@@ -1421,11 +1421,18 @@ impl<'a> RefScan<'a, '_> {
                 self.refs(otherwise, depth + 1, out)?;
             }
             ExprKind::Call { arguments, .. } | ExprKind::UserCall { arguments, .. } => {
+                let name = call_name(&expr.kind);
+                let callee = self.use_site.and_then(|f| f.get(name));
+                // Unshadowed electrical probe operands are node/device names,
+                // not scalar parameter reads. A discarded formal may contain
+                // one even in a valid static prepared occurrence.
+                if callee.is_none() && PROBE_FUNCTIONS.contains(&name) {
+                    return Ok(());
+                }
                 for a in arguments {
                     self.refs(a, depth + 1, out)?;
                 }
-                let name = call_name(&expr.kind);
-                if let Some((def, scope)) = self.use_site.and_then(|f| f.get(name)) {
+                if let Some((def, scope)) = callee {
                     let free = self.free_names(def, scope, depth)?;
                     for &name in free.iter() {
                         out(name, &expr.span.start);
@@ -1506,13 +1513,16 @@ impl<'a> RefScan<'a, '_> {
                 self.body_names(otherwise, scope, depth + 1, out)?;
             }
             ExprKind::Call { arguments, .. } | ExprKind::UserCall { arguments, .. } => {
-                for a in arguments {
-                    self.body_names(a, scope, depth + 1, out)?;
-                }
                 let name = call_name(&expr.kind);
                 let callee = scope
                     .get(name)
                     .or_else(|| self.use_site.and_then(|u| u.get(name)));
+                if callee.is_none() && PROBE_FUNCTIONS.contains(&name) {
+                    return Ok(());
+                }
+                for a in arguments {
+                    self.body_names(a, scope, depth + 1, out)?;
+                }
                 if let Some((callee, callee_scope)) = callee {
                     let free = self.free_names(callee, callee_scope, depth)?;
                     for &name in free.iter() {
@@ -1922,6 +1932,13 @@ fn user_call(
     name: &str,
     arguments: &[Expr],
 ) -> Result<Real, Failure> {
+    if name == model_normalize_ngspice::native_scalar::LTSPICE_INVALID_PHASE {
+        return Err(fail(
+            node,
+            root,
+            "selected LTspice numeric phase is syntactically invalid",
+        ));
+    }
     if name.starts_with(model_statistics::PREPARED_PREFIX) {
         let args = statistical_args(arguments.len(), |i| {
             eval(&arguments[i], root, env, budget, depth + 1)
