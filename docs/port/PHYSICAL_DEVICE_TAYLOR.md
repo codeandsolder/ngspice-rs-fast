@@ -226,10 +226,9 @@ trajectory supplies accepted local charge rates. BSIM4's frequency-specific AC
 reassembly does not imply time-domain memory. Transient NQS modes are
 explicitly outside this implementation.
 
-BSIM3 now uses the prepared physical producer. Its quasi-static Taylor
-capability (all four charge modes) is tracked in
-[preprocess #129](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/129),
-with the consumer binding in [#270](https://github.com/codeandsolder/ngspice-rs-fast/issues/270).
+BSIM3 v3.3 uses the prepared physical producer for all four quasi-static
+charge modes and the exact augmented NQS equations. The native v3.2 setup
+and scalar circuit capabilities remain distinct from that Taylor admission.
 Do not reintroduce a solver-local copy of those constitutive laws.
 
 ## Boundary of memoryless storage
@@ -363,3 +362,7 @@ Continuous switch and prepared PWL-resistor branch laws are tracked in
 [#257](https://github.com/codeandsolder/ngspice-rs-fast/issues/257).
 That is a separate implementation and qualification obligation, not
 a claim that the current scalar models support high-index derivatives.
+
+## Native BSIM3 v3.3 binding
+
+Native BSIM3 and prepared HSPICE BSIM3 reuse the common prepared Taylor bridge rather than defining a circuit-side compact model. The row-history mapping selects intrinsic QB, QG, QD and (for transient NQS) QSTATE; normalized history is physical Q divided by signed instance multiplicity. Physical current and charge stamps themselves are not normalized again. The electrical histories use the intrinsic source as the negative incidence, while the actual hidden deficit row is constitutive and has no terminal incidence. The existing series primes are ordinary electrical coordinates. The ACNQSMOD-only selector uses the same quasi-static time storage; it opts in to the physical time law without changing frequency-domain admission. Each producer guard is forwarded to the existing branch-event machinery. Scalar observation refresh only fills non-integrated candidate metadata, never overwriting the authoritative germ charge/rate pairs.

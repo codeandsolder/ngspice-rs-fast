@@ -22,14 +22,14 @@ use crate::{
 };
 
 #[derive(Debug)]
-pub(super) struct Workspace {
-    order: usize,
-    coordinates: Vec<Real>,
-    output: TaylorBuffer,
+pub(in crate::devices) struct Workspace {
+    pub(in crate::devices) order: usize,
+    pub(in crate::devices) coordinates: Vec<Real>,
+    pub(in crate::devices) output: TaylorBuffer,
 }
 
 impl Workspace {
-    fn new(width: usize, order: usize) -> SpiceResult<Self> {
+    pub(in crate::devices) fn new(width: usize, order: usize) -> SpiceResult<Self> {
         let output = TaylorBuffer::new(width, order).map_err(kernel_error)?;
         Ok(Self {
             order,
@@ -66,7 +66,7 @@ fn charge_gradients(
         .collect()
 }
 
-fn gather_coordinates(
+pub(in crate::devices) fn gather_coordinates(
     context: &TaylorContext<'_>,
     rows: &[Option<usize>],
     equations: &[model_kernel_api::Equation],
@@ -91,11 +91,11 @@ fn gather_coordinates(
     Ok(())
 }
 
-fn stamp_output(
+pub(in crate::devices) fn stamp_output(
     context: &mut TaylorContext<'_>,
     rows: &[Option<usize>],
     equations: &[model_kernel_api::Equation],
-    capability: Capability,
+    history: impl Fn(usize) -> Option<(usize, Real)>,
     point: &TaylorPoint<'_>,
 ) -> SpiceResult<()> {
     let width = rows.len();
@@ -117,9 +117,15 @@ fn stamp_output(
             &charge,
             equations[i].kind == EquationKind::Electrical,
         )?;
-        if capability == Capability::Computed {
+        if let Some((slot, normalization)) = history(i) {
             let gradients = charge_gradients(point, width, order, i, rows)?;
-            context.record_charge(2 * i, &charge, gradients)?;
+            context.record_charge(
+                slot,
+                &charge.scale(normalization),
+                gradients
+                    .into_iter()
+                    .map(|(column, gradient)| (column, gradient.scale(normalization))),
+            )?;
         }
         if let Some(row) = row {
             for (j, &column) in rows.iter().enumerate() {
@@ -144,7 +150,10 @@ fn stamp_output(
     Ok(())
 }
 
-fn record_guards(context: &mut TaylorContext<'_>, point: &TaylorPoint<'_>) -> SpiceResult<()> {
+pub(in crate::devices) fn record_guards(
+    context: &mut TaylorContext<'_>,
+    point: &TaylorPoint<'_>,
+) -> SpiceResult<()> {
     if let Some(trace) = &mut context.output.guards {
         for guard in point.guards.records() {
             let surface = Jet::from_coefficients(
@@ -247,7 +256,7 @@ impl<K: Kernel> PreparedDevice<K> {
             context,
             &rows,
             &descriptor.equations,
-            descriptor.charge,
+            |row| (descriptor.charge == Capability::Computed).then_some((2 * row, 1.)),
             &point,
         )?;
         // An exact physical germ is an exact trial, even when its

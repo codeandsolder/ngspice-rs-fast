@@ -2920,16 +2920,16 @@ impl Driver<'_> {
         }
     }
 
-    fn derivative_event(
-        &self,
+    const fn derivative_event_request<'a>(
+        &'a self,
         attempt: &AttemptedStep,
-        left: &TrialPoint,
-    ) -> SpiceResult<TrialPoint> {
-        let request = LoadRequest {
+        solution: &'a Vector,
+    ) -> LoadRequest<'a> {
+        LoadRequest {
             mode: AnalysisMode::Instantaneous {
                 time: attempt.clock.time,
             },
-            solution: &left.x,
+            solution,
             model_context: &self.model_context,
             integration: None,
             history: &self.history,
@@ -2937,16 +2937,89 @@ impl Driver<'_> {
                 limit: crate::devices::Limit::Right,
                 timing: self.timing,
             }),
+        }
+    }
+
+    fn verify_derivative_event(
+        &self,
+        attempt: &AttemptedStep,
+        left: &TrialPoint,
+        right: &mut TrialPoint,
+    ) -> SpiceResult<bool> {
+        // A right candidate was evaluated against the accepted clock
+        // epoch. If the left germ advances a clock, recompute the right
+        // side against that epoch instead of reusing stale forcing.
+        if !self.clocked_sources.is_empty() {
+            let accepted = self
+                .history
+                .accepted(1)
+                .ok_or_else(|| failure("missing accepted clock history"))?;
+            for source in &self.clocked_sources {
+                let previous = accepted
+                    .get(source.rows.clone())
+                    .ok_or_else(|| failure("invalid accepted clock history"))?;
+                let current = left
+                    .state
+                    .values()
+                    .get(source.rows.clone())
+                    .ok_or_else(|| failure("invalid event clock history"))?;
+                if previous
+                    .iter()
+                    .zip(current)
+                    .any(|(a, b)| a.to_bits() != b.to_bits())
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        let request = self.derivative_event_request(attempt, &left.x);
+        let Some(overrides) = initial::verified_derivative_event(
+            &self.prepared,
+            &request,
+            &left.state,
+            &right.x,
+            &right.state,
+            self.physical_tolerances(),
+        )?
+        else {
+            return Ok(false);
         };
+        for (slot, value) in overrides {
+            self.history
+                .set_candidate_slot(&mut right.state, slot, value)?;
+        }
+        Ok(true)
+    }
+
+    fn derivative_event(
+        &self,
+        attempt: &AttemptedStep,
+        left: &TrialPoint,
+        right: Option<&TrialPoint>,
+        confirm_crossing: bool,
+    ) -> SpiceResult<TrialPoint> {
+        let request = self.derivative_event_request(attempt, &left.x);
         let consistent = initial::consistent_derivative_event(
             &self.prepared,
             &request,
             &left.state,
+            right.map_or(&left.x, |point| &point.x),
             self.physical_tolerances(),
             self.settings.tran_max_iter,
-            left.seed.guess(),
+            right.map_or(&left.seed, |point| &point.seed).guess(),
         )?;
-        self.physical_candidate(&request, consistent)
+        let point = self.physical_candidate(&request, consistent)?;
+        if confirm_crossing
+            && let Some(right) = right
+            && point.guards.same_regions(&left.guards)
+            && !right.guards.same_regions(&left.guards)
+        {
+            return Err(failure(format!(
+                "constitutive right-limit germ did not cross the confirmed branch at t = {:e}",
+                attempt.clock.time
+            )));
+        }
+        Ok(point)
     }
 
     fn derivative_trial(

@@ -7,9 +7,9 @@ setter. The v3.2 and v3.3 source schemas are distinct; a v3.2 card does not
 admit ACNQSMOD or LINTNOI. The solver owns physical series-prime and NQS
 coordinates, sparse stamping, limiting, integration history and diagnostics.
 All CAPMOD 0–3 modes and native QS/NQS AC, DC and transient behavior are
-qualified for v3.2, with NOIMOD 1–4 noise including NQS. Native v3.3 QS noise
-and first-order NQS state/AC remain supported with their existing admission
-boundaries. Negative XPART, unqualified charge selectors and unsupported
+qualified for v3.2, with NOIMOD 1–4 noise including NQS. Native v3.3 QS noise, independent NQS state/AC selectors,
+and exact augmented physical Taylor germs are supported with their existing
+admission boundaries. Negative XPART, unqualified charge selectors and unsupported
 analysis modes fail explicitly.
 
 Native v3.2 setup and temperature events are separate from speculative
