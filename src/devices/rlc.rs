@@ -763,12 +763,11 @@ pub(super) fn assemble_inductor_ac(
     Ok(())
 }
 
-/// Owned linear storage material, shared by the distinct charge and flux
-/// devices. Validation and occurrence-specific startup policies are identical
-/// apart from the physical family.
+/// A literal scalar storage device, specialized at compile time for
+/// charge (capacitor) or flux (inductor). Both physical families share
+/// material and initialization binding, but have distinct electrical stamps.
 #[derive(Debug, Clone, PartialEq)]
-struct LinearStorage {
-    kind: crate::devices::traits::StorageKind,
+pub struct LinearStorage<const INDUCTIVE: bool> {
     name: String,
     terminals: [NodeId; 2],
     coefficient: Real,
@@ -776,22 +775,33 @@ struct LinearStorage {
     bias: Option<Box<crate::devices::passive_bias::PassiveInitialization>>,
 }
 
-impl LinearStorage {
-    fn new(
-        kind: crate::devices::traits::StorageKind,
-        name: String,
+impl<const INDUCTIVE: bool> LinearStorage<INDUCTIVE> {
+    const KIND: crate::devices::traits::StorageKind = if INDUCTIVE {
+        crate::devices::traits::StorageKind::Inductor
+    } else {
+        crate::devices::traits::StorageKind::Capacitor
+    };
+
+    /// Construct physical storage in farads and volts for a capacitor,
+    /// or henries and amperes for an inductor. Zero and signed coefficients
+    /// retain their native equations.
+    ///
+    /// # Errors
+    /// Nonfinite coefficient, initial coordinate or initial stored quantity.
+    pub fn new(
+        name: impl Into<String>,
         terminals: [NodeId; 2],
         coefficient: Real,
         initial: Option<Real>,
     ) -> SpiceResult<Self> {
+        let name = name.into();
         if !valid_linear_storage_initial(coefficient, initial) {
             return Err(SpiceError::circuit(format!(
                 "{} {name}: coefficient, initial coordinate and stored quantity must be finite",
-                Self::family_name(kind)
+                Self::family_name()
             )));
         }
         Ok(Self {
-            kind,
             name,
             terminals,
             coefficient,
@@ -800,17 +810,17 @@ impl LinearStorage {
         })
     }
 
-    const fn family_name(kind: crate::devices::traits::StorageKind) -> &'static str {
+    const fn family_name() -> &'static str {
         use crate::devices::traits::StorageKind;
-        match kind {
+        match Self::KIND {
             StorageKind::Capacitor => "capacitor",
             StorageKind::Inductor => "inductor",
         }
     }
 
-    const fn passive_kind(&self) -> crate::devices::passive::PassiveKind {
+    const fn passive_kind() -> crate::devices::passive::PassiveKind {
         use crate::devices::{passive::PassiveKind, traits::StorageKind};
-        match self.kind {
+        match Self::KIND {
             StorageKind::Capacitor => PassiveKind::Capacitor,
             StorageKind::Inductor => PassiveKind::Inductor,
         }
@@ -828,28 +838,89 @@ impl LinearStorage {
             bias: self.bias.as_deref(),
         }
     }
+}
 
-    fn bind(
+/// A capacitor, `c1 n1 n2 <value> [ic=…]`, storing charge.
+pub type Capacitor = LinearStorage<false>;
+
+/// An inductor, `l1 n1 n2 <value> [ic=…]`, storing magnetic flux.
+/// Its branch-current coordinate enforces a short at DC.
+pub type Inductor = LinearStorage<true>;
+
+impl Capacitor {
+    /// The capacitance in farads.
+    #[must_use = "the returned capacitance determines stored charge per volt"]
+    pub const fn capacitance(&self) -> Real {
+        self.coefficient
+    }
+
+    /// The `ic=` initial voltage, if any.
+    #[must_use = "the result supplies the capacitor initial voltage when specified"]
+    pub const fn initial_voltage(&self) -> Option<Real> {
+        self.initial
+    }
+}
+
+impl Inductor {
+    /// The inductance in henries.
+    #[must_use = "the returned inductance determines stored flux per ampere"]
+    pub const fn inductance(&self) -> Real {
+        self.coefficient
+    }
+
+    /// The `ic=` initial current, if any.
+    #[must_use = "the result supplies the inductor initial current when specified"]
+    pub const fn initial_current(&self) -> Option<Real> {
+        self.initial
+    }
+}
+
+impl<const INDUCTIVE: bool> Device for LinearStorage<INDUCTIVE> {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::THERMAL
+    }
+
+    fn bind_passive_initialization(
         &mut self,
         policy: crate::devices::passive_bias::PassiveInitialization,
     ) -> SpiceResult<()> {
         if !valid_linear_storage_initial(self.coefficient, policy.storage_ic()) {
             return Err(SpiceError::circuit(format!(
                 "{} {}: prepared initial stored quantity must be finite",
-                Self::family_name(self.kind),
+                Self::family_name(),
                 self.name
             )));
         }
-        crate::devices::passive_bias::bind(&mut self.bias, self.kind, policy)
+        crate::devices::passive_bias::bind(&mut self.bias, Self::KIND, policy)
+    }
+
+    fn passive_initialization(
+        &self,
+    ) -> Option<&crate::devices::passive_bias::PassiveInitialization> {
+        self.bias.as_deref()
+    }
+
+    fn setup_matrix(
+        &self,
+        setup: &mut crate::devices::setup::MatrixSetup<'_>,
+    ) -> SpiceResult<bool> {
+        let [p, n] = self.terminals;
+        if !INDUCTIVE {
+            setup.conductance(p, n);
+        }
+        if self.branch_currents() != 0 {
+            setup.inductor(p, n, setup.branch(0)?);
+        }
+        Ok(true)
     }
 
     fn observation_parameter(
         &self,
         keyword: &str,
         context: &crate::devices::ModelContext,
-    ) -> Option<Real> {
+    ) -> SpiceResult<Option<Real>> {
         use crate::devices::traits::StorageKind;
-        match (self.kind, keyword) {
+        Ok(match (Self::KIND, keyword) {
             (StorageKind::Capacitor, "c" | "cap" | "capacitance")
             | (StorageKind::Inductor, "l" | "inductance") => Some(self.coefficient),
             (_, "temp") => Some(context.temperature),
@@ -857,10 +928,26 @@ impl LinearStorage {
             (_, "tc1" | "tc2" | "dtemp") => Some(0.),
             (_, "ic") => Some(self.initial.unwrap_or(0.)),
             _ => None,
+        })
+    }
+
+    fn parameter_geometry_scale(
+        &self,
+        key: crate::devices::sweep::ParameterKey,
+    ) -> crate::devices::sweep::GeometryScale {
+        use crate::devices::sweep::{GeometryScale, ParameterKey};
+        if !INDUCTIVE && matches!(key, ParameterKey::Native("l" | "w")) {
+            GeometryScale::Length
+        } else {
+            GeometryScale::Identity
         }
     }
 
-    fn swept(
+    fn instance_parameter(&self, keyword: &str) -> Option<&'static str> {
+        crate::devices::passive::instance_parameter(Self::passive_kind(), keyword)
+    }
+
+    fn with_instance_parameter(
         &self,
         parameter: &str,
         value: Real,
@@ -869,7 +956,7 @@ impl LinearStorage {
         let mut replacement = crate::devices::passive::swept_literal(
             &self.name,
             self.terminals,
-            self.passive_kind(),
+            Self::passive_kind(),
             self.coefficient,
             self.initial,
             (parameter, value),
@@ -881,124 +968,8 @@ impl LinearStorage {
         Ok(replacement)
     }
 
-    fn element(&self) -> crate::devices::traits::StorageElement {
-        crate::devices::traits::StorageElement {
-            kind: self.kind,
-            value: self.coefficient,
-            initial: self.load().initial,
-        }
-    }
-}
-
-/// A capacitor, `c1 n1 n2 <value> [ic=…]`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Capacitor {
-    storage: LinearStorage,
-}
-
-impl Capacitor {
-    /// Builds a capacitor.
-    ///
-    /// # Errors
-    ///
-    /// [`SpiceError::Circuit`] for non-finite capacitance, IC or initial charge. A zero capacitance is accepted, as in C (it stamps nothing).
-    pub fn new(
-        name: impl Into<String>,
-        terminals: [NodeId; 2],
-        capacitance: Real,
-        initial_voltage: Option<Real>,
-    ) -> SpiceResult<Self> {
-        Ok(Self {
-            storage: LinearStorage::new(
-                crate::devices::traits::StorageKind::Capacitor,
-                name.into(),
-                terminals,
-                capacitance,
-                initial_voltage,
-            )?,
-        })
-    }
-
-    /// The capacitance in farads.
-    #[must_use = "the returned capacitance determines stored charge per volt"]
-    pub const fn capacitance(&self) -> Real {
-        self.storage.coefficient
-    }
-
-    /// The `ic=` initial voltage, if any.
-    #[must_use = "the result supplies the capacitor initial voltage when specified"]
-    pub const fn initial_voltage(&self) -> Option<Real> {
-        self.storage.initial
-    }
-}
-
-impl Device for Capacitor {
-    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
-        crate::devices::models::PreparationDependencies::THERMAL
-    }
-
-    /// `capsetup.c`.
-    fn bind_passive_initialization(
-        &mut self,
-        policy: crate::devices::passive_bias::PassiveInitialization,
-    ) -> SpiceResult<()> {
-        self.storage.bind(policy)
-    }
-
-    fn passive_initialization(
-        &self,
-    ) -> Option<&crate::devices::passive_bias::PassiveInitialization> {
-        self.storage.bias.as_deref()
-    }
-
-    fn setup_matrix(
-        &self,
-        setup: &mut crate::devices::setup::MatrixSetup<'_>,
-    ) -> SpiceResult<bool> {
-        setup.conductance(self.storage.terminals[0], self.storage.terminals[1]);
-        if crate::devices::passive_bias::needs_branch(self.storage.bias.as_deref()) {
-            setup.inductor(
-                self.storage.terminals[0],
-                self.storage.terminals[1],
-                setup.branch(0)?,
-            );
-        }
-        Ok(true)
-    }
-    fn observation_parameter(
-        &self,
-        keyword: &str,
-        context: &crate::devices::ModelContext,
-    ) -> SpiceResult<Option<Real>> {
-        Ok(self.storage.observation_parameter(keyword, context))
-    }
-    fn parameter_geometry_scale(
-        &self,
-        key: crate::devices::sweep::ParameterKey,
-    ) -> crate::devices::sweep::GeometryScale {
-        use crate::devices::sweep::{GeometryScale, ParameterKey};
-        if matches!(key, ParameterKey::Native("l" | "w")) {
-            GeometryScale::Length
-        } else {
-            GeometryScale::Identity
-        }
-    }
-
-    fn instance_parameter(&self, keyword: &str) -> Option<&'static str> {
-        crate::devices::passive::instance_parameter(self.storage.passive_kind(), keyword)
-    }
-    fn with_instance_parameter(
-        &self,
-        parameter: &str,
-        value: Real,
-        context: &crate::devices::ModelContext,
-    ) -> SpiceResult<Box<dyn Device>> {
-        self.storage.swept(parameter, value, context)
-    }
-
-    /// Linear in `.disto`: C gives this device no distortion routine
-    /// (`DEVdisto = NULL`, `cap/capinit.c`), so it enters only through its
-    /// small-signal matrix.
+    /// Both literal storage devices are linear in distortion analysis:
+    /// `DEVdisto = NULL` in `capinit.c` and `indinit.c`.
     fn distortion(
         &self,
         _context: &crate::devices::distortion::DistortionContext<'_>,
@@ -1006,8 +977,7 @@ impl Device for Capacitor {
         Ok(crate::devices::distortion::DeviceDistortion::Linear)
     }
 
-    /// Noiseless: C gives this device no noise routine (`DEVnoise = NULL`,
-    /// `src/spicelib/devices/cap/capinit.c`).
+    /// Ideal charge and flux storage is noiseless (`DEVnoise = NULL`).
     fn noise(
         &self,
         _context: &crate::devices::noise::NoiseContext<'_>,
@@ -1017,221 +987,36 @@ impl Device for Capacitor {
     }
 
     fn name(&self) -> &str {
-        &self.storage.name
+        &self.name
     }
 
     fn designator(&self) -> char {
-        'c'
+        if INDUCTIVE { 'l' } else { 'c' }
     }
 
     fn terminals(&self) -> &[NodeId] {
-        &self.storage.terminals
+        &self.terminals
     }
 
-    /// Reserve an exact voltage constraint branch only when a prepared
-    /// analysis needs one. Native capacitors add no branch.
+    /// Flux storage always owns a branch; charge storage only reserves
+    /// a constraint branch for an exact prepared bias.
     fn branch_currents(&self) -> usize {
-        usize::from(crate::devices::passive_bias::needs_branch(
-            self.storage.bias.as_deref(),
-        ))
+        usize::from(INDUCTIVE || crate::devices::passive_bias::needs_branch(self.bias.as_deref()))
     }
 
     fn branch_quantity(&self, _branch: usize) -> crate::devices::BranchQuantity {
-        crate::devices::BranchQuantity::BiasCurrent
-    }
-
-    /// Charge `q = C v` and current `dq/dt` (C `CAPqcap`/`CAPccap`).
-    fn state_count(&self) -> usize {
-        REACTIVE_STATE_COUNT
-    }
-
-    fn truncation_slot(&self) -> Option<usize> {
-        Some(QUANTITY)
-    }
-
-    fn storage_element(
-        &self,
-        _context: &crate::devices::models::ModelContext,
-    ) -> Option<SpiceResult<crate::devices::traits::StorageElement>> {
-        Some(Ok(self.storage.element()))
-    }
-
-    /// `capload.c`: an open circuit at DC (recording `q = C v` when state
-    /// is tracked); in transient, the Norton companion `i = geq v + ceq`
-    /// from current from the first terminal to the second. `ic=` is not
-    /// applied here; initial-condition policy belongs to the analysis.
-    fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
-        self.storage.load().stamp_capacitor(context)
-    }
-    fn assemble_linear(
-        &self,
-        context: &mut crate::devices::linear::LinearContext<'_>,
-    ) -> SpiceResult<()> {
-        self.storage.load().assemble_capacitor(context)
-    }
-
-    /// `.sens`: C's capacitor records with the default model
-    /// ([`crate::devices::sensitivity`]).
-    fn sensitivity(
-        &self,
-        context: &crate::devices::models::ModelContext,
-    ) -> SpiceResult<Box<dyn crate::devices::sensitivity::DeviceSensitivity + '_>> {
-        use crate::devices::sensitivity::{PassiveInputs, ReactiveKind, ReactiveSensitivity};
-        Ok(Box::new(ReactiveSensitivity::new(
-            ReactiveKind::Capacitor,
-            &self.storage.name,
-            self.storage.terminals,
-            PassiveInputs::Literal {
-                value: self.storage.coefficient,
-                initial_condition: self.storage.initial,
-            },
-            context,
-            crate::devices::passive_bias::needs_branch(self.storage.bias.as_deref()),
-        )))
-    }
-
-    /// Pole-zero load: C `cappzld.c` equals the AC load with `s` for `j omega`.
-    fn assemble_pole_zero(
-        &self,
-        context: &mut crate::devices::linear::LinearContext<'_>,
-        bias: &crate::maths::Vector,
-    ) -> crate::primitives::SpiceResult<()> {
-        self.assemble_small_signal(context, bias)
-    }
-}
-
-/// An inductor, `l1 n1 n2 <value> [ic=…]`.
-///
-/// An inductor is a short at DC, which makes it a voltage-source-like element:
-/// it contributes a branch-current unknown, like `V` sources do.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Inductor {
-    storage: LinearStorage,
-}
-
-impl Inductor {
-    /// Builds an inductor.
-    ///
-    /// # Errors
-    ///
-    /// [`SpiceError::Circuit`] for non-finite inductance, IC or initial flux. A zero inductance is accepted, as in C (a short at every analysis).
-    pub fn new(
-        name: impl Into<String>,
-        terminals: [NodeId; 2],
-        inductance: Real,
-        initial_current: Option<Real>,
-    ) -> SpiceResult<Self> {
-        Ok(Self {
-            storage: LinearStorage::new(
-                crate::devices::traits::StorageKind::Inductor,
-                name.into(),
-                terminals,
-                inductance,
-                initial_current,
-            )?,
-        })
-    }
-
-    /// The inductance in henries.
-    #[must_use = "the returned inductance determines stored flux per ampere"]
-    pub const fn inductance(&self) -> Real {
-        self.storage.coefficient
-    }
-
-    /// The `ic=` initial current, if any.
-    #[must_use = "the result supplies the inductor initial current when specified"]
-    pub const fn initial_current(&self) -> Option<Real> {
-        self.storage.initial
-    }
-}
-
-impl Device for Inductor {
-    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
-        crate::devices::models::PreparationDependencies::THERMAL
-    }
-
-    /// `indsetup.c`.
-    fn bind_passive_initialization(
-        &mut self,
-        policy: crate::devices::passive_bias::PassiveInitialization,
-    ) -> SpiceResult<()> {
-        self.storage.bind(policy)
-    }
-
-    fn passive_initialization(
-        &self,
-    ) -> Option<&crate::devices::passive_bias::PassiveInitialization> {
-        self.storage.bias.as_deref()
-    }
-
-    fn setup_matrix(
-        &self,
-        setup: &mut crate::devices::setup::MatrixSetup<'_>,
-    ) -> SpiceResult<bool> {
-        let branch = setup.branch(0)?;
-        setup.inductor(self.storage.terminals[0], self.storage.terminals[1], branch);
-        Ok(true)
-    }
-    fn observation_parameter(
-        &self,
-        keyword: &str,
-        context: &crate::devices::ModelContext,
-    ) -> SpiceResult<Option<Real>> {
-        Ok(self.storage.observation_parameter(keyword, context))
-    }
-    fn instance_parameter(&self, keyword: &str) -> Option<&'static str> {
-        crate::devices::passive::instance_parameter(self.storage.passive_kind(), keyword)
-    }
-    fn with_instance_parameter(
-        &self,
-        parameter: &str,
-        value: Real,
-        context: &crate::devices::ModelContext,
-    ) -> SpiceResult<Box<dyn Device>> {
-        self.storage.swept(parameter, value, context)
-    }
-
-    /// Linear in `.disto`: C gives this device no distortion routine
-    /// (`DEVdisto = NULL`, `ind/indinit.c`), so it enters only through its
-    /// small-signal matrix.
-    fn distortion(
-        &self,
-        _context: &crate::devices::distortion::DistortionContext<'_>,
-    ) -> crate::primitives::SpiceResult<crate::devices::distortion::DeviceDistortion> {
-        Ok(crate::devices::distortion::DeviceDistortion::Linear)
-    }
-
-    /// Noiseless: C gives this device no noise routine (`DEVnoise = NULL`,
-    /// `src/spicelib/devices/ind/indinit.c`).
-    fn noise(
-        &self,
-        _context: &crate::devices::noise::NoiseContext<'_>,
-        _sources: &mut Vec<crate::devices::noise::NoiseSource>,
-    ) -> crate::primitives::SpiceResult<crate::devices::noise::DeviceNoise<'_>> {
-        Ok(crate::devices::noise::DeviceNoise::Noiseless)
-    }
-
-    fn name(&self) -> &str {
-        &self.storage.name
-    }
-
-    fn designator(&self) -> char {
-        'l'
-    }
-
-    fn terminals(&self) -> &[NodeId] {
-        &self.storage.terminals
-    }
-
-    fn branch_currents(&self) -> usize {
-        1
+        if INDUCTIVE {
+            crate::devices::BranchQuantity::Current
+        } else {
+            crate::devices::BranchQuantity::BiasCurrent
+        }
     }
 
     fn expression_current_branch(&self) -> Option<usize> {
-        Some(0)
+        INDUCTIVE.then_some(0)
     }
 
-    /// Flux `L i` and voltage `dflux/dt` (C `INDflux`/`INDvolt`).
+    /// Charge and current, or flux and voltage.
     fn state_count(&self) -> usize {
         REACTIVE_STATE_COUNT
     }
@@ -1244,63 +1029,75 @@ impl Device for Inductor {
         &self,
         _context: &crate::devices::models::ModelContext,
     ) -> Option<SpiceResult<crate::devices::traits::StorageElement>> {
-        Some(Ok(self.storage.element()))
+        Some(Ok(crate::devices::traits::StorageElement {
+            kind: Self::KIND,
+            value: self.coefficient,
+            initial: self.load().initial,
+        }))
     }
 
     fn inductance(
         &self,
         _context: &crate::devices::models::ModelContext,
     ) -> Option<SpiceResult<crate::devices::traits::InductanceValue>> {
-        Some(Ok(crate::devices::traits::InductanceValue {
-            effective: self.storage.coefficient,
-            coupling_base: self.storage.coefficient,
-            initial: self.storage.load().initial.unwrap_or(0.),
-            exact_startup: self.exact_startup_storage(),
-        }))
+        INDUCTIVE.then(|| {
+            Ok(crate::devices::traits::InductanceValue {
+                effective: self.coefficient,
+                coupling_base: self.coefficient,
+                initial: self.load().initial.unwrap_or(0.),
+                exact_startup: self.exact_startup_storage(),
+            })
+        })
     }
 
-    /// `indload.c`: a short at DC (recording `flux = L i` when state is
-    /// tracked); in transient, the branch row `v+ - v- - req i = veq` with
-    /// `i` positive from the first terminal to the second. `ic=` is not
-    /// applied here; initial-condition policy belongs to the analysis.
-    ///
-    /// With mutual coupling ([`StampContext::mutual`]) the flux is
-    /// `L i + sum(M i_k)`, as `indload.c` accumulates it in `INDflux`, and
-    /// the companion row gains `-ag0 M` in each coupled branch column (C
-    /// `MUTbr1br2Ptr`/`MUTbr2br1Ptr`): `v+ - v- - ag0 (L i + sum(M i_k)) =
-    /// veq`, with `veq` from the integrated coupled flux. At DC the coupled
-    /// inductors stay shorts.
+    /// DC/transient laws follow `capload.c` and `indload.c` respectively.
+    /// The flux companion includes the ordered mutual inductance terms.
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
-        self.storage.load().stamp_inductor(context)
+        let load = self.load();
+        if INDUCTIVE {
+            load.stamp_inductor(context)
+        } else {
+            load.stamp_capacitor(context)
+        }
     }
+
     fn assemble_linear(
         &self,
         context: &mut crate::devices::linear::LinearContext<'_>,
     ) -> SpiceResult<()> {
-        self.storage.load().assemble_inductor(context)
+        let load = self.load();
+        if INDUCTIVE {
+            load.assemble_inductor(context)
+        } else {
+            load.assemble_capacitor(context)
+        }
     }
 
-    /// `.sens`: C's inductor records with the default model
-    /// ([`crate::devices::sensitivity`]).
+    /// Default-model capacitor/inductor sensitivity records.
     fn sensitivity(
         &self,
         context: &crate::devices::models::ModelContext,
     ) -> SpiceResult<Box<dyn crate::devices::sensitivity::DeviceSensitivity + '_>> {
         use crate::devices::sensitivity::{PassiveInputs, ReactiveKind, ReactiveSensitivity};
+        let kind = if INDUCTIVE {
+            ReactiveKind::Inductor
+        } else {
+            ReactiveKind::Capacitor
+        };
         Ok(Box::new(ReactiveSensitivity::new(
-            ReactiveKind::Inductor,
-            &self.storage.name,
-            self.storage.terminals,
+            kind,
+            &self.name,
+            self.terminals,
             PassiveInputs::Literal {
-                value: self.storage.coefficient,
-                initial_condition: self.storage.initial,
+                value: self.coefficient,
+                initial_condition: self.initial,
             },
             context,
-            false,
+            !INDUCTIVE && crate::devices::passive_bias::needs_branch(self.bias.as_deref()),
         )))
     }
 
-    /// Pole-zero load: C `indpzld.c` (with `mutpzld.c` mutual terms) equals the AC load with `s` for `j omega`.
+    /// Pole-zero load uses the same physical coefficients as AC.
     fn assemble_pole_zero(
         &self,
         context: &mut crate::devices::linear::LinearContext<'_>,
