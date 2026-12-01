@@ -375,3 +375,155 @@ fn generated_input_network_is_noiseless_and_transactional() -> SpiceResult<()> {
     assert!(c.devices().is_empty());
     Ok(())
 }
+
+// These are actual forced-terminal AC observations, not the analytic
+// input-network equations above. Re-embed the solved sense voltage using
+// the independently characterized, linear short-circuit output stage.
+#[derive(Clone, Copy)]
+struct MeasuredCase<'a> {
+    archive: &'a str,
+    basis: &'a str,
+    rail: f64,
+    differential: f64,
+    ft: f64,
+    phase_scale: f64,
+    gm: f64,
+}
+
+impl<'a> MeasuredCase<'a> {
+    fn parse(columns: [&'a str; 19]) -> Self {
+        Self {
+            archive: columns[0],
+            basis: columns[2],
+            rail: columns[3].parse().unwrap(),
+            differential: columns[4].parse().unwrap(),
+            ft: columns[5].parse().unwrap(),
+            phase_scale: columns[6].parse().unwrap(),
+            gm: columns[7].parse().unwrap(),
+        }
+    }
+
+    fn material(self) -> SpiceResult<PreparedDifferentialInput> {
+        PreparedDifferentialInput::prepare(DifferentialInputSpec {
+            compensation: (self.phase_scale > 0.).then(|| LoadedVoltageSpec {
+                frequency_scale: self.phase_scale,
+                ..phase()
+            }),
+            buffer: (self.ft > 0.).then_some(InputBufferPole {
+                resistance: 1.,
+                capacitance: self.ft,
+            }),
+            rail_capacitance: [[self.rail; 2]; 2],
+            differential_capacitance: self.differential,
+            damping_scale: 1.,
+        })
+    }
+
+    fn excitation(self, port: &str) -> f64 {
+        f64::from(self.basis == port)
+    }
+
+    fn circuit(self) -> SpiceResult<Circuit> {
+        let body = format!(
+            "vplus plus 0 dc 2.5 ac {}\nvminus minus 0 dc 2.5 ac {}\n\
+             vdd dd 0 dc 5 ac {}\nvss ss 0 dc 0 ac {}",
+            self.excitation("non"),
+            self.excitation("inv"),
+            self.excitation("dd"),
+            self.excitation("ss"),
+        );
+        circuit(&body, &self.material()?)
+    }
+
+    // Only the test measurement is de-embedded; no complementary output
+    // implementation is introduced here. Supply/output common-mode
+    // RROPAMP excitations are not used in this fixture.
+    fn reembed(self, f: f64, differential: Complex, mut currents: [Complex; 5]) -> [Complex; 5] {
+        let [_, _, upper, lower, measured_output] = &mut currents;
+        if self.archive == "multgm-ft" {
+            let active = Complex::real(self.gm) * differential;
+            let out = self.excitation("out");
+            *upper = *upper - Complex::real(1e-11 * (self.excitation("dd") - out));
+            *lower = *lower - Complex::real(1e-11 * (self.excitation("ss") - out));
+            if self.gm > 0. {
+                *upper = *upper - active;
+            } else {
+                *lower = *lower - active;
+            }
+            *measured_output = active
+                + Complex::real(1e-11 * (self.excitation("dd") + self.excitation("ss") - 2. * out));
+        } else {
+            // Fixed independently characterized RROPAMP experiment:
+            // GBW=100 kHz, AVOL=1000, RLOAD=1k, ROUT=10k, ZX=100, Cm=1p.
+            let gm2 = 0.0089;
+            let cm = 1e-12;
+            let gm1 = TAU * 1e5 * cm / (100. * gm2);
+            let g1 = gm1 * gm2 / (1000. * 0.0011) + 2e-11;
+            let sc = Complex::imaginary(TAU * f * cm);
+            let active = Complex::real(gm1) * (Complex::real(gm2) - sc) / (Complex::real(g1) + sc)
+                * differential;
+            // Each rail supplies half the linearized active current at
+            // this forced zero differential operating point.
+            *upper = *upper - active * Complex::real(0.5);
+            *lower = *lower - active * Complex::real(0.5);
+            *measured_output = active;
+        }
+        currents
+    }
+}
+
+#[test]
+fn measured_physical_input_ac_networks() -> SpiceResult<()> {
+    let rows: Vec<[&str; 19]> = include_str!("fixtures/native-amplifier-input/input-ac.csv")
+        .lines()
+        .skip(1)
+        .map(|line| line.split(',').collect::<Vec<_>>().try_into().unwrap())
+        .collect();
+    let context = AnalysisContext {
+        gmin: 1e-8,
+        ..Default::default()
+    };
+    let mut cases = 0;
+    for group in rows.chunk_by(|a, b| a[..8] == b[..8]) {
+        let case = MeasuredCase::parse(group[0]);
+        let mut c = case.circuit()?;
+        cases += 1;
+        for row in group {
+            let plot = run(
+                &mut c,
+                AnalysisKind::Ac,
+                &["lin", "1", row[8], row[8]],
+                &context,
+            )?;
+            assert_eq!(plot.point_count(), 1);
+            let f = at(&plot, "frequency", 0).re;
+            let differential = at(&plot, "v(senseplus)", 0) - at(&plot, "v(senseminus)", 0);
+            let mut currents = [Complex::ZERO; 5];
+            for (current, name) in
+                currents
+                    .iter_mut()
+                    .zip(["i(vplus)", "i(vminus)", "i(vdd)", "i(vss)"])
+            {
+                *current = at(&plot, name, 0);
+            }
+            let predicted = case.reembed(f, differential, currents);
+            for (index, predicted) in predicted.into_iter().enumerate() {
+                let measured = Complex::new(
+                    row[9 + 2 * index].parse().unwrap(),
+                    row[10 + 2 * index].parse().unwrap(),
+                );
+                let error = (predicted - measured).magnitude();
+                assert!(
+                    error <= 5e-12 + 5e-8 * measured.magnitude(),
+                    "{} case {} {} f={f:e} terminal {index}: {predicted:?} != {measured:?}; error {error:e}",
+                    row[0],
+                    row[1],
+                    row[2],
+                );
+            }
+        }
+    }
+    assert_eq!(cases, 55);
+    assert_eq!(rows.len(), 2970);
+    Ok(())
+}

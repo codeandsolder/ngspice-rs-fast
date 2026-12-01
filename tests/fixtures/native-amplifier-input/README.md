@@ -24,3 +24,31 @@ rather than treating a difference in sweep conventions as a physical error.
 
 No implementation details or model code from a proprietary simulator are
 included; the fixture contains only independently measured scalar data.
+
+## Physical input AC witnesses
+
+`input-ac.csv` retains all 54 complex-frequency samples of 55 successful
+forced-terminal reference sweeps (2,970 points, 14,850 complex terminal
+current observations), selected from `multgm-ft`, `opamp-phase-caps`, and
+`opamp-coupled`. The current columns are the original binary raw-table
+values, not predictions. The material columns contain the independently
+characterized physical input network: CAPINCM/4 per rail, CAPINNM minus
+CAPINCM/4 between input nodes, positive FT pole capacitance, and the
+normalized phase angular-frequency scale. The phase scale is calculated
+from the measured natural Miller phase and requested phase margin using
+the already characterized cubic transfer (not fitted to each AC point).
+
+The MULTGMAMP sweeps cover every input, rail and output excitation basis
+and both transconductance polarities. Five invalid capacitance cases
+(CAPINNM < CAPINCM/4) have no reference spectra. The RROPAMP sweeps cover
+both differential input excitation bases; supply and output excitations
+are intentionally not used to infer an unqualified active-driver
+common-mode response. The test re-embeds the observed native sense
+differential using the independently qualified linear short-circuit
+Miller gain or MULTGMAMP transconductance. It removes the active-driver
+rail contribution and known leakage before comparing the native physical
+rail currents. This is input-network qualification, not an implementation
+or test of the nonlinear amplifier core. The relative tolerance accounts
+for the independently measured phase-model residual (< 3e-8 relative);
+the small absolute tolerance also covers cancellation of measured terminal
+currents with large, nearly equal opposing components.
