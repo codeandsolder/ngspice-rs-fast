@@ -902,6 +902,13 @@ impl Switch {
         control: Real,
         point: ltspice::Point,
     ) -> SpiceResult<()> {
+        if context.matrix.capturing_bias_residual() {
+            if let Some(series) = self.series() {
+                let current = context.row_value(context.branch(0)?)?;
+                context.bias_current_branch(series.terminals, current)?;
+            }
+            context.bias_current_branch(self.conducting_terminals(), point.current)?;
+        }
         context.stamp_fixed(self.ltspice_entries(point.jacobian))?;
         // A*x = b, with b = J*x - I(x).
         let rhs = point.jacobian.control.mul_add(

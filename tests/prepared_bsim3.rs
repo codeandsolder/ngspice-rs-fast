@@ -143,7 +143,7 @@ fn physical_occurrence_currents_and_admittance_match_the_producer_at_solved_node
                     .iter()
                     .map(|name| op.value(&format!("v({name})"), 0).unwrap().re)
                     .collect::<Vec<_>>();
-                let mut buffer = PointBuffer::new(nodes.len())?;
+                let mut buffer = PointBuffer::new(artifact.artifact.descriptor())?;
                 let mut point = buffer.point();
                 artifact
                     .artifact

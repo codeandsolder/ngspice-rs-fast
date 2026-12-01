@@ -5,7 +5,7 @@ use model_kernel_api::{
     taylor::{TaylorBuffer, TaylorInput},
 };
 
-use super::{CELSIUS_TO_KELVIN, PreparedDevice};
+use super::PreparedDevice;
 use crate::{
     devices::{Circuit, Limit, ModelContext, TransientTiming, prepared_model::InstanceTemperature},
     maths::Vector,
@@ -32,8 +32,8 @@ fn coefficients(name: &str, sign: Real) -> [Real; 3] {
         "gate_prime" => [5. * sign, 0.025 * sign, -0.001],
         "source_prime" => [0.1 * sign, 0.003, -0.002],
         "body_prime" => [0.02 * sign, 0.007, 0.001],
-        "junction" => [340., 0.7, -0.1],
-        "case" => [320., 0.3, 0.05],
+        "junction" => [340. - 300.15, 0.7, -0.1],
+        "case" => [320. - 300.15, 0.3, 0.05],
         "recovery" => [1e-8, 2e-10, -1e-11],
         _ => panic!("unexpected physical coordinate {name}"),
     }
@@ -116,10 +116,7 @@ fn verify<K: Kernel>(
             for lane_rows in &rows {
                 for (i, eq) in descriptor.equations.iter().enumerate() {
                     if let Some(row) = lane_rows[i] {
-                        let mut values = coefficients(&eq.name, sign);
-                        if eq.kind == EquationKind::Thermal {
-                            values[0] -= 27. + CELSIUS_TO_KELVIN;
-                        }
+                        let values = coefficients(&eq.name, sign);
                         for (vector, value) in state.iter_mut().zip(values) {
                             vector.set(row, value)?;
                         }
@@ -138,7 +135,10 @@ fn verify<K: Kernel>(
                     } else {
                         &nominal
                     };
-                    let instance = artifact.prepare(values, 300.15)?;
+                    let instance = artifact.prepare(
+                        values,
+                        model_kernel_api::TemperatureContext::uniform(300.15),
+                    )?;
                     let mut input = vec![0.; width * (order + 1)];
                     let orientation = |degree: usize| {
                         if side == Limit::Left && degree % 2 == 1 {
@@ -148,13 +148,10 @@ fn verify<K: Kernel>(
                         }
                     };
                     for (degree, vector) in state.iter().enumerate() {
-                        for (i, eq) in descriptor.equations.iter().enumerate() {
+                        for (i, _) in descriptor.equations.iter().enumerate() {
                             input[degree * width + i] = lane_rows[i]
                                 .map_or(0., |r| vector.as_slice()[r])
                                 * orientation(degree);
-                            if degree == 0 && eq.kind == EquationKind::Thermal {
-                                input[i] += 27. + CELSIUS_TO_KELVIN;
-                            }
                         }
                     }
                     let mut buffer = TaylorBuffer::new(width, order)?;
@@ -403,7 +400,11 @@ fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestRe
     impl Kernel for GermOnly {
         type Prepared = Real;
 
-        fn prepare(&self, values: &[Real], _: Real) -> model_kernel_api::Result<Real> {
+        fn prepare(
+            &self,
+            values: &[Real],
+            _: model_kernel_api::TemperatureContext,
+        ) -> model_kernel_api::Result<Real> {
             self.0.fetch_add(1, Ordering::Relaxed);
             if let [c] = values
                 && *c > 0.
@@ -445,19 +446,22 @@ fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestRe
     }
 
     let count = Arc::new(AtomicUsize::new(0));
+    let equations: Vec<_> = ["p", "n"]
+        .into_iter()
+        .map(|name| Equation {
+            name: name.into(),
+            kind: EquationKind::Electrical,
+            binding: Binding::Terminal,
+        })
+        .collect();
+    let residual = model_kernel_api::residual::Layout::new(&equations, Vec::new())?;
     let artifact = Artifact::new(
         Descriptor {
             family: "germ_only".into(),
             fingerprint: [0x84; 16],
             abi: ABI_VERSION,
-            equations: ["p", "n"]
-                .into_iter()
-                .map(|name| Equation {
-                    name: name.into(),
-                    kind: EquationKind::Electrical,
-                    binding: Binding::Terminal,
-                })
-                .collect(),
+            equations,
+            residual,
             parameters: vec![Parameter {
                 name: "c".into(),
                 default: 1e-6,

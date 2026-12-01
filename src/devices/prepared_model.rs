@@ -6,6 +6,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 use model_kernel_api::noise::{Sink, Source};
 use model_kernel_api::{
     Artifact, Binding, Capability, Descriptor, EquationKind, Kernel, Point, PointBuffer, Prepared,
+    residual::{AbsoluteTolerance, Incidence},
     trial::{
         Convergence, ConvergenceInput, TrialCapabilities, TrialInput, TrialOutcome, TrialPhase,
         TrialPolicy, TrialSample,
@@ -43,6 +44,64 @@ fn evaluation_error(error: model_kernel_api::Error) -> SpiceError {
         },
         other => kernel_error(other),
     }
+}
+
+/// Bind the evaluated physical terms to actual MNA nodes before measuring
+/// the scale. In particular, a branch shorted by circuit aliases supplies
+/// neither a residual nor a relative-tolerance allowance.
+pub(super) fn capture_physical_bias(
+    context: &mut StampContext<'_>,
+    descriptor: &Descriptor,
+    nodes: &[NodeId],
+    output: &Point<'_>,
+    value_at: impl Fn(Incidence, Real) -> Real,
+) -> SpiceResult<()> {
+    use crate::maths::sparse::BiasEquationUnits;
+    if !context.matrix.capturing_bias_residual() {
+        return Ok(());
+    }
+    for (i, (&node, equation)) in nodes.iter().zip(&descriptor.equations).enumerate() {
+        let Some(row) = context.unknowns.node_row(node) else {
+            continue;
+        };
+        let electrical = equation.kind == EquationKind::Electrical;
+        if !electrical {
+            let units = match output.residual.tolerances[i] {
+                AbsoluteTolerance::Current { factor } => BiasEquationUnits::weighted(factor, 0.),
+                AbsoluteTolerance::Voltage { factor } => BiasEquationUnits::weighted(0., factor),
+                AbsoluteTolerance::Physical { floor } => BiasEquationUnits::physical(floor),
+            };
+            context.matrix.physical_bias_equation(row, units)?;
+        }
+        // Explicitly mark even zero-current rows: their affine stamps are
+        // not an additional physical contribution.
+        context.matrix.physical_bias_row(row, 0., electrical)?;
+    }
+    for (&incidence, &value) in descriptor
+        .residual
+        .terms()
+        .iter()
+        .zip(output.residual.values.iter())
+    {
+        let value = value_at(incidence, value);
+        let local = match incidence {
+            Incidence::Branch { positive, .. } => positive,
+            Incidence::Owned { row } => row,
+        };
+        let electrical = descriptor.equations[local].kind == EquationKind::Electrical;
+        let bound = incidence
+            .bind(
+                |row| nodes.get(row).map(|&node| context.unknowns.node_row(node)),
+                value,
+            )
+            .map_err(kernel_error)?;
+        for (row, value) in bound.into_iter().flatten() {
+            context
+                .matrix
+                .physical_bias_component(row, value, electrical)?;
+        }
+    }
+    Ok(())
 }
 
 struct CircuitNoiseSink<'a> {
@@ -85,7 +144,7 @@ pub enum AmbientTemperature {
 /// Immutable temperature context at the preparation boundary.
 ///
 /// Circuit nodes carrying thermal quantities use a rise above the common circuit ambient;
-/// the kernel sees absolute kelvin. The model's instance ambient may differ.
+/// the kernel receives the same rise. The model's instance ambient may differ.
 #[derive(Debug, Clone, Copy)]
 pub struct InstanceTemperature {
     /// Circuit temperature in degrees Celsius.
@@ -113,6 +172,19 @@ impl InstanceTemperature {
             AmbientTemperature::DeltaKelvin(delta) => {
                 self.circuit_celsius + CELSIUS_TO_KELVIN + delta
             }
+        }
+    }
+
+    const fn kernel_temperature(self) -> model_kernel_api::TemperatureContext {
+        let reference_kelvin = self.circuit_celsius + CELSIUS_TO_KELVIN;
+        let ambient_rise = match self.ambient {
+            AmbientTemperature::Circuit => 0.,
+            AmbientTemperature::AbsoluteKelvin(value) => value - reference_kelvin,
+            AmbientTemperature::DeltaKelvin(delta) => delta,
+        };
+        model_kernel_api::TemperatureContext {
+            reference_kelvin,
+            ambient_rise,
         }
     }
 
@@ -144,12 +216,13 @@ struct TrialWorkspace {
 }
 
 impl TrialWorkspace {
-    fn new(width: usize) -> SpiceResult<Self> {
+    fn new(descriptor: &Descriptor) -> SpiceResult<Self> {
+        let width = descriptor.equations.len();
         Ok(Self {
             proposed: vec![0.; width],
             reference: vec![0.; width],
-            previous: PointBuffer::new(width).map_err(kernel_error)?,
-            candidate: PointBuffer::new(width).map_err(kernel_error)?,
+            previous: PointBuffer::new(descriptor).map_err(kernel_error)?,
+            candidate: PointBuffer::new(descriptor).map_err(kernel_error)?,
             tolerances: vec![0.; width],
         })
     }
@@ -382,10 +455,10 @@ impl<K: Kernel> PreparedDevice<K> {
             physical: RefCell::new(Physical::Seed(None)),
             source: None,
             trial_workspace: (artifact.descriptor().trial != TrialCapabilities::ENGINE)
-                .then(|| TrialWorkspace::new(width).map(RefCell::new))
+                .then(|| TrialWorkspace::new(artifact.descriptor()).map(RefCell::new))
                 .transpose()?,
             voltage: RefCell::new(vec![0.; width]),
-            output: RefCell::new(PointBuffer::new(width).map_err(kernel_error)?),
+            output: RefCell::new(PointBuffer::new(artifact.descriptor()).map_err(kernel_error)?),
             dynamic: RefCell::new(vec![0.; width]),
             taylor_workspace: RefCell::new(None),
         })
@@ -510,14 +583,14 @@ impl<K: Kernel> PreparedDevice<K> {
 
     fn prepare_physical(&self) -> SpiceResult<Prepared<K>> {
         self.artifact
-            .prepare(&self.values, self.temperature.ambient_kelvin())
+            .prepare(&self.values, self.temperature.kernel_temperature())
             .map_err(kernel_error)
     }
 
     fn same_physics(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.artifact, &other.artifact)
-            && self.temperature.ambient_kelvin().to_bits()
-                == other.temperature.ambient_kelvin().to_bits()
+            && batch::temperature_bits(self.temperature.kernel_temperature())
+                == batch::temperature_bits(other.temperature.kernel_temperature())
             && self
                 .values
                 .iter()
@@ -697,15 +770,8 @@ impl<K: Kernel> PreparedDevice<K> {
     }
 
     fn read_coordinates(&self, output: &mut [Real], voltage: impl Fn(NodeId) -> Real) {
-        for ((value, &node), equation) in output
-            .iter_mut()
-            .zip(&self.terminals)
-            .zip(&self.artifact.descriptor().equations)
-        {
+        for (value, &node) in output.iter_mut().zip(&self.terminals) {
             *value = voltage(node);
-            if equation.kind == EquationKind::Thermal {
-                *value += self.temperature.circuit_celsius + CELSIUS_TO_KELVIN;
-            }
         }
     }
 
@@ -769,6 +835,13 @@ impl<K: Kernel> PreparedDevice<K> {
                 context.states.set(2 * index + 1, 0.)?;
             }
         }
+        capture_physical_bias(
+            context,
+            self.artifact.descriptor(),
+            &self.terminals,
+            output,
+            |_, value| value,
+        )?;
         for (i, &row) in self.terminals.iter().enumerate() {
             let mut linearized = -output.current[i] - dynamic[i];
             for (j, &col) in self.terminals.iter().enumerate() {
@@ -784,13 +857,7 @@ impl<K: Kernel> PreparedDevice<K> {
                 // Matrix is the Jacobian of total current (including
                 // integrated charge), and RHS is its affine Newton source.
                 context.stamp(row, col, derivative)?;
-                let coordinate =
-                    if self.artifact.descriptor().equations[j].kind == EquationKind::Thermal {
-                        coordinates[j] - (self.temperature.circuit_celsius + CELSIUS_TO_KELVIN)
-                    } else {
-                        coordinates[j]
-                    };
-                linearized = derivative.mul_add(coordinate, linearized);
+                linearized = derivative.mul_add(coordinates[j], linearized);
             }
             context.stamp_rhs(row, linearized)?;
         }
@@ -1298,7 +1365,7 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         Some(batch::Recipe {
             key: batch::Key::new(&self.artifact),
             values: &self.values,
-            ambient: self.temperature.ambient_kelvin(),
+            temperature: self.temperature.kernel_temperature(),
         })
     }
 

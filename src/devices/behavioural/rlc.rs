@@ -223,6 +223,35 @@ impl Bound<'_, '_> {
         Ok(())
     }
 
+    fn stamp_bias_equation(
+        &self,
+        matrix: &mut SparseMatrix,
+        law: Law,
+        index: usize,
+        row: usize,
+    ) -> SpiceResult<()> {
+        use crate::maths::sparse::BiasEquationUnits;
+        if !matrix.capturing_bias_residual() {
+            return Ok(());
+        }
+        let [p, n, current, auxiliary] = self.values;
+        let voltage = p - n;
+        let coefficient = self.factor * self.expression.evaluation.value;
+        let (units, actual, expected) = match (law, index) {
+            (Law::Resistance, 0) => (BiasEquationUnits::VOLTAGE, voltage, coefficient * current),
+            (Law::Inductance, 0) => (BiasEquationUnits::VOLTAGE, voltage, coefficient * auxiliary),
+            (Law::Capacitance, 0) => (BiasEquationUnits::CURRENT, current, coefficient * auxiliary),
+            (Law::Charge | Law::Derivative, 0) => {
+                (BiasEquationUnits::FAMILY, auxiliary, coefficient)
+            }
+            (Law::Charge, 1) => (BiasEquationUnits::CURRENT, current, 0.),
+            (Law::Derivative, 1) => (BiasEquationUnits::VOLTAGE, voltage, 0.),
+            _ => (BiasEquationUnits::FAMILY, auxiliary, 0.),
+        };
+        matrix.bias_equation(row, units, Some(actual.abs().max(expected.abs())))?;
+        matrix.physical_bias_row(row, actual - expected, true)
+    }
+
     fn affine(
         &self,
         matrix: &mut SparseMatrix,
@@ -565,6 +594,7 @@ impl Device for Passive {
                         continue;
                     };
                     let row = rows[index];
+                    bound.stamp_bias_equation(context.matrix, self.law, index, row)?;
                     let mut rhs;
                     if let Some(storage) = equation.storage {
                         let quantity =
