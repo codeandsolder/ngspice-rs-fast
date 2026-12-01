@@ -387,16 +387,9 @@ mod tests {
         let mut engine = GuardedEngine::new(network, Limits::default())?;
         let low = Drive::strong(Logic::Zero);
         let high = Drive::strong(Logic::One);
-        let origin = Origin::shared(0);
         let mut trial = engine.trial();
-        trial.schedule(d, 0., low)?;
-        trial.schedule(c, 0., low)?;
-        trial.schedule_window(
-            d,
-            &TimingWindow::exact(0.)?.after(DelayWindow::new(1., 3.)?, origin)?,
-            high,
-        )?;
-        trial.schedule(c, 2., high)?;
+        let origin =
+            crate::analysis::digital::guarded::crossing_inputs(&mut trial, d, c, Logic::Zero)?;
         trial.advance_to(4.)?;
         trial.commit()?;
         for (fraction, expected) in [(0., high), (1., low)] {

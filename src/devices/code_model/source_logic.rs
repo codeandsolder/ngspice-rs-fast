@@ -1092,7 +1092,7 @@ impl CodeModel for LogicKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::digital::{Engine, Limits, Network};
+    use crate::analysis::digital::{Engine, Limits, NetId, Network, SourceId};
 
     #[test]
     fn resolved_tristate_matches_independent_ngspice_bus_events() -> SpiceResult<()> {
@@ -1435,8 +1435,7 @@ mod tests {
         assert_eq!(evaluate(GateKind::Xor, Rising, Falling), Falling);
     }
 
-    #[test]
-    fn timing_warning_is_committed_once_without_poisoning_output() -> SpiceResult<()> {
+    fn setup_violation_fixture(warning: bool) -> SpiceResult<(Engine, SourceId, NetId)> {
         use super::super::sequential_timing::TimingSpec;
         let mut network = Network::default();
         let data = network.add_net();
@@ -1447,24 +1446,26 @@ mod tests {
         let operation = Operation::from_value(11., 2, None, None, None, None)?;
         let mut spec = TimingSpec::default();
         spec.set_vector("timing_setup", vec![2.])?;
-        spec.set_policies(vec![2.; 5])?;
-        network.add_named_model(
-            "xstage.a1",
-            LogicKernel {
-                operation,
-                inputs: 2,
-                initial: Logic::Zero,
-                delays: Delays::ZERO,
-                mode: DelayMode::Inertial,
-                strength: DriveStrengths::uniform(Strength::STRONG),
-                pulse: None,
-                invert: Vec::new(),
-                causal: CausalPaths::default(),
-                timing: spec.bind(operation, 2)?,
-            },
-            &[data, clock],
-            &[output],
-        )?;
+        if warning {
+            spec.set_policies(vec![2.; 5])?;
+        }
+        let model = LogicKernel {
+            operation,
+            inputs: 2,
+            initial: Logic::Zero,
+            delays: Delays::ZERO,
+            mode: DelayMode::Inertial,
+            strength: DriveStrengths::uniform(Strength::STRONG),
+            pulse: None,
+            invert: Vec::new(),
+            causal: CausalPaths::default(),
+            timing: spec.bind(operation, 2)?,
+        };
+        if warning {
+            network.add_named_model("xstage.a1", model, &[data, clock], &[output])?;
+        } else {
+            network.add_model(model, &[data, clock], &[output])?;
+        }
         let mut engine = Engine::new(network, Limits::default())?;
         let mut initial = engine.trial();
         initial.schedule(d, 0., Drive::strong(Logic::Zero))?;
@@ -1472,6 +1473,12 @@ mod tests {
         initial.schedule(d, 1., Drive::strong(Logic::One))?;
         initial.advance_to(1.)?;
         initial.commit()?;
+        Ok((engine, c, output))
+    }
+
+    #[test]
+    fn timing_warning_is_committed_once_without_poisoning_output() -> SpiceResult<()> {
+        let (mut engine, c, output) = setup_violation_fixture(true)?;
         let mut rejected = engine.trial();
         rejected.schedule(c, 2., Drive::strong(Logic::One))?;
         rejected.advance_to(2.)?;
@@ -1495,39 +1502,7 @@ mod tests {
 
     #[test]
     fn fatal_timing_violation_is_deferred_to_commit() -> SpiceResult<()> {
-        use super::super::sequential_timing::TimingSpec;
-        let mut network = Network::default();
-        let data = network.add_net();
-        let clock = network.add_net();
-        let output = network.add_net();
-        let d = network.add_source(data)?;
-        let c = network.add_source(clock)?;
-        let operation = Operation::from_value(11., 2, None, None, None, None)?;
-        let mut spec = TimingSpec::default();
-        spec.set_vector("timing_setup", vec![2.])?;
-        network.add_model(
-            LogicKernel {
-                operation,
-                inputs: 2,
-                initial: Logic::Zero,
-                delays: Delays::ZERO,
-                mode: DelayMode::Inertial,
-                strength: DriveStrengths::uniform(Strength::STRONG),
-                pulse: None,
-                invert: Vec::new(),
-                causal: CausalPaths::default(),
-                timing: spec.bind(operation, 2)?,
-            },
-            &[data, clock],
-            &[output],
-        )?;
-        let mut engine = Engine::new(network, Limits::default())?;
-        let mut initial = engine.trial();
-        initial.schedule(d, 0., Drive::strong(Logic::Zero))?;
-        initial.schedule(c, 0., Drive::strong(Logic::Zero))?;
-        initial.schedule(d, 1., Drive::strong(Logic::One))?;
-        initial.advance_to(1.)?;
-        initial.commit()?;
+        let (mut engine, c, output) = setup_violation_fixture(false)?;
         let mut rejected = engine.trial();
         rejected.schedule(c, 2., Drive::strong(Logic::One))?;
         rejected.advance_to(2.)?;

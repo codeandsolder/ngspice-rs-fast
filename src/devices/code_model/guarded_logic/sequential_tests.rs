@@ -5,7 +5,7 @@ use super::super::source_logic::AsyncPolicy;
 use super::*;
 use crate::analysis::digital::guarded::GuardedEngine;
 use crate::analysis::digital::timing::{Bounds, Certainty, DelayWindow, Guarded};
-use crate::analysis::digital::{Limits, Network};
+use crate::analysis::digital::{Limits, NetId, Network, SourceId};
 use crate::primitives::Real;
 use std::collections::BTreeMap;
 
@@ -18,7 +18,13 @@ fn assert_possible(value: &Guarded<Drive>, expected: &[Drive]) {
         assert!(value.branches().any(|(_, drive)| drive == expected));
     }
 }
-fn clock_model(setup: Real, hold: Real, policy: Real, op: Real) -> SpiceResult<GuardedLogic> {
+fn sequential_model(
+    op: Real,
+    setup: Real,
+    hold: Real,
+    policy: Real,
+    paths: &WindowPaths,
+) -> SpiceResult<GuardedLogic> {
     let operation = Operation::from_value(op, 2, None, None, None, None)?;
     let mut timing = TimingSpec::default();
     timing.set_vector("timing_setup", vec![setup])?;
@@ -39,7 +45,29 @@ fn clock_model(setup: Real, hold: Real, policy: Real, op: Real) -> SpiceResult<G
     Ok(GuardedLogic::from_kernel(
         kernel,
         WindowDelays::binary(DelayWindow::new(1., 2.)?, DelayWindow::new(1., 2.)?),
-        &WindowPaths::default(),
+        paths,
+    ))
+}
+
+fn clock_model(setup: Real, hold: Real, policy: Real, op: Real) -> SpiceResult<GuardedLogic> {
+    sequential_model(op, setup, hold, policy, &WindowPaths::default())
+}
+
+fn two_input_engine(
+    model: GuardedLogic,
+) -> SpiceResult<(GuardedEngine, SourceId, SourceId, NetId)> {
+    let mut network = Network::default();
+    let data = network.add_net();
+    let control = network.add_net();
+    let output = network.add_net();
+    let data_source = network.add_source(data)?;
+    let control_source = network.add_source(control)?;
+    network.add_model(model, &[data, control], &[output])?;
+    Ok((
+        GuardedEngine::new(network, Limits::default())?,
+        data_source,
+        control_source,
+        output,
     ))
 }
 
@@ -51,14 +79,7 @@ fn correlated_setup_classification_and_capture_are_transactional() -> SpiceResul
         (11., 1., Logic::Unknown, Some(Certainty::PossibleViolation)),
         (51., 2., Logic::One, Some(Certainty::DefiniteViolation)),
     ] {
-        let mut network = Network::default();
-        let d = network.add_net();
-        let c = network.add_net();
-        let q = network.add_net();
-        let data = network.add_source(d)?;
-        let clock = network.add_source(c)?;
-        network.add_model(clock_model(setup, 0., policy, 11.)?, &[d, c], &[q])?;
-        let mut engine = GuardedEngine::new(network, Limits::default())?;
+        let (mut engine, data, clock, q) = two_input_engine(clock_model(setup, 0., policy, 11.)?)?;
         let low = Drive::strong(Logic::Zero);
         let high = Drive::strong(Logic::One);
         let root =
@@ -124,14 +145,7 @@ fn correlated_setup_classification_and_capture_are_transactional() -> SpiceResul
 
 #[test]
 fn later_data_edge_inside_hold_aperture_revises_requested_capture() -> SpiceResult<()> {
-    let mut network = Network::default();
-    let d = network.add_net();
-    let c = network.add_net();
-    let q = network.add_net();
-    let data = network.add_source(d)?;
-    let clock = network.add_source(c)?;
-    network.add_model(clock_model(0., 3., 1., 11.)?, &[d, c], &[q])?;
-    let mut engine = GuardedEngine::new(network, Limits::default())?;
+    let (mut engine, data, clock, q) = two_input_engine(clock_model(0., 3., 1., 11.)?)?;
     let low = Drive::strong(Logic::Zero);
     let high = Drive::strong(Logic::One);
     let mut trial = engine.trial();
@@ -156,14 +170,7 @@ fn later_data_edge_inside_hold_aperture_revises_requested_capture() -> SpiceResu
 
 #[test]
 fn bounded_clock_completion_is_not_an_additional_dual_edge_toggle() -> SpiceResult<()> {
-    let mut network = Network::default();
-    let t = network.add_net();
-    let c = network.add_net();
-    let q = network.add_net();
-    let toggle = network.add_source(t)?;
-    let clock = network.add_source(c)?;
-    network.add_model(clock_model(0., 0., 2., 20.)?, &[t, c], &[q])?;
-    let mut engine = GuardedEngine::new(network, Limits::default())?;
+    let (mut engine, toggle, clock, q) = two_input_engine(clock_model(0., 0., 2., 20.)?)?;
     let low = Drive::strong(Logic::Zero);
     let high = Drive::strong(Logic::One);
     let mut trial = engine.trial();
@@ -187,14 +194,7 @@ fn bounded_clock_completion_is_not_an_additional_dual_edge_toggle() -> SpiceResu
 }
 #[test]
 fn capture_excludes_jointly_impossible_visible_data_pulse() -> SpiceResult<()> {
-    let mut network = Network::default();
-    let d = network.add_net();
-    let c = network.add_net();
-    let q = network.add_net();
-    let data = network.add_source(d)?;
-    let clock = network.add_source(c)?;
-    network.add_model(clock_model(0., 0., 2., 11.)?, &[d, c], &[q])?;
-    let mut engine = GuardedEngine::new(network, Limits::default())?;
+    let (mut engine, data, clock, q) = two_input_engine(clock_model(0., 0., 2., 11.)?)?;
     let low = Drive::strong(Logic::Zero);
     let high = Drive::strong(Logic::One);
     // The pulse is visible only when A <= C < B. At C=20,
@@ -260,26 +260,11 @@ fn capture_combines_data_ports_under_one_origin_assignment() -> SpiceResult<()> 
     trial.commit()
 }
 fn latch_model(op: Real, setup: Real, hold: Real, policy: Real) -> SpiceResult<GuardedLogic> {
-    let operation = Operation::from_value(op, 2, None, None, None, None)?;
-    let mut timing = TimingSpec::default();
-    timing.set_vector("timing_setup", vec![setup])?;
-    timing.set_vector("timing_hold", vec![hold])?;
-    timing.set_policies(vec![policy; 5])?;
-    let kernel = LogicKernel {
-        operation,
-        inputs: 2,
-        initial: Logic::Zero,
-        delays: Delays::ZERO,
-        causal: CausalPaths::default(),
-        mode: DelayMode::Transport,
-        pulse: None,
-        strength: DriveStrengths::uniform(Strength::STRONG),
-        invert: vec![false; 2],
-        timing: timing.bind(operation, 2)?,
-    };
-    Ok(GuardedLogic::from_kernel(
-        kernel,
-        WindowDelays::binary(DelayWindow::new(1., 2.)?, DelayWindow::new(1., 2.)?),
+    sequential_model(
+        op,
+        setup,
+        hold,
+        policy,
         &WindowPaths {
             gate: Some(WindowDelays::binary(
                 DelayWindow::new(3., 4.)?,
@@ -287,7 +272,7 @@ fn latch_model(op: Real, setup: Real, hold: Real, policy: Real) -> SpiceResult<G
             )),
             ..WindowPaths::default()
         },
-    ))
+    )
 }
 
 #[test]
@@ -296,14 +281,7 @@ fn correlated_transparent_latch_has_distinct_opening_and_data_paths() -> SpiceRe
         (15., Logic::Zero, Logic::One),
         (16., Logic::One, Logic::Zero),
     ] {
-        let mut network = Network::default();
-        let d = network.add_net();
-        let g = network.add_net();
-        let q = network.add_net();
-        let data = network.add_source(d)?;
-        let gate = network.add_source(g)?;
-        network.add_model(latch_model(op, 0., 0., 2.)?, &[d, g], &[q])?;
-        let mut engine = GuardedEngine::new(network, Limits::default())?;
+        let (mut engine, data, gate, q) = two_input_engine(latch_model(op, 0., 0., 2.)?)?;
         let low = Drive::strong(Logic::Zero);
         let high = Drive::strong(Logic::One);
         let inactive = Drive::strong(inactive);
@@ -358,14 +336,7 @@ fn correlated_transparent_latch_has_distinct_opening_and_data_paths() -> SpiceRe
 fn correlated_closing_aperture_is_checked_without_absolute_interval_flattening() -> SpiceResult<()>
 {
     for (policy, expected) in [(1., Logic::Unknown), (2., Logic::One)] {
-        let mut network = Network::default();
-        let d = network.add_net();
-        let g = network.add_net();
-        let q = network.add_net();
-        let data = network.add_source(d)?;
-        let gate = network.add_source(g)?;
-        network.add_model(latch_model(15., 4., 4., policy)?, &[d, g], &[q])?;
-        let mut engine = GuardedEngine::new(network, Limits::default())?;
+        let (mut engine, data, gate, q) = two_input_engine(latch_model(15., 4., 4., policy)?)?;
         let low = Drive::strong(Logic::Zero);
         let high = Drive::strong(Logic::One);
         let root =
@@ -407,14 +378,7 @@ fn strength_only_events_preserve_clock_width_origin() -> SpiceResult<()> {
     spec.set_policies(vec![2.; 5])?;
     let mut latch = latch_model(15., 0., 0., 2.)?;
     latch.kernel.timing = spec.bind(operation, 2)?;
-    let mut network = Network::default();
-    let d = network.add_net();
-    let g = network.add_net();
-    let q = network.add_net();
-    let data = network.add_source(d)?;
-    let gate = network.add_source(g)?;
-    network.add_model(latch, &[d, g], &[q])?;
-    let mut engine = GuardedEngine::new(network, Limits::default())?;
+    let (mut engine, data, gate, q) = two_input_engine(latch)?;
     let low = Drive::strong(Logic::Zero);
     let high = Drive::strong(Logic::One);
     let mut trial = engine.trial();

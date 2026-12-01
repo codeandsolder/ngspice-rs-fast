@@ -1145,6 +1145,26 @@ impl GuardedTrial<'_> {
     }
 }
 
+/// Schedule two crossing input transitions for the joint-timing witnesses.
+#[cfg(test)]
+pub(crate) fn crossing_inputs(
+    trial: &mut GuardedTrial<'_>,
+    first: SourceId,
+    second: SourceId,
+    second_initial: Logic,
+) -> SpiceResult<Origin> {
+    let origin = Origin::shared(0);
+    trial.schedule(first, 0., Drive::strong(Logic::Zero))?;
+    trial.schedule(second, 0., Drive::strong(second_initial))?;
+    trial.schedule_window(
+        first,
+        &TimingWindow::exact(0.)?.after(DelayWindow::new(1., 3.)?, origin)?,
+        Drive::strong(Logic::One),
+    )?;
+    trial.schedule(second, 2., Drive::strong(second_initial.invert()))?;
+    Ok(origin)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1180,16 +1200,8 @@ mod tests {
         let mut engine = GuardedEngine::new(network, Limits::default())?;
         let low = Drive::strong(Logic::Zero);
         let high = Drive::strong(Logic::One);
-        let origin = Origin::shared(0);
         let mut trial = engine.trial();
-        trial.schedule(input_a, 0., low)?;
-        trial.schedule(input_b, 0., high)?;
-        trial.schedule_window(
-            input_a,
-            &TimingWindow::exact(0.)?.after(DelayWindow::new(1., 3.)?, origin)?,
-            high,
-        )?;
-        trial.schedule(input_b, 2., low)?;
+        let origin = crossing_inputs(&mut trial, input_a, input_b, Logic::One)?;
         trial.advance_to(1.5)?;
         for (fraction, expected) in [(0., high), (1., low)] {
             let origins = BTreeMap::from([(origin, fraction)]);
