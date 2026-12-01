@@ -230,7 +230,10 @@ impl Cached {
             })
             .collect::<Vec<_>>();
         let prepared = artifact
-            .prepare(&values, temperature + 273.15)
+            .prepare(
+                &values,
+                model_kernel_api::TemperatureContext::uniform(temperature + 273.15),
+            )
             .map_err(kernel_error)?;
         let metadata = artifact.metadata(&prepared).map_err(kernel_error)?;
         Ok(Self {

@@ -144,7 +144,7 @@ pub enum AmbientTemperature {
 /// Immutable temperature context at the preparation boundary.
 ///
 /// Circuit nodes carrying thermal quantities use a rise above the common circuit ambient;
-/// the kernel sees absolute kelvin. The model's instance ambient may differ.
+/// the kernel receives the same rise. The model's instance ambient may differ.
 #[derive(Debug, Clone, Copy)]
 pub struct InstanceTemperature {
     /// Circuit temperature in degrees Celsius.
@@ -172,6 +172,19 @@ impl InstanceTemperature {
             AmbientTemperature::DeltaKelvin(delta) => {
                 self.circuit_celsius + CELSIUS_TO_KELVIN + delta
             }
+        }
+    }
+
+    const fn kernel_temperature(self) -> model_kernel_api::TemperatureContext {
+        let reference_kelvin = self.circuit_celsius + CELSIUS_TO_KELVIN;
+        let ambient_rise = match self.ambient {
+            AmbientTemperature::Circuit => 0.,
+            AmbientTemperature::AbsoluteKelvin(value) => value - reference_kelvin,
+            AmbientTemperature::DeltaKelvin(delta) => delta,
+        };
+        model_kernel_api::TemperatureContext {
+            reference_kelvin,
+            ambient_rise,
         }
     }
 
@@ -570,14 +583,14 @@ impl<K: Kernel> PreparedDevice<K> {
 
     fn prepare_physical(&self) -> SpiceResult<Prepared<K>> {
         self.artifact
-            .prepare(&self.values, self.temperature.ambient_kelvin())
+            .prepare(&self.values, self.temperature.kernel_temperature())
             .map_err(kernel_error)
     }
 
     fn same_physics(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.artifact, &other.artifact)
-            && self.temperature.ambient_kelvin().to_bits()
-                == other.temperature.ambient_kelvin().to_bits()
+            && batch::temperature_bits(self.temperature.kernel_temperature())
+                == batch::temperature_bits(other.temperature.kernel_temperature())
             && self
                 .values
                 .iter()
@@ -757,15 +770,8 @@ impl<K: Kernel> PreparedDevice<K> {
     }
 
     fn read_coordinates(&self, output: &mut [Real], voltage: impl Fn(NodeId) -> Real) {
-        for ((value, &node), equation) in output
-            .iter_mut()
-            .zip(&self.terminals)
-            .zip(&self.artifact.descriptor().equations)
-        {
+        for (value, &node) in output.iter_mut().zip(&self.terminals) {
             *value = voltage(node);
-            if equation.kind == EquationKind::Thermal {
-                *value += self.temperature.circuit_celsius + CELSIUS_TO_KELVIN;
-            }
         }
     }
 
@@ -851,13 +857,7 @@ impl<K: Kernel> PreparedDevice<K> {
                 // Matrix is the Jacobian of total current (including
                 // integrated charge), and RHS is its affine Newton source.
                 context.stamp(row, col, derivative)?;
-                let coordinate =
-                    if self.artifact.descriptor().equations[j].kind == EquationKind::Thermal {
-                        coordinates[j] - (self.temperature.circuit_celsius + CELSIUS_TO_KELVIN)
-                    } else {
-                        coordinates[j]
-                    };
-                linearized = derivative.mul_add(coordinate, linearized);
+                linearized = derivative.mul_add(coordinates[j], linearized);
             }
             context.stamp_rhs(row, linearized)?;
         }
@@ -1365,7 +1365,7 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         Some(batch::Recipe {
             key: batch::Key::new(&self.artifact),
             values: &self.values,
-            ambient: self.temperature.ambient_kelvin(),
+            temperature: self.temperature.kernel_temperature(),
         })
     }
 

@@ -23,7 +23,11 @@ struct CountingConductance(Arc<AtomicUsize>);
 impl Kernel for CountingConductance {
     type Prepared = Real;
 
-    fn prepare(&self, values: &[Real], _: Real) -> model_kernel_api::Result<Real> {
+    fn prepare(
+        &self,
+        values: &[Real],
+        _: model_kernel_api::TemperatureContext,
+    ) -> model_kernel_api::Result<Real> {
         self.0.fetch_add(1, Ordering::Relaxed);
         match values {
             [g] if g.is_finite() && *g > 0. => Ok(*g),

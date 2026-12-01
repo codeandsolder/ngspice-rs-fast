@@ -11,7 +11,7 @@ use model_kernel_api::{
     taylor::{TaylorBuffer, TaylorCapability, TaylorInput, TaylorPoint},
 };
 
-use super::{CELSIUS_TO_KELVIN, Physical, PreparedDevice, evaluation_error, kernel_error};
+use super::{Physical, PreparedDevice, evaluation_error, kernel_error};
 use crate::{
     devices::{
         physical_dae::{LocalGuard, TaylorContext},
@@ -69,22 +69,17 @@ fn charge_gradients(
 fn gather_coordinates(
     context: &TaylorContext<'_>,
     rows: &[Option<usize>],
-    equations: &[model_kernel_api::Equation],
-    thermal_offset: Real,
     coordinates: &mut [Real],
 ) -> SpiceResult<()> {
     let width = rows.len();
     for (degree, state) in context.state.iter().enumerate() {
-        for (index, (&row, equation)) in rows.iter().zip(equations).enumerate() {
-            let mut value = match row {
+        for (index, &row) in rows.iter().enumerate() {
+            let value = match row {
                 Some(row) => state.get(row).ok_or_else(|| {
                     SpiceError::circuit("prepared Taylor coordinate outside state")
                 })?,
                 None => 0.,
             };
-            if degree == 0 && equation.kind == EquationKind::Thermal {
-                value += thermal_offset;
-            }
             coordinates[degree * width + index] = value;
         }
     }
@@ -222,13 +217,7 @@ impl<K: Kernel> PreparedDevice<K> {
         } = workspace
             .as_mut()
             .ok_or_else(|| SpiceError::circuit("missing prepared Taylor workspace"))?;
-        gather_coordinates(
-            context,
-            &rows,
-            &descriptor.equations,
-            self.temperature.circuit_celsius + CELSIUS_TO_KELVIN,
-            coordinates,
-        )?;
+        gather_coordinates(context, &rows, coordinates)?;
         let mut point = output.point();
         let input = TaylorInput {
             order,

@@ -38,8 +38,9 @@ impl Kernel for PolynomialKernel {
     fn prepare(
         &self,
         parameters: &[Real],
-        temperature: Real,
+        context: model_kernel_api::TemperatureContext,
     ) -> model_kernel_api::Result<Polynomial> {
+        let temperature = context.ambient_kelvin();
         let [g, cubic, c, charge_cubic] = parameters else {
             return Err(Error::Domain(
                 "polynomial artifact has four parameters".into(),
@@ -228,17 +229,41 @@ fn homogeneous_tile_matches_scalar_equations_and_conserves_kcl_and_charge() {
     let kernel = PolynomialKernel;
     let model = artifact();
     let prepared = [
-        kernel.prepare(&[1e-3, 2e-4, 1e-6, 2e-7], 300.15).unwrap(),
-        kernel.prepare(&[2e-3, 1e-4, 3e-6, 3e-7], 308.15).unwrap(),
-        kernel.prepare(&[3e-3, 4e-4, 2e-6, 1e-7], 263.15).unwrap(),
+        kernel
+            .prepare(
+                &[1e-3, 2e-4, 1e-6, 2e-7],
+                model_kernel_api::TemperatureContext::uniform(300.15),
+            )
+            .unwrap(),
+        kernel
+            .prepare(
+                &[2e-3, 1e-4, 3e-6, 3e-7],
+                model_kernel_api::TemperatureContext::uniform(308.15),
+            )
+            .unwrap(),
+        kernel
+            .prepare(
+                &[3e-3, 4e-4, 2e-6, 1e-7],
+                model_kernel_api::TemperatureContext::uniform(263.15),
+            )
+            .unwrap(),
     ];
 
     let mut out = BatchOutput::new(model.descriptor(), prepared.len()).unwrap();
     let voltage = [0.5, 0., 1.1, 0.3, -0.4, 0.2];
-    let candidates: &[(&[Real], Real)] = &[
-        (&[1e-3, 2e-4, 1e-6, 2e-7], 300.15),
-        (&[2e-3, 1e-4, 3e-6, 3e-7], 308.15),
-        (&[3e-3, 4e-4, 2e-6, 1e-7], 263.15),
+    let candidates: &[(&[Real], model_kernel_api::TemperatureContext)] = &[
+        (
+            &[1e-3, 2e-4, 1e-6, 2e-7],
+            model_kernel_api::TemperatureContext::uniform(300.15),
+        ),
+        (
+            &[2e-3, 1e-4, 3e-6, 3e-7],
+            model_kernel_api::TemperatureContext::uniform(308.15),
+        ),
+        (
+            &[3e-3, 4e-4, 2e-6, 1e-7],
+            model_kernel_api::TemperatureContext::uniform(263.15),
+        ),
     ];
     PreparedTile::new(&model, candidates)
         .unwrap()
@@ -431,7 +456,11 @@ fn prepared_alias_eliminates_circulating_current_before_bias_acceptance() {
     impl Kernel for AliasedBranch {
         type Prepared = Real;
 
-        fn prepare(&self, values: &[Real], _: Real) -> model_kernel_api::Result<Real> {
+        fn prepare(
+            &self,
+            values: &[Real],
+            _: model_kernel_api::TemperatureContext,
+        ) -> model_kernel_api::Result<Real> {
             match values {
                 [current] if current.is_finite() => Ok(*current),
                 _ => Err(Error::Shape("circulating current")),
@@ -911,7 +940,7 @@ struct ElectrothermalKernel;
 
 #[derive(Debug)]
 struct ElectrothermalPrepared {
-    ambient_kelvin: Real,
+    temperature: model_kernel_api::TemperatureContext,
     g: Real,
     temperature_coefficient: Real,
     c: Real,
@@ -928,8 +957,9 @@ impl Kernel for ElectrothermalKernel {
     fn prepare(
         &self,
         parameters: &[Real],
-        temperature_kelvin: Real,
+        temperature: model_kernel_api::TemperatureContext,
     ) -> model_kernel_api::Result<Self::Prepared> {
+        let temperature_kelvin = temperature.ambient_kelvin();
         let [g, k, c, coupling, gth, cth, gq, tau] = parameters else {
             return Err(Error::Domain(
                 "electrothermal artifact requires eight parameter slots".into(),
@@ -950,7 +980,7 @@ impl Kernel for ElectrothermalKernel {
             ));
         }
         Ok(ElectrothermalPrepared {
-            ambient_kelvin: temperature_kelvin,
+            temperature,
             g: *g,
             temperature_coefficient: *k,
             c: *c,
@@ -971,11 +1001,10 @@ impl Kernel for ElectrothermalKernel {
         let [positive, negative, thermal, recovery] = voltages else {
             return Err(Error::Domain("electrothermal input shape".into()));
         };
-        let thermal = thermal - prepared.ambient_kelvin;
+        let absolute_rise = prepared.temperature.reference_kelvin - 300.15 + thermal;
+        let thermal = thermal - prepared.temperature.ambient_rise;
         let v = positive - negative;
-        let g = prepared.g
-            * (1.
-                + prepared.temperature_coefficient * (prepared.ambient_kelvin - 300.15 + thermal));
+        let g = prepared.g * (1. + prepared.temperature_coefficient * absolute_rise);
         if g <= 0. {
             return Err(Error::Domain(
                 "negative physical electrothermal conductivity".into(),
@@ -1172,8 +1201,13 @@ fn prepared_kernel_supports_thermal_and_internal_dae_rows_without_electrical_uni
     use model_kernel_api::PointBuffer;
     let descriptor = electrothermal_descriptor();
     let kernel = ElectrothermalKernel;
-    let prepared = kernel.prepare(&ELECTROTHERMAL_PARAMETERS, 300.15).unwrap();
-    let bias = [0.6, -0.2, 305.15, 0.1];
+    let prepared = kernel
+        .prepare(
+            &ELECTROTHERMAL_PARAMETERS,
+            model_kernel_api::TemperatureContext::uniform(300.15),
+        )
+        .unwrap();
+    let bias = [0.6, -0.2, 5., 0.1];
     let mut buffer = PointBuffer::new(&descriptor).unwrap();
     let mut output = buffer.point();
     output.reset(Capability::Computed);
@@ -1474,7 +1508,12 @@ fn actual_vdmos_artifact_binds_hidden_rows_solves_and_reprepares_candidates() {
                     .unwrap_or(0.)
             })
             .collect();
-        let prepared = model.prepare(&[1. + lane as f64], 300.15).unwrap();
+        let prepared = model
+            .prepare(
+                &[1. + lane as f64],
+                model_kernel_api::TemperatureContext::uniform(300.15),
+            )
+            .unwrap();
         let mut buffer = model_kernel_api::PointBuffer::new(model.descriptor()).unwrap();
         model
             .evaluate(&prepared, &coordinates, &mut buffer.point())
@@ -1789,7 +1828,11 @@ struct CountingKernel {
 impl Kernel for CountingKernel {
     type Prepared = Polynomial;
 
-    fn prepare(&self, values: &[Real], ambient: Real) -> model_kernel_api::Result<Polynomial> {
+    fn prepare(
+        &self,
+        values: &[Real],
+        ambient: model_kernel_api::TemperatureContext,
+    ) -> model_kernel_api::Result<Polynomial> {
         self.preparations
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         PolynomialKernel.prepare(values, ambient)
@@ -1990,7 +2033,7 @@ impl Kernel for TrialPolynomial {
     fn prepare(
         &self,
         parameters: &[Real],
-        temperature: Real,
+        temperature: model_kernel_api::TemperatureContext,
     ) -> model_kernel_api::Result<Polynomial> {
         PolynomialKernel.prepare(parameters, temperature)
     }
@@ -2251,7 +2294,7 @@ impl Kernel for TrialElectrothermal {
     fn prepare(
         &self,
         parameters: &[Real],
-        temperature: Real,
+        temperature: model_kernel_api::TemperatureContext,
     ) -> model_kernel_api::Result<Self::Prepared> {
         ElectrothermalKernel.prepare(parameters, temperature)
     }
@@ -2270,7 +2313,7 @@ impl Kernel for TrialElectrothermal {
         prepared: &Self::Prepared,
         coordinates: &mut [Real],
     ) -> model_kernel_api::Result<()> {
-        coordinates[2] = prepared.ambient_kelvin + 5.;
+        coordinates[2] = prepared.temperature.ambient_rise + 5.;
         coordinates[3] = 0.125;
         Ok(())
     }
@@ -2343,11 +2386,14 @@ fn kernel_trial_policy_stamps_limited_thermal_and_internal_coordinates() {
         );
         assert!(cold.is_nonconvergent());
         let prepared = artifact
-            .prepare(&ELECTROTHERMAL_PARAMETERS, 300.15)
+            .prepare(
+                &ELECTROTHERMAL_PARAMETERS,
+                model_kernel_api::TemperatureContext::uniform(300.15),
+            )
             .unwrap();
         let mut buffer = model_kernel_api::PointBuffer::new(artifact.descriptor()).unwrap();
         let mut point = buffer.point();
-        let actual = [0.5, 0., 305.15, 0.125];
+        let actual = [0.5, 0., 5., 0.125];
         artifact.evaluate(&prepared, &actual, &mut point).unwrap();
         let mna = [0.5, 0., 5., 0.125];
         for (lane, [p, t, q]) in rows.iter().enumerate() {
@@ -2483,7 +2529,7 @@ impl Kernel for CountingThermal {
     fn prepare(
         &self,
         parameters: &[Real],
-        temperature: Real,
+        temperature: model_kernel_api::TemperatureContext,
     ) -> model_kernel_api::Result<Self::Prepared> {
         self.preparations
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
