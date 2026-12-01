@@ -81,3 +81,9 @@ similarly force both high; the state retained on simultaneous release
 is unknown. Release of a single control with the other asserted
 selects the valid set/reset state. Independent physical outputs have
 their own directional delays.
+
+`dual_jk_conflicts.cir` adds 171 samples of JKFFDE with independently
+enabled positive/negative captures, hold/set/reset/toggle behavior,
+independent complementary output paths, and simultaneous asynchronous
+preset/clear conflict and release. It uses clock paths of 2/3 ns and
+asynchronous paths of 4/5 ns.
