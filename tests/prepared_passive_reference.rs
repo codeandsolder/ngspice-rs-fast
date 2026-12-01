@@ -5,7 +5,9 @@ use std::{fs, path::Path};
 
 use ngspice_rs::{
     analysis::{AnalysisInput, Plot, RunConfig},
-    netlist::{Parser, ast::Netlist, prepared_initialization::PreparedInitialConditions},
+    netlist::{
+        Parser, SourceLimits, ast::Netlist, prepared_initialization::PreparedInitialConditions,
+    },
     primitives::{AnalysisKind, SpiceResult},
 };
 use ngspice_rs_preprocess::{
@@ -142,14 +144,11 @@ fn bind_source_sweep(bundle: &PreparedBundle, arguments: &[String]) -> SpiceResu
 }
 
 fn materialize(bundle: &PreparedBundle, requests: &[AnalysisInput]) -> SpiceResult<Netlist> {
-    let dir = tempfile::tempdir().unwrap();
-    for artifact in bundle.artifacts() {
-        fs::write(dir.path().join(&artifact.filename), &artifact.bytes).unwrap();
-    }
-    let mut netlist = Parser::new().parse_file(dir.path().join(&bundle.primary.filename))?;
+    let mut netlist = Parser::new()
+        .parse_prepared_artifacts(bundle, SourceLimits::default())?
+        .netlist;
     PreparedInitialConditions::attach(
         &mut netlist,
-        dir.path(),
         bundle.initial_conditions.clone().unwrap(),
         requests.iter().map(|input| (input.kind, input.uic)),
     )?;
@@ -208,8 +207,8 @@ fn at(plot: &Plot, name: &str, time: f64) -> f64 {
 
 #[test]
 fn source_prepared_passive_reference_matrix() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/passive-ic");
-    let mut paths = fs::read_dir(&root)
+    let root = Path::new("tests/fixtures/passive-ic");
+    let mut paths = fs::read_dir(root)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "net"))
