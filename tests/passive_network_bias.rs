@@ -546,3 +546,6 @@ fn zero_configured_bias_resistance_does_not_regularize_an_ideal_loop() -> SpiceR
     }
     Ok(())
 }
+
+#[path = "passive_network_bias/reference.rs"]
+mod reference;
