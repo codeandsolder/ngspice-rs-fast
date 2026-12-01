@@ -1303,8 +1303,8 @@ fn option_expression_failures_are_explicit() {
             .is_not_yet_ported()
     );
     // Without a parameter scope the value cannot be evaluated.
-    let n = deck("r1 a 0 1k\n.param t=40\n.options temp={t}");
-    let error = RunConfig::from_options(&n.options, &RunOverrides::default()).unwrap_err();
+    let parsed = deck("r1 a 0 1k\n.param t=40\n.options temp={t}");
+    let error = RunConfig::from_options(&parsed.options, &RunOverrides::default()).unwrap_err();
     assert!(matches!(error, SpiceError::Unsupported { .. }), "{error}");
 }
 

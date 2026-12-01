@@ -590,9 +590,9 @@ fn parameter_candidates_rebind_the_source_prepared_bias() {
     .unwrap();
     let plan = CircuitParameterPlan::new(source, &["target"]).unwrap();
     let mut candidate = plan.session().unwrap();
-    for target in [1., -2., 0., 1.] {
+    for candidate_bias in [1., -2., 0., 1.] {
         candidate
-            .update(&[target], &mut EvalBudget::default())
+            .update(&[candidate_bias], &mut EvalBudget::default())
             .unwrap();
         let request = candidate
             .config()
@@ -602,7 +602,11 @@ fn parameter_candidates_rebind_the_source_prepared_bias() {
             .unwrap();
         let context = candidate.analysis_context();
         let plot = request.run(candidate.circuit_mut(), &context).unwrap();
-        close(last(&plot, "v(out)"), target, 1e-10);
-        close(last(&plot, "i(c1:bias)"), (10. - target) / 1e3, 1e-10);
+        close(last(&plot, "v(out)"), candidate_bias, 1e-10);
+        close(
+            last(&plot, "i(c1:bias)"),
+            (10. - candidate_bias) / 1e3,
+            1e-10,
+        );
     }
 }

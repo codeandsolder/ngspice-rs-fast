@@ -331,13 +331,13 @@ fn explicit_root_candidate_rebinds_without_changing_source_rows_or_ac() {
         dc_override: None,
         idle_in_pop: "0".into(),
     }];
-    for (height, dc_override) in [(1., None), (3., Some(7.)), (-2., Some(0.))] {
+    for (candidate_height, dc_override) in [(1., None), (3., Some(7.)), (-2., Some(0.))] {
         declarations[0].dc_override = dc_override.map(|value: f64| value.to_string());
         let scope = ParamScope::resolve_instance(
             None,
             &[ParamBinding {
                 name: "height".into(),
-                value: height,
+                value: candidate_height,
                 location: netlist.location.clone(),
             }],
             &netlist.params,
@@ -361,11 +361,11 @@ fn explicit_root_candidate_rebinds_without_changing_source_rows_or_ac() {
             panic!("one independent source expected")
         };
         assert_eq!(source.name.as_str(), "v1");
-        close(source.dc, dc_override.unwrap_or(height), 0.);
+        close(source.dc, dc_override.unwrap_or(candidate_height), 0.);
         close(source.waveform.value_at(0., Limit::Left).unwrap(), 0., 0.);
         close(
             source.waveform.value_at(0., Limit::Right).unwrap(),
-            height,
+            candidate_height,
             0.,
         );
         close(source.ac.re, 0., 1e-14);
@@ -381,7 +381,7 @@ fn explicit_root_candidate_rebinds_without_changing_source_rows_or_ac() {
                 .unwrap();
         close(
             op.value("v(a)", 0).unwrap().re,
-            dc_override.unwrap_or(height),
+            dc_override.unwrap_or(candidate_height),
             1e-12,
         );
         let plan = AnalysisInput::with_arguments(AnalysisKind::Transient, ["10u", "100u"])
@@ -393,7 +393,7 @@ fn explicit_root_candidate_rebinds_without_changing_source_rows_or_ac() {
                 &ngspice_rs::analysis::AnalysisContext::default(),
             )
             .unwrap();
-        close(plot.value("v(a)", 0).unwrap().re, height, 1e-12);
+        close(plot.value("v(a)", 0).unwrap().re, candidate_height, 1e-12);
     }
 }
 

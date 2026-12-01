@@ -606,11 +606,13 @@ fn sparse_polynomial_candidate_retains_initially_zero_parameter_terms() {
     let op = AnalysisInput::new(AnalysisKind::OperatingPoint)
         .resolve()
         .unwrap();
-    for gain in [0., 3., -2., 0.] {
-        session.update(&[gain], &mut EvalBudget::default()).unwrap();
+    for candidate_gain in [0., 3., -2., 0.] {
+        session
+            .update(&[candidate_gain], &mut EvalBudget::default())
+            .unwrap();
         let context = session.analysis_context();
         let plot = op.run(session.circuit_mut(), &context).unwrap();
-        close(plot.value("v(out)", 0).unwrap().re, 1. - gain);
+        close(plot.value("v(out)", 0).unwrap().re, 1. - candidate_gain);
     }
 }
 
