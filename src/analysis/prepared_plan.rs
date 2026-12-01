@@ -162,7 +162,7 @@ pub struct PreparedElectricalCandidate {
     /// Candidate-specific piecewise-linear resistor declarations.
     pub pwl_resistors: Vec<model_normalize_ngspice::pwl_resistor::PreparedPwlResistor>,
     /// Candidate-specific occurrence-bound physical MOS recipes.
-    pub bsim3: Option<model_prepare_mos::HspiceBsim3Deck>,
+    pub bsim3: Option<model_prepare_mos::HspiceMosDeck>,
 }
 
 /// Source-neutral interface to immutable physical candidate preparation.

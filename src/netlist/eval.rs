@@ -1922,6 +1922,13 @@ fn user_call(
     name: &str,
     arguments: &[Expr],
 ) -> Result<Real, Failure> {
+    if name == model_normalize_ngspice::native_scalar::LTSPICE_INVALID_PHASE {
+        return Err(fail(
+            node,
+            root,
+            "selected LTspice numeric phase is syntactically invalid",
+        ));
+    }
     if name.starts_with(model_statistics::PREPARED_PREFIX) {
         let args = statistical_args(arguments.len(), |i| {
             eval(&arguments[i], root, env, budget, depth + 1)

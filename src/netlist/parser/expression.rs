@@ -11,7 +11,9 @@
 //! byte column. Nothing is evaluated.
 
 use crate::primitives::{SourceLoc, SpiceError, SpiceResult, parse_numparam_number_prefix};
-use model_normalize_ngspice::native_scalar::{ConditionalChain, OPERATOR_LEVELS};
+use model_normalize_ngspice::native_scalar::{
+    ConditionalChain, LTSPICE_INVALID_PHASE, LTSPICE_PHASE_SELECT, OPERATOR_LEVELS,
+};
 use winnow::Parser as _;
 use winnow::combinator::{opt, peek, separated};
 use winnow::error::{AddContext, ErrMode, ModalResult, ParserError};
@@ -541,6 +543,12 @@ fn identifier_or_call(input: &mut In<'_>) -> Res<Built<Expr>> {
             span,
         });
     }
+    if matches!(
+        lowered.as_str(),
+        LTSPICE_PHASE_SELECT | LTSPICE_INVALID_PHASE
+    ) {
+        return prepared_phase(input, start, lowered);
+    }
     let Some(function) = Function::from_name(&lowered) else {
         return user_call(input, start, lowered);
     };
@@ -572,6 +580,82 @@ fn identifier_or_call(input: &mut In<'_>) -> Res<Built<Expr>> {
         },
         span,
     })
+}
+
+/// The prepared scalar contract selects the static alternative by construction.
+/// Do not parse the unused runtime alternative as numparam: electrical node
+/// names may contain punctuation outside the scalar grammar.
+fn prepared_phase(input: &mut In<'_>, start: usize, name: String) -> Res<Built<Expr>> {
+    ws.parse_next(input)?;
+    let open = input.eof_offset();
+    literal("(").void().parse_next(input)?;
+    enter(input, open)?;
+    let selected = if name == LTSPICE_PHASE_SELECT {
+        let value = conditional(input)?;
+        ws.parse_next(input)?;
+        if opt(literal(",")).parse_next(input)?.is_none() {
+            return Err(cut(
+                input.eof_offset(),
+                "prepared phase selection requires two alternatives",
+            ));
+        }
+        Some(value)
+    } else {
+        None
+    };
+    skip_phase_payload(input)?;
+    close(input, open)?;
+    leave(input);
+    let span = span(input, start, input.eof_offset());
+    match selected {
+        Some(value) => input.state.node(start, value.height, || Expr {
+            kind: ExprKind::Group(Box::new(value.node)),
+            span,
+        }),
+        None => input.state.node(start, 0, || Expr {
+            kind: ExprKind::UserCall {
+                name,
+                arguments: Vec::new(),
+            },
+            span,
+        }),
+    }
+}
+
+/// Skip one syntactically balanced argument without interpreting it in the
+/// wrong phase. The input byte and nesting limits still apply.
+fn skip_phase_payload(input: &mut In<'_>) -> Res<()> {
+    let start = input.eof_offset();
+    let mut depth = 0usize;
+    for (offset, byte) in input.input.bytes().enumerate() {
+        match byte {
+            b'(' => {
+                depth += 1;
+                if depth + input.state.depth > MAX_NESTING {
+                    return Err(cut(
+                        start - offset,
+                        "prepared phase payload nesting limit exceeded",
+                    ));
+                }
+            }
+            b')' if depth == 0 => {
+                if input.input[..offset].trim().is_empty() {
+                    return Err(cut(start, "empty prepared phase alternative"));
+                }
+                take(offset).void().parse_next(input)?;
+                return Ok(());
+            }
+            b')' => depth -= 1,
+            b',' if depth == 0 => {
+                return Err(cut(
+                    start - offset,
+                    "unexpected extra prepared phase argument",
+                ));
+            }
+            _ => {}
+        }
+    }
+    Err(cut(start, "unterminated prepared phase alternative"))
 }
 
 /// `name(args)` for a name outside the allowlist: a user `.func` call

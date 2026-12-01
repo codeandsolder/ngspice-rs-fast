@@ -2,7 +2,7 @@
 use std::fs;
 
 use model_kernel_api::PointBuffer;
-use model_prepare_mos::HspiceBsim3CandidateContext;
+use model_prepare_mos::HspiceMosCandidateContext;
 use ngspice_rs::analysis::{
     AnalysisInput, Plot, RunConfig, optimization::parameters::CircuitParameterPlan,
 };
@@ -103,7 +103,7 @@ fn physical_occurrence_currents_and_admittance_match_the_producer_at_solved_node
                 let context = config.context().model_context();
                 let mut budget = EvalBudget::default();
                 let mut artifacts = bundle.bsim3.compile_candidate(
-                    HspiceBsim3CandidateContext {
+                    HspiceMosCandidateContext {
                         temperature_k: context.temperature + 273.15,
                         nominal_temperature_k: context.nominal_temperature + 273.15,
                         gmin: context.gmin,

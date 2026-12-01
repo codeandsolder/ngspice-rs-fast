@@ -1,7 +1,7 @@
 //! Bind the producer's occurrence recipes once per elaborated candidate.
 use std::collections::{BTreeMap, BTreeSet};
 
-use model_prepare_mos::{HspiceBsim3CandidateContext, HspiceBsim3Deck, HspiceMosKind};
+use model_prepare_mos::{HspiceMosCandidateContext, HspiceMosDeck, HspiceMosKind};
 use sha2::{Digest, Sha256};
 
 use super::device::BoundOccurrence;
@@ -13,12 +13,12 @@ pub(in crate::devices) type BoundOccurrences = BTreeMap<String, BoundOccurrence>
 
 /// Binds source occurrence identity before hierarchy qualification changes the name.
 pub(in crate::devices) struct OccurrenceIndex<'a> {
-    deck: Option<&'a HspiceBsim3Deck>,
+    deck: Option<&'a HspiceMosDeck>,
     names: BTreeMap<String, String>,
 }
 
 impl<'a> OccurrenceIndex<'a> {
-    pub(in crate::devices) const fn new(deck: Option<&'a HspiceBsim3Deck>) -> Self {
+    pub(in crate::devices) const fn new(deck: Option<&'a HspiceMosDeck>) -> Self {
         Self {
             deck,
             names: BTreeMap::new(),
@@ -55,10 +55,10 @@ impl<'a> OccurrenceIndex<'a> {
 }
 
 fn validated_declarations<'a>(
-    declarations: Option<&'a HspiceBsim3Deck>,
+    declarations: Option<&'a HspiceMosDeck>,
     expanded: &ExpandedNetlist,
     location: &SourceLoc,
-) -> SpiceResult<Option<&'a HspiceBsim3Deck>> {
+) -> SpiceResult<Option<&'a HspiceMosDeck>> {
     let markers: BTreeMap<_, _> = expanded
         .models
         .iter()
@@ -132,7 +132,7 @@ fn hash_text(hash: &mut Sha256, value: &str) {
     hash.update(value.as_bytes());
 }
 
-fn fingerprint(deck: &HspiceBsim3Deck, scope: &ParamScope, context: &ModelContext) -> [u8; 16] {
+fn fingerprint(deck: &HspiceMosDeck, scope: &ParamScope, context: &ModelContext) -> [u8; 16] {
     let mut hash = Sha256::new();
     hash.update(b"prepared-bsim3/v1");
     for (name, value) in &deck.options {
@@ -192,7 +192,7 @@ fn fingerprint(deck: &HspiceBsim3Deck, scope: &ParamScope, context: &ModelContex
 }
 
 pub(in crate::devices) fn compile(
-    declarations: Option<&HspiceBsim3Deck>,
+    declarations: Option<&HspiceMosDeck>,
     expanded: &ExpandedNetlist,
     scope: &ParamScope,
     context: &ModelContext,
@@ -205,7 +205,7 @@ pub(in crate::devices) fn compile(
     let mut budget = EvalBudget::default();
     let artifacts = deck
         .compile_candidate(
-            HspiceBsim3CandidateContext {
+            HspiceMosCandidateContext {
                 temperature_k: context.temperature + 273.15,
                 nominal_temperature_k: context.nominal_temperature + 273.15,
                 gmin: context.gmin,
