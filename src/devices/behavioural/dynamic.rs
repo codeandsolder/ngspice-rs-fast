@@ -141,6 +141,22 @@ fn has_native_current(
     })
 }
 
+fn current_reads<'a>(
+    expressions: impl Iterator<Item = &'a BehaviouralExpression>,
+) -> BTreeMap<String, SourceLoc> {
+    let mut reads = BTreeMap::new();
+    for expression in expressions {
+        expression.root.visit(&mut |node| {
+            if let BExprKind::Current(name) = &node.kind {
+                reads
+                    .entry(name.to_ascii_lowercase())
+                    .or_insert_with(|| node.span.start.clone());
+            }
+        });
+    }
+    reads
+}
+
 impl<'a> NetworkReferences<'a> {
     /// Electrical consumers before absent partition, dynamic lowering or
     /// numerical simplification. Zero-copy storage has only scalar parameters;
@@ -149,16 +165,7 @@ impl<'a> NetworkReferences<'a> {
         instances: &[DeviceInstance],
         existing: &'a [crate::devices::ElaboratedDevice],
     ) -> Self {
-        let mut behavioural = BTreeMap::new();
-        for expression in instances.iter().flat_map(expressions) {
-            expression.root.visit(&mut |node| {
-                if let BExprKind::Current(name) = &node.kind {
-                    behavioural
-                        .entry(name.to_ascii_lowercase())
-                        .or_insert_with(|| node.span.start.clone());
-                }
-            });
-        }
+        let behavioural = current_reads(instances.iter().flat_map(expressions));
         let current = behavioural
             .keys()
             .cloned()
@@ -326,21 +333,29 @@ pub(in crate::devices) struct ExpandedInstances<'a> {
     pub probe_aliases: Vec<String>,
 }
 
+/// The same physical occurrence inventory and dynamic operator policy are
+/// used for runtime lowering and validation-only trigger clauses.
+pub(in crate::devices) struct ExpansionInput<'a, 'context> {
+    pub instances: &'a [DeviceInstance],
+    pub nodes: &'context NodeTable,
+    pub models: &'context crate::devices::models::ModelResolver<'context>,
+    pub references: &'context NetworkReferences<'context>,
+    pub capacity: usize,
+    pub resistors: &'context crate::devices::pwl_resistor::BoundResistors,
+    pub absent: &'context crate::devices::passive_network::AbsentStorage,
+}
+
 pub(in crate::devices) fn expand<'a>(
-    instances: &'a [DeviceInstance],
-    nodes: &NodeTable,
-    models: &crate::devices::models::ModelResolver<'_>,
-    references: &NetworkReferences<'_>,
-    capacity: usize,
-    resistors: &crate::devices::pwl_resistor::BoundResistors,
-    absent: &crate::devices::passive_network::AbsentStorage,
+    input: &ExpansionInput<'a, '_>,
 ) -> SpiceResult<ExpandedInstances<'a>> {
-    let count = dynamic_count(instances);
+    let instances = input.instances;
+    let capacity = input.capacity;
+    let count = dynamic_count(instances.iter().flat_map(expressions));
     let CurrentTargets {
         probes: measured,
         zero,
         instantaneous,
-    } = measured_targets(instances, models, resistors, references, absent)?;
+    } = input.targets(input.references)?;
     if count == 0 && measured.is_empty() && zero.is_empty() {
         return Ok(ExpandedInstances {
             instances: Cow::Borrowed(instances),
@@ -355,27 +370,7 @@ pub(in crate::devices) fn expand<'a>(
         .saturating_add(count)
         .saturating_add(measured.len())
         .min(capacity);
-    let (mut occupied_nodes, occupied_devices) = occupied_names(
-        instances,
-        nodes,
-        references
-            .existing
-            .iter()
-            .map(|device| device.name())
-            .chain(absent.names.iter().map(String::as_str)),
-    );
-    occupied_nodes.extend(absent.terminals.iter().cloned());
-    let mut expansion = Expansion {
-        nodes: occupied_nodes,
-        devices: occupied_devices,
-        zero_currents: zero,
-        instantaneous,
-        renames: BTreeMap::new(),
-        sampled_nodes: BTreeMap::new(),
-        capacity,
-        serial: 0,
-        output: Vec::new(),
-    };
+    let mut expansion = Expansion::new(input, zero, instantaneous);
     expansion
         .output
         .try_reserve_exact(total)
@@ -467,9 +462,186 @@ fn occupied_names<'n>(
     (occupied_nodes, occupied_devices)
 }
 
-fn dynamic_count(instances: &[DeviceInstance]) -> usize {
+/// Canonical written analog terminals before expression-created nodes.
+pub(in crate::devices) fn declared_nodes(
+    instances: &[DeviceInstance],
+    nodes: &NodeTable,
+) -> BTreeSet<String> {
+    instances
+        .iter()
+        .filter(|instance| generated_operator(instance).is_none())
+        .flat_map(|instance| {
+            instance.nodes.iter().chain(
+                instance
+                    .code_ports
+                    .iter()
+                    .flat_map(|port| &port.terminals)
+                    .filter(|terminal| {
+                        !matches!(
+                            terminal.kind,
+                            CodePortKind::Digital | CodePortKind::BranchCurrent
+                        )
+                    })
+                    .flat_map(|terminal| {
+                        std::iter::once(&terminal.positive).chain(terminal.negative.iter())
+                    }),
+            )
+        })
+        .map(|name| NodeTable::canonical_name(name, nodes.auto_gnd()))
+        .collect()
+}
+
+/// Validation-only clauses survive lexical resolution and hierarchy rewriting,
+/// but must not be inputs to the runtime topology or event graph.
+pub(in crate::devices) struct TriggerValidation<'a> {
+    clauses: Vec<&'a BehaviouralExpression>,
+}
+
+impl<'a> TriggerValidation<'a> {
+    pub(in crate::devices) fn split(
+        instances: &'a [DeviceInstance],
+        nodes: &NodeTable,
+        absent: &crate::devices::passive_network::AbsentStorage,
+    ) -> SpiceResult<(Cow<'a, [DeviceInstance]>, Self)> {
+        use crate::devices::sources::{TRIGGER_CONTROL, TRIGGER_VALIDATION};
+        let mut clauses = Vec::new();
+        let mut declared = None;
+        for parameter in instances.iter().flat_map(|instance| &instance.parameters) {
+            if !matches!(
+                parameter.name.as_str(),
+                TRIGGER_CONTROL | TRIGGER_VALIDATION
+            ) {
+                continue;
+            }
+            let ParameterKind::Behavioural(expression) = &parameter.kind else {
+                return Err(SpiceError::parse(
+                    parameter.location.clone(),
+                    "invalid prepared trigger clause",
+                ));
+            };
+            let written = declared.get_or_insert_with(|| declared_nodes(instances, nodes));
+            for name in expression.root.node_references() {
+                let canonical = NodeTable::canonical_name(name, nodes.auto_gnd());
+                if nodes.get(name).is_none()
+                    && !written.contains(&canonical)
+                    && !absent.terminals.contains(&canonical)
+                {
+                    return Err(SpiceError::parse(
+                        expression.span.start.clone(),
+                        format!("unknown trigger voltage node {name}"),
+                    ));
+                }
+            }
+            if parameter.name == TRIGGER_VALIDATION {
+                clauses.push(expression.as_ref());
+            }
+        }
+        let mut runtime = Cow::Borrowed(instances);
+        if !clauses.is_empty() {
+            for instance in runtime.to_mut() {
+                instance
+                    .parameters
+                    .retain(|parameter| parameter.name != TRIGGER_VALIDATION);
+            }
+        }
+        Ok((runtime, Self { clauses }))
+    }
+
+    /// Apply exactly the ordinary dynamic grammar and expression compiler,
+    /// using disposable syntax objects rather than electrical devices.
+    pub(in crate::devices) fn compile(
+        self,
+        input: &ExpansionInput<'_, '_>,
+    ) -> SpiceResult<ValidationCurrents> {
+        if self.clauses.is_empty() {
+            return Ok(ValidationCurrents::default());
+        }
+        let reads = current_reads(self.clauses.iter().copied());
+        let references = NetworkReferences {
+            existing: input.references.existing,
+            current: reads.keys().cloned().collect(),
+            behavioural: reads,
+            coupled: BTreeSet::new(),
+        };
+        let targets = input.targets(&references)?;
+        let probeable = targets
+            .probes
+            .iter()
+            .map(|&index| input.instances[index].name.to_ascii_lowercase())
+            .collect();
+        let mut expansion = Expansion::new(input, targets.zero, targets.instantaneous);
+        // Each dynamic operator can emit at most one disposable syntax object.
+        // These are not materialized devices and cannot consume the circuit limit.
+        expansion.capacity = dynamic_count(self.clauses.iter().copied());
+        for expression in self.clauses {
+            let mut root = expression.root.clone();
+            expansion.extract(&mut root)?;
+            super::program::Program::compile(&root)?;
+        }
+        for expression in expansion.output.iter().flat_map(expressions) {
+            super::program::Program::compile(&expression.root)?;
+        }
+        Ok(ValidationCurrents {
+            references: references.behavioural,
+            probeable,
+        })
+    }
+}
+
+/// Deferred name/branch checks use the actual elaborated topology, including
+/// windings and native current ownership, without adding observation probes.
+#[derive(Default)]
+pub(in crate::devices) struct ValidationCurrents {
+    references: BTreeMap<String, SourceLoc>,
+    probeable: BTreeSet<String>,
+}
+
+impl ValidationCurrents {
+    pub(in crate::devices) fn bind<'a>(
+        &self,
+        devices: impl Iterator<Item = &'a crate::devices::ElaboratedDevice>,
+        absent: &crate::devices::passive_network::AbsentStorage,
+    ) -> SpiceResult<()> {
+        if self.references.is_empty() {
+            return Ok(());
+        }
+        let names = devices
+            .map(|device| (device.name().to_ascii_lowercase(), device))
+            .collect::<BTreeMap<_, _>>();
+        for (name, location) in &self.references {
+            if absent.contains(name) {
+                continue;
+            }
+            let valid = names.get(name).map_or_else(
+                || {
+                    crate::devices::traits::winding_reference(name).is_some_and(
+                        |(base, winding)| {
+                            names.get(base).is_some_and(|device| {
+                                winding < device.branch_currents()
+                                    && device.branch_quantity(winding)
+                                        == crate::devices::BranchQuantity::WindingCurrent(winding)
+                            })
+                        },
+                    )
+                },
+                |device| {
+                    device.expression_current_branch().is_some() || self.probeable.contains(name)
+                },
+            );
+            if !valid {
+                return Err(SpiceError::parse(
+                    location.clone(),
+                    format!("unknown or unmeasurable trigger current reference {name}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn dynamic_count<'a>(expressions: impl Iterator<Item = &'a BehaviouralExpression>) -> usize {
     let mut count = 0usize;
-    for expression in instances.iter().flat_map(expressions) {
+    for expression in expressions {
         expression.root.visit(&mut |expr| {
             if dynamic_operator(expr).is_some() {
                 count = count.saturating_add(1);
@@ -491,7 +663,48 @@ struct Expansion {
     output: Vec<DeviceInstance>,
 }
 
+impl ExpansionInput<'_, '_> {
+    fn targets(&self, references: &NetworkReferences<'_>) -> SpiceResult<CurrentTargets> {
+        measured_targets(
+            self.instances,
+            self.models,
+            self.resistors,
+            references,
+            self.absent,
+        )
+    }
+}
+
 impl Expansion {
+    fn new(
+        input: &ExpansionInput<'_, '_>,
+        zero_currents: BTreeSet<String>,
+        instantaneous: BTreeSet<String>,
+    ) -> Self {
+        let (mut nodes, devices) = occupied_names(
+            input.instances,
+            input.nodes,
+            input
+                .references
+                .existing
+                .iter()
+                .map(|device| device.name())
+                .chain(input.absent.names.iter().map(String::as_str)),
+        );
+        nodes.extend(input.absent.terminals.iter().cloned());
+        Self {
+            nodes,
+            devices,
+            zero_currents,
+            instantaneous,
+            renames: BTreeMap::new(),
+            sampled_nodes: BTreeMap::new(),
+            capacity: input.capacity,
+            serial: 0,
+            output: Vec::new(),
+        }
+    }
+
     fn push(&mut self, device: DeviceInstance) -> SpiceResult<()> {
         if self.output.len() >= self.capacity {
             return Err(SpiceError::circuit(

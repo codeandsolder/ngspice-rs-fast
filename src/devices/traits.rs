@@ -934,6 +934,41 @@ impl StampContext<'_> {
         })
     }
 
+    /// Capture an actual oriented branch current for physical bias
+    /// acceptance, not its affine Norton representation. A branch whose
+    /// terminals alias has no global incidence and must set no row scale.
+    /// The caller supplies every physical component of the affected rows.
+    pub(crate) fn bias_current_branch(
+        &mut self,
+        [positive, negative]: [NodeId; 2],
+        current: Real,
+    ) -> SpiceResult<()> {
+        if !self.matrix.capturing_bias_residual() || positive == negative {
+            return Ok(());
+        }
+        for (node, value) in [(positive, current), (negative, -current)] {
+            if let Some(row) = self.unknowns.node_row(node) {
+                self.matrix.physical_bias_current_component(row, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The same physical current component for an embedded linear edge,
+    /// evaluated from its differential voltage rather than large absolute
+    /// products. No extra physics is evaluated outside bias capture.
+    pub(crate) fn bias_conductance_branch(
+        &mut self,
+        terminals: [NodeId; 2],
+        conductance: Real,
+    ) -> SpiceResult<()> {
+        if self.matrix.capturing_bias_residual() {
+            let [p, n] = terminals.map(|node| self.node_voltage(node));
+            self.bias_current_branch(terminals, conductance * (p - n))?;
+        }
+        Ok(())
+    }
+
     /// Adds `value` to `A[row][col]`, ignoring contributions that involve ground.
     ///
     /// # Errors

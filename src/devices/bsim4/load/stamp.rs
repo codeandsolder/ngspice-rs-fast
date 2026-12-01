@@ -28,6 +28,99 @@ use super::{
 use super::super::nqs_partition::NqsPartition;
 use super::reduction::{mixed, residual, sum};
 
+/// Capture the physical static equations before the affine reduction.
+/// Keep the nonlinear currents distinct from the embedded resistive paths;
+/// otherwise the net current of a prime node hides the scale of its balance.
+fn physical_bias(
+    model: &Model,
+    here: &Instance,
+    ckt: &mut dyn LoadCkt,
+    cdrain: f64,
+    nqs: &NqsStamp,
+) {
+    if !ckt.capturing_bias_residual() {
+        return;
+    }
+    let [dp, gp, sp, bp] = [
+        here.dNodePrime,
+        here.gNodePrime,
+        here.sNodePrime,
+        here.bNodePrime,
+    ];
+    let mult = here.mult_i * here.m;
+    let scale = f64::from(model.r#type) * mult;
+    let normal = here.mode >= 0;
+    let [drain, source] = if normal { [dp, sp] } else { [sp, dp] };
+    let [db, sb] = if here.rbodyMod == 0 {
+        [bp, bp]
+    } else {
+        [here.dbNode, here.sbNode]
+    };
+    for (p, n, current) in [
+        (drain, source, cdrain),
+        (drain, bp, here.csub),
+        (dp, bp, here.Igidl),
+        (sp, bp, here.Igisl),
+        (db, dp, here.cbd),
+        (sb, sp, here.cbs),
+    ] {
+        ckt.bias_current_branch(p, n, scale * current);
+    }
+    if model.igcMod != 0 {
+        for (p, n, current) in [
+            (gp, sp, here.Igs),
+            (gp, dp, here.Igd),
+            (gp, source, here.Igcs),
+            (gp, drain, here.Igcd),
+        ] {
+            ckt.bias_current_branch(p, n, scale * current);
+        }
+    }
+    if model.igbMod != 0 {
+        ckt.bias_current_branch(gp, bp, scale * here.Igb);
+    }
+    let [gd, gs] = if model.rdsMod == 0 {
+        [here.drainConductance, here.sourceConductance]
+    } else {
+        [here.gdtot, here.gstot]
+    };
+    let mut conductance = |p, n, g| {
+        let current = mult * g * (ckt.rhs_old(p) - ckt.rhs_old(n));
+        ckt.bias_current_branch(p, n, current);
+    };
+    conductance(here.dNode, dp, gd);
+    conductance(here.sNode, sp, gs);
+    match here.rgateMod {
+        1 => conductance(here.gNodeExt, gp, here.grgeltd),
+        2 => conductance(here.gNodeExt, gp, here.gcrg),
+        3 => {
+            conductance(here.gNodeExt, here.gNodeMid, here.grgeltd);
+            conductance(here.gNodeMid, gp, here.gcrg);
+        }
+        _ => {}
+    }
+    if here.rbodyMod != 0 {
+        for (p, n, g) in [
+            (db, bp, here.grbpd),
+            (db, here.bNode, here.grbdb),
+            (bp, here.bNode, here.grbpb),
+            (bp, sb, here.grbps),
+            (sb, here.bNode, here.grbsb),
+        ] {
+            conductance(p, n, g);
+        }
+    }
+    if here.trnqsMod != 0 {
+        // The static deficit relaxation row is a charge rate in amperes.
+        // Its electrical terminal injections use the same rate and partition.
+        let rate = ckt.rhs_old(here.qNode) * here.gtau * here.m;
+        ckt.bias_current_equation(here.qNode, rate);
+        let terminal_rate = here.mult_q * rate;
+        ckt.bias_current_branch(dp, gp, nqs.partition.drain.value * terminal_rate);
+        ckt.bias_current_branch(sp, gp, nqs.partition.source.value * terminal_rate);
+    }
+}
+
 /// A quasi-static or inactive companion has structurally zero partition
 /// terms and finite, nonnegative partition weights. Its remaining term is
 /// the capacitance, with the original addition's positive-zero identity.
@@ -51,6 +144,7 @@ pub(super) fn apply(
     cdrain: f64,
     companion: &Companion,
 ) {
+    physical_bias(model, here, ckt, cdrain, &companion.nqs);
     let &LoadBias {
         qdef,
         vbd,

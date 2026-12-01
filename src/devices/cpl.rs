@@ -447,6 +447,33 @@ impl Device for CoupledLine {
             | AnalysisMode::DcSweep
             | AnalysisMode::Instantaneous { .. } => {
                 let first = context.branch(0)?;
+                if context.matrix.capturing_bias_residual() {
+                    use crate::maths::sparse::BiasEquationUnits;
+                    let count = self.conductors();
+                    if let Propagation::Lossless(basis) = &self.propagation {
+                        for mode in 0..count {
+                            let (current, voltage) =
+                                (0..count).fold((0., 0.), |(i, v), conductor| {
+                                    let index = conductor * count + mode;
+                                    (
+                                        i + basis.voltage_basis[index].abs(),
+                                        v + basis.current_basis[index].abs(),
+                                    )
+                                });
+                            let units = BiasEquationUnits::weighted(current, voltage);
+                            context.matrix.bias_equation(first + mode, units, None)?;
+                            context
+                                .matrix
+                                .bias_equation(first + count + mode, units, None)?;
+                        }
+                    } else {
+                        for row in first + count..first + 2 * count {
+                            context
+                                .matrix
+                                .bias_equation(row, BiasEquationUnits::CURRENT, None)?;
+                        }
+                    }
+                }
                 if matches!(self.propagation, Propagation::Spatial) {
                     self.dc_spatial_state(context)?;
                 }
