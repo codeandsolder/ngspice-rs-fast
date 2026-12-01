@@ -1431,7 +1431,7 @@ mod tests {
         }
         assert_eq!(
             run.observe_parameters_selected(&model, &[]).unwrap(),
-            [] as [primitives::value::Complex; 0]
+            [] as [crate::primitives::Complex; 0]
         );
         assert!(run.observe_parameters_selected(&model, &[2]).is_err());
     }

@@ -777,7 +777,7 @@ mod tests {
             names(&[card(AnalysisKind::OperatingPoint, 2)]),
             [(0, "op1".to_owned(), true)]
         );
-        assert_eq!(schedule(&[]), [] as [analysis::batch::ScheduledAnalysis; 0]);
+        assert_eq!(schedule(&[]), [] as [super::ScheduledAnalysis; 0]);
     }
 
     #[test]

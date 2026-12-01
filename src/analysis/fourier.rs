@@ -490,7 +490,7 @@ mod tests {
         let plot = tran(&on_grid(sine(1.0, 1, 0.0)));
         assert_eq!(
             resolve(&plot, AnalysisKind::Transient, &[]).unwrap(),
-            [] as [analysis::fourier::FourierAnalysis; 0]
+            [] as [super::FourierAnalysis; 0]
         );
     }
 

@@ -584,7 +584,7 @@ mod tests {
         let e = matrix(&[&[0.0, 0.0], &[0.0, 0.0]]);
         assert_eq!(
             pencil_roots(&a, &e).unwrap().roots,
-            [] as [primitives::value::Complex; 0]
+            [] as [crate::primitives::Complex; 0]
         );
     }
 
