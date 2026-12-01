@@ -216,6 +216,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         }
     }
 
+    let NqsPartition { drain, source } = partition;
     let series = SeriesResistance::new(m, h);
     let SeriesResistance {
         gstot,
@@ -276,7 +277,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         dp,
         dp,
         mult_q.mul_add(
-            T1.mul_add(partition.drain.partials.drain, partition.drain.value * xgtd),
+            T1.mul_add(drain.partials.drain, drain.value * xgtd),
             mult_i * current.drain[0],
         ),
     );
@@ -286,11 +287,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         dp,
         gp,
         mult_q.mul_add(
-            f64::mul_add(
-                partition.drain.value,
-                xgtg,
-                T1 * partition.drain.partials.gate,
-            ),
+            f64::mul_add(drain.value, xgtg, T1 * drain.partials.gate),
             mult_i * current.drain[1],
         ),
     );
@@ -299,11 +296,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         dp,
         sp,
         -mult_q.mul_add(
-            -f64::mul_add(
-                partition.drain.value,
-                xgts,
-                T1 * partition.drain.partials.source,
-            ),
+            -f64::mul_add(drain.value, xgts, T1 * drain.partials.source),
             mult_i * current.drain[2],
         ),
     );
@@ -312,7 +305,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         dp,
         bp,
         -(mult_q * T1).mul_add(
-            -f64::mul_add(partition.drain.value, xgtb, partition.drain.partials.bulk),
+            -f64::mul_add(drain.value, xgtb, drain.partials.bulk),
             mult_i * current.drain[3],
         ),
     );
@@ -325,11 +318,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         sp,
         dp,
         -mult_q.mul_add(
-            -f64::mul_add(
-                partition.source.value,
-                xgtd,
-                T1 * partition.source.partials.drain,
-            ),
+            -f64::mul_add(source.value, xgtd, T1 * source.partials.drain),
             mult_i * current.source[0],
         ),
     );
@@ -338,11 +327,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         sp,
         gp,
         -mult_q.mul_add(
-            -f64::mul_add(
-                partition.source.value,
-                xgtg,
-                T1 * partition.source.partials.gate,
-            ),
+            -f64::mul_add(source.value, xgtg, T1 * source.partials.gate),
             mult_i * current.source[1],
         ),
     );
@@ -351,10 +336,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         sp,
         sp,
         mult_q.mul_add(
-            T1.mul_add(
-                partition.source.partials.source,
-                partition.source.value * xgts,
-            ),
+            T1.mul_add(source.partials.source, source.value * xgts),
             mult_i * current.source[2],
         ),
     );
@@ -364,11 +346,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         sp,
         bp,
         -mult_q.mul_add(
-            -f64::mul_add(
-                partition.source.value,
-                xgtb,
-                T1 * partition.source.partials.bulk,
-            ),
+            -f64::mul_add(source.value, xgtb, T1 * source.partials.bulk),
             mult_i * current.source[3],
         ),
     );
@@ -394,8 +372,8 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         ckt.cap(q, sp, -(mm * xcqsb));
 
         ckt.real(gp, q, -(mm * h.gtau));
-        ckt.real(dp, q, mm * partition.drain.value * h.gtau);
-        ckt.real(sp, q, mm * partition.source.value * h.gtau);
+        ckt.real(dp, q, mm * drain.value * h.gtau);
+        ckt.real(sp, q, mm * source.value * h.gtau);
 
         ckt.real(q, q, mm * h.gtau);
         ckt.real(q, gp, mm * xgtg);

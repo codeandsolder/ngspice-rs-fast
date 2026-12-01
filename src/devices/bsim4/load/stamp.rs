@@ -25,6 +25,7 @@ use super::{
     charge::{CapacitanceStamp, ChargeCurrents, Companion, NqsStamp},
 };
 
+use super::super::nqs_partition::NqsPartition;
 use super::reduction::{mixed, residual, sum};
 
 /// A quasi-static or inactive companion has structurally zero partition
@@ -106,7 +107,7 @@ pub(super) fn apply(
                 mut cqcheq,
                 mut cqdef,
                 partition_coupled,
-                partition,
+                partition: NqsPartition { drain, source },
                 gcqbb,
                 gcqdb,
                 gcqgb,
@@ -701,11 +702,7 @@ pub(super) fn apply(
                 partition_entry(
                     coupled,
                     gcddb,
-                    [
-                        (T1, partition.drain.partials.drain),
-                        (gcddb, 1.),
-                        (partition.drain.value, ggtd),
-                    ],
+                    [(T1, drain.partials.drain), (gcddb, 1.), (drain.value, ggtd)],
                 ),
             ),
         ),
@@ -721,11 +718,7 @@ pub(super) fn apply(
                 partition_entry(
                     coupled,
                     gcdgb,
-                    [
-                        (partition.drain.value, ggtg),
-                        (T1, partition.drain.partials.gate),
-                        (gcdgb, 1.),
-                    ],
+                    [(drain.value, ggtg), (T1, drain.partials.gate), (gcdgb, 1.)],
                 ),
             ),
         ),
@@ -741,8 +734,8 @@ pub(super) fn apply(
                     coupled,
                     gcdsb,
                     [
-                        (partition.drain.value, ggts),
-                        (T1, partition.drain.partials.source),
+                        (drain.value, ggts),
+                        (T1, drain.partials.source),
                         (gcdsb, 1.),
                     ],
                 ),
@@ -759,11 +752,7 @@ pub(super) fn apply(
                 partition_entry(
                     coupled,
                     gcdbb,
-                    [
-                        (partition.drain.value, ggtb),
-                        (gcdbb, 1.),
-                        (T1, partition.drain.partials.bulk),
-                    ],
+                    [(drain.value, ggtb), (gcdbb, 1.), (T1, drain.partials.bulk)],
                 ),
             ),
         )),
@@ -781,8 +770,8 @@ pub(super) fn apply(
                     coupled,
                     gcsdb,
                     [
-                        (T1, partition.source.partials.drain),
-                        (partition.source.value, ggtd),
+                        (T1, source.partials.drain),
+                        (source.value, ggtd),
                         (gcsdb, 1.),
                     ],
                 ),
@@ -800,8 +789,8 @@ pub(super) fn apply(
                     gcsgb,
                     [
                         (gcsgb, 1.),
-                        (partition.source.value, ggtg),
-                        (T1, partition.source.partials.gate),
+                        (source.value, ggtg),
+                        (T1, source.partials.gate),
                     ],
                 ),
             ),
@@ -822,8 +811,8 @@ pub(super) fn apply(
                     coupled,
                     gcssb,
                     [
-                        (partition.source.value, ggts),
-                        (T1, partition.source.partials.source),
+                        (source.value, ggts),
+                        (T1, source.partials.source),
                         (gcssb, 1.),
                     ],
                 ),
@@ -843,8 +832,8 @@ pub(super) fn apply(
                     gcsbb,
                     [
                         (gcsbb, 1.),
-                        (partition.source.value, ggtb),
-                        (T1, partition.source.partials.bulk),
+                        (source.value, ggtb),
+                        (T1, source.partials.bulk),
                     ],
                 ),
             ),
@@ -945,12 +934,12 @@ pub(super) fn apply(
         ckt.matrix(
             here.dNodePrime,
             here.qNode,
-            mult_q * (partition.drain.value * here.gtau),
+            mult_q * (drain.value * here.gtau),
         );
         ckt.matrix(
             here.sNodePrime,
             here.qNode,
-            mult_q * (partition.source.value * here.gtau),
+            mult_q * (source.value * here.gtau),
         );
         ckt.matrix(here.gNodePrime, here.qNode, -(mult_q * (here.gtau)));
     }
