@@ -2446,16 +2446,17 @@ mod tests {
         let p = 1.2e-14;
         let gain: f64 = -9.585_764_503_17e11;
         let baseline = (gain * p).next_up();
-        let (value, _) =
-            conditioned_derivative(p, |point| Ok(Some(Complex::real(gain * point - baseline))))
-                .unwrap()
-                .unwrap();
+        let (value, _) = conditioned_derivative(p, |point| {
+            Ok(Some(Complex::real(gain.mul_add(point, -baseline))))
+        })
+        .unwrap()
+        .unwrap();
         assert!(((value.re - gain) / gain).abs() < 1e-10);
 
         // A nonzero mean slope must not hide a genuine cusp.
         assert!(
             conditioned_derivative(0., |point| {
-                Ok(Some(Complex::real(3. * point + point.abs())))
+                Ok(Some(Complex::real(3.0f64.mul_add(point, point.abs()))))
             })
             .unwrap()
             .is_none()
@@ -2516,7 +2517,7 @@ mod tests {
         let mut result = [Complex::ZERO; 3];
         perturbed
             .visit_products(&x, |row, [real, imaginary]| {
-                result[row] = Complex::new(real.total(), imaginary.total())
+                result[row] = Complex::new(real.total(), imaginary.total());
             })
             .unwrap();
         assert_eq!(result, [Complex::real(1.), Complex::ZERO, Complex::ZERO]);
@@ -2527,7 +2528,7 @@ mod tests {
             .unwrap()
             .negate()
             .visit_products(&x, |row, [real, imaginary]| {
-                result[row] = Complex::new(real.total(), imaginary.total())
+                result[row] = Complex::new(real.total(), imaginary.total());
             })
             .unwrap();
         assert_eq!(result, [Complex::ZERO; 3]);
@@ -2630,7 +2631,7 @@ mod tests {
         let mut seen = Vec::new();
         perturbed
             .visit_products(&[Complex::real(1.); 4], |row, [real, imaginary]| {
-                seen.push((row, Complex::new(real.total(), imaginary.total())))
+                seen.push((row, Complex::new(real.total(), imaginary.total())));
             })
             .unwrap();
         assert_eq!(
@@ -2692,7 +2693,7 @@ mod tests {
         ));
         let capacity = tainted.capacity();
         mask_nonfinite(&mut rhs, &blocks, &mut tainted);
-        assert!(tainted.is_empty());
+        assert_eq!(tainted, [] as [bool; 0]);
         assert_eq!(tainted.capacity(), capacity);
         assert!(!probe_tainted(Probe::Current { row: 0 }, &blocks, &tainted));
         assert!(rhs.is_finite());
@@ -2780,13 +2781,16 @@ mod tests {
             stepping: super::Stepping::Decade,
             steps: 3,
             start: 1.,
-            stop: 4.6060996915966586,
+            stop: 4.606_099_691_596_658_6,
         };
         // On platforms whose log10 differs, still check the grid policy
         // against the separately rounded product on that platform.
         let scaled = 3. * sweep.stop.log10();
         let want = (scaled + 1.01).trunc();
-        assert_eq!(super::frequencies(&sweep).unwrap().len() as f64, want);
+        assert_eq!(
+            f64::from(u32::try_from(super::frequencies(&sweep).unwrap().len()).unwrap()),
+            want
+        );
     }
 
     #[test]

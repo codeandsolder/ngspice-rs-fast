@@ -2437,13 +2437,15 @@ mod tests {
             let c = (plus.charge - minus.charge) / (2. * h);
             let current_scale = p.current.abs().max(plus.current.abs()) / h;
             assert!(
-                (g - p.conductance).abs() <= 1e-5 * p.conductance.abs() + 1e-9 * current_scale,
+                (g - p.conductance).abs()
+                    <= 1e-9f64.mul_add(current_scale, 1e-5 * p.conductance.abs()),
                 "{v}: dI/dV {g} vs {}",
                 p.conductance
             );
             let charge_scale = p.charge.abs().max(plus.charge.abs()) / h;
             assert!(
-                (c - p.capacitance).abs() <= 1e-5 * p.capacitance.abs() + 1e-9 * charge_scale,
+                (c - p.capacitance).abs()
+                    <= 1e-9f64.mul_add(charge_scale, 1e-5 * p.capacitance.abs()),
                 "{v}: dQ/dV {c} vs {}",
                 p.capacitance
             );
@@ -2543,7 +2545,7 @@ mod tests {
     }
 
     #[test]
-    fn diode_taylor_exponential_coefficients_survive_scaled_overflow() -> SpiceResult<()> {
+    fn diode_taylor_exponential_coefficients_survive_scaled_overflow() {
         use crate::maths::taylor::Jet;
         let v = Jet::affine(8, 720., 0.25);
         let law = super::taylor::exponential(&v, 1., 1e-300);
@@ -2551,11 +2553,10 @@ mod tests {
         let mut expected = scaled;
         for (k, coefficient) in law.slope.coefficients().iter().enumerate() {
             if k != 0 {
-                expected *= 0.25 / k as Real;
+                expected *= 0.25 / Real::from(u32::try_from(k).unwrap());
             }
             assert!((coefficient / expected - 1.).abs() < 2e-13);
         }
-        Ok(())
     }
 
     #[test]
@@ -2594,7 +2595,7 @@ mod tests {
             let xfc = (1. - fc).ln();
             let f1 = p * (1. - ((1. - m) * xfc).exp()) / (1. - m);
             let f2 = ((1. + m) * xfc).exp();
-            let f3 = 1. - fc * (1. + m);
+            let f3 = f64::mul_add(fc, -(1. + m), 1.);
             for cz in [0., 2.3e-12, 7.7e-9] {
                 for v in [-1., -0.0, fcp.next_down(), fcp, fcp.next_up(), fcp + 0.2] {
                     for diffusion in [None, Some((-0., -0.)), Some((-cz * f1, 1.2e-12))] {
@@ -2602,7 +2603,7 @@ mod tests {
                         let expected = if v < fcp {
                             let arg = 1. - v / p;
                             let sarg = (-m * arg.ln()).exp();
-                            let q = p * cz * (1. - arg * sarg) / (1. - m);
+                            let q = p * cz * f64::mul_add(arg, -sarg, 1.) / (1. - m);
                             let c = cz * sarg;
                             if diffusion.is_some() {
                                 (q0 + q, c0 + c)
@@ -2612,12 +2613,12 @@ mod tests {
                         } else {
                             let czf2 = cz / f2;
                             let tail =
-                                czf2 * (f3 * (v - fcp) + (m / (p + p)) * (v * v - fcp * fcp));
+                                czf2 * f64::mul_add(m / (p + p), v * v - fcp * fcp, f3 * (v - fcp));
                             let c = czf2 * (f3 + m * v / p);
                             if diffusion.is_some() {
-                                (q0 + cz * f1 + tail, c0 + c)
+                                (f64::mul_add(cz, f1, q0) + tail, c0 + c)
                             } else {
-                                (cz * f1 + tail, c)
+                                (f64::mul_add(cz, f1, tail), c)
                             }
                         };
                         let actual = law.charge(v, cz, diffusion);
@@ -2655,7 +2656,7 @@ mod tests {
         assert_eq!(current.to_bits(), conductance.to_bits());
         let law = DepletionLaw::new(0.7, 1., 0.5);
         let (q, c) = law.charge(0.35, 2e-12, None);
-        assert!((q - 0.7 * 2e-12 * std::f64::consts::LN_2).abs() < 1e-27);
+        assert!(f64::mul_add(0.7 * 2e-12, -std::f64::consts::LN_2, q).abs() < 1e-27);
         assert!((c - 4e-12).abs() < 1e-27);
     }
 
@@ -2681,7 +2682,7 @@ mod tests {
                     .0)
                 / (2. * h);
             assert!(
-                (derivative - g).abs() < 1e-7 * g.abs() + 4. * f64::EPSILON * 1e-14 / h,
+                (derivative - g).abs() < 1e-7f64.mul_add(g.abs(), 4. * f64::EPSILON * 1e-14 / h),
                 "{v}: {i} {derivative} {g}"
             );
         }
@@ -2726,10 +2727,13 @@ mod tests {
         // At nominal temperature the knee carries IBV at V = -BV (diotemp.c).
         let t = thermal("is=1e-14 bv=5.1 ibv=5m nbv=1.4", "m=2", 27.);
         let i = t.point(-5.1, 0.).unwrap().junction.current;
-        assert!((i + 2. * 5e-3).abs() < 1e-8 * 1e-2, "{i}");
+        assert!(2.0f64.mul_add(5e-3, i).abs() < 1e-8 * 1e-2, "{i}");
         // TCV shifts the breakdown voltage linearly (TLEV 0) or relatively
         // (TLEV 1) before matching against the heated saturation current.
-        for (tlev, tbv) in [(0, 10. - 1e-3 * 100.), (1, 10. * (1. - 1e-3 * 100.))] {
+        for (tlev, tbv) in [
+            (0, 1e-3f64.mul_add(-100., 10.)),
+            (1, 10. * 1e-3f64.mul_add(-100., 1.)),
+        ] {
             let t = thermal(&format!("bv=10 tcv=1m tlev={tlev} ibv=1e-3"), "", 127.);
             let expected =
                 breakdown_voltage(tbv, 1e-3, t.csat, t.vt, 1., crate::devices::DEFAULT_RELTOL)
@@ -2800,15 +2804,17 @@ mod tests {
         let t = thermal("isr=1e-11 vj=0.8 m=0.4", "", 27.);
         let p = t.point(0.6, 0.).unwrap();
         let (vterec, vj, m, v) = (2. * t.vt, 0.8, 0.4, 0.6);
-        let current = 1e-11 * ((v / vterec).exp() - 1.);
-        let t1: Real = (1. - v / vj).powi(2) + 0.005;
+        let current = 1e-11 * (v / vterec).exp_m1();
+        let t1: Real = (1. - v / vj).mul_add(1. - v / vj, 0.005);
         let factor = t1.powf(m / 2.);
         let c_derivative = -m * (1. - v / vj) * t1.powf(m / 2. - 1.);
         let bottom = t.csat * (v / t.vt).exp() / t.vt;
-        let expected =
-            bottom + 1e-11 * (v / vterec).exp() / vterec * factor + current * factor * c_derivative;
+        let expected = (current * factor).mul_add(
+            c_derivative,
+            f64::mul_add(1e-11 * (v / vterec).exp() / vterec, factor, bottom),
+        );
         assert!((p.ac_conductance - expected).abs() < 1e-12 * expected);
-        assert!(p.ac_conductance != p.junction.conductance);
+        assert_ne!(p.ac_conductance, p.junction.conductance);
     }
 
     #[test]
@@ -2823,7 +2829,7 @@ mod tests {
         let vt = K_OVER_Q * tk;
         let t = thermal("is=1e-14 n=1.2 eg=1.2 xti=2", "", 125.);
         let expected =
-            1e-14 * ((tk / tn - 1.) * 1.2 / (1.2 * vt) + 2. / 1.2 * (tk / tn).ln()).exp();
+            1e-14 * f64::mul_add(2. / 1.2, (tk / tn).ln(), (tk / tn - 1.) * 1.2 / (1.2 * vt)).exp();
         assert!((t.csat / expected - 1.).abs() < 1e-12);
         // DTEMP offsets the circuit temperature; TEMP replaces it.
         let offset = thermal("is=1e-14", "dtemp=98", 27.);
@@ -2839,9 +2845,13 @@ mod tests {
             "pj=1",
             77.,
         );
-        assert!((t.cjo - 10e-12 * 1.05).abs() < 1e-24 && (t.bottom.potential - 0.6).abs() < 1e-12);
         assert!(
-            (t.cjsw - 1e-12 * 1.15).abs() < 1e-24 && (t.sidewall.potential - 0.45).abs() < 1e-12
+            10e-12f64.mul_add(-1.05, t.cjo).abs() < 1e-24
+                && (t.bottom.potential - 0.6).abs() < 1e-12
+        );
+        assert!(
+            1e-12f64.mul_add(-1.15, t.cjsw).abs() < 1e-24
+                && (t.sidewall.potential - 0.45).abs() < 1e-12
         );
         // TLEVC 0 lowers the junction potential and raises CJO when heated.
         let hot = thermal("cjo=10p vj=0.7 m=0.4", "", 125.);

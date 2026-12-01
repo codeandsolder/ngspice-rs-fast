@@ -1233,7 +1233,7 @@ mod assembly_tests {
             ]
         );
         for row in [0, 2, 4, 6, 7] {
-            assert!(folded_row(&matrix, row).is_empty());
+            assert_eq!(folded_row(&matrix, row), []);
         }
     }
 
@@ -1307,9 +1307,9 @@ mod assembly_tests {
             })
         });
         let array = Array::build(&point, &state, 1., &constraints).unwrap();
-        assert!(!folded_row(&array.matrix, 2).is_empty());
-        assert!(folded_row(&array.matrix, 3).is_empty());
-        assert!(!folded_row(&array.matrix, 4).is_empty());
+        assert_ne!(folded_row(&array.matrix, 2), []);
+        assert_eq!(folded_row(&array.matrix, 3), []);
+        assert_ne!(folded_row(&array.matrix, 4), []);
         let rank =
             rank::projected_step(&array.matrix, &[0.; 5], &array.late, &array.optional, 4).unwrap();
         assert_eq!(rank.prefix_rank, 4);

@@ -1036,7 +1036,7 @@ mod tests {
             let cached = run.observation_work.borrow();
             let workspace = cached.as_ref().unwrap();
             assert_eq!(workspace.loaded.len(), 1);
-            assert!(workspace.loaded[0].currents.is_empty());
+            assert_eq!(workspace.loaded[0].currents, [] as [f64; 0]);
         }
         let selected = run
             .observe_real_selected(&request, &[], None, None, &[5, 6, 7, 8])
@@ -1403,8 +1403,8 @@ mod tests {
             let stored = run.observation_work.borrow();
             let work = stored.as_ref().unwrap();
             assert_eq!(work.loaded[0].epoch, work.epoch);
-            assert!(!work.loaded[0].currents.is_empty());
-            assert!(work.loaded[1].currents.is_empty());
+            assert_ne!(work.loaded[0].currents, [] as [f64; 0]);
+            assert_eq!(work.loaded[1].currents, [] as [f64; 0]);
             assert_eq!(work.loaded[1].epoch, 0);
         }
         assert_eq!(

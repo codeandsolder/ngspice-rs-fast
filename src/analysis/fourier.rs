@@ -301,7 +301,7 @@ mod tests {
     /// The default card's period: 1 kHz, with 200 grid subintervals of 5e-6 s.
     const FUNDAMENTAL: Real = 1.0e3;
     const PERIOD: Real = 1.0e-3;
-    const DIVISIONS: usize = 200;
+    const DIVISIONS: u32 = 200;
 
     fn loc() -> SourceLoc {
         SourceLoc::new(PathBuf::from("deck.cir"), 2, 1)
@@ -326,15 +326,10 @@ mod tests {
     }
 
     /// An evenly spaced sweep of `steps` intervals.
-    fn sweep(
-        from: Real,
-        to: Real,
-        steps: usize,
-        value: impl Fn(Real) -> Real,
-    ) -> Vec<(Real, Real)> {
+    fn sweep(from: Real, to: Real, steps: u32, value: impl Fn(Real) -> Real) -> Vec<(Real, Real)> {
         (0..=steps)
             .map(|step| {
-                let time = from + (to - from) * (step as Real) / (steps as Real);
+                let time = from + (to - from) * Real::from(step) / Real::from(steps);
                 (time, value(time))
             })
             .collect()
@@ -343,17 +338,22 @@ mod tests {
     /// The samples the resampling grid itself lands on: an exact-grid trace, so
     /// the quadrature's own error is the only one left.
     fn on_grid(value: impl Fn(Real) -> Real) -> Vec<(Real, Real)> {
-        let step = PERIOD / DIVISIONS as Real;
+        let step = PERIOD / Real::from(DIVISIONS);
         (0..=DIVISIONS)
             .map(|i| {
-                let time = (i as Real) * step;
+                let time = Real::from(i) * step;
                 (time, value(time))
             })
             .collect()
     }
 
     fn sine(amplitude: Real, harmonic: u32, phase: Real) -> impl Fn(Real) -> Real {
-        move |time: Real| amplitude * (TAU * (harmonic as Real) * FUNDAMENTAL * time + phase).sin()
+        move |time: Real| {
+            amplitude
+                * (TAU * Real::from(harmonic) * FUNDAMENTAL)
+                    .mul_add(time, phase)
+                    .sin()
+        }
     }
 
     fn out() -> VectorRequest {
@@ -497,8 +497,8 @@ mod tests {
         assert!(result.thd < 1e-14, "{result:?}");
         assert_eq!(result.vector, "v(out)");
         assert_eq!(result.unit, "voltage");
-        assert_eq!(result.divisions, DIVISIONS);
-        assert_eq!(result.samples, DIVISIONS + 1);
+        assert_eq!(u32::try_from(result.divisions).unwrap(), DIVISIONS);
+        assert_eq!(u32::try_from(result.samples).unwrap(), DIVISIONS + 1);
         assert_eq!(result.window.from, 0.0);
         assert_eq!(result.window.to, PERIOD);
         assert_eq!(result.harmonics[1].frequency, 2.0 * FUNDAMENTAL);
@@ -639,7 +639,7 @@ mod tests {
     fn a_jump_at_a_grid_point_is_refused_instead_of_choosing_a_limit() {
         // A duplicated time whose values differ is an unrepresented
         // discontinuity; the grid point at half a period lands exactly on it.
-        let half = 100.0 * (PERIOD / DIVISIONS as Real);
+        let half = 100.0 * (PERIOD / Real::from(DIVISIONS));
         let mut rows = on_grid(sine(1.0, 1, 0.0));
         let at = rows
             .iter()
@@ -663,7 +663,7 @@ mod tests {
     #[test]
     fn closed_grid_rejects_a_jump_in_any_duplicate_sample() {
         let mut rows = on_grid(sine(1., 1, 0.));
-        let index = DIVISIONS / 2;
+        let index = usize::try_from(DIVISIONS / 2).unwrap();
         let (time, value) = rows[index];
         rows.insert(index + 1, (time, value));
         rows.insert(index + 2, (time, value + 1.));
@@ -794,7 +794,7 @@ mod tests {
             // Exactly constant: the amplitude is pure rounding residue.
             |_time: Real| 2.0,
             // A fundamental below the quadrature's own resolution.
-            |time: Real| 2.0 + 1e-18 * (TAU * FUNDAMENTAL * time).sin(),
+            |time: Real| 1e-18f64.mul_add((TAU * FUNDAMENTAL * time).sin(), 2.0),
         ] {
             let error = failed(&tran(&on_grid(value)), &[out()], 9);
             assert!(matches!(error, SpiceError::Numerical { .. }), "{error}");
@@ -865,7 +865,7 @@ mod tests {
         assert!(printed(&text, "thd").abs() < 1e-14, "{text}");
     }
     /// Comparing the metadata separately and the floats by their bits also
-    /// catches signed-zero drift, unlike PartialEq alone.
+    /// catches signed-zero drift, unlike `PartialEq` alone.
     fn assert_identical(actual: &[FourierAnalysis], expected: &[FourierAnalysis]) {
         assert_eq!(actual, expected);
         let bits = |result: &FourierAnalysis| {

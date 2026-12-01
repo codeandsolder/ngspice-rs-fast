@@ -1860,7 +1860,7 @@ mod tests {
         let different = Bsim4::setup(&b, &inputs, false).unwrap();
         let second = Bsim4::setup(&again, &inputs, false).unwrap();
         assert_ne!(first.model.tnom.to_bits(), different.model.tnom.to_bits());
-        assert!(!first.warnings.is_empty());
+        assert_ne!(first.warnings, [] as [std::string::String; 0]);
         assert_eq!(first.warnings, different.warnings);
         let nominal = first.model.tnom.to_bits();
         first.model.tnom = 0.;

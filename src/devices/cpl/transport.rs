@@ -1345,7 +1345,7 @@ mod tests {
                 for col in row..conductors {
                     let diagonal = row == col;
                     r.push(if diagonal {
-                        20. + 0.1 * mode
+                        0.1f64.mul_add(mode, 20.)
                     } else if coupled {
                         0.15
                     } else {
@@ -1418,7 +1418,7 @@ mod tests {
             1.,
             &[0.05, 0.001, 0.08],
             &[250e-9, 0., 400e-9],
-            &[0.000001, 0., 0.000002],
+            &[0.000_001, 0., 0.000_002],
             &[100e-12, 0., 160e-12],
             CoupledLineLimits::default(),
         )

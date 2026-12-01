@@ -353,7 +353,7 @@ mod tests {
     fn limited_tail_preserves_representable_conductance_at_extreme_scales() -> SpiceResult<()> {
         // Independent 100-digit decimal evaluation of 4*g*exp(-2*z)/(1+exp(-2*z))^2.
         for (on, voltage, expected) in [
-            (1e300, 400., 1.467_149_833_671_074_9e-47),
+            (1e300, 400., 1.467_149_833_671_075e-47),
             (1e300, 700., 3.888_528_861_902_665e-308),
             (1e308, 720., 1.651_984_6e-317),
             (1e308, 727., Real::from_bits(3)),
@@ -363,7 +363,7 @@ mod tests {
             assert!(actual > 0.);
             let ulp = Real::from_bits(expected.to_bits() + 1) - expected;
             assert!(
-                (actual - expected).abs() <= 2e-13 * expected + ulp,
+                (actual - expected).abs() <= 2e-13f64.mul_add(expected, ulp),
                 "{actual:e} != {expected:e}"
             );
         }
@@ -392,7 +392,10 @@ mod tests {
         for on in [1e10, 1e14, 1e16, 1e100, 1e300] {
             let (u, slope, matched) = limited_join(0., on, 1., 1.);
             assert!(matched);
-            assert!((slope - 2. * u).abs() < 4e-15, "{on:e} {u:e} {slope:e}");
+            assert!(
+                2.0f64.mul_add(-u, slope).abs() < 4e-15,
+                "{on:e} {u:e} {slope:e}"
+            );
         }
         // (1+2^-52)*(1-2^-52) = 1-2^-104. The rounded product is
         // exactly one, but the positive remaining current must survive.

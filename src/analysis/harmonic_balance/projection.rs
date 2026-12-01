@@ -252,8 +252,8 @@ mod tests {
             let (g, c): (Vec<_>, Vec<_>) = lattice
                 .rows()
                 .map(|row| {
-                    let x = row[1] + row[2] * 0.5 + row[m - 1] * 0.8;
-                    (0.3 + (2. * x).exp(), 1e-12 * (1. + x * x))
+                    let x = f64::mul_add(row[m - 1], 0.8, f64::mul_add(row[2], 0.5, row[1]));
+                    (0.3 + (2. * x).exp(), 1e-12 * f64::mul_add(x, x, 1.))
                 })
                 .unzip();
             let mut gs = vec![Complex::ZERO; projection.size()];
@@ -275,7 +275,7 @@ mod tests {
                         } else {
                             -omega * basis[i - 1]
                         };
-                        2. * (g * basis[i] + c * derivative) / n
+                        2. * f64::mul_add(c, derivative, g * basis[i]) / n
                     };
                     for (v, &b) in row.iter_mut().zip(basis) {
                         *v = weight.mul_add(b, *v);

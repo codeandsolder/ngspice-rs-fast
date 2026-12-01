@@ -748,7 +748,7 @@ mod tests {
     fn multiple_periods_fold_as_vsrcload_does() {
         let p = pulse(0., 0., 3., 10.);
         for k in 0..4 {
-            let base = 2. + 10. * f64::from(k);
+            let base = 10.0f64.mul_add(f64::from(k), 2.);
             assert_eq!((v(&p, base, L), v(&p, base, R)), (1., 1.), "k={k}");
             assert_eq!(v(&p, base + 1.5, R), 5., "k={k}");
             assert_eq!(v(&p, base + 3., R), 1., "k={k}");
@@ -769,7 +769,10 @@ mod tests {
         assert!(p.value_at(f64::INFINITY, L).is_err());
         let tiny = Pulse::new(0., 1., 0., 0., 0., 0., 1e-300).unwrap();
         assert!(tiny.value_at(1., R).is_err());
-        assert!(p.value_at(MAX_CYCLE * p.period() + p.delay(), R).is_err());
+        assert!(
+            p.value_at(MAX_CYCLE.mul_add(p.period(), p.delay()), R)
+                .is_err()
+        );
         let finite = p.with_count(2.).unwrap();
         assert_eq!(finite.value_at(Real::MAX, R).unwrap(), p.initial());
     }

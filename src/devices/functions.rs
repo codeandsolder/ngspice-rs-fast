@@ -1307,7 +1307,7 @@ mod tests {
         // Delay, damping and phase.
         let spec = sine([Some(10.), Some(0.1), Some(2.), Some(30.)]);
         let s = spec.resolve(&timing()).unwrap();
-        let before = 0.5 + 2. * (30f64.to_radians()).sin();
+        let before = 2.0f64.mul_add((30f64.to_radians()).sin(), 0.5);
         assert!(close(spec.time_zero().unwrap(), before));
         for t in [0., 0.05, 0.1] {
             assert!(close(s.value_at(t, L).unwrap(), before));
@@ -1315,7 +1315,8 @@ mod tests {
         }
         let t = 0.1 + 0.0125;
         let want = 0.5
-            + 2. * (2. * PI * 10. * 0.0125 + 30f64.to_radians()).sin() * (-2.0_f64 * 0.0125).exp();
+            + 2. * (2. * PI * 10.).mul_add(0.0125, 30f64.to_radians()).sin()
+                * (-2.0_f64 * 0.0125).exp();
         assert!(close(s.value_at(t, R).unwrap(), want));
         assert_eq!(s.corners(), [0.1]);
     }
@@ -1467,12 +1468,17 @@ mod tests {
         let f = spec.resolve(&timing()).unwrap();
         assert_eq!(f.value_at(0.1, R).unwrap(), 0.);
         assert_eq!(f.value_at(0.2, L).unwrap(), 0.);
-        let right = 1. + 2. * (30f64.to_radians() + 2. * (90f64.to_radians()).sin()).sin();
+        let right = 2.0f64.mul_add(
+            2.0f64
+                .mul_add((90f64.to_radians()).sin(), 30f64.to_radians())
+                .sin(),
+            1.,
+        );
         assert!(close(f.value_at(0.2, R).unwrap(), right));
         let s: Real = 0.0123;
         let want = 1.
-            + 2. * ((2. * PI * 100. * s + 30f64.to_radians())
-                + 2. * (2. * PI * 10. * s + 90f64.to_radians()).sin())
+            + 2. * ((2. * PI * 100.).mul_add(s, 30f64.to_radians())
+                + 2. * (2. * PI * 10.).mul_add(s, 90f64.to_radians()).sin())
             .sin();
         assert!(close(f.value_at(0.2 + s, L).unwrap(), want));
         assert_eq!(f.corners(), [0.2]);
@@ -1518,12 +1524,14 @@ mod tests {
         assert_eq!(a.value_at(0.1, L).unwrap(), 0.);
         let s: Real = 0.0031;
         let want = 0.1
-            + (1. + 0.5 * (2. * PI * 10. * s + 45f64.to_radians()).sin())
-                * (2. * PI * 1000. * s + 60f64.to_radians()).sin();
+            + 0.5f64.mul_add((2. * PI * 10.).mul_add(s, 45f64.to_radians()).sin(), 1.)
+                * (2. * PI * 1000.).mul_add(s, 60f64.to_radians()).sin();
         assert!(close(a.value_at(0.1 + s, R).unwrap(), want));
         assert!(close(
             a.value_at(0.1, R).unwrap(),
-            0.1 + (1. + 0.5 * 45f64.to_radians().sin()) * 60f64.to_radians().sin()
+            0.5f64
+                .mul_add(45f64.to_radians().sin(), 1.)
+                .mul_add(60f64.to_radians().sin(), 0.1)
         ));
     }
 
@@ -1596,7 +1604,7 @@ mod tests {
         // vsrcload.c evaluates one value whatever the limit: the end of the
         // first pass is not folded (`time > end_time` is strict), later exact
         // boundaries fold to the restart value.
-        let p = PwlSource::new(knots.clone(), 0.5, Some(1.)).unwrap();
+        let p = PwlSource::new(knots, 0.5, Some(1.)).unwrap();
         assert_eq!(p.repeat(), Some(1));
         assert_eq!(p.value_at(2.5, L).unwrap(), 0.5);
         assert_eq!(p.value_at(2.5, R).unwrap(), 0.5);
@@ -1653,11 +1661,11 @@ mod tests {
                                 y
                             } else {
                                 let fraction = (t - a) / (b - a);
-                                x + fraction * (y - x)
+                                f64::mul_add(fraction, y - x, x)
                             }
                         })
                     })
-                    .unwrap_or(knots.last().unwrap().1);
+                    .unwrap_or_else(|| knots.last().unwrap().1);
                 assert_eq!(p.interpolate(t).to_bits(), expected.to_bits(), "t={t}");
             }
         }
@@ -1810,14 +1818,14 @@ mod tests {
     #[test]
     fn indexed_window_matches_original_delayed_repeat_iterator() {
         let knots = vec![(-0., 0.), (0.0012, 1.), (0.0025, 0.), (0.0031, 2.)];
-        for delay in [-0.000013, 0., 0.000013] {
+        for delay in [-0.000_013, 0., 0.000_013] {
             let source = PwlSource::new(knots.clone(), delay, Some(0.0012)).unwrap();
             let period = knots[3].0 - knots[1].0;
             let mut complete = Vec::<Real>::new();
             for cycle in 0..=100 {
                 let first = if cycle == 0 { 0 } else { 2 };
                 for &(knot, _) in &knots[first..] {
-                    let t = delay + knot + period * Real::from(cycle);
+                    let t = f64::mul_add(period, Real::from(cycle), delay + knot);
                     if complete.last().is_none_or(|last| t > *last) {
                         complete.push(t);
                     }

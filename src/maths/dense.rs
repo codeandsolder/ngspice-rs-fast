@@ -912,7 +912,9 @@ mod tests {
         let mut matrix = Matrix::zeros(2, 3).unwrap();
         for row in 0..2 {
             for col in 0..3 {
-                matrix.set(row, col, (row * 3 + col) as f64).unwrap();
+                matrix
+                    .set(row, col, f64::from(u32::try_from(row * 3 + col).unwrap()))
+                    .unwrap();
             }
         }
         let transposed = matrix.transpose().unwrap();

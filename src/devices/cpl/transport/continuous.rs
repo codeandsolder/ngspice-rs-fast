@@ -1612,7 +1612,7 @@ mod tests {
         let mut segments = Vec::new();
         let mut start = 0.;
         let mut saw_marker = false;
-        let arrival = 17. * 0.1e-9 + continuous.first_outgoing[1];
+        let arrival = 17.0f64.mul_add(0.1e-9, continuous.first_outgoing[1]);
         for step in 1..=120 {
             let end = Real::from(step) * 0.1e-9;
             let pulse = |first: i32, rise: i32, last: i32, fall: i32| {

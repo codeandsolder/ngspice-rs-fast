@@ -1454,15 +1454,10 @@ mod tests {
     }
 
     /// `(time, value)` rows of an evenly spaced sweep.
-    fn sweep(
-        from: Real,
-        to: Real,
-        steps: usize,
-        value: impl Fn(Real) -> Real,
-    ) -> Vec<(Real, Real)> {
+    fn sweep(from: Real, to: Real, steps: u32, value: impl Fn(Real) -> Real) -> Vec<(Real, Real)> {
         (0..=steps)
             .map(|step| {
-                let time = from + (to - from) * (step as Real) / (steps as Real);
+                let time = from + (to - from) * Real::from(step) / Real::from(steps);
                 (time, value(time))
             })
             .collect()
@@ -1592,8 +1587,8 @@ mod tests {
                 }
             };
             let h = |i: usize| points[i + 1].0 - points[i].0;
-            let mut expected = 3. * h(0) * (y(0) + 3. * (y(1) + y(2)) + y(3)) / 8.;
-            expected += h(3) * (y(3) + 4. * y(4) + y(5)) / 3.;
+            let mut expected = 3. * h(0) * (3.0f64.mul_add(y(1) + y(2), y(0)) + y(3)) / 8.;
+            expected += h(3) * (4.0f64.mul_add(y(4), y(3)) + y(5)) / 3.;
             for i in 5..8 {
                 expected += h(i) * (y(i) + y(i + 1)) / 2.;
             }

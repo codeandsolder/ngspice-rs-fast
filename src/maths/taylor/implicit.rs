@@ -143,7 +143,7 @@ mod tests {
                     actual.coefficients().iter().zip(expected.coefficients())
                 {
                     assert!(
-                        (actual - expected).abs() <= 2e-15 * expected.abs() + 1e-30,
+                        (actual - expected).abs() <= 2e-15f64.mul_add(expected.abs(), 1e-30),
                         "{actual:e} != {expected:e}"
                     );
                 }

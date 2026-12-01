@@ -200,13 +200,29 @@ fn verify<K: Kernel>(
                         if let Some(row) = row {
                             for degree in 0..=order {
                                 let o = orientation(degree);
-                                expected_f[degree][row] += point.current[degree * width + i] * o;
-                                expected_q[degree][row] += point.charge[degree * width + i] * o;
+                                expected_f[degree][row] = f64::mul_add(
+                                    point.current[degree * width + i],
+                                    o,
+                                    expected_f[degree][row],
+                                );
+                                expected_q[degree][row] = f64::mul_add(
+                                    point.charge[degree * width + i],
+                                    o,
+                                    expected_q[degree][row],
+                                );
                                 for (j, &column) in lane_rows.iter().enumerate() {
                                     if let Some(column) = column {
                                         let k = (degree * width + i) * width + j;
-                                        expected_g[degree][row][column] += point.conductance[k] * o;
-                                        expected_c[degree][row][column] += point.capacitance[k] * o;
+                                        expected_g[degree][row][column] = f64::mul_add(
+                                            point.conductance[k],
+                                            o,
+                                            expected_g[degree][row][column],
+                                        );
+                                        expected_c[degree][row][column] = f64::mul_add(
+                                            point.capacitance[k],
+                                            o,
+                                            expected_c[degree][row][column],
+                                        );
                                     }
                                 }
                             }
@@ -347,7 +363,7 @@ fn producer_guards_use_intrinsic_germ_and_exact_one_sided_selection() -> TestRes
             .unknowns()
             .node_row(*local.last().unwrap())
             .filter(|_| resistance != 0.)
-            .unwrap_or(circuit.unknowns().node_row(anode).unwrap());
+            .unwrap_or_else(|| circuit.unknowns().node_row(anode).unwrap());
         let outer = circuit.unknowns().node_row(anode).unwrap();
         let run = circuit.prepare_run();
         let dae = run.prepare_physical_dae(
@@ -431,7 +447,7 @@ fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestRe
         ) -> model_kernel_api::Result<()> {
             out.current.fill(0.);
             out.conductance.fill(0.);
-            for (degree, coefficients) in input.coefficients.chunks_exact(2).enumerate() {
+            for (degree, coefficients) in input.coefficients.as_chunks::<2>().0.iter().enumerate() {
                 let charge = c * (coefficients[0] - coefficients[1]);
                 out.charge[2 * degree..2 * degree + 2].copy_from_slice(&[charge, -charge]);
                 out.capacitance[4 * degree..4 * degree + 4].copy_from_slice(&if degree == 0 {

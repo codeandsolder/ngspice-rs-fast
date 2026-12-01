@@ -2487,7 +2487,7 @@ mod tests {
     fn ijth_vjm_inverts_the_limited_diode_current() {
         // With XExpBV = 0 the limit is where Isb * (exp(V/Nvtm) - 1) = Ijth.
         let v = dio_ijth_vjm_eval(0.025, 0.1, 1e-14, 0.0);
-        let current = 1e-14 * ((v / 0.025).exp() - 1.0);
+        let current = 1e-14 * (v / 0.025).exp_m1();
         assert!((current - 0.1).abs() < 1e-12, "{current}");
     }
 
@@ -2504,7 +2504,9 @@ mod tests {
         for temperature in [100., 250., 300.15, 400., 1000.] {
             let actual = thermal_bandgap_difference(nominal, temperature, 1.16, 7.02e-4, 1108.);
             let reverse = thermal_bandgap_difference(temperature, nominal, 1.16, 7.02e-4, 1108.);
-            assert!((actual + reverse).abs() < 8. * f64::EPSILON * actual.abs() + 1e-30);
+            assert!(
+                (actual + reverse).abs() < f64::mul_add(8. * f64::EPSILON, actual.abs(), 1e-30)
+            );
         }
         assert!(log_temperature_ratio(1e-300, 1e300).is_finite());
         assert!(log_temperature_ratio(1e300, 1e-300).is_finite());
@@ -2553,7 +2555,7 @@ mod tests {
             let nvtm = 0.025;
             let limit = forward_limit(nvtm, ratio, 1., Some(coefficient));
             let z = (limit.voltage / nvtm).exp_m1();
-            let reconstructed = z + coefficient * (z / (1. + z));
+            let reconstructed = f64::mul_add(coefficient, z / (1. + z), z);
             assert!(
                 (reconstructed / ratio - 1.).abs() < 2e-13,
                 "ratio={ratio:e}, breakdown={coefficient:e}"

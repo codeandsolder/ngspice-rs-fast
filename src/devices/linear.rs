@@ -1207,7 +1207,7 @@ mod tests {
         for i in 0..128 {
             let i = Real::from(i);
             waveforms.push(Waveform::Pwl(
-                PwlSource::plain(vec![(i * 0.125, 0.), (i * 0.125 + 0.1, 1.)]).unwrap(),
+                PwlSource::plain(vec![(i * 0.125, 0.), (f64::mul_add(i, 0.125, 0.1), 1.)]).unwrap(),
             ));
         }
         for (start, end) in [

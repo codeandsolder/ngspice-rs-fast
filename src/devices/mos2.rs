@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn depletion_width_retains_reference_density_product_order() {
         let mut model = level(0., 0., true, 0.);
-        for nsub in [1.23456789e14, 1.3456789e16, 9.87345e17] {
+        for nsub in [1.234_567_89e14, 1.345_678_9e16, 9.87345e17] {
             model.surface.nsub = Some(nsub);
             let expected = ((EPSILON_SI + EPSILON_SI) / (CHARGE * nsub * 1e6)).sqrt();
             assert_eq!(
@@ -875,7 +875,7 @@ mod tests {
             clm.drain_current(&op_clm, 2., 3., 0.),
             clm.drain_current(&op_clm, 2., 4., 0.),
         );
-        let expected = (1. - 0.05 * 3.) / (1. - 0.05 * 4.);
+        let expected = 0.05f64.mul_add(-3., 1.) / 0.05f64.mul_add(-4., 1.);
         assert!((high.cdrain / low.cdrain - expected).abs() < 1e-12);
     }
 
@@ -890,10 +890,20 @@ mod tests {
         };
         let (a1, b1) = (0.4 / 0.75, -2.0 * (2.5 + 1.2));
         let c1 = -2.0 * 0.4 * 1.2;
-        let d1 = 2.0 * 2.5 * (0.7 + 1.2) - 0.49 - 4.0 / 3.0 * 0.4 * 0.7f64.powf(1.5);
+        let d1 = f64::mul_add(
+            4.0 / 3.0 * 0.4,
+            -0.7f64.powf(1.5),
+            f64::mul_add(2.0 * 2.5, 0.7 + 1.2, -0.49),
+        );
         let x = baum_root(&inputs).unwrap();
         assert!(x > 0.);
-        let poly = |x: Real| x.powi(4) + a1 * x.powi(3) + b1 * x * x + c1 * x + d1;
+        let poly = |x: Real| {
+            f64::mul_add(
+                c1,
+                x,
+                (b1 * x).mul_add(x, f64::mul_add(a1, x.powi(3), x.powi(4))),
+            ) + d1
+        };
         assert!(poly(x).abs() < 1e-9);
         // It is the smallest positive root: no sign change below it.
         let mut previous = poly(1e-9);
@@ -929,7 +939,7 @@ mod tests {
         )?;
         // With GAMMA=DELTA=UEXP=0, y=VDSAT solves
         // y²-2(u+xv)y+2*u*xv=0; the smaller root is independent of bulk.
-        let u = gate.clone().offset(-operating.vbi);
+        let u = gate.offset(-operating.vbi);
         let xv = model.vmax * operating.params.length / (operating.params.mobility * 1e-4);
         let norm = u.clone().multiply(&u).offset(xv * xv).sqrt()?;
         let sat = u
@@ -955,7 +965,7 @@ mod tests {
                     let a = actual.map_or(0., |jet| jet.coefficients()[degree]);
                     let b = expected.map_or(0., |jet| jet.coefficients()[degree]);
                     assert!(
-                        (a - b).abs() <= 1e-11 * b.abs() + 2e-15,
+                        (a - b).abs() <= 1e-11f64.mul_add(b.abs(), 2e-15),
                         "degree {degree}: {a:e} != {b:e}"
                     );
                 }
@@ -992,12 +1002,17 @@ mod tests {
             // value at small, positive drain voltages outside C's deadband.
             let h = 1e-6;
             let scalar = |vds| model.drain_current(&operating, 2., vds, -0.3).cdrain / vds;
-            let expected = 2. * scalar(h) - scalar(2. * h);
+            let expected = 2.0f64.mul_add(scalar(h), -scalar(2. * h));
             assert!(
-                (actual - expected).abs() <= 1e-8 * expected.abs() + 1e-15,
+                (actual - expected).abs() <= 1e-8f64.mul_add(expected.abs(), 1e-15),
                 "{model:?}: {actual:e} != {expected:e}"
             );
-            assert!((result.current.value.coefficients()[1] - 0.02 * actual).abs() < 1e-15);
+            assert!(
+                0.02f64
+                    .mul_add(-actual, result.current.value.coefficients()[1])
+                    .abs()
+                    < 1e-15
+            );
         }
         Ok(())
     }
@@ -1039,12 +1054,12 @@ mod tests {
                         let base = scalar(biases);
                         assert!(
                             (point.current.point() - base.cdrain).abs()
-                                <= 1e-12 * base.cdrain.abs() + 1e-18,
+                                <= 1e-12f64.mul_add(base.cdrain.abs(), 1e-18),
                             "{model:?}, {biases:?}: current"
                         );
                         assert!(
                             (point.vdsat.point() - base.vdsat).abs()
-                                <= 1e-12 * base.vdsat.abs() + 1e-14,
+                                <= 1e-12f64.mul_add(base.vdsat.abs(), 1e-14),
                             "{model:?}, {biases:?}: vdsat"
                         );
                         for k in 0..3 {
@@ -1076,7 +1091,8 @@ mod tests {
                                 let expected = 8_f64.mul_add(hi - lo, ll - hh) / (12. * h);
                                 let floor = if name == "current" { 1e-14 } else { 1e-9 };
                                 assert!(
-                                    (actual - expected).abs() <= 2e-6 * expected.abs() + floor,
+                                    (actual - expected).abs()
+                                        <= 2e-6f64.mul_add(expected.abs(), floor),
                                     "{model:?}, {biases:?}, {name} partial {k}: {actual:e} != {expected:e}"
                                 );
                             }

@@ -730,15 +730,19 @@ mod tests {
                 1.,
                 1. + epsilon,
                 1.5,
-                1. + 1.5 * voltage,
-                1.5 * residual_factor - (1. + epsilon) * (1. + 1.5 * voltage),
+                1.5f64.mul_add(voltage, 1.),
+                f64::mul_add(
+                    1. + epsilon,
+                    -1.5f64.mul_add(voltage, 1.),
+                    1.5 * residual_factor,
+                ),
             ),
             (
                 2.,
                 1.,
                 -(1. + epsilon),
                 2. - voltage,
-                -(1. + epsilon) * (2. - voltage) - residual_factor,
+                f64::mul_add(-(1. + epsilon), 2. - voltage, -residual_factor),
             ),
         ] {
             let expected = (scale * residual_factor * other_factor).exp();
@@ -773,7 +777,7 @@ mod tests {
             let field = edge_field(&drain, &gate, factor, offset, material, 2.);
             let coefficients = field.value.coefficients();
             assert_eq!(coefficients[0], expected);
-            assert_eq!(coefficients[1], 0.0625 + factor * 0.125);
+            assert_eq!(coefficients[1], f64::mul_add(factor, 0.125, 0.0625));
             assert!(coefficients[2..].iter().all(|&value| value == 0.));
             for (gradient, expected) in field.gradient.iter().zip([0.5, -factor * 0.5]) {
                 let coefficients = gradient.as_ref().unwrap().coefficients();
@@ -812,7 +816,7 @@ mod tests {
                     - (hi[index] - lo[index]) / (2. * h))
                     / 3.;
                 assert!(
-                    (slope - difference).abs() < 1e-6 * slope.abs() + 1e-8,
+                    (slope - difference).abs() < 1e-6f64.mul_add(slope.abs(), 1e-8),
                     "{argument}: {slope:e}, {difference:e}"
                 );
             }

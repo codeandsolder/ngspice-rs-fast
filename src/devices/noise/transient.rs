@@ -66,7 +66,7 @@ mod tests {
         assert!((p - 0.8).abs() < 1e-14);
         let c0 = telegraph_covariance(3., 2., 8., 0.);
         let c1 = telegraph_covariance(3., 2., 8., 1.);
-        assert!((c0 - 9. * 0.8 * 0.2).abs() < 1e-14);
+        assert!(f64::mul_add(9. * 0.8, -0.2, c0).abs() < 1e-14);
         assert!((c1 / c0 - (-0.625_f64).exp()).abs() < 1e-14);
     }
 }

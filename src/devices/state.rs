@@ -1436,7 +1436,10 @@ mod tests {
                 let mut device = history.device_of(&mut trial, ordinal).unwrap();
                 for slot in 0..device.len() {
                     device
-                        .set(slot, (step * 100 + ordinal * 10 + slot) as f64)
+                        .set(
+                            slot,
+                            f64::from(u32::try_from(step * 100 + ordinal * 10 + slot).unwrap()),
+                        )
                         .unwrap();
                 }
             }
@@ -1447,7 +1450,9 @@ mod tests {
         for ordinal in 0..circuit.device_count() {
             let mut device = history.device_of(&mut previous, ordinal).unwrap();
             for slot in 0..device.len() {
-                device.set(slot, (ordinal * 10 + slot) as f64).unwrap();
+                device
+                    .set(slot, f64::from(u32::try_from(ordinal * 10 + slot).unwrap()))
+                    .unwrap();
             }
         }
         let snapshot = previous.snapshot().unwrap();
@@ -1469,14 +1474,24 @@ mod tests {
                 device.report_nonconvergence().unwrap();
             }
             for slot in 0..device.len() {
-                assert_eq!(device.iterate(slot), Some((ordinal * 10 + slot) as f64));
+                assert_eq!(
+                    device.iterate(slot),
+                    Some(f64::from(u32::try_from(ordinal * 10 + slot).unwrap()))
+                );
                 assert_eq!(
                     device.accepted(ACCEPTED_DEPTH, slot),
-                    Some((ordinal * 10 + slot) as f64)
+                    Some(f64::from(u32::try_from(ordinal * 10 + slot).unwrap()))
                 );
-                device.patch_state1(slot, 2000. + slot as f64).unwrap();
-                assert_eq!(device.accepted(1, slot), Some(2000. + slot as f64));
-                device.set(slot, 3000. + slot as f64).unwrap();
+                device
+                    .patch_state1(slot, 2000. + f64::from(u32::try_from(slot).unwrap()))
+                    .unwrap();
+                assert_eq!(
+                    device.accepted(1, slot),
+                    Some(2000. + f64::from(u32::try_from(slot).unwrap()))
+                );
+                device
+                    .set(slot, 3000. + f64::from(u32::try_from(slot).unwrap()))
+                    .unwrap();
             }
         };
         {

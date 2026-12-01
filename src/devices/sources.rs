@@ -1353,7 +1353,7 @@ mod tests {
         );
         assert_eq!(
             crate::devices::functions::phase_radians(123_456_789_012_345.).to_bits(),
-            (105. * std::f64::consts::PI / 180.).to_bits()
+            105.0_f64.to_radians().to_bits()
         );
     }
 

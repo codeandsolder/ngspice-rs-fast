@@ -1699,7 +1699,7 @@ Values:
             super::BinaryByteOrder::LittleEndian,
         )
         .unwrap();
-        writer.begin_plot(header.clone()).unwrap();
+        writer.begin_plot(header).unwrap();
         assert_eq!(writer.active_point_count(), Some(0));
         for value in [0.0, 1.0, 2.0] {
             writer

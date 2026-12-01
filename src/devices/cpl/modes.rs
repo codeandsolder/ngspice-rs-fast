@@ -339,9 +339,9 @@ mod tests {
             let v1 = modes.voltage_basis[2 + mode];
             close(v0.abs(), v1.abs(), 1e-6);
             if mode == 0 {
-                assert!(v0.signum() == v1.signum());
+                assert_eq!(v0.signum(), v1.signum());
             } else {
-                assert!(v0.signum() != v1.signum());
+                assert_ne!(v0.signum(), v1.signum());
             }
         }
     }
@@ -366,8 +366,8 @@ mod tests {
                 let mut cv = 0.;
                 let mut li = 0.;
                 for k in 0..n {
-                    cv += line.c.data()[row * n + k] * modes.voltage_basis[k * n + mode];
-                    li += line.l.data()[row * n + k] * modes.current_basis[k * n + mode];
+                    cv = line.c.data()[row * n + k].mul_add(modes.voltage_basis[k * n + mode], cv);
+                    li = line.l.data()[row * n + k].mul_add(modes.current_basis[k * n + mode], li);
                 }
                 close(cv, modes.current_basis[row * n + mode], 1e-17);
                 close(li, lambda * modes.voltage_basis[row * n + mode], 1e-13);
@@ -413,8 +413,8 @@ mod tests {
                     let mut l = 0.;
                     let mut c = 0.;
                     for k in 0..order {
-                        l += left[k * order + row] * left[k * order + col];
-                        c += right[k * order + row] * right[k * order + col];
+                        l = f64::mul_add(left[k * order + row], left[k * order + col], l);
+                        c = f64::mul_add(right[k * order + row], right[k * order + col], c);
                     }
                     inductance.set(row, col, l * 4e-9).unwrap();
                     capacitance.set(row, col, c * 2e-12).unwrap();
@@ -484,7 +484,8 @@ mod tests {
             let mut trace_lc = 0.;
             for row in 0..order {
                 for col in 0..order {
-                    trace_lc += line.l.data()[row * order + col] * line.c.data()[col * order + row];
+                    trace_lc = line.l.data()[row * order + col]
+                        .mul_add(line.c.data()[col * order + row], trace_lc);
                 }
             }
             assert!(

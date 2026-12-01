@@ -807,7 +807,7 @@ mod tests {
             let knots: Vec<_> = (0..count)
                 .map(|index| {
                     let x = Real::from(index) / Real::from(count - 1);
-                    let time = x * x + 1e-8 * x;
+                    let time = 1e-8f64.mul_add(x, x * x);
                     let mut wave = super::super::Affine::scalar((x * 13.).sin());
                     wave.set(1, (x * 7.).cos(), 4);
                     wave.set(3, x * x, 4);
@@ -847,7 +847,8 @@ mod tests {
                 let knots: Vec<_> = (0..=64)
                     .map(|i| {
                         let time = Real::from(i) / 64.;
-                        let wave = sign * amplitude * (0.2 + time + 0.001 * time * (1. - time));
+                        let wave =
+                            sign * amplitude * f64::mul_add(0.001 * time, 1. - time, 0.2 + time);
                         Knot { time, wave }
                     })
                     .collect();
@@ -882,9 +883,9 @@ mod tests {
             .map(|i| {
                 let time = Real::from(i) / 64.;
                 let shape = time * (1. - time);
-                let mut wave = Affine::scalar(time + 0.002 * shape);
-                wave.set(1, time + 0.001 * shape, 3);
-                wave.set(2, 1. - time + 0.003 * shape, 3);
+                let mut wave = Affine::scalar(0.002f64.mul_add(shape, time));
+                wave.set(1, 0.001f64.mul_add(shape, time), 3);
+                wave.set(2, 0.003f64.mul_add(shape, 1. - time), 3);
                 Knot { time, wave }
             })
             .collect();
@@ -926,8 +927,8 @@ mod tests {
                 let y = sample(knots, b, 0.).unwrap().evaluate(&delta);
                 let u = sample(&reduced, a, 0.).unwrap().evaluate(&delta);
                 let v = sample(&reduced, b, 0.).unwrap().evaluate(&delta);
-                exact_energy += (b - a) * product_integral(x, y, x, y);
-                reduced_energy += (b - a) * product_integral(u, v, u, v);
+                exact_energy = f64::mul_add(b - a, product_integral(x, y, x, y), exact_energy);
+                reduced_energy = f64::mul_add(b - a, product_integral(u, v, u, v), reduced_energy);
                 assert!(energy_factor * reduced_energy <= exact_energy + 1e-12);
                 assert!((u - x).abs() <= 1e-3 * (1. + delta[0].abs() + delta[1].abs()));
             }

@@ -2261,7 +2261,7 @@ mod tests {
         let v = -0.5;
         let (current, conductance) = j.current(v, vt, 0.);
         let arg = (3. * vt / (v * std::f64::consts::E)).powi(3);
-        assert!((current + 1e-14 * (1. + arg)).abs() < 1e-28);
+        assert!(1e-14f64.mul_add(1. + arg, current).abs() < 1e-28);
         assert!((conductance - 1e-14 * 3. * arg / v).abs() < 1e-30);
         // Continuous value and slope at -3 vt.
         let edge = -3. * vt;

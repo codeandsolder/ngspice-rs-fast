@@ -24,7 +24,9 @@ fn irregular(n: usize, count: usize) -> Vec<(usize, usize)> {
     let mut state = 0x879a_eda3_7e45_a2b1_u64;
     (0..count)
         .map(|i| {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
             let col = ((state >> 32) % n as u64) as usize;
             let row = if i.is_multiple_of(3) {
                 n / 2
@@ -100,7 +102,7 @@ fn mesh(side: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
-fn construction_samples(name: &str, n: usize, input: &[(usize, usize)], repeats: usize) {
+fn construction_samples(name: &str, n: usize, input: &[(usize, usize)], repeats: u32) {
     let extra: Vec<_> = (0..n)
         .step_by(13)
         .flat_map(|row| [(row, (row + 7) % n), (row, row)])
@@ -119,8 +121,8 @@ fn construction_samples(name: &str, n: usize, input: &[(usize, usize)], repeats:
             extension_seconds += start.elapsed().as_secs_f64();
             black_box((pattern, extended));
         }
-        setup.push(setup_seconds * 1e6 / repeats as f64);
-        extension.push(extension_seconds * 1e6 / repeats as f64);
+        setup.push(setup_seconds * 1e6 / f64::from(repeats));
+        extension.push(extension_seconds * 1e6 / f64::from(repeats));
     }
     setup.sort_by(f64::total_cmp);
     extension.sort_by(f64::total_cmp);

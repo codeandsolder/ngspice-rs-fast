@@ -252,7 +252,11 @@ mod tests {
         }
         eprintln!("old eigensolver converged on {converged}/896 randomized matrices");
         assert!(converged >= 500);
-        for magnitude in [1.0, 1.0 + 16.0 * Real::EPSILON, 1.0 + 512.0 * Real::EPSILON] {
+        for magnitude in [
+            1.0,
+            16.0f64.mul_add(Real::EPSILON, 1.0),
+            512.0f64.mul_add(Real::EPSILON, 1.0),
+        ] {
             for sign in [-1.0, 1.0] {
                 assert!(compare_dense(2, &[(0, 1, sign * magnitude)]));
             }
@@ -298,14 +302,20 @@ mod tests {
         let mut budget = ValidationBudget::new(limits);
         for _ in 0..2 {
             assert_eq!(
-                budget.check(2, 1, [(0, 1, 0.5)].into_iter(), SITE).unwrap(),
+                budget
+                    .check(2, 1, std::iter::once((0, 1, 0.5)), SITE)
+                    .unwrap(),
                 None
             );
         }
-        assert!(budget.check(2, 1, [(0, 1, 0.5)].into_iter(), SITE).is_err());
+        assert!(
+            budget
+                .check(2, 1, std::iter::once((0, 1, 0.5)), SITE)
+                .is_err()
+        );
         assert!(
             ValidationBudget::new(MutualLimits::default())
-                .check(2, 1, [(0, 1, Real::NAN)].into_iter(), SITE)
+                .check(2, 1, std::iter::once((0, 1, Real::NAN)), SITE)
                 .is_err()
         );
         assert!(sparse_work(usize::MAX, 1).is_none());

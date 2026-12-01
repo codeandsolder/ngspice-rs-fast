@@ -486,9 +486,9 @@ mod tests {
             for index in 0..n {
                 let value = sampler.sample(name, &args, &location).unwrap() - 10.;
                 sum += value;
-                square += value * value;
+                square = value.mul_add(value, square);
                 if index > 0 {
-                    cross += value * previous;
+                    cross = value.mul_add(previous, cross);
                 }
                 previous = value;
             }

@@ -1304,7 +1304,7 @@ impl Search<'_> {
 }
 
 #[cfg(test)]
-pub(crate) fn report_c_trace(load: &PencilLoad, name: &str, trace: &str) {
+pub fn report_c_trace(load: &PencilLoad, name: &str, trace: &str) {
     let mut search = Search::new(load).unwrap();
     let result = search.find_zeros();
     let first_difference = search.trace.iter().zip(trace.lines()).enumerate().find_map(

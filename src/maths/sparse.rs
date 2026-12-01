@@ -1795,7 +1795,7 @@ mod tests {
         let mut seed = 17_u64;
         let mut positions = Vec::new();
         for _ in 0..1000 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let row = ((seed >> 32) % 101) as usize;
             let col = ((seed >> 40) % 101) as usize;
             if !row.is_multiple_of(3) {

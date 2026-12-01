@@ -1232,7 +1232,7 @@ mod tests {
                 // Affine for order one, quadratic otherwise. All samples
                 // and the independent analytic derivative are exact dyadics.
                 let curvature = if order == 1 { 0. } else { 0.5 };
-                let value = |t: f64| 2. + t * (3. + curvature * t);
+                let value = |t: f64| t.mul_add(3. + curvature * t, 2.);
                 let mut time = 0.;
                 let accepted = c.deltas[..c.charge_history_len()]
                     .iter()
@@ -1241,7 +1241,7 @@ mod tests {
                         value(time)
                     })
                     .collect::<Vec<_>>();
-                let previous = 3. - 2. * curvature * c.dt();
+                let previous = f64::mul_add(2. * curvature, -c.dt(), 3.);
                 let q = c.advance_from_rate(&accepted, Some(previous), 3.).unwrap();
                 assert!(close(q, value(0.)), "{method:?} order {order}: {q}");
                 let mut samples = vec![q];
@@ -1646,8 +1646,12 @@ mod tests {
         type Poly = (fn(f64) -> f64, fn(f64) -> f64, u8);
         let polys: [Poly; 3] = [
             (|_| 3.0, |_| 0.0, 1),
-            (|t| 2.0 * t - 1.0, |_| 2.0, 1),
-            (|t| t * t - 3.0 * t + 0.5, |t| 2.0 * t - 3.0, 2),
+            (|t| 2.0f64.mul_add(t, -1.0), |_| 2.0, 1),
+            (
+                |t| 3.0f64.mul_add(-t, t * t) + 0.5,
+                |t| 2.0f64.mul_add(t, -3.0),
+                2,
+            ),
         ];
         let (h1, h) = (0.3, 0.7);
         let warm = history(&[0.2, h1]);
@@ -1669,8 +1673,8 @@ mod tests {
     fn trapezoidal_integration_matches_its_rule() {
         let (h1, h) = (0.4, 0.25);
         let warm = history(&[h1]);
-        let f = |t: f64| t * t + t;
-        let df = |t: f64| 2.0 * t + 1.0;
+        let f = |t: f64| t.mul_add(t, t);
+        let df = |t: f64| 2.0f64.mul_add(t, 1.0);
         let c = warm.trial(TRAP, 2, h, DEFAULT_XMU).unwrap();
         assert!(c.needs_previous_derivative());
         assert_eq!(c.charge_history_len(), 1);
@@ -1680,7 +1684,7 @@ mod tests {
         assert!(close(companion.conductance, 2.0 * 2.0 / h));
         assert!(close(
             companion.current,
-            companion.derivative - c.ag()[0] * q[0]
+            c.ag()[0].mul_add(-q[0], companion.derivative)
         ));
         let be = warm.trial(TRAP, 1, h, DEFAULT_XMU).unwrap();
         let companion = be.integrate(&q, None, 1.0).unwrap();
@@ -1868,7 +1872,7 @@ mod tests {
     /// Direct transcription of the order-1/2 `CKTterr` divided differences.
     fn reference_terr(c: &Coefficients, q: &[f64], d: [f64; 2], t: &TruncationTolerances) -> f64 {
         let h = &c.deltas;
-        let volttol = t.abstol + t.reltol * d[0].abs().max(d[1].abs());
+        let volttol = t.reltol.mul_add(d[0].abs().max(d[1].abs()), t.abstol);
         let chargetol = t.reltol * q[0].abs().max(q[1].abs()).max(t.chgtol) / c.dt();
         let tol = volttol.max(chargetol);
         let dd = |a: f64, b: f64, h: f64| (a - b) / h;
@@ -2039,16 +2043,16 @@ mod tests {
 
     /// An independent solve of the `nicomcof.c` system: `sum_i ag_i
     /// (s_i/h)^j = -[j == 1]/h` by Gaussian elimination with partial pivoting.
-    fn vandermonde_ag(deltas: &[f64], order: usize) -> Vec<f64> {
-        let n = order + 1;
+    fn vandermonde_ag(deltas: &[f64], order: u8) -> Vec<f64> {
+        let n = usize::from(order) + 1;
         let h = deltas[0];
         let mut s = vec![0.0; n];
         for i in 1..n {
             s[i] = s[i - 1] + deltas[i - 1];
         }
-        let mut m: Vec<Vec<f64>> = (0..n)
+        let mut m: Vec<Vec<f64>> = (0..=order)
             .map(|j| {
-                let mut row: Vec<f64> = s.iter().map(|si| (si / h).powi(j as i32)).collect();
+                let mut row: Vec<f64> = s.iter().map(|si| (si / h).powi(i32::from(j))).collect();
                 row.push(if j == 1 { -1.0 / h } else { 0.0 });
                 row
             })
@@ -2102,7 +2106,7 @@ mod tests {
             let close6 = |a: f64, b: f64| (a - b).abs() <= 1e-9 * (1.0 + b.abs());
             assert!(close6(companion.derivative, df(times[0])), "order {order}");
             assert!(close6(c.predict(&q[1..]).unwrap(), q[0]), "order {order}");
-            let reference = vandermonde_ag(&c.deltas, usize::from(order));
+            let reference = vandermonde_ag(&c.deltas, order);
             for (a, b) in c.ag().iter().zip(&reference) {
                 assert!(
                     (a - b).abs() <= 1e-10 * b.abs().max(1.0 / TRIAL_STEP),
@@ -2145,11 +2149,14 @@ mod tests {
         for order in 1..=6_u8 {
             let k = i32::from(order);
             let a = 3.0e-3;
-            let q: Vec<f64> = times.iter().map(|t| a * t.powi(k + 1) + 1e-9 * t).collect();
+            let q: Vec<f64> = times
+                .iter()
+                .map(|t| f64::mul_add(a, t.powi(k + 1), 1e-9 * t))
+                .collect();
             let d = [2e-3, 1e-3];
             let c = warm.trial(GEAR6, order, TRIAL_STEP, DEFAULT_XMU).unwrap();
             let del = c.truncation_timestep(&q, d, &tol).unwrap();
-            let volttol = tol.abstol + tol.reltol * 2e-3;
+            let volttol = f64::mul_add(tol.reltol, 2e-3, tol.abstol);
             let chargetol = tol.reltol * q[0].abs().max(q[1].abs()).max(tol.chgtol) / TRIAL_STEP;
             let base = tol.trtol * volttol.max(chargetol)
                 / tol.abstol.max(constants[usize::from(order) - 1] * a);
