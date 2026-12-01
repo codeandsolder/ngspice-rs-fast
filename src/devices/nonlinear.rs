@@ -2393,9 +2393,9 @@ mod tests {
     }
     fn parameters(model: &str, instance: &str) -> SpiceResult<DiodeParameters> {
         let n = deck(model, instance);
-        let resolver = ModelResolver::new(&n.models)?;
+        let model_catalog = ModelResolver::new(&n.models)?;
         let instance = &n.devices[0];
-        let resolved = resolver.resolve(instance)?.unwrap();
+        let resolved = model_catalog.resolve(instance)?.unwrap();
         let setters = canonical(
             resolved.card().parameters.iter(),
             MODEL_ALIASES,
@@ -2416,8 +2416,8 @@ mod tests {
     }
     fn instantiate(model: &str, instance: &str) -> SpiceResult<Box<dyn Device>> {
         let n = deck(model, instance);
-        let resolver = ModelResolver::new(&n.models)?;
-        let resolved = resolver.resolve(&n.devices[0])?.unwrap();
+        let model_catalog = ModelResolver::new(&n.models)?;
+        let resolved = model_catalog.resolve(&n.devices[0])?.unwrap();
         crate::primitives::NodeTable::new().transaction(|nodes| {
             Diode::instantiate(&n.devices[0], nodes, &resolved, &ModelContext::default())
         })
@@ -2425,29 +2425,29 @@ mod tests {
 
     /// Central differences of current and charge against the analytic
     /// conductance and capacitance, away from C's region boundaries.
-    fn assert_derivatives(t: &Thermal, voltages: &[Real]) {
-        for &v in voltages {
-            let h = 1e-6 * v.abs().max(1e-2);
-            let p = t.point(v, 1e-12).unwrap().junction;
+    fn assert_derivatives(thermal_point: &Thermal, voltages: &[Real]) {
+        for &voltage in voltages {
+            let step = 1e-6 * voltage.abs().max(1e-2);
+            let point = thermal_point.point(voltage, 1e-12).unwrap().junction;
             let (plus, minus) = (
-                t.point(v + h, 1e-12).unwrap().junction,
-                t.point(v - h, 1e-12).unwrap().junction,
+                thermal_point.point(voltage + step, 1e-12).unwrap().junction,
+                thermal_point.point(voltage - step, 1e-12).unwrap().junction,
             );
-            let g = (plus.current - minus.current) / (2. * h);
-            let c = (plus.charge - minus.charge) / (2. * h);
-            let current_scale = p.current.abs().max(plus.current.abs()) / h;
+            let numeric_conductance = (plus.current - minus.current) / (2. * step);
+            let numeric_capacitance = (plus.charge - minus.charge) / (2. * step);
+            let current_scale = point.current.abs().max(plus.current.abs()) / step;
             assert!(
-                (g - p.conductance).abs()
-                    <= 1e-9f64.mul_add(current_scale, 1e-5 * p.conductance.abs()),
-                "{v}: dI/dV {g} vs {}",
-                p.conductance
+                (numeric_conductance - point.conductance).abs()
+                    <= 1e-9f64.mul_add(current_scale, 1e-5 * point.conductance.abs()),
+                "{voltage}: dI/dV {numeric_conductance} vs {}",
+                point.conductance
             );
-            let charge_scale = p.charge.abs().max(plus.charge.abs()) / h;
+            let charge_scale = point.charge.abs().max(plus.charge.abs()) / step;
             assert!(
-                (c - p.capacitance).abs()
-                    <= 1e-9f64.mul_add(charge_scale, 1e-5 * p.capacitance.abs()),
-                "{v}: dQ/dV {c} vs {}",
-                p.capacitance
+                (numeric_capacitance - point.capacitance).abs()
+                    <= 1e-9f64.mul_add(charge_scale, 1e-5 * point.capacitance.abs()),
+                "{voltage}: dQ/dV {numeric_capacitance} vs {}",
+                point.capacitance
             );
         }
     }
@@ -2667,27 +2667,30 @@ mod tests {
     #[test]
     fn charge_derivative_and_current_jacobian_are_consistent() {
         let depletion = DepletionLaw::new(1., 0.5, 0.5);
-        for v in [-1., -0.08, -0.02, 0., 0.49, 0.5, 0.51, 0.7] {
-            let h = 1e-7;
-            let (q, c) = depletion.charge(v, 2e-12, None);
-            let derivative = (depletion.charge(v + h, 2e-12, None).0
-                - depletion.charge(v - h, 2e-12, None).0)
-                / (2. * h);
+        for voltage in [-1., -0.08, -0.02, 0., 0.49, 0.5, 0.51, 0.7] {
+            let step = 1e-7;
+            let (charge, capacitance) = depletion.charge(voltage, 2e-12, None);
+            let derivative = (depletion.charge(voltage + step, 2e-12, None).0
+                - depletion.charge(voltage - step, 2e-12, None).0)
+                / (2. * step);
             assert!(
-                (derivative - c).abs() < 1e-8 * c.abs(),
-                "{v}: {q} {derivative} {c}"
+                (derivative - capacitance).abs() < 1e-8 * capacitance.abs(),
+                "{voltage}: {charge} {derivative} {capacitance}"
             );
-            let (i, g) = junction_current(v, 0.026, 1e-14, ReverseBoundary::Exponential).unwrap();
-            let derivative = (junction_current(v + h, 0.026, 1e-14, ReverseBoundary::Exponential)
-                .unwrap()
-                .0
-                - junction_current(v - h, 0.026, 1e-14, ReverseBoundary::Exponential)
+            let (current, conductance) =
+                junction_current(voltage, 0.026, 1e-14, ReverseBoundary::Exponential).unwrap();
+            let derivative =
+                (junction_current(voltage + step, 0.026, 1e-14, ReverseBoundary::Exponential)
                     .unwrap()
-                    .0)
-                / (2. * h);
+                    .0
+                    - junction_current(voltage - step, 0.026, 1e-14, ReverseBoundary::Exponential)
+                        .unwrap()
+                        .0)
+                    / (2. * step);
             assert!(
-                (derivative - g).abs() < 1e-7f64.mul_add(g.abs(), 4. * f64::EPSILON * 1e-14 / h),
-                "{v}: {i} {derivative} {g}"
+                (derivative - conductance).abs()
+                    < 1e-7f64.mul_add(conductance.abs(), 4. * f64::EPSILON * 1e-14 / step),
+                "{voltage}: {current} {derivative} {conductance}"
             );
         }
     }

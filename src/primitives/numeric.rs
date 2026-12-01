@@ -54,9 +54,7 @@ pub fn exact_nonnegative_integer<T: TryFrom<u128>>(value: Real) -> Option<T> {
 )]
 pub fn exact_unsigned_real<T: TryInto<u128>>(value: T) -> Option<Real> {
     let value = value.try_into().ok()?;
-    if value == 0
-        || u128::BITS - value.leading_zeros() - value.trailing_zeros() <= Real::MANTISSA_DIGITS
-    {
+    if value == 0 || value.bit_width() - value.trailing_zeros() <= Real::MANTISSA_DIGITS {
         Some(value as Real)
     } else {
         None

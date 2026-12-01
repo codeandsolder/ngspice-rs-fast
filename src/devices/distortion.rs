@@ -788,19 +788,22 @@ mod tests {
         let r = var(2, at[2]);
         let mut q1 = q;
         q1.value += 1.;
-        let f = p.mul(&q).plus(&r).exp().div(&q1.sqrt());
+        let exponential_ratio = p.mul(&q).plus(&r).exp().div(&q1.sqrt());
         check(
-            &f,
+            &exponential_ratio,
             |p, q, r| f64::mul_add(p, q, r).exp() / (q + 1.).sqrt(),
             at,
         );
-        let g = p.times(2.).tan().mul(&p.inv());
-        check(&g, |p, _, _| (2. * p).tan() / p, at);
+        let tangent_ratio = p.times(2.).tan().mul(&p.inv());
+        check(&tangent_ratio, |p, _, _| (2. * p).tan() / p, at);
         // The mixed third derivative of p q r is exactly 1.
         assert_eq!(p.mul(&q).mul(&r).d3_pqr, 1.);
         // sqrtder.c: all derivatives vanish at a zero argument.
         assert_eq!(Dderivs::default().sqrt(), Dderivs::default());
-        let t = Taylor::single(2., 3.);
-        assert_eq!((t.xx, t.xxx, t.yy), (2., 3., 0.));
+        let single_taylor = Taylor::single(2., 3.);
+        assert_eq!(
+            (single_taylor.xx, single_taylor.xxx, single_taylor.yy),
+            (2., 3., 0.)
+        );
     }
 }

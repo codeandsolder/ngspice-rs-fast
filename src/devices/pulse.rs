@@ -998,13 +998,13 @@ mod tests {
     }
     #[test]
     fn finite_train_event_kinds_and_long_inactive_window() {
+        use WaveformEventKind::{PulseCountCut, PulseEdge, PulsePeriodStart, PulseTrailingRequest};
         let finite = pulse(1., 2., 3., 10.).with_count(1.25).unwrap();
         let mut iterator = finite.breakpoints_in(0., 1e30).unwrap();
         let mut events = Vec::new();
         while let Some(event) = iterator.next_event() {
             events.push((event.time, event.kind));
         }
-        use WaveformEventKind::{PulseCountCut, PulseEdge, PulsePeriodStart, PulseTrailingRequest};
         assert_eq!(
             events,
             [

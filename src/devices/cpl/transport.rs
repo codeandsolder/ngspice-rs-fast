@@ -1454,7 +1454,12 @@ mod tests {
                 let a = full.get(i);
                 let b = reduced.get(j);
                 match (a, b) {
-                    (Some(a), Some(b)) if a.time.hi == b.time.hi => {
+                    (Some(a), Some(b))
+                        if a.time
+                            .hi
+                            .partial_cmp(&b.time.hi)
+                            .is_some_and(std::cmp::Ordering::is_eq) =>
+                    {
                         omitted += (a.impulse - b.impulse).abs();
                         i += 1;
                         j += 1;

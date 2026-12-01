@@ -296,7 +296,10 @@ impl StateLayout {
 
 #[cfg(test)]
 mod tests {
-    use super::{Coordinate, InstanceTopology, compact_rows};
+    use super::{
+        Coordinate::{Ground, Internal, Terminal},
+        InstanceTopology, compact_rows,
+    };
     use crate::primitives::NodeId;
     use model_prepare_osdi::schema::NodePair;
 
@@ -316,7 +319,6 @@ mod tests {
             pair(7, Some(8)),
         ];
         let topology = InstanceTopology::new(9, 2, &hints, &[true; 7])?;
-        use Coordinate::{Ground, Internal, Terminal};
         assert_eq!(
             topology.mapping(),
             [
@@ -348,7 +350,6 @@ mod tests {
         ];
         let topology =
             InstanceTopology::new(5, 2, &hints, &[true, true, true, true, true, true, false])?;
-        use Coordinate::{Ground, Internal, Terminal};
         assert_eq!(
             topology.mapping(),
             [Terminal(0), Terminal(1), Terminal(0), Ground, Internal(0)]
@@ -360,7 +361,6 @@ mod tests {
     #[test]
     fn omitted_terminal_is_an_internal_unknown_until_collapsed() -> anyhow::Result<()> {
         let topology = InstanceTopology::new(4, 1, &[pair(2, Some(1))], &[true])?;
-        use Coordinate::{Internal, Terminal};
         assert_eq!(
             topology.mapping(),
             [Terminal(0), Internal(0), Internal(0), Internal(1)]

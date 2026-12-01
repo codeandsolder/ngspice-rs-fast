@@ -657,17 +657,17 @@ mod tests {
         let off = model.drain_current(&op, 0.5, 1., 0.);
         assert_eq!([off.cdrain, off.gm, off.gds, off.gmbs], [0.; 4]);
         assert_eq!(off.vdsat, 0.);
-        // Saturation: KC W/L vgon^NC (1 + lambda vds).
-        let vgon: Real = 2. - von(3.);
+        // Saturation: KC W/L overdrive^NC (1 + lambda vds).
+        let overdrive: Real = 2. - von(3.);
         let sat = model.drain_current(&op, 2., 3., 0.);
-        let idsat = 2e-4 * vgon.powf(1.3);
+        let idsat = 2e-4 * overdrive.powf(1.3);
         assert!(idsat.mul_add(-0.03f64.mul_add(3., 1.), sat.cdrain).abs() <= 1e-15 * idsat);
-        assert!(1.6f64.mul_add(-vgon.powf(0.8), sat.vdsat).abs() <= 1e-14);
+        assert!(1.6f64.mul_add(-overdrive.powf(0.8), sat.vdsat).abs() <= 1e-14);
         // Linear: the saturation current times (2 - x) x, x = vds / vdsat.
-        let vgon: Real = 2. - von(0.3);
+        let overdrive: Real = 2. - von(0.3);
         let lin = model.drain_current(&op, 2., 0.3, 0.);
-        let x = 0.3 / (1.6 * vgon.powf(0.8));
-        let expected = 2e-4 * vgon.powf(1.3) * 0.03f64.mul_add(0.3, 1.) * (2. - x) * x;
+        let x = 0.3 / (1.6 * overdrive.powf(0.8));
+        let expected = 2e-4 * overdrive.powf(1.3) * 0.03f64.mul_add(0.3, 1.) * (2. - x) * x;
         assert!((lin.cdrain - expected).abs() <= 1e-15 * expected);
         // Continuity at vds = vdsat.
         let at = model.drain_current(&op, 2., 1.5, 0.);

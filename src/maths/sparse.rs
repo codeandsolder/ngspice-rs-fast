@@ -2073,7 +2073,7 @@ mod tests {
             matrix
                 .triplets()
                 .iter()
-                .any(|t| t.row == 0 && t.col == 2 && t.value == 7.)
+                .any(|t| t.row == 0 && t.col == 2 && t.value.to_bits() == 7.0_f64.to_bits())
         );
     }
 

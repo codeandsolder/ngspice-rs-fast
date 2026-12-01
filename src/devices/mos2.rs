@@ -908,12 +908,16 @@ mod tests {
         // It is the smallest positive root: no sign change below it.
         let mut previous = poly(1e-9);
         let mut t = 1e-9;
-        while t < x * (1. - 1e-6) {
+        for _ in 0..1000 {
+            if t >= x * (1. - 1e-6) {
+                break;
+            }
             let value = poly(t);
             assert!(value.signum() == previous.signum(), "{t}");
             previous = value;
             t += x / 1000.;
         }
+        assert!(t >= x * (1. - 1e-6));
     }
 
     /// Independent closed-form biquadratic saturation, including all

@@ -1056,6 +1056,13 @@ mod tests {
         (m, warnings)
     }
 
+    fn read_field(model: &mut Model, field: &str, real_sentinel: Real) -> (Real, Real) {
+        let Some(value) = model.real_mut(field) else {
+            return (Real::from(*model.int_mut(field).unwrap()), -123_456.);
+        };
+        (*value, real_sentinel)
+    }
+
     #[test]
     fn literal_defaults_agree_with_the_generated_facts() {
         let (mut m, warnings) = defaulted(1);
@@ -1064,11 +1071,7 @@ mod tests {
         for &(keyword, expected) in super::super::defaults_data::LITERALS {
             let p = super::super::DEVICE.model.get(keyword).unwrap();
             let field = p.c_field.unwrap();
-            let actual = if let Some(v) = m.real_mut(field) {
-                *v
-            } else {
-                Real::from(*m.int_mut(field).unwrap())
-            };
+            let actual = read_field(&mut m, field, 0.).0;
             assert_eq!(actual.to_bits(), expected.to_bits(), "{keyword}");
             checked += 1;
         }
@@ -1102,20 +1105,12 @@ mod tests {
             let p = super::super::DEVICE.model.get(keyword).unwrap();
             let field = p.c_field.unwrap();
             let given = p.c_given.unwrap();
-            let (actual, original) = if let Some(slot) = ungiven.real_mut(field) {
-                (*slot, sentinel)
-            } else {
-                (Real::from(*ungiven.int_mut(field).unwrap()), -123_456.)
-            };
+            let (actual, original) = read_field(&mut ungiven, field, sentinel);
             if actual.to_bits() != original.to_bits() {
                 changed += 1;
                 assert_eq!(actual.to_bits(), expected.to_bits(), "{keyword}");
             }
-            let explicit = if let Some(slot) = given_model.real_mut(field) {
-                *slot
-            } else {
-                Real::from(*given_model.int_mut(field).unwrap())
-            };
+            let explicit = read_field(&mut given_model, field, sentinel).0;
             assert_eq!(explicit.to_bits(), original.to_bits(), "{keyword}");
             assert!(!*ungiven.flag_mut(given).unwrap(), "{keyword}");
             assert!(*given_model.flag_mut(given).unwrap(), "{keyword}");

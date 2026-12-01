@@ -923,7 +923,7 @@ mod tests {
                 let parsed_stop = crate::primitives::parse_spice_number(&arguments[8]).unwrap();
                 let equal = almost_equal_ulps(parsed_start, parsed_stop, 3);
                 let integrated = if mode == "lin" {
-                    equal && parsed_start != parsed_stop
+                    equal && parsed_start.to_bits() != parsed_stop.to_bits()
                 } else {
                     !equal
                 };

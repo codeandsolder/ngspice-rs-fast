@@ -2357,7 +2357,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(results.len(), limit);
-        assert!(results.iter().all(|result| result.value == 1.));
+        for result in &results {
+            assert_eq!(result.value, 1.);
+        }
         assert!(scope.get("same").is_none());
     }
 

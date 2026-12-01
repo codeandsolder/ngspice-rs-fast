@@ -227,8 +227,7 @@ mod tests {
     #[test]
     fn derivative_matches_finite_differences() {
         let map = XspicePwl::new(&[(-1., -0.5), (0., 0.), (1., 2.), (3., 2.5)], 0.1).unwrap();
-        let mut x = -2.;
-        while x < 4. {
+        for x in std::iter::successors(Some(-2.), |x| Some(x + 0.0137)).take_while(|x| *x < 4.) {
             let h = 1e-7;
             let numeric = (map.evaluate(x + h).0 - map.evaluate(x - h).0) / (2. * h);
             let (_, analytic) = map.evaluate(x);
@@ -236,7 +235,6 @@ mod tests {
                 (numeric - analytic).abs() < 1e-5,
                 "{x}: {numeric} {analytic}"
             );
-            x += 0.0137;
         }
     }
 

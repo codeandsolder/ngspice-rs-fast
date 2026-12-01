@@ -1778,7 +1778,7 @@ impl PivotProducts {
     }
 
     #[cfg(test)]
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 }
@@ -5467,14 +5467,14 @@ mod tests {
         let n = 30;
         let mut seed = 19_u64;
         let mut entries = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut positions = std::collections::HashSet::new();
         for i in (1..=n).rev() {
             entries.push((i, i, 20.));
-            seen.insert((i, i));
+            positions.insert((i, i));
             for j in 0..5 {
                 seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
                 let c = (seed >> 32) as usize % n + 1;
-                if seen.insert((i, c)) {
+                if positions.insert((i, c)) {
                     entries.push((i, c, if j == 0 { -0. } else { 0.125 }));
                 }
             }

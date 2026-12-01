@@ -1659,13 +1659,13 @@ mod tests {
         }
     }
 
-    fn device(model: Model) -> (Jfet2, Operating) {
+    fn device(model: &Model) -> (Jfet2, Operating) {
         let device = Jfet2 {
             name: "j1".into(),
             model_name: "jm".into(),
             terminals: vec![],
             inner: [NodeId::GROUND; 3],
-            model,
+            model: *model,
             instance: Instance {
                 area: 1.5,
                 m: 1.,
@@ -1684,7 +1684,7 @@ mod tests {
     /// without the transient filters.
     #[test]
     fn ids_partials_are_the_current_derivatives() {
-        let (device, op) = device(model());
+        let (device, op) = device(&model());
         let memory = Memory {
             step: 3e-8,
             vgstrap: -0.7,
@@ -1749,7 +1749,7 @@ mod tests {
             let mut m = model();
             m.taug = taug;
             m.taud = taud;
-            let (device, op) = device(m);
+            let (device, op) = device(&m);
             let m = &device.model;
             let hg = relaxation(taug, memory.step);
             let hd = relaxation(taud, memory.step);
@@ -1813,7 +1813,7 @@ mod tests {
 
     #[test]
     fn the_channel_is_antisymmetric_without_filters() {
-        let (device, op) = device(model());
+        let (device, op) = device(&model());
         for (vgs, vgd) in [(-1., -1.5), (0.2, -2.), (-1.9, -1.95)] {
             let forward = device.point(&op, vgs, vgd, 0., None).unwrap().channel.0;
             let reverse = device.point(&op, vgd, vgs, 0., None).unwrap().channel.0;
@@ -1823,7 +1823,7 @@ mod tests {
 
     #[test]
     fn statz_charge_partials_are_its_derivatives() {
-        let (device, op) = device(model());
+        let (device, op) = device(&model());
         for vgs in [-4., -2.1, -1., 0., 0.3, 0.6, 0.85] {
             for vgd in [-5., -2., -0.5, 0.2, 0.7] {
                 let (_, cgs, cgd) = device.model.qgg(&op, vgs, vgd);
@@ -1853,7 +1853,7 @@ mod tests {
                 let mut m = model();
                 m.acgam = gamma;
                 [m.cgs, m.cgd] = caps;
-                let (device, op) = device(m);
+                let (device, op) = device(&m);
                 for bias in [[-4., -3.], [-1., -2.], [-2., -1.], [0.85, 0.2], [0.2, 0.85]] {
                     let [gs, gd] = bias;
                     let slopes = [0.31, -0.17];
@@ -1945,7 +1945,7 @@ mod tests {
 
         let mut m = model();
         m.cgs = 0.;
-        let (device, mut op) = device(m);
+        let (device, mut op) = device(&m);
         op.alpha = 0.;
         let gamma = device.model.acgam;
         let base = -1.;
@@ -1979,7 +1979,7 @@ mod tests {
         let mut m = model();
         m.taug = 0.;
         m.taud = 0.;
-        let (device, op) = device(m);
+        let (device, op) = device(&m);
         let p = device.point(&op, -0.8, -3., 1e-12, None).unwrap();
         let (gm, xgm, gds, xgds) = device.model.acload(
             &op,

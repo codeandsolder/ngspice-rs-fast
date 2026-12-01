@@ -759,9 +759,9 @@ mod tests {
 
     #[test]
     fn wide_and_deep_scopes_store_each_local_declaration_once() {
-        let mut body = String::new();
         const ROOTS: usize = 256;
         const SIBLINGS: usize = 256;
+        let mut body = String::new();
         for model in 0..ROOTS {
             writeln!(body, ".model root{model} r").unwrap();
         }

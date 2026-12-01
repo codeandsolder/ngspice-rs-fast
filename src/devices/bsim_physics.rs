@@ -2035,24 +2035,32 @@ mod tests {
                 }
             }
             for time in [0., 0.001, 0.02] {
-                let [u, a, e, r, l, b]: [Real; 6] =
+                let [overdrive, bulk_factor, field, resistance, shape, body]: [Real; 6] =
                     std::array::from_fn(|i| rates[i].mul_add(time, point[i]));
-                let drive = 2.0f64.mul_add(thermal, u);
-                let quadratic = 2. * a * f64::mul_add(a, r, (1. - l) / l);
-                let linear = drive.mul_add((3. * a).mul_add(r, 2. / l - 1.), a * e);
-                let constant = drive * (2. * drive).mul_add(r, e);
-                let y = value_at(&saturation.value.value, time);
-                // Check the polynomial rather than a second copy of the root.
-                let residual = (0.5 * quadratic * y).mul_add(y, (-linear).mul_add(y, constant));
+                let drive = 2.0f64.mul_add(thermal, overdrive);
+                let quadratic =
+                    2. * bulk_factor * f64::mul_add(bulk_factor, resistance, (1. - shape) / shape);
+                let linear = drive.mul_add(
+                    (3. * bulk_factor).mul_add(resistance, 2. / shape - 1.),
+                    bulk_factor * field,
+                );
+                let constant = drive * (2. * drive).mul_add(resistance, field);
+                let sat_voltage = value_at(&saturation.value.value, time);
+                // Check the polynomial rather than bulk_factor second copy of the root.
+                let residual = (0.5 * quadratic * sat_voltage)
+                    .mul_add(sat_voltage, (-linear).mul_add(sat_voltage, constant));
                 close(residual, 0., 3e-14 * constant.abs());
-                let expected_early = (2. * r * u).mul_add((-0.5 * a).mul_add(y / drive, 1.), e + y)
-                    / a.mul_add(r, 2. / l - 1.);
-                let body_factor = if b < -0.9 {
-                    20.0_f64.mul_add(b, 17.) / (0.8 + b)
+                let expected_early = (2. * resistance * overdrive).mul_add(
+                    (-0.5 * bulk_factor).mul_add(sat_voltage / drive, 1.),
+                    field + sat_voltage,
+                ) / bulk_factor.mul_add(resistance, 2. / shape - 1.);
+                let body_factor = if body < -0.9 {
+                    20.0_f64.mul_add(body, 17.) / (0.8 + body)
                 } else {
-                    1. / (1. + b)
+                    1. / (1. + body)
                 };
-                let expected_dibl = drive * drive / a.mul_add(y, drive) / 0.2 * body_factor;
+                let expected_dibl =
+                    drive * drive / bulk_factor.mul_add(sat_voltage, drive) / 0.2 * body_factor;
                 close(value_at(&early.value.value, time), expected_early, 1e-14);
                 close(value_at(&dibl.value.value, time), expected_dibl, 1e-14);
             }
@@ -2104,14 +2112,17 @@ mod tests {
                 }
             }
             for time in [0., 0.001, 0.02] {
-                let [u, a, d, e, b, r]: [Real; 6] =
+                let [overdrive, bulk_factor, drain, field, beta, resistance]: [Real; 6] =
                     std::array::from_fn(|i| rates[i].mul_add(time, point[i]));
-                let reference = b * u * (-0.5_f64).mul_add(a * d / 2.0f64.mul_add(thermal, u), 1.)
-                    / (1. + d / e);
+                let reference = beta
+                    * overdrive
+                    * (-0.5_f64)
+                        .mul_add(bulk_factor * drain / 2.0f64.mul_add(thermal, overdrive), 1.)
+                    / (1. + drain / field);
                 close(value_at(&channel.value.value, time), reference, 1e-24);
                 close(
                     value_at(&series.value.value, time),
-                    reference / reference.mul_add(r, 1.),
+                    reference / reference.mul_add(resistance, 1.),
                     1e-24,
                 );
             }

@@ -1654,7 +1654,7 @@ mod tests {
                 (t * t * 0.01, if i % 2 == 0 { t * 0.001 } else { -t * 1e12 })
             })
             .collect();
-        let p = PwlSource::new(knots.clone(), 0., None).unwrap();
+        let waveform = PwlSource::new(knots.clone(), 0., None).unwrap();
         for pair in knots.windows(2) {
             let (t0, t1) = (pair[0].0, pair[1].0);
             for t in [t0, t0.midpoint(t1), t1, t1.next_down(), t1.next_up()] {
@@ -1663,9 +1663,9 @@ mod tests {
                     .find_map(|w| {
                         let ((a, x), (b, y)) = (w[0], w[1]);
                         (b >= t).then(|| {
-                            if t == a {
+                            if t.partial_cmp(&a).is_some_and(std::cmp::Ordering::is_eq) {
                                 x
-                            } else if t == b {
+                            } else if t.partial_cmp(&b).is_some_and(std::cmp::Ordering::is_eq) {
                                 y
                             } else {
                                 let fraction = (t - a) / (b - a);
@@ -1674,7 +1674,11 @@ mod tests {
                         })
                     })
                     .unwrap_or_else(|| knots.last().unwrap().1);
-                assert_eq!(p.interpolate(t).to_bits(), expected.to_bits(), "t={t}");
+                assert_eq!(
+                    waveform.interpolate(t).to_bits(),
+                    expected.to_bits(),
+                    "t={t}"
+                );
             }
         }
         let single = PwlSource::new(vec![(0., -0.)], 0., None).unwrap();
@@ -1780,9 +1784,9 @@ mod tests {
                     .find_map(|w| {
                         let ((t0, v0), (t1, v1)) = (w[0], w[1]);
                         (t1 >= time).then(|| {
-                            if time == t0 {
+                            if time.partial_cmp(&t0).is_some_and(std::cmp::Ordering::is_eq) {
                                 v0
-                            } else if time == t1 {
+                            } else if time.partial_cmp(&t1).is_some_and(std::cmp::Ordering::is_eq) {
                                 v1
                             } else {
                                 let fraction = (time - t0) / (t1 - t0);

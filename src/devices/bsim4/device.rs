@@ -1846,9 +1846,9 @@ mod tests {
                 "BSIM4 cache\nm1 d g s 0 model l=1u w=10u\n.model model nmos level=54 mobmod=99\n.end\n",
             ))
             .unwrap();
-        let resolver = ModelResolver::new(&deck.models).unwrap();
+        let model_catalog = ModelResolver::new(&deck.models).unwrap();
         let inst = &deck.devices[0];
-        let resolved = resolver.resolve(inst).unwrap().unwrap();
+        let resolved = model_catalog.resolve(inst).unwrap().unwrap();
         let params = super::super::model_parameters(&resolved).unwrap();
         let a = Bsim4::model_setup(&resolved, &params, &inst.location, 27.).unwrap();
         let b = Bsim4::model_setup(&resolved, &params, &inst.location, 42.).unwrap();

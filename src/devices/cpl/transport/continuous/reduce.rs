@@ -922,15 +922,26 @@ mod tests {
             let mut exact_energy = 0.;
             let mut reduced_energy = 0.;
             for times in times.windows(2) {
-                let [a, b] = [times[0], times[1]];
-                let x = sample(knots, a, 0.).unwrap().evaluate(&delta);
-                let y = sample(knots, b, 0.).unwrap().evaluate(&delta);
-                let u = sample(&reduced, a, 0.).unwrap().evaluate(&delta);
-                let v = sample(&reduced, b, 0.).unwrap().evaluate(&delta);
-                exact_energy = f64::mul_add(b - a, product_integral(x, y, x, y), exact_energy);
-                reduced_energy = f64::mul_add(b - a, product_integral(u, v, u, v), reduced_energy);
+                let [start, end] = [times[0], times[1]];
+                let exact_start = sample(knots, start, 0.).unwrap().evaluate(&delta);
+                let exact_end = sample(knots, end, 0.).unwrap().evaluate(&delta);
+                let reduced_start = sample(&reduced, start, 0.).unwrap().evaluate(&delta);
+                let reduced_end = sample(&reduced, end, 0.).unwrap().evaluate(&delta);
+                exact_energy = f64::mul_add(
+                    end - start,
+                    product_integral(exact_start, exact_end, exact_start, exact_end),
+                    exact_energy,
+                );
+                reduced_energy = f64::mul_add(
+                    end - start,
+                    product_integral(reduced_start, reduced_end, reduced_start, reduced_end),
+                    reduced_energy,
+                );
                 assert!(energy_factor * reduced_energy <= exact_energy + 1e-12);
-                assert!((u - x).abs() <= 1e-3 * (1. + delta[0].abs() + delta[1].abs()));
+                assert!(
+                    (reduced_start - exact_start).abs()
+                        <= 1e-3 * (1. + delta[0].abs() + delta[1].abs())
+                );
             }
         }
     }

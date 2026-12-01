@@ -549,13 +549,18 @@ mod tests {
         let mut time = 0.0;
         let mut step = 1e-6;
         let mut index = 0_u32;
-        while time <= PERIOD {
+        loop {
             rows.push((time, sine(1.0, 1, 0.0)(time)));
             index += 1;
             if index.is_multiple_of(40) {
                 step *= 1.35;
             }
-            time += step;
+            let next = time + step;
+            assert!(next > time);
+            if next > PERIOD {
+                break;
+            }
+            time = next;
         }
         let last = rows.last().expect("rows").0;
         rows.push((PERIOD, sine(1.0, 1, 0.0)(PERIOD)));
@@ -642,7 +647,7 @@ mod tests {
         let mut rows = on_grid(sine(1.0, 1, 0.0));
         let at = rows
             .iter()
-            .position(|(time, _)| *time == half)
+            .position(|(time, _)| time.total_cmp(&half).is_eq())
             .expect("the sweep lands on half a period");
         assert!(
             rows[at].1.abs() < 1e-15,
@@ -924,18 +929,18 @@ mod tests {
     #[test]
     fn configured_projection_shares_every_harmonic_even_across_batch_boundaries() {
         use super::{FourierSettings, resolve_with_settings};
-        let plot = tran(&sweep(0., PERIOD, 801, sine(1., 1, 0.37)));
-        // At 100k output samples eight vectors cross the 4 MiB batch bound.
-        let vectors: Vec<_> = (0..8)
-            .map(|i| if i % 2 == 0 { out() } else { current() })
-            .collect();
-        let card = card(vectors, 3);
         type Resolve = fn(
             &Plot,
             AnalysisKind,
             &[FourierCard],
             FourierSettings,
         ) -> Result<Vec<FourierAnalysis>, SpiceError>;
+        let plot = tran(&sweep(0., PERIOD, 801, sine(1., 1, 0.37)));
+        // At 100k output samples eight vectors cross the 4 MiB batch bound.
+        let vectors: Vec<_> = (0..8)
+            .map(|i| if i % 2 == 0 { out() } else { current() })
+            .collect();
+        let card = card(vectors, 3);
         let cases: [(Resolve, FourierSettings); 3] = [
             (
                 resolve_with_settings,

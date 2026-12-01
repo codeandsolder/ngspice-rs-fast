@@ -449,24 +449,24 @@ mod tests {
                         cv_mass += current_term.abs();
                         li_mass += voltage_term.abs();
                     }
-                    let expected_i = modes.current_basis[row * order + mode];
-                    let expected_li = lambda * modes.voltage_basis[row * order + mode];
+                    let expected_current = modes.current_basis[row * order + mode];
+                    let expected_voltage = lambda * modes.voltage_basis[row * order + mode];
                     // Backward error is measured against the absolute sum
                     // of the dot-product terms, never a near-zero component.
                     // Component-wise relative error is undefined for a
                     // physically valid mode containing cancellations.
                     let budget = 64. * f64::from(u32::try_from(order).unwrap()) * f64::EPSILON;
                     assert!(
-                        (cv - expected_i).abs()
-                            <= budget * (cv_mass + expected_i.abs()).max(f64::MIN_POSITIVE),
+                        (cv - expected_current).abs()
+                            <= budget * (cv_mass + expected_current.abs()).max(f64::MIN_POSITIVE),
                         "C V=I: {order} conductors mode={mode} row={row}, residual={:.17e}",
-                        cv - expected_i
+                        cv - expected_current
                     );
                     assert!(
-                        (li - expected_li).abs()
-                            <= budget * (li_mass + expected_li.abs()).max(f64::MIN_POSITIVE),
+                        (li - expected_voltage).abs()
+                            <= budget * (li_mass + expected_voltage.abs()).max(f64::MIN_POSITIVE),
                         "L I=lambda V: {order} conductors mode={mode} row={row}, residual={:.17e}",
-                        li - expected_li
+                        li - expected_voltage
                     );
                 }
                 for other in 0..order {

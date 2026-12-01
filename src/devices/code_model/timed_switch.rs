@@ -827,7 +827,10 @@ mod tests {
                 return Err(invalid("invalid waveform segment"));
             };
             let end = sample.min(*t1);
-            while state.time < end {
+            loop {
+                if state.time >= end {
+                    break;
+                }
                 let mut time = end.min(state.time + max_step);
                 if let Some(boundary) = state.next_boundary(material)? {
                     time = time.min(boundary);
@@ -845,9 +848,16 @@ mod tests {
                         _ => break candidate,
                     }
                 };
+                if next.time <= state.time {
+                    return Err(invalid("reference step did not advance"));
+                }
                 state = next;
             }
-            if state.time == sample {
+            if state
+                .time
+                .partial_cmp(&sample)
+                .is_some_and(std::cmp::Ordering::is_eq)
+            {
                 break;
             }
         }

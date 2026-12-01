@@ -755,11 +755,11 @@ mod tests {
 
     #[test]
     fn transit_time_tensor_matches_closed_form_for_all_optional_factors() {
-        // With qb=1, write forward charge as TF*c + K*c^3/(c+ITF)^2,
+        // With qb=1, write forward charge as TF*current + K*current^3/(current+ITF)^2,
         // K=TF*XTF*exp(VBC*OVTF). Independently differentiate the
-        // rational function in c, then apply the chain rule and the
+        // rational function in current, then apply the chain rule and the
         // VBC exponential derivatives. No Dderivs operations here.
-        let m = 2.3;
+        let multiplier = 2.3;
         let bias = DistortionBias {
             vbe: 0.77,
             vbc: -0.2,
@@ -775,37 +775,45 @@ mod tests {
             "tf=0.4n vtf=2 itf=20m",
             "xtf=3 vtf=2 itf=20m",
         ] {
-            let t = thermal(&format!("is=1e-15 {model}"), 85., true);
+            let thermal_point = thermal(&format!("is=1e-15 {model}"), 85., true);
             let gmin = 1e-12;
-            let junctions = distortion_junctions(&t, bias, m, gmin);
-            let qb = distortion_base_charge(&t, bias, m, &junctions);
-            let d = distortion_forward_diffusion(&t, bias, m, &junctions, &qb);
-            let vtn = t.vt * t.nf;
+            let junctions = distortion_junctions(&thermal_point, bias, multiplier, gmin);
+            let qb = distortion_base_charge(&thermal_point, bias, multiplier, &junctions);
+            let diffusion =
+                distortion_forward_diffusion(&thermal_point, bias, multiplier, &junctions, &qb);
+            let vtn = thermal_point.vt * thermal_point.nf;
             let ev = (bias.vbe / vtn).exp();
-            let is = t.is_be * m;
-            let c = f64::mul_add(gmin, bias.vbe, is * (ev - 1.));
+            let is = thermal_point.is_be * multiplier;
+            let current = f64::mul_add(gmin, bias.vbe, is * (ev - 1.));
             let dc = is * ev / vtn + gmin;
             let ddc = is * ev / vtn.powi(2);
             let dddc = is * ev / vtn.powi(3);
-            let itf = t.itf * m;
-            let denom = c + itf;
-            let f = c.powi(3) / denom.powi(2);
-            let df = c.powi(2) * 3.0f64.mul_add(itf, c) / denom.powi(3);
-            let ddf = 6. * c * itf.powi(2) / denom.powi(4);
-            let dddf = 6. * itf.powi(2) * 3.0f64.mul_add(-c, itf) / denom.powi(5);
-            let k = t.tf * t.xtf * (bias.vbc * t.vtf_factor).exp();
+            let itf = thermal_point.itf * multiplier;
+            let denom = current + itf;
+            let rational = current.powi(3) / denom.powi(2);
+            let df = current.powi(2) * 3.0f64.mul_add(itf, current) / denom.powi(3);
+            let ddf = 6. * current * itf.powi(2) / denom.powi(4);
+            let dddf = 6. * itf.powi(2) * 3.0f64.mul_add(-current, itf) / denom.powi(5);
+            let transit_factor =
+                thermal_point.tf * thermal_point.xtf * (bias.vbc * thermal_point.vtf_factor).exp();
             let fp = df * dc;
             let fpp = df.mul_add(ddc, ddf * dc.powi(2));
             let fppp = df.mul_add(dddc, (3. * ddf * dc).mul_add(ddc, dddf * dc.powi(3)));
-            let ovtf = t.vtf_factor;
+            let ovtf = thermal_point.vtf_factor;
             for (actual, expected) in [
-                (d.d2_p2, k.mul_add(fpp, t.tf * ddc)),
-                (d.d2_pq, k * ovtf * fp),
-                (d.d2_q2, k * ovtf.powi(2) * f),
-                (d.d3_p3, k.mul_add(fppp, t.tf * dddc)),
-                (d.d3_p2q, k * ovtf * fpp),
-                (d.d3_pq2, k * ovtf.powi(2) * fp),
-                (d.d3_q3, k * ovtf.powi(3) * f),
+                (
+                    diffusion.d2_p2,
+                    transit_factor.mul_add(fpp, thermal_point.tf * ddc),
+                ),
+                (diffusion.d2_pq, transit_factor * ovtf * fp),
+                (diffusion.d2_q2, transit_factor * ovtf.powi(2) * rational),
+                (
+                    diffusion.d3_p3,
+                    transit_factor.mul_add(fppp, thermal_point.tf * dddc),
+                ),
+                (diffusion.d3_p2q, transit_factor * ovtf * fpp),
+                (diffusion.d3_pq2, transit_factor * ovtf.powi(2) * fp),
+                (diffusion.d3_q3, transit_factor * ovtf.powi(3) * rational),
             ] {
                 assert!(
                     (actual - expected).abs() <= f64::mul_add(expected.abs(), 1e-12, 1e-30),
@@ -813,10 +821,10 @@ mod tests {
                 );
             }
             let reverse = DistortionBias { vbe: -0.2, ..bias };
-            let junctions = distortion_junctions(&t, reverse, m, gmin);
-            let qb = distortion_base_charge(&t, reverse, m, &junctions);
+            let junctions = distortion_junctions(&thermal_point, reverse, multiplier, gmin);
+            let qb = distortion_base_charge(&thermal_point, reverse, multiplier, &junctions);
             assert_eq!(
-                distortion_forward_diffusion(&t, reverse, m, &junctions, &qb),
+                distortion_forward_diffusion(&thermal_point, reverse, multiplier, &junctions, &qb),
                 Dderivs::default()
             );
         }

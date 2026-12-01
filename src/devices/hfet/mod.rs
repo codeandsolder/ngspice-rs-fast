@@ -1279,8 +1279,8 @@ mod tests {
                 &format!("Setup transaction\nz1 drain gate source test\n.model test {base} level={level} rs=10 rd=20\n.end\n"),
             )).unwrap();
             let instance = &deck.devices[0];
-            let resolver = ModelResolver::new(&deck.models).unwrap();
-            let resolved = resolver.resolve(instance).unwrap().unwrap();
+            let model_catalog = ModelResolver::new(&deck.models).unwrap();
+            let resolved = model_catalog.resolve(instance).unwrap().unwrap();
             let mut nodes = NodeTable::new();
             let existing = nodes.intern("existing").unwrap();
             let count = nodes.len();
