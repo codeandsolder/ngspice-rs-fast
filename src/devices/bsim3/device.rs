@@ -564,7 +564,7 @@ impl Bsim3 {
             let accepted = self.accepted_v32.borrow();
             let baseline = accepted
                 .as_ref()
-                .map_or(cache.as_ref(), |state| state.cache.as_ref());
+                .map_or_else(|| cache.as_ref(), |state| state.cache.as_ref());
             let next = if baseline.nominal.to_bits() == nominal.to_bits() {
                 Cached::prepare(Arc::clone(&baseline.artifact), temperature, nominal, gmin)?
             } else {

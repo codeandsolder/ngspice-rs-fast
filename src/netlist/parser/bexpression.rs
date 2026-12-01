@@ -61,6 +61,7 @@ pub(super) fn parse_prefix(
             remaining_nodes: MAX_TREE_NODES,
             shadowing: &[],
             control_names: false,
+            prepared_scalar: false,
         },
     };
     let options = Options { verbatim, auto_gnd };
@@ -451,6 +452,7 @@ fn descendant_name<'a>(input: &mut In<'a>) -> Res<Option<&'a str>> {
 
 fn name_or_call(input: &mut In<'_>, options: Options) -> Res<Built<BExpr>> {
     let start = input.eof_offset();
+    let raw = input.input;
     let name = if let Some(path) = descendant_name(input)? {
         path
     } else {
@@ -473,6 +475,9 @@ fn name_or_call(input: &mut In<'_>, options: Options) -> Res<Built<BExpr>> {
             kind: BExprKind::Name(lowered),
             span,
         });
+    }
+    if lowered == "ltspice_substitute" {
+        return prepared_substitution(input, start, raw);
     }
     if matches!(lowered.as_str(), "v" | "i") {
         if !adjacent && !options.verbatim {
@@ -508,6 +513,46 @@ fn name_or_call(input: &mut In<'_>, options: Options) -> Res<Built<BExpr>> {
         kind: BExprKind::Call {
             name: lowered,
             arguments: arguments.into_iter().map(|arg| arg.node).collect(),
+        },
+        span,
+    })
+}
+
+/// Prepared substitution is numparam arithmetic, not a runtime function.
+fn prepared_substitution(input: &mut In<'_>, start: usize, raw: &str) -> Res<Built<BExpr>> {
+    let open = input.eof_offset();
+    literal("(").void().parse_next(input)?;
+    enter(input, open)?;
+    super::expression::skip_phase_payload(input)?;
+    close(input, open)?;
+    leave(input);
+    let text = &raw[..start - input.eof_offset()];
+    let (value, height, remaining) = super::expression::parse_with_budget(
+        text,
+        input.state.position(start),
+        false,
+        false,
+        &[],
+        input.state.remaining_nodes,
+    )
+    .map_err(|error| {
+        ErrMode::Cut(Fail {
+            remaining: start,
+            message: error.to_string(),
+            unsupported: false,
+            resolved: Some(error),
+        })
+    })?;
+    input.state.remaining_nodes = remaining;
+    let span = span(input, start, input.eof_offset());
+    let child = input.state.node(start, height, || BExpr {
+        kind: BExprKind::Value(Box::new(value)),
+        span: span.clone(),
+    })?;
+    input.state.node(start, child.height, || BExpr {
+        kind: BExprKind::Call {
+            name: "ltspice_substitute".to_owned(),
+            arguments: vec![child.node],
         },
         span,
     })
