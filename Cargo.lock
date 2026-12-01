@@ -150,7 +150,7 @@ name = "model-compact-intrinsic"
 version = "0.1.0"
 source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591#c09e293c5d8385456594e28ce8792cfe3c197591"
 dependencies = [
- "model-kernel-api",
+ "model-kernel-api 0.1.0 (git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591)",
 ]
 
 [[package]]
@@ -165,6 +165,11 @@ dependencies = [
 [[package]]
 name = "model-kernel-api"
 version = "0.1.0"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=b9df5f92b30f5e9985ef47af5160bf11e0ba54d1#b9df5f92b30f5e9985ef47af5160bf11e0ba54d1"
+
+[[package]]
+name = "model-kernel-api"
+version = "0.1.0"
 source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591#c09e293c5d8385456594e28ce8792cfe3c197591"
 
 [[package]]
@@ -173,7 +178,7 @@ version = "0.1.0"
 source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591#c09e293c5d8385456594e28ce8792cfe3c197591"
 dependencies = [
  "model-compact-intrinsic",
- "model-kernel-api",
+ "model-kernel-api 0.1.0 (git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591)",
 ]
 
 [[package]]
@@ -181,7 +186,7 @@ name = "model-kernel-diode"
 version = "0.1.0"
 source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591#c09e293c5d8385456594e28ce8792cfe3c197591"
 dependencies = [
- "model-kernel-api",
+ "model-kernel-api 0.1.0 (git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591)",
 ]
 
 [[package]]
@@ -189,7 +194,7 @@ name = "model-kernel-ekv"
 version = "0.1.0"
 source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591#c09e293c5d8385456594e28ce8792cfe3c197591"
 dependencies = [
- "model-kernel-api",
+ "model-kernel-api 0.1.0 (git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591)",
 ]
 
 [[package]]
@@ -197,7 +202,15 @@ name = "model-kernel-mextram"
 version = "0.1.0"
 source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591#c09e293c5d8385456594e28ce8792cfe3c197591"
 dependencies = [
- "model-kernel-api",
+ "model-kernel-api 0.1.0 (git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591)",
+]
+
+[[package]]
+name = "model-kernel-mixed-signal"
+version = "0.1.0"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=b9df5f92b30f5e9985ef47af5160bf11e0ba54d1#b9df5f92b30f5e9985ef47af5160bf11e0ba54d1"
+dependencies = [
+ "model-kernel-api 0.1.0 (git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=b9df5f92b30f5e9985ef47af5160bf11e0ba54d1)",
 ]
 
 [[package]]
@@ -205,7 +218,7 @@ name = "model-kernel-vdmos"
 version = "0.1.0"
 source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591#c09e293c5d8385456594e28ce8792cfe3c197591"
 dependencies = [
- "model-kernel-api",
+ "model-kernel-api 0.1.0 (git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591)",
 ]
 
 [[package]]
@@ -229,7 +242,7 @@ source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09
 dependencies = [
  "anyhow",
  "model-compact-intrinsic",
- "model-kernel-api",
+ "model-kernel-api 0.1.0 (git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591)",
  "model-kernel-bsim",
  "model-normalize-ngspice",
  "serde",
@@ -319,11 +332,12 @@ dependencies = [
  "anyhow",
  "model-analysis-plan",
  "model-compact-intrinsic",
- "model-kernel-api",
+ "model-kernel-api 0.1.0 (git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=c09e293c5d8385456594e28ce8792cfe3c197591)",
  "model-kernel-bsim",
  "model-kernel-diode",
  "model-kernel-ekv",
  "model-kernel-mextram",
+ "model-kernel-mixed-signal",
  "model-kernel-vdmos",
  "model-normalize-ngspice",
  "model-prepare-mos",
