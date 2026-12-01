@@ -45,10 +45,7 @@ fn compare(
     }
     let plot = run(&mut instance, AnalysisKind::OperatingPoint, &[], &context)?;
     let expected = at(&plot, "v(senseplus)", 0) - at(&plot, "v(senseminus)", 0);
-    close(
-        material.differential_response(0., gmin, loading)?,
-        expected,
-    );
+    close(material.differential_response(0., gmin, loading)?, expected);
     Ok(())
 }
 
@@ -186,10 +183,12 @@ fn spectral_projection_retains_weakly_loaded_channel_under_extreme_imbalance() -
     for rail_capacitance in [[[1e20, 0.], [1e-20, 0.]], [[1e-20, 0.], [1e20, 0.]]] {
         let input = DifferentialInputSpec {
             compensation: None,
-            buffer: Some(ngspice_rs::devices::code_model::input_network::InputBufferPole {
-                resistance: 1.,
-                capacitance: 0.,
-            }),
+            buffer: Some(
+                ngspice_rs::devices::code_model::input_network::InputBufferPole {
+                    resistance: 1.,
+                    capacitance: 0.,
+                },
+            ),
             rail_capacitance,
             differential_capacitance: 0.,
             damping_scale: 1.,

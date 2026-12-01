@@ -52,3 +52,25 @@ or test of the nonlinear amplifier core. The relative tolerance accounts
 for the independently measured phase-model residual (< 3e-8 relative);
 the small absolute tolerance also covers cancellation of measured terminal
 currents with large, nearly equal opposing components.
+
+## Equivalent input-voltage noise witnesses
+
+`input-voltage-noise.csv` retains 504 original PSD values from 36
+reference circuits with only EN/ENK active and a fixed characterized
+linear stage bias. The four MULTGMAMP settings include FT with and without
+physical input capacitances: the equivalent voltage noise follows the
+unloaded intrinsic FT pole, whereas the deterministic input path includes
+the capacitance matrix. The five RROPAMP settings include no filter,
+phase alone and phase with FT/physical input capacitances. Its equivalent
+voltage noise follows the physically loaded input network and injects
+current at the Miller node rather than exciting the input rail network.
+
+The test evaluates the shared native spectral input projection and
+white/flicker generator, then applies the independently characterized
+linear short-circuit observation transfer. It requires a relative error
+of at most 1e-7 (plus 1e-55 A²/Hz absolute) for 420 measurements. The 84
+phase-filtered RROPAMP supply observations are retained but are not yet
+qualified: the independently derived linear rail transfer has a known
+residual, up to 0.60% relative at tiny PSD. These observations belong to
+the final shared driver/noise integration test, not a relaxed tolerance
+on this spectral component.

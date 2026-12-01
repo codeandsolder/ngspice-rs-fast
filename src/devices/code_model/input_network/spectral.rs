@@ -28,6 +28,23 @@ fn quotient(numerator: Complex, denominator: Complex) -> SpiceResult<Complex> {
 }
 
 impl PreparedDifferentialInput {
+    pub(in crate::devices::code_model) fn spectral_depends_on_frequency(
+        &self,
+        loading: InputSpectralLoading,
+    ) -> bool {
+        self.compensation
+            .as_ref()
+            .is_some_and(|stage| stage.order() != 0)
+            || self
+                .buffer
+                .as_ref()
+                .is_some_and(|buffer| buffer.capacitance != 0.)
+            || ((self.compensation.is_some() || self.buffer.is_some())
+                && loading == InputSpectralLoading::Physical
+                && (self.differential_capacitance != 0.
+                    || self.rail_capacitance.iter().flatten().any(|&cap| cap != 0.)))
+    }
+
     /// Transfer from a unit differential command, applied symmetrically
     /// about a fixed common-mode voltage, to the final sense differential.
     /// The physical rail excitations are zero. Signed angular frequency
@@ -60,11 +77,12 @@ impl PreparedDifferentialInput {
                 last = Some(response);
             }
         }
-        let mut pole = 0.;
-        if let Some(buffer) = &self.buffer {
+        let pole = if let Some(buffer) = &self.buffer {
             last = Some(buffer.transfer.spectral(angular_frequency)?);
-            pole = buffer.capacitance;
-        }
+            buffer.capacitance
+        } else {
+            0.
+        };
         let Some(last) = last else {
             // An ideal externally imposed input voltage is not changed by
             // any direct terminal capacitance.
@@ -77,15 +95,16 @@ impl PreparedDifferentialInput {
             )
         };
         let mut shunts = [Complex::imaginary(pole * angular_frequency); 2];
-        let mut coupling = Complex::ZERO;
-        if physical {
+        let coupling = if physical {
             for (shunt, rail) in shunts.iter_mut().zip(self.rail_capacitance) {
                 for cap in rail {
                     *shunt = *shunt + admittance(cap);
                 }
             }
-            coupling = admittance(self.differential_capacitance);
-        }
+            admittance(self.differential_capacitance)
+        } else {
+            Complex::ZERO
+        };
         let result = preceding * differential_gain(last, shunts, coupling)?;
         if !result.is_finite() {
             return Err(invalid("nonfinite cascaded spectral input response"));

@@ -1,8 +1,9 @@
 //! Native spectral input-current generators. Deterministic input-network
 //! buffering is independent of these physical noise injection coordinates.
 
+use super::input_network::{InputSpectralLoading, PreparedDifferentialInput};
 use crate::devices::{
-    Device, LinearContext, StampContext,
+    Device, LinearContext, ModelContext, StampContext,
     distortion::{DeviceDistortion, DistortionContext},
     noise::{DeviceNoise, NoiseContext, NoiseCoordinate, NoiseFamily, NoiseSource},
     sensitivity::{DeviceSensitivity, FixedLinearSensitivity},
@@ -10,7 +11,7 @@ use crate::devices::{
 };
 use crate::maths::Vector;
 use crate::primitives::{Complex, NodeId, Real, SpiceError, SpiceResult, Wide};
-use std::f64::consts::FRAC_1_SQRT_2;
+use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 fn invalid(message: &str) -> SpiceError {
     SpiceError::circuit(format!("input noise: {message}"))
@@ -97,6 +98,72 @@ impl WhiteFlickerNoise {
             return Err(invalid("unrepresentable white/flicker spectral density"));
         }
         Ok(density)
+    }
+}
+
+/// Equivalent input-referred voltage noise, transported to a single
+/// physical current-injection coordinate. The nonlinear driver supplies
+/// its independently evaluated command tangent and destination at bias.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InputVoltageNoise {
+    /// Input-referred voltage PSD law.
+    pub law: WhiteFlickerNoise,
+    /// Loading policy of the equivalent voltage perturbation.
+    pub loading: InputSpectralLoading,
+}
+
+impl InputVoltageNoise {
+    /// Whether a non-disabled generator needs per-frequency refresh.
+    #[must_use = "the result selects spectral noise refresh rather than fixed-bias reuse"]
+    pub fn depends_on_frequency(self, input: &PreparedDifferentialInput) -> bool {
+        self.law.active()
+            && (self.law.depends_on_frequency()
+                || input.spectral_depends_on_frequency(self.loading))
+    }
+
+    /// Produce the independent current generator with its coherent complex
+    /// command gain. No fictitious current is injected into the input rails.
+    /// The injection coordinate and identity stay fixed even when the gain
+    /// is zero; only an absent input-voltage law omits the generator.
+    ///
+    /// # Errors
+    /// Invalid spectral material, unrepresentable response or nonfinite
+    /// command tangent.
+    pub fn source(
+        self,
+        input: &PreparedDifferentialInput,
+        context: &ModelContext,
+        command_gain: Real,
+        destination: NodeId,
+    ) -> SpiceResult<Option<NoiseSource>> {
+        if !self.law.active() {
+            return Ok(None);
+        }
+        if !context.frequency.is_finite() || context.frequency < 0. {
+            return Err(invalid("invalid voltage-noise frequency"));
+        }
+        let density = self.law.density(context.frequency)?;
+        if !command_gain.is_finite() {
+            return Err(invalid("nonfinite voltage-noise command tangent"));
+        }
+        let gain = if command_gain == 0. {
+            Complex::ZERO
+        } else {
+            let response = input.differential_response(
+                TAU * context.frequency,
+                context.configured_gmin,
+                self.loading,
+            )?;
+            Complex::real(command_gain) * response
+        };
+        if !gain.is_finite() {
+            return Err(invalid("nonfinite voltage-noise injection gain"));
+        }
+        Ok(Some(NoiseSource::generalized(
+            "input_voltage",
+            density,
+            vec![(NoiseCoordinate::Node(destination), gain)],
+        )))
     }
 }
 
