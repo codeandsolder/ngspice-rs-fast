@@ -32,8 +32,11 @@ degrees are zero, while explicit zero coefficients participate in IEEE
 arithmetic. Output length selects the truncation order. Multiplication,
 formal division, fused multiply-add, chain-rule integration, exponential,
 square root, hyperbolic tangent and right-hand comparison share these
-recurrences. Native jets retain active heap storage and sparse local
-partial ownership; the prepared kernel retains bounded stack storage.
+recurrences. Native jets retain requested-order heap storage and sparse local
+partial ownership; a separate active prefix identifies absent padding from
+known constants and finite polynomials, without trimming explicit input
+zeros. MNA scatter and history still see the full requested order. The
+prepared kernel retains bounded stack storage.
 No fixed-size conversion is necessary at the arithmetic boundary.
 
 Native binary operations retain the maximum operand order, and unary

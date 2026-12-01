@@ -158,20 +158,28 @@ pub use model_kernel_api::taylor::MAX_ORDER;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Jet {
+    // The full requested order remains visible to MNA scatter and history.
+    // Only the active prefix participates in arithmetic. Padding created by
+    // a known constant/affine law is absent, not a series of IEEE operands.
     coefficients: Vec<Real>,
+    active_len: usize,
 }
 
 impl Jet {
     pub(crate) fn constant(order: usize, value: Real) -> Self {
         let mut coefficients = vec![0.; order + 1];
         coefficients[0] = value;
-        Self { coefficients }
+        Self {
+            coefficients,
+            active_len: 1,
+        }
     }
 
     pub(crate) fn affine(order: usize, value: Real, slope: Real) -> Self {
         let mut jet = Self::constant(order, value);
         if order != 0 {
             jet.coefficients[1] = slope;
+            jet.active_len = 2;
         }
         jet
     }
@@ -180,13 +188,37 @@ impl Jet {
         if coefficients.is_empty() || coefficients.len() > MAX_ORDER + 1 {
             return Err(SpiceError::circuit("invalid local Taylor order"));
         }
-        let jet = Self { coefficients };
+        let jet = Self {
+            active_len: coefficients.len(),
+            coefficients,
+        };
         jet.check()?;
         Ok(jet)
     }
 
     pub(crate) fn coefficients(&self) -> &[Real] {
         &self.coefficients
+    }
+
+    fn active(&self) -> &[Real] {
+        &self.coefficients[..self.active_len]
+    }
+
+    fn resize_order(&mut self, order: usize) {
+        self.coefficients.resize(order + 1, 0.);
+        self.active_len = self.active_len.min(order + 1);
+    }
+
+    fn nonlinear_len(&self) -> usize {
+        if self.active_len == 1 {
+            1
+        } else {
+            self.coefficients.len()
+        }
+    }
+
+    fn product_len(&self, rhs: &Self, order: usize) -> usize {
+        (self.active_len + rhs.active_len - 1).min(order + 1)
     }
 
     pub(crate) fn value(&self) -> Real {
@@ -198,17 +230,17 @@ impl Jet {
     }
 
     pub(crate) fn is_constant(&self) -> bool {
-        self.coefficients[1..].iter().all(|&value| value == 0.)
+        self.active()[1..].iter().all(|&value| value == 0.)
     }
 
     pub(crate) fn is_zero(&self) -> bool {
-        self.coefficients.iter().all(|&value| value == 0.)
+        self.active().iter().all(|&value| value == 0.)
     }
 
     /// Compare the local right-hand germ to a scalar boundary without
     /// perturbing the constant value (which might be one ulp from the knot).
     pub(crate) fn compare(&self, boundary: Real) -> Option<std::cmp::Ordering> {
-        coefficients::compare(self.coefficients(), boundary)
+        coefficients::compare(self.active(), boundary)
     }
 
     pub(crate) fn direction(&self) -> std::cmp::Ordering {
@@ -230,7 +262,7 @@ impl Jet {
     }
 
     pub(crate) fn scale(mut self, factor: Real) -> Self {
-        for value in &mut self.coefficients {
+        for value in &mut self.coefficients[..self.active_len] {
             *value *= factor;
         }
         self
@@ -243,19 +275,19 @@ impl Jet {
 
     /// Keep the requested germ order independently of operand degree.
     pub(crate) fn add(mut self, rhs: &Self) -> Self {
-        self.coefficients
-            .resize(self.coefficients.len().max(rhs.coefficients.len()), 0.);
-        for (index, value) in self.coefficients.iter_mut().enumerate() {
-            *value += rhs.coefficients.get(index).copied().unwrap_or(0.);
+        self.resize_order(self.order().max(rhs.order()));
+        self.active_len = self.active_len.max(rhs.active_len);
+        for (index, value) in self.coefficients[..self.active_len].iter_mut().enumerate() {
+            *value += rhs.active().get(index).copied().unwrap_or(0.);
         }
         self
     }
 
     pub(crate) fn midpoint(mut self, rhs: &Self) -> Self {
-        self.coefficients
-            .resize(self.coefficients.len().max(rhs.coefficients.len()), 0.);
-        for (index, value) in self.coefficients.iter_mut().enumerate() {
-            *value = value.midpoint(rhs.coefficients.get(index).copied().unwrap_or(0.));
+        self.resize_order(self.order().max(rhs.order()));
+        self.active_len = self.active_len.max(rhs.active_len);
+        for (index, value) in self.coefficients[..self.active_len].iter_mut().enumerate() {
+            *value = value.midpoint(rhs.active().get(index).copied().unwrap_or(0.));
         }
         self
     }
@@ -265,10 +297,12 @@ impl Jet {
     /// propagates an invalid shape as a nonfinite germ for the trial boundary.
     fn computed(
         order: usize,
+        active_len: usize,
         evaluate: impl FnOnce(&mut [Real]) -> model_kernel_api::Result<()>,
     ) -> Self {
         let mut result = Self::constant(order, 0.);
-        if evaluate(&mut result.coefficients).is_err() {
+        result.active_len = active_len;
+        if evaluate(&mut result.coefficients[..active_len]).is_err() {
             result.coefficients[0] = Real::NAN;
         }
         result
@@ -276,57 +310,60 @@ impl Jet {
 
     fn computed_checked(
         order: usize,
+        active_len: usize,
         evaluate: impl FnOnce(&mut [Real]) -> model_kernel_api::Result<()>,
     ) -> SpiceResult<Self> {
         let mut result = Self::constant(order, 0.);
-        evaluate(&mut result.coefficients)
+        result.active_len = active_len;
+        evaluate(&mut result.coefficients[..active_len])
             .map_err(|error| SpiceError::circuit(error.to_string()))?;
         result.check()?;
         Ok(result)
     }
 
     pub(crate) fn multiply(&self, rhs: &Self) -> Self {
-        Self::computed(self.order().max(rhs.order()), |output| {
-            coefficients::multiply(self.coefficients(), rhs.coefficients(), output)
+        let order = self.order().max(rhs.order());
+        Self::computed(order, self.product_len(rhs, order), |output| {
+            coefficients::multiply(self.active(), rhs.active(), output)
         })
     }
 
     pub(crate) fn mul_add(&self, rhs: &Self, addend: &Self) -> Self {
-        Self::computed(
-            self.order().max(rhs.order()).max(addend.order()),
-            |output| {
-                coefficients::mul_add(
-                    self.coefficients(),
-                    rhs.coefficients(),
-                    addend.coefficients(),
-                    output,
-                )
-            },
-        )
+        let order = self.order().max(rhs.order()).max(addend.order());
+        let active_len = self.product_len(rhs, order).max(addend.active_len);
+        Self::computed(order, active_len, |output| {
+            coefficients::mul_add(self.active(), rhs.active(), addend.active(), output)
+        })
     }
 
     /// Formal division, with a nonzero finite constant denominator.
     pub(crate) fn divide(&self, rhs: &Self) -> SpiceResult<Self> {
-        Self::computed_checked(self.order().max(rhs.order()), |output| {
-            coefficients::divide(self.coefficients(), rhs.coefficients(), output)
+        let order = self.order().max(rhs.order());
+        let active_len = if rhs.active_len == 1 {
+            self.active_len
+        } else {
+            order + 1
+        };
+        Self::computed_checked(order, active_len, |output| {
+            coefficients::divide(self.active(), rhs.active(), output)
         })
     }
 
     pub(crate) fn reciprocal(&self) -> SpiceResult<Self> {
-        Self::computed_checked(self.order(), |output| {
-            coefficients::divide(&[1.], self.coefficients(), output)
+        Self::computed_checked(self.order(), self.nonlinear_len(), |output| {
+            coefficients::divide(&[1.], self.active(), output)
         })
     }
 
     /// Integrate the chain rule from a supplied outer value and slope jet.
     pub(crate) fn compose_derivative(&self, value: Real, slope: &Self) -> Self {
-        Self::computed(self.order(), |output| {
-            coefficients::compose_derivative(
-                self.coefficients(),
-                value,
-                slope.coefficients(),
-                output,
-            )
+        let active_len = if self.active_len == 1 {
+            1
+        } else {
+            self.product_len(slope, self.order())
+        };
+        Self::computed(self.order(), active_len, |output| {
+            coefficients::compose_derivative(self.active(), value, slope.active(), output)
         })
     }
 
@@ -366,16 +403,20 @@ impl Jet {
             && let Some(integer) =
                 crate::primitives::numeric::exact_signed_integer::<i64>(exponent.value())
         {
-            return self.integer_power(integer);
+            let mut base = self.clone();
+            base.resize_order(self.order().max(exponent.order()));
+            return base.integer_power(integer);
         }
-        let result = self.ln()?.multiply(exponent).exp();
+        let mut base = self.clone();
+        base.resize_order(self.order().max(exponent.order()));
+        let result = base.ln()?.multiply(exponent).exp();
         result.check()?;
         Ok(result)
     }
 
     pub(crate) fn sqrt(&self) -> SpiceResult<Self> {
-        Self::computed_checked(self.order(), |output| {
-            coefficients::sqrt(self.coefficients(), output)
+        Self::computed_checked(self.order(), self.nonlinear_len(), |output| {
+            coefficients::sqrt(self.active(), output)
         })
     }
 
@@ -388,8 +429,8 @@ impl Jet {
     /// This avoids an overflowing unscaled exponential or a rounded-away
     /// prefactor. The supplied value must equal the scaled exponential.
     pub(crate) fn exp_with_value(&self, value: Real) -> Self {
-        Self::computed(self.order(), |output| {
-            coefficients::exp_with_value(self.coefficients(), value, output)
+        Self::computed(self.order(), self.nonlinear_len(), |output| {
+            coefficients::exp_with_value(self.active(), value, output)
         })
     }
 
@@ -407,11 +448,14 @@ impl Jet {
         let order = self.order();
         let mut s = Self::constant(order, first);
         let mut c = Self::constant(order, second);
-        for n in 1..=order {
+        let active_len = self.nonlinear_len();
+        s.active_len = active_len;
+        c.active_len = active_len;
+        for (n, degree) in (1..active_len).zip(1_u32..) {
             let mut sv = 0.;
             let mut cv = 0.;
             let mut weight = 0.;
-            for (&x, (&sn, &cn)) in self.coefficients[1..=n].iter().zip(
+            for (&x, (&sn, &cn)) in self.active()[1..=n.min(self.active_len - 1)].iter().zip(
                 s.coefficients[..n]
                     .iter()
                     .rev()
@@ -423,8 +467,8 @@ impl Jet {
                 sv = derivative.mul_add(cn, sv);
                 cv = (sign * derivative).mul_add(sn, cv);
             }
-            s.coefficients[n] = sv / weight;
-            c.coefficients[n] = cv / weight;
+            s.coefficients[n] = sv / f64::from(degree);
+            c.coefficients[n] = cv / f64::from(degree);
         }
         (s, c)
     }
@@ -432,9 +476,10 @@ impl Jet {
     /// The common recurrence preserves the derivative in saturated tails
     /// even when the rounded primal is exactly one or minus one.
     pub(crate) fn tanh(&self) -> Self {
-        let mut slope = vec![0.; self.order()];
-        Self::computed(self.order(), |output| {
-            coefficients::tanh(self.coefficients(), output, &mut slope)
+        let active_len = self.nonlinear_len();
+        let mut slope = vec![0.; active_len - 1];
+        Self::computed(self.order(), active_len, |output| {
+            coefficients::tanh(self.active(), output, &mut slope)
         })
     }
 

@@ -133,3 +133,45 @@ fn fused_value_and_sparse_partial_ownership_are_independent() -> SpiceResult<()>
     assert_eq!(dy.value().to_bits(), 0.5_f64.to_bits());
     Ok(())
 }
+
+#[test]
+fn known_short_polynomials_keep_requested_order_without_evaluating_padding() -> SpiceResult<()> {
+    for order in 2..=MAX_ORDER {
+        let scalar = Jet::constant(order, -2.);
+        let affine = Jet::affine(order, 3., 0.25);
+        assert_eq!(scalar.active().len(), 1);
+        assert_eq!(affine.active().len(), 2);
+        let product = scalar.multiply(&affine);
+        assert_eq!(product.order(), order);
+        assert_eq!(product.active().len(), 2);
+        assert_eq!(product.active(), &[-6., -0.5]);
+        assert!(
+            product.coefficients()[2..]
+                .iter()
+                .all(|&x| x.to_bits() == 0)
+        );
+        let square = affine.multiply(&affine);
+        assert_eq!(square.active(), &[9., 1.5, 0.0625]);
+        let quotient = affine.divide(&scalar)?;
+        assert_eq!(quotient.active(), &[-1.5, -0.125]);
+        let sum = scalar.clone().add(&affine);
+        assert_eq!(sum.active(), &[1., 0.25]);
+        let reciprocal = affine.reciprocal()?;
+        assert_eq!(reciprocal.active().len(), order + 1);
+        let constant_exp = scalar.exp();
+        assert_eq!(constant_exp.active().len(), 1);
+        assert_eq!(constant_exp.order(), order);
+        // Padding is absent, while explicitly supplied zero is an operand.
+        let padding = scalar.clone().scale(Real::INFINITY);
+        assert_eq!(padding.coefficients()[1].to_bits(), 0);
+        let explicit = Jet::from_coefficients(vec![-2., 0.])?.scale(Real::INFINITY);
+        assert!(explicit.coefficients()[1].is_nan());
+    }
+    let base = Jet::affine(1, 2., 0.25);
+    let exponent = Jet::constant(8, -1.);
+    let result = base.power(&exponent)?;
+    assert_eq!(result.order(), 8);
+    let full = Jet::affine(8, 2., 0.25).reciprocal()?;
+    assert_eq!(result.coefficients(), full.coefficients());
+    Ok(())
+}
