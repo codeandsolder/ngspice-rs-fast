@@ -1212,7 +1212,7 @@ mod assembly_tests {
         }
         circuit.finalize().unwrap();
         let run = circuit.prepare_run();
-        let mut dae = run
+        let dae = run
             .prepare_physical_dae(
                 &ModelContext::default(),
                 TransientTiming::new(1., 10.).unwrap(),
