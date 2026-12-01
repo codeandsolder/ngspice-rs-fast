@@ -865,7 +865,7 @@ fn physical_taylor_preserves_terminal_incidence_and_split_charge_histories()
             let prepared = c.prepare_run();
             let mut dae = prepared.prepare_physical_dae(
                 &ModelContext::default(),
-                TransientTiming::new(1e-6, 1e-3)?,
+                TransientTiming::new(1e-6, 1e-3, 1e-6)?,
             )?;
             let nodes = c.device("m1").unwrap().terminals();
             let rows = nodes
@@ -978,7 +978,7 @@ fn coupled_derivative_array_transient_uses_mos_physical_charge()
                 let prepared = reference.prepare_run();
                 let mut dae = prepared.prepare_physical_dae(
                     &ModelContext::default(),
-                    TransientTiming::new(1e-6, 1e-3)?,
+                    TransientTiming::new(1e-6, 1e-3, 1e-6)?,
                 )?;
                 let rows = ["d", "g", "s", "b"].map(|name| {
                     reference
@@ -1080,7 +1080,7 @@ fn coupled_derivative_array_crosses_channel_reversal()
             let prepared = reference.prepare_run();
             let mut dae = prepared.prepare_physical_dae(
                 &ModelContext::default(),
-                TransientTiming::new(1e-6, 40e-6)?,
+                TransientTiming::new(1e-6, 40e-6, 1e-6)?,
             )?;
             let rows = ["d", "g", "s", "b"].map(|name| {
                 reference
@@ -1176,8 +1176,10 @@ fn physical_dae_admission_distinguishes_ac_and_transient_nqs()
             let mut circuit = Circuit::from_netlist(&deck)?;
             circuit.finalize()?;
             let run = circuit.prepare_run();
-            let physical = run
-                .prepare_physical_dae(&ModelContext::default(), TransientTiming::new(1e-6, 1e-3)?);
+            let physical = run.prepare_physical_dae(
+                &ModelContext::default(),
+                TransientTiming::new(1e-6, 1e-3, 1e-6)?,
+            );
             if transient_nqs == 0 {
                 assert!(
                     physical.is_ok(),
