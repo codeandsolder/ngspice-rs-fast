@@ -93,6 +93,8 @@ pub enum NoiseFamily {
     Transformer,
     /// Physical binary ladder and optional output buffer.
     ResistorLadder,
+    /// Complementary driver command and independent current noise.
+    ComplementaryDriver,
 }
 
 /// A generalized source injects into native MNA equation coordinates.

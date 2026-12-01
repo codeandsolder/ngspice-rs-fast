@@ -115,6 +115,10 @@ pub enum ModelFamily {
     LogicEvent,
     /// Native ideal logic voltage bridge.
     LogicVoltage,
+    /// Physical binary ladder with differential receivers.
+    ResistorLadder,
+    /// Complementary current driver with explicit rail compliance.
+    ComplementaryDriver,
     /// Timed conductance switch.
     TimedSwitch,
     /// XSPICE cubic logarithmic switch.
@@ -167,6 +171,8 @@ impl ModelFamily {
             "preprocess_logic_event" => Some(Self::LogicEvent),
             "preprocess_logic_voltage" => Some(Self::LogicVoltage),
             "preprocess_timed_switch" => Some(Self::TimedSwitch),
+            "resistor_ladder_dac" => Some(Self::ResistorLadder),
+            "complementary_driver" => Some(Self::ComplementaryDriver),
             "pswitch" => Some(Self::PSwitch),
             "aswitch" => Some(Self::ASwitch),
             "ideal_transformer" | "regularized_transformer" => Some(Self::Transformer),
@@ -206,6 +212,8 @@ impl ModelFamily {
             | Self::LogicEvent
             | Self::LogicVoltage
             | Self::TimedSwitch
+            | Self::ResistorLadder
+            | Self::ComplementaryDriver
             | Self::PSwitch
             | Self::ASwitch
             | Self::Transformer => 'a',
@@ -296,6 +304,10 @@ pub enum ModelBackend {
     LogicEvent,
     /// Native ideal logic voltage bridge.
     LogicVoltage,
+    /// Physical binary ladder with differential receivers.
+    ResistorLadder,
+    /// Complementary current driver with explicit rail compliance.
+    ComplementaryDriver,
     /// Timed conductance switch.
     TimedSwitch,
     /// XSPICE cubic logarithmic switch.
@@ -461,6 +473,10 @@ impl ModelBackend {
                     .for_family(ModelFamily::LogicEvent),
                 BackendSpec::new(Self::LogicVoltage, "Native logic voltage", &[1])
                     .for_family(ModelFamily::LogicVoltage),
+                BackendSpec::new(Self::ResistorLadder, "Physical binary ladder", &[1])
+                    .for_family(ModelFamily::ResistorLadder),
+                BackendSpec::new(Self::ComplementaryDriver, "Complementary driver", &[1])
+                    .for_family(ModelFamily::ComplementaryDriver),
                 BackendSpec::new(Self::TimedSwitch, "Timed conductance", &[1])
                     .for_family(ModelFamily::TimedSwitch),
                 BackendSpec::new(Self::PSwitch, "Continuous cubic switch", &[1])

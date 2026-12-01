@@ -186,6 +186,8 @@ pub(super) fn instantiate_with_models(
         | ModelBackend::LogicEvent
         | ModelBackend::LogicVoltage
         | ModelBackend::TimedSwitch
+        | ModelBackend::ResistorLadder
+        | ModelBackend::ComplementaryDriver
         | ModelBackend::PSwitch
         | ModelBackend::ASwitch
         | ModelBackend::Transformer => instantiate_code_model(instance, nodes, &model),

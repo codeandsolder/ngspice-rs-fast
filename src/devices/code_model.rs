@@ -3,10 +3,12 @@
 
 use crate::primitives::{Real, SpiceError, SpiceResult};
 pub mod analog;
+mod complementary_driver;
 mod continuous_switch;
 mod continuous_switch_device;
 mod frequency;
 pub mod rational;
+mod receiver_bank;
 mod resistor_ladder;
 pub mod source;
 mod source_logic;
