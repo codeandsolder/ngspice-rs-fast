@@ -436,7 +436,15 @@ fn nonlinear_circuits_converge_at_every_resistor_point() {
     for (arguments, relative, absolute, tight) in [
         (vec!["r1", "1k", "4k", "1k"], 1e-3_f64, 1e-12, false),
         (
-            vec!["r1", "1k", "4k", "1k", "rtol=1e-12", "vntol=1e-15"],
+            vec![
+                "r1",
+                "1k",
+                "4k",
+                "1k",
+                "rtol=1e-12",
+                "vntol=1e-15",
+                "abstol=1e-15",
+            ],
             1e-9,
             1e-15,
             true,
@@ -461,6 +469,7 @@ fn nonlinear_circuits_converge_at_every_resistor_point() {
                 absolute,
             );
             if tight {
+                close(p.value("i(v1)", row).unwrap().re, -diode, 1e-9, 1e-15);
                 close(v, reference[row], 1e-12, 0.);
             }
             assert!(

@@ -65,9 +65,13 @@ fn diode_area_follows_the_junction_law() {
     // The law is checked with tight Newton tolerances: under ngspice's
     // defaults (reltol 1e-3, vntol 1e-6) NIiter returns the iterate its last
     // load used (CKTrhsOld) and C's own sweep misses the law by up to
-    // 2.7e-4 relative (at AREA=2), see below.
+    // 6.62e-3 in current (at AREA=2), see below.
     let mut c = circuit(DIODE);
-    let plot = run(&mut c, "@d1[area] 1 8 0.5 rtol=1e-12 vntol=1e-15").unwrap();
+    let plot = run(
+        &mut c,
+        "@d1[area] 1 8 0.5 rtol=1e-12 vntol=1e-15 abstol=1e-15",
+    )
+    .unwrap();
     // dctrcurv.c names an instance-parameter scale param-sweep, which
     // guess_type (outitf.c) leaves a voltage.
     assert_eq!(plot.variables()[0].name, "v(param-sweep)");
@@ -106,6 +110,10 @@ fn diode_area_follows_the_junction_law() {
         close(actual, want, 1e-12, 0.);
     }
     let default = run(&mut c, "@d1[area] 1 8 0.5").unwrap();
+    let expected_areas: Vec<_> = (2..=16).map(|n| 0.5 * f64::from(n)).collect();
+    assert_eq!(column(&plot, "v(param-sweep)"), expected_areas);
+    assert_eq!(column(&default, "v(param-sweep)"), expected_areas);
+    assert!(column(&default, "v(a)").windows(2).all(|w| w[1] < w[0]));
     let thermal = 1.2 * (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
     for (area, voltage) in column(&default, "v(param-sweep)")
         .into_iter()

@@ -73,6 +73,7 @@ fn diode_dc_obeys_junction_law_kcl_and_matches_c() {
         assert_eq!(got.point_count(), reference.len());
         for (point, &(expected_v, expected_i)) in reference.iter().enumerate() {
             let vin = got.value("v(in)", point).unwrap().re;
+            close(vin, [0., 0.25, 0.5, 0.75, 1.][point], 0., 1e-15);
             let v = got.value("v(out)", point).unwrap().re;
             let branch = got.value("i(v1)", point).unwrap().re;
             let diode = 1e-12_f64.mul_add(v, 1e-14 * (v / VT).exp_m1());
@@ -89,6 +90,7 @@ fn diode_dc_obeys_junction_law_kcl_and_matches_c() {
                 close(branch, 0., 0., 1e-30);
             }
             if tight {
+                close(branch, -diode, 1e-9, 1e-15);
                 close(v, expected_v, 1e-9, 1e-30);
                 close(branch, expected_i, 1e-9, 1e-30);
             }
