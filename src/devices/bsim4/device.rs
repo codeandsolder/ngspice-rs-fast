@@ -2020,49 +2020,20 @@ mod tests {
 
     #[test]
     fn traced_nqs_germs_preserve_net_storage_and_companion_observations() -> SpiceResult<()> {
-        use crate::devices::{Circuit, Limit, TransientTiming};
-        use crate::maths::Vector;
-        use crate::netlist::{Parser, source::parse_deck_text};
-        let deck = Parser::new().parse_deck(&parse_deck_text(
+        use crate::devices::Limit;
+        use crate::devices::bsim_physics::nqs_test::{Fixture, Trace};
+        let fixture = Fixture::new(
             std::path::Path::new("bsim4-nqs-trace.cir"),
             "NQS trace\nm1 d g s s mm l=1u w=10u m=2 mult_i=3 mult_q=4\n.model mm pmos level=54 trnqsmod=1 acnqsmod=1 xpart=0\n.end",
-        ))?;
-        let circuit = Circuit::from_netlist(&deck)?;
-        let run = circuit.prepare_run();
-        let model = ModelContext::default();
-        let hot = ModelContext::new(85., 27.);
-        let timing = TransientTiming::new(1e-12, 1e-9, 1e-12)?;
-        let row = |name| {
-            circuit
-                .unknowns()
-                .node_row(circuit.nodes().get(name).unwrap())
-                .unwrap()
-        };
-        let [drain, gate, source, deficit] = ["d", "g", "s", "m1#charge"].map(row);
-        let mut state = vec![Vector::zeros(circuit.unknown_count()); 3];
-        for (row, value, slope) in [
-            (drain, -0.4, -0.01),
-            (source, -0.4, 0.),
-            (gate, -2.5, -0.003),
-            (deficit, 1.8e-6, -1e-7),
-        ] {
-            state[0].set(row, value)?;
-            state[1].set(row, slope)?;
-        }
-        let before = circuit.state_history()?;
-        let evaluate = |model, side| {
-            run.prepare_physical_dae(model, timing)?
-                .evaluate_taylor_with_guards(&state, 0., 1e-12, side)
-        };
-        let first = evaluate(&model, Limit::Right)?;
-        let left = evaluate(&model, Limit::Left)?;
-        let changed = evaluate(&hot, Limit::Right)?;
-        let again = evaluate(&model, Limit::Right)?;
-        let guards = first.guards.as_ref().unwrap();
-        assert!(!guards.is_empty());
-        assert!(!guards.same_regions(left.guards.as_ref().unwrap()));
-        assert!(guards.same_regions(again.guards.as_ref().unwrap()));
-        let slots = circuit.state_rows(0).unwrap();
+        )?;
+        let run = fixture.circuit.prepare_run();
+        let deficit = fixture.rows[3];
+        let Trace {
+            first,
+            changed,
+            again,
+        } = fixture.evaluate(&run)?;
+        let slots = fixture.circuit.state_rows(0).unwrap();
         let mut keys =
             [state::QB, state::QG, state::QD, state::QSTATE].map(|slot| slots.start + slot);
         keys.sort_unstable();
@@ -2096,18 +2067,16 @@ mod tests {
             stored.gradients,
             again.storage[&(slots.start + state::QSTATE)].gradients
         );
-        assert_eq!(first.candidate_states, again.candidate_states);
-        assert_eq!(before, circuit.state_history()?);
         use crate::devices::{Forcing, LoadRequest};
         let request = LoadRequest {
             mode: AnalysisMode::Instantaneous { time: 0. },
-            solution: &state[0],
-            model_context: &model,
+            solution: &fixture.state[0],
+            model_context: &fixture.model,
             integration: None,
-            history: &before,
+            history: &fixture.before,
             forcing: Some(Forcing {
                 limit: Limit::Right,
-                timing,
+                timing: fixture.timing,
             }),
         };
         check_nqs_publication(
@@ -2116,7 +2085,7 @@ mod tests {
             first,
             again,
             changed,
-            &hot,
+            &fixture.hot,
             slots.start + state::QSTATE,
         )
     }

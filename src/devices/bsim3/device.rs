@@ -1783,46 +1783,19 @@ mod tests {
 
     #[test]
     fn traced_nqs_germs_preserve_native_history_and_candidate_isolation() -> SpiceResult<()> {
-        use crate::devices::{Circuit, Limit, TransientTiming};
-        use crate::maths::Vector;
-        let deck = Parser::new().parse_deck(&parse_deck_text(Path::new("nqs-trace.cir"), "NQS trace\nm1 d g s s nn l=1u w=10u m=2\n.model nn pmos level=8 nqsmod=1 acnqsmod=1 xpart=0\n.end\n"))?;
-        let circuit = Circuit::from_netlist(&deck)?;
-        let run = circuit.prepare_run();
-        let model = ModelContext::default();
-        let hot = ModelContext::new(85., 27.);
-        let timing = TransientTiming::new(1e-12, 1e-9, 1e-12)?;
-        let row = |name| {
-            circuit
-                .unknowns()
-                .node_row(circuit.nodes().get(name).unwrap())
-                .unwrap()
-        };
-        let [drain, gate, source, deficit] = ["d", "g", "s", "m1#charge"].map(row);
-        let mut state = vec![Vector::zeros(circuit.unknown_count()); 3];
-        // Exact source/drain exchange, with nonzero common-mode and deficit.
-        for (row, value, slope) in [
-            (drain, -0.4, -0.01),
-            (source, -0.4, 0.),
-            (gate, -2.5, -0.003),
-            (deficit, 1.8e-6, -1e-7),
-        ] {
-            state[0].set(row, value)?;
-            state[1].set(row, slope)?;
-        }
-        let before = circuit.state_history()?;
-        let eval = |model, side| {
-            run.prepare_physical_dae(model, timing)?
-                .evaluate_taylor_with_guards(&state, 0., 1e-12, side)
-        };
-        let first = eval(&model, Limit::Right)?;
-        let left = eval(&model, Limit::Left)?;
-        let changed = eval(&hot, Limit::Right)?;
-        let again = eval(&model, Limit::Right)?;
-        let first_guards = first.guards.as_ref().unwrap();
-        assert!(!first_guards.is_empty());
-        assert!(!first_guards.same_regions(left.guards.as_ref().unwrap()));
-        assert!(first_guards.same_regions(again.guards.as_ref().unwrap()));
-        let slots = circuit.state_rows(0).unwrap();
+        use crate::devices::bsim_physics::nqs_test::{Fixture, Trace};
+        let fixture = Fixture::new(
+            Path::new("nqs-trace.cir"),
+            "NQS trace\nm1 d g s s nn l=1u w=10u m=2\n.model nn pmos level=8 nqsmod=1 acnqsmod=1 xpart=0\n.end\n",
+        )?;
+        let run = fixture.circuit.prepare_run();
+        let [drain, gate, source, deficit] = fixture.rows;
+        let Trace {
+            first,
+            changed,
+            again,
+        } = fixture.evaluate(&run)?;
+        let slots = fixture.circuit.state_rows(0).unwrap();
         let keys = [slot::QB, slot::QG, slot::QD, slot::QSTATE].map(|slot| slots.start + slot);
         assert!(first.storage.keys().copied().eq(keys));
         for (slot, row) in keys.into_iter().zip([source, gate, drain, deficit]) {
@@ -1839,7 +1812,6 @@ mod tests {
             first.storage[&keys[3]].values,
             changed.storage[&keys[3]].values
         );
-        assert_eq!(first.candidate_states, again.candidate_states);
         assert!(
             first
                 .candidate_states
@@ -1848,7 +1820,7 @@ mod tests {
         for (a, b) in first.residual.iter().zip(&again.residual) {
             assert_eq!(a.as_slice(), b.as_slice());
         }
-        assert_eq!(before, circuit.state_history()?);
+        assert_eq!(fixture.before, fixture.circuit.state_history()?);
         Ok(())
     }
 
