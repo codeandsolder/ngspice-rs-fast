@@ -158,7 +158,7 @@ fn assert_cubic(roots: &[Complex], coefficients: [Real; 4]) {
             + Complex::real(a0);
         let radius = root.magnitude();
         let bound = f64::mul_add(
-            f64::mul_add((a3.abs() * radius + a2.abs()), radius, a1.abs()),
+            f64::mul_add(a3.abs() * radius + a2.abs(), radius, a1.abs()),
             radius,
             a0.abs(),
         );

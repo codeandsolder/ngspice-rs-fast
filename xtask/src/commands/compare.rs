@@ -1067,7 +1067,7 @@ mod tests {
         let got = pole_zero(&[Complex::real(-0.0); 3], &[Complex::ZERO; 2]);
         let report = roots(&got, &want, POLE_ZERO).unwrap();
         assert!(report.contains("worst error 0.000e0"), "{report}");
-        let mut bad = got.clone();
+        let mut bad = got;
         bad.point_mut(0).unwrap()[0] = Complex::real(f64::from_bits(1));
         assert!(
             roots(&bad, &want, POLE_ZERO)

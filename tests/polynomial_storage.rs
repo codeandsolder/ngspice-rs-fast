@@ -207,7 +207,7 @@ fn actual_pspice_preparation_preserves_scoped_model_parameters()
     for artifact in prepared.artifacts() {
         std::fs::write(directory.path().join(&artifact.filename), &artifact.bytes)?;
     }
-    let parsed = Parser::new().parse_file(&directory.path().join(&prepared.primary.filename))?;
+    let parsed = Parser::new().parse_file(directory.path().join(&prepared.primary.filename))?;
     assert!(
         parsed.analyses.is_empty(),
         "analysis belongs to the source plan"
@@ -284,7 +284,7 @@ fn ramp_power_integrates_to_stored_energy() -> SpiceResult<()> {
         }
         previous = Some((t, p));
     }
-    let primitive = f64::mul_add(0.3 / 4., 16., f64::mul_add((0.2 / 3.), 8., 0.5 * 4.));
+    let primitive = f64::mul_add(0.3 / 4., 16., f64::mul_add(0.2 / 3., 8., 0.5 * 4.));
     close(energy[0], 1e-6 * primitive, 2e-8);
     close(energy[1], 1e-3 * primitive, 2e-5);
     Ok(())

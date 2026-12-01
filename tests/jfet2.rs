@@ -438,7 +438,7 @@ fn the_transient_jacobian_matches_finite_differences_with_filters() {
             .unwrap();
             (a, b)
         };
-        let mut x = solved.values.clone();
+        let mut x = solved.values;
         let (d, g) = (
             c.unknowns().node_row(c.nodes().get("d").unwrap()).unwrap(),
             c.unknowns().node_row(c.nodes().get("g").unwrap()).unwrap(),

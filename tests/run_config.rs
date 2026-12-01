@@ -224,7 +224,7 @@ fn method_and_maxord_reach_the_companion_driver() {
         (c.transient().trtol, c.transient().chgtol),
         (Some(3.), Some(1e-13))
     );
-    let request = c.plan(ordinary.clone()).unwrap();
+    let request = c.plan(ordinary).unwrap();
     assert_eq!(
         (
             request.transient().unwrap().trtol(),

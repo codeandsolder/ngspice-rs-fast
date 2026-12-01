@@ -148,7 +148,7 @@ fn transient_meyer_charge_advances_with_the_averaged_half_capacitances() {
     close(old[6], 1.8 * 2.0f64.mul_add(gd1, ovd), 1e-12, 0.);
     // Move the gate and drain: the new charge is the old one plus the voltage
     // step times (half(new) + half(old) + overlap).
-    let mut x = solved.values.clone();
+    let mut x = solved.values;
     x.as_mut_slice()[row(&c, "g")] = 2.3;
     x.as_mut_slice()[row(&c, "d")] = 0.35;
     let dt = 1e-9;
@@ -195,7 +195,7 @@ fn transient_companion_jacobian_is_exact_where_the_meyer_halves_are_constant() {
     let coefficients = steps
         .trial(IntegrationMethod::Trapezoidal, 2, dt, DEFAULT_XMU)
         .unwrap();
-    let mut x = solved.values.clone();
+    let mut x = solved.values;
     x.as_mut_slice()[row(&c, "g")] += 0.05;
     x.as_mut_slice()[row(&c, "d")] -= 0.1;
     let (a, _, _) = transient_load(&c, &history, &coefficients, &x);
@@ -336,7 +336,7 @@ fn process_extraction_follows_mos1temp() {
         -p.value("i(vd)", 0).unwrap().re,
         4.0f64.mul_add(
             GMIN,
-            f64::mul_add((0.5 * 40e-6 * 5.), (3. - vto).powi(2), 1e-14),
+            f64::mul_add(0.5 * 40e-6 * 5., (3. - vto).powi(2), 1e-14),
         ),
         1e-9,
         1e-15,
@@ -358,7 +358,7 @@ fn temperature_scales_kp_threshold_and_saturation_current_per_mos1temp() {
     let p = op(&mut c);
     close(
         -p.value("i(vd)", 0).unwrap().re,
-        4.0f64.mul_add(GMIN, f64::mul_add((0.5 * kp * 5.), (3. - vbi).powi(2), is)),
+        4.0f64.mul_add(GMIN, f64::mul_add(0.5 * kp * 5., (3. - vbi).powi(2), is)),
         1e-9,
         1e-15,
     );
@@ -371,7 +371,7 @@ fn temperature_scales_kp_threshold_and_saturation_current_per_mos1temp() {
         -p.value("i(vd)", 0).unwrap().re,
         4.0f64.mul_add(
             GMIN,
-            f64::mul_add((0.5 * 60e-6 * 5.), (3f64 - 0.9).powi(2), 1e-13),
+            f64::mul_add(0.5 * 60e-6 * 5., (3f64 - 0.9).powi(2), 1e-13),
         ),
         1e-12,
         1e-15,

@@ -222,7 +222,7 @@ fn failed_commits_and_accept_hooks_are_atomic() {
     let mut wrong = StateHistory::new(5);
     assert!(
         circuit
-            .accept_point(&x, Some(0.0), &mut wrong, trial.clone())
+            .accept_point(&x, Some(0.0), &mut wrong, trial)
             .is_err()
     );
     assert!(log.borrow().is_empty());

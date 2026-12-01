@@ -1095,7 +1095,7 @@ fn noncommuting_three_conductor_modal_transport_matches_independent_reciprocal_b
         let expected = [
             0.0256 * a,
             0.128f64.mul_add(b, 0.00512 * a),
-            0.64f64.mul_add(c, 0.0256f64.mul_add(b, 0.001024 * a)),
+            0.64f64.mul_add(c, 0.0256f64.mul_add(b, 0.001_024 * a)),
         ];
         for (output, target) in outputs.iter().zip(expected) {
             let actual = output[index];

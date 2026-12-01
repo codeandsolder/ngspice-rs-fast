@@ -475,7 +475,7 @@ fn malformed_nonlinear_shapes_are_rejected_by_both_writer_and_lowering() {
     duplicate_input.devices[0].parameters.insert(1, extra);
     malformed.push(duplicate_input);
 
-    let mut misplaced_point = table.clone();
+    let mut misplaced_point = table;
     misplaced_point.devices[0].parameters.swap(4, 5);
     malformed.push(misplaced_point);
 

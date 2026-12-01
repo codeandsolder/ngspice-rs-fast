@@ -805,7 +805,7 @@ fn explicit_caret_and_complex_real_powers_are_distinct() {
         }
     }
     let result = caret.evaluate(&environment(&[-2., 3.])).unwrap();
-    assert!((result.gradient[1] - 1842.068_074_4).abs() < 1e-7);
+    assert!((result.gradient[1] - 1_842.068_074_4).abs() < 1e-7);
     let result = real.evaluate(&environment(&[-2., 3.])).unwrap();
     assert!((result.gradient[1] + 5.545_177_444_5).abs() < 1e-10);
     assert!(caret.evaluate(&environment(&[-2., 0.5])).is_err());

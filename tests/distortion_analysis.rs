@@ -160,7 +160,7 @@ fn diode_intermodulation_follows_the_volterra_kernels() {
     let third = -f64::mul_add(
         3. * c3 * x * x,
         y,
-        c2 * f64::mul_add((2. * y), h2, 4. * x * sum),
+        c2 * f64::mul_add(2. * y, h2, 4. * x * sum),
     ) / 3.
         / g;
     for value in column(&plots[0], "v(a)") {

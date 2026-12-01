@@ -75,7 +75,7 @@ fn the_simplest_level_two_card_is_the_square_law_with_c_defaults() {
             -p.value("i(vd)", 0).unwrap().re,
             4.0f64.mul_add(
                 GMIN,
-                f64::mul_add((0.5 * kp * 5.), (3f64 - 0.8).powi(2), 1e-14),
+                f64::mul_add(0.5 * kp * 5., (3f64 - 0.8).powi(2), 1e-14),
             ),
             1e-9,
             1e-18,

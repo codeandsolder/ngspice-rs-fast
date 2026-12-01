@@ -947,7 +947,7 @@ mod tests {
         let got = plot(&[(0.0, 1.0), (1.0, 1.2), (10.0, 3.0)]);
         let want = plot(&[(0.0, 1.0), (10.0, 3.0)]);
         run(&got, &want, &[]).unwrap();
-        let mut wrong = want.clone();
+        let mut wrong = want;
         wrong.point_mut(1).unwrap()[1] = Complex::real(3.1);
         let error = run(&got, &wrong, &[]).unwrap_err();
         assert!(

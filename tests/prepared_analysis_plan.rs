@@ -1124,7 +1124,7 @@ fn candidate_frontend_observations_and_scope_are_not_nominal() -> anyhow::Result
     )?;
     let mut count = 0;
     plan.run(&work, |result| {
-        let expected = 1000. * (count + 1) as f64;
+        let expected = 1000. * f64::from(count + 1);
         assert_eq!(result.kind, AnalysisKind::Transient);
         assert_eq!(result.output.output.saves.len(), 1);
         assert_eq!(result.output.measurements.len(), 1);

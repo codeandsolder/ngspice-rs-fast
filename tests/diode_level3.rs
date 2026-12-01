@@ -161,7 +161,7 @@ fn prepared_hspice_diode_executes_native_level_three() -> anyhow::Result<()> {
     for artifact in bundle.artifacts() {
         std::fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
     }
-    let n = Parser::new().parse_file(&dir.path().join(&bundle.primary.filename))?;
+    let n = Parser::new().parse_file(dir.path().join(&bundle.primary.filename))?;
     let config = RunConfig::from_netlist(&n)?;
     let mut circuit = config.circuit(&n)?;
     let got = config
