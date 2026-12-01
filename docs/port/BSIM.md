@@ -29,6 +29,17 @@ temperature sweeps and reset. Native references include internal prime and
 charge coordinates. The physical laws are shared, not separate solver-side
 copies of the native model.
 
+Reference fixture generation is CI-only tooling in
+`.github/scripts/native-bsim3v32`. To regenerate the fixtures with a pinned
+native simulator, run from the repository root:
+
+```sh
+uv run --no-project python .github/scripts/native-bsim3v32/generate.py "$NGSPICE_BIN" > tests/fixtures/native_bsim3v32/circuit.tsv
+uv run --no-project python .github/scripts/native-bsim3v32/lifecycle.py "$NGSPICE_BIN" > tests/fixtures/native_bsim3v32/lifecycle.tsv
+uv run --no-project python .github/scripts/native-bsim3v32/lifecycle.py "$NGSPICE_BIN" --mixed > tests/fixtures/native_bsim3v32/lifecycle-mixed.tsv
+uv run --no-project python .github/scripts/native-bsim3v32/transient.py "$NGSPICE_BIN" > tests/fixtures/native_bsim3v32/transient.tsv
+```
+
 **BSIM4 (4.8.3, `bsim4/`, levels 14/54) is ported and simulates every
 analysis C supports for it:** `.op`, `.dc` (sources, temperature, instance
 parameters), `.ac`, `.noise`, `.pz`, `.tf`, `.disto` (BSIM4 has no `DEVdisto`,
