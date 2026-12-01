@@ -11,6 +11,20 @@ use ngspice_rs::{
 use ngspice_rs_preprocess::{Cancellation, InputFormat, Options, Request, SourceInput, prepare};
 
 fn run_source(source: &str, kind: AnalysisKind, arguments: &[&str]) -> Result<Plot> {
+    run_source_target(
+        source,
+        kind,
+        arguments,
+        ngspice_rs_preprocess::ModelTarget::NativeNgspice,
+    )
+}
+
+fn run_source_target(
+    source: &str,
+    kind: AnalysisKind,
+    arguments: &[&str],
+    model_target: ngspice_rs_preprocess::ModelTarget,
+) -> Result<Plot> {
     let dir = tempfile::tempdir()?;
     let bundle = prepare(
         &Request {
@@ -22,7 +36,10 @@ fn run_source(source: &str, kind: AnalysisKind, arguments: &[&str]) -> Result<Pl
             libraries: Vec::new(),
             search_paths: Vec::new(),
         },
-        &Options::default(),
+        &Options {
+            model_target,
+            ..Options::default()
+        },
         &Cancellation::default(),
     )?;
     for artifact in bundle.artifacts() {
@@ -171,5 +188,53 @@ fn source_nested_macros_follow_the_transient_input() -> Result<()> {
             close(value(&tran, name, point)?, expected, name, point)?;
         }
     }
+    Ok(())
+}
+
+fn run_prepared_op(source: &str) -> Result<Plot> {
+    run_source_target(
+        source,
+        AnalysisKind::OperatingPoint,
+        &[],
+        ngspice_rs_preprocess::ModelTarget::PreparedSolverV1,
+    )
+}
+
+#[test]
+fn prepared_numeric_phases_match_independent_nested_group_witnesses() -> Result<()> {
+    let plot = run_prepared_op(include_str!("fixtures/ltspice_scalar/nested-groups.cir"))?;
+    let names = [
+        "v(a)", "v(b)", "v(c)", "v(e)", "v(f)", "v(g)", "v(h)", "v(i)",
+    ];
+    for (name, row) in names.into_iter().zip(
+        include_str!("fixtures/ltspice_scalar/nested-groups.tsv")
+            .lines()
+            .skip(1),
+    ) {
+        let expected = row
+            .rsplit_once('\t')
+            .context("missing measured voltage")?
+            .1
+            .parse()?;
+        close(value(&plot, name, 0)?, expected, name, 0)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn prepared_direct_literals_and_occurrence_substitutions_keep_distinct_bits() -> Result<()> {
+    let plot = run_prepared_op(
+        "LTspice direct and bound literals\n.param p=300m\n\
+         Vdirect d 0 300m\nVbound b 0 {p}\n\
+         B1 a 0 V=(.3-3/10)*1e16\nB2 c 0 V=(.1+.2-3/10)*1e16\n\
+         B3 e 0 V={(.3-3/10)*1e16}\nB4 f 0 V=(p-3/10)*1e16\n\
+         B5 g 0 V=(V(b)-V(d))*1e16\n.end\n",
+    )?;
+    ensure!(value(&plot, "v(d)", 0)?.to_bits() == 0.3_f64.to_bits());
+    ensure!(value(&plot, "v(b)", 0)?.to_bits() == 0.300_000_000_000_000_04_f64.to_bits());
+    for name in ["v(a)", "v(c)", "v(f)", "v(g)"] {
+        close(value(&plot, name, 0)?, 0.555_111_512_312_578_3, name, 0)?;
+    }
+    ensure!(value(&plot, "v(e)", 0)?.to_bits() == 0_f64.to_bits());
     Ok(())
 }

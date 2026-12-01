@@ -1,0 +1,9 @@
+source	outer_phase	volts
+B1	runtime	0.5551115123125783
+B2	runtime	0
+B3	runtime	0.5551115123125783
+B4	static	0
+B5	static	0
+B6	runtime	0.5551115123125783
+B7	runtime	1.110223024625157
+B8	runtime	0.5551115123125783
