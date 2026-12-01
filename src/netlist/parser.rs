@@ -99,6 +99,21 @@ pub struct ParsedDeck {
     pub fourier: Vec<FourierCard>,
 }
 
+impl ParsedDeck {
+    /// Explicit electrical-only input for programmatically constructed decks.
+    /// No root frontend side cards are supplied; callers with parsed source
+    /// should retain the full parser result instead.
+    #[must_use = "the returned deck is the electrical-only execution input"]
+    pub fn electrical_only(netlist: Netlist) -> Self {
+        Self {
+            netlist,
+            output: OutputCards::default(),
+            measurements: Vec::new(),
+            fourier: Vec::new(),
+        }
+    }
+}
+
 impl Parser {
     /// A parser with ngspice's default behaviour, where `gnd` means ground.
     #[must_use = "the returned parser establishes the default ground-alias policy"]

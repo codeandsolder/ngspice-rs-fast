@@ -477,29 +477,13 @@ fn prepare_observations(
     kind: AnalysisKind,
     parsed: &ParsedDeck,
 ) -> SpiceResult<()> {
-    let observations = crate::analysis::observations::requests(
+    crate::analysis::observations::prepare(
+        circuit,
         kind,
         &parsed.output,
         &parsed.measurements,
         &parsed.fourier,
-    );
-    circuit.set_observations(&observations)?;
-    if !circuit.observations().is_empty()
-        && !matches!(
-            kind,
-            crate::primitives::AnalysisKind::OperatingPoint
-                | crate::primitives::AnalysisKind::DcSweep
-                | crate::primitives::AnalysisKind::Ac
-                | crate::primitives::AnalysisKind::Transient
-                | crate::primitives::AnalysisKind::PeriodicSteadyState
-        )
-    {
-        return Err(SpiceError::not_yet_ported(
-            "device observations for this analysis",
-            "src/frontend/outitf.c (OUTpData)",
-        ));
-    }
-    Ok(())
+    )
 }
 
 /// Prepare frontend requests and the top-level scope once. Expanding
