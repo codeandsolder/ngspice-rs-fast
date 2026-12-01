@@ -1,7 +1,9 @@
-//! Prepared differential storage laws. The producer owns the scalar
-//! constitutive equation; the solver owns temperature binding, topology,
-//! exact physical residuals, and transactional integration history.
+//! Native nonlinear charge and flux storage. Constitutive laws share the
+//! implicit branch residual and transactional history integration.
+mod saturation;
 use model_normalize_ngspice::passive_storage::{PolynomialStorage, StoragePoint};
+pub use saturation::SaturatingFlux;
+pub(super) use saturation::SaturatingInductor;
 
 use crate::devices::{
     ConvergenceContext, Device, InitialCoordinate, InitialCoordinateHistory, InitialVoltageStorage,
@@ -234,12 +236,7 @@ struct PolynomialDevice {
 
 impl PolynomialDevice {
     fn rows(&self, unknowns: &MnaUnknowns, branch: Option<usize>) -> SpiceResult<Rows> {
-        Ok(Rows {
-            terminals: self.terminals.map(|node| unknowns.node_row(node)),
-            branch: branch
-                .ok_or_else(|| SpiceError::circuit("missing polynomial storage branch"))?,
-            kind: self.recipe.kind,
-        })
+        Rows::bind(self.terminals, self.recipe.kind, unknowns, branch)
     }
 
     fn initial(&self) -> Option<Real> {
@@ -266,6 +263,20 @@ struct Rows {
 }
 
 impl Rows {
+    fn bind(
+        terminals: [NodeId; 2],
+        kind: Kind,
+        unknowns: &MnaUnknowns,
+        branch: Option<usize>,
+    ) -> SpiceResult<Self> {
+        Ok(Self {
+            terminals: terminals.map(|node| unknowns.node_row(node)),
+            branch: branch
+                .ok_or_else(|| SpiceError::circuit("missing nonlinear storage branch"))?,
+            kind,
+        })
+    }
+
     const fn controls(self) -> [Option<usize>; 2] {
         match self.kind {
             Kind::Capacitor => self.terminals,
@@ -489,40 +500,14 @@ impl Device for PolynomialDevice {
             coordinate
         };
         let point = self.prepared.at(x)?;
-        let storage = ChargeBranch::new(0, point.stored, point.differential);
-        let constrained = if let Some(bias) = &self.bias {
-            bias.stamp_owned_branch(self.terminals, rows.branch, context)?
-        } else {
-            false
-        };
-        if !constrained {
-            rows.static_stamp(context.matrix)?;
-        }
-        if let AnalysisMode::Transient { dt, .. } = context.mode {
-            let integration = context
-                .integration
-                .ok_or_else(|| SpiceError::circuit("missing polynomial storage integration"))?;
-            if dt.to_bits() != integration.dt().to_bits() {
-                return Err(SpiceError::circuit("polynomial storage timestep mismatch"));
-            }
-            let companion = storage.integrate(&mut context.states, integration)?;
-            rows.dynamic_stamp(context.matrix, companion.conductance)?;
-            let rate = match self.recipe.kind {
-                Kind::Capacitor => context.row_value(rows.branch)?,
-                Kind::Inductor => {
-                    context.node_voltage(self.terminals[0])
-                        - context.node_voltage(self.terminals[1])
-                }
-            };
-            context.states.set(1, rate)?;
-            context.rhs.add_to(
-                rows.branch,
-                (-companion.conductance).mul_add(x, companion.derivative),
-            )?;
-        } else {
-            storage.zero_derivative(&mut context.states)?;
-        }
-        storage.store(&mut context.states)
+        stamp_storage(
+            rows,
+            context,
+            self.terminals,
+            self.bias.as_deref(),
+            x,
+            point,
+        )
     }
 
     fn convergence_hook(&self) -> Option<&dyn crate::devices::DeviceConvergence> {
@@ -592,31 +577,82 @@ impl crate::devices::DeviceConvergence for PolynomialDevice {
         let rows = self.rows(context.unknowns, context.branch)?;
         let x = rows.coordinate(context.solution)?;
         let point = self.prepared.at(x)?;
-        let actual = match self.recipe.kind {
-            Kind::Capacitor => context
-                .solution
-                .get(rows.branch)
-                .ok_or_else(|| SpiceError::circuit("missing polynomial branch current"))?,
+        storage_converges(rows, context, self.terminals, integration, point)
+    }
+}
+
+fn stamp_storage(
+    rows: Rows,
+    context: &mut StampContext<'_>,
+    terminals: [NodeId; 2],
+    bias: Option<&PassiveInitialization>,
+    x: Real,
+    point: StoragePoint,
+) -> SpiceResult<()> {
+    let storage = ChargeBranch::new(0, point.stored, point.differential);
+    let constrained = if let Some(bias) = bias {
+        bias.stamp_owned_branch(terminals, rows.branch, context)?
+    } else {
+        false
+    };
+    if !constrained {
+        rows.static_stamp(context.matrix)?;
+    }
+    if let AnalysisMode::Transient { dt, .. } = context.mode {
+        let integration = context
+            .integration
+            .ok_or_else(|| SpiceError::circuit("missing nonlinear storage integration"))?;
+        if dt.to_bits() != integration.dt().to_bits() {
+            return Err(SpiceError::circuit("nonlinear storage timestep mismatch"));
+        }
+        let companion = storage.integrate(&mut context.states, integration)?;
+        rows.dynamic_stamp(context.matrix, companion.conductance)?;
+        let rate = match rows.kind {
+            Kind::Capacitor => context.row_value(rows.branch)?,
             Kind::Inductor => {
-                context.voltage(self.terminals[0]) - context.voltage(self.terminals[1])
+                context.node_voltage(terminals[0]) - context.node_voltage(terminals[1])
             }
         };
-        let absolute = match self.recipe.kind {
-            Kind::Capacitor => context.abstol,
-            Kind::Inductor => context.vntol,
-        };
-        let storage = ChargeBranch::new(0, point.stored, 1.);
-        let companion = storage.companion(integration, |age, slot| context.accepted(age, slot))?;
-        let expected = companion.derivative;
-        let rounding = (8. * Real::EPSILON * companion.conductance.abs()).mul_add(
-            point.stored.abs(),
-            8. * Real::EPSILON * companion.current.abs(),
-        );
-        Ok((actual - expected).abs()
-            > context
-                .reltol
-                .mul_add(actual.abs().max(expected.abs()), absolute + rounding))
+        context.states.set(1, rate)?;
+        context.rhs.add_to(
+            rows.branch,
+            (-companion.conductance).mul_add(x, companion.derivative),
+        )?;
+    } else {
+        storage.zero_derivative(&mut context.states)?;
     }
+    storage.store(&mut context.states)
+}
+
+fn storage_converges(
+    rows: Rows,
+    context: &ConvergenceContext<'_>,
+    terminals: [NodeId; 2],
+    integration: &crate::maths::Coefficients,
+    point: StoragePoint,
+) -> SpiceResult<bool> {
+    let actual = match rows.kind {
+        Kind::Capacitor => context
+            .solution
+            .get(rows.branch)
+            .ok_or_else(|| SpiceError::circuit("missing nonlinear storage branch current"))?,
+        Kind::Inductor => context.voltage(terminals[0]) - context.voltage(terminals[1]),
+    };
+    let absolute = match rows.kind {
+        Kind::Capacitor => context.abstol,
+        Kind::Inductor => context.vntol,
+    };
+    let storage = ChargeBranch::new(0, point.stored, 1.);
+    let companion = storage.companion(integration, |age, slot| context.accepted(age, slot))?;
+    let expected = companion.derivative;
+    let rounding = (8. * Real::EPSILON * companion.conductance.abs()).mul_add(
+        point.stored.abs(),
+        8. * Real::EPSILON * companion.current.abs(),
+    );
+    Ok((actual - expected).abs()
+        > context
+            .reltol
+            .mul_add(actual.abs().max(expected.abs()), absolute + rounding))
 }
 
 pub(super) fn instantiate(

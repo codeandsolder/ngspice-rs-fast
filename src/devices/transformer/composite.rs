@@ -1,5 +1,7 @@
 //! Source-neutral composition of finite magnetic winding and passive laws.
-use super::{Regularization, Transformer};
+use super::{Material, Regularization, Transformer};
+pub use crate::devices::nonlinear_storage::SaturatingFlux;
+use crate::devices::nonlinear_storage::SaturatingInductor;
 use crate::devices::{
     BranchQuantity, Capacitor, Circuit, Device, Inductor, LinearContext, Resistor, StampContext,
     elaboration::{ElaborationSize, reserve},
@@ -11,12 +13,19 @@ use crate::devices::{
 };
 use crate::maths::Vector;
 use crate::primitives::{NodeAppend, NodeId, NodeKind, Real, SpiceError, SpiceResult};
+use std::sync::Arc;
 
 /// Physical magnetizing branch. Currents are positive into the internal primary.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MagnetizingBranch {
-    pub inductance: Real,
+    pub law: MagnetizingLaw,
     pub initial_current: Option<Real>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MagnetizingLaw {
+    Linear(Real),
+    Saturating(SaturatingFlux),
 }
 
 /// Already resolved physical transformer parameters. No dialect defaults.
@@ -41,7 +50,7 @@ pub struct PhysicalTransformerParameters {
 /// Immutable declaration-scoped composite preparation.
 #[derive(Debug, Clone)]
 pub struct PhysicalTransformer {
-    turns: Vec<Real>,
+    material: Arc<Material>,
     parameters: PhysicalTransformerParameters,
 }
 
@@ -61,11 +70,11 @@ impl PhysicalTransformer {
         turns: Vec<Real>,
         parameters: PhysicalTransformerParameters,
     ) -> SpiceResult<Self> {
-        super::Material::new(
-            turns.iter().copied(),
+        let material = Arc::new(Material::new(
+            turns.into_iter(),
             Some(parameters.winding),
-            SpiceError::circuit,
-        )?;
+            |message| SpiceError::circuit(message),
+        )?);
         let p = parameters;
         if !nonnegative(p.primary_capacitance)
             || !conductance(p.insulation_conductance)
@@ -77,8 +86,7 @@ impl PhysicalTransformer {
             || p.series_initial_current
                 .is_some_and(|i| !i.is_finite() || p.series_inductance == 0.)
             || p.magnetizing.is_some_and(|m| {
-                !m.inductance.is_finite()
-                    || m.inductance <= 0.
+                matches!(m.law, MagnetizingLaw::Linear(l) if !l.is_finite() || l <= 0.)
                     || m.initial_current.is_some_and(|i| !i.is_finite())
             })
         {
@@ -86,7 +94,10 @@ impl PhysicalTransformer {
                 "invalid physical transformer coefficients",
             ));
         }
-        Ok(Self { turns, parameters })
+        Ok(Self {
+            material,
+            parameters,
+        })
     }
 
     /// Atomically bind an occurrence. The instance name and winding-current
@@ -101,7 +112,7 @@ impl PhysicalTransformer {
         ports: &[PortTerminals],
     ) -> SpiceResult<()> {
         if name.is_empty()
-            || ports.len() != self.turns.len()
+            || ports.len() != self.material.ratios.len()
             || ports.iter().any(|port| port.positive == port.negative)
         {
             return Err(SpiceError::circuit(
@@ -118,7 +129,7 @@ impl PhysicalTransformer {
         let m = usize::from(p.magnetizing.is_some());
         let c = usize::from(p.primary_capacitance > 0.);
         let insulation = if p.insulation_conductance > 0. {
-            self.turns.len() - 1
+            self.material.ratios.len() - 1
         } else {
             0
         };
@@ -129,8 +140,12 @@ impl PhysicalTransformer {
             + c
             + usize::from(r + l > 0 && p.series_conductance > 0.)
             + usize::from(p.magnetizing_conductance > 0.);
-        ElaborationSize::new(count, self.turns.len(), (l + m + c) * REACTIVE_STATE_COUNT)
-            .checked_add(ElaborationSize::new(insulation, r + l, 0), None)
+        ElaborationSize::new(
+            count,
+            self.material.ratios.len(),
+            (l + m + c) * REACTIVE_STATE_COUNT,
+        )
+        .checked_add(ElaborationSize::new(insulation, r + l, 0), None)
     }
 
     fn build(
@@ -181,14 +196,11 @@ impl PhysicalTransformer {
             positive = next;
         }
         core[0].positive = positive;
-        let windings = core
-            .into_iter()
-            .zip(self.turns.iter().copied())
-            .collect::<Vec<_>>();
-        devices.push(Box::new(Transformer::new_regularized(
+        devices.push(Box::new(Transformer::bind(
             format!("{name}#core"),
-            &windings,
-            p.winding,
+            None,
+            Arc::clone(&self.material),
+            core.into_iter().map(Ok),
         )?));
         if p.primary_capacitance > 0. {
             devices.push(Box::new(Capacitor::new(
@@ -215,12 +227,20 @@ impl PhysicalTransformer {
             )?));
         }
         if let Some(m) = p.magnetizing {
-            devices.push(Box::new(Inductor::new(
-                format!("{name}#magnetizing_l"),
-                [positive, primary.negative],
-                m.inductance,
-                m.initial_current,
-            )?));
+            let name = format!("{name}#magnetizing_l");
+            let terminals = [positive, primary.negative];
+            let storage: Box<dyn Device> = match m.law {
+                MagnetizingLaw::Linear(value) => {
+                    Box::new(Inductor::new(name, terminals, value, m.initial_current)?)
+                }
+                MagnetizingLaw::Saturating(law) => Box::new(SaturatingInductor::new(
+                    name,
+                    terminals,
+                    law,
+                    m.initial_current,
+                )?),
+            };
+            devices.push(storage);
         }
         if p.magnetizing_conductance > 0. {
             devices.push(Box::new(Resistor::new(
@@ -246,7 +266,7 @@ fn new_node(nodes: &mut NodeAppend<'_>, name: &str, kind: NodeKind) -> SpiceResu
 
 /// Exact zero-voltage series constraints, one per external positive terminal.
 /// They preserve ordered named branch currents without adding physical shunts.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ExternalCurrents {
     name: String,
     terminals: Vec<NodeId>,
