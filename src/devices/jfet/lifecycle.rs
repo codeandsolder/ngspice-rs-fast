@@ -595,6 +595,20 @@ impl GateStamp<'_> {
         // remove its conductance before summing an intrinsic diagonal.
         let gdpr = if d == dp { 0. } else { gdpr };
         let gspr = if s == sp { 0. } else { gspr };
+        if context.matrix.capturing_bias_residual() {
+            let raw = [
+                t * (context.node_voltage(g) - context.node_voltage(sp)),
+                t * (context.node_voltage(g) - context.node_voltage(dp)),
+            ];
+            if raw[0].to_bits() != vgs.to_bits() || raw[1].to_bits() != vgd.to_bits() {
+                context.states.report_nonconvergence()?;
+            }
+            context.bias_current_branch([g, sp], m * t * (cg - cgd))?;
+            context.bias_current_branch([g, dp], m * t * cgd)?;
+            context.bias_current_branch([dp, sp], m * t * (cd + cgd))?;
+            context.bias_conductance_branch([d, dp], m * gdpr)?;
+            context.bias_conductance_branch([s, sp], m * gspr)?;
+        }
         context.stamp_rhs(g, m * (-ceqgs - ceqgd))?;
         context.stamp_rhs(dp, m * (-cdreq + ceqgd))?;
         context.stamp_rhs(sp, m * (cdreq + ceqgs))?;

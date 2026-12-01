@@ -164,6 +164,32 @@ impl PlotNames {
         }
     }
 
+    pub(crate) fn analysis(
+        &mut self,
+        card_index: usize,
+        kind: AnalysisKind,
+        count: usize,
+        retain_bias: bool,
+    ) -> ScheduledAnalysis {
+        let abbreviation = plot_abbreviation(kind);
+        let mut own = (0..count).map(|index| {
+            self.allocate(if retain_bias && index == 0 {
+                "op"
+            } else {
+                abbreviation
+            })
+        });
+        let plot_name = own.next().unwrap_or_default();
+        ScheduledAnalysis {
+            card_index,
+            kind,
+            plot_name,
+            last_of_kind: false,
+            extra_plot_names: own.collect(),
+            retain_bias,
+        }
+    }
+
     pub(crate) fn remove(&mut self, name: &str) {
         self.names.remove(name);
     }
@@ -189,27 +215,7 @@ pub fn schedule(plans: &[crate::analysis::AnalysisPlan]) -> Vec<ScheduledAnalysi
         .map(|&card_index| {
             let plan = &plans[card_index];
             let kind = plan.kind();
-            let abbreviation = plot_abbreviation(kind);
-            let count = plan.plot_count();
-            let bias = plan.retains_bias();
-            let mut own = Vec::with_capacity(count);
-            for index in 0..count {
-                let abbreviation = if bias && index == 0 {
-                    "op"
-                } else {
-                    abbreviation
-                };
-                own.push(names.allocate(abbreviation));
-            }
-            let plot_name = own.remove(0);
-            ScheduledAnalysis {
-                card_index,
-                kind,
-                plot_name,
-                last_of_kind: false,
-                extra_plot_names: own,
-                retain_bias: bias,
-            }
+            names.analysis(card_index, kind, plan.plot_count(), plan.retains_bias())
         })
         .collect();
     for index in 0..scheduled.len() {

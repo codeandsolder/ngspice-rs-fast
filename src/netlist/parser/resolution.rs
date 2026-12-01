@@ -14,12 +14,15 @@ use crate::primitives::{SourceLoc, SpiceError, SpiceResult};
 
 use super::grammar::{self, ParsedCard};
 use super::scopes::{InputCard, ModelVisibility};
-use crate::netlist::ast::LibrarySection;
+use crate::netlist::ast::{IncludeDirective, LibrarySection};
 use crate::netlist::card::{DotCommand, RawCard};
 use crate::netlist::source::admission::SourceAdmission;
 use crate::netlist::source::{Deck, fold_bounded, read_admitted};
 
 use crate::netlist::source::budget::{SourceBudget, SourceLimits};
+
+mod prepared;
+use prepared::PreparedSources;
 
 type SourceKey = (PathBuf, Option<String>);
 type CardResult = SpiceResult<Arc<RawCard>>;
@@ -149,7 +152,7 @@ struct SourceDependency {
 }
 
 struct Resolver<'a> {
-    admission: Option<&'a SourceAdmission>,
+    input: SourceInput<'a>,
     budget: SourceBudget,
     sources: BTreeMap<PathBuf, SourceSnapshot>,
     dependencies: Vec<SourceDependency>,
@@ -157,17 +160,95 @@ struct Resolver<'a> {
     nodes: BTreeMap<SourceKey, usize>,
 }
 
+enum SourceInput<'a> {
+    Files(Option<&'a SourceAdmission>),
+    Prepared(PreparedSources<'a>),
+}
+
+impl SourceInput<'_> {
+    fn root(&self, path: &Path) -> SpiceResult<PathBuf> {
+        match self {
+            Self::Files(_) => fs::canonicalize(path).map_err(|error| SpiceError::io(path, &error)),
+            Self::Prepared(_) => Ok(path.to_path_buf()),
+        }
+    }
+
+    fn check_cancelled(&self, location: &SourceLoc) -> SpiceResult<()> {
+        if let Self::Files(Some(admission)) = self {
+            admission.check_cancelled(location)?;
+        }
+        Ok(())
+    }
+
+    fn read(
+        &self,
+        path: &Path,
+        remaining: usize,
+        location: &SourceLoc,
+    ) -> SpiceResult<(String, usize)> {
+        match self {
+            Self::Files(admission) => read_admitted(path, remaining, location, *admission),
+            Self::Prepared(sources) => sources.read(path, remaining, location),
+        }
+    }
+
+    fn include(&self, parent: &Path, directive: &IncludeDirective) -> SpiceResult<PathBuf> {
+        match self {
+            Self::Prepared(sources) => sources.include(parent, directive),
+            Self::Files(admission) => {
+                // External transformation receives the canonical source
+                // pathname. Ordinary file admission preserves its original
+                // root-relative lookup behavior.
+                let origin = if admission.is_some_and(SourceAdmission::transforms) {
+                    parent
+                } else {
+                    directive.location.path()
+                };
+                let target = origin
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(&directive.path);
+                fs::canonicalize(&target).map_err(|error| {
+                    SpiceError::parse(
+                        directive.location.clone(),
+                        format!("cannot resolve source '{}': {error}", target.display()),
+                    )
+                })
+            }
+        }
+    }
+}
+
 pub(super) fn resolve(
     path: &Path,
     limits: SourceLimits,
     admission: Option<&SourceAdmission>,
 ) -> SpiceResult<(Deck, Vec<SpiceResult<InputCard>>)> {
+    resolve_input(path, limits, SourceInput::Files(admission))
+}
+
+pub(super) fn resolve_prepared(
+    bundle: &ngspice_rs_preprocess::PreparedBundle,
+    limits: SourceLimits,
+) -> SpiceResult<(Deck, Vec<SpiceResult<InputCard>>)> {
+    resolve_input(
+        Path::new(&bundle.primary.filename),
+        limits,
+        SourceInput::Prepared(PreparedSources::new(bundle)?),
+    )
+}
+
+fn resolve_input(
+    path: &Path,
+    limits: SourceLimits,
+    input: SourceInput<'_>,
+) -> SpiceResult<(Deck, Vec<SpiceResult<InputCard>>)> {
     let location = SourceLoc::new(path.to_path_buf(), 1, 1);
-    let mut resolver = Resolver::new(limits, admission);
+    let mut resolver = Resolver::new(limits, input);
     resolver.budget.validate(&location)?;
-    let canonical = fs::canonicalize(path).map_err(|e| SpiceError::io(path, &e))?;
+    let canonical = resolver.input.root(path)?;
     let remaining = resolver.budget.begin_file(&location)?;
-    let (text, bytes) = read_admitted(&canonical, remaining, &location, admission)?;
+    let (text, bytes) = resolver.input.read(&canonical, remaining, &location)?;
     resolver.budget.bytes(bytes, &location)?;
     // Keep the caller's root path/title API; fragments use canonical paths.
     let deck = fold_bounded(path, &text, true, &mut resolver.budget)?;
@@ -199,9 +280,9 @@ pub(super) fn resolve(
 }
 
 impl<'a> Resolver<'a> {
-    fn new(limits: SourceLimits, admission: Option<&'a SourceAdmission>) -> Self {
+    fn new(limits: SourceLimits, input: SourceInput<'a>) -> Self {
         Self {
-            admission,
+            input,
             budget: SourceBudget::new(limits),
             sources: BTreeMap::new(),
             dependencies: Vec::new(),
@@ -213,15 +294,13 @@ impl<'a> Resolver<'a> {
     /// Each visit consumes the original full file length, even a cache hit
     /// selecting an empty library section. Only physical I/O is deduplicated.
     fn fragment(&mut self, path: &Path, location: &SourceLoc) -> SpiceResult<Rc<Fragment>> {
-        if let Some(admission) = self.admission {
-            admission.check_cancelled(location)?;
-        }
+        self.input.check_cancelled(location)?;
         let remaining = self.budget.begin_file(location)?;
         if let Some(source) = self.sources.get_mut(path) {
             self.budget.bytes(source.bytes, location)?;
             return source.fragment(path, &mut self.budget);
         }
-        let (text, bytes) = read_admitted(path, remaining, location, self.admission)?;
+        let (text, bytes) = self.input.read(path, remaining, location)?;
         self.budget.bytes(bytes, location)?;
         let deck = fold_bounded(path, &text, false, &mut self.budget)?;
         let fragment = Rc::new(Fragment::new(deck, &mut self.budget)?);
@@ -262,32 +341,13 @@ impl<'a> Resolver<'a> {
                 "source include depth limit exceeded",
             ));
         }
-        // An explicit transformation receives the canonical source path
-        // and runs in its directory, so linked output must use that same
-        // physical origin (including when the root was opened via a symlink).
-        // Preserve the caller's root spelling in diagnostic locations.
-        let origin = if self.admission.is_some_and(SourceAdmission::transforms) {
-            &self
-                .dependencies
-                .get(parent)
-                .ok_or_else(|| {
-                    SpiceError::parse(directive.location.clone(), "missing source origin")
-                })?
-                .key
-                .0
-        } else {
-            directive.location.path()
-        };
-        let target = origin
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(&directive.path);
-        let canonical = fs::canonicalize(&target).map_err(|e| {
-            SpiceError::parse(
-                directive.location.clone(),
-                format!("cannot resolve source '{}': {e}", target.display()),
-            )
-        })?;
+        let origin = &self
+            .dependencies
+            .get(parent)
+            .ok_or_else(|| SpiceError::parse(directive.location.clone(), "missing source origin"))?
+            .key
+            .0;
+        let canonical = self.input.include(origin, &directive)?;
         let child = self.node((canonical.clone(), directive.section.clone()));
         self.link_dependency(
             parent,
@@ -509,7 +569,7 @@ mod tests {
                 bytes: 2 * original.len(),
                 ..SourceLimits::default()
             },
-            None,
+            super::SourceInput::Files(None),
         );
         let location = SourceLoc::new(PathBuf::from("root.cir"), 2, 1);
         let first = resolver.fragment(&path, &location).unwrap();

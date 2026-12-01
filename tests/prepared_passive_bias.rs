@@ -252,7 +252,6 @@ m1 d g 0 0 nch l=1u w=1u
     let mut netlist = Parser::new().parse_file(&path).unwrap();
     PreparedInitialConditions::attach(
         &mut netlist,
-        dir.path(),
         InitialConditions {
             devices: vec![PassiveInitialCondition {
                 missing_storage: MissingStorage::NodeHints,
@@ -571,7 +570,6 @@ fn parameter_candidates_rebind_the_source_prepared_bias() {
     let mut source = Parser::new().parse_file(&path).unwrap();
     PreparedInitialConditions::attach(
         &mut source,
-        dir.path(),
         InitialConditions {
             devices: vec![PassiveInitialCondition {
                 missing_storage: model_normalize_ngspice::passive_ic::MissingStorage::NodeHints,
@@ -609,4 +607,27 @@ fn parameter_candidates_rebind_the_source_prepared_bias() {
             1e-10,
         );
     }
+}
+
+#[test]
+fn prepared_current_constraint_overrides_but_does_not_erase_winding_bias_law() {
+    let (n, config, mut circuit) =
+        deck("v1 s 0 2\nr1 s p 10\nl1 p 0 3m pn_bias_rseries=3\n.op\n.dc v1 2 2.1 .1");
+    circuit
+        .bind_passive_initialization(
+            "l1",
+            PassiveInitialization::new(
+                StorageKind::Inductor,
+                Some(0.1),
+                [(AnalysisKind::OperatingPoint, current(0.1, 0.))],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    circuit.finalize().unwrap();
+    let plans = config.plans_for(&n.analyses).unwrap();
+    let op = plans[0].run(&mut circuit, &config.context()).unwrap();
+    close(last(&op, "v(p)"), 1., 1e-10);
+    let sweep = plans[1].run(&mut circuit, &config.context()).unwrap();
+    close(sweep.value("v(p)", 0).unwrap().re, 6. / 13., 1e-10);
 }

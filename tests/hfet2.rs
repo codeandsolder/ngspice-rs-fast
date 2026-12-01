@@ -298,6 +298,7 @@ fn p_channel_d2_physical_derivative_matches_independent_operating_points() {
 /// -2.5518420603303153e-3 A at `vgs = 1.2` and -4.184056448965607e-3 A at
 /// `vgs = 2.0` for the same card.
 #[test]
+// Tight independent ngspice-47 reference; default device limiting remains active.
 fn the_forward_biased_gate_is_limited_like_c() {
     let probe = |vgs: f64| {
         let mut c = circuit(&format!(
@@ -309,13 +310,13 @@ fn the_forward_biased_gate_is_limited_like_c() {
     };
     close(
         value(&probe(1.2), "i(vds)", 0),
-        -2.551_842_060_330_315_3e-3,
+        -0.00255184206028947,
         1e-9,
         1e-15,
     );
     close(
         value(&probe(2.0), "i(vds)", 0),
-        -4.184_056_448_965_607e-3,
+        -0.004184056426487059,
         1e-9,
         1e-15,
     );

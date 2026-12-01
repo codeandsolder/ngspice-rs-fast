@@ -112,12 +112,20 @@ fn c_plots(binary: &Path, deck: &str, label: &str) -> Vec<Plot> {
 }
 
 fn rust_plots(deck: &str) -> Vec<Plot> {
-    let netlist = Parser::new()
-        .parse_deck(&parse_deck_text(Path::new("bsim4.cir"), deck))
+    let parsed = Parser::new()
+        .parse_deck_with_output(&parse_deck_text(Path::new("bsim4.cir"), deck))
         .unwrap();
-    let config = RunConfig::from_netlist(&netlist).unwrap();
+    let netlist = &parsed.netlist;
+    let config = RunConfig::from_netlist(netlist).unwrap();
     let request = config.plan_for(&netlist.analyses[0]).unwrap();
-    let mut circuit = config.circuit(&netlist).unwrap();
+    let mut circuit = config.circuit(netlist).unwrap();
+    let observations = ngspice_rs::analysis::observations::requests(
+        request.kind(),
+        &parsed.output,
+        &parsed.measurements,
+        &parsed.fourier,
+    );
+    circuit.set_observations(&observations).unwrap();
     request.run_plots(&mut circuit, &config.context()).unwrap()
 }
 
@@ -138,9 +146,17 @@ fn compare(c: &Plot, rust: &Plot, label: &str) {
             );
             ngspice_rs::primitives::Complex::new(re, im)
         });
+        // C rawfiles wrap native current/voltage asks in a unit-bearing
+        // vector name. The port retains the actual @device[field] identity.
+        let port_name = name
+            .strip_prefix("i(")
+            .or_else(|| name.strip_prefix("v("))
+            .and_then(|inner| inner.strip_suffix(')'))
+            .filter(|inner| inner.starts_with('@'))
+            .unwrap_or(name);
         let actual = rust
-            .column(name)
-            .unwrap_or_else(|| panic!("{label}: port has no {name}"));
+            .column(port_name)
+            .unwrap_or_else(|| panic!("{label}: port has no {port_name}"));
         let scale = expected
             .clone()
             .map(|v| v.re.abs().max(v.im.abs()))
@@ -333,6 +349,118 @@ vb b 0 0
                 assert_eq!(c.len(), 1, "{label}: C plot count");
                 assert_eq!(rust.len(), 1, "{label}: Rust plot count");
                 compare(&c[0], &rust[0], &label);
+            }
+        }
+    }
+}
+
+fn edge_deck(
+    family: &str,
+    polarity: f64,
+    mode: i32,
+    material: i32,
+    reverse: bool,
+    analysis: &str,
+) -> String {
+    let (drain, source) = if reverse { (0., 0.9) } else { (0.9, 0.) };
+    format!(
+        "Asymmetric BSIM4 edge leakage
+vd d 0 {}
+vg g 0 {} ac 1
+vs s 0 {}
+vb b 0 {}
+m1 d g s b nch l=1u w=2u nf=2 m=3 ad=2p as=3p pd=7u ps=9u
+.model nch {family} level=54 version=4.8.3 capmod=2
++ gidlmod={mode} mtrlmod={material} eot=1.2n toxe=1.2n toxp=1.2n toxm=1.2n
++ igcmod=0 igbmod=0 alpha0=0 beta0=0 ngate=0
++ agidl=2e-6 bgidl=1.7e8 cgidl=.002 egidl=.2 rgidl=.7 fgidl=.1 kgidl=.07
++ agisl=7e-7 bgisl=3.2e8 cgisl=.004 egisl=.35 rgisl=1.2 fgisl=-.05 kgisl=-.04
++ gidlclamp=-.02
+.options reltol=1e-8 abstol=1e-15
+{analysis}
+.end
+",
+        polarity * drain,
+        polarity * -0.8,
+        polarity * source,
+        polarity * -0.3,
+    )
+}
+
+fn edge_kcl(plot: &Plot, label: &str) {
+    for index in 0..plot.point_count() {
+        let currents =
+            ["i(vd)", "i(vg)", "i(vs)", "i(vb)"].map(|name| plot.value(name, index).unwrap());
+        for components in [currents.map(|c| c.re), currents.map(|c| c.im)] {
+            let scale: f64 = components.iter().map(|x| x.abs()).sum();
+            let residual: f64 = components.iter().sum();
+            assert!(
+                residual.abs() <= 1e-10 * scale + 1e-15,
+                "{label}: KCL {index}: {components:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires absolute NGSPICE_BIN; asymmetric BSIM4 edge leakage DC and AC"]
+fn asymmetric_gidl_gisl_both_polarities_and_modes_match_c() {
+    let binary = PathBuf::from(std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN"));
+    assert!(binary.is_absolute());
+    for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+        for mode in [0, 1] {
+            for material in [0, 1] {
+                let mut exercised = [false; 2];
+                for reverse in [false, true] {
+                    let gate_sweep = format!(
+                        ".save all @m1[igidl] @m1[igisl]\n.dc vg {} {} {}",
+                        polarity * -2.,
+                        polarity * 1.2,
+                        polarity * 0.1
+                    );
+                    // Body sweep traverses both reverse junctions and the
+                    // mode-one enhancement clamp independently.
+                    let body_sweep = format!(
+                        ".save all @m1[igidl] @m1[igisl]\n.dc vb {} {} {}",
+                        polarity * -1.,
+                        polarity * 0.1,
+                        polarity * 0.05
+                    );
+                    for (name, analysis) in [
+                        ("gate", gate_sweep.as_str()),
+                        ("body", body_sweep.as_str()),
+                        ("ac", ".ac lin 3 1Meg 1G"),
+                    ] {
+                        let label = format!(
+                            "{family}-mode{mode}-material{material}-reverse{reverse}-{name}"
+                        );
+                        let deck = edge_deck(family, polarity, mode, material, reverse, analysis);
+                        let c = c_plots(&binary, &deck, &label);
+                        let rust = rust_plots(&deck);
+                        assert_eq!(c.len(), 1, "{label}: C plot count");
+                        assert_eq!(rust.len(), 1, "{label}: Rust plot count");
+                        compare(&c[0], &rust[0], &label);
+                        edge_kcl(&rust[0], &label);
+                        if name != "ac" {
+                            for (active, side) in
+                                exercised.iter_mut().zip(["@m1[igidl]", "@m1[igisl]"])
+                            {
+                                // A particular material and bias can legitimately
+                                // turn one edge off. Require both edges to be
+                                // active across the full selector sweep set.
+                                *active |= rust[0]
+                                    .column(side)
+                                    .unwrap()
+                                    .into_iter()
+                                    .any(|value| value.re.abs() > 1e-10);
+                            }
+                        }
+                    }
+                }
+                assert_eq!(
+                    exercised, [true; 2],
+                    "{family}-mode{mode}-material{material}"
+                );
             }
         }
     }

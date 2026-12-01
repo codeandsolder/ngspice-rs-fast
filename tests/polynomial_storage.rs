@@ -218,7 +218,7 @@ fn actual_pspice_preparation_preserves_scoped_model_parameters()
         .expect("prepared AC analysis plan");
     let work = WorkBudget::default();
     let plan = PreparedAnalysisPlan::bind(
-        parsed,
+        ngspice_rs::netlist::ParsedDeck::electrical_only(parsed),
         source_plan,
         PreparedDeclarations {
             waveforms: &prepared.waveforms,

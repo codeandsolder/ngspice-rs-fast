@@ -826,3 +826,6 @@ mod tests {
         assert!(drain.is_finite() && drain > 0.);
     }
 }
+
+#[cfg(test)]
+mod edge_tests;

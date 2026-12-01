@@ -6,7 +6,7 @@ use model_analysis_plan::sweep::SweepTarget;
 use model_preprocess_command::WorkBudget;
 use ngspice_rs::analysis::prepared_plan::{NativeTarget, PreparedAnalysisPlan};
 use ngspice_rs::devices::subckt::PreparedDeclarations;
-use ngspice_rs::netlist::{Parser, ast::Netlist};
+use ngspice_rs::netlist::{Parser, SourceLimits, ast::Netlist};
 use ngspice_rs::primitives::{SpiceError, SpiceResult};
 use ngspice_rs_preprocess::{
     Cancellation, InputFormat, Options, PreparedBundle, Request, SourceInput, prepare,
@@ -29,10 +29,9 @@ fn produce(
         &Options::default(),
         &Cancellation::default(),
     )?;
-    for artifact in bundle.artifacts() {
-        fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
-    }
-    let netlist = Parser::new().parse_file(dir.path().join(&bundle.primary.filename))?;
+    let netlist = Parser::new()
+        .parse_prepared_artifacts(&bundle, SourceLimits::default())?
+        .netlist;
     Ok((dir, bundle, netlist))
 }
 
@@ -63,8 +62,14 @@ fn hspice_nested_transient_rebinds_timing_and_keeps_source_order() -> anyhow::Re
     )?;
     let source = bundle.analysis_plan.as_ref().unwrap();
     let work = WorkBudget::default();
-    let plan =
-        PreparedAnalysisPlan::bind(netlist, source, declarations(&bundle), resolve, None, &work)?;
+    let plan = PreparedAnalysisPlan::bind(
+        ngspice_rs::netlist::ParsedDeck::electrical_only(netlist),
+        source,
+        declarations(&bundle),
+        resolve,
+        None,
+        &work,
+    )?;
     let mut count = 0;
     plan.run(&work, |result| {
         assert_eq!(result.ordinal, count);
@@ -107,8 +112,14 @@ fn ltspice_step_rebinds_electrical_parameter_and_dc_continuation() -> anyhow::Re
     )?;
     let source = bundle.analysis_plan.as_ref().unwrap();
     let work = WorkBudget::default();
-    let plan =
-        PreparedAnalysisPlan::bind(netlist, source, declarations(&bundle), resolve, None, &work)?;
+    let plan = PreparedAnalysisPlan::bind(
+        ngspice_rs::netlist::ParsedDeck::electrical_only(netlist),
+        source,
+        declarations(&bundle),
+        resolve,
+        None,
+        &work,
+    )?;
     let mut count = 0;
     plan.run(&work, |result| {
         let r = result.coordinates[0].value;
@@ -132,8 +143,14 @@ fn unresolved_source_automatic_integration_is_not_replaced_by_native_guess() -> 
     )?;
     let source = bundle.analysis_plan.as_ref().unwrap();
     let work = WorkBudget::default();
-    let plan =
-        PreparedAnalysisPlan::bind(netlist, source, declarations(&bundle), resolve, None, &work)?;
+    let plan = PreparedAnalysisPlan::bind(
+        ngspice_rs::netlist::ParsedDeck::electrical_only(netlist),
+        source,
+        declarations(&bundle),
+        resolve,
+        None,
+        &work,
+    )?;
     let mut emitted = false;
     let error = plan
         .run(&work, |_| {
@@ -159,7 +176,7 @@ fn hspice_nested_ac_binds_shared_device_parameters_and_temperature() -> anyhow::
     )?;
     let work = WorkBudget::default();
     let plan = PreparedAnalysisPlan::bind(
-        netlist,
+        ngspice_rs::netlist::ParsedDeck::electrical_only(netlist),
         bundle.analysis_plan.as_ref().unwrap(),
         declarations(&bundle),
         resolve,
@@ -228,7 +245,7 @@ fn native_typed_ac_axes_recompute_temperature_sensitive_shared_model() -> anyhow
     .collect();
     let work = WorkBudget::default();
     let bound = PreparedAnalysisPlan::bind(
-        source,
+        ngspice_rs::netlist::ParsedDeck::electrical_only(source),
         &plan,
         PreparedDeclarations::default(),
         resolve,
@@ -254,7 +271,7 @@ fn source_initialization_cannot_be_omitted_or_bound_for_the_wrong_analysis() -> 
     use ngspice_rs::analysis::prepared_plan::initialization_selection;
     use ngspice_rs::netlist::prepared_initialization::PreparedInitialConditions;
     use ngspice_rs::primitives::AnalysisKind;
-    let (dir, bundle, mut netlist) = produce(
+    let (_dir, bundle, mut netlist) = produce(
         include_str!("fixtures/passive-ic/analysis-op.net"),
         InputFormat::SimetrixDeck,
     )?;
@@ -262,7 +279,7 @@ fn source_initialization_cannot_be_omitted_or_bound_for_the_wrong_analysis() -> 
     let work = WorkBudget::default();
     assert!(
         PreparedAnalysisPlan::bind(
-            netlist.clone(),
+            ngspice_rs::netlist::ParsedDeck::electrical_only(netlist.clone()),
             source,
             declarations(&bundle),
             resolve,
@@ -273,13 +290,12 @@ fn source_initialization_cannot_be_omitted_or_bound_for_the_wrong_analysis() -> 
     );
     PreparedInitialConditions::attach(
         &mut netlist,
-        dir.path(),
         bundle.initial_conditions.clone().unwrap(),
         [(AnalysisKind::Ac, false)],
     )?;
     assert!(
         PreparedAnalysisPlan::bind(
-            netlist.clone(),
+            ngspice_rs::netlist::ParsedDeck::electrical_only(netlist.clone()),
             source,
             declarations(&bundle),
             resolve,
@@ -290,12 +306,17 @@ fn source_initialization_cannot_be_omitted_or_bound_for_the_wrong_analysis() -> 
     );
     PreparedInitialConditions::attach(
         &mut netlist,
-        dir.path(),
         bundle.initial_conditions.clone().unwrap(),
         initialization_selection(source)?,
     )?;
-    let plan =
-        PreparedAnalysisPlan::bind(netlist, source, declarations(&bundle), resolve, None, &work)?;
+    let plan = PreparedAnalysisPlan::bind(
+        ngspice_rs::netlist::ParsedDeck::electrical_only(netlist),
+        source,
+        declarations(&bundle),
+        resolve,
+        None,
+        &work,
+    )?;
     let mut count = 0;
     plan.run(&work, |result| {
         let plot = &result.plots[0];
@@ -373,7 +394,7 @@ fn structural_parameter_continuation_retains_switch_hysteresis() -> anyhow::Resu
     );
     let work = WorkBudget::default();
     let bound = PreparedAnalysisPlan::bind(
-        source,
+        ngspice_rs::netlist::ParsedDeck::electrical_only(source),
         &plan,
         PreparedDeclarations::default(),
         resolve,
@@ -418,7 +439,7 @@ fn structural_model_continuation_rebuilds_every_model_use() -> anyhow::Result<()
     );
     let work = WorkBudget::default();
     let bound = PreparedAnalysisPlan::bind(
-        source,
+        ngspice_rs::netlist::ParsedDeck::electrical_only(source),
         &plan,
         PreparedDeclarations::default(),
         |entry, target| match target {
@@ -459,7 +480,7 @@ fn hspice_parameter_dc_continuation_inside_independent_sweeps() -> anyhow::Resul
     )?;
     let work = WorkBudget::default();
     let plan = PreparedAnalysisPlan::bind(
-        netlist,
+        ngspice_rs::netlist::ParsedDeck::electrical_only(netlist),
         bundle.analysis_plan.as_ref().unwrap(),
         declarations(&bundle),
         resolve,
@@ -503,7 +524,7 @@ fn hspice_nested_ac_uses_level_three_junction_temperature_and_model_rebind() -> 
     )?;
     let work = WorkBudget::default();
     let plan = PreparedAnalysisPlan::bind(
-        netlist,
+        ngspice_rs::netlist::ParsedDeck::electrical_only(netlist),
         bundle.analysis_plan.as_ref().unwrap(),
         declarations(&bundle),
         resolve,
@@ -601,7 +622,7 @@ impl ngspice_rs::analysis::prepared_plan::ModelCandidateRecipe for TopologyRecip
         }
         Ok(PreparedElectricalCandidate {
             coordinates: identity,
-            netlist,
+            parsed: ngspice_rs::netlist::ParsedDeck::electrical_only(netlist),
             waveforms: Vec::new(),
             pwl_resistors: Vec::new(),
             bsim3: None,
@@ -637,7 +658,7 @@ fn source_model_continuation_reprepares_combined_axes_and_aligns_topology() -> a
     };
     let work = WorkBudget::default();
     let plan = PreparedAnalysisPlan::bind(
-        nominal_recipe_deck()?,
+        ngspice_rs::netlist::ParsedDeck::electrical_only(nominal_recipe_deck()?),
         &source,
         PreparedDeclarations::default(),
         resolve,
@@ -683,7 +704,7 @@ fn source_model_independent_ac_matches_explicit_rc_transfer() -> anyhow::Result<
     };
     let work = WorkBudget::default();
     let plan = PreparedAnalysisPlan::bind(
-        nominal_recipe_deck()?,
+        ngspice_rs::netlist::ParsedDeck::electrical_only(nominal_recipe_deck()?),
         &source,
         PreparedDeclarations::default(),
         resolve,
@@ -719,7 +740,7 @@ fn source_model_failures_do_not_emit_partial_continuations() -> anyhow::Result<(
         let recipe = TopologyRecipe { wrong_identity };
         let work = WorkBudget::default();
         let plan = PreparedAnalysisPlan::bind(
-            nominal_recipe_deck()?,
+            ngspice_rs::netlist::ParsedDeck::electrical_only(nominal_recipe_deck()?),
             &source,
             PreparedDeclarations::default(),
             resolve,
@@ -755,7 +776,7 @@ fn source_model_binding_rejects_unqualified_and_duplicate_axes() -> anyhow::Resu
     };
     let work = WorkBudget::default();
     let error = PreparedAnalysisPlan::bind(
-        nominal_recipe_deck()?,
+        ngspice_rs::netlist::ParsedDeck::electrical_only(nominal_recipe_deck()?),
         &source,
         PreparedDeclarations::default(),
         resolve,
@@ -772,7 +793,7 @@ fn source_model_binding_rejects_unqualified_and_duplicate_axes() -> anyhow::Resu
     );
     source.entries[0].independent_axes = vec![model_axis("rg", &["0"])];
     let error = PreparedAnalysisPlan::bind(
-        nominal_recipe_deck()?,
+        ngspice_rs::netlist::ParsedDeck::electrical_only(nominal_recipe_deck()?),
         &source,
         PreparedDeclarations::default(),
         resolve,
@@ -785,27 +806,24 @@ fn source_model_binding_rejects_unqualified_and_duplicate_axes() -> anyhow::Resu
     Ok(())
 }
 
-/// Test-only source-facing caller. The numerical library never depends on
-/// the source translator and receives only parsed electrical artifacts.
+/// Source-facing test adapter. The execution plan receives only parsed
+/// electrical artifacts and typed candidate declarations.
 struct ProducerRecipe(ngspice_rs_preprocess::ModelSweepRecipe);
 
-fn parse_producer_candidate(bundle: &PreparedBundle) -> anyhow::Result<Netlist> {
+fn parse_producer_candidate(
+    bundle: &PreparedBundle,
+) -> anyhow::Result<ngspice_rs::netlist::ParsedDeck> {
     use ngspice_rs::analysis::prepared_plan::initialization_selection;
     use ngspice_rs::netlist::prepared_initialization::PreparedInitialConditions;
 
-    let dir = tempfile::tempdir()?;
-    for artifact in bundle.artifacts() {
-        fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
-    }
-    let mut deck = Parser::new().parse_file(dir.path().join(&bundle.primary.filename))?;
+    let mut deck = Parser::new().parse_prepared_artifacts(bundle, SourceLimits::default())?;
     if let Some(policy) = &bundle.initial_conditions {
         let plan = bundle
             .analysis_plan
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("prepared initialization requires an analysis plan"))?;
         PreparedInitialConditions::attach(
-            &mut deck,
-            dir.path(),
+            &mut deck.netlist,
             policy.clone(),
             initialization_selection(plan)?,
         )?;
@@ -845,7 +863,7 @@ impl ngspice_rs::analysis::prepared_plan::ModelCandidateRecipe for ProducerRecip
             .map_err(|error| SpiceError::circuit(format!("{error:#}")))?;
         Ok(PreparedElectricalCandidate {
             coordinates: coordinates.to_vec(),
-            netlist: parse_producer_candidate(&bundle)
+            parsed: parse_producer_candidate(&bundle)
                 .map_err(|error| SpiceError::circuit(format!("{error:#}")))?,
             waveforms: bundle.waveforms,
             pwl_resistors: bundle.pwl_resistors,
@@ -906,7 +924,7 @@ X2 d2 g2 local
         .ok_or_else(|| anyhow::anyhow!("missing model recipe"))?;
     let serialized = serde_json::to_vec(recipe)?;
     let recipe = ProducerRecipe(serde_json::from_slice(&serialized)?);
-    let deck = parse_producer_candidate(&bundle)?;
+    let deck = parse_producer_candidate(&bundle)?.netlist;
     fs::remove_file(root)?;
     fs::remove_file(child)?;
     Ok((bundle, deck, recipe))
@@ -1010,7 +1028,7 @@ fn actual_serialized_model_recipe_replays_topology_and_local_scope_for_op_and_ac
                 produce_model_recipe(format, &format!("{steps}\n{directive}"))?;
             let work = WorkBudget::default();
             let plan = PreparedAnalysisPlan::bind(
-                deck,
+                ngspice_rs::netlist::ParsedDeck::electrical_only(deck),
                 bundle.analysis_plan.as_ref().unwrap(),
                 declarations(&bundle),
                 resolve,
@@ -1057,7 +1075,7 @@ fn actual_model_recipe_combines_pspice_step_and_dc_axes() -> anyhow::Result<()> 
     )?;
     let work = WorkBudget::default();
     let plan = PreparedAnalysisPlan::bind(
-        deck,
+        ngspice_rs::netlist::ParsedDeck::electrical_only(deck),
         bundle.analysis_plan.as_ref().unwrap(),
         declarations(&bundle),
         resolve,
@@ -1075,6 +1093,50 @@ fn actual_model_recipe_combines_pspice_step_and_dc_axes() -> anyhow::Result<()> 
             let expected = explicit_mos_reference(rg, kp, AnalysisKind::OperatingPoint)?;
             compare_mos_current(actual, &expected, row, 0, ["i(vd1)", "i(vd2)"]);
         }
+        count += 1;
+        Ok(())
+    })?;
+    assert_eq!(count, 2);
+    Ok(())
+}
+
+#[test]
+fn candidate_frontend_observations_and_scope_are_not_nominal() -> anyhow::Result<()> {
+    use ngspice_rs::netlist::eval::EvalBudget;
+    use ngspice_rs::primitives::{AnalysisKind, SourceLoc};
+    use std::path::Path;
+
+    let (_dir, bundle, _) = produce(
+        "Candidate frontend\n.param r=1k\nV1 a 0 2\nR1 a 0 {r}\n.step param r list 1k 2k\n.tran 0 .002 0 .0001\n.end\n",
+        InputFormat::LtspiceDeck,
+    )?;
+    let parsed = Parser::new().parse_text(
+        Path::new("deck.cir"),
+        "Candidate frontend\n.param r=1k\nV1 a 0 2\nR1 a 0 {r}\n.save @r1[i]\n.measure tran scaled param='r'\n.end\n",
+        SourceLimits::default(),
+    )?;
+    let work = WorkBudget::default();
+    let plan = PreparedAnalysisPlan::bind(
+        parsed,
+        bundle.analysis_plan.as_ref().unwrap(),
+        declarations(&bundle),
+        resolve,
+        None,
+        &work,
+    )?;
+    let mut count = 0;
+    plan.run(&work, |result| {
+        let expected = 1000. * (count + 1) as f64;
+        assert_eq!(result.kind, AnalysisKind::Transient);
+        assert_eq!(result.output.output.saves.len(), 1);
+        assert_eq!(result.output.measurements.len(), 1);
+        let location = SourceLoc::new(Path::new("deck.cir").to_path_buf(), 2, 1);
+        let value = result
+            .config
+            .prepared_scalar("r", &location, &mut EvalBudget::default())?;
+        assert!((value - expected).abs() < 1e-10);
+        let current = result.plots[0].value("@r1[i]", 0).unwrap().re;
+        assert!((current - 2. / expected).abs() < 1e-10);
         count += 1;
         Ok(())
     })?;

@@ -700,6 +700,7 @@ pub(super) fn fields(
 #[cfg(test)]
 mod tests {
     use super::{InstanceWrites, instance_writes, item_writes, real_asks};
+    use std::collections::BTreeSet;
 
     #[test]
     fn ownership_includes_conditional_and_compound_writes_but_not_reads() {

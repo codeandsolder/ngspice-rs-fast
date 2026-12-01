@@ -328,6 +328,8 @@ impl Device for Txl {
         let n = ctx.unknowns.node_row(self.terminals[1]);
         let a = ctx.branch(0)?;
         let b = ctx.branch(1)?;
+        ctx.matrix
+            .bias_equation(a, crate::maths::sparse::BiasEquationUnits::CURRENT, None)?;
         let (values, rhs) = match ctx.mode {
             AnalysisMode::OperatingPoint
             | AnalysisMode::DcSweep

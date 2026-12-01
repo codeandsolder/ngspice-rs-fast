@@ -11,7 +11,7 @@ use model_kernel_api::{
     taylor::{TaylorBuffer, TaylorCapability, TaylorInput, TaylorPoint},
 };
 
-use super::{CELSIUS_TO_KELVIN, Physical, PreparedDevice, evaluation_error, kernel_error};
+use super::{Physical, PreparedDevice, evaluation_error, kernel_error};
 use crate::{
     devices::{
         physical_dae::{LocalGuard, TaylorContext},
@@ -54,7 +54,6 @@ pub(in crate::devices) struct Projection<'a> {
 /// thermal or internal constitutive coordinates.
 #[derive(Clone, Copy, Default)]
 pub(in crate::devices) struct Origin {
-    pub(in crate::devices) thermal_offset: Real,
     pub(in crate::devices) electrical_reference: Option<usize>,
 }
 
@@ -122,13 +121,9 @@ impl<'a> Projection<'a> {
         } = workspace
             .as_mut()
             .ok_or_else(|| SpiceError::circuit("missing prepared Taylor workspace"))?;
-        gather_coordinates(
-            context,
-            &self.rows,
-            self.equations,
-            origin.thermal_offset,
-            coordinates,
-        )?;
+        // ABI8's thermal coordinates are already rises above the shared
+        // circuit reference. Never round them through absolute Kelvin.
+        gather_coordinates(context, &self.rows, coordinates)?;
         if let Some(reference) = origin.electrical_reference {
             if self
                 .equations
@@ -209,22 +204,17 @@ fn charge_gradients(
 fn gather_coordinates(
     context: &TaylorContext<'_>,
     rows: &[Option<usize>],
-    equations: &[model_kernel_api::Equation],
-    thermal_offset: Real,
     coordinates: &mut [Real],
 ) -> SpiceResult<()> {
     let width = rows.len();
     for (degree, state) in context.state.iter().enumerate() {
-        for (index, (&row, equation)) in rows.iter().zip(equations).enumerate() {
-            let mut value = match row {
+        for (index, &row) in rows.iter().enumerate() {
+            let value = match row {
                 Some(row) => state.get(row).ok_or_else(|| {
                     SpiceError::circuit("prepared Taylor coordinate outside state")
                 })?,
                 None => 0.,
             };
-            if degree == 0 && equation.kind == EquationKind::Thermal {
-                value += thermal_offset;
-            }
             coordinates[degree * width + index] = value;
         }
     }
@@ -347,10 +337,7 @@ impl<K: Kernel> PreparedDevice<K> {
         let evaluation = projection.evaluate(
             context,
             &mut workspace,
-            Origin {
-                thermal_offset: self.temperature.circuit_celsius + CELSIUS_TO_KELVIN,
-                ..Origin::default()
-            },
+            Origin::default(),
             |input, point| match &*self.physical.borrow() {
                 Physical::Scalar(data) => self
                     .artifact

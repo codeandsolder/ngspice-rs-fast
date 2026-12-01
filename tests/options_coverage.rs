@@ -1218,8 +1218,17 @@ fn pivot_thresholds_reach_every_circuit_factorization() {
         (dc, ".tran 1u 2u"),
     ] {
         close(run(sources, analysis, ""), exact, 1e-9, 0.);
-        let lost = run(sources, analysis, loose);
-        assert!((lost - exact).abs() > 0.1, "{analysis}: v(a) = {lost}");
+        let loose_result = run(sources, analysis, loose);
+        if matches!(analysis, ".op" | ".dc i1 1.1 1.1 1") {
+            // Physical residual correction recovers the exact root even
+            // when the initial sparse pivot loses most of the solution.
+            close(loose_result, exact, 1e-9, 0.);
+        } else {
+            assert!(
+                (loose_result - exact).abs() > 0.1,
+                "{analysis}: v(a) = {loose_result}"
+            );
+        }
     }
 }
 
