@@ -146,29 +146,63 @@ impl PhysicalTransformer {
     }
 
     fn size(&self) -> SpiceResult<ElaborationSize> {
-        let p = self.parameters;
-        let r = usize::from(p.series_resistance > 0.);
-        let l = usize::from(p.series_inductance > 0.);
-        let m = usize::from(p.magnetizing.is_some());
-        let c = usize::from(p.primary_capacitance > 0.);
-        let insulation = if p.insulation_conductance > 0. {
+        let parameters = self.parameters;
+        let resistance = usize::from(parameters.series_resistance > 0.);
+        let leakage = usize::from(parameters.series_inductance > 0.);
+        let magnetizing = usize::from(parameters.magnetizing.is_some());
+        let capacitance = usize::from(parameters.primary_capacitance > 0.);
+        let insulation = if parameters.insulation_conductance > 0. {
             self.material.ratios.len() - 1
         } else {
             0
         };
         let count = 2
-            + r
-            + l
-            + m
-            + c
-            + usize::from(r + l > 0 && p.series_conductance > 0.)
-            + usize::from(p.magnetizing_conductance != 0.);
+            + resistance
+            + leakage
+            + magnetizing
+            + capacitance
+            + usize::from(resistance + leakage > 0 && parameters.series_conductance > 0.)
+            + usize::from(parameters.magnetizing_conductance != 0.);
         ElaborationSize::new(
             count,
             self.material.ratios.len(),
-            (l + m + c) * REACTIVE_STATE_COUNT,
+            (leakage + magnetizing + capacitance) * REACTIVE_STATE_COUNT,
         )
-        .checked_add(ElaborationSize::new(insulation, r + l, 0), None)
+        .checked_add(
+            ElaborationSize::new(insulation, resistance + leakage, 0),
+            None,
+        )
+    }
+
+    fn build_series(
+        &self,
+        nodes: &mut NodeAppend<'_>,
+        name: &str,
+        external_positive: NodeId,
+        devices: &mut Vec<Box<dyn Device>>,
+    ) -> SpiceResult<NodeId> {
+        let p = self.parameters;
+        let mut positive = external_positive;
+        if p.series_resistance > 0. {
+            let next = new_node(nodes, &format!("{name}#series_r"), NodeKind::Internal)?;
+            devices.push(Box::new(Resistor::new(
+                format!("{name}#series_r"),
+                [positive, next],
+                p.series_resistance,
+            )?));
+            positive = next;
+        }
+        if p.series_inductance > 0. {
+            let next = new_node(nodes, &format!("{name}#series_l"), NodeKind::Internal)?;
+            devices.push(Box::new(Inductor::new(
+                format!("{name}#series_l"),
+                [positive, next],
+                p.series_inductance,
+                p.series_initial_current,
+            )?));
+            positive = next;
+        }
+        Ok(positive)
     }
 
     fn build(
@@ -205,26 +239,7 @@ impl PhysicalTransformer {
         }));
         let primary = external[0];
         let mut core = external.clone();
-        let mut positive = primary.positive;
-        if p.series_resistance > 0. {
-            let next = new_node(nodes, &format!("{name}#series_r"), NodeKind::Internal)?;
-            devices.push(Box::new(Resistor::new(
-                format!("{name}#series_r"),
-                [positive, next],
-                p.series_resistance,
-            )?));
-            positive = next;
-        }
-        if p.series_inductance > 0. {
-            let next = new_node(nodes, &format!("{name}#series_l"), NodeKind::Internal)?;
-            devices.push(Box::new(Inductor::new(
-                format!("{name}#series_l"),
-                [positive, next],
-                p.series_inductance,
-                p.series_initial_current,
-            )?));
-            positive = next;
-        }
+        let positive = self.build_series(nodes, name, primary.positive, &mut devices)?;
         core[0].positive = positive;
         devices.push(Box::new(Transformer::bind(
             format!("{name}#core"),
@@ -332,13 +347,13 @@ impl Device for ExternalCurrents {
         Some(0)
     }
     fn setup_matrix(&self, setup: &mut MatrixSetup<'_>) -> SpiceResult<bool> {
-        for (index, port) in self.terminals.chunks_exact(2).enumerate() {
+        for (index, port) in self.terminals.as_chunks::<2>().0.iter().enumerate() {
             setup.voltage_branch(port[0], port[1], setup.branch(index)?);
         }
         Ok(true)
     }
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
-        for (index, port) in self.terminals.chunks_exact(2).enumerate() {
+        for (index, port) in self.terminals.as_chunks::<2>().0.iter().enumerate() {
             let row = context.branch(index)?;
             branch_stamp(context.matrix, context.unknowns, [port[0], port[1]], row)?;
         }
@@ -348,7 +363,7 @@ impl Device for ExternalCurrents {
         let first = context
             .branch
             .ok_or_else(|| SpiceError::circuit("missing transformer port rows"))?;
-        for (index, port) in self.terminals.chunks_exact(2).enumerate() {
+        for (index, port) in self.terminals.as_chunks::<2>().0.iter().enumerate() {
             branch_stamp(
                 &mut context.system.a,
                 context.unknowns,
