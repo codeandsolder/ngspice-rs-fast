@@ -32,6 +32,7 @@ struct Material {
     off: [Real; 2],
     damping: Real,
     minimum_supply: Real,
+    tolerance: Real,
     threshold: Option<Real>,
     initial: Option<bool>,
 }
@@ -51,6 +52,7 @@ impl Material {
         let mut off = [0.; 2];
         let mut damping = 0.;
         let mut minimum_supply = 0.;
+        let mut tolerance = 10e-12;
         let mut threshold = None;
         let mut initial = None;
         for parameter in &card.parameters {
@@ -74,6 +76,7 @@ impl Material {
                 "off_lower_scale" => off[1] = value,
                 "damping_scale" => damping = value,
                 "minimum_supply" => minimum_supply = value,
+                "timetol" => tolerance = value,
                 "threshold_offset" => threshold = Some(value),
                 "rise_time" => timing.durations[1] = value,
                 "fall_time" => timing.durations[0] = value,
@@ -88,7 +91,7 @@ impl Material {
             .chain(off)
             .chain(timing.durations)
             .chain(timing.delays)
-            .chain([damping, minimum_supply])
+            .chain([damping, minimum_supply, tolerance])
             .any(|value| value < 0.)
         {
             return Err(SpiceError::circuit(
@@ -104,6 +107,7 @@ impl Material {
             off,
             damping,
             minimum_supply,
+            tolerance,
             threshold,
             initial,
         })
@@ -210,6 +214,7 @@ impl PoweredGate {
                 self.material.timing,
                 self.material.kind,
                 self.inputs.len(),
+                self.material.tolerance,
             )
         } else {
             Ok(Candidate {

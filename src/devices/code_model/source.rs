@@ -274,7 +274,8 @@ impl SourceModel {
                 | "rise_time"
                 | "fall_time"
                 | "rise_delay"
-                | "fall_delay" => Some(Real),
+                | "fall_delay"
+                | "timetol" => Some(Real),
                 _ => None,
             },
             Self::TimedSwitch => match name {
