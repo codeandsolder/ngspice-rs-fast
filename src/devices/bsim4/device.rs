@@ -970,16 +970,23 @@ impl LoadCkt for StampHost<'_, '_> {
         self.context.matrix.capturing_bias_residual()
     }
     fn bias_current_branch(&mut self, positive: i32, negative: i32, current: f64) {
-        let terminals = [positive, negative].map(|node| self.id(node).unwrap_or(NodeId::GROUND));
-        if let Err(error) = self.context.bias_current_branch(terminals, current) {
-            self.fail(error);
+        let positive = self.row(positive);
+        let negative = self.row(negative);
+        if positive != negative {
+            for (row, value) in [(positive, current), (negative, -current)] {
+                if let Some(row) = row
+                    && let Err(error) = self
+                        .context
+                        .matrix
+                        .physical_bias_current_component(row, value)
+                {
+                    self.fail(error);
+                }
+            }
         }
     }
     fn bias_current_equation(&mut self, node: i32, current: f64) {
-        let Some(row) = self
-            .id(node)
-            .and_then(|id| self.context.unknowns.node_row(id))
-        else {
+        let Some(row) = self.row(node) else {
             return;
         };
         let result = self

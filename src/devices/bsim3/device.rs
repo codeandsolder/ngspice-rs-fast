@@ -1174,7 +1174,8 @@ impl Device for Bsim3 {
         if context.matrix.capturing_bias_residual() {
             let width = self.terminals.len();
             let series = [(0, rows[0]), (2, rows[2])].map(|(outer, inner)| {
-                let drop = voltage(self.terminals[outer]) - voltage(self.terminals[inner]);
+                let drop = context.node_voltage(self.terminals[outer])
+                    - context.node_voltage(self.terminals[inner]);
                 (
                     (outer, inner),
                     point.conductance[outer * width + outer] * drop,
