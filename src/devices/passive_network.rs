@@ -258,6 +258,99 @@ enum StorageShuntBias {
     Excluded,
 }
 
+/// Independent thermal-generator policies for the physical loss sites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassiveNetworkNoise {
+    /// Suppress all thermal generators without changing electrical loading.
+    pub noiseless: bool,
+    /// Series resistor.
+    pub series_resistance: ThermalConductance,
+    /// Resistive shunt across the auxiliary series winding.
+    pub series_inductance_shunt: ThermalConductance,
+    /// Analysis-dependent damping across the auxiliary winding.
+    pub series_inductance_damping: ThermalConductance,
+    /// Resistive shunt across primary storage.
+    pub storage_shunt: ThermalConductance,
+    /// Analysis-dependent damping across primary storage.
+    pub storage_damping: ThermalConductance,
+    /// External parallel resistor.
+    pub parallel_resistance: ThermalConductance,
+    /// Analysis-dependent terminal damping.
+    pub terminal_damping: ThermalConductance,
+    /// Storage-derived terminal damping.
+    pub derived_terminal_damping: ThermalConductance,
+    /// Whether storage-derived damping is an explicit thermal generator.
+    pub derived_noisy: bool,
+}
+
+impl Default for PassiveNetworkNoise {
+    fn default() -> Self {
+        Self {
+            noiseless: false,
+            series_resistance: ThermalConductance::Nonnegative,
+            series_inductance_shunt: ThermalConductance::Nonnegative,
+            series_inductance_damping: ThermalConductance::Nonnegative,
+            storage_shunt: ThermalConductance::Nonnegative,
+            storage_damping: ThermalConductance::Nonnegative,
+            parallel_resistance: ThermalConductance::Nonnegative,
+            terminal_damping: ThermalConductance::Nonnegative,
+            derived_terminal_damping: ThermalConductance::Nonnegative,
+            derived_noisy: false,
+        }
+    }
+}
+
+impl PassiveNetworkNoise {
+    fn parse(values: &std::collections::BTreeMap<&str, Real>) -> SpiceResult<Self> {
+        let magnitude = |key| {
+            boolean_coefficient(values, key).map(|select| {
+                if select {
+                    ThermalConductance::Magnitude
+                } else {
+                    ThermalConductance::Nonnegative
+                }
+            })
+        };
+        Ok(Self {
+            noiseless: boolean_coefficient(values, "pn_noiseless")?,
+            series_resistance: magnitude("pn_rseries_noise_abs")?,
+            series_inductance_shunt: magnitude("pn_rseries_shunt_noise_abs")?,
+            series_inductance_damping: magnitude("pn_gseries_noise_abs")?,
+            storage_shunt: magnitude("pn_rstorage_shunt_noise_abs")?,
+            storage_damping: magnitude("pn_gstorage_noise_abs")?,
+            parallel_resistance: magnitude("pn_rparallel_noise_abs")?,
+            terminal_damping: magnitude("pn_gterminal_noise_abs")?,
+            derived_terminal_damping: magnitude("pn_gterminal_derived_noise_abs")?,
+            derived_noisy: boolean_coefficient(values, "pn_gterminal_derived_noise")?,
+        })
+    }
+
+    const fn thermal(self, role: Role) -> ThermalConductance {
+        match role {
+            Role::SeriesResistance => self.series_resistance,
+            Role::SeriesInductanceShunt => self.series_inductance_shunt,
+            Role::SeriesInductanceDamping => self.series_inductance_damping,
+            Role::StorageShunt => self.storage_shunt,
+            Role::StorageDamping => self.storage_damping,
+            Role::ParallelResistance => self.parallel_resistance,
+            Role::TerminalDamping => self.terminal_damping,
+            Role::ContextualTerminalDamping => self.derived_terminal_damping,
+            _ => ThermalConductance::Nonnegative,
+        }
+    }
+}
+
+fn boolean_coefficient(
+    values: &std::collections::BTreeMap<&str, Real>,
+    key: &str,
+) -> SpiceResult<bool> {
+    match values.get(key).copied().unwrap_or(0.) {
+        0. => Ok(false),
+        1. => Ok(true),
+        _ => Err(SpiceError::circuit(format!("{key} must be 0 or 1"))),
+    }
+}
+
 /// Validated, occurrence-specific network. No source parsing or graph
 /// construction is required during analysis or device loading.
 #[derive(Debug, Clone, PartialEq)]
@@ -268,8 +361,7 @@ pub struct PreparedPassiveNetwork {
     contextual: Option<Arc<PassiveParameters>>,
     terminal_damping_bias: TerminalDampingBias,
     storage_shunt_bias: StorageShuntBias,
-    noiseless: bool,
-    parallel_noise_magnitude: bool,
+    noise: PassiveNetworkNoise,
     initialization: Option<PassiveInitialization>,
     parallel_initialization: Option<PassiveInitialization>,
     reporting: Option<CurrentReporting>,
@@ -387,8 +479,7 @@ impl PreparedPassiveNetwork {
             contextual: None,
             terminal_damping_bias: TerminalDampingBias::Excluded,
             storage_shunt_bias: StorageShuntBias::Retained,
-            noiseless: false,
-            parallel_noise_magnitude: false,
+            noise: PassiveNetworkNoise::default(),
             initialization,
             parallel_initialization: None,
             reporting: None,
@@ -457,23 +548,16 @@ impl PreparedPassiveNetwork {
 
     /// Select thermal generator policy independently of electrical stamping.
     #[must_use = "the returned network carries the selected thermal noise policy"]
-    pub const fn with_noise_policy(mut self, noiseless: bool, parallel_magnitude: bool) -> Self {
-        self.noiseless = noiseless;
-        self.parallel_noise_magnitude = parallel_magnitude;
+    pub const fn with_noise_policy(mut self, noise: PassiveNetworkNoise) -> Self {
+        self.noise = noise;
         self
     }
 
     fn resistor_noise(&self, role: Role, noisy: bool) -> ResistorNoise {
         ResistorNoise {
-            noisy: noisy && !self.noiseless,
+            noisy: noisy && !self.noise.noiseless,
             temperature: self.temperature,
-            thermal_conductance: if role == Role::ParallelResistance
-                && self.parallel_noise_magnitude
-            {
-                ThermalConductance::Magnitude
-            } else {
-                ThermalConductance::Nonnegative
-            },
+            thermal_conductance: self.noise.thermal(role),
             ..Default::default()
         }
     }
@@ -697,6 +781,7 @@ impl PreparedPassiveNetwork {
                 derived
                     .cloned()
                     .ok_or_else(|| SpiceError::circuit("missing derived conductance binding"))?,
+                self.resistor_noise(edge.role, self.noise.derived_noisy),
             )),
             Element::Storage(..) if edge.role == Role::Primary && self.contextual.is_some() => {
                 super::passive::contextual_storage(
@@ -1176,19 +1261,13 @@ impl NetworkPlan {
             storage_coefficients,
             &instance.location,
         )?;
-        let flag = |key| match get(key).unwrap_or(0.) {
-            0. => Ok(false),
-            1. => Ok(true),
-            _ => Err(SpiceError::circuit(format!("{key} must be 0 or 1"))),
-        };
-        let terminal_damping_bias = if flag("pn_gterminal_during_bias")? {
+        let terminal_damping_bias = if boolean_coefficient(values, "pn_gterminal_during_bias")? {
             TerminalDampingBias::Retained
         } else {
             TerminalDampingBias::Excluded
         };
-        let noiseless = flag("pn_noiseless")?;
-        let exclude_storage = flag("pn_storage_bias_exclude_shunt")?;
-        let parallel_magnitude = flag("pn_rparallel_noise_abs")?;
+        let exclude_storage = boolean_coefficient(values, "pn_storage_bias_exclude_shunt")?;
+        let noise = PassiveNetworkNoise::parse(values)?;
         let initialization =
             Self::initialization(kind, initial, multiplicity, series_resistance, values)?;
         let Some(mut network) = PreparedPassiveNetwork::prepare(&coefficients, initialization)?
@@ -1207,7 +1286,7 @@ impl NetworkPlan {
         network.conditional_selection = uncoupled
             .filter(|r| *r != 0.)
             .map(|_| ConditionalNetworkSelection::Inductor { coupled });
-        network = network.with_noise_policy(noiseless, parallel_magnitude);
+        network = network.with_noise_policy(noise);
         if let Some(voltage) = get("pn_parallel_ic") {
             network = network.with_parallel_initial_voltage(voltage)?;
         }
@@ -1290,6 +1369,27 @@ impl NetworkPlan {
                 }
             },
         )
+    }
+
+    fn winding_bias_resistance(
+        kind: StorageKind,
+        multiplicity: Real,
+        series_resistance: Real,
+        coefficients: &std::collections::BTreeMap<&str, Real>,
+    ) -> SpiceResult<Option<[Real; 2]>> {
+        let constant = coefficients.get("pn_bias_rseries").copied().unwrap_or(0.);
+        let scale = coefficients
+            .get("pn_bias_rseries_gmin")
+            .copied()
+            .unwrap_or(0.);
+        if !constant.is_finite() || !scale.is_finite() {
+            return Err(SpiceError::circuit("invalid winding bias resistance"));
+        }
+        Ok((kind == StorageKind::Inductor
+            && multiplicity != 0.
+            && series_resistance == 0.
+            && (constant != 0. || scale != 0.))
+            .then_some([constant, scale]))
     }
 
     fn initialization(
@@ -1378,10 +1478,15 @@ impl NetworkPlan {
                 constraints.push((analysis, bias));
             }
         }
-        if initial.is_none() && constraints.is_empty() && !exact {
+        let winding =
+            Self::winding_bias_resistance(kind, multiplicity, series_resistance, coefficients)?;
+        if initial.is_none() && constraints.is_empty() && !exact && winding.is_none() {
             return Ok(None);
         }
         let mut policy = PassiveInitialization::new(kind, initial, constraints)?;
+        if let Some([constant, scale]) = winding {
+            policy = policy.with_winding_bias_resistance(constant, scale)?;
+        }
         if terminal {
             policy = policy.with_terminal_bias();
         }

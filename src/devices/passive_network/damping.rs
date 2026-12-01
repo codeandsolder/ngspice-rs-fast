@@ -264,15 +264,13 @@ impl DampingShunt {
         primary: String,
         recipe: Arc<PassiveParameters>,
         spec: Arc<StorageDampingSpec>,
+        noise: ResistorNoise,
     ) -> Self {
         Self {
             name,
             terminals: spec.terminals,
             damping: AnalysisDamping::default(),
-            noise: ResistorNoise {
-                noisy: false,
-                ..Default::default()
-            },
+            noise,
             excluded_bias: None,
             derived: Some(DerivedStorage {
                 primary,

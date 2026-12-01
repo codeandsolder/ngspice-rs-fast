@@ -401,3 +401,148 @@ fn aggregate_winding_bias_is_independent_of_parallel_copy_count() -> SpiceResult
     }
     Ok(())
 }
+
+#[test]
+fn aggregate_winding_bias_resistance_is_not_copy_scaled_or_physical_loss() -> SpiceResult<()> {
+    for gmin in [1e-18, 1e-12, 1e-6, 1e-3, 0.] {
+        for copies in [0.5, 1., 2.] {
+            for resistance in [-1e-15, 0., 1e-15, 0.3] {
+                let plots = simulate(&format!(
+                    ".option gmin={gmin:e}\ni1 0 p dc 2 ac 1\n\
+                     l1 p 0 3m m={copies} pn_rseries={resistance:e} \
+                     pn_bias_rseries_gmin=1\n.op\n.dc i1 -1 1 1\n.ac lin 1 1000 1000"
+                ))?;
+                let physical = resistance / copies;
+                let bias = if resistance == 0. { gmin } else { physical };
+                close(
+                    at(&plots[0], "v(p)", 0),
+                    Complex::real(2. * bias),
+                    1e-9 * bias.abs() + 1e-30,
+                );
+                for (index, current) in [-1., 0., 1.].into_iter().enumerate() {
+                    close(
+                        at(&plots[1], "v(p)", index),
+                        Complex::real(current * bias),
+                        1e-9 * bias.abs() + 1e-30,
+                    );
+                    close(at(&plots[1], "i(l1)", index), Complex::real(current), 1e-10);
+                }
+                close(
+                    at(&plots[2], "v(p)", 0),
+                    Complex::new(physical, TAU * 1000. * 3e-3 / copies),
+                    1e-9,
+                );
+                close(at(&plots[2], "i(l1)", 0), Complex::real(1.), 1e-10);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn winding_bias_current_controls_small_signal_nonlinear_derivative() -> SpiceResult<()> {
+    for (copies, contextual, scale) in [
+        (0.5, "", 1.),
+        (2., "pn_storage_tc=.01 pn_storage_tnom=27 temp=77", 1.5),
+    ] {
+        let plots = simulate(&format!(
+            ".option gmin=1m\nv1 s 0 dc .003 ac 1\nr1 s p .002\n\
+             l1 p 0 3m m={copies} pn_bias_rseries_gmin=1 pn_control=0 {contextual}\n\
+             b1 sense 0 v=i(l1)*i(l1)\n.op\n.ac lin 1 1000 1000"
+        ))?;
+        let current = 0.003 / (0.002 + 0.001);
+        close(
+            at(&plots[0], "v(p)", 0),
+            Complex::real(0.001 * current),
+            1e-11,
+        );
+        close(
+            at(&plots[0], "v(sense)", 0),
+            Complex::real(current * current),
+            1e-9,
+        );
+        let ac = Complex::real(1.) / Complex::new(0.002, TAU * 1000. * 3e-3 * scale / copies);
+        close(at(&plots[1], "i(l1)", 0), ac, 1e-10);
+        close(
+            at(&plots[1], "v(sense)", 0),
+            Complex::real(2. * current) * ac,
+            1e-9,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn winding_bias_reuses_existing_current_equation_and_keeps_shunts() -> SpiceResult<()> {
+    let plots = simulate(
+        "v1 s 0 2\nr1 s p 10\n\
+         l1 p 0 3m ic=.1 pn_bias_rseries=3 pn_bias_op=0 pn_storage_bias_exclude_shunt=1 \
+         pn_rstorage_shunt=20\n.op\n.dc v1 2 2.1 .1",
+    )?;
+    // The explicit OP current constraint excludes the shunt. DC sweep
+    // has no overriding IC equation, so the resistance and physical
+    // shunt both participate in bias.
+    close(at(&plots[0], "i(l1)", 0), Complex::real(0.1), 1e-10);
+    close(at(&plots[0], "v(p)", 0), Complex::real(1.), 1e-10);
+    let voltage = 2. / (1. + 10. * (1. / 3. + 1. / 20.));
+    close(at(&plots[1], "v(p)", 0), Complex::real(voltage), 1e-10);
+    close(
+        at(&plots[1], "i(l1)", 0),
+        Complex::real(voltage / 3.),
+        1e-10,
+    );
+    Ok(())
+}
+
+#[test]
+fn coupled_winding_bias_is_removed_from_ac_and_transient_flux() -> SpiceResult<()> {
+    let plots = simulate(
+        "v1 s 0 dc 2 ac 1\nv2 t 0 dc 3\nr1 s p 10\nr2 t q 10\n\
+         l1 p 0 2m pn_bias_rseries=1\nl2 q 0 2m pn_bias_rseries=2\n\
+         k1 l1 l2 .5\n.op\n.ac lin 1 1000 1000\n.tran 1u 600u 0 1u\n.tran 1u 600u 0 1u uic",
+    )?;
+    let bias = [2. / 11., 3. / 12.];
+    for (i, name) in ["i(l1)", "i(l2)"].into_iter().enumerate() {
+        close(at(&plots[0], name, 0), Complex::real(bias[i]), 1e-10);
+    }
+    let self_z = Complex::new(10., TAU * 1000. * 2e-3);
+    let mutual_z = Complex::new(0., TAU * 1000. * 1e-3);
+    let determinant = self_z * self_z - mutual_z * mutual_z;
+    close(at(&plots[1], "i(l1)", 0), self_z / determinant, 1e-10);
+    close(at(&plots[1], "i(l2)", 0), -mutual_z / determinant, 1e-10);
+    for (plot, initial) in [(&plots[2], bias), (&plots[3], [0., 0.])] {
+        let deviation = [initial[0] - 0.2, initial[1] - 0.3];
+        for index in 0..plot.point_count() {
+            let time = at(plot, "time", index).re;
+            let common = 0.5 * (deviation[0] + deviation[1]) * (-time / 300e-6).exp();
+            let differential = 0.5 * (deviation[0] - deviation[1]) * (-time / 100e-6).exp();
+            close(
+                at(plot, "i(l1)", index),
+                Complex::real(0.2 + common + differential),
+                2e-5,
+            );
+            close(
+                at(plot, "i(l2)", index),
+                Complex::real(0.3 + common - differential),
+                2e-5,
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn zero_configured_bias_resistance_does_not_regularize_an_ideal_loop() -> SpiceResult<()> {
+    let body = "v1 p 0 1m\nl1 p 0 3m";
+    let plot = simulate(&format!(
+        ".option gmin=1m\n{body} pn_bias_rseries_gmin=1\n.op"
+    ))?;
+    close(at(&plot[0], "i(l1)", 0), Complex::real(1.), 1e-10);
+    for source in [
+        format!(".option gmin=0\n{body} pn_bias_rseries_gmin=1\n.op"),
+        format!(".option gmin=1m\n{body}\n.op"),
+    ] {
+        assert!(simulate(&source).is_err(), "{source}");
+    }
+    Ok(())
+}
