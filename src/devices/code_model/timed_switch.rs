@@ -1,5 +1,6 @@
 //! Timed conductance state evolution. The solver owns accepted and tentative
 //! history: every transition is a pure calculation from the preceding point.
+use crate::devices::state::BinaryEventQueue;
 use crate::primitives::{Real, SpiceError, SpiceResult};
 
 fn invalid(message: &str) -> SpiceError {
@@ -27,6 +28,8 @@ pub(super) struct Material {
 pub(super) enum Transition {
     Smooth([Real; 2]),
     InstantInertial,
+    /// Retain every receiver transition, including pulses shorter than TD.
+    InstantTransport,
     /// Source specifies a jump but its nonzero-delay cancellation law has
     /// not been qualified. Exact zero delay requires no such policy.
     InstantNoDelay,
@@ -113,8 +116,12 @@ impl Material {
     pub(super) const fn instantaneous(self) -> bool {
         matches!(
             self.transition,
-            Transition::InstantInertial | Transition::InstantNoDelay
+            Transition::InstantInertial | Transition::InstantTransport | Transition::InstantNoDelay
         )
+    }
+
+    pub(super) const fn transport(self) -> bool {
+        matches!(self.transition, Transition::InstantTransport)
     }
 
     fn receive(self, control: Real, previous: bool) -> bool {
@@ -214,10 +221,20 @@ impl Material {
             && candidate.anchor_time > old.time
             && candidate.anchor_time < time)
             .then_some(candidate.anchor_time);
+        let pending = self
+            .transport()
+            .then_some(old.deadline)
+            .flatten()
+            .filter(|&deadline| deadline > old.time && deadline < time);
+        let transition = transition.into_iter().chain(pending).reduce(Real::min);
         if candidate.requested == old.requested {
             return transition;
         }
         let crossing = self.crossing(old, time, candidate.control, candidate.requested);
+        let scheduled = self
+            .transport()
+            .then(|| crossing + self.delay[usize::from(candidate.requested)])
+            .filter(|&deadline| deadline > old.time && deadline < time);
         // Try the exact estimated crossing before falling back to bracket
         // refinement. Once the remaining bracket is within tolerance, the
         // physical ramp anchor still uses the interpolated crossing.
@@ -232,12 +249,30 @@ impl Material {
         } else {
             None
         };
-        retry.into_iter().chain(transition).reduce(Real::min)
+        retry
+            .into_iter()
+            .chain(transition)
+            .chain(scheduled)
+            .reduce(Real::min)
     }
 
-    pub(super) fn advance(self, old: State, time: Real, control: Real) -> SpiceResult<State> {
+    pub(super) fn advance(
+        self,
+        old: State,
+        time: Real,
+        control: Real,
+        events: &mut BinaryEventQueue,
+    ) -> SpiceResult<State> {
         if !time.is_finite() || time < old.time || !control.is_finite() {
             return Err(invalid("invalid candidate time or control"));
+        }
+        if self.transport() {
+            return self.advance_transport(old, time, control, events);
+        }
+        if events.first().is_some() {
+            return Err(invalid(
+                "pending transport events on a non-transport switch",
+            ));
         }
         let mut next = old;
         let request = self.receive(control, old.requested);
@@ -269,6 +304,34 @@ impl Material {
         if let Some(deadline) = next.deadline.filter(|&deadline| deadline <= time) {
             next.start_ramp(self, deadline, next.requested)?;
         }
+        next.time = time;
+        next.control = control;
+        Ok(next)
+    }
+    fn advance_transport(
+        self,
+        old: State,
+        time: Real,
+        control: Real,
+        events: &mut BinaryEventQueue,
+    ) -> SpiceResult<State> {
+        if events.first().map(|event| event.time) != old.deadline {
+            return Err(invalid("transport queue does not match accepted deadline"));
+        }
+        let mut next = old;
+        let request = self.receive(control, old.requested);
+        if request != old.requested {
+            let edge = self.crossing(old, time, control, request);
+            let deadline = future(edge, self.delay[usize::from(request)])?;
+            events.schedule(deadline, request)?;
+            next.requested = request;
+        }
+        while let Some(event) = events.pop_due(time) {
+            if event.target != next.target {
+                next.start_ramp(self, event.time, event.target)?;
+            }
+        }
+        next.deadline = events.first().map(|event| event.time);
         next.time = time;
         next.control = control;
         Ok(next)
@@ -328,7 +391,9 @@ impl State {
 
     fn ramp_end(self, material: Material) -> SpiceResult<Real> {
         match material.transition {
-            Transition::InstantInertial | Transition::InstantNoDelay => Ok(self.anchor_time),
+            Transition::InstantInertial
+            | Transition::InstantTransport
+            | Transition::InstantNoDelay => Ok(self.anchor_time),
             Transition::Smooth(duration) => {
                 let distance = (self.target_phase() - self.anchor_phase).abs();
                 future(
@@ -494,20 +559,20 @@ mod tests {
     fn exact_equal_width_and_reversal_at_endpoint() -> SpiceResult<()> {
         let m = model()?;
         let initial = m.equilibrium(-1.)?;
-        let pending = m.advance(initial, 2., 1.)?; // crossing at 1; deadline 3.
+        let pending = m.advance(initial, 2., 1., &mut BinaryEventQueue::default())?; // crossing at 1; deadline 3.
         assert_eq!(pending.next_boundary(m)?, Some(3.));
-        let equal = m.advance(pending, 4., -1.)?; // crossing at 3 cancels.
+        let equal = m.advance(pending, 4., -1., &mut BinaryEventQueue::default())?; // crossing at 3 cancels.
         assert_eq!(equal.at_conductance(m)?, 1e-6);
         assert!(equal.next_boundary(m)?.is_none());
-        let pending = m.advance(equal, 6., 1.)?; // edge 5, deadline 7
-        let moving = m.advance(pending, 8., 1.)?;
+        let pending = m.advance(equal, 6., 1., &mut BinaryEventQueue::default())?; // edge 5, deadline 7
+        let moving = m.advance(pending, 8., 1., &mut BinaryEventQueue::default())?;
         assert_eq!(moving.phase(m, 8.)?, 0.5);
         assert!((moving.at_conductance(m)? - 1e-3).abs() < 1e-15);
         assert_eq!(moving.next_boundary(m)?, Some(9.));
-        let reversal = m.advance(moving, 10., -1.)?; // edge at endpoint 9.
+        let reversal = m.advance(moving, 10., -1., &mut BinaryEventQueue::default())?; // edge at endpoint 9.
         assert_eq!(reversal.phase(m, 10.)?, 0.75);
         assert_eq!(reversal.next_boundary(m)?, Some(13.));
-        let complete = m.advance(reversal, 13., -1.)?;
+        let complete = m.advance(reversal, 13., -1., &mut BinaryEventQueue::default())?;
         assert_eq!(complete.at_conductance(m)?, 1e-6);
         assert_eq!(
             State::from_values(&reversal.values())?.values(),
@@ -520,14 +585,76 @@ mod tests {
     fn reversal_in_flight_and_rollback_are_pure() -> SpiceResult<()> {
         let m = model()?;
         let initial = m.equilibrium(-1.)?;
-        let pending = m.advance(initial, 2., 1.)?;
-        let moving = m.advance(pending, 3.5, 1.)?;
-        let reversed = m.advance(moving, 4.5, -1.)?; // edge 4, phase .5
+        let pending = m.advance(initial, 2., 1., &mut BinaryEventQueue::default())?;
+        let moving = m.advance(pending, 3.5, 1., &mut BinaryEventQueue::default())?;
+        let reversed = m.advance(moving, 4.5, -1., &mut BinaryEventQueue::default())?; // edge 4, phase .5
         assert_eq!(reversed.phase(m, 4.5)?, 0.375);
         assert_eq!(reversed.next_boundary(m)?, Some(6.));
-        let retry = m.advance(moving, 4.5, 1.)?;
+        let retry = m.advance(moving, 4.5, 1., &mut BinaryEventQueue::default())?;
         assert_eq!(retry.phase(m, 4.5)?, 0.75);
         assert_eq!(retry.next_boundary(m)?, Some(5.));
+        Ok(())
+    }
+
+    #[test]
+    fn transport_retains_long_bursts_and_candidate_isolation() -> SpiceResult<()> {
+        let material = Material::compile(Parameters {
+            transition: Transition::InstantTransport,
+            delay: [1024.; 2],
+            center: 0.,
+            hysteresis: 0.,
+            ..Parameters::default()
+        })?;
+        let mut state = material.equilibrium(-1.)?;
+        let mut events = BinaryEventQueue::default();
+        for i in 1..=512 {
+            let time = Real::from(i);
+            let control = if i % 2 == 1 { 1. } else { -1. };
+            let mut rejected = events.clone();
+            let candidate = material.advance(state, time, control, &mut rejected)?;
+            assert_eq!(candidate.next_boundary(material)?, Some(1024.5));
+            assert!(!candidate.target);
+            assert_eq!(events.first().map(|event| event.time), state.deadline);
+            state = material.advance(state, time, control, &mut events)?;
+            assert_eq!(state.values(), candidate.values());
+            assert_eq!(events, rejected);
+        }
+        for i in 1..=512 {
+            let deadline = 1023.5 + Real::from(i);
+            assert_eq!(state.next_boundary(material)?, Some(deadline));
+            let old = state;
+            state = material.advance(state, deadline, -1., &mut events)?;
+            assert_eq!(state.target, i % 2 == 1);
+            assert_eq!(state.discontinuity(material, old), Some(deadline));
+            assert_eq!(
+                state.step_conductance(material, Some(old))?,
+                old.at_conductance(material)?
+            );
+        }
+        assert!(events.first().is_none());
+        assert!(state.next_boundary(material)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn transport_orders_coincident_and_directional_deadlines() -> SpiceResult<()> {
+        let mut events = BinaryEventQueue::default();
+        for (off_delay, expected) in [(1., false), (0., true)] {
+            let material = Material::compile(Parameters {
+                transition: Transition::InstantTransport,
+                delay: [off_delay, 2.],
+                center: 0.,
+                hysteresis: 0.,
+                ..Parameters::default()
+            })?;
+            let initial = material.equilibrium(-1.)?;
+            let rise = material.advance(initial, 1., 1., &mut events)?;
+            let fall = material.advance(rise, 2., -1., &mut events)?;
+            assert_eq!(fall.next_boundary(material)?, Some(2.5));
+            let final_state = material.advance(fall, 2.5, -1., &mut events)?;
+            assert_eq!(final_state.target, expected);
+            assert!(events.first().is_none());
+        }
         Ok(())
     }
 
@@ -628,7 +755,8 @@ mod tests {
                 // no zero-length step or unrepresentable subdivision.
                 let next = loop {
                     let voltage = v0 + (v1 - v0) * (time - t0) / (t1 - t0);
-                    let candidate = material.advance(state, time, voltage)?;
+                    let candidate =
+                        material.advance(state, time, voltage, &mut BinaryEventQueue::default())?;
                     match material.retry_at(state, candidate) {
                         Some(crossing) if crossing > state.time && crossing.next_up() < time => {
                             time = crossing;
@@ -712,8 +840,10 @@ mod tests {
             let expected = fields[2] == "1";
             // Approach the edge with the old receiver value, then present
             // the new event at the same timestamp as the digital oracle.
-            let left = material.advance(state, time, state.control)?;
-            let candidate = material.advance(left, time, control)?;
+            let left =
+                material.advance(state, time, state.control, &mut BinaryEventQueue::default())?;
+            let candidate =
+                material.advance(left, time, control, &mut BinaryEventQueue::default())?;
             assert_eq!(candidate.target, expected, "{row}");
             assert_eq!(
                 candidate.at_conductance(material)?,
@@ -739,23 +869,23 @@ mod tests {
             ..Parameters::default()
         })?;
         let initial = material.equilibrium(-5.)?;
-        let equality = material.advance(initial, 3., -2.)?;
+        let equality = material.advance(initial, 3., -2., &mut BinaryEventQueue::default())?;
         assert_eq!(equality.discrete(), (false, false, false));
-        let candidate = material.advance(equality, 7., -1.)?;
+        let candidate = material.advance(equality, 7., -1., &mut BinaryEventQueue::default())?;
         assert_eq!(material.retry_at(equality, candidate), Some(5.));
-        let landed = material.advance(equality, 5., -1.5)?;
+        let landed = material.advance(equality, 5., -1.5, &mut BinaryEventQueue::default())?;
         assert_eq!(landed.at_conductance(material)?, 1e3);
         assert_eq!(landed.step_conductance(material, Some(equality))?, 0.01);
         assert_eq!(landed.discontinuity(material, equality), Some(5.));
-        let next = material.advance(landed, 5.5, -1.5)?;
+        let next = material.advance(landed, 5.5, -1.5, &mut BinaryEventQueue::default())?;
         assert_eq!(next.step_conductance(material, Some(landed))?, 1e3);
-        let lower_equality = material.advance(landed, 6., -4.)?;
+        let lower_equality = material.advance(landed, 6., -4., &mut BinaryEventQueue::default())?;
         assert_eq!(lower_equality.at_conductance(material)?, 1e3);
-        let off = material.advance(lower_equality, 7., -5.)?;
+        let off = material.advance(lower_equality, 7., -5., &mut BinaryEventQueue::default())?;
         assert_eq!(off.at_conductance(material)?, 0.01);
         // A rejected recrossing has no effect on a fresh trial of the same
         // accepted state. No artificial ramp endpoint is queued.
-        let retry = material.advance(lower_equality, 7., -3.)?;
+        let retry = material.advance(lower_equality, 7., -3., &mut BinaryEventQueue::default())?;
         assert_eq!(retry.at_conductance(material)?, 1e3);
         assert_eq!(retry.next_boundary(material)?, None);
         Ok(())
@@ -774,14 +904,14 @@ mod tests {
         })?;
         assert_eq!(material.equilibrium(-2.)?.at_conductance(material)?, 1e3);
         let initial = material.equilibrium(-5.)?;
-        let pending = material.advance(initial, 3., -2.)?;
+        let pending = material.advance(initial, 3., -2., &mut BinaryEventQueue::default())?;
         assert_eq!(pending.next_boundary(material)?, Some(5.));
         assert_eq!(pending.at_conductance(material)?, 0.01);
-        let landed = material.advance(pending, 5., -2.)?;
+        let landed = material.advance(pending, 5., -2., &mut BinaryEventQueue::default())?;
         assert_eq!(landed.at_conductance(material)?, 1e3);
-        let equality = material.advance(landed, 6., -4.)?;
+        let equality = material.advance(landed, 6., -4., &mut BinaryEventQueue::default())?;
         assert_eq!(equality.at_conductance(material)?, 1e3);
-        let off = material.advance(equality, 7., -5.)?;
+        let off = material.advance(equality, 7., -5., &mut BinaryEventQueue::default())?;
         assert_eq!(off.at_conductance(material)?, 0.01);
         let zero = Material::compile(Parameters {
             transition: Transition::InstantInertial,
@@ -790,9 +920,16 @@ mod tests {
             hysteresis: 0.,
             ..Parameters::default()
         })?;
-        let at = zero.advance(zero.equilibrium(-1.)?, 1., 0.)?;
+        let at = zero.advance(
+            zero.equilibrium(-1., &mut BinaryEventQueue::default())?,
+            1.,
+            0.,
+        )?;
         assert!(at.target);
-        assert!(zero.advance(at, 2., 0.)?.target);
+        assert!(
+            zero.advance(at, 2., 0., &mut BinaryEventQueue::default())?
+                .target
+        );
         Ok(())
     }
 
@@ -800,11 +937,11 @@ mod tests {
     fn crossing_retry_preserves_original_physical_anchor() -> SpiceResult<()> {
         let m = model()?;
         let initial = m.equilibrium(-1.)?;
-        let candidate = m.advance(initial, 2., 1.)?;
+        let candidate = m.advance(initial, 2., 1., &mut BinaryEventQueue::default())?;
         assert_eq!(m.retry_at(initial, candidate), Some(1.));
-        let equality = m.advance(initial, 1., 0.)?;
+        let equality = m.advance(initial, 1., 0., &mut BinaryEventQueue::default())?;
         assert_eq!(equality.at_conductance(m)?, 1e-6);
-        let retry = m.advance(equality, 2., 1.)?;
+        let retry = m.advance(equality, 2., 1., &mut BinaryEventQueue::default())?;
         assert_eq!(retry.next_boundary(m)?, candidate.next_boundary(m)?);
         assert!(m.retry_at(equality, retry).is_none());
         Ok(())

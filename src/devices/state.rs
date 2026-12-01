@@ -62,6 +62,10 @@
 //! [`crate::devices::Circuit::accept_transient_point`] changes it, after the
 //! fixed state is committed, and [`StateHistory::commit`] alone never does.
 
+mod events;
+pub use events::BinaryEventQueue;
+use events::PendingEvents;
+
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -264,6 +268,7 @@ pub struct StateHistory {
     /// Delay histories by device ordinal (empty for circuits without delay
     /// lines).
     delays: DelayHistories,
+    pending_events: PendingEvents,
 }
 
 /// Immutable positional interpretation shared by all histories of a circuit.
@@ -285,6 +290,7 @@ impl StateHistory {
             physical_currents: None,
             carried: None,
             delays: DelayHistories::default(),
+            pending_events: PendingEvents::default(),
         }
     }
 
@@ -304,6 +310,7 @@ impl StateHistory {
             physical_currents: None,
             carried,
             delays,
+            pending_events: PendingEvents::empty(),
         }
     }
 
@@ -334,6 +341,7 @@ impl StateHistory {
         }
         self.accepted.clone_from(&previous.accepted);
         self.physical_currents = None;
+        self.pending_events = PendingEvents::default();
         self.carried.clone_from(&previous.carried);
         self.revision = Arc::new(());
         Ok(())
@@ -517,6 +525,7 @@ impl StateHistory {
                 nonconvergent: false,
                 physical_currents: None,
                 patches: previous.map_or_default(|previous| previous.patches.clone()),
+                pending_events: self.pending_events.clone(),
             };
         };
         // The previous accepted revision invalidates *read access* to this
@@ -535,6 +544,7 @@ impl StateHistory {
         reused.nonconvergent = false;
         reused.physical_currents = None;
         reused.patches = previous.map_or_default(|previous| previous.patches.clone());
+        reused.pending_events = self.pending_events.clone();
         reused
     }
 
@@ -589,6 +599,7 @@ impl StateHistory {
 
     fn commit_validated(&mut self, trial: TrialState, publication: HistoryPublication) {
         self.physical_currents = trial.physical_currents;
+        self.pending_events = trial.pending_events;
         match publication {
             HistoryPublication::Initialize => self.accepted.resize(ACCEPTED_DEPTH, trial.values),
             HistoryPublication::Rotate => {
@@ -631,6 +642,7 @@ impl StateHistory {
         self.accepted.truncate(1);
         self.revision = Arc::new(());
         self.delays.clear();
+        self.pending_events = PendingEvents::default();
     }
 
     /// Fill a verified absolute slot of a candidate point before acceptance.
@@ -651,22 +663,32 @@ impl StateHistory {
         Ok(())
     }
 
+    pub(crate) fn pending_events(&self, offset: usize) -> BinaryEventQueue {
+        self.pending_events.get(offset)
+    }
+
     /// Edit only a verified device-local candidate window. Accepted history
     /// remains immutable; a failed event probe discards this candidate.
     pub(crate) fn edit_candidate<T>(
         &self,
         trial: &mut TrialState,
         range: Range<usize>,
-        edit: impl FnOnce(&mut [Real]) -> SpiceResult<T>,
+        edit: impl FnOnce(&mut [Real], &mut BinaryEventQueue) -> SpiceResult<T>,
     ) -> SpiceResult<T> {
         self.check_trial(trial)?;
+        let offset = range.start;
+        if range.is_empty() {
+            return Err(state_error("event device requires a nonempty state window"));
+        }
         let slots = Arc::make_mut(&mut trial.values)
             .get_mut(range)
             .ok_or_else(|| state_error("invalid candidate event state range"))?;
-        let result = edit(slots)?;
+        let mut events = self.pending_events(offset);
+        let result = edit(slots, &mut events)?;
         if slots.iter().any(|value| !value.is_finite()) {
             return Err(state_error("nonfinite candidate event state"));
         }
+        trial.pending_events.set(offset, events);
         Ok(result)
     }
 
@@ -677,6 +699,7 @@ impl StateHistory {
         self.physical_currents = None;
         self.revision = Arc::new(());
         self.delays.clear();
+        self.pending_events = PendingEvents::default();
     }
 
     /// The per-device window for slots `range` of `trial`.
@@ -739,6 +762,7 @@ impl StateHistory {
         scratch.values.fill(Real::NAN);
         scratch.nonconvergent = false;
         scratch.patches = previous.map_or_default(|trial| trial.patches.clone());
+        scratch.pending_events = self.pending_events.clone();
         let mut mode = LoadMode::newton(IterationPhase::Float);
         mode.set(LoadFlag::DeviceLimiting, false);
         Ok(DeviceState {
@@ -751,6 +775,7 @@ impl StateHistory {
             offset: range.start,
             patches: Some(&mut scratch.patches),
             delay: self.delays.get(device),
+            events: Some((&self.pending_events, &mut scratch.pending_events)),
             ltra: None,
         })
     }
@@ -798,6 +823,7 @@ struct WindowStorage<'a> {
     previous: Option<&'a [Real]>,
     nonconvergent: &'a mut bool,
     patches: &'a mut State1Patches,
+    pending_events: &'a mut PendingEvents,
 }
 
 impl<'a> WindowStorage<'a> {
@@ -813,6 +839,7 @@ impl<'a> WindowStorage<'a> {
             previous: trial.previous.as_deref(),
             nonconvergent: &mut trial.nonconvergent,
             patches: &mut trial.patches,
+            pending_events: &mut trial.pending_events,
         }
     }
 
@@ -824,6 +851,7 @@ impl<'a> WindowStorage<'a> {
             previous: self.previous,
             nonconvergent: self.nonconvergent,
             patches: self.patches,
+            pending_events: self.pending_events,
         }
     }
 
@@ -851,6 +879,7 @@ impl<'a> WindowStorage<'a> {
             offset: range.start,
             patches: Some(self.patches),
             delay,
+            events: Some((&self.history.pending_events, self.pending_events)),
             ltra: None,
         }
     }
@@ -966,6 +995,7 @@ pub struct TrialState {
     /// the later loads of the same solve and applied when the trial is
     /// committed ([`DeviceState::patch_state1`]).
     patches: State1Patches,
+    pending_events: PendingEvents,
 }
 
 impl TrialState {
@@ -1110,12 +1140,14 @@ pub(super) struct IsolatedState {
     values: Vec<Real>,
     nonconvergent: bool,
     patches: State1Patches,
+    pending_events: PendingEvents,
 }
 
 impl IsolatedState {
     pub(super) fn clear(&mut self) {
         self.values.clear();
         self.patches = State1Patches::default();
+        self.pending_events = PendingEvents::default();
         self.nonconvergent = false;
     }
 }
@@ -1133,6 +1165,7 @@ pub struct DeviceState<'a> {
     offset: usize,
     patches: Option<&'a mut State1Patches>,
     delay: Option<&'a DelayHistory>,
+    events: Option<(&'a PendingEvents, &'a mut PendingEvents)>,
     ltra: Option<(&'a mut super::ltra::LtraWorkspace, &'a StateHistory, usize)>,
 }
 
@@ -1150,6 +1183,7 @@ impl<'a> DeviceState<'a> {
             offset: 0,
             patches: None,
             delay: None,
+            events: None,
             ltra: None,
         }
     }
@@ -1175,6 +1209,26 @@ impl<'a> DeviceState<'a> {
     #[must_use = "the returned history supplies delayed samples for this device"]
     pub const fn delay_history(&self) -> Option<&'a DelayHistory> {
         self.delay
+    }
+
+    pub(crate) fn pending_events(&self) -> BinaryEventQueue {
+        self.events
+            .as_ref()
+            .map_or_else(BinaryEventQueue::default, |(accepted, _)| {
+                accepted.get(self.offset)
+            })
+    }
+
+    pub(crate) fn set_pending_events(&mut self, events: BinaryEventQueue) -> SpiceResult<()> {
+        if self.trial.is_empty() {
+            return Err(state_error("event device requires a nonempty state window"));
+        }
+        let (_, trial) = self
+            .events
+            .as_mut()
+            .ok_or_else(|| state_error("event device has no trial history"))?;
+        trial.set(self.offset, events);
+        Ok(())
     }
 
     pub(super) fn with_ltra(
@@ -1541,6 +1595,51 @@ mod tests {
         assert!(!window.initial_conditions());
         assert!(!window.uic());
         assert_eq!(window.convergence_tolerances(), None);
+    }
+
+    #[test]
+    fn pending_event_publication_is_revision_bound_and_device_local()
+    -> crate::primitives::SpiceResult<()> {
+        let mut history = StateHistory::new(2);
+        let mut trial = history.trial();
+        for (offset, deadline) in [(0, 3.), (1, 5.)] {
+            let mut device = history.device(&mut trial, offset..offset + 1)?;
+            let mut events = device.pending_events();
+            events.schedule(deadline, true)?;
+            device.set_pending_events(events)?;
+            device.set(0, deadline)?;
+        }
+        assert!(history.pending_events(0).first().is_none());
+        history.initialize(trial)?;
+        let mut discarded = history.trial();
+        history.edit_candidate(&mut discarded, 0..1, |slots, events| {
+            assert_eq!(events.pop_due(3.).unwrap().time, 3.);
+            events.schedule(7., false)?;
+            slots[0] = 7.;
+            Ok(())
+        })?;
+        let mut accepted = history.trial_in(IterationPhase::Float, Some(&discarded))?;
+        history.edit_candidate(&mut accepted, 0..1, |slots, events| {
+            assert_eq!(events.first().unwrap().time, 3.);
+            events.schedule(4., false)?;
+            slots[0] = 3.;
+            Ok(())
+        })?;
+        history.device(&mut accepted, 1..2)?.set(0, 5.)?;
+        let independent = history.clone();
+        history.commit(accepted)?;
+        assert!(history.commit(discarded).is_err());
+        history.restart_integration()?;
+        let mut queue = history.pending_events(0);
+        assert_eq!(queue.pop_due(3.).unwrap().time, 3.);
+        assert_eq!(queue.pop_due(4.).unwrap().time, 4.);
+        assert!(queue.first().is_none());
+        assert_eq!(independent.pending_events(0).first().unwrap().time, 3.);
+        assert_eq!(history.pending_events(1).first().unwrap().time, 5.);
+        history.clear();
+        assert!(history.pending_events(0).first().is_none());
+        assert!(history.pending_events(1).first().is_none());
+        Ok(())
     }
 
     #[test]

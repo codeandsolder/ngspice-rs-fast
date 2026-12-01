@@ -3,6 +3,7 @@ use super::source::{SourceModel, numeric_scalar};
 use super::switch_control::{SwitchControl, read_pair};
 use super::timed_switch::{Material, Parameters, RisingBoundary, State, Transition};
 use crate::devices::noise::{DeviceNoise, NoiseContext, NoiseFamily, NoiseKind, NoiseSource};
+use crate::devices::state::BinaryEventQueue;
 use crate::devices::traits::{
     ControlReference, ConvergenceContext, DeviceTransientEvents, MnaUnknowns, TransientEventContext,
 };
@@ -36,7 +37,7 @@ pub(super) fn compile(card: &ModelCard) -> SpiceResult<Material> {
                 explicit_duration = true;
             }
             "instantaneous" => instantaneous = matches!(value, 1.),
-            "delay_policy" if matches!(value, 0. | 1.) => delay_policy = Some(matches!(value, 1.)),
+            "delay_policy" if matches!(value, 0. | 1. | 2.) => delay_policy = Some(value),
             "inclusive_rise" => {
                 p.rising_boundary = if matches!(value, 1.) {
                     RisingBoundary::Inclusive
@@ -65,8 +66,9 @@ pub(super) fn compile(card: &ModelCard) -> SpiceResult<Material> {
             ));
         }
         match delay_policy {
-            Some(false) => Transition::InstantNoDelay,
-            None | Some(true) => Transition::InstantInertial,
+            Some(0.) => Transition::InstantNoDelay,
+            Some(2.) => Transition::InstantTransport,
+            _ => Transition::InstantInertial,
         }
     } else {
         if delay_policy.is_some() {
@@ -132,14 +134,16 @@ impl TimedSwitch {
         control: Real,
         accepted: Option<&[Real]>,
         bias_reference: Option<bool>,
+        events: &mut BinaryEventQueue,
     ) -> SpiceResult<State> {
         if time == 0. {
+            *events = BinaryEventQueue::default();
             self.material.equilibrium_from(control, bias_reference)
         } else {
             let accepted = accepted
                 .ok_or_else(|| SpiceError::circuit("timed switch has no accepted history"))?;
             self.material
-                .advance(State::from_values(accepted)?, time, control)
+                .advance(State::from_values(accepted)?, time, control, events)
         }
     }
 
@@ -262,13 +266,21 @@ impl Device for TimedSwitch {
         } else {
             None
         };
-        let state = self.state(time, control, history, bias_reference)?;
+        let mut events = if self.material.transport() {
+            context.states.pending_events()
+        } else {
+            BinaryEventQueue::default()
+        };
+        let state = self.state(time, control, history, bias_reference, &mut events)?;
         let conductance = if context.integration.is_some() {
             state.step_conductance(self.material, history.map(State::from_values).transpose()?)?
         } else {
             state.at_conductance(self.material)?
         };
         if !context.states.is_empty() {
+            if self.material.transport() {
+                context.states.set_pending_events(events)?;
+            }
             for (slot, value) in state.values().into_iter().enumerate() {
                 context.states.set(slot, value)?;
             }
@@ -361,7 +373,18 @@ impl crate::devices::DeviceConvergence for TimedSwitch {
             .accepted(1)
             .and_then(|values| values.get(context.state_range.clone()));
         let stamped = State::from_values(context.states)?;
-        let actual = self.state(time, control, accepted, Some(stamped.bias_reference))?;
+        let mut events = if self.material.transport() {
+            context.history.pending_events(context.state_range.start)
+        } else {
+            BinaryEventQueue::default()
+        };
+        let actual = self.state(
+            time,
+            control,
+            accepted,
+            Some(stamped.bias_reference),
+            &mut events,
+        )?;
         if actual.discrete() != stamped.discrete() {
             return Ok(true);
         }
@@ -398,6 +421,7 @@ impl DeviceTransientEvents for TimedSwitch {
         &self,
         context: &TransientEventContext<'_>,
         trial: &mut [Real],
+        events: &mut BinaryEventQueue,
     ) -> SpiceResult<Option<Real>> {
         let old = State::from_values(context.accepted)?;
         let control = self.control(
@@ -406,7 +430,7 @@ impl DeviceTransientEvents for TimedSwitch {
             context.controls,
             context.solution,
         )?;
-        let candidate = self.material.advance(old, context.time, control)?;
+        let candidate = self.material.advance(old, context.time, control, events)?;
         // The last Newton stamp may be one iterate behind. Publish the exact
         // converged receiver sample, once its stamp has passed convergence.
         if trial.len() != State::SLOTS {

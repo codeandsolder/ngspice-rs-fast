@@ -2094,11 +2094,11 @@ impl Driver<'_> {
                 controls: &event.controls,
                 unknowns: self.circuit.unknowns(),
             };
-            if let Some(at) = self
-                .history
-                .edit_candidate(state, event.rows.clone(), |slots| {
-                    event.source.refine_trial(&context, slots)
-                })?
+            if let Some(at) =
+                self.history
+                    .edit_candidate(state, event.rows.clone(), |slots, events| {
+                        event.source.refine_trial(&context, slots, events)
+                    })?
             {
                 if !at.is_finite() || at > time {
                     return Err(failure("invalid device crossing time"));
