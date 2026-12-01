@@ -1,7 +1,6 @@
 //! Gummel-Poon BJT (#87): independent equations, Newton/companion Jacobians,
 //! small-signal operators, charge conservation and explicit unported physics.
 //! C-golden comparisons of the `m7_bjt_*` decks live in `xtask golden verify`.
-use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
 use ngspice_rs::devices::{
     AnalysisMode, Circuit, Forcing, Limit, LoadRequest, ModelContext, StateHistory, TransientTiming,
@@ -11,6 +10,7 @@ use ngspice_rs::maths::{SparseMatrix, Vector};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
 use ngspice_rs::primitives::numeric::exact_real_eq;
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use ngspice_rs::primitives::{AnalysisKind, NodeKind};
 use std::path::Path;
 
@@ -304,7 +304,12 @@ fn newton_and_companion_jacobians_are_exact() {
             // Move off the solution so every branch carries a nonzero residual.
             let mut x = bias;
             for (i, value) in x.as_mut_slice().iter_mut().enumerate() {
-                *value = 0.003f64.mul_add(exact_real_from_unsigned(i % 5).expect("fixture integer is exactly representable") - 2., *value);
+                *value = 0.003f64.mul_add(
+                    exact_real_from_unsigned(i % 5)
+                        .expect("fixture integer is exactly representable")
+                        - 2.,
+                    *value,
+                );
             }
             let dt = 1e-9;
             let coefficients = StepHistory::new()
@@ -715,7 +720,9 @@ fn bipolar_and_diode_fixed_stamps_replay_the_unbound_matrix() {
             for (k, element) in x.as_mut_slice().iter_mut().enumerate() {
                 *element = f64::mul_add(
                     0.0001 * (f64::from(step) + 1.),
-                    exact_real_from_unsigned(k % 3).expect("fixture integer is exactly representable") - 1.,
+                    exact_real_from_unsigned(k % 3)
+                        .expect("fixture integer is exactly representable")
+                        - 1.,
                     *element,
                 );
             }

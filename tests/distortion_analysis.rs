@@ -66,8 +66,7 @@ impl DiodeStage {
     /// The bias by bisection of the (monotonic) closed form.
     fn bias(&self) -> f64 {
         let vte = self.vte();
-        let f =
-            |v: f64| GMIN.mul_add(v, self.is.mul_add((v / vte).exp_m1(), v / self.r)) - self.i0;
+        let f = |v: f64| GMIN.mul_add(v, self.is.mul_add((v / vte).exp_m1(), v / self.r)) - self.i0;
         let (mut low, mut high) = (0., 2.);
         for _ in 0..200 {
             let mid = f64::midpoint(low, high);

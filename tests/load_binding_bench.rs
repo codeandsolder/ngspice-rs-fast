@@ -41,7 +41,13 @@ fn benchmark(family: &str, count: usize, iterations: u32, transient: bool) {
     let n = circuit.unknown_count();
     let solution = Vector::from_slice(
         &(0..n)
-            .map(|row| 0.01f64.mul_add(exact_real_from_unsigned(row % 31).expect("fixture integer is exactly representable"), 0.1))
+            .map(|row| {
+                0.01f64.mul_add(
+                    exact_real_from_unsigned(row % 31)
+                        .expect("fixture integer is exactly representable"),
+                    0.1,
+                )
+            })
             .collect::<Vec<_>>(),
     );
     let mut model = ModelContext::default();

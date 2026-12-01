@@ -5880,7 +5880,15 @@ mod tests {
         let n = 200;
         let mut entries = Vec::new();
         for i in 1..=n {
-            entries.push((i, i, 1e-3f64.mul_add(crate::primitives::numeric::exact_real_from_unsigned(i).expect("fixture integer is exactly representable"), 2.0)));
+            entries.push((
+                i,
+                i,
+                1e-3f64.mul_add(
+                    crate::primitives::numeric::exact_real_from_unsigned(i)
+                        .expect("fixture integer is exactly representable"),
+                    2.0,
+                ),
+            ));
             if i > 1 {
                 entries.push((i, i - 1, -1.0));
                 entries.push((i - 1, i, -1.0));

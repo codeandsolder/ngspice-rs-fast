@@ -2623,8 +2623,12 @@ mod tests {
                             }
                         } else {
                             let czf2 = cz / f2;
-                            let tail =
-                                czf2 * f64::mul_add(m / (p + p), f64::mul_add(fcp, -fcp, v * v), f3 * (v - fcp));
+                            let tail = czf2
+                                * f64::mul_add(
+                                    m / (p + p),
+                                    f64::mul_add(fcp, -fcp, v * v),
+                                    f3 * (v - fcp),
+                                );
                             let c = czf2 * (f3 + m * v / p);
                             if diffusion.is_some() {
                                 (f64::mul_add(cz, f1, q0) + tail, c0 + c)

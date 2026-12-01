@@ -151,7 +151,10 @@ fn independent_ltspice_candidates_follow_source_plan_order() -> anyhow::Result<(
                 AnalysisKind::OperatingPoint
             }
         );
-        let expected = 2. / (ngspice_rs::primitives::numeric::exact_real_from_unsigned(index % 3 + 1).expect("fixture integer is exactly representable") + 1.);
+        let expected = 2.
+            / (ngspice_rs::primitives::numeric::exact_real_from_unsigned(index % 3 + 1)
+                .expect("fixture integer is exactly representable")
+                + 1.);
         close(plot.plot.value("v(out)", 0).unwrap().re, expected, 1e-10);
     }
     Ok(())
@@ -261,7 +264,9 @@ fn source_frontend_resolves_measurements_per_candidate_before_selection() -> any
     let (report, raw) = run(&directory)?;
     assert_eq!(report.plots.len(), 2);
     for (index, plot) in raw.plots.iter().enumerate() {
-        let drive = 2. * ngspice_rs::primitives::numeric::exact_real_from_unsigned(index + 1).expect("fixture integer is exactly representable");
+        let drive = 2.
+            * ngspice_rs::primitives::numeric::exact_real_from_unsigned(index + 1)
+                .expect("fixture integer is exactly representable");
         assert!(plot.plot.variable_index("v(in)").is_none());
         close(plot.plot.value("v(out)", 0).unwrap().re, drive / 2., 1e-10);
         let measurements = &report.plots[index].measurements;

@@ -24,8 +24,8 @@
 //!
 //! Still out of scope until the dependencies land: higher-index source
 //! constraints (#29), nonlinear charge (M4) and subcircuits (M5).
-use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use ngspice_rs::primitives::numeric::exact_real_eq;
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::path::{Path, PathBuf};
 
 use ngspice_rs::analysis::{
@@ -988,7 +988,14 @@ fn rlc_ac_sweep_matches_the_closed_form_and_the_c_data() {
             assert_eq!(f.im, 0.);
             // `.ac lin 100 100 10k`: f_k = 100 + 100 k.
             assert!(
-                (f.re - 100.0f64.mul_add(exact_real_from_unsigned(k).expect("fixture integer is exactly representable"), 100.)).abs() <= 1e-9,
+                (f.re
+                    - 100.0f64.mul_add(
+                        exact_real_from_unsigned(k)
+                            .expect("fixture integer is exactly representable"),
+                        100.
+                    ))
+                .abs()
+                    <= 1e-9,
                 "{label} {k}"
             );
             let h = rlc_transfer(f.re);

@@ -110,7 +110,10 @@ fn dc_sweeps_follow_the_expression_and_temper() {
     )
     .unwrap();
     for point in 0..plot.point_count() {
-        let x = 0.5f64.mul_add(exact_real_from_unsigned(point).expect("fixture integer is exactly representable"), -2.);
+        let x = 0.5f64.mul_add(
+            exact_real_from_unsigned(point).expect("fixture integer is exactly representable"),
+            -2.,
+        );
         close(
             value(&plot, "v(o)", point),
             2.0f64.mul_add(x, x * x) - 1.,

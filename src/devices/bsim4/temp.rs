@@ -2747,7 +2747,9 @@ mod junction_preparation_tests {
         } else {
             (input.width * input.fingers).mul_add(
                 input.gate_sidewall_density,
-                input.perimeter.mul_add(input.sidewall_density, input.area * input.area_density),
+                input
+                    .perimeter
+                    .mul_add(input.sidewall_density, input.area * input.area_density),
             )
         };
         if saturation > 0.0 {

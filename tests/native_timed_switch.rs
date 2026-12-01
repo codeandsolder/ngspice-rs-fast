@@ -1,9 +1,9 @@
 //! Native physical timed-switch qualification against the independent
 //! ngspice-47 reference, with actual source-deck and MNA execution.
-use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use ngspice_rs::analysis::{AnalysisInput, Plot, RunConfig, companion_transient};
 use ngspice_rs::devices::Circuit;
 use ngspice_rs::netlist::{Parser, source::parse_deck_text};
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use ngspice_rs::primitives::{AnalysisKind, SpiceResult};
 use std::path::Path;
 
@@ -622,7 +622,9 @@ fn timed_switch_dc_sweeps_retain_accepted_hysteresis() -> SpiceResult<()> {
                     for outer in 0..2 {
                         let mut on = false;
                         for index in 0..points {
-                            let input = exact_real_from_unsigned(index).expect("fixture integer is exactly representable").mul_add(step, start);
+                            let input = exact_real_from_unsigned(index)
+                                .expect("fixture integer is exactly representable")
+                                .mul_add(step, start);
                             if on {
                                 on = input >= -1.5;
                             } else {
@@ -843,7 +845,9 @@ impl<'a> TransportCase<'a> {
             .split_whitespace()
             .map(|value| value.parse::<f64>().unwrap())
             .collect::<Vec<_>>()
-            .as_chunks::<2>().0.iter()
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| [pair[0], pair[1]])
             .collect();
         let t = times(plot);

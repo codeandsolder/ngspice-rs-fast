@@ -2648,7 +2648,11 @@ mod tests {
                         -0.5 * c / (width * width)
                             * f64::mul_add(
                                 u,
-                                f64::mul_add(u, u - 4. * weighted / 3., 2. * weighted * weighted / 3.),
+                                f64::mul_add(
+                                    u,
+                                    u - 4. * weighted / 3.,
+                                    2. * weighted * weighted / 3.,
+                                ),
                                 -(2. * weighted * weighted * weighted / 15.),
                             )
                     } else {

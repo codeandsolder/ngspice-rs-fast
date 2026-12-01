@@ -38,7 +38,9 @@ enum Directions {
 }
 
 fn baseline(index: usize) -> f64 {
-    exact_real_from_unsigned(index).expect("fixture integer is exactly representable").mul_add(7., 1000.)
+    exact_real_from_unsigned(index)
+        .expect("fixture integer is exactly representable")
+        .mul_add(7., 1000.)
 }
 
 fn direction(seed: u64, dimension: usize) -> f64 {

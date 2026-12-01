@@ -1172,10 +1172,13 @@ mod tests {
                 let magnitude = prepared.values.iter().map(|v| v.abs()).sum::<Real>();
                 // Naive summation has O(n*epsilon) relative-to-L1 error.
                 // The unreduced phase also has O(k*periods*TAU*epsilon) error.
-                let bound =
-                    f64::mul_add(8. * 3., std::f64::consts::TAU, crate::primitives::numeric::exact_real_from_unsigned(geometry.samples()).expect("fixture integer is exactly representable"))
-                        * Real::EPSILON
-                        * magnitude;
+                let bound = f64::mul_add(
+                    8. * 3.,
+                    std::f64::consts::TAU,
+                    crate::primitives::numeric::exact_real_from_unsigned(geometry.samples())
+                        .expect("fixture integer is exactly representable"),
+                ) * Real::EPSILON
+                    * magnitude;
                 for (obtained, expected) in prepared.sums.iter().zip(wanted) {
                     for (&actual, reference) in obtained.iter().zip(expected) {
                         assert!((actual - reference).abs() <= bound);

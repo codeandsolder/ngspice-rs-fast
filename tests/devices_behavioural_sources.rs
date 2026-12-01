@@ -470,7 +470,13 @@ fn newton_residuals_are_consistent_with_their_jacobians() {
     let n = c.unknown_count();
     let mut x = Vector::zeros(n);
     for (row, value) in x.as_mut_slice().iter_mut().enumerate() {
-        *value = 0.05f64.mul_add(-exact_real_from_unsigned(row % 3).expect("fixture integer is exactly representable"), 0.17f64.mul_add(exact_real_from_unsigned(row).expect("fixture integer is exactly representable"), 0.3));
+        *value = 0.05f64.mul_add(
+            -exact_real_from_unsigned(row % 3).expect("fixture integer is exactly representable"),
+            0.17f64.mul_add(
+                exact_real_from_unsigned(row).expect("fixture integer is exactly representable"),
+                0.3,
+            ),
+        );
     }
     let (a, _) = load(&c, &x, &ModelContext::default());
     let dense = |row: usize, col: usize| a.get(row, col);

@@ -43,7 +43,9 @@ fn build_circuit() -> Circuit {
 fn point(circuit: &Circuit) -> Vector {
     let mut x = Vector::zeros(circuit.unknown_count());
     for (n, value) in x.as_mut_slice().iter_mut().enumerate() {
-        *value = exact_real_from_unsigned(n % 5).expect("fixture integer is exactly representable").mul_add(0.075, 0.2);
+        *value = exact_real_from_unsigned(n % 5)
+            .expect("fixture integer is exactly representable")
+            .mul_add(0.075, 0.2);
     }
     x
 }

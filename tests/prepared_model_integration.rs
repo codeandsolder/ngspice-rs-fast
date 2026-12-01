@@ -820,7 +820,11 @@ b1 out 0 i=0.001*v(out)+0.0002*v(out)^3
             .unwrap();
         let mut digest = 0.;
         for index in 0..iterations {
-            let bias = 0.01f64.mul_add(exact_real_from_unsigned(index % 50).expect("fixture integer is exactly representable"), 0.1);
+            let bias = 0.01f64.mul_add(
+                exact_real_from_unsigned(index % 50)
+                    .expect("fixture integer is exactly representable"),
+                0.1,
+            );
             let mut solution = Vector::zeros(n);
             solution.as_mut_slice()[output] = bias;
             let mut matrix = SparseMatrix::new(n, n);
