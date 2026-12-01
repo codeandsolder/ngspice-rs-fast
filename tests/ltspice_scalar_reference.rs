@@ -25,6 +25,23 @@ fn run_source_target(
     arguments: &[&str],
     model_target: ngspice_rs_preprocess::ModelTarget,
 ) -> Result<Plot> {
+    with_source(source, model_target, |deck, declarations| {
+        let config = RunConfig::from_netlist(&deck)?;
+        let mut circuit = config.prepared_circuit(&deck, declarations)?;
+        Ok(config
+            .plan(AnalysisInput::with_arguments(
+                kind,
+                arguments.iter().copied(),
+            ))?
+            .run(&mut circuit, &config.context())?)
+    })
+}
+
+fn with_source<T>(
+    source: &str,
+    model_target: ngspice_rs_preprocess::ModelTarget,
+    run: impl FnOnce(ngspice_rs::netlist::ast::Netlist, PreparedDeclarations<'_>) -> Result<T>,
+) -> Result<T> {
     let dir = tempfile::tempdir()?;
     let bundle = prepare(
         &Request {
@@ -46,21 +63,14 @@ fn run_source_target(
         std::fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
     }
     let deck = Parser::new().parse_file(dir.path().join(&bundle.primary.filename))?;
-    let config = RunConfig::from_netlist(&deck)?;
-    let mut circuit = config.prepared_circuit(
-        &deck,
+    run(
+        deck,
         PreparedDeclarations {
             waveforms: &bundle.waveforms,
             pwl_resistors: &bundle.pwl_resistors,
             bsim3: Some(&bundle.bsim3),
         },
-    )?;
-    Ok(config
-        .plan(AnalysisInput::with_arguments(
-            kind,
-            arguments.iter().copied(),
-        ))?
-        .run(&mut circuit, &config.context())?)
+    )
 }
 
 fn value(plot: &Plot, name: &str, point: usize) -> Result<f64> {
@@ -237,4 +247,45 @@ fn prepared_direct_literals_and_occurrence_substitutions_keep_distinct_bits() ->
     }
     ensure!(value(&plot, "v(e)", 0)?.to_bits() == 0_f64.to_bits());
     Ok(())
+}
+
+#[test]
+fn prepared_occurrences_rebind_hierarchical_macros_and_parameters() -> Result<()> {
+    use ngspice_rs::{
+        analysis::optimization::parameters::CircuitParameterPlan, netlist::eval::EvalBudget,
+    };
+    let source = "LTspice nested occurrence scopes\n.param tune=.7\nVzero z 0 0\n\
+        .subckt cell a b c d z params: p=300m\n\
+        .func f(x) {x+p}\n\
+        B1 a 0 V={f(V(z))}\nB2 b 0 V={f(0)}\nB3 c 0 V=f(0)\nV1 d 0 {p}\n\
+        .ends cell\nX1 a1 b1 c1 d1 z cell\nX2 a2 b2 c2 d2 z cell p={tune}\n.end\n";
+    // Independently measured substitution bits from producer #137 phase.tsv,
+    // combined here with occurrence scoping and an A/B/A candidate update.
+    with_source(
+        source,
+        ngspice_rs_preprocess::ModelTarget::PreparedSolverV1,
+        |deck, declarations| {
+            let plan = CircuitParameterPlan::with_declarations(deck, &["tune"], declarations)?;
+            let mut session = plan.session()?;
+            let op = AnalysisInput::new(AnalysisKind::OperatingPoint).resolve()?;
+            for (tune, bits) in [
+                (0.7, 0x3fe6_6666_6666_6667_u64),
+                (0.299_999_999_999_999_93, 0x3fd3_3333_3333_3334),
+                (0.7, 0x3fe6_6666_6666_6667),
+            ] {
+                session.update(&[tune], &mut EvalBudget::default())?;
+                let context = session.analysis_context();
+                let plot = op.run(session.circuit_mut(), &context)?;
+                for node in ["v(a1)", "v(b1)", "v(c1)", "v(d1)"] {
+                    let actual = value(&plot, node, 0)?.to_bits();
+                    ensure!(actual == 0x3fd3_3333_3333_3334, "{node}: {actual:016x}");
+                }
+                for node in ["v(a2)", "v(b2)", "v(c2)", "v(d2)"] {
+                    let actual = value(&plot, node, 0)?.to_bits();
+                    ensure!(actual == bits, "{node}: {actual:016x} != {bits:016x}");
+                }
+            }
+            Ok(())
+        },
+    )
 }
