@@ -1128,3 +1128,38 @@ fn candidate_frontend_observations_and_scope_are_not_nominal() -> anyhow::Result
     assert_eq!(count, 2);
     Ok(())
 }
+
+#[test]
+fn simetrix_retention_cannot_be_forged_in_prepared_plan() -> anyhow::Result<()> {
+    use model_analysis_plan::{Directive, Disposition};
+    let (_dir, bundle, netlist) = produce(
+        "Divider\nV1 in 0 2\nR1 in out 1k\nR2 out 0 1k\n.KEEP out\n.op\n.end\n",
+        InputFormat::SimetrixDeck,
+    )?;
+    for forged_disposition in [false, true] {
+        let mut source = bundle.analysis_plan.clone().unwrap();
+        let keep = source
+            .entries
+            .iter_mut()
+            .find(|entry| entry.command == ".KEEP")
+            .unwrap();
+        if forged_disposition {
+            keep.disposition = Disposition::Metadata;
+        } else {
+            keep.directive = Directive::Observation {
+                arguments: vec!["in".to_owned()],
+            };
+        }
+        let work = WorkBudget::default();
+        let result = PreparedAnalysisPlan::bind(
+            ngspice_rs::netlist::ParsedDeck::electrical_only(netlist.clone()),
+            &source,
+            declarations(&bundle),
+            resolve,
+            None,
+            &work,
+        );
+        assert!(result.is_err());
+    }
+    Ok(())
+}
