@@ -165,8 +165,9 @@ fn compare_transient(case: &Case<'_>, reference: &[&str], uic: bool) -> Result<(
             .has_start_settings(),
         uic
     );
+    let step = if uic { "0.125p" } else { "0.5p" };
     let mut request =
-        AnalysisInput::with_arguments(AnalysisKind::Transient, ["0.5p", "1.1n", "0", "0.5p"]);
+        AnalysisInput::with_arguments(AnalysisKind::Transient, [step, "1.1n", "0", step]);
     request.uic = uic;
     let plan = config.plan(request)?;
     assert_eq!(plan.initial_conditions().len(), if uic { 4 } else { 0 });

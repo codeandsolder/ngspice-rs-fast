@@ -86,7 +86,7 @@ def generate_consistent_uic(binary, root):
         variables = "v(d) i(vd) i(vg) i(vs) i(vb) v(g) v(b) v(s)"
         if nqs:
             variables += " v(m1#charge)"
-        rows = run(binary, root, base, f"tran 0.5p 1.1n 0 0.5p\nwrdata consistent.tsv {variables}", "consistent.tsv")
+        rows = run(binary, root, base, f"tran 0.125p 1.1n 0 0.125p\nwrdata consistent.tsv {variables}", "consistent.tsv")
         initial = rows[0]
         assert initial[0] == 0
         assert abs(initial[1] - 0.8*sign) < 1e-10

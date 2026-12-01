@@ -40,7 +40,8 @@ and prepared Rust give 0.9351205243084163 V.
 Regenerate the separate 160-row physically consistent UIC witness with
 `uv run --no-project python tests/fixtures/prepared_bsim3/releases.py /usr/bin/ngspice --consistent-uic`.
 The generator verifies the initial terminal voltages and zero NQS deficit in
-C before releasing the constraints. The actual solver uses UIC, not a forced
+C before releasing the constraints. Both UIC trajectories use a 0.125 ps
+integration ceiling. The actual solver uses UIC, not a forced
 OP. This checks all 32 cases at 1 ps and four later times with unchanged
 voltage/current tolerances. Ordinary OP-seeded transient comparisons remain
 against the original independent references.
