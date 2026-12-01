@@ -120,13 +120,13 @@ pub(super) fn main(root: &Path, args: &[String]) -> Result<(), String> {
     for table in tables {
         let text = table.generate(&oracle)?;
         let relative = format!("{DIRECTORY}/{}.tsv", table.name());
-        if capture_mode != Some(true) {
+        if capture_mode == Some(true) {
+            super::ifparm::emit(root, &relative, &text, false)?;
+        } else {
             let existing = fs::read_to_string(root.join(&relative))
                 .map_err(|error| format!("{relative}: {error}"))?;
             check_table(&existing, &text, 1, 0).map_err(|error| format!("{relative}: {error}"))?;
             println!("{relative}: all reference values reproduce exactly");
-        } else {
-            super::ifparm::emit(root, &relative, &text, false)?;
         }
     }
     Ok(())
