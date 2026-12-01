@@ -444,10 +444,16 @@ fn bsim4_augmented_physical_transient_matches_c() {
                     polarity * -0.6,
                     polarity * 0.5,
                 );
-                let physical = deck.replace(
-                    ".tran ",
-                    "b1 first 0 v=1p*ddt(v(s))\nb2 out 0 v=1p*ddt(v(first))\nr1 out 0 1k\n.tran ",
-                );
+                // The normalized deficit represents charge on the order of
+                // 1e-18 C, well below the default 1e-14 C charge floor.
+                // Ask the adaptive physical solver to resolve that state,
+                // rather than forcing every timepoint onto the oracle grid.
+                let physical = deck
+                    .replace("vntol=1e-9", "vntol=1e-9 chgtol=1e-22")
+                    .replace(
+                        ".tran ",
+                        "b1 first 0 v=1p*ddt(v(s))\nb2 out 0 v=1p*ddt(v(first))\nr1 out 0 1k\n.tran ",
+                    );
                 let coarse = c_plots(
                     &binary,
                     &deck.replace("50p 0 0.1p", "50p 0 0.0005p"),
