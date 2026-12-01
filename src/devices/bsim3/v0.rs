@@ -5,10 +5,13 @@
 use model_compact_intrinsic::{
     ModelVariant, MosPolarity, ParameterScope, bsim3v0::Bsim3V0ModelSetup,
 };
-use model_kernel_bsim::bsim3v0::artifact;
+use model_kernel_api::Descriptor;
+use model_kernel_bsim::bsim3v0::{Bsim3V0Metadata, artifact};
 use sha2::{Digest, Sha256};
 
-use super::{ModelParameters, PhysicalInputs, device::hash_inputs, producer::parameter_value};
+use super::{
+    Inputs, ModelParameters, PhysicalInputs, device::hash_inputs, producer::parameter_value,
+};
 use crate::devices::{
     Device, ModelContext, ModelFamily, ResolvedModel,
     models::PreparationKey,
@@ -44,52 +47,34 @@ fn prepare_model(
     .map_err(|error| SpiceError::parse(model.card().location.clone(), error.to_string()))
 }
 
-pub(in crate::devices) fn instantiate(
-    instance: &DeviceInstance,
-    nodes: &mut NodeAppend<'_>,
-    model: &ResolvedModel<'_>,
+fn occurrence_fingerprint(
+    params: &ModelParameters,
+    inputs: &Inputs,
     context: &ModelContext,
-) -> SpiceResult<Box<dyn Device>> {
-    let params = super::model_parameters(model)?;
-    let physical = model.prepare(
-        PreparationKey::Nominal(context.nominal_temperature.to_bits()),
-        || prepare_model(model, &params, context),
-    )?;
-    let inputs = params.instance_parameters(instance, context.geometry_scale)?;
-    let template: Vec<_> = inputs
-        .applied()
-        .iter()
-        .map(|field| (field.parameter.name, parameter_value(&field.value)))
-        .collect();
+) -> [u8; 16] {
     let mut hash = Sha256::new();
     hash.update(b"bsim3/native/v0");
     hash.update(params.polarity.to_le_bytes());
     hash_inputs(&mut hash, &params.inputs);
     hash.update(b"occurrence");
-    hash_inputs(&mut hash, &inputs);
+    hash_inputs(&mut hash, inputs);
     hash.update(context.nominal_temperature.to_bits().to_le_bytes());
     hash.update(context.temperature.to_bits().to_le_bytes());
     hash.update(context.gmin.to_bits().to_le_bytes());
     let digest = hash.finalize();
     let mut fingerprint = [0; 16];
     fingerprint.copy_from_slice(&digest[..16]);
-    let (artifact, prepared) = artifact(
-        &physical,
-        &template,
-        context.temperature + 273.15,
-        context.gmin,
-        fingerprint,
-    )
-    .map_err(|error| SpiceError::parse(instance.location.clone(), error.to_string()))?;
-    let metadata = artifact
-        .metadata(&prepared)
-        .map_err(|error| SpiceError::parse(instance.location.clone(), error.to_string()))?;
-    let descriptor = artifact.descriptor();
-    let values: Vec<_> = descriptor
-        .parameters
-        .iter()
-        .map(|parameter| parameter.default)
-        .collect();
+    fingerprint
+}
+
+fn source_binding(
+    model: &ResolvedModel<'_>,
+    params: &ModelParameters,
+    inputs: &Inputs,
+    context: &ModelContext,
+    descriptor: &Descriptor,
+    metadata: Bsim3V0Metadata,
+) -> SourceBinding {
     let parameters = ModelVariant::Bsim3V0
         .parameters(ParameterScope::Instance)
         .iter()
@@ -110,7 +95,7 @@ pub(in crate::devices) fn instantiate(
             })
         })
         .collect::<Vec<_>>();
-    let source = SourceBinding {
+    SourceBinding {
         model_name: model.card().name.clone(),
         designator: 'm',
         setup_type: CDeviceType::Bsim,
@@ -141,7 +126,45 @@ pub(in crate::devices) fn instantiate(
             equilibrium_coordinate: metadata.deficit_row,
             off: metadata.off,
         }),
-    };
+    }
+}
+
+pub(in crate::devices) fn instantiate(
+    instance: &DeviceInstance,
+    nodes: &mut NodeAppend<'_>,
+    model: &ResolvedModel<'_>,
+    context: &ModelContext,
+) -> SpiceResult<Box<dyn Device>> {
+    let params = super::model_parameters(model)?;
+    let physical = model.prepare(
+        PreparationKey::Nominal(context.nominal_temperature.to_bits()),
+        || prepare_model(model, &params, context),
+    )?;
+    let inputs = params.instance_parameters(instance, context.geometry_scale)?;
+    let template: Vec<_> = inputs
+        .applied()
+        .iter()
+        .map(|field| (field.parameter.name, parameter_value(&field.value)))
+        .collect();
+    let fingerprint = occurrence_fingerprint(&params, &inputs, context);
+    let (artifact, prepared) = artifact(
+        &physical,
+        &template,
+        context.temperature + 273.15,
+        context.gmin,
+        fingerprint,
+    )
+    .map_err(|error| SpiceError::parse(instance.location.clone(), error.to_string()))?;
+    let metadata = artifact
+        .metadata(&prepared)
+        .map_err(|error| SpiceError::parse(instance.location.clone(), error.to_string()))?;
+    let descriptor = artifact.descriptor();
+    let values: Vec<_> = descriptor
+        .parameters
+        .iter()
+        .map(|parameter| parameter.default)
+        .collect();
+    let source = source_binding(model, &params, &inputs, context, descriptor, metadata);
     nodes.transaction(|nodes| {
         let terminals = nodes.intern_array::<4>(&instance.nodes)?;
         let device = PreparedDevice::bind_nodes(
