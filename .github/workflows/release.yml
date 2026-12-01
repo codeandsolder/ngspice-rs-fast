@@ -143,6 +143,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           PACKAGE_TAG: ${{ steps.version.outputs.tag }}
         run: |
+          cargo fetch --locked --target "$TARGET"
           archive=$(bash .github/scripts/package-release.sh "$TARGET" "$PACKAGE_TAG" target dist)
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
 
