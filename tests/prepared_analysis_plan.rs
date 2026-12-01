@@ -5,7 +5,7 @@ use model_analysis_plan::sweep::SweepTarget;
 use model_preprocess_command::WorkBudget;
 use ngspice_rs::analysis::prepared_plan::{NativeTarget, PreparedAnalysisPlan};
 use ngspice_rs::devices::subckt::PreparedDeclarations;
-use ngspice_rs::netlist::{Parser, ast::Netlist};
+use ngspice_rs::netlist::{Parser, SourceLimits, ast::Netlist};
 use ngspice_rs::primitives::{SpiceError, SpiceResult};
 use ngspice_rs_preprocess::{
     Cancellation, InputFormat, Options, PreparedBundle, Request, SourceInput, prepare,
@@ -28,10 +28,9 @@ fn produce(
         &Options::default(),
         &Cancellation::default(),
     )?;
-    for artifact in bundle.artifacts() {
-        fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
-    }
-    let netlist = Parser::new().parse_file(&dir.path().join(&bundle.primary.filename))?;
+    let netlist = Parser::new()
+        .parse_prepared_artifacts(&bundle, SourceLimits::default())?
+        .netlist;
     Ok((dir, bundle, netlist))
 }
 
@@ -248,7 +247,7 @@ fn source_initialization_cannot_be_omitted_or_bound_for_the_wrong_analysis() -> 
     use ngspice_rs::analysis::prepared_plan::initialization_selection;
     use ngspice_rs::netlist::prepared_initialization::PreparedInitialConditions;
     use ngspice_rs::primitives::AnalysisKind;
-    let (dir, bundle, mut netlist) = produce(
+    let (_dir, bundle, mut netlist) = produce(
         include_str!("fixtures/passive-ic/analysis-op.net"),
         InputFormat::SimetrixDeck,
     )?;
@@ -267,7 +266,6 @@ fn source_initialization_cannot_be_omitted_or_bound_for_the_wrong_analysis() -> 
     );
     PreparedInitialConditions::attach(
         &mut netlist,
-        dir.path(),
         bundle.initial_conditions.clone().unwrap(),
         [(AnalysisKind::Ac, false)],
     )?;
@@ -284,7 +282,6 @@ fn source_initialization_cannot_be_omitted_or_bound_for_the_wrong_analysis() -> 
     );
     PreparedInitialConditions::attach(
         &mut netlist,
-        dir.path(),
         bundle.initial_conditions.clone().unwrap(),
         initialization_selection(source)?,
     )?;
@@ -770,19 +767,17 @@ fn source_model_binding_rejects_unqualified_and_duplicate_axes() -> anyhow::Resu
     Ok(())
 }
 
-/// Test-only source-facing caller. The numerical library never depends on
-/// the source translator and receives only parsed electrical artifacts.
+/// Source-facing test adapter. The execution plan receives only parsed
+/// electrical artifacts and typed candidate declarations.
 struct ProducerRecipe(ngspice_rs_preprocess::ModelSweepRecipe);
 
 fn parse_producer_candidate(bundle: &PreparedBundle) -> anyhow::Result<Netlist> {
     use ngspice_rs::analysis::prepared_plan::initialization_selection;
     use ngspice_rs::netlist::prepared_initialization::PreparedInitialConditions;
 
-    let dir = tempfile::tempdir()?;
-    for artifact in bundle.artifacts() {
-        fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
-    }
-    let mut deck = Parser::new().parse_file(dir.path().join(&bundle.primary.filename))?;
+    let mut deck = Parser::new()
+        .parse_prepared_artifacts(bundle, SourceLimits::default())?
+        .netlist;
     if let Some(policy) = &bundle.initial_conditions {
         let plan = bundle
             .analysis_plan
@@ -790,7 +785,6 @@ fn parse_producer_candidate(bundle: &PreparedBundle) -> anyhow::Result<Netlist> 
             .ok_or_else(|| anyhow::anyhow!("prepared initialization requires an analysis plan"))?;
         PreparedInitialConditions::attach(
             &mut deck,
-            dir.path(),
             policy.clone(),
             initialization_selection(plan)?,
         )?;
