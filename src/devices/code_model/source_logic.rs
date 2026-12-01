@@ -1055,10 +1055,12 @@ impl CodeModel for LogicKernel {
             state.memory.requested = desired;
             delay
         } else {
+            // The previous request has qualified once its deadline is reached.
+            // A simultaneous input reversal begins a new propagation interval;
+            // it cannot cancel an already qualified transition.
             if state
                 .deadline
                 .is_some_and(|deadline| context.time >= deadline)
-                && desired == state.memory.requested
             {
                 state.committed = state.memory.requested;
                 state.deadline = None;
@@ -1643,16 +1645,29 @@ mod tests {
             assert_eq!(rejected.value(output), Some(Drive::strong(Logic::One)));
         }
         assert_eq!(engine.stats(), before);
+        // A reversal strictly before delivery cancels the pulse. Reject
+        // this trial so the identical accepted prefix also tests equality.
+        {
+            let mut short = engine.trial();
+            short.schedule(source, 2.5, Drive::strong(Logic::Zero))?;
+            short.advance_to(5.)?;
+            assert_eq!(short.value(output), Some(Drive::strong(Logic::Zero)));
+            assert!(short.changes().iter().all(|change| change.net != output));
+        }
+        assert_eq!(engine.stats(), before);
         let mut equal_width = engine.trial();
         equal_width.schedule(source, 3., Drive::strong(Logic::Zero))?;
+        equal_width.advance_to(3.)?;
+        assert_eq!(equal_width.value(output), Some(Drive::strong(Logic::One)));
         equal_width.advance_to(5.)?;
         assert_eq!(equal_width.value(output), Some(Drive::strong(Logic::Zero)));
-        assert!(
-            equal_width
-                .changes()
-                .iter()
-                .all(|change| change.net != output)
-        );
+        let actual: Vec<_> = equal_width
+            .changes()
+            .iter()
+            .filter(|change| change.net == output)
+            .map(|change| (change.time, change.drive.logic))
+            .collect();
+        assert_eq!(actual, [(3., Logic::One), (5., Logic::Zero)]);
         equal_width.commit()?;
         Ok(())
     }

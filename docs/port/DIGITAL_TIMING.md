@@ -296,7 +296,10 @@ An exact-delay descendant carries the incoming physical expression
 through its native propagation law. Explicit transport and inertial
 policies retain their own supersession and cancellation semantics.
 A bounded model defaults to transport; `inertial=1` selects branch-local
-inertial cancellation. An explicit `pulse_reject` selects the distinct
+inertial cancellation. A logical transition that persists to its propagation
+deadline qualifies, including a simultaneous reversal; only earlier reversals
+cancel it. A qualified analog receiver's own inertial output can still be
+cancelled by a same-time receiver sample. An explicit `pulse_reject` selects the distinct
 branch-local qualification policy described above, independently of
 whether propagation intervals are exact or bounded. Models with no
 native guarded timing law are rejected rather than evaluated at a
