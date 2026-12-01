@@ -59,9 +59,9 @@ impl Material {
                 "off_conductance" => result.off = value,
                 "isolation_conductance" => result.isolation = value,
                 "timetol" => result.tolerance = value,
-                "high_termination" => result.high_termination = value == 1.,
-                "initial_power" => result.initial_power = Some(value == 1.),
-                "thermal" => result.thermal = value == 1.,
+                "high_termination" => result.high_termination = matches!(value, 1.),
+                "initial_power" => result.initial_power = Some(matches!(value, 1.)),
+                "thermal" => result.thermal = matches!(value, 1.),
                 _ => return Err(invalid("unknown parameter")),
             }
         }

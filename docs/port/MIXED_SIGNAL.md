@@ -169,3 +169,35 @@ known source boundaries a nonmonotone control excursion that crosses
 both thresholds without a sampled indication can remain undetected;
 timestep refinement is required for such an excitation. TIMETOL is
 localization tolerance, not a physical delay or breakpoint merge distance.
+
+## Physical resistor ladder and complementary output stage
+
+The native `resistor_ladder_dac` takes differential data receivers (least
+significant first), a differential enable receiver, reference, return, and
+output. A strictly positive differential input selects the high state; equality
+selects low. The material resistance and optional high termination determine
+the complete three-terminal conductance matrix, including reference loading.
+Finite off and isolation conductances are explicit. An optional initial
+physical word and enable state apply at bias/startup; subsequent receiver
+samples are held only in solver-owned accepted/trial history.
+
+```spice
+Aword %vd[(b0 threshold) (b1 threshold)] %vd(enable threshold) ref ret target ladder
+.model ladder resistor_ladder_dac(resistance=1k high_termination=0 off_conductance=1p isolation_conductance=0.1p)
+Abuffer %vd(enable threshold) target vdd ret out driver
+.model driver complementary_driver(resistance=10 crossover=1m compliance=0.5 leakage=1f ac_clamp=0 ac_compliance_scale=1)
+Cpositive target vdd 1n
+Cnegative target ret 2n
+```
+
+With no buffer, the ladder output is the external output. With a buffer the
+target is an ordinary internal circuit node, so capacitance and damping can be
+connected to the desired rails using ordinary native components. Neither model
+discards terminal currents. The ordinary instance current measures current
+entering the output; the secondary current coordinate measures current entering
+the reference (ladder) or positive supply (buffer). Negative/return current
+follows KCL. The buffer Newton Jacobian always uses the exact material
+derivative; `ac_clamp` and `ac_compliance_scale` select the small-signal tangent
+explicitly. Optional independent `voltage_noise` (V/sqrt(Hz)) and
+`current_noise` (A/sqrt(Hz)) generators use explicit command and input/output
+injection. `noise_clamp` selects the command-noise tangent independently.
