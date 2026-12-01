@@ -214,6 +214,37 @@ impl<'a> Constraint<'a> {
         }
     }
 
+    /// Reuse a fully solved right-hand germ if its canonical storage is
+    /// already consistent with every initial constraint.
+    fn event_matches(self, state: &Vector, history: &[Real], tol: Tolerances) -> SpiceResult<bool> {
+        let stored = |slot| {
+            history
+                .get(slot)
+                .copied()
+                .ok_or_else(|| failure("missing canonical event history"))
+        };
+        let potential = |vertex| crate::analysis::initial::potential(state, vertex);
+        let (actual, target) = match self {
+            Self::Coordinate(row, item) => (state.as_slice()[row], item.value),
+            Self::Voltage(item) => (
+                potential(item.positive) - potential(item.negative),
+                item.voltage,
+            ),
+            Self::Charge(_, item) => (stored(item.slot)?, item.target),
+            Self::LocalCharge(item) => (stored(item.slot)?, item.target),
+            Self::RateDrive(item) => (
+                item.polarity * (potential(item.positive) - potential(item.negative)),
+                item.drive_target,
+            ),
+            Self::Companion(_) => return Err(failure("unexpected numerical companion in event")),
+        };
+        let bound = self.tolerance(ResidualScale::comparison(actual, target, 0.), tol);
+        Ok(actual.is_finite()
+            && target.is_finite()
+            && bound.is_finite()
+            && (actual - target).abs() <= bound)
+    }
+
     fn absolute(self, tol: Tolerances) -> Real {
         match self {
             Self::Voltage(..) | Self::RateDrive(..) => tol.vntol,
@@ -252,6 +283,22 @@ fn constraints(storage: &ImpulseStorage) -> Vec<Constraint<'_>> {
                 .map(|(&AbsoluteRow(row), item)| Constraint::Charge(row, item)),
         )
         .collect()
+}
+
+/// Verify storage continuity of an independently converged right-hand
+/// germ, including derived inputs which cannot jump without an impulse.
+pub(in crate::analysis::initial) fn event_continuity_matches(
+    storage: &ImpulseStorage,
+    state: &Vector,
+    history: &[Real],
+    tol: Tolerances,
+) -> SpiceResult<bool> {
+    for constraint in constraints(storage) {
+        if !constraint.event_matches(state, history, tol)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A storage coordinate in the same units as its accepted history slots.
@@ -564,13 +611,87 @@ impl Array {
                 array.late.push(row);
             }
         }
-        array.matrix.fold_duplicates();
-        if array.residual.iter().any(|v| !v.is_finite())
-            || array.scale.iter().any(|scale| !scale.finite())
+        array.finish(point, initial, 2 * width)
+    }
+
+    fn finish(
+        mut self,
+        point: &PhysicalDaeTaylor,
+        initial: &[Constraint<'_>],
+        prefix: usize,
+    ) -> SpiceResult<Self> {
+        self.matrix.fold_duplicates();
+        if self.residual.iter().any(|v| !v.is_finite())
+            || self.scale.iter().any(|scale| !scale.finite())
         {
             return Err(failure("nonfinite derivative array residual or scale"));
         }
-        Ok(array)
+        // Numerical companions constrain independent storage coordinates,
+        // not independent derivatives of nonlinear storage relations.
+        // Select the coordinate tangent basis before imposing integration.
+        // Otherwise dependent charges q2=f(q1) can become independent after
+        // differentiation, consuming a degree of freedom belonging to an
+        // entirely different physical storage element.
+        if initial
+            .iter()
+            .any(|constraint| matches!(constraint, Constraint::Companion(_)))
+        {
+            self.select_companions(point, initial, prefix)?;
+        }
+        Ok(self)
+    }
+
+    fn select_companions(
+        &mut self,
+        point: &PhysicalDaeTaylor,
+        initial: &[Constraint<'_>],
+        prefix: usize,
+    ) -> SpiceResult<()> {
+        let mut tangent = SparseMatrix::new(self.matrix.rows(), self.matrix.cols());
+        let mut stamps = Stamps {
+            matrix: &mut tangent,
+            remaining: MAX_ARRAY_ENTRIES,
+        };
+        for term in self.matrix.triplets() {
+            if term.row < self.physical_rows {
+                stamps.add(term.row, term.col, term.value)?;
+            }
+        }
+        for (index, constraint) in initial.iter().enumerate() {
+            let row = self.physical_rows + index;
+            if let Constraint::Companion(companion) = constraint {
+                companion.quantity.gradient(point, 0, |column, gradient| {
+                    stamps.add(row, column, gradient)
+                })?;
+            } else {
+                for term in folded_row(&self.matrix, row) {
+                    stamps.add(row, term.col, term.value)?;
+                }
+            }
+        }
+        tangent.fold_duplicates();
+        let selection = rank::projected_step(
+            &tangent,
+            &vec![0.; tangent.rows()],
+            &self.late,
+            &self.optional,
+            prefix,
+        )?;
+        let mut selected = SparseMatrix::new(self.matrix.rows(), self.matrix.cols());
+        for term in self.matrix.triplets() {
+            if term.row < self.physical_rows
+                || !matches!(
+                    initial[term.row - self.physical_rows],
+                    Constraint::Companion(_)
+                )
+                || selection.independent[term.row]
+            {
+                selected.add(term.row, term.col, term.value)?;
+            }
+        }
+        selected.fold_duplicates();
+        self.matrix = selected;
+        Ok(())
     }
 
     fn merit(
@@ -1113,6 +1234,145 @@ mod assembly_tests {
         );
         for row in [0, 2, 4, 6, 7] {
             assert!(folded_row(&matrix, row).is_empty());
+        }
+    }
+
+    #[test]
+    fn nonlinear_redundant_history_cannot_displace_independent_storage() {
+        use crate::devices::{
+            Capacitor, ModelContext, Resistor, TransientTiming, physical_dae::LocalChargeTaylor,
+        };
+        use crate::maths::{IntegrationMethod, StepHistory};
+        use crate::primitives::NodeId;
+
+        // x and y are coupled, independently dynamic coordinates. A second
+        // nonlinear history of x must not acquire its own numerical
+        // companion merely because its gradient changes along the germ.
+        let mut circuit = Circuit::new();
+        let x = circuit.add_node("x").unwrap();
+        let y = circuit.add_node("y").unwrap();
+        circuit
+            .add_device(Box::new(Resistor::new("r1", [x, y], 1.).unwrap()))
+            .unwrap();
+        circuit
+            .add_device(Box::new(
+                Resistor::new("r2", [y, NodeId::GROUND], 1.).unwrap(),
+            ))
+            .unwrap();
+        for (name, node) in [("c1", x), ("c2", y)] {
+            circuit
+                .add_device(Box::new(
+                    Capacitor::new(name, [node, NodeId::GROUND], 1., None).unwrap(),
+                ))
+                .unwrap();
+        }
+        circuit.finalize().unwrap();
+        let run = circuit.prepare_run();
+        let dae = run
+            .prepare_physical_dae(
+                &ModelContext::default(),
+                TransientTiming::new(1., 10., 1.).unwrap(),
+            )
+            .unwrap();
+        let state = [
+            Vector::from_slice(&[1., 0.5]),
+            Vector::from_slice(&[-0.5, 0.]),
+        ];
+        let mut point = dae.evaluate_taylor(&state, 1., 1., Limit::Right).unwrap();
+        for (slot, values, gradients) in [
+            (0, vec![1., -0.5], vec![(0, vec![1., 0.])]),
+            (2, vec![1., -1.], vec![(0, vec![2., -1.])]),
+            (4, vec![0.5, 0.], vec![(1, vec![1., 0.])]),
+        ] {
+            point
+                .storage
+                .insert(slot, LocalChargeTaylor { values, gradients });
+        }
+        let mut history = StateHistory::new(6);
+        let mut trial = history.trial();
+        for (slot, value) in [1.1, -0.5, 1.21, -1.1, 0.5, 0.].into_iter().enumerate() {
+            history.set_candidate_slot(&mut trial, slot, value).unwrap();
+        }
+        history.initialize(trial).unwrap();
+        let coefficients = StepHistory::new()
+            .trial(IntegrationMethod::Trapezoidal, 1, 1., 0.5)
+            .unwrap();
+        let constraints = [0, 2, 4].map(|slot| {
+            Constraint::Companion(CompanionConstraint {
+                quantity: StoredQuantity::LocalCharge(slot),
+                slot,
+                derived: false,
+                history: &history,
+                coefficients: &coefficients,
+            })
+        });
+        let array = Array::build(&point, &state, 1., &constraints).unwrap();
+        assert!(!folded_row(&array.matrix, 2).is_empty());
+        assert!(folded_row(&array.matrix, 3).is_empty());
+        assert!(!folded_row(&array.matrix, 4).is_empty());
+        let rank =
+            rank::projected_step(&array.matrix, &[0.; 5], &array.late, &array.optional, 4).unwrap();
+        assert_eq!(rank.prefix_rank, 4);
+        assert_eq!(&rank.independent[2..], &[true, false, true]);
+    }
+
+    #[test]
+    fn verified_event_checks_each_storage_quantity_in_its_physical_units() {
+        use crate::devices::traits::VoltageStorageHistory;
+        use std::collections::BTreeMap;
+
+        let node = |row| VoltageVertex::Node(AbsoluteRow(row));
+        let storage = ImpulseStorage {
+            fixed_coordinates: BTreeMap::new(),
+            capacitors: vec![CapacitorInitial {
+                name: "floating capacitor".to_owned(),
+                positive: node(0),
+                negative: node(1),
+                voltage: 0.125,
+                equation: None,
+                slot: 0,
+                history: VoltageStorageHistory::Linear(1e-12),
+                exact_startup: false,
+            }],
+            charges: BTreeMap::from([(
+                AbsoluteRow(2),
+                ChargeInitial {
+                    name: "derived input".to_owned(),
+                    device: 0,
+                    slot: 2,
+                    gauge: AbsoluteRow(2),
+                    target: 0.25,
+                    voltage: None,
+                    policy: InitialStoragePolicy::Derived,
+                },
+            )]),
+            local_charges: vec![LocalChargeInitial {
+                name: "independent constitutive state".to_owned(),
+                slot: 4,
+                target: 1e-12,
+                optional: false,
+            }],
+            rate_histories: Vec::new(),
+        };
+        let tol = Tolerances {
+            reltol: 1e-7,
+            vntol: 1e-9,
+            abstol: 1e-13,
+            chgtol: 1e-18,
+        };
+        let state = Vector::from_slice(&[1e6 + 0.125, 1e6, 0.]);
+        let values = [1.25e-13, 0., 0.25, 0., 1e-12, 0.];
+        assert!(event_continuity_matches(&storage, &state, &values, tol).unwrap());
+        // Common-mode voltage must not relax the differential voltage bound.
+        let mut shifted = state.clone();
+        shifted.as_mut_slice()[0] += 1e-6;
+        assert!(!event_continuity_matches(&storage, &shifted, &values, tol).unwrap());
+        // A derived coordinate jump must not be hidden by optional rank
+        // selection, and a constitutive charge must use charge tolerance.
+        for (slot, jump) in [(2, 1e-5), (4, 1e-16)] {
+            let mut changed = values;
+            changed[slot] += jump;
+            assert!(!event_continuity_matches(&storage, &state, &changed, tol).unwrap());
         }
     }
 
