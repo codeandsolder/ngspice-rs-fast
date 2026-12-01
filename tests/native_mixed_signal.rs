@@ -941,8 +941,8 @@ a2 %d[d] q g
 .model g preprocess_logic_event(operation=25 delay=1n delay_grid_frequency=1e9 inertial=1)
 a3 q %gd(out 0) lo
 a4 q %gd(out hi) up
-.model lo preprocess_logic_conductance(conductance_by_state=[0 .1 1 1u 2 .01] resistance_duration=[2n 3n 1n 1n 1n 1n] resistance_geometric=1)
-.model up preprocess_logic_conductance(conductance_by_state=[0 1u 1 .05 2 .01] resistance_duration=[2n 3n 1n 1n 1n 1n] resistance_geometric=1)
+.model lo preprocess_logic_conductance(conductance_by_state=[0 .1 1 1u 2 .01] resistance_duration=[2n 3n 1n 1n 1n 1n] resistance_geometric=1 resistance_clock_frequency=1e9)
+.model up preprocess_logic_conductance(conductance_by_state=[0 1u 1 .05 2 .01] resistance_duration=[2n 3n 1n 1n 1n 1n] resistance_geometric=1 resistance_clock_frequency=1e9)
 cout out 0 3p
 rload out 0 1k",
     )?;

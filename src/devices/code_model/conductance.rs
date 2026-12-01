@@ -2,7 +2,7 @@
 //! is explicit, never an implicit strength-to-resistance conversion.
 
 use super::{ConductanceConfig, Drive, Logic, OutputRamp, RampLaw, Strength};
-use crate::primitives::{Real, SpiceError, SpiceResult};
+use crate::primitives::{ClockGrid, Real, SpiceError, SpiceResult, checked_deadline};
 use std::sync::Arc;
 
 const RANKS: usize = Strength::STRONG.rank() as usize;
@@ -108,10 +108,15 @@ impl ResistanceLaw {
 pub(super) struct ResistanceSlew {
     duration: [Real; 6],
     law: ResistanceLaw,
+    clock: Option<ClockGrid>,
 }
 
 impl ResistanceSlew {
-    pub(super) fn new(duration: [Real; 6], law: ResistanceLaw) -> SpiceResult<Self> {
+    pub(super) fn new(
+        duration: [Real; 6],
+        law: ResistanceLaw,
+        clock: Option<ClockGrid>,
+    ) -> SpiceResult<Self> {
         if duration.iter().any(|d| !d.is_finite() || *d < 0.)
             || matches!(law, ResistanceLaw::NormalizedExponential { shape } if !shape.is_finite() || shape <= 0.)
         {
@@ -119,7 +124,11 @@ impl ResistanceSlew {
                 "invalid resistance slew duration or exponential shape",
             ));
         }
-        Ok(Self { duration, law })
+        Ok(Self {
+            duration,
+            law,
+            clock,
+        })
     }
 
     fn duration(self, drive: Drive) -> Real {
@@ -289,12 +298,10 @@ impl ConductanceConfig {
         if duration == 0. {
             return Ok(OutputRamp::initial(target));
         }
-        let end = time + duration;
-        if !end.is_finite() || end <= time {
-            return Err(SpiceError::circuit(
-                "resistance slew outside representable time range",
-            ));
-        }
+        let end = slew.clock.map_or_else(
+            || checked_deadline(time, duration, time + duration),
+            |clock| clock.continuous_deadline(time, duration),
+        )?;
         let from = ramp.value(time);
         Ok(OutputRamp {
             start: time,
@@ -428,6 +435,7 @@ mod tests {
         let slew = ResistanceSlew::new(
             [2., 4., 3., 1., 1., 0.],
             ResistanceLaw::NormalizedExponential { shape: 2. },
+            None,
         )?;
         let config = ConductanceConfig::new(
             &[0.01, 0.001, 0.002, 0.01, 0.001, 0.002, 0.0001],
@@ -450,7 +458,7 @@ mod tests {
 
     #[test]
     fn geometric_slew_retargets_from_current_value() -> SpiceResult<()> {
-        let slew = ResistanceSlew::new([4.; 6], ResistanceLaw::Geometric)?;
+        let slew = ResistanceSlew::new([4.; 6], ResistanceLaw::Geometric, None)?;
         let config = ConductanceConfig::new(
             &[0.1, 0.001, 0.01, 0.1, 0.001, 0.01, 0.0001],
             false,

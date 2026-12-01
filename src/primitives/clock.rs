@@ -69,6 +69,22 @@ impl ClockGrid {
             .map_or_else(|| Ok(at + duration), |tick| self.time(tick + ticks))?;
         checked_deadline(at, duration, deadline)
     }
+
+    /// Advance a continuous physical duration from a clocked event. Integral
+    /// durations retain their canonical lattice identity; other durations are
+    /// not quantized, and the sum is rounded only after adding to the exact
+    /// clock coordinate.
+    pub(crate) fn continuous_deadline(self, at: Real, duration: Real) -> SpiceResult<Real> {
+        let deadline = match (self.tick(at), self.tick(duration)) {
+            (Some(tick), Some(ticks)) => self.time(tick + ticks)?,
+            (Some(tick), None) => super::rounded_product_ratio(
+                [(tick, 1., false), (duration, self.frequency, false)],
+                [(self.frequency, false)],
+            ),
+            (None, _) => at + duration,
+        };
+        checked_deadline(at, duration, deadline)
+    }
 }
 
 pub(crate) fn checked_deadline(at: Real, duration: Real, deadline: Real) -> SpiceResult<Real> {
@@ -83,6 +99,26 @@ pub(crate) fn checked_deadline(at: Real, duration: Real, deadline: Real) -> Spic
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuous_slew_preserves_integral_and_fractional_clock_durations() -> SpiceResult<()> {
+        let grid = ClockGrid::new(1e9)?;
+        let at = grid.time(15.)?;
+        assert_eq!(
+            grid.continuous_deadline(at, 1e-9)?.to_bits(),
+            grid.time(16.)?.to_bits()
+        );
+        assert_eq!(
+            grid.continuous_deadline(at, 0.125e-9)?.to_bits(),
+            (15.125e-9_f64).to_bits()
+        );
+        let off_grid = at.next_up();
+        assert_eq!(
+            grid.continuous_deadline(off_grid, 1e-9)?.to_bits(),
+            (off_grid + 1e-9).to_bits()
+        );
+        Ok(())
+    }
 
     #[test]
     fn exact_clock_paths_reconverge_without_snapping_continuous_events() -> SpiceResult<()> {

@@ -288,7 +288,9 @@ impl SourceModel {
                 | "conductance_by_rank"
                 | "conductance_by_state"
                 | "resistance_duration" => Some(RealVector),
-                "resistance_shape" | "input_capacitance" => Some(Real),
+                "resistance_shape" | "resistance_clock_frequency" | "input_capacitance" => {
+                    Some(Real)
+                }
                 "resistance_geometric" => Some(Boolean),
                 "initial_state" => Some(Integer),
                 _ => None,
@@ -1265,6 +1267,7 @@ fn conductance_material(card: &ModelCard) -> SpiceResult<(ConductanceConfig, Rea
     let mut duration = None;
     let mut shape = None;
     let mut geometric = None;
+    let mut clock = None;
     let mut initial = None;
     let mut input_capacitance = 0.;
     for parameter in &card.parameters {
@@ -1300,6 +1303,14 @@ fn conductance_material(card: &ModelCard) -> SpiceResult<(ConductanceConfig, Rea
                 }
                 shape = Some(numeric_scalar(parameter)?);
             }
+            "resistance_clock_frequency" => {
+                if clock.is_some() {
+                    return Err(SpiceError::circuit("duplicate resistance clock frequency"));
+                }
+                clock = Some(crate::primitives::ClockGrid::new(numeric_scalar(
+                    parameter,
+                )?)?);
+            }
             "resistance_geometric" => {
                 if geometric.is_some() {
                     return Err(SpiceError::circuit(
@@ -1315,14 +1326,17 @@ fn conductance_material(card: &ModelCard) -> SpiceResult<(ConductanceConfig, Rea
         SpiceError::circuit("logic conductance requires an electrical drive table")
     })?;
     let slew = match (duration, shape, geometric.unwrap_or(false)) {
-        (None, None, false) => None,
+        (None, None, false) if clock.is_none() => None,
         (Some(duration), Some(shape), false) => Some(ResistanceSlew::new(
             duration,
             ResistanceLaw::NormalizedExponential { shape },
+            clock,
         )?),
-        (Some(duration), None, true) => {
-            Some(ResistanceSlew::new(duration, ResistanceLaw::Geometric)?)
-        }
+        (Some(duration), None, true) => Some(ResistanceSlew::new(
+            duration,
+            ResistanceLaw::Geometric,
+            clock,
+        )?),
         _ => {
             return Err(SpiceError::circuit(
                 "resistance slew requires duration and exactly one interpolation law",

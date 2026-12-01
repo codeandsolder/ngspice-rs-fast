@@ -314,7 +314,12 @@ G(t) = 1/R(t)
 The two laws are distinct; a geometric slew uses neither an inferred
 exponential shape nor an approximation by a normalized resistance
 exponential. Both preserve continuity on interruption and the exact
-destination at the declared endpoint.
+destination at the declared endpoint. When the driver operates on a
+physical clock lattice, `resistance_clock_frequency` identifies its
+base frequency. A transition that begins at a canonical clock tick
+and lasts an integral number of ticks ends at the canonical destination
+tick. Fractional durations retain their continuous value; they are not
+quantized. Off-grid event origins are not snapped to the lattice.
 
 To represent charge storage, elaborate each driver onto its own digital
 net and connect the corresponding physical rail branches to the common
