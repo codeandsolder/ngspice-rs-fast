@@ -214,6 +214,8 @@ greater-than comparison. A supply span below `minimum_supply` selects the
 finite off network. The producer resolves source-specific default/alias
 rules and supplies explicit physical parameters. Optional Boolean `ic`
 selects the bias output state; transient input evaluation is live thereafter.
+A zero or omitted `timetol` selects the native default event tolerance; a
+positive value explicitly controls threshold localization.
 
 The output network uses the shared mixed-signal rail-divider material
 for two independent current paths. Its unloaded phase evolves at the

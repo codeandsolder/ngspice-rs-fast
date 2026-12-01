@@ -29,6 +29,8 @@ struct Material {
     initial: Option<bool>,
 }
 
+const DEFAULT_EVENT_TOLERANCE: Real = 10e-12;
+
 impl Material {
     fn compile(card: &ModelCard) -> SpiceResult<Self> {
         SourceModel::RailPoweredGate.validate_parameters(card)?;
@@ -44,7 +46,7 @@ impl Material {
         let mut off = [0.; 2];
         let mut damping = 0.;
         let mut minimum_supply = 0.;
-        let mut tolerance = 10e-12;
+        let mut tolerance = DEFAULT_EVENT_TOLERANCE;
         let mut threshold = None;
         let mut initial = None;
         for parameter in &card.parameters {
@@ -68,7 +70,13 @@ impl Material {
                 "off_lower_scale" => off[1] = value,
                 "damping_scale" => damping = value,
                 "minimum_supply" => minimum_supply = value,
-                "timetol" => tolerance = value,
+                "timetol" => {
+                    tolerance = if value == 0. {
+                        DEFAULT_EVENT_TOLERANCE
+                    } else {
+                        value
+                    }
+                }
                 "threshold_offset" => threshold = Some(value),
                 "rise_time" => timing.durations[1] = value,
                 "fall_time" => timing.durations[0] = value,

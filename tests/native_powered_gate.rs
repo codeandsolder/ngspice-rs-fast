@@ -505,3 +505,30 @@ fn trial_charge_slots_are_independent_and_rejections_preserve_accepted_state() -
     );
     Ok(())
 }
+
+#[test]
+fn scoped_gate_parameters_are_bound_per_occurrence() -> SpiceResult<()> {
+    // All lexical values, including unused validation-only parameters, are
+    // resolved by the shared static scope before any electrical binding.
+    let text = "scoped native gate\nvdd dd 0 5\nvss ss 0 0\nvin in 0 0\nv1 q1 0 2\nv2 q2 0 2\nx1 dd ss q1 in unit p=0\nx2 dd ss q2 in unit p=20\n.subckt unit dd ss q in p=1\n.param value={p} unused={p+1}\na1 %vd(dd ss) %v[q null] %v[in] model\n.model model rail_powered_gate(source_resistance={value!=0?value:100} sink_resistance={value!=0?value:100} ic={value>=0.5?1:0} timetol=0)\n.ends\n.end\n";
+    let (mut circuit, config) = deck(text)?;
+    let op =
+        plan(&config, AnalysisKind::OperatingPoint, &[])?.run(&mut circuit, &config.context())?;
+    close(
+        "default low occurrence",
+        op.value("i(v1)", 0).unwrap().re,
+        -0.02,
+        1e-12,
+        1e-15,
+    );
+    close(
+        "overridden high occurrence",
+        op.value("i(v2)", 0).unwrap().re,
+        0.15,
+        1e-12,
+        1e-15,
+    );
+    let invalid = text.replace("unused={p+1}", "unused={undefined_value}");
+    assert!(deck(&invalid).is_err());
+    Ok(())
+}
