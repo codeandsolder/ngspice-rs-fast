@@ -3,10 +3,6 @@
 //! The model laws and fixture-specific tolerances remain in each test crate.
 //! Keeping the sparse stamp traversal here makes the A*x-b sign and triplet
 //! accumulation convention identical across all device families.
-#![expect(
-    dead_code,
-    reason = "each device integration-test binary uses a different subset of the shared test harness"
-)]
 
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot, RunConfig};
 use ngspice_rs::devices::{AnalysisMode, Circuit, LoadRequest, ModelContext, TrialState};
@@ -17,24 +13,39 @@ use ngspice_rs::netlist::source::parse_deck_text;
 use ngspice_rs::primitives::{AnalysisKind, SpiceResult};
 use std::path::Path;
 
+/// Named source deck fixture shared by classic MOS, JFET and MESFET tests.
 pub struct Fixture {
-    pub(super) path: &'static str,
-    pub(super) title: &'static str,
+    /// Source path used for parser diagnostics.
+    pub path: &'static str,
+    /// Title line prepended to the fixture body.
+    pub title: &'static str,
 }
 
 impl Fixture {
-    pub(super) fn deck(&self, body: &str) -> SpiceResult<Netlist> {
+    /// Parse the fixture body with the standard title and end marker.
+    ///
+    /// # Errors
+    /// Propagates deck parsing failures.
+    pub fn deck(&self, body: &str) -> SpiceResult<Netlist> {
         Parser::new().parse_deck(&parse_deck_text(
             Path::new(self.path),
             &format!("{}\n{body}\n.end\n", self.title),
         ))
     }
 
-    pub(super) fn circuit(&self, body: &str) -> SpiceResult<Circuit> {
+    /// Construct a circuit from the parsed fixture.
+    ///
+    /// # Errors
+    /// Propagates parsing and circuit construction failures.
+    pub fn circuit(&self, body: &str) -> SpiceResult<Circuit> {
         Circuit::from_netlist(&self.deck(body)?)
     }
 
-    pub(super) fn run_all(&self, body: &str) -> SpiceResult<Vec<Plot>> {
+    /// Run all plots of the first analysis in a complete fixture deck.
+    ///
+    /// # Errors
+    /// Propagates parsing, preparation and analysis errors.
+    pub fn run_all(&self, body: &str) -> SpiceResult<Vec<Plot>> {
         let netlist = self.deck(body)?;
         let config = RunConfig::from_netlist(&netlist)?;
         let request = config.plan_for(&netlist.analyses[0])?;
@@ -43,6 +54,10 @@ impl Fixture {
     }
 }
 
+/// Resolve and execute an analysis with the default context on the supplied circuit.
+///
+/// # Errors
+/// Propagates invalid analysis arguments and circuit execution failures.
 pub fn run_request(
     circuit: &mut Circuit,
     kind: AnalysisKind,
@@ -53,10 +68,18 @@ pub fn run_request(
         .and_then(|plan| plan.run(circuit, &AnalysisContext::default()))
 }
 
+/// Run the operating-point analysis for an already assembled circuit.
+///
+/// # Panics
+/// If operating-point analysis fails.
 pub fn op(circuit: &mut Circuit) -> Plot {
     run_request(circuit, AnalysisKind::OperatingPoint, &[]).unwrap()
 }
 
+/// Read the real component of a named plot variable at a specified sample.
+///
+/// # Panics
+/// If the variable or sample does not exist.
 pub fn value(plot: &Plot, name: &str, point: usize) -> f64 {
     let index = plot
         .variable_index(name)
@@ -64,6 +87,10 @@ pub fn value(plot: &Plot, name: &str, point: usize) -> f64 {
     plot.row(point).unwrap()[index].re
 }
 
+/// Compare values using the fixture-supplied absolute plus relative error budget.
+///
+/// # Panics
+/// If the absolute difference exceeds the combined error budget.
 pub fn close(actual: f64, expected: f64, relative: f64, absolute: f64) {
     assert!(
         (actual - expected).abs() <= relative.mul_add(expected.abs(), absolute),
@@ -71,6 +98,10 @@ pub fn close(actual: f64, expected: f64, relative: f64, absolute: f64) {
     );
 }
 
+/// Solve an independent DC bias without an initial iterate.
+///
+/// # Panics
+/// If the DC solve does not converge or fails to load the circuit.
 pub fn bias(circuit: &Circuit) -> ngspice_rs::analysis::newton::NewtonSolution<TrialState> {
     ngspice_rs::analysis::bias::solve_dc(
         circuit,
@@ -83,6 +114,10 @@ pub fn bias(circuit: &Circuit) -> ngspice_rs::analysis::newton::NewtonSolution<T
     .unwrap()
 }
 
+/// Resolve the sparse unknown row for a named non-ground node.
+///
+/// # Panics
+/// If the circuit does not contain the node or it has no unknown row.
 pub fn row(circuit: &Circuit, node: &str) -> usize {
     circuit
         .unknowns()
@@ -90,6 +125,7 @@ pub fn row(circuit: &Circuit, node: &str) -> usize {
         .unwrap()
 }
 
+/// Accumulate all sparse triplets at a coordinate, including duplicate stamps.
 pub fn entry(matrix: &SparseMatrix, row: usize, col: usize) -> f64 {
     matrix
         .triplets()
@@ -113,15 +149,21 @@ pub fn residual(a: &SparseMatrix, b: &Vector, x: &Vector) -> Vec<f64> {
     result
 }
 
+/// Analytic matrices checked against finite differences of the Newton residual.
 #[derive(Clone, Copy)]
 pub enum JacobianMatrices {
+    /// Check the operating-point small-signal conductance matrix.
     SmallSignal,
+    /// Check both small-signal and ordinary Newton conductance stamps.
     SmallSignalAndNewton,
 }
 
 /// Check every node voltage column against a central difference of A(x)*x-b(x).
 /// Explicit skip policies retain known C-model approximations without hiding
 /// the other rows/columns or weakening their model-specific tolerances.
+///
+/// # Panics
+/// If bias or load fails, or a retained analytic derivative disagrees with the finite-difference witness.
 pub fn check_dc_jacobian(
     circuit: &Circuit,
     body: &str,

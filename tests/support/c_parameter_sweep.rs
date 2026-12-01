@@ -68,6 +68,9 @@ fn point_deck(deck: &str, inner: (&str, f64), outer: (&str, f64), index: usize) 
 
 /// Run Rust's nested `.dc` and independent fresh C operating points for
 /// each parameter combination. The inner parameter varies fastest.
+///
+/// # Panics
+/// If the pinned C reference is unavailable, the sweep grid is invalid, or either engine fails to produce the expected results.
 pub fn nested(tag: &str, deck: &str, inner: (&str, &[f64]), outer: (&str, &[f64])) -> (Plot, Plot) {
     let binary = Ngspice::pinned().expect("pinned C reference");
     assert!(!inner.1.is_empty() && !outer.1.is_empty());

@@ -7,6 +7,10 @@ use ngspice_rs::primitives::SpiceResult;
 use residual::static_residual;
 
 #[track_caller]
+/// Compare physical witnesses with independently supplied relative and absolute tolerances.
+///
+/// # Panics
+/// If the values disagree beyond the combined tolerance.
 pub fn close(actual: f64, expected: f64, rel: f64, abs: f64) {
     assert!(
         (actual - expected).abs() <= rel.mul_add(expected.abs(), abs),
@@ -18,6 +22,12 @@ pub fn close(actual: f64, expected: f64, rel: f64, abs: f64) {
 /// scalar witness evaluates the unintegrated load and unswept capacitance
 /// matrix, never a discretized companion Jacobian. Any coexisting exact
 /// charge must be linear; its signed value is independently supplied.
+///
+/// # Errors
+/// Propagates DAE, circuit load and scalar evaluation failures.
+///
+/// # Panics
+/// If a required rate stamp is absent, conservation fails or the analytic derivative disagrees with the resolved scalar witness.
 pub fn assert_partials(
     circuit: &Circuit,
     context: &ModelContext,
@@ -157,6 +167,9 @@ pub fn assert_partials(
 
 /// Composite Simpson quadrature of the independent scalar capacitance
 /// one-forms on a closed rectangular trajectory in the two drive biases.
+///
+/// # Errors
+/// Propagates errors from the scalar capacitance evaluator at any quadrature point.
 pub fn rectangle(
     caps: impl Fn(f64, f64) -> SpiceResult<[f64; 2]>,
     [a, b, c, d]: [f64; 4],

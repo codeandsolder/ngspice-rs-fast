@@ -3,6 +3,10 @@ use ngspice_rs::devices::{AnalysisMode, Circuit, LoadRequest, ModelContext, Stat
 use ngspice_rs::maths::{SparseMatrix, Vector};
 use ngspice_rs::primitives::SpiceResult;
 
+/// Compute the unintegrated scalar constitutive residual A(x)x minus the stamped right-hand side.
+///
+/// # Errors
+/// Propagates circuit load and sparse matrix-vector multiplication errors.
 pub fn static_residual(
     circuit: &Circuit,
     context: &ModelContext,

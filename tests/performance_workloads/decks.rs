@@ -282,6 +282,10 @@ fn transient_stats(name: &str, text: &str) {
     }
 }
 
+/// Benchmark a long RC transient and validate the bounded capacitor voltage.
+///
+/// # Panics
+/// If the output column is absent or leaves the expected voltage bounds.
 pub fn rc() {
     let text = rc_text(64, 1000);
     run("rc_transient", &text, |plot| {
@@ -314,6 +318,7 @@ fn verify_inverter(plot: &Plot) {
     );
 }
 
+/// Benchmark a heterogeneous inverter and diode DC sweep and settled-bias load.
 pub fn nonlinear() {
     let text = nonlinear_text(48, 64);
     run("nonlinear_mixed", &text, verify_inverter);
@@ -357,12 +362,14 @@ fn verify_compact(plot: &Plot) {
     }
 }
 
+/// Benchmark a repeated mixed BSIM3/BSIM4 array and its device-load kernel.
 pub fn compact() {
     let text = compact_text(96, 32, true);
     run("compact_model_array", &text, verify_compact);
     load_kernel("compact_model_device_load", &text, 64);
 }
 
+/// Benchmark a BSIM4-only array and its device-load kernel.
 pub fn compact_bsim4() {
     let text = compact_text(96, 32, false);
     run("bsim4_model_array", &text, verify_compact);
@@ -425,6 +432,10 @@ fn compact_modes_text(sweeps: u32) -> String {
     deck
 }
 
+/// Benchmark distinct BSIM4 selectors, geometries, polarities and source/drain orientations.
+///
+/// # Panics
+/// If any sampled drain voltage is absent, outside the supply bounds, or fails to respond to gate bias.
 pub fn compact_modes() {
     let text = compact_modes_text(32);
     run("compact_mode_matrix", &text, |plot| {
@@ -469,6 +480,7 @@ fn verify_rf(plot: &Plot) {
     }
 }
 
+/// Benchmark a reciprocal grounded RC multiport frequency sweep.
 pub fn rf() {
     run("rf_multiport", &rf_text(8, 64), verify_rf);
 }
@@ -486,12 +498,17 @@ fn verify_ltra(plot: &Plot) {
     assert!(out.into_iter().any(|v| v.re > 0.1));
 }
 
+/// Benchmark a long lossy transmission-line transient and its history operations.
 pub fn ltra() {
     let text = ltra_text(1500);
     run("ltra_history", &text, verify_ltra);
     transient_stats("ltra_history", &text);
 }
 
+/// Benchmark nested resistor/source parameter sweeps and independent cold bias solves.
+///
+/// # Panics
+/// If a solve fails, a sample is absent, or its voltage disagrees with the resistor-divider law.
 pub fn parameters() {
     let text = "independent resistor and stimulus ensemble\nv1 in 0 1\nr1 in out 1k\nr2 out 0 1k\n.dc @r1[resistance] 1k 16k 1k v1 1 8 1\n.end\n";
     run("parameter_ensemble", text, |plot| {
@@ -590,6 +607,10 @@ pub fn parameters() {
     }
 }
 
+/// Execute small representative cases of all physical workload families.
+///
+/// # Panics
+/// If the RC smoke case yields too few samples or a workload witness fails.
 pub fn smoke() {
     run("smoke_rc", &rc_text(4, 100), |p| {
         assert!(p.point_count() > 10);

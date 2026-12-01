@@ -10,12 +10,19 @@ use ngspice_conformance::{
 };
 use std::{fmt::Write as _, fs, path::Path};
 
+/// Independent intrinsic body-bias derivative experiment evaluated by the C reference.
 pub struct BodyProbe<'a> {
+    /// Path to the pinned ngspice executable.
     pub binary: &'a Path,
+    /// Complete model card for the measured device.
     pub model: &'a str,
+    /// Instance parameter assignments for the reference MOS.
     pub instance: &'a str,
+    /// Reference circuit temperature in degrees Celsius.
     pub temperature: f64,
+    /// Sign converting oriented intrinsic voltages to physical node voltages.
     pub polarity: i8,
+    /// Intrinsic drain, gate and body bias coordinates.
     pub bias: Bias,
 }
 

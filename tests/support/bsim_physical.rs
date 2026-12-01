@@ -11,6 +11,13 @@ fn close(actual: f64, expected: f64, absolute: f64, label: &str) {
     );
 }
 
+/// Compare scalar and Taylor physical stamps and conservation for each BSIM bias branch.
+///
+/// # Errors
+/// Propagates DAE preparation, evaluation and vector access errors.
+///
+/// # Panics
+/// If the fixture lacks its expected MOS terminals or any constitutive witness disagrees.
 pub fn verify_germ(c: &Circuit, model: &ModelContext, polarity: f64) -> SpiceResult<()> {
     let prepared = c.prepare_run();
     let mut dae = prepared.prepare_physical_dae(model, TransientTiming::new(1e-6, 1e-3, 1e-6)?)?;

@@ -13,6 +13,10 @@ use ngspice_rs::primitives::Complex;
 
 use super::report;
 
+/// Report numeric factor storage and fill ratio in the workload telemetry format.
+///
+/// # Panics
+/// If the entry counts exceed the exactly representable u32 reporting range.
 pub fn report_storage(name: &str, phase: &str, storage: FactorStorage) {
     let fill_ratio = f64::from(u32::try_from(storage.factor_entries).unwrap())
         / f64::from(u32::try_from(storage.original_entries).unwrap());
@@ -27,6 +31,7 @@ pub fn report_storage(name: &str, phase: &str, storage: FactorStorage) {
     );
 }
 
+/// Report pivot, refactor, factor and failure counters for a measured phase.
 pub fn report_work(name: &str, phase: &str, work: FactorWork) {
     println!(
         "workload={name},phase={phase},order_attempts={},pivot_searches={},fixed_refactors={},successful_factors={},zero_pivots={},singular_failures={},nonfinite_failures={},resource_failures={},invalid_failures={},assembly_rejections={},zero_pivot_retries={}",
@@ -44,6 +49,7 @@ pub fn report_work(name: &str, phase: &str, work: FactorWork) {
     );
 }
 
+/// Report matrix-pattern cache counters and any retained factor storage.
 pub fn report_cache(name: &str, phase: &str, telemetry: PatternTelemetry) {
     report_work(name, phase, telemetry.work.factor);
     println!(
@@ -150,6 +156,10 @@ fn ni(
     }
 }
 
+/// Benchmark real sparse assembly, factorization and solve on a manufactured mesh.
+///
+/// # Panics
+/// If the matrix setup or solve fails, or the sparse result disagrees with the manufactured solution.
 pub fn real(name: &str, width: u32, height: u32, repeats: u32) {
     let init = Instant::now();
     let mesh = Mesh::new(width, height);
@@ -284,6 +294,10 @@ pub fn real(name: &str, width: u32, height: u32, repeats: u32) {
     }
 }
 
+/// Benchmark complex sparse assembly and repeated frequency-dependent solves with and without factor reuse.
+///
+/// # Panics
+/// If an operator cannot be assembled or a complex solve disagrees with the manufactured solution.
 pub fn frequency_ensemble(width: u32, height: u32, count: u32) {
     let name = "complex_frequency_ensemble";
     let mesh = Mesh::new(width, height);

@@ -15,6 +15,7 @@ use ngspice_rs::primitives::{SpiceError, SpiceResult};
 
 use ngspice_rs::devices::bsim3::{Access, InputType, Inputs, Parameter, Value};
 
+/// Independent expected generated parameter tables, input constructors and resolver contract.
 pub struct SchemaContract {
     pub(super) family: &'static str,
     pub(super) level: u8,
