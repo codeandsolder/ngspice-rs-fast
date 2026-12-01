@@ -1718,7 +1718,7 @@ impl Engine<'_> {
         let mut previous = DYNAMIC_GMIN_START;
         let mut gmin = previous / factor;
         let mut saved: Option<NewtonSolution<TrialState>> = None;
-        for _ in 0..MAX_ADAPTIVE_STAGES {
+        for index in 0..MAX_ADAPTIVE_STAGES {
             match self.step(report, saved.as_ref(), Stage::Gmin(kind, gmin)) {
                 Ok(solved) => {
                     let iterations = solved.iterations;
@@ -1744,7 +1744,9 @@ impl Engine<'_> {
                     }
                 }
                 Err(Halt::Retry(retry)) => {
-                    if factor < DYNAMIC_FACTOR_FLOOR {
+                    // The explicit stage bound is a terminal stop, not another
+                    // backtrack. Its closing solve owns this failed load too.
+                    if factor < DYNAMIC_FACTOR_FLOOR || index + 1 == MAX_ADAPTIVE_STAGES {
                         let closing = Stage::CloseGmin(kind);
                         return if let Some(from) = saved.as_ref() {
                             self.close_after_failure(

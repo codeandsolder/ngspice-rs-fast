@@ -982,9 +982,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         let linearization = storage.linearization();
         let probe_transient = storage.probe_transient;
         let (matrix, rhs) = storage.checked_system(n)?;
-        if phase == IterationPhase::Junction {
-            reorder = true;
-        }
+        reorder |= phase == IterationPhase::Junction;
         match linearised_solve(matrix, rhs, buffers, reorder, options, linearization) {
             Ok(crate::maths::NiStep::Solved) => reorder = false,
             Ok(crate::maths::NiStep::ZeroPivot) => {
@@ -1022,12 +1020,10 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             nominal,
             ..
         } = buffers;
-        let mut noncon = if flagged || iterno == 1 {
-            true
-        } else {
-            !converged(next, guess, branch_rows, phases.coordinate_kinds, options)
-                || device_test(next, guess, &trial)?
-        };
+        let mut noncon = flagged
+            || iterno == 1
+            || !converged(next, guess, branch_rows, phases.coordinate_kinds, options)
+            || device_test(next, guess, &trial)?;
         let decision = CorrectionCheck {
             noncon,
             phase,
@@ -1049,23 +1045,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             continue;
         }
         if Phases::<T, F>::float_converged(phases.nodesets, phase, noncon, &mut ipass) {
-            // NIiter returns before swapping CKTrhs and CKTrhsOld:
-            // the solution ngspice keeps (CKTdump writes CKTrhsOld,
-            // the next solve starts from it) is the iterate the last
-            // load used, the one CKTstate0 belongs to.
-            // Keep the consumed predecessor as disposable scratch
-            // for the next timepoint. The returned trial still owns
-            // its previous-read snapshot; a shared slot can be
-            // poisoned/reused only after that owner releases it.
-            if storage.spare_trial.is_none() {
-                storage.spare_trial = previous.take();
-            }
-            return Ok(NewtonSolution {
-                values: std::mem::take(guess),
-                trial,
-                next: std::mem::take(next),
-                iterations: iterno,
-            });
+            return Ok(accept_loaded(storage, guess, next, trial, previous, iterno));
         }
         Phases::<T, F>::advance(
             phases.initial_transient,
@@ -1080,6 +1060,29 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         std::mem::swap(guess, next);
     }
 }
+/// `NIiter` returns before swapping `CKTrhs` and `CKTrhsOld`: the accepted
+/// coordinates belong to the last loaded trial, not the next Newton iterate.
+fn accept_loaded<T>(
+    storage: &mut LoadStorage<T>,
+    guess: &mut Vector,
+    next: &mut Vector,
+    trial: T,
+    previous: Option<T>,
+    iterations: usize,
+) -> NewtonSolution<T> {
+    // The returned trial retains its predecessor until the last reader
+    // releases it. Only then may shared history scratch be reused.
+    if storage.spare_trial.is_none() {
+        storage.spare_trial = previous;
+    }
+    NewtonSolution {
+        values: std::mem::take(guess),
+        trial,
+        next: std::mem::take(next),
+        iterations,
+    }
+}
+
 // Eight inexpensive absolute passes cover the normal short bias solves;
 // subsequent recovery is still bounded by the original NI iteration limit.
 const ABSOLUTE_RECOVERY_PASSES: usize = 8;
