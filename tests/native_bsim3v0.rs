@@ -1,6 +1,8 @@
 //! Native v3.0 source binding and independent ngspice-47 circuit comparisons.
 use std::path::Path;
 
+use ngspice_conformance::fixtures::bsim3v0::Case;
+
 use ngspice_rs::analysis::{
     AnalysisInput, Plot, RunConfig, optimization::parameters::CircuitParameterPlan,
 };
@@ -32,66 +34,6 @@ fn close(got: f64, expected: f64, rel: f64, abs: f64, label: &str, row: &str) {
     );
 }
 
-struct Case {
-    sign: f64,
-    orientation: f64,
-    squares: i32,
-    capmod: i32,
-    nqs: i32,
-    noimod: i32,
-    temp: f64,
-}
-
-impl Case {
-    fn parse(fields: &mut std::str::SplitWhitespace<'_>) -> anyhow::Result<Self> {
-        fn next<T: std::str::FromStr>(
-            fields: &mut std::str::SplitWhitespace<'_>,
-        ) -> anyhow::Result<T>
-        where
-            T::Err: std::error::Error + Send + Sync + 'static,
-        {
-            Ok(fields
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("missing case field"))?
-                .parse()?)
-        }
-        Ok(Self {
-            sign: next(fields)?,
-            orientation: next(fields)?,
-            squares: next(fields)?,
-            capmod: next(fields)?,
-            nqs: next(fields)?,
-            noimod: next(fields)?,
-            temp: next(fields)?,
-        })
-    }
-    fn deck(&self, analysis: &str) -> String {
-        let Self {
-            sign,
-            orientation,
-            squares,
-            capmod,
-            nqs,
-            noimod,
-            temp,
-        } = self;
-        let family = if *sign > 0. { "nmos" } else { "pmos" };
-        let common = 0.4;
-        format!(
-            "Native BSIM3 v3.0 reference\n\
-            vd supply 0 {}\nvg g 0 dc {} ac 1\nvb b 0 {}\nvs s 0 {common}\n\
-            rl supply d 2k\n\
-            m1 d g s b mm l=1u w=5u m=2 ad=2p as=3p pd=7u ps=9u nrd={squares} nrs={squares}\n\
-            .model mm {family} level=8 version=3.0 capmod={capmod} nqsmod={nqs} noimod={noimod} vth0={} k1=.5 k2=-.02 tox=8n rsh=25 cgso=3e-10 cgdo=2e-10 cj=1m cjsw=1e-10 alpha0=0 js=0 elm=0\n\
-            .options temp={temp} tnom=27 reltol=1e-9 abstol=1e-15 vntol=1e-12 gmin=0\n{analysis}\n.end\n",
-            common + 1.2 * sign * orientation,
-            common + 1.5 * sign,
-            common - 0.25 * sign,
-            0.6 * sign
-        )
-    }
-}
-
 #[test]
 fn native_dc_ac_and_noise() -> anyhow::Result<()> {
     let mut count = 0;
@@ -100,12 +42,13 @@ fn native_dc_ac_and_noise() -> anyhow::Result<()> {
         .filter(|row| !row.starts_with('#'))
     {
         let mut fields = row.split_whitespace();
-        let case = Case::parse(&mut fields)?;
+        let (case, noimod) = Case::parse(&mut fields).map_err(anyhow::Error::msg)?;
         let references = fields
             .map(str::parse::<f64>)
             .collect::<Result<Vec<_>, _>>()?;
         assert_eq!(references.len(), 5);
-        let plots = run(&case.deck(".op")).map_err(|error| anyhow::anyhow!("{row}: {error}"))?;
+        let plots = run(&format!("{}.op\n.end\n", case.body(false, noimod)))
+            .map_err(|error| anyhow::anyhow!("{row}: {error}"))?;
         for (index, name) in ["v(d)", "i(vd)"].into_iter().enumerate() {
             close(
                 value(&plots[0], name, 0).re,
@@ -116,11 +59,17 @@ fn native_dc_ac_and_noise() -> anyhow::Result<()> {
                 row,
             );
         }
-        let plots = run(&case.deck(".ac lin 1 1meg 1meg"))?;
+        let plots = run(&format!(
+            "{}.ac lin 1 1meg 1meg\n.end\n",
+            case.body(false, noimod)
+        ))?;
         let gain = value(&plots[0], "v(d)", 0);
         close(gain.re, references[2], 1e-5, 1e-9, "AC real", row);
         close(gain.im, references[3], 1e-5, 1e-9, "AC imaginary", row);
-        let plots = run(&case.deck(".noise v(d) vg lin 1 1meg 1meg"))?;
+        let plots = run(&format!(
+            "{}.noise v(d) vg lin 1 1meg 1meg\n.end\n",
+            case.body(false, noimod)
+        ))?;
         close(
             value(&plots[0], "onoise_spectrum", 0).re,
             references[4],
@@ -162,22 +111,30 @@ fn source_selection_and_hidden_coordinates() -> SpiceResult<()> {
 }
 
 #[test]
-fn candidate_square_changes_rebuild_topology() -> SpiceResult<()> {
+fn candidate_partition_and_square_changes_rebuild_topology() -> SpiceResult<()> {
     let source = parse(
-        "topology rebinding\n.param squares=2\nvd d 0 1\nvg g 0 1.5\nm1 d g 0 0 mm l=1u w=5u nrd={squares} nrs={squares}\n.model mm nmos level=8 version=3.0 rsh=25 nqsmod=1\n.end\n",
+        "topology rebinding\n.param squares=2 partition=0\nvd d 0 1\nvg g 0 1.5\nm1 d g 0 0 mm l=1u w=5u nrd={squares} nrs={squares}\n.model mm nmos level=8 version=3.0 rsh=25 nqsmod=1 xpart={partition}\n.end\n",
     )?;
-    let plan = CircuitParameterPlan::new(source, &["squares"])?;
+    let plan = CircuitParameterPlan::new(source, &["squares", "partition"])?;
     let mut candidate = plan.session()?;
     let op = AnalysisInput::new(AnalysisKind::OperatingPoint).resolve()?;
     let mut first = None;
-    for squares in [2., 0., 2.] {
-        candidate.update(&[squares], &mut EvalBudget::default())?;
+    for (squares, partition) in [
+        (2., 0.),
+        (0., 0.5),
+        (2., -1.),
+        (0., -1.),
+        (2., 1.),
+        (2., 0.),
+    ] {
+        candidate.update(&[squares, partition], &mut EvalBudget::default())?;
         let context = candidate.analysis_context();
         let circuit = candidate.circuit_mut();
         let device = circuit.device("m1").unwrap();
-        assert_eq!(device.terminals().len(), 5 + 2 * usize::from(squares > 0.));
+        let expected = 4 + usize::from(partition >= 0.) + 2 * usize::from(squares > 0.);
+        assert_eq!(device.terminals().len(), expected);
         let current = value(&op.run(circuit, &context)?, "i(vd)", 0).re;
-        if squares > 0. {
+        if squares > 0. && partition == 0. {
             if let Some(expected) = first {
                 assert_eq!(current.to_bits(), expected);
             } else {
@@ -185,6 +142,49 @@ fn candidate_square_changes_rebuild_topology() -> SpiceResult<()> {
             }
         }
         assert!(current.is_finite());
+    }
+    Ok(())
+}
+
+#[test]
+fn scaled_numeric_geometry_rebinding_matches_fresh_temperature_setup() -> SpiceResult<()> {
+    let deck = |area: f64, multiplicity: f64, temperature: f64| {
+        format!(
+            "scaled v0 occurrence\n.param area={area} multiplier={multiplicity} ambient={temperature}\n\
+         vd d 0 1.2\nvg g 0 dc 1.5 ac 1\nvs s 0 0.2\nvb b 0 -0.1\n\
+         m1 d g s b mm l=0.5u w=2.5u ad={{area}} as=1p pd=3u ps=3u m={{multiplier}} nrd=2 nrs=2\n\
+         .model mm nmos level=8 version=3.0 rsh=25 capmod=2 nqsmod=1 cj=1m cjsw=1e-10 elm=0\n\
+         .options scale=2 temp={{ambient}} tnom=27\n.ac lin 1 1meg 1meg\n.end\n"
+        )
+    };
+    let source = parse(&deck(1e-12, 2., 27.))?;
+    let plan = CircuitParameterPlan::new(source, &["area", "multiplier", "ambient"])?;
+    let mut candidate = plan.session()?;
+    let analysis =
+        AnalysisInput::with_arguments(AnalysisKind::Ac, ["lin", "1", "1meg", "1meg"]).resolve()?;
+    for (area, multiplier, temperature) in [
+        (1e-12, 2., 27.),
+        (3e-12, 4., 27.),
+        (1e-12, 2., 85.),
+        (1e-12, 2., 27.),
+    ] {
+        candidate.update(&[area, multiplier, temperature], &mut EvalBudget::default())?;
+        let context = candidate.analysis_context();
+        let incremental = analysis.run(candidate.circuit_mut(), &context)?;
+        let fresh = run(&deck(area, multiplier, temperature))?;
+        for name in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"] {
+            let got = value(&incremental, name, 0);
+            let want = value(&fresh[0], name, 0);
+            close(got.re, want.re, 1e-12, 1e-18, name, "scaled geometry real");
+            close(
+                got.im,
+                want.im,
+                1e-12,
+                1e-18,
+                name,
+                "scaled geometry imaginary",
+            );
+        }
     }
     Ok(())
 }
@@ -273,18 +273,12 @@ fn native_loaded_transient_trajectories() -> anyhow::Result<()> {
         .collect::<Vec<_>>();
     assert_eq!(rows.len(), 384);
     for group in rows.as_chunks::<8>().0 {
-        let case = Case::parse(&mut group[0].split_whitespace())?;
-        let sign = case.sign;
-        let deck = case
-            .deck(".tran 0.0625p 2.1n 0 0.0625p")
-            .replace(
-                &format!("vg g 0 dc {} ac 1", 0.4 + 1.5 * sign),
-                &format!("vg g 0 sin({} {} 500meg)", 0.4 + 1.5 * sign, 0.2 * sign),
-            )
-            .replace(
-                "reltol=1e-9 abstol=1e-15 vntol=1e-12",
-                "reltol=1e-7 abstol=1e-14 vntol=1e-10",
-            );
+        let (case, noimod) =
+            Case::parse(&mut group[0].split_whitespace()).map_err(anyhow::Error::msg)?;
+        let deck = format!(
+            "{}.tran 0.0625p 2.1n 0 0.0625p\n.end\n",
+            case.body(true, noimod)
+        );
         let plots = run(&deck).map_err(|error| anyhow::anyhow!("{}: {error}", group[0]))?;
         let plot = &plots[0];
         let times = plot
@@ -304,9 +298,12 @@ fn native_loaded_transient_trajectories() -> anyhow::Result<()> {
             "v(m1#prepared_charge_deficit)",
         ];
         for row in group {
-            let expected = row
-                .split_whitespace()
-                .skip(7)
+            let mut fields = row.split_whitespace();
+            assert_eq!(
+                Case::parse(&mut fields).map_err(anyhow::Error::msg)?,
+                (case, noimod)
+            );
+            let expected = fields
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()?;
             assert_eq!(expected.len(), if case.nqs == 1 { 9 } else { 8 });

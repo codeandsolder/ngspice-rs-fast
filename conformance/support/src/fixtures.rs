@@ -5,6 +5,8 @@
 //! Capture and drift checks select the applicable reference; comparisons use
 //! the observed envelope of documented captures. Missing data is an error.
 
+pub mod bsim3v0;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
