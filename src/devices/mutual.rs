@@ -210,6 +210,10 @@ impl MutualInductance {
 }
 
 impl Device for MutualInductance {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::NONE
+    }
+
     /// `mutsetup.c`: `(br1,br2) (br2,br1)` per coupled pair.
     fn setup_matrix(
         &self,

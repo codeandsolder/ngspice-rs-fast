@@ -56,21 +56,33 @@ fn charge_ratio(
 }
 
 impl Driver<'_> {
-    pub(super) fn restart_probe(
+    // Derived coordinates are determined by the physical equations rather
+    // than integrated by the backward-Euler companion. Applying a charge
+    // LTE to them can reject an exact algebraic solution indefinitely;
+    // derived_storage_retry independently checks their rate consistency.
+    fn restart_storage_slots(
+        &self,
+    ) -> impl Iterator<Item = &crate::devices::circuit::TruncationSlot> {
+        self.truncation
+            .iter()
+            .flat_map(|device| device.slots)
+            .filter(|slot| !slot.derived)
+    }
+
+    /// Construct a disposable order-one midpoint from the same accepted epoch
+    /// as the full step, for either transient solver.
+    pub(super) fn restart_midpoint(
         &mut self,
         ready: ReadyStep,
-        iterate: &Vector,
-    ) -> SpiceResult<RestartProbe> {
-        if self.truncation.iter().all(|device| device.slots.is_empty())
-            && self.voltage_history.is_none()
-        {
-            return Ok(RestartProbe::Unneeded);
+    ) -> SpiceResult<Option<(Real, AttemptedStep)>> {
+        if self.restart_storage_slots().next().is_none() && self.voltage_history.is_none() {
+            return Ok(None);
         }
         let start = ready.clock.time;
         let end = ready.end_time();
         let at = start.midpoint(end);
         if at <= start || at >= end {
-            return Ok(RestartProbe::Unneeded);
+            return Ok(None);
         }
         let dt = at - start;
         let mut midpoint = ready;
@@ -83,6 +95,19 @@ impl Driver<'_> {
         midpoint.probe_landing = Some(at);
         let attempt = midpoint.begin(&self.steps, &self.settings)?;
         self.stats.restart_error_probes += 1;
+        Ok(Some((dt, attempt)))
+    }
+
+    pub(super) fn restart_probe(
+        &mut self,
+        ready: ReadyStep,
+        iterate: &Vector,
+    ) -> SpiceResult<RestartProbe> {
+        let start = ready.clock.time;
+        let Some((dt, attempt)) = self.restart_midpoint(ready)? else {
+            return Ok(RestartProbe::Unneeded);
+        };
+        let at = attempt.clock.time;
         let mut prepared = self.prepared.transient_attempt(
             &self.history,
             &self.model_context,
@@ -159,7 +184,7 @@ impl Driver<'_> {
             .ok_or_else(|| failure("missing restart history"))?;
         let tolerance = self.settings.tolerances;
         let mut ratio: Real = 0.;
-        for slot in self.truncation.iter().flat_map(|device| device.slots) {
+        for slot in self.restart_storage_slots() {
             let base = slot.base;
             let values = [
                 accepted[base],

@@ -1833,6 +1833,14 @@ pub(crate) fn junction_companion(
 }
 
 impl Device for Diode {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        use crate::devices::models::PreparationDependencies;
+        PreparationDependencies::THERMAL
+            .union(PreparationDependencies::GEOMETRY)
+            .union(PreparationDependencies::RELTOL)
+            .union(PreparationDependencies::GMIN)
+    }
+
     fn validate_dc_inputs(&self, context: &crate::devices::ModelContext) -> SpiceResult<()> {
         self.thermal(context).map(|_| ())
     }

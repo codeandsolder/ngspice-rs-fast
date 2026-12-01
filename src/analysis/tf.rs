@@ -270,7 +270,18 @@ pub(super) fn run(
                 add(&mut rhs, pos, -1.)?;
                 add(&mut rhs, neg, 1.)?;
             }
-            Probe::Current { row, .. } => rhs.add_to(row, 1.)?,
+            Probe::Current { row, .. } => {
+                let device = bound
+                    .device
+                    .ok_or_else(|| SpiceError::circuit("missing current output device"))?;
+                let rows = circuit
+                    .branch_rows(device)
+                    .ok_or_else(|| SpiceError::circuit("missing current output rows"))?;
+                let branch = row
+                    .checked_sub(rows.start)
+                    .ok_or_else(|| SpiceError::circuit("invalid current output row"))?;
+                circuit.devices()[device].stamp_series_voltage_probe(rows, branch, &mut rhs)?;
+            }
         }
         solve(&rhs, &mut x)?;
         match probe {

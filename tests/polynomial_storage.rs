@@ -431,8 +431,10 @@ fn physical_taylor_matches_signed_charge_and_flux_at_all_orders() -> SpiceResult
     let mut circuit = config.circuit(&netlist)?;
     circuit.finalize()?;
     let run = circuit.prepare_run();
-    let mut dae =
-        run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(1e-6, 1e-3)?)?;
+    let mut dae = run.prepare_physical_dae(
+        &ModelContext::default(),
+        TransientTiming::new(1e-6, 1e-3, 1e-6)?,
+    )?;
     let node_rows = ["p", "n", "a", "b"].map(|name| {
         circuit
             .unknowns()
