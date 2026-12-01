@@ -238,6 +238,7 @@ pub(super) struct AsyncPolicy {
     pub(super) preset: Logic,
     pub(super) clear: Logic,
     pub(super) both: Logic,
+    pub(super) both_retained: Logic,
 }
 
 impl AsyncPolicy {
@@ -252,6 +253,33 @@ impl AsyncPolicy {
                 }
             })
         }))
+    }
+}
+
+/// A storage primitive can display a forced conflict value without
+/// retaining a valid bit when the conflicting controls are released.
+#[derive(Clone, Copy, Debug)]
+struct Stored {
+    output: Logic,
+    retained: Logic,
+}
+
+impl Stored {
+    const fn logic(value: Logic) -> Self {
+        Self {
+            output: value,
+            retained: value,
+        }
+    }
+
+    fn consensus(values: impl IntoIterator<Item = Self>) -> Self {
+        values
+            .into_iter()
+            .reduce(|a, b| Self {
+                output: consensus([a.output, b.output]),
+                retained: consensus([a.retained, b.retained]),
+            })
+            .unwrap_or_else(|| Self::logic(Logic::Unknown))
     }
 }
 
@@ -306,7 +334,7 @@ impl Clocked {
         initial: bool,
         causes: &mut Causes,
     ) -> SpiceResult<Logic> {
-        let prior = state.requested.logic;
+        let prior = state.retained;
         let (synchronous, trailing) = inputs
             .split_at_checked(self.kind.arity())
             .ok_or_else(|| SpiceError::circuit("invalid clocked input arity"))?;
@@ -335,7 +363,13 @@ impl Clocked {
                 },
             )?
         };
-        let result = apply_async(self.asynchronous, controls, normal, prior, state, causes)?;
+        let result = apply_async(
+            self.asynchronous,
+            controls,
+            Stored::logic(normal),
+            state,
+            causes,
+        )?;
         if let (Some(policy), [preset, clear], Some(phase)) =
             (self.asynchronous, controls, &mut state.clock_ambiguity)
             && (preset.logic == policy.preset
@@ -343,9 +377,116 @@ impl Clocked {
                 || !preset.logic.is_binary()
                 || !clear.logic.is_binary())
         {
-            phase.force(result);
+            phase.force(state.retained);
         }
         Ok(result)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum LatchKind {
+    Data,
+    SetReset,
+}
+
+impl LatchKind {
+    pub(super) const fn data_count(self) -> usize {
+        match self {
+            Self::Data => 1,
+            Self::SetReset => 2,
+        }
+    }
+
+    fn open(self, data: [Logic; 2], held: Logic) -> Stored {
+        match self {
+            Self::Data => Stored::logic(data[0]),
+            Self::SetReset => Stored::consensus(possible(data[0]).iter().flat_map(|&set| {
+                possible(data[1])
+                    .iter()
+                    .map(move |&reset| match (set, reset) {
+                        (Logic::One, Logic::One) => Stored {
+                            output: Logic::One,
+                            retained: Logic::Unknown,
+                        },
+                        (Logic::One, _) => Stored::logic(Logic::One),
+                        (_, Logic::One) => Stored::logic(Logic::Zero),
+                        _ => Stored::logic(held.instantaneous()),
+                    })
+            })),
+        }
+    }
+
+    fn level(self, data: [Logic; 2], gate: Logic, active: Logic, held: Logic) -> Stored {
+        Stored::consensus(possible(gate).iter().map(|&bit| {
+            if bit == active {
+                self.open(data, held)
+            } else {
+                Stored::logic(held.instantaneous())
+            }
+        }))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Enabled {
+    pub(super) kind: LatchKind,
+    pub(super) active: Logic,
+    pub(super) asynchronous: Option<AsyncPolicy>,
+}
+
+impl Enabled {
+    const fn arity(self) -> usize {
+        self.kind.data_count() + 1 + if self.asynchronous.is_some() { 2 } else { 0 }
+    }
+
+    fn desired(
+        self,
+        inputs: &[Drive],
+        state: &mut LogicMemory,
+        causes: &mut Causes,
+    ) -> SpiceResult<Logic> {
+        let clock = self.kind.data_count();
+        let data = [
+            inputs[0].logic,
+            if clock == 2 {
+                inputs[1].logic
+            } else {
+                Logic::Unknown
+            },
+        ];
+        let gate = inputs[clock].logic;
+        let old_gate = std::mem::replace(&mut state.clock, gate);
+        let old_data = std::mem::replace(&mut state.data, data);
+        let prior = state.requested.logic;
+        let transparent = |data, gate| self.kind.level(data, gate, self.active, state.retained);
+        let normal = transparent(data, gate);
+        // Closing an invalid SR latch removes its forced output;
+        // the retained bit is already unknown. This is the data path,
+        // not an opening-gate capture.
+        let conflict_release = matches!(self.kind, LatchKind::SetReset)
+            && old_gate == self.active
+            && gate == self.active.invert()
+            && prior != state.retained;
+        if old_gate != gate && !conflict_release {
+            let gate_alone = transparent(old_data, gate).output;
+            let data_alone = transparent(data, old_gate).output;
+            causes.set(Cause::Gate, gate_alone != prior);
+            causes.set(Cause::Primary, data_alone != prior);
+            if normal.output != prior && !causes.has(Cause::Gate) && !causes.has(Cause::Primary) {
+                causes.set(Cause::Gate, true);
+                causes.set(Cause::Primary, old_data != data);
+            }
+            if !causes.has(Cause::Gate) && !causes.has(Cause::Primary) {
+                causes.set(Cause::Gate, true);
+            }
+        }
+        apply_async(
+            self.asynchronous,
+            &inputs[clock + 1..],
+            normal,
+            state,
+            causes,
+        )
     }
 }
 
@@ -354,10 +495,7 @@ pub(super) enum Operation {
     Gate(GateKind),
     Sr(SrPolicy),
     Clocked(Clocked),
-    Enabled {
-        active: Logic,
-        asynchronous: Option<AsyncPolicy>,
-    },
+    Enabled(Enabled),
     TriState(Logic),
 }
 
@@ -376,6 +514,13 @@ impl Operation {
                 edge_enable,
             })
         };
+        let enabled = |kind, active| {
+            Self::Enabled(Enabled {
+                kind,
+                active,
+                asynchronous,
+            })
+        };
         let operation = match value {
             0. => Self::Gate(GateKind::And),
             1. => Self::Gate(GateKind::Or),
@@ -392,14 +537,8 @@ impl Operation {
             12. => clocked(ClockedKind::Data, Edge::Falling),
             13. => clocked(ClockedKind::Toggle, Edge::Rising),
             14. => clocked(ClockedKind::Toggle, Edge::Falling),
-            15. => Self::Enabled {
-                active: Logic::One,
-                asynchronous,
-            },
-            16. => Self::Enabled {
-                active: Logic::Zero,
-                asynchronous,
-            },
+            15. => enabled(LatchKind::Data, Logic::One),
+            16. => enabled(LatchKind::Data, Logic::Zero),
             17. => clocked(ClockedKind::Sr, Edge::Both),
             18. => clocked(ClockedKind::Jk, Edge::Both),
             19. => clocked(ClockedKind::Data, Edge::Both),
@@ -410,18 +549,19 @@ impl Operation {
             24. => Self::Gate(GateKind::Xnor),
             25. => Self::Gate(GateKind::Buffer),
             26. => Self::Gate(GateKind::Inverter),
+            27. => enabled(LatchKind::SetReset, Logic::One),
+            28. => enabled(LatchKind::SetReset, Logic::Zero),
             _ => return Err(SpiceError::circuit("unsupported native logic operation")),
         };
         let valid = match operation {
             Self::Gate(GateKind::Buffer | GateKind::Inverter) => inputs == 1,
             Self::Gate(_) => inputs > 0,
             Self::Sr(_) | Self::TriState(_) => inputs == 2,
-            Self::Enabled { .. } => inputs == 2 + if asynchronous.is_some() { 2 } else { 0 },
+            Self::Enabled(enabled) => inputs == enabled.arity(),
             Self::Clocked(clocked) => inputs == clocked.arity(),
         };
         if !valid
-            || (asynchronous.is_some()
-                && !matches!(operation, Self::Clocked(_) | Self::Enabled { .. }))
+            || (asynchronous.is_some() && !matches!(operation, Self::Clocked(_) | Self::Enabled(_)))
             || (edge_enable.is_some()
                 && !matches!(
                     operation,
@@ -439,7 +579,7 @@ impl Operation {
     }
 
     pub(super) const fn has_gate_path(self) -> bool {
-        matches!(self, Self::Enabled { .. })
+        matches!(self, Self::Enabled(_))
     }
 
     pub(super) const fn has_async_paths(self) -> bool {
@@ -448,10 +588,10 @@ impl Operation {
             Self::Clocked(Clocked {
                 asynchronous: Some(_),
                 ..
-            }) | Self::Enabled {
+            }) | Self::Enabled(Enabled {
                 asynchronous: Some(_),
                 ..
-            }
+            })
         )
     }
 
@@ -467,43 +607,7 @@ impl Operation {
         let logic = match (self, inputs) {
             (Self::Gate(kind), _) => kind.evaluate(inputs),
             (Self::Sr(policy), [set, reset]) => policy.next(set.logic, reset.logic, prior),
-            (
-                Self::Enabled {
-                    active,
-                    asynchronous,
-                },
-                [data, enable, controls @ ..],
-            ) => {
-                let previous_gate = std::mem::replace(&mut state.clock, enable.logic);
-                let previous_data = std::mem::replace(&mut state.data, data.logic);
-                let transparent = |data: Logic, gate: Logic| {
-                    consensus(possible(gate).iter().map(|&bit| {
-                        if bit == active {
-                            data
-                        } else {
-                            prior.instantaneous()
-                        }
-                    }))
-                };
-                let normal = transparent(data.logic, enable.logic);
-                if previous_gate != enable.logic {
-                    // Evaluate each change in isolation. If either is
-                    // sufficient, retain its cause; if both are required,
-                    // retain both. This also handles ambiguous enable edges.
-                    let gate_alone = transparent(previous_data, enable.logic);
-                    let data_alone = transparent(data.logic, previous_gate);
-                    causes.set(Cause::Gate, gate_alone != prior);
-                    causes.set(Cause::Primary, data_alone != prior);
-                    if normal != prior && !causes.has(Cause::Gate) && !causes.has(Cause::Primary) {
-                        causes.set(Cause::Gate, true);
-                        causes.set(Cause::Primary, previous_data != data.logic);
-                    }
-                    if !causes.has(Cause::Gate) && !causes.has(Cause::Primary) {
-                        causes.set(Cause::Gate, true);
-                    }
-                }
-                apply_async(asynchronous, controls, normal, prior, state, &mut causes)?
-            }
+            (Self::Enabled(enabled), _) => enabled.desired(inputs, state, &mut causes)?,
             (Self::TriState(active), [data, enable]) => {
                 if !enable.logic.is_binary() {
                     // A conditional connection cannot be expressed as a
@@ -554,26 +658,41 @@ impl Causes {
 fn apply_async(
     policy: Option<AsyncPolicy>,
     controls: &[Drive],
-    normal: Logic,
-    prior: Logic,
+    normal: Stored,
     state: &mut LogicMemory,
     causes: &mut Causes,
 ) -> SpiceResult<Logic> {
+    let prior = state.requested.logic;
+    let retained = state.retained;
     match (policy, controls) {
-        (None, []) => Ok(normal),
+        (None, []) => {
+            state.retained = normal.retained;
+            Ok(normal.output)
+        }
         (Some(policy), [preset, clear]) => {
             let new = [preset.logic, clear.logic];
             let old = std::mem::replace(&mut state.asynchronous, new);
-            let result = policy.resolve(new[0], new[1], normal);
+            let result = policy.resolve(new[0], new[1], normal.output);
+            state.retained = AsyncPolicy {
+                both: policy.both_retained,
+                ..policy
+            }
+            .resolve(new[0], new[1], normal.retained);
             if result != prior {
-                let no_async_change = policy.resolve(old[0], old[1], normal);
+                let no_async_change = policy.resolve(old[0], old[1], normal.output);
                 let no_normal_change = policy.resolve(new[0], new[1], prior);
-                let preset_alone = policy.resolve(new[0], old[1], normal);
-                let clear_alone = policy.resolve(old[0], new[1], normal);
+                let preset_alone = policy.resolve(new[0], old[1], normal.output);
+                let clear_alone = policy.resolve(old[0], new[1], normal.output);
                 let changed = [new[0] != old[0], new[1] != old[1]];
                 let known_asserted = new[0] == policy.preset || new[1] == policy.clear;
-                let normal_caused =
-                    normal != prior && !known_asserted && no_normal_change != result;
+                let conflict_release = old[0] == policy.preset
+                    && old[1] == policy.clear
+                    && normal.output == retained
+                    && retained != prior;
+                let normal_caused = normal.output != prior
+                    && !known_asserted
+                    && !conflict_release
+                    && no_normal_change != result;
                 causes.set(Cause::Primary, causes.has(Cause::Primary) && normal_caused);
                 causes.set(Cause::Gate, causes.has(Cause::Gate) && normal_caused);
                 causes.set(
@@ -725,6 +844,7 @@ impl LogicKernel {
                 .desired(inputs, memory, initial, self.strength)?;
         if unknown {
             desired = self.strength.drive(Logic::Unknown);
+            memory.retained = Logic::Unknown;
             if let Some(phase) = &mut memory.clock_ambiguity {
                 phase.force(Logic::Unknown);
             }
@@ -738,7 +858,8 @@ pub(super) struct LogicMemory {
     pub(super) requested: Drive,
     clock: Logic,
     clock_ambiguity: Option<ClockAmbiguity>,
-    data: Logic,
+    data: [Logic; 2],
+    retained: Logic,
     asynchronous: [Logic; 2],
 }
 
@@ -748,7 +869,8 @@ impl LogicMemory {
             requested,
             clock: Logic::Unknown,
             clock_ambiguity: None,
-            data: Logic::Unknown,
+            data: [Logic::Unknown; 2],
+            retained: requested.logic,
             asynchronous: [Logic::Unknown; 2],
         }
     }
@@ -980,6 +1102,7 @@ mod tests {
                         preset: Logic::One,
                         clear: Logic::One,
                         both: Logic::Unknown,
+                        both_retained: Logic::Unknown,
                     }),
                     None,
                 )?,
@@ -1043,6 +1166,7 @@ mod tests {
                         preset: Logic::One,
                         clear: Logic::One,
                         both: Logic::Unknown,
+                        both_retained: Logic::Unknown,
                     }),
                     None,
                 )?;

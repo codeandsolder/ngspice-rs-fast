@@ -624,12 +624,13 @@ impl LogicMaterial {
                     material.bind_electrical_parameter(parameter, &mut strength_given)?;
                 }
                 "async_policy" => {
-                    let [preset, clear, both]: [Real; 3] = numeric_vector(parameter)?.try_into()
-                        .map_err(|_| SpiceError::circuit("async_policy requires preset level, clear level and simultaneous result"))?;
+                    let [preset, clear, both, retained]: [Real; 4] = numeric_vector(parameter)?.try_into()
+                        .map_err(|_| SpiceError::circuit("async_policy requires preset level, clear level, simultaneous output and retained bit"))?;
                     material.asynchronous = Some(AsyncPolicy {
                         preset: logic(preset)?,
                         clear: logic(clear)?,
                         both: three_logic(both)?,
+                        both_retained: three_logic(retained)?,
                     });
                 }
                 "edge_enable" => {

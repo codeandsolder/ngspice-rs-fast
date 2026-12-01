@@ -68,3 +68,16 @@ The diagnostic CSV files transcribe the vendor warning time, relevant
 zero-based native input index, required interval and observed interval:
 16 warnings in the enabled case and five setup-only warnings in the
 disabled case. The latter also tests asynchronous-clear suppression.
+
+### Gated SR conflict storage
+
+The two synthetic PSpice 9.1 SRFF decks, `gated_sr.cir` and
+`gated_sr_conflicts.cir`, use independent rising/falling data (2/3 ns),
+gate (4/5 ns) and asynchronous (6/7 ns) paths. Their CSV files preserve
+all 101 and 161 integer-nanosecond observations. Both Q and Qbar are
+measured: simultaneous S/R can force both high, gate closure or
+simultaneous release then makes both unknown. Both asserted preset/clear
+similarly force both high; the state retained on simultaneous release
+is unknown. Release of a single control with the other asserted
+selects the valid set/reset state. Independent physical outputs have
+their own directional delays.

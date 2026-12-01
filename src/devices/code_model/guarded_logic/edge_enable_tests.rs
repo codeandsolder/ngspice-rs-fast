@@ -24,6 +24,7 @@ fn bind(data_checks: bool) -> SpiceResult<(Network, [SourceId; 6], NetId)> {
             preset: Logic::Zero,
             clear: Logic::Zero,
             both: Logic::Unknown,
+            both_retained: Logic::Unknown,
         }),
         Some(EdgeEnablePolicy::new([Logic::One; 2])),
     )?;

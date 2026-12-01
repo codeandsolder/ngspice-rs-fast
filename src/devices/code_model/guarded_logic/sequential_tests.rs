@@ -464,6 +464,7 @@ fn asynchronous_assertion_masks_independent_overlapping_latch_events() -> SpiceR
             preset: Logic::One,
             clear: Logic::One,
             both: Logic::Unknown,
+            both_retained: Logic::Unknown,
         }),
         None,
     )?;
@@ -514,6 +515,7 @@ fn asynchronous_mask_correlates_capture_checks_with_control_release() -> SpiceRe
                     preset: Logic::One,
                     clear: Logic::One,
                     both: Logic::Unknown,
+                    both_retained: Logic::Unknown,
                 }),
                 None,
             )?;

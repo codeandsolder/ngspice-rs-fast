@@ -495,6 +495,7 @@ mod tests {
                     preset: Zero,
                     clear: Zero,
                     both: Unknown,
+                    both_retained: Unknown,
                 }),
                 None,
             )?;
@@ -595,3 +596,6 @@ mod pulse_tests;
 
 #[cfg(test)]
 mod edge_enable_tests;
+
+#[cfg(test)]
+mod sr_latch_tests;

@@ -146,17 +146,14 @@ impl TimingSpec {
             ),
             // Transparent latches capture the final data at the closing
             // edge. Setup/hold are relative to that edge, not the opening.
-            Operation::Enabled {
-                active,
-                asynchronous,
-            } => (
-                1,
-                if active == Logic::One {
+            Operation::Enabled(enabled) => (
+                enabled.kind.data_count(),
+                if enabled.active == Logic::One {
                     Edge::Falling
                 } else {
                     Edge::Rising
                 },
-                asynchronous,
+                enabled.asynchronous,
                 None,
             ),
             _ => {
@@ -601,6 +598,7 @@ mod tests {
                 preset: Logic::One,
                 clear: Logic::One,
                 both: Logic::Unknown,
+                both_retained: Logic::Unknown,
             }),
             None,
         )?;

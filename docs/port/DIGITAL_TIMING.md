@@ -24,13 +24,13 @@ apply only to the analog inputs.
 
 Operations 17–20 select dual-edge SR/JK/D/T storage; 21–22 select active
 high/low tri-state buffers (data then enable); 23–26 are XOR, XNOR,
-buffer and inverter. `strength=1` is resistive, `strength=2` is strong.
+buffer and inverter. Operations 27–28 select active-high/low gated SR storage with data order set, reset, gate. Both asserted while transparent force the output high but retain an invalid bit; simultaneous release or gate closure then produces X. Bind each complementary physical output with swapped set/reset and preset/clear roles, its own initial bit, and independent directional paths. For invalid simultaneous async assertions, the output and retained state are separately declared. `strength=1` is resistive, `strength=2` is strong.
 Disabled tri-state output disconnects; an unknown enable is represented
 by an uncertain connected drive, since the current three-valued engine
 cannot represent a conditional drive. `ic=2` initializes storage to X.
-The optional `async_policy=[preset_active clear_active both_result]`
+The optional `async_policy=[preset_active clear_active both_output both_retained]`
 adds preset and clear after the clock and any edge-enable ports. Active levels are 0 or 1,
-simultaneous result 0, 1 or 2 (unknown). Async controls dominate capture;
+simultaneous output and retained bit independently select 0, 1 or 2 (unknown). Async controls dominate capture;
 clock history advances while they are asserted. Ambiguous clock transitions
 and uncertain set/reset/enable inputs retain known results when every
 possible binary outcome agrees.

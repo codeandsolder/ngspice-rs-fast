@@ -265,8 +265,8 @@ fn scoped_arrays_and_typed_port_validation() -> SpiceResult<()> {
         "load_resistance=[1 2 -3]",
         "input_capacitance=[1p]",
         "output_capacitance=-1p",
-        "async_policy=[1 1 2]",
-        "async_policy=[1 1 3]",
+        "async_policy=[1 1 2 2]",
+        "async_policy=[1 1 3 2]",
         "inverted=[1 0]",
         "inverted=[2]",
         "rx_ic=[2]",
@@ -1077,7 +1077,7 @@ fn bounded_async_paths_are_independent_of_primary_clock_delay() -> SpiceResult<(
         "vd data 0 0\nvc clk 0 0\n\
          vp p 0 PWL(0 0 1u 0 1002n 4 1500n 4 1502n 0 3u 0)\n\
          vr reset 0 PWL(0 0 2u 0 2002n 4 3u 4)\n\
-         a1 %v[data clk p reset] q ff\n.model ff preprocess_logic_event(operation=11 async_policy=[1 1 2] delay=0 delay_preset_windows=[10n 20n 30n 40n] delay_clear_windows=[50n 60n 70n 80n])\n\
+         a1 %v[data clk p reset] q ff\n.model ff preprocess_logic_event(operation=11 async_policy=[1 1 2 2] delay=0 delay_preset_windows=[10n 20n 30n 40n] delay_clear_windows=[50n 60n 70n 80n])\n\
          a2 q out b\n.model b preprocess_logic_voltage(out_high=5)\nr1 out 0 1k",
     )?;
     let plot = run(&mut c, AnalysisKind::Transient, &["1n", "3u", "0", "1n"])?;
@@ -1162,7 +1162,7 @@ fn bounded_latch_paths_preserve_transparency_hold_and_async_controls() -> SpiceR
         "vd data 0 PWL(0 4 1500n 4 1502n 0 2500n 0 2502n 4 4u 4)\n\
          vg gate 0 PWL(0 0 1u 0 1002n 4 2u 4 2002n 0 4u 0)\n\
          vp preset 0 PWL(0 0 3u 0 3002n 4 4u 4)\nvc clear 0 0\n\
-         a1 %v[data gate preset clear] q latch\n.model latch preprocess_logic_event(operation=15 async_policy=[1 1 2] delay_windows=[5n 15n 30n 40n] delay_gate_windows=[10n 20n 10n 20n] delay_preset_windows=[50n 60n 70n 80n])\n\
+         a1 %v[data gate preset clear] q latch\n.model latch preprocess_logic_event(operation=15 async_policy=[1 1 2 2] delay_windows=[5n 15n 30n 40n] delay_gate_windows=[10n 20n 10n 20n] delay_preset_windows=[50n 60n 70n 80n])\n\
          a2 q out b\n.model b preprocess_logic_voltage(out_high=5)\nr1 out 0 1k",
     )?;
     let plot = run(&mut c, AnalysisKind::Transient, &["1n", "4u", "0", "1n"])?;
