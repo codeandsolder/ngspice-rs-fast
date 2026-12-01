@@ -1524,7 +1524,8 @@ fn actual_vdmos_artifact_binds_hidden_rows_solves_and_reprepares_candidates() {
             .collect();
         let prepared = model
             .prepare(
-                &[1. + exact_real_from_unsigned(lane).expect("fixture integer is exactly representable")],
+                &[1. + exact_real_from_unsigned(lane)
+                    .expect("fixture integer is exactly representable")],
                 model_kernel_api::TemperatureContext::uniform(300.15),
             )
             .unwrap();
