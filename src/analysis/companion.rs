@@ -2424,6 +2424,18 @@ impl Driver<'_> {
                     ready.clock.time = start;
                     continue;
                 }
+                RestartProbe::Sample { at, last } => {
+                    iterate = last;
+                    self.stats.rejected += 1;
+                    let mut restart = restarting;
+                    ready = CompanionRetry::MixedSample(at).apply(
+                        attempt,
+                        ready.clock.time,
+                        min_step,
+                        &mut restart,
+                    )?;
+                    continue;
+                }
                 other => other,
             };
             return Ok(CompanionAttempt {
