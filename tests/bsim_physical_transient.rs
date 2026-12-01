@@ -231,12 +231,15 @@ fn channel_reversal(
         // guard does not measure the local derivative.
         let base_region = regions(drain)?;
         let mut sample = None;
-        let h = 1e-5_f64.copysign(drain);
+        // The native orientation predicate is VDS < 0, not its sign bit:
+        // negative zero belongs to the forward branch as well.
+        let reverse = drain < 0.;
+        let h = if reverse { -1e-5 } else { 1e-5 };
         for h in [h, -h] {
             let first = drain + h;
             let second = drain + 2. * h;
-            if first.is_sign_negative() == drain.is_sign_negative()
-                && second.is_sign_negative() == drain.is_sign_negative()
+            if (first < 0.) == reverse
+                && (second < 0.) == reverse
                 && regions(first)? == base_region
                 && regions(second)? == base_region
             {
