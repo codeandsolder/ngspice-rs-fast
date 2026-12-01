@@ -62,8 +62,8 @@ impl<const N: usize> Differential<N> {
         self
     }
 
-    pub(crate) fn multiply(self, rhs: &Self) -> Self {
-        let gradient = std::array::from_fn(|index| {
+    fn product_gradient(&self, rhs: &Self) -> [Option<Jet>; N] {
+        std::array::from_fn(|index| {
             sum(
                 self.gradient[index]
                     .as_ref()
@@ -72,9 +72,39 @@ impl<const N: usize> Differential<N> {
                     .as_ref()
                     .map(|g| g.multiply(&self.value)),
             )
-        });
+        })
+    }
+
+    pub(crate) fn multiply(self, rhs: &Self) -> Self {
         Self {
+            gradient: self.product_gradient(rhs),
             value: self.value.multiply(&rhs.value),
+        }
+    }
+
+    pub(super) fn mul_add(self, rhs: &Self, addend: &Self) -> Self {
+        let mut gradient = self.product_gradient(rhs);
+        for (lhs, rhs) in gradient.iter_mut().zip(&addend.gradient) {
+            *lhs = sum(lhs.take(), rhs.clone());
+        }
+        Self {
+            value: self.value.mul_add(&rhs.value, &addend.value),
+            gradient,
+        }
+    }
+
+    pub(super) fn midpoint(self, rhs: &Self) -> Self {
+        let mut gradient = self.gradient;
+        for (lhs, rhs) in gradient.iter_mut().zip(&rhs.gradient) {
+            *lhs = match (lhs.take(), rhs) {
+                (Some(a), Some(b)) => Some(a.midpoint(b)),
+                (Some(a), None) => Some(a.scale(0.5)),
+                (None, Some(b)) => Some(b.clone().scale(0.5)),
+                (None, None) => None,
+            };
+        }
+        Self {
+            value: self.value.midpoint(&rhs.value),
             gradient,
         }
     }

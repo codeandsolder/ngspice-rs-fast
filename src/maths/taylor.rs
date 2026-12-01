@@ -11,6 +11,7 @@ mod local;
 
 use crate::primitives::{Real, SpiceError, SpiceResult};
 use differential::Differential;
+use model_kernel_api::taylor::coefficients;
 use std::cell::RefCell;
 use std::panic::Location;
 
@@ -151,7 +152,7 @@ pub(crate) struct Local<S, const N: usize> {
 }
 
 /// The resource ceiling for a single local Taylor expansion.
-pub const MAX_ORDER: usize = 64;
+pub use model_kernel_api::taylor::MAX_ORDER;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Jet {
@@ -205,18 +206,12 @@ impl Jet {
     /// Compare the local right-hand germ to a scalar boundary without
     /// perturbing the constant value (which might be one ulp from the knot).
     pub(crate) fn compare(&self, boundary: Real) -> Option<std::cmp::Ordering> {
-        let constant = self.value().partial_cmp(&boundary)?;
-        if constant != std::cmp::Ordering::Equal {
-            return Some(constant);
-        }
-        Some(self.direction())
+        coefficients::compare(self.coefficients(), boundary)
     }
 
     pub(crate) fn direction(&self) -> std::cmp::Ordering {
-        self.coefficients[1..]
-            .iter()
-            .find(|&&value| value != 0.)
-            .map_or(std::cmp::Ordering::Equal, |value| value.total_cmp(&0.))
+        self.compare(self.value())
+            .unwrap_or(std::cmp::Ordering::Equal)
     }
 
     /// Sign on the right-hand germ, including a zero constant coefficient.
@@ -244,47 +239,75 @@ impl Jet {
         self
     }
 
+    /// Keep the requested germ order independently of operand degree.
     pub(crate) fn add(mut self, rhs: &Self) -> Self {
-        for (a, b) in self.coefficients.iter_mut().zip(&rhs.coefficients) {
-            *a += b;
+        self.coefficients
+            .resize(self.coefficients.len().max(rhs.coefficients.len()), 0.);
+        for (index, value) in self.coefficients.iter_mut().enumerate() {
+            *value += rhs.coefficients.get(index).copied().unwrap_or(0.);
         }
         self
     }
 
-    pub(crate) fn multiply(&self, rhs: &Self) -> Self {
-        if self.is_constant() {
-            return rhs.clone().scale(self.value());
+    pub(crate) fn midpoint(mut self, rhs: &Self) -> Self {
+        self.coefficients
+            .resize(self.coefficients.len().max(rhs.coefficients.len()), 0.);
+        for (index, value) in self.coefficients.iter_mut().enumerate() {
+            *value = value.midpoint(rhs.coefficients.get(index).copied().unwrap_or(0.));
         }
-        if rhs.is_constant() {
-            return self.clone().scale(rhs.value());
-        }
-        let order = self.coefficients.len() - 1;
-        let mut product = Self::constant(order, 0.);
-        for (n, coefficient) in product.coefficients.iter_mut().enumerate() {
-            *coefficient = self.coefficients[..=n]
-                .iter()
-                .zip(rhs.coefficients[..=n].iter().rev())
-                .fold(0., |sum, (a, b)| a.mul_add(*b, sum));
-        }
-        product
+        self
     }
 
-    /// Formal division, with a nonzero constant denominator.
-    pub(crate) fn divide(&self, rhs: &Self) -> SpiceResult<Self> {
-        let leading = rhs.value();
-        if leading == 0. {
-            return Err(SpiceError::circuit("singular Taylor denominator"));
+    /// The common kernels never allocate. Native jets own only their active
+    /// coefficient prefix, including explicit zeros. Infallible arithmetic
+    /// propagates an invalid shape as a nonfinite germ for the trial boundary.
+    fn computed(
+        order: usize,
+        evaluate: impl FnOnce(&mut [Real]) -> model_kernel_api::Result<()>,
+    ) -> Self {
+        let mut result = Self::constant(order, 0.);
+        if evaluate(&mut result.coefficients).is_err() {
+            result.coefficients[0] = Real::NAN;
         }
-        let mut result = Self::constant(self.order(), 0.);
-        for n in 0..=self.order() {
-            let numerator = rhs.coefficients[1..=n]
-                .iter()
-                .zip(result.coefficients[..n].iter().rev())
-                .fold(self.coefficients[n], |sum, (a, b)| (-a).mul_add(*b, sum));
-            result.coefficients[n] = numerator / leading;
-        }
+        result
+    }
+
+    fn computed_checked(
+        order: usize,
+        evaluate: impl FnOnce(&mut [Real]) -> model_kernel_api::Result<()>,
+    ) -> SpiceResult<Self> {
+        let mut result = Self::constant(order, 0.);
+        evaluate(&mut result.coefficients)
+            .map_err(|error| SpiceError::circuit(error.to_string()))?;
         result.check()?;
         Ok(result)
+    }
+
+    pub(crate) fn multiply(&self, rhs: &Self) -> Self {
+        Self::computed(self.order().max(rhs.order()), |output| {
+            coefficients::multiply(self.coefficients(), rhs.coefficients(), output)
+        })
+    }
+
+    pub(crate) fn mul_add(&self, rhs: &Self, addend: &Self) -> Self {
+        Self::computed(
+            self.order().max(rhs.order()).max(addend.order()),
+            |output| {
+                coefficients::mul_add(
+                    self.coefficients(),
+                    rhs.coefficients(),
+                    addend.coefficients(),
+                    output,
+                )
+            },
+        )
+    }
+
+    /// Formal division, with a nonzero finite constant denominator.
+    pub(crate) fn divide(&self, rhs: &Self) -> SpiceResult<Self> {
+        Self::computed_checked(self.order().max(rhs.order()), |output| {
+            coefficients::divide(self.coefficients(), rhs.coefficients(), output)
+        })
     }
 
     pub(crate) fn reciprocal(&self) -> SpiceResult<Self> {
@@ -293,19 +316,14 @@ impl Jet {
 
     /// Integrate the chain rule from a supplied outer value and slope jet.
     pub(crate) fn compose_derivative(&self, value: Real, slope: &Self) -> Self {
-        let mut result = Self::constant(self.order(), value);
-        for n in 1..=self.order() {
-            let mut degree = 0.;
-            let integral = self.coefficients[1..=n]
-                .iter()
-                .zip(slope.coefficients[..n].iter().rev())
-                .fold(0., |sum, (x, d)| {
-                    degree += 1.;
-                    (degree * x).mul_add(*d, sum)
-                });
-            result.coefficients[n] = integral / degree;
-        }
-        result
+        Self::computed(self.order(), |output| {
+            coefficients::compose_derivative(
+                self.coefficients(),
+                value,
+                slope.coefficients(),
+                output,
+            )
+        })
     }
 
     pub(crate) fn ln(&self) -> SpiceResult<Self> {
@@ -352,31 +370,9 @@ impl Jet {
     }
 
     pub(crate) fn sqrt(&self) -> SpiceResult<Self> {
-        if self.value() < 0. {
-            return Err(SpiceError::circuit("negative Taylor square root"));
-        }
-        if self.value() == 0. {
-            if self.is_constant() {
-                return Ok(self.clone());
-            }
-            // At a zero root the missing higher coefficients of the input
-            // can affect even the retained output order. Do not manufacture
-            // an analytic jet by assuming uncomputed coefficients vanish.
-            return Err(SpiceError::circuit(
-                "square root at a singular Taylor expansion point",
-            ));
-        }
-        let root = self.value().sqrt();
-        let mut result = Self::constant(self.order(), root);
-        for n in 1..=self.order() {
-            let remainder = result.coefficients[1..n]
-                .iter()
-                .zip(result.coefficients[1..n].iter().rev())
-                .fold(self.coefficients[n], |sum, (a, b)| (-a).mul_add(*b, sum));
-            result.coefficients[n] = (remainder / root) * 0.5;
-        }
-        result.check()?;
-        Ok(result)
+        Self::computed_checked(self.order(), |output| {
+            coefficients::sqrt(self.coefficients(), output)
+        })
     }
 
     /// From `y' = x' y`, `n y_n = sum_(k=1..n) k x_k y_(n-k)`.
@@ -388,19 +384,9 @@ impl Jet {
     /// This avoids an overflowing unscaled exponential or a rounded-away
     /// prefactor. The supplied value must equal the scaled exponential.
     pub(crate) fn exp_with_value(&self, value: Real) -> Self {
-        let mut result = Self::constant(self.order(), value);
-        for n in 1..result.coefficients.len() {
-            let mut weight = 0.;
-            let sum = self.coefficients[1..=n]
-                .iter()
-                .zip(result.coefficients[..n].iter().rev())
-                .fold(0., |sum, (x, y)| {
-                    weight += 1.;
-                    (weight * x).mul_add(*y, sum)
-                });
-            result.coefficients[n] = sum / weight;
-        }
-        result
+        Self::computed(self.order(), |output| {
+            coefficients::exp_with_value(self.coefficients(), value, output)
+        })
     }
 
     /// Coupled recurrences from s' = x' c and c' = -x' s.
@@ -439,28 +425,24 @@ impl Jet {
         (s, c)
     }
 
-    /// The hyperbolic tangent recurrence avoids large exp intermediates.
+    /// The common recurrence preserves the derivative in saturated tails
+    /// even when the rounded primal is exactly one or minus one.
     pub(crate) fn tanh(&self) -> Self {
-        let mut result = Self::constant(self.order(), self.value().tanh());
         let mut slope = vec![0.; self.order()];
-        for n in 1..=self.order() {
-            let degree = n - 1;
-            let square = result.coefficients[..=degree]
-                .iter()
-                .zip(result.coefficients[..=degree].iter().rev())
-                .fold(0., |sum, (a, b)| a.mul_add(*b, sum));
-            slope[degree] = if degree == 0 { 1. - square } else { -square };
-            let mut weight = 0.;
-            let derivative = self.coefficients[1..=n]
-                .iter()
-                .zip(slope[..n].iter().rev())
-                .fold(0., |sum, (a, b)| {
-                    weight += 1.;
-                    (weight * a).mul_add(*b, sum)
-                });
-            result.coefficients[n] = derivative / weight;
-        }
-        result
+        Self::computed(self.order(), |output| {
+            coefficients::tanh(self.coefficients(), output, &mut slope)
+        })
+    }
+
+    /// The partial is the complete germ of 1-y², with its constant evaluated
+    /// by the shared saturation-safe recurrence, not by subtracting rounded
+    /// values. Only two coefficients are needed for that independent primal.
+    pub(crate) fn tanh_slope(&self, value: &Self) -> SpiceResult<Self> {
+        let mut witness = [0.; 2];
+        let mut slope = [0.];
+        coefficients::tanh(&[self.value(), 1.], &mut witness, &mut slope)
+            .map_err(|error| SpiceError::circuit(error.to_string()))?;
+        Ok(value.multiply(value).scale(-1.).with_value(slope[0]))
     }
 
     pub(crate) fn with_value(mut self, value: Real) -> Self {
