@@ -564,60 +564,6 @@ impl<T> Guarded<T> {
         Self { branches }
     }
 
-    // A priority decision list forms a complete partition: each match
-    // excludes all preceding predicates, and the fallback excludes
-    // every predicate. A predicate can be false in more than one
-    // disjoint relation (the complement of coincidence).
-    pub(crate) fn first_match(
-        choices: impl IntoIterator<Item = (TimingWindow, TimingRelation, TimingWindow, T)>,
-        fallback: T,
-        budget: &mut usize,
-    ) -> SpiceResult<Self>
-    where
-        T: Clone,
-    {
-        let mut pending = vec![TimingGuard::default()];
-        let mut branches = Vec::new();
-        for (lhs, relation, rhs, payload) in choices {
-            if pending.is_empty() {
-                break;
-            }
-            let predicate = TimingGuard::compare(lhs.clone(), rhs.clone(), relation);
-            match predicate.status_with_budget(budget)? {
-                GuardStatus::Impossible => continue,
-                GuardStatus::Always => {
-                    branches.extend(
-                        core::mem::take(&mut pending)
-                            .into_iter()
-                            .map(|guard| (guard, payload.clone())),
-                    );
-                    break;
-                }
-                GuardStatus::Conditional => {}
-            }
-            let mut next = Vec::new();
-            for guard in pending {
-                charge(budget, 1)?;
-                let selected = guard.clone().and(predicate.clone());
-                if selected.status_with_budget(budget)? != GuardStatus::Impossible {
-                    branches.push((selected, payload.clone()));
-                }
-                for &opposite in relation.complement() {
-                    let rejected =
-                        guard
-                            .clone()
-                            .and(TimingGuard::compare(lhs.clone(), rhs.clone(), opposite));
-                    if rejected.status_with_budget(budget)? != GuardStatus::Impossible {
-                        next.push(rejected);
-                    }
-                }
-            }
-            pending = next;
-        }
-        branches.extend(pending.into_iter().map(|guard| (guard, fallback.clone())));
-        Self::from_partitioned(branches)
-    }
-
     /// Inspect each mutually exclusive branch and its payload.
     pub fn branches(&self) -> impl Iterator<Item = (&TimingGuard, &T)> {
         self.branches

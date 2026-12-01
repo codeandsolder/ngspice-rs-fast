@@ -411,11 +411,9 @@ mod tests {
             (TimingRelation::NoLater, Certainty::Satisfied),
             (TimingRelation::After, Certainty::PossibleViolation),
         ] {
-            let enabled = Guarded::first_match(
-                [(data.clone(), relation, split.clone(), true)],
-                false,
-                &mut budget,
-            )?;
+            let predicate = TimingGuard::compare(data.clone(), split.clone(), relation);
+            let enabled =
+                Guarded::from_partitioned(TimingGuard::default().split(&predicate, &mut budget)?)?;
             assert_eq!(
                 ApertureResult::check_when_enabled(&clock, &data, 5., 0., true, &enabled, 100_000)?
                     .setup,
