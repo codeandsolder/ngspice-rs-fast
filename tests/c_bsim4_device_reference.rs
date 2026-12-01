@@ -112,12 +112,20 @@ fn c_plots(binary: &Path, deck: &str, label: &str) -> Vec<Plot> {
 }
 
 fn rust_plots(deck: &str) -> Vec<Plot> {
-    let netlist = Parser::new()
-        .parse_deck(&parse_deck_text(Path::new("bsim4.cir"), deck))
+    let parsed = Parser::new()
+        .parse_deck_with_output(&parse_deck_text(Path::new("bsim4.cir"), deck))
         .unwrap();
-    let config = RunConfig::from_netlist(&netlist).unwrap();
+    let netlist = &parsed.netlist;
+    let config = RunConfig::from_netlist(netlist).unwrap();
     let request = config.plan_for(&netlist.analyses[0]).unwrap();
-    let mut circuit = config.circuit(&netlist).unwrap();
+    let mut circuit = config.circuit(netlist).unwrap();
+    let observations = ngspice_rs::analysis::observations::requests(
+        request.kind(),
+        &parsed.output,
+        &parsed.measurements,
+        &parsed.fourier,
+    );
+    circuit.set_observations(&observations).unwrap();
     request.run_plots(&mut circuit, &config.context()).unwrap()
 }
 
