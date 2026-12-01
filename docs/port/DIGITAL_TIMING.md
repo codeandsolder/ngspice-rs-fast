@@ -264,9 +264,21 @@ including an interrupted ramp, and reaches the target exactly at t0+D.
 A zero duration selects an immediate change. All table entries must
 represent finite positive resistances if any nonzero resistance duration
 is requested; an ideal open is not a finite resistance. The plain
-conductance table continues to support exact open branches. This is a
-generic explicit law, not an inferred normalization for any source
-dialect's switching-time field.
+conductance table continues to support exact open branches.
+
+Alternatively select `resistance_geometric=1` with the same duration
+vector and no `resistance_shape`. This is a constant logarithmic
+resistance slope:
+
+```text
+R(t) = exp((1-u)*ln(R(t0)) + u*ln(Rtarget))
+G(t) = 1/R(t)
+```
+
+The two laws are distinct; a geometric slew uses neither an inferred
+exponential shape nor an approximation by a normalized resistance
+exponential. Both preserve continuity on interruption and the exact
+destination at the declared endpoint.
 
 To represent charge storage, elaborate each driver onto its own digital
 net and connect the corresponding physical rail branches to the common

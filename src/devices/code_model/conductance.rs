@@ -56,23 +56,40 @@ impl DriveTable {
     }
 }
 
-/// Destination-specific duration and dimensionless duration/time-constant
-/// ratio. The law settles exactly at the declared endpoint. Both are
-/// supplied by the source binding; no dialect-specific defaults are inferred.
+/// Explicit interpolation in resistance or in its logarithm.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ResistanceLaw {
+    NormalizedExponential { shape: Real },
+    Geometric,
+}
+
+impl ResistanceLaw {
+    pub(super) fn value(self, from: Real, to: Real, u: Real) -> Real {
+        match self {
+            Self::NormalizedExponential { shape } => resistance_value(from, to, u, shape),
+            Self::Geometric => geometric_value(from, to, u),
+        }
+    }
+}
+
+/// Destination-specific duration and explicitly selected interpolation law.
+/// Both are supplied by the source binding.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ResistanceSlew {
     duration: [Real; 6],
-    shape: Real,
+    law: ResistanceLaw,
 }
 
 impl ResistanceSlew {
-    pub(super) fn new(duration: [Real; 6], shape: Real) -> SpiceResult<Self> {
-        if duration.iter().any(|d| !d.is_finite() || *d < 0.) || !shape.is_finite() || shape <= 0. {
+    pub(super) fn new(duration: [Real; 6], law: ResistanceLaw) -> SpiceResult<Self> {
+        if duration.iter().any(|d| !d.is_finite() || *d < 0.)
+            || matches!(law, ResistanceLaw::NormalizedExponential { shape } if !shape.is_finite() || shape <= 0.)
+        {
             return Err(SpiceError::circuit(
                 "invalid resistance slew duration or exponential shape",
             ));
         }
-        Ok(Self { duration, shape })
+        Ok(Self { duration, law })
     }
 
     fn duration(self, drive: Drive) -> Real {
@@ -183,7 +200,7 @@ impl ConductanceConfig {
             end,
             from,
             target,
-            law: RampLaw::Resistance { shape: slew.shape },
+            law: RampLaw::Resistance(slew.law),
         })
     }
 }
@@ -191,7 +208,7 @@ impl ConductanceConfig {
 /// Normalize an exponential change in resistance over the declared
 /// interval. Use both weights directly to avoid subtracting nearly
 /// equal resistances near either endpoint.
-pub(super) fn resistance_value(from: Real, to: Real, u: Real, shape: Real) -> Real {
+fn resistance_value(from: Real, to: Real, u: Real, shape: Real) -> Real {
     let relative_exp = |x: Real| if x == 0. { 1. } else { -(-x).exp_m1() / x };
     let x = shape * u;
     let y = shape * (1. - u);
@@ -211,6 +228,19 @@ pub(super) fn resistance_value(from: Real, to: Real, u: Real, shape: Real) -> Re
     };
     let r = r1.mul_add(w1, first);
     r.clamp(r0.min(r1), r0.max(r1)).recip()
+}
+
+/// A constant logarithmic resistance slope is also a constant logarithmic
+/// conductance slope with the opposite sign. Avoid forming an overflowing
+/// endpoint ratio, including when a transition spans the full finite range.
+fn geometric_value(from: Real, to: Real, u: Real) -> Real {
+    let ratio = to / from;
+    let value = if ratio.is_normal() {
+        from * (u * ratio.ln()).exp()
+    } else {
+        u.mul_add(to.ln(), (1. - u) * from.ln()).exp()
+    };
+    value.clamp(from.min(to), from.max(to))
 }
 
 #[cfg(test)]
@@ -253,7 +283,10 @@ mod tests {
 
     #[test]
     fn resistance_ramp_retargets_from_current_value() -> SpiceResult<()> {
-        let slew = ResistanceSlew::new([2., 4., 3., 1., 1., 0.], 2.)?;
+        let slew = ResistanceSlew::new(
+            [2., 4., 3., 1., 1., 0.],
+            ResistanceLaw::NormalizedExponential { shape: 2. },
+        )?;
         let config = ConductanceConfig::new(
             &[0.01, 0.001, 0.002, 0.01, 0.001, 0.002, 0.0001],
             false,
@@ -271,6 +304,41 @@ mod tests {
         assert_eq!(reverse.next_break(12.), Some(14.));
         assert!(ConductanceConfig::new(&[0., 1., 1., 1., 1., 1., 1.], false, Some(slew)).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn geometric_slew_retargets_from_current_value() -> SpiceResult<()> {
+        let slew = ResistanceSlew::new([4.; 6], ResistanceLaw::Geometric)?;
+        let config = ConductanceConfig::new(
+            &[0.1, 0.001, 0.01, 0.1, 0.001, 0.01, 0.0001],
+            false,
+            Some(slew),
+        )?;
+        let ramp = config.retarget(OutputRamp::initial(0.1), 10., Drive::strong(Logic::One))?;
+        assert_eq!(ramp.value(10.), 0.1);
+        assert_eq!(ramp.value(14.), 0.001);
+        assert!((ramp.value(11.) - 0.1 / 10_f64.sqrt()).abs() < 1e-14);
+        let middle = ramp.value(12.);
+        assert!((middle - 0.01).abs() < 1e-14);
+        let reverse = config.retarget(ramp, 12., Drive::strong(Logic::Zero))?;
+        assert_eq!(reverse.value(12.), middle);
+        assert!((reverse.value(14.) - 0.01 * 10_f64.sqrt()).abs() < 1e-14);
+        assert_eq!(reverse.value(16.), 0.1);
+        assert_eq!(reverse.next_break(12.), Some(16.));
+        assert!(ConductanceConfig::new(&[0., 1., 1., 1., 1., 1., 1.], false, Some(slew)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn geometric_slew_handles_extreme_endpoint_ratios() {
+        for (from, to) in [(1e-300, 1e300), (1e300, 1e-300)] {
+            let middle = geometric_value(from, to, 0.5);
+            assert!((middle - 1.).abs() < 1e-12);
+            for u in [0.01, 0.1, 0.9, 0.99] {
+                let value = geometric_value(from, to, u);
+                assert!(value.is_finite() && (1e-300..=1e300).contains(&value));
+            }
+        }
     }
 
     #[test]

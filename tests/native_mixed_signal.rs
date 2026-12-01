@@ -1124,43 +1124,56 @@ fn ranked_electrical_drive_table_distinguishes_intermediate_strengths() -> Spice
     Ok(())
 }
 
+fn exponential_resistance(from: f64, to: f64, u: f64) -> f64 {
+    let w = -(-2. * u.clamp(0., 1.)).exp_m1() / -(-2_f64).exp_m1();
+    (to - from).mul_add(w, from)
+}
+
+fn geometric_resistance(from: f64, to: f64, u: f64) -> f64 {
+    from * (to / from).powf(u.clamp(0., 1.))
+}
+
 #[test]
-fn exponential_resistance_slew_matches_analytic_interrupted_waveform() -> SpiceResult<()> {
-    let mut c = circuit(
-        "vhi hi 0 5\nvd data 0 PWL(0 0 1u 0 1002n 4 1200n 4 1202n 0 2u 0)\n\
+fn resistance_slews_match_analytic_interrupted_waveforms() -> SpiceResult<()> {
+    for (selector, blend) in [
+        (
+            "resistance_shape=2",
+            exponential_resistance as fn(f64, f64, f64) -> f64,
+        ),
+        ("resistance_geometric=1", geometric_resistance),
+    ] {
+        let mut c = circuit(&format!(
+            "vhi hi 0 5\nvd data 0 PWL(0 0 1u 0 1002n 4 1200n 4 1202n 0 2u 0)\n\
          a1 %v[data] q r\n.model r preprocess_logic_event(operation=25)\n\
-         a2 q %gd(out hi) b\n.model b preprocess_logic_conductance(conductance=[.01 .001 .002 .01 .001 .002 .0001] resistance_duration=[200n 400n 300n 0 0 0] resistance_shape=2)\n\
+         a2 q %gd(out hi) b\n.model b preprocess_logic_conductance(conductance=[.01 .001 .002 .01 .001 .002 .0001] resistance_duration=[200n 400n 300n 0 0 0] {selector})\n\
          r1 out 0 1k",
-    )?;
-    let plot = run(&mut c, AnalysisKind::Transient, &["2n", "2u", "0", "2n"])?;
-    let t0 = 1.0015e-6;
-    let t1 = 1.201e-6;
-    let blend = |from: f64, to: f64, u: f64| {
-        let w = -(-2. * u.clamp(0., 1.)).exp_m1() / -(-2_f64).exp_m1();
-        (to - from).mul_add(w, from)
-    };
-    let mid = blend(100., 1000., (t1 - t0) / 400e-9);
-    let mut samples = [0; 4];
-    for i in 0..plot.point_count() {
-        let t = plot.value("time", i).unwrap().re;
-        let (region, r) = if t < t0 {
-            (0, 100.)
-        } else if t < t1 {
-            (1, blend(100., 1000., (t - t0) / 400e-9))
-        } else if t < t1 + 200e-9 {
-            (2, blend(mid, 100., (t - t1) / 200e-9))
-        } else {
-            (3, 100.)
-        };
-        let expected = 5000. / (1000. + r);
-        assert!(
-            (output(&plot, i) - expected).abs() < 2e-6,
-            "{t:e}: {} != {expected}",
-            output(&plot, i)
-        );
-        samples[region] += 1;
+        ))?;
+        let plot = run(&mut c, AnalysisKind::Transient, &["2n", "2u", "0", "2n"])?;
+        let t0 = 1.0015e-6;
+        let t1 = 1.201e-6;
+        let mid = blend(100., 1000., (t1 - t0) / 400e-9);
+        let mut samples = [0; 4];
+        for i in 0..plot.point_count() {
+            let t = plot.value("time", i).unwrap().re;
+            let (region, r) = if t < t0 {
+                (0, 100.)
+            } else if t < t1 {
+                (1, blend(100., 1000., (t - t0) / 400e-9))
+            } else if t < t1 + 200e-9 {
+                (2, blend(mid, 100., (t - t1) / 200e-9))
+            } else {
+                (3, 100.)
+            };
+            let expected = 5000. / (1000. + r);
+            assert!(
+                (output(&plot, i) - expected).abs() < 2e-6,
+                "{selector}, {t:e}: {} != {expected}",
+                output(&plot, i)
+            );
+            samples[region] += 1;
+        }
+        assert!(samples.iter().all(|&n| n > 20), "{samples:?}");
     }
-    assert!(samples.iter().all(|&n| n > 20), "{samples:?}");
     Ok(())
 }
 

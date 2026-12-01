@@ -4,7 +4,7 @@
 use crate::primitives::{Real, SpiceError, SpiceResult};
 pub mod analog;
 mod conductance;
-use conductance::{DriveTable, ResistanceSlew};
+use conductance::{DriveTable, ResistanceLaw, ResistanceSlew};
 mod continuous_switch;
 mod continuous_switch_device;
 mod frequency;
@@ -1250,7 +1250,7 @@ impl AnalogOutputConfig {
 #[derive(Clone, Copy, Debug)]
 enum RampLaw {
     Linear,
-    Resistance { shape: Real },
+    Resistance(ResistanceLaw),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1282,9 +1282,7 @@ impl OutputRamp {
             let u = (time - self.start) / (self.end - self.start);
             match self.law {
                 RampLaw::Linear => u.mul_add(self.target - self.from, self.from),
-                RampLaw::Resistance { shape } => {
-                    conductance::resistance_value(self.from, self.target, u, shape)
-                }
+                RampLaw::Resistance(law) => law.value(self.from, self.target, u),
             }
         }
     }
