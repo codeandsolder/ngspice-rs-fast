@@ -1,0 +1,58 @@
+PSpice disabled edge enable checks
+V1 1 0 5
+R1 1 0 1k
+Ud STIM(1,1) $G_DPWR $G_DGND d io1
++ 0ns 0
++ 9ns 1
++ 11ns 0
++ 19ns 1
++ 21ns 0
++ 29ns 1
++ 31ns 0
++ 39ns 1
++ 41ns 0
++ 49ns 1
++ 51ns 0
++ 59ns 1
++ 61ns 0
+Uclk STIM(1,1) $G_DPWR $G_DGND clk io1
++ 0ns 0
++ 10ns 1
++ 20ns 0
++ 30ns 1
++ 40ns 0
++ 50ns 1
++ 60ns 0
+Ucep STIM(1,1) $G_DPWR $G_DGND cep io1
++ 0ns 1
++ 9ns 0
++ 11ns 1
++ 19ns 0
++ 21ns 1
++ 29ns 0
++ 31ns 1
++ 49ns 0
++ 51ns 1
+Ucen STIM(1,1) $G_DPWR $G_DGND cen io1
++ 0ns 1
++ 9ns 0
++ 11ns 1
++ 19ns 0
++ 21ns 1
++ 39ns 0
++ 41ns 1
++ 59ns 0
++ 61ns 1
+Uclear STIM(1,1) $G_DPWR $G_DGND clear io1
++ 0ns 1
++ 45ns 0
++ 55ns 1
+Uchk DFFDE(1) $G_DPWR $G_DGND $D_HI clear clk cep cen d q qb tchk io1
+Uzero DFFDE(1) $G_DPWR $G_DGND $D_HI clear clk cep cen d qz qbz tzero io1
+.MODEL io1 UIO()
+.MODEL tchk UEFF(TSUCECLKTY=2ns THCECLKTY=2ns TSUDCLKTY=2ns THDCLKTY=2ns TPCLKQLHTY=1ns TPCLKQHLTY=1ns)
+.MODEL tzero UEFF(TPCLKQLHTY=1ns TPCLKQHLTY=1ns)
+.OPTIONS DIGINITSTATE=0 DIGERRLIMIT=100 DIGMNTYMX=2
+.TRAN 1ns 70ns
+.PRINT TRAN D(d) D(clk) D(cep) D(cen) D(q) D(qz)
+.END
