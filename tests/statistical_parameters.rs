@@ -578,3 +578,37 @@ fn prepared_runtime_passive_macros_retain_occurrence_paths() -> SpiceResult<()> 
     assert_ne!(first, second);
     Ok(())
 }
+
+#[test]
+fn inactive_statistical_models_neither_bind_parameters_nor_invalidate_candidates() -> SpiceResult<()>
+{
+    use ngspice_rs::analysis::optimization::parameters::CandidateTopology;
+
+    let source = deck(
+        ".param nominal=1k unused=3\nV1 in 0 1\nR1 in 0 {nominal}\n.model dormant d(is={simetrix_stat_unif(9,1,7,1,0,0,1/(unused-3))})\n.model another d(is={simetrix_stat_unif(9,1,7,1,0,0,missing)})",
+    );
+    let plan = CircuitParameterPlan::new(source, &["nominal", "unused"])?;
+    let mut session = plan.session()?;
+    let baseline = op(session.circuit_mut())?;
+    session.update(&[1000., 4.], &mut EvalBudget::default())?;
+    assert_eq!(session.last_site_evaluations(), 0);
+    assert_eq!(session.topology(), CandidateTopology::Reused);
+    assert_eq!(
+        op(session.circuit_mut())?.value("i(v1)", 0),
+        baseline.value("i(v1)", 0)
+    );
+    session.update(&[2000., 3.], &mut EvalBudget::default())?;
+    assert_eq!(
+        op(session.circuit_mut())?.value("i(v1)", 0).unwrap().re,
+        -0.0005
+    );
+    let active = deck(
+        ".param unused=3\nV1 in 0 .5\nD1 in 0 dormant\n.model dormant d(is={1e-14*simetrix_stat_unif(9,1,7,1,0,0,1/(unused-3))})",
+    );
+    assert!(
+        RunConfig::from_netlist(&active)
+            .and_then(|config| config.circuit(&active))
+            .is_err()
+    );
+    Ok(())
+}
