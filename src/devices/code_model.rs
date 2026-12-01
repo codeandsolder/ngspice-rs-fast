@@ -2,6 +2,7 @@
 //! Truth tables follow upstream XSPICE `d_and`, `d_or`, `d_xor` and related gates.
 
 use crate::primitives::{Real, SpiceError, SpiceResult};
+pub mod amplifier;
 pub mod analog;
 mod continuous_switch;
 mod continuous_switch_device;
