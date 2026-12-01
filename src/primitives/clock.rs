@@ -1,11 +1,6 @@
 //! Canonical binary64 projection of an integer physical-clock lattice.
 
-use super::{Real, SpiceError, SpiceResult};
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ClockGrid {
-    frequency: Real,
-}
+use super::{ClockGrid, Real, SpiceError, SpiceResult, checked_deadline};
 
 impl ClockGrid {
     // Below 2^52, adjacent integer clock ticks remain distinguishable
@@ -85,15 +80,6 @@ impl ClockGrid {
         };
         checked_deadline(at, duration, deadline)
     }
-}
-
-pub(crate) fn checked_deadline(at: Real, duration: Real, deadline: Real) -> SpiceResult<Real> {
-    if !deadline.is_finite() || (duration > 0. && deadline <= at) {
-        return Err(SpiceError::circuit(
-            "propagation deadline outside representable time range",
-        ));
-    }
-    Ok(deadline)
 }
 
 #[cfg(test)]
