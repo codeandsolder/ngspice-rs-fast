@@ -443,8 +443,8 @@ mod tests {
             let output = waveform.inertial(equality, 1_000_000, |_, _| DelayWindow::new(2., 2.))?;
             for fraction in [0., 0.5, 1.] {
                 let origins = BTreeMap::<Origin, Real>::from([(u, 0.5), (v, fraction)]);
-                let high_at_deadline =
-                    fraction > 0.5 || (fraction == 0.5 && equality == DeadlineEquality::Commit);
+                let high_at_deadline = fraction > 0.5
+                    || (matches!(fraction, 0.5) && equality == DeadlineEquality::Commit);
                 assert_eq!(
                     output.realize_at(&origins, 17., 100_000)?,
                     if high_at_deadline { high } else { low }

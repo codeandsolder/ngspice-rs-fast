@@ -107,7 +107,7 @@ fn samples<const N: usize>(csv: &str) -> SpiceResult<Vec<Sample<N>>> {
             if fields.len() != N + 3 {
                 return Err(SpiceError::circuit("invalid sequential witness row"));
             }
-            let inputs = fields[1..N + 1]
+            let inputs = fields[1..=N]
                 .iter()
                 .map(|value| drive(value))
                 .collect::<SpiceResult<Vec<_>>>()?

@@ -401,19 +401,19 @@ mod tests {
 
     #[test]
     fn overlapping_repeated_labels_retain_distinct_range_identity() -> SpiceResult<()> {
-        let r = receiver(GapPolicy::Nearest)?;
-        let a = r.sample(1.5, r.initial_state())?;
-        let b = r.sample(2.5, a.state)?;
-        assert_eq!(a.drive, b.drive);
-        assert_eq!((a.state.index(), b.state.index()), (0, 2));
-        let c = r.sample(1.5, b.state)?;
-        assert_eq!(c.state.index(), 2);
+        let device = receiver(GapPolicy::Nearest)?;
+        let first = device.sample(1.5, device.initial_state())?;
+        let overlap = device.sample(2.5, first.state)?;
+        assert_eq!(first.drive, overlap.drive);
+        assert_eq!((first.state.index(), overlap.state.index()), (0, 2));
+        let retained = device.sample(1.5, overlap.state)?;
+        assert_eq!(retained.state.index(), 2);
         // From index 2 the next matching entry at 4.5 is index 3,
         // not index 1. Wrap to index 1 only when index 3 exits.
-        let d = r.sample(4.5, c.state)?;
-        assert_eq!(d.drive.logic, Logic::Rising);
-        let e = r.sample(3.5, d.state)?;
-        assert_eq!(e.state.index(), 1);
+        let next_range = device.sample(4.5, retained.state)?;
+        assert_eq!(next_range.drive.logic, Logic::Rising);
+        let wrapped = device.sample(3.5, next_range.state)?;
+        assert_eq!(wrapped.state.index(), 1);
         Ok(())
     }
 

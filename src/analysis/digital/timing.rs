@@ -843,10 +843,10 @@ mod tests {
         for x in [0., 0.25, 0.5, 0.75, 1.] {
             for y in [0., 0.25, 0.5, 0.75, 1.] {
                 for z in [0., 0.25, 0.5, 0.75, 1.] {
-                    let root: Real = 2. + 5. * x;
-                    let a = root + 1. + 7. * y;
+                    let root = 5_f64.mul_add(x, 2.);
+                    let a = 7_f64.mul_add(y, root + 1.);
                     let b = root + 4. + z;
-                    let c = 5. + 5. * y;
+                    let c = 5_f64.mul_add(y, 5.);
                     let actual = a.min(b).max(c) - c;
                     assert!(bounds.minimum() <= actual && actual <= bounds.maximum());
                 }

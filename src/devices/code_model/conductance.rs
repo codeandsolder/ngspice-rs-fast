@@ -398,7 +398,9 @@ mod tests {
 
     #[test]
     fn exact_rank_table_preserves_all_levels_and_disconnection() -> SpiceResult<()> {
-        let values: Vec<Real> = (0..=RANKS * LEVELS).map(|i| i as Real * 1e-6).collect();
+        let values: Vec<Real> = (0..=RANKS * LEVELS)
+            .map(|i| Real::from(u32::try_from(i).unwrap()) * 1e-6)
+            .collect();
         let config = ConductanceConfig::new(&values, true, None)?;
         for rank in 0..=Strength::STRONG.rank() {
             for logic in [
@@ -472,7 +474,7 @@ mod tests {
         assert!((middle - 0.01).abs() < 1e-14);
         let reverse = config.retarget(ramp, 12., Drive::strong(Logic::Zero))?;
         assert_eq!(reverse.value(12.), middle);
-        assert!((reverse.value(14.) - 0.01 * 10_f64.sqrt()).abs() < 1e-14);
+        assert!(0.01_f64.mul_add(-10_f64.sqrt(), reverse.value(14.)).abs() < 1e-14);
         assert_eq!(reverse.value(16.), 0.1);
         assert_eq!(reverse.next_break(12.), Some(16.));
         assert!(ConductanceConfig::new(&[0., 1., 1., 1., 1., 1., 1.], false, Some(slew)).is_err());

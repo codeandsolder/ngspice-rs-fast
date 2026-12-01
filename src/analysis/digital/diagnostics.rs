@@ -195,7 +195,7 @@ mod tests {
                 minimum: 1.,
             }),
         };
-        for i in 0..(2 * CHUNK + 1) {
+        for i in 0..=(2 * CHUNK) {
             log.push(diagnostic(i));
         }
         let mut trial = log.clone();
@@ -204,7 +204,7 @@ mod tests {
         drop(trial);
         assert_eq!(
             log.records(),
-            (0..(2 * CHUNK + 1)).map(diagnostic).collect::<Vec<_>>()
+            (0..=(2 * CHUNK)).map(diagnostic).collect::<Vec<_>>()
         );
     }
 }

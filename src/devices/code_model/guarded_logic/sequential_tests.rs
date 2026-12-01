@@ -97,7 +97,7 @@ fn correlated_setup_classification_and_capture_are_transactional() -> SpiceResul
             let mut trial = engine.trial();
             trial.advance_to(100.)?;
             let expected = Drive::strong(expected);
-            if policy == 1. {
+            if matches!(policy, 1.) {
                 assert_possible(&trial.value(q)?, &[high, expected]);
             } else {
                 assert_possible(&trial.value(q)?, &[expected]);
@@ -411,15 +411,15 @@ fn strength_only_events_preserve_clock_width_origin() -> SpiceResult<()> {
 #[test]
 fn asynchronous_assertion_masks_independent_overlapping_latch_events() -> SpiceResult<()> {
     let mut network = Network::default();
-    let d = network.add_net();
-    let g = network.add_net();
-    let p = network.add_net();
-    let c = network.add_net();
-    let q = network.add_net();
-    let data = network.add_source(d)?;
-    let gate = network.add_source(g)?;
-    let preset = network.add_source(p)?;
-    let clear = network.add_source(c)?;
+    let data_net = network.add_net();
+    let gate_net = network.add_net();
+    let preset_net = network.add_net();
+    let clear_net = network.add_net();
+    let output = network.add_net();
+    let data = network.add_source(data_net)?;
+    let gate = network.add_source(gate_net)?;
+    let preset = network.add_source(preset_net)?;
+    let clear = network.add_source(clear_net)?;
     let mut latch = latch_model(15., 0., 0., 2.)?;
     latch.kernel.operation = Operation::from_value(
         15.,
@@ -437,83 +437,92 @@ fn asynchronous_assertion_masks_independent_overlapping_latch_events() -> SpiceR
     latch.kernel.inputs = 4;
     latch.kernel.invert = vec![false; 4];
     latch.kernel.timing = None;
-    network.add_model(latch, &[d, g, p, c], &[q])?;
+    network.add_model(
+        latch,
+        &[data_net, gate_net, preset_net, clear_net],
+        &[output],
+    )?;
     let mut engine = GuardedEngine::new(network, Limits::default())?;
     let low = Drive::strong(Logic::Zero);
     let high = Drive::strong(Logic::One);
-    let a = TimingWindow::exact(0.)?.after(DelayWindow::new(10., 30.)?, Origin::shared(0))?;
-    let b = TimingWindow::exact(0.)?.after(DelayWindow::new(15., 25.)?, Origin::shared(1))?;
+    let data_window =
+        TimingWindow::exact(0.)?.after(DelayWindow::new(10., 30.)?, Origin::shared(0))?;
+    let gate_window =
+        TimingWindow::exact(0.)?.after(DelayWindow::new(15., 25.)?, Origin::shared(1))?;
     let mut trial = engine.trial();
     trial.schedule(data, 0., low)?;
     trial.schedule(gate, 0., low)?;
     trial.schedule(preset, 0., high)?;
     trial.schedule(clear, 0., low)?;
-    trial.schedule_window(data, &a, high)?;
-    trial.schedule_window(gate, &b, high)?;
+    trial.schedule_window(data, &data_window, high)?;
+    trial.schedule_window(gate, &gate_window, high)?;
     trial.schedule(preset, 40., low)?;
     trial.schedule(data, 50., low)?;
     trial.advance_to(39.)?;
-    assert_possible(&trial.value(q)?, &[high]);
+    assert_possible(&trial.value(output)?, &[high]);
     trial.advance_to(45.)?;
-    assert_possible(&trial.value(q)?, &[high]);
+    assert_possible(&trial.value(output)?, &[high]);
     trial.advance_to(53.)?;
-    assert_possible(&trial.value(q)?, &[low]);
+    assert_possible(&trial.value(output)?, &[low]);
     trial.commit()
 }
+fn asynchronous_mask_kernel(width: bool) -> SpiceResult<LogicKernel> {
+    let operation = Operation::from_value(
+        11.,
+        4,
+        Some(AsyncPolicy {
+            preset: Logic::One,
+            clear: Logic::One,
+            both: Logic::Unknown,
+            both_retained: Logic::Unknown,
+        }),
+        None,
+        None,
+        None,
+    )?;
+    let mut spec = TimingSpec::default();
+    if width {
+        spec.set_vector("timing_clock_min", vec![5., 0.])?;
+    } else {
+        spec.set_vector("timing_setup", vec![5.])?;
+    }
+    spec.set_policies(vec![1.; 5])?;
+    Ok(LogicKernel {
+        operation,
+        inputs: 4,
+        initial: Logic::Zero,
+        delays: Delays::ZERO,
+        causal: CausalPaths::default(),
+        mode: DelayMode::Transport,
+        pulse: None,
+        strength: DriveStrengths::uniform(Strength::STRONG),
+        invert: Vec::new(),
+        timing: spec.bind(operation, 4)?,
+    })
+}
+
 #[test]
 fn asynchronous_mask_correlates_capture_checks_with_control_release() -> SpiceResult<()> {
     for width in [false, true] {
         for release in [15., 12.] {
             let mut network = Network::default();
             let ports: [_; 4] = std::array::from_fn(|_| network.add_net());
-            let q = network.add_net();
+            let output = network.add_net();
             let [data, clock, preset, clear] = ports;
-            let [d, c, p, r] = [
+            let [data_source, clock_source, preset_source, clear_source] = [
                 network.add_source(data)?,
                 network.add_source(clock)?,
                 network.add_source(preset)?,
                 network.add_source(clear)?,
             ];
-            let operation = Operation::from_value(
-                11.,
-                4,
-                Some(AsyncPolicy {
-                    preset: Logic::One,
-                    clear: Logic::One,
-                    both: Logic::Unknown,
-                    both_retained: Logic::Unknown,
-                }),
-                None,
-                None,
-                None,
-            )?;
-            let mut spec = TimingSpec::default();
-            if width {
-                spec.set_vector("timing_clock_min", vec![5., 0.])?;
-            } else {
-                spec.set_vector("timing_setup", vec![5.])?;
-            }
-            spec.set_policies(vec![1.; 5])?;
-            let kernel = LogicKernel {
-                operation,
-                inputs: 4,
-                initial: Logic::Zero,
-                delays: Delays::ZERO,
-                causal: CausalPaths::default(),
-                mode: DelayMode::Transport,
-                pulse: None,
-                strength: DriveStrengths::uniform(Strength::STRONG),
-                invert: Vec::new(),
-                timing: spec.bind(operation, 4)?,
-            };
             network.add_model(
                 GuardedLogic::from_kernel(
-                    kernel,
+                    asynchronous_mask_kernel(width)?,
                     WindowDelays::exact(Delays::ZERO),
                     &WindowPaths::default(),
                 ),
                 &ports,
-                &[q],
+                &[output],
             )?;
             let mut engine = GuardedEngine::new(network, Limits::default())?;
             let low = Drive::strong(Logic::Zero);
@@ -522,33 +531,33 @@ fn asynchronous_mask_correlates_capture_checks_with_control_release() -> SpiceRe
             let origin = Origin::shared(0);
             let mut trial = engine.trial();
             for (source, drive) in [
-                (d, low),
-                (c, if width { high } else { low }),
-                (p, low),
-                (r, high),
+                (data_source, low),
+                (clock_source, if width { high } else { low }),
+                (preset_source, low),
+                (clear_source, high),
             ] {
                 trial.schedule(source, 0., drive)?;
             }
             let event = TimingWindow::exact(10.)?.after(DelayWindow::new(0., 10.)?, origin)?;
             trial.schedule_window(
-                if width { c } else { d },
+                if width { clock_source } else { data_source },
                 &event,
                 if width { low } else { high },
             )?;
             trial.schedule_window(
-                r,
+                clear_source,
                 &TimingWindow::exact(release)?.after(DelayWindow::new(0., 10.)?, origin)?,
                 low,
             )?;
-            trial.schedule(c, 20., high)?;
+            trial.schedule(clock_source, 20., high)?;
             trial.advance_to(40.)?;
             let origins = BTreeMap::from([(origin, 0.7)]);
             let diagnostics = trial.diagnostics()?;
             let ds = diagnostics.realize(&origins, 100_000)?;
-            assert_eq!(ds.len(), usize::from(width || release == 12.));
-            if let Some(d) = ds.first() {
+            assert_eq!(ds.len(), usize::from(width || matches!(release, 12.)));
+            if let Some(data_source) = ds.first() {
                 assert_eq!(
-                    d.violation.kind,
+                    data_source.violation.kind,
                     if width {
                         "clock/gate pulse width"
                     } else {
@@ -557,8 +566,8 @@ fn asynchronous_mask_correlates_capture_checks_with_control_release() -> SpiceRe
                 );
             }
             assert_eq!(
-                *trial.value(q)?.realize(&origins, 100_000)?,
-                if release == 12. { unknown } else { low }
+                *trial.value(output)?.realize(&origins, 100_000)?,
+                if matches!(release, 12.) { unknown } else { low }
             );
             trial.commit()?;
         }

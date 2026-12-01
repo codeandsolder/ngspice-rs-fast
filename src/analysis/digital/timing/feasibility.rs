@@ -680,45 +680,50 @@ mod tests {
 
     #[test]
     fn midpoint_cannot_be_strictly_first_or_last() -> SpiceResult<()> {
-        let u = Origin::shared(0);
-        let v = Origin::shared(1);
-        let t = TimingWindow::exact(100.)?;
-        let a = t
-            .after(DelayWindow::new(0., 10.)?, u)?
-            .after(DelayWindow::new(0., 10.)?, v)?;
-        let b = t.after(DelayWindow::new(0., 20.)?, u)?;
-        let c = t.after(DelayWindow::new(0., 20.)?, v)?;
+        let left_origin = Origin::shared(0);
+        let right_origin = Origin::shared(1);
+        let base = TimingWindow::exact(100.)?;
+        let midpoint = base
+            .after(DelayWindow::new(0., 10.)?, left_origin)?
+            .after(DelayWindow::new(0., 10.)?, right_origin)?;
+        let left_event = base.after(DelayWindow::new(0., 20.)?, left_origin)?;
+        let right_event = base.after(DelayWindow::new(0., 20.)?, right_origin)?;
         for relation in [TimingRelation::Before, TimingRelation::After] {
-            let guard = TimingGuard::compare(a.clone(), b.clone(), relation)
-                .and(TimingGuard::compare(a.clone(), c.clone(), relation));
+            let guard = TimingGuard::compare(midpoint.clone(), left_event.clone(), relation).and(
+                TimingGuard::compare(midpoint.clone(), right_event.clone(), relation),
+            );
             assert_eq!(guard.status(100_000)?, GuardStatus::Impossible);
         }
-        let guard = TimingGuard::compare(a.clone(), b.clone(), TimingRelation::Coincident)
-            .and(TimingGuard::compare(a, c, TimingRelation::Coincident));
+        let guard =
+            TimingGuard::compare(midpoint.clone(), left_event, TimingRelation::Coincident).and(
+                TimingGuard::compare(midpoint, right_event, TimingRelation::Coincident),
+            );
         assert_ne!(guard.status(100_000)?, GuardStatus::Impossible);
         Ok(())
     }
 
     #[test]
     fn exact_strict_feasibility_including_shared_extremum() -> SpiceResult<()> {
-        let u = Origin::shared(0);
-        let v = Origin::shared(1);
-        let t = TimingWindow::exact(10.)?;
-        let a = t.after(DelayWindow::new(0., 2.)?, u)?;
-        let b = t.after(DelayWindow::new(0., 2.)?, v)?;
-        let earliest = TimingWindow::earliest(vec![a.clone(), b.clone()])?;
-        let latest = TimingWindow::latest(vec![a.clone(), b.clone()])?;
-        let middle = t
-            .after(DelayWindow::new(0., 1.)?, u)?
-            .after(DelayWindow::new(0., 1.)?, v)?;
+        let left_origin = Origin::shared(0);
+        let right_origin = Origin::shared(1);
+        let base = TimingWindow::exact(10.)?;
+        let left_event = base.after(DelayWindow::new(0., 2.)?, left_origin)?;
+        let right_event = base.after(DelayWindow::new(0., 2.)?, right_origin)?;
+        let earliest = TimingWindow::earliest(vec![left_event.clone(), right_event.clone()])?;
+        let latest = TimingWindow::latest(vec![left_event.clone(), right_event.clone()])?;
+        let middle = base
+            .after(DelayWindow::new(0., 1.)?, left_origin)?
+            .after(DelayWindow::new(0., 1.)?, right_origin)?;
         let impossible =
             TimingGuard::compare(earliest.clone(), middle.clone(), TimingRelation::After);
         assert_eq!(impossible.status(100_000)?, GuardStatus::Impossible);
         let possible = TimingGuard::compare(earliest, middle.clone(), TimingRelation::Before)
             .and(TimingGuard::compare(middle, latest, TimingRelation::Before));
         assert_ne!(possible.status(100_000)?, GuardStatus::Impossible);
-        let at_zero = TimingGuard::compare(a, t.clone(), TimingRelation::Coincident)
-            .and(TimingGuard::compare(b, t, TimingRelation::Coincident));
+        let at_zero =
+            TimingGuard::compare(left_event, base.clone(), TimingRelation::Coincident).and(
+                TimingGuard::compare(right_event, base, TimingRelation::Coincident),
+            );
         assert_ne!(at_zero.status(100_000)?, GuardStatus::Impossible);
         Ok(())
     }
@@ -784,7 +789,7 @@ mod tests {
         let a = zero.after(DelayWindow::new(0., 1.)?, u)?;
         let b = zero.after(DelayWindow::new(0., 1.)?, v)?;
         let first = TimingWindow::earliest(vec![a.clone(), b.clone()])?;
-        let last = TimingWindow::latest(vec![a.clone(), b.clone()])?;
+        let last = TimingWindow::latest(vec![a.clone(), b])?;
         let sum = a.after(DelayWindow::new(0., 2.)?, v)?;
         let guard = TimingGuard::compare(first, zero, TimingRelation::Coincident)
             .and(TimingGuard::compare(last, one, TimingRelation::Coincident));
@@ -820,7 +825,7 @@ mod tests {
         assert_eq!(intervals[0].first, (4_f64 / 3.).next_up());
         let points =
             guard.observation_intervals(&[(shifted, TimingRelation::Coincident)], 100_000)?;
-        assert!(points.is_empty());
+        assert_eq!(points, [] as [ProjectedInterval; 0]);
         Ok(())
     }
 }

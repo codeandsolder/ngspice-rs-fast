@@ -1171,6 +1171,7 @@ mod tests {
 
     #[test]
     fn dual_edge_and_async_unknown_consensus() -> SpiceResult<()> {
+        use Logic::{One, Unknown, Zero};
         let mut network = Network::default();
         let inputs: Vec<_> = (0..4).map(|_| network.add_net()).collect();
         let out = network.add_net();
@@ -1208,7 +1209,6 @@ mod tests {
         )?;
         let mut engine = Engine::new(network, Limits::default())?;
         let mut trial = engine.trial();
-        use Logic::{One, Unknown, Zero};
         // data, clock, preset, clear. Known dominating controls and
         // ambiguous edges are resolved by possible-outcome consensus.
         let witness = [
@@ -1485,7 +1485,10 @@ mod tests {
         assert_eq!(rejected.diagnostics().len(), 1);
         assert_eq!(rejected.value(output), Some(Drive::strong(Logic::One)));
         drop(rejected);
-        assert!(engine.diagnostics().is_empty());
+        assert_eq!(
+            engine.diagnostics(),
+            [] as [crate::analysis::digital::EventDiagnostic; 0]
+        );
         assert_eq!(engine.value(output), Some(Drive::strong(Logic::Zero)));
         let mut accepted = engine.trial();
         accepted.schedule(c, 2., Drive::strong(Logic::One))?;
@@ -1515,12 +1518,18 @@ mod tests {
                 .to_string()
                 .contains("setup violation")
         );
-        assert!(engine.diagnostics().is_empty());
+        assert_eq!(
+            engine.diagnostics(),
+            [] as [crate::analysis::digital::EventDiagnostic; 0]
+        );
         let mut accepted = engine.trial();
         accepted.schedule(c, 3., Drive::strong(Logic::One))?;
         accepted.advance_to(3.)?;
         accepted.commit()?;
-        assert!(engine.diagnostics().is_empty());
+        assert_eq!(
+            engine.diagnostics(),
+            [] as [crate::analysis::digital::EventDiagnostic; 0]
+        );
         assert_eq!(engine.value(output), Some(Drive::strong(Logic::One)));
         Ok(())
     }

@@ -1030,7 +1030,7 @@ mod tests {
             TimingRelation::NoEarlier,
         ));
         guard = guard.and(TimingGuard::compare(
-            event.clone(),
+            event,
             TimingWindow::exact(3.)?,
             TimingRelation::NoLater,
         ));
@@ -1050,19 +1050,22 @@ mod tests {
         // A = t+u+v is the midpoint of B = t+2u and C = t+2v.
         // Pairwise each can precede or follow either other event, but A
         // cannot be strictly first or last in any physical realization.
-        let u = Origin::shared(0);
-        let v = Origin::shared(1);
+        let left_origin = Origin::shared(0);
+        let right_origin = Origin::shared(1);
         let base = TimingWindow::exact(100.)?;
-        let a = base
-            .after(DelayWindow::new(0., 10.)?, u)?
-            .after(DelayWindow::new(0., 10.)?, v)?;
-        let b = base.after(DelayWindow::new(0., 20.)?, u)?;
-        let c = base.after(DelayWindow::new(0., 20.)?, v)?;
-        let partition = OrderPartition::new(vec![a, b, c], 100_000)?;
+        let midpoint = base
+            .after(DelayWindow::new(0., 10.)?, left_origin)?
+            .after(DelayWindow::new(0., 10.)?, right_origin)?;
+        let left_event = base.after(DelayWindow::new(0., 20.)?, left_origin)?;
+        let right_event = base.after(DelayWindow::new(0., 20.)?, right_origin)?;
+        let partition = OrderPartition::new(vec![midpoint, left_event, right_event], 100_000)?;
         assert_eq!(partition.cases().len(), 3);
         for i in 0..=16 {
             for j in 0..=16 {
-                let values = BTreeMap::from([(u, f64::from(i) / 16.), (v, f64::from(j) / 16.)]);
+                let values = BTreeMap::from([
+                    (left_origin, f64::from(i) / 16.),
+                    (right_origin, f64::from(j) / 16.),
+                ]);
                 let expected = match i.cmp(&j) {
                     Ordering::Less => vec![vec![1], vec![0], vec![2]],
                     Ordering::Equal => vec![vec![0, 1, 2]],
@@ -1100,7 +1103,7 @@ mod tests {
                 .realize(&BTreeMap::from([(u, 0.)]), 100_000)
                 .is_err()
         );
-        assert!(OrderPartition::new(partition.windows.clone(), 1).is_err());
+        assert!(OrderPartition::new(partition.windows, 1).is_err());
         Ok(())
     }
 

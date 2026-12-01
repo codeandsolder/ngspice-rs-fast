@@ -441,7 +441,7 @@ mod tests {
                 if let Some(violation) = selected.first() {
                     assert_eq!(violation.violation.kind, "setup");
                 }
-                let expected = if fraction > 0.5 && policy == 1. {
+                let expected = if fraction > 0.5 && matches!(policy, 1.) {
                     Drive::strong(Logic::Unknown)
                 } else {
                     high
@@ -464,64 +464,70 @@ mod tests {
         Ok(())
     }
 
+    fn report_capture_fixture() -> SpiceResult<(
+        Network,
+        [crate::analysis::digital::SourceId; 4],
+        crate::analysis::digital::NetId,
+    )> {
+        use super::super::source_logic::AsyncPolicy;
+        use Logic::{Unknown, Zero};
+        let mut network = Network::default();
+        let ports = std::array::from_fn::<_, 4, _>(|_| network.add_net());
+        let output = network.add_net();
+        let [data, clock, preset, clear] = ports;
+        let sources = [
+            network.add_source(data)?,
+            network.add_source(clock)?,
+            network.add_source(preset)?,
+            network.add_source(clear)?,
+        ];
+        let operation = Operation::from_value(
+            11.,
+            4,
+            Some(AsyncPolicy {
+                preset: Zero,
+                clear: Zero,
+                both: Unknown,
+                both_retained: Unknown,
+            }),
+            None,
+            None,
+            None,
+        )?;
+        let mut spec = TimingSpec::default();
+        spec.set_vector("timing_setup", vec![2.])?;
+        spec.set_vector("timing_hold", vec![2.])?;
+        spec.set_vector("timing_clock_min", vec![3., 3.])?;
+        spec.set_vector("timing_async_min", vec![3., 3.])?;
+        spec.set_vector("timing_recovery", vec![2., 2.])?;
+        spec.set_policies(vec![2., 2., 2., 1., 2.])?;
+        network.add_model(
+            LogicKernel {
+                operation,
+                inputs: 4,
+                initial: Zero,
+                delays: Delays::ZERO,
+                causal: CausalPaths::default(),
+                mode: DelayMode::Transport,
+                pulse: None,
+                strength: DriveStrengths::uniform(Strength::STRONG),
+                invert: Vec::new(),
+                timing: spec.bind(operation, 4)?,
+            },
+            &ports,
+            &[output],
+        )?;
+        Ok((network, sources, output))
+    }
+
     #[test]
     fn report_only_capture_and_unknown_async_width_share_native_policy() -> SpiceResult<()> {
-        use super::super::source_logic::AsyncPolicy;
-        use crate::analysis::digital::{Engine, NetId, SourceId};
+        use crate::analysis::digital::Engine;
         use Logic::{One, Unknown, Zero};
 
-        let bind = || -> SpiceResult<(Network, [SourceId; 4], NetId)> {
-            let mut network = Network::default();
-            let ports = std::array::from_fn::<_, 4, _>(|_| network.add_net());
-            let output = network.add_net();
-            let [data, clock, preset, clear] = ports;
-            let sources = [
-                network.add_source(data)?,
-                network.add_source(clock)?,
-                network.add_source(preset)?,
-                network.add_source(clear)?,
-            ];
-            let operation = Operation::from_value(
-                11.,
-                4,
-                Some(AsyncPolicy {
-                    preset: Zero,
-                    clear: Zero,
-                    both: Unknown,
-                    both_retained: Unknown,
-                }),
-                None,
-                None,
-                None,
-            )?;
-            let mut spec = TimingSpec::default();
-            spec.set_vector("timing_setup", vec![2.])?;
-            spec.set_vector("timing_hold", vec![2.])?;
-            spec.set_vector("timing_clock_min", vec![3., 3.])?;
-            spec.set_vector("timing_async_min", vec![3., 3.])?;
-            spec.set_vector("timing_recovery", vec![2., 2.])?;
-            spec.set_policies(vec![2., 2., 2., 1., 2.])?;
-            network.add_model(
-                LogicKernel {
-                    operation,
-                    inputs: 4,
-                    initial: Zero,
-                    delays: Delays::ZERO,
-                    causal: CausalPaths::default(),
-                    mode: DelayMode::Transport,
-                    pulse: None,
-                    strength: DriveStrengths::uniform(Strength::STRONG),
-                    invert: Vec::new(),
-                    timing: spec.bind(operation, 4)?,
-                },
-                &ports,
-                &[output],
-            )?;
-            Ok((network, sources, output))
-        };
-        let (network, sources, output) = bind()?;
+        let (network, sources, output) = report_capture_fixture()?;
         let mut scalar = Engine::new(network, Limits::default())?;
-        let (network, guarded_sources, guarded_output) = bind()?;
+        let (network, guarded_sources, guarded_output) = report_capture_fixture()?;
         let mut guarded = GuardedEngine::new(network, Limits::default())?;
         let mut st = scalar.trial();
         let mut gt = guarded.trial();

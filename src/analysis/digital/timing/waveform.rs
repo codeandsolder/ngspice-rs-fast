@@ -335,8 +335,8 @@ mod tests {
         for fraction in [0., 0.25, 0.5, 0.75, 1.] {
             for time in [0., 10., 12.5, 15., 17.5, 20., 25.] {
                 let expected = if fraction < 0.5
-                    && time >= 10. + 20. * fraction
-                    && time < 15. + 10. * fraction
+                    && time >= 20_f64.mul_add(fraction, 10.)
+                    && time < 10_f64.mul_add(fraction, 15.)
                 {
                     high
                 } else {

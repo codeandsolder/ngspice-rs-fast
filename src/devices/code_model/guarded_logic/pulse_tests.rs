@@ -145,8 +145,8 @@ fn correlated_pulse_qualification_matches_each_exact_width_including_equality() 
         let mut exact = Engine::new(network, Limits::default())?;
         let mut exact = exact.trial();
         exact.schedule(source, 0., low)?;
-        exact.schedule(source, 10. + 10. * fraction, high)?;
-        exact.schedule(source, 11. + 14. * fraction, low)?;
+        exact.schedule(source, 10_f64.mul_add(fraction, 10.), high)?;
+        exact.schedule(source, 14_f64.mul_add(fraction, 11.), low)?;
         exact.advance_to(40.)?;
         let assignment = BTreeMap::from([(origin, fraction)]);
         for (wave, net) in waves.iter().zip(exact_nets) {
