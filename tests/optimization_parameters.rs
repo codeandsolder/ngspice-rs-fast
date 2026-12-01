@@ -1,4 +1,5 @@
 //! #112: topology-aware, independently reproducible reusable candidate plans.
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -171,13 +172,13 @@ fn one_hundred_twenty_eight_typed_resistor_sites_keep_numeric_fidelity_and_aba_s
     let netlist = |values: &[f64]| {
         let mut body = String::from("v1 in 0 dc 10\n");
         for (index, value) in values.iter().enumerate() {
-            body.push_str(&format!(".param p{index}={value:.17e}\n"));
+            let _ = writeln!(body, ".param p{index}={value:.17e}");
             let (pos, neg) = if index == 0 {
                 ("in", "out")
             } else {
                 ("out", "0")
             };
-            body.push_str(&format!("r{index} {pos} {neg} {{p{index}}}\n"));
+            let _ = writeln!(body, "r{index} {pos} {neg} {{p{index}}}");
         }
         deck(&body)
     };
@@ -379,7 +380,6 @@ fn independent_concurrent_sessions_never_share_candidate_or_topology_state() {
 #[test]
 #[ignore = "opt-in candidate preparation benchmark"]
 fn benchmark_repeated_candidate_preparation() {
-    use std::fmt::Write as _;
     use std::hint::black_box;
     use std::time::Instant;
 
@@ -546,7 +546,6 @@ fn only_effective_option_dependencies_invalidate_baseline_configuration() {
 #[test]
 #[ignore = "opt-in nonlinear candidate preparation benchmark"]
 fn benchmark_behavioural_candidate_preparation() {
-    use std::fmt::Write as _;
     use std::hint::black_box;
     use std::time::{Duration, Instant};
 

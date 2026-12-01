@@ -2,6 +2,7 @@
 //! rawfile streaming. The in-memory row buffer is independent of row count.
 
 use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -63,7 +64,7 @@ fn c_loads_file(ngspice: &std::ffi::OsStr, dir: &Path, filename: &str, checks: &
     let file = dir.join(filename);
     let mut control = format!("C rawfile loading\n.control\nload {}\n", file.display());
     for &(plot, signal) in checks {
-        control.push_str(&format!("setplot {plot}\nprint {signal}\n"));
+        let _ = writeln!(control, "setplot {plot}\nprint {signal}");
     }
     control.push_str("quit\n.endc\n.end\n");
     let script = dir.join("load.cir");

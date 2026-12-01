@@ -3,6 +3,7 @@
 //! at 100k candidates. The optimizer and any search heuristics are external.
 
 use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
+use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Instant;
@@ -83,13 +84,13 @@ fn setup(
     let mut tunables = Vec::with_capacity(dimensions);
     for axis in 0..dimensions {
         let name = format!("p{axis}");
-        body.push_str(&format!(".param {name}={}\n", baseline(axis)));
+        let _ = writeln!(body, ".param {name}={}", baseline(axis));
         let (positive, negative) = if axis == 0 {
             ("in", "out")
         } else {
             ("out", "0")
         };
-        body.push_str(&format!("r{axis} {positive} {negative} {{{name}}}\n"));
+        let _ = writeln!(body, "r{axis} {positive} {negative} {{{name}}}");
         tunables.push(name);
     }
     body.push_str("d1 out 0 nonlinear\n.model nonlinear d(is=1e-12 n=1.4 cjo=1e-12)\n.end\n");
