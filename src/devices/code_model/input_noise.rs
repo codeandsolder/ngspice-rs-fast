@@ -172,7 +172,7 @@ impl InputVoltageNoise {
         if tangents.iter().any(|tangent| !tangent.is_finite()) {
             return Err(invalid("nonfinite voltage-noise command tangent"));
         }
-        let response = if tangents == [0.; 2] {
+        let response = if tangents.into_iter().all(|tangent| tangent == 0.) {
             Complex::ZERO
         } else {
             input.differential_response(
