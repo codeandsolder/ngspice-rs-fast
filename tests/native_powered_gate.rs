@@ -1,6 +1,12 @@
 //! Replay independent terminal observations through native circuit execution.
+#[path = "native_powered_gate/transition.rs"]
+mod transition;
+
 use ngspice_rs::analysis::{AnalysisInput, AnalysisPlan, RunConfig, companion_transient};
-use ngspice_rs::devices::Circuit;
+use ngspice_rs::devices::{
+    AnalysisMode, Circuit, Forcing, Limit, LoadRequest, StateHistory, TransientTiming, TrialState,
+};
+use ngspice_rs::maths::{IntegrationMethod, StepHistory, Vector};
 use ngspice_rs::netlist::{Parser, source::parse_deck_text};
 use ngspice_rs::primitives::{AnalysisKind, SpiceResult};
 use std::fmt::Write as _;
@@ -112,7 +118,10 @@ fn independent_ac_terminal_basis() -> SpiceResult<()> {
             &["lin", "1", frequency, frequency],
         )?
         .run(&mut circuit, &config.context())?;
-        for (name, pair) in CURRENTS.into_iter().zip(expected.chunks_exact(2)) {
+        let (pairs, remainder) = expected.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        assert_eq!(pairs.len(), CURRENTS.len());
+        for (name, pair) in CURRENTS.into_iter().zip(pairs) {
             let actual = plot.value(name, 0).unwrap();
             close(row, actual.re, number(pair[0]), 2e-10, 1e-18);
             close(row, actual.im, number(pair[1]), 2e-10, 1e-18);
@@ -381,10 +390,32 @@ fn descending_and_ascending_dc_sweeps_recompute_the_receiver() -> SpiceResult<()
     Ok(())
 }
 
+fn gate_solution(circuit: &Circuit, values: [f64; 5]) -> SpiceResult<Vector> {
+    let mut solution = Vector::zeros(circuit.unknown_count());
+    for (name, value) in ["dd", "ss", "in", "q", "bar"].into_iter().zip(values) {
+        let row = circuit
+            .unknowns()
+            .node_row(circuit.nodes().get(name).unwrap())
+            .unwrap();
+        solution.set(row, value)?;
+    }
+    Ok(solution)
+}
+
+fn check_charge_history(slots: &[usize], start: usize, values: &[f64], expected: [f64; 4]) {
+    for (&slot, charge) in slots.iter().zip(expected) {
+        close(
+            "independent stored charge",
+            values[start + slot],
+            charge,
+            1e-14,
+            1e-24,
+        );
+    }
+}
+
 #[test]
 fn trial_charge_slots_are_independent_and_rejections_preserve_accepted_state() -> SpiceResult<()> {
-    use ngspice_rs::devices::{AnalysisMode, LoadRequest, StateHistory, TrialState};
-    use ngspice_rs::maths::{IntegrationMethod, StepHistory, Vector};
     let text = "rail gate rollback\nvdd dd 0 5\nvss ss 0 1\nvin in 0 0\nvq q 0 2\nvbar bar 0 3\na1 %vd(dd ss) %v[q bar] %v[in] model\n.model model rail_powered_gate(cap_upper=2n cap_lower=3n rise_time=1u fall_time=2u)\n.end\n";
     let (circuit, config) = deck(text)?;
     let context = config.context().model_context();
@@ -397,17 +428,6 @@ fn trial_charge_slots_are_independent_and_rejections_preserve_accepted_state() -
     let slots = device.truncation_slots();
     assert_eq!(slots.len(), 4);
     let range = circuit.state_rows(ordinal).unwrap();
-    let solution = |values: [f64; 5]| -> SpiceResult<Vector> {
-        let mut solution = Vector::zeros(circuit.unknown_count());
-        for (name, value) in ["dd", "ss", "in", "q", "bar"].into_iter().zip(values) {
-            let row = circuit
-                .unknowns()
-                .node_row(circuit.nodes().get(name).unwrap())
-                .unwrap();
-            solution.set(row, value)?;
-        }
-        Ok(solution)
-    };
     let coefficients = StepHistory::new().trial(IntegrationMethod::Trapezoidal, 1, 1e-6, 0.5)?;
     let load = |history: &StateHistory,
                 mode: AnalysisMode,
@@ -421,7 +441,10 @@ fn trial_charge_slots_are_independent_and_rejections_preserve_accepted_state() -
                 model_context: &context,
                 integration: mode.is_transient().then_some(&coefficients),
                 history,
-                forcing: None,
+                forcing: mode.is_transient().then_some(Forcing {
+                    limit: Limit::Right,
+                    timing: TransientTiming::new(1e-6, 10e-6, 1e-6)?,
+                }),
             },
             &mut circuit.new_matrix()?,
             &mut Vector::zeros(circuit.unknown_count()),
@@ -430,20 +453,12 @@ fn trial_charge_slots_are_independent_and_rejections_preserve_accepted_state() -
         Ok(trial)
     };
     let mut history = circuit.state_history()?;
-    let bias = solution([5., 1., 0., 2., 3.])?;
+    let bias = gate_solution(&circuit, [5., 1., 0., 2., 3.])?;
     let first = load(&history, AnalysisMode::OperatingPoint, &bias)?;
     circuit.accept_point(&bias, Some(0.), &mut history, first)?;
     let accepted = history.clone();
     let prior = [6e-9, 3e-9, 4e-9, 6e-9];
-    for (&slot, charge) in slots.iter().zip(prior) {
-        close(
-            "initial independent charge",
-            history.accepted(1).unwrap()[range.start + slot],
-            charge,
-            1e-14,
-            1e-24,
-        );
-    }
+    check_charge_history(&slots, range.start, history.accepted(1).unwrap(), prior);
     let mode = AnalysisMode::Transient {
         time: 1e-6,
         dt: 1e-6,
@@ -467,11 +482,11 @@ fn trial_charge_slots_are_independent_and_rejections_preserve_accepted_state() -
             );
         }
     };
-    let rejected = solution([6., 1., 6., 4., 2.])?;
+    let rejected = gate_solution(&circuit, [6., 1., 6., 4., 2.])?;
     let discarded = load(&history, mode, &rejected)?;
     check(&discarded, [4e-9, 9e-9, 8e-9, 3e-9]);
     assert_eq!(history, accepted);
-    let committed = solution([5., 0., 0., 1., 4.])?;
+    let committed = gate_solution(&circuit, [5., 0., 0., 1., 4.])?;
     let next = load(&history, mode, &committed)?;
     check(&next, [8e-9, 3e-9, 2e-9, 12e-9]);
     assert_eq!(history, accepted);
@@ -482,14 +497,11 @@ fn trial_charge_slots_are_independent_and_rejections_preserve_accepted_state() -
             .is_err()
     );
     assert_eq!(history.depth(), 2);
-    for (&slot, charge) in slots.iter().zip([8e-9, 3e-9, 2e-9, 12e-9]) {
-        close(
-            "published charge",
-            history.accepted(1).unwrap()[range.start + slot],
-            charge,
-            1e-14,
-            1e-24,
-        );
-    }
+    check_charge_history(
+        &slots,
+        range.start,
+        history.accepted(1).unwrap(),
+        [8e-9, 3e-9, 2e-9, 12e-9],
+    );
     Ok(())
 }
