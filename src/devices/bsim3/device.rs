@@ -575,8 +575,8 @@ impl Bsim3 {
                     )
                 })?;
                 context.geometry_scale = native.scale;
-                let mut physical = native.params.physical_model(&context)?;
                 if let Some(accepted) = accepted.as_ref() {
+                    let mut physical = accepted.physical.stage_model_setup(&context)?;
                     Cached::compile_staged(
                         &native.params,
                         &mut physical,
@@ -589,7 +589,7 @@ impl Bsim3 {
                 } else {
                     Cached::compile(
                         &native.params,
-                        &mut physical,
+                        &mut native.params.physical_model(&context)?,
                         &native.instance,
                         &native.inputs,
                         &context,
@@ -646,16 +646,18 @@ impl Bsim3 {
             }
             models.insert(
                 device.model_name.to_ascii_lowercase(),
-                (previous.physical.clone(), previous.cache.nominal),
+                previous.physical.clone(),
             );
             active.push((device, previous));
         }
-        for (physical, nominal) in models.values_mut() {
-            *physical = physical.stage_temperature(
-                context,
-                matches!(event, NativeSetupEvent::FirstTask | NativeSetupEvent::Reset)
-                    || nominal.to_bits() != context.nominal_temperature.to_bits(),
-            )?;
+        for physical in models.values_mut() {
+            *physical = match event {
+                NativeSetupEvent::FirstTask | NativeSetupEvent::Reset => {
+                    physical.reset_model(context)?
+                }
+                NativeSetupEvent::NextTask => physical.stage_model_setup(context)?,
+                NativeSetupEvent::Temperature => physical.stage_temperature(context)?,
+            };
         }
         let mut staged = Vec::with_capacity(active.len());
         for (device, previous) in active {
@@ -663,7 +665,7 @@ impl Bsim3 {
                 .native
                 .as_ref()
                 .ok_or_else(|| SpiceError::circuit("missing native BSIM3 recipe"))?;
-            let (physical, _) = models
+            let physical = models
                 .get_mut(&device.model_name.to_ascii_lowercase())
                 .ok_or_else(|| SpiceError::circuit("missing native BSIM3 model history"))?;
             let occurrence = match event {

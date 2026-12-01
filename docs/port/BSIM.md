@@ -1,15 +1,33 @@
 # BSIM3 and BSIM4 (`M`, M11, #90)
 
-**Status: BSIM3 B3-0 (input, setup), B3-1 (temperature/setup), B3-2 (DC),
-B3-3 (`capMod=0–3` quasi-static charges and transient) and B3-4 (`b3acld.c` AC/`.dc`/`.pz` and
-`b3noi.c` noise) are implemented for BSIM3v3.3.** Levels 8/49 select the
-BSIM3v3.3 schema, validate explicit setters after model binning (#109) and
-build a real device: `.op`, `.dc`, `.ac`, `.pz`, `.tf` and `.tran` solve
-through `b3ld.c`/`b3acld.c`/`b3pzld.c`, `.noise` through `b3noi.c`, and `.disto`
-treats the device as linear, as C does (no `DEVdisto`). The device runs C's
-`BSIM3convTest` and `BSIM3trunc`. **NQS:** first-order native state/AC binding is implemented for both independent selectors. **Still refused:** unqualified charge selectors, negative XPART, NQS noise, ACNQS pole-zero, `.sens` and older BSIM3 versions. Higher-order augmented Taylor is tracked separately. Each names its C file instead of substituting a law. BSIM3 is
-a reimplementation, not a translation: it agrees with C to about 1e-9 at a
-converged point but is not bit-exact.
+**Status: native BSIM3 v3.2, v3.2.2, v3.2.3, v3.2.4 and v3.3 physical
+kernels are bound through the shared prepared artifact.** Levels 8/49 select
+the family from the first VERSION token and bind the final ordered revision
+setter. The v3.2 and v3.3 source schemas are distinct; a v3.2 card does not
+admit ACNQSMOD or LINTNOI. The solver owns physical series-prime and NQS
+coordinates, sparse stamping, limiting, integration history and diagnostics.
+All CAPMOD 0–3 modes and native QS/NQS AC, DC and transient behavior are
+qualified for v3.2, with NOIMOD 1–4 noise including NQS. Native v3.3 QS noise
+and first-order NQS state/AC remain supported with their existing admission
+boundaries. Negative XPART, unqualified charge selectors and unsupported
+analysis modes fail explicitly.
+
+Native v3.2 setup and temperature events are separate from speculative
+numerical preparation. Explicit L compounds LMLT on accepted setup; omitted
+L resets first. Old revision junction densities retain accepted temperature
+mutations only where native given bits allow them. Omitted CJ/CJSW reset on
+setup and omitted CJSWG inherits the current stored CJSW. The exact model
+setup transition is implemented in the producer, including circuit versus
+explicit TNOM, and the solver stages all occurrences before publishing a
+new history. Reset starts from the source; unchanged analysis retries do
+not advance it.
+
+Independent native ngspice 47 circuit fixtures in
+`tests/fixtures/native_bsim3v32` cover 256 loaded DC/AC/noise circuits, 128
+transient circuits with both channel orientations, and repeated setup,
+temperature sweeps and reset. Native references include internal prime and
+charge coordinates. The physical laws are shared, not separate solver-side
+copies of the native model.
 
 **BSIM4 (4.8.3, `bsim4/`, levels 14/54) is ported and simulates every
 analysis C supports for it:** `.op`, `.dc` (sources, temperature, instance
@@ -36,7 +54,7 @@ keeps its acceptance criteria and lands here.
    `bsim4v7/`.
 
 Explicit non-goals: BSIM-SOI (`bsim3soi_{fd,dd,pd}`, `bsimsoi`), HiSIM2/HiSIM-HV,
-and the older `bsim3v0`/`bsim3v1`/`bsim3v32`
+and the older `bsim3v0`/`bsim3v1`
 and `bsim4v5`/`bsim4v6`/`bsim4v7` variants. A `version=` string that selects one
 of those stays an explicit `NotYetPorted` naming its C directory - never a
 silently substituted model.

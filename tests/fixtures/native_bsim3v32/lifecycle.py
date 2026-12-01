@@ -39,6 +39,34 @@ def generate(binary, root):
             print(revision, index, *(f"{v:.17g}" for v in row))
 
 
+def generate_mixed(binary, root):
+    """Same two occurrences, with mixed given-bit density and TNOM setters."""
+    import itertools
+    print("# native ngspice 47: mixed density presence, nominal changes, temp sweep, reset")
+    print("# revision given_mask explicit_tnom op_index explicit_L omitted_L explicit_Cbd omitted_Cbd")
+    for revision, mask, explicit_tnom in itertools.product(REVISIONS, range(8), (0, 1)):
+        body = BODY.replace("VERSION", revision)
+        for index, field in enumerate((" cj=1m", " cjsw=2e-10", " cjswg=3e-10")):
+            if not mask & (1 << index):
+                body = body.replace(field, "")
+        if explicit_tnom:
+            body = body.replace(" lmlt=1.2", " lmlt=1.2 tnom=27")
+        script = ("op", "set temp=77", "op", "op", "option tnom=42", "op",
+                  "set temp=27", "op", "dc temp 27 77 25", "op", "reset", "op")
+        controls = ["set num_threads=1", "set numdgt=17"]
+        for line in script:
+            controls.append(line)
+            if line == "op":
+                controls.append("print " + " ".join(KEYS))
+        deck = body + ".control\n" + "\n".join(controls) + "\nquit\n.endc\n.end\n"
+        (root / "reference.cir").write_text(deck)
+        run = subprocess.run([binary, "-b", "-n", "reference.cir"], cwd=root, capture_output=True, text=True, check=True, timeout=30)
+        columns = [[float(v) for v in re.findall(rf"^{re.escape(key)}\s*=\s*(\S+)", run.stdout, re.M)] for key in KEYS]
+        assert all(len(column) == 7 for column in columns), (revision, mask, explicit_tnom, columns)
+        for index, row in enumerate(zip(*columns, strict=True)):
+            print(revision, mask, explicit_tnom, index, *(f"{v:.17g}" for v in row))
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="native-bsim3v32-lifecycle-") as directory:
-        generate(sys.argv[1], Path(directory))
+        (generate_mixed if "--mixed" in sys.argv else generate)(sys.argv[1], Path(directory))

@@ -142,10 +142,7 @@ fn native_dc_ac_and_noise() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[test]
-fn native_repeated_setup_and_temperature_lifecycle() -> anyhow::Result<()> {
-    use ngspice_rs::cli::control::{ScriptLimits, run_file};
-    const BODY: &str = "BSIM3 lifecycle\n\
+const LIFECYCLE_BODY: &str = "BSIM3 lifecycle\n\
         vd d 0 0.1\nvg g 0 1.5\n\
         m1 d g 0 0 mm l=5u w=5u ad=10p as=10p pd=12u ps=12u nrd=0 nrs=0\n\
         m2 d g 0 0 mm w=5u ad=10p as=10p pd=12u ps=12u nrd=0 nrs=0\n\
@@ -154,6 +151,10 @@ fn native_repeated_setup_and_temperature_lifecycle() -> anyhow::Result<()> {
         .save @m1[l] @m2[l] @m1[capbd] @m2[capbd]\n\
         .control\nop\nop\noption temp=77\nop\nop\noption temp=27\nop\n\
         dc temp 27 77 25\nop\nreset\nop\nquit\n.endc\n.end\n";
+
+#[test]
+fn native_repeated_setup_and_temperature_lifecycle() -> anyhow::Result<()> {
+    use ngspice_rs::cli::control::{ScriptLimits, run_file};
     let rows = include_str!("fixtures/native_bsim3v32/lifecycle.tsv");
     let rows = rows
         .lines()
@@ -163,7 +164,7 @@ fn native_repeated_setup_and_temperature_lifecycle() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("lifecycle.cir");
     for revision in ["3.2", "3.2.2", "3.2.3", "3.2.4"] {
-        std::fs::write(&path, BODY.replace("VERSION", revision))?;
+        std::fs::write(&path, LIFECYCLE_BODY.replace("VERSION", revision))?;
         let mut output = Vec::new();
         let report = run_file(&path, true, ScriptLimits::default(), &mut output)?;
         let plots = report
@@ -179,6 +180,67 @@ fn native_repeated_setup_and_temperature_lifecycle() -> anyhow::Result<()> {
             let expected = row
                 .split_whitespace()
                 .skip(2)
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            for (name, expected) in ["@m1[l]", "@m2[l]", "@m1[capbd]", "@m2[capbd]"]
+                .into_iter()
+                .zip(expected)
+            {
+                close(
+                    value(&plot.plot, name, 0).re,
+                    expected,
+                    2e-10,
+                    1e-25,
+                    name,
+                    row,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_mixed_density_and_nominal_setup_history() -> anyhow::Result<()> {
+    use ngspice_rs::cli::control::{ScriptLimits, run_file};
+    let rows = include_str!("fixtures/native_bsim3v32/lifecycle-mixed.tsv")
+        .lines()
+        .filter(|row| !row.starts_with('#'))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 448);
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("lifecycle.cir");
+    for group in rows.as_chunks::<7>().0 {
+        let header = group[0].split_whitespace().collect::<Vec<_>>();
+        let mut deck = LIFECYCLE_BODY.replace("VERSION", header[0]).replace(
+            "op\nop\noption temp=77\nop\nop\noption temp=27",
+            "op\noption temp=77\nop\nop\noption tnom=42\nop\noption temp=27",
+        );
+        let mask: u8 = header[1].parse()?;
+        for (index, field) in [" cj=1m", " cjsw=2e-10", " cjswg=3e-10"]
+            .into_iter()
+            .enumerate()
+        {
+            if mask & (1 << index) == 0 {
+                deck = deck.replace(field, "");
+            }
+        }
+        if header[2] == "1" {
+            deck = deck.replace(" lmlt=1.2", " lmlt=1.2 tnom=27");
+        }
+        std::fs::write(&path, deck)?;
+        let mut output = Vec::new();
+        let report = run_file(&path, true, ScriptLimits::default(), &mut output)?;
+        let plots = report
+            .plots
+            .iter()
+            .filter(|plot| plot.plot.name.starts_with("op"))
+            .collect::<Vec<_>>();
+        assert_eq!(plots.len(), 7, "{}", String::from_utf8_lossy(&output));
+        for (plot, row) in plots.into_iter().zip(group) {
+            let expected = row
+                .split_whitespace()
+                .skip(4)
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()?;
             for (name, expected) in ["@m1[l]", "@m2[l]", "@m1[capbd]", "@m2[capbd]"]

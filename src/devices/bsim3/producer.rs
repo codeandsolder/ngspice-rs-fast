@@ -169,14 +169,7 @@ impl PhysicalModel {
             .map_err(|error| SpiceError::parse(self.source.location.clone(), error.to_string()))
     }
 
-    pub(super) fn stage_temperature(
-        &self,
-        context: &ModelContext,
-        fresh: bool,
-    ) -> SpiceResult<Self> {
-        if fresh {
-            return Self::new(&self.source, context);
-        }
+    pub(super) fn stage_temperature(&self, context: &ModelContext) -> SpiceResult<Self> {
         let mut result = self.clone();
         result.setup = self
             .setup
@@ -184,6 +177,23 @@ impl PhysicalModel {
             .map_err(|error| physical_error(&error, &self.source.location))?;
         result.gmin = context.gmin;
         Ok(result)
+    }
+
+    pub(super) fn stage_model_setup(&self, context: &ModelContext) -> SpiceResult<Self> {
+        let mut result = self.clone();
+        result.setup = self
+            .setup
+            .next_v32_setup(
+                self.source.model_defaults(context)?,
+                context.temperature + 273.15,
+            )
+            .map_err(|error| physical_error(&error, &self.source.location))?;
+        result.gmin = context.gmin;
+        Ok(result)
+    }
+
+    pub(super) fn reset_model(&self, context: &ModelContext) -> SpiceResult<Self> {
+        Self::new(&self.source, context)
     }
 
     pub(super) fn reported_length(&self, occurrence: &OccurrenceState) -> SpiceResult<Real> {
