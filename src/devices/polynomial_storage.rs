@@ -458,14 +458,15 @@ impl Device for PolynomialDevice {
         })
     }
 
-    fn initial_voltage_storage(
+    fn initial_voltage_storages(
         &self,
         context: &ModelContext,
-    ) -> SpiceResult<Option<InitialVoltageStorage>> {
+    ) -> SpiceResult<Vec<InitialVoltageStorage>> {
         if self.recipe.kind == Kind::Inductor {
-            return Ok(None);
+            return Ok(Vec::new());
         }
-        Ok(Some(InitialVoltageStorage {
+        Ok(vec![InitialVoltageStorage {
+            terminals: self.terminals,
             voltage: self.initial(),
             slot: 0,
             history: VoltageStorageHistory::Polynomial {
@@ -473,7 +474,7 @@ impl Device for PolynomialDevice {
                 equation_scale: -1.,
             },
             equation: Some(0),
-        }))
+        }])
     }
 
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {

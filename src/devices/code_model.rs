@@ -7,6 +7,7 @@ mod continuous_switch;
 mod continuous_switch_device;
 mod frequency;
 mod phase_ramp;
+mod powered_gate;
 pub mod rational;
 pub mod source;
 mod source_logic;

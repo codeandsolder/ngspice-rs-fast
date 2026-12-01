@@ -314,7 +314,7 @@ pub(super) fn uic_start(
         }
     }
     for index in 0..circuit.device_count() {
-        if let Some(voltage) = bound_initial_voltage(circuit, index, &x, context)? {
+        for voltage in bound_initial_voltages(circuit, index, &x, context)? {
             charges.push((voltage.slot, voltage.history.at(voltage.voltage)?.0));
         }
     }
@@ -370,59 +370,60 @@ fn bound_initial_coordinates(
     Ok(bound)
 }
 
-fn bound_initial_voltage(
+fn bound_initial_voltages(
     circuit: &Circuit,
     index: usize,
     initial: &Vector,
     context: &ModelContext,
-) -> SpiceResult<Option<CapacitorInitial>> {
+) -> SpiceResult<Vec<CapacitorInitial>> {
     let device = &circuit.devices()[index];
-    let Some(storage) = device.initial_voltage_storage(context)? else {
-        return Ok(None);
-    };
-    let [positive, negative, ..] = device.terminals() else {
-        return Err(failure("voltage storage needs two terminals"));
-    };
-    let positive = VoltageVertex::bind(circuit, *positive)?;
-    let negative = VoltageVertex::bind(circuit, *negative)?;
-    let at = |vertex| match vertex {
-        VoltageVertex::Ground => 0.,
-        VoltageVertex::Node(AbsoluteRow(row)) => initial.as_slice()[row],
-    };
-    let voltage = storage
-        .voltage
-        .unwrap_or_else(|| at(positive) - at(negative));
-    let states = circuit
-        .state_rows(index)
-        .ok_or_else(|| failure("missing voltage storage range"))?;
-    if storage.slot >= states.len()
-        || !storage.history.at(voltage)?.0.is_finite()
-        || !voltage.is_finite()
-    {
-        return Err(failure("invalid initial voltage storage binding"));
-    }
-    let equation = storage
-        .equation
-        .map(|equation| {
-            let rows = circuit
-                .branch_rows(index)
-                .ok_or_else(|| failure("missing voltage evolution row"))?;
-            if equation >= rows.len() {
-                return Err(failure("voltage evolution row outside device"));
+    device
+        .initial_voltage_storages(context)?
+        .into_iter()
+        .map(|storage| {
+            let [positive, negative] = storage.terminals;
+            let positive = VoltageVertex::bind(circuit, positive)?;
+            let negative = VoltageVertex::bind(circuit, negative)?;
+            let at = |vertex| match vertex {
+                VoltageVertex::Ground => 0.,
+                VoltageVertex::Node(AbsoluteRow(row)) => initial.as_slice()[row],
+            };
+            let voltage = storage
+                .voltage
+                .unwrap_or_else(|| at(positive) - at(negative));
+            let states = circuit
+                .state_rows(index)
+                .ok_or_else(|| failure("missing voltage storage range"))?;
+            if storage.slot >= states.len()
+                || !storage.history.at(voltage)?.0.is_finite()
+                || !voltage.is_finite()
+            {
+                return Err(failure("invalid initial voltage storage binding"));
             }
-            Ok(AbsoluteRow(rows.start + equation))
+            let equation = storage
+                .equation
+                .map(|equation| {
+                    let rows = circuit
+                        .branch_rows(index)
+                        .ok_or_else(|| failure("missing voltage evolution row"))?;
+                    if equation >= rows.len() {
+                        return Err(failure("voltage evolution row outside device"));
+                    }
+                    Ok(AbsoluteRow(rows.start + equation))
+                })
+                .transpose()?;
+            Ok(CapacitorInitial {
+                slot: states.start + storage.slot,
+                history: storage.history,
+                name: device.name().to_owned(),
+                positive,
+                negative,
+                voltage,
+                equation,
+                exact_startup: device.exact_startup_storage().is_some(),
+            })
         })
-        .transpose()?;
-    Ok(Some(CapacitorInitial {
-        slot: states.start + storage.slot,
-        history: storage.history,
-        name: device.name().to_owned(),
-        positive,
-        negative,
-        voltage,
-        equation,
-        exact_startup: device.exact_startup_storage().is_some(),
-    }))
+        .collect()
 }
 
 /// Storage constraints for the instantaneous circuit, in device order.
@@ -553,7 +554,7 @@ impl ImpulseStorage {
                     return Err(failure("duplicate fixed initial coordinate"));
                 }
             }
-            if let Some(voltage) = bound_initial_voltage(circuit, index, initial, context)? {
+            for voltage in bound_initial_voltages(circuit, index, initial, context)? {
                 storage.capacitors.push(voltage);
             }
             if let Some((row, item)) = bound_expression_storage(circuit, index, values)?

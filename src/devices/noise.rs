@@ -91,6 +91,8 @@ pub enum NoiseFamily {
     Prepared,
     /// Finite winding constraint and shunt thermal generators.
     Transformer,
+    /// Independent thermal branches of a rail-powered output.
+    RailPoweredGate,
 }
 
 /// A generalized source injects into native MNA equation coordinates.

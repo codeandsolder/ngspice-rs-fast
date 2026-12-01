@@ -115,6 +115,8 @@ pub enum ModelFamily {
     LogicEvent,
     /// Native ideal logic voltage bridge.
     LogicVoltage,
+    /// Physical rail-powered gate.
+    RailPoweredGate,
     /// Timed conductance switch.
     TimedSwitch,
     /// XSPICE cubic logarithmic switch.
@@ -166,6 +168,7 @@ impl ModelFamily {
             "xfer" | "polar_xfer" => Some(Self::FrequencyTransfer),
             "preprocess_logic_event" => Some(Self::LogicEvent),
             "preprocess_logic_voltage" => Some(Self::LogicVoltage),
+            "rail_powered_gate" => Some(Self::RailPoweredGate),
             "preprocess_timed_switch" => Some(Self::TimedSwitch),
             "pswitch" => Some(Self::PSwitch),
             "aswitch" => Some(Self::ASwitch),
@@ -205,6 +208,7 @@ impl ModelFamily {
             | Self::FrequencyTransfer
             | Self::LogicEvent
             | Self::LogicVoltage
+            | Self::RailPoweredGate
             | Self::TimedSwitch
             | Self::PSwitch
             | Self::ASwitch
@@ -296,6 +300,8 @@ pub enum ModelBackend {
     LogicEvent,
     /// Native ideal logic voltage bridge.
     LogicVoltage,
+    /// Physical rail-powered gate.
+    RailPoweredGate,
     /// Timed conductance switch.
     TimedSwitch,
     /// XSPICE cubic logarithmic switch.
@@ -461,6 +467,8 @@ impl ModelBackend {
                     .for_family(ModelFamily::LogicEvent),
                 BackendSpec::new(Self::LogicVoltage, "Native logic voltage", &[1])
                     .for_family(ModelFamily::LogicVoltage),
+                BackendSpec::new(Self::RailPoweredGate, "Rail-powered logic gate", &[1])
+                    .for_family(ModelFamily::RailPoweredGate),
                 BackendSpec::new(Self::TimedSwitch, "Timed conductance", &[1])
                     .for_family(ModelFamily::TimedSwitch),
                 BackendSpec::new(Self::PSwitch, "Continuous cubic switch", &[1])

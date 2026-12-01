@@ -102,6 +102,7 @@ winnow.workspace = true
 model-compact-intrinsic = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "103eaebf243c6ff2d90b6153be44b73349c214fd" }
 model-kernel-bsim = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "103eaebf243c6ff2d90b6153be44b73349c214fd" }
 model-kernel-mextram = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "103eaebf243c6ff2d90b6153be44b73349c214fd" }
+model-kernel-mixed-signal = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "9ba73f0599766131adb5d31856747043c3d7f719" }
 model-kernel-api = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "103eaebf243c6ff2d90b6153be44b73349c214fd" }
 model-analysis-plan = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "103eaebf243c6ff2d90b6153be44b73349c214fd" }
 model-normalize-ngspice = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "103eaebf243c6ff2d90b6153be44b73349c214fd" }

@@ -427,18 +427,20 @@ impl Device for Passive {
             .collect())
     }
 
-    fn initial_voltage_storage(
+    fn initial_voltage_storages(
         &self,
         _context: &crate::devices::ModelContext,
-    ) -> SpiceResult<Option<crate::devices::InitialVoltageStorage>> {
-        Ok(
-            (self.law == Law::Capacitance).then_some(crate::devices::InitialVoltageStorage {
+    ) -> SpiceResult<Vec<crate::devices::InitialVoltageStorage>> {
+        Ok((self.law == Law::Capacitance)
+            .then_some(crate::devices::InitialVoltageStorage {
+                terminals: [self.terminals()[0], self.terminals()[1]],
                 voltage: self.initial,
                 slot: 0,
                 history: crate::devices::traits::VoltageStorageHistory::Linear(-1.),
                 equation: Some(1),
-            }),
-        )
+            })
+            .into_iter()
+            .collect())
     }
 
     fn initial_expression_storage(&self) -> Option<crate::devices::InitialExpressionStorage> {

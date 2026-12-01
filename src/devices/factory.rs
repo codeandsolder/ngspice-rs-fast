@@ -185,6 +185,7 @@ pub(super) fn instantiate_with_models(
         | ModelBackend::FrequencyTransfer
         | ModelBackend::LogicEvent
         | ModelBackend::LogicVoltage
+        | ModelBackend::RailPoweredGate
         | ModelBackend::TimedSwitch
         | ModelBackend::PSwitch
         | ModelBackend::ASwitch
