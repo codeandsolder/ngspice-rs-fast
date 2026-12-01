@@ -1308,6 +1308,66 @@ mod assembly_tests {
     }
 
     #[test]
+    fn verified_event_checks_each_storage_quantity_in_its_physical_units() {
+        use crate::devices::traits::VoltageStorageHistory;
+        use std::collections::BTreeMap;
+
+        let node = |row| VoltageVertex::Node(AbsoluteRow(row));
+        let storage = ImpulseStorage {
+            fixed_coordinates: BTreeMap::new(),
+            capacitors: vec![CapacitorInitial {
+                name: "floating capacitor".to_owned(),
+                positive: node(0),
+                negative: node(1),
+                voltage: 0.125,
+                equation: None,
+                slot: 0,
+                history: VoltageStorageHistory::Linear(1e-12),
+                exact_startup: false,
+            }],
+            charges: BTreeMap::from([(
+                AbsoluteRow(2),
+                ChargeInitial {
+                    name: "derived input".to_owned(),
+                    device: 0,
+                    slot: 2,
+                    gauge: AbsoluteRow(2),
+                    target: 0.25,
+                    voltage: None,
+                    policy: InitialStoragePolicy::Derived,
+                },
+            )]),
+            local_charges: vec![LocalChargeInitial {
+                name: "independent constitutive state".to_owned(),
+                slot: 4,
+                target: 1e-12,
+                optional: false,
+            }],
+            rate_histories: Vec::new(),
+        };
+        let tol = Tolerances {
+            reltol: 1e-7,
+            vntol: 1e-9,
+            abstol: 1e-13,
+            chgtol: 1e-18,
+        };
+        let state = Vector::from_slice(&[1e6 + 0.125, 1e6, 0.]);
+        let values = [1.25e-13, 0., 0.25, 0., 1e-12, 0.];
+        assert!(event_continuity_matches(&storage, &state, &values, tol).unwrap());
+        // Common-mode voltage must not relax the differential voltage bound.
+        let mut shifted = state.clone();
+        shifted.as_mut_slice()[0] += 1e-6;
+        assert!(!event_continuity_matches(&storage, &shifted, &values, tol).unwrap());
+        // A derived coordinate jump must not be hidden by optional rank
+        // selection, and a constitutive charge must use charge tolerance.
+        for (slot, jump) in [(2, 1e-5), (4, 1e-16)] {
+            let mut changed = values;
+            changed[slot] += jump;
+            assert!(!event_continuity_matches(&storage, &state, &changed, tol).unwrap());
+        }
+    }
+
+    #[test]
     fn raw_stamp_budget_counts_repeated_contributions_before_folding() {
         let mut matrix = SparseMatrix::new(1, 1);
         let mut stamps = Stamps {
