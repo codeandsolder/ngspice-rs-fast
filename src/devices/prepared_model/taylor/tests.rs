@@ -534,3 +534,129 @@ fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestRe
     }
     Ok(())
 }
+
+const THERMAL_STEP: Real = Real::from_bits(950_u64 << 52);
+const THERMAL_CAPACITY: Real = Real::from_bits(1006_u64 << 52);
+
+/// A physical thermal germ below one ULP of absolute temperature must retain
+/// both its zeroth coefficient and its higher-order heat/storage terms.
+#[test]
+fn sub_ulp_thermal_taylor_preserves_heat_and_storage_in_scalar_and_tiles() -> TestResult {
+    use model_kernel_vdmos::{Polarity, artifact::artifact, compile_ngspice};
+    let model = compile_ngspice(
+        Polarity::N,
+        [("rthjc", 2.), ("rthca", 4.), ("cthj", THERMAL_CAPACITY)],
+    )?;
+    let artifact = artifact(Arc::new(model), true, [0x85; 16])?;
+    for temperature in [-23.15, 27., 226.85] {
+        let context = ModelContext {
+            temperature,
+            ..Default::default()
+        };
+        for lanes in [1, 2] {
+            verify_sub_ulp_thermal_germ(&artifact, &context, lanes)?;
+        }
+    }
+    Ok(())
+}
+
+fn verify_sub_ulp_thermal_germ<K: Kernel>(
+    artifact: &Arc<Artifact<K>>,
+    context: &ModelContext,
+    lanes: usize,
+) -> TestResult {
+    use crate::devices::prepared_model::AmbientTemperature;
+    let mut circuit = Circuit::new();
+    let mut thermal = Vec::new();
+    for lane in 0..lanes {
+        let junction = circuit.add_node(&format!("j{lane}"))?;
+        let case = circuit.add_node(&format!("c{lane}"))?;
+        let terminals = artifact
+            .descriptor()
+            .equations
+            .iter()
+            .filter(|equation| equation.binding == Binding::Terminal)
+            .map(|equation| match equation.name.as_str() {
+                "junction" => junction,
+                "case" => case,
+                _ => NodeId::GROUND,
+            })
+            .collect::<Vec<_>>();
+        let mut values = artifact
+            .descriptor()
+            .parameters
+            .iter()
+            .map(|parameter| parameter.default)
+            .collect::<Vec<_>>();
+        let multiplier = artifact
+            .descriptor()
+            .parameters
+            .iter()
+            .position(|parameter| parameter.name == "multiplier")
+            .ok_or("missing multiplier")?;
+        values[multiplier] = 2.;
+        PreparedDevice::bind(
+            &mut circuit,
+            artifact,
+            &format!("xt{lane}"),
+            &terminals,
+            &values,
+            InstanceTemperature {
+                circuit_celsius: context.temperature,
+                ambient: AmbientTemperature::DeltaKelvin(-THERMAL_STEP),
+            },
+        )?;
+        thermal.push([junction, case]);
+    }
+    circuit.finalize()?;
+    let n = circuit.unknown_count();
+    let mut state = vec![Vector::zeros(n); 3];
+    let rises = [
+        [3. * THERMAL_STEP, THERMAL_STEP],
+        [2. * THERMAL_STEP, -THERMAL_STEP],
+        [-THERMAL_STEP, THERMAL_STEP],
+    ];
+    let mut rows = Vec::new();
+    for [junction, case] in thermal {
+        let [j, c] = [junction, case].map(|node| circuit.unknowns().node_row(node).unwrap());
+        for (vector, [junction, case]) in state.iter_mut().zip(rises) {
+            vector.set(j, junction)?;
+            vector.set(c, case)?;
+        }
+        rows.push([j, c]);
+    }
+    let reference = context.temperature + 273.15;
+    assert_eq!(
+        (reference + 3. * THERMAL_STEP).to_bits(),
+        reference.to_bits()
+    );
+    let run = circuit.prepare_run();
+    let dae = run.prepare_physical_dae(context, TransientTiming::new(1e-6, 1e-3, 1e-6)?)?;
+    for side in [Limit::Right, Limit::Left] {
+        let actual = dae.evaluate_taylor_with_guards(&state, 0., 1e-6, side)?;
+        for [j, c] in &rows {
+            for (degree, [junction, case]) in rises.into_iter().enumerate() {
+                let ambient = if degree == 0 { -THERMAL_STEP } else { 0. };
+                let flow = junction - case;
+                let values = [
+                    (actual.residual[degree].as_slice()[*j], flow),
+                    (
+                        actual.residual[degree].as_slice()[*c],
+                        (case - ambient) / 2. - flow,
+                    ),
+                    (
+                        actual.charge[degree].as_slice()[*j],
+                        2. * THERMAL_CAPACITY * junction,
+                    ),
+                ];
+                for (value, expected) in values {
+                    assert!(
+                        (value - expected).abs() <= 1e-14 * expected.abs(),
+                        "degree {degree}: {value:e} != {expected:e}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
