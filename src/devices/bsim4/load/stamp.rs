@@ -116,8 +116,8 @@ fn physical_bias(
         let rate = ckt.rhs_old(here.qNode) * here.gtau * here.m;
         ckt.bias_current_equation(here.qNode, rate);
         let terminal_rate = here.mult_q * rate;
-        ckt.bias_current_branch(dp, gp, nqs.dxpart * terminal_rate);
-        ckt.bias_current_branch(sp, gp, nqs.sxpart * terminal_rate);
+        ckt.bias_current_branch(dp, gp, nqs.partition.drain.value * terminal_rate);
+        ckt.bias_current_branch(sp, gp, nqs.partition.source.value * terminal_rate);
     }
 }
 
