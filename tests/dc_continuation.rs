@@ -667,9 +667,9 @@ fn fixed_gmin_reuses_failed_direct_coordinate_without_accepting_state() {
     assert_eq!(report.stages[1].strategy, DcStrategy::GminStepping);
     let loads = loads.borrow();
     assert!(loads.len() >= 4);
-    assert_eq!(loads[0], 2.);
-    assert_ne!(loads[2], loads[0]);
-    assert_eq!(loads[3], loads[2]);
+    assert_eq!(loads[0].to_bits(), 2_f64.to_bits());
+    assert_ne!(loads[2].to_bits(), loads[0].to_bits());
+    assert_eq!(loads[3].to_bits(), loads[2].to_bits());
     assert_eq!(accepted.get(), 0);
 }
 
@@ -732,7 +732,53 @@ fn adaptive_gmin_closes_after_singular_regularized_negative_conductance() {
     close(report.stages[0].gmin, 0.01 / 1.00001, 1e-14, 0.);
     assert!(!report.stages[0].converged());
     assert_original_equations_solved(report);
-    close(solved.solution.values.as_slice()[0], 0.500_005, 1e-12, 1e-12);
+    close(
+        solved.solution.values.as_slice()[0],
+        0.500_005,
+        1e-12,
+        1e-12,
+    );
+}
+
+#[test]
+fn adaptive_gmin_backtracks_when_regularization_removes_roots() {
+    // ngspice-47: a successful 1 mS stage, failed 0.1 mS stage,
+    // retry at 0.56234 mS, then terminal failure near the saddle-node
+    // (2 + sqrt(3)) * 100 uS. The closing solve returns v(a)=0.5 V.
+    let c = circuit("b1 a 0 i={100u*(v(a)*v(a)-2*v(a)+0.75)}");
+    let policy = ContinuationPolicy {
+        skip_direct: true,
+        ..ContinuationPolicy::ngspice(NgspiceStepping::new(1, 0, 10., 50).unwrap())
+    };
+    let solved = solve_dc_with(
+        &c,
+        &ModelContext::default(),
+        &settings(NewtonOptions::default(), policy),
+        &[],
+        None,
+        None,
+    )
+    .unwrap();
+    let report = &solved.report;
+    assert_eq!(
+        report.outcome,
+        DcOutcome::Converged(DcStrategy::GminStepping)
+    );
+    let stages = &report.stages;
+    assert!(stages[0].converged());
+    close(stages[0].gmin, 1e-3, 1e-14, 0.);
+    assert!(!stages[1].converged());
+    close(stages[1].gmin, 1e-4, 1e-14, 0.);
+    assert!(stages[1].iterations > 1);
+    assert!(stages[2].converged());
+    close(stages[2].gmin, 1e-3 / 10_f64.sqrt().sqrt(), 1e-14, 0.);
+    let terminal = &stages[stages.len() - 2];
+    assert!(!terminal.converged());
+    close(terminal.gmin, (2. + 3_f64.sqrt()) * 1e-4, 1e-3, 0.);
+    assert_original_equations_solved(report);
+    let v = solved.solution.values.as_slice()[0];
+    close(v, 0.5, 1e-3, 1e-12);
+    assert!(v.mul_add(v - 2., 0.75).abs() * 1e-4 <= 1e-7);
 }
 
 #[test]

@@ -1465,7 +1465,8 @@ impl Engine<'_> {
     }
 
     /// One disposable Newton solve of the typed stage; charges the budget.
-    /// `continued` is the preceding stage's converged trial, if any.
+    /// `continued` is the preceding converged stage or the disposable
+    /// loaded trial explicitly resumed by a closing solve.
     fn stage(
         &mut self,
         report: &mut DcReport,

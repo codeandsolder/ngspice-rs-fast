@@ -1520,7 +1520,7 @@ mod tests {
         assert_eq!(resume.phase, IterationPhase::Fix);
         assert_eq!(resume.reason, NewtonResumeReason::IterationLimit);
         assert_eq!(resume.values.as_slice(), &[2.]);
-        assert_eq!(resume.trial, 2.);
+        assert_eq!(resume.trial.to_bits(), 2_f64.to_bits());
     }
 
     #[test]
