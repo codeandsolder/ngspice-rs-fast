@@ -716,9 +716,7 @@ fn parse_error(span: &SourceSpan, message: String) -> SpiceError {
     SpiceError::parse(span.start.clone(), message)
 }
 
-// The shared producer contract is introduced by preprocessing #151.
-// Use the exported constant when that accepted producer revision is pinned.
-const LTSPICE_RUNTIME_VALUE: &str = "ltspice_runtime_value";
+use model_normalize_ngspice::native_scalar::LTSPICE_RUNTIME_VALUE;
 
 impl Resolver<'_> {
     // Macro arguments retain their original source spans when textually
