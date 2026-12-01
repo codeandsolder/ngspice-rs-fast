@@ -521,3 +521,30 @@ fn hierarchical_occurrences_observe_external_winding_currents() -> SpiceResult<(
     }
     Ok(())
 }
+
+#[test]
+fn active_magnetizing_shunt_preserves_signed_current_but_rejects_thermal_psd() -> SpiceResult<()> {
+    let ports = [("p".into(), "0".into()), ("s".into(), "0".into())];
+    let mut parameters = coefficients(finite(2));
+    parameters.magnetizing_conductance = -0.25;
+    let transformer = PhysicalTransformer::prepare(vec![1., -2.], parameters)?;
+    let (mut circuit, config) = circuit("Vdrive p 0 AC 1\nRload s 0 10")?;
+    bind(&mut circuit, &transformer, "atra", &ports)?;
+    let plot = run(
+        &mut circuit,
+        &config,
+        AnalysisKind::Ac,
+        &["lin", "1", "100", "100"],
+        false,
+    )?;
+    close(plot.value("i(atra)", 0).unwrap().re, 0.15, 1e-8, 1e-8);
+    let request = AnalysisInput::with_arguments(
+        AnalysisKind::Noise,
+        ["v(s)", "vdrive", "lin", "1", "100", "100"],
+    );
+    let result = config
+        .plan(request)?
+        .run_plots(&mut circuit, &config.context());
+    assert!(result.is_err_and(|error| error.to_string().contains("undefined thermal noise")));
+    Ok(())
+}
