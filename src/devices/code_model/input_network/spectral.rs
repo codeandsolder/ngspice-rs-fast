@@ -112,15 +112,14 @@ fn differential_gain(
     if plus == minus {
         return quotient(transfer, denominator + impedance * (plus + twice_coupling));
     }
-    let average = Complex::new(plus.re.midpoint(minus.re), plus.im.midpoint(minus.im));
-    let imbalance = Complex::new(plus.re.midpoint(-minus.re), plus.im.midpoint(-minus.im));
-    let common = denominator + impedance * average;
-    let differential = common + impedance * twice_coupling;
-    let cross = impedance * imbalance;
-
-    // Scale before forming products in the two-by-two determinant. This
-    // also avoids needlessly squaring a large common-mode admittance.
-    let scale = [common, differential, cross]
+    // Factor the determinant before converting to the differential
+    // response. Forming common² - imbalance² loses the entire weakly
+    // loaded channel when the two shunts differ by many orders of magnitude.
+    // The uncoupled diagonal terms retain that channel explicitly.
+    let plus = denominator + impedance * plus;
+    let minus = denominator + impedance * minus;
+    let coupled = impedance * coupling;
+    let scale = [plus, minus, coupled]
         .into_iter()
         .fold(0_f64, |scale, value| {
             scale.max(value.re.abs()).max(value.im.abs())
@@ -129,10 +128,11 @@ fn differential_gain(
         return Err(invalid("singular or nonfinite spectral loading"));
     }
     let scale = Complex::real(scale);
-    let common = common / scale;
-    let differential = differential / scale;
-    let cross = cross / scale;
-    let cross_product = cross * cross;
-    let determinant = common * differential - cross_product;
-    quotient((transfer / scale) * common, determinant)
+    let plus = plus / scale;
+    let minus = minus / scale;
+    let coupled = coupled / scale;
+    let sum = plus + minus;
+    let determinant = plus * minus + coupled * sum;
+    let average = Complex::new(plus.re.midpoint(minus.re), plus.im.midpoint(minus.im));
+    quotient((transfer / scale) * average, determinant)
 }

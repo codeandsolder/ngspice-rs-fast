@@ -180,3 +180,36 @@ fn spectral_projection_preserves_high_frequency_range_and_validates_domain() -> 
     );
     Ok(())
 }
+
+#[test]
+fn spectral_projection_retains_weakly_loaded_channel_under_extreme_imbalance() -> SpiceResult<()> {
+    for rail_capacitance in [[[1e20, 0.], [1e-20, 0.]], [[1e-20, 0.], [1e20, 0.]]] {
+        let input = DifferentialInputSpec {
+            compensation: None,
+            buffer: Some(ngspice_rs::devices::code_model::input_network::InputBufferPole {
+                resistance: 1.,
+                capacitance: 0.,
+            }),
+            rail_capacitance,
+            differential_capacitance: 0.,
+            damping_scale: 1.,
+        };
+        let material = PreparedDifferentialInput::prepare(input)?;
+        // The channel with the enormous shunt approaches zero response;
+        // the lightly loaded channel remains approximately one half.
+        // Common/difference subtraction must not erase the latter.
+        close(
+            material.differential_response(0., 1., InputSpectralLoading::Physical)?,
+            Complex::real(0.5),
+        );
+        let coupled = PreparedDifferentialInput::prepare(DifferentialInputSpec {
+            differential_capacitance: 1.,
+            ..input
+        })?;
+        close(
+            coupled.differential_response(0., 1., InputSpectralLoading::Physical)?,
+            Complex::real(0.25),
+        );
+    }
+    Ok(())
+}
