@@ -6,6 +6,7 @@ pub mod analog;
 mod continuous_switch;
 mod continuous_switch_device;
 mod frequency;
+pub mod input_network;
 pub mod rational;
 pub mod source;
 mod source_logic;

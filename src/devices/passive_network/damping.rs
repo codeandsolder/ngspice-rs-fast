@@ -259,6 +259,23 @@ pub(in crate::devices) struct DampingShunt {
 }
 
 impl DampingShunt {
+    pub(in crate::devices) fn new(
+        name: String,
+        terminals: [NodeId; 2],
+        damping: AnalysisDamping,
+        noise: ResistorNoise,
+        excluded_bias: Option<Arc<PassiveInitialization>>,
+    ) -> Self {
+        Self {
+            name,
+            terminals,
+            damping,
+            noise,
+            excluded_bias,
+            derived: None,
+        }
+    }
+
     pub(super) fn derived(
         name: String,
         primary: String,
@@ -331,11 +348,10 @@ impl DampingShunt {
             constant: 1. / resistance,
             gmin_scale: 0.,
         };
-        Self {
+        Self::new(
             name,
             terminals,
-            excluded_bias,
-            damping: AnalysisDamping {
+            AnalysisDamping {
                 steady: law,
                 small_signal: law,
                 noise: None,
@@ -343,8 +359,8 @@ impl DampingShunt {
                 noisy: noise.noisy,
             },
             noise,
-            derived: None,
-        }
+            excluded_bias,
+        )
     }
 }
 

@@ -680,14 +680,13 @@ impl PreparedPassiveNetwork {
             Element::Resistance(r) => Box::new(
                 Resistor::new(name, terminals, r)?.with_noise(self.resistor_noise(edge.role, true)),
             ),
-            Element::Damping(damping) => Box::new(DampingShunt {
+            Element::Damping(damping) => Box::new(DampingShunt::new(
                 name,
                 terminals,
                 damping,
-                noise: self.resistor_noise(edge.role, damping.noisy),
-                excluded_bias: excluded,
-                derived: None,
-            }),
+                self.resistor_noise(edge.role, damping.noisy),
+                excluded,
+            )),
             Element::DerivedDamping(_) => Box::new(DampingShunt::derived(
                 name,
                 primary.to_owned(),

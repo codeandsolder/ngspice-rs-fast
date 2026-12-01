@@ -337,6 +337,39 @@ impl Realization {
     }
 }
 
+/// Immutable loaded realization shared by independently bound channels.
+#[derive(Debug, Clone)]
+pub(super) struct PreparedLoadedVoltage(Arc<Realization>);
+
+impl PreparedLoadedVoltage {
+    pub(super) fn compile(spec: LoadedVoltageSpec<'_>) -> SpiceResult<Self> {
+        Ok(Self(Arc::new(Realization::compile_loaded(spec)?)))
+    }
+
+    pub(super) fn order(&self) -> usize {
+        self.0.order()
+    }
+
+    pub(super) fn bind(
+        &self,
+        name: impl Into<String>,
+        output: [NodeId; 2],
+        input: [NodeId; 2],
+    ) -> SpiceResult<RationalTransfer> {
+        if output[0] == output[1] {
+            return Err(invalid("shorted voltage output"));
+        }
+        Ok(RationalTransfer {
+            name: name.into(),
+            terminals: [output[0], output[1], input[0], input[1]],
+            output: PortLaw::Voltage,
+            input: PortLaw::Voltage,
+            model: Arc::clone(&self.0),
+            input_offset: 0.,
+        })
+    }
+}
+
 /// Native rational transfer element with voltage/current ports. One physical branch
 /// current followed by normalized state coordinates is allocated in MNA.
 ///
@@ -400,17 +433,7 @@ impl RationalTransfer {
         input: [NodeId; 2],
         spec: LoadedVoltageSpec<'_>,
     ) -> SpiceResult<Self> {
-        if output[0] == output[1] {
-            return Err(invalid("shorted voltage output"));
-        }
-        Ok(Self {
-            name: name.into(),
-            terminals: [output[0], output[1], input[0], input[1]],
-            output: PortLaw::Voltage,
-            input: PortLaw::Voltage,
-            model: Arc::new(Realization::compile_loaded(spec)?),
-            input_offset: 0.,
-        })
+        PreparedLoadedVoltage::compile(spec)?.bind(name, output, input)
     }
 
     /// Number of dynamic states in the retained realization.
