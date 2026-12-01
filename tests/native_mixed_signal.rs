@@ -787,6 +787,37 @@ fn rank_zero_contention_in_scalar_and_guarded_networks() -> SpiceResult<()> {
 }
 
 #[test]
+fn explicit_receiver_policy_and_driver_loading_share_event_nets() -> SpiceResult<()> {
+    for (rank, expected) in [(16, 0.), (40, 2.5), (63, 5.)] {
+        let mut c = circuit(&format!(
+            "vd data 0 5\na1 %v(data) %d bus recv\n.model recv preprocess_logic_range(ranges=[0 6 1 {rank}] override_margin=8 zero_rank_competes=1 output_capacitance=2p)\na2 bus low\n.model low preprocess_logic_constant(ic=0 strength_paths=[40 40 40])\na3 bus out bridge\n.model bridge preprocess_logic_voltage(out_high=5)\nr1 out 0 1k"
+        ))?;
+        close(
+            output(&run(&mut c, AnalysisKind::OperatingPoint, &[])?, 0),
+            expected,
+        );
+    }
+    let mut c = circuit(
+        "vd data 0 PWL(0 0 100n 0 102n 4 200n 4)\n         a1 %v[data] bus gate\n.model gate preprocess_logic_event(operation=25 delay=10n load_resistance=[100 100 0] output_capacitance=2p)\n         a2 %v(data) %d bus receiver\n.model receiver preprocess_logic_range(ranges=[0 5 1 0] output_capacitance=3p)\n         a3 %d bus %gd(loadnode 0) load\n.model load preprocess_logic_conductance(conductance_by_state=[0 1 1 1] input_capacitance=20p)\n         a4 bus out bridge\n.model bridge preprocess_logic_voltage(out_high=5)\nr1 out 0 1k",
+    )?;
+    let plot = run(
+        &mut c,
+        AnalysisKind::Transient,
+        &["0.1n", "200n", "0", "0.1n"],
+    )?;
+    let edge = (1..plot.point_count())
+        .find(|&i| output(&plot, i) > 2.5)
+        .expect("missing loaded output edge");
+    let time = plot.value("time", edge).unwrap().re;
+    let expected = 111.5e-9 + 100. * 25e-12 * std::f64::consts::LN_2;
+    assert!(
+        (time - expected).abs() <= 0.11e-9,
+        "{time:e} != {expected:e}"
+    );
+    Ok(())
+}
+
+#[test]
 fn digital_fanout_loading_is_occurrence_based_and_respects_zero_paths() -> SpiceResult<()> {
     let mut c = circuit(
         "vd data 0 PWL(0 0 1u 0 1002n 4 3u 4 3002n 0 5u 0)\n         a1 %v[data] bus driver\n.model driver preprocess_logic_event(operation=25 delay_paths=[10n 0] output_capacitance=2n load_resistance=[100 20 0])\n         a2 %v[data 0] bus off\n.model off preprocess_logic_event(operation=21 output_capacitance=4n)\n         a3 %d[bus bus] q load\n.model load preprocess_logic_event(operation=0 input_capacitance=[3n 5n])\n         a4 q out bridge\n.model bridge preprocess_logic_voltage(out_high=5)\nr1 out 0 1k",

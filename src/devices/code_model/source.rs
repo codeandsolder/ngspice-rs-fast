@@ -297,8 +297,9 @@ impl SourceModel {
             },
             Self::LogicRange => match name {
                 "ranges" => Some(RealVector),
-                "sample_frequency" => Some(Real),
-                "initial_range" | "gap_policy" => Some(Integer),
+                "sample_frequency" | "output_capacitance" => Some(Real),
+                "initial_range" | "gap_policy" | "override_margin" => Some(Integer),
+                "zero_rank_competes" => Some(Boolean),
                 "gap_drive" => Some(IntegerVector),
                 _ => None,
             },
@@ -318,7 +319,7 @@ impl SourceModel {
                 | "conductance_by_rank"
                 | "conductance_by_state"
                 | "resistance_duration" => Some(RealVector),
-                "resistance_shape" => Some(Real),
+                "resistance_shape" | "input_capacitance" => Some(Real),
                 "resistance_geometric" => Some(Boolean),
                 "initial_state" => Some(Integer),
                 _ => None,
@@ -563,6 +564,35 @@ fn rank(value: Real) -> SpiceResult<Strength> {
     )
 }
 
+fn strength_margin(value: Real) -> SpiceResult<std::num::NonZeroU8> {
+    crate::primitives::exact_nonnegative_integer::<u8>(value)
+        .filter(|&value| value <= 64)
+        .and_then(std::num::NonZeroU8::new)
+        .ok_or_else(|| SpiceError::circuit("invalid digital net strength margin"))
+}
+
+fn zero_rank_policy(value: Real) -> SpiceResult<super::ZeroRank> {
+    Ok(if binary(value)? {
+        super::ZeroRank::Competing
+    } else {
+        super::ZeroRank::Disconnected
+    })
+}
+
+fn resolution_policy(
+    margin: Option<std::num::NonZeroU8>,
+    zero_rank: Option<super::ZeroRank>,
+) -> SpiceResult<Option<super::ResolutionPolicy>> {
+    if margin.is_some() || zero_rank.is_some() {
+        Ok(Some(super::ResolutionPolicy::new(
+            margin.unwrap_or(std::num::NonZeroU8::MIN),
+            zero_rank.unwrap_or_default(),
+        )?))
+    } else {
+        Ok(None)
+    }
+}
+
 fn nonnegative(value: Real) -> SpiceResult<Real> {
     if value.is_finite() && value >= 0. {
         Ok(value)
@@ -672,11 +702,7 @@ impl LogicMaterial {
                 }
                 "ic" => material.initial = three_logic(numeric_scalar(parameter)?)?,
                 "zero_rank_competes" => {
-                    material.zero_rank = Some(if binary(numeric_scalar(parameter)?)? {
-                        super::ZeroRank::Competing
-                    } else {
-                        super::ZeroRank::Disconnected
-                    })
+                    material.zero_rank = Some(zero_rank_policy(numeric_scalar(parameter)?)?)
                 }
                 "strength" | "strength_paths" | "override_margin" | "input_capacitance"
                 | "output_capacitance" | "load_resistance" => {
@@ -837,14 +863,7 @@ impl LogicMaterial {
                 };
             }
             "override_margin" => {
-                self.margin = Some(
-                    crate::primitives::exact_nonnegative_integer::<u8>(numeric_scalar(parameter)?)
-                        .filter(|&value| value <= 64)
-                        .and_then(std::num::NonZeroU8::new)
-                        .ok_or_else(|| {
-                            SpiceError::circuit("invalid digital net strength margin")
-                        })?,
-                );
+                self.margin = Some(strength_margin(numeric_scalar(parameter)?)?);
             }
             "input_capacitance" => {
                 self.input_capacitance = Some(
@@ -1049,6 +1068,8 @@ struct RangeReceiverDevice {
     terminals: [NodeId; 2],
     output: String,
     receiver: RangeReceiver,
+    output_capacitance: Real,
+    resolution: Option<super::ResolutionPolicy>,
 }
 
 impl Device for RangeReceiverDevice {
@@ -1093,12 +1114,21 @@ fn range_drive(value: Real, strength: Real) -> SpiceResult<Drive> {
     })
 }
 
-fn range_material(card: &ModelCard) -> SpiceResult<RangeReceiver> {
+struct RangeMaterial {
+    receiver: RangeReceiver,
+    output_capacitance: Real,
+    resolution: Option<super::ResolutionPolicy>,
+}
+
+fn range_material(card: &ModelCard) -> SpiceResult<RangeMaterial> {
     SourceModel::LogicRange.validate_parameters(card)?;
     let mut ranges = Vec::new();
     let mut initial = 0;
     let mut gap = None;
     let mut frequency = None;
+    let mut output_capacitance = 0.;
+    let mut margin = None;
+    let mut zero_rank = None;
     for parameter in &card.parameters {
         match parameter.name.as_str() {
             "ranges" => {
@@ -1117,6 +1147,13 @@ fn range_material(card: &ModelCard) -> SpiceResult<RangeReceiver> {
                     .collect::<SpiceResult<_>>()?;
             }
             "sample_frequency" => frequency = Some(numeric_scalar(parameter)?),
+            "output_capacitance" => output_capacitance = nonnegative(numeric_scalar(parameter)?)?,
+            "override_margin" => {
+                margin = Some(strength_margin(numeric_scalar(parameter)?)?);
+            }
+            "zero_rank_competes" => {
+                zero_rank = Some(zero_rank_policy(numeric_scalar(parameter)?)?);
+            }
             "initial_range" => {
                 initial = crate::primitives::exact_nonnegative_integer(numeric_scalar(parameter)?)
                     .ok_or_else(|| SpiceError::circuit("invalid receiver initial range index"))?;
@@ -1147,17 +1184,23 @@ fn range_material(card: &ModelCard) -> SpiceResult<RangeReceiver> {
         }
     }
     let receiver = RangeReceiver::new(ranges, initial, gap.unwrap_or(GapPolicy::Error))?;
-    if let Some(frequency) = frequency {
-        receiver.with_sampling_frequency(frequency)
+    let receiver = if let Some(frequency) = frequency {
+        receiver.with_sampling_frequency(frequency)?
     } else {
-        Ok(receiver)
-    }
+        receiver
+    };
+    Ok(RangeMaterial {
+        receiver,
+        output_capacitance,
+        resolution: resolution_policy(margin, zero_rank)?,
+    })
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct NativeOutputBinding {
     pub(crate) model: String,
     net: String,
+    input_capacitance: Real,
 }
 
 pub(in crate::devices) fn analog_pair(
@@ -1183,7 +1226,7 @@ fn voltage_material(card: &ModelCard) -> SpiceResult<[Real; 2]> {
     Ok(rails)
 }
 
-fn conductance_material(card: &ModelCard) -> SpiceResult<ConductanceConfig> {
+fn conductance_material(card: &ModelCard) -> SpiceResult<(ConductanceConfig, Real)> {
     use super::conductance::{ResistanceLaw, ResistanceSlew};
     SourceModel::LogicConductance.validate_parameters(card)?;
     let mut table = None;
@@ -1191,8 +1234,10 @@ fn conductance_material(card: &ModelCard) -> SpiceResult<ConductanceConfig> {
     let mut shape = None;
     let mut geometric = None;
     let mut initial = None;
+    let mut input_capacitance = 0.;
     for parameter in &card.parameters {
         match parameter.name.as_str() {
+            "input_capacitance" => input_capacitance = nonnegative(numeric_scalar(parameter)?)?,
             "conductance" | "conductance_by_rank" | "conductance_by_state" => {
                 if table.is_some() {
                     return Err(SpiceError::circuit("specify one electrical drive table"));
@@ -1252,7 +1297,7 @@ fn conductance_material(card: &ModelCard) -> SpiceResult<ConductanceConfig> {
             ));
         }
     };
-    if representation == "conductance_by_state" {
+    let config = if representation == "conductance_by_state" {
         let (entries, remainder) = values.as_chunks::<2>();
         if !remainder.is_empty() {
             return Err(SpiceError::circuit(
@@ -1275,7 +1320,8 @@ fn conductance_material(card: &ModelCard) -> SpiceResult<ConductanceConfig> {
             ));
         }
         ConductanceConfig::new(&values, representation == "conductance_by_rank", slew)
-    }
+    }?;
+    Ok((config, input_capacitance))
 }
 
 pub(in crate::devices) fn instantiate(
@@ -1307,14 +1353,7 @@ pub(in crate::devices) fn instantiate(
                 kernel,
                 windows: material.windows,
                 window_paths: material.window_paths,
-                resolution: if material.margin.is_some() || material.zero_rank.is_some() {
-                    Some(super::ResolutionPolicy::new(
-                        material.margin.unwrap_or(std::num::NonZeroU8::MIN),
-                        material.zero_rank.unwrap_or_default(),
-                    )?)
-                } else {
-                    None
-                },
+                resolution: resolution_policy(material.margin, material.zero_rank)?,
                 output_capacitance: material.output_capacitance,
                 load_resistance: material.load_resistance,
                 delay_grid_frequency: material.delay_grid_frequency,
@@ -1333,7 +1372,9 @@ pub(in crate::devices) fn instantiate(
                 model: model.card().name.clone(),
                 terminals,
                 output: output.terminals[0].positive.clone(),
-                receiver: (*receiver).clone(),
+                receiver: receiver.receiver.clone(),
+                output_capacitance: receiver.output_capacitance,
+                resolution: receiver.resolution,
             }))
         }
         SourceModel::LogicVoltage | SourceModel::LogicConductance => {
@@ -1386,19 +1427,25 @@ fn instantiate_analog_output(
     if terminals[0] == terminals[1] {
         return Err(SpiceError::circuit("shorted logic analog output"));
     }
-    let config = if schema == SourceModel::LogicVoltage {
+    let (config, input_capacitance) = if schema == SourceModel::LogicVoltage {
         let rails = model.prepare(PreparationKey::Inputs, || voltage_material(model.card()))?;
         let [low, high] = *rails;
-        AnalogOutputConfig::Voltage(if input.inverted {
-            DacConfig::ideal(high, low)?
-        } else {
-            DacConfig::ideal(low, high)?
-        })
+        (
+            AnalogOutputConfig::Voltage(if input.inverted {
+                DacConfig::ideal(high, low)?
+            } else {
+                DacConfig::ideal(low, high)?
+            }),
+            0.,
+        )
     } else {
         let values = model.prepare(PreparationKey::Inputs, || {
             conductance_material(model.card())
         })?;
-        AnalogOutputConfig::Conductance((*values).clone().with_inversion(input.inverted))
+        (
+            AnalogOutputConfig::Conductance(values.0.clone().with_inversion(input.inverted)),
+            values.1,
+        )
     };
     Ok(Box::new(AnalogOutputDevice {
         name: instance.name.clone(),
@@ -1408,6 +1455,7 @@ fn instantiate_analog_output(
         native: Some(NativeOutputBinding {
             model: model.card().name.clone(),
             net: input.positive.clone(),
+            input_capacitance,
         }),
     }))
 }
@@ -1516,11 +1564,7 @@ fn digital_capacitances(devices: &[ElaboratedDevice]) -> SpiceResult<BTreeMap<&s
         if device.designator() != 'a' {
             continue;
         }
-        let Some(receiver) =
-            (device.as_ref() as &dyn std::any::Any).downcast_ref::<LogicReceiverDevice>()
-        else {
-            continue;
-        };
+        let any = device.as_ref() as &dyn std::any::Any;
         let mut add = |name, value| -> SpiceResult<()> {
             let total = totals.entry(name).or_default();
             *total += value;
@@ -1529,11 +1573,20 @@ fn digital_capacitances(devices: &[ElaboratedDevice]) -> SpiceResult<BTreeMap<&s
             }
             Ok(())
         };
-        add(receiver.output.as_str(), receiver.output_capacitance)?;
-        for input in &receiver.inputs {
-            if let LogicInput::Digital { name, capacitance } = input {
-                add(name.as_str(), *capacitance)?;
+        if let Some(receiver) = any.downcast_ref::<LogicReceiverDevice>() {
+            add(receiver.output.as_str(), receiver.output_capacitance)?;
+            for input in &receiver.inputs {
+                if let LogicInput::Digital { name, capacitance } = input {
+                    add(name.as_str(), *capacitance)?;
+                }
             }
+        } else if let Some(receiver) = any.downcast_ref::<RangeReceiverDevice>() {
+            add(receiver.output.as_str(), receiver.output_capacitance)?;
+        } else if let Some(output) = any
+            .downcast_ref::<AnalogOutputDevice>()
+            .and_then(|device| device.native.as_ref())
+        {
+            add(output.net.as_str(), output.input_capacitance)?;
         }
     }
     Ok(totals)
@@ -1576,6 +1629,9 @@ pub(in crate::devices) fn mixed_topology(
                 ));
             }
             let net = digital_net(network, names, &device.output, limits.nodes)?;
+            if let Some(policy) = device.resolution {
+                network.set_resolution(net, policy)?;
+            }
             let source = network.add_source(net)?;
             adcs.push(
                 RangeBinding {
