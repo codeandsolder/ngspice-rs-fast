@@ -62,11 +62,10 @@ fn run_rust(card: &str, instance: &str) -> Result<Vec<String>, String> {
         .unwrap();
     let resolver = ModelResolver::new(&netlist.models).unwrap();
     let model_selection = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
-    match bsim3::model_parameters(&model_selection).unwrap().setup_instance(
-        &netlist.devices[0],
-        1.,
-        &ModelContext::new(27., 27.),
-    ) {
+    match bsim3::model_parameters(&model_selection)
+        .unwrap()
+        .setup_instance(&netlist.devices[0], 1., &ModelContext::new(27., 27.))
+    {
         Ok(setup) => Ok(setup
             .warnings
             .iter()

@@ -273,7 +273,10 @@ fn source_dispatch_substrate_and_temperature_policy() -> Result<()> {
             .resolve(&deck.devices[0])?
             .context("MEXTRAM model")?;
         assert_eq!(model_selection.family(), family);
-        assert_eq!(model_selection.levels().backend, ModelBackend::Mextram50412p1);
+        assert_eq!(
+            model_selection.levels().backend,
+            ModelBackend::Mextram50412p1
+        );
         let config = RunConfig::from_netlist(&deck)?;
         let circuit = config.circuit(&deck)?;
         let a = circuit.device("q1").context("missing q1")?;

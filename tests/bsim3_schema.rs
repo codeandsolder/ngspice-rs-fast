@@ -282,7 +282,10 @@ fn version_selection_is_textual_first_wins_and_round_trips() {
             ));
             let resolver = ModelResolver::new(&netlist.models).unwrap();
             let model_selection = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
-            assert_eq!(bsim3::select_version(model_selection.card()).unwrap(), version);
+            assert_eq!(
+                bsim3::select_version(model_selection.card()).unwrap(),
+                version
+            );
             let model = bsim3::model_parameters(&model_selection).unwrap();
             assert_eq!(
                 model.inputs.get("version").unwrap().value,

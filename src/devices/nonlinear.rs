@@ -2427,7 +2427,12 @@ mod tests {
         let resolver = ModelResolver::new(&n.models)?;
         let model_selection = resolver.resolve(&n.devices[0])?.unwrap();
         crate::primitives::NodeTable::new().transaction(|nodes| {
-            Diode::instantiate(&n.devices[0], nodes, &model_selection, &ModelContext::default())
+            Diode::instantiate(
+                &n.devices[0],
+                nodes,
+                &model_selection,
+                &ModelContext::default(),
+            )
         })
     }
 

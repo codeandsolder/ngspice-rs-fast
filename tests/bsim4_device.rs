@@ -272,9 +272,7 @@ const PMOS_RDSMOD_REFERENCE: Expected<'static> = &[
 
 #[test]
 fn a_pmos_sweep_with_rdsmod_matches_c() {
-    let plots = plots(
-        include_str!("fixtures/bsim4/pmos-rdsmod.cir"),
-    );
+    let plots = plots(include_str!("fixtures/bsim4/pmos-rdsmod.cir"));
     // The native SPARSE drain-branch observation subtracts large affine
     // products at nonzero common-mode voltage. Its low-current samples can
     // violate four-terminal KCL by several attoamperes even at tight
@@ -284,10 +282,7 @@ fn a_pmos_sweep_with_rdsmod_matches_c() {
     // reference comparison is unchanged, and the source is checked too.
     // C: ngspice 47, sparse, reltol=1e-12 abstol=1e-18 vntol=1e-15.
     let plot = &plots[plots.len() - 1];
-    check(
-        plot,
-        PMOS_RDSMOD_REFERENCE,
-    );
+    check(plot, PMOS_RDSMOD_REFERENCE);
     for index in 0..36 {
         let currents =
             ["i(vd)", "i(vg)", "i(vb)", "i(vs)"].map(|name| plot.value(name, index).unwrap().re);
@@ -383,13 +378,8 @@ const AMPLIFIER_AC_REFERENCE: Expected<'static> = &[
 
 #[test]
 fn an_amplifier_ac_sweep_matches_c() {
-    let plots = plots(
-        include_str!("fixtures/bsim4/amplifier-ac.cir"),
-    );
-    check(
-        &plots[plots.len() - 1],
-        AMPLIFIER_AC_REFERENCE,
-    );
+    let plots = plots(include_str!("fixtures/bsim4/amplifier-ac.cir"));
+    check(&plots[plots.len() - 1], AMPLIFIER_AC_REFERENCE);
 }
 
 #[test]
@@ -786,9 +776,7 @@ const CMOS_NQS_REFERENCE: Expected<'static> = &[
 
 #[test]
 fn a_cmos_inverter_with_nqs_transient_matches_c() {
-    let plots = plots(
-        include_str!("fixtures/bsim4/cmos-nqs.cir"),
-    );
+    let plots = plots(include_str!("fixtures/bsim4/cmos-nqs.cir"));
     let plot = &plots[plots.len() - 1];
     let expected = CMOS_NQS_REFERENCE;
     // C's accepted time points at those indices.
