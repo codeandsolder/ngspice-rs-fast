@@ -610,3 +610,53 @@ fn explicit_damping_distinguishes_bias_frequency_and_time_domain() -> SpiceResul
     close(op.value("v(port)", 0).unwrap(), Complex::real(1. / 1.1));
     Ok(())
 }
+
+#[test]
+fn programmatic_winding_bias_is_selected_after_physical_series_resolution() -> SpiceResult<()> {
+    use ngspice_rs::devices::passive_bias::PassiveInitialization;
+
+    for series_resistance in [-1., 0., 1.] {
+        let mut circuit = Circuit::new();
+        let port = circuit.add_node("port")?;
+        circuit.add_device(Box::new(IndependentSource::new(
+            "idrive",
+            [NodeId::GROUND, port],
+            false,
+            2.,
+            Complex::real(1.),
+            Waveform::Constant(2.),
+        )?))?;
+        let policy = PassiveInitialization::new(StorageKind::Inductor, None, [])?
+            .with_winding_bias_resistance(3., 0.)?;
+        PreparedPassiveNetwork::prepare(
+            &PassiveNetworkCoefficients {
+                series_resistance,
+                multiplicity: 2.,
+                ..coefficients(StorageKind::Inductor, 3e-3)
+            },
+            Some(policy),
+        )?
+        .unwrap()
+        .bind(&mut circuit, "l1", [port, NodeId::GROUND])?;
+        let bias = run(&mut circuit, AnalysisKind::OperatingPoint, &[])?;
+        let resistance = if series_resistance == 0. {
+            3.
+        } else {
+            series_resistance / 2.
+        };
+        close(
+            bias.value("v(port)", 0).unwrap(),
+            Complex::real(2. * resistance),
+        );
+        let ac = run(
+            &mut circuit,
+            AnalysisKind::Ac,
+            &["lin", "1", "1000", "1000"],
+        )?;
+        close(
+            ac.value("v(port)", 0).unwrap(),
+            Complex::new(series_resistance / 2., TAU * 1000. * 3e-3 / 2.),
+        );
+    }
+    Ok(())
+}

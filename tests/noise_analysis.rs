@@ -762,3 +762,38 @@ fn storage_derived_noise_phase_is_not_a_thermal_generator() {
         );
     }
 }
+
+#[test]
+fn storage_local_noise_bias_does_not_remove_physical_noise_generators() {
+    let deck = "noise storage bias\nv1 s 0 dc 1 ac 1\nr1 s p 2\nc1 p 0 1u m=2 ic=.1 pn_rseries=17 pn_rstorage_shunt=113 pn_storage_bias_aggregate=1 pn_storage_bias_exclude_shunt=1 pn_bias_noise=1000 pn_report_dc=2 pn_report_dc_rstorage_factor=1\n.option keepopinfo\n.noise v(p) v1 lin 3 100 300\n.end\n";
+    let plots = run(deck);
+    let current = 0.9 / (2. + 8.5 + 0.001);
+    close(
+        plots[0].value("v(p)", 0).unwrap().re,
+        1. - 2. * current,
+        1e-10,
+    );
+    close(
+        plots[0].value("i(c1)", 0).unwrap().re,
+        (0.1 + current * 0.001) * 2. / 113.,
+        1e-10,
+    );
+    use ngspice_rs::primitives::Complex;
+    for (i, frequency) in column(&plots[1], "frequency").into_iter().enumerate() {
+        let z = Complex::real(8.5)
+            + Complex::real(1.) / Complex::new(2. / 113., std::f64::consts::TAU * frequency * 2e-6);
+        let parallel = Complex::real(2.) * z / (Complex::real(2.) + z);
+        let output = 4. * BOLTZMANN * KELVIN * parallel.re;
+        let gain = (z / (Complex::real(2.) + z)).magnitude();
+        close(
+            plots[1].value("onoise_spectrum", i).unwrap().re,
+            output.sqrt(),
+            1e-10,
+        );
+        close(
+            plots[1].value("inoise_spectrum", i).unwrap().re,
+            output.sqrt() / gain,
+            1e-10,
+        );
+    }
+}

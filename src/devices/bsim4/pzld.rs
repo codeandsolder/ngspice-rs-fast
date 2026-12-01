@@ -24,6 +24,7 @@
 )]
 use super::fields::{Instance, Model, SizeParam};
 use super::host::{SmallSignalCkt, state};
+use super::nqs_partition::{NqsPartition, Orientation, oxide_area};
 use super::stamp_common::{
     self, ChannelCurrent, ChannelGain, GateCurrent, GateResistance, GateStamp, MidGateCharge,
     Pencil, SeriesResistance, SubstrateCurrent,
@@ -77,9 +78,20 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
     } = resistance;
     let (xcggb, xcgdb, xcgsb, xcgbb, xcbgb, xcbdb, xcbsb, xcbbb);
     let (xcdgb, xcddb, xcdsb, xcdbb, xcsgb, xcsdb, xcssb, xcsbb);
-    let (xgtg, xgtd, xgts, xgtb, sxpart, dxpart);
-    let (ddxpart_dVd, ddxpart_dVg, ddxpart_dVb, ddxpart_dVs);
-    let (dsxpart_dVd, dsxpart_dVg, dsxpart_dVb, dsxpart_dVs);
+    let (xgtg, xgtd, xgts, xgtb);
+    let orientation = Orientation::from_forward(h.mode >= 0);
+    let partition = if h.acnqsMod == 0 {
+        NqsPartition::quasi_static(orientation)
+    } else {
+        NqsPartition::equilibrium(
+            orientation,
+            m.xpart,
+            oxide_area(m, p, h),
+            -(h.qgate + h.qbulk),
+            h.qdrn,
+            h,
+        )
+    };
 
     if h.mode >= 0 {
         if h.acnqsMod == 0 {
@@ -126,10 +138,6 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
             xcbbb = -(xcbdb + xcbgb + xcbsb + xcbgmb);
 
             (xgtg, xgtd, xgts, xgtb) = (0.0, 0.0, 0.0, 0.0);
-            sxpart = 0.6;
-            dxpart = 0.4;
-            (ddxpart_dVd, ddxpart_dVg, ddxpart_dVb, ddxpart_dVs) = (0.0, 0.0, 0.0, 0.0);
-            (dsxpart_dVd, dsxpart_dVg, dsxpart_dVb, dsxpart_dVs) = (0.0, 0.0, 0.0, 0.0);
         } else {
             (xcggb, xcgdb, xcgsb, xcgbb) = (0.0, 0.0, 0.0, 0.0);
             (xcbgb, xcbdb, xcbsb, xcbbb) = (0.0, 0.0, 0.0, 0.0);
@@ -145,38 +153,6 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
             xcqdb = h.cqdb;
             xcqsb = h.cqsb;
             xcqbb = h.cqbb;
-
-            let CoxWL = m.coxe * p.weffCV * h.nf * p.leffCV;
-            let qcheq = -(h.qgate + h.qbulk);
-            if qcheq.abs() <= 1.0e-5 * CoxWL {
-                dxpart = if m.xpart < 0.5 {
-                    0.4
-                } else if m.xpart > 0.5 {
-                    0.0
-                } else {
-                    0.5
-                };
-                (ddxpart_dVd, ddxpart_dVg, ddxpart_dVb, ddxpart_dVs) = (0.0, 0.0, 0.0, 0.0);
-            } else {
-                dxpart = h.qdrn / qcheq;
-                let Cdd = h.cddb;
-                let Csd = -(h.cgdb + h.cddb + h.cbdb);
-                ddxpart_dVd = f64::mul_add(dxpart, -(Cdd + Csd), Cdd) / qcheq;
-                let Cdg = h.cdgb;
-                let Csg = -(h.cggb + h.cdgb + h.cbgb);
-                ddxpart_dVg = f64::mul_add(dxpart, -(Cdg + Csg), Cdg) / qcheq;
-
-                let Cds = h.cdsb;
-                let Css = -(h.cgsb + h.cdsb + h.cbsb);
-                ddxpart_dVs = f64::mul_add(dxpart, -(Cds + Css), Cds) / qcheq;
-
-                ddxpart_dVb = -(ddxpart_dVd + ddxpart_dVg + ddxpart_dVs);
-            }
-            sxpart = 1.0 - dxpart;
-            dsxpart_dVd = -ddxpart_dVd;
-            dsxpart_dVg = -ddxpart_dVg;
-            dsxpart_dVs = -ddxpart_dVs;
-            dsxpart_dVb = -(dsxpart_dVd + dsxpart_dVg + dsxpart_dVs);
         }
     } else {
         if h.acnqsMod == 0 {
@@ -222,10 +198,6 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
             xcbbb = -(xcbgb + xcbdb + xcbsb + xcbgmb);
 
             (xgtg, xgtd, xgts, xgtb) = (0.0, 0.0, 0.0, 0.0);
-            sxpart = 0.4;
-            dxpart = 0.6;
-            (ddxpart_dVd, ddxpart_dVg, ddxpart_dVb, ddxpart_dVs) = (0.0, 0.0, 0.0, 0.0);
-            (dsxpart_dVd, dsxpart_dVg, dsxpart_dVb, dsxpart_dVs) = (0.0, 0.0, 0.0, 0.0);
         } else {
             (xcggb, xcgdb, xcgsb, xcgbb) = (0.0, 0.0, 0.0, 0.0);
             (xcbgb, xcbdb, xcbsb, xcbbb) = (0.0, 0.0, 0.0, 0.0);
@@ -241,41 +213,10 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
             xcqdb = h.cqsb;
             xcqsb = h.cqdb;
             xcqbb = h.cqbb;
-
-            let CoxWL = m.coxe * p.weffCV * h.nf * p.leffCV;
-            let qcheq = -(h.qgate + h.qbulk);
-            if qcheq.abs() <= 1.0e-5 * CoxWL {
-                sxpart = if m.xpart < 0.5 {
-                    0.4
-                } else if m.xpart > 0.5 {
-                    0.0
-                } else {
-                    0.5
-                };
-                (dsxpart_dVd, dsxpart_dVg, dsxpart_dVb, dsxpart_dVs) = (0.0, 0.0, 0.0, 0.0);
-            } else {
-                sxpart = h.qdrn / qcheq;
-                let Css = h.cddb;
-                let Cds = -(h.cgdb + h.cddb + h.cbdb);
-                dsxpart_dVs = f64::mul_add(sxpart, -(Css + Cds), Css) / qcheq;
-                let Csg = h.cdgb;
-                let Cdg = -(h.cggb + h.cdgb + h.cbgb);
-                dsxpart_dVg = f64::mul_add(sxpart, -(Csg + Cdg), Csg) / qcheq;
-
-                let Csd = h.cdsb;
-                let Cdd = -(h.cgsb + h.cdsb + h.cbsb);
-                dsxpart_dVd = f64::mul_add(sxpart, -(Csd + Cdd), Csd) / qcheq;
-
-                dsxpart_dVb = -(dsxpart_dVd + dsxpart_dVg + dsxpart_dVs);
-            }
-            dxpart = 1.0 - sxpart;
-            ddxpart_dVd = -dsxpart_dVd;
-            ddxpart_dVg = -dsxpart_dVg;
-            ddxpart_dVs = -dsxpart_dVs;
-            ddxpart_dVb = -(ddxpart_dVd + ddxpart_dVg + ddxpart_dVs);
         }
     }
 
+    let NqsPartition { drain, source } = partition;
     let series = SeriesResistance::new(m, h);
     let SeriesResistance {
         gstot,
@@ -336,7 +277,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         dp,
         dp,
         mult_q.mul_add(
-            T1.mul_add(ddxpart_dVd, dxpart * xgtd),
+            T1.mul_add(drain.partials.drain, drain.value * xgtd),
             mult_i * current.drain[0],
         ),
     );
@@ -346,7 +287,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         dp,
         gp,
         mult_q.mul_add(
-            f64::mul_add(dxpart, xgtg, T1 * ddxpart_dVg),
+            f64::mul_add(drain.value, xgtg, T1 * drain.partials.gate),
             mult_i * current.drain[1],
         ),
     );
@@ -355,7 +296,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         dp,
         sp,
         -mult_q.mul_add(
-            -f64::mul_add(dxpart, xgts, T1 * ddxpart_dVs),
+            -f64::mul_add(drain.value, xgts, T1 * drain.partials.source),
             mult_i * current.drain[2],
         ),
     );
@@ -364,7 +305,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         dp,
         bp,
         -(mult_q * T1).mul_add(
-            -f64::mul_add(dxpart, xgtb, ddxpart_dVb),
+            -f64::mul_add(drain.value, xgtb, drain.partials.bulk),
             mult_i * current.drain[3],
         ),
     );
@@ -377,7 +318,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         sp,
         dp,
         -mult_q.mul_add(
-            -f64::mul_add(sxpart, xgtd, T1 * dsxpart_dVd),
+            -f64::mul_add(source.value, xgtd, T1 * source.partials.drain),
             mult_i * current.source[0],
         ),
     );
@@ -386,7 +327,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         sp,
         gp,
         -mult_q.mul_add(
-            -f64::mul_add(sxpart, xgtg, T1 * dsxpart_dVg),
+            -f64::mul_add(source.value, xgtg, T1 * source.partials.gate),
             mult_i * current.source[1],
         ),
     );
@@ -395,7 +336,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         sp,
         sp,
         mult_q.mul_add(
-            T1.mul_add(dsxpart_dVs, sxpart * xgts),
+            T1.mul_add(source.partials.source, source.value * xgts),
             mult_i * current.source[2],
         ),
     );
@@ -405,7 +346,7 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         sp,
         bp,
         -mult_q.mul_add(
-            -f64::mul_add(sxpart, xgtb, T1 * dsxpart_dVb),
+            -f64::mul_add(source.value, xgtb, T1 * source.partials.bulk),
             mult_i * current.source[3],
         ),
     );
@@ -431,8 +372,8 @@ pub(super) fn pz_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         ckt.cap(q, sp, -(mm * xcqsb));
 
         ckt.real(gp, q, -(mm * h.gtau));
-        ckt.real(dp, q, mm * dxpart * h.gtau);
-        ckt.real(sp, q, mm * sxpart * h.gtau);
+        ckt.real(dp, q, mm * drain.value * h.gtau);
+        ckt.real(sp, q, mm * source.value * h.gtau);
 
         ckt.real(q, q, mm * h.gtau);
         ckt.real(q, gp, mm * xgtg);
@@ -462,24 +403,32 @@ mod tests {
         h.cddb = 0.5;
         h.cgdb = -(1. - 2_f64.powi(-27));
         h.gtau = 1.;
-        let mut ckt = Recorder {
-            state: vec![0.; state::COUNT],
-            ..Recorder::default()
-        };
-        ckt.state[state::QDEF] = 1.;
-        super::pz_load(&Model::default(), &h, &SizeParam::default(), &mut ckt);
-        let stamp = |row, col| {
-            ckt.real
-                .iter()
-                .filter(|&&(r, c, _)| r == row && c == col)
-                .map(|entry| entry.2)
-                .sum::<f64>()
-        };
-        let retained = stamp(h.dNodePrime, h.dNodePrime);
-        assert_eq!(retained, 2_f64.powi(-55));
-        let companion = stamp(h.sNodePrime, h.dNodePrime);
-        assert_eq!(companion, -retained);
-        assert!((retained + companion).abs() <= f64::MIN_POSITIVE);
+        for mode in [1, -1] {
+            h.mode = mode;
+            let mut ckt = Recorder {
+                state: vec![0.; state::COUNT],
+                ..Recorder::default()
+            };
+            ckt.state[state::QDEF] = 1.;
+            super::pz_load(&Model::default(), &h, &SizeParam::default(), &mut ckt);
+            let stamp = |row, col| {
+                ckt.real
+                    .iter()
+                    .filter(|&&(r, c, _)| r == row && c == col)
+                    .map(|entry| entry.2)
+                    .sum::<f64>()
+            };
+            let (local_drain, local_source) = if mode > 0 {
+                (h.dNodePrime, h.sNodePrime)
+            } else {
+                (h.sNodePrime, h.dNodePrime)
+            };
+            let retained = stamp(local_drain, local_drain);
+            assert_eq!(retained, 2_f64.powi(-55));
+            let companion = stamp(local_source, local_drain);
+            assert_eq!(companion, -retained);
+            assert!((retained + companion).abs() <= f64::MIN_POSITIVE);
+        }
     }
 
     #[test]

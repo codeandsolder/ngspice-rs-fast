@@ -1,4 +1,5 @@
 //! Independent C reference capture for the legacy BSIM terminal witnesses.
+use super::reference_table::{Samples, printed, scalar};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -135,17 +136,6 @@ fn deck(equivalent: bool, transient: bool) -> (String, Vec<String>) {
     (lines.join("\n"), names)
 }
 
-fn scalar(text: &str) -> Result<f64, String> {
-    let value = text
-        .trim()
-        .parse::<f64>()
-        .map_err(|error| format!("invalid reference scalar {text:?}: {error}"))?;
-    if !value.is_finite() {
-        return Err(format!("nonfinite reference scalar {text:?}"));
-    }
-    Ok(value)
-}
-
 // The witness format uses a signed, at least two-digit decimal exponent.
 fn scientific(value: f64) -> Result<String, String> {
     let text = format!("{value:.17e}");
@@ -154,23 +144,6 @@ fn scientific(value: f64) -> Result<String, String> {
         .ok_or_else(|| format!("nonfinite reference value {value}"))?;
     let exponent = exponent.parse::<i32>().map_err(|error| error.to_string())?;
     Ok(format!("{mantissa}e{exponent:+03}"))
-}
-
-fn printed<'a>(log: &'a str, name: &str, count: usize) -> Result<Vec<&'a str>, String> {
-    let values: Vec<_> = log
-        .lines()
-        .filter_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            (key.trim() == name).then_some(value.trim())
-        })
-        .collect();
-    if values.len() != count {
-        return Err(format!(
-            "expected {count} values for {name}, got {}\n{log}",
-            values.len()
-        ));
-    }
-    Ok(values)
 }
 
 fn run(oracle: &Ngspice, scratch: &Scratch, text: &str) -> Result<String, String> {
@@ -215,43 +188,14 @@ fn dc_ac(oracle: &Ngspice, deck: &str, names: &[String]) -> Result<String, Strin
     Ok(rows.join("\n") + "\n")
 }
 
-fn samples(text: &str, width: usize) -> Result<Vec<Vec<f64>>, String> {
-    if width == 0 {
-        return Err("transient samples require a time column".to_owned());
+fn transient_rows(data: &Samples, names: &[String]) -> Result<String, String> {
+    if data.width() != names.len() {
+        return Err("reference sample and signal counts differ".to_owned());
     }
-    let mut rows = Vec::new();
-    for line in text.lines() {
-        let row: Vec<_> = line
-            .split_whitespace()
-            .map(scalar)
-            .collect::<Result<_, _>>()?;
-        if row.len() != width {
-            return Err(format!(
-                "expected {width} transient columns, got {}",
-                row.len()
-            ));
-        }
-        rows.push(row);
-    }
-    if rows.len() < 2 || rows.windows(2).any(|pair| pair[0][0] > pair[1][0]) {
-        return Err("invalid transient sample axis".to_owned());
-    }
-    Ok(rows)
-}
-
-fn transient_rows(data: &[Vec<f64>], names: &[String]) -> Result<String, String> {
     let mut rows = vec!["# ngspice 47 KLU: time s, source, current A".to_owned()];
     for time in TIMES {
-        let index = data.partition_point(|row| row[0] < time);
-        if index == 0 || index == data.len() {
-            return Err(format!("reference does not bracket {time:e}"));
-        }
-        let (left, right) = (&data[index - 1], &data[index]);
-        let fraction = (time - left[0]) / (right[0] - left[0]);
-        for (column, name) in names.iter().enumerate() {
-            // Preserve separate rounding of the measured interpolation product.
-            let delta = fraction * (right[column + 1] - left[column + 1]);
-            let current = left[column + 1] + delta;
+        let sample = data.at(time)?;
+        for (name, current) in names.iter().zip(sample) {
             rows.push(format!(
                 "{}\t{name}\t{}",
                 scientific(time)?,
@@ -274,7 +218,7 @@ fn transient(oracle: &Ngspice, deck: &str, names: &[String]) -> Result<String, S
     run(oracle, &scratch, &text)?;
     let path = scratch.path().join("currents.dat");
     let data = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    transient_rows(&samples(&data, names.len() + 1)?, names)
+    transient_rows(&Samples::parse(&data, names.len() + 1)?, names)
 }
 
 fn noise_witness(oracle: &Ngspice, witness: Witness) -> Result<String, String> {
@@ -426,14 +370,18 @@ mod tests {
             printed("i(vd) = 2\ni(vd) = 3", "i(vd)", 2).unwrap(),
             ["2", "3"]
         );
-        assert!(samples("1 2\n0 3", 2).is_err());
-        assert!(samples("0 2\n1", 2).is_err());
-        assert!(samples("0 2\n1 inf", 2).is_err());
-        let data = samples("0 0\n1e-6 2\n3e-6 6", 2).unwrap();
+        assert!(Samples::parse("1 2\n0 3", 2).is_err());
+        assert!(Samples::parse("0 2\n1", 2).is_err());
+        assert!(Samples::parse("0 2\n1 inf", 2).is_err());
+        let data = Samples::parse("0 0\n1e-6 2\n3e-6 6", 2).unwrap();
         let table = transient_rows(&data, &["i(vd)".to_owned()]).unwrap();
         assert_eq!(table.lines().count(), 7);
         assert!(
-            transient_rows(&samples("0 0\n1e-7 2", 2).unwrap(), &["i(vd)".to_owned()]).is_err()
+            transient_rows(
+                &Samples::parse("0 0\n1e-7 2", 2).unwrap(),
+                &["i(vd)".to_owned()]
+            )
+            .is_err()
         );
     }
 }

@@ -315,11 +315,13 @@ instance IC alone does not impose a DC clamp.
 
 The native normalized C/L grammar accepts explicit per-copy series resistance and inductance (`pn_rseries`, `pn_lseries`), resistance across the series inductance (`pn_rseries_shunt`), resistance across the main storage (`pn_rstorage_shunt`), and external parallel resistance and capacitance (`pn_rparallel`, `pn_cparallel`). Omitted or zero optional parasitics mean no corresponding element. Ordinary `m`, `temp` and `ic` are resolved per occurrence; multiplicity scales the physical parallel copies. A voltage source supports signed `pn_rseries`, `pn_cparallel` across its output, `pn_cseries_shunt` across its series resistance, `pn_ccontrol` for a mutually exclusive alternative capacitance across the series resistance when the source current is electrically referenced (otherwise across the output), and `pn_temp`. Conditional placement is selected from resolved occurrence-level current consumers after lexical expansion and before allocation; output selections and unused function declarations do not count. `pn_control` is independent of this choice. The selection remains part of the immutable generated network; an incremental edit that would relocate the capacitance is rejected transactionally and requires re-elaboration of the complete circuit. Existing electrical consumers are included when appending a new source. An inductor can instead declare `pn_rseries_uncoupled`, which is mutually exclusive with `pn_rseries` and becomes zero whenever a resolved K card references that winding, including a zero-valued coupling. `pn_terminal_bias_zero_series` adds conductance to selected terminal bias equations only when the resolved series resistance is zero. Descendant references such as `xouter::xinner::vdrive` are resolved relative to the containing occurrence before network selection, including in expanded current-probe macros and K cards. The original source excitation and winding identities remain available for sweeps and mutual inductance.
 
-For source-prepared bias, `pn_bias_op`, `pn_bias_dc`, `pn_bias_ac` and `pn_bias_tran` specify the per-copy constraint conductance; presence is significant (zero is a hard constraint). Analysis-dependent damping may be placed across the series inductance, storage or terminal nodes using `pn_gseries_{dc,ac,tran}`, `pn_gstorage_{dc,ac,tran}` or `pn_gterminal_{dc,ac,tran}` and their `_gmin` variants. The latter multiply configured junction gmin rather than continuation conductance. The corresponding `pn_gseries_noise`, `pn_gstorage_noise` and `pn_gterminal_noise` flags select physical thermal noise. An independently specified `pn_g{series,storage,terminal}_noise_g` or `_noise_gmin` overrides the AC conductance for the entire noise analysis (including its bias and transfer matrix); absent components of that override are zero. Without an override, noise uses the AC law. Storage-derived damping also accepts an independent `_noise` coefficient. The enclosing analysis selects damping even during UIC, independently of bias constraints.
+For source-prepared bias, `pn_bias_op`, `pn_bias_dc`, `pn_bias_ac`, `pn_bias_noise` and `pn_bias_tran` specify the per-copy constraint conductance; presence is significant (zero is a hard constraint). Analysis-dependent damping may be placed across the series inductance, storage or terminal nodes using `pn_gseries_{dc,ac,tran}`, `pn_gstorage_{dc,ac,tran}` or `pn_gterminal_{dc,ac,tran}` and their `_gmin` variants. The latter multiply configured junction gmin rather than continuation conductance. The corresponding `pn_gseries_noise`, `pn_gstorage_noise` and `pn_gterminal_noise` flags select physical thermal noise. An independently specified `pn_g{series,storage,terminal}_noise_g` or `_noise_gmin` overrides the AC conductance for the entire noise analysis (including its bias and transfer matrix); absent components of that override are zero. Without an override, noise uses the AC law. Storage-derived damping also accepts an independent `_noise` coefficient. The enclosing analysis selects damping even during UIC, independently of bias constraints.
 
-An independent terminal bias uses `pn_terminal_bias_{op,dc,ac,tran}` instead of `pn_bias_*`. It specifies an aggregate, not per-copy, conductance and uses aggregate inductor `ic` current. During the selected bias solve the primary capacitor is open, or the primary winding carries its prescribed current; the alternate terminal constraint replaces the ordinary shunt laws. Outside that phase the original physical network is restored. `pn_exact_ic=1` separately selects exact prescribed primary storage at non-UIC transient startup. `pn_parallel_ic` independently sets the initial voltage of the external parallel capacitance, when present. Without these selectors, ordinary native startup history is unchanged. The reported initial bias point and the physical right-limit storage state need not coincide, including with derivative-constrained systems.
+A storage-local bias can instead select aggregate conductance and aggregate inductor IC using `pn_storage_bias_aggregate=1`. `pn_storage_bias_exclude_shunt=1` suppresses storage shunts during the selected bias solve only; series and terminal paths remain physical, and small-signal matrices and noise generators retain the physical storage shunts.
 
-Reporting and controlled-device references are independent of electrical loading. With explicit reporting, `pn_report_{dc,ac,tran}` selects the primary (0) or external terminal (1) current; omitted selectors default to terminal. The optional `_g` term multiplies external differential voltage, and `_rparallel_factor` multiplies the actual aggregate external parallel conductance before multiplying that voltage. These signed terms are projections of solved physical rows, never injected currents. `pn_control` selects the physical control current (0 primary, 1 terminal). The generated ideal port-current probe is not an independent excitation. An intrinsic branch current remains separately available as `i(<name>#intrinsic)` when a reported projection replaces its ordinary output name; the physical port probe is `i(v<name>#port)`.
+An independent terminal bias uses `pn_terminal_bias_{op,dc,ac,noise,tran}` instead of `pn_bias_*`. It specifies an aggregate, not per-copy, conductance and uses aggregate inductor `ic` current. During the selected bias solve the primary capacitor is open, or the primary winding carries its prescribed current; the alternate terminal constraint replaces the ordinary shunt laws. Outside that phase the original physical network is restored. `pn_exact_ic=1` separately selects exact prescribed primary storage at non-UIC transient startup. `pn_parallel_ic` independently sets the initial voltage of the external parallel capacitance, when present. Without these selectors, ordinary native startup history is unchanged. The reported initial bias point and the physical right-limit storage state need not coincide, including with derivative-constrained systems.
+
+Reporting and controlled-device references are independent of electrical loading. With explicit reporting, `pn_report_{dc,ac,tran}` selects the primary (0), external terminal (1), or no physical current coordinate (2); omitted selectors default to terminal. The optional `_g` term multiplies external differential voltage, and `_rparallel_factor` multiplies the actual aggregate external parallel conductance before multiplying that voltage. `_storage_g` and `_rstorage_factor` analogously multiply the primary storage differential voltage (the latter first multiplies the aggregate storage shunt conductance). `pn_report_init` and its corresponding coefficients override the ordinary transient projection at exactly time zero, not at periodic phase zero. These signed terms are projections of solved physical rows, never injected currents. `pn_control` selects the physical control current (0 primary, 1 terminal). The generated ideal port-current probe is not an independent excitation. An intrinsic branch current remains separately available as `i(<name>#intrinsic)` when a reported projection replaces its ordinary output name; the physical port probe is `i(v<name>#port)`.
 
 An explicitly prepared storage network with resolved `m=0` has no electrical objects, not even a port probe or a parasitic resistor. Its original current and otherwise unconnected written terminal voltages are zero output projections; surviving circuit terminals retain their physical solution. Behavioral current reads of the removed occurrence resolve to zero, while a true controlling-branch reference or mutual coupling cannot bind to it. This zero projection is a native observation law, not a physical voltage or winding constraint; source adapters must distinguish references that require a physical coordinate from display-only observations. Source parameter candidates re-elaborate the entire storage network when any original setter changes, including across zero multiplicity; an in-place native primitive override cannot represent those changes. Incremental additions that would connect a previously compiled observation-only voltage require complete source re-elaboration.
 
@@ -352,8 +354,9 @@ conductance as a coefficient times max(effective signed primary storage, 0).
 `pn_gterminal_positive_nominal_inverse_{dc,ac,tran}` instead divides by
 positive aggregate nominal storage, returns zero for negative nominal
 storage, and diagnoses a zero nominal divisor when its coefficient is
-nonzero. These laws add to the explicit conductance, are noiseless,
-and do not receive another copy multiplier. The separate physical
+nonzero. These laws add to the explicit conductance, are noiseless by default,
+and do not receive another copy multiplier. An explicitly physical derived
+thermal generator may be enabled with `pn_gterminal_derived_noise=1`. The separate physical
 shunt is bound by ordinal to the primary's immutable recipe and
 rebound after direct parameter replacements, including candidate
 overlays and context changes. Its observation and sensitivity replay
@@ -382,12 +385,49 @@ positive-semidefinite requirement. Classical literal/model validation
 remains separate from the signed physical kernel.
 
 Thermal-generator law is independent of the electrical coefficient.
-`pn_rparallel_noise_abs=1` selects magnitude of the signed external
-parallel conductance in its thermal generator. Other explicit network
-losses require nonnegative thermal conductance; a negative generator is
+The following occurrence-bound Boolean selectors independently choose
+the magnitude of the signed conductance for a particular thermal generator:
+
+| Physical loss site | Magnitude selector |
+| --- | --- |
+| Series resistor | `pn_rseries_noise_abs` |
+| Auxiliary series-winding shunt resistor | `pn_rseries_shunt_noise_abs` |
+| Auxiliary series-winding damping | `pn_gseries_noise_abs` |
+| Primary storage shunt resistor | `pn_rstorage_shunt_noise_abs` |
+| Primary storage damping | `pn_gstorage_noise_abs` |
+| External parallel resistor | `pn_rparallel_noise_abs` |
+| Explicit terminal damping | `pn_gterminal_noise_abs` |
+| Storage-derived terminal damping | `pn_gterminal_derived_noise_abs` |
+
+The default is nonnegative thermal conductance; a negative generator is
 diagnosed when noise is requested, not when electrical analysis is performed.
+The magnitude selectors do not enable otherwise noiseless damping.
 `pn_noiseless=1` removes all network noise generators without removing
-any electrical stamps. Both are occurrence-bound Boolean selectors.
+any electrical stamps.
 The voltage-source output-impedance thermal generator continues to use
 conductance magnitude. Ordinary resistor noise retains its own reference
 signed-density arithmetic.
+
+### Aggregate winding bias resistance
+
+For an explicitly prepared winding with exactly zero resolved physical
+series resistance, `pn_bias_rseries` and `pn_bias_rseries_gmin` select the
+aggregate equilibrium branch equation
+
+`V(winding) = (pn_bias_rseries + pn_bias_rseries_gmin * configured_GMIN) * I(winding)`.
+
+The two coefficients are not divided by copy multiplicity. Configured GMIN
+is independent of temporary nonlinear continuation conductance. Explicit
+current constraints for a particular enclosing analysis take precedence;
+all unrelated physical shunts remain active. A subsequently bound prepared
+IC preserves the independent winding law for analyses without an overriding
+constraint. Exactly zero total bias resistance retains the ideal winding
+equation, including its singularity if the circuit contains an ideal
+voltage-source loop. A nonzero signed physical series resistance is used
+unmodified after ordinary copy scaling.
+
+The bias resistance is absent from AC/noise perturbations, positive-time
+transient flux, UIC, and all thermal generators. Non-UIC transient history
+is initialized from the actual bias current, including mutual flux.
+No additional branch, hidden resistor, source-dialect default or numerical
+regularization is introduced.
