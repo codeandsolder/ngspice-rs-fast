@@ -1,6 +1,8 @@
 //! Native input-network qualification against independent terminal admittance
 //! equations, including supply excitation and isolation by cascaded buffers.
 use std::{f64::consts::TAU, path::Path};
+#[path = "differential_input_network/transient.rs"]
+mod transient;
 
 use ngspice_rs::{
     analysis::{AnalysisContext, AnalysisInput, Plot},
