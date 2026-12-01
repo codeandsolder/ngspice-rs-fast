@@ -964,6 +964,49 @@ fn ordered_receiver_preserves_range_identity_through_equal_logic_and_differentia
 }
 
 #[test]
+fn sampled_receiver_rejects_subtick_pulses_and_lands_on_observation_grid() -> SpiceResult<()> {
+    for delay in ["delay=1n", "delay_windows=[1n 1n 1n 1n]"] {
+        let mut c = circuit(&format!(
+            "vd data 0 PWL(0 0 10.1n 0 10.2n 5 10.4n 5 10.5n 0 20.1n 0 20.2n 5 21.3n 5 21.4n 0 30n 0 31n 5 35n 5 36n 0 40n 0)\n\
+             a1 %v(data) d r\n.model r preprocess_logic_range(ranges=[-1 2.5 0 63 2.5 6 1 63] gap_policy=0 sample_frequency=1e9)\n\
+             a2 %d[d] q g\n.model g preprocess_logic_event(operation=25 {delay})\n\
+             a3 q out b\n.model b preprocess_logic_voltage(out_high=5)\nr1 out 0 1k"
+        ))?;
+        let plot = run(
+            &mut c,
+            AnalysisKind::Transient,
+            &["0.05n", "40n", "0", "0.2n"],
+        )?;
+        let mut seen = [false; 5];
+        for i in 0..plot.point_count() {
+            let t = plot.value("time", i).unwrap().re;
+            if [22e-9, 23e-9, 32e-9, 37e-9]
+                .iter()
+                .any(|edge| (t - edge).abs() <= 0.21e-9)
+            {
+                continue;
+            }
+            let (region, expected) = if t < 22e-9 {
+                (0, 0.)
+            } else if t < 23e-9 {
+                (1, 5.)
+            } else if t < 32e-9 {
+                (2, 0.)
+            } else if t < 37e-9 {
+                (3, 5.)
+            } else {
+                (4, 0.)
+            };
+            close(output(&plot, i), expected);
+            seen[region] = true;
+        }
+        assert!(seen.into_iter().all(|value| value), "{delay}: {seen:?}");
+        assert!(c.last_digital_diagnostics().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn ordered_receiver_gap_diagnostics_and_nearest_midpoint_are_transactional() -> SpiceResult<()> {
     use ngspice_rs::analysis::digital::DiagnosticDetail;
     for (policy, expected) in [("gap_policy=1", 5.), ("gap_drive=[2 63]", 2.5)] {

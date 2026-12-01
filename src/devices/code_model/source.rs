@@ -297,6 +297,7 @@ impl SourceModel {
             },
             Self::LogicRange => match name {
                 "ranges" => Some(RealVector),
+                "sample_frequency" => Some(Real),
                 "initial_range" | "gap_policy" => Some(Integer),
                 "gap_drive" => Some(IntegerVector),
                 _ => None,
@@ -1092,6 +1093,7 @@ fn range_material(card: &ModelCard) -> SpiceResult<RangeReceiver> {
     let mut ranges = Vec::new();
     let mut initial = 0;
     let mut gap = None;
+    let mut frequency = None;
     for parameter in &card.parameters {
         match parameter.name.as_str() {
             "ranges" => {
@@ -1109,6 +1111,7 @@ fn range_material(card: &ModelCard) -> SpiceResult<RangeReceiver> {
                     })
                     .collect::<SpiceResult<_>>()?;
             }
+            "sample_frequency" => frequency = Some(numeric_scalar(parameter)?),
             "initial_range" => {
                 initial = crate::primitives::exact_nonnegative_integer(numeric_scalar(parameter)?)
                     .ok_or_else(|| SpiceError::circuit("invalid receiver initial range index"))?;
@@ -1138,7 +1141,12 @@ fn range_material(card: &ModelCard) -> SpiceResult<RangeReceiver> {
             }
         }
     }
-    RangeReceiver::new(ranges, initial, gap.unwrap_or(GapPolicy::Error))
+    let receiver = RangeReceiver::new(ranges, initial, gap.unwrap_or(GapPolicy::Error))?;
+    if let Some(frequency) = frequency {
+        receiver.with_sampling_frequency(frequency)
+    } else {
+        Ok(receiver)
+    }
 }
 
 #[derive(Clone, Debug)]

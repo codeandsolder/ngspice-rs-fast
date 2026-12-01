@@ -75,6 +75,46 @@ pub struct RangeSample {
     pub drive: Drive,
 }
 
+/// A discrete observation lattice, independent of propagation delay rounding.
+/// Canonical times are formed by dividing an integer tick by the frequency.
+#[derive(Clone, Copy, Debug)]
+struct SamplingGrid(Real);
+
+impl SamplingGrid {
+    fn new(frequency: Real) -> SpiceResult<Self> {
+        if !frequency.is_finite() || frequency <= 0. || !frequency.recip().is_finite() {
+            return Err(SpiceError::circuit("invalid receiver sampling frequency"));
+        }
+        Ok(Self(frequency))
+    }
+
+    fn at_or_after(self, at: Real) -> SpiceResult<Real> {
+        let scaled = at * self.0;
+        // Above this limit adjacent lattice points need not have distinct
+        // binary64 representations. Reject rather than skip physical ticks.
+        if !at.is_finite() || at < 0. || !scaled.is_finite() || scaled >= 4_503_599_627_370_496. {
+            return Err(SpiceError::circuit(
+                "receiver sample time outside representable grid",
+            ));
+        }
+        let tick = scaled.floor();
+        let candidate = tick / self.0;
+        let time = if candidate < at {
+            (tick + 1.) / self.0
+        } else if tick > 0. && (tick - 1.) / self.0 >= at {
+            (tick - 1.) / self.0
+        } else {
+            candidate
+        };
+        if !time.is_finite() || time < at {
+            return Err(SpiceError::circuit(
+                "receiver sample grid resolution exhausted",
+            ));
+        }
+        Ok(time)
+    }
+}
+
 /// Immutable receiver material, shared by elaborated occurrences. The
 /// mutable range index is kept by the accepted analog/event transaction.
 #[derive(Clone, Debug)]
@@ -83,6 +123,7 @@ pub struct RangeReceiver {
     boundaries: Arc<[Real]>,
     initial: usize,
     gap: GapPolicy,
+    sampling: Option<SamplingGrid>,
 }
 
 impl RangeReceiver {
@@ -114,6 +155,27 @@ impl RangeReceiver {
             boundaries: boundaries.into(),
             initial,
             gap,
+            sampling: None,
+        })
+    }
+
+    /// Sample only at integer ticks of this frequency, including bias at zero.
+    /// A change that does not survive to a tick never enters event history.
+    ///
+    /// # Errors
+    /// Invalid or non-representable sampling frequency.
+    pub fn with_sampling_frequency(mut self, frequency: Real) -> SpiceResult<Self> {
+        self.sampling = Some(SamplingGrid::new(frequency)?);
+        Ok(self)
+    }
+
+    pub(crate) const fn is_sampled(&self) -> bool {
+        self.sampling.is_some()
+    }
+
+    pub(crate) fn sample_due(&self, time: Real) -> SpiceResult<bool> {
+        self.sampling.map_or(Ok(true), |grid| {
+            Ok(grid.at_or_after(time)?.to_bits() == time.to_bits())
         })
     }
 
@@ -215,6 +277,31 @@ impl RangeReceiver {
     /// # Errors
     /// Invalid interval or receiver state.
     pub fn crossing(
+        &self,
+        start: (Real, Real),
+        end: (Real, Real),
+        previous: RangeState,
+    ) -> SpiceResult<Option<Real>> {
+        let continuous = self.continuous_crossing(start, end, previous)?;
+        let Some(grid) = self.sampling else {
+            return Ok(continuous);
+        };
+        // The accepted analog point may have crossed a threshold between
+        // ticks. Compare its voltage to the last *sampled* range, not a
+        // continuously updated receiver history.
+        let crossing = if self.select(start.1, previous)?.state != previous {
+            Some(start.0)
+        } else {
+            continuous
+        };
+        let Some(at) = crossing else {
+            return Ok(None);
+        };
+        let tick = grid.at_or_after(at.max(start.0.next_up()))?;
+        Ok((tick <= end.0).then_some(tick))
+    }
+
+    fn continuous_crossing(
         &self,
         start: (Real, Real),
         end: (Real, Real),
@@ -336,6 +423,29 @@ mod tests {
             r.crossing((12., 3.), (15., 0.), later)?,
             Some(14_f64.next_up())
         );
+        Ok(())
+    }
+
+    #[test]
+    fn sampled_receiver_preserves_history_between_ticks() -> SpiceResult<()> {
+        let r = receiver(GapPolicy::Nearest)?.with_sampling_frequency(1e9)?;
+        let initial = r.initial_state();
+        assert_eq!(r.crossing((10.1e-9, 0.), (10.3e-9, 5.), initial)?, None);
+        assert_eq!(
+            r.crossing((20.3e-9, 5.), (21.5e-9, 5.), initial)?,
+            Some(21. / 1e9)
+        );
+        assert_eq!(r.crossing((20. / 1e9, 1.), (21. / 1e9, 2.), initial)?, None);
+        assert!(r.crossing((1., 5.), (0., 5.), initial).is_err());
+        for frequency in [1e9, 3e9, 7.3e6] {
+            let grid = SamplingGrid::new(frequency)?;
+            for tick in [1., 21., 1023., 1_125_899_906_842_624.] {
+                let at = tick / frequency;
+                assert_eq!(grid.at_or_after(at)?, at);
+                assert_eq!(grid.at_or_after(at.next_down())?, at);
+                assert_eq!(grid.at_or_after(at.next_up())?, (tick + 1.) / frequency);
+            }
+        }
         Ok(())
     }
 

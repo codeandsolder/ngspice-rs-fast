@@ -1195,6 +1195,12 @@ impl From<RangeBinding> for ReceiverBinding {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ReceiverCrossing {
+    pub(super) time: Real,
+    pub(super) exact: bool,
+}
+
 impl ReceiverBinding {
     const fn initial_state(&self) -> Option<RangeState> {
         match &self.kind {
@@ -1209,14 +1215,15 @@ impl ReceiverBinding {
         end: (Real, Real),
         previous: Drive,
         state: Option<RangeState>,
-    ) -> SpiceResult<Option<Real>> {
-        match (&self.kind, state) {
-            (ReceiverKind::Binary(adc), None) => adc.crossing(start, end, previous.logic),
+    ) -> SpiceResult<Option<ReceiverCrossing>> {
+        let (time, exact) = match (&self.kind, state) {
+            (ReceiverKind::Binary(adc), None) => (adc.crossing(start, end, previous.logic)?, false),
             (ReceiverKind::Ordered { material, .. }, Some(state)) => {
-                material.crossing(start, end, state)
+                (material.crossing(start, end, state)?, material.is_sampled())
             }
-            _ => Err(SpiceError::circuit("receiver state does not match binding")),
-        }
+            _ => return Err(SpiceError::circuit("receiver state does not match binding")),
+        };
+        Ok(time.map(|time| ReceiverCrossing { time, exact }))
     }
 
     fn sample(
@@ -1233,6 +1240,9 @@ impl ReceiverBinding {
                 adc.is_qualified(),
             )),
             (ReceiverKind::Ordered { name, material }, Some(prior)) => {
+                if !material.sample_due(time.value())? {
+                    return Ok((previous, true));
+                }
                 let sample = material.select(voltage, *prior)?;
                 if sample.state.in_gap()
                     && (time == Time(0) || sample.state != *prior || material.rejects_gaps())
@@ -1575,12 +1585,13 @@ impl MixedSignal {
         circuit: &Circuit,
         solution: &Vector,
         time: Real,
-    ) -> SpiceResult<Option<Real>> {
+        minimum_step: Real,
+    ) -> SpiceResult<Option<ReceiverCrossing>> {
         let Some((start, previous)) = &self.previous else {
             return Ok(None);
         };
         let voltages = self.voltages(circuit, solution)?;
-        let mut earliest = None;
+        let mut earliest: Option<ReceiverCrossing> = None;
         let mut states = self.range_states.iter().copied();
         for ((receiver, &v0), v1) in self.receivers.iter().zip(previous).zip(voltages) {
             let state = match receiver.kind {
@@ -1593,7 +1604,17 @@ impl MixedSignal {
                 self.receiver_previous(receiver),
                 state,
             )? {
-                earliest = Some(earliest.map_or(crossing, |old: Real| old.min(crossing)));
+                if crossing.time < time
+                    && (crossing.exact || time - crossing.time > minimum_step)
+                    && earliest.is_none_or(|old| {
+                        crossing.time < old.time
+                            || (crossing.time.to_bits() == old.time.to_bits()
+                                && crossing.exact
+                                && !old.exact)
+                    })
+                {
+                    earliest = Some(crossing);
+                }
             }
         }
         if states.next().is_some() {
