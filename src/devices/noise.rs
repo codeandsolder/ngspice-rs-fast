@@ -91,6 +91,8 @@ pub enum NoiseFamily {
     Prepared,
     /// Finite winding constraint and shunt thermal generators.
     Transformer,
+    /// Native analog code-model generators.
+    AnalogCodeModel,
 }
 
 /// A generalized source injects into native MNA equation coordinates.

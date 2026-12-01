@@ -6,7 +6,7 @@ use std::path::Path;
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
 use ngspice_rs::devices::Circuit;
 use ngspice_rs::devices::code_model::rational::{
-    PortLaw, RationalSpec, RationalTransfer, TransferPorts,
+    LoadedVoltageSpec, PortLaw, RationalSpec, RationalTransfer, TransferPorts,
 };
 use ngspice_rs::netlist::{Parser, source::parse_deck_text};
 use ngspice_rs::primitives::{AnalysisKind, Complex, NodeId, SpiceResult};
@@ -607,6 +607,286 @@ fn typed_a_ports_roundtrip_without_flattening_domains() -> SpiceResult<()> {
     assert!(ngspice_rs::netlist::semantic_diff(&netlist, &restored).is_none());
     for invalid in ["a1 %d[] logic", "a1 %vd(a) logic", "a1 %v(~a) logic"] {
         assert!(parsed(invalid).is_err(), "{invalid}");
+    }
+    Ok(())
+}
+
+fn loaded_circuit(source: &str, spec: LoadedVoltageSpec<'_>) -> SpiceResult<Circuit> {
+    let deck = Parser::new().parse_deck(&parse_deck_text(
+        Path::new("loaded-transfer.cir"),
+        &format!("loaded transfer\n{source}\n.end\n"),
+    ))?;
+    let mut circuit = Circuit::from_netlist(&deck)?;
+    let output = circuit.nodes().get("out").unwrap();
+    let input = circuit.nodes().get("in").unwrap();
+    let device = RationalTransfer::loaded_voltage(
+        "transfer",
+        [output, NodeId::GROUND],
+        [input, NodeId::GROUND],
+        spec,
+    )?;
+    assert_eq!(device.order(), spec.denominator.len() - 1);
+    circuit.add_device(Box::new(device))?;
+    circuit.finalize()?;
+    Ok(circuit)
+}
+
+#[test]
+fn loaded_compensation_shares_transfer_and_impedance_states() -> SpiceResult<()> {
+    // Measured three-pole compensation transfer and driving-point
+    // impedance share a denominator but not a numerator.
+    let spec = LoadedVoltageSpec {
+        transfer_numerator: &[1., 1.],
+        impedance_numerator: &[12.5, 6., 1.],
+        denominator: &[31.25, 17.5, 6., 1.],
+        frequency_scale: 1e6,
+        initial: None,
+    };
+    for (resistance, capacitance) in [(0.01, 0.), (2., 3e-6), (1e6, 1e-12)] {
+        let mut c = loaded_circuit(
+            &format!("v1 in 0 dc 2 ac 1\nrload out 0 {resistance}\ncload out 0 {capacitance:e}"),
+            spec,
+        )?;
+        let op = run(&mut c, AnalysisKind::OperatingPoint, &[])?;
+        close(
+            op.value("v(out)", 0).unwrap(),
+            Complex::real(2. / (1. + 1. / resistance)),
+            1e-10,
+        );
+        let plot = run(&mut c, AnalysisKind::Ac, &["dec", "8", "100", "100meg"])?;
+        for index in 0..plot.point_count() {
+            let omega = std::f64::consts::TAU * plot.value("frequency", index).unwrap().re;
+            let z = Complex::imaginary(omega / spec.frequency_scale);
+            let d = polynomial(spec.denominator, z);
+            let h = polynomial(spec.transfer_numerator, z) / d;
+            let impedance = polynomial(spec.impedance_numerator, z) / d;
+            let admittance = Complex::new(1. / resistance, omega * capacitance);
+            let expected = h / (Complex::real(1.) + impedance * admittance);
+            close(plot.value("v(out)", index).unwrap(), expected, 1e-9);
+        }
+    }
+
+    // Force the output instead of the input: the load-current observation
+    // sees the independently specified impedance, not the command transfer.
+    let mut c = loaded_circuit("v1 in 0 0\nvload out 0 dc 0 ac 1", spec)?;
+    let plot = run(&mut c, AnalysisKind::Ac, &["dec", "8", "100", "100meg"])?;
+    for index in 0..plot.point_count() {
+        let z = Complex::imaginary(
+            std::f64::consts::TAU * plot.value("frequency", index).unwrap().re
+                / spec.frequency_scale,
+        );
+        let expected = polynomial(spec.denominator, z) / polynomial(spec.impedance_numerator, z);
+        close(plot.value("i(transfer)", index).unwrap(), expected, 1e-8);
+        close(plot.value("i(vload)", index).unwrap(), -expected, 1e-8);
+    }
+    Ok(())
+}
+
+#[test]
+fn loaded_feedthrough_and_signed_impedance_match_polynomial() -> SpiceResult<()> {
+    for spec in [
+        LoadedVoltageSpec {
+            transfer_numerator: &[3.],
+            impedance_numerator: &[8.],
+            denominator: &[2.],
+            frequency_scale: 1.,
+            initial: None,
+        },
+        LoadedVoltageSpec {
+            transfer_numerator: &[2., -3., 1.],
+            impedance_numerator: &[-0.1, 0.2, 0.5],
+            denominator: &[1., 3., 2.],
+            frequency_scale: 1e3,
+            initial: None,
+        },
+    ] {
+        let mut c = loaded_circuit("v1 in 0 dc 1 ac 1\nrload out 0 2", spec)?;
+        let op = run(&mut c, AnalysisKind::OperatingPoint, &[])?;
+        let expected = polynomial(spec.transfer_numerator, Complex::ZERO)
+            / (polynomial(spec.denominator, Complex::ZERO)
+                + polynomial(spec.impedance_numerator, Complex::ZERO) / Complex::real(2.));
+        close(op.value("v(out)", 0).unwrap(), expected, 1e-10);
+        let plot = run(&mut c, AnalysisKind::Ac, &["dec", "5", "1", "100k"])?;
+        for index in 0..plot.point_count() {
+            let z = Complex::imaginary(
+                std::f64::consts::TAU * plot.value("frequency", index).unwrap().re
+                    / spec.frequency_scale,
+            );
+            let expected = polynomial(spec.transfer_numerator, z)
+                / (polynomial(spec.denominator, z)
+                    + polynomial(spec.impedance_numerator, z) / Complex::real(2.));
+            close(plot.value("v(out)", index).unwrap(), expected, 1e-10);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn loaded_transient_uses_the_physical_feedback_pole() -> SpiceResult<()> {
+    let tau = 100e-6_f64;
+    let ramp = 1e-6_f64;
+    let spec = LoadedVoltageSpec {
+        transfer_numerator: &[1.],
+        impedance_numerator: &[3.],
+        denominator: &[1., 1.],
+        frequency_scale: 1. / tau,
+        initial: None,
+    };
+    let mut c = loaded_circuit("v1 in 0 dc 0 pwl(0 0 1u 1 1m 1)\nrload out 0 2", spec)?;
+    // Vout satisfies tau*dVout/dt + (1+3/2)*Vout = Vin.
+    let loaded_tau = tau / 2.5;
+    let integral = |t: f64| {
+        if t > 0. {
+            0.4 * (t + loaded_tau * (-t / loaded_tau).exp_m1())
+        } else {
+            0.
+        }
+    };
+    for method in ["method=trap", "method=gear"] {
+        let plot = run(
+            &mut c,
+            AnalysisKind::Transient,
+            &["1u", "500u", "0", "1u", method],
+        )?;
+        assert!(plot.point_count() > 100);
+        for index in 0..plot.point_count() {
+            let t = plot.value("time", index).unwrap().re;
+            let expected = (integral(t) - integral(t - ramp)) / ramp;
+            close(
+                plot.value("v(out)", index).unwrap(),
+                Complex::real(expected),
+                2e-4,
+            );
+        }
+    }
+    let mut c = loaded_circuit(
+        "v1 in 0 0\nrload out 0 2",
+        LoadedVoltageSpec {
+            initial: Some(&[0.8]),
+            ..spec
+        },
+    )?;
+    let plot = run(
+        &mut c,
+        AnalysisKind::Transient,
+        &["1u", "200u", "0", "1u", "uic"],
+    )?;
+    for index in 0..plot.point_count() {
+        let t = plot.value("time", index).unwrap().re;
+        close(
+            plot.value("v(out)", index).unwrap(),
+            Complex::real(0.8 * (-t / loaded_tau).exp()),
+            2e-4,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn loaded_feedback_stabilizes_origin_poles_before_initialization() -> SpiceResult<()> {
+    let spec = LoadedVoltageSpec {
+        transfer_numerator: &[1.],
+        impedance_numerator: &[3.],
+        denominator: &[1., 0.],
+        frequency_scale: 1e6,
+        initial: None,
+    };
+    let mut c = loaded_circuit("v1 in 0 dc 1 ac 1\nrload out 0 2", spec)?;
+    let op = run(&mut c, AnalysisKind::OperatingPoint, &[])?;
+    close(
+        op.value("v(out)", 0).unwrap(),
+        Complex::real(2. / 3.),
+        1e-10,
+    );
+    let tran = run(&mut c, AnalysisKind::Transient, &["10n", "5u", "0", "10n"])?;
+    for index in 0..tran.point_count() {
+        close(
+            tran.value("v(out)", index).unwrap(),
+            Complex::real(2. / 3.),
+            1e-8,
+        );
+    }
+    let tran = run(
+        &mut c,
+        AnalysisKind::Transient,
+        &["10n", "5u", "0", "10n", "uic"],
+    )?;
+    for index in 0..tran.point_count() {
+        let t = tran.value("time", index).unwrap().re;
+        close(
+            tran.value("v(out)", index).unwrap(),
+            Complex::real((-1.5e6 * t).exp_m1() * (-2. / 3.)),
+            2e-4,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn loaded_compensation_transient_matches_scalar_ode() -> SpiceResult<()> {
+    let spec = LoadedVoltageSpec {
+        transfer_numerator: &[1., 1.],
+        impedance_numerator: &[12.5, 6., 1.],
+        denominator: &[31.25, 17.5, 6., 1.],
+        frequency_scale: 1e6,
+        initial: None,
+    };
+    let mut c = loaded_circuit(
+        "v1 in 0 dc 0 pwl(0 0 1u 1 50u 1)\nrload out 0 2\ncload out 0 3u",
+        spec,
+    )?;
+    // Substitute the independently known load admittance 0.5+3z into
+    // D(z)+N_Z(z)Y(z), where z=d/d(t*1e6). The resulting scalar ODE
+    // is 68.75y''' + 41.75y'' + 12y' + 1.5y = u + u'.
+    // Integrate the output and its derivatives, not the device states.
+    let derivative = |t: f64, y: [f64; 3], rising: bool| {
+        let forcing = if rising { t + 1. } else { 1. };
+        [
+            y[1],
+            y[2],
+            (forcing - 1.5 * y[0] - 12. * y[1] - 41.75 * y[2]) / 68.75,
+        ]
+    };
+    let advance =
+        |y: [f64; 3], k: [f64; 3], h: f64| -> [f64; 3] { std::array::from_fn(|i| y[i] + h * k[i]) };
+    for method in ["method=trap", "method=gear"] {
+        let tran = run(
+            &mut c,
+            AnalysisKind::Transient,
+            &["10n", "50u", "0", "10n", method],
+        )?;
+        let mut t = 0.;
+        let mut y = [0.; 3];
+        assert!(tran.point_count() > 1000);
+        for index in 0..tran.point_count() {
+            let target = tran.value("time", index).unwrap().re * spec.frequency_scale;
+            while t < target {
+                let rising = t < 1.;
+                let mut next = target.min(t + 0.002);
+                if rising {
+                    next = next.min(1.);
+                }
+                let h = next - t;
+                let k1 = derivative(t, y, rising);
+                let k2 = derivative(t + h / 2., advance(y, k1, h / 2.), rising);
+                let k3 = derivative(t + h / 2., advance(y, k2, h / 2.), rising);
+                let k4 = derivative(next, advance(y, k3, h), rising);
+                y = std::array::from_fn(|i| {
+                    y[i] + h / 6. * (k1[i] + 2. * k2[i] + 2. * k3[i] + k4[i])
+                });
+                t = next;
+            }
+            close(
+                tran.value("v(out)", index).unwrap(),
+                Complex::real(y[0]),
+                2e-4,
+            );
+            close(
+                tran.value("i(transfer)", index).unwrap(),
+                Complex::real(-0.5 * y[0] - 3. * y[1]),
+                2e-4,
+            );
+        }
     }
     Ok(())
 }
