@@ -350,7 +350,7 @@ pub(in crate::devices) fn expand<'a>(
 ) -> SpiceResult<ExpandedInstances<'a>> {
     let instances = input.instances;
     let capacity = input.capacity;
-    let count = dynamic_count(instances);
+    let count = dynamic_count(instances.iter().flat_map(expressions));
     let CurrentTargets {
         probes: measured,
         zero,
@@ -570,6 +570,9 @@ impl<'a> TriggerValidation<'a> {
             .map(|&index| input.instances[index].name.to_ascii_lowercase())
             .collect();
         let mut expansion = Expansion::new(input, targets.zero, targets.instantaneous);
+        // Each dynamic operator can emit at most one disposable syntax object.
+        // These are not materialized devices and cannot consume the circuit limit.
+        expansion.capacity = dynamic_count(self.clauses.iter().copied());
         for expression in self.clauses {
             let mut root = expression.root.clone();
             expansion.extract(&mut root)?;
@@ -609,17 +612,22 @@ impl ValidationCurrents {
             if absent.contains(name) {
                 continue;
             }
-            let valid = if let Some(device) = names.get(name) {
-                device.expression_current_branch().is_some() || self.probeable.contains(name)
-            } else if let Some((base, winding)) = crate::devices::traits::winding_reference(name) {
-                names.get(base).is_some_and(|device| {
-                    winding < device.branch_currents()
-                        && device.branch_quantity(winding)
-                            == crate::devices::BranchQuantity::WindingCurrent(winding)
-                })
-            } else {
-                false
-            };
+            let valid = names.get(name).map_or_else(
+                || {
+                    crate::devices::traits::winding_reference(name).is_some_and(
+                        |(base, winding)| {
+                            names.get(base).is_some_and(|device| {
+                                winding < device.branch_currents()
+                                    && device.branch_quantity(winding)
+                                        == crate::devices::BranchQuantity::WindingCurrent(winding)
+                            })
+                        },
+                    )
+                },
+                |device| {
+                    device.expression_current_branch().is_some() || self.probeable.contains(name)
+                },
+            );
             if !valid {
                 return Err(SpiceError::parse(
                     location.clone(),
@@ -631,9 +639,9 @@ impl ValidationCurrents {
     }
 }
 
-fn dynamic_count(instances: &[DeviceInstance]) -> usize {
+fn dynamic_count<'a>(expressions: impl Iterator<Item = &'a BehaviouralExpression>) -> usize {
     let mut count = 0usize;
-    for expression in instances.iter().flat_map(expressions) {
+    for expression in expressions {
         expression.root.visit(&mut |expr| {
             if dynamic_operator(expr).is_some() {
                 count = count.saturating_add(1);

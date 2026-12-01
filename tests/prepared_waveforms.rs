@@ -2215,6 +2215,25 @@ fn superseded_trigger_clauses_validate_without_creating_runtime_topology() {
         )
     };
     let baseline = build("v(ctl)", &[]).unwrap();
+    let declaration = ordered_trigger_declaration("ddt(ddt(ddt(ddt(ddt(v(ctl))))))", &["v(ctl)"]);
+    let bounded = ngspice_rs::devices::Circuit::from_prepared_netlist_with_limits(
+        &netlist,
+        &config.context().model_context(),
+        ngspice_rs::devices::MutualLimits::default(),
+        ngspice_rs::devices::ElaborationLimits {
+            devices: baseline.devices().len(),
+            ..Default::default()
+        },
+        None,
+        ngspice_rs::devices::subckt::PreparedDeclarations {
+            waveforms: std::slice::from_ref(&declaration),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(baseline.unknown_count(), bounded.unknown_count());
+    assert_eq!(baseline.state_len(), bounded.state_len());
+    assert_eq!(baseline.devices().len(), bounded.devices().len());
     // Every discarded clause is valid syntax, but would create a sense
     // branch/derivative state or fail evaluation if incorrectly executed.
     let mut repeated = build("ddt(v(ctl)) + i(R1)", &["sqrt(v(ctl)-2)", "v(ctl)"]).unwrap();

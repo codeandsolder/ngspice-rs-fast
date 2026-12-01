@@ -6210,10 +6210,8 @@ impl Circuit {
         let (instances, validation) =
             super::behavioural::dynamic::TriggerValidation::split(instances, &self.nodes, &absent)?;
         let instances = instances.as_ref();
-        let network_references = crate::devices::behavioural::dynamic::NetworkReferences::collect(
-            instances,
-            &self.devices,
-        );
+        let network_references =
+            super::behavioural::dynamic::NetworkReferences::collect(instances, &self.devices);
         let present = absent.partition(instances, &self.nodes, &network_references)?;
         let mut seen: BTreeSet<String> = self
             .devices
