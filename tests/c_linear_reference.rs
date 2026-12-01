@@ -74,7 +74,7 @@ fn compare_with_c(
                 column[upper].re
             } else {
                 let f = (t - time[lower].re) / (time[upper].re - time[lower].re);
-                (1. - f) * column[lower].re + f * column[upper].re
+                f.mul_add(column[upper].re, (1. - f) * column[lower].re)
             };
             let ours = got.value(name, i).unwrap().re;
             assert!(

@@ -80,7 +80,7 @@ fn compare(tag: &str, deck: &str, (relative, absolute): (f64, f64)) {
                 .re;
             let theirs = c.value(&variable.name, point).unwrap().re;
             assert!(
-                (ours - theirs).abs() <= relative * theirs.abs() + absolute,
+                (ours - theirs).abs() <= f64::mul_add(relative, theirs.abs(), absolute),
                 "{tag}: {name} at point {point}: Rust {ours:e}, C {theirs:e}"
             );
         }

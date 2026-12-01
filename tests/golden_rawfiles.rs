@@ -101,7 +101,7 @@ fn production_linear_drivers_match_c_goldens() {
                     (1e-12, 1e-15)
                 };
                 assert!(
-                    (*a - b).magnitude() <= rtol * b.magnitude() + atol,
+                    (*a - b).magnitude() <= f64::mul_add(rtol, b.magnitude(), atol),
                     "{name}: {a} != {b}"
                 );
             }

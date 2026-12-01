@@ -9,7 +9,7 @@ use residual::static_residual;
 #[track_caller]
 pub(super) fn close(actual: f64, expected: f64, rel: f64, abs: f64) {
     assert!(
-        (actual - expected).abs() <= rel * expected.abs() + abs,
+        (actual - expected).abs() <= rel.mul_add(expected.abs(), abs),
         "{actual:e} != {expected:e}"
     );
 }
@@ -134,9 +134,9 @@ pub(super) fn assert_partials(
                 let d0 = derivative(&coarse, h);
                 let d1 = derivative(&middle, h * 0.5);
                 let d2 = derivative(&fine, h * 0.25);
-                let first = (4. * d1 - d0) / 3.;
-                let second = (4. * d2 - d1) / 3.;
-                let budget = 3e-6 * second.abs() + absolute;
+                let first = 4.0f64.mul_add(d1, -d0) / 3.;
+                let second = 4.0f64.mul_add(d2, -d1) / 3.;
+                let budget = 3e-6f64.mul_add(second.abs(), absolute);
                 // The fourth-order truncation estimate is independent of
                 // the germ. Insist that the witness itself is resolved.
                 assert!(
@@ -174,14 +174,13 @@ pub(super) fn rectangle(
             } else {
                 caps(held, v)?[1]
             };
-            sum += cap
-                * if k == 0 || k == INTERVALS {
+            sum = f64::mul_add(cap, if k == 0 || k == INTERVALS {
                     1.
                 } else if k % 2 == 0 {
                     2.
                 } else {
                     4.
-                };
+                }, sum);
         }
         increments[axis] += sum * step / 3.;
     }

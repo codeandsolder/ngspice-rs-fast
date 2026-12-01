@@ -680,7 +680,7 @@ mod tests {
             for max_step in [Real::INFINITY, 13e-9, 1e-9, 0.25e-9] {
                 let actual = trace_point(material, &points, time, max_step)?;
                 assert!(
-                    (actual - expected).abs() <= expected.abs() * 0.002 + 1e-12,
+                    (actual - expected).abs() <= f64::mul_add(expected.abs(), 0.002, 1e-12),
                     "{name} at {time:e}, step {max_step:e}: {actual:e} vs {expected:e}"
                 );
             }

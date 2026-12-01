@@ -300,8 +300,8 @@ fn coupled_flux_drives_dc_state_companions_and_linear_assembly() {
     let mut history = c.state_history().unwrap();
     let (matrix, _, trial) = load(&c, &history, &x, None);
     assert_eq!(matrix.get(b1, b2), 0.0);
-    close(trial.values()[s1], 1e-3 * 2.0 - m);
-    close(trial.values()[s2], -4e-3 + m * 2.0);
+    close(trial.values()[s1], 1e-3f64.mul_add(2.0, -m));
+    close(trial.values()[s2], f64::mul_add(m, 2.0, -4e-3));
     c.accept_point(&Vector::from_slice(&x), None, &mut history, trial)
         .unwrap();
     // Backward Euler from that point: the cross entries are -ag0 M and the
@@ -317,11 +317,11 @@ fn coupled_flux_drives_dc_state_companions_and_linear_assembly() {
     close(matrix.get(b1, b2), -ag0 * m);
     close(matrix.get(b2, b1), -ag0 * m);
     close(matrix.get(b1, b1), -ag0 * 1e-3);
-    let flux1 = 1e-3 * 3.0 - m;
+    let flux1 = 1e-3f64.mul_add(3.0, -m);
     close(trial.values()[s1], flux1);
     // Row b1: v(a) - ag0 L1 i1 - ag0 M i2 = derivative - ag0 flux1.
-    close(trial.values()[s1 + 1], ag0 * (flux1 - (1e-3 * 2.0 - m)));
-    close(rhs.as_slice()[b1], trial.values()[s1 + 1] - ag0 * flux1);
+    close(trial.values()[s1 + 1], ag0 * (flux1 - 1e-3f64.mul_add(2.0, -m)));
+    close(rhs.as_slice()[b1], ag0.mul_add(-flux1, trial.values()[s1 + 1]));
     // Truncation control sees the coupled flux slot.
     assert_eq!(c.devices()[index(&c, "l1")].truncation_slots(), [0]);
     // E x' + A x = b: -M between the branch rows, -L on the diagonal.

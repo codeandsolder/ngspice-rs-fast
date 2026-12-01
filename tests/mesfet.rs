@@ -40,14 +40,14 @@ fn statz(beta: f64, lambda: f64, b: f64, alpha: f64, vto: f64, vgs: f64, vds: f6
     } else {
         1. - (1. - alpha * vds / 3.).powi(3)
     };
-    beta * (1. + lambda * vds) * vgst * vgst / (1. + b * vgst) * saturation
+    beta * lambda.mul_add(vds, 1.) * vgst * vgst / b.mul_add(vgst, 1.) * saturation
 }
 
 /// The C reverse-bias gate diode below `-3 Vt` (`mesload.c`), with `gmin`.
 fn reverse_leakage(is: f64, v: f64) -> f64 {
     let vt = 1.380_648_52e-23 * 300.15 / 1.602_176_620_8e-19;
     let arg = (3. * vt / (v * std::f64::consts::E)).powi(3);
-    -is * (1. + arg) + GMIN * v
+    GMIN.mul_add(v, -is * (1. + arg))
 }
 
 #[test]
@@ -328,16 +328,16 @@ fn the_dc_jacobian_matches_finite_differences_over_a_bias_grid() {
 /// `qggnew` of `mesload.c`, restated: the Statz gate charge at (`vgs`,
 /// `vgd`).
 fn qggnew(vgs: f64, vgd: f64, phib: f64, vcap: f64, vto: f64, cgs: f64, cgd: f64) -> f64 {
-    let veroot = ((vgs - vgd).powi(2) + vcap * vcap).sqrt();
+    let veroot = vcap.mul_add(vcap, (vgs - vgd).powi(2)).sqrt();
     let veff1 = 0.5 * (vgs + vgd + veroot);
     let veff2 = veff1 - veroot;
-    let vnew = 0.5 * (veff1 + vto + ((veff1 - vto).powi(2) + 0.04).sqrt());
+    let vnew = 0.5 * (veff1 + vto + (veff1 - vto).mul_add(veff1 - vto, 0.04).sqrt());
     let (vnew1, ext) = if vnew < 0.5 {
         (vnew, 0.)
     } else {
         (0.5, (vnew - 0.5) / (1. - 0.5 / phib).sqrt())
     };
-    cgs * (2. * phib * (1. - (1. - vnew1 / phib).sqrt()) + ext) + cgd * veff2
+    cgd.mul_add(veff2, cgs * (2. * phib).mul_add(1. - (1. - vnew1 / phib).sqrt(), ext))
 }
 
 #[test]
@@ -409,7 +409,7 @@ fn bias_observations_follow_mesask() {
         for (point, vds) in [(0, 4.), (1, 5.)] {
             close(
                 value(&plot, "@z1[gm]", point),
-                m * 2. * area * beta * (1. + lambda * vds) * vgst,
+                m * 2. * area * beta * f64::mul_add(lambda, vds, 1.) * vgst,
                 1e-9,
                 0.,
             );
@@ -657,8 +657,8 @@ fn the_transient_jacobian_follows_mesloads_matrix() {
             c.unknowns().node_row(c.nodes().get("d").unwrap()).unwrap(),
             c.unknowns().node_row(c.nodes().get("g").unwrap()).unwrap(),
         );
-        x.as_mut_slice()[g] += pol * 0.05;
-        x.as_mut_slice()[d] -= pol * 0.1;
+        x.as_mut_slice()[g] = f64::mul_add(pol, 0.05, x.as_mut_slice()[g]);
+        x.as_mut_slice()[d] = f64::mul_add(pol, -0.1, x.as_mut_slice()[d]);
         let (a, _) = load(&x);
         for col in 0..n {
             let h = 1e-6;

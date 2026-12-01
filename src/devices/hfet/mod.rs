@@ -912,7 +912,7 @@ mod tests {
             let thermal = 0.026;
             let other_thermal = 0.04;
             let b = (voltage / thermal).exp();
-            let nsn = 2. * n0 * (1. + 0.5 * b).ln();
+            let nsn = 2. * n0 * (0.5 * b).ln_1p();
             let nsc = n0 * (voltage / other_thermal).exp();
             let slope = n0 / thermal / (1. / b + 0.5);
             let denominator = nsc + nsn;

@@ -7,7 +7,7 @@ use std::path::Path;
 
 fn close(actual: f64, expected: f64) {
     assert!(
-        (actual - expected).abs() <= 2e-12 * expected.abs() + 1e-17,
+        (actual - expected).abs() <= 2e-12f64.mul_add(expected.abs(), 1e-17),
         "{actual:e} != {expected:e}"
     );
 }
@@ -97,7 +97,7 @@ fn filter_rows_are_independent_and_preserve_electrical_kcl() -> SpiceResult<()> 
 /// linear ramp of duration t followed by a constant input for hold seconds.
 fn ramp_filter(initial: f64, final_value: f64, ramp: f64, hold: f64, tau: f64) -> f64 {
     let slope = (final_value - initial) / ramp;
-    final_value - slope * tau * (-(-ramp / tau).exp_m1()) * (-hold / tau).exp()
+    (slope * tau * (-(-ramp / tau).exp_m1())).mul_add(-(-hold / tau).exp(), final_value)
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn derivative_array_retains_filter_history_across_forcing_corners() -> SpiceResu
     let (ramp, hold) = (1e-6, 1e-6);
     let (gate_tau, power_tau) = (5e-7, 4e-7);
     let drain = 0.2;
-    let power = |gate: f64| 1e-3 * drain * (2. * (gate + 2.) * drain - drain * drain);
+    let power = |gate: f64| 1e-3 * drain * f64::mul_add(drain, -drain, 2. * (gate + 2.) * drain);
     for method in ["trap", "gear"] {
         let text = format!(
             "Parker independent histories\nvd d 0 0.2\nvg g 0 PWL(0 -1 1u -0.5 2u -0.5)\n\
@@ -149,9 +149,9 @@ fn derivative_array_retains_filter_history_across_forcing_corners() -> SpiceResu
             (25, -0.7, gate_tau),
             (27, power(-0.5), power_tau),
         ] {
-            let actual = tau * state(slot + 1) + state(slot);
+            let actual = f64::mul_add(tau, state(slot + 1), state(slot));
             assert!(
-                (actual - input).abs() <= 2e-8 * input.abs() + 1e-12,
+                (actual - input).abs() <= 2e-8f64.mul_add(input.abs(), 1e-12),
                 "{method}: physical relaxation residual {actual:e} != {input:e}"
             );
         }
@@ -198,7 +198,7 @@ fn gate_history_remains_sorted_and_continuous_when_drain_reverses() -> SpiceResu
                 "{method}: filter {slot}: {} != {expected}",
                 state(slot)
             );
-            assert!((tau * state(slot + 1) + state(slot) - input).abs() <= 2e-8);
+            assert!((f64::mul_add(tau, state(slot + 1), state(slot)) - input).abs() <= 2e-8);
         }
         close(state(17), state(23));
         close(state(16), state(25));

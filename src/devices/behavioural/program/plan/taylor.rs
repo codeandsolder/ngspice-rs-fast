@@ -906,7 +906,7 @@ mod tests {
         close(&result.value, &[4., 4. * log, 2. * second]);
         close(
             &result.gradient[0],
-            &[-4., -2. - 4. * log, -2. * (second + log)],
+            &[-4., 4.0f64.mul_add(-log, -2.), -2. * (second + log)],
         );
         close(
             &result.gradient[1],

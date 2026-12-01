@@ -135,7 +135,7 @@ fn bsim4_temperature_stage_matches_c_fields() {
                 failures.push(format!("{name}: no C value"));
                 continue;
             };
-            if (actual - expected).abs() > 1e-12 * expected.abs() + 1e-300 {
+            if (actual - expected).abs() > 1e-12f64.mul_add(expected.abs(), 1e-300) {
                 failures.push(format!("{name}: Rust {expected:e}, C {actual:e}"));
             }
             compared += 1;

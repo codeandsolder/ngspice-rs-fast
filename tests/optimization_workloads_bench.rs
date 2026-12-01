@@ -155,7 +155,7 @@ impl Case {
             // Include interpolation error and numerical integration error.
             Self::Transient => 2e-3,
             // Include the default junction gmin and DC convergence error.
-            Self::Diode => 1e-9 + 2e-5 * expected.magnitude(),
+            Self::Diode => 2e-5f64.mul_add(expected.magnitude(), 1e-9),
         };
         assert!(value.re.is_finite() && value.im.is_finite());
         assert!(

@@ -123,7 +123,7 @@ fn benchmark_lookup(waveform: &Waveform, knots: u32) {
                     let ((t0, v0), (t1, v1)) = (w[0], w[1]);
                     (time <= t1).then(|| {
                         let fraction = (time - t0) / (t1 - t0);
-                        v0 + fraction * (v1 - v0)
+                        f64::mul_add(fraction, v1 - v0, v0)
                     })
                 })
                 .unwrap_or(knots[knots.len() - 1].1)

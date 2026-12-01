@@ -1726,7 +1726,7 @@ mod tests {
                             .0)
                         / (2. * h);
                     assert!(
-                        (ggs - c.gs.1).abs() <= 1e-5 * c.gs.1.abs() + 1e-15,
+                        (ggs - c.gs.1).abs() <= 1e-5f64.mul_add(c.gs.1.abs(), 1e-15),
                         "{tag}: ggs"
                     );
                 }
@@ -1788,14 +1788,12 @@ mod tests {
                     // independent voltage, trap and thermal partials.
                     let derivative = |index: usize| {
                         let dpave = (1. - hd)
-                            * (gradient(&power, index) + (1. - hg) * gradient(&power, index + 2));
-                        gradient(&current, index)
-                            + (1. - hg) * gradient(&current, index + 2)
-                            + dpave * gradient(&current, 4)
+                            * (1. - hg).mul_add(gradient(&power, index + 2), gradient(&power, index));
+                        dpave.mul_add(gradient(&current, 4), gradient(&current, index) + (1. - hg) * gradient(&current, index + 2))
                     };
                     let close = |actual: Real, expected: Real| {
                         assert!(
-                            (actual - expected).abs() <= 2e-11 * expected.abs() + 1e-14,
+                            (actual - expected).abs() <= 2e-11f64.mul_add(expected.abs(), 1e-14),
                             "gs={gs} vds={vds} taug={taug} taud={taud}: {actual:e} != {expected:e}"
                         );
                     };
@@ -1871,7 +1869,7 @@ mod tests {
                     let (scalar_q, scalar_gs, scalar_gd) = device.model.qgg(&op, gs, gd);
                     let close = |actual: Real, expected: Real| {
                         assert!(
-                            (actual - expected).abs() <= 2e-13 * expected.abs() + 1e-24,
+                            (actual - expected).abs() <= 2e-13f64.mul_add(expected.abs(), 1e-24),
                             "gamma={gamma} bias={bias:?} caps={caps:?}: {actual:e} != {expected:e}"
                         );
                     };
@@ -1883,13 +1881,13 @@ mod tests {
                     let high = 0.5 * (gs + gd + span);
                     let weight = 0.5 * (1. + difference / span);
                     let curvature = 0.5 * op.alpha / span.powi(3);
-                    let effective = high + gamma * difference;
+                    let effective = f64::mul_add(gamma, difference, high);
                     let xc = device.model.xc;
                     let threshold = (1. - xc) * (effective - device.model.vto);
                     let width = threshold.hypot(0.2);
                     let voltage =
-                        xc * effective + (1. - xc) * device.model.vto + 0.5 * (threshold + width);
-                    let first = xc + (1. - xc) * 0.5 * (1. + threshold / width);
+                        0.5f64.mul_add(threshold + width, f64::mul_add((1. - xc), device.model.vto, xc * effective));
+                    let first = f64::mul_add(((1. - xc) * 0.5), 1. + threshold / width, xc);
                     let second = (1. - xc).powi(2) * 0.02 / width.powi(3);
                     let root = (1. - voltage.min(op.vmax) / op.pb).sqrt();
                     let extension = (voltage - op.vmax).max(0.);
@@ -1899,15 +1897,13 @@ mod tests {
                     let low_gradient = [1. - weight + gamma, weight - gamma];
                     for i in 0..2 {
                         let expected =
-                            slope_q * first * effective_gradient[i] + op.czgd * low_gradient[i];
+                            f64::mul_add(op.czgd, low_gradient[i], slope_q * first * effective_gradient[i]);
                         close(cap[i].value.value(), expected);
                         close(cap[i].value.value(), [scalar_gs, scalar_gd][i]);
                         for j in 0..2 {
                             let sign = if i == j { 1. } else { -1. };
-                            let hessian = (curvature_q * first * first + slope_q * second)
-                                * effective_gradient[i]
-                                * effective_gradient[j]
-                                + (slope_q * first - op.czgd) * curvature * sign;
+                            let hessian = f64::mul_add((f64::mul_add(slope_q, first, -op.czgd) * curvature), sign, f64::mul_add(slope_q, second, curvature_q * first * first)
+                                * effective_gradient[i] * effective_gradient[j]);
                             let actual = cap[i].gradient[j].as_ref().map_or(0., Jet::value);
                             close(actual, hessian);
                         }

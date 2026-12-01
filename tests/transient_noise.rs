@@ -38,7 +38,7 @@ fn moments(values: impl Iterator<Item = f64>) -> (usize, f64, f64) {
         n += 1;
         let delta = value - mean;
         mean += delta / n as f64;
-        square += delta * (value - mean);
+        square = f64::mul_add(delta, value - mean, square);
     }
     (n as usize, mean, square / n as f64)
 }
@@ -95,8 +95,8 @@ fn random_distributions_match_mean_variance_and_do_not_depend_on_call_order() {
             .collect();
         let (_, got_mean, got_var) = moments(data.iter().copied());
         let variance: f64 = variance;
-        let m_tol = 0.055 * variance.sqrt() + 0.02;
-        let v_tol = 0.09 * variance + 0.05;
+        let m_tol = 0.055f64.mul_add(variance.sqrt(), 0.02);
+        let v_tol = 0.09f64.mul_add(variance, 0.05);
         assert!(
             (got_mean - mean).abs() < m_tol,
             "{kind:?}: mean {got_mean}, expected {mean}"
@@ -229,8 +229,8 @@ fn average_fourier_power(samples: &[f64], first: usize, last: usize) -> f64 {
         for (index, &sample) in samples.iter().enumerate() {
             let angle = theta * index as f64;
             let (sine, cosine) = angle.sin_cos();
-            re += sample * cosine;
-            im += sample * sine;
+            re = f64::mul_add(sample, cosine, re);
+            im = f64::mul_add(sample, sine, im);
         }
         power += re.mul_add(re, im * im) / n as f64;
     }

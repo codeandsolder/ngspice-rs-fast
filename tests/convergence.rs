@@ -103,16 +103,16 @@ fn assert_original_equations_solved(report: &DcReport) {
 fn pnjlim_compresses_forward_steps_and_bounds_reverse_ones() {
     let vcrit = critical_voltage(VT, 1e-14);
     // DIOtVcrit = vt ln(vt / (sqrt 2 Is)), about 0.73 V for 1e-14 A.
-    assert!((vcrit - VT * (VT / (2f64.sqrt() * 1e-14)).ln()).abs() < 1e-15);
+    assert!(VT.mul_add(-(VT / (2f64.sqrt() * 1e-14)).ln(), vcrit).abs() < 1e-15);
     assert!((0.7..0.75).contains(&vcrit), "{vcrit}");
     // From a non-positive voltage a step above vcrit lands at vt ln(v / vt).
     let step = pnjlim(10., 0., VT, vcrit);
     assert!(step.limited);
-    assert!((step.value - VT * (10. / VT).ln()).abs() < 1e-15);
+    assert!(VT.mul_add(-(10. / VT).ln(), step.value).abs() < 1e-15);
     // From a forward bias the step is logarithmic in the excess: a 9 V
     // request moves the junction by a few vt only.
     let step = pnjlim(10., 0.7, VT, vcrit);
-    assert!(step.limited && step.value > 0.7 && step.value < 0.7 + 10. * VT);
+    assert!(step.limited && step.value > 0.7 && step.value < 10.0f64.mul_add(VT, 0.7));
     // Repeated limiting climbs monotonically and never overshoots.
     let mut v = 0.;
     for _ in 0..50 {
@@ -138,7 +138,7 @@ fn fetlim_and_limvds_bound_gate_and_drain_steps() {
     assert_eq!(fetlim(0., 5., vto), vto + 2.);
     // ... nor rise by more than 2 |vold - vto| + 2.
     let vold = 5.;
-    assert_eq!(fetlim(50., vold, vto), vold + 2. * (vold - vto) + 2.);
+    assert_eq!(fetlim(50., vold, vto), 2.0f64.mul_add(vold - vto, vold) + 2.);
     // In the middle region the step is clamped to [vto - 0.5, vto + 4].
     assert_eq!(fetlim(-5., 1.5, vto), vto - 0.5);
     assert_eq!(fetlim(10., 1.5, vto), vto + 4.);
@@ -178,7 +178,7 @@ fn device_limiting_solves_an_overdriven_junction_directly_at_an_exact_point() {
     };
     let (va, vb): (f64, f64) = (x.as_slice()[row("a")], x.as_slice()[row("b")]);
     assert!((va - 10.).abs() < 1e-12);
-    let diode = 1e-14 * ((vb / VT).exp() - 1.) + 1e-12 * vb;
+    let diode = 1e-12f64.mul_add(vb, 1e-14 * (vb / VT).exp_m1());
     let resistor = va - vb;
     assert!(
         (diode - resistor).abs() <= 1e-5 * resistor,
@@ -421,13 +421,13 @@ fn assert_chain_physics(
         let middle = value(plot, &format!("v(m{stage})"));
         let next = value(plot, &format!("v(n{})", stage + 1));
         let expected = f64::from(stages - stage)
-            .mul_add(exact_drop + 100. * exact_current, 1000. * exact_current);
+            .mul_add(100.0f64.mul_add(exact_current, exact_drop), 1000. * exact_current);
         assert!(
             (node - expected).abs() <= profile_bound,
             "stage {stage}: {node:e} vs {expected:e}"
         );
         assert!(
-            (middle - (expected - 100. * exact_current)).abs() <= profile_bound,
+            (middle - 100.0f64.mul_add(-exact_current, expected)).abs() <= profile_bound,
             "stage {stage}: middle {middle:e} vs {expected:e}"
         );
         let drop = middle - next;

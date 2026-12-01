@@ -52,7 +52,7 @@ fn signed_three_winding_ratios_and_power_balance() {
         close(actual, expected);
     }
     close(
-        v(p) * currents[0] + v(s) * currents[1] + v(t) * currents[2],
+        f64::mul_add(v(t), currents[2], f64::mul_add(v(s), currents[1], v(p) * currents[0])),
         0.,
     );
     assert_eq!(system.e.nnz(), 0);
@@ -392,8 +392,8 @@ Cqua q 0 3n
         let mut real_power = 0.;
         let mut reactive_power = 0.;
         for (voltage, current) in voltages.iter().zip(currents) {
-            real_power += voltage.re * current.re + voltage.im * current.im;
-            reactive_power += voltage.im * current.re - voltage.re * current.im;
+            real_power += f64::mul_add(voltage.im, current.im, voltage.re * current.re);
+            reactive_power += f64::mul_add(voltage.re, -current.im, voltage.im * current.re);
         }
         close(real_power, 0.);
         close(reactive_power, 0.);
@@ -434,7 +434,7 @@ Csec s 0 1u ic=2
         let time = value("time");
         let primary = value("v(p)");
         let secondary = value("v(s)");
-        assert!((secondary - 2. * (-time / 0.004).exp()).abs() <= 2e-6);
+        assert!(2.0f64.mul_add(-(-time / 0.004).exp(), secondary).abs() <= 2e-6);
         close(secondary, 2. * primary);
         close(value("i(atra)"), -primary / 1e3);
         close(value("i(atra:winding1)"), secondary / 4e3);
@@ -488,7 +488,7 @@ Csec s 0 1u
         let input = spectrum.value("inoise_spectrum", index).unwrap().re;
         let output = spectrum.value("onoise_spectrum", index).unwrap().re;
         assert!((input - expected_input).abs() <= expected_input * 1e-10);
-        assert!((output - expected_input * gain).abs() <= expected_input * gain * 1e-10);
+        assert!(expected_input.mul_add(-gain, output).abs() <= expected_input * gain * 1e-10);
     }
 }
 

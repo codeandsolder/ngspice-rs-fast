@@ -1345,7 +1345,7 @@ mod tests {
                 for col in row..conductors {
                     let diagonal = row == col;
                     r.push(if diagonal {
-                        20. + 0.1 * mode
+                        0.1f64.mul_add(mode, 20.)
                     } else if coupled {
                         0.15
                     } else {

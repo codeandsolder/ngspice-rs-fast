@@ -40,7 +40,7 @@ fn benchmark(family: &str, count: usize, iterations: u32, transient: bool) {
     let n = circuit.unknown_count();
     let solution = Vector::from_slice(
         &(0..n)
-            .map(|row| 0.1 + 0.01 * (row % 31) as f64)
+            .map(|row| 0.01f64.mul_add((row % 31) as f64, 0.1))
             .collect::<Vec<_>>(),
     );
     let mut model = ModelContext::default();

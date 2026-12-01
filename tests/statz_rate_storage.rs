@@ -58,7 +58,7 @@ fn oracle_on_side(
         let voltage = bounded.min(0.5);
         let root = (1. - voltage / pb).sqrt();
         (
-            cgs * (2. * pb * (1. - root) + (bounded - voltage) / root),
+            cgs * (2. * pb).mul_add(1. - root, (bounded - voltage) / root),
             cgs / root,
             if below_clamp.unwrap_or(bounded < 0.5) {
                 cgs / (2. * pb * root.powi(3))
@@ -67,8 +67,8 @@ fn oracle_on_side(
             },
         )
     };
-    let first = slope_q * slope - cgd;
-    let second = curvature_q * slope * slope + slope_q * curvature;
+    let first = f64::mul_add(slope_q, slope, -cgd);
+    let second = f64::mul_add(slope_q, curvature, curvature_q * slope * slope);
     Charge {
         total: cgd.mul_add(low, depletion),
         partials: weights.map(|w| first.mul_add(w, cgd)),
@@ -85,7 +85,7 @@ fn oracle_on_side(
 
 fn close(actual: f64, expected: f64, absolute: f64) {
     assert!(
-        (actual - expected).abs() <= absolute + 2e-12 * expected.abs(),
+        (actual - expected).abs() <= 2e-12f64.mul_add(expected.abs(), absolute),
         "{actual:e} != {expected:e}"
     );
 }

@@ -160,7 +160,7 @@ fn independent_sweeps_and_small_signal() -> anyhow::Result<()> {
         )?;
         assert_eq!(plot.point_count(), 13);
         for index in 0..13_u32 {
-            let x = f64::from(index) * 0.5 - 2.;
+            let x = f64::mul_add(f64::from(index), 0.5, -2.);
             near(
                 &plot,
                 signal,

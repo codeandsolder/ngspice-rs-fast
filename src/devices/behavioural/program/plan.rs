@@ -649,7 +649,7 @@ mod tests {
                     bits(&actual)
                 );
                 if name == "sparse" {
-                    assert!((actual.value - 192. * 0.125_f64.sin()).abs() < 1e-11);
+                    assert!(192.0f64.mul_add(-0.125_f64.sin(), actual.value).abs() < 1e-11);
                     for derivative in &actual.gradient {
                         assert!((derivative - 0.125_f64.cos()).abs() < 1e-12);
                     }

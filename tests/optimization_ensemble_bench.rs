@@ -36,7 +36,7 @@ enum Directions {
 }
 
 fn baseline(index: usize) -> f64 {
-    1000. + index as f64 * 7.
+    (index as f64).mul_add(7., 1000.)
 }
 
 fn direction(seed: u64, dimension: usize) -> f64 {

@@ -147,7 +147,7 @@ fn compare(c: &Plot, rust: &Plot, label: &str) {
             .fold(0.0, f64::max);
         // Picoamp branch currents are gmin-level cancellations, which the
         // FMA build moves by ~1e-18 A.
-        let floor = 1e-6 * scale + if name.starts_with("i(") { 1e-15 } else { 1e-30 };
+        let floor = 1e-6f64.mul_add(scale, if name.starts_with("i(") { 1e-15 } else { 1e-30 });
         if transient {
             let times = c.column("time").unwrap();
             for (time, value) in times.iter().zip(expected) {
@@ -158,7 +158,7 @@ fn compare(c: &Plot, rust: &Plot, label: &str) {
                 let at = actual[k - 1].re
                     + (actual[k].re - actual[k - 1].re) * (time.re - t0) / (t1 - t0);
                 assert!(
-                    (at - value.re).abs() <= 1e-3 * value.re.abs() + 1e-6 * scale + 1e-30,
+                    (at - value.re).abs() <= 1e-6f64.mul_add(scale, 1e-3 * value.re.abs()) + 1e-30,
                     "{label} {name} at {:e}: port {at:e}, C {:e}",
                     time.re,
                     value.re
@@ -170,7 +170,7 @@ fn compare(c: &Plot, rust: &Plot, label: &str) {
         for (k, (a, e)) in actual.iter().zip(expected).enumerate() {
             for (x, y, part) in [(a.re, e.re, "re"), (a.im, e.im, "im")] {
                 assert!(
-                    (x - y).abs() <= 1e-6 * y.abs() + floor,
+                    (x - y).abs() <= 1e-6f64.mul_add(y.abs(), floor),
                     "{label} {name}[{k}].{part}: port {x:e}, C {y:e}"
                 );
             }

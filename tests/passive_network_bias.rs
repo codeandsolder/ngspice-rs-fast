@@ -281,7 +281,7 @@ fn aggregate_storage_local_bias_excludes_leakage_but_preserves_series_and_observ
                 ))?;
                 let bias = |source: f64| {
                     let current = (source - initial) / (2. + rs + 1e-3);
-                    (source - 2. * current, initial + current * 1e-3, current)
+                    (2.0f64.mul_add(-current, source), current.mul_add(1e-3, initial), current)
                 };
                 let check = |plot: &Plot, index, source| {
                     let (port, storage, current) = bias(source);
@@ -321,13 +321,13 @@ fn aggregate_storage_local_bias_excludes_leakage_but_preserves_series_and_observ
                     1e-10,
                 );
                 let total = 2. + rs;
-                let asymptote = 1. / (1. + total * leak);
+                let asymptote = 1. / f64::mul_add(total, leak, 1.);
                 let tau = copies * 1e-6 / (1. / total + leak);
                 for i in 1..tran.point_count() {
                     let time = at(tran, "time", i).re;
-                    let vc = asymptote + (storage - asymptote) * (-time / tau).exp();
+                    let vc = f64::mul_add((storage - asymptote), (-time / tau).exp(), asymptote);
                     let current = (1. - vc) / total;
-                    close(at(tran, "v(p)", i), Complex::real(1. - 2. * current), 2e-6);
+                    close(at(tran, "v(p)", i), Complex::real(2.0f64.mul_add(-current, 1.)), 2e-6);
                     close(at(tran, "i(c1)", i), Complex::real(current), 1e-6);
                 }
             }
@@ -344,15 +344,15 @@ fn aggregate_winding_bias_is_independent_of_parallel_copy_count() -> SpiceResult
                 let rs = series / copies;
                 let gp = copies / 113.;
                 let g = 1e-7;
-                let factor = 1. + g * rs;
+                let factor = f64::mul_add(g, rs, 1.);
                 let plots = simulate(&format!(
                     "v1 s 0 1 ac 1\nr1 s p 2\nl1 p 0 1m m={copies} ic={initial} pn_rseries={series} pn_rparallel=113 \
                     pn_storage_bias_aggregate=1 pn_bias_op={g} pn_bias_dc={g} pn_bias_ac={g} pn_bias_noise={g} pn_bias_tran={g} pn_report_dc=1 pn_control=0\n\
                     .op\n.dc v1 0 1 .5\n.ac lin 3 100 300\n.tran 1n 100n 0 1n"
                 ))?;
                 let bias = |source: f64| {
-                    let voltage = (source * 0.5 - initial / factor) / (0.5 + gp + g / factor);
-                    let current = (initial + g * voltage) / factor;
+                    let voltage = source.mul_add(0.5, -(initial / factor)) / (0.5 + gp + g / factor);
+                    let current = f64::mul_add(g, voltage, initial) / factor;
                     (voltage, current)
                 };
                 let check = |plot: &Plot, index, source| {
@@ -365,7 +365,7 @@ fn aggregate_winding_bias_is_independent_of_parallel_copy_count() -> SpiceResult
                     );
                     close(
                         at(plot, "i(l1)", index),
-                        Complex::real(current + gp * voltage),
+                        Complex::real(f64::mul_add(gp, voltage, current)),
                         1e-10,
                     );
                 };
@@ -381,14 +381,14 @@ fn aggregate_winding_bias_is_independent_of_parallel_copy_count() -> SpiceResult
                 }
                 check(&plots[3], 0, 1.);
                 let (_, i0) = bias(1.);
-                let rth = 2. / (1. + 2. * gp);
-                let vth = 1. / (1. + 2. * gp);
+                let rth = 2. / 2.0f64.mul_add(gp, 1.);
+                let vth = 1. / 2.0f64.mul_add(gp, 1.);
                 let total = rth + rs;
                 let tau = 1e-3 / copies / total;
                 let steady = vth / total;
                 for i in 1..plots[3].point_count() {
                     let time = at(&plots[3], "time", i).re;
-                    let current = steady + (i0 - steady) * (-time / tau).exp();
+                    let current = f64::mul_add((i0 - steady), (-time / tau).exp(), steady);
                     close(
                         at(&plots[3], "i(l1#intrinsic)", i),
                         Complex::real(current),
@@ -396,7 +396,7 @@ fn aggregate_winding_bias_is_independent_of_parallel_copy_count() -> SpiceResult
                     );
                     close(
                         at(&plots[3], "v(p)", i),
-                        Complex::real(vth - rth * current),
+                        Complex::real(f64::mul_add(rth, -current, vth)),
                         4e-7,
                     );
                 }

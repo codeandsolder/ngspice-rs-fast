@@ -35,7 +35,7 @@ fn compare(ours: &ngspice_rs::analysis::Plot, c: &ngspice_rs::analysis::Plot) {
         let i = ours.variable_index(&v.name).unwrap();
         for (a, b) in ours.rows().zip(c.rows()) {
             assert!(
-                (a[i].re - b[other].re).abs() <= 1e-7 * b[other].re.abs() + 2e-11,
+                (a[i].re - b[other].re).abs() <= 1e-7f64.mul_add(b[other].re.abs(), 2e-11),
                 "{}: {:?} {:?}",
                 v.name,
                 a[i],
@@ -74,7 +74,7 @@ fn companion_currents_use_integrated_charge_and_satisfy_kcl() {
         assert!((resistor[k].re - capacitor[k].re).abs() < 2e-12);
         let drop = input[k].re - output[k].re;
         assert!((resistor[k].re - drop / 1000.).abs() < 1e-14);
-        assert!((power[k].re - drop * resistor[k].re).abs() < 1e-14);
+        assert!(drop.mul_add(-resistor[k].re, power[k].re).abs() < 1e-14);
     }
 }
 #[test]

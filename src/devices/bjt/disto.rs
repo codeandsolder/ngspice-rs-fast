@@ -783,32 +783,32 @@ mod tests {
             let vtn = t.vt * t.nf;
             let ev = (bias.vbe / vtn).exp();
             let is = t.is_be * m;
-            let c = is * (ev - 1.) + gmin * bias.vbe;
+            let c = f64::mul_add(gmin, bias.vbe, is * (ev - 1.));
             let dc = is * ev / vtn + gmin;
             let ddc = is * ev / vtn.powi(2);
             let dddc = is * ev / vtn.powi(3);
             let itf = t.itf * m;
             let denom = c + itf;
             let f = c.powi(3) / denom.powi(2);
-            let df = c.powi(2) * (c + 3. * itf) / denom.powi(3);
+            let df = c.powi(2) * 3.0f64.mul_add(itf, c) / denom.powi(3);
             let ddf = 6. * c * itf.powi(2) / denom.powi(4);
-            let dddf = 6. * itf.powi(2) * (itf - 3. * c) / denom.powi(5);
+            let dddf = 6. * itf.powi(2) * 3.0f64.mul_add(-c, itf) / denom.powi(5);
             let k = t.tf * t.xtf * (bias.vbc * t.vtf_factor).exp();
             let fp = df * dc;
-            let fpp = ddf * dc.powi(2) + df * ddc;
-            let fppp = dddf * dc.powi(3) + 3. * ddf * dc * ddc + df * dddc;
+            let fpp = df.mul_add(ddc, ddf * dc.powi(2));
+            let fppp = df.mul_add(dddc, (3. * ddf * dc).mul_add(ddc, dddf * dc.powi(3)));
             let ovtf = t.vtf_factor;
             for (actual, expected) in [
-                (d.d2_p2, t.tf * ddc + k * fpp),
+                (d.d2_p2, k.mul_add(fpp, t.tf * ddc)),
                 (d.d2_pq, k * ovtf * fp),
                 (d.d2_q2, k * ovtf.powi(2) * f),
-                (d.d3_p3, t.tf * dddc + k * fppp),
+                (d.d3_p3, k.mul_add(fppp, t.tf * dddc)),
                 (d.d3_p2q, k * ovtf * fpp),
                 (d.d3_pq2, k * ovtf.powi(2) * fp),
                 (d.d3_q3, k * ovtf.powi(3) * f),
             ] {
                 assert!(
-                    (actual - expected).abs() <= expected.abs() * 1e-12 + 1e-30,
+                    (actual - expected).abs() <= f64::mul_add(expected.abs(), 1e-12, 1e-30),
                     "{model}: {actual:e} != {expected:e}"
                 );
             }

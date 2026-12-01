@@ -112,7 +112,7 @@ fn regularized_winding_controls_and_dynamic_analyses() {
     let netlist = Parser::new().parse_deck(&deck).unwrap();
     let config = RunConfig::from_netlist(&netlist).unwrap();
     let shunt = 1e-9;
-    let factor = -2. / (1. + 0.4 * (1. + shunt));
+    let factor = -2. / 0.4f64.mul_add(1. + shunt, 1.);
     for analysis in &netlist.analyses {
         let mut c = config.circuit(&netlist).unwrap();
         let plot = config

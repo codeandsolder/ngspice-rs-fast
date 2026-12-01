@@ -27,9 +27,7 @@ fn configured_fourier_recovers_multiple_periods_and_polynomial_interpolation() {
     let mut plot = plot.build();
     for i in 0..=4000 {
         let t = i as f64 * 1e-6;
-        let value = 0.5
-            + (std::f64::consts::TAU * 1000. * t).sin()
-            + 0.25 * (std::f64::consts::TAU * 2000. * t).sin();
+        let value = 0.25f64.mul_add((std::f64::consts::TAU * 2000. * t).sin(), 0.5 + (std::f64::consts::TAU * 1000. * t).sin());
         plot.push_point(&[Complex::real(t), Complex::real(value)])
             .unwrap();
     }
@@ -82,11 +80,9 @@ fn sine_coefficient_error_bound(plot: &Plot, settings: FourierSettings) -> f64 {
         .map(|v| v.re)
         .collect();
     let omega = std::f64::consts::TAU * 1000.;
-    let sample_error = times.iter().zip(&values)
+    let sample_error = f64::mul_add((4. * f64::EPSILON), (omega * times.last().unwrap()).abs().max(1.), times.iter().zip(&values)
         .map(|(&t, &v)| (v - (0.5 + (omega * t).sin())).abs())
-        .fold(0., f64::max)
-        // Account for the rounded phase used to evaluate the sample oracle.
-        + 4. * f64::EPSILON * (omega * times.last().unwrap()).abs().max(1.);
+        .fold(0., f64::max));
     let order = settings.polydegree as usize + 1;
     let factorial = (1..=settings.polydegree + 1)
         .map(f64::from)
@@ -125,11 +121,11 @@ fn sine_coefficient_error_bound(plot: &Plot, settings: FourierSettings) -> f64 {
             })
             .sum::<f64>();
         let roundoff = 8. * f64::from(settings.polydegree + 1) * f64::EPSILON * 1.5;
-        max_error = max_error.max(truncation + norm * (sample_error + roundoff));
+        max_error = max_error.max(f64::mul_add(norm, sample_error + roundoff, truncation));
     }
     // A harmonic is twice the normalized complex projection; account for
     // the small reduced-phase and compensated sum error as well.
-    2. * max_error + 32. * f64::EPSILON
+    32.0f64.mul_add(f64::EPSILON, 2. * max_error)
 }
 
 #[test]
@@ -252,7 +248,7 @@ fn explicit_fourier_settings_match_c_or_analytic_sine_on_c_samples() {
                 );
             } else {
                 assert!(
-                    (value - magnitude).abs() <= 5e-6 * magnitude.abs() + 1e-8,
+                    (value - magnitude).abs() <= 5e-6f64.mul_add(magnitude.abs(), 1e-8),
                     "settings {settings:?}, row {order}: Rust {value}, C {magnitude}"
                 );
             }

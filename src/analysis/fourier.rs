@@ -353,7 +353,7 @@ mod tests {
     }
 
     fn sine(amplitude: Real, harmonic: u32, phase: Real) -> impl Fn(Real) -> Real {
-        move |time: Real| amplitude * (TAU * (harmonic as Real) * FUNDAMENTAL * time + phase).sin()
+        move |time: Real| amplitude * (TAU * (harmonic as Real) * FUNDAMENTAL).mul_add(time, phase).sin()
     }
 
     fn out() -> VectorRequest {
@@ -794,7 +794,7 @@ mod tests {
             // Exactly constant: the amplitude is pure rounding residue.
             |_time: Real| 2.0,
             // A fundamental below the quadrature's own resolution.
-            |time: Real| 2.0 + 1e-18 * (TAU * FUNDAMENTAL * time).sin(),
+            |time: Real| 1e-18f64.mul_add((TAU * FUNDAMENTAL * time).sin(), 2.0),
         ] {
             let error = failed(&tran(&on_grid(value)), &[out()], 9);
             assert!(matches!(error, SpiceError::Numerical { .. }), "{error}");

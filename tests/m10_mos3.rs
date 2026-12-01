@@ -60,10 +60,10 @@ fn the_simplest_level_three_card_is_the_square_law_with_c_defaults() {
         ));
         let p = op(&mut c);
         // The drain-bulk junction sits at -4 V: the cubic reverse law plus gmin.
-        let junction = -reverse(1e-14, -4., vt) + 4. * GMIN;
+        let junction = 4.0f64.mul_add(GMIN, -reverse(1e-14, -4., vt));
         close(
             -p.value("i(vd)", 0).unwrap().re,
-            0.5 * kp * 5. * (3f64 - 0.8).powi(2) + junction,
+            f64::mul_add((0.5 * kp * 5.), (3f64 - 0.8).powi(2), junction),
             1e-9,
             1e-18,
         );
@@ -91,8 +91,8 @@ fn process_extraction_uses_the_tnom_intrinsic_density_of_mos3temp() {
         let density: f64 = 1e16 * 1e6;
         let phi = (2. * vtnom * (density / ni).ln()).max(0.1);
         let gamma = (2. * 11.7 * EPS0 * CHARGE * density).sqrt() / cox;
-        let vfb = (3.25 + 0.5 * eg - 0.5 * eg) - (3.25 + 0.5 * eg + 0.5 * phi);
-        let vto = vfb + gamma * phi.sqrt() + phi;
+        let vfb = 0.5f64.mul_add(-eg, 0.5f64.mul_add(eg, 3.25)) - 0.5f64.mul_add(phi, 0.5f64.mul_add(eg, 3.25));
+        let vto = gamma.mul_add(phi.sqrt(), vfb) + phi;
         // The device runs at 27 C: KP and PHI scale from TNOM.
         let t = REFTEMP;
         let ratio = t / tn;
@@ -100,18 +100,17 @@ fn process_extraction_uses_the_tnom_intrinsic_density_of_mos3temp() {
         let pbfact = |t: f64| {
             let arg =
                 -band_gap(t) / (2. * BOLTZMANN * t) + 1.115_087_7 / (BOLTZMANN * 2. * REFTEMP);
-            -2. * K_OVER_Q * t * (1.5 * (t / REFTEMP).ln() + CHARGE * arg)
+            -2. * K_OVER_Q * t * CHARGE.mul_add(arg, 1.5 * (t / REFTEMP).ln())
         };
         let tphi = t / REFTEMP * (phi - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);
-        let vbi = vto - gamma * phi.sqrt() + 0.5 * (eg - band_gap(t)) + 0.5 * (tphi - phi);
-        let vth = vbi + gamma * tphi.sqrt();
+        let vbi = 0.5f64.mul_add(tphi - phi, 0.5f64.mul_add(eg - band_gap(t), gamma.mul_add(-phi.sqrt(), vto)));
+        let vth = gamma.mul_add(tphi.sqrt(), vbi);
         let fbody = 0.5 * gamma / (2. * tphi.sqrt());
         let is = 1e-14 * (-band_gap(t) / (K_OVER_Q * t) + eg / vtnom).exp();
         let p = op(&mut c);
         close(
             -p.value("i(vd)", 0).unwrap().re,
-            0.5 * kp * 5. * (3. - vth).powi(2) / (1. + fbody) - reverse(is, -4., K_OVER_Q * t)
-                + 4. * GMIN,
+            4.0f64.mul_add(GMIN, 0.5 * kp * 5. * (3. - vth).powi(2) / (1. + fbody) - reverse(is, -4., K_OVER_Q * t)),
             1e-9,
             1e-18,
         );

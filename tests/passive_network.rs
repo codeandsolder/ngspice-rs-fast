@@ -57,7 +57,7 @@ fn run(circuit: &mut Circuit, kind: AnalysisKind, arguments: &[&str]) -> SpiceRe
 fn close(got: Complex, want: Complex) {
     let error = (got - want).magnitude();
     assert!(
-        error <= 1e-12 + 1e-10 * want.magnitude(),
+        error <= 1e-10f64.mul_add(want.magnitude(), 1e-12),
         "{got:?} != {want:?}; error {error:e}"
     );
 }

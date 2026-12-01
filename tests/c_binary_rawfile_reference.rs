@@ -130,7 +130,7 @@ fn c_binary_rawfiles_match_the_c_ascii_oracle() {
             for variable in want_plot.variables() {
                 let read = got_plot.value(&variable.name, row).unwrap();
                 let printed = want_plot.value(&variable.name, row).unwrap();
-                let tolerance = 1e-14 * printed.magnitude() + 1e-300;
+                let tolerance = 1e-14f64.mul_add(printed.magnitude(), 1e-300);
                 assert!(
                     (read - printed).magnitude() <= tolerance,
                     "{binary_file}, {}, row {row}: binary={read}, ascii={printed}",

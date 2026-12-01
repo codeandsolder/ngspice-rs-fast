@@ -1413,7 +1413,7 @@ mod tests {
                     .fold(0., f64::max);
                 for (row, value) in product.iter().enumerate() {
                     let error = (*value - rhs[row]).magnitude();
-                    let scale = row_norm[row] * solution_norm + rhs[row].magnitude();
+                    let scale = f64::mul_add(row_norm[row], solution_norm, rhs[row].magnitude());
                     assert!(
                         error <= 1e-12 * scale,
                         "backward residual at ω={} transpose={transpose} row={row}: {error:e} / {scale:e}",

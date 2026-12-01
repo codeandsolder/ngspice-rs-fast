@@ -4017,7 +4017,7 @@ mod tests {
     fn residual(entries: &[(usize, usize, f64)], x: &[f64], b: &[f64]) -> f64 {
         let mut ax = vec![0.0; b.len()];
         for &(r, c, v) in entries {
-            ax[r - 1] += v * x[c - 1];
+            ax[r - 1] = f64::mul_add(v, x[c - 1], ax[r - 1]);
         }
         ax.iter()
             .zip(b)
@@ -4442,7 +4442,7 @@ mod tests {
                 assert_eq!(matrix.done(), Status::Okay);
                 let mut rhs = vec![0.; n];
                 for &(row, col, value) in &entries {
-                    rhs[row - 1] += value * if col % 2 == 0 { 0.5 } else { -0.25 };
+                    rhs[row - 1] = f64::mul_add(value, if col % 2 == 0 { 0.5 } else { -0.25 }, rhs[row - 1]);
                 }
                 let solution = matrix.solve(&rhs);
                 let error = residual(&entries, &solution, &rhs);
@@ -4743,7 +4743,7 @@ mod tests {
         ));
         let x = c.solve(&[Complex::real(1.)])[0];
         assert!(x.re > 0. && x.im < 0.);
-        assert!((x.re * f64::MAX - 0.5).abs() < 1e-14);
+        assert!(x.re.mul_add(f64::MAX, -0.5).abs() < 1e-14);
         let mut m = build(2, &[(1, 1, 2.), (1, 2, 1.), (2, 1, 1.), (2, 2, 2.)]);
         assert_eq!(m.order_and_factor(1e-3, 0.), Status::Okay);
         m.clear();
@@ -5454,7 +5454,7 @@ mod tests {
         }
         assert_eq!(m.factor(), Status::Okay);
         let x = m.solve(&[5.0, 6.0]);
-        assert!((4.0 * x[0] + x[1] - 5.0).abs() < 1e-14);
+        assert!((4.0f64.mul_add(x[0], x[1]) - 5.0).abs() < 1e-14);
         m.clear();
         assert_eq!(m.factor(), Status::ZeroDiag);
     }
@@ -5571,10 +5571,10 @@ mod tests {
         assert_eq!((stats.original_entries, stats.factor_entries), (4, 4));
         let x = m.solve(&[3.0, 7.5, 5.0]);
         assert_eq!(x[1], 7.5);
-        assert!((2.0 * x[0] + x[2] - 3.0).abs() < 1e-15 && (x[0] + 4.0 * x[2] - 5.0).abs() < 1e-15);
+        assert!((2.0f64.mul_add(x[0], x[2]) - 3.0).abs() < 1e-15 && (4.0f64.mul_add(x[2], x[0]) - 5.0).abs() < 1e-15);
         assert_eq!(m.solve_transposed(&[3.0, -1.0, 5.0])[1], -1.0);
         let (mantissa, exponent) = m.factors().unwrap().determinant().unwrap();
-        assert!((mantissa * 2f64.powi(i32::try_from(exponent).unwrap()) - 7.0).abs() < 1e-12);
+        assert!(f64::mul_add(mantissa, 2f64.powi(i32::try_from(exponent).unwrap()), -7.0).abs() < 1e-12);
     }
 
     /// No element passes the absolute threshold, so `SearchEntireMatrix`
@@ -5618,7 +5618,7 @@ mod tests {
         // A row that the coarse bound cannot certify but the old running
         // certificate accepts must retain its normalized result, not fall
         // back to raw scatter.
-        let terms = [(1., 1. - 32. * f64::EPSILON), (1., 0.)];
+        let terms = [(1., 32.0f64.mul_add(-f64::EPSILON, 1.)), (1., 0.)];
         let old = RealGatherRow::precise(1., 1., terms.into_iter());
         assert!(old.1);
         let coarse = RealGatherRow::accumulate::<false>(1., 1., terms.into_iter());
@@ -5823,7 +5823,7 @@ mod tests {
         let mut m = build(2, &[(1, 1, 3.0), (1, 2, 1.0), (2, 1, 2.0), (2, 2, 4.0)]);
         assert_eq!(m.order_and_factor(1e-3, 0.0), Status::Okay);
         let (mantissa, exponent) = m.factors().unwrap().determinant().unwrap();
-        assert!((mantissa * 2f64.powi(i32::try_from(exponent).unwrap()) - 10.0).abs() < 1e-12);
+        assert!(f64::mul_add(mantissa, 2f64.powi(i32::try_from(exponent).unwrap()), -10.0).abs() < 1e-12);
     }
 
     #[test]
@@ -5858,7 +5858,7 @@ mod tests {
         let n = 200;
         let mut entries = Vec::new();
         for i in 1..=n {
-            entries.push((i, i, 2.0 + 1e-3 * i as f64));
+            entries.push((i, i, 1e-3f64.mul_add(i as f64, 2.0)));
             if i > 1 {
                 entries.push((i, i - 1, -1.0));
                 entries.push((i - 1, i, -1.0));

@@ -628,7 +628,7 @@ mod tests {
             beta: 2e-4,
             vbi: 0.4,
             phi: 0.7,
-            vto: 0.4 + gamma * 0.7f64.sqrt(),
+            vto: gamma.mul_add(0.7f64.sqrt(), 0.4),
             gamma,
             oxide: 0.,
             drain: junction(),
@@ -652,7 +652,7 @@ mod tests {
         let model = level(1.);
         let op = operating(0.5);
         // vbs = 0: von = vbi + gamma sqrt(phi) - sigma vds.
-        let von = |vds: Real| 0.4 + 0.5 * (0.7_f64).sqrt() - 0.02 * vds;
+        let von = |vds: Real| 0.02f64.mul_add(-vds, 0.5f64.mul_add((0.7_f64).sqrt(), 0.4));
         // Cutoff.
         let off = model.drain_current(&op, 0.5, 1., 0.);
         assert_eq!([off.cdrain, off.gm, off.gds, off.gmbs], [0.; 4]);
@@ -661,13 +661,13 @@ mod tests {
         let vgon: Real = 2. - von(3.);
         let sat = model.drain_current(&op, 2., 3., 0.);
         let idsat = 2e-4 * vgon.powf(1.3);
-        assert!((sat.cdrain - idsat * (1. + 0.03 * 3.)).abs() <= 1e-15 * idsat);
-        assert!((sat.vdsat - 1.6 * vgon.powf(0.8)).abs() <= 1e-14);
+        assert!(idsat.mul_add(-0.03f64.mul_add(3., 1.), sat.cdrain).abs() <= 1e-15 * idsat);
+        assert!(1.6f64.mul_add(-vgon.powf(0.8), sat.vdsat).abs() <= 1e-14);
         // Linear: the saturation current times (2 - x) x, x = vds / vdsat.
         let vgon: Real = 2. - von(0.3);
         let lin = model.drain_current(&op, 2., 0.3, 0.);
         let x = 0.3 / (1.6 * vgon.powf(0.8));
-        let expected = 2e-4 * vgon.powf(1.3) * (1. + 0.03 * 0.3) * (2. - x) * x;
+        let expected = 2e-4 * vgon.powf(1.3) * 0.03f64.mul_add(0.3, 1.) * (2. - x) * x;
         assert!((lin.cdrain - expected).abs() <= 1e-15 * expected);
         // Continuity at vds = vdsat.
         let at = model.drain_current(&op, 2., 1.5, 0.);
@@ -709,7 +709,7 @@ mod tests {
                     ("gmbs", gmbs, d.gmbs),
                 ] {
                     assert!(
-                        (numeric - analytic).abs() <= 1e-6 * d.cdrain.abs() + 1e-12,
+                        (numeric - analytic).abs() <= 1e-6f64.mul_add(d.cdrain.abs(), 1e-12),
                         "{name} at ({vgs}, {vds}, {vbs}), gamma {gamma}: \
                          {numeric:e} vs {analytic:e}"
                     );
@@ -726,7 +726,7 @@ mod tests {
         let mut op = operating(0.);
         op.vbi = -0.6;
         let d = model.drain_current(&op, 1., 2., 0.);
-        assert!((d.von - (0.6 - 0.02 * 2.)).abs() < 1e-15);
+        assert!((d.von - 0.02f64.mul_add(-2., 0.6)).abs() < 1e-15);
         assert!(d.cdrain > 0.);
     }
 }

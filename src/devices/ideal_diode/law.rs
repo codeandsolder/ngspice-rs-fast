@@ -363,7 +363,7 @@ mod tests {
             assert!(actual > 0.);
             let ulp = Real::from_bits(expected.to_bits() + 1) - expected;
             assert!(
-                (actual - expected).abs() <= 2e-13 * expected + ulp,
+                (actual - expected).abs() <= 2e-13f64.mul_add(expected, ulp),
                 "{actual:e} != {expected:e}"
             );
         }
@@ -392,7 +392,7 @@ mod tests {
         for on in [1e10, 1e14, 1e16, 1e100, 1e300] {
             let (u, slope, matched) = limited_join(0., on, 1., 1.);
             assert!(matched);
-            assert!((slope - 2. * u).abs() < 4e-15, "{on:e} {u:e} {slope:e}");
+            assert!(2.0f64.mul_add(-u, slope).abs() < 4e-15, "{on:e} {u:e} {slope:e}");
         }
         // (1+2^-52)*(1-2^-52) = 1-2^-104. The rounded product is
         // exactly one, but the positive remaining current must survive.

@@ -252,7 +252,7 @@ mod tests {
         }
         eprintln!("old eigensolver converged on {converged}/896 randomized matrices");
         assert!(converged >= 500);
-        for magnitude in [1.0, 1.0 + 16.0 * Real::EPSILON, 1.0 + 512.0 * Real::EPSILON] {
+        for magnitude in [1.0, 16.0f64.mul_add(Real::EPSILON, 1.0), 512.0f64.mul_add(Real::EPSILON, 1.0)] {
             for sign in [-1.0, 1.0] {
                 assert!(compare_dense(2, &[(0, 1, sign * magnitude)]));
             }

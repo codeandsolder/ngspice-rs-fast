@@ -39,7 +39,7 @@ fn same(actual: f64, expected: f64, label: &str) {
         );
     } else {
         assert!(
-            (actual - expected).abs() <= 1e-9 * expected.abs() + 1e-30,
+            (actual - expected).abs() <= 1e-9f64.mul_add(expected.abs(), 1e-30),
             "{label}: Rust {actual:e}, C {expected:e}"
         );
     }
@@ -843,7 +843,7 @@ cl out 0 2f
             );
             let at = v0 + (v1 - v0) * (time - t0) / (t1 - t0);
             assert!(
-                (at - value).abs() <= 1e-3 * value.abs() + 1e-6,
+                (at - value).abs() <= 1e-3f64.mul_add(value.abs(), 1e-6),
                 "{name} at {time:e}: {at:e} vs {value:e}"
             );
         }

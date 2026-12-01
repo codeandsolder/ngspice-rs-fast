@@ -40,7 +40,7 @@ fn value(plot: &Plot, name: &str, point: usize) -> f64 {
 }
 fn close(a: f64, b: f64, relative: f64, absolute: f64) {
     assert!(
-        (a - b).abs() <= relative * b.abs() + absolute,
+        (a - b).abs() <= relative.mul_add(b.abs(), absolute),
         "{a:e} != {b:e}"
     );
 }
@@ -285,8 +285,8 @@ fn p_channel_d2_physical_derivative_matches_independent_operating_points() {
         (current(hi) - current(lo)) / (hi - lo)
     };
     let (coarse, medium, fine) = (central(0.02), central(0.01), central(0.005));
-    let a = (4. * medium - coarse) / 3.;
-    let b = (4. * fine - medium) / 3.;
+    let a = 4.0f64.mul_add(medium, -coarse) / 3.;
+    let b = 4.0f64.mul_add(fine, -medium) / 3.;
     close(a, b, 1e-6, 1e-9);
     close(a, -0.715_879_861, 1e-6, 1e-9);
     close(b, -0.715_879_870, 1e-6, 1e-9);

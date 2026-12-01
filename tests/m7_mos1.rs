@@ -37,7 +37,7 @@ fn band_gap(t: f64) -> f64 {
 }
 fn pbfact(t: f64) -> f64 {
     let arg = -band_gap(t) / (2. * BOLTZMANN * t) + 1.115_087_7 / (BOLTZMANN * 2. * REFTEMP);
-    -2. * K_OVER_Q * t * (1.5 * (t / REFTEMP).ln() + CHARGE * arg)
+    -2. * K_OVER_Q * t * CHARGE.mul_add(arg, 1.5 * (t / REFTEMP).ln())
 }
 
 /// The MOS1 state window of the (single) MOS device in `c`.
@@ -53,7 +53,7 @@ fn mos_states<'a>(c: &Circuit, values: &'a [f64]) -> &'a [f64] {
 /// `DEVqmeyer` restated for the linear region (vgst > 0, vds < vdsat).
 fn meyer_linear(vgst: f64, vds: f64, cox: f64) -> (f64, f64) {
     let vdsat = vgst.max(0.025);
-    let vddif = 2. * vdsat - vds;
+    let vddif = 2.0f64.mul_add(vdsat, -vds);
     (
         cox / 3. * (1. - (vdsat - vds).powi(2) / vddif.powi(2)),
         cox / 3. * (1. - vdsat * vdsat / vddif.powi(2)),
@@ -144,8 +144,8 @@ fn transient_meyer_charge_advances_with_the_averaged_half_capacitances() {
     // DEVqmeyer halves at 14/15/16 (mos1.rs `slot`).
     close(old[14], gs1, 1e-12, 0.);
     close(old[15], gd1, 1e-12, 0.);
-    close(old[4], 2. * (2. * gs1 + ovs), 1e-12, 0.);
-    close(old[6], 1.8 * (2. * gd1 + ovd), 1e-12, 0.);
+    close(old[4], 2. * 2.0f64.mul_add(gs1, ovs), 1e-12, 0.);
+    close(old[6], 1.8 * 2.0f64.mul_add(gd1, ovd), 1e-12, 0.);
     // Move the gate and drain: the new charge is the old one plus the voltage
     // step times (half(new) + half(old) + overlap).
     let mut x = solved.values.clone();
@@ -160,8 +160,8 @@ fn transient_meyer_charge_advances_with_the_averaged_half_capacitances() {
     let (gs, gd) = meyer_linear(2.3 - 0.8, 0.35, cox);
     close(s[14], gs, 1e-12, 0.);
     close(s[15], gd, 1e-12, 0.);
-    let qgs = old[4] + (2.3 - 2.) * (gs + gs1 + ovs);
-    let qgd = old[6] + ((2.3 - 0.35) - 1.8) * (gd + gd1 + ovd);
+    let qgs = f64::mul_add((2.3 - 2.), gs + gs1 + ovs, old[4]);
+    let qgd = f64::mul_add(((2.3 - 0.35) - 1.8), gd + gd1 + ovd, old[6]);
     close(s[4], qgs, 1e-12, 0.);
     close(s[6], qgd, 1e-12, 0.);
     // Backward Euler: the derivative is (q - q1) / dt and the companion
@@ -284,11 +284,11 @@ fn series_resistance_creates_internal_nodes_carrying_the_drain_current() {
     // Bulk (ground) junctions: the drain one is reverse biased beyond -3 Vt
     // (constant -IS), the source one sits at -v(m1#source).
     let vt = K_OVER_Q * REFTEMP;
-    let bulk_to_source = 1e-14 * ((-source / vt).exp() - 1.) - GMIN * source;
+    let bulk_to_source = GMIN.mul_add(-source, 1e-14 * (-source / vt).exp_m1());
     // RSH * NRD = 100 ohm drain carries the whole drain-terminal current;
     // the explicit RS = 60 ohm carries the channel plus the source junction.
     close((d - drain) / 100., id, 1e-9, 1e-18);
-    close(id, channel + 1e-14 + GMIN * drain, 1e-9, 1e-18);
+    close(id, GMIN.mul_add(drain, channel + 1e-14), 1e-9, 1e-18);
     close(source / 60., channel + bulk_to_source, 1e-9, 1e-18);
     // No RD/RS/RSH: no internal nodes.
     let plain = circuit("vd d 0 3\nvg g 0 2\nm1 d g 0 0 mm\n.model mm nmos(rd=0)");
@@ -309,15 +309,15 @@ fn process_extraction_follows_mos1temp() {
     let phi = (2. * vtnom * (density / 1.45e16).ln()).max(0.1);
     let eg = band_gap(tnom);
     let gamma = (2. * 11.7 * EPS0 * CHARGE * density).sqrt() / cox;
-    let wkfng = 3.25 + 0.5 * eg - 0.5 * eg;
-    let vfb = wkfng - (3.25 + 0.5 * eg + 0.5 * phi);
-    let vto = vfb + gamma * phi.sqrt() + phi;
+    let wkfng = 0.5f64.mul_add(-eg, 0.5f64.mul_add(eg, 3.25));
+    let vfb = wkfng - 0.5f64.mul_add(phi, 0.5f64.mul_add(eg, 3.25));
+    let vto = gamma.mul_add(phi.sqrt(), vfb) + phi;
     let p = op(&mut c);
     let id = 0.5 * kp * 5. * (3. - vto).powi(2);
     // Reverse drain junction: IS plus gmin * 4 V.
     close(
         -p.value("i(vd)", 0).unwrap().re,
-        id + 1e-14 + 4. * GMIN,
+        4.0f64.mul_add(GMIN, id + 1e-14),
         1e-9,
         1e-15,
     );
@@ -328,12 +328,12 @@ fn process_extraction_follows_mos1temp() {
          .model mm nmos(tox=25n nsub=1e16 tpg=-1 nss=1e11 kp=40u)",
     );
     let vfb =
-        (3.25 + 0.5 * eg + 0.5 * eg) - (3.25 + 0.5 * eg + 0.5 * phi) - 1e11 * 1e4 * CHARGE / cox;
-    let vto = vfb + gamma * phi.sqrt() + phi;
+        0.5f64.mul_add(eg, 0.5f64.mul_add(eg, 3.25)) - 0.5f64.mul_add(phi, 0.5f64.mul_add(eg, 3.25)) - 1e11 * 1e4 * CHARGE / cox;
+    let vto = gamma.mul_add(phi.sqrt(), vfb) + phi;
     let p = op(&mut c);
     close(
         -p.value("i(vd)", 0).unwrap().re,
-        0.5 * 40e-6 * 5. * (3. - vto).powi(2) + 1e-14 + 4. * GMIN,
+        4.0f64.mul_add(GMIN, f64::mul_add((0.5 * 40e-6 * 5.), (3. - vto).powi(2), 1e-14)),
         1e-9,
         1e-15,
     );
@@ -349,12 +349,12 @@ fn temperature_scales_kp_threshold_and_saturation_current_per_mos1temp() {
     let ratio = t / tn;
     let kp = 60e-6 / (ratio * ratio.sqrt());
     let tphi = t / REFTEMP * (0.65 - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);
-    let vbi = 0.9 + 0.5 * (band_gap(tn) - band_gap(t)) + 0.5 * (tphi - 0.65);
+    let vbi = 0.5f64.mul_add(tphi - 0.65, 0.5f64.mul_add(band_gap(tn) - band_gap(t), 0.9));
     let is = 1e-13 * (-band_gap(t) / (K_OVER_Q * t) + band_gap(tn) / (K_OVER_Q * tn)).exp();
     let p = op(&mut c);
     close(
         -p.value("i(vd)", 0).unwrap().re,
-        0.5 * kp * 5. * (3. - vbi).powi(2) + is + 4. * GMIN,
+        4.0f64.mul_add(GMIN, f64::mul_add((0.5 * kp * 5.), (3. - vbi).powi(2), is)),
         1e-9,
         1e-15,
     );
@@ -365,7 +365,7 @@ fn temperature_scales_kp_threshold_and_saturation_current_per_mos1temp() {
     let p = op(&mut nominal);
     close(
         -p.value("i(vd)", 0).unwrap().re,
-        0.5 * 60e-6 * 5. * (3f64 - 0.9).powi(2) + 1e-13 + 4. * GMIN,
+        4.0f64.mul_add(GMIN, f64::mul_add((0.5 * 60e-6 * 5.), (3f64 - 0.9).powi(2), 1e-13)),
         1e-12,
         1e-15,
     );
@@ -518,7 +518,7 @@ fn meyer_predictor_preserves_history_and_initial_transient_omits_gate_companions
             for (k, slot) in [4, 6, 8].into_iter().enumerate() {
                 let q1 = past[0][slot];
                 let q2 = past[1][slot];
-                let q = (1. + ratio) * q1 - ratio * q2;
+                let q = ratio.mul_add(-q2, (1. + ratio) * q1);
                 assert_eq!(state[slot].to_bits(), q.to_bits());
                 let cap = state[14 + k] + past[0][14 + k] + 0.;
                 let expected = coefficients

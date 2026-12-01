@@ -75,7 +75,7 @@ fn check_capture(name: &str) {
                 for (value, expected) in
                     [(c[column].re, capture[j].re), (c[column].im, capture[j].im)]
                 {
-                    let bound = 1e-14 * expected.abs() + 1e-300;
+                    let bound = 1e-14f64.mul_add(expected.abs(), 1e-300);
                     assert!(
                         (value - expected).abs() <= bound,
                         "{name}: plot {i}, point {point}, {}[{}]: C {value:e}, ASCII {expected:e}, bound {bound:e}",

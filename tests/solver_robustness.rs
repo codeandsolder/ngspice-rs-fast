@@ -208,7 +208,7 @@ fn zero_resistance_preserves_physical_clamped_current() {
         let plot =
             simulate_observed(&format!("v1 a 0 1\n{r1}\nr2 b 0 1k\n.op"), &["i(r2)"]).unwrap();
         assert!(
-            (value(&plot, "v(b)") - 1000. * current).abs() < 2e-15,
+            1000.0f64.mul_add(-current, value(&plot, "v(b)")).abs() < 2e-15,
             "{r1}"
         );
         assert!((value(&plot, "i(v1)") + current).abs() < 2e-15, "{r1}");
@@ -242,7 +242,7 @@ fn ill_conditioned_source_currents_are_common_mode_invariant() {
                 );
             }
             let b = value(&plot, "v(b)");
-            assert!((b - (common + 1000. * expected)).abs() <= 4. * f64::EPSILON * (common + 1.));
+            assert!((b - 1000.0f64.mul_add(expected, common)).abs() <= 4. * f64::EPSILON * (common + 1.));
             // The ideal short's local constitutive drop is bounded by the
             // representation of separately rounded absolute node voltages.
             let effective_r = if resistance == 0. { 1e-12 } else { resistance };
@@ -335,7 +335,7 @@ fn ill_conditioned_transient_recovers_source_and_return_currents() {
                 );
             }
             let v = plot.value("v(b)", point).unwrap().re - common;
-            assert!((v - 1e6 * t).abs() < 1e-10, "CM={common} t={t:e} v={v:e}");
+            assert!(1e6f64.mul_add(-t, v).abs() < 1e-10, "CM={common} t={t:e} v={v:e}");
         }
     }
 }
@@ -525,7 +525,7 @@ fn sensed_passive_leaves_match_c() {
                     let [re, im] = batch_reference_sample(index, name, [b.re, b.im]);
                     let expected = ngspice_rs::primitives::Complex::new(re, im);
                     assert!(
-                        (*a - expected).magnitude() <= expected.magnitude() * 1e-9 + 1e-12,
+                        (*a - expected).magnitude() <= expected.magnitude().mul_add(1e-9, 1e-12),
                         "{dependent} {analysis} {name}: {a:?} != {expected:?}"
                     );
                 }

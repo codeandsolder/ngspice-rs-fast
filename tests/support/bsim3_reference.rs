@@ -94,7 +94,7 @@ impl BodyProbe<'_> {
                 asks[column]
             );
             let derivative = |a: usize, b: usize, c: usize, step: f64| {
-                (18. * (y[a] - y[0]) - 9. * (y[b] - y[0]) + 2. * (y[c] - y[0])) / (6. * step)
+                2.0f64.mul_add(y[c] - y[0], 9.0f64.mul_add(-(y[b] - y[0]), 18. * (y[a] - y[0]))) / (6. * step)
             };
             let coarse: f64 = derivative(2, 4, 5, h);
             let fine: f64 = derivative(1, 2, 3, h * 0.5);
@@ -105,7 +105,7 @@ impl BodyProbe<'_> {
             // Reject unresolved numerical differentiation, rather than enlarge
             // the physical comparison tolerance to accept a bad derivative.
             assert!(
-                (fine - coarse).abs() <= 2e-5 * fine.abs() + roundoff + absolute_resolution,
+                (fine - coarse).abs() <= 2e-5f64.mul_add(fine.abs(), roundoff) + absolute_resolution,
                 "unresolved C derivative {}: {fine:e} vs {coarse:e}",
                 asks[column]
             );

@@ -129,7 +129,7 @@ fn independent_complex_factor_crossover() {
         let mut c = SparseMatrix::bound(Arc::clone(&pattern)).unwrap();
         for row in 0..size {
             g.add(row, row, 3.).unwrap();
-            c.add(row, row, 0.01 + (row % 7) as f64 * 0.001).unwrap();
+            c.add(row, row, ((row % 7) as f64).mul_add(0.001, 0.01)).unwrap();
             if row + 1 < size {
                 g.add(row, row + 1, -0.25).unwrap();
                 g.add(row + 1, row, -0.25).unwrap();
@@ -142,7 +142,7 @@ fn independent_complex_factor_crossover() {
                         &pattern,
                         &g,
                         &c,
-                        0.01 + (i as f64 + 1.).powi(2) * 0.03125,
+                        (i as f64 + 1.).powi(2).mul_add(0.03125, 0.01),
                     )
                     .unwrap()
                     .unwrap()
@@ -169,7 +169,7 @@ fn independent_complex_factor_crossover() {
             let packed_elapsed = start.elapsed();
             assert_eq!(scalar.len(), packed.len());
             let rhs: Vec<_> = (0..size)
-                .map(|i| Complex::new(1. + i as f64 * 0.01, -0.1))
+                .map(|i| Complex::new((i as f64).mul_add(0.01, 1.), -0.1))
                 .collect();
             let mut worst = 0.0_f64;
             for (reference, candidate) in scalar.iter().zip(&packed) {
@@ -235,7 +235,7 @@ fn independent_complex_mesh_crossover() {
         let mut g = SparseMatrix::bound(Arc::clone(&pattern)).unwrap();
         let mut c = SparseMatrix::bound(Arc::clone(&pattern)).unwrap();
         for node in 0..size {
-            g.add(node, node, 4. + (node % 5) as f64 * 0.125).unwrap();
+            g.add(node, node, ((node % 5) as f64).mul_add(0.125, 4.)).unwrap();
             c.add(node, node, (node % 13 + 1) as f64 * 0.001).unwrap();
             for next in [
                 (node + side < size).then_some(node + side),
@@ -256,7 +256,7 @@ fn independent_complex_mesh_crossover() {
                         &pattern,
                         &g,
                         &c,
-                        0.01 + (i as f64 + 1.).powi(2) * 0.03125,
+                        (i as f64 + 1.).powi(2).mul_add(0.03125, 0.01),
                     )
                     .unwrap()
                     .unwrap()
@@ -286,7 +286,7 @@ fn independent_complex_mesh_crossover() {
             let packed_elapsed = start.elapsed();
             assert_eq!(scalar.len(), packed.len());
             let rhs: Vec<_> = (0..size)
-                .map(|i| Complex::new(1. + i as f64 * 0.001, -0.1))
+                .map(|i| Complex::new((i as f64).mul_add(0.001, 1.), -0.1))
                 .collect();
             let mut worst = 0.0_f64;
             for (reference, candidate) in scalar.iter().zip(&packed) {

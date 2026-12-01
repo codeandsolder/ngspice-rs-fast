@@ -51,7 +51,7 @@ fn phase(plot: &Plot, name: &str, point: usize) -> (f64, f64) {
 }
 fn close(a: f64, b: f64, relative: f64, absolute: f64) {
     assert!(
-        (a - b).abs() <= relative * b.abs() + absolute,
+        (a - b).abs() <= relative.mul_add(b.abs(), absolute),
         "{a:e} != {b:e}"
     );
 }
@@ -1051,12 +1051,12 @@ fn frequency_dependent_lambda_is_reloaded() {
         for (row, (re, im)) in expected.into_iter().enumerate() {
             let actual = plot.value("i(vds)", row).unwrap();
             assert!(
-                (actual.re - re).abs() <= 1e-6 * re.abs() + 1e-12,
+                (actual.re - re).abs() <= 1e-6f64.mul_add(re.abs(), 1e-12),
                 "{name} row {row}: real {} != {re}",
                 actual.re
             );
             assert!(
-                (actual.im - im).abs() <= 1e-6 * im.abs() + 1e-15,
+                (actual.im - im).abs() <= 1e-6f64.mul_add(im.abs(), 1e-15),
                 "{name} row {row}: imag {} != {im}",
                 actual.im
             );

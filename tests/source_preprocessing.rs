@@ -124,7 +124,7 @@ esac
         let input = plot.plot.column("v(in)").unwrap();
         let output = plot.plot.column("v(out)").unwrap();
         for (input, output) in input.iter().zip(output) {
-            assert!((output.re - input.re * 0.5).abs() < 1e-12);
+            assert!(f64::mul_add(input.re, -0.5, output.re).abs() < 1e-12);
             checked += 1;
         }
     }

@@ -22,7 +22,7 @@ fn deck(body: &str) -> Netlist {
 }
 fn close(got: f64, want: f64) {
     assert!(
-        (got - want).abs() <= 1e-12 * want.abs() + 1e-24,
+        (got - want).abs() <= 1e-12f64.mul_add(want.abs(), 1e-24),
         "{got} != {want}"
     );
 }
@@ -418,7 +418,7 @@ impl ngspice_rs::devices::Device for PreparationProbe {
     ) -> ngspice_rs::primitives::SpiceResult<Box<dyn ngspice_rs::devices::Device>> {
         self.preparations.set(self.preparations.get() + 1);
         Ok(Box::new(Self {
-            value: self.value * 10. + value,
+            value: self.value.mul_add(10., value),
             ..self.clone()
         }))
     }

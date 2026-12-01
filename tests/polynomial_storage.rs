@@ -88,8 +88,8 @@ fn transient_ramps_integrate_the_polynomial_and_reverse_sign() -> SpiceResult<()
             if !(20e-6..=980e-6).contains(&time) {
                 continue;
             }
-            let x = -1. + 2000. * time;
-            let coefficient = 1. + 0.2 * x + 0.3 * x * x;
+            let x = 2000.0f64.mul_add(time, -1.);
+            let coefficient = f64::mul_add((0.3 * x), x, 0.2f64.mul_add(x, 1.));
             close(
                 tran.value("i(vc)", index).unwrap().re,
                 -2e-3 * coefficient,
@@ -120,7 +120,7 @@ fn nonlinear_uic_uses_the_charge_at_the_prescribed_voltage() -> SpiceResult<()> 
         let time = tran.value("time", index).unwrap().re;
         close(
             tran.value("v(a)", index).unwrap().re,
-            (4. + 2000. * time).sqrt() - 1.,
+            2000.0f64.mul_add(time, 4.).sqrt() - 1.,
             5e-4,
         );
     }
@@ -134,7 +134,7 @@ fn nonlinear_uic_uses_the_charge_at_the_prescribed_voltage() -> SpiceResult<()> 
         let time = tran.value("time", index).unwrap().re;
         close(
             tran.value("i(l1)", index).unwrap().re,
-            (4. + 2000. * time).sqrt() - 1.,
+            2000.0f64.mul_add(time, 4.).sqrt() - 1.,
             5e-4,
         );
     }
@@ -159,7 +159,7 @@ fn nonlinear_uic_uses_the_charge_at_the_prescribed_voltage() -> SpiceResult<()> 
             let time = tran.value("time", index).unwrap().re;
             close(
                 tran.value(observed, index).unwrap().re,
-                (9. + 8000. * time).sqrt() - 4.,
+                8000.0f64.mul_add(time, 9.).sqrt() - 4.,
                 5e-4,
             );
         }
@@ -284,7 +284,7 @@ fn ramp_power_integrates_to_stored_energy() -> SpiceResult<()> {
         }
         previous = Some((t, p));
     }
-    let primitive = 0.5 * 4. + 0.2 / 3. * 8. + 0.3 / 4. * 16.;
+    let primitive = f64::mul_add((0.3 / 4.), 16., f64::mul_add((0.2 / 3.), 8., 0.5 * 4.));
     close(energy[0], 1e-6 * primitive, 2e-8);
     close(energy[1], 1e-3 * primitive, 2e-5);
     Ok(())
@@ -386,7 +386,7 @@ fn differential_crossings_are_signed_and_do_not_create_artificial_loading() -> S
         if !(20e-6..=980e-6).contains(&t) {
             continue;
         }
-        let coefficient = 1. - 2000. * t;
+        let coefficient = 2000.0f64.mul_add(-t, 1.);
         close(
             tran.value("i(vc)", index).unwrap().re,
             -2e-3 * coefficient,

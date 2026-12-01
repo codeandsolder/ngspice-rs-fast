@@ -279,7 +279,7 @@ fn producer_allocated_thermal_terminals_match_explicit_terminals() {
         let expected = explicit.value(a, 0).unwrap().re;
         let actual = implicit.value(b, 0).unwrap().re;
         assert!(
-            (actual - expected).abs() <= 1e-10 * expected.abs() + 1e-10,
+            (actual - expected).abs() <= 1e-10f64.mul_add(expected.abs(), 1e-10),
             "implicit {b}: {actual:e} vs explicit {a}: {expected:e}"
         );
     }
@@ -488,7 +488,7 @@ fn long_transit_time_qp_without_thermal_stays_at_steady_state() {
         "Qp transient did not cover steady bias"
     );
     assert!(
-        (final_current - initial).abs() < initial.abs() * 0.005 + 1e-6,
+        (final_current - initial).abs() < initial.abs().mul_add(0.005, 1e-6),
         "Qp state drift at constant prescribed bias: initial {initial:e}, final {final_current:e}"
     );
 }
@@ -507,7 +507,7 @@ fn waveform_moments(plot: &ReferencePlot, variable: &str, baseline: f64) -> [f64
         let delta = next_time - time;
         assert!(delta >= 0., "nonmonotone adaptive time grid");
         area = delta.mul_add(f64::midpoint(value, next), area);
-        let mean_square = (value.mul_add(value, value * next) + next * next) / 3.;
+        let mean_square = next.mul_add(next, value.mul_add(value, value * next)) / 3.;
         square_area = delta.mul_add(mean_square, square_area);
         time = next_time;
         value = next;
@@ -714,10 +714,10 @@ fn physical_vdmos_gate_and_thermal_ramps_follow_independent_charge_rates() {
                 let vg = sign * at("v(g)");
                 let transition = (2e-9 - 20e-12) / (1. + std::f64::consts::FRAC_PI_2);
                 let cgd =
-                    2e-9 - transition + transition * if vg < 0. { vg.atan() } else { vg.tanh() };
+                    transition.mul_add(if vg < 0. { vg.atan() } else { vg.tanh() }, 2e-9 - transition);
                 let expected_gate = 2. * (1e-9 + cgd) * sign * 2e6;
-                let rise = 1. + 2e6 * t;
-                let expected_heat = 2. * (rise / 2. + 100e-6 * 2e6);
+                let rise = 2e6f64.mul_add(t, 1.);
+                let expected_heat = 2. * 100e-6f64.mul_add(2e6, rise / 2.);
                 for (name, actual, expected, floor) in [
                     ("gate", -at("i(vg)"), expected_gate, 1e-11),
                     ("junction", -at("i(vtj)"), expected_heat, 1e-8),

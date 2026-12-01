@@ -594,7 +594,7 @@ mod tests {
                 sample.map(f64::to_bits),
                 [10.0_f64.to_bits(), 0.0_f64.to_bits()]
             );
-            let tolerance = 1e-6 * sample[0].hypot(sample[1]) + 1e-12;
+            let tolerance = 1e-6f64.mul_add(sample[0].hypot(sample[1]), 1e-12);
             assert!((11. - sample[0]).abs() > tolerance);
             assert!((10. - sample[0]).abs() <= tolerance);
             assert_eq!(

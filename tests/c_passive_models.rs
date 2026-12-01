@@ -35,7 +35,7 @@ fn close(got: f64, want: f64, relative: f64, absolute: f64) {
     assert!(
         got.is_finite()
             && want.is_finite()
-            && (got - want).abs() <= relative * want.abs() + absolute,
+            && (got - want).abs() <= relative.mul_add(want.abs(), absolute),
         "Rust {got} != C {want}"
     );
 }

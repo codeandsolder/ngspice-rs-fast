@@ -32,7 +32,7 @@ fn at(plot: &Plot, name: &str, t: f64) -> f64 {
         return column[upper].re;
     }
     let f = (t - time[lower].re) / (time[upper].re - time[lower].re);
-    (1. - f) * column[lower].re + f * column[upper].re
+    f.mul_add(column[upper].re, (1. - f) * column[lower].re)
 }
 
 fn run_c(tag: &str, deck: &str) -> Plot {
@@ -102,7 +102,7 @@ fn compare(
         let floor = if name.starts_with('i') { 1e-12 } else { 1e-6 };
         for &t in &instants {
             let (ours, theirs) = (at(&rust, name, t), at(&c, name, t));
-            let bound = 1e-3 * theirs.abs() + floor;
+            let bound = 1e-3f64.mul_add(theirs.abs(), floor);
             worst = worst.max((ours - theirs).abs() / bound);
             assert!(
                 (ours - theirs).abs() <= bound,

@@ -234,7 +234,7 @@ fn parallel_stream_preserves_order_and_matches_serial_numeric_results() {
     let (plan, analyses, outputs) = simple();
     let scenarios = [independent(&analyses, &outputs)];
     let work = (0..37)
-        .map(|i| candidate(1000 + i, 1000. + (i % 13) as Real * 17.))
+        .map(|i| candidate(1000 + i, ((i % 13) as Real).mul_add(17., 1000.)))
         .collect::<Vec<_>>();
     let mut serial = CandidateWorker::new(&plan, EvalLimits::default()).unwrap();
     let mut serial_values = Vec::new();

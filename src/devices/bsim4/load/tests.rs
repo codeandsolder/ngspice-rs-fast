@@ -81,9 +81,9 @@ impl LoadCkt for Trace {
     }
     fn integrate(&mut self, cap: f64, slot: usize) -> SpiceResult<(f64, f64)> {
         self.event(2, slot as u64, 0, cap);
-        let derivative = self.ag(0) * self.s0[slot] + self.ag(1) * self.s1[slot];
+        let derivative = self.ag(1).mul_add(self.s1[slot], self.ag(0) * self.s0[slot]);
         self.s0[slot + 1] = derivative;
-        Ok((self.ag(0) * cap, derivative - self.ag(0) * self.s0[slot]))
+        Ok((self.ag(0) * cap, self.ag(0).mul_add(-self.s0[slot], derivative)))
     }
     fn noncon(&mut self) {
         self.event(3, 0, 0, 0.);
@@ -376,7 +376,7 @@ impl PhysicalFixture {
 fn richardson([minus, plus, minus_half, plus_half]: [f64; 4], h: f64) -> (f64, f64) {
     let coarse = (plus - minus) / (2. * h);
     let fine = (plus_half - minus_half) / h;
-    ((4. * fine - coarse) / 3., (fine - coarse).abs())
+    (4.0f64.mul_add(fine, -coarse) / 3., (fine - coarse).abs())
 }
 
 fn record_error(
@@ -442,7 +442,7 @@ fn check_physical_point(
             errors,
             p.current_gradient[col],
             reference,
-            3e-5 * reference.abs() + error * 0.1 + 1e-13,
+            f64::mul_add(error, 0.1, 3e-5 * reference.abs()) + 1e-13,
             || format!("{context}: current col {col}"),
         );
         for row in 0..4 {
@@ -452,7 +452,7 @@ fn check_physical_point(
                 errors,
                 p.capacitance[row][col],
                 reference,
-                3e-5 * reference.abs() + error * 0.1 + 1e-21,
+                f64::mul_add(error, 0.1, 3e-5 * reference.abs()) + 1e-21,
                 || format!("{context}: charge row {row} col {col}"),
             );
         }
@@ -554,8 +554,8 @@ fn smoothed_drain_preserves_small_signal_and_saturation_limits() {
             }),
             h,
         );
-        assert!((p.saturation_partial - ds).abs() < 2e-8 * ds.abs() + es * 0.1 + 2e-10);
-        assert!((p.drain_partial - dd).abs() < 2e-8 * dd.abs() + ed * 0.1 + 2e-10);
+        assert!((p.saturation_partial - ds).abs() < f64::mul_add(es, 0.1, 2e-8 * ds.abs()) + 2e-10);
+        assert!((p.drain_partial - dd).abs() < f64::mul_add(ed, 0.1, 2e-8 * dd.abs()) + 2e-10);
     }
 }
 
@@ -571,21 +571,21 @@ fn intrinsic_physics_preserves_orientation_common_mode_and_low_drain_limit() {
             reversed.swap(1, 2);
             let b = fixture.evaluate(reversed);
             let common = fixture.evaluate(forward.map(|v| v + 0.125));
-            assert!((a.current + b.current).abs() < 1e-13 * a.current.abs() + 1e-18);
-            assert!((a.current - common.current).abs() < 1e-13 * a.current.abs() + 1e-18);
+            assert!((a.current + b.current).abs() < 1e-13f64.mul_add(a.current.abs(), 1e-18));
+            assert!((a.current - common.current).abs() < 1e-13f64.mul_add(a.current.abs(), 1e-18));
             let swap = [0, 2, 1, 3];
             for i in 0..4 {
                 let q = a.charge[i];
-                assert!((q - b.charge[swap[i]]).abs() < 1e-13 * q.abs() + 1e-28);
-                assert!((q - common.charge[i]).abs() < 1e-13 * q.abs() + 1e-28);
+                assert!((q - b.charge[swap[i]]).abs() < 1e-13f64.mul_add(q.abs(), 1e-28));
+                assert!((q - common.charge[i]).abs() < 1e-13f64.mul_add(q.abs(), 1e-28));
                 assert!(
                     (a.current_gradient[i] + b.current_gradient[swap[i]]).abs()
-                        < 1e-12 * a.current_gradient[i].abs() + 1e-18
+                        < 1e-12f64.mul_add(a.current_gradient[i].abs(), 1e-18)
                 );
                 for j in 0..4 {
                     let c = a.capacitance[i][j];
-                    assert!((c - b.capacitance[swap[i]][swap[j]]).abs() < 1e-12 * c.abs() + 1e-28);
-                    assert!((c - common.capacitance[i][j]).abs() < 1e-12 * c.abs() + 1e-28);
+                    assert!((c - b.capacitance[swap[i]][swap[j]]).abs() < 1e-12f64.mul_add(c.abs(), 1e-28));
+                    assert!((c - common.capacitance[i][j]).abs() < 1e-12f64.mul_add(c.abs(), 1e-28));
                 }
             }
             assert!(a.capacitance[0][0] > 0.);
@@ -615,7 +615,7 @@ fn saturation_quadratic_has_regular_linear_limit() {
         let c = 0.125_f64;
         let root = super::SaturationRoot::new(&a, b, c).unwrap();
         let y = root.value;
-        assert!((0.5 * a * y * y - b * y + c).abs() < 4. * f64::EPSILON);
+        assert!((b.mul_add(-y, 0.5 * a * y * y) + c).abs() < 4. * f64::EPSILON);
         if a.abs() < 1e-15 {
             assert!((y - c / b).abs() < 4. * f64::EPSILON);
         }
@@ -635,7 +635,7 @@ fn saturation_quadratic_has_regular_linear_limit() {
                 h,
             );
             let derivative = root.derivative(&da, &db, &dc).unwrap();
-            assert!((derivative - expected).abs() < 1e-9 * expected.abs() + error * 0.1 + 1e-12);
+            assert!((derivative - expected).abs() < f64::mul_add(error, 0.1, 1e-9 * expected.abs()) + 1e-12);
         }
     }
 }
@@ -647,7 +647,7 @@ fn depletion_charge_preserves_tiny_positive_charge_and_continuation() {
         let (charge, slope) = super::depletion_charge(k1, increment).unwrap();
         assert!(charge > 0.);
         let difference = charge / k1;
-        assert!((difference * (k1 + difference) - increment).abs() < 8. * f64::EPSILON * increment);
+        assert!(f64::mul_add(difference, k1 + difference, -increment).abs() < 8. * f64::EPSILON * increment);
         assert!(slope > 0. && slope <= 1.);
     }
     assert_eq!(super::depletion_charge(k1, 0.).unwrap(), (0., 1.));
@@ -688,11 +688,11 @@ fn channel_quadratic_is_regular_as_series_resistance_vanishes() {
                 let a = baseline.evaluate(v);
                 let b = fixture.evaluate(v);
                 assert!(
-                    (a.current - b.current).abs() < 1e-8 * a.current.abs() + 1e-25,
+                    (a.current - b.current).abs() < 1e-8f64.mul_add(a.current.abs(), 1e-25),
                     "polarity {polarity}, resistance {r:e}, bias {bias:?}"
                 );
                 for (expected, actual) in a.current_gradient.into_iter().zip(b.current_gradient) {
-                    assert!((expected - actual).abs() < 1e-8 * expected.abs() + 1e-22);
+                    assert!((expected - actual).abs() < 1e-8f64.mul_add(expected.abs(), 1e-22));
                 }
             }
         }
@@ -730,7 +730,7 @@ fn subthreshold_and_mobility_modes_have_independent_channel_derivatives() {
                             &mut errors,
                             p.current_gradient[col],
                             expected,
-                            1e-4 * expected.abs() + 0.2 * error + 1e-27,
+                            0.2f64.mul_add(error, 1e-4 * expected.abs()) + 1e-27,
                             || {
                                 format!(
                                     "polarity {polarity}, mobility {mobility}, temperature {temperature}, gate {gate}, col {col}"
@@ -766,7 +766,7 @@ fn smooth_positive_retains_small_tail_and_slope() {
             .map(|delta| super::smooth_positive(x + delta, 0.0025).unwrap().0);
         let (expected, error) = richardson(samples, h);
         assert!(value > 0.);
-        assert!((slope - expected).abs() < 1e-8 * expected.abs() + error + 1e-12);
+        assert!((slope - expected).abs() < 1e-8f64.mul_add(expected.abs(), error) + 1e-12);
     }
 }
 
@@ -854,7 +854,7 @@ fn assert_conserved(values: &[f64], label: &str) {
     let total: f64 = values.iter().sum();
     let magnitude: f64 = values.iter().map(|x| x.abs()).sum();
     assert!(
-        total.abs() <= 256. * f64::EPSILON * magnitude + 1e-26,
+        total.abs() <= f64::mul_add((256. * f64::EPSILON), magnitude, 1e-26),
         "{label}: residual={total:e}, magnitude={magnitude:e}, values={values:?}"
     );
 }
@@ -975,7 +975,7 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
         assert!(
             actual.is_finite()
                 && expected.is_finite()
-                && (actual - expected).abs() <= absolute + 2e-6 * actual.abs().max(expected.abs()),
+                && (actual - expected).abs() <= 2e-6f64.mul_add(actual.abs().max(expected.abs()), absolute),
             "{context}: {actual:e} vs {expected:e}"
         );
     }
@@ -1094,7 +1094,7 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
                                 assert_close(
                                     actual,
                                     reference,
-                                    absolute + 0.1 * error,
+                                    0.1f64.mul_add(error, absolute),
                                     &format!("{context} col={column}"),
                                 );
                             }
@@ -1259,7 +1259,7 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                             .fold(-dc.rhs[row], |sum, (g, v)| g.mul_add(v, sum));
                         assert!(
                             (value - expected).abs()
-                                <= 1e-12 + 1e-7 * value.abs().max(expected.abs()),
+                                <= 1e-7f64.mul_add(value.abs().max(expected.abs()), 1e-12),
                             "{label} F[{row}]: {value:e} vs {expected:e}"
                         );
                     }
@@ -1267,7 +1267,7 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                         let expected = transient.s0[slot];
                         assert!(
                             (value - expected).abs()
-                                <= 1e-24 + 1e-9 * value.abs().max(expected.abs()),
+                                <= 1e-9f64.mul_add(value.abs().max(expected.abs()), 1e-24),
                             "{label} Q[{slot}]: {value:e} vs {expected:e}"
                         );
                     }
@@ -1280,7 +1280,7 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                     let expected = transient.s0[state::QS];
                     assert!(
                         (source_charge - expected).abs()
-                            <= 1e-24 + 1e-9 * source_charge.abs().max(expected.abs()),
+                            <= 1e-9f64.mul_add(source_charge.abs().max(expected.abs()), 1e-24),
                         "{label} QS: {source_charge:e} vs {expected:e}"
                     );
                 }
@@ -1352,7 +1352,7 @@ fn physical_taylor_selects_one_sided_channel_orientation() -> SpiceResult<()> {
                 let point = dae.evaluate(&sample, time * scale, limit)?;
                 let close = |a: f64, b: f64, absolute: f64, label: &str| {
                     assert!(
-                        (a - b).abs() <= absolute + 3e-7 * a.abs().max(b.abs()),
+                        (a - b).abs() <= 3e-7f64.mul_add(a.abs().max(b.abs()), absolute),
                         "level=54 capmod={cap} polarity={polarity} side={limit:?} {label}: {a:e} vs {b:e}"
                     );
                 };

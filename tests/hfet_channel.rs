@@ -35,7 +35,7 @@ fn compare(reference: &Plot, actual: &Plot, label: &str) {
             let [re, im] = batch_reference_sample(column, name, [b.re, b.im]);
             let b = Complex::new(re, im);
             assert!(
-                (*a - b).magnitude() <= 1e-6 * b.magnitude() + 1e-12,
+                (*a - b).magnitude() <= 1e-6f64.mul_add(b.magnitude(), 1e-12),
                 "{label}: {name}: {a} != {b}"
             );
         }

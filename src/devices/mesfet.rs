@@ -1085,7 +1085,7 @@ mod tests {
         let slope = model.channel(&op, 0., 0.).gds;
         for drain in [1e-30, 1e-20] {
             let current = model.channel(&op, 0., -drain).current;
-            assert!((current - slope * drain).abs() <= 8. * Real::EPSILON * current.abs());
+            assert!(f64::mul_add(slope, -drain, current).abs() <= 8. * Real::EPSILON * current.abs());
         }
     }
 

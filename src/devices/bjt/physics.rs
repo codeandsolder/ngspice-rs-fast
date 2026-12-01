@@ -478,7 +478,7 @@ mod tests {
             assert_eq!(actual.be.current.to_bits(), expected.0.to_bits());
             assert_eq!(actual.be.conductance.to_bits(), expected.1.to_bits());
             let (leak, conductance) = exponential_junction(voltage, t.ne * t.vt, t.ise);
-            let expected = leak + gmin * voltage;
+            let expected = f64::mul_add(gmin, voltage, leak);
             assert!(
                 (actual.be_leakage.current - expected).abs() <= 4. * Real::EPSILON * expected.abs()
             );
@@ -492,7 +492,7 @@ mod tests {
         let boundary = -3. * vts;
         let actual = substrate_junction(&t, boundary, gmin);
         let (current, conductance) = cubic_reverse_junction(boundary, vts, iss);
-        let expected = current + gmin * boundary;
+        let expected = f64::mul_add(gmin, boundary, current);
         assert!((actual.current - expected).abs() <= 4. * Real::EPSILON * expected.abs());
         assert_eq!(actual.conductance.to_bits(), (conductance + gmin).to_bits());
     }

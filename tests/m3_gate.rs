@@ -165,7 +165,7 @@ impl Lti {
         }
         let slope = self.slope(t);
         let (t0, u0) = self.knots.iter().rev().find(|k| k.0 <= t).copied().unwrap();
-        u0 + slope * (t - t0)
+        slope.mul_add(t - t0, u0)
     }
 
     /// Advances `x` from `t0` to `t1` (`t0 < t1`), splitting at knots.
@@ -186,7 +186,7 @@ impl Lti {
             // Linear input on [start, end]: u(s) = u0 + slope (s - start).
             let mid = 0.5 * (start + end);
             let slope = self.slope(mid);
-            let u0 = self.input(mid) - slope * (mid - start);
+            let u0 = slope.mul_add(-(mid - start), self.input(mid));
             let mut m = vec![vec![0.; n + 2]; n + 2];
             for (i, row) in m.iter_mut().enumerate().take(n) {
                 row[..n].clone_from_slice(&self.a[i]);
@@ -287,7 +287,7 @@ fn rl_pulse() -> Model {
         },
         outputs: vec![
             ("i(l1)", Box::new(|x, _| x[0])),
-            ("v(out)", Box::new(move |x, u| u - r * x[0])),
+            ("v(out)", Box::new(move |x, u| f64::mul_add(r, -x[0], u))),
             ("i(v1)", Box::new(|x, _| -x[0])),
         ],
         scales: vec![1. / r, 1., 1. / r],
@@ -351,7 +351,7 @@ fn rlc_driven(knots: Vec<(f64, f64)>) -> Model {
         outputs: vec![
             ("i(l1)", Box::new(|x, _| x[0])),
             ("v(out)", Box::new(|x, _| x[1])),
-            ("v(a)", Box::new(move |x, u| u - r * x[0])),
+            ("v(a)", Box::new(move |x, u| f64::mul_add(r, -x[0], u))),
             ("i(v1)", Box::new(|x, _| -x[0])),
         ],
         // Z0 = sqrt(L/C) = 31.6 ohm: peak current is of order 1 V / Z0.
@@ -389,7 +389,7 @@ fn coupled() -> Model {
     // E v' = [(vin - va)/R1 ; -vb/R2], E = [[c1+c12, -c12], [-c12, c2+c12]].
     let (r1, r2, c1, c12, c2) = (1e3, 1e3, 1e-6, 2e-6, 1e-6);
     let coupling_squared = c12 * c12;
-    let det = (c1 + c12) * (c2 + c12) - coupling_squared;
+    let det = f64::mul_add((c1 + c12), c2 + c12, -coupling_squared);
     let inv = [[(c2 + c12) / det, c12 / det], [c12 / det, (c1 + c12) / det]];
     Model {
         lti: Lti {
@@ -569,7 +569,7 @@ fn companion_and_c_data_match_the_closed_form_within_measured_budgets() {
 fn cumulative(t: &[f64], y: &[f64]) -> Vec<f64> {
     let mut out = vec![0.];
     for k in 1..t.len() {
-        out.push(out[k - 1] + 0.5 * (y[k] + y[k - 1]) * (t[k] - t[k - 1]));
+        out.push((0.5 * (y[k] + y[k - 1])).mul_add(t[k] - t[k - 1], out[k - 1]));
     }
     out
 }
@@ -628,8 +628,7 @@ fn energy_balance_holds_for_rc_rl_and_rlc_drives() {
             "rlc_series_tran",
             10.,
             |p, k| {
-                0.5 * 1e-3 * column(p, "i(l1)")[k].powi(2)
-                    + 0.5 * 1e-6 * column(p, "v(out)")[k].powi(2)
+                f64::mul_add((0.5 * 1e-6), column(p, "v(out)")[k].powi(2), 0.5 * 1e-3 * column(p, "i(l1)")[k].powi(2))
             },
             1.2e-4,
         ),
@@ -637,8 +636,7 @@ fn energy_balance_holds_for_rc_rl_and_rlc_drives() {
             "rlc_series_gear_tran",
             10.,
             |p, k| {
-                0.5 * 1e-3 * column(p, "i(l1)")[k].powi(2)
-                    + 0.5 * 1e-6 * column(p, "v(out)")[k].powi(2)
+                f64::mul_add((0.5 * 1e-6), column(p, "v(out)")[k].powi(2), 0.5 * 1e-3 * column(p, "i(l1)")[k].powi(2))
             },
             3.2e-4,
         ),
@@ -961,8 +959,8 @@ fn a_fast_edge_is_an_accepted_point_with_its_exact_level() {
 fn rlc_transfer(f: f64) -> ngspice_rs::primitives::Complex {
     let (r, l, c) = (10., 1e-3, 1e-6);
     let w = 2. * std::f64::consts::PI * f;
-    let (re, im) = (1. - w * w * l * c, w * r * c);
-    let d = re * re + im * im;
+    let (re, im) = ((w * w * l).mul_add(-c, 1.), w * r * c);
+    let d = f64::mul_add(im, im, re * re);
     ngspice_rs::primitives::Complex::new(re / d, -im / d)
 }
 
@@ -980,7 +978,7 @@ fn rlc_ac_sweep_matches_the_closed_form_and_the_c_data() {
             assert_eq!(f.im, 0.);
             // `.ac lin 100 100 10k`: f_k = 100 + 100 k.
             assert!(
-                (f.re - (100. + 100. * k as f64)).abs() <= 1e-9,
+                (f.re - 100.0f64.mul_add(k as f64, 100.)).abs() <= 1e-9,
                 "{label} {k}"
             );
             let h = rlc_transfer(f.re);
@@ -1006,8 +1004,8 @@ fn rlc_ac_sweep_matches_the_closed_form_and_the_c_data() {
                         - wc * h * ngspice_rs::primitives::Complex::real(r),
                 ),
             ] {
-                let error = ((got.re - want.re).powi(2) + (got.im - want.im).powi(2)).sqrt();
-                let scale = (want.re.powi(2) + want.im.powi(2)).sqrt().max(1e-3 / 31.6);
+                let error = (got.re - want.re).hypot(got.im - want.im);
+                let scale = want.re.hypot(want.im).max(1e-3 / 31.6);
                 assert!(
                     error <= budget * scale.max(1.),
                     "{label} {name} f={}: {got} vs {want}",
@@ -1261,7 +1259,7 @@ fn an_ic_without_uic_constrains_the_initial_bias_and_is_then_released() {
         // 1 ms), reaching 1 - 0.75 e^-5 at 5 ms instead of staying at 0.25 V.
         let last = *vout.last().unwrap();
         assert!(
-            (last - (1. - 0.75 * (-5.0_f64).exp())).abs() <= 1e-5,
+            (last - 0.75f64.mul_add(-(-5.0_f64).exp(), 1.)).abs() <= 1e-5,
             "{label}: {last}"
         );
         assert!(vout.windows(2).all(|w| w[1] >= w[0] - 1e-12), "{label}");

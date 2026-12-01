@@ -1676,8 +1676,7 @@ mod tests {
             assert!((*actual - want).abs() < 1e-14);
         }
         let primal = solve_last_factors(&pattern, &source).unwrap().unwrap();
-        let projected = adjoint.as_slice()[0] * source.as_slice()[0]
-            + adjoint.as_slice()[1] * source.as_slice()[1];
+        let projected = adjoint.as_slice()[1].mul_add(source.as_slice()[1], adjoint.as_slice()[0] * source.as_slice()[0]);
         let directly = primal.as_slice()[0] - primal.as_slice()[1];
         assert!((projected - directly).abs() < 1e-14);
         matrix.set(0, 0, f64::from_bits(1)).unwrap();

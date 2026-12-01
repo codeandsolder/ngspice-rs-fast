@@ -128,8 +128,8 @@ fn the_lc_case_equals_the_lossless_t_line() {
         let mut v = 0.;
         let mut k = 0;
         let mut factor = (2. / 3.) * 1.6;
-        while time - 2e-9 * f64::from(2 * k + 1) > 0. {
-            v += factor * source(time - 2e-9 * f64::from(2 * k + 1));
+        while 2e-9f64.mul_add(-f64::from(2 * k + 1), time) > 0. {
+            v = f64::mul_add(factor, source(2e-9f64.mul_add(-f64::from(2 * k + 1), time)), v);
             factor *= -0.2;
             k += 1;
         }
@@ -155,9 +155,9 @@ fn diffusion_open_end(t: f64, rcl2: f64) -> f64 {
     for k in 0..200 {
         let n = f64::from(2 * k + 1);
         let sign = if k % 2 == 0 { 1. } else { -1. };
-        sum += sign / n * (-n * n * PI * PI * t / (4. * rcl2)).exp();
+        sum = f64::mul_add((sign / n), (-n * n * PI * PI * t / (4. * rcl2)).exp(), sum);
     }
-    1. - 4. / PI * sum
+    (4. / PI).mul_add(-sum, 1.)
 }
 
 #[test]
@@ -219,17 +219,17 @@ fn dc_matches_c_two_ports() {
     .unwrap();
     let v = |name: &str| real(&plot, name)[0];
     let i = 1. / (50. + 6. + 50.);
-    assert!((v("v(b)") - 50. * i).abs() < 1e-12);
+    assert!(50.0f64.mul_add(-i, v("v(b)")).abs() < 1e-12);
     assert!((v("v(o1#i1)") - i).abs() < 1e-15);
     assert!((v("v(o1#i2)") + i).abs() < 1e-15);
     // RG: Z_in of a line terminated in RL is Z0 (RL + Z0 tanh) / (Z0 + RL tanh)
     // with Z0 = sqrt(R/G) = 100, gamma len = sqrt(RG) len = 0.2.
     let (z0, gl) = (100., 0.2f64);
-    let zin = z0 * (100. + z0 * gl.tanh()) / (z0 + 100. * gl.tanh());
+    let zin = z0 * f64::mul_add(z0, gl.tanh(), 100.) / 100.0f64.mul_add(gl.tanh(), z0);
     let vc = zin / (50. + zin);
     assert!((v("v(c)") - vc).abs() < 1e-9, "{} {vc}", v("v(c)"));
     // v(d) = v(c) / (cosh + Z0/RL sinh).
-    let vd = vc / (gl.cosh() + z0 / 100. * gl.sinh());
+    let vd = vc / f64::mul_add((z0 / 100.), gl.sinh(), gl.cosh());
     assert!((v("v(d)") - vd).abs() < 1e-9, "{} {vd}", v("v(d)"));
 }
 

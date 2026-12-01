@@ -74,7 +74,7 @@ fn points_match(rust: &Plot, c: &Plot, names: &[&str]) -> Result<(), String> {
             let ours = rust.value(name, point).unwrap();
             let theirs = c.value(name, point).unwrap();
             for (a, b) in [(ours.re, theirs.re), (ours.im, theirs.im)] {
-                let bound = 1e-6 * b.abs() + 1e-12;
+                let bound = 1e-6f64.mul_add(b.abs(), 1e-12);
                 if (a - b).abs() > bound {
                     return Err(format!(
                         "{name}[{point}]: Rust {ours:?}, C {theirs:?}, bound {bound:e}"
@@ -100,7 +100,7 @@ fn converged_match(rust: &Plot, c: &Plot, names: &[&str]) -> Result<(), String> 
                 rust.value(name, point).unwrap().re,
                 c.value(name, point).unwrap().re,
             );
-            let bound = 1e-3 * theirs.abs() + floor(name);
+            let bound = 1e-3f64.mul_add(theirs.abs(), floor(name));
             if (ours - theirs).abs() > bound {
                 return Err(format!(
                     "{name}[{point}]: Rust {ours:e}, C {theirs:e}, bound {bound:e}"
@@ -121,7 +121,7 @@ fn at(plot: &Plot, name: &str, t: f64) -> f64 {
         return column[upper].re;
     }
     let f = (t - time[lower].re) / (time[upper].re - time[lower].re);
-    (1. - f) * column[lower].re + f * column[upper].re
+    f.mul_add(column[upper].re, (1. - f) * column[lower].re)
 }
 
 /// Transient comparison on `0, grid, ..., stop` plus `extra` instants.
@@ -141,7 +141,7 @@ fn waveforms_match(
     for name in names {
         for &t in &instants {
             let (ours, theirs) = (at(rust, name, t), at(c, name, t));
-            let bound = 1e-3 * theirs.abs() + floor(name);
+            let bound = 1e-3f64.mul_add(theirs.abs(), floor(name));
             worst = worst.max((ours - theirs).abs() / bound);
             if (ours - theirs).abs() > bound {
                 return Err(format!(

@@ -32,10 +32,10 @@ fn real(plot: &Plot, name: &str, point: usize) -> f64 {
 
 /// `diotemp.c` breakdown matching, stopped like C at RELTOL (`CKTreltol`).
 fn matched_breakdown(bv: f64, ibv: f64, is: f64, vt: f64, nbv: f64, reltol: f64) -> f64 {
-    let mut x = bv - nbv * vt * (1. + ibv / is).ln();
+    let mut x = (nbv * vt).mul_add(-(ibv / is).ln_1p(), bv);
     for _ in 0..25 {
-        x = bv - nbv * vt * (ibv / is + 1. - x / vt).ln();
-        let matched = is * (((bv - x) / (nbv * vt)).exp() - 1. + x / vt);
+        x = (nbv * vt).mul_add(-(ibv / is + 1. - x / vt).ln(), bv);
+        let matched = is * (((bv - x) / (nbv * vt)).exp_m1() + x / vt);
         if (matched - ibv).abs() <= reltol * ibv {
             break;
         }
@@ -64,7 +64,7 @@ fn zener_regulator_operating_point_satisfies_the_breakdown_law() {
     let vt = K_OVER_Q * 300.15;
     let xbv = matched_breakdown(5.1, 5e-3, 5e-14, vt, 1.3, reltol);
     let vd = -vout;
-    let law = -5e-14 * (-(xbv + vd) / (1.3 * vt)).exp() + GMIN * vd;
+    let law = GMIN.mul_add(vd, -5e-14 * (-(xbv + vd) / (1.3 * vt)).exp());
     assert!((id - law).abs() <= 1e-7 * law.abs(), "{id} vs {law}");
     // The knee: the junction carries IBV at V = -BV.
     let at_bv = -5e-14 * (-(xbv - 5.1) / (1.3 * vt)).exp();
@@ -88,20 +88,20 @@ fn temperature_sweep_follows_the_saturation_current_law() {
     let tn = 35. + 273.15;
     let mut previous = f64::INFINITY;
     for point in 0..p.point_count() {
-        let celsius = -40. + 15. * point as f64;
+        let celsius = 15.0f64.mul_add(point as f64, -40.);
         let t = celsius + 273.15;
         let vte = 1.05 * K_OVER_Q * t;
-        let is = 2e-14 * ((t / tn - 1.) * 1.2 / vte + 2.5 / 1.05 * (t / tn).ln()).exp();
-        let rs = 5. * (1. + 3e-3 * (t - tn));
+        let is = 2e-14 * f64::mul_add((2.5 / 1.05), (t / tn).ln(), (t / tn - 1.) * 1.2 / vte).exp();
+        let rs = 5. * 3e-3f64.mul_add(t - tn, 1.);
         let v = real(&p, "v(a)", point);
         // Solve the junction (with gmin) for its voltage independently.
         let current = 1e-3;
-        let mut vd = vte * (current / is + 1.).ln();
+        let mut vd = vte * (current / is).ln_1p();
         for _ in 0..50 {
-            let f = is * ((vd / vte).exp() - 1.) + GMIN * vd - current;
+            let f = GMIN.mul_add(vd, is * (vd / vte).exp_m1()) - current;
             vd -= f / (is * (vd / vte).exp() / vte + GMIN);
         }
-        let expected = vd + current * rs;
+        let expected = f64::mul_add(current, rs, vd);
         assert!(
             (v - expected).abs() < 1e-7,
             "{celsius} C: {v} vs {expected}"
@@ -151,14 +151,14 @@ fn transient_conserves_the_temperature_adjusted_depletion_charge() {
     let current = p.column("i(v1)").unwrap();
     let mut delivered = 0.;
     for k in 1..time.len() {
-        delivered += 0.5 * (current[k].re + current[k - 1].re) * (time[k].re - time[k - 1].re);
+        delivered = (0.5 * (current[k].re + current[k - 1].re)).mul_add(time[k].re - time[k - 1].re, delivered);
     }
     let dt = 77. + 273.15 - 300.15;
     let charge =
         |v: f64, c: f64, p: f64, m: f64| c * p * (1. - (1. - v / p).powf(1. - m)) / (1. - m);
     let vd = -real(&p, "v(k)", p.point_count() - 1);
-    let bottom = charge(vd, 20e-12 * (1. + 1.5e-3 * dt), 0.8 - 1.8e-3 * dt, 0.45);
-    let sidewall = charge(vd, 4e-12 * (1. + 2e-3 * dt), 0.6 - 1e-3 * dt, 0.3);
+    let bottom = charge(vd, 20e-12 * 1.5e-3f64.mul_add(dt, 1.), 1.8e-3f64.mul_add(-dt, 0.8), 0.45);
+    let sidewall = charge(vd, 4e-12 * 2e-3f64.mul_add(dt, 1.), 1e-3f64.mul_add(-dt, 0.6), 0.3);
     // i(v1) flows from + through the source: the source delivers -i(v1).
     // The junction anode is ground, so its charge is Q(-v(k)).
     let expected = -(bottom + sidewall);
@@ -199,9 +199,9 @@ fn reused_circuit_rederives_breakdown_at_the_resolved_reltol() {
         let current = real(&plot, "i(v1)", 0);
         let vt = K_OVER_Q * 300.15;
         let xbv = matched_breakdown(5., 2e-9, 1e-11, vt, 1.3, reltol);
-        let expected = 1e-11 * ((5.1 - xbv) / (1.3 * vt)).exp() + 5.1 * GMIN;
+        let expected = 5.1f64.mul_add(GMIN, 1e-11 * ((5.1 - xbv) / (1.3 * vt)).exp());
         assert!(
-            (current - expected).abs() <= 1e-8 * expected.abs() + 1e-18,
+            (current - expected).abs() <= 1e-8f64.mul_add(expected.abs(), 1e-18),
             "RELTOL={reltol}: {current} vs {expected}"
         );
         if iteration == 0 {
@@ -244,18 +244,18 @@ fn soft_recovery_ac_has_the_physical_relaxation_pole() {
         ));
         let t = temp + 273.15;
         let vt = K_OVER_Q * t;
-        let is = 1e-14 * ((t / 300.15 - 1.) * 1.11 / vt + 3. * (t / 300.15).ln()).exp();
+        let is = 1e-14 * 3.0f64.mul_add((t / 300.15).ln(), (t / 300.15 - 1.) * 1.11 / vt).exp();
         let g = is * (0.7 / vt).exp() / vt + GMIN;
         let dt = temp - 27.;
-        let tt = 100e-9 * (1. + 0.003 * dt + 1e-5 * dt * dt);
+        let tt = 100e-9 * f64::mul_add((1e-5 * dt), dt, 0.003f64.mul_add(dt, 1.));
         for k in 0..p.point_count() {
             let wtt = std::f64::consts::TAU * real(&p, "frequency", k) * tt;
             let x = vp * wtt;
-            let denom = 1. + x * x;
+            let denom = x.mul_add(x, 1.);
             let re = g * (1. + (1. - vp) * wtt * x / denom);
             let im = g * (1. - vp) * wtt / denom;
             let measured = p.value("i(v1)", k).unwrap();
-            let bound = 2e-6 * re.hypot(im) + 1e-12;
+            let bound = 2e-6f64.mul_add(re.hypot(im), 1e-12);
             assert!(
                 (measured.re + re).hypot(measured.im + im) < bound,
                 "T={temp} VP={vp} scale={scale} wTT={wtt}: {measured:?} vs {}, {}",
@@ -299,12 +299,12 @@ fn soft_recovery_transient_conserves_physical_charge_independent_of_coordinate_s
     let rate = (initial_v - final_v) / ramp_duration;
     let k = rate / vt;
     let decay = (-ramp_duration / tau).exp();
-    let current = |v: f64| saturation * (v / vt).exp_m1() + GMIN * v;
+    let current = |v: f64| GMIN.mul_add(v, saturation * (v / vt).exp_m1());
     let initial_q = tt * current(initial_v);
     let exponential =
-        saturation * (initial_v / vt).exp() * ((-k * ramp_duration).exp() - decay) / (1. - k * tau);
-    let linear = GMIN * (final_v + rate * tau - (initial_v + rate * tau) * decay);
-    let final_q = initial_q * decay + tt * (exponential - saturation * (1. - decay) + linear);
+        saturation * (initial_v / vt).exp() * ((-k * ramp_duration).exp() - decay) / k.mul_add(-tau, 1.);
+    let linear = GMIN * f64::mul_add(rate, tau, initial_v).mul_add(-decay, f64::mul_add(rate, tau, final_v));
+    let final_q = tt.mul_add(f64::mul_add(saturation, -(1. - decay), exponential) + linear, initial_q * decay);
     let equilibrium = tt * current(final_v);
     let excess = |t: f64| (final_q - equilibrium) * (-(t - ramp_end) / tau).exp();
     for method in ["trap", "gear"] {
@@ -325,13 +325,13 @@ fn soft_recovery_transient_conserves_physical_charge_independent_of_coordinate_s
                 let expected = (1. - vp) * excess(time[i].re) / tau;
                 let recovery = input[i].re + conduction;
                 assert!(
-                    (recovery - expected).abs() <= 2e-3 * expected.abs() + 1e-8,
+                    (recovery - expected).abs() <= 2e-3f64.mul_add(expected.abs(), 1e-8),
                     "{method} scale={scale} t={}: {recovery} vs {expected}",
                     time[i].re
                 );
                 if i > first {
                     let previous = input[i - 1].re + conduction;
-                    integral += 0.5 * (recovery + previous) * (time[i].re - time[i - 1].re);
+                    integral = (0.5 * (recovery + previous)).mul_add(time[i].re - time[i - 1].re, integral);
                 }
             }
             let expected = (1. - vp) * (excess(time[first].re) - excess(time.last().unwrap().re));
@@ -388,8 +388,8 @@ fn soft_recovery_observations_are_external_terminal_quantities() {
             let input = real(&plot, "i(v1)", point);
             let power = real(&plot, "@d1[p]", point);
             let voltage = real(&plot, "v(a)", point);
-            assert!((current + input).abs() <= 1e-12 + 1e-6 * input.abs());
-            assert!((power - voltage * current).abs() <= 1e-12 + 1e-6 * power.abs());
+            assert!((current + input).abs() <= 1e-6f64.mul_add(input.abs(), 1e-12));
+            assert!(voltage.mul_add(-current, power).abs() <= 1e-6f64.mul_add(power.abs(), 1e-12));
         }
     }
 }
@@ -404,7 +404,7 @@ fn physical_derivative_chain_with_native_diode_preserves_kcl() {
         for i in 0..p.point_count() {
             let t = real(&p, "time", i);
             let v = 1000_f64.mul_add(t, 2.);
-            let current = 1e-18 * (v / vt).exp_m1() + GMIN * v;
+            let current = GMIN.mul_add(v, 1e-18 * (v / vt).exp_m1());
             assert!((real(&p, "v(in)", i) - v).abs() < 1e-11);
             assert!((real(&p, "v(first)", i) - 1.).abs() < 1e-10);
             assert!(real(&p, "v(out)", i).abs() < 1e-10);
@@ -423,12 +423,12 @@ fn physical_derivative_chain_with_charged_diode_preserves_kcl() {
         for i in 0..p.point_count() {
             let t = real(&p, "time", i);
             let v = 1000_f64.mul_add(t, -0.4);
-            let current = 1e-12 * (v / vt).exp_m1() + GMIN * v;
-            let conductance = 1e-12 / vt * (v / vt).exp() + GMIN;
-            let cap = 20e-12 * (1. - v / 0.8).powf(-0.4) + 5e-9 * conductance;
+            let current = GMIN.mul_add(v, 1e-12 * (v / vt).exp_m1());
+            let conductance = (1e-12 / vt).mul_add((v / vt).exp(), GMIN);
+            let cap = 5e-9f64.mul_add(conductance, 20e-12 * (1. - v / 0.8).powf(-0.4));
             assert!((real(&p, "v(first)", i) - 1.).abs() < 1e-10);
             assert!(real(&p, "v(out)", i).abs() < 1e-10);
-            assert!((real(&p, "i(v1)", i) + current + 1000. * cap).abs() < 1e-15);
+            assert!(1000.0f64.mul_add(cap, real(&p, "i(v1)", i) + current).abs() < 1e-15);
         }
     }
 }
@@ -442,12 +442,12 @@ fn device_local_diode_charges_on_shared_node_have_independent_history() {
         let p = simulate(&format!(
             "v1 in 0 PWL(0 0 1m 1)\nr1 in a 1k\nd1 0 a dm1\nd2 0 a dm2\n.model dm1 d(is=1e-18 n=10 cjo=0.3u m=0)\n.model dm2 d(is=1e-18 n=10 cjo=0.7u m=0)\nb1 first 0 v=1m*ddt(v(a))\nb2 out 0 v=1m*ddt(v(first))\nr2 out 0 1k\n.options method={method} reltol=1e-8 vntol=1e-9\n.tran 1u 100u 0 1u uic"
         ));
-        let dc_gain = 1. / (1. + 2. * GMIN * 1000.);
+        let dc_gain = 1. / (2. * GMIN).mul_add(1000., 1.);
         let tau = 1e-3 * dc_gain;
         for i in 0..p.point_count() {
             let t = real(&p, "time", i);
             let e = (-t / tau).exp();
-            let v = 1000. * dc_gain * (t + tau * (e - 1.));
+            let v = 1000. * dc_gain * tau.mul_add(e - 1., t);
             let first = dc_gain * (1. - e);
             let second = 1e-3 * dc_gain / tau * e;
             assert!((real(&p, "v(a)", i) - v).abs() < 1e-6);
@@ -473,15 +473,14 @@ fn diode_recovery_state_participates_in_physical_derivative_array() {
             let t = real(&p, "time", i);
             let exponential = (a * t).exp();
             let decay = (-t / tau).exp();
-            let current = 1e-8 * (a * t).exp_m1() + GMIN * slope * t;
-            let qdot = 1e-6 * 1e-8 * a / (1. + a * tau) * (exponential - decay)
-                + 1e-6 * GMIN * slope * (1. - decay);
+            let current = (GMIN * slope).mul_add(t, 1e-8 * (a * t).exp_m1());
+            let qdot = (1e-6 * GMIN * slope).mul_add(1. - decay, 1e-6 * 1e-8 * a / a.mul_add(tau, 1.) * (exponential - decay));
             assert!((real(&p, "v(first)", i) - 0.05).abs() < 1e-10);
             assert!(real(&p, "v(out)", i).abs() < 1e-10);
-            assert!((real(&p, "i(v1)", i) + current + 0.5 * qdot).abs() < 2e-12);
+            assert!(0.5f64.mul_add(qdot, real(&p, "i(v1)", i) + current).abs() < 2e-12);
             assert!((real(&p, "@d1[i]", i) + real(&p, "i(v1)", i)).abs() < 1e-13);
             assert!(
-                (real(&p, "@d1[p]", i) - real(&p, "@d1[i]", i) * real(&p, "v(in)", i)).abs()
+                real(&p, "@d1[i]", i).mul_add(-real(&p, "v(in)", i), real(&p, "@d1[p]", i)).abs()
                     < 1e-15
             );
         }
@@ -504,7 +503,7 @@ fn derivative_array_diode_observation_respects_ground_and_series_nodes() {
                     let expected = -sign * real(&p, "i(v1)", i);
                     assert!((real(&p, "@d1[i]", i) - expected).abs() < 2e-13);
                     assert!(
-                        (real(&p, "@d1[p]", i) - expected * sign * real(&p, "v(in)", i)).abs()
+                        (expected * sign).mul_add(-real(&p, "v(in)", i), real(&p, "@d1[p]", i)).abs()
                             < 1e-15
                     );
                 }
@@ -545,7 +544,7 @@ fn constitutive_crossings_localize_reverse_and_depletion_regions_in_both_directi
                 *hit |= (time - expected).abs() < 1e-13;
             }
             assert!((at("@d1[i]") + at("i(v1)")).abs() < 1e-12);
-            assert!((at("@d1[p]") - voltage * at("@d1[i]")).abs() < 1e-14);
+            assert!(f64::mul_add(voltage, -at("@d1[i]"), at("@d1[p]")).abs() < 1e-14);
             if (time - 1e-6).abs() < 1e-15 {
                 continue;
             }
@@ -585,7 +584,7 @@ fn state_driven_coincident_depletion_crossings_preserve_charge_and_kcl() {
         } else {
             let delta = v - 0.4;
             (
-                q(0.4) + delta * (0.5 * slope).mul_add(delta, edge),
+                delta.mul_add((0.5 * slope).mul_add(delta, edge), q(0.4)),
                 slope.mul_add(delta, edge),
             )
         }
@@ -606,11 +605,11 @@ fn state_driven_coincident_depletion_crossings_preserve_charge_and_kcl() {
             let (q1, c1) = charge_cap(voltage, 1e-9, 0.5);
             let (q2, c2) = charge_cap(voltage, 0.5e-9, 0.25);
             let rate = 1e-3 / (c1 + c2);
-            assert!((q1 + q2 - 1e-3 * time).abs() < 5e-15);
+            assert!(1e-3f64.mul_add(-time, q1 + q2).abs() < 5e-15);
             assert!((at("@d1[i]") + at("@d2[i]") - 1e-3).abs() < 1e-11);
-            assert!((at("@d1[i]") - c1 * rate).abs() < 1e-11);
-            assert!((at("@d2[i]") - c2 * rate).abs() < 1e-11);
-            assert!((at("v(first)") - 1e-6 * rate).abs() < 1e-8);
+            assert!(f64::mul_add(c1, -rate, at("@d1[i]")).abs() < 1e-11);
+            assert!(f64::mul_add(c2, -rate, at("@d2[i]")).abs() < 1e-11);
+            assert!(1e-6f64.mul_add(-rate, at("v(first)")).abs() < 1e-8);
             let corner = (voltage - 0.4).abs() < 1e-8;
             if corner && (time - event).abs() < 5e-12 && at("v(corner)") > 0. {
                 hit = true;

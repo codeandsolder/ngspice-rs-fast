@@ -548,7 +548,7 @@ mod tests {
             breakdown_at_zero: 0.5,
             forward_voltage: 0.1,
             forward_current: 1e-12 * (0.1_f64 / 0.026).exp(),
-            forward_slope: 1e-12 * ((0.1_f64 / 0.026).exp() + 0.5 * (-0.1_f64 / 0.026).exp())
+            forward_slope: 1e-12 * 0.5f64.mul_add((-0.1_f64 / 0.026).exp(), (0.1_f64 / 0.026).exp())
                 / 0.026,
             reverse_voltage: -1.,
             reverse_current: 1e-5,
@@ -598,7 +598,7 @@ mod tests {
 
     fn close(actual: f64, expected: f64, absolute: f64) {
         assert!(
-            (actual - expected).abs() <= absolute + 8e-12 * expected.abs(),
+            (actual - expected).abs() <= 8e-12f64.mul_add(expected.abs(), absolute),
             "{actual:.17e} != {expected:.17e}"
         );
     }
@@ -776,8 +776,8 @@ mod tests {
                         } else {
                             (arg.exp(), arg.exp())
                         };
-                        expected_current -= density * (value - 1.);
-                        expected_slope += density * gradient * derivative;
+                        expected_current = f64::mul_add(density, -(value - 1.), expected_current);
+                        expected_slope = f64::mul_add((density * gradient), derivative, expected_slope);
                     }
                     close(sample(&current.inner.value, time), expected_current, 1e-26);
                     close(sample(&slope.inner.value, time), expected_slope, 1e-26);

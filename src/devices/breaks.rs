@@ -1147,7 +1147,7 @@ mod tests {
                     let mut reference = Reference::new(final_time, min_break);
                     if spill {
                         for i in 1..=u32::try_from(INLINE_BREAKS).unwrap() + 2 {
-                            let time = final_time + 2. * Real::from(i);
+                            let time = 2.0f64.mul_add(Real::from(i), final_time);
                             assert_eq!(table.set(-1., time).is_ok(), reference.set(-1., time));
                         }
                         while reference.times.len() > 2 {
@@ -1253,7 +1253,7 @@ mod tests {
                             0.02,
                             0.03,
                             0.25,
-                            1. + Real::from(i) * 0.001,
+                            f64::mul_add(Real::from(i), 0.001, 1.),
                         )
                         .unwrap(),
                     ),

@@ -18,7 +18,7 @@ fn circuit(text: &str) -> SpiceResult<Circuit> {
 fn close(got: Complex, want: Complex, relative: f64, absolute: f64) {
     let error = (got - want).magnitude();
     assert!(
-        error <= absolute + relative * want.magnitude(),
+        error <= relative.mul_add(want.magnitude(), absolute),
         "{got:?} != {want:?}; error {error:e}"
     );
 }
@@ -87,7 +87,7 @@ fn independent_oracle_distinguishes_physical_and_reported_currents() -> SpiceRes
             let got = plot.value(&variable, point).unwrap();
             let error = (got - want).magnitude();
             assert!(
-                error <= 5e-9 + 1e-9 * want.magnitude(),
+                error <= 1e-9f64.mul_add(want.magnitude(), 5e-9),
                 "{phase} point {point}, {variable}: {got:?} != {want:?}, error {error:e}"
             );
             count += 1;

@@ -288,7 +288,7 @@ mod tests {
             ] {
                 for (av, ev) in a.coefficients().iter().zip(e.coefficients()) {
                     assert!(
-                        (av - ev).abs() <= 1e-12 * ev.abs() + 1e-30,
+                        (av - ev).abs() <= 1e-12f64.mul_add(ev.abs(), 1e-30),
                         "{av:e} != {ev:e}"
                     );
                 }

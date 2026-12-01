@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn fits_polynomials_and_rejects_degenerate_samples() {
         let x = [-2., -0.5, 1., 3.];
-        let y = x.map(|x| 2. - 3. * x + 4. * x * x - x * x * x);
+        let y = x.map(|x| f64::mul_add((x * x), -x, f64::mul_add((4. * x), x, 3.0f64.mul_add(-x, 2.))));
         let c = fit_power_basis(&x, &y).unwrap();
         for (a, b) in c.iter().zip([2., -3., 4., -1.]) {
             assert!((a - b).abs() < 1e-12);

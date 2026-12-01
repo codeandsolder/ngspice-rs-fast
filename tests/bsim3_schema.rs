@@ -80,7 +80,7 @@ fn real(inputs: &Inputs, name: &str) -> f64 {
     }
 }
 fn close(a: f64, b: f64) {
-    assert!((a - b).abs() <= b.abs() * 1e-14 + 1e-30, "{a:e} != {b:e}");
+    assert!((a - b).abs() <= b.abs().mul_add(1e-14, 1e-30), "{a:e} != {b:e}");
 }
 
 #[test]

@@ -77,7 +77,7 @@ fn capacitance_and_charge_distinguish_controlled_transient_storage() -> SpiceRes
         if !(20e-6..=980e-6).contains(&t) {
             continue;
         }
-        let voltage = 1. + t * 1000.;
+        let voltage = f64::mul_add(t, 1000., 1.);
         close(
             plot.value("i(vc)", index).unwrap().re,
             -(1. + voltage) * 1e-3,
@@ -85,7 +85,7 @@ fn capacitance_and_charge_distinguish_controlled_transient_storage() -> SpiceRes
         );
         close(
             plot.value("i(vq)", index).unwrap().re,
-            -(1. + 2. * voltage) * 1e-3,
+            -2.0f64.mul_add(voltage, 1.) * 1e-3,
             1e-5,
         );
     }
@@ -104,7 +104,7 @@ fn variable_inductance_uses_current_derivative_not_flux_product() -> SpiceResult
         if !(20e-6..=980e-6).contains(&t) {
             continue;
         }
-        close(plot.value("v(a)", index).unwrap().re, 1. + t * 1000., 1e-3);
+        close(plot.value("v(a)", index).unwrap().re, f64::mul_add(t, 1000., 1.), 1e-3);
     }
     Ok(())
 }
@@ -144,7 +144,7 @@ fn ddt_uses_accepted_history_and_exact_ac_derivative() -> SpiceResult<()> {
                 let t = tran.value("time", point).unwrap().re;
                 if (20e-6..=980e-6).contains(&t) {
                     let actual = tran.value("v(y)", point).unwrap().re;
-                    let expected = 2000. * (2. + 1000. * t);
+                    let expected = 2000. * 1000.0f64.mul_add(t, 2.);
                     errors[index] = errors[index].max((actual - expected).abs());
                     checked += 1;
                 }
@@ -160,7 +160,7 @@ fn ddt_uses_accepted_history_and_exact_ac_derivative() -> SpiceResult<()> {
             "{method}: derivative error {errors:?}"
         );
         assert!(
-            errors[1] <= 0.5 * errors[0] + 1e-6,
+            errors[1] <= 0.5f64.mul_add(errors[0], 1e-6),
             "{method}: refinement {errors:?}"
         );
     }
@@ -233,7 +233,7 @@ fn differential_capacitor_uic_preserves_initial_voltage_and_nonlinear_decay() ->
         for index in 0..plot.point_count() {
             let t = plot.value("time", index).unwrap().re;
             let v = plot.value("v(a)", index).unwrap().re;
-            close(v + v.ln(), expected + f64::ln(expected) - t * 1000., 2e-4);
+            close(v + v.ln(), f64::mul_add(t, -1000., expected + f64::ln(expected)), 2e-4);
         }
     }
     Ok(())
@@ -251,7 +251,7 @@ fn differential_inductor_uic_releases_rate_equation_not_current_constitutive_law
     for index in 0..plot.point_count() {
         let t = plot.value("time", index).unwrap().re;
         let i = -plot.value("v(a)", index).unwrap().re / 10.;
-        close(i + i.ln(), 0.5 + 0.5_f64.ln() - t * 1000., 2e-4);
+        close(i + i.ln(), f64::mul_add(t, -1000., 0.5 + 0.5_f64.ln()), 2e-4);
     }
     Ok(())
 }
@@ -290,7 +290,7 @@ fn nonlinear_lc_uic_conserves_charge_balance_and_energy() -> SpiceResult<()> {
         let ic = plot.value("v(ic)", index).unwrap().re;
         close(i + ic, 0., 1e-9);
         largest_current = largest_current.max(i.abs());
-        let e = 1e-6 * (0.5 * v * v + 0.25 * v.powi(4)) + 1e-3 * (0.5 * i * i + 250. * i.powi(4));
+        let e = 1e-3f64.mul_add(0.5 * i * i + 250. * i.powi(4), 1e-6 * 0.25f64.mul_add(v.powi(4), 0.5 * v * v));
         close(e, initial_energy, 1e-3 * initial_energy);
     }
     assert!(largest_current > 0.02);
@@ -309,7 +309,7 @@ fn arbitrary_charge_uic_obeys_nonlinear_charge_decay() -> SpiceResult<()> {
         let v = plot.value("v(out)", index).unwrap().re;
         assert!(v > 0.);
         // dQ/dt = -v/R: ln(v)+2v = ln(v0)+2v0-t/(R*C).
-        close(v.ln() + 2. * v, 2_f64.ln() + 4. - t / 1e-3, 3e-3);
+        close(2.0f64.mul_add(v, v.ln()), 2_f64.ln() + 4. - t / 1e-3, 3e-3);
     }
     Ok(())
 }
@@ -444,7 +444,7 @@ fn uic_derivative_uses_actual_initial_input_instead_of_uninitialized_nodes() -> 
             let t = ramp.value("time", point).unwrap().re;
             close(
                 ramp.value("v(out)", point).unwrap().re,
-                2000. * (2. + 1000. * t),
+                2000. * 1000.0f64.mul_add(t, 2.),
                 1.,
             );
         }
@@ -466,7 +466,7 @@ fn uic_derivative_can_define_an_independent_feedback_state() -> SpiceResult<()> 
             let t = plot.value("time", point).unwrap().re;
             close(
                 plot.value("v(out)", point).unwrap().re,
-                1. - 0.7 * (-1000. * t).exp(),
+                0.7f64.mul_add(-(-1000. * t).exp(), 1.),
                 2e-5,
             );
         }
@@ -514,7 +514,7 @@ fn signed_differential_coefficients_are_not_clamped() -> SpiceResult<()> {
     // The R differential slope includes its own voltage-control term.
     close(plot.value("i(vr)", 0).unwrap().re, 0.00025, 1e-12);
     close(plot.value("i(vc)", 0).unwrap().im, omega * 2e-6, 1e-12);
-    let expected = -omega * 2e-3 / (1. + (omega * 2e-3).powi(2));
+    let expected = -omega * 2e-3 / (omega * 2e-3).mul_add(omega * 2e-3, 1.);
     close(plot.value("i(vl)", 0).unwrap().im, expected, 1e-12);
     Ok(())
 }
@@ -529,7 +529,7 @@ fn controlled_nonlinear_charge_preserves_history_through_stiff_transition() -> S
     let end = 0.500_001e-3;
     // After the ramp, dq/dv = 1 uF * (1 + 1.5*(v-1)^2).
     // Integrate dq/dt = -v/R analytically.
-    let primitive = |v: f64| 2.5 * v.ln() - 3. * v + 0.75 * v * v;
+    let primitive = |v: f64| (0.75 * v).mul_add(v, 3.0f64.mul_add(-v, 2.5 * v.ln()));
     for method in ["method=trap", "method=gear"] {
         let plot = run(
             deck,
@@ -549,8 +549,8 @@ fn controlled_nonlinear_charge_preserves_history_through_stiff_transition() -> S
             let control = plot.value("v(ctrl)", index).unwrap().re;
             let current = plot.value("i(c1)", index).unwrap().re;
             let u = v - control;
-            let charge = 1e-6 * (u + 0.5 * u.powi(3));
-            integral += 0.5e-3 * (v + previous.1) * (t - previous.0);
+            let charge = 1e-6 * 0.5f64.mul_add(u.powi(3), u);
+            integral = f64::mul_add((0.5e-3 * (v + previous.1)), t - previous.0, integral);
             previous = (t, v);
             max_balance = max_balance.max((charge + integral).abs());
             max_kcl = max_kcl.max((current + v / 1000.).abs());
@@ -652,7 +652,7 @@ fn nonlinear_derivative_chain_preserves_analytic_polynomial_and_kcl() -> SpiceRe
         assert!(plot.point_count() > 20);
         for point in 0..plot.point_count() {
             let t = plot.value("time", point).unwrap().re;
-            let x = 2. + 1000. * t;
+            let x = 1000.0f64.mul_add(t, 2.);
             let expected = [4. * x.powi(3), 96. * x.powi(5), 576. * x.powi(5)];
             for ((node, branch), value) in [
                 ("v(first)", "i(b1)"),
@@ -684,10 +684,10 @@ fn derivative_array_resolves_current_controls_and_algebraic_coupling() -> SpiceR
             &["2u", "50u", "0", "2u", "uic", method],
         )?;
         for point in 0..plot.point_count() {
-            let x = 2. + 1000. * plot.value("time", point).unwrap().re;
+            let x = 1000.0f64.mul_add(plot.value("time", point).unwrap().re, 2.);
             close(
                 plot.value("v(first)", point).unwrap().re,
-                2. - 3. * x * x,
+                f64::mul_add((3. * x), -x, 2.),
                 1e-9,
             );
             close(plot.value("v(out)", point).unwrap().re, -6. * x, 1e-9);
@@ -711,7 +711,7 @@ fn nonlinear_rc_derivative_array_preserves_independent_storage() -> SpiceResult<
             let t = plot.value("time", point).unwrap().re;
             let v = plot.value("v(a)", point).unwrap().re;
             // Integrate dv/du = -v/(1+v) exactly: v+log(v)=1-u.
-            close(v + v.ln(), 1. - 1000. * t, 2e-6);
+            close(v + v.ln(), 1000.0f64.mul_add(-t, 1.), 2e-6);
             close(
                 plot.value("v(first)", point).unwrap().re,
                 -v / (1. + v),
@@ -724,7 +724,7 @@ fn nonlinear_rc_derivative_array_preserves_independent_storage() -> SpiceResult<
             );
             close(
                 plot.value("v(third)", point).unwrap().re,
-                v * (2. * v - 1.) / (1. + v).powi(5),
+                v * 2.0f64.mul_add(v, -1.) / (1. + v).powi(5),
                 1e-9,
             );
         }
@@ -792,7 +792,7 @@ fn sinusoidal_capacitor_loaded_derivative_matches_physical_current() -> SpiceRes
         for point in 0..plot.point_count() {
             let t = plot.value("time", point).unwrap().re;
             let (sin, cos) = (omega * t).sin_cos();
-            let x = 2. + 0.1 * cos;
+            let x = 0.1f64.mul_add(cos, 2.);
             let rate = -0.1 * omega * sin;
             let acceleration = -0.1 * omega * omega * cos;
             let y = 2e-3 * x * rate;
@@ -810,12 +810,12 @@ fn sinusoidal_capacitor_loaded_derivative_matches_physical_current() -> SpiceRes
             close(plot.value("v(y)", point).unwrap().re, y, 1e-9);
             close(
                 plot.value("i(v1)", point).unwrap().re,
-                -1e-3 * x - 1e-9 * rate,
+                1e-9f64.mul_add(-rate, -1e-3 * x),
                 1e-12,
             );
             close(
                 plot.value("i(b1)", point).unwrap().re,
-                -2e-3 * y - 1e-9 * y_rate,
+                1e-9f64.mul_add(-y_rate, -2e-3 * y),
                 1e-12,
             );
         }
@@ -999,7 +999,7 @@ fn smooth_right_limit_recovers_from_singular_uic_taylor_seed() -> SpiceResult<()
             let t = plot.value("time", point).unwrap().re;
             close(
                 plot.value("v(out)", point).unwrap().re,
-                0.5 / (1000. * t + 4.).sqrt(),
+                0.5 / 1000.0f64.mul_add(t, 4.).sqrt(),
                 1e-10,
             );
         }
@@ -1024,7 +1024,7 @@ fn prepared_power_laws_preserve_distinct_physical_derivatives_and_kcl() -> Spice
             let pi = std::f64::consts::PI;
             let log = 2_f64.ln();
             let (sin, cos) = (pi * u).sin_cos();
-            let scale = 2_f64.powf(p);
+            let scale = p.exp2();
             let first = scale * log.mul_add(cos, -pi * sin);
             let second = scale
                 * log
@@ -1461,7 +1461,7 @@ fn singular_germ_recovery_uses_coupled_nonpolynomial_equations() -> SpiceResult<
         )?;
         for i in 0..plot.point_count() {
             let u = plot.value("time", i).unwrap().re / 1e-6;
-            close(plot.value("v(x)", i).unwrap().re, 2. + 2. * u, 1e-9);
+            close(plot.value("v(x)", i).unwrap().re, 2.0f64.mul_add(u, 2.), 1e-9);
             close(plot.value("v(y)", i).unwrap().re, 1. - u, 1e-9);
             close(plot.value("v(dx)", i).unwrap().re, 2., 1e-9);
             close(plot.value("v(dy)", i).unwrap().re, -1., 1e-9);
@@ -1732,11 +1732,9 @@ fn behavioural_event_preserves_independent_semiconductor_charge_histories() -> S
                 1e-7,
             );
             let diode = |sat: f64, cap: f64, potential: f64, grading: f64, transit: f64| {
-                let current = sat * (voltage / thermal).exp_m1() + 1e-12 * voltage;
-                let conductance = sat / thermal * (voltage / thermal).exp() + 1e-12;
-                current
-                    + 1000.
-                        * (cap * (1. - voltage / potential).powf(-grading) + transit * conductance)
+                let current = 1e-12f64.mul_add(voltage, sat * (voltage / thermal).exp_m1());
+                let conductance = (sat / thermal).mul_add((voltage / thermal).exp(), 1e-12);
+                1000.0f64.mul_add(cap * (1. - voltage / potential).powf(-grading) + transit * conductance, current)
             };
             let first = diode(1e-12, 20e-12, 0.8, 0.4, 5e-9);
             let second = diode(2e-12, 70e-12, 0.7, 0.3, 9e-9);
@@ -1780,11 +1778,9 @@ fn singular_germ_recovers_distinct_semiconductor_histories() -> SpiceResult<()> 
             }
             close(at("i(b2)"), -rate * 1e-3, 1e-10);
             let diode = |sat: f64, cap: f64, potential: f64, grading: f64, transit: f64| {
-                let current = sat * (voltage / thermal).exp_m1() + 1e-12 * voltage;
-                let conductance = sat / thermal * (voltage / thermal).exp() + 1e-12;
-                current
-                    + 1e5
-                        * (cap * (1. - voltage / potential).powf(-grading) + transit * conductance)
+                let current = 1e-12f64.mul_add(voltage, sat * (voltage / thermal).exp_m1());
+                let conductance = (sat / thermal).mul_add((voltage / thermal).exp(), 1e-12);
+                1e5f64.mul_add(cap * (1. - voltage / potential).powf(-grading) + transit * conductance, current)
             };
             let first = diode(1e-12, 20e-12, 0.8, 0.4, 5e-9);
             let second = diode(2e-12, 70e-12, 0.7, 0.3, 9e-9);

@@ -73,7 +73,7 @@ fn hard_capacitor_bias_releases_before_ac_and_transient_steps() {
     close(last(&op, "i(c1:bias)"), 1e-3, 1e-12);
     let ac = plans[1].run(&mut c, &config.context()).unwrap();
     let wrc = std::f64::consts::TAU * 100e3 * 1e3 * 1e-9;
-    let denominator = 1. + wrc * wrc;
+    let denominator = wrc.mul_add(wrc, 1.);
     let h = ac.value("v(d)", 0).unwrap();
     close(h.re, denominator.recip(), 1e-12);
     close(h.im, -wrc / denominator, 1e-12);
@@ -144,15 +144,15 @@ fn inductor_bias_enforces_total_current_then_restores_flux_dynamics() {
         .unwrap();
         c.finalize().unwrap();
         let plans = config.plans_for(&n.analyses).unwrap();
-        let initial_v = (1. - 100. * 2e-3) / (1. + 100. * conductance);
-        let initial_i = 2e-3 + conductance * initial_v;
+        let initial_v = 100.0f64.mul_add(-2e-3, 1.) / 100.0f64.mul_add(conductance, 1.);
+        let initial_i = f64::mul_add(conductance, initial_v, 2e-3);
         let op = plans[0].run(&mut c, &config.context()).unwrap();
         close(last(&op, "v(d)"), initial_v, 1e-12);
         close(last(&op, "i(l1)"), initial_i, 1e-12);
         let tran = plans[1].run(&mut c, &config.context()).unwrap();
         close(
             last(&tran, "i(l1)"),
-            1e-2 + (initial_i - 1e-2) * (-3_f64).exp(),
+            f64::mul_add((initial_i - 1e-2), (-3_f64).exp(), 1e-2),
             1e-6,
         );
     }
@@ -424,27 +424,27 @@ fn polynomial_bias_reuses_storage_branches_and_releases_constraints() {
         )
         .unwrap();
         c.finalize().unwrap();
-        let initial_v = cap_g.map_or(-1., |g| (2. - 10. * g) / (1. + 10. * g));
-        let initial_i = (-0.2 + 3. * ind_g) / (1. + 10. * ind_g);
+        let initial_v = cap_g.map_or(-1., |g| 10.0f64.mul_add(-g, 2.) / 10.0f64.mul_add(g, 1.));
+        let initial_i = 3.0f64.mul_add(ind_g, -0.2) / 10.0f64.mul_add(ind_g, 1.);
         let plans = config.plans_for(&n.analyses).unwrap();
         let op = plans[0].run(&mut c, &config.context()).unwrap();
         close(last(&op, "v(b)"), initial_v, 1e-10);
         close(last(&op, "i(c1)"), (2. - initial_v) / 10., 1e-10);
-        close(last(&op, "v(e)"), 3. - 10. * initial_i, 1e-10);
+        close(last(&op, "v(e)"), 10.0f64.mul_add(-initial_i, 3.), 1e-10);
         close(last(&op, "i(l1)"), initial_i, 1e-10);
 
         let ac = plans[1].run(&mut c, &config.context()).unwrap();
         let omega = std::f64::consts::TAU * 1000.;
-        let cv = 1e-6 * (1. + 0.25 * initial_v + 0.1 * initial_v * initial_v);
-        let li = 2e-3 * (1. + 0.25 * initial_i + 0.1 * initial_i * initial_i);
+        let cv = 1e-6 * f64::mul_add((0.1 * initial_v), initial_v, 0.25f64.mul_add(initial_v, 1.));
+        let li = 2e-3 * f64::mul_add((0.1 * initial_i), initial_i, 0.25f64.mul_add(initial_i, 1.));
         let rc = omega * 10. * cv;
         let xl = omega * li;
         let cap = ac.value("v(b)", 0).unwrap();
         let ind = ac.value("i(l1)", 0).unwrap();
-        close(cap.re, (1. + rc * rc).recip(), 1e-10);
-        close(cap.im, -rc / (1. + rc * rc), 1e-10);
-        close(ind.re, 10. / (100. + xl * xl), 1e-10);
-        close(ind.im, -xl / (100. + xl * xl), 1e-10);
+        close(cap.re, rc.mul_add(rc, 1.).recip(), 1e-10);
+        close(cap.im, -rc / rc.mul_add(rc, 1.), 1e-10);
+        close(ind.re, 10. / xl.mul_add(xl, 100.), 1e-10);
+        close(ind.im, -xl / xl.mul_add(xl, 100.), 1e-10);
 
         let dc = plans[2].run(&mut c, &config.context()).unwrap();
         close(last(&dc, "v(b)"), 3., 1e-10);

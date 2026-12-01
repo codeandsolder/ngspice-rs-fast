@@ -767,7 +767,7 @@ mod tests {
             let quotient = a / b;
             // Exact real numerator is -epsilon^2 * scale^2, even though
             // the two rounded products cancel. It must not become zero.
-            let expected = -(epsilon * epsilon) / ((1. - epsilon) * (1. - epsilon) + 1.);
+            let expected = -(epsilon * epsilon) / f64::mul_add((1. - epsilon), 1. - epsilon, 1.);
             assert!((quotient.re / expected - 1.).abs() < 1e-14);
             assert!((quotient.im + 1.).abs() < 1e-14);
         }
@@ -790,7 +790,7 @@ mod tests {
             assert_eq!(q, Complex::imaginary(-1.));
             let reciprocal = Complex::real(1.) / z;
             assert!(reciprocal.is_finite() && reciprocal.re > 0.);
-            assert!((reciprocal.re * scale - 0.5).abs() < 1e-14);
+            assert!(reciprocal.re.mul_add(scale, -0.5).abs() < 1e-14);
         }
         // Scaling the entire numerator first would erase its small component.
         let q = Complex::new(1e300, 1e-300) / Complex::real(1e-10);
@@ -814,7 +814,7 @@ mod tests {
         let expected = -(epsilon * epsilon);
         assert_eq!((a * b).re, expected);
         let q = Complex::new(a.re, -a.im) / b;
-        assert_eq!(q.re, expected / ((1. - epsilon).powi(2) + 1.));
+        assert_eq!(q.re, expected / (1. - epsilon).mul_add(1. - epsilon, 1.));
         assert_eq!((b * a).re, expected);
     }
 
@@ -867,7 +867,7 @@ mod tests {
         let a = Complex::new((1. + e) * scale, -scale);
         let b = Complex::new((1. - e) * scale, scale);
         let q = a / b;
-        let expected = -(e * e) / ((1. - e).powi(2) + 1.);
+        let expected = -(e * e) / (1. - e).mul_add(1. - e, 1.);
         assert!((q.re / expected - 1.).abs() < 1e-14);
         assert!((q.im + 1.).abs() < 1e-14);
     }

@@ -58,7 +58,7 @@ fn same(actual: f64, expected: f64, label: &str) {
         );
     } else {
         assert!(
-            (actual - expected).abs() <= 1e-4 * expected.abs() + 1e-30,
+            (actual - expected).abs() <= 1e-4f64.mul_add(expected.abs(), 1e-30),
             "{label}: Rust {actual:e}, C {expected:e}"
         );
     }

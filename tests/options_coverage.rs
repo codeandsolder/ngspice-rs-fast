@@ -70,7 +70,7 @@ const NIITER_VNTOL: f64 = 1e-6;
 
 fn close(a: f64, b: f64, rel: f64, abs: f64) {
     assert!(
-        (a - b).abs() <= rel * a.abs().max(b.abs()) + abs,
+        (a - b).abs() <= rel.mul_add(a.abs().max(b.abs()), abs),
         "{a:e} vs {b:e}"
     );
 }
@@ -88,7 +88,7 @@ fn physical_shunts_match_independent_nodal_equations() {
     close(large.value("i(v1)", 0).unwrap().re, -2e-15, 0., 5e-19);
     let frequency = 1000.;
     let omega_c = std::f64::consts::TAU * frequency * 1e-6;
-    let denominator = 1. + (omega_c * 1000.).powi(2);
+    let denominator = (omega_c * 1000.).mul_add(omega_c * 1000., 1.);
     let ac = simulate(&format!("{circuit}\n.options cshunt=1u\n.ac lin 1 1k 1k")).unwrap();
     let output = ac.value("v(out)", 0).unwrap();
     close(output.re, denominator.recip(), 1e-12, 0.);
@@ -132,7 +132,7 @@ fn generated_shunts_preserve_nonlinear_charge_lte_and_physical_decay() {
     // 1 kOhm resistors give G = 2 mS. Thus, integrating dQ/dt = -G V:
     // 1.5 ln(V) + 2 V = 1.5 ln(2) + 4 - t/(500 us).
     let circuit = "r1 out 0 1k\nc1 out 0 q={1u*(v(out)+v(out)^2)} ic=2\n.ic v(out)=2";
-    let primitive = |v: f64| 1.5 * v.ln() + 2. * v;
+    let primitive = |v: f64| 2.0f64.mul_add(v, 1.5 * v.ln());
     for method in ["trap", "gear"] {
         for truncation in ["", "newtrunc ltereltol=1e-5 lteabstol=1n ltetrtol=1"] {
             let settings = format!(
@@ -153,7 +153,7 @@ fn generated_shunts_preserve_nonlinear_charge_lte_and_physical_decay() {
                     assert!(v > 0.);
                     close(primitive(v), primitive(2.) - t / 5e-4, 0., 5e-4);
                     let q = plot.value("q(c1)", point).unwrap().re;
-                    close(q, 1e-6 * (v + v * v), 1e-6, 1e-14);
+                    close(q, 1e-6 * f64::mul_add(v, v, v), 1e-6, 1e-14);
                 }
             }
             close(
@@ -266,7 +266,7 @@ fn persistent_gshunt_preserves_the_entire_charge_constitutive_block() {
                 for point in 0..plot.point_count() {
                     let v = plot.value("v(out)", point).unwrap().re;
                     let expected = if law.contains("^2") {
-                        1e-6 * (v + v * v)
+                        1e-6 * v.mul_add(v, v)
                     } else {
                         1e-6 * v
                     };
@@ -295,7 +295,7 @@ fn mixed_unit_regularization_keeps_differentiator_laws_and_source_voltage() {
                 let expected = if source.starts_with("dc") {
                     2.1
                 } else {
-                    2. + 0.1 * (std::f64::consts::TAU * 1000. * t).cos()
+                    0.1f64.mul_add((std::f64::consts::TAU * 1000. * t).cos(), 2.)
                 };
                 close(v, expected, 1e-10, 1e-10);
                 close(
@@ -453,11 +453,11 @@ fn voltage_lte_controls_add_a_predictor_bound_without_removing_charge_control() 
         assert!(tight.point_count() > ordinary.point_count(), "{method}");
         // Analytic zero-initial-state driven RC solution.
         let omega_tau = std::f64::consts::TAU;
-        let divisor = 1. + omega_tau.powi(2);
+        let divisor = omega_tau.mul_add(omega_tau, 1.);
         for index in 0..tight.point_count() {
             let time = tight.value("time", index).unwrap().re;
             let (sin, cos) = (omega_tau * 1000. * time).sin_cos();
-            let expected = (sin - omega_tau * cos + omega_tau * (-1000. * time).exp()) / divisor;
+            let expected = omega_tau.mul_add((-1000. * time).exp(), omega_tau.mul_add(-cos, sin)) / divisor;
             close(tight.value("v(out)", index).unwrap().re, expected, 0., 2e-5);
         }
     }

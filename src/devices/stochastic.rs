@@ -709,7 +709,7 @@ mod tests {
         let x = a.value_at(0.001, Limit::Left).unwrap();
         let y = a.value_at(0.002, Limit::Left).unwrap();
         let z = a.value_at(0.0015, Limit::Right).unwrap();
-        assert!((z - (x + y) * 0.5).abs() < 1e-14);
+        assert!((x + y).mul_add(-0.5, z).abs() < 1e-14);
         assert_eq!(a.value_at(0., Limit::Right).unwrap(), 0.);
     }
     #[test]

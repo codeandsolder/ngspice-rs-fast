@@ -149,7 +149,7 @@ fn dc_points_consume_deck_continuation_controls_and_request_overrides() {
     // this diode (`.options noopiter gminsteps=0 srcsteps=20`) stops at
     // 0.017936336109075593 V, 8.1e-6 V (4.5e-4 relative) from vt ln 2.
     let (v, exact) = (plot.value("v(a)", 1).unwrap().re, vt * 2_f64.ln());
-    assert!((v - exact).abs() < 1e-3 * exact + 1e-6, "{v} vs {exact}");
+    assert!((v - exact).abs() < 1e-3f64.mul_add(exact, 1e-6), "{v} vs {exact}");
     let mut explicit = AnalysisInput::from(&n.analyses[0]);
     explicit.arguments.push("srcsteps=0".into());
     let disabled = config.plan(explicit).unwrap();

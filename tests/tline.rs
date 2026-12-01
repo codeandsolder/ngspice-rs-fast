@@ -118,7 +118,7 @@ fn an_open_line_doubles_at_the_far_end_and_returns_at_two_td() {
     let gamma = (1e6 - 50.) / (1e6 + 50.);
     let far = worst(&plot, "v(b)", |t| 0.5 * (1. + gamma) * source(t - 2e-9));
     let near = worst(&plot, "v(a)", |t| {
-        0.5 * source(t) + 0.5 * gamma * source(t - 4e-9)
+        f64::mul_add((0.5 * gamma), source(t - 4e-9), 0.5 * source(t))
     });
     assert!(far < 1e-9, "{far}");
     assert!(near < 1e-9, "{near}");
@@ -126,7 +126,7 @@ fn an_open_line_doubles_at_the_far_end_and_returns_at_two_td() {
     let v = real(&plot, "v(a)");
     let at = |t: f64| v[times.iter().position(|x| (x - t).abs() < 1e-20).unwrap()];
     assert!((at(5e-9) - 0.5).abs() < 1e-12, "{}", at(5e-9));
-    assert!((at(5.5e-9) - 0.5 * (1. + gamma)).abs() < 1e-9);
+    assert!(0.5f64.mul_add(-(1. + gamma), at(5.5e-9)).abs() < 1e-9);
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn a_mismatched_line_rings_to_the_resistive_divider() {
     for k in 0..6 {
         expected += term;
         // Plateau just before the next arrival at (2k + 3) TD.
-        let t = (2. * f64::from(k) + 3.) * 1e-9 - 1e-12;
+        let t = f64::mul_add(2.0f64.mul_add(f64::from(k), 3.), 1e-9, -1e-12);
         let index = times.partition_point(|x| *x < t) - 1;
         assert!(
             (v[index] - expected).abs() < 1e-9,
@@ -207,7 +207,7 @@ fn dc_is_a_wire_and_ac_is_the_exact_line() {
         let expected = zin / (Complex::real(50.) + zin);
         let error = (v - expected).magnitude();
         assert!(
-            error < 1e-9 * expected.magnitude() + 1e-12,
+            error < 1e-9f64.mul_add(expected.magnitude(), 1e-12),
             "{f}: {v:?} vs {expected:?}"
         );
     }

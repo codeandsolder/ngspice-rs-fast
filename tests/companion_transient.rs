@@ -98,12 +98,12 @@ fn rl_step_current(t: f64) -> f64 {
 fn rlc_step(t: f64) -> f64 {
     let alpha = 5000_f64;
     // w0^2 = 1/(L C) = 1e9; damped frequency wd = sqrt(w0^2 - alpha^2).
-    let wd = (1e9_f64 - alpha * alpha).sqrt();
+    let wd = alpha.mul_add(-alpha, 1e9_f64).sqrt();
     let s = t - 1e-3;
     if s <= 0. {
         0.
     } else {
-        1. - (-alpha * s).exp() * ((wd * s).cos() + alpha / wd * (wd * s).sin())
+        (-alpha * s).exp().mul_add(-(alpha / wd).mul_add((wd * s).sin(), (wd * s).cos()), 1.)
     }
 }
 
@@ -183,7 +183,7 @@ fn pulse_rc(t: f64, td: f64, tr: f64, pw: f64, tf: f64, per: f64) -> f64 {
         if t <= 0. {
             0.
         } else {
-            t - TAU * (1. - (-t / TAU).exp())
+            TAU.mul_add(-(1. - (-t / TAU).exp()), t)
         }
     };
     let mut v = 0.;
@@ -281,7 +281,7 @@ fn exact_us(t: f64) -> f64 {
         if t <= 0. {
             0.
         } else {
-            t - TAU_US * (1. - (-t / TAU_US).exp())
+            TAU_US.mul_add(-(1. - (-t / TAU_US).exp()), t)
         }
     };
     v * (ramp(t) - ramp(t - tr)) / tr
@@ -679,8 +679,8 @@ impl Device for Cubic {
         context.stamp(b, b, g)?;
         context.stamp(a, b, -g)?;
         context.stamp(b, a, -g)?;
-        context.stamp_rhs(a, g * v - i)?;
-        context.stamp_rhs(b, i - g * v)
+        context.stamp_rhs(a, f64::mul_add(g, v, -i))?;
+        context.stamp_rhs(b, f64::mul_add(g, -v, i))
     }
     fn assemble_linear(&self, _context: &mut LinearContext<'_>) -> SpiceResult<()> {
         Ok(())
@@ -732,7 +732,7 @@ impl Device for Oscillator {
 fn nonlinear_trials_iterate_to_convergence_and_non_convergence_shrinks_the_step() {
     // C dv/dt = (V - v)/R - k v^3, integrated with fine RK4 as the reference.
     let (r, cap, k) = (1e3, 1e-6, 1e-3);
-    let rhs = |v: f64, source: f64| ((source - v) / r - k * v * v * v) / cap;
+    let rhs = |v: f64, source: f64| (k * v * v).mul_add(-v, (source - v) / r) / cap;
     let reference = |t: f64| {
         let mut v = 0.;
         let (n, now) = (20_000_usize, 1e-3);
@@ -742,10 +742,10 @@ fn nonlinear_trials_iterate_to_convergence_and_non_convergence_shrinks_the_step(
         let h = (t - now) / n as f64;
         for _ in 0..n {
             let k1 = rhs(v, 1.);
-            let k2 = rhs(v + 0.5 * h * k1, 1.);
-            let k3 = rhs(v + 0.5 * h * k2, 1.);
-            let k4 = rhs(v + h * k3, 1.);
-            v += h / 6. * (k1 + 2. * k2 + 2. * k3 + k4);
+            let k2 = rhs((0.5 * h).mul_add(k1, v), 1.);
+            let k3 = rhs((0.5 * h).mul_add(k2, v), 1.);
+            let k4 = rhs(h.mul_add(k3, v), 1.);
+            v = (h / 6.).mul_add(2.0f64.mul_add(k3, 2.0f64.mul_add(k2, k1)) + k4, v);
         }
         v
     };

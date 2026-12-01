@@ -397,7 +397,7 @@ XC p n CELL
             let values = plot.column(name).unwrap();
             for point in 0..plot.point_count() {
                 let voltage = values[point].re - reference[point].re;
-                let expected = physical_charge(start) + times[point].re * 1e6;
+                let expected = times[point].re.mul_add(1e6, physical_charge(start));
                 let error = (physical_charge(voltage) - expected).abs();
                 max_error = max_error.max(error);
             }
@@ -515,7 +515,7 @@ C1 p 0 1m IC={IF(ANALYSIS=2,3,5)} BRANCH={IF(ANALYSIS=2,1,0)}
     let ac = run(1);
     let h = ac.value("v(p)", 0).unwrap();
     let omega_rc = std::f64::consts::TAU * 10. * 0.01;
-    let expected = (1. + omega_rc * omega_rc).sqrt().recip();
+    let expected = omega_rc.mul_add(omega_rc, 1.).sqrt().recip();
     assert!((h.re.hypot(h.im) - expected).abs() < 1e-10);
     let ordinary = run(2);
     assert!((ordinary.value("v(p)", 0).unwrap().re - 3.).abs() < 1e-10);
@@ -523,7 +523,7 @@ C1 p 0 1m IC={IF(ANALYSIS=2,3,5)} BRANCH={IF(ANALYSIS=2,1,0)}
     for plot in [&ordinary, &uic] {
         for point in 0..plot.point_count() {
             let time = plot.value("time", point).unwrap().re;
-            let expected = 10. - 7. * (-time / 0.01).exp();
+            let expected = 7.0f64.mul_add(-(-time / 0.01).exp(), 10.);
             assert!((plot.value("v(p)", point).unwrap().re - expected).abs() < 3e-6);
         }
     }

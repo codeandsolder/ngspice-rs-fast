@@ -38,9 +38,9 @@ fn square_law(beta: f64, lambda: f64, vto: f64, vgs: f64, vds: f64) -> f64 {
     if vgst <= 0. {
         0.
     } else if vgst <= vds {
-        beta * (1. + lambda * vds) * vgst * vgst
+        beta * lambda.mul_add(vds, 1.) * vgst * vgst
     } else {
-        beta * (1. + lambda * vds) * vds * (2. * vgst - vds)
+        beta * lambda.mul_add(vds, 1.) * vds * 2.0f64.mul_add(vgst, -vds)
     }
 }
 const SQUARE: &str = "level=2 p=2 q=2 vst=0 z=0 xi=1e9";
@@ -90,7 +90,7 @@ fn regions_of_both_polarities_reduce_to_the_square_law() {
             let mut c = circuit(&body).unwrap();
             let plot = run(&mut c, AnalysisKind::OperatingPoint, &[]).unwrap();
             // The reverse-biased gate-drain diode leaks -IS + gmin vgd.
-            let leakage = -1e-14 + GMIN * (vgs - vds);
+            let leakage = GMIN.mul_add(vgs - vds, -1e-14);
             let expected = square_law(beta, lambda, vto, vgs, vds) - leakage;
             close(-pol * value(&plot, "i(vd)", 0), expected, 1e-7, 1e-15);
         }
@@ -129,13 +129,13 @@ fn thermal_reduction_divides_by_one_plus_delta_power() {
         let mut c = circuit(&body(delta)).unwrap();
         let plot = run(&mut c, AnalysisKind::OperatingPoint, &[]).unwrap();
         // Remove the reverse gate-drain leakage -2 IS + gmin vgd.
-        -value(&plot, "i(vd)", 0) + (-2e-14 + GMIN * (vgs - vds))
+        -value(&plot, "i(vd)", 0) + GMIN.mul_add(vgs - vds, -2e-14)
     };
     let cold = channel(0.);
     close(cold, 2e-3 * 1.5 * 1.5, 1e-7, 0.);
     close(
         channel(delta),
-        cold / (1. + delta / 2. * vds * cold),
+        cold / f64::mul_add((delta / 2. * vds), cold, 1.),
         1e-9,
         1e-15,
     );
@@ -228,7 +228,7 @@ fn gate_lag_makes_the_ac_transconductance_frequency_dependent() {
     let last = plot.row(plot.point_count() - 1).unwrap()[index];
     // psmodel.c: gm(0) = gmo (1 - lfgam) and gm(inf) = gmo (1 - hfgam).
     let ratio =
-        (last.re.powi(2) + last.im.powi(2)).sqrt() / (first.re.powi(2) + first.im.powi(2)).sqrt();
+        last.re.hypot(last.im) / first.re.hypot(first.im);
     close(ratio, (1. - 0.02) / (1. - 0.1), 1e-4, 0.);
 }
 
@@ -286,7 +286,7 @@ fn bias_observations_follow_jfet2ask() {
         let (beta, lambda, vgst, m, area, vds) = (1e-3, 0.02, 1.5, 2., 3., 4.);
         close(
             value(&plot, "@j1[gm]", 0),
-            m * 2. * area * beta * (1. + lambda * vds) * vgst,
+            m * 2. * area * beta * f64::mul_add(lambda, vds, 1.) * vgst,
             1e-7,
             0.,
         );
@@ -299,7 +299,7 @@ fn bias_observations_follow_jfet2ask() {
         let id = value(&plot, "@j1[id]", 0);
         assert!(id > 0., "{family}: normalized drain current {id}");
         close(value(&plot, "@j1[vtrap]", 0), -0.5 - vds, 1e-12, 0.);
-        let channel = area * beta * (1. + lambda * vds) * vgst * vgst;
+        let channel = area * beta * f64::mul_add(lambda, vds, 1.) * vgst * vgst;
         close(value(&plot, "@j1[vpave]", 0), vds * channel, 1e-7, 0.);
         close(value(&plot, "@j1[vgs]", 0), -0.5, 1e-12, 0.);
         close(value(&plot, "@j1[area]", 0), m * area, 1e-12, 0.);

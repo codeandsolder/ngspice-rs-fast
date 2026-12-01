@@ -20,7 +20,7 @@ fn simulate(body: &str, observations: &[String]) -> anyhow::Result<Plot> {
 
 fn close(got: f64, expected: f64, relative: f64, absolute: f64) {
     assert!(
-        (got - expected).abs() <= relative * expected.abs() + absolute,
+        (got - expected).abs() <= relative.mul_add(expected.abs(), absolute),
         "{got:.17e} != {expected:.17e}"
     );
 }
@@ -116,13 +116,13 @@ fn overlap_charge_integrates_in_transient() -> anyhow::Result<()> {
         let v = plot.value("v(a)", row).unwrap().re;
         let i = plot.value("i(v1)", row).unwrap().re;
         let dc =
-            1e-14 * (v / (1.380_648_52e-23 / 1.602_176_620_8e-19 * 300.15)).exp_m1() + 1e-12 * v;
+            1e-12f64.mul_add(v, 1e-14 * (v / (1.380_648_52e-23 / 1.602_176_620_8e-19 * 300.15)).exp_m1());
         if (1.2e-6..1.8e-6).contains(&t) {
             // The independent C trapezoidal waveform has a 3.0596 fA
             // alternating residual about this exact ramp current. Check
             // its envelope as well as the integrated mean below.
-            close(i, -(dc + capacitance * 1e5), 0., 3.1e-15);
-            ramp_residual += i + dc + capacitance * 1e5;
+            close(i, -capacitance.mul_add(1e5, dc), 0., 3.1e-15);
+            ramp_residual += capacitance.mul_add(1e5, i + dc);
             ramp_points += 1;
         } else if (2.2e-6..2.8e-6).contains(&t) {
             close(i, -dc, 1e-5, 1e-15);

@@ -115,9 +115,9 @@ fn capacitor_companions_match_the_derived_equations() {
             // ceq = derivative - ag0 q0: -ccap1 ag1 - ag0 q1 for trap,
             // ag1 q1 + ag2 q2 for Gear-2.
             let ceq = if method == TRAP {
-                -i1 * ag[1] - ag[0] * q1
+                ag[0].mul_add(-q1, -i1 * ag[1])
             } else {
-                ag[1] * q1 + ag[2] * q2
+                ag[2].mul_add(q2, ag[1] * q1)
             };
             let v = 1.75;
             let loaded = load(&circuit, &history, &x(v + 0.25, 0.25), Some(&coefficients)).unwrap();
@@ -133,7 +133,7 @@ fn capacitor_companions_match_the_derived_equations() {
             }
             // The recorded current is the companion current at the trial point.
             close(loaded.trial.values()[0], c * v);
-            close(loaded.trial.values()[1], geq * v + ceq);
+            close(loaded.trial.values()[1], geq.mul_add(v, ceq));
         }
     }
 }
@@ -183,9 +183,9 @@ fn inductor_branch_companions_have_the_documented_signs() {
         let ag = coefficients.ag();
         let req = ag[0] * l;
         let veq = if method == TRAP {
-            -v1 * ag[1] - ag[0] * l * 0.1
+            (ag[0] * l).mul_add(-0.1, -v1 * ag[1])
         } else {
-            ag[1] * l * 0.1 + ag[2] * l * 0.2
+            (ag[2] * l).mul_add(0.2, ag[1] * l * 0.1)
         };
         let loaded = load(&circuit, &history, &[-0.5, 0.05], Some(&coefficients)).unwrap();
         // KCL at a: +i (leaves a through l1) + v/R.

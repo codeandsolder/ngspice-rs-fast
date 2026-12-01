@@ -27,7 +27,7 @@ fn run(
 }
 fn close(got: f64, want: f64, relative: f64, absolute: f64) {
     assert!(
-        got.is_finite() && (got - want).abs() <= relative * want.abs() + absolute,
+        got.is_finite() && (got - want).abs() <= relative.mul_add(want.abs(), absolute),
         "{got} != {want}"
     );
 }
@@ -98,9 +98,9 @@ fn repeated_analysis_contexts_adjust_without_cached_or_cumulative_temperature() 
         AnalysisContext::default(),
     ] {
         let dt = context.temperature - context.nominal_temperature;
-        let r = 1000.0 * (1.0 + 0.01 * dt + 0.0001 * dt * dt);
-        let c = 1e-6 * (1.0 + 0.002 * dt);
-        let l = 1e-3 * (1.0 + 0.004 * dt);
+        let r = 1000.0 * f64::mul_add((0.0001 * dt), dt, 0.01f64.mul_add(dt, 1.0));
+        let c = 1e-6 * 0.002f64.mul_add(dt, 1.0);
+        let l = 1e-3 * 0.004f64.mul_add(dt, 1.0);
         let literal = format!(
             "v1 in 0 1 ac 1\nr1 in out {r:.17e}\nc1 out 0 {c:.17e}\nl1 out mid {l:.17e}\nr2 mid 0 1k"
         );

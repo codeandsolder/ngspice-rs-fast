@@ -21,7 +21,7 @@ fn multidimensional_projection_preserves_every_retained_coordinate() {
     assert_eq!(lattice.coordinates(), 25);
     assert_eq!(lattice.harmonics().len(), 12);
     assert!(lattice.locate(13e6).is_some());
-    assert!(lattice.locate(2. * 1e9 - 1.013e9).is_some());
+    assert!(lattice.locate(2.0f64.mul_add(1e9, -1.013e9)).is_some());
     let values: Vec<_> = (0..25).map(|i| (f64::from(i) * 0.17).cos()).collect();
     let reconstructed = lattice
         .project(&lattice.synthesize(&values).unwrap())
@@ -76,8 +76,8 @@ fn real_derivative_and_complex_amplitude_sign_convention() {
     let coefficients = [5., 2., 3., 0., 0.];
     let derivative = lattice.derivative(&coefficients).unwrap();
     let omega = 4. * std::f64::consts::PI;
-    assert!((derivative[1] - 3. * omega).abs() < 1e-13);
-    assert!((derivative[2] + 2. * omega).abs() < 1e-13);
+    assert!(3.0f64.mul_add(-omega, derivative[1]).abs() < 1e-13);
+    assert!(2.0f64.mul_add(omega, derivative[2]).abs() < 1e-13);
     let amplitude = lattice.phasors(&coefficients).unwrap();
     assert!((amplitude[1].re - 2.).abs() < 1e-15);
     assert!((amplitude[1].im + 3.).abs() < 1e-15);
@@ -143,11 +143,11 @@ impl HarmonicModel for DrivenNode {
         let x2 = x * x;
         sample.current.set(
             0,
-            (self.cubic_current * x2 + self.conductance).mul_add(x, -self.forcing[phase]),
+            self.cubic_current.mul_add(x2, self.conductance).mul_add(x, -self.forcing[phase]),
         )?;
         sample
             .charge
-            .set(0, (self.cubic_charge * x2 + self.capacitance) * x)?;
+            .set(0, self.cubic_charge.mul_add(x2, self.capacitance) * x)?;
         sample.conductance.add(
             0,
             0,
@@ -216,7 +216,7 @@ fn analytic_nonlinear_current_and_charge_recover_manufactured_two_tone_solution(
     expected[0] = 0.2;
     expected[1 + 2 * lattice.locate(1e6).unwrap()] = 0.4;
     expected[2 + 2 * lattice.locate(1.013e6).unwrap()] = -0.3;
-    expected[1 + 2 * lattice.locate(2. * 1e6 - 1.013e6).unwrap()] = 0.05;
+    expected[1 + 2 * lattice.locate(2.0f64.mul_add(1e6, -1.013e6)).unwrap()] = 0.05;
     let states = lattice.synthesize(&expected).unwrap();
     let mut model = node(&lattice, &vec![0.; lattice.coordinates()]);
     model.cubic_current = 0.003;
@@ -359,7 +359,7 @@ fn prepared_linear_rc_and_rlc_solve_with_physical_source_and_flux() {
         let spectrum = node_phasors(&circuit, &lattice, &solution, "out");
         let omega = std::f64::consts::TAU * 100e3;
         let expected = Complex::new(0., -1.)
-            / Complex::new(1. - omega * omega * inductance * 1e-9, omega * 1e-6);
+            / Complex::new((omega * omega * inductance).mul_add(-1e-9, 1.), omega * 1e-6);
         assert!((spectrum[1] - expected).magnitude() < 1e-9, "{spectrum:?}");
         assert!(spectrum[0].magnitude() < 1e-9);
         assert!(spectrum[2..].iter().all(|z| z.magnitude() < 1e-9));
@@ -446,7 +446,7 @@ fn nonlinear_two_tone_diode_has_mixing_products() {
     );
     let solution = physical_run(&mut circuit, &config, &lattice);
     let spectrum = node_phasors(&circuit, &lattice, &solution, "out");
-    for frequency in [13e3, 2e6 - 1.013e6, 2. * 1.013e6 - 1e6] {
+    for frequency in [13e3, 2e6 - 1.013e6, 2.0f64.mul_add(1.013e6, -1e6)] {
         let index = lattice.locate(frequency).unwrap() + 1;
         assert!(
             spectrum[index].magnitude() > 1e-4,
@@ -725,8 +725,8 @@ fn related_source_tones_on_common_axis_conserve_current_and_power() {
             );
         assert!((current - load_current).magnitude() < 1e-12);
         let scale = if k == 0 { 1. } else { 0.5 };
-        input_power += scale * (*v * current.conj()).re;
-        resistor_power += scale * (*dv * current.conj()).re;
+        input_power = f64::mul_add(scale, (*v * current.conj()).re, input_power);
+        resistor_power = f64::mul_add(scale, (*dv * current.conj()).re, resistor_power);
     }
     assert!((input_power - resistor_power).abs() < 1e-12);
     assert!(input_power > 0.);

@@ -312,7 +312,7 @@ fn charge_conservation_and_gate_and_drain_derivatives() {
             ] {
                 assert!(
                     (derivative - approximate).abs()
-                        <= absolute + 5e-4 * derivative.abs().max(approximate.abs()),
+                        <= 5e-4f64.mul_add(derivative.abs().max(approximate.abs()), absolute),
                     "{partition} {gate} {drain} {name}: {derivative:e} vs {approximate:e}"
                 );
             }

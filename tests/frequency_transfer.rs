@@ -82,7 +82,7 @@ fn port_matrix_and_encoding_cross_product() -> SpiceResult<()> {
             let offset = if negative == "oref" { 7. } else { 0. };
             close(
                 op.value("v(out)", 0).unwrap(),
-                Complex::real(2. * sign + offset),
+                Complex::real(2.0f64.mul_add(sign, offset)),
             );
             let ac = run(&mut c, AnalysisKind::Ac, &["lin", "7", "50", "350"])?;
             for i in 0..ac.point_count() {
@@ -342,7 +342,7 @@ fn prepared_polar_interpolates_log_magnitude_and_linear_unwrapped_phase() -> Spi
         ] {
             let f = format!("{f}");
             let p = run(&mut c, AnalysisKind::Ac, &["lin", "1", &f, &f])?;
-            let theta = degrees * std::f64::consts::PI / 180.;
+            let theta = degrees.to_radians();
             close(
                 p.value("v(out)", 0).unwrap(),
                 Complex::new(2. * magnitude * theta.cos(), 2. * magnitude * theta.sin()),
@@ -429,8 +429,8 @@ fn prepared_polar_fir_matches_independent_three_tap_sinusoid_and_pulse() -> Spic
     use std::fmt::Write as _;
     for k in 1..=4 {
         let angle = f64::from(k) * std::f64::consts::FRAC_PI_4;
-        let re = 0.5 + 0.3 * angle.cos() + 0.2 * (2. * angle).cos();
-        let im = -0.3 * angle.sin() - 0.2 * (2. * angle).sin();
+        let re = 0.2f64.mul_add((2. * angle).cos(), 0.3f64.mul_add(angle.cos(), 0.5));
+        let im = 0.2f64.mul_add(-(2. * angle).sin(), -0.3 * angle.sin());
         write!(
             table,
             " {} {:.17e} {:.17e}",
@@ -468,7 +468,7 @@ fn prepared_polar_fir_matches_independent_three_tap_sinusoid_and_pulse() -> Spic
         for index in 0..plot.point_count() {
             let t = plot.value("time", index).unwrap().re;
             let expected =
-                7. + 2. * (0.5 * input(t) + 0.3 * input(t - 1e-6) + 0.2 * input(t - 2e-6));
+                2.0f64.mul_add(0.3f64.mul_add(input(t - 1e-6), 0.5 * input(t)) + 0.2 * input(t - 2e-6), 7.);
             let actual = plot.value("v(out)", index).unwrap().re;
             assert!(
                 (actual - expected).abs() <= 2e-5,

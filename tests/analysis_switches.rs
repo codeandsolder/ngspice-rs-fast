@@ -40,7 +40,7 @@ fn column(plot: &Plot, name: &str) -> Vec<Real> {
 
 fn close(got: Real, want: Real, relative: Real) {
     assert!(
-        (got - want).abs() <= relative * want.abs() + 1e-15,
+        (got - want).abs() <= relative.mul_add(want.abs(), 1e-15),
         "{got} != {want}"
     );
 }

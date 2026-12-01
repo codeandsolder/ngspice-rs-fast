@@ -42,7 +42,7 @@ fn build_circuit() -> Circuit {
 fn point(circuit: &Circuit) -> Vector {
     let mut x = Vector::zeros(circuit.unknown_count());
     for (n, value) in x.as_mut_slice().iter_mut().enumerate() {
-        *value = 0.2 + (n % 5) as Real * 0.075;
+        *value = ((n % 5) as Real).mul_add(0.075, 0.2);
     }
     x
 }

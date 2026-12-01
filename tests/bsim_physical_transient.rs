@@ -10,7 +10,7 @@ fn coupled_derivative_array_transient_uses_mos_physical_charge()
     use ngspice_rs::maths::Vector;
     fn close(actual: f64, expected: f64, absolute: f64, label: &str) {
         assert!(
-            (actual - expected).abs() <= absolute + 2e-6 * actual.abs().max(expected.abs()),
+            (actual - expected).abs() <= 2e-6f64.mul_add(actual.abs().max(expected.abs()), absolute),
             "{label}: actual {actual:e}, expected {expected:e}"
         );
     }
@@ -219,7 +219,7 @@ fn channel_reversal(
         let actual = ["i(vd)", "i(vg)", "i(vs)", "i(vb)"].map(value);
         let magnitude = actual.iter().map(|x| x.abs()).sum::<f64>();
         assert!(actual.iter().all(|v| v.is_finite()));
-        assert!(actual.iter().sum::<f64>().abs() <= 1e-12 + 1e-9 * magnitude);
+        assert!(actual.iter().sum::<f64>().abs() <= 1e-9f64.mul_add(magnitude, 1e-12));
         let point = dae.evaluate(&scalar(drain)?, time, Limit::Right)?;
         let residual = point.residual.clone();
         let charge = point.charge.clone();
@@ -237,7 +237,7 @@ fn channel_reversal(
         let h = if reverse { -1e-5 } else { 1e-5 };
         for h in [h, -h] {
             let first = drain + h;
-            let second = drain + 2. * h;
+            let second = 2.0f64.mul_add(h, drain);
             if (first < 0.) == reverse
                 && (second < 0.) == reverse
                 && regions(first)? == base_region
@@ -258,11 +258,11 @@ fn channel_reversal(
         }
         for (row, measured) in rows.into_iter().zip(actual) {
             let expected =
-                -residual.get(row).unwrap() - polarity * RATE * capacitance.get(row, rows[0]);
+                (polarity * RATE).mul_add(-capacitance.get(row, rows[0]), -residual.get(row).unwrap());
             let check = |expected: f64, witness: &str| {
                 assert!(
                     (measured - expected).abs()
-                        <= 1e-12 + 2e-6 * measured.abs().max(expected.abs()),
+                        <= 2e-6f64.mul_add(measured.abs().max(expected.abs()), 1e-12),
                     "{witness}: level={level} cap={cap} p={polarity} {method} t={time:e} vds={drain:e} row={row}: {measured:e} vs {expected:e}"
                 );
             };
@@ -270,14 +270,14 @@ fn channel_reversal(
             if let Some((h, q1, q2)) = &sample {
                 let q0 = charge.get(row).unwrap();
                 let derivative =
-                    (4. * (q1.get(row).unwrap() - q0) - (q2.get(row).unwrap() - q0)) / (2. * h);
+                    4.0f64.mul_add(q1.get(row).unwrap() - q0, -(q2.get(row).unwrap() - q0)) / (2. * h);
                 check(
-                    -residual.get(row).unwrap() - RATE * derivative,
+                    RATE.mul_add(-derivative, -residual.get(row).unwrap()),
                     "independent charge difference",
                 );
             }
         }
-        assert!((value("v(first)") - polarity * RATE * 1e-3).abs() <= 1e-9);
+        assert!((polarity * RATE).mul_add(-1e-3, value("v(first)")).abs() <= 1e-9);
         assert!(value("v(out)").abs() <= 1e-8);
     }
     assert_eq!(sides, [true; 2]);

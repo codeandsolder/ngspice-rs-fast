@@ -72,7 +72,7 @@ fn bsim4_intrinsic_cd_and_gm_match_independent_c_oracle() {
             .value(name, 0)
             .unwrap_or_else(|| panic!("missing {name}"));
         assert!(
-            (got.re - expected).abs() <= expected.abs() * 1e-8 + 3e-18,
+            (got.re - expected).abs() <= f64::mul_add(expected.abs(), 1e-8, 3e-18),
             "{name}: Rust {:e}, C {expected:e}",
             got.re
         );
@@ -126,7 +126,7 @@ fn jfet_and_mesfet_intrinsic_currents_match_independent_c_reference() {
                 .value(name, 0)
                 .unwrap_or_else(|| panic!("missing native C ask {name}"));
             assert!(
-                (value.re - reference).abs() <= reference.abs() * 2e-6 + 5e-16,
+                (value.re - reference).abs() <= f64::mul_add(reference.abs(), 2e-6, 5e-16),
                 "{name}: Rust {:e}, C {reference:e}",
                 value.re
             );

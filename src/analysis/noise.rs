@@ -946,8 +946,8 @@ mod tests {
     #[test]
     fn ulps_comparison_matches_c() {
         assert!(almost_equal_ulps(1.0, 1.0, 3));
-        assert!(almost_equal_ulps(1.0, 1.0 + 2.0 * f64::EPSILON, 3));
-        assert!(!almost_equal_ulps(1.0, 1.0 + 8.0 * f64::EPSILON, 3));
+        assert!(almost_equal_ulps(1.0, 2.0f64.mul_add(f64::EPSILON, 1.0), 3));
+        assert!(!almost_equal_ulps(1.0, 8.0f64.mul_add(f64::EPSILON, 1.0), 3));
         assert!(!almost_equal_ulps(1.0, -1.0, 3));
     }
 

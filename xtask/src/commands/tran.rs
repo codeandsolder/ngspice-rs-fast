@@ -756,18 +756,18 @@ mod tests {
                 vec![
                     (-0.0, -0.0),
                     (3.0, 1.0),
-                    (b + eps * 0.25, 2.0),
-                    (b - eps * 0.25, 3.0),
+                    (eps.mul_add(0.25, b), 2.0),
+                    (eps.mul_add(-0.25, b), 3.0),
                     (7.0, 4.0),
                     (STOP, 5.0),
                 ],
             ),
             (
-                vec![b, b + eps * 1.5],
+                vec![b, eps.mul_add(1.5, b)],
                 vec![
                     (-0.0, -0.0),
                     (3.0, 1.0),
-                    (b + eps * 0.75, 2.0),
+                    (eps.mul_add(0.75, b), 2.0),
                     (7.0, 4.0),
                     (STOP, 5.0),
                 ],
@@ -926,7 +926,7 @@ mod tests {
     fn different_timesteps_agree_on_the_common_grid() {
         // Linear data is reproduced exactly by linear interpolation, so two
         // unrelated, non-nested sample sequences must pass.
-        let line = |t: f64| 2.0 * t + 1.0;
+        let line = |t: f64| 2.0f64.mul_add(t, 1.0);
         let got = sampled(&times(0.25), line);
         let mut odd: Vec<f64> = (0..=40).map(|i| (i as f64 * 0.2437).min(STOP)).collect();
         odd.dedup();
@@ -966,7 +966,7 @@ mod tests {
         }
         // A plot with the bracket split by a sample at 5 but no jump pair is a
         // single-sample (continuous) limit, so it is usable for kinks.
-        let kink = |t: f64| if t < 5.0 { t } else { 5.0 + 2.0 * (t - 5.0) };
+        let kink = |t: f64| if t < 5.0 { t } else { 2.0f64.mul_add(t - 5.0, 5.0) };
         let rows = |step| sampled(&times(step), kink);
         assert_eq!(run(&rows(0.5), &rows(0.25), &[5.0]).unwrap().limits, 2);
         // Without a sample at the event no limit exists.
@@ -1284,7 +1284,7 @@ mod tests {
     fn a_uic_style_start_after_zero_is_compared_from_that_instant_only() {
         // C with `uic` has no t = 0 row: both plots begin at the first accepted
         // step (here 0.4). The grid starts there and nothing earlier exists.
-        let line = |t: f64| 2.0 * t + 1.0;
+        let line = |t: f64| 2.0f64.mul_add(t, 1.0);
         let times_from = |step: f64| -> Vec<f64> {
             let mut times = vec![0.4];
             times.extend(
@@ -1321,7 +1321,7 @@ mod tests {
         // C data: a 1 V ramp (peak 1). Rust is offset by 3e-4 V at mid-scale and
         // by the same amount near zero.
         let want = sampled(&times(0.5), |t| t / STOP);
-        let near_zero = sampled(&times(0.5), |t| t / STOP + 3e-4 * (-t).exp());
+        let near_zero = sampled(&times(0.5), |t| 3e-4f64.mul_add((-t).exp(), t / STOP));
         // Pointwise bound at t = 0 is only 1e-6 V: TRAN rejects, the peak-scaled
         // bound (1e-3 * 1 V) accepts.
         assert!(run(&near_zero, &want, &[]).is_err());

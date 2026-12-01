@@ -74,7 +74,7 @@ fn compare(tag: &str, kind: AnalysisKind, deck: &str) {
         run: 0,
         values: port_results(deck),
     }];
-    measurement::compare(&theirs, &actual, |reference| 3e-5 * reference.abs() + 1e-9)
+    measurement::compare(&theirs, &actual, |reference| 3e-5f64.mul_add(reference.abs(), 1e-9))
         .unwrap_or_else(|error| panic!("{tag}: {error}\n{}", output.transcript()));
 }
 

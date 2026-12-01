@@ -38,7 +38,7 @@ fn permuted_sparse_real_and_complex_solves_match_direct_products() {
                         // insertion order, not change stable source handles.
                         real.add(row, col, value * 0.75).unwrap();
                         real.add(row, col, value * 0.25).unwrap();
-                        dense_cell.re += value * 0.75 + value * 0.25;
+                        dense_cell.re += f64::mul_add(value, 0.25, value * 0.75);
                     }
                     if main || (row + col) % 4 == 0 {
                         let value = if main { 0.05 } else { 0.007 };
@@ -57,8 +57,8 @@ fn permuted_sparse_real_and_complex_solves_match_direct_products() {
             for row in 0..n {
                 for col in 0..n {
                     let x = truth[col];
-                    b_real[row] += dense[row][col].re * x;
-                    bt_real[col] += dense[row][col].re * truth[row];
+                    b_real[row] = f64::mul_add(dense[row][col].re, x, b_real[row]);
+                    bt_real[col] = f64::mul_add(dense[row][col].re, truth[row], bt_real[col]);
                     b_complex[row] = b_complex[row] + dense[row][col] * Complex::real(x);
                     bt_complex[col] = bt_complex[col] + dense[row][col] * Complex::real(truth[row]);
                 }
