@@ -91,3 +91,31 @@ pub fn requests(
     }
     names
 }
+
+/// Bind the requested device quantities before an analysis starts, using the
+/// same support contract for native and source-prepared execution.
+pub(crate) fn prepare(
+    circuit: &mut crate::devices::Circuit,
+    kind: AnalysisKind,
+    output: &OutputCards,
+    measures: &[MeasureCard],
+    fourier: &[FourierCard],
+) -> crate::primitives::SpiceResult<()> {
+    circuit.set_observations(&requests(kind, output, measures, fourier))?;
+    if !circuit.observations().is_empty()
+        && !matches!(
+            kind,
+            AnalysisKind::OperatingPoint
+                | AnalysisKind::DcSweep
+                | AnalysisKind::Ac
+                | AnalysisKind::Transient
+                | AnalysisKind::PeriodicSteadyState
+        )
+    {
+        return Err(crate::primitives::SpiceError::not_yet_ported(
+            "device observations for this analysis",
+            "src/frontend/outitf.c (OUTpData)",
+        ));
+    }
+    Ok(())
+}
