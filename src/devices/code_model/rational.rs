@@ -79,8 +79,8 @@ pub struct LoadedVoltageSpec<'a> {
     /// Positive reference angular frequency in rad/s.
     pub frequency_scale: Real,
     /// Optional explicit observable canonical coordinates, lowest row first.
-    /// Without these, nonzero poles start at equilibrium and origin-pole
-    /// coordinates start at zero.
+    /// Without these, DC solves the loaded equilibrium, including poles
+    /// stabilized by feedback. UIC starts all coordinates at zero.
     pub initial: Option<&'a [Real]>,
 }
 
@@ -89,6 +89,7 @@ struct LoadedOutput {
     // Impedance input weights in observable canonical coordinates.
     weights: Vec<Real>,
     feedthrough: Real,
+    dc_short: bool,
 }
 
 /// An immutable, normalized state-space realization of a proper rational
@@ -316,9 +317,17 @@ impl Realization {
             initial: None,
             ..common
         })?;
+        // Unlike the unloaded command element, feedback can stabilize a
+        // pole at the origin. Do not pin an implicit open-loop coordinate
+        // in DC: the actual circuit determines the equilibrium.
+        if spec.initial.is_none() {
+            command.initial.clear();
+        }
         command.loaded = Some(LoadedOutput {
             weights: impedance.output,
             feedthrough: impedance.feedthrough,
+            dc_short: spec.denominator.last().is_some_and(|&a| a != 0.)
+                && spec.impedance_numerator.last().is_some_and(|&b| b == 0.),
         });
         Ok(command)
     }
@@ -580,11 +589,13 @@ impl Device for RationalTransfer {
         use crate::devices::{InitialVoltageLaw, InitialVoltageRelation};
         let mut relations = Vec::new();
         if self.output == PortLaw::Voltage
-            && self
-                .model
-                .loaded
-                .as_ref()
-                .is_none_or(|load| !inductors_short && load.feedthrough == 0.)
+            && self.model.loaded.as_ref().is_none_or(|load| {
+                if !inductors_short || self.model.initial.len() == self.order() {
+                    load.feedthrough == 0.
+                } else {
+                    load.dc_short
+                }
+            })
         {
             relations.push(InitialVoltageRelation {
                 terminals: [self.terminals[0], self.terminals[1]],

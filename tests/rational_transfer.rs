@@ -781,3 +781,112 @@ fn loaded_transient_uses_the_physical_feedback_pole() -> SpiceResult<()> {
     }
     Ok(())
 }
+
+#[test]
+fn loaded_feedback_stabilizes_origin_poles_before_initialization() -> SpiceResult<()> {
+    let spec = LoadedVoltageSpec {
+        transfer_numerator: &[1.],
+        impedance_numerator: &[3.],
+        denominator: &[1., 0.],
+        frequency_scale: 1e6,
+        initial: None,
+    };
+    let mut c = loaded_circuit("v1 in 0 dc 1 ac 1\nrload out 0 2", spec)?;
+    let op = run(&mut c, AnalysisKind::OperatingPoint, &[])?;
+    close(
+        op.value("v(out)", 0).unwrap(),
+        Complex::real(2. / 3.),
+        1e-10,
+    );
+    let tran = run(&mut c, AnalysisKind::Transient, &["10n", "5u", "0", "10n"])?;
+    for index in 0..tran.point_count() {
+        close(
+            tran.value("v(out)", index).unwrap(),
+            Complex::real(2. / 3.),
+            1e-8,
+        );
+    }
+    let tran = run(
+        &mut c,
+        AnalysisKind::Transient,
+        &["10n", "5u", "0", "10n", "uic"],
+    )?;
+    for index in 0..tran.point_count() {
+        let t = tran.value("time", index).unwrap().re;
+        close(
+            tran.value("v(out)", index).unwrap(),
+            Complex::real((-1.5e6 * t).exp_m1() * (-2. / 3.)),
+            2e-4,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn loaded_compensation_transient_matches_scalar_ode() -> SpiceResult<()> {
+    let spec = LoadedVoltageSpec {
+        transfer_numerator: &[1., 1.],
+        impedance_numerator: &[12.5, 6., 1.],
+        denominator: &[31.25, 17.5, 6., 1.],
+        frequency_scale: 1e6,
+        initial: None,
+    };
+    let mut c = loaded_circuit(
+        "v1 in 0 dc 0 pwl(0 0 1u 1 50u 1)\nrload out 0 2\ncload out 0 3u",
+        spec,
+    )?;
+    // Substitute the independently known load admittance 0.5+3z into
+    // D(z)+N_Z(z)Y(z), where z=d/d(t*1e6). The resulting scalar ODE
+    // is 68.75y''' + 41.75y'' + 12y' + 1.5y = u + u'.
+    // Integrate the output and its derivatives, not the device states.
+    let derivative = |t: f64, y: [f64; 3], rising: bool| {
+        let forcing = if rising { t + 1. } else { 1. };
+        [
+            y[1],
+            y[2],
+            (forcing - 1.5 * y[0] - 12. * y[1] - 41.75 * y[2]) / 68.75,
+        ]
+    };
+    let advance =
+        |y: [f64; 3], k: [f64; 3], h: f64| -> [f64; 3] { std::array::from_fn(|i| y[i] + h * k[i]) };
+    for method in ["method=trap", "method=gear"] {
+        let tran = run(
+            &mut c,
+            AnalysisKind::Transient,
+            &["10n", "50u", "0", "10n", method],
+        )?;
+        let mut t = 0.;
+        let mut y = [0.; 3];
+        assert!(tran.point_count() > 1000);
+        for index in 0..tran.point_count() {
+            let target = tran.value("time", index).unwrap().re * spec.frequency_scale;
+            while t < target {
+                let rising = t < 1.;
+                let mut next = target.min(t + 0.002);
+                if rising {
+                    next = next.min(1.);
+                }
+                let h = next - t;
+                let k1 = derivative(t, y, rising);
+                let k2 = derivative(t + h / 2., advance(y, k1, h / 2.), rising);
+                let k3 = derivative(t + h / 2., advance(y, k2, h / 2.), rising);
+                let k4 = derivative(next, advance(y, k3, h), rising);
+                y = std::array::from_fn(|i| {
+                    y[i] + h / 6. * (k1[i] + 2. * k2[i] + 2. * k3[i] + k4[i])
+                });
+                t = next;
+            }
+            close(
+                tran.value("v(out)", index).unwrap(),
+                Complex::real(y[0]),
+                2e-4,
+            );
+            close(
+                tran.value("i(transfer)", index).unwrap(),
+                Complex::real(-0.5 * y[0] - 3. * y[1]),
+                2e-4,
+            );
+        }
+    }
+    Ok(())
+}
