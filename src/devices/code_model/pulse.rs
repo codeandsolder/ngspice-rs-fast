@@ -75,7 +75,7 @@ impl PulseState {
 /// A possible excursion retains direction only when the electrical
 /// connection and both endpoint levels are definite. Otherwise the
 /// connected result itself is uncertain.
-pub(crate) fn ambiguity(from: Drive, to: Drive) -> Drive {
+pub fn ambiguity(from: Drive, to: Drive) -> Drive {
     if from.strength == Strength::HIGH_IMPEDANCE && to.strength == Strength::HIGH_IMPEDANCE {
         return Drive::default();
     }

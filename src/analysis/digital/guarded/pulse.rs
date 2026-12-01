@@ -27,7 +27,7 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
-    pub(super) fn idle(&self) -> bool {
+    pub(super) const fn idle(&self) -> bool {
         self.pending.is_none() && self.tail.is_none()
     }
 

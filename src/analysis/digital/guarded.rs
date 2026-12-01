@@ -703,11 +703,10 @@ impl GuardedEngine {
                 {
                     return Ok(None);
                 }
-                if let Some(pulse) = state.pulses.get(&driver) {
-                    pulse.predicate(time, minimum)
-                } else {
-                    Ok(None)
-                }
+                state
+                    .pulses
+                    .get(&driver)
+                    .map_or_else(|| Ok(None), |pulse| pulse.predicate(time, minimum))
             },
             |_, qualified, queue, state, _| {
                 state
