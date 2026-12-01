@@ -1,4 +1,4 @@
-//! Native BSIM3 v3.2.x and v3.3 device backend and validated parameter interface.
+//! Native BSIM3 v3.0, v3.2.x and v3.3 device backend and validated parameter interface.
 //!
 //! Generated `IFparm` facts describe model and instance setters. The input
 //! projection retains ordered setters and provenance; defaults, temperature
@@ -176,6 +176,10 @@ pub fn select_version(card: &ModelCard) -> SpiceResult<&str> {
         format!("{}: model '{}' BSIM3 version {text}", p.location, card.name),
         reference,
     ))
+}
+
+pub(in crate::devices) fn is_v0(card: &ModelCard) -> SpiceResult<bool> {
+    Ok(NativeFamily::from_card(card)? == NativeFamily::V0)
 }
 
 /// Validated explicit model inputs, distinct from a setup/defaulted model.

@@ -19,7 +19,7 @@ use crate::devices::{
     setup::CDeviceType,
 };
 use crate::netlist::ast::DeviceInstance;
-use crate::primitives::{NodeAppend, SpiceError, SpiceResult};
+use crate::primitives::{NodeAppend, Real, SpiceError, SpiceResult};
 
 fn prepare_model(
     model: &ResolvedModel<'_>,
@@ -131,6 +131,14 @@ pub(in crate::devices) fn instantiate(
             external: [0, 1, 2, 3],
             intrinsic: metadata.intrinsic_rows,
             voltages: inputs.initial_conditions(),
+            // b3v0ld.c MODEINITJCT uses normalized Vds=0.1 and
+            // Vgs=Vth0+0.1, then maps them into physical coordinates.
+            junction_default: Some([
+                0.1 * Real::from(metadata.polarity),
+                (metadata.vth0 + 0.1) * Real::from(metadata.polarity),
+                0.,
+            ]),
+            equilibrium_coordinate: metadata.deficit_row,
             off: metadata.off,
         }),
     };

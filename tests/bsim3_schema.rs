@@ -393,6 +393,7 @@ fn native_v32_schema_and_exact_release_selection() {
         ("3.2", "3.24suffix", Bsim3Revision::V32(Revision::V324)),
         ("3.2.4.0", "3.2.4.0", Bsim3Revision::V32(Revision::V320)),
         ("3.24default", "3.2.4", Bsim3Revision::V33),
+        ("3.0default", "3.3.0", Bsim3Revision::V33),
     ] {
         let (model, _) = inputs(&format!("version={first} version={last}"), "").unwrap();
         assert_eq!(

@@ -311,6 +311,8 @@ pub(super) fn instantiate(
                 3,
             ],
             voltages: input.voltages,
+            junction_default: None,
+            equilibrium_coordinate: None,
             off: input.off,
         }),
     };

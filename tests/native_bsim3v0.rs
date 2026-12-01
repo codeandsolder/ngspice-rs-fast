@@ -199,7 +199,7 @@ fn physical_taylor_retains_signed_hidden_storage_and_conservation() -> SpiceResu
             let circuit = Circuit::from_netlist(&parse(&text)?)?;
             let prepared = circuit.prepare_run();
             let model = ModelContext::default();
-            let mut dae =
+            let dae =
                 prepared.prepare_physical_dae(&model, TransientTiming::new(1e-9, 1e-6, 1e-9)?)?;
             let device = circuit.device("m1").unwrap();
             let rows = device
@@ -214,7 +214,7 @@ fn physical_taylor_retains_signed_hidden_storage_and_conservation() -> SpiceResu
                 germ[0].set(
                     row,
                     if nqs != 0 && index + 1 == rows.len() {
-                        -1e-15
+                        -1e-6
                     } else {
                         base * sign
                     },
@@ -222,7 +222,7 @@ fn physical_taylor_retains_signed_hidden_storage_and_conservation() -> SpiceResu
                 germ[1].set(
                     row,
                     if nqs != 0 && index + 1 == rows.len() {
-                        1e-16
+                        1e-7
                     } else {
                         0.01 * sign
                     },
@@ -258,6 +258,76 @@ fn physical_taylor_retains_signed_hidden_storage_and_conservation() -> SpiceResu
                 let hidden = *rows.last().unwrap();
                 assert_ne!(point.capacitance[0].get(hidden, hidden), 0.);
                 assert_ne!(point.conductance[0].get(hidden, hidden), 0.);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_loaded_transient_trajectories() -> anyhow::Result<()> {
+    use model_compact_intrinsic::bsim3v0::NQS_STATE_SCALE;
+    let rows = include_str!("fixtures/native_bsim3v0/transient.tsv")
+        .lines()
+        .filter(|row| !row.starts_with('#'))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 384);
+    for group in rows.as_chunks::<8>().0 {
+        let case = Case::parse(&mut group[0].split_whitespace())?;
+        let sign = case.sign;
+        let deck = case
+            .deck(".tran 0.125p 2.1n 0 0.125p")
+            .replace(
+                &format!("vg g 0 dc {} ac 1", 0.4 + 1.5 * sign),
+                &format!("vg g 0 sin({} {} 500meg)", 0.4 + 1.5 * sign, 0.2 * sign),
+            )
+            .replace(
+                "reltol=1e-9 abstol=1e-15 vntol=1e-12",
+                "reltol=1e-7 abstol=1e-14 vntol=1e-10",
+            );
+        let plots = run(&deck).map_err(|error| anyhow::anyhow!("{}: {error}", group[0]))?;
+        let plot = &plots[0];
+        let times = plot
+            .column("time")
+            .ok_or_else(|| anyhow::anyhow!("transient time"))?
+            .iter()
+            .map(|value| value.re)
+            .collect::<Vec<_>>();
+        let names = [
+            "v(d)",
+            "v(m1#prepared_drain_prime)",
+            "v(m1#prepared_source_prime)",
+            "i(vd)",
+            "i(vg)",
+            "i(vs)",
+            "i(vb)",
+            "v(m1#prepared_charge_deficit)",
+        ];
+        for row in group {
+            let expected = row
+                .split_whitespace()
+                .skip(7)
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(expected.len(), if case.nqs == 1 { 9 } else { 8 });
+            let time = expected[0];
+            let right = times.partition_point(|&sample| sample < time);
+            assert!(
+                right > 0 && right < times.len(),
+                "{time:e} outside transient grid"
+            );
+            let left = right - 1;
+            let fraction = (time - times[left]) / (times[right] - times[left]);
+            for (index, (name, &reference)) in names.into_iter().zip(&expected[1..]).enumerate() {
+                let a = value(plot, name, left).re;
+                let b = value(plot, name, right).re;
+                let actual = fraction.mul_add(b - a, a);
+                let (actual, absolute) = match index {
+                    0..=2 => (actual, 1e-8),
+                    3..=6 => (actual, 1e-12),
+                    _ => (actual * NQS_STATE_SCALE, 1e-21),
+                };
+                close(actual, reference, 2e-5, absolute, name, row);
             }
         }
     }

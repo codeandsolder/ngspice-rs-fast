@@ -218,6 +218,10 @@ pub(super) struct SourceStart {
     pub intrinsic: [usize; 4],
     /// Source-supplied VDS, VGS, VBS; unset components retain source defaults.
     pub voltages: [Option<Real>; 3],
+    /// Cold junction coordinates when every supplied IC component is zero.
+    pub junction_default: Option<[Real; 3]>,
+    /// Hidden dynamic coordinate initialized at equilibrium, when present.
+    pub equilibrium_coordinate: Option<usize>,
     pub off: bool,
 }
 
@@ -245,8 +249,13 @@ impl SourceStart {
             SourceStartOutcome::InitialHistory
         } else if states.device_limiting() {
             match states.phase() {
-                IterationPhase::Junction if self.has_settings() => {
-                    if !self.off && self.voltages.iter().all(|value| value.unwrap_or(0.) == 0.) {
+                IterationPhase::Junction
+                    if self.has_settings() || self.junction_default.is_some() =>
+                {
+                    if !self.off
+                        && self.junction_default.is_none()
+                        && self.voltages.iter().all(|value| value.unwrap_or(0.) == 0.)
+                    {
                         return None;
                     }
                     SourceStartOutcome::Junction
@@ -260,6 +269,11 @@ impl SourceStart {
         let [d, g, s, b] = self.external.map(|row| coordinates[row]);
         let supplied = if self.off {
             [0.; 3]
+        } else if outcome == SourceStartOutcome::Junction
+            && self.voltages.iter().all(|value| value.unwrap_or(0.) == 0.)
+            && let Some(default) = self.junction_default
+        {
+            default
         } else {
             let defaults = if outcome == SourceStartOutcome::InitialHistory {
                 [d - s, g - s, b - s]
@@ -272,6 +286,9 @@ impl SourceStart {
         let reference = coordinates[source];
         for (row, voltage) in [drain, gate, bulk].into_iter().zip(supplied) {
             coordinates[row] = reference + voltage;
+        }
+        if let Some(row) = self.equilibrium_coordinate {
+            coordinates[row] = 0.;
         }
         Some(outcome)
     }
