@@ -51,7 +51,7 @@ fn power(plot: &Plot, index: usize) -> f64 {
 
 fn close(got: f64, expected: f64, label: impl std::fmt::Debug) {
     assert!(
-        (got - expected).abs() <= 1e-49 + 2e-10 * expected.abs(),
+        (got - expected).abs() <= 2e-10_f64.mul_add(expected.abs(), 1e-49),
         "{label:?}: {got:e} != {expected:e}",
     );
 }
@@ -99,7 +99,7 @@ fn frequency_refresh_and_signed_flicker_corner() -> SpiceResult<()> {
     for index in 0..plot.point_count() {
         let f = plot.value("frequency", index).unwrap().re;
         // Common-mode injections cancel exactly in the difference.
-        let expected = 1e-24 * (1. - 10. / f) + 4e-24 * (1. + 100. / f);
+        let expected = 4e-24_f64.mul_add(1. + 100. / f, 1e-24 * (1. - 10. / f));
         close(power(&plot, index), expected, f);
     }
     let failure = noise(&mut c, &["lin", "2", "1", "10"]).unwrap_err();
@@ -114,7 +114,7 @@ fn frequency_refresh_and_signed_flicker_corner() -> SpiceResult<()> {
         let f = plot.value("frequency", index).unwrap().re;
         // Coherent cancellation with one rail leaves the same common PSD
         // as a single input; the two independent rail factors stay separate.
-        let expected = (3e-15 * f).powi(2) + 1e-24 * (1. - 10. / f);
+        let expected = (3e-15 * f).mul_add(3e-15 * f, 1e-24 * (1. - 10. / f));
         close(power(&plot, index), expected, f);
     }
     Ok(())

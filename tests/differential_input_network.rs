@@ -84,7 +84,7 @@ fn run(
 fn close(got: Complex, want: Complex) {
     let error = (got - want).magnitude();
     assert!(
-        error <= 1e-11 + 2e-9 * want.magnitude(),
+        error <= 2e-9_f64.mul_add(want.magnitude(), 1e-11),
         "{got:?} != {want:?}; error {error:e}"
     );
 }
@@ -108,34 +108,35 @@ fn phase_responses(s: Complex) -> (Complex, Complex) {
 // matrix, independently of the companion equations and internal topology.
 fn expected(
     voltages: [Complex; 4],
-    s: Complex,
+    frequency: Complex,
     gmin: f64,
     phase_filter: bool,
     buffer: bool,
 ) -> ([Complex; 2], [Complex; 4]) {
     let [vp, vn, dd, ss] = voltages;
     let [vp, vn, dd] = [vp - ss, vn - ss, dd - ss];
-    let (h, mut z) = if phase_filter {
-        phase_responses(s)
+    let (transfer, mut impedance) = if phase_filter {
+        phase_responses(frequency)
     } else {
         (ONE, Complex::ZERO)
     };
     let pole = if buffer {
         // Independent buffer unloads the preceding phase stage.
-        z = ONE;
-        s * Complex::real(POLE_CAP)
+        impedance = ONE;
+        frequency * Complex::real(POLE_CAP)
     } else {
         Complex::ZERO
     };
-    let y = s + Complex::real(gmin);
-    let rail = y * Complex::real(RAIL_CAP);
-    let diff = y * Complex::real(DIFF_CAP);
-    let d = h * (vp - vn) / (ONE + z * (pole + Complex::real(2.) * (rail + diff)));
-    let sum = (h * (vp + vn) + Complex::real(2.) * z * rail * dd)
-        / (ONE + z * (pole + Complex::real(2.) * rail));
+    let charge_admittance = frequency + Complex::real(gmin);
+    let rail = charge_admittance * Complex::real(RAIL_CAP);
+    let diff = charge_admittance * Complex::real(DIFF_CAP);
+    let difference =
+        transfer * (vp - vn) / (ONE + impedance * (pole + Complex::real(2.) * (rail + diff)));
+    let sum = (transfer * (vp + vn) + Complex::real(2.) * impedance * rail * dd)
+        / (ONE + impedance * (pole + Complex::real(2.) * rail));
     let sense = [
-        Complex::real(0.5) * (sum + d),
-        Complex::real(0.5) * (sum - d),
+        Complex::real(0.5) * (sum + difference),
+        Complex::real(0.5) * (sum - difference),
     ];
     let upper = rail * (Complex::real(2.) * dd - sum);
     let currents = if phase_filter || buffer {
@@ -143,8 +144,8 @@ fn expected(
         [Complex::ZERO, Complex::ZERO, upper, -upper]
     } else {
         [
-            rail * (Complex::real(2.) * vp - dd) + diff * d,
-            rail * (Complex::real(2.) * vn - dd) - diff * d,
+            rail * (Complex::real(2.) * vp - dd) + diff * difference,
+            rail * (Complex::real(2.) * vn - dd) - diff * difference,
             upper,
             -rail * sum,
         ]
@@ -220,7 +221,7 @@ fn physical_capacitance_matrix_supports_independent_rail_values() -> SpiceResult
     input.differential_capacitance = 11e-8;
     input.damping_scale = 3.;
     let material = PreparedDifferentialInput::prepare(input)?;
-    let mut c = circuit(
+    let mut circuit_instance = circuit(
         "vplus plus 0 dc 1 ac 1\nvminus minus 0 dc -1 ac 2\n\
          vdd dd 0 dc 3 ac 3\nvss ss 0 dc -2 ac 4",
         &material,
@@ -230,28 +231,29 @@ fn physical_capacitance_matrix_supports_independent_rail_values() -> SpiceResult
         ..Default::default()
     };
     let plot = run(
-        &mut c,
+        &mut circuit_instance,
         AnalysisKind::Ac,
         &["dec", "8", "1", "100meg"],
         &context,
     )?;
     for index in 0..plot.point_count() {
-        let s = Complex::imaginary(TAU * at(&plot, "frequency", index).re);
-        let y = s + Complex::real(input.damping_scale * context.gmin);
+        let frequency = Complex::imaginary(TAU * at(&plot, "frequency", index).re);
+        let charge_admittance = frequency + Complex::real(input.damping_scale * context.gmin);
         let [[pt, pb], [nt, nb]] = input
             .rail_capacitance
-            .map(|row| row.map(|cap| Complex::real(cap) * y));
-        let diff = Complex::real(input.differential_capacitance) * y;
-        let pole = s * Complex::real(POLE_CAP);
-        let a = ONE + pole + pt + pb + diff;
-        let b = ONE + pole + nt + nb + diff;
-        let h = phase_responses(s).0;
+            .map(|row| row.map(|cap| Complex::real(cap) * charge_admittance));
+        let diff = Complex::real(input.differential_capacitance) * charge_admittance;
+        let pole = frequency * Complex::real(POLE_CAP);
+        let plus_diagonal = ONE + pole + pt + pb + diff;
+        let minus_diagonal = ONE + pole + nt + nb + diff;
+        let transfer = phase_responses(frequency).0;
         // Inputs relative to VSS are -3/-2, supply span is -1.
-        let u = Complex::real(-3.) * h - pt;
-        let v = Complex::real(-2.) * h - nt;
-        let determinant = a * b - diff * diff;
-        let vp = (b * u + diff * v) / determinant;
-        let vn = (a * v + diff * u) / determinant;
+        let plus_rhs = Complex::real(-3.) * transfer - pt;
+        let minus_rhs = Complex::real(-2.) * transfer - nt;
+        let off_diagonal_product = diff * diff;
+        let determinant = plus_diagonal * minus_diagonal - off_diagonal_product;
+        let vp = (minus_diagonal * plus_rhs + diff * minus_rhs) / determinant;
+        let vn = (plus_diagonal * minus_rhs + diff * plus_rhs) / determinant;
         let upper = -pt * (ONE + vp) - nt * (ONE + vn);
         check_response(
             &plot,
@@ -276,14 +278,14 @@ fn buffered_differential_ramp_uses_physical_charge_and_configured_damping() -> S
         ..Default::default()
     };
     let physical = 2. * (RAIL_CAP + DIFF_CAP);
-    let decay = 1. + context.gmin * physical;
+    let decay = context.gmin.mul_add(physical, 1.);
     let tau = (POLE_CAP + physical) / decay;
     let ramp = 1e-6;
     let integral = |t: f64| {
         if t <= 0. {
             0.
         } else {
-            (t + tau * (-t / tau).exp_m1()) / decay
+            tau.mul_add((-t / tau).exp_m1(), t) / decay
         }
     };
     for method in ["method=trap", "method=gear"] {
@@ -300,7 +302,7 @@ fn buffered_differential_ramp_uses_physical_charge_and_configured_damping() -> S
             for (name, sign) in [("v(senseplus)", 0.5), ("v(senseminus)", -0.5)] {
                 let actual = at(&plot, name, index).re;
                 assert!(
-                    (actual - sign * differential).abs() <= 2e-5,
+                    f64::mul_add(sign, -differential, actual).abs() <= 2e-5,
                     "{method}: t={t:e} {actual:e}"
                 );
             }
@@ -393,7 +395,7 @@ struct MeasuredCase<'a> {
 }
 
 impl<'a> MeasuredCase<'a> {
-    fn parse(columns: [&'a str; 19]) -> Self {
+    fn parse(columns: &[&'a str; 19]) -> Self {
         Self {
             archive: columns[0],
             basis: columns[2],
@@ -453,7 +455,9 @@ impl<'a> MeasuredCase<'a> {
                 *lower = *lower - active;
             }
             *measured_output = active
-                + Complex::real(1e-11 * (self.excitation("dd") + self.excitation("ss") - 2. * out));
+                + Complex::real(
+                    1e-11 * ((-2_f64).mul_add(out, self.excitation("dd") + self.excitation("ss"))),
+                );
         } else {
             // Fixed independently characterized RROPAMP experiment:
             // GBW=100 kHz, AVOL=1000, RLOAD=1k, ROUT=10k, ZX=100, Cm=1p.
@@ -487,7 +491,7 @@ fn measured_physical_input_ac_networks() -> SpiceResult<()> {
     };
     let mut cases = 0;
     for group in rows.chunk_by(|a, b| a[..8] == b[..8]) {
-        let case = MeasuredCase::parse(group[0]);
+        let case = MeasuredCase::parse(&group[0]);
         let mut c = case.circuit()?;
         cases += 1;
         for row in group {
@@ -516,7 +520,7 @@ fn measured_physical_input_ac_networks() -> SpiceResult<()> {
                 );
                 let error = (predicted - measured).magnitude();
                 assert!(
-                    error <= 5e-12 + 5e-8 * measured.magnitude(),
+                    error <= 5e-8_f64.mul_add(measured.magnitude(), 5e-12),
                     "{} case {} {} f={f:e} terminal {index}: {predicted:?} != {measured:?}; error {error:e}",
                     row[0],
                     row[1],

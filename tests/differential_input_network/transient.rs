@@ -151,8 +151,12 @@ impl Mode {
         // At most 0.5 ns: independent RK4 error is negligible compared with
         // the 5 ns and 10 ns integration companions under qualification.
         let mut time = start;
-        while time < end {
-            let dt = (end - time).min(0.5e-9);
+        loop {
+            let remaining = end - time;
+            if remaining <= 0. {
+                break;
+            }
+            let dt = remaining.min(0.5e-9);
             let midpoint = dt.mul_add(0.5, time);
             let k1 = self.derivative(time, *state);
             let shifted = |k: State, h: f64| std::array::from_fn(|i| h.mul_add(k[i], state[i]));
@@ -213,8 +217,8 @@ fn coupled_phase_transient_matches_independent_loaded_ode() -> SpiceResult<()> {
                 previous = t;
                 let [sum, diff] = std::array::from_fn(|i| modes[i].sensed(states[i]));
                 for (name, expected) in [
-                    ("v(senseplus)", 0.5 * (sum + diff)),
-                    ("v(senseminus)", 0.5 * (sum - diff)),
+                    ("v(senseplus)", sum.midpoint(diff)),
+                    ("v(senseminus)", sum.midpoint(-diff)),
                 ] {
                     let actual = at(&plot, name, index).re;
                     max_voltage = max_voltage.max((actual - expected).abs());
