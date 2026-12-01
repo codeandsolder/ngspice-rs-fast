@@ -17,24 +17,24 @@ use ngspice_rs::netlist::source::parse_deck_text;
 use ngspice_rs::primitives::{AnalysisKind, SpiceResult};
 use std::path::Path;
 
-pub struct Fixture {
-    pub(crate) path: &'static str,
-    pub(crate) title: &'static str,
+pub(super) struct Fixture {
+    pub(super) path: &'static str,
+    pub(super) title: &'static str,
 }
 
 impl Fixture {
-    pub(crate) fn deck(&self, body: &str) -> SpiceResult<Netlist> {
+    pub(super) fn deck(&self, body: &str) -> SpiceResult<Netlist> {
         Parser::new().parse_deck(&parse_deck_text(
             Path::new(self.path),
             &format!("{}\n{body}\n.end\n", self.title),
         ))
     }
 
-    pub(crate) fn circuit(&self, body: &str) -> SpiceResult<Circuit> {
+    pub(super) fn circuit(&self, body: &str) -> SpiceResult<Circuit> {
         Circuit::from_netlist(&self.deck(body)?)
     }
 
-    pub(crate) fn run_all(&self, body: &str) -> SpiceResult<Vec<Plot>> {
+    pub(super) fn run_all(&self, body: &str) -> SpiceResult<Vec<Plot>> {
         let netlist = self.deck(body)?;
         let config = RunConfig::from_netlist(&netlist)?;
         let request = config.plan_for(&netlist.analyses[0])?;
@@ -43,7 +43,7 @@ impl Fixture {
     }
 }
 
-pub fn run_request(
+pub(super) fn run_request(
     circuit: &mut Circuit,
     kind: AnalysisKind,
     arguments: &[&str],
@@ -53,25 +53,25 @@ pub fn run_request(
         .and_then(|plan| plan.run(circuit, &AnalysisContext::default()))
 }
 
-pub fn op(circuit: &mut Circuit) -> Plot {
+pub(super) fn op(circuit: &mut Circuit) -> Plot {
     run_request(circuit, AnalysisKind::OperatingPoint, &[]).unwrap()
 }
 
-pub fn value(plot: &Plot, name: &str, point: usize) -> f64 {
+pub(super) fn value(plot: &Plot, name: &str, point: usize) -> f64 {
     let index = plot
         .variable_index(name)
         .unwrap_or_else(|| panic!("missing {name}: {:?}", plot.variables()));
     plot.row(point).unwrap()[index].re
 }
 
-pub fn close(actual: f64, expected: f64, relative: f64, absolute: f64) {
+pub(super) fn close(actual: f64, expected: f64, relative: f64, absolute: f64) {
     assert!(
         (actual - expected).abs() <= relative.mul_add(expected.abs(), absolute),
         "{actual:e} != {expected:e}"
     );
 }
 
-pub fn bias(circuit: &Circuit) -> ngspice_rs::analysis::newton::NewtonSolution<TrialState> {
+pub(super) fn bias(circuit: &Circuit) -> ngspice_rs::analysis::newton::NewtonSolution<TrialState> {
     ngspice_rs::analysis::bias::solve_dc(
         circuit,
         &ModelContext::default(),
@@ -83,14 +83,14 @@ pub fn bias(circuit: &Circuit) -> ngspice_rs::analysis::newton::NewtonSolution<T
     .unwrap()
 }
 
-pub fn row(circuit: &Circuit, node: &str) -> usize {
+pub(super) fn row(circuit: &Circuit, node: &str) -> usize {
     circuit
         .unknowns()
         .node_row(circuit.nodes().get(node).unwrap())
         .unwrap()
 }
 
-pub fn entry(matrix: &SparseMatrix, row: usize, col: usize) -> f64 {
+pub(super) fn entry(matrix: &SparseMatrix, row: usize, col: usize) -> f64 {
     matrix
         .triplets()
         .iter()
@@ -101,7 +101,7 @@ pub fn entry(matrix: &SparseMatrix, row: usize, col: usize) -> f64 {
 
 /// The native Newton residual: initial -b followed by each sparse A*x
 /// contribution in stored triplet order, including repeated coordinates.
-pub fn residual(a: &SparseMatrix, b: &Vector, x: &Vector) -> Vec<f64> {
+pub(super) fn residual(a: &SparseMatrix, b: &Vector, x: &Vector) -> Vec<f64> {
     let mut result: Vec<f64> = b.as_slice().iter().map(|v| -v).collect();
     for triplet in a.triplets() {
         result[triplet.row] = f64::mul_add(
@@ -114,7 +114,7 @@ pub fn residual(a: &SparseMatrix, b: &Vector, x: &Vector) -> Vec<f64> {
 }
 
 #[derive(Clone, Copy)]
-pub enum JacobianMatrices {
+pub(super) enum JacobianMatrices {
     SmallSignal,
     SmallSignalAndNewton,
 }
@@ -122,7 +122,7 @@ pub enum JacobianMatrices {
 /// Check every node voltage column against a central difference of A(x)*x-b(x).
 /// Explicit skip policies retain known C-model approximations without hiding
 /// the other rows/columns or weakening their model-specific tolerances.
-pub fn check_dc_jacobian(
+pub(super) fn check_dc_jacobian(
     circuit: &Circuit,
     body: &str,
     relative: f64,
@@ -194,7 +194,7 @@ pub fn check_dc_jacobian(
 
 /// Preserve each bias grid's ordered primary/mirrored fixtures; model cards,
 /// polarity and geometry are supplied by the individual test.
-pub fn mirrored_bias_decks(
+pub(super) fn mirrored_bias_decks(
     biases: &[(f64, f64)],
     primary: impl Fn(f64, f64) -> String,
     mirrored: impl Fn(f64, f64) -> String,

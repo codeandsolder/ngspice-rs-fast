@@ -282,7 +282,7 @@ fn transient_stats(name: &str, text: &str) {
     }
 }
 
-pub fn rc() {
+pub(super) fn rc() {
     let text = rc_text(64, 1000);
     run("rc_transient", &text, |plot| {
         let out = plot.column("v(n1)").unwrap();
@@ -314,7 +314,7 @@ fn verify_inverter(plot: &Plot) {
     );
 }
 
-pub fn nonlinear() {
+pub(super) fn nonlinear() {
     let text = nonlinear_text(48, 64);
     run("nonlinear_mixed", &text, verify_inverter);
     // A separate operating-point load fixture with both channels conducting.
@@ -357,13 +357,13 @@ fn verify_compact(plot: &Plot) {
     }
 }
 
-pub fn compact() {
+pub(super) fn compact() {
     let text = compact_text(96, 32, true);
     run("compact_model_array", &text, verify_compact);
     load_kernel("compact_model_device_load", &text, 64);
 }
 
-pub fn compact_bsim4() {
+pub(super) fn compact_bsim4() {
     let text = compact_text(96, 32, false);
     run("bsim4_model_array", &text, verify_compact);
     load_kernel("bsim4_device_load", &text, 64);
@@ -371,7 +371,7 @@ pub fn compact_bsim4() {
 
 /// A long settled-bias run isolates nonlinear constitutive evaluation,
 /// state writeback, and sparse assembly from parsing, solving and encoding.
-pub fn bsim4_load_kernel(diverse: bool) {
+pub(super) fn bsim4_load_kernel(diverse: bool) {
     let (name, text) = if diverse {
         ("bsim4_modes_load_kernel", compact_modes_text(32))
     } else {
@@ -425,7 +425,7 @@ fn compact_modes_text(sweeps: u32) -> String {
     deck
 }
 
-pub fn compact_modes() {
+pub(super) fn compact_modes() {
     let text = compact_modes_text(32);
     run("compact_mode_matrix", &text, |plot| {
         let last = plot.point_count() - 1;
@@ -469,7 +469,7 @@ fn verify_rf(plot: &Plot) {
     }
 }
 
-pub fn rf() {
+pub(super) fn rf() {
     run("rf_multiport", &rf_text(8, 64), verify_rf);
 }
 
@@ -486,13 +486,13 @@ fn verify_ltra(plot: &Plot) {
     assert!(out.into_iter().any(|v| v.re > 0.1));
 }
 
-pub fn ltra() {
+pub(super) fn ltra() {
     let text = ltra_text(1500);
     run("ltra_history", &text, verify_ltra);
     transient_stats("ltra_history", &text);
 }
 
-pub fn parameters() {
+pub(super) fn parameters() {
     let text = "independent resistor and stimulus ensemble\nv1 in 0 1\nr1 in out 1k\nr2 out 0 1k\n.dc @r1[resistance] 1k 16k 1k v1 1 8 1\n.end\n";
     run("parameter_ensemble", text, |plot| {
         assert_eq!(plot.point_count(), 128);
@@ -590,7 +590,7 @@ pub fn parameters() {
     }
 }
 
-pub fn smoke() {
+pub(super) fn smoke() {
     run("smoke_rc", &rc_text(4, 100), |p| {
         assert!(p.point_count() > 10);
     });

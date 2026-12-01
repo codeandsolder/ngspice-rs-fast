@@ -68,7 +68,12 @@ fn point_deck(deck: &str, inner: (&str, f64), outer: (&str, f64), index: usize) 
 
 /// Run Rust's nested `.dc` and independent fresh C operating points for
 /// each parameter combination. The inner parameter varies fastest.
-pub fn nested(tag: &str, deck: &str, inner: (&str, &[f64]), outer: (&str, &[f64])) -> (Plot, Plot) {
+pub(super) fn nested(
+    tag: &str,
+    deck: &str,
+    inner: (&str, &[f64]),
+    outer: (&str, &[f64]),
+) -> (Plot, Plot) {
     let binary = Ngspice::pinned().expect("pinned C reference");
     assert!(!inner.1.is_empty() && !outer.1.is_empty());
     assert!(inner.1.iter().chain(outer.1).all(|v| v.is_finite()));

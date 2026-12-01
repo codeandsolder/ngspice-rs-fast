@@ -7,7 +7,7 @@ use ngspice_rs::primitives::SpiceResult;
 use residual::static_residual;
 
 #[track_caller]
-pub fn close(actual: f64, expected: f64, rel: f64, abs: f64) {
+pub(super) fn close(actual: f64, expected: f64, rel: f64, abs: f64) {
     assert!(
         (actual - expected).abs() <= rel.mul_add(expected.abs(), abs),
         "{actual:e} != {expected:e}"
@@ -18,7 +18,7 @@ pub fn close(actual: f64, expected: f64, rel: f64, abs: f64) {
 /// scalar witness evaluates the unintegrated load and unswept capacitance
 /// matrix, never a discretized companion Jacobian. Any coexisting exact
 /// charge must be linear; its signed value is independently supplied.
-pub fn assert_partials(
+pub(super) fn assert_partials(
     circuit: &Circuit,
     context: &ModelContext,
     state: &[Vector],
@@ -157,7 +157,7 @@ pub fn assert_partials(
 
 /// Composite Simpson quadrature of the independent scalar capacitance
 /// one-forms on a closed rectangular trajectory in the two drive biases.
-pub fn rectangle(
+pub(super) fn rectangle(
     caps: impl Fn(f64, f64) -> SpiceResult<[f64; 2]>,
     [a, b, c, d]: [f64; 4],
 ) -> SpiceResult<([f64; 2], [f64; 2])> {
