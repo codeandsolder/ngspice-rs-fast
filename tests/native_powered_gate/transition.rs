@@ -108,7 +108,10 @@ impl Material {
             factor_max,
             4. * (self.multiplier - 1.).abs()
                 * resistance_max
-                * (2. * lo - 1.).abs().max((2. * hi - 1.).abs()),
+                * 2.0_f64
+                    .mul_add(lo, -1.)
+                    .abs()
+                    .max(2.0_f64.mul_add(hi, -1.).abs()),
         );
         tolerance * (denominator_min.recip() + slope / denominator_min.powi(2))
     }

@@ -119,7 +119,7 @@ fn independent_ac_terminal_basis() -> SpiceResult<()> {
         )?
         .run(&mut circuit, &config.context())?;
         let (pairs, remainder) = expected.as_chunks::<2>();
-        assert!(remainder.is_empty());
+        assert_eq!(remainder, []);
         assert_eq!(pairs.len(), CURRENTS.len());
         for (name, pair) in CURRENTS.into_iter().zip(pairs) {
             let actual = plot.value(name, 0).unwrap();

@@ -186,3 +186,58 @@ known source boundaries a nonmonotone control excursion that crosses
 both thresholds without a sampled indication can remain undetected;
 timestep refinement is required for such an excitation. TIMETOL is
 localization tolerance, not a physical delay or breakpoint merge distance.
+
+## Physical rail-powered combinational gates
+
+The source-neutral electrical interface is:
+
+```spice
+a1 %vd(vdd vss) %v[q qbar] %v[input1 input2 null] gate
+.model gate rail_powered_gate(operation=0 source_resistance=10
++ sink_resistance=30 impedance_multiplier=2 rise_time=1u fall_time=2u
++ rise_delay=500n fall_delay=800n cap_upper=2n cap_lower=3n
++ minimum_supply=3 off_upper_scale=0.1 off_lower_scale=5
++ damping_scale=1 timetol=1p)
+```
+
+The supply pair is ordered upper/lower. Both output slots are always present
+in the vector; a literal `null` omits that electrical port, whereas `0`
+connects it to the reference node. The same distinction applies to the
+input vector (at most 64 slots); absent inputs do not participate in the
+Boolean reduction. Operations 0, 1, 2 and 3 select AND, OR, odd parity and
+exactly-one, respectively. Exactly-one differs from parity for three or
+more asserted inputs. No artificial analog input loading is introduced.
+
+The threshold defaults to the supply midpoint; `threshold_offset` binds a
+voltage relative to the lower rail instead. Input high requires a strict
+greater-than comparison. A supply span below `minimum_supply` selects the
+finite off network. The producer resolves source-specific default/alias
+rules and supplies explicit physical parameters. Optional Boolean `ic`
+selects the bias output state; transient input evaluation is live thereafter.
+
+The output network uses the shared mixed-signal rail-divider material
+for two independent current paths. Its unloaded phase evolves at the
+full-scale directional slew rate; the complementary port uses the same
+phase reflected about its midpoint. Interrupted ramps preserve their
+current fraction. Propagation is inertial, not transport. Under-voltage
+removes the live drive and recovery restarts the rising state from zero.
+Off conductances are the configured gmin times the two off scales.
+Rail capacitors remain connected even while off; the deterministic
+damping conductance is capacitance times damping scale times gmin.
+Their charge/current histories use the ordinary scalar companion
+integrator, with one independent pair per nondegenerate capacitor.
+Electrical aliases collapse matrix incidence, not source identity.
+
+AC freezes the converged output state and includes the physical rail
+conductance and capacitance matrix. The two physical branches contribute
+independent thermal current noise; the numerical capacitor damping does
+not. There is no ideal hidden voltage-source output or independent rail
+current approximation. State transitions derive solely from the accepted
+receiver/ramp history and are discarded with a rejected trial.
+
+The native tests replay 213 independent forced DC rows, 64 complex AC
+terminal columns, 84 output-referred noise measurements and the defined
+input-referred measurements, 184 phase samples, and 2,373 measured
+transition-current pairs at their original timestamps. They additionally
+exercise bidirectional DC sweeps, hierarchical omitted ports, shared rail
+aliases and four-capacitor history publication/rollback.
