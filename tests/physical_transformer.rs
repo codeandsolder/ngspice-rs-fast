@@ -3,7 +3,8 @@ use std::{fmt::Write as _, path::Path};
 
 use ngspice_rs::analysis::{AnalysisInput, Plot, RunConfig};
 use ngspice_rs::devices::{
-    Circuit, Device, Limit, ModelContext, TransientTiming,
+    Circuit, ControlReference, ControlledKind, ControlledSource, Limit, ModelContext,
+    TransientTiming,
     nport::PortTerminals,
     transformer::{
         Regularization,
@@ -15,7 +16,7 @@ use ngspice_rs::devices::{
 };
 use ngspice_rs::maths::Vector;
 use ngspice_rs::netlist::{Parser, source::parse_deck_text};
-use ngspice_rs::primitives::{AnalysisKind, Complex, NodeId, Real, SpiceError, SpiceResult};
+use ngspice_rs::primitives::{AnalysisKind, Complex, NodeId, Real, SpiceResult};
 
 fn rows(input: &str) -> Vec<Vec<Real>> {
     input
@@ -341,7 +342,7 @@ fn saturating_flux_taylor_matches_signed_equation_at_high_order() -> SpiceResult
         .unwrap();
     let row = c.branch_rows(device).unwrap().start;
     let run = c.prepare_run();
-    let mut dae = run.prepare_physical_dae(
+    let dae = run.prepare_physical_dae(
         &ModelContext::default(),
         TransientTiming::new(1e-6, 1e-3, 1e-6)?,
     )?;
@@ -404,5 +405,119 @@ fn invalid_composites_fail_atomically() -> SpiceResult<()> {
     assert!(transformer.bind(&mut c, "atra", &ports).is_err());
     assert_eq!(c.nodes().len(), node_count);
     assert_eq!(c.device_count(), count);
+    Ok(())
+}
+
+fn lossy_parameters() -> PhysicalTransformerParameters {
+    let mut p = coefficients(finite(3));
+    p.series_resistance = 0.7;
+    p.series_inductance = 0.00017;
+    p.series_conductance = 0.05;
+    p.primary_capacitance = 1e-6;
+    p.insulation_conductance = 0.1;
+    p.magnetizing_conductance = 1. / 120.;
+    p.magnetizing = Some(MagnetizingBranch {
+        law: MagnetizingLaw::Linear(0.001),
+        initial_current: None,
+    });
+    p
+}
+
+#[test]
+fn composite_noise_obeys_fluctuation_dissipation() -> SpiceResult<()> {
+    for temperature in [-20., 27., 100.] {
+        let transformer =
+            PhysicalTransformer::prepare(vec![10000., -20000., 5000.], lossy_parameters())?;
+        let ports = [
+            ("p".into(), "0".into()),
+            ("s".into(), "0".into()),
+            ("t".into(), "0".into()),
+        ];
+        let loads = format!("Rs s 0 3\nRt t 0 5\n.temp {temperature}");
+        let (mut c, config) = circuit(&format!("Vdrive p 0 AC 1\n{loads}"))?;
+        bind(&mut c, &transformer, "atra", &ports)?;
+        let request = AnalysisInput::with_arguments(
+            AnalysisKind::Noise,
+            ["v(s)", "vdrive", "lin", "3", "100", "10000"],
+        );
+        let plots = config.plan(request)?.run_plots(&mut c, &config.context())?;
+        let (mut c, config) = circuit(&format!("Vdrive p 0 0\nItest 0 s AC 1\n{loads}"))?;
+        bind(&mut c, &transformer, "atra", &ports)?;
+        let impedance = run(
+            &mut c,
+            &config,
+            AnalysisKind::Ac,
+            &["lin", "3", "100", "10000"],
+            false,
+        )?;
+        for index in 0..3 {
+            let resistance = impedance.value("v(s)", index).unwrap().re;
+            assert!(resistance > 0.);
+            let expected =
+                4. * ngspice_rs::devices::noise::BOLTZMANN * (temperature + 273.15) * resistance;
+            let amplitude = plots[0].value("onoise_spectrum", index).unwrap().re;
+            close(amplitude.powi(2), expected, 1e-29, 1e-8);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn hierarchical_occurrences_observe_external_winding_currents() -> SpiceResult<()> {
+    let (mut c, config) = circuit(
+        "V1 p1 0 AC 1\nV2 s1 0 AC 2\nV3 t1 0 AC 3\nV4 p2 0 AC 4\nV5 s2 0 AC 5\nV6 t2 0 AC 6",
+    )?;
+    let p = lossy_parameters();
+    let first = PhysicalTransformer::prepare(vec![10000., -20000., 5000.], p)?;
+    let mut changed = p;
+    changed.insulation_conductance *= 2.;
+    changed.primary_capacitance *= 3.;
+    let second = PhysicalTransformer::prepare(vec![10000., 5000., -20000.], changed)?;
+    for (instance, recipe) in [(1, &first), (2, &second)] {
+        let name = format!("x{instance}::atra");
+        let ports = ["p", "s", "t"].map(|prefix| (format!("{prefix}{instance}"), "0".into()));
+        bind(&mut c, recipe, &name, &ports)?;
+        for winding in 0..3 {
+            let reference = if winding == 0 {
+                name.clone()
+            } else {
+                format!("{name}:winding{winding}")
+            };
+            let output = c.add_node(&format!("obs{instance}_{winding}"))?;
+            c.add_device(Box::new(ControlledSource::current_controlled(
+                format!("h{instance}_{winding}"),
+                ControlledKind::Ccvs,
+                [output, NodeId::GROUND],
+                ControlReference {
+                    name: reference,
+                    location: None,
+                },
+                1.,
+            )?))?;
+        }
+    }
+    c.finalize()?;
+    let plot = run(
+        &mut c,
+        &config,
+        AnalysisKind::Ac,
+        &["lin", "1", "2000", "2000"],
+        false,
+    )?;
+    for instance in 1..=2 {
+        for winding in 0..3 {
+            let external = -plot
+                .value(&format!("i(v{})", (instance - 1) * 3 + winding + 1), 0)
+                .unwrap();
+            let branch = plot
+                .value(&branch_name(&format!("x{instance}::atra"), winding), 0)
+                .unwrap();
+            let observed = plot
+                .value(&format!("v(obs{instance}_{winding})"), 0)
+                .unwrap();
+            close_complex(branch, external, 1e-11, 1e-9);
+            close_complex(observed, external, 1e-11, 1e-9);
+        }
+    }
     Ok(())
 }

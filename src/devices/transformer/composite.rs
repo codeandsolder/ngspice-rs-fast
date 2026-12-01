@@ -333,7 +333,7 @@ impl Device for ExternalCurrents {
     }
     fn setup_matrix(&self, setup: &mut MatrixSetup<'_>) -> SpiceResult<bool> {
         for (index, port) in self.terminals.chunks_exact(2).enumerate() {
-            setup.inductor(port[0], port[1], setup.branch(index)?);
+            setup.voltage_branch(port[0], port[1], setup.branch(index)?);
         }
         Ok(true)
     }
