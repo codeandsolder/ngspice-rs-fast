@@ -3,7 +3,7 @@
 //! fixture metadata, and model-specific checks remain in `golden_rawfiles.rs`.
 
 /// Exact C rawfile variable order shared by `sens_ac_mos`, `sens_ac_mos_op`.
-pub const SENSITIVITY_AC_MOS: &[&str] = &[
+pub(crate) const SENSITIVITY_AC_MOS: &[&str] = &[
     "frequency",
     "v(m1:af)",
     "v(m1:cbd)",
@@ -243,7 +243,7 @@ pub const SENSITIVITY_AC_MOS: &[&str] = &[
 ];
 
 /// Exact C rawfile variable order shared by `sens_mesa`, `sens_mesa3`.
-pub const SENSITIVITY_MESA3: &[&str] = &[
+pub(crate) const SENSITIVITY_MESA3: &[&str] = &[
     "v(z2:vto)",
     "v(rg:af)",
     "v(rg:bv_max)",
@@ -424,7 +424,7 @@ pub const SENSITIVITY_MESA3: &[&str] = &[
 ];
 
 /// Exact C rawfile variable order shared by `sens_mesa4`, `sens_mesa4_ts`.
-pub const SENSITIVITY_MESA4: &[&str] = &[
+pub(crate) const SENSITIVITY_MESA4: &[&str] = &[
     "v(z1:vto)",
     "v(rg:af)",
     "v(rg:bv_max)",
@@ -536,7 +536,7 @@ pub const SENSITIVITY_MESA4: &[&str] = &[
 ];
 
 /// Exact C rawfile variable order shared by `disto_bjt`.
-pub const DISTORTION_BJT: &[&str] = &[
+pub(crate) const DISTORTION_BJT: &[&str] = &[
     "frequency",
     "v(b)",
     "v(b2)",
@@ -558,7 +558,7 @@ pub const DISTORTION_BJT: &[&str] = &[
 ];
 
 /// Exact C rawfile variable order shared by `m10_mos2_dc`, `m10_mos3_dc`, `m10_mos6_dc`, `m10_mos9_dc`.
-pub const CLASSIC_MOS_DC: &[&str] = &[
+pub(crate) const CLASSIC_MOS_DC: &[&str] = &[
     "v(v-sweep)",
     "v(bf)",
     "v(bn)",
@@ -581,7 +581,7 @@ pub const CLASSIC_MOS_DC: &[&str] = &[
 ];
 
 /// Exact C rawfile variable order shared by `disto_mos1`.
-pub const DISTORTION_MOS1: &[&str] = &[
+pub(crate) const DISTORTION_MOS1: &[&str] = &[
     "frequency",
     "v(d)",
     "v(d2)",
@@ -596,7 +596,7 @@ pub const DISTORTION_MOS1: &[&str] = &[
 ];
 
 /// Exact C rawfile variable order shared by `disto_multi`.
-pub const DISTORTION_MULTI: &[&str] = &[
+pub(crate) const DISTORTION_MULTI: &[&str] = &[
     "frequency",
     "v(a)",
     "v(b)",
@@ -619,7 +619,7 @@ pub const DISTORTION_MULTI: &[&str] = &[
 ];
 
 /// Exact C rawfile variable order shared by `m10_jfet2_dc`, `m10_jfet_dc`, `m10_mesfet_dc`.
-pub const JFET_AND_MESFET_DC: &[&str] = &[
+pub(crate) const JFET_AND_MESFET_DC: &[&str] = &[
     "v(v-sweep)",
     "v(d)",
     "v(d2)",
@@ -636,7 +636,7 @@ pub const JFET_AND_MESFET_DC: &[&str] = &[
 ];
 
 /// Exact C rawfile variable order shared by `sp_attenuator`, `sp_rc`.
-pub const TWO_PORT_S_PARAMETERS: &[&str] = &[
+pub(crate) const TWO_PORT_S_PARAMETERS: &[&str] = &[
     "frequency",
     "v(rbase)",
     "s_1_1",
@@ -661,7 +661,7 @@ pub const TWO_PORT_S_PARAMETERS: &[&str] = &[
 ];
 
 /// Exact C rawfile variable order shared by `switch_dc`, `switch_dc_decimal`.
-pub const SWITCH_DC: &[&str] = &[
+pub(crate) const SWITCH_DC: &[&str] = &[
     "v(v-sweep)",
     "v(a)",
     "v(b)",
@@ -677,13 +677,13 @@ pub const SWITCH_DC: &[&str] = &[
 ];
 
 /// Exact C rawfile variable order shared by `m10_jfet2_tran`, `m10_mesfet_tran`.
-pub const JFET_AND_MESFET_TRANSIENT: &[&str] = &[
+pub(crate) const JFET_AND_MESFET_TRANSIENT: &[&str] = &[
     "time", "v(d)", "v(d2)", "v(dd2)", "v(g)", "v(g2)", "v(in)", "v(vdd)", "i(vdd)", "i(vdd2)",
     "i(vin)", "i(vin2)",
 ];
 
 /// Exact C rawfile variable order shared by `m10_jfet2_temp`, `m10_jfet_temp`.
-pub const JFET_TEMPERATURE: &[&str] = &[
+pub(crate) const JFET_TEMPERATURE: &[&str] = &[
     "temp-sweep",
     "v(d)",
     "v(dp)",
@@ -698,7 +698,7 @@ pub const JFET_TEMPERATURE: &[&str] = &[
 ];
 
 /// Exact C rawfile variable order shared by `m7_conv_bjt_schmitt`.
-pub const BJT_SCHMITT_DC: &[&str] = &[
+pub(crate) const BJT_SCHMITT_DC: &[&str] = &[
     "v(v-sweep)",
     "v(b1)",
     "v(b2)",

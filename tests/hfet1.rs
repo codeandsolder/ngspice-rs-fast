@@ -279,13 +279,13 @@ fn a_hfet1_card_is_noiseless_and_linear_in_distortion() {
     );
     close(
         value(&plot, "inoise_spectrum", 0),
-        4.071371529487329e-09,
+        4.071_371_529_487_329e-09,
         1e-9,
         1e-18,
     );
     close(
         value(&plot, "onoise_spectrum", 0),
-        4.13154618401281e-09,
+        4.131_546_184_012_81e-09,
         1e-9,
         1e-18,
     );

@@ -1004,7 +1004,7 @@ fn existing_effective_options_are_still_applied() {
         (Some(2), Some(4), Some(5.))
     );
     assert_eq!(c.applied().len(), 12);
-    assert!(c.ignored().is_empty());
+    assert_eq!(c.ignored(), []);
 }
 
 #[test]

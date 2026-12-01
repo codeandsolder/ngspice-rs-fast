@@ -13,7 +13,7 @@ use ngspice_rs::primitives::Complex;
 
 use super::report;
 
-pub fn report_storage(name: &str, phase: &str, storage: FactorStorage) {
+pub(crate) fn report_storage(name: &str, phase: &str, storage: FactorStorage) {
     let fill_ratio = f64::from(u32::try_from(storage.factor_entries).unwrap())
         / f64::from(u32::try_from(storage.original_entries).unwrap());
     println!(
@@ -27,7 +27,7 @@ pub fn report_storage(name: &str, phase: &str, storage: FactorStorage) {
     );
 }
 
-pub fn report_work(name: &str, phase: &str, work: FactorWork) {
+pub(crate) fn report_work(name: &str, phase: &str, work: FactorWork) {
     println!(
         "workload={name},phase={phase},order_attempts={},pivot_searches={},fixed_refactors={},successful_factors={},zero_pivots={},singular_failures={},nonfinite_failures={},resource_failures={},invalid_failures={},assembly_rejections={},zero_pivot_retries={}",
         work.order_attempts,
@@ -44,7 +44,7 @@ pub fn report_work(name: &str, phase: &str, work: FactorWork) {
     );
 }
 
-pub fn report_cache(name: &str, phase: &str, telemetry: PatternTelemetry) {
+pub(crate) fn report_cache(name: &str, phase: &str, telemetry: PatternTelemetry) {
     report_work(name, phase, telemetry.work.factor);
     println!(
         "workload={name},phase={phase},cache_totals=true,exact_input_hits={},cache_rhs_solves={},cache_rhs_failures={},real_to_complex={},complex_to_real={}",
@@ -150,7 +150,7 @@ fn ni(
     }
 }
 
-pub fn real(name: &str, width: u32, height: u32, repeats: u32) {
+pub(crate) fn real(name: &str, width: u32, height: u32, repeats: u32) {
     let init = Instant::now();
     let mesh = Mesh::new(width, height);
     let mut bound = SparseMatrix::bound(mesh.pattern.clone()).unwrap();
@@ -284,7 +284,7 @@ pub fn real(name: &str, width: u32, height: u32, repeats: u32) {
     }
 }
 
-pub fn frequency_ensemble(width: u32, height: u32, count: u32) {
+pub(crate) fn frequency_ensemble(width: u32, height: u32, count: u32) {
     let name = "complex_frequency_ensemble";
     let mesh = Mesh::new(width, height);
     let mut g = SparseMatrix::new(mesh.n, mesh.n);

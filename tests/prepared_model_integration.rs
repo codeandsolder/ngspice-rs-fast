@@ -554,7 +554,7 @@ fn prepared_alias_eliminates_circulating_current_before_bias_acceptance() {
             let output = circuit.add_node(&format!("out{index}")).unwrap();
             circuit
                 .add_device(Box::new(
-                    Resistor::new(&format!("r{index}"), [supply, output], 1000.).unwrap(),
+                    Resistor::new(format!("r{index}"), [supply, output], 1000.).unwrap(),
                 ))
                 .unwrap();
             let circulating = if index == 0 { 1e16 } else { 0. };
@@ -1114,7 +1114,7 @@ fn sub_ulp_temperature_rise_has_physical_heat_balance() {
             circuit
                 .add_device(Box::new(
                     IndependentSource::new(
-                        &format!("v{lane}"),
+                        format!("v{lane}"),
                         [input, NodeId::GROUND],
                         true,
                         voltage,
@@ -1128,7 +1128,7 @@ fn sub_ulp_temperature_rise_has_physical_heat_balance() {
                 .add_device(Box::new(
                     PreparedDevice::new(
                         &model,
-                        &format!("x{lane}"),
+                        format!("x{lane}"),
                         vec![input, NodeId::GROUND, temperature, recovery],
                         &parameters,
                         InstanceTemperature::circuit(27.),
@@ -2637,7 +2637,7 @@ fn fixed_ambient_thermal_tile_rebinds_only_when_the_reference_changes() {
             );
             // Evaluate F = G*x - rhs independently at the proposed MNA
             // coordinates, including the offset of the fixed ambient.
-            let expected_heat = ELECTROTHERMAL_PARAMETERS[4] * rise - g * 0.25;
+            let expected_heat = g.mul_add(-0.25, ELECTROTHERMAL_PARAMETERS[4] * rise);
             let heat = solution
                 .as_slice()
                 .iter()
@@ -2648,7 +2648,7 @@ fn fixed_ambient_thermal_tile_rebinds_only_when_the_reference_changes() {
             close(heat, expected_heat);
             close(
                 matrix.get(*t, *t),
-                ELECTROTHERMAL_PARAMETERS[4] - ELECTROTHERMAL_PARAMETERS[0] * 0.02 * 0.25,
+                (ELECTROTHERMAL_PARAMETERS[0] * 0.02).mul_add(-0.25, ELECTROTHERMAL_PARAMETERS[4]),
             );
         }
         let linear = run

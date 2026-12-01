@@ -68,7 +68,7 @@ fn ground_duplicate_and_branch_rows_preserve_sign_and_order() {
         assert!(system.sources.capacity() >= system.sources.len());
         assert_eq!(rows(&system, "i1"), [(a, -1.)]);
         assert_eq!(rows(&system, "i2"), [(a, -1.), (a, 1.)]);
-        assert!(rows(&system, "i3").is_empty());
+        assert_eq!(rows(&system, "i3"), []);
         assert_eq!(rows(&system, "i4"), [(b, 1.)]);
         assert_eq!(rows(&system, "v1").len(), 1);
         assert_eq!(rows(&system, "v1")[0].1, 1.);

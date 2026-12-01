@@ -3,7 +3,7 @@ use ngspice_rs::devices::{AnalysisMode, Circuit, LoadRequest, ModelContext, Stat
 use ngspice_rs::maths::{SparseMatrix, Vector};
 use ngspice_rs::primitives::SpiceResult;
 
-pub fn static_residual(
+pub(super) fn static_residual(
     circuit: &Circuit,
     context: &ModelContext,
     history: &StateHistory,

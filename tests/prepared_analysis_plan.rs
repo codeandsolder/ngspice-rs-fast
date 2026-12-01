@@ -881,7 +881,7 @@ fn produce_model_recipe(
     let child = dir.path().join("sim.lib");
     fs::write(
         &child,
-        r#"*#SIMETRIX
+        r"*#SIMETRIX
 .model global NMOS(LEVEL=1 VTO=.6 KP=180u CGSO=100p CGDO=100p)
 .subckt cell d g
 M1 d g 0 0 global L=2u W=3u
@@ -890,12 +890,12 @@ M1 d g 0 0 global L=2u W=3u
 .model global NMOS(LEVEL=1 VTO=.6 KP=180u RG=40 CGSO=100p CGDO=100p)
 M1 d g 0 0 global L=2u W=3u
 .ends local
-"#,
+",
     )?;
     fs::write(
         &root,
         format!(
-            r#"Mixed model sweep
+            r"Mixed model sweep
 .inc sim.lib
 Vd1 d1 0 2
 Vd2 d2 0 2
@@ -905,7 +905,7 @@ X1 d1 g1 cell
 X2 d2 g2 local
 {directives}
 .end
-"#
+"
         ),
     )?;
     let bundle = prepare(
@@ -943,7 +943,7 @@ fn explicit_mos_reference(
         ("ga", format!("Rg1 g1 ga {rg}\n"))
     };
     let deck = native_deck(&format!(
-        r#"Explicit native reference
+        r"Explicit native reference
 .temp 27
 Vd1 d1 0 2
 Vd2 d2 0 2
@@ -955,7 +955,7 @@ Vg2 g2 0 DC 1.5 AC 1
 M1 d1 {gate} 0 0 ma L=2u W=3u
 M2 d2 gb 0 0 mb L=2u W=3u
 .end
-"#
+"
     ))?;
     let config = RunConfig::from_netlist(&deck)?;
     let mut circuit = config.circuit(&deck)?;
@@ -1126,7 +1126,7 @@ fn candidate_frontend_observations_and_scope_are_not_nominal() -> anyhow::Result
     )?;
     let mut count = 0;
     plan.run(&work, |result| {
-        let expected = 1000. * (count + 1) as f64;
+        let expected = 1000. * f64::from(count + 1);
         assert_eq!(result.kind, AnalysisKind::Transient);
         assert_eq!(result.output.output.saves.len(), 1);
         assert_eq!(result.output.measurements.len(), 1);

@@ -288,7 +288,7 @@ fn a_resistive_circuit_gives_an_empty_real_plot() {
     .unwrap();
     // C writes `Flags: real`, no variables and one point.
     assert_eq!(plot.flags(), PlotFlags::Real);
-    assert!(plot.variables().is_empty());
+    assert_eq!(plot.variables(), []);
     assert_eq!(plot.point_count(), 1);
 }
 

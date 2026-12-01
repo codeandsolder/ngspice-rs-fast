@@ -51,7 +51,7 @@ fn k_devices_have_no_terminals_branches_or_state() {
     let c = circuit(&format!("{PAIR}\nk1 l1 l2 0.5")).unwrap();
     let k = c.device("k1").unwrap();
     assert_eq!(k.designator(), 'k');
-    assert!(k.terminals().is_empty());
+    assert_eq!(k.terminals(), []);
     assert_eq!(k.branch_currents(), 0);
     assert_eq!(k.state_count(), 0);
     let coupling = k.mutual_coupling().unwrap();

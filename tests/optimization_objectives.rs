@@ -918,7 +918,7 @@ fn last_ground_observation_on_axisless_plot_needs_no_raw_columns() {
         },
     )
     .unwrap();
-    assert!(bound.required_columns().is_empty());
+    assert_eq!(bound.required_columns(), [] as [usize; 0]);
     let plan = ScenarioPlan::new(vec![bound]);
     assert_eq!(
         finish(&plan, &full, &scope).observations[0].value,

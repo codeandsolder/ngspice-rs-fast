@@ -430,13 +430,13 @@ fn aggregate_winding_bias_resistance_is_not_copy_scaled_or_physical_loss() -> Sp
                 close(
                     at(&plots[0], "v(p)", 0),
                     Complex::real(2. * bias),
-                    1e-9 * bias.abs() + 1e-30,
+                    1e-9f64.mul_add(bias.abs(), 1e-30),
                 );
                 for (index, current) in [-1., 0., 1.].into_iter().enumerate() {
                     close(
                         at(&plots[1], "v(p)", index),
                         Complex::real(current * bias),
-                        1e-9 * bias.abs() + 1e-30,
+                        1e-9f64.mul_add(bias.abs(), 1e-30),
                     );
                     close(at(&plots[1], "i(l1)", index), Complex::real(current), 1e-10);
                 }
@@ -497,7 +497,7 @@ fn winding_bias_reuses_existing_current_equation_and_keeps_shunts() -> SpiceResu
     // shunt both participate in bias.
     close(at(&plots[0], "i(l1)", 0), Complex::real(0.1), 1e-10);
     close(at(&plots[0], "v(p)", 0), Complex::real(1.), 1e-10);
-    let voltage = 2. / (1. + 10. * (1. / 3. + 1. / 20.));
+    let voltage = 2. / 10.0f64.mul_add(1. / 3. + 1. / 20., 1.);
     close(at(&plots[1], "v(p)", 0), Complex::real(voltage), 1e-10);
     close(
         at(&plots[1], "i(l1)", 0),
@@ -527,7 +527,7 @@ fn coupled_winding_bias_is_removed_from_ac_and_transient_flux() -> SpiceResult<(
         let deviation = [initial[0] - 0.2, initial[1] - 0.3];
         for index in 0..plot.point_count() {
             let time = at(plot, "time", index).re;
-            let common = 0.5 * (deviation[0] + deviation[1]) * (-time / 300e-6).exp();
+            let common = f64::midpoint(deviation[0], deviation[1]) * (-time / 300e-6).exp();
             let differential = 0.5 * (deviation[0] - deviation[1]) * (-time / 100e-6).exp();
             close(
                 at(plot, "i(l1)", index),

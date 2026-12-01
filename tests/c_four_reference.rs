@@ -24,7 +24,6 @@
 
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
-use std::f64::consts::PI;
 use std::fs;
 use std::path::Path;
 

@@ -333,9 +333,9 @@ printf '%s\n' 'command output' 'v1 in 0 2' 'r1 in 0 1k' '.op' '.end'
     }
     let command = executable(
         directory,
-        r#"
+        r"
 printf '%s\n' 'control output' 'v1 in 0 2' 'r1 in 0 1k' '.control' 'op' 'print v(in)' '.endc' '.end'
-"#,
+",
     );
     let output = std::process::Command::new(binary)
         .arg("control")
