@@ -25,7 +25,7 @@ use crate::{
 const KELVIN_OFFSET: f64 = 273.15;
 
 const fn parameter(name: &'static str, slot: usize, offset: f64) -> SourceParameter {
-    SourceParameter { name, slot, offset }
+    SourceParameter::numeric(name, slot, offset)
 }
 
 const FN_PARAMETERS: &[SourceParameter] = &[
@@ -132,6 +132,7 @@ where
             &terminals,
             values,
             InstanceTemperature::circuit(context.temperature),
+            None,
         )?
         .with_source(source);
         Ok(Box::new(device) as Box<dyn Device>)
@@ -168,7 +169,8 @@ pub(super) fn instantiate_fn(
     let source = SourceBinding {
         model_name: model.card().name.clone(),
         designator: 'd',
-        parameters: FN_PARAMETERS,
+        setup_type: super::setup::CDeviceType::Dio,
+        parameters: FN_PARAMETERS.into(),
         gmin_slot: None,
         default_nominal_temperature: None,
         model_ambient: AmbientTemperature::Circuit,
@@ -278,11 +280,13 @@ pub(super) fn instantiate_semiconductor(
     let source = SourceBinding {
         model_name: model.card().name.clone(),
         designator: 'd',
+        setup_type: super::setup::CDeviceType::Dio,
         parameters: if absolute {
             JUNCTION_ABSOLUTE_PARAMETERS
         } else {
             JUNCTION_PARAMETERS
-        },
+        }
+        .into(),
         gmin_slot: Some(4),
         default_nominal_temperature: (!model
             .card()

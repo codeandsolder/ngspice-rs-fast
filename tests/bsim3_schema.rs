@@ -303,11 +303,19 @@ fn version_selection_is_textual_first_wins_and_round_trips() {
             );
         }
     }
-    for (version, directory) in [("3.0", "bsim3v0/"), ("3.1", "bsim3v1/")] {
-        let error = inputs(&format!("version={version} version=3.3.0"), "").unwrap_err();
-        assert!(error.is_not_yet_ported(), "{error}");
-        assert!(error.to_string().contains(directory), "{error}");
-    }
+    let (old, instance) = inputs(
+        "version=3.0 version=3.3.0",
+        "l=1u ic=(0.2,0.6,-0.1) ic=(0.3)",
+    )
+    .unwrap();
+    assert!(old.inputs.get("version").is_none());
+    assert_eq!(
+        instance.initial_conditions(),
+        [Some(0.3), Some(0.6), Some(-0.1)]
+    );
+    let error = inputs("version=3.1 version=3.3.0", "").unwrap_err();
+    assert!(error.is_not_yet_ported(), "{error}");
+    assert!(error.to_string().contains("bsim3v1/"), "{error}");
     let dotted = deck(".model nn nmos level=8 version=3.3.0");
     assert_eq!(dotted.models[0].parameters[1].kind, ParameterKind::Textual);
     for value in ["", "\"3.3.0\"", "{v}", "'3.3.0'"] {

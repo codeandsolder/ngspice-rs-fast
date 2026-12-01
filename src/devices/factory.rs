@@ -82,6 +82,9 @@ impl Preparation<'_> {
                 instance, nodes, occurrence,
             );
         }
+        if crate::devices::bsim3::select_version(model.card())?.starts_with("3.0") {
+            return crate::devices::bsim3::v0::instantiate(instance, nodes, model, context);
+        }
         let physical = match self.bsim3.entry(model.card().name.to_ascii_lowercase()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry
