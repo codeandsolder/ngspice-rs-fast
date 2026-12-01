@@ -510,7 +510,11 @@ fn fn_transient_charge_matches_vendor() -> Result<()> {
     let capacitance = 12. * 0.345_313_3 / (2. * 50.);
     let current = |voltage: f64, slope: f64| {
         let local = voltage / 2.;
-        f64::mul_add(capacitance, slope, 12. * local.signum() * 1e10 * (local / 50.).powi(2) * (-50. / local.abs()).exp())
+        f64::mul_add(
+            capacitance,
+            slope,
+            12. * local.signum() * 1e10 * (local / 50.).powi(2) * (-50. / local.abs()).exp(),
+        )
     };
     let slope = |time: f64| {
         if time < 1. {

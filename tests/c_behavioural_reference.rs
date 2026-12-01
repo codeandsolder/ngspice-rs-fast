@@ -138,9 +138,12 @@ fn every_function_value_and_valid_derivative_matches_live_c() {
                 // slopes on the negative-base branch.
                 if part == "derivative" && bias < 0. {
                     let slope = match *expression {
-                        "acosh(2 + v(in)^2)" => {
-                            Some(2. * bias / f64::mul_add(bias, bias, 2.).mul_add(2. + bias * bias, -1.).sqrt())
-                        }
+                        "acosh(2 + v(in)^2)" => Some(
+                            2. * bias
+                                / f64::mul_add(bias, bias, 2.)
+                                    .mul_add(2. + bias * bias, -1.)
+                                    .sqrt(),
+                        ),
                         "pow(v(in), 3)"
                         | "v(in)**3"
                         | "ternary_fcn(v(in) > 0, v(in)^2, v(in)^3)" => Some(3. * bias * bias),

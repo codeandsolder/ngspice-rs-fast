@@ -60,7 +60,10 @@ fn mixed_voltage_current_column_scales_pivot_repeated_rhs_and_owned_snapshots() 
             let error = sf.check_residual(&rhs, &x).unwrap();
             // Metadata is in original equation units, not R*M*C coordinates.
             let tol = 128.0 * f64::EPSILON * 2.0;
-            close(error.row_bounds[0], tol * 1e20f64.mul_add(x.max_abs(), b[0].abs()));
+            close(
+                error.row_bounds[0],
+                tol * 1e20f64.mul_add(x.max_abs(), b[0].abs()),
+            );
             close(
                 error.row_bounds[1],
                 tol * f64::mul_add((1.0 + 2e20), x.max_abs(), b[1].abs()),

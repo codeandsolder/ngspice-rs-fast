@@ -731,7 +731,11 @@ mod tests {
                 1. + epsilon,
                 1.5,
                 1.5f64.mul_add(voltage, 1.),
-                f64::mul_add((1. + epsilon), -1.5f64.mul_add(voltage, 1.), 1.5 * residual_factor),
+                f64::mul_add(
+                    (1. + epsilon),
+                    -1.5f64.mul_add(voltage, 1.),
+                    1.5 * residual_factor,
+                ),
             ),
             (
                 2.,

@@ -227,8 +227,7 @@ fn gate_lag_makes_the_ac_transconductance_frequency_dependent() {
     let first = plot.row(0).unwrap()[index];
     let last = plot.row(plot.point_count() - 1).unwrap()[index];
     // psmodel.c: gm(0) = gmo (1 - lfgam) and gm(inf) = gmo (1 - hfgam).
-    let ratio =
-        last.re.hypot(last.im) / first.re.hypot(first.im);
+    let ratio = last.re.hypot(last.im) / first.re.hypot(first.im);
     close(ratio, (1. - 0.02) / (1. - 0.1), 1e-4, 0.);
 }
 

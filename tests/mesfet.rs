@@ -337,7 +337,10 @@ fn qggnew(vgs: f64, vgd: f64, phib: f64, vcap: f64, vto: f64, cgs: f64, cgd: f64
     } else {
         (0.5, (vnew - 0.5) / (1. - 0.5 / phib).sqrt())
     };
-    cgd.mul_add(veff2, cgs * (2. * phib).mul_add(1. - (1. - vnew1 / phib).sqrt(), ext))
+    cgd.mul_add(
+        veff2,
+        cgs * (2. * phib).mul_add(1. - (1. - vnew1 / phib).sqrt(), ext),
+    )
 }
 
 #[test]

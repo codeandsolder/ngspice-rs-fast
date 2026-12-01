@@ -217,7 +217,10 @@ fn compare_tran(tag: &str, deck: &str, times: &[f64], min_current: f64) {
             if theirs.abs() < min_current {
                 continue;
             }
-            let bound = 1e-3f64.mul_add(theirs.abs(), if name.starts_with("v(") { 1e-6 } else { 1e-12 });
+            let bound = 1e-3f64.mul_add(
+                theirs.abs(),
+                if name.starts_with("v(") { 1e-6 } else { 1e-12 },
+            );
             assert!(
                 (ours - theirs).abs() <= bound,
                 "{tag}: {name} at {time:e}: Rust {ours:e}, C {theirs:e}, bound {bound:e}"

@@ -110,7 +110,11 @@ fn dc_sweeps_follow_the_expression_and_temper() {
     .unwrap();
     for point in 0..plot.point_count() {
         let x = 0.5f64.mul_add(point as f64, -2.);
-        close(value(&plot, "v(o)", point), 2.0f64.mul_add(x, x * x) - 1., 1e-9);
+        close(
+            value(&plot, "v(o)", point),
+            2.0f64.mul_add(x, x * x) - 1.,
+            1e-9,
+        );
     }
     // `temper` is the circuit temperature in Celsius; tc1 uses T - 27 C.
     let plot = run(
@@ -621,8 +625,21 @@ fn sparse_high_degree_polynomial_preserves_signed_powers_ac_and_transient() {
         ".param k=0.25\neout out 0 poly(1) in 0 {}\nrload out 0 1k",
         coefficients.join(" ")
     );
-    let expected = |x: f64| 3.0f64.mul_add(x.powi(301), 2.0f64.mul_add(x.powi(300), 0.5f64.mul_add(-x.powi(33), 0.25f64.mul_add(x, 1.))));
-    let derivative = |x: f64| 903.0f64.mul_add(x.powi(300), 600.0f64.mul_add(x.powi(299), 16.5f64.mul_add(-x.powi(32), 0.25)));
+    let expected = |x: f64| {
+        3.0f64.mul_add(
+            x.powi(301),
+            2.0f64.mul_add(
+                x.powi(300),
+                0.5f64.mul_add(-x.powi(33), 0.25f64.mul_add(x, 1.)),
+            ),
+        )
+    };
+    let derivative = |x: f64| {
+        903.0f64.mul_add(
+            x.powi(300),
+            600.0f64.mul_add(x.powi(299), 16.5f64.mul_add(-x.powi(32), 0.25)),
+        )
+    };
     let body = format!("vin in 0 dc -1 ac 1\n{law}");
     let op = run(&body, AnalysisKind::OperatingPoint, &[]).unwrap();
     close(value(&op, "v(out)", 0), expected(-1.), 1e-12);

@@ -103,7 +103,9 @@ fn rlc_step(t: f64) -> f64 {
     if s <= 0. {
         0.
     } else {
-        (-alpha * s).exp().mul_add(-(alpha / wd).mul_add((wd * s).sin(), (wd * s).cos()), 1.)
+        (-alpha * s)
+            .exp()
+            .mul_add(-(alpha / wd).mul_add((wd * s).sin(), (wd * s).cos()), 1.)
     }
 }
 

@@ -174,13 +174,17 @@ pub(super) fn rectangle(
             } else {
                 caps(held, v)?[1]
             };
-            sum = f64::mul_add(cap, if k == 0 || k == INTERVALS {
+            sum = f64::mul_add(
+                cap,
+                if k == 0 || k == INTERVALS {
                     1.
                 } else if k % 2 == 0 {
                     2.
                 } else {
                     4.
-                }, sum);
+                },
+                sum,
+            );
         }
         increments[axis] += sum * step / 3.;
     }

@@ -628,7 +628,11 @@ fn energy_balance_holds_for_rc_rl_and_rlc_drives() {
             "rlc_series_tran",
             10.,
             |p, k| {
-                f64::mul_add((0.5 * 1e-6), column(p, "v(out)")[k].powi(2), 0.5 * 1e-3 * column(p, "i(l1)")[k].powi(2))
+                f64::mul_add(
+                    (0.5 * 1e-6),
+                    column(p, "v(out)")[k].powi(2),
+                    0.5 * 1e-3 * column(p, "i(l1)")[k].powi(2),
+                )
             },
             1.2e-4,
         ),
@@ -636,7 +640,11 @@ fn energy_balance_holds_for_rc_rl_and_rlc_drives() {
             "rlc_series_gear_tran",
             10.,
             |p, k| {
-                f64::mul_add((0.5 * 1e-6), column(p, "v(out)")[k].powi(2), 0.5 * 1e-3 * column(p, "i(l1)")[k].powi(2))
+                f64::mul_add(
+                    (0.5 * 1e-6),
+                    column(p, "v(out)")[k].powi(2),
+                    0.5 * 1e-3 * column(p, "i(l1)")[k].powi(2),
+                )
             },
             3.2e-4,
         ),

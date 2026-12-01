@@ -129,7 +129,8 @@ fn independent_complex_factor_crossover() {
         let mut c = SparseMatrix::bound(Arc::clone(&pattern)).unwrap();
         for row in 0..size {
             g.add(row, row, 3.).unwrap();
-            c.add(row, row, ((row % 7) as f64).mul_add(0.001, 0.01)).unwrap();
+            c.add(row, row, ((row % 7) as f64).mul_add(0.001, 0.01))
+                .unwrap();
             if row + 1 < size {
                 g.add(row, row + 1, -0.25).unwrap();
                 g.add(row + 1, row, -0.25).unwrap();
@@ -235,7 +236,8 @@ fn independent_complex_mesh_crossover() {
         let mut g = SparseMatrix::bound(Arc::clone(&pattern)).unwrap();
         let mut c = SparseMatrix::bound(Arc::clone(&pattern)).unwrap();
         for node in 0..size {
-            g.add(node, node, ((node % 5) as f64).mul_add(0.125, 4.)).unwrap();
+            g.add(node, node, ((node % 5) as f64).mul_add(0.125, 4.))
+                .unwrap();
             c.add(node, node, (node % 13 + 1) as f64 * 0.001).unwrap();
             for next in [
                 (node + side < size).then_some(node + side),

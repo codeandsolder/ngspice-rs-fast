@@ -104,7 +104,11 @@ fn variable_inductance_uses_current_derivative_not_flux_product() -> SpiceResult
         if !(20e-6..=980e-6).contains(&t) {
             continue;
         }
-        close(plot.value("v(a)", index).unwrap().re, f64::mul_add(t, 1000., 1.), 1e-3);
+        close(
+            plot.value("v(a)", index).unwrap().re,
+            f64::mul_add(t, 1000., 1.),
+            1e-3,
+        );
     }
     Ok(())
 }
@@ -233,7 +237,11 @@ fn differential_capacitor_uic_preserves_initial_voltage_and_nonlinear_decay() ->
         for index in 0..plot.point_count() {
             let t = plot.value("time", index).unwrap().re;
             let v = plot.value("v(a)", index).unwrap().re;
-            close(v + v.ln(), f64::mul_add(t, -1000., expected + f64::ln(expected)), 2e-4);
+            close(
+                v + v.ln(),
+                f64::mul_add(t, -1000., expected + f64::ln(expected)),
+                2e-4,
+            );
         }
     }
     Ok(())
@@ -251,7 +259,11 @@ fn differential_inductor_uic_releases_rate_equation_not_current_constitutive_law
     for index in 0..plot.point_count() {
         let t = plot.value("time", index).unwrap().re;
         let i = -plot.value("v(a)", index).unwrap().re / 10.;
-        close(i + i.ln(), f64::mul_add(t, -1000., 0.5 + 0.5_f64.ln()), 2e-4);
+        close(
+            i + i.ln(),
+            f64::mul_add(t, -1000., 0.5 + 0.5_f64.ln()),
+            2e-4,
+        );
     }
     Ok(())
 }
@@ -290,7 +302,10 @@ fn nonlinear_lc_uic_conserves_charge_balance_and_energy() -> SpiceResult<()> {
         let ic = plot.value("v(ic)", index).unwrap().re;
         close(i + ic, 0., 1e-9);
         largest_current = largest_current.max(i.abs());
-        let e = 1e-3f64.mul_add(0.5 * i * i + 250. * i.powi(4), 1e-6 * 0.25f64.mul_add(v.powi(4), 0.5 * v * v));
+        let e = 1e-3f64.mul_add(
+            0.5 * i * i + 250. * i.powi(4),
+            1e-6 * 0.25f64.mul_add(v.powi(4), 0.5 * v * v),
+        );
         close(e, initial_energy, 1e-3 * initial_energy);
     }
     assert!(largest_current > 0.02);
@@ -1461,7 +1476,11 @@ fn singular_germ_recovery_uses_coupled_nonpolynomial_equations() -> SpiceResult<
         )?;
         for i in 0..plot.point_count() {
             let u = plot.value("time", i).unwrap().re / 1e-6;
-            close(plot.value("v(x)", i).unwrap().re, 2.0f64.mul_add(u, 2.), 1e-9);
+            close(
+                plot.value("v(x)", i).unwrap().re,
+                2.0f64.mul_add(u, 2.),
+                1e-9,
+            );
             close(plot.value("v(y)", i).unwrap().re, 1. - u, 1e-9);
             close(plot.value("v(dx)", i).unwrap().re, 2., 1e-9);
             close(plot.value("v(dy)", i).unwrap().re, -1., 1e-9);
@@ -1734,7 +1753,10 @@ fn behavioural_event_preserves_independent_semiconductor_charge_histories() -> S
             let diode = |sat: f64, cap: f64, potential: f64, grading: f64, transit: f64| {
                 let current = 1e-12f64.mul_add(voltage, sat * (voltage / thermal).exp_m1());
                 let conductance = (sat / thermal).mul_add((voltage / thermal).exp(), 1e-12);
-                1000.0f64.mul_add(cap * (1. - voltage / potential).powf(-grading) + transit * conductance, current)
+                1000.0f64.mul_add(
+                    cap * (1. - voltage / potential).powf(-grading) + transit * conductance,
+                    current,
+                )
             };
             let first = diode(1e-12, 20e-12, 0.8, 0.4, 5e-9);
             let second = diode(2e-12, 70e-12, 0.7, 0.3, 9e-9);
@@ -1780,7 +1802,10 @@ fn singular_germ_recovers_distinct_semiconductor_histories() -> SpiceResult<()> 
             let diode = |sat: f64, cap: f64, potential: f64, grading: f64, transit: f64| {
                 let current = 1e-12f64.mul_add(voltage, sat * (voltage / thermal).exp_m1());
                 let conductance = (sat / thermal).mul_add((voltage / thermal).exp(), 1e-12);
-                1e5f64.mul_add(cap * (1. - voltage / potential).powf(-grading) + transit * conductance, current)
+                1e5f64.mul_add(
+                    cap * (1. - voltage / potential).powf(-grading) + transit * conductance,
+                    current,
+                )
             };
             let first = diode(1e-12, 20e-12, 0.8, 0.4, 5e-9);
             let second = diode(2e-12, 70e-12, 0.7, 0.3, 9e-9);

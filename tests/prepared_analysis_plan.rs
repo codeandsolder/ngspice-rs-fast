@@ -166,7 +166,9 @@ fn hspice_nested_ac_binds_shared_device_parameters_and_temperature() -> anyhow::
     plan.run(&work, |result| {
         let r = 1000. * (1 + count % 2) as f64;
         assert!((result.coordinates[0].value - r).abs() < 1e-12);
-        assert!((result.coordinates[1].value - 50.0f64.mul_add((count / 2) as f64, 25.)).abs() < 1e-12);
+        assert!(
+            (result.coordinates[1].value - 50.0f64.mul_add((count / 2) as f64, 25.)).abs() < 1e-12
+        );
         check_rc(&result.plots[0], r);
         count += 1;
         Ok(())
@@ -465,7 +467,9 @@ fn hspice_parameter_dc_continuation_inside_independent_sweeps() -> anyhow::Resul
         assert_eq!(result.ordinal, count);
         let resistance = 1000. * (1 + count % 2) as f64;
         assert!((result.coordinates[0].value - resistance).abs() < 1e-12);
-        assert!((result.coordinates[1].value - 50.0f64.mul_add((count / 2) as f64, 25.)).abs() < 1e-12);
+        assert!(
+            (result.coordinates[1].value - 50.0f64.mul_add((count / 2) as f64, 25.)).abs() < 1e-12
+        );
         assert_eq!(result.continuation_axes.len(), 1);
         assert_eq!(
             &*result.continuation_axes[0].coordinates,
@@ -522,7 +526,8 @@ fn hspice_nested_ac_uses_level_three_junction_temperature_and_model_rebind() -> 
                 "{actual:?} vs {g} at {count}/{row}"
             );
             assert!(
-                f64::mul_add(factor, -b, actual.im).abs() <= 1e-9f64.mul_add((factor * b).abs(), 1e-20),
+                f64::mul_add(factor, -b, actual.im).abs()
+                    <= 1e-9f64.mul_add((factor * b).abs(), 1e-20),
                 "{actual:?} vs {} at {count}/{row}",
                 factor * b
             );

@@ -281,7 +281,11 @@ fn aggregate_storage_local_bias_excludes_leakage_but_preserves_series_and_observ
                 ))?;
                 let bias = |source: f64| {
                     let current = (source - initial) / (2. + rs + 1e-3);
-                    (2.0f64.mul_add(-current, source), current.mul_add(1e-3, initial), current)
+                    (
+                        2.0f64.mul_add(-current, source),
+                        current.mul_add(1e-3, initial),
+                        current,
+                    )
                 };
                 let check = |plot: &Plot, index, source| {
                     let (port, storage, current) = bias(source);
@@ -327,7 +331,11 @@ fn aggregate_storage_local_bias_excludes_leakage_but_preserves_series_and_observ
                     let time = at(tran, "time", i).re;
                     let vc = f64::mul_add((storage - asymptote), (-time / tau).exp(), asymptote);
                     let current = (1. - vc) / total;
-                    close(at(tran, "v(p)", i), Complex::real(2.0f64.mul_add(-current, 1.)), 2e-6);
+                    close(
+                        at(tran, "v(p)", i),
+                        Complex::real(2.0f64.mul_add(-current, 1.)),
+                        2e-6,
+                    );
                     close(at(tran, "i(c1)", i), Complex::real(current), 1e-6);
                 }
             }
@@ -351,7 +359,8 @@ fn aggregate_winding_bias_is_independent_of_parallel_copy_count() -> SpiceResult
                     .op\n.dc v1 0 1 .5\n.ac lin 3 100 300\n.tran 1n 100n 0 1n"
                 ))?;
                 let bias = |source: f64| {
-                    let voltage = source.mul_add(0.5, -(initial / factor)) / (0.5 + gp + g / factor);
+                    let voltage =
+                        source.mul_add(0.5, -(initial / factor)) / (0.5 + gp + g / factor);
                     let current = f64::mul_add(g, voltage, initial) / factor;
                     (voltage, current)
                 };

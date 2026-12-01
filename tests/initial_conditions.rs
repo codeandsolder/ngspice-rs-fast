@@ -110,7 +110,9 @@ fn uic_rl_current_matches_the_analytic_decay_and_has_the_branch_current_sign() {
         let current = column(&plot, "i(l1)");
         assert!((current[0] - i0).abs() < 1e-3, "{label}: {}", current[0]);
         if terminals == "a 0" {
-            let error = max_error(&plot, "i(l1)", |t| f64::mul_add((i0 - 0.1), (-t / 1e-3).exp(), 0.1));
+            let error = max_error(&plot, "i(l1)", |t| {
+                f64::mul_add((i0 - 0.1), (-t / 1e-3).exp(), 0.1)
+            });
             assert!(error < 5e-6, "{label}: error {error:e}");
             println!("uic RL: max current error {error:.3e} A");
             // Positive current from a down to ground: v(a) = L di/dt drop. At
@@ -140,7 +142,11 @@ fn uic_series_rlc_with_inductor_and_capacitor_ic_matches_the_analytic_response()
     let vc = |t: f64| (-alpha * t).exp() * f64::mul_add(b, (wd * t).sin(), v0 * (wd * t).cos());
     let current = |t: f64| {
         let dv = (-alpha * t).exp()
-            * f64::mul_add(f64::mul_add(wd, -v0, -alpha * b), (wd * t).sin(), f64::mul_add(b, wd, -alpha * v0) * (wd * t).cos());
+            * f64::mul_add(
+                f64::mul_add(wd, -v0, -alpha * b),
+                (wd * t).sin(),
+                f64::mul_add(b, wd, -alpha * v0) * (wd * t).cos(),
+            );
         c * dv
     };
     let deck = "t\nv1 a 0 0\nl1 a b 1m ic=0.04\nr1 b out 10\nc1 out 0 1u ic=1.5\n\

@@ -104,9 +104,13 @@ fn physical_taylor_matches_scalar_at_every_bound_row() -> Result<()> {
                                     .get(name)
                                     .and_then(|node| circuit.unknowns().node_row(node))
                                 {
-                                    let value = f64::mul_add(polarity, drop, state[0].get(row).context("row")?);
-                                    let slope =
-                                        0.0003f64.mul_add(polarity, state[1].get(row).context("row")?);
+                                    let value = f64::mul_add(
+                                        polarity,
+                                        drop,
+                                        state[0].get(row).context("row")?,
+                                    );
+                                    let slope = 0.0003f64
+                                        .mul_add(polarity, state[1].get(row).context("row")?);
                                     state[0].set(prime, value)?;
                                     state[1].set(prime, slope)?;
                                 }
@@ -365,8 +369,20 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
             let boundary = if active { target.min(duration) } else { target };
             let dt = (boundary - time).min(step / 20.);
             let a = evaluate(time, z, active, None)?.0;
-            let b = evaluate(0.5f64.mul_add(dt, time), (0.5 * dt).mul_add(a, z), active, None)?.0;
-            let c = evaluate(0.5f64.mul_add(dt, time), (0.5 * dt).mul_add(b, z), active, None)?.0;
+            let b = evaluate(
+                0.5f64.mul_add(dt, time),
+                (0.5 * dt).mul_add(a, z),
+                active,
+                None,
+            )?
+            .0;
+            let c = evaluate(
+                0.5f64.mul_add(dt, time),
+                (0.5 * dt).mul_add(b, z),
+                active,
+                None,
+            )?
+            .0;
             let d = evaluate(time + dt, dt.mul_add(c, z), active, None)?.0;
             z = (dt / 6.).mul_add(2.0f64.mul_add(c, 2.0f64.mul_add(b, a)) + d, z);
             time += dt;

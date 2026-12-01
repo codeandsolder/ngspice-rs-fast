@@ -765,7 +765,10 @@ mod tests {
             ),
             (
                 d.d3_p3,
-                (2.0f64.mul_add(point(-h, 0.), 2.0f64.mul_add(-point(h, 0.), point(2. * h, 0.))) - point(-2. * h, 0.))
+                (2.0f64.mul_add(
+                    point(-h, 0.),
+                    2.0f64.mul_add(-point(h, 0.), point(2. * h, 0.)),
+                ) - point(-2. * h, 0.))
                     / (2. * h * h * h),
             ),
         ];
@@ -786,7 +789,11 @@ mod tests {
         let mut q1 = q;
         q1.value += 1.;
         let f = p.mul(&q).plus(&r).exp().div(&q1.sqrt());
-        check(&f, |p, q, r| f64::mul_add(p, q, r).exp() / (q + 1.).sqrt(), at);
+        check(
+            &f,
+            |p, q, r| f64::mul_add(p, q, r).exp() / (q + 1.).sqrt(),
+            at,
+        );
         let g = p.times(2.).tan().mul(&p.inv());
         check(&g, |p, _, _| (2. * p).tan() / p, at);
         // The mixed third derivative of p q r is exactly 1.

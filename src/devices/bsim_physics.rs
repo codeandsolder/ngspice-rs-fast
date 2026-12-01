@@ -1931,8 +1931,14 @@ mod tests {
                 } else {
                     x
                 };
-                let expected =
-                    f64::mul_add((0.5 * eta), -drain, 0.2f64.mul_add(-narrow, 0.3f64.mul_add(-short, 0.1f64.mul_add(-b, 0.2f64.mul_add(root, 0.4)))));
+                let expected = f64::mul_add(
+                    (0.5 * eta),
+                    -drain,
+                    0.2f64.mul_add(
+                        -narrow,
+                        0.3f64.mul_add(-short, 0.1f64.mul_add(-b, 0.2f64.mul_add(root, 0.4))),
+                    ),
+                );
                 close(value_at(&law.value.value, t), expected, 1e-15);
             }
         }
@@ -1952,9 +1958,12 @@ mod tests {
             for t in [0., 0.01, 0.02] {
                 let [b, drain, depth, theta] =
                     std::array::from_fn(|i| rates[i].mul_add(t, point[i]));
-                let raw =
-                    (f64::mul_add(0.0003f64.mul_add(drain, 0.0002f64.mul_add(-b, 0.001)), theta, 1e-10 / depth) + interface)
-                        / 0.01;
+                let raw = (f64::mul_add(
+                    0.0003f64.mul_add(drain, 0.0002f64.mul_add(-b, 0.001)),
+                    theta,
+                    1e-10 / depth,
+                ) + interface)
+                    / 0.01;
                 let expected = if raw < -0.5 {
                     3.0f64.mul_add(raw, 1.) / 8.0f64.mul_add(raw, 3.)
                 } else {
@@ -2097,8 +2106,8 @@ mod tests {
             for time in [0., 0.001, 0.02] {
                 let [u, a, d, e, b, r]: [Real; 6] =
                     std::array::from_fn(|i| rates[i].mul_add(time, point[i]));
-                let reference =
-                    b * u * (-0.5_f64).mul_add(a * d / 2.0f64.mul_add(thermal, u), 1.) / (1. + d / e);
+                let reference = b * u * (-0.5_f64).mul_add(a * d / 2.0f64.mul_add(thermal, u), 1.)
+                    / (1. + d / e);
                 close(value_at(&channel.value.value, time), reference, 1e-24);
                 close(
                     value_at(&series.value.value, time),
@@ -2474,7 +2483,11 @@ mod tests {
                             / (part.potential - bias);
                     }
                 } else {
-                    expected[0] = f64::mul_add(part.zero, 1. + bias * part.grading / part.potential, expected[0]);
+                    expected[0] = f64::mul_add(
+                        part.zero,
+                        1. + bias * part.grading / part.potential,
+                        expected[0],
+                    );
                     expected[1] += rate * part.zero * part.grading / part.potential;
                 }
             }
@@ -2518,8 +2531,11 @@ mod tests {
                 let half = 0.5 * (offset - root);
                 let secondary = (1. - 4. * half / kappa).sqrt();
                 // Reference's original, unrationalized charge formula.
-                let reference =
-                    f64::mul_add(extra, -f64::mul_add((0.5 * kappa), secondary - 1., half), (base + extra) * v);
+                let reference = f64::mul_add(
+                    extra,
+                    -f64::mul_add((0.5 * kappa), secondary - 1., half),
+                    (base + extra) * v,
+                );
                 close(value_at(&charge.value, sample), reference, 2e-23);
             }
         }
@@ -2617,10 +2633,15 @@ mod tests {
                     let gate = c * f64::mul_add(weighted, -(0.5 - weighted / denominator), u);
                     let bulk = c * (1. - a) * f64::mul_add(d, 0.5, -(weighted * d / denominator));
                     let source = if partition > 0.5 {
-                        -c * (f64::mul_add(weighted, 0.25, u * 0.5) - weighted * weighted * 0.5 / denominator)
+                        -c * (f64::mul_add(weighted, 0.25, u * 0.5)
+                            - weighted * weighted * 0.5 / denominator)
                     } else if partition < 0.5 {
                         -0.5 * c / (width * width)
-                            * f64::mul_add(u, 2. * weighted * weighted / 3. + u * (u - 4. * weighted / 3.), -(2. * weighted * weighted * weighted / 15.))
+                            * f64::mul_add(
+                                u,
+                                2. * weighted * weighted / 3. + u * (u - 4. * weighted / 3.),
+                                -(2. * weighted * weighted * weighted / 15.),
+                            )
                     } else {
                         -gate * 0.5
                     };

@@ -104,7 +104,11 @@ pub(crate) fn entry(matrix: &SparseMatrix, row: usize, col: usize) -> f64 {
 pub(crate) fn residual(a: &SparseMatrix, b: &Vector, x: &Vector) -> Vec<f64> {
     let mut result: Vec<f64> = b.as_slice().iter().map(|v| -v).collect();
     for triplet in a.triplets() {
-        result[triplet.row] = f64::mul_add(triplet.value, x.as_slice()[triplet.col], result[triplet.row]);
+        result[triplet.row] = f64::mul_add(
+            triplet.value,
+            x.as_slice()[triplet.col],
+            result[triplet.row],
+        );
     }
     result
 }

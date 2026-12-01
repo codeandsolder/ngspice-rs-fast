@@ -377,7 +377,8 @@ mod tests {
             for second in 0..n {
                 let mut overlap = 0.;
                 for row in 0..n {
-                    overlap = modes.voltage_basis[row * n + first].mul_add(modes.current_basis[row * n + second], overlap);
+                    overlap = modes.voltage_basis[row * n + first]
+                        .mul_add(modes.current_basis[row * n + second], overlap);
                 }
                 close(overlap, f64::from(u8::from(first == second)), 5e-12);
             }
@@ -471,7 +472,8 @@ mod tests {
                 for other in 0..order {
                     let mut overlap = 0.;
                     for row in 0..order {
-                        overlap = modes.voltage_basis[row * order + mode].mul_add(modes.current_basis[row * order + other], overlap);
+                        overlap = modes.voltage_basis[row * order + mode]
+                            .mul_add(modes.current_basis[row * order + other], overlap);
                     }
                     assert!(
                         (overlap - f64::from(u8::from(mode == other))).abs() < 3e-11,
@@ -482,7 +484,8 @@ mod tests {
             let mut trace_lc = 0.;
             for row in 0..order {
                 for col in 0..order {
-                    trace_lc = line.l.data()[row * order + col].mul_add(line.c.data()[col * order + row], trace_lc);
+                    trace_lc = line.l.data()[row * order + col]
+                        .mul_add(line.c.data()[col * order + row], trace_lc);
                 }
             }
             assert!(

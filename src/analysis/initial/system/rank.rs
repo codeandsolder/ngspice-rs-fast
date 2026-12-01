@@ -1108,7 +1108,8 @@ mod storage_tests {
                         if v % 4 == 0 || col == row % columns {
                             let coefficient = f64::from(i32::try_from(v % 19).unwrap() - 9) * scale;
                             matrix.add(row, col, coefficient).unwrap();
-                            rhs[row] = coefficient.mul_add(f64::from(u32::try_from(col + 1).unwrap()), rhs[row]);
+                            rhs[row] = coefficient
+                                .mul_add(f64::from(u32::try_from(col + 1).unwrap()), rhs[row]);
                         }
                     }
                 }

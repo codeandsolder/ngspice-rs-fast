@@ -457,7 +457,8 @@ fn voltage_lte_controls_add_a_predictor_bound_without_removing_charge_control() 
         for index in 0..tight.point_count() {
             let time = tight.value("time", index).unwrap().re;
             let (sin, cos) = (omega_tau * 1000. * time).sin_cos();
-            let expected = omega_tau.mul_add((-1000. * time).exp(), omega_tau.mul_add(-cos, sin)) / divisor;
+            let expected =
+                omega_tau.mul_add((-1000. * time).exp(), omega_tau.mul_add(-cos, sin)) / divisor;
             close(tight.value("v(out)", index).unwrap().re, expected, 0., 2e-5);
         }
     }

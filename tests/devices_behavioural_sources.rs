@@ -247,8 +247,11 @@ fn values_follow_the_c_functions() {
     assert_eq!(at("hertz + v(a)"), 50.);
     // sin/cos/tan reduce their argument like C's MODULUS before evaluating.
     let x: Real = 100.;
-    let reduced =
-        f64::mul_add((Real::from((x / (2. * std::f64::consts::PI)) as i32) * 2.), -std::f64::consts::PI, x);
+    let reduced = f64::mul_add(
+        (Real::from((x / (2. * std::f64::consts::PI)) as i32) * 2.),
+        -std::f64::consts::PI,
+        x,
+    );
     assert_eq!(at("sin(100 + v(a))"), reduced.sin());
 }
 
@@ -287,7 +290,12 @@ fn negative_signed_power_has_its_physical_nonzero_slope() {
     let program = program("pwr(v(a) - 3, 2.5)");
     let evaluation = program.evaluate(&environment(&[-0.3])).unwrap();
     assert!((evaluation.value + 3.3_f64.powf(2.5)).abs() < 1e-12);
-    assert!(2.5f64.mul_add(-3.3_f64.powf(1.5), evaluation.gradient[0]).abs() < 1e-12);
+    assert!(
+        2.5f64
+            .mul_add(-3.3_f64.powf(1.5), evaluation.gradient[0])
+            .abs()
+            < 1e-12
+    );
 }
 
 #[test]

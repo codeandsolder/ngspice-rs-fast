@@ -890,10 +890,20 @@ mod tests {
         };
         let (a1, b1) = (0.4 / 0.75, -2.0 * (2.5 + 1.2));
         let c1 = -2.0 * 0.4 * 1.2;
-        let d1 = f64::mul_add((4.0 / 3.0 * 0.4), -0.7f64.powf(1.5), f64::mul_add((2.0 * 2.5), 0.7 + 1.2, -0.49));
+        let d1 = f64::mul_add(
+            (4.0 / 3.0 * 0.4),
+            -0.7f64.powf(1.5),
+            f64::mul_add((2.0 * 2.5), 0.7 + 1.2, -0.49),
+        );
         let x = baum_root(&inputs).unwrap();
         assert!(x > 0.);
-        let poly = |x: Real| f64::mul_add(c1, x, (b1 * x).mul_add(x, f64::mul_add(a1, x.powi(3), x.powi(4)))) + d1;
+        let poly = |x: Real| {
+            f64::mul_add(
+                c1,
+                x,
+                (b1 * x).mul_add(x, f64::mul_add(a1, x.powi(3), x.powi(4))),
+            ) + d1
+        };
         assert!(poly(x).abs() < 1e-9);
         // It is the smallest positive root: no sign change below it.
         let mut previous = poly(1e-9);
@@ -997,7 +1007,12 @@ mod tests {
                 (actual - expected).abs() <= 1e-8f64.mul_add(expected.abs(), 1e-15),
                 "{model:?}: {actual:e} != {expected:e}"
             );
-            assert!(0.02f64.mul_add(-actual, result.current.value.coefficients()[1]).abs() < 1e-15);
+            assert!(
+                0.02f64
+                    .mul_add(-actual, result.current.value.coefficients()[1])
+                    .abs()
+                    < 1e-15
+            );
         }
         Ok(())
     }
@@ -1076,7 +1091,8 @@ mod tests {
                                 let expected = 8_f64.mul_add(hi - lo, ll - hh) / (12. * h);
                                 let floor = if name == "current" { 1e-14 } else { 1e-9 };
                                 assert!(
-                                    (actual - expected).abs() <= 2e-6f64.mul_add(expected.abs(), floor),
+                                    (actual - expected).abs()
+                                        <= 2e-6f64.mul_add(expected.abs(), floor),
                                     "{model:?}, {biases:?}, {name} partial {k}: {actual:e} != {expected:e}"
                                 );
                             }

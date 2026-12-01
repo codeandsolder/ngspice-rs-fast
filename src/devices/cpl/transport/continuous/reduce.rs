@@ -782,7 +782,8 @@ mod tests {
             product_integral(a, height, a, height),
             (1. - peak) * product_integral(height, b, height, b),
         );
-        let formula = (2. * chord_tent(a, b, peak)).mul_add(correction[0], product_integral(a, b, a, b))
+        let formula = (2. * chord_tent(a, b, peak))
+            .mul_add(correction[0], product_integral(a, b, a, b))
             + correction[0] * correction[0] / 3.;
         assert!((integrated - formula).abs() < 1e-14);
     }
@@ -846,7 +847,8 @@ mod tests {
                 let knots: Vec<_> = (0..=64)
                     .map(|i| {
                         let time = Real::from(i) / 64.;
-                        let wave = sign * amplitude * f64::mul_add((0.001 * time), 1. - time, 0.2 + time);
+                        let wave =
+                            sign * amplitude * f64::mul_add((0.001 * time), 1. - time, 0.2 + time);
                         Knot { time, wave }
                     })
                     .collect();
@@ -926,7 +928,8 @@ mod tests {
                 let u = sample(&reduced, a, 0.).unwrap().evaluate(&delta);
                 let v = sample(&reduced, b, 0.).unwrap().evaluate(&delta);
                 exact_energy = f64::mul_add((b - a), product_integral(x, y, x, y), exact_energy);
-                reduced_energy = f64::mul_add((b - a), product_integral(u, v, u, v), reduced_energy);
+                reduced_energy =
+                    f64::mul_add((b - a), product_integral(u, v, u, v), reduced_energy);
                 assert!(energy_factor * reduced_energy <= exact_energy + 1e-12);
                 assert!((u - x).abs() <= 1e-3 * (1. + delta[0].abs() + delta[1].abs()));
             }

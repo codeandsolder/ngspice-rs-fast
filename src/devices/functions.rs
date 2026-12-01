@@ -1314,7 +1314,8 @@ mod tests {
             assert!(close(s.value_at(t, R).unwrap(), before));
         }
         let t = 0.1 + 0.0125;
-        let want = (2. * (2. * PI * 10.).mul_add(0.0125, 30f64.to_radians()).sin()).mul_add((-2.0_f64 * 0.0125).exp(), 0.5);
+        let want = (2. * (2. * PI * 10.).mul_add(0.0125, 30f64.to_radians()).sin())
+            .mul_add((-2.0_f64 * 0.0125).exp(), 0.5);
         assert!(close(s.value_at(t, R).unwrap(), want));
         assert_eq!(s.corners(), [0.1]);
     }
@@ -1466,11 +1467,23 @@ mod tests {
         let f = spec.resolve(&timing()).unwrap();
         assert_eq!(f.value_at(0.1, R).unwrap(), 0.);
         assert_eq!(f.value_at(0.2, L).unwrap(), 0.);
-        let right = 2.0f64.mul_add(2.0f64.mul_add((90f64.to_radians()).sin(), 30f64.to_radians()).sin(), 1.);
+        let right = 2.0f64.mul_add(
+            2.0f64
+                .mul_add((90f64.to_radians()).sin(), 30f64.to_radians())
+                .sin(),
+            1.,
+        );
         assert!(close(f.value_at(0.2, R).unwrap(), right));
         let s: Real = 0.0123;
-        let want = 2.0f64.mul_add(2.0f64.mul_add((2. * PI * 10.).mul_add(s, 90f64.to_radians()).sin(), 2. * PI * 100. * s + 30f64.to_radians())
-            .sin(), 1.);
+        let want = 2.0f64.mul_add(
+            2.0f64
+                .mul_add(
+                    (2. * PI * 10.).mul_add(s, 90f64.to_radians()).sin(),
+                    2. * PI * 100. * s + 30f64.to_radians(),
+                )
+                .sin(),
+            1.,
+        );
         assert!(close(f.value_at(0.2 + s, L).unwrap(), want));
         assert_eq!(f.corners(), [0.2]);
     }
@@ -1514,11 +1527,15 @@ mod tests {
         let a = spec.resolve(&timing()).unwrap();
         assert_eq!(a.value_at(0.1, L).unwrap(), 0.);
         let s: Real = 0.0031;
-        let want = 0.5f64.mul_add((2. * PI * 10.).mul_add(s, 45f64.to_radians()).sin(), 1.).mul_add((2. * PI * 1000.).mul_add(s, 60f64.to_radians()).sin(), 0.1);
+        let want = 0.5f64
+            .mul_add((2. * PI * 10.).mul_add(s, 45f64.to_radians()).sin(), 1.)
+            .mul_add((2. * PI * 1000.).mul_add(s, 60f64.to_radians()).sin(), 0.1);
         assert!(close(a.value_at(0.1 + s, R).unwrap(), want));
         assert!(close(
             a.value_at(0.1, R).unwrap(),
-            0.5f64.mul_add(45f64.to_radians().sin(), 1.).mul_add(60f64.to_radians().sin(), 0.1)
+            0.5f64
+                .mul_add(45f64.to_radians().sin(), 1.)
+                .mul_add(60f64.to_radians().sin(), 0.1)
         ));
     }
 

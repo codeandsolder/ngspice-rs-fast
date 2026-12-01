@@ -621,8 +621,12 @@ fn port_cosines_accumulate_in_c_load_order() {
     for point in 0..plot.point_count() {
         let t = value(&plot, "time", point).re;
         let baseline = 1000.0f64.mul_add(t, 0.2);
-        let two = 0.2_f64.sqrt().mul_add((2. * std::f64::consts::PI * 1e3 * t).cos(), baseline);
-        let one = 0.4_f64.sqrt().mul_add((2. * std::f64::consts::PI * 2e3 * t).cos(), two);
+        let two = 0.2_f64
+            .sqrt()
+            .mul_add((2. * std::f64::consts::PI * 1e3 * t).cos(), baseline);
+        let one = 0.4_f64
+            .sqrt()
+            .mul_add((2. * std::f64::consts::PI * 2e3 * t).cos(), two);
         for (name, expected) in [("v(v2#res)", two), ("v(v1#res)", one), ("v(n)", one)] {
             let got = value(&plot, name, point).re;
             assert!(

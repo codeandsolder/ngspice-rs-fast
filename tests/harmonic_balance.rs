@@ -143,7 +143,9 @@ impl HarmonicModel for DrivenNode {
         let x2 = x * x;
         sample.current.set(
             0,
-            self.cubic_current.mul_add(x2, self.conductance).mul_add(x, -self.forcing[phase]),
+            self.cubic_current
+                .mul_add(x2, self.conductance)
+                .mul_add(x, -self.forcing[phase]),
         )?;
         sample
             .charge
@@ -359,7 +361,10 @@ fn prepared_linear_rc_and_rlc_solve_with_physical_source_and_flux() {
         let spectrum = node_phasors(&circuit, &lattice, &solution, "out");
         let omega = std::f64::consts::TAU * 100e3;
         let expected = Complex::new(0., -1.)
-            / Complex::new((omega * omega * inductance).mul_add(-1e-9, 1.), omega * 1e-6);
+            / Complex::new(
+                (omega * omega * inductance).mul_add(-1e-9, 1.),
+                omega * 1e-6,
+            );
         assert!((spectrum[1] - expected).magnitude() < 1e-9, "{spectrum:?}");
         assert!(spectrum[0].magnitude() < 1e-9);
         assert!(spectrum[2..].iter().all(|z| z.magnitude() < 1e-9));

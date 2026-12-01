@@ -528,7 +528,11 @@ pub(super) mod tests {
         for x in [0., 1e-180, 0.25, 1., 2., 1e100, 1e155, 1e170, 1e250] {
             let (real, quadrature) = super::nqs_relaxation(x, 1.);
             assert!(real.is_finite() && quadrature.is_finite());
-            let expected_quadrature = if x > 1e150 { 1. / x } else { x / f64::mul_add(x, x, 1.) };
+            let expected_quadrature = if x > 1e150 {
+                1. / x
+            } else {
+                x / f64::mul_add(x, x, 1.)
+            };
             assert!(
                 (quadrature - expected_quadrature).abs() <= expected_quadrature.abs() * 2e-15,
                 "omega*tau={x}, got {quadrature}, expected {expected_quadrature}"
@@ -738,7 +742,11 @@ pub(super) mod tests {
                                         let aggregate = |stamps: &[(i32, i32, f64)], scale: f64| {
                                             let mut result = BTreeMap::new();
                                             for &(r, c, v) in stamps {
-                                                *result.entry((r, c)).or_insert(0.) = f64::mul_add(v, scale, *result.entry((r, c)).or_insert(0.));
+                                                *result.entry((r, c)).or_insert(0.) = f64::mul_add(
+                                                    v,
+                                                    scale,
+                                                    *result.entry((r, c)).or_insert(0.),
+                                                );
                                             }
                                             result
                                         };

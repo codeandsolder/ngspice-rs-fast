@@ -7182,7 +7182,10 @@ o7 m 0 n 0 rg
                 let x = Vector::from_slice(
                     &(0..n)
                         .map(|row| {
-                            0.01f64.mul_add(Real::from(u32::try_from(row).unwrap()), Real::from(iteration))
+                            0.01f64.mul_add(
+                                Real::from(u32::try_from(row).unwrap()),
+                                Real::from(iteration),
+                            )
                         })
                         .collect::<Vec<_>>(),
                 );

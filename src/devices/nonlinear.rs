@@ -2437,13 +2437,15 @@ mod tests {
             let c = (plus.charge - minus.charge) / (2. * h);
             let current_scale = p.current.abs().max(plus.current.abs()) / h;
             assert!(
-                (g - p.conductance).abs() <= 1e-9f64.mul_add(current_scale, 1e-5 * p.conductance.abs()),
+                (g - p.conductance).abs()
+                    <= 1e-9f64.mul_add(current_scale, 1e-5 * p.conductance.abs()),
                 "{v}: dI/dV {g} vs {}",
                 p.conductance
             );
             let charge_scale = p.charge.abs().max(plus.charge.abs()) / h;
             assert!(
-                (c - p.capacitance).abs() <= 1e-9f64.mul_add(charge_scale, 1e-5 * p.capacitance.abs()),
+                (c - p.capacitance).abs()
+                    <= 1e-9f64.mul_add(charge_scale, 1e-5 * p.capacitance.abs()),
                 "{v}: dQ/dV {c} vs {}",
                 p.capacitance
             );
@@ -2611,8 +2613,8 @@ mod tests {
                             }
                         } else {
                             let czf2 = cz / f2;
-                            let tail =
-                                czf2 * f64::mul_add((m / (p + p)), v * v - fcp * fcp, f3 * (v - fcp));
+                            let tail = czf2
+                                * f64::mul_add((m / (p + p)), v * v - fcp * fcp, f3 * (v - fcp));
                             let c = czf2 * (f3 + m * v / p);
                             if diffusion.is_some() {
                                 (f64::mul_add(cz, f1, q0) + tail, c0 + c)
@@ -2729,7 +2731,10 @@ mod tests {
         assert!(2.0f64.mul_add(5e-3, i).abs() < 1e-8 * 1e-2, "{i}");
         // TCV shifts the breakdown voltage linearly (TLEV 0) or relatively
         // (TLEV 1) before matching against the heated saturation current.
-        for (tlev, tbv) in [(0, 1e-3f64.mul_add(-100., 10.)), (1, 10. * 1e-3f64.mul_add(-100., 1.))] {
+        for (tlev, tbv) in [
+            (0, 1e-3f64.mul_add(-100., 10.)),
+            (1, 10. * 1e-3f64.mul_add(-100., 1.)),
+        ] {
             let t = thermal(&format!("bv=10 tcv=1m tlev={tlev} ibv=1e-3"), "", 127.);
             let expected =
                 breakdown_voltage(tbv, 1e-3, t.csat, t.vt, 1., crate::devices::DEFAULT_RELTOL)
@@ -2805,8 +2810,10 @@ mod tests {
         let factor = t1.powf(m / 2.);
         let c_derivative = -m * (1. - v / vj) * t1.powf(m / 2. - 1.);
         let bottom = t.csat * (v / t.vt).exp() / t.vt;
-        let expected =
-            (current * factor).mul_add(c_derivative, f64::mul_add((1e-11 * (v / vterec).exp() / vterec), factor, bottom));
+        let expected = (current * factor).mul_add(
+            c_derivative,
+            f64::mul_add((1e-11 * (v / vterec).exp() / vterec), factor, bottom),
+        );
         assert!((p.ac_conductance - expected).abs() < 1e-12 * expected);
         assert!(p.ac_conductance != p.junction.conductance);
     }
@@ -2822,8 +2829,13 @@ mod tests {
         let (tk, tn) = (398.15, 300.15);
         let vt = K_OVER_Q * tk;
         let t = thermal("is=1e-14 n=1.2 eg=1.2 xti=2", "", 125.);
-        let expected =
-            1e-14 * f64::mul_add((2. / 1.2), (tk / tn).ln(), (tk / tn - 1.) * 1.2 / (1.2 * vt)).exp();
+        let expected = 1e-14
+            * f64::mul_add(
+                (2. / 1.2),
+                (tk / tn).ln(),
+                (tk / tn - 1.) * 1.2 / (1.2 * vt),
+            )
+            .exp();
         assert!((t.csat / expected - 1.).abs() < 1e-12);
         // DTEMP offsets the circuit temperature; TEMP replaces it.
         let offset = thermal("is=1e-14", "dtemp=98", 27.);
@@ -2839,9 +2851,13 @@ mod tests {
             "pj=1",
             77.,
         );
-        assert!(10e-12f64.mul_add(-1.05, t.cjo).abs() < 1e-24 && (t.bottom.potential - 0.6).abs() < 1e-12);
         assert!(
-            1e-12f64.mul_add(-1.15, t.cjsw).abs() < 1e-24 && (t.sidewall.potential - 0.45).abs() < 1e-12
+            10e-12f64.mul_add(-1.05, t.cjo).abs() < 1e-24
+                && (t.bottom.potential - 0.6).abs() < 1e-12
+        );
+        assert!(
+            1e-12f64.mul_add(-1.15, t.cjsw).abs() < 1e-24
+                && (t.sidewall.potential - 0.45).abs() < 1e-12
         );
         // TLEVC 0 lowers the junction potential and raises CJO when heated.
         let hot = thermal("cjo=10p vj=0.7 m=0.4", "", 125.);

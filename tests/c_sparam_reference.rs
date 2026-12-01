@@ -129,11 +129,14 @@ fn compare_with_bound(name: &str, inputs: &DeckInputs<'_>, singular_z: bool, rel
                 let difference = (*a - reference).magnitude();
                 assert!(
                     difference
-                        <= relative.mul_add(reference.magnitude(), if variable.name.starts_with("i(Cy_") {
+                        <= relative.mul_add(
+                            reference.magnitude(),
+                            if variable.name.starts_with("i(Cy_") {
                                 1e-30
                             } else {
                                 1e-12
-                            }),
+                            }
+                        ),
                     "{name}: {} '{}' point {point}: {a} != {b}",
                     want.plotname,
                     variable.name
@@ -314,8 +317,12 @@ fn power_port_load_order_matches_c() {
         for point in 0..plot.point_count() {
             let t = plot.value("time", point).unwrap().re;
             let baseline = 2000.0f64.mul_add(t.min(50e-6), 0.2);
-            let two = 0.2_f64.sqrt().mul_add((2. * std::f64::consts::PI * 1e3 * t).cos(), baseline);
-            let one = 0.4_f64.sqrt().mul_add((2. * std::f64::consts::PI * 2e3 * t).cos(), two);
+            let two = 0.2_f64
+                .sqrt()
+                .mul_add((2. * std::f64::consts::PI * 1e3 * t).cos(), baseline);
+            let one = 0.4_f64
+                .sqrt()
+                .mul_add((2. * std::f64::consts::PI * 2e3 * t).cos(), two);
             for (name, expected) in [("v(v2#res)", two), ("v(v1#res)", one), ("v(n)", one)] {
                 let actual = plot.value(name, point).unwrap().re;
                 assert!(

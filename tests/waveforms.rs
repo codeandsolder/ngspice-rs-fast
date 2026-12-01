@@ -184,7 +184,10 @@ fn source_functions_bind_with_c_defaults_and_signs() {
     let exp = |t: f64| (1. - (-(t - 1e-3) / 1e-3).exp()) - (1. - (-(t - 2e-3) / 1e-3).exp());
     assert!((rhs[2] - exp(t)).abs() < 1e-12);
     // SFFM: FC = 5 Hz, FM = 500 Hz, MDI limited to 0.01; I1 flows a -> b.
-    let sffm = 1e-3 * 0.01f64.mul_add((2. * PI * 500. * t).sin(), 2. * PI * 5. * t).sin();
+    let sffm = 1e-3
+        * 0.01f64
+            .mul_add((2. * PI * 500. * t).sin(), 2. * PI * 5. * t)
+            .sin();
     let am = 0.5f64.mul_add((2. * PI * 1e3 * t).sin(), 1e-3) * (2. * PI * 1e4 * t).sin();
     assert!((rhs[0] + sffm).abs() < 1e-15);
     assert!((rhs[1] - sffm + am).abs() < 1e-15);

@@ -2886,7 +2886,12 @@ q1 c b e s qm area=1.3 m=2 temp=85
             127.,
             true,
         );
-        assert!(100.0f64.mul_add(-0.01f64.mul_add(100., 1.), linear.bf).abs() < 1e-9);
+        assert!(
+            100.0f64
+                .mul_add(-0.01f64.mul_add(100., 1.), linear.bf)
+                .abs()
+                < 1e-9
+        );
         assert!(1.3e-12f64.mul_add(-1.1, linear.cje).abs() < 1e-24);
         assert!((linear.be.potential - 0.6).abs() < 1e-12);
         // Polynomial resistance and Early-voltage coefficients.

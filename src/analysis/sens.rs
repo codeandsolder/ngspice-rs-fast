@@ -2446,10 +2446,11 @@ mod tests {
         let p = 1.2e-14;
         let gain: f64 = -9.585_764_503_17e11;
         let baseline = (gain * p).next_up();
-        let (value, _) =
-            conditioned_derivative(p, |point| Ok(Some(Complex::real(gain.mul_add(point, -baseline)))))
-                .unwrap()
-                .unwrap();
+        let (value, _) = conditioned_derivative(p, |point| {
+            Ok(Some(Complex::real(gain.mul_add(point, -baseline))))
+        })
+        .unwrap()
+        .unwrap();
         assert!(((value.re - gain) / gain).abs() < 1e-10);
 
         // A nonzero mean slope must not hide a genuine cusp.

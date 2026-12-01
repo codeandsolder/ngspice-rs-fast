@@ -713,8 +713,10 @@ fn physical_vdmos_gate_and_thermal_ramps_follow_independent_charge_rates() {
                 }
                 let vg = sign * at("v(g)");
                 let transition = (2e-9 - 20e-12) / (1. + std::f64::consts::FRAC_PI_2);
-                let cgd =
-                    transition.mul_add(if vg < 0. { vg.atan() } else { vg.tanh() }, 2e-9 - transition);
+                let cgd = transition.mul_add(
+                    if vg < 0. { vg.atan() } else { vg.tanh() },
+                    2e-9 - transition,
+                );
                 let expected_gate = 2. * (1e-9 + cgd) * sign * 2e6;
                 let rise = 2e6f64.mul_add(t, 1.);
                 let expected_heat = 2. * 100e-6f64.mul_add(2e6, rise / 2.);

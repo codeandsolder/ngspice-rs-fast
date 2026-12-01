@@ -111,7 +111,11 @@ fn bjt_forward_reverse_gain_kcl_and_polarity_are_physical() {
             (0., 1e-12 * -0.62)
         };
         let ic = f64::mul_add(pol, 1.5f64.mul_add(-ibc, ibe) - 1e-12 * vbc, substrate_c);
-        let ib = f64::mul_add(pol, ibe / 80. + ibc / 2. + 1e-12 * (0.62 + vbc), substrate_b);
+        let ib = f64::mul_add(
+            pol,
+            ibe / 80. + ibc / 2. + 1e-12 * (0.62 + vbc),
+            substrate_b,
+        );
         close(-p.value("i(vc)", 0).unwrap().re, ic, 1e-8, 1e-12);
         close(-p.value("i(vb)", 0).unwrap().re, ib, 1e-8, 1e-12);
         close(
@@ -153,7 +157,8 @@ fn mos1_cutoff_linear_saturation_reversal_and_polarity_follow_square_law() {
             } else {
                 -1e-14 * (-vd / VT).exp_m1()
             };
-            let expected = pol * 1e-12f64.mul_add(vd.max(0.), f64::mul_add(vd.signum(), channel, body));
+            let expected =
+                pol * 1e-12f64.mul_add(vd.max(0.), f64::mul_add(vd.signum(), channel, body));
             close(-p.value("i(vd)", 0).unwrap().re, expected, 1e-8, 1e-12);
             close(p.value("i(vg)", 0).unwrap().re, 0., 0., 1e-15);
         }

@@ -392,7 +392,10 @@ mod tests {
         for on in [1e10, 1e14, 1e16, 1e100, 1e300] {
             let (u, slope, matched) = limited_join(0., on, 1., 1.);
             assert!(matched);
-            assert!(2.0f64.mul_add(-u, slope).abs() < 4e-15, "{on:e} {u:e} {slope:e}");
+            assert!(
+                2.0f64.mul_add(-u, slope).abs() < 4e-15,
+                "{on:e} {u:e} {slope:e}"
+            );
         }
         // (1+2^-52)*(1-2^-52) = 1-2^-104. The rounded product is
         // exactly one, but the positive remaining current must survive.

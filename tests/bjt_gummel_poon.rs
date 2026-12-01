@@ -655,7 +655,9 @@ fn sensitivity_matches_the_reference_on_the_fixture_card() {
                 .map(|raw| column(&raw.plots[0].plot, &variable.name)),
         )
         .unwrap();
-        if (actual - reference).abs() > 1e-6f64.mul_add(reference.abs(), 1e-9) || !actual.is_finite() {
+        if (actual - reference).abs() > 1e-6f64.mul_add(reference.abs(), 1e-9)
+            || !actual.is_finite()
+        {
             mismatches.push(format!("{}: {actual:e} != {reference:e}", variable.name));
         }
     }
@@ -703,7 +705,11 @@ fn bipolar_and_diode_fixed_stamps_replay_the_unbound_matrix() {
         for step in 0..6 {
             let mut x = bias.clone();
             for (k, element) in x.as_mut_slice().iter_mut().enumerate() {
-                *element = f64::mul_add((0.0001 * (f64::from(step) + 1.)), (k % 3) as f64 - 1., *element);
+                *element = f64::mul_add(
+                    (0.0001 * (f64::from(step) + 1.)),
+                    (k % 3) as f64 - 1.,
+                    *element,
+                );
             }
             let integration = (step % 2 != 0).then_some(&coeff);
             let (plain, rhs, state) = load(&c, &x, &history, &context, integration);
@@ -862,7 +868,8 @@ fn physical_taylor_reconstructs_multivariate_gummel_poon_equations()
                         let exact = jet.conductance[0].get(row, col);
                         let numeric = stencil(0, row);
                         assert!(
-                            (exact - numeric).abs() <= 2e-6f64.mul_add(numeric.abs(), 1e-10) + roundoff,
+                            (exact - numeric).abs()
+                                <= 2e-6f64.mul_add(numeric.abs(), 1e-10) + roundoff,
                             "{family} {subs} {base} {collector} dF[{row},{col}]: {exact:e} != {numeric:e} (roundoff {roundoff:e})"
                         );
                         close(
@@ -995,8 +1002,10 @@ fn bipolar_reverse_diffusion_and_depletion_crossings_are_localized()
                 let (bc, gbc) = junction(vbc);
                 let inverse_qb = 1. - vbc / 10.;
                 let base_current = 1e-12f64.mul_add(vbe + vbc, be / 100. + bc / 2.);
-                let collector_current =
-                    1e-12f64.mul_add(collector, 1e-12f64.mul_add(-vbc, f64::mul_add((be - bc), inverse_qb, -(bc / 2.))));
+                let collector_current = 1e-12f64.mul_add(
+                    collector,
+                    1e-12f64.mul_add(-vbc, f64::mul_add((be - bc), inverse_qb, -(bc / 2.))),
+                );
                 let diffusion = if vbe > 0. {
                     5e-9 * f64::mul_add(gbe, inverse_qb, -(be / 10.))
                 } else {

@@ -135,7 +135,8 @@ fn explicit_bsim3_setters_match_c_fields_for_both_level_aliases() {
         for (name, expected) in expected {
             let actual = actual[&name];
             assert!(
-                actual.is_finite() && (actual - expected).abs() <= 1e-12f64.mul_add(expected.abs(), 1e-24),
+                actual.is_finite()
+                    && (actual - expected).abs() <= 1e-12f64.mul_add(expected.abs(), 1e-24),
                 "level {level}, lngate={lngate}, {name}: Rust input {expected:e}, C {actual:e}"
             );
         }

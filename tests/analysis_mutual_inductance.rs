@@ -177,7 +177,11 @@ fn coupled_decay(l1: f64, l2: f64, m: f64, r1: f64, r2: f64, i0: [f64; 2], t: f6
     let (e1, e2) = ((s1 * t).exp(), (s2 * t).exp());
     let entry = |i: usize, j: usize| {
         let identity = if i == j { 1.0 } else { 0.0 };
-        f64::mul_add(e2, -f64::mul_add(s1, -identity, a[i][j]), e1 * f64::mul_add(s2, -identity, a[i][j])) / (s1 - s2)
+        f64::mul_add(
+            e2,
+            -f64::mul_add(s1, -identity, a[i][j]),
+            e1 * f64::mul_add(s2, -identity, a[i][j]),
+        ) / (s1 - s2)
     };
     [
         f64::mul_add(entry(0, 1), i0[1], entry(0, 0) * i0[0]),

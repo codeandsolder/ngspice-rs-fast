@@ -66,7 +66,8 @@ impl DiodeStage {
     /// The bias by bisection of the (monotonic) closed form.
     fn bias(&self) -> f64 {
         let vte = self.vte();
-        let f = |v: f64| GMIN.mul_add(v, self.is.mul_add((v / vte).exp() - 1., v / self.r)) - self.i0;
+        let f =
+            |v: f64| GMIN.mul_add(v, self.is.mul_add((v / vte).exp() - 1., v / self.r)) - self.i0;
         let (mut low, mut high) = (0., 2.);
         for _ in 0..200 {
             let mid = 0.5 * (low + high);
@@ -156,7 +157,12 @@ fn diode_intermodulation_follows_the_volterra_kernels() {
     let sum = -c2 * x * y / g;
     let h2 = -c2 * x * x / g;
     // dloadfns.c D1n2F12: (c2 (4 X M + 2 B X2) + 3 c3 X^2 B) / 3.
-    let third = -f64::mul_add((3. * c3 * x * x), y, c2 * f64::mul_add((2. * y), h2, 4. * x * sum)) / 3. / g;
+    let third = -f64::mul_add(
+        (3. * c3 * x * x),
+        y,
+        c2 * f64::mul_add((2. * y), h2, 4. * x * sum),
+    ) / 3.
+        / g;
     for value in column(&plots[0], "v(a)") {
         close(value, 4. * sum, 1e-9);
     }

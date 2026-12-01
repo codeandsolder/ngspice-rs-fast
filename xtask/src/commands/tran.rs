@@ -966,7 +966,13 @@ mod tests {
         }
         // A plot with the bracket split by a sample at 5 but no jump pair is a
         // single-sample (continuous) limit, so it is usable for kinks.
-        let kink = |t: f64| if t < 5.0 { t } else { 2.0f64.mul_add(t - 5.0, 5.0) };
+        let kink = |t: f64| {
+            if t < 5.0 {
+                t
+            } else {
+                2.0f64.mul_add(t - 5.0, 5.0)
+            }
+        };
         let rows = |step| sampled(&times(step), kink);
         assert_eq!(run(&rows(0.5), &rows(0.25), &[5.0]).unwrap().limits, 2);
         // Without a sample at the event no limit exists.

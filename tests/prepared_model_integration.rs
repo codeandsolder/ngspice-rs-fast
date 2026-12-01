@@ -238,7 +238,10 @@ fn homogeneous_tile_matches_scalar_equations_and_conserves_kcl_and_charge() {
         .unwrap();
     for (lane, data) in prepared.iter().enumerate() {
         let v = voltage[2 * lane] - voltage[2 * lane + 1];
-        close(out.current[2 * lane], f64::mul_add(data.cubic, v.powi(3), data.g * v));
+        close(
+            out.current[2 * lane],
+            f64::mul_add(data.cubic, v.powi(3), data.g * v),
+        );
         close(
             out.charge[2 * lane],
             f64::mul_add(data.charge_cubic, v.powi(3), data.c * v),
@@ -295,7 +298,10 @@ fn prepared_model_stamps_exact_newton_equations_and_ac_linearization() {
     close(matrix.get(0, 0), g);
     close(matrix.get(0, 1), -g);
     close(rhs.as_slice()[0], g.mul_add(0.5, -i));
-    close(trial.values()[0], 2e-7f64.mul_add(0.5_f64.powi(3), 1e-6 * 0.5));
+    close(
+        trial.values()[0],
+        2e-7f64.mul_add(0.5_f64.powi(3), 1e-6 * 0.5),
+    );
     assert_eq!(trial.values()[1], 0.);
 
     let system = c
@@ -353,7 +359,10 @@ fn transient_accept_reject_and_candidate_reprepare_are_isolated() {
         &[0.5, 0.],
         None,
     );
-    close(matrix.get(0, 0), f64::mul_add((3. * 2e-4), 0.5_f64.powi(2), 2e-3));
+    close(
+        matrix.get(0, 0),
+        f64::mul_add((3. * 2e-4), 0.5_f64.powi(2), 2e-3),
+    );
     close(
         load(&c, &c.state_history().unwrap(), &[0.5, 0.], None)
             .0
@@ -845,7 +854,11 @@ impl Kernel for ElectrothermalKernel {
         let thermal = thermal - prepared.ambient_kelvin;
         let v = positive - negative;
         let g = prepared.g
-            * f64::mul_add(prepared.temperature_coefficient, prepared.ambient_kelvin - 300.15 + thermal, 1.);
+            * f64::mul_add(
+                prepared.temperature_coefficient,
+                prepared.ambient_kelvin - 300.15 + thermal,
+                1.,
+            );
         if g <= 0. {
             return Err(Error::Domain(
                 "negative physical electrothermal conductivity".into(),

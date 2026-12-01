@@ -27,7 +27,10 @@ fn configured_fourier_recovers_multiple_periods_and_polynomial_interpolation() {
     let mut plot = plot.build();
     for i in 0..=4000 {
         let t = i as f64 * 1e-6;
-        let value = 0.25f64.mul_add((std::f64::consts::TAU * 2000. * t).sin(), 0.5 + (std::f64::consts::TAU * 1000. * t).sin());
+        let value = 0.25f64.mul_add(
+            (std::f64::consts::TAU * 2000. * t).sin(),
+            0.5 + (std::f64::consts::TAU * 1000. * t).sin(),
+        );
         plot.push_point(&[Complex::real(t), Complex::real(value)])
             .unwrap();
     }
@@ -80,9 +83,15 @@ fn sine_coefficient_error_bound(plot: &Plot, settings: FourierSettings) -> f64 {
         .map(|v| v.re)
         .collect();
     let omega = std::f64::consts::TAU * 1000.;
-    let sample_error = f64::mul_add((4. * f64::EPSILON), (omega * times.last().unwrap()).abs().max(1.), times.iter().zip(&values)
-        .map(|(&t, &v)| (v - (0.5 + (omega * t).sin())).abs())
-        .fold(0., f64::max));
+    let sample_error = f64::mul_add(
+        (4. * f64::EPSILON),
+        (omega * times.last().unwrap()).abs().max(1.),
+        times
+            .iter()
+            .zip(&values)
+            .map(|(&t, &v)| (v - (0.5 + (omega * t).sin())).abs())
+            .fold(0., f64::max),
+    );
     let order = settings.polydegree as usize + 1;
     let factorial = (1..=settings.polydegree + 1)
         .map(f64::from)

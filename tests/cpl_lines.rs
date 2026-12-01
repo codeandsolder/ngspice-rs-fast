@@ -1739,7 +1739,11 @@ fn coupled_loss_stage_converts_modes_at_sum_of_half_flight_times() {
     ] {
         let values = transient_column(&plot, node);
         for (&time, &actual) in times.iter().zip(&values) {
-            let expected = f64::mul_add(gain, launch(time, delay), if direct { launch(time, 0.) } else { 0. });
+            let expected = f64::mul_add(
+                gain,
+                launch(time, delay),
+                if direct { launch(time, 0.) } else { 0. },
+            );
             assert!(
                 (actual - expected).abs() < 1e-9,
                 "{node}, t={time:e}: {actual:e} != {expected:e}"
@@ -1877,7 +1881,11 @@ fn resistor_delay_reference() -> Vec<[f64; 4]> {
                 for mode in 0..2 {
                     let mut outgoing = 0.;
                     for (source, &gain) in transmission[mode].iter().enumerate() {
-                        outgoing += f64::mul_add((f64::from(u8::from(mode == source)) - gain), incident[tick][stage][side][source], gain * incident[tick][stage][1 - side][source]);
+                        outgoing += f64::mul_add(
+                            (f64::from(u8::from(mode == source)) - gain),
+                            incident[tick][stage][side][source],
+                            gain * incident[tick][stage][1 - side][source],
+                        );
                     }
                     let edge = (side == 0 && stage == 0) || (side == 1 && stage + 1 == STAGES);
                     if edge {
@@ -1886,10 +1894,12 @@ fn resistor_delay_reference() -> Vec<[f64; 4]> {
                             if side == 0 {
                                 result[arrival][mode] += outgoing;
                             } else {
-                                result[arrival][2 + mode] = (1. + GAMMA[mode]).mul_add(outgoing, result[arrival][2 + mode]);
+                                result[arrival][2 + mode] =
+                                    (1. + GAMMA[mode]).mul_add(outgoing, result[arrival][2 + mode]);
                                 let reflected = arrival + DELAYS[mode];
                                 if reflected < TICKS {
-                                    incident[reflected][stage][side][mode] = GAMMA[mode].mul_add(outgoing, incident[reflected][stage][side][mode]);
+                                    incident[reflected][stage][side][mode] = GAMMA[mode]
+                                        .mul_add(outgoing, incident[reflected][stage][side][mode]);
                                 }
                             }
                         }
@@ -1925,7 +1935,8 @@ fn noncommuting_lossy_sections_match_independent_resistor_delay_recurrence() {
                 .iter()
                 .enumerate()
                 .map(|(tick, impulse)| {
-                    let lag = f64::mul_add(f64::from(u32::try_from(tick).unwrap()), -0.125e-9, time);
+                    let lag =
+                        f64::mul_add(f64::from(u32::try_from(tick).unwrap()), -0.125e-9, time);
                     let pulse = ((lag - 1e-9) / 0.6e-9).clamp(0., 1.)
                         - ((lag - 9.6e-9) / 0.6e-9).clamp(0., 1.);
                     impulse[port] * pulse

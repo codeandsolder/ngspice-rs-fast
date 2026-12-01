@@ -467,8 +467,10 @@ fn prepared_polar_fir_matches_independent_three_tap_sinusoid_and_pulse() -> Spic
         let plot = run(&mut c, AnalysisKind::Transient, &["0.01u", "5u"])?;
         for index in 0..plot.point_count() {
             let t = plot.value("time", index).unwrap().re;
-            let expected =
-                2.0f64.mul_add(0.3f64.mul_add(input(t - 1e-6), 0.5 * input(t)) + 0.2 * input(t - 2e-6), 7.);
+            let expected = 2.0f64.mul_add(
+                0.3f64.mul_add(input(t - 1e-6), 0.5 * input(t)) + 0.2 * input(t - 2e-6),
+                7.,
+            );
             let actual = plot.value("v(out)", index).unwrap().re;
             assert!(
                 (actual - expected).abs() <= 2e-5,

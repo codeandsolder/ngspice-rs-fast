@@ -138,7 +138,10 @@ fn fetlim_and_limvds_bound_gate_and_drain_steps() {
     assert_eq!(fetlim(0., 5., vto), vto + 2.);
     // ... nor rise by more than 2 |vold - vto| + 2.
     let vold = 5.;
-    assert_eq!(fetlim(50., vold, vto), 2.0f64.mul_add(vold - vto, vold) + 2.);
+    assert_eq!(
+        fetlim(50., vold, vto),
+        2.0f64.mul_add(vold - vto, vold) + 2.
+    );
     // In the middle region the step is clamped to [vto - 0.5, vto + 4].
     assert_eq!(fetlim(-5., 1.5, vto), vto - 0.5);
     assert_eq!(fetlim(10., 1.5, vto), vto + 4.);
@@ -420,8 +423,10 @@ fn assert_chain_physics(
     for stage in 0..stages {
         let middle = value(plot, &format!("v(m{stage})"));
         let next = value(plot, &format!("v(n{})", stage + 1));
-        let expected = f64::from(stages - stage)
-            .mul_add(100.0f64.mul_add(exact_current, exact_drop), 1000. * exact_current);
+        let expected = f64::from(stages - stage).mul_add(
+            100.0f64.mul_add(exact_current, exact_drop),
+            1000. * exact_current,
+        );
         assert!(
             (node - expected).abs() <= profile_bound,
             "stage {stage}: {node:e} vs {expected:e}"

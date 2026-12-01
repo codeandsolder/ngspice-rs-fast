@@ -56,12 +56,18 @@ fn power_law(
     } else {
         (phi.sqrt() - vbs / (2. * phi.sqrt())).max(0.)
     };
-    let vgon = vgs - f64::mul_add(sigma, -vds, f64::mul_add(gamma1, -vbs, f64::mul_add(gamma, sarg, vbi)));
+    let vgon = vgs
+        - f64::mul_add(
+            sigma,
+            -vds,
+            f64::mul_add(gamma1, -vbs, f64::mul_add(gamma, sarg, vbi)),
+        );
     if vgon <= 0. {
         return 0.;
     }
     let vdsat = kv * vgon.powf(nv);
-    let mut id = betac * vgon.powf(nc) * f64::mul_add(f64::mul_add(lambda1, -vbs, lambda0), vds, 1.);
+    let mut id =
+        betac * vgon.powf(nc) * f64::mul_add(f64::mul_add(lambda1, -vbs, lambda0), vds, 1.);
     if vdsat > vds {
         let x = vds / vdsat;
         id *= (2. - x) * x;
@@ -80,7 +86,12 @@ fn the_simplest_level_six_card_is_linear_in_the_gate_overdrive_with_c_defaults()
         let id = drain_current(&format!(
             "vd d 0 {vds}\nvg g 0 1\nm1 d g 0 0 mm w=10u l=2u\n.model mm nmos(level=6)"
         ));
-        close(id, f64::mul_add(vds, GMIN, f64::mul_add(betac, factor, 1e-14)), 1e-9, 1e-18);
+        close(
+            id,
+            f64::mul_add(vds, GMIN, f64::mul_add(betac, factor, 1e-14)),
+            1e-9,
+            1e-18,
+        );
     }
 }
 
@@ -100,13 +111,23 @@ fn threshold_clm_and_body_terms_follow_mos6load() {
              .model mm nmos(level=6 vto=0.75 {card})"
         ));
         // The drain junction is reverse biased by vds + 0.8 V.
-        close(n, f64::mul_add((vds + 0.8), GMIN, expected + 1e-14), 1e-9, 1e-18);
+        close(
+            n,
+            f64::mul_add((vds + 0.8), GMIN, expected + 1e-14),
+            1e-9,
+            1e-18,
+        );
         let p = drain_current(&format!(
             "vd d 0 {}\nvg g 0 {}\nvb b 0 0.8\nm1 d g 0 b mm w=8u l=1.5u\n\
              .model mm pmos(level=6 vto=-0.75 {card})",
             -vds, -vgs
         ));
-        close(p, -f64::mul_add((vds + 0.8), GMIN, expected + 1e-14), 1e-9, 1e-18);
+        close(
+            p,
+            -f64::mul_add((vds + 0.8), GMIN, expected + 1e-14),
+            1e-9,
+            1e-18,
+        );
     }
     // LAMBDA sets LAMBDA0 when LAMBDA0 is not given; LAMBDA0 wins otherwise.
     let base = "vd d 0 3\nvg g 0 2\nm1 d g 0 0 mm w=10u l=2u\n.model mm nmos(level=6 vto=0.5";
@@ -133,7 +154,12 @@ fn threshold_clm_and_body_terms_follow_mos6load() {
         1e-18,
     );
     // NVTH and PS are settable in C and unused by mos6load.c.
-    close(with("nvth=3 ps=2"), 3.0f64.mul_add(GMIN, id(0.) + 1e-14), 1e-9, 1e-18);
+    close(
+        with("nvth=3 ps=2"),
+        3.0f64.mul_add(GMIN, id(0.) + 1e-14),
+        1e-9,
+        1e-18,
+    );
 }
 
 #[test]
@@ -167,7 +193,10 @@ fn process_extraction_and_temperature_follow_mos6temp() {
             -2. * K_OVER_Q * t * CHARGE.mul_add(arg, 1.5 * (t / REFTEMP).ln())
         };
         let tphi = t / REFTEMP * (phi - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);
-        let vbi = 0.5f64.mul_add(tphi - phi, 0.5f64.mul_add(eg1 - band_gap(t), gamma.mul_add(-phi.sqrt(), vto)));
+        let vbi = 0.5f64.mul_add(
+            tphi - phi,
+            0.5f64.mul_add(eg1 - band_gap(t), gamma.mul_add(-phi.sqrt(), vto)),
+        );
         let expected = power_law(
             kc / (ratio * ratio.sqrt()) * 5.,
             [3., 0.6, 1.2],
@@ -176,7 +205,12 @@ fn process_extraction_and_temperature_follow_mos6temp() {
             [3., 4., 0.],
         );
         let is = 1e-14 * (-band_gap(t) / (K_OVER_Q * t) + eg1 / vtnom).exp();
-        close(drain_current(&body), 4.0f64.mul_add(GMIN, expected + is), 1e-9, 1e-18);
+        close(
+            drain_current(&body),
+            4.0f64.mul_add(GMIN, expected + is),
+            1e-9,
+            1e-18,
+        );
     }
 }
 
@@ -188,9 +222,19 @@ fn the_multiplier_scales_gmin_with_the_stamp_as_mos6load_does() {
     for m in [1., 3.] {
         let body =
             format!("vd d 0 4\nvg g 0 0\nm1 d g 0 0 mm m={m}\n.model mm nmos(level=6 vto=1)");
-        close(drain_current(&body), m * 4.0f64.mul_add(GMIN, 1e-14), 1e-12, 0.);
+        close(
+            drain_current(&body),
+            m * 4.0f64.mul_add(GMIN, 1e-14),
+            1e-12,
+            0.,
+        );
         let level1 = body.replace("level=6", "level=1");
-        close(drain_current(&level1), 4.0f64.mul_add(GMIN, m * 1e-14), 1e-12, 0.);
+        close(
+            drain_current(&level1),
+            4.0f64.mul_add(GMIN, m * 1e-14),
+            1e-12,
+            0.,
+        );
     }
     // The channel and junction currents scale with M.
     let one = drain_current("vd d 0 3\nvg g 0 2\nm1 d g 0 0 mm\n.model mm nmos(level=6 vto=0.5)");

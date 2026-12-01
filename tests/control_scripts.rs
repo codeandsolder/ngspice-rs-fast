@@ -336,7 +336,10 @@ fn linearize_resamples_nonuniform_accepted_points() {
 #[test]
 fn spectrum_matches_analytic_sinusoid_dc_and_nyquist() {
     let plot = waveform((0..64).map(|i| f64::from(i) / 64.), |t| {
-        0.25f64.mul_add((std::f64::consts::TAU * 32. * t).cos(), 2.0f64.mul_add((std::f64::consts::TAU * 5. * t).sin(), 1.25))
+        0.25f64.mul_add(
+            (std::f64::consts::TAU * 32. * t).cos(),
+            2.0f64.mul_add((std::f64::consts::TAU * 5. * t).sin(), 1.25),
+        )
     });
     let spectrum = fft(
         &plot,
@@ -752,8 +755,11 @@ fn complex_linearization_preserves_both_components() {
         ],
     );
     for time in [0., 0.1, 0.3, 0.6, 1.] {
-        plot.push_point(&[Complex::real(time), Complex::new(2.0f64.mul_add(time, 3.), 1. - time)])
-            .unwrap();
+        plot.push_point(&[
+            Complex::real(time),
+            Complex::new(2.0f64.mul_add(time, 3.), 1. - time),
+        ])
+        .unwrap();
     }
     let uniform = linearize(
         &plot,

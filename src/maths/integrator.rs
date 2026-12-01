@@ -1647,7 +1647,11 @@ mod tests {
         let polys: [Poly; 3] = [
             (|_| 3.0, |_| 0.0, 1),
             (|t| 2.0f64.mul_add(t, -1.0), |_| 2.0, 1),
-            (|t| 3.0f64.mul_add(-t, t * t) + 0.5, |t| 2.0f64.mul_add(t, -3.0), 2),
+            (
+                |t| 3.0f64.mul_add(-t, t * t) + 0.5,
+                |t| 2.0f64.mul_add(t, -3.0),
+                2,
+            ),
         ];
         let (h1, h) = (0.3, 0.7);
         let warm = history(&[0.2, h1]);
@@ -2145,7 +2149,10 @@ mod tests {
         for order in 1..=6_u8 {
             let k = i32::from(order);
             let a = 3.0e-3;
-            let q: Vec<f64> = times.iter().map(|t| f64::mul_add(a, t.powi(k + 1), 1e-9 * t)).collect();
+            let q: Vec<f64> = times
+                .iter()
+                .map(|t| f64::mul_add(a, t.powi(k + 1), 1e-9 * t))
+                .collect();
             let d = [2e-3, 1e-3];
             let c = warm.trial(GEAR6, order, TRIAL_STEP, DEFAULT_XMU).unwrap();
             let del = c.truncation_timestep(&q, d, &tol).unwrap();

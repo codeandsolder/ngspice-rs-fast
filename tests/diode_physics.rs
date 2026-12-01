@@ -151,14 +151,25 @@ fn transient_conserves_the_temperature_adjusted_depletion_charge() {
     let current = p.column("i(v1)").unwrap();
     let mut delivered = 0.;
     for k in 1..time.len() {
-        delivered = (0.5 * (current[k].re + current[k - 1].re)).mul_add(time[k].re - time[k - 1].re, delivered);
+        delivered = (0.5 * (current[k].re + current[k - 1].re))
+            .mul_add(time[k].re - time[k - 1].re, delivered);
     }
     let dt = 77. + 273.15 - 300.15;
     let charge =
         |v: f64, c: f64, p: f64, m: f64| c * p * (1. - (1. - v / p).powf(1. - m)) / (1. - m);
     let vd = -real(&p, "v(k)", p.point_count() - 1);
-    let bottom = charge(vd, 20e-12 * 1.5e-3f64.mul_add(dt, 1.), 1.8e-3f64.mul_add(-dt, 0.8), 0.45);
-    let sidewall = charge(vd, 4e-12 * 2e-3f64.mul_add(dt, 1.), 1e-3f64.mul_add(-dt, 0.6), 0.3);
+    let bottom = charge(
+        vd,
+        20e-12 * 1.5e-3f64.mul_add(dt, 1.),
+        1.8e-3f64.mul_add(-dt, 0.8),
+        0.45,
+    );
+    let sidewall = charge(
+        vd,
+        4e-12 * 2e-3f64.mul_add(dt, 1.),
+        1e-3f64.mul_add(-dt, 0.6),
+        0.3,
+    );
     // i(v1) flows from + through the source: the source delivers -i(v1).
     // The junction anode is ground, so its charge is Q(-v(k)).
     let expected = -(bottom + sidewall);
@@ -244,7 +255,10 @@ fn soft_recovery_ac_has_the_physical_relaxation_pole() {
         ));
         let t = temp + 273.15;
         let vt = K_OVER_Q * t;
-        let is = 1e-14 * 3.0f64.mul_add((t / 300.15).ln(), (t / 300.15 - 1.) * 1.11 / vt).exp();
+        let is = 1e-14
+            * 3.0f64
+                .mul_add((t / 300.15).ln(), (t / 300.15 - 1.) * 1.11 / vt)
+                .exp();
         let g = is * (0.7 / vt).exp() / vt + GMIN;
         let dt = temp - 27.;
         let tt = 100e-9 * f64::mul_add((1e-5 * dt), dt, 0.003f64.mul_add(dt, 1.));
@@ -301,10 +315,14 @@ fn soft_recovery_transient_conserves_physical_charge_independent_of_coordinate_s
     let decay = (-ramp_duration / tau).exp();
     let current = |v: f64| GMIN.mul_add(v, saturation * (v / vt).exp_m1());
     let initial_q = tt * current(initial_v);
-    let exponential =
-        saturation * (initial_v / vt).exp() * ((-k * ramp_duration).exp() - decay) / k.mul_add(-tau, 1.);
-    let linear = GMIN * f64::mul_add(rate, tau, initial_v).mul_add(-decay, f64::mul_add(rate, tau, final_v));
-    let final_q = tt.mul_add(f64::mul_add(saturation, -(1. - decay), exponential) + linear, initial_q * decay);
+    let exponential = saturation * (initial_v / vt).exp() * ((-k * ramp_duration).exp() - decay)
+        / k.mul_add(-tau, 1.);
+    let linear =
+        GMIN * f64::mul_add(rate, tau, initial_v).mul_add(-decay, f64::mul_add(rate, tau, final_v));
+    let final_q = tt.mul_add(
+        f64::mul_add(saturation, -(1. - decay), exponential) + linear,
+        initial_q * decay,
+    );
     let equilibrium = tt * current(final_v);
     let excess = |t: f64| (final_q - equilibrium) * (-(t - ramp_end) / tau).exp();
     for method in ["trap", "gear"] {
@@ -331,7 +349,8 @@ fn soft_recovery_transient_conserves_physical_charge_independent_of_coordinate_s
                 );
                 if i > first {
                     let previous = input[i - 1].re + conduction;
-                    integral = (0.5 * (recovery + previous)).mul_add(time[i].re - time[i - 1].re, integral);
+                    integral = (0.5 * (recovery + previous))
+                        .mul_add(time[i].re - time[i - 1].re, integral);
                 }
             }
             let expected = (1. - vp) * (excess(time[first].re) - excess(time.last().unwrap().re));
@@ -474,13 +493,18 @@ fn diode_recovery_state_participates_in_physical_derivative_array() {
             let exponential = (a * t).exp();
             let decay = (-t / tau).exp();
             let current = (GMIN * slope).mul_add(t, 1e-8 * (a * t).exp_m1());
-            let qdot = (1e-6 * GMIN * slope).mul_add(1. - decay, 1e-6 * 1e-8 * a / a.mul_add(tau, 1.) * (exponential - decay));
+            let qdot = (1e-6 * GMIN * slope).mul_add(
+                1. - decay,
+                1e-6 * 1e-8 * a / a.mul_add(tau, 1.) * (exponential - decay),
+            );
             assert!((real(&p, "v(first)", i) - 0.05).abs() < 1e-10);
             assert!(real(&p, "v(out)", i).abs() < 1e-10);
             assert!(0.5f64.mul_add(qdot, real(&p, "i(v1)", i) + current).abs() < 2e-12);
             assert!((real(&p, "@d1[i]", i) + real(&p, "i(v1)", i)).abs() < 1e-13);
             assert!(
-                real(&p, "@d1[i]", i).mul_add(-real(&p, "v(in)", i), real(&p, "@d1[p]", i)).abs()
+                real(&p, "@d1[i]", i)
+                    .mul_add(-real(&p, "v(in)", i), real(&p, "@d1[p]", i))
+                    .abs()
                     < 1e-15
             );
         }
@@ -503,7 +527,9 @@ fn derivative_array_diode_observation_respects_ground_and_series_nodes() {
                     let expected = -sign * real(&p, "i(v1)", i);
                     assert!((real(&p, "@d1[i]", i) - expected).abs() < 2e-13);
                     assert!(
-                        (expected * sign).mul_add(-real(&p, "v(in)", i), real(&p, "@d1[p]", i)).abs()
+                        (expected * sign)
+                            .mul_add(-real(&p, "v(in)", i), real(&p, "@d1[p]", i))
+                            .abs()
                             < 1e-15
                     );
                 }

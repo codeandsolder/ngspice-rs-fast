@@ -81,9 +81,14 @@ impl LoadCkt for Trace {
     }
     fn integrate(&mut self, cap: f64, slot: usize) -> SpiceResult<(f64, f64)> {
         self.event(2, slot as u64, 0, cap);
-        let derivative = self.ag(1).mul_add(self.s1[slot], self.ag(0) * self.s0[slot]);
+        let derivative = self
+            .ag(1)
+            .mul_add(self.s1[slot], self.ag(0) * self.s0[slot]);
         self.s0[slot + 1] = derivative;
-        Ok((self.ag(0) * cap, self.ag(0).mul_add(-self.s0[slot], derivative)))
+        Ok((
+            self.ag(0) * cap,
+            self.ag(0).mul_add(-self.s0[slot], derivative),
+        ))
     }
     fn noncon(&mut self) {
         self.event(3, 0, 0, 0.);
@@ -584,8 +589,13 @@ fn intrinsic_physics_preserves_orientation_common_mode_and_low_drain_limit() {
                 );
                 for j in 0..4 {
                     let c = a.capacitance[i][j];
-                    assert!((c - b.capacitance[swap[i]][swap[j]]).abs() < 1e-12f64.mul_add(c.abs(), 1e-28));
-                    assert!((c - common.capacitance[i][j]).abs() < 1e-12f64.mul_add(c.abs(), 1e-28));
+                    assert!(
+                        (c - b.capacitance[swap[i]][swap[j]]).abs()
+                            < 1e-12f64.mul_add(c.abs(), 1e-28)
+                    );
+                    assert!(
+                        (c - common.capacitance[i][j]).abs() < 1e-12f64.mul_add(c.abs(), 1e-28)
+                    );
                 }
             }
             assert!(a.capacitance[0][0] > 0.);
@@ -635,7 +645,10 @@ fn saturation_quadratic_has_regular_linear_limit() {
                 h,
             );
             let derivative = root.derivative(&da, &db, &dc).unwrap();
-            assert!((derivative - expected).abs() < f64::mul_add(error, 0.1, 1e-9 * expected.abs()) + 1e-12);
+            assert!(
+                (derivative - expected).abs()
+                    < f64::mul_add(error, 0.1, 1e-9 * expected.abs()) + 1e-12
+            );
         }
     }
 }
@@ -647,7 +660,10 @@ fn depletion_charge_preserves_tiny_positive_charge_and_continuation() {
         let (charge, slope) = super::depletion_charge(k1, increment).unwrap();
         assert!(charge > 0.);
         let difference = charge / k1;
-        assert!(f64::mul_add(difference, k1 + difference, -increment).abs() < 8. * f64::EPSILON * increment);
+        assert!(
+            f64::mul_add(difference, k1 + difference, -increment).abs()
+                < 8. * f64::EPSILON * increment
+        );
         assert!(slope > 0. && slope <= 1.);
     }
     assert_eq!(super::depletion_charge(k1, 0.).unwrap(), (0., 1.));
@@ -975,7 +991,8 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
         assert!(
             actual.is_finite()
                 && expected.is_finite()
-                && (actual - expected).abs() <= 2e-6f64.mul_add(actual.abs().max(expected.abs()), absolute),
+                && (actual - expected).abs()
+                    <= 2e-6f64.mul_add(actual.abs().max(expected.abs()), absolute),
             "{context}: {actual:e} vs {expected:e}"
         );
     }

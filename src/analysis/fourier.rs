@@ -353,7 +353,12 @@ mod tests {
     }
 
     fn sine(amplitude: Real, harmonic: u32, phase: Real) -> impl Fn(Real) -> Real {
-        move |time: Real| amplitude * (TAU * (harmonic as Real) * FUNDAMENTAL).mul_add(time, phase).sin()
+        move |time: Real| {
+            amplitude
+                * (TAU * (harmonic as Real) * FUNDAMENTAL)
+                    .mul_add(time, phase)
+                    .sin()
+        }
     }
 
     fn out() -> VectorRequest {

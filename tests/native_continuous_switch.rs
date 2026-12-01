@@ -142,7 +142,11 @@ fn ac_is_the_signed_derivative_of_dc_current_including_clamped_regions() -> Spic
         for c in [1.5, 2.25, 3., 3.75, 4.5] {
             let dc = |direction: Real| {
                 run(
-                    &differential_deck(model, (direction * h).mul_add(0.3, c), (direction * h).mul_add(0.7, -2.)),
+                    &differential_deck(
+                        model,
+                        (direction * h).mul_add(0.3, c),
+                        (direction * h).mul_add(0.7, -2.),
+                    ),
                     AnalysisKind::OperatingPoint,
                     &[],
                 )

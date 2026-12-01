@@ -461,7 +461,8 @@ fn nqs_ac_matches_prepared_admittance_in_all_selector_modes() {
                     if nqs == 1 {
                         let got = plot.value("v(m1#charge)", index).unwrap();
                         assert!(
-                            (got - deficit).magnitude() < 1e-10f64.mul_add(deficit.magnitude(), 1e-14),
+                            (got - deficit).magnitude()
+                                < 1e-10f64.mul_add(deficit.magnitude(), 1e-14),
                             "{family} {vds} {nqs}/{acnqs} {freq}: deficit {got:?} != {deficit:?}"
                         );
                     }
@@ -474,7 +475,8 @@ fn nqs_ac_matches_prepared_admittance_in_all_selector_modes() {
                                 .map_or(Complex::ZERO, |q| y(row, q) * deficit);
                         let got = plot.value(name, index).unwrap();
                         assert!(
-                            (got - expected).magnitude() < 1e-7f64.mul_add(expected.magnitude(), 1e-12),
+                            (got - expected).magnitude()
+                                < 1e-7f64.mul_add(expected.magnitude(), 1e-12),
                             "{family} {vds} {nqs}/{acnqs} {freq}: {name} {got:?} != {expected:?}"
                         );
                         sum = sum + got;
@@ -588,7 +590,8 @@ fn nqs_trial_history_isolated_across_rejected_steps_and_temperature_candidates()
         let (initial, _, _) = load(&history, &solution, &a, false);
         history.commit(initial).unwrap();
         let accepted = history.clone();
-        solution.as_mut_slice()[row("g")] = f64::mul_add(polarity, 0.1, solution.as_mut_slice()[row("g")]);
+        solution.as_mut_slice()[row("g")] =
+            f64::mul_add(polarity, 0.1, solution.as_mut_slice()[row("g")]);
         solution.as_mut_slice()[deficit] = -polarity * 1.8e-6;
         let (first, matrix, rhs) = load(&history, &solution, &a, true);
         assert_eq!(first.values()[28], solution.as_slice()[deficit]);

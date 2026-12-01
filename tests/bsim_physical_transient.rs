@@ -10,7 +10,8 @@ fn coupled_derivative_array_transient_uses_mos_physical_charge()
     use ngspice_rs::maths::Vector;
     fn close(actual: f64, expected: f64, absolute: f64, label: &str) {
         assert!(
-            (actual - expected).abs() <= 2e-6f64.mul_add(actual.abs().max(expected.abs()), absolute),
+            (actual - expected).abs()
+                <= 2e-6f64.mul_add(actual.abs().max(expected.abs()), absolute),
             "{label}: actual {actual:e}, expected {expected:e}"
         );
     }
@@ -257,8 +258,8 @@ fn channel_reversal(
             }
         }
         for (row, measured) in rows.into_iter().zip(actual) {
-            let expected =
-                (polarity * RATE).mul_add(-capacitance.get(row, rows[0]), -residual.get(row).unwrap());
+            let expected = (polarity * RATE)
+                .mul_add(-capacitance.get(row, rows[0]), -residual.get(row).unwrap());
             let check = |expected: f64, witness: &str| {
                 assert!(
                     (measured - expected).abs()
@@ -269,8 +270,9 @@ fn channel_reversal(
             check(expected, "instantaneous physical Jacobian");
             if let Some((h, q1, q2)) = &sample {
                 let q0 = charge.get(row).unwrap();
-                let derivative =
-                    4.0f64.mul_add(q1.get(row).unwrap() - q0, -(q2.get(row).unwrap() - q0)) / (2. * h);
+                let derivative = 4.0f64
+                    .mul_add(q1.get(row).unwrap() - q0, -(q2.get(row).unwrap() - q0))
+                    / (2. * h);
                 check(
                     RATE.mul_add(-derivative, -residual.get(row).unwrap()),
                     "independent charge difference",

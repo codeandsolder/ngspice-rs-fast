@@ -320,8 +320,14 @@ fn coupled_flux_drives_dc_state_companions_and_linear_assembly() {
     let flux1 = 1e-3f64.mul_add(3.0, -m);
     close(trial.values()[s1], flux1);
     // Row b1: v(a) - ag0 L1 i1 - ag0 M i2 = derivative - ag0 flux1.
-    close(trial.values()[s1 + 1], ag0 * (flux1 - 1e-3f64.mul_add(2.0, -m)));
-    close(rhs.as_slice()[b1], ag0.mul_add(-flux1, trial.values()[s1 + 1]));
+    close(
+        trial.values()[s1 + 1],
+        ag0 * (flux1 - 1e-3f64.mul_add(2.0, -m)),
+    );
+    close(
+        rhs.as_slice()[b1],
+        ag0.mul_add(-flux1, trial.values()[s1 + 1]),
+    );
     // Truncation control sees the coupled flux slot.
     assert_eq!(c.devices()[index(&c, "l1")].truncation_slots(), [0]);
     // E x' + A x = b: -M between the branch rows, -L on the diagonal.

@@ -181,7 +181,9 @@ fn one_hundred_twenty_eight_typed_resistor_sites_keep_numeric_fidelity_and_aba_s
         }
         deck(&body)
     };
-    let starting: Vec<_> = (0..N).map(|index| (index as f64).mul_add(7., 1000.)).collect();
+    let starting: Vec<_> = (0..N)
+        .map(|index| (index as f64).mul_add(7., 1000.))
+        .collect();
     let names: Vec<_> = (0..N).map(|index| format!("p{index}")).collect();
     let inputs: Vec<_> = names.iter().map(String::as_str).collect();
     let plan = CircuitParameterPlan::new(netlist(&starting), &inputs).unwrap();

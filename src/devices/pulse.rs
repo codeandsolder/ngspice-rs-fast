@@ -769,7 +769,10 @@ mod tests {
         assert!(p.value_at(f64::INFINITY, L).is_err());
         let tiny = Pulse::new(0., 1., 0., 0., 0., 0., 1e-300).unwrap();
         assert!(tiny.value_at(1., R).is_err());
-        assert!(p.value_at(MAX_CYCLE.mul_add(p.period(), p.delay()), R).is_err());
+        assert!(
+            p.value_at(MAX_CYCLE.mul_add(p.period(), p.delay()), R)
+                .is_err()
+        );
         let finite = p.with_count(2.).unwrap();
         assert_eq!(finite.value_at(Real::MAX, R).unwrap(), p.initial());
     }

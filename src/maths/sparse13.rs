@@ -4442,7 +4442,8 @@ mod tests {
                 assert_eq!(matrix.done(), Status::Okay);
                 let mut rhs = vec![0.; n];
                 for &(row, col, value) in &entries {
-                    rhs[row - 1] = f64::mul_add(value, if col % 2 == 0 { 0.5 } else { -0.25 }, rhs[row - 1]);
+                    rhs[row - 1] =
+                        f64::mul_add(value, if col % 2 == 0 { 0.5 } else { -0.25 }, rhs[row - 1]);
                 }
                 let solution = matrix.solve(&rhs);
                 let error = residual(&entries, &solution, &rhs);
@@ -5571,10 +5572,15 @@ mod tests {
         assert_eq!((stats.original_entries, stats.factor_entries), (4, 4));
         let x = m.solve(&[3.0, 7.5, 5.0]);
         assert_eq!(x[1], 7.5);
-        assert!((2.0f64.mul_add(x[0], x[2]) - 3.0).abs() < 1e-15 && (4.0f64.mul_add(x[2], x[0]) - 5.0).abs() < 1e-15);
+        assert!(
+            (2.0f64.mul_add(x[0], x[2]) - 3.0).abs() < 1e-15
+                && (4.0f64.mul_add(x[2], x[0]) - 5.0).abs() < 1e-15
+        );
         assert_eq!(m.solve_transposed(&[3.0, -1.0, 5.0])[1], -1.0);
         let (mantissa, exponent) = m.factors().unwrap().determinant().unwrap();
-        assert!(f64::mul_add(mantissa, 2f64.powi(i32::try_from(exponent).unwrap()), -7.0).abs() < 1e-12);
+        assert!(
+            f64::mul_add(mantissa, 2f64.powi(i32::try_from(exponent).unwrap()), -7.0).abs() < 1e-12
+        );
     }
 
     /// No element passes the absolute threshold, so `SearchEntireMatrix`
@@ -5823,7 +5829,10 @@ mod tests {
         let mut m = build(2, &[(1, 1, 3.0), (1, 2, 1.0), (2, 1, 2.0), (2, 2, 4.0)]);
         assert_eq!(m.order_and_factor(1e-3, 0.0), Status::Okay);
         let (mantissa, exponent) = m.factors().unwrap().determinant().unwrap();
-        assert!(f64::mul_add(mantissa, 2f64.powi(i32::try_from(exponent).unwrap()), -10.0).abs() < 1e-12);
+        assert!(
+            f64::mul_add(mantissa, 2f64.powi(i32::try_from(exponent).unwrap()), -10.0).abs()
+                < 1e-12
+        );
     }
 
     #[test]

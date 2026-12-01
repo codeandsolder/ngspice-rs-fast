@@ -274,7 +274,12 @@ fn transient_charge_and_noise_are_physical() {
         let time = plots[0].value("time", row).unwrap().re;
         if (0.2e-6..0.8e-6).contains(&time) {
             let current = -plots[0].value("i(v1)", row).unwrap().re;
-            close(current, (time * 1e5).mul_add(context.gmin, 1e-4), 1e-6, 1e-12);
+            close(
+                current,
+                (time * 1e5).mul_add(context.gmin, 1e-4),
+                1e-6,
+                1e-12,
+            );
             checked += 1;
         }
     }
@@ -405,7 +410,10 @@ fn series_device_observations_and_noise_transfer_use_external_terminals() {
     let series_gain = 1000. / 2100_f64;
     let density = 4.
         * temperature
-        * (model_kernel_diode::BOLTZMANN * 100.).mul_add(series_gain.powi(2), ngspice_rs::devices::noise::BOLTZMANN * 1000. * external_gain.powi(2));
+        * (model_kernel_diode::BOLTZMANN * 100.).mul_add(
+            series_gain.powi(2),
+            ngspice_rs::devices::noise::BOLTZMANN * 1000. * external_gain.powi(2),
+        );
     for row in 0..plots[0].point_count() {
         close(
             plots[0].value("onoise_spectrum", row).unwrap().re,
@@ -466,8 +474,13 @@ fn direct_newton_limits_forward_and_avalanche_junctions_in_scalar_and_tiles() {
     let vt = model_kernel_diode::K_OVER_Q * 300.15;
     for (source, current) in [(100., forward), (-100., reverse)] {
         let voltage = (-1000_f64).mul_add(current, source);
-        let expected =
-            1e-15f64.mul_add(voltage, 1e-3f64.mul_add(-((-voltage - 5.) / vt).exp(), 1e-12 * (voltage / vt).exp_m1()));
+        let expected = 1e-15f64.mul_add(
+            voltage,
+            1e-3f64.mul_add(
+                -((-voltage - 5.) / vt).exp(),
+                1e-12 * (voltage / vt).exp_m1(),
+            ),
+        );
         close(current, expected, 1e-7, 1e-12);
     }
 }

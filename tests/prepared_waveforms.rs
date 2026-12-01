@@ -681,8 +681,8 @@ fn prepared_signed_sine_drives_nested_derivatives_and_kcl() {
             let amplitude = 0.5 * (-decay * elapsed).exp();
             let (sin, cos) = (omega * elapsed).sin_cos();
             let first = amplitude * decay.mul_add(-sin, omega * cos);
-            let second =
-                amplitude * (2. * decay * omega).mul_add(-cos, omega.mul_add(-omega, decay * decay) * sin);
+            let second = amplitude
+                * (2. * decay * omega).mul_add(-cos, omega.mul_add(-omega, decay * decay) * sin);
             close(plot.value("v(first)", index).unwrap().re, first, 1e-8);
             close(plot.value("v(out)", index).unwrap().re, second, 1e-8);
             close(
@@ -1873,7 +1873,11 @@ fn independent_ltspice_trigger_samples_converge_to_exact_crossings() {
         };
         // The vendor quantizes the onset to an accepted step; the exact
         // physical crossing is independent of the chosen integration cap.
-        close(voltage, 2000.0f64.mul_add(elapsed.min(1e-3), 2.), 2000.0f64.mul_add(cap, 1e-10));
+        close(
+            voltage,
+            2000.0f64.mul_add(elapsed.min(1e-3), 2.),
+            2000.0f64.mul_add(cap, 1e-10),
+        );
         close(drive_current, -voltage * 1e-3, 1e-12);
         close(load_current, 2. * time.min(1e-3), 1e-12);
         close(load_voltage, load_current * 1e3, 1e-10);
@@ -2167,7 +2171,11 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
                 tau.mul_add(rate, state) - input
             );
             close(state, expected, tolerance);
-            close(tau.mul_add(rate, state), input, 2e-8f64.mul_add(input.abs(), 1e-12));
+            close(
+                tau.mul_add(rate, state),
+                input,
+                2e-8f64.mul_add(input.abs(), 1e-12),
+            );
         }
     }
 }

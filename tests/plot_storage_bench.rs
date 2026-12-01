@@ -49,7 +49,11 @@ fn packed(rows: u32, columns: u32) {
     let expected = (f64::from(rows) - 1.) * f64::from(rows) / 2.;
     assert_eq!(
         row_sum,
-        f64::mul_add(f64::from(columns), expected, f64::from(rows) * (f64::from(columns) - 1.) * f64::from(columns) / 2.)
+        f64::mul_add(
+            f64::from(columns),
+            expected,
+            f64::from(rows) * (f64::from(columns) - 1.) * f64::from(columns) / 2.
+        )
     );
     assert_eq!(
         column_sum,

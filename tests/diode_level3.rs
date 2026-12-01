@@ -115,8 +115,10 @@ fn overlap_charge_integrates_in_transient() -> anyhow::Result<()> {
         let t = plot.value("time", row).unwrap().re;
         let v = plot.value("v(a)", row).unwrap().re;
         let i = plot.value("i(v1)", row).unwrap().re;
-        let dc =
-            1e-12f64.mul_add(v, 1e-14 * (v / (1.380_648_52e-23 / 1.602_176_620_8e-19 * 300.15)).exp_m1());
+        let dc = 1e-12f64.mul_add(
+            v,
+            1e-14 * (v / (1.380_648_52e-23 / 1.602_176_620_8e-19 * 300.15)).exp_m1(),
+        );
         if (1.2e-6..1.8e-6).contains(&t) {
             // The independent C trapezoidal waveform has a 3.0596 fA
             // alternating residual about this exact ramp current. Check
