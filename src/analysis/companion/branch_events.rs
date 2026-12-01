@@ -29,6 +29,19 @@ enum BranchResolution {
     Probe(ReadyStep),
 }
 
+/// A restart midpoint is an independently solved physical point. If it
+/// confirms an earlier crossing, preserve the point and its exact time.
+struct SolvedProbe {
+    ready: ReadyStep,
+    attempt: AttemptedStep,
+    point: TrialPoint,
+}
+
+enum PhysicalDecision {
+    Step(StepDecision, Option<Vector>),
+    Crossing(Box<SolvedProbe>),
+}
+
 impl Driver<'_> {
     /// Physical derivative-array trials are separate from the companion
     /// Newton loop: guard probes and germ transitions do not need ordinary
@@ -43,7 +56,7 @@ impl Driver<'_> {
         let start = ready.clock;
         let seed = iterate.clone();
         let physical_event = self.next_physical_event(start.time)?;
-        loop {
+        'advance: loop {
             self.check_step_budget(start.time)?;
             if let Some(event) = physical_event {
                 ready.limit_to_event(event);
@@ -64,9 +77,22 @@ impl Driver<'_> {
                 }
                 PhysicalTrial::Converged(point) => point,
             };
-            let (attempt, point, right, integrated) =
-                match self.resolve_branch(start, &seed, &attempt, point)? {
-                    BranchResolution::Point(point) => (attempt, point, None, Some(ready)),
+            let mut solved = SolvedProbe {
+                ready,
+                attempt,
+                point,
+            };
+            loop {
+                self.check_step_budget(start.time)?;
+                let SolvedProbe {
+                    ready: solved_ready,
+                    attempt,
+                    point,
+                } = solved;
+                let (attempt, point, right, integrated) = match self
+                    .resolve_branch(start, &seed, &attempt, point)?
+                {
+                    BranchResolution::Point(point) => (attempt, point, None, Some(solved_ready)),
                     BranchResolution::Event(event) => {
                         let LocalizedEvent {
                             time,
@@ -97,26 +123,31 @@ impl Driver<'_> {
                         ready = probe;
                         iterate = seed.clone();
                         self.stats.rejected += 1;
-                        continue;
+                        continue 'advance;
                     }
                 };
-            let (decision, retry_seed) = if let Some(integrated) = integrated {
-                self.physical_step_decision(integrated, &point, &seed)?
-            } else {
-                // The old germ is the accepted start itself: there is no
-                // smooth interval to integrate or estimate. Right-limit
-                // continuity is still checked before publication.
-                (StepDecision::Accept(attempt.clock.next), None)
-            };
-            match decision {
-                StepDecision::Retry(next) => {
-                    iterate = retry_seed.unwrap_or(point.x);
-                    self.stats.rejected += 1;
-                    ready = attempt.retry(next, min_step)?;
-                    ready.clock.time = start.time;
-                }
-                StepDecision::Accept(next) => {
-                    return self.accept_physical(attempt, next, point, right, &output);
+                let decision = if let Some(integrated) = integrated {
+                    self.physical_step_decision(integrated, &point, &seed)?
+                } else {
+                    // The old germ is the accepted start itself: there is no
+                    // smooth interval to integrate or estimate. Right-limit
+                    // continuity is still checked before publication.
+                    PhysicalDecision::Step(StepDecision::Accept(attempt.clock.next), None)
+                };
+                match decision {
+                    PhysicalDecision::Step(StepDecision::Retry(next), retry_seed) => {
+                        iterate = retry_seed.unwrap_or(point.x);
+                        self.stats.rejected += 1;
+                        ready = attempt.retry(next, min_step)?;
+                        ready.clock.time = start.time;
+                        continue 'advance;
+                    }
+                    PhysicalDecision::Step(StepDecision::Accept(next), _) => {
+                        return self.accept_physical(attempt, next, point, right, &output);
+                    }
+                    PhysicalDecision::Crossing(probe) => {
+                        solved = *probe;
+                    }
                 }
             }
         }
@@ -127,14 +158,47 @@ impl Driver<'_> {
         ready: ReadyStep,
         point: &TrialPoint,
         seed: &Vector,
-    ) -> SpiceResult<(StepDecision, Option<Vector>)> {
+    ) -> SpiceResult<PhysicalDecision> {
         let attempt = ready.begin(&self.steps, &self.settings)?;
         let midpoint = if self.steps.is_empty() && ready.clock.phase == Phase::Continuing {
-            match self.physical_restart_probe(ready, seed)? {
-                RestartProbe::Retry { next, last } => {
-                    return Ok((StepDecision::Retry(next), Some(last)));
+            if let Some((dt, midpoint_attempt)) = self.restart_midpoint(ready)? {
+                match self.derivative_trial(&midpoint_attempt, seed)? {
+                    PhysicalTrial::Converged(point)
+                        if self.accepted_guards.same_regions(&point.guards) =>
+                    {
+                        RestartProbe::Midpoint {
+                            dt,
+                            x: point.x,
+                            state: point.state,
+                        }
+                    }
+                    PhysicalTrial::Converged(point) => {
+                        // This is a confirmed earlier event, not an LTE
+                        // failure. Do not lose its solved germ by retrying
+                        // below the minimum representable integration step.
+                        let midpoint = Self::branch_probe_step(
+                            ready.clock,
+                            &midpoint_attempt,
+                            midpoint_attempt.clock.time,
+                        );
+                        return Ok(PhysicalDecision::Crossing(Box::new(SolvedProbe {
+                            ready: midpoint,
+                            attempt: midpoint_attempt,
+                            point,
+                        })));
+                    }
+                    PhysicalTrial::NotConverged { last } => {
+                        return Ok(PhysicalDecision::Step(
+                            StepDecision::Retry(NextStep {
+                                delta: dt,
+                                order: Order::One,
+                            }),
+                            Some(last),
+                        ));
+                    }
                 }
-                other => other,
+            } else {
+                RestartProbe::Unneeded
             }
         } else {
             RestartProbe::Unneeded
@@ -150,43 +214,7 @@ impl Driver<'_> {
                 self.truncation_limit(coefficients, &point.state, &point.x, attempt.clock.time)
             })?
         };
-        Ok((decision, None))
-    }
-
-    /// A physical restart uses the same error estimator as the companion
-    /// solver, but both endpoints must satisfy the derivative array and
-    /// retain the accepted clock and charge history.
-    fn physical_restart_probe(
-        &mut self,
-        ready: ReadyStep,
-        seed: &Vector,
-    ) -> SpiceResult<RestartProbe> {
-        let Some((dt, attempt)) = self.restart_midpoint(ready)? else {
-            return Ok(RestartProbe::Unneeded);
-        };
-        match self.derivative_trial(&attempt, seed)? {
-            PhysicalTrial::Converged(point) if self.accepted_guards.same_regions(&point.guards) => {
-                Ok(RestartProbe::Midpoint {
-                    dt,
-                    x: point.x,
-                    state: point.state,
-                })
-            }
-            PhysicalTrial::Converged(point) => Ok(RestartProbe::Retry {
-                next: NextStep {
-                    delta: dt,
-                    order: Order::One,
-                },
-                last: point.x,
-            }),
-            PhysicalTrial::NotConverged { last } => Ok(RestartProbe::Retry {
-                next: NextStep {
-                    delta: dt,
-                    order: Order::One,
-                },
-                last,
-            }),
-        }
+        Ok(PhysicalDecision::Step(decision, None))
     }
 
     fn resolve_branch(
