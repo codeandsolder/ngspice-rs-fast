@@ -3,34 +3,26 @@
 mod state;
 use super::GateKind;
 use super::phase_ramp::PhaseTiming;
+use super::rail_output::{RailOutputMaterial, RailOutputNetwork};
 use super::source::{SourceModel, analog_pair, numeric_scalar};
 use crate::devices::models::{ModelContext, PreparationKey, ResolvedModel};
-use crate::devices::noise::{DeviceNoise, NoiseContext, NoiseFamily, NoiseKind, NoiseSource};
-use crate::devices::rlc::ReactiveLoad;
+use crate::devices::noise::{DeviceNoise, NoiseContext, NoiseFamily, NoiseSource};
 use crate::devices::state::BinaryEventQueue;
 use crate::devices::traits::{
     ChargeContext, ConvergenceContext, DeviceTransientEvents, InitialVoltageStorage,
-    PhysicalChargeHistory, TransientEventContext, VoltageStorageHistory,
+    PhysicalChargeHistory, TransientEventContext,
 };
 use crate::devices::{AnalysisMode, Device, LinearContext, StampContext};
 use crate::maths::Vector;
 use crate::netlist::ast::{DeviceInstance, ModelCard};
 use crate::primitives::{NodeAppend, NodeId, Real, SpiceError, SpiceResult};
-use model_kernel_mixed_signal::rail_divider::{RailConductances, RailDivider};
 use state::{Candidate, MAX_INPUTS, MAX_SLOTS, Sample, State};
-
-fn material_error(error: impl std::fmt::Display) -> SpiceError {
-    SpiceError::circuit(format!("rail gate material: {error}"))
-}
 
 #[derive(Clone, Copy, Debug)]
 struct Material {
-    divider: RailDivider,
+    output: RailOutputMaterial,
     kind: GateKind,
     timing: PhaseTiming,
-    capacitances: [Real; 2],
-    off: [Real; 2],
-    damping: Real,
     minimum_supply: Real,
     tolerance: Real,
     threshold: Option<Real>,
@@ -99,31 +91,14 @@ impl Material {
             ));
         }
         Ok(Self {
-            divider: RailDivider::new(resistance[0], resistance[1], multiplier)
-                .map_err(material_error)?,
+            output: RailOutputMaterial::new(resistance, multiplier, capacitances, off, damping)?,
             kind,
             timing,
-            capacitances,
-            off,
-            damping,
             minimum_supply,
             tolerance,
             threshold,
             initial,
         })
-    }
-
-    fn conductances(
-        self,
-        phase: Option<Real>,
-        complement: bool,
-        gmin: Real,
-    ) -> SpiceResult<RailConductances> {
-        match phase {
-            Some(phase) => self.divider.at(if complement { 1. - phase } else { phase }),
-            None => RailConductances::new(gmin * self.off[0], gmin * self.off[1]),
-        }
-        .map_err(material_error)
     }
 }
 
@@ -134,52 +109,13 @@ struct PoweredGate {
     material: Material,
     terminals: Vec<NodeId>,
     rails: [NodeId; 2],
-    outputs: [Option<NodeId>; 2],
+    output: RailOutputNetwork,
     inputs: Vec<NodeId>,
-}
-
-#[derive(Clone, Copy)]
-struct Branch {
-    pair: [NodeId; 2],
-    complement: bool,
-    upper: bool,
-    capacitance: Real,
-    slot: Option<usize>,
 }
 
 impl PoweredGate {
     fn receiver_slots(&self) -> usize {
         State::slots(self.inputs.len())
-    }
-
-    fn branches(&self) -> impl Iterator<Item = Branch> + '_ {
-        let mut slot = self.receiver_slots();
-        self.outputs
-            .into_iter()
-            .enumerate()
-            .flat_map(move |(output, node)| {
-                node.into_iter().flat_map(move |node| {
-                    [
-                        ([self.rails[0], node], true, self.material.capacitances[0]),
-                        ([node, self.rails[1]], false, self.material.capacitances[1]),
-                    ]
-                    .map(move |(pair, upper, capacitance)| (pair, output != 0, upper, capacitance))
-                })
-            })
-            .map(move |(pair, complement, upper, capacitance)| {
-                let storage = (capacitance > 0. && pair[0] != pair[1]).then(|| {
-                    let current = slot;
-                    slot += 2;
-                    current
-                });
-                Branch {
-                    pair,
-                    complement,
-                    upper,
-                    capacitance,
-                    slot: storage,
-                }
-            })
     }
 
     fn sample(&self, time: Real, voltage: impl Fn(NodeId) -> Real) -> SpiceResult<Sample> {
@@ -256,19 +192,6 @@ impl PoweredGate {
         self.phase(state, None)
     }
 
-    fn conductance(&self, branch: Branch, phase: Option<Real>, gmin: Real) -> SpiceResult<Real> {
-        let rails = self.material.conductances(phase, branch.complement, gmin)?;
-        Ok(if branch.upper {
-            rails.upper
-        } else {
-            rails.lower
-        })
-    }
-
-    fn damping(&self, branch: Branch, gmin: Real) -> Real {
-        branch.capacitance * self.material.damping * gmin
-    }
-
     fn accepted(&self, context: &StampContext<'_>, time: Real) -> SpiceResult<Option<State>> {
         if time <= 0. {
             return Ok(None);
@@ -335,7 +258,12 @@ pub(super) fn instantiate(
             material,
             terminals,
             rails,
-            outputs,
+            output: RailOutputNetwork::new(
+                material.output,
+                rails,
+                outputs,
+                State::slots(inputs.len()),
+            ),
             inputs,
         }) as Box<dyn Device>)
     })
@@ -368,48 +296,22 @@ impl Device for PoweredGate {
     }
 
     fn state_count(&self) -> usize {
-        self.receiver_slots()
-            + 2 * self
-                .branches()
-                .filter(|branch| branch.slot.is_some())
-                .count()
+        self.receiver_slots() + self.output.state_count()
     }
-
     fn truncation_slots(&self) -> Vec<usize> {
-        self.branches().filter_map(|branch| branch.slot).collect()
+        self.output.truncation_slots()
     }
-
     fn initial_voltage_storages(
         &self,
         _: &ModelContext,
     ) -> SpiceResult<Vec<InitialVoltageStorage>> {
-        Ok(self
-            .branches()
-            .filter_map(|branch| {
-                Some(InitialVoltageStorage {
-                    terminals: branch.pair,
-                    voltage: None,
-                    slot: branch.slot?,
-                    history: VoltageStorageHistory::Linear(branch.capacitance),
-                    equation: None,
-                })
-            })
-            .collect())
+        Ok(self.output.initial_voltage_storages())
     }
-
     fn physical_charge_histories(
         &self,
         visit: &mut dyn FnMut(PhysicalChargeHistory) -> SpiceResult<()>,
     ) -> SpiceResult<()> {
-        for branch in self.branches() {
-            if let Some(slot) = branch.slot {
-                visit(PhysicalChargeHistory {
-                    slot,
-                    electrical: Some((branch.pair, 1.)),
-                })?;
-            }
-        }
-        Ok(())
+        self.output.physical_charge_histories(visit)
     }
 
     fn convergence_hook(&self) -> Option<&dyn crate::devices::DeviceConvergence> {
@@ -423,9 +325,7 @@ impl Device for PoweredGate {
         &self,
         setup: &mut crate::devices::setup::MatrixSetup<'_>,
     ) -> SpiceResult<bool> {
-        for branch in self.branches() {
-            setup.conductance(branch.pair[0], branch.pair[1]);
-        }
+        self.output.setup_matrix(setup);
         Ok(true)
     }
 
@@ -450,28 +350,7 @@ impl Device for PoweredGate {
             },
         )?;
         self.store(state, context)?;
-        let gmin = context.configured_gmin;
-        for branch in self.branches() {
-            let conductance = self.conductance(branch, phase, gmin)? + self.damping(branch, gmin);
-            crate::devices::linear::nodal_stamp(
-                context.matrix,
-                context.unknowns,
-                branch.pair,
-                conductance,
-            )?;
-            if let Some(slot) = branch.slot {
-                ReactiveLoad {
-                    bias: None,
-                    name: &self.name,
-                    terminals: branch.pair,
-                    value: branch.capacitance,
-                    initial: None,
-                    slot,
-                }
-                .stamp_capacitor(context)?;
-            }
-        }
-        Ok(())
+        self.output.stamp(&self.name, phase, context)
     }
 
     fn assemble_small_signal(
@@ -486,30 +365,10 @@ impl Device for PoweredGate {
                 .and_then(|row| bias.get(row))
                 .unwrap_or(0.)
         })?;
-        let gmin = context.model_context.configured_gmin;
-        for branch in self.branches() {
-            context.nodal(
-                branch.pair,
-                self.conductance(branch, phase, gmin)? + self.damping(branch, gmin),
-                false,
-            )?;
-            context.nodal(branch.pair, branch.capacitance, true)?;
-        }
-        Ok(())
+        self.output.assemble_small_signal(phase, context)
     }
-
     fn assemble_nonlinear_charge(&self, context: &mut ChargeContext<'_>) -> SpiceResult<()> {
-        for branch in self.branches() {
-            if branch.slot.is_some() {
-                let [p, n] = branch.pair;
-                context.branch(
-                    branch.pair,
-                    branch.capacitance * (context.voltage(p) - context.voltage(n)),
-                    branch.capacitance,
-                )?;
-            }
-        }
-        Ok(())
+        self.output.assemble_nonlinear_charge(context)
     }
 
     fn noise(
@@ -518,28 +377,7 @@ impl Device for PoweredGate {
         sources: &mut Vec<NoiseSource>,
     ) -> SpiceResult<DeviceNoise<'_>> {
         let phase = self.frozen(context.states, |node| context.voltage(node))?;
-        let gmin = context.model_context.configured_gmin;
-        for branch in self.branches() {
-            let conductances = self
-                .material
-                .conductances(phase, branch.complement, gmin)?
-                .thermal_noise()
-                .map_err(material_error)?;
-            let suffix = match (branch.complement, branch.upper) {
-                (false, true) => "_q_upper",
-                (false, false) => "_q_lower",
-                (true, true) => "_bar_upper",
-                (true, false) => "_bar_lower",
-            };
-            sources.push(NoiseSource::new(
-                suffix,
-                branch.pair,
-                NoiseKind::Thermal {
-                    conductance: conductances[usize::from(!branch.upper)],
-                    temperature: context.circuit_kelvin(),
-                },
-            ));
-        }
+        self.output.noise(phase, context, sources)?;
         Ok(DeviceNoise::Sources {
             family: NoiseFamily::RailPoweredGate,
             model: Some(&self.model),
@@ -574,30 +412,13 @@ impl crate::devices::DeviceConvergence for PoweredGate {
         };
         let expected = self.phase(actual, old)?;
         let observed = self.phase(stamped, old)?;
-        let gmin = context.model_context.configured_gmin;
         if expected.is_some() != observed.is_some()
             || actual.motion.requested != stamped.motion.requested
             || actual.motion.ramp.target != stamped.motion.ramp.target
         {
             return Ok(true);
         }
-        for branch in self.branches() {
-            let [p, n] = branch.pair;
-            let voltage = context.voltage(p) - context.voltage(n);
-            let expected = self.conductance(branch, expected, gmin)? * voltage;
-            let observed = self.conductance(branch, observed, gmin)? * voltage;
-            if !expected.is_finite() || !observed.is_finite() {
-                return Err(SpiceError::circuit("nonfinite rail gate current"));
-            }
-            if (expected - observed).abs()
-                > context
-                    .reltol
-                    .mul_add(expected.abs().max(observed.abs()), context.abstol)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        self.output.convergence_test(expected, observed, context)
     }
 }
 
