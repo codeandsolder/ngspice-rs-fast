@@ -1,4 +1,5 @@
 //! #112: topology-aware, independently reproducible reusable candidate plans.
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -171,13 +172,15 @@ fn one_hundred_twenty_eight_typed_resistor_sites_keep_numeric_fidelity_and_aba_s
     let netlist = |values: &[f64]| {
         let mut body = String::from("v1 in 0 dc 10\n");
         for (index, value) in values.iter().enumerate() {
-            body.push_str(&format!(".param p{index}={value:.17e}\n"));
+            write!(body, ".param p{index}={value:.17e}\n")
+                .expect("formatting into String cannot fail");
             let (pos, neg) = if index == 0 {
                 ("in", "out")
             } else {
                 ("out", "0")
             };
-            body.push_str(&format!("r{index} {pos} {neg} {{p{index}}}\n"));
+            write!(body, "r{index} {pos} {neg} {{p{index}}}\n")
+                .expect("formatting into String cannot fail");
         }
         deck(&body)
     };

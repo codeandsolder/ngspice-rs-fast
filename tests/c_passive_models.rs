@@ -7,6 +7,7 @@ use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
 use ngspice_rs::primitives::AnalysisKind;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -89,7 +90,8 @@ fn passive_effective_geometry_temperature_and_precedence_match_c() {
                 'c' => format!("@{}[capacitance]", instance.name), // CAPask includes M.
                 _ => format!("@{}[inductance]/@{}[m]", instance.name, instance.name), // INDask excludes M.
             };
-            lets.push_str(&format!("let {name} = {expression}\n"));
+            write!(lets, "let {name} = {expression}\n")
+                .expect("formatting into String cannot fail");
             expected.insert(name, value);
         }
         // Independent physical checks avoid hiding a mirrored formula bug.

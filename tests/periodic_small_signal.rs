@@ -252,7 +252,7 @@ fn zero_pump_native_ports_reduce_to_ordinary_sp() {
     let context = config.context().model_context();
     let orbit = solve_circuit(
         &mut circuit,
-        context.clone(),
+        context,
         &lattice,
         None,
         &tolerance,

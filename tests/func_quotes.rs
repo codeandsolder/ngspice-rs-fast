@@ -2,6 +2,7 @@
 //!
 //! Positive cases follow behaviour probed against the C binary
 //! (`c_func_eval.rs` re-checks the numeric ones live with `NGSPICE_BIN`).
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -219,7 +220,8 @@ fn param_dependency_scan_is_bounded() {
     // into the node budget (C expands it textually and is no better).
     let mut body = String::from(".func f0(x) {x}\n");
     for i in 1..=60 {
-        body.push_str(&format!(".func f{i}(x) {{f{}(x)+f{}(x)}}\n", i - 1, i - 1));
+        write!(body, ".func f{i}(x) {{f{}(x)+f{}(x)}}\n", i - 1, i - 1)
+            .expect("formatting into String cannot fail");
     }
     body.push_str(".param p={f60(1)}");
     let start = std::time::Instant::now();
@@ -229,11 +231,8 @@ fn param_dependency_scan_is_bounded() {
     // A small DAG still resolves, with free names found through it.
     let mut body = String::from(".func f0(x) {x*k}\n");
     for i in 1..=15 {
-        body.push_str(&format!(
-            ".func f{i}(x) {{f{}(x)-f{}(x)+x}}\n",
-            i - 1,
-            i - 1
-        ));
+        write!(body, ".func f{i}(x) {{f{}(x)-f{}(x)+x}}\n", i - 1, i - 1)
+            .expect("formatting into String cannot fail");
     }
     body.push_str(".param p={f15(2)}\n.param k=5");
     assert_eq!(value(&body, "p"), 2.0);
@@ -241,7 +240,8 @@ fn param_dependency_scan_is_bounded() {
     // a stack overflow.
     let mut body = String::from(".func f0(x) {x}\n");
     for i in 1..=20_000 {
-        body.push_str(&format!(".func f{i}(x) {{f{}(x)}}\n", i - 1));
+        write!(body, ".func f{i}(x) {{f{}(x)}}\n", i - 1)
+            .expect("formatting into String cannot fail");
     }
     body.push_str(".param p={f20000(1)}");
     let error = scope_error(&body).to_string();

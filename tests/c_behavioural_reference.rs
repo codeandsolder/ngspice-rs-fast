@@ -15,6 +15,7 @@ use ngspice_conformance::process::{ProcessLimits, run};
 use ngspice_rs::analysis::{Plot, RawFile, RunConfig};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
@@ -75,9 +76,11 @@ fn cards(bias: f64) -> String {
         "behavioural reference\nvin in 0 dc {bias} ac 1\nrin in 0 1k\nvb b 0 dc 0.35\nrb b 0 1k\n"
     );
     for (index, expression) in EXPRESSIONS.iter().enumerate() {
-        text.push_str(&format!(
+        write!(
+            text,
             "b{index} o{index} 0 v={expression}\nr{index} o{index} 0 1k\n"
-        ));
+        )
+        .expect("formatting into String cannot fail");
     }
     text
 }

@@ -10,6 +10,7 @@ use ngspice_rs::{
     netlist::{Parser, ast::Netlist, source::parse_deck_text},
     primitives::{AnalysisKind, Real},
 };
+use std::fmt::Write as _;
 use std::path::Path;
 
 const DECK: &str = include_str!("fixtures/legacy_bsim/dc-ac.cir");
@@ -343,7 +344,7 @@ fn typed_source_defaults_flags_and_invalid_inputs() {
     // declaration carrying the same visible name.
     let mut text = String::from("legacy BSIM scopes\n");
     for (name, kp) in [("one", 510), ("two", 610)] {
-        text.push_str(&format!(".subckt {name} d g b\nm1 d g 0 b mm {GEOMETRY}\n.model mm nmos(level=4 {MODEL} {FAMILY1} mus={kp})\n.ends\n"));
+        write!(text, ".subckt {name} d g b\nm1 d g 0 b mm {GEOMETRY}\n.model mm nmos(level=4 {MODEL} {FAMILY1} mus={kp})\n.ends\n").expect("formatting into String cannot fail");
     }
     text.push_str("x1 d g b one\nx2 d g b two\nvd d 0 .8\nvg g 0 2\nvb b 0 -.2\n.end\n");
     let circuit = Circuit::from_netlist_with_context(&parse(&text), &context()).unwrap();

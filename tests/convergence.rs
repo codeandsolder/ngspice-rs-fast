@@ -20,6 +20,7 @@ use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::ast::Netlist;
 use ngspice_rs::netlist::source::parse_deck_text;
 use ngspice_rs::primitives::{AnalysisKind, SpiceResult};
+use std::fmt::Write as _;
 use std::path::Path;
 
 /// `kT/q` at 27 C with ngspice's constants.
@@ -369,9 +370,10 @@ fn noopiter_is_a_flag_and_the_limiting_key_is_validated() {
 fn diode_chain(n: usize) -> String {
     let mut body = String::from("v1 n0 0 dc 5\n.model d1 d(is=1e-14 n=1)\n");
     for i in 0..n {
-        body.push_str(&format!("r{i} n{i} m{i} 100\nd{i} m{i} n{} d1\n", i + 1));
+        write!(body, "r{i} n{i} m{i} 100\nd{i} m{i} n{} d1\n", i + 1)
+            .expect("formatting into String cannot fail");
     }
-    body.push_str(&format!("rl n{n} 0 1k"));
+    write!(body, "rl n{n} 0 1k").expect("formatting into String cannot fail");
     body
 }
 

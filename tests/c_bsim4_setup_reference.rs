@@ -8,6 +8,7 @@
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -121,7 +122,8 @@ fn bsim4_model_setup_matches_c_fields() {
         let mut control = String::from(".control\nset numdgt=17\nop\n");
         for chunk in expected.chunks(40) {
             let names: Vec<_> = chunk.iter().map(|(n, _)| format!("@nn[{n}]")).collect();
-            control.push_str(&format!("print {}\n", names.join(" ")));
+            write!(control, "print {}\n", names.join(" "))
+                .expect("formatting into String cannot fail");
         }
         control.push_str("quit\n.endc\n.end\n");
         let directory = Scratch::new("c-bsim4-setup-reference").unwrap();

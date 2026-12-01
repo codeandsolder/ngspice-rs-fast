@@ -1,4 +1,5 @@
 //! #140: bound optimization value sites and transactional dirty evaluation.
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -223,7 +224,8 @@ fn workload(sites: usize) -> Netlist {
     let mut input = String::from(".param x=1 y=2\nv1 in 0 1\n");
     for i in 0..sites {
         let variable = if i == 0 { "x" } else { "y" };
-        input.push_str(&format!("r{} in 0 {{{}+{variable}}}\n", i + 1, 1000 + i));
+        write!(input, "r{} in 0 {{{}+{variable}}}\n", i + 1, 1000 + i)
+            .expect("formatting into String cannot fail");
     }
     deck(&input)
 }

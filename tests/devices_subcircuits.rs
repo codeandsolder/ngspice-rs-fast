@@ -5,6 +5,7 @@
 //! resistive instance is solved by one LU factorization. The committed
 //! `subckt_divider` golden is compared through the production `.op` path by
 //! `cargo xtask golden verify` and by `analysis`'s `golden_rawfiles` test.
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -551,9 +552,7 @@ fn default_limits_stop_an_exponential_hierarchy() {
     let mut body = String::from(".subckt s0 a b\nr1 a b 1k\n.ends s0\n");
     for level in 1..=10 {
         let below = level - 1;
-        body.push_str(&format!(
-            ".subckt s{level} a b\nx1 a b s{below}\nx2 a b s{below}\nx3 a b s{below}\nx4 a b s{below}\n.ends s{level}\n"
-        ));
+        write!(body, ".subckt s{level} a b\nx1 a b s{below}\nx2 a b s{below}\nx3 a b s{below}\nx4 a b s{below}\n.ends s{level}\n").expect("formatting into String cannot fail");
     }
     body.push_str("v1 in 0 dc 1\nx1 in 0 s10\n");
     let netlist = deck(&body);

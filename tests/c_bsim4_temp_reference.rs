@@ -6,6 +6,7 @@
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -111,10 +112,12 @@ fn bsim4_temperature_stage_matches_c_fields() {
         let mut control = String::from(".control\nset numdgt=17\nop\n");
         for chunk in members.chunks(40) {
             let names: Vec<_> = chunk.iter().map(|(n, _)| format!("@nn[{n}]")).collect();
-            control.push_str(&format!("print {}\n", names.join(" ")));
+            write!(control, "print {}\n", names.join(" "))
+                .expect("formatting into String cannot fail");
         }
         let names: Vec<_> = asks.iter().map(|(n, _)| format!("@m1[{n}]")).collect();
-        control.push_str(&format!("print {}\nquit\n.endc\n.end\n", names.join(" ")));
+        write!(control, "print {}\nquit\n.endc\n.end\n", names.join(" "))
+            .expect("formatting into String cannot fail");
         // The direct model probe above takes its temperature explicitly; C reads the deck directive.
         let c_text = text.replace(".end\n", &format!(".temp {temp}\n{control}"));
         let log = probe(&binary, label, &c_text);

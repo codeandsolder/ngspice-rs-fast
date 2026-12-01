@@ -5,6 +5,7 @@
 //! general than `alter`: some devices (including MESFET) do not recompute
 //! their area-dependent setup state after an `alter` command.
 use ngspice_conformance::ngspice::{Ngspice, Scratch};
+use std::fmt::Write as _;
 use std::fs;
 
 use ngspice_rs::analysis::{Plot, RawFile};
@@ -50,7 +51,8 @@ fn point_deck(deck: &str, inner: (&str, f64), outer: (&str, f64), index: usize) 
         for (i, ((instance, keyword), value)) in axes.iter().enumerate() {
             if device.eq_ignore_ascii_case(instance) {
                 matched[i] = true;
-                output.push_str(&format!(" {keyword}={value:.17e}"));
+                write!(output, " {keyword}={value:.17e}")
+                    .expect("formatting into String cannot fail");
             }
         }
         output.push('\n');
@@ -60,9 +62,11 @@ fn point_deck(deck: &str, inner: (&str, f64), outer: (&str, f64), index: usize) 
         matched.into_iter().all(|found| found),
         "swept device not found in circuit"
     );
-    output.push_str(&format!(
+    write!(
+        output,
         ".op\n.control\nset filetype=ascii\nrun\nwrite point-{index}.raw\nquit\n.endc\n.end\n"
-    ));
+    )
+    .expect("formatting into String cannot fail");
     output
 }
 
