@@ -23,6 +23,27 @@ first nonzero coefficient at the boundary, not from an arbitrary
 voltage epsilon. Explicit time/event localization remains a separate
 analysis concern.
 
+## Shared normalized coefficient arithmetic
+
+Native and prepared physical germs use
+`model_kernel_api::taylor::coefficients`. The common functions take
+borrowed active input slices and a caller-owned output slice; missing
+degrees are zero, while explicit zero coefficients participate in IEEE
+arithmetic. Output length selects the truncation order. Multiplication,
+formal division, fused multiply-add, chain-rule integration, exponential,
+square root, hyperbolic tangent and right-hand comparison share these
+recurrences. Native jets retain active heap storage and sparse local
+partial ownership; the prepared kernel retains bounded stack storage.
+No fixed-size conversion is necessary at the arithmetic boundary.
+
+Native binary operations retain the maximum operand order, and unary
+operations retain their input order. Singular quotients and nonregular
+square roots are errors; nonfinite coefficients are rejected at the
+evaluation boundary. Saturated tangent derivatives are anchored from the
+shared stable slope rather than from the rounded tangent. This also applies
+to the coefficient-zero behavioral Jacobian. Device-specific composition,
+implicit roots, guard recording and MNA history remain solver concerns.
+
 ## Local storage versus global MNA charge
 
 A global MNA charge row is the **sum** of signed charges contributed

@@ -313,7 +313,9 @@ impl Jet {
     }
 
     pub(crate) fn reciprocal(&self) -> SpiceResult<Self> {
-        Self::constant(self.order(), 1.).divide(self)
+        Self::computed_checked(self.order(), |output| {
+            coefficients::divide(&[1.], self.coefficients(), output)
+        })
     }
 
     /// Integrate the chain rule from a supplied outer value and slope jet.
@@ -329,7 +331,7 @@ impl Jet {
     }
 
     pub(crate) fn ln(&self) -> SpiceResult<Self> {
-        if self.value() <= 0. {
+        if self.value() <= 0. || !self.value().is_finite() {
             return Err(SpiceError::circuit(
                 "logarithm has no regular Taylor expansion at this value",
             ));
