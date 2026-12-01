@@ -58,11 +58,15 @@ source; current control uses the same PWL multiplied by 1 mA per volt
 through a zero-voltage sensing source. The native test checks both current
 binding forms and nonzero common-mode differential control. Brackets are
 at the reference print resolution, not its internal event times. Analytic
-PWL crossings supply a separate exact-timing witness for ordinary ramps.
+PWL crossings supply a separate exact-timing witness for every recorded edge,
+including threshold plateaus.
 The equality plateau cases include three maximum-step refinements, not
 three different physical waveforms. The 24-edge burst is tested with a delay
 longer than its complete input duration. `transport-dc.tsv` contains the
 independent states for each point of bidirectional dyadic DC sweeps with
-four successive step refinements. These references do not establish parity
+four successive step refinements and zero-delay bias cases. Negative VH
+selects the existing continuous cubic-log resistance law;
+`continuous-negative-dc.tsv` retains numeric load-voltage samples rather
+than quantizing them to binary states. These references do not establish parity
 with solver-dependent near-miss switching of a ramp that never actually
 reaches a threshold.

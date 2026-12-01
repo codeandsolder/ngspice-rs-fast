@@ -273,6 +273,9 @@ fn invalid_scoped_physics_and_ports_are_rejected() {
         "instantaneous=2",
         "inclusive_rise=2",
         "instantaneous=1 delay_policy=3",
+        "instantaneous=1 delay_policy=2 threshold_policy=2",
+        "instantaneous=1 threshold_policy=1",
+        "instantaneous=1 delay_policy=2 threshold_policy=1 inclusive_rise=1",
         "delay_policy=2",
         "delay_policy=0",
         "instantaneous=1 delay_policy=0 td_on=1n",
@@ -487,19 +490,32 @@ fn instantaneous_inertial_pulses_match_independent_scheduler() -> SpiceResult<()
 fn instantaneous_switch_dc_ac_and_thermal_noise() -> SpiceResult<()> {
     use ngspice_rs::devices::noise::BOLTZMANN;
     for (control, terminal) in [
-        ("vcontrol cp rtn -1 ac 1", "%vd(cp rtn)"),
-        ("icontrol rtn cp -1 ac 1", "%id(cp rtn)"),
-        ("icontrol rtn cp -1 ac 1\nvsense cp rtn 0", "%vnam(vsense)"),
+        ("vcontrol cp rtn", "%vd(cp rtn)"),
+        ("icontrol rtn cp", "%id(cp rtn)"),
+        ("icontrol rtn cp", "%vnam(vsense)"),
     ] {
-        for (ic, resistance) in [(0, 1e6), (1, 10.)] {
+        for (level, policy, ic, resistance) in [
+            (-1., "", 0, 1e6),
+            (-1., "", 1, 10.),
+            (-1., "delay_policy=2", 0, 1e6),
+            (-1., "delay_policy=2", 1, 10.),
+            (-1., "delay_policy=2 threshold_policy=1", 1, 1e6),
+            (-0.5, "delay_policy=2 threshold_policy=1", 0, 10.),
+        ] {
+            let sense = if terminal == "%vnam(vsense)" {
+                "vsense cp rtn 0"
+            } else {
+                ""
+            };
             let source = format!(
                 "instantaneous bias\n\
                 vref rtn 0 .75\n\
-                {control}\n\
+                {control} {level} ac 1\n\
+                {sense}\n\
                 vin p rtn 1 ac 1\n\
                 rload out rtn 1k noisy=0\n\
                 a1 {terminal} %gd(p out) m\n\
-                .model m preprocess_timed_switch(ron=10 roff=1Meg vt=-1 vh=.5 instantaneous=true td_on=500n td_off=1u ic={ic})\n\
+                .model m preprocess_timed_switch(ron=10 roff=1Meg vt=-1 vh=.5 instantaneous=true td_on=500n td_off=1u ic={ic} {policy})\n\
                 .noise v(out,rtn) vin lin 2 1k 2k\n.end\n"
             );
             let (mut c, config) = deck(&source)?;
@@ -725,12 +741,69 @@ fn instantaneous_stiff_switch_rc_converges_to_piecewise_physical_solution() -> S
     Ok(())
 }
 
-#[test]
-fn transport_switch_matches_independent_edge_brackets() -> SpiceResult<()> {
-    for row in include_str!("fixtures/native-timed-switch/transport-reference.tsv")
-        .lines()
-        .skip(1)
-    {
+/// A measured print bracket and the binary state reached after it.
+struct TransportEdge {
+    lower: f64,
+    upper: f64,
+    target: bool,
+}
+
+impl TransportEdge {
+    fn parse(edge: &str) -> Self {
+        let mut values = edge.split(',');
+        Self {
+            lower: values.next().unwrap().parse().unwrap(),
+            upper: values.next().unwrap().parse().unwrap(),
+            target: values.next().unwrap() == "1",
+        }
+    }
+
+    /// Independent geometric root of the authored PWL, not the native
+    /// receiver algorithm. Permit one reference print interval of uncertainty
+    /// when associating the measured bracket with an exact physical root.
+    fn physical_deadline(&self, knots: &[[f64; 2]], boundary: f64, delay: f64) -> f64 {
+        let slack = self.upper - self.lower + 2e-15;
+        let mut roots = knots
+            .windows(2)
+            .filter_map(|pair| {
+                let [[t0, v0], [t1, v1]] = [pair[0], pair[1]];
+                let delta = v1 - v0;
+                if delta == 0. || !(v0.min(v1)..=v0.max(v1)).contains(&boundary) {
+                    return None;
+                }
+                let root = (t1 - t0).mul_add((boundary - v0) / delta, t0) + delay;
+                (self.lower - slack..=self.upper + slack)
+                    .contains(&root)
+                    .then_some(root)
+            })
+            .collect::<Vec<_>>();
+        roots.sort_by(f64::total_cmp);
+        roots.dedup_by(|a, b| a.to_bits() == b.to_bits());
+        assert_eq!(
+            roots.len(),
+            1,
+            "ambiguous independent root for [{}, {}]",
+            self.lower,
+            self.upper
+        );
+        roots[0]
+    }
+}
+
+struct TransportCase<'a> {
+    name: &'a str,
+    kind: &'a str,
+    center: f64,
+    width: f64,
+    delay: f64,
+    stop: &'a str,
+    initial: bool,
+    waveform: &'a str,
+    edges: Vec<TransportEdge>,
+}
+
+impl<'a> TransportCase<'a> {
+    fn parse(row: &'a str) -> Self {
         let fields: Vec<_> = row.split('\t').collect();
         let [
             name,
@@ -746,51 +819,82 @@ fn transport_switch_matches_independent_edge_brackets() -> SpiceResult<()> {
         else {
             panic!("malformed transport reference fixture");
         };
-        let initial = *initial == "1";
-        let expected: Vec<_> = edges
-            .split(';')
-            .filter(|edge| !edge.is_empty())
-            .map(|edge| {
-                let mut values = edge.split(',');
-                let lower = values.next().unwrap().parse::<f64>().unwrap();
-                let upper = values.next().unwrap().parse::<f64>().unwrap();
-                let target = values.next().unwrap() == "1";
-                (lower, upper, target)
-            })
-            .collect();
-        let [center, width] = [threshold, hysteresis].map(|s| s.parse::<f64>().unwrap());
-        let numeric: Vec<f64> = waveform
+        Self {
+            name,
+            kind,
+            center: threshold.parse().unwrap(),
+            width: hysteresis.parse().unwrap(),
+            delay: delay.parse().unwrap(),
+            stop,
+            initial: *initial == "1",
+            waveform,
+            edges: edges
+                .split(';')
+                .filter(|edge| !edge.is_empty())
+                .map(TransportEdge::parse)
+                .collect(),
+        }
+    }
+
+    fn verify(&self, plot: &Plot, control: &str) {
+        let knots: Vec<[f64; 2]> = self
+            .waveform
             .split_whitespace()
-            .map(|value| value.parse().unwrap())
+            .map(|value| value.parse::<f64>().unwrap())
+            .collect::<Vec<_>>()
+            .chunks_exact(2)
+            .map(|pair| [pair[0], pair[1]])
             .collect();
-        let mut requested = initial;
-        let mut deadlines = Vec::new();
-        for pair in numeric.chunks_exact(2).collect::<Vec<_>>().windows(2) {
-            let [t0, v0] = [pair[0][0], pair[0][1]];
-            let [t1, v1] = [pair[1][0], pair[1][1]];
-            let boundary = if requested {
-                center - width
+        let t = times(plot);
+        let on = |index| value(plot, "v(out)", index) > 1.25;
+        assert_eq!(on(0), self.initial, "{} {control} initial state", self.name);
+        let actual: Vec<_> = (1..t.len())
+            .filter(|&i| on(i - 1) != on(i))
+            .map(|i| (t[i - 1], t[i], on(i)))
+            .collect();
+        assert_eq!(
+            actual.len(),
+            self.edges.len(),
+            "{} {control}: {actual:?}",
+            self.name
+        );
+        for ((before, after, target), reference) in actual.into_iter().zip(&self.edges) {
+            assert_eq!(target, reference.target, "{} {control}", self.name);
+            assert!(
+                before <= reference.upper + 2e-15 && after >= reference.lower - 2e-15,
+                "{} {control}: native [{before:e}, {after:e}], vendor [{:e}, {:e}]",
+                self.name,
+                reference.lower,
+                reference.upper
+            );
+            let boundary = if target {
+                self.center + self.width
             } else {
-                center + width
+                self.center - self.width
             };
-            if (requested && v1 < boundary) || (!requested && v1 > boundary) {
-                requested = !requested;
-                deadlines.push(
-                    (t1 - t0).mul_add((boundary - v0) / (v1 - v0), t0)
-                        + delay.parse::<f64>().unwrap(),
-                );
-            }
+            let deadline = reference.physical_deadline(&knots, boundary, self.delay);
+            assert!(
+                (before - deadline).abs().min((after - deadline).abs()) <= 2e-15,
+                "{} {control}: exact boundary {deadline:e} not landed in [{before:e}, {after:e}]",
+                self.name
+            );
         }
-        let exact_crossings = !name.starts_with("plateau_")
-            && !name.starts_with("equality_")
-            && !name.starts_with("initial_")
-            && !name.starts_with("zero_hyst");
-        if exact_crossings {
-            assert_eq!(deadlines.len(), expected.len(), "{name}");
+        for i in 0..t.len() {
+            let expected = 0.75 + if on(i) { 100. / 110. } else { 100. / 1100. };
+            close(
+                "instantaneous conducting rail",
+                value(plot, "v(out)", i),
+                expected,
+                1e-9,
+                1e-12,
+            );
         }
+    }
+
+    fn run(&self) -> SpiceResult<()> {
         // Independent source experiments used named current sensing. Also
         // exercise the native local ammeter on exactly the same control law.
-        let controls = if *kind == "current" {
+        let controls = if self.kind == "current" {
             &["named", "local"][..]
         } else {
             &["voltage"][..]
@@ -806,53 +910,39 @@ fn transport_switch_matches_independent_edge_brackets() -> SpiceResult<()> {
                 _ => ("", "%vd(c rtn)", 1.),
             };
             let source = format!(
-                "transport reference {name}\nvref rtn 0 .75\nvd p rtn 1\nvg c rtn PWL({waveform})\n{sense}\na1 {port} %gd(p out) m\nrload out rtn 100\n.model m preprocess_timed_switch(ron=10 roff=1000 vt={} vh={} instantaneous=1 threshold_policy=1 delay_policy=2 td_on={delay} td_off={delay})\n.end\n",
-                center * scale,
-                width * scale,
+                "transport reference {}\nvref rtn 0 .75\nvd p rtn 1\nvg c rtn PWL({})\n{sense}\na1 {port} %gd(p out) m\nrload out rtn 100\n.model m preprocess_timed_switch(ron=10 roff=1000 vt={} vh={} instantaneous=1 threshold_policy=1 delay_policy=2 td_on={} td_off={})\n.end\n",
+                self.name,
+                self.waveform,
+                self.center * scale,
+                self.width * scale,
+                self.delay,
+                self.delay,
             );
             let (mut c, config) = deck(&source)?;
-            let p = plan(&config, AnalysisKind::Transient, &["1n", stop, "0", "3.7n"])?;
+            let p = plan(
+                &config,
+                AnalysisKind::Transient,
+                &["1n", self.stop, "0", "3.7n"],
+            )?;
             let (plot, stats) = companion_transient(&mut c, &p, &config.context())?;
-            let t = times(&plot);
-            let on = |index| value(&plot, "v(out)", index) > 1.25;
-            assert_eq!(on(0), initial, "{name} {control} initial state");
-            let actual: Vec<_> = (1..t.len())
-                .filter(|&i| on(i - 1) != on(i))
-                .map(|i| (t[i - 1], t[i], on(i)))
-                .collect();
-            assert_eq!(actual.len(), expected.len(), "{name} {control}: {actual:?}");
-            for (index, ((before, after, target), &(lower, upper, reference))) in
-                actual.into_iter().zip(&expected).enumerate()
-            {
-                assert_eq!(target, reference, "{name} {control}");
-                assert!(
-                    before <= upper + 2e-15 && after >= lower - 2e-15,
-                    "{name} {control}: native [{before:e}, {after:e}], vendor [{lower:e}, {upper:e}]"
-                );
-                if exact_crossings {
-                    let deadline = deadlines[index];
-                    assert!(
-                        (before - deadline).abs().min((after - deadline).abs()) <= 2e-15,
-                        "{name} {control}: exact boundary {deadline:e} not landed in [{before:e}, {after:e}]"
-                    );
-                }
-            }
-            for i in 0..t.len() {
-                let expected_voltage = 0.75 + if on(i) { 100. / 110. } else { 100. / 1100. };
-                close(
-                    "instantaneous conducting rail",
-                    value(&plot, "v(out)", i),
-                    expected_voltage,
-                    1e-9,
-                    1e-12,
-                );
-            }
+            self.verify(&plot, control);
             // Zero-delay crossings are discovered during refinement, not
             // pre-announced accepted deadlines. Constant controls have no events.
-            if delay.parse::<f64>().unwrap() > 0. && !expected.is_empty() {
-                assert!(stats.device_event_landings > 0, "{name} {control}");
+            if self.delay > 0. && !self.edges.is_empty() {
+                assert!(stats.device_event_landings > 0, "{} {control}", self.name);
             }
         }
+        Ok(())
+    }
+}
+
+#[test]
+fn transport_switch_matches_independent_edge_brackets() -> SpiceResult<()> {
+    for row in include_str!("fixtures/native-timed-switch/transport-reference.tsv")
+        .lines()
+        .skip(1)
+    {
+        TransportCase::parse(row).run()?;
     }
     Ok(())
 }
@@ -886,6 +976,43 @@ fn transport_switch_bias_matches_refined_bidirectional_reference() -> SpiceResul
                 expected,
                 1e-9,
                 1e-12,
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn negative_voltage_hysteresis_uses_existing_continuous_resistance_law() -> SpiceResult<()> {
+    for row in include_str!("fixtures/native-timed-switch/continuous-negative-dc.tsv")
+        .lines()
+        .skip(1)
+    {
+        let fields: Vec<_> = row.split('\t').collect();
+        let [width, start, stop, step, voltages] = fields.as_slice() else {
+            panic!("malformed continuous threshold reference fixture");
+        };
+        let width: f64 = width.parse().unwrap();
+        let off = 0.5 + width;
+        let on = 0.5 - width;
+        let source = format!(
+            "negative voltage hysteresis reference\nvc c 0 0\nvd p 0 1\na1 %v(c) %gd(p out) m\nrload out 0 100\n.model m pswitch(cntl_off={off} cntl_on={on} r_on=10 r_off=1000 log=1 r_cntl_in=1e12)\n.end\n"
+        );
+        let (mut c, config) = deck(&source)?;
+        let plot = plan(&config, AnalysisKind::DcSweep, &["vc", start, stop, step])?
+            .run(&mut c, &config.context())?;
+        let expected = voltages
+            .split(',')
+            .map(|value| value.parse::<f64>().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(plot.point_count(), expected.len());
+        for (index, expected) in expected.into_iter().enumerate() {
+            close(
+                "negative VH continuous resistance",
+                value(&plot, "v(out)", index),
+                expected,
+                1e-6,
+                1e-6,
             );
         }
     }
