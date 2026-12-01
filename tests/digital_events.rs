@@ -35,7 +35,7 @@ fn simultaneous_drives_resolve_before_fanout() -> SpiceResult<()> {
         1.,
         Drive {
             logic: Logic::Zero,
-            strength: Strength::Resistive,
+            strength: Strength::RESISTIVE,
         },
     )?;
     trial.advance_to(1.)?;
@@ -163,7 +163,7 @@ fn zero_delay_oscillation_is_bounded_and_cannot_commit() -> SpiceResult<()> {
         0.,
         Drive {
             logic: Logic::Zero,
-            strength: Strength::Resistive,
+            strength: Strength::RESISTIVE,
         },
     )?;
     assert!(trial.advance_to(0.).is_err());
@@ -859,4 +859,484 @@ fn sequential_logic_matches_xspice() -> SpiceResult<()> {
         assert!((a - b).abs() < 15e-9, "{a:e} vs {b:e}");
     }
     Ok(())
+}
+
+#[derive(Debug)]
+struct DrivePathEcho(Delays);
+
+impl ngspice_rs::devices::code_model::CodeModel for DrivePathEcho {
+    type State = ();
+
+    fn schema(&self) -> ngspice_rs::devices::code_model::ModelSchema {
+        ngspice_rs::devices::code_model::ModelSchema::digital(1, 1)
+    }
+
+    fn initial_state(&self) -> Self::State {}
+
+    fn evaluate(
+        &self,
+        _context: ngspice_rs::devices::code_model::EventContext,
+        inputs: &[Drive],
+        _state: &mut (),
+    ) -> SpiceResult<Vec<ngspice_rs::devices::code_model::Output>> {
+        Ok(vec![ngspice_rs::devices::code_model::Output {
+            drive: inputs[0],
+            delays: self.0,
+            mode: DelayMode::Transport,
+        }])
+    }
+}
+
+#[test]
+fn six_physical_paths_include_strength_and_disconnection() -> SpiceResult<()> {
+    let delays = Delays::paths([2., 3., 4., 5., 6., 7.])?;
+    assert!(Delays::paths([2., 3., -1., 5., 6., 7.]).is_err());
+    assert!(Delays::paths([2., 3., 4., 5., f64::NAN, 7.]).is_err());
+    assert!(
+        ngspice_rs::devices::code_model::DacConfig::new(
+            Dac {
+                low: 0.,
+                high: 1.,
+                unknown: 0.5
+            },
+            delays
+        )
+        .is_err()
+    );
+    let mut network = Network::default();
+    let input = network.add_net();
+    let output = network.add_net();
+    let source = network.add_source(input)?;
+    network.add_model(DrivePathEcho(delays), &[input], &[output])?;
+    let mut engine = Engine::new(network, Limits::default())?;
+    let zero = Drive::strong(Logic::Zero);
+    let one = Drive::strong(Logic::One);
+    let z = Drive::default();
+    let mut trial = engine.trial();
+    for (at, drive) in [
+        (0., zero),
+        (10., one),
+        (20., zero),
+        (30., z),
+        (40., zero),
+        (50., one),
+        (60., z),
+        (70., one),
+    ] {
+        trial.schedule(source, at, drive)?;
+    }
+    trial.advance_to(80.)?;
+    let actual: Vec<_> = trial
+        .changes()
+        .iter()
+        .filter(|change| change.net == output)
+        .map(|change| (change.time, change.drive))
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            (0., zero),
+            (12., one),
+            (23., zero),
+            (34., z),
+            (46., zero),
+            (52., one),
+            (65., z),
+            (77., one)
+        ]
+    );
+    trial.commit()
+}
+
+#[test]
+fn ordinal_drive_resolution_is_order_independent_and_margin_exact() -> SpiceResult<()> {
+    use std::num::NonZeroU8;
+    let rank = |logic, level| -> SpiceResult<Drive> {
+        Ok(Drive {
+            logic,
+            strength: Strength::from_rank(level)?,
+        })
+    };
+    let strongest = rank(Logic::One, 35)?;
+    let competing = rank(Logic::Zero, 32)?;
+    let weaker = rank(Logic::One, 30)?;
+    let margin = NonZeroU8::new(4).unwrap();
+    let expected = rank(Logic::Unknown, 35)?;
+    for drives in [
+        [strongest, competing, weaker],
+        [strongest, weaker, competing],
+        [competing, strongest, weaker],
+        [competing, weaker, strongest],
+        [weaker, strongest, competing],
+        [weaker, competing, strongest],
+    ] {
+        assert_eq!(Drive::resolve_with_margin(drives, margin), expected);
+    }
+    assert_eq!(
+        Drive::resolve_with_margin([strongest, rank(Logic::Zero, 31)?], margin),
+        strongest,
+    );
+    assert_eq!(
+        Drive::resolve_with_margin([strongest, rank(Logic::Unknown, 32)?], margin),
+        expected,
+    );
+    assert_eq!(
+        Drive::resolve_with_margin([rank(Logic::Zero, 0)?, rank(Logic::One, 0)?], margin),
+        Drive::default(),
+    );
+    Ok(())
+}
+
+use ngspice_rs::analysis::digital::guarded::GuardedEngine;
+use ngspice_rs::analysis::digital::timing::{Bounds, DelayWindow, Guarded, Origin, TimingWindow};
+use ngspice_rs::devices::code_model::{GuardedLogic, WindowDelays};
+
+fn assert_possible(value: &Guarded<Drive>, expected: &[Drive]) {
+    assert!(
+        value.branches().all(|(_, drive)| expected.contains(drive)),
+        "unexpected feasible drive: {value:?}"
+    );
+    for expected in expected {
+        assert!(value.branches().any(|(_, drive)| drive == expected));
+    }
+}
+
+#[test]
+fn causal_arrival_boundaries_fanout_and_rollback_preserve_correlation() -> SpiceResult<()> {
+    let mut network = Network::default();
+    let input = network.add_net();
+    let data = network.add_net();
+    let clock = network.add_net();
+    let source = network.add_source(input)?;
+    for (net, low, high) in [(data, 10., 30.), (clock, 40., 60.)] {
+        let delay = DelayWindow::new(low, high)?;
+        network.add_model(
+            GuardedLogic::gate(
+                GateKind::Buffer,
+                1,
+                WindowDelays::binary(delay, delay),
+                DelayMode::Transport,
+            )?,
+            &[input],
+            &[net],
+        )?;
+    }
+    let mut engine = GuardedEngine::new(network, Limits::default())?;
+    let zero = Drive::strong(Logic::Zero);
+    let one = Drive::strong(Logic::One);
+    let mut init = engine.trial();
+    init.schedule(source, 0., zero)?;
+    let shared = TimingWindow::exact(0.)?.after(DelayWindow::new(15., 30.)?, Origin::shared(77))?;
+    let cancelled = init.schedule_window(source, &shared, one)?;
+    assert!(init.cancel(cancelled)?);
+    let live = init.schedule_window(source, &shared, one)?;
+    init.advance_to(10.)?;
+    init.commit()?;
+    {
+        let mut rejected = engine.trial();
+        rejected.advance_to(26.)?;
+        assert_possible(&rejected.value(data)?, &[zero, one]);
+        assert!(!rejected.cancel(live)?);
+    }
+    assert_possible(&engine.value(data)?, &[zero]);
+    let mut trial = engine.trial();
+    trial.advance_to(55.)?;
+    assert_possible(&trial.value(clock)?, &[zero, one]);
+    trial.advance_to(100.)?;
+    let data_wave = trial.waveform(data)?;
+    let clock_wave = trial.waveform(clock)?;
+    for (_, data_trace) in data_wave.traces().branches() {
+        let data_arrival = data_trace.requests().last().expect("data rise").arrival();
+        assert_eq!(data_arrival.window().bounds(), Bounds::new(25., 60.)?);
+        for (_, clock_trace) in clock_wave.traces().branches() {
+            let clock_arrival = clock_trace.requests().last().expect("clock rise").arrival();
+            assert_eq!(clock_arrival.window().bounds(), Bounds::new(55., 90.)?);
+            assert_eq!(
+                clock_arrival
+                    .window()
+                    .relative_to(data_arrival.window(), 100_000)?,
+                Bounds::new(10., 50.)?
+            );
+        }
+    }
+    let input_wave = trial.waveform(input)?;
+    assert!(input_wave.traces().branches().all(|(_, trace)| {
+        trace
+            .requests()
+            .last()
+            .is_some_and(|request| request.arrival().window().same_expression(&shared))
+    }));
+    assert_possible(&trial.value(data)?, &[one]);
+    assert_possible(&trial.value(clock)?, &[one]);
+    trial.commit()
+}
+
+#[test]
+fn monotone_causal_gate_joins_previously_masked_arrivals() -> SpiceResult<()> {
+    let mut network = Network::default();
+    let a = network.add_net();
+    let b = network.add_net();
+    let output = network.add_net();
+    let sa = network.add_source(a)?;
+    let sb = network.add_source(b)?;
+    let delay = DelayWindow::new(2., 3.)?;
+    network.add_model(
+        GuardedLogic::gate(
+            GateKind::And,
+            2,
+            WindowDelays::binary(delay, delay),
+            DelayMode::Transport,
+        )?,
+        &[a, b],
+        &[output],
+    )?;
+    let mut engine = GuardedEngine::new(network, Limits::default())?;
+    let mut trial = engine.trial();
+    let zero = Drive::strong(Logic::Zero);
+    let one = Drive::strong(Logic::One);
+    trial.schedule(sa, 0., zero)?;
+    trial.schedule(sb, 0., zero)?;
+    for (source, min, max, id) in [(sa, 5., 8., 1), (sb, 6., 10., 2)] {
+        let window =
+            TimingWindow::exact(0.)?.after(DelayWindow::new(min, max)?, Origin::shared(id))?;
+        trial.schedule_window(source, &window, one)?;
+    }
+    trial.advance_to(7.)?;
+    assert_possible(&trial.value(output)?, &[zero]);
+    trial.advance_to(8.)?;
+    assert_possible(&trial.value(output)?, &[zero, one]);
+    trial.advance_to(13.)?;
+    assert_possible(&trial.value(output)?, &[one]);
+    let projected = trial.waveform(output)?.project(1_000_000)?;
+    assert_eq!(projected.possible_at(8_f64.next_down())?, &[zero]);
+    assert_eq!(projected.possible_at(8.)?, &[zero, one]);
+    assert_eq!(projected.possible_at(13_f64.next_down())?, &[zero, one]);
+    assert_eq!(projected.possible_at(13.)?, &[one]);
+    trial.commit()
+}
+
+#[test]
+fn same_causal_expression_cancels_xor_reconvergence() -> SpiceResult<()> {
+    let mut network = Network::default();
+    let input = network.add_net();
+    let output = network.add_net();
+    let source = network.add_source(input)?;
+    let delay = DelayWindow::new(1., 2.)?;
+    network.add_model(
+        GuardedLogic::gate(
+            GateKind::Xor,
+            2,
+            WindowDelays::binary(delay, delay),
+            DelayMode::Transport,
+        )?,
+        &[input, input],
+        &[output],
+    )?;
+    let mut engine = GuardedEngine::new(network, Limits::default())?;
+    let mut trial = engine.trial();
+    let zero = Drive::strong(Logic::Zero);
+    let one = Drive::strong(Logic::One);
+    trial.schedule(source, 0., zero)?;
+    trial.schedule_window(
+        source,
+        &TimingWindow::exact(0.)?.after(DelayWindow::new(5., 10.)?, Origin::shared(1))?,
+        one,
+    )?;
+    trial.advance_to(20.)?;
+    assert_possible(&trial.value(output)?, &[zero]);
+    assert!(
+        trial
+            .waveform(output)?
+            .traces()
+            .branches()
+            .all(|(_, trace)| trace.requests().len() == 1)
+    );
+    trial.commit()
+}
+
+#[test]
+fn overlapping_arrivals_preserve_feasible_pulses_and_rollback() -> SpiceResult<()> {
+    let low = Drive::strong(Logic::Zero);
+    let high = Drive::strong(Logic::One);
+    for (rise_max, fall_max, end) in [(10., 10., 19_f64), (18., 3., 12.)] {
+        let mut network = Network::default();
+        let input = network.add_net();
+        let output = network.add_net();
+        let inverse = network.add_net();
+        let source = network.add_source(input)?;
+        network.add_model(
+            GuardedLogic::gate(
+                GateKind::Buffer,
+                1,
+                WindowDelays::binary(
+                    DelayWindow::new(1., rise_max)?,
+                    DelayWindow::new(1., fall_max)?,
+                ),
+                DelayMode::Transport,
+            )?,
+            &[input],
+            &[output],
+        )?;
+        let zero = DelayWindow::new(0., 0.)?;
+        network.add_model(
+            GuardedLogic::gate(
+                GateKind::Inverter,
+                1,
+                WindowDelays::binary(zero, zero),
+                DelayMode::Transport,
+            )?,
+            &[output],
+            &[inverse],
+        )?;
+        let mut engine = GuardedEngine::new(network, Limits::default())?;
+        let mut init = engine.trial();
+        for (t, drive) in [(0., low), (2., high), (9., low)] {
+            init.schedule(source, t, drive)?;
+        }
+        init.advance_to(2.)?;
+        init.commit()?;
+        {
+            let mut rejected = engine.trial();
+            rejected.advance_to(11.)?;
+            assert_possible(&rejected.value(output)?, &[low, high]);
+        }
+        assert_possible(&engine.value(output)?, &[low]);
+        let mut trial = engine.trial();
+        trial.advance_to(30.)?;
+        let output_wave = trial.waveform(output)?.project(1_000_000)?;
+        let inverse_wave = trial.waveform(inverse)?.project(1_000_000)?;
+        for (t, expected, inv) in [
+            (3_f64.next_down(), &[low][..], &[high][..]),
+            (3., &[low, high][..], &[low, high][..]),
+            (end.next_down(), &[low, high][..], &[low, high][..]),
+            (end, &[low][..], &[high][..]),
+        ] {
+            assert_eq!(output_wave.possible_at(t)?, expected, "at {t}");
+            assert_eq!(inverse_wave.possible_at(t)?, inv, "at {t}");
+        }
+        assert_possible(&trial.value(output)?, &[low]);
+        assert_possible(&trial.value(inverse)?, &[high]);
+        assert!(trial.diagnostics()?.branches().all(|(_, ds)| ds.is_empty()));
+        trial.commit()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn absolute_overlap_retains_exact_correlated_relative_pulse_width() -> SpiceResult<()> {
+    let mut network = Network::default();
+    let output = network.add_net();
+    let source = network.add_source(output)?;
+    let mut engine = GuardedEngine::new(network, Limits::default())?;
+    let low = Drive::strong(Logic::Zero);
+    let high = Drive::strong(Logic::One);
+    let root = TimingWindow::exact(0.)?.after(DelayWindow::new(5., 15.)?, Origin::shared(77))?;
+    let rise = root.after(DelayWindow::new(3., 3.)?, Origin::shared(78))?;
+    let fall = root.after(DelayWindow::new(5., 5.)?, Origin::shared(79))?;
+    let mut trial = engine.trial();
+    trial.schedule(source, 0., low)?;
+    trial.schedule_window(source, &rise, high)?;
+    trial.schedule_window(source, &fall, low)?;
+    trial.advance_to(11.)?;
+    assert_possible(&trial.value(output)?, &[low, high]);
+    trial.advance_to(30.)?;
+    let waveform = trial.waveform(output)?;
+    for (_, trace) in waveform.traces().branches() {
+        let requests = trace.requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            requests[2]
+                .arrival()
+                .window()
+                .relative_to(requests[1].arrival().window(), 100_000)?,
+            Bounds::new(2., 2.)?
+        );
+    }
+    assert_possible(&trial.value(output)?, &[low]);
+    trial.commit()
+}
+
+#[test]
+fn bounded_transport_suppresses_unseen_earlier_request() -> SpiceResult<()> {
+    let mut network = Network::default();
+    let input = network.add_net();
+    let output = network.add_net();
+    let source = network.add_source(input)?;
+    network.add_model(
+        GuardedLogic::gate(
+            GateKind::Buffer,
+            1,
+            WindowDelays::binary(DelayWindow::new(10., 20.)?, DelayWindow::new(1., 2.)?),
+            DelayMode::Transport,
+        )?,
+        &[input],
+        &[output],
+    )?;
+    let mut engine = GuardedEngine::new(network, Limits::default())?;
+    let mut trial = engine.trial();
+    for (time, logic) in [(0., Logic::Zero), (5., Logic::One), (6., Logic::Zero)] {
+        trial.schedule(source, time, Drive::strong(logic))?;
+    }
+    trial.advance_to(50.)?;
+    assert_possible(&trial.value(output)?, &[Drive::strong(Logic::Zero)]);
+    assert!(
+        trial
+            .waveform(output)?
+            .traces()
+            .branches()
+            .all(|(_, trace)| trace.requests().len() == 1)
+    );
+    assert!(trial.diagnostics()?.branches().all(|(_, ds)| ds.is_empty()));
+    trial.commit()
+}
+
+#[test]
+fn shared_origin_ordered_xor_retains_exact_pulse() -> SpiceResult<()> {
+    let mut network = Network::default();
+    let a = network.add_net();
+    let b = network.add_net();
+    let q = network.add_net();
+    let sa = network.add_source(a)?;
+    let sb = network.add_source(b)?;
+    let zero = DelayWindow::new(0., 0.)?;
+    network.add_model(
+        GuardedLogic::gate(
+            GateKind::Xor,
+            2,
+            WindowDelays::binary(zero, zero),
+            DelayMode::Transport,
+        )?,
+        &[a, b],
+        &[q],
+    )?;
+    let mut engine = GuardedEngine::new(network, Limits::default())?;
+    let low = Drive::strong(Logic::Zero);
+    let high = Drive::strong(Logic::One);
+    let first = TimingWindow::exact(0.)?.after(DelayWindow::new(10., 20.)?, Origin::shared(77))?;
+    let second = first.after(DelayWindow::new(2., 2.)?, Origin::shared(78))?;
+    let mut trial = engine.trial();
+    trial.schedule(sa, 0., low)?;
+    trial.schedule(sb, 0., low)?;
+    trial.schedule_window(sa, &first, high)?;
+    trial.schedule_window(sb, &second, high)?;
+    trial.advance_to(30.)?;
+    let waveform = trial.waveform(q)?;
+    let projection = waveform.project(1_000_000)?;
+    assert_eq!(projection.possible_at(10_f64.next_down())?, &[low]);
+    assert_eq!(projection.possible_at(10.)?, &[low, high]);
+    assert_eq!(projection.possible_at(22_f64.next_down())?, &[low, high]);
+    assert_eq!(projection.possible_at(22.)?, &[low]);
+    for (_, trace) in waveform.traces().branches() {
+        let events = trace.requests();
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events[2]
+                .arrival()
+                .window()
+                .relative_to(events[1].arrival().window(), 100_000)?,
+            Bounds::new(2., 2.)?
+        );
+    }
+    assert!(trial.diagnostics()?.branches().all(|(_, ds)| ds.is_empty()));
+    trial.commit()
 }

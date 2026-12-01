@@ -44,3 +44,27 @@ transitions. The producer's positive-inertial-delay clocked models currently
 lose captured events (ngspice-rs-preprocess #78); native positive-inertial
 clocked timing is tested independently against the specified edge and
 propagation time, not against that known defective oracle.
+
+### Explicit pulse qualification
+
+`pulse-qualification.cir` is a synthetic PSpice 9.1 input deck using
+a digital STIM source and UGATE/ UIO declarations. `pulse-qualification.csv`
+contains all 221 half-nanosecond observations extracted from the completed
+vendor transient listing (0–110 ns). Columns preserve 0/1/R/F/X without
+projecting the directional pulse symbols to X. The deck exercises a 2 ns
+rejection threshold and a 4 ns propagation deadline, threshold and
+deadline equality, zero rejection threshold, inversion, and a 1 ns
+asymmetric return delay. The native regression uses the same timing
+units and checks all four output columns against the guarded executor.
+
+### Independent positive/negative edge enables
+
+The synthetic PSpice 9.1 decks `dual_edge_enables.cir` and
+`dual_edge_disabled.cir` exercise DFFDE with independent POSENA/NEGENA.
+The CSV files record all 111 and 71 integer-nanosecond observations
+respectively (preset/clear columns follow the explicit STIM declarations).
+Each compares Q against a second device with timing checks disabled.
+The diagnostic CSV files transcribe the vendor warning time, relevant
+zero-based native input index, required interval and observed interval:
+16 warnings in the enabled case and five setup-only warnings in the
+disabled case. The latter also tests asynchronous-clear suppression.

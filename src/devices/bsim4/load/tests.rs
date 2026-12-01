@@ -1311,7 +1311,7 @@ fn physical_taylor_selects_one_sided_channel_orientation() -> SpiceResult<()> {
             let prepared = c.prepare_run();
             let mut dae = prepared.prepare_physical_dae(
                 &ModelContext::default(),
-                TransientTiming::new(1e-6, 1e-3)?,
+                TransientTiming::new(1e-6, 1e-3, 1e-6)?,
             )?;
             let rows = ["d", "g", "s", "b"]
                 .map(|name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap());
