@@ -569,6 +569,7 @@ pub(super) enum PreparationKey {
         bulk: u8,
         sidewall: u8,
         absolute_temperature: bool,
+        recovery: bool,
     },
     PreparedTopology {
         series: bool,

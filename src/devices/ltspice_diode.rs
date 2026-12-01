@@ -250,17 +250,19 @@ pub(super) fn instantiate_semiconductor(
         .map_err(|error| SpiceError::parse(instance.location.clone(), error.to_string()))?;
     let bulk = topology(prepared.bulk.as_ref());
     let sidewall = topology(prepared.sidewall.as_ref());
+    let recovery = prepared.recovery.is_some();
     let artifact = model.prepare(
         PreparationKey::LtspiceJunctionTopology {
             nominal,
             bulk,
             sidewall,
             absolute_temperature: absolute,
+            recovery,
         },
         || {
-            let mut hash = model_fingerprint(model, b"ltspice-junction/v1")?;
+            let mut hash = model_fingerprint(model, b"ltspice-junction/v2")?;
             hash.update(nominal.to_le_bytes());
-            hash.update([bulk, sidewall, u8::from(absolute)]);
+            hash.update([bulk, sidewall, u8::from(absolute), u8::from(recovery)]);
             semiconductor_artifact::artifact(&physical, input, absolute, fingerprint(hash))
                 .map_err(|error| SpiceError::parse(instance.location.clone(), error.to_string()))
         },
