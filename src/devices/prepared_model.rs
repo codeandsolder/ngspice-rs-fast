@@ -175,7 +175,18 @@ impl InstanceTemperature {
         }
     }
 
-    const fn kernel_temperature(self) -> model_kernel_api::TemperatureContext {
+    fn kernel_temperature(self, descriptor: &Descriptor) -> model_kernel_api::TemperatureContext {
+        if !descriptor
+            .equations
+            .iter()
+            .any(|equation| equation.kind == EquationKind::Thermal)
+        {
+            // Without a thermal coordinate the reference is unobservable:
+            // material laws depend only on the effective absolute ambient.
+            // In particular a fixed-temperature electrical device must not
+            // reprepare when an unrelated circuit reference changes.
+            return model_kernel_api::TemperatureContext::uniform(self.ambient_kelvin());
+        }
         let reference_kelvin = self.circuit_celsius + CELSIUS_TO_KELVIN;
         let ambient_rise = match self.ambient {
             AmbientTemperature::Circuit => 0.,
@@ -581,16 +592,21 @@ impl<K: Kernel> PreparedDevice<K> {
         Ok(device)
     }
 
+    fn physical_temperature(&self) -> model_kernel_api::TemperatureContext {
+        self.temperature
+            .kernel_temperature(self.artifact.descriptor())
+    }
+
     fn prepare_physical(&self) -> SpiceResult<Prepared<K>> {
         self.artifact
-            .prepare(&self.values, self.temperature.kernel_temperature())
+            .prepare(&self.values, self.physical_temperature())
             .map_err(kernel_error)
     }
 
     fn same_physics(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.artifact, &other.artifact)
-            && batch::temperature_bits(self.temperature.kernel_temperature())
-                == batch::temperature_bits(other.temperature.kernel_temperature())
+            && batch::temperature_bits(self.physical_temperature())
+                == batch::temperature_bits(other.physical_temperature())
             && self
                 .values
                 .iter()
@@ -1365,7 +1381,7 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         Some(batch::Recipe {
             key: batch::Key::new(&self.artifact),
             values: &self.values,
-            temperature: self.temperature.kernel_temperature(),
+            temperature: self.physical_temperature(),
         })
     }
 

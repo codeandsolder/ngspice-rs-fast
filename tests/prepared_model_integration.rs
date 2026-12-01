@@ -2413,7 +2413,7 @@ fn kernel_trial_policy_stamps_limited_thermal_and_internal_coordinates() {
                 }
                 close(cold.values()[13 * lane + 2 * i], point.charge[i]);
             }
-            close(cold.values()[13 * lane + 10], 305.15);
+            close(cold.values()[13 * lane + 10], 5.);
             close(cold.values()[13 * lane + 11], 0.125);
         }
         let (_, _, limited) = trial_load(
@@ -2425,7 +2425,7 @@ fn kernel_trial_policy_stamps_limited_thermal_and_internal_coordinates() {
         );
         assert!(limited.is_nonconvergent());
         for lane in 0..count {
-            close(limited.values()[13 * lane + 10], 307.15);
+            close(limited.values()[13 * lane + 10], 7.);
             close(limited.values()[13 * lane + 11], 0.225);
         }
         let (_, _, exact) = trial_load(
@@ -2437,7 +2437,7 @@ fn kernel_trial_policy_stamps_limited_thermal_and_internal_coordinates() {
         );
         assert!(!exact.is_nonconvergent());
         for lane in 0..count {
-            close(exact.values()[13 * lane + 10], 310.15);
+            close(exact.values()[13 * lane + 10], 10.);
             close(exact.values()[13 * lane + 11], 0.8);
         }
     }
@@ -2547,7 +2547,7 @@ impl Kernel for CountingThermal {
 }
 
 #[test]
-fn fixed_ambient_tile_updates_thermal_row_offsets_without_physical_preparation() {
+fn fixed_ambient_thermal_tile_rebinds_only_when_the_reference_changes() {
     use ngspice_rs::devices::prepared_model::AmbientTemperature;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let preparations = Arc::new(AtomicUsize::new(0));
@@ -2592,7 +2592,7 @@ fn fixed_ambient_tile_updates_thermal_row_offsets_without_physical_preparation()
         solution.set(*q, 0.2).unwrap();
     }
     let history = circuit.state_history().unwrap();
-    for temperature in [27., 37., 27.] {
+    for (temperature, expected_preparations) in [(27., 2), (37., 4), (37., 4), (27., 6)] {
         let context = ModelContext::new(temperature, 27.);
         let mut matrix = SparseMatrix::new(n, n);
         let mut rhs = Vector::zeros(n);
@@ -2620,6 +2620,21 @@ fn fixed_ambient_tile_updates_thermal_row_offsets_without_physical_preparation()
                 matrix.get(*p, *t),
                 ELECTROTHERMAL_PARAMETERS[0] * 0.02 * 0.5,
             );
+            // Evaluate F = G*x - rhs independently at the proposed MNA
+            // coordinates, including the offset of the fixed ambient.
+            let expected_heat = ELECTROTHERMAL_PARAMETERS[4] * rise - g * 0.25;
+            let heat = solution
+                .as_slice()
+                .iter()
+                .enumerate()
+                .fold(-rhs.as_slice()[*t], |sum, (column, value)| {
+                    matrix.get(*t, column).mul_add(*value, sum)
+                });
+            close(heat, expected_heat);
+            close(
+                matrix.get(*t, *t),
+                ELECTROTHERMAL_PARAMETERS[4] - ELECTROTHERMAL_PARAMETERS[0] * 0.02 * 0.25,
+            );
         }
         let linear = run
             .small_signal_system_at(&context, &solution, None)
@@ -2627,7 +2642,7 @@ fn fixed_ambient_tile_updates_thermal_row_offsets_without_physical_preparation()
         for [p, _, _] in &rows {
             close(linear.a.get(*p, *p), g);
         }
-        assert_eq!(preparations.load(Ordering::Relaxed), 2);
+        assert_eq!(preparations.load(Ordering::Relaxed), expected_preparations);
     }
 }
 
