@@ -1393,6 +1393,7 @@ pub(super) fn consistent_derivative_event(
     prepared: &PreparedRun<'_>,
     request: &LoadRequest<'_>,
     left: &crate::devices::TrialState,
+    seed: &Vector,
     tolerances: Tolerances,
     iterations: usize,
     guess: DerivativeGuess<'_>,
@@ -1413,6 +1414,10 @@ pub(super) fn consistent_derivative_event(
     storage.retain_operating_point(request.solution);
     let dae = prepared.prepare_physical_dae(request.model_context, forcing.timing)?;
     storage.bind_physical_histories(&dae, left.values(), false)?;
+    let request = &LoadRequest {
+        solution: seed,
+        ..*request
+    };
     let right = match system::solve_event(
         &dae,
         request,

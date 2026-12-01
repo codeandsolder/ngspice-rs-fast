@@ -2854,6 +2854,7 @@ impl Driver<'_> {
         &self,
         attempt: &AttemptedStep,
         left: &TrialPoint,
+        right: Option<&TrialPoint>,
     ) -> SpiceResult<TrialPoint> {
         let request = LoadRequest {
             mode: AnalysisMode::Instantaneous {
@@ -2872,11 +2873,22 @@ impl Driver<'_> {
             &self.prepared,
             &request,
             &left.state,
+            right.map_or(&left.x, |point| &point.x),
             self.physical_tolerances(),
             self.settings.tran_max_iter,
-            left.seed.guess(),
+            right.map_or(&left.seed, |point| &point.seed).guess(),
         )?;
-        self.physical_candidate(&request, consistent)
+        let point = self.physical_candidate(&request, consistent)?;
+        if let Some(right) = right
+            && point.guards.same_regions(&left.guards)
+            && !right.guards.same_regions(&left.guards)
+        {
+            return Err(failure(format!(
+                "constitutive right-limit germ did not cross the confirmed branch at t = {:e}",
+                attempt.clock.time
+            )));
+        }
+        Ok(point)
     }
 
     fn derivative_trial(
