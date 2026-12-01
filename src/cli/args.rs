@@ -41,6 +41,8 @@ pub enum Command {
     Parse,
     /// Run every analysis of the deck and write one rawfile.
     Simulate,
+    /// Execute an admitted prepared bundle and its mandatory declarations.
+    SimulateBundle,
     /// Execute a deck's native .control script.
     Control,
     /// List the device designators the registry knows.
@@ -63,6 +65,7 @@ impl Command {
             Self::Tokens => "tokens",
             Self::Parse => "parse",
             Self::Simulate => "simulate",
+            Self::SimulateBundle => "simulate-bundle",
             Self::Control => "control",
             Self::Devices => "devices",
             Self::Analyses => "analyses",
@@ -80,6 +83,7 @@ impl Command {
             Self::Tokens,
             Self::Parse,
             Self::Simulate,
+            Self::SimulateBundle,
             Self::Control,
             Self::Devices,
             Self::Analyses,
@@ -100,6 +104,7 @@ impl Command {
                 | Self::Tokens
                 | Self::Parse
                 | Self::Simulate
+                | Self::SimulateBundle
                 | Self::Control
         )
     }
@@ -107,7 +112,7 @@ impl Command {
     /// Whether the command writes a rawfile and therefore needs `--output`.
     #[must_use = "the result determines whether a rawfile output path is required"]
     const fn needs_output(self) -> bool {
-        matches!(self, Self::Simulate)
+        matches!(self, Self::Simulate | Self::SimulateBundle)
     }
 }
 
@@ -243,18 +248,22 @@ impl Args {
             ));
         }
         if self.command.needs_output() && self.output.is_none() {
-            return Err("'simulate' needs an output path: --output <path> <netlist>".to_owned());
-        }
-        if !self.command.needs_output() && self.format.is_some() {
-            return Err("--format is only supported by simulate".into());
-        }
-        if !self.command.needs_output() && self.output.is_some() {
             return Err(format!(
-                "'{}' does not take --output (only 'simulate' writes a rawfile)",
+                "'{}' needs an output path: --output <path>",
                 self.command.name()
             ));
         }
-        self.preprocess.validate(self.command.needs_netlist())?;
+        if !self.command.needs_output() && self.format.is_some() {
+            return Err("--format is only supported by simulate and simulate-bundle".into());
+        }
+        if !self.command.needs_output() && self.output.is_some() {
+            return Err(format!(
+                "'{}' does not take --output (only simulation commands write a rawfile)",
+                self.command.name()
+            ));
+        }
+        self.preprocess
+            .validate(self.command.needs_netlist() && self.command != Command::SimulateBundle)?;
         Ok(())
     }
 
@@ -281,6 +290,8 @@ USAGE:
     spice-rs parse [OPTIONS] <netlist>    parse the deck into the netlist model
     spice-rs simulate (--output <path>) [OPTIONS] <netlist>
                                           run every analysis and write one rawfile
+    spice-rs simulate-bundle --output <path> [OPTIONS] <bundle-directory>
+                                          execute a complete prepared bundle
     spice-rs control [OPTIONS] <netlist>   execute native .control commands
     spice-rs devices                      list the device designators known to the port
     spice-rs analyses                     list the analyses and their driver status
@@ -323,7 +334,7 @@ EXIT STATUS:
 pub fn run(args: &Args) -> SpiceResult<()> {
     if !matches!(args.command, Command::Help | Command::Version) {
         args.preprocess
-            .validate(args.command.needs_netlist())
+            .validate(args.command.needs_netlist() && args.command != Command::SimulateBundle)
             .map_err(|feature| SpiceError::Unsupported {
                 feature,
                 location: None,
@@ -363,6 +374,13 @@ pub fn run(args: &Args) -> SpiceResult<()> {
                 args.format,
                 admission.as_ref(),
             )?;
+            crate::cli::simulate::write_report(&mut report, &mut std::io::stdout().lock())?;
+        }
+        Command::SimulateBundle => {
+            let directory = required_path(args, args.netlist.as_deref(), "bundle directory")?;
+            let output = required_path(args, args.output.as_deref(), "--output")?;
+            let mut report =
+                crate::cli::simulate::run_bundle(directory, output, args.auto_gnd, args.format)?;
             crate::cli::simulate::write_report(&mut report, &mut std::io::stdout().lock())?;
         }
         Command::Summary | Command::Cards | Command::Tokens => {

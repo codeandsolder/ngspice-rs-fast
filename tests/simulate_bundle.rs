@@ -1,0 +1,239 @@
+//! Exercise the published producer bundle through the production native CLI.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use ngspice_rs::{
+    analysis::{RawFile, RawFormat},
+    cli::simulate::{Report, run_bundle},
+    primitives::AnalysisKind,
+};
+use ngspice_rs_preprocess::{
+    Cancellation, InputFormat, Options, PreparedBundle, Request, SourceInput, WorkBudget,
+    bundle::{validate, write_manifest},
+    prepare,
+};
+use serde_json::{Value, json};
+
+fn publish(bundle: &PreparedBundle, directory: &Path) -> anyhow::Result<()> {
+    validate(bundle)?;
+    fs::create_dir(directory)?;
+    for artifact in bundle.artifacts() {
+        fs::write(directory.join(&artifact.filename), &artifact.bytes)?;
+    }
+    write_manifest(bundle, fs::File::create(directory.join("manifest.json"))?)
+}
+
+fn produced(
+    format: InputFormat,
+    deck: &str,
+) -> anyhow::Result<(tempfile::TempDir, PreparedBundle, PathBuf)> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source.sp");
+    fs::write(&source, deck)?;
+    let bundle = prepare(
+        &Request {
+            format,
+            input: SourceInput::File(source.clone()),
+            libraries: Vec::new(),
+            search_paths: Vec::new(),
+        },
+        &Options::default(),
+        &Cancellation::default(),
+    )?;
+    let output = dir.path().join("prepared");
+    publish(&bundle, &output)?;
+    fs::remove_file(source)?;
+    Ok((dir, bundle, output))
+}
+
+fn run(directory: &Path) -> anyhow::Result<(Report, RawFile)> {
+    let output = directory.with_extension("raw");
+    let report = run_bundle(directory, &output, true, Some(RawFormat::Ascii))?;
+    let raw = RawFile::load(&output)?;
+    Ok((report, raw))
+}
+
+fn close(actual: f64, expected: f64, tolerance: f64) {
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "{actual:e} != {expected:e}"
+    );
+}
+
+#[test]
+fn three_dialects_use_the_complete_bundle_and_analytic_divider() -> anyhow::Result<()> {
+    for format in [
+        InputFormat::NativeDeck,
+        InputFormat::LtspiceDeck,
+        InputFormat::HspiceDeck,
+    ] {
+        let (_dir, bundle, directory) = produced(
+            format,
+            "Divider\nV1 in 0 2\nR1 in out 1k\nR2 out 0 1k\n.op\n.end\n",
+        )?;
+        assert!(!bundle.origin.exists());
+        let output = directory.with_extension("raw");
+        let binary = std::env::var_os("CARGO_BIN_EXE_spice-rs")
+            .ok_or_else(|| anyhow::anyhow!("missing Cargo CLI executable"))?;
+        let command = Command::new(binary)
+            .arg("simulate-bundle")
+            .arg("--format")
+            .arg("ascii")
+            .arg("--output")
+            .arg(&output)
+            .arg(&directory)
+            .output()?;
+        anyhow::ensure!(
+            command.status.success(),
+            "{}",
+            String::from_utf8_lossy(&command.stderr)
+        );
+        let raw = RawFile::load(output)?;
+        assert_eq!(raw.plots.len(), 1);
+        close(raw.plots[0].plot.value("v(out)", 0).unwrap().re, 1., 1e-10);
+        close(
+            raw.plots[0].plot.value("i(v1)", 0).unwrap().re,
+            -0.001,
+            1e-12,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn native_bundle_preserves_native_batch_selection_and_measurements() -> anyhow::Result<()> {
+    let (_dir, _, directory) = produced(
+        InputFormat::NativeDeck,
+        "Output divider\nV1 in 0 2\nR1 in out 1k\nR2 out 0 1k\n.tran .1m 1m\n.op\n.save v(out)\n.measure tran peak MAX v(in)\n.end\n",
+    )?;
+    let (report, raw) = run(&directory)?;
+    assert_eq!(
+        report
+            .plots
+            .iter()
+            .map(|plot| plot.analysis)
+            .collect::<Vec<_>>(),
+        [AnalysisKind::OperatingPoint, AnalysisKind::Transient]
+    );
+    assert_eq!(raw.plots.len(), 2);
+    assert!(raw.plots[1].plot.variable_index("v(in)").is_none());
+    close(report.plots[1].measurements[0].value, 2., 1e-10);
+    Ok(())
+}
+
+#[test]
+fn independent_ltspice_candidates_follow_source_plan_order() -> anyhow::Result<()> {
+    let (_dir, _, directory) = produced(
+        InputFormat::LtspiceDeck,
+        "Stepped divider\n.param r=1k\nV1 in 0 2\nR1 in out {r}\nR2 out 0 1k\n.step param r list 1k 2k 3k\n.tran 0 .002 0 .0001\n.op\n.end\n",
+    )?;
+    let (report, raw) = run(&directory)?;
+    assert_eq!(raw.plots.len(), 6);
+    for (index, plot) in raw.plots.iter().enumerate() {
+        assert_eq!(
+            report.plots[index].analysis,
+            if index < 3 {
+                AnalysisKind::Transient
+            } else {
+                AnalysisKind::OperatingPoint
+            }
+        );
+        let expected = 2. / ((index % 3 + 1) as f64 + 1.);
+        close(plot.plot.value("v(out)", 0).unwrap().re, expected, 1e-10);
+    }
+    Ok(())
+}
+
+#[test]
+fn repeat_waveform_and_hspice_initial_state_use_typed_declarations() -> anyhow::Result<()> {
+    let (_dir, bundle, directory) = produced(
+        InputFormat::LtspiceDeck,
+        "Repeated waveform\nV1 in 0 PWL REPEAT FOR 2 (0 0 .001 2 .002 0) ENDREPEAT\nR1 in 0 1k\n.tran 0 .004 0 .0001\n.end\n",
+    )?;
+    assert_eq!(bundle.waveforms.len(), 1);
+    let (_, raw) = run(&directory)?;
+    let plot = &raw.plots[0].plot;
+    let times = plot.column("time").unwrap();
+    let voltages = plot.column("v(in)").unwrap();
+    assert!(
+        times
+            .iter()
+            .zip(voltages)
+            .any(|(t, v)| (t.re - 0.003).abs() < 1e-12 && (v.re - 2.).abs() < 1e-10)
+    );
+    let (_dir, bundle, directory) = produced(
+        InputFormat::HspiceDeck,
+        "* initialized RC\nV1 in 0 0\nR1 in out 1k\nC1 out 0 1u IC=2\n.tran 1u .0005 UIC\n.end\n",
+    )?;
+    // The rawfile must contain the decay of the initialized capacitor,
+    // not the zero trajectory of a source deck with omitted initialization.
+    assert!(bundle.analysis_plan.is_some());
+    let (_, raw) = run(&directory)?;
+    let plot = &raw.plots[0].plot;
+    let times = plot.column("time").unwrap();
+    let voltages = plot.column("v(out)").unwrap();
+    let last = times.len() - 1;
+    close(
+        voltages[last].re,
+        2. * (-times[last].re / 0.001).exp(),
+        2e-3,
+    );
+    Ok(())
+}
+
+#[test]
+fn prepared_bsim3_occurrence_executes_and_missing_recipe_is_atomic() -> anyhow::Result<()> {
+    let (_dir, bundle, directory) = produced(
+        InputFormat::HspiceDeck,
+        "* BSIM3\n.model n nmos level=53 version=3.3 vth0=.5\nM1 d g 0 0 n L=1u W=5u\nVd d 0 1\nVg g 0 1.4\n.op\n.end\n",
+    )?;
+    assert_eq!(bundle.bsim3.occurrences.len(), 1);
+    let (_, raw) = run(&directory)?;
+    assert!(raw.plots[0].plot.value("i(vd)", 0).unwrap().re < -1e-7);
+    let manifest = directory.join("manifest.json");
+    let mut value: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    value["bsim3"] =
+        json!({"models": {}, "options": {}, "occurrences": {}, "occurrence_order": []});
+    fs::write(manifest, serde_json::to_vec(&value)?)?;
+    let output = directory.with_extension("raw");
+    let previous = fs::read(&output)?;
+    assert!(run_bundle(&directory, &output, true, Some(RawFormat::Ascii)).is_err());
+    assert_eq!(fs::read(output)?, previous);
+    Ok(())
+}
+
+#[test]
+fn malformed_and_incomplete_bundles_never_replace_existing_output() -> anyhow::Result<()> {
+    let (_dir, _, directory) = produced(
+        InputFormat::LtspiceDeck,
+        "Divider\nV1 in 0 2\nR1 in out 1k\nR2 out 0 1k\n.op\n.end\n",
+    )?;
+    let path = directory.join("manifest.json");
+    let original = fs::read(&path)?;
+    let output = directory.with_extension("raw");
+    fs::write(&output, "existing output")?;
+    for (key, value) in [
+        ("version", json!(0)),
+        ("primary", json!("../outside.cir")),
+        ("analysis_plan", Value::Null),
+    ] {
+        let mut malformed: Value = serde_json::from_slice(&original)?;
+        malformed[key] = value;
+        fs::write(&path, serde_json::to_vec(&malformed)?)?;
+        assert!(
+            run_bundle(&directory, &output, true, Some(RawFormat::Ascii)).is_err(),
+            "{key}"
+        );
+        assert_eq!(fs::read(&output)?, b"existing output");
+    }
+    fs::write(&path, original)?;
+    let bundle = ngspice_rs_preprocess::bundle::read_bundle(&directory, &WorkBudget::default())?;
+    fs::remove_file(directory.join(bundle.primary.filename))?;
+    assert!(run_bundle(&directory, &output, true, Some(RawFormat::Ascii)).is_err());
+    assert_eq!(fs::read(output)?, b"existing output");
+    Ok(())
+}
