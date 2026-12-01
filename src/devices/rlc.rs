@@ -764,7 +764,9 @@ pub(super) fn assemble_inductor_ac(
 }
 
 /// A literal scalar storage device, specialized at compile time for
-/// charge (capacitor) or flux (inductor). Both physical families share
+/// charge (capacitor) or flux (inductor).
+///
+/// Both physical families share
 /// material and initialization binding, but have distinct electrical stamps.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinearStorage<const INDUCTIVE: bool> {
