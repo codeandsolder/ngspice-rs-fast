@@ -136,7 +136,7 @@ fn ordered_level_dispatch_is_lexically_resolved_and_not_native_d() -> Result<()>
         let result = plots(&deck)?;
         let current = result[0].value("i(vx)", 0).context("current")?;
         let (g, b) = if is_fn {
-            (2.0058998418824741e-14, 21.696674529336967)
+            (2.005_899_841_882_474e-14, 21.696674529336967)
         } else {
             (0.500000000000001, 0.)
         };
@@ -852,5 +852,23 @@ fn vp_recovery_instances_share_only_identical_artifact_shapes() -> Result<()> {
         0.,
         1e-18,
     )?;
+    Ok(())
+}
+
+#[test]
+fn vp_recovery_shunts_only_electrical_voltage_coordinates() -> Result<()> {
+    let source = format!(
+        "VP recovery shunts\nV1 a 0 .6 AC 1\nD1 a 0 dm perim=2\n.model dm D(Is=1e-12 N=1.5 Tt=5n Vp=.5 Rs=.1 Cjo=1n Isw=1e-10 Ns=2 Cjsw=.4n Rsw=4)\n{OPTIONS}\n.ac lin 1 1Meg 1Meg\n.end\n"
+    );
+    let (_dir, _config, circuit) = native_witness(&source, "rshunt=1k cshunt=1p")?;
+    let diode = circuit.device("d1").context("prepared diode")?;
+    ensure!(diode.non_voltage_nodes().len() == 2);
+    for node in diode.terminals() {
+        if *node == ngspice_rs::primitives::NodeId::GROUND {
+            continue;
+        }
+        let shunt = circuit.device(&format!("r__rshunt_{}", node.index()));
+        ensure!(shunt.is_none() == diode.non_voltage_nodes().contains(node));
+    }
     Ok(())
 }

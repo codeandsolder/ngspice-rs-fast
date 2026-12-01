@@ -280,6 +280,7 @@ pub struct PreparedDevice<K: Kernel> {
     name: String,
     terminals: Box<[NodeId]>,
     external_terminals: Option<Box<[NodeId]>>,
+    non_voltage_nodes: Box<[NodeId]>,
     artifact: Arc<Artifact<K>>,
     values: Box<[Real]>,
     temperature: InstanceTemperature,
@@ -361,10 +362,20 @@ impl<K: Kernel> PreparedDevice<K> {
                     })
                     .collect()
             });
+        let non_voltage_nodes = artifact
+            .descriptor()
+            .equations
+            .iter()
+            .zip(&terminals)
+            .filter_map(|(equation, &node)| {
+                (equation.kind != EquationKind::Electrical).then_some(node)
+            })
+            .collect();
         Ok(Self {
             name,
             terminals: terminals.into(),
             external_terminals,
+            non_voltage_nodes,
             artifact: Arc::clone(artifact),
             values: values.into(),
             temperature,
@@ -849,6 +860,9 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         self.external_terminals
             .as_deref()
             .unwrap_or(&self.terminals)
+    }
+    fn non_voltage_nodes(&self) -> &[NodeId] {
+        &self.non_voltage_nodes
     }
     fn is_nonlinear(&self) -> bool {
         true

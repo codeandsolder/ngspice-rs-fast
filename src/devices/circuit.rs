@@ -2771,7 +2771,7 @@ impl Circuit {
             .iter()
             .zip(&self.bindings.branch_rows)
             .any(|(device, rows)| {
-                !device.constitutive_nodes().is_empty()
+                !device.non_voltage_nodes().is_empty()
                     || device.has_passive_bias()
                     || (0..rows.len())
                         .any(|local| device.branch_quantity(local) != BranchQuantity::Current)
@@ -5118,6 +5118,7 @@ impl Circuit {
                 || original.designator() != replacement.designator()
                 || original.terminals() != replacement.terminals()
                 || original.constitutive_nodes() != replacement.constitutive_nodes()
+                || original.non_voltage_nodes() != replacement.non_voltage_nodes()
                 || original.branch_currents() != replacement.branch_currents()
                 || (0..original.branch_currents()).any(|row| {
                     original.branch_convergence(row) != replacement.branch_convergence(row)
@@ -5381,6 +5382,7 @@ impl Circuit {
                             && left.designator() == right.designator()
                             && left.terminals() == right.terminals()
                             && left.constitutive_nodes() == right.constitutive_nodes()
+                            && left.non_voltage_nodes() == right.non_voltage_nodes()
                             && left.findable_branch() == right.findable_branch()
                             && left.expression_current_branch() == right.expression_current_branch()
                             && (0..left.branch_currents())
@@ -6877,15 +6879,15 @@ impl Circuit {
                 InitialStorageRow::Branch(_) => None,
             })
             .collect();
-        let constitutive: BTreeSet<_> = self
+        let non_voltage: BTreeSet<_> = self
             .devices
             .iter()
-            .flat_map(|device| device.constitutive_nodes().iter().copied())
+            .flat_map(|device| device.non_voltage_nodes().iter().copied())
             .collect();
         self.nodes.nodes().iter().filter(move |node| {
             matches!(node.kind, NodeKind::Terminal | NodeKind::Internal)
                 && !signals.contains(&node.id)
-                && !constitutive.contains(&node.id)
+                && !non_voltage.contains(&node.id)
         })
     }
 

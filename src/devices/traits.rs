@@ -1118,6 +1118,13 @@ pub trait Device: fmt::Debug + std::any::Any {
         &[]
     }
 
+    /// Coordinates that do not represent electrical voltages. These must
+    /// never receive electrical shunts or nodal continuation conductance.
+    /// Their coordinate convergence policy is independent of this topology role.
+    fn non_voltage_nodes(&self) -> &[NodeId] {
+        self.constitutive_nodes()
+    }
+
     /// The convergence law for a coordinate listed by
     /// [`Self::constitutive_nodes`]. By default its owner checks its physical
     /// residual. An external ABI can instead specify a potential/flow test.
