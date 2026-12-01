@@ -2192,6 +2192,8 @@ pub trait DeviceTransientEvents {
     /// Refine receiver state from the converged solution and optionally
     /// request a retry at an interior crossing. Only candidate slots may
     /// change; the Newton stamp must already satisfy its convergence test.
+    /// Pending events are a disposable clone of the accepted queue and are
+    /// committed atomically with the candidate slots.
     ///
     /// # Errors
     /// Invalid candidate physics, time or state.
@@ -2199,6 +2201,7 @@ pub trait DeviceTransientEvents {
         &self,
         context: &TransientEventContext<'_>,
         trial: &mut [Real],
+        events: &mut super::state::BinaryEventQueue,
     ) -> SpiceResult<Option<Real>>;
 }
 
