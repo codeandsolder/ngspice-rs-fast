@@ -459,6 +459,17 @@ pub struct PreparedAnalysisPlan<'a> {
     transient_work_budget: Option<super::TransientWorkBudget>,
 }
 
+fn validate_executable_deck(plan: &SourcePlan) -> SpiceResult<()> {
+    plan.validate_supported()
+        .map_err(|error| SpiceError::circuit(error.to_string()))?;
+    if plan.kind != PlanKind::Deck || plan.statistical_sample.is_some() {
+        return Err(SpiceError::circuit(
+            "prepared analysis requires an executable nonsampled deck",
+        ));
+    }
+    Ok(())
+}
+
 impl<'a> PreparedAnalysisPlan<'a> {
     /// Bind independent grids against the nominal electrical lexical scope.
     /// The resolver maps native targets to explicit electrical identities;
@@ -478,13 +489,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
         recipe: Option<&'a dyn ModelCandidateRecipe>,
         work: &WorkBudget,
     ) -> SpiceResult<Self> {
-        plan.validate_supported()
-            .map_err(|error| SpiceError::circuit(error.to_string()))?;
-        if plan.kind != PlanKind::Deck || plan.statistical_sample.is_some() {
-            return Err(SpiceError::circuit(
-                "prepared analysis requires an executable nonsampled deck",
-            ));
-        }
+        validate_executable_deck(plan)?;
         let (source, frontend) = PreparedOutput::split(parsed, plan, work)?;
         validate_initialization(&source, plan)?;
         let nominal = ParamScope::for_netlist(&source)?;

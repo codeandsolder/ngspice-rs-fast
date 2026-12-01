@@ -272,6 +272,23 @@ fn interpolated_grid_is_bounded_before_execution() {
 #[test]
 fn fine_step_execution_budget_does_not_change_interpolated_output()
 -> ngspice_rs::primitives::SpiceResult<()> {
+    verify_fine_step_budget(50e-6, 10e-6, 25_000, 30_000, 6)
+}
+
+#[test]
+#[ignore = "manual qualification of 25 million integration steps"]
+fn long_fine_step_execution_budget_exceeds_old_hard_ceiling()
+-> ngspice_rs::primitives::SpiceResult<()> {
+    verify_fine_step_budget(50e-3, 10e-3, 25_000_000, 30_000_000, 6)
+}
+
+fn verify_fine_step_budget(
+    stop: f64,
+    output_step: f64,
+    min_steps: usize,
+    limit: usize,
+    samples: usize,
+) -> ngspice_rs::primitives::SpiceResult<()> {
     use ngspice_rs::analysis::TransientWorkBudget;
     let deck = parse_deck_text(
         Path::new("fine.cir"),
@@ -279,33 +296,39 @@ fn fine_step_execution_budget_does_not_change_interpolated_output()
     );
     let netlist = Parser::new().parse_deck(&deck)?;
     let config = RunConfig::from_netlist(&netlist)?
-        .with_transient_work_budget(TransientWorkBudget::new(30_000)?);
+        .with_transient_work_budget(TransientWorkBudget::new(limit)?);
     let mut request = AnalysisInput::new(AnalysisKind::Transient);
     request.transient_schedule = Some(TransientSchedule::new(
         0.,
-        vec![segment(50e-6, 10e-6)],
-        vec![segment(50e-6, 2e-9)],
-        10e-6,
+        vec![segment(stop, output_step)],
+        vec![segment(stop, 2e-9)],
+        output_step,
         OutputSampling::Interpolate,
     )?);
     let plan = config.plan(request.clone())?;
     let (plot, stats) =
         companion_transient(&mut config.circuit(&netlist)?, &plan, &config.context())?;
-    assert!(stats.accepted >= 25_000 && stats.work_units <= 30_000);
-    assert_eq!(plot.point_count(), 6);
+    assert!(stats.accepted >= min_steps && stats.work_units <= limit);
+    assert_eq!(plot.point_count(), samples);
     assert!(
         plot.column("v(out)")
             .unwrap()
             .iter()
             .all(|value| (value.re - 0.5).abs() < 1e-12)
     );
-    let small = config.with_transient_work_budget(TransientWorkBudget::new(20_000)?);
+    let small = config.with_transient_work_budget(TransientWorkBudget::new(min_steps / 2)?);
     assert!(
         small
             .plan(request)
             .unwrap_err()
             .to_string()
-            .contains("work limit of 20000")
+            .contains("work limit of")
+    );
+    eprintln!(
+        "accepted={}, work_units={}, samples={}",
+        stats.accepted,
+        stats.work_units,
+        plot.point_count()
     );
     Ok(())
 }

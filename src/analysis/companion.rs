@@ -361,8 +361,8 @@ impl TransientPlan {
             return Err(unsupported("invalid transient integration ceiling"));
         }
         let ulp = self.stop - self.stop.next_down();
-        let span = (self.stop - 128. * ulp).max(0.);
-        let max_progress = (cap + 4. * ulp).next_up();
+        let span = 128.0f64.mul_add(-ulp, self.stop).max(0.);
+        let max_progress = 4.0f64.mul_add(ulp, cap).next_up();
         let minimum = (span / max_progress).next_down().ceil();
         // Round the integer budget upward when converting to binary64;
         // this check can decline to reject an ambiguous boundary but must
