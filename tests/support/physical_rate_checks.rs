@@ -27,7 +27,7 @@ pub(super) fn assert_partials(
     exact_charge: &[(usize, f64)],
 ) -> SpiceResult<()> {
     let run = circuit.prepare_run();
-    let dae = run.prepare_physical_dae(context, TransientTiming::new(scale, 5e-6)?)?;
+    let dae = run.prepare_physical_dae(context, TransientTiming::new(scale, 5e-6, scale)?)?;
     let history = circuit.state_history()?;
     let residual = |x: &Vector| static_residual(circuit, context, &history, x);
     let n = circuit.unknown_count();

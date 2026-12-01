@@ -23,6 +23,11 @@ pub(in crate::devices) struct Plan {
     groups: Vec<Group>,
 }
 
+pub(in crate::devices) struct StagedSessions {
+    pub(in crate::devices) replacements: Vec<(usize, Box<dyn Device>)>,
+    pub(in crate::devices) retained: Vec<usize>,
+}
+
 pub(in crate::devices) fn native(device: &dyn Device) -> Option<&NativeDevice> {
     (device as &dyn std::any::Any).downcast_ref::<NativeDevice>()
 }
@@ -35,7 +40,7 @@ impl Plan {
         devices: impl Iterator<Item = (usize, &'a dyn Device)>,
         previous: impl Fn(usize) -> Option<&'b dyn Device>,
         context: &ModelContext,
-    ) -> SpiceResult<Vec<(usize, Box<dyn Device>)>> {
+    ) -> SpiceResult<StagedSessions> {
         let mut groups = BTreeMap::<usize, Vec<(usize, &NativeDevice)>>::new();
         for (ordinal, device) in devices {
             let device =
@@ -46,18 +51,14 @@ impl Plan {
                 .push((ordinal, device));
         }
         let mut replacements: Vec<(usize, Box<dyn Device>)> = Vec::new();
+        let mut retained = Vec::new();
         for lanes in groups.values() {
-            if let Some(prior) = lanes
-                .iter()
-                .map(|(ordinal, _)| {
-                    let device = native(previous(*ordinal)?)?;
-                    device.same_setup(context).then_some((*ordinal, device))
-                })
-                .collect::<Option<Vec<_>>>()
-            {
-                for (ordinal, device) in prior {
-                    replacements.push((ordinal, Box::new(device.clone())));
-                }
+            if lanes.iter().all(|(ordinal, _)| {
+                previous(*ordinal)
+                    .and_then(native)
+                    .is_some_and(|device| device.same_setup(context))
+            }) {
+                retained.extend(lanes.iter().map(|(ordinal, _)| *ordinal));
                 continue;
             }
 
@@ -88,7 +89,11 @@ impl Plan {
             }
         }
         replacements.sort_unstable_by_key(|(ordinal, _)| *ordinal);
-        Ok(replacements)
+        retained.sort_unstable();
+        Ok(StagedSessions {
+            replacements,
+            retained,
+        })
     }
 
     pub(in crate::devices) fn new<'a>(

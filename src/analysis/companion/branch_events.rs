@@ -3,8 +3,8 @@
 
 use super::{
     AcceptedCandidate, AcceptedPoint, AttemptedStep, Boundary, DerivativePredictor, Driver,
-    NextStep, Order, OutputSelection, PhysicalTrial, ReadyStep, StepClock, StepDecision,
-    TrialPoint, failure,
+    NextStep, Order, OutputSelection, Phase, PhysicalTrial, ReadyStep, RestartProbe, StepClock,
+    StepDecision, TrialPoint, failure,
 };
 use crate::maths::Vector;
 use crate::primitives::{Real, SpiceResult};
@@ -12,6 +12,7 @@ use crate::primitives::{Real, SpiceResult};
 /// A confirmed crossing, bounded by independently converged germs.
 struct LocalizedEvent {
     time: Real,
+    left_time: Real,
     left: TrialPoint,
     right: TrialPoint,
     right_limit: bool,
@@ -41,7 +42,7 @@ impl Driver<'_> {
         let min_step = self.settings.min_step();
         let start = ready.clock;
         let seed = iterate.clone();
-        let physical_event = self.next_physical_event(start.time);
+        let physical_event = self.next_physical_event(start.time)?;
         loop {
             self.check_step_budget(start.time)?;
             if let Some(event) = physical_event {
@@ -63,22 +64,33 @@ impl Driver<'_> {
                 }
                 PhysicalTrial::Converged(point) => point,
             };
-            let (attempt, point, right) =
+            let (attempt, point, right, integrated) =
                 match self.resolve_branch(start, &seed, &attempt, point)? {
-                    BranchResolution::Point(point) => (attempt, point, None),
+                    BranchResolution::Point(point) => (attempt, point, None, Some(ready)),
                     BranchResolution::Event(event) => {
                         let LocalizedEvent {
                             time,
+                            left_time,
                             left,
                             right,
                             right_limit,
                         } = *event;
-                        let mut ready = Self::branch_probe_step(start, &attempt, time);
-                        ready.limit_to_event(time);
+                        // Estimate integration error on the actual old-branch
+                        // interval, not across the zero-duration transition.
+                        let integrated = (left_time > start.time).then(|| {
+                            let mut step = Self::branch_probe_step(start, &attempt, left_time);
+                            if left_time == time {
+                                step.limit_to_event(time);
+                            }
+                            step
+                        });
+                        let mut landing = Self::branch_probe_step(start, &attempt, time);
+                        landing.limit_to_event(time);
                         (
-                            ready.begin(&self.steps, &self.settings)?,
+                            landing.begin(&self.steps, &self.settings)?,
                             left,
                             Some((right, right_limit)),
+                            integrated,
                         )
                     }
                     BranchResolution::Probe(probe) => {
@@ -88,16 +100,17 @@ impl Driver<'_> {
                         continue;
                     }
                 };
-            let decision = if let Some(next) = self.derived_storage_retry(&attempt, &point.state)? {
-                StepDecision::Retry(next)
+            let (decision, retry_seed) = if let Some(integrated) = integrated {
+                self.physical_step_decision(integrated, &point, &seed)?
             } else {
-                attempt.decision(&self.settings, &self.steps, |coefficients| {
-                    self.truncation_limit(coefficients, &point.state, &point.x, attempt.clock.time)
-                })?
+                // The old germ is the accepted start itself: there is no
+                // smooth interval to integrate or estimate. Right-limit
+                // continuity is still checked before publication.
+                (StepDecision::Accept(attempt.clock.next), None)
             };
             match decision {
                 StepDecision::Retry(next) => {
-                    iterate = point.x;
+                    iterate = retry_seed.unwrap_or(point.x);
                     self.stats.rejected += 1;
                     ready = attempt.retry(next, min_step)?;
                     ready.clock.time = start.time;
@@ -106,6 +119,73 @@ impl Driver<'_> {
                     return self.accept_physical(attempt, next, point, right, &output);
                 }
             }
+        }
+    }
+
+    fn physical_step_decision(
+        &mut self,
+        ready: ReadyStep,
+        point: &TrialPoint,
+        seed: &Vector,
+    ) -> SpiceResult<(StepDecision, Option<Vector>)> {
+        let attempt = ready.begin(&self.steps, &self.settings)?;
+        let midpoint = if self.steps.is_empty() && ready.clock.phase == Phase::Continuing {
+            match self.physical_restart_probe(ready, seed)? {
+                RestartProbe::Retry { next, last } => {
+                    return Ok((StepDecision::Retry(next), Some(last)));
+                }
+                other => other,
+            }
+        } else {
+            RestartProbe::Unneeded
+        };
+        let decision = if let Some(next) = self.derived_storage_retry(&attempt, &point.state)? {
+            StepDecision::Retry(next)
+        } else if let Some(decision) =
+            self.restart_decision(&attempt, &point.state, &point.x, &midpoint)?
+        {
+            decision
+        } else {
+            attempt.decision(&self.settings, &self.steps, |coefficients| {
+                self.truncation_limit(coefficients, &point.state, &point.x, attempt.clock.time)
+            })?
+        };
+        Ok((decision, None))
+    }
+
+    /// A physical restart uses the same error estimator as the companion
+    /// solver, but both endpoints must satisfy the derivative array and
+    /// retain the accepted clock and charge history.
+    fn physical_restart_probe(
+        &mut self,
+        ready: ReadyStep,
+        seed: &Vector,
+    ) -> SpiceResult<RestartProbe> {
+        let Some((dt, attempt)) = self.restart_midpoint(ready)? else {
+            return Ok(RestartProbe::Unneeded);
+        };
+        match self.derivative_trial(&attempt, seed)? {
+            PhysicalTrial::Converged(point) if self.accepted_guards.same_regions(&point.guards) => {
+                Ok(RestartProbe::Midpoint {
+                    dt,
+                    x: point.x,
+                    state: point.state,
+                })
+            }
+            PhysicalTrial::Converged(point) => Ok(RestartProbe::Retry {
+                next: NextStep {
+                    delta: dt,
+                    order: Order::One,
+                },
+                last: point.x,
+            }),
+            PhysicalTrial::NotConverged { last } => Ok(RestartProbe::Retry {
+                next: NextStep {
+                    delta: dt,
+                    order: Order::One,
+                },
+                last,
+            }),
         }
     }
 
@@ -153,11 +233,13 @@ impl Driver<'_> {
                     if self.verify_derivative_event(&attempt, &point, &mut right)? {
                         right
                     } else {
-                        self.derivative_event(&attempt, &point, Some(&right))?
+                        self.derivative_event(&attempt, &point, Some(&right), true)?
                     }
                 }
-                Some((right, false)) => self.derivative_event(&attempt, &point, Some(&right))?,
-                None => self.derivative_event(&attempt, &point, None)?,
+                Some((right, false)) => {
+                    self.derivative_event(&attempt, &point, Some(&right), false)?
+                }
+                None => self.derivative_event(&attempt, &point, None, false)?,
             }
         } else {
             point
@@ -351,6 +433,7 @@ impl Driver<'_> {
         {
             return Ok(Localization::Event(Box::new(LocalizedEvent {
                 time: right_time,
+                left_time: right_time,
                 left,
                 right: right_point,
                 right_limit,
@@ -404,6 +487,7 @@ impl Driver<'_> {
         };
         Ok(Localization::Event(Box::new(LocalizedEvent {
             time: right_time,
+            left_time,
             left,
             right: right_point,
             right_limit,

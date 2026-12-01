@@ -100,7 +100,7 @@ fn benchmark(family: &str, count: usize, iterations: u32, transient: bool) {
         history: &history,
         forcing: transient.then_some(Forcing {
             limit: Limit::Right,
-            timing: TransientTiming::new(1e-9, 1e-6).unwrap(),
+            timing: TransientTiming::new(1e-9, 1e-6, 1e-9).unwrap(),
         }),
     };
     let mut trial = history.trial();

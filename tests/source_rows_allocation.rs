@@ -156,7 +156,7 @@ fn transient_binding_must_not_modify_original_immutable_waveform() {
     let before = a
         .transient_rhs(0.5, ngspice_rs::devices::Limit::Right)
         .unwrap();
-    b.bind_transient_timing(&ngspice_rs::devices::TransientTiming::new(0.1, 1.).unwrap())
+    b.bind_transient_timing(&ngspice_rs::devices::TransientTiming::new(0.1, 1., 0.1).unwrap())
         .unwrap();
     let after = b
         .transient_rhs(0.5, ngspice_rs::devices::Limit::Right)

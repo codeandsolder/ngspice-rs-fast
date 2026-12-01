@@ -611,9 +611,18 @@ impl Array {
                 array.late.push(row);
             }
         }
-        array.matrix.fold_duplicates();
-        if array.residual.iter().any(|v| !v.is_finite())
-            || array.scale.iter().any(|scale| !scale.finite())
+        array.finish(point, initial, 2 * width)
+    }
+
+    fn finish(
+        mut self,
+        point: &PhysicalDaeTaylor,
+        initial: &[Constraint<'_>],
+        prefix: usize,
+    ) -> SpiceResult<Self> {
+        self.matrix.fold_duplicates();
+        if self.residual.iter().any(|v| !v.is_finite())
+            || self.scale.iter().any(|scale| !scale.finite())
         {
             return Err(failure("nonfinite derivative array residual or scale"));
         }
@@ -627,9 +636,9 @@ impl Array {
             .iter()
             .any(|constraint| matches!(constraint, Constraint::Companion(_)))
         {
-            array.select_companions(point, initial, 2 * width)?;
+            self.select_companions(point, initial, prefix)?;
         }
-        Ok(array)
+        Ok(self)
     }
 
     fn select_companions(

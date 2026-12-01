@@ -1294,7 +1294,7 @@ impl State<'_, '_> {
                 self.session.apply_options(&resolved)?;
             }
             Operation::Reset => {
-                self.session.alter_parameters(
+                self.session.reset(
                     self.pending
                         .iter()
                         .map(|(name, value)| (name.as_str(), *value)),
