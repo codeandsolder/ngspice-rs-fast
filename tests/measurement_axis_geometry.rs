@@ -73,7 +73,7 @@ fn retained_and_online(
         },
     )
     .unwrap();
-    assert!(plan.retained_columns().is_empty());
+    assert_eq!(plan.retained_columns(), &[] as &[usize]);
     let scenario = ScenarioPlan::new(vec![plan]);
     let scope = ParamScope::root(&[]).unwrap();
     let mut sink = scenario.sink(&scope);

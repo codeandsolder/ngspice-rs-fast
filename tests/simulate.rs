@@ -7,6 +7,7 @@
 //! the committed C goldens variable by variable, by name. Nothing here
 //! re-captures a golden.
 
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -210,7 +211,10 @@ fn the_forward_dc_sweep_writes_the_requested_grid() {
     assert_eq!(plot.point_count(), 6, "0, 1, 2, 3, 4 and 5 volts");
     for point in 0..plot.point_count() {
         let volts = plot.value("v(v-sweep)", point).unwrap().re;
-        assert!((volts - point as f64).abs() < 1e-12, "point {point}");
+        assert!(
+            (volts - exact_unsigned_real(point).unwrap()).abs() < 1e-12,
+            "point {point}"
+        );
         assert!((plot.value("v(in)", point).unwrap().re - volts).abs() < 1e-12);
         assert!((plot.value("v(out)", point).unwrap().re - volts / 2.0).abs() < 1e-12);
         assert!((plot.value("i(v1)", point).unwrap().re + volts / 2000.0).abs() < 1e-15);

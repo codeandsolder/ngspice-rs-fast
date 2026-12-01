@@ -3,6 +3,7 @@
 
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, ProcessOutput, run};
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
@@ -333,12 +334,12 @@ fn waveform_expectations(netlist: &Netlist) -> (BTreeMap<String, f64>, String) {
         };
         expected.insert(format!("@{}[function]", device.name), function);
         let count = format!("oracle_{}_count", device.name);
-        write!(commands, "let {count} = length(@{}[coeffs])\n", device.name)
+        writeln!(commands, "let {count} = length(@{}[coeffs])", device.name)
             .expect("formatting into String cannot fail");
-        expected.insert(count, fields.len() as f64);
+        expected.insert(count, exact_unsigned_real(fields.len()).unwrap());
         for (index, field) in fields.iter().enumerate() {
             let name = format!("oracle_{}_{index}", device.name);
-            write!(commands, "let {name} = @{}[coeffs][{index}]\n", device.name)
+            writeln!(commands, "let {name} = @{}[coeffs][{index}]", device.name)
                 .expect("formatting into String cannot fail");
             expected.insert(name, parse_spice_number(field).unwrap());
         }

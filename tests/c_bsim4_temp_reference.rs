@@ -112,7 +112,7 @@ fn bsim4_temperature_stage_matches_c_fields() {
         let mut control = String::from(".control\nset numdgt=17\nop\n");
         for chunk in members.chunks(40) {
             let names: Vec<_> = chunk.iter().map(|(n, _)| format!("@nn[{n}]")).collect();
-            write!(control, "print {}\n", names.join(" "))
+            writeln!(control, "print {}", names.join(" "))
                 .expect("formatting into String cannot fail");
         }
         let names: Vec<_> = asks.iter().map(|(n, _)| format!("@m1[{n}]")).collect();

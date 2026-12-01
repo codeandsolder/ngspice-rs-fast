@@ -1,4 +1,5 @@
 //! Whole-load performance qualification of finalized state and device views.
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::{fmt::Write as _, hint::black_box, path::Path, time::Instant};
 
 use ngspice_rs::{
@@ -40,7 +41,7 @@ fn benchmark(family: &str, count: usize, iterations: u32, transient: bool) {
     let n = circuit.unknown_count();
     let solution = Vector::from_slice(
         &(0..n)
-            .map(|row| 0.01f64.mul_add((row % 31) as f64, 0.1))
+            .map(|row| 0.01f64.mul_add(exact_unsigned_real(row % 31).unwrap(), 0.1))
             .collect::<Vec<_>>(),
     );
     let mut model = ModelContext::default();

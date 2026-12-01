@@ -42,6 +42,27 @@ pub fn exact_nonnegative_integer<T: TryFrom<u128>>(value: Real) -> Option<T> {
     T::try_from(value as u128).ok()
 }
 
+/// Convert a nonnegative integer to binary64 only when its value is exact.
+///
+/// Accepts the full unsigned integer domain, including large powers of two
+/// and other representable multiples above 2^53. Rejects any value that
+/// would lose a significant bit, rather than imposing a narrower u32 bound.
+#[must_use = "the result carries the exact binary64 value or rejects loss of precision"]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the significant bit count is checked against binary64 precision before conversion"
+)]
+pub fn exact_unsigned_real<T: TryInto<u128>>(value: T) -> Option<Real> {
+    let value = value.try_into().ok()?;
+    if value == 0
+        || u128::BITS - value.leading_zeros() - value.trailing_zeros() <= Real::MANTISSA_DIGITS
+    {
+        Some(value as Real)
+    } else {
+        None
+    }
+}
+
 /// Convert an integral finite value through the full signed i128 domain.
 /// The lower bound is inclusive, but 2^127 is not representable as i128.
 #[must_use = "the result validates integrality and the destination signed range"]
@@ -372,6 +393,35 @@ mod tests {
         let prior = f64::from_bits(u128_bound.to_bits() - 1);
         let expected = u128::MAX - ((1_u128 << (128 - 53)) - 1);
         assert_eq!(exact_nonnegative_integer::<u128>(prior), Some(expected));
+    }
+
+    #[test]
+    fn exact_unsigned_real_preserves_all_representable_integer_binades() {
+        assert_eq!(exact_unsigned_real(0_usize), Some(0.));
+        assert_eq!(exact_unsigned_real(u32::MAX), Some(f64::from(u32::MAX)));
+        assert_eq!(exact_unsigned_real(-1_i32), None);
+        assert_eq!(exact_unsigned_real(u128::MAX), None);
+        for exponent in 0_u32..128 {
+            let power = 1_u128 << exponent;
+            assert_eq!(
+                exact_unsigned_real(power),
+                Some(2_f64.powi(exponent.cast_signed()))
+            );
+            if exponent >= 53 {
+                assert_eq!(exact_unsigned_real(power + 1), None);
+                let spacing = 1_u128 << (exponent - 52);
+                assert_eq!(
+                    exact_unsigned_real(power + spacing)
+                        .and_then(exact_nonnegative_integer::<u128>),
+                    Some(power + spacing)
+                );
+            }
+        }
+        let boundary = 1_u128 << 53;
+        assert_eq!(
+            exact_unsigned_real(boundary - 1).and_then(exact_nonnegative_integer::<u128>),
+            Some(boundary - 1)
+        );
     }
 
     #[test]

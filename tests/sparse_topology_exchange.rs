@@ -4,6 +4,7 @@
 use ngspice_rs::maths::complex::ComplexMatrix;
 use ngspice_rs::maths::{SparseMatrix, Vector};
 use ngspice_rs::primitives::Complex;
+use ngspice_rs::primitives::exact_unsigned_real;
 
 // The exact accepted pre-refactor solver (base a0b63a291bbb) reaches
 // 4.573790130098836e-10 forward error on the shifted 23x23 complex
@@ -30,7 +31,7 @@ fn permuted_sparse_real_and_complex_solves_match_direct_products() {
                     let secondary = (row * 11 + col * 7 + shift) % 5 == 0;
                     if main || secondary {
                         let value = if main {
-                            10. + n as f64
+                            10. + exact_unsigned_real(n).unwrap()
                         } else {
                             0.125 * f64::from(((row + col) % 3) as u8 + 1)
                         };

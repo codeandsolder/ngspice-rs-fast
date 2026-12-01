@@ -224,7 +224,7 @@ fn workload(sites: usize) -> Netlist {
     let mut input = String::from(".param x=1 y=2\nv1 in 0 1\n");
     for i in 0..sites {
         let variable = if i == 0 { "x" } else { "y" };
-        write!(input, "r{} in 0 {{{}+{variable}}}\n", i + 1, 1000 + i)
+        writeln!(input, "r{} in 0 {{{}+{variable}}}", i + 1, 1000 + i)
             .expect("formatting into String cannot fail");
     }
     deck(&input)

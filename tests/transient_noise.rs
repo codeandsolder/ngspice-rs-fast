@@ -6,6 +6,7 @@ use ngspice_rs::devices::stochastic::{
     TransientRandom,
 };
 use ngspice_rs::netlist::{Parser, source::parse_deck_text, write_netlist};
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::path::Path;
 
 fn noise(rms: f64, step: f64) -> StochasticWaveform {
@@ -37,10 +38,14 @@ fn moments(values: impl Iterator<Item = f64>) -> (usize, f64, f64) {
     for value in values {
         n += 1;
         let delta = value - mean;
-        mean += delta / n as f64;
+        mean += delta / exact_unsigned_real(n).unwrap();
         square = f64::mul_add(delta, value - mean, square);
     }
-    (n as usize, mean, square / n as f64)
+    (
+        usize::try_from(n).unwrap(),
+        mean,
+        square / exact_unsigned_real(n).unwrap(),
+    )
 }
 fn plot(deck: &str) -> Plot {
     let netlist = Parser::new()
@@ -108,7 +113,11 @@ fn random_distributions_match_mean_variance_and_do_not_depend_on_call_order() {
             "{kind:?}: variance {got_var}, expected {variance}"
         );
         for k in [0, 50, 200, 28_000] {
-            assert_eq!(p.value_at(k as f64 * 0.001, Limit::Right).unwrap(), data[k]);
+            assert_eq!(
+                p.value_at(exact_unsigned_real(k).unwrap() * 0.001, Limit::Right)
+                    .unwrap(),
+                data[k]
+            );
         }
     }
 }
@@ -166,7 +175,8 @@ fn exponential_rts_dwell_statistics_events_and_trial_replay() {
         .collect();
     for i in (0..1000).rev() {
         assert_eq!(
-            p.value_at(i as f64 * 0.031, Limit::Right).unwrap(),
+            p.value_at(exact_unsigned_real(i).unwrap() * 0.031, Limit::Right)
+                .unwrap(),
             references[i]
         );
     }
@@ -218,7 +228,11 @@ fn seeds_and_source_identity_preserve_aba_under_parallel_evaluation() {
     assert_ne!(a.value_at(1.251, Limit::Right).unwrap(), b_first);
     assert_ne!(a.value_at(1.251, Limit::Right).unwrap(), c_first);
     for i in (0..2000).rev() {
-        assert_eq!(a.value_at(i as f64 * 0.001, Limit::Right).unwrap(), base[i]);
+        assert_eq!(
+            a.value_at(exact_unsigned_real(i).unwrap() * 0.001, Limit::Right)
+                .unwrap(),
+            base[i]
+        );
     }
 }
 
@@ -226,17 +240,18 @@ fn average_fourier_power(samples: &[f64], first: usize, last: usize) -> f64 {
     let n = samples.len();
     let mut power = 0.;
     for bin in first..last {
-        let theta = std::f64::consts::TAU * bin as f64 / n as f64;
+        let theta = std::f64::consts::TAU * exact_unsigned_real(bin).unwrap()
+            / exact_unsigned_real(n).unwrap();
         let (mut re, mut im) = (0., 0.);
         for (index, &sample) in samples.iter().enumerate() {
-            let angle = theta * index as f64;
+            let angle = theta * exact_unsigned_real(index).unwrap();
             let (sine, cosine) = angle.sin_cos();
             re = f64::mul_add(sample, cosine, re);
             im = f64::mul_add(sample, sine, im);
         }
-        power += re.mul_add(re, im * im) / n as f64;
+        power += re.mul_add(re, im * im) / exact_unsigned_real(n).unwrap();
     }
-    power / (last - first) as f64
+    power / exact_unsigned_real(last - first).unwrap()
 }
 
 #[test]

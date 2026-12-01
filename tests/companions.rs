@@ -5,6 +5,7 @@ use ngspice_rs::devices::{
 };
 use ngspice_rs::maths::integrator::DEFAULT_XMU;
 use ngspice_rs::maths::{Coefficients, IntegrationMethod, SparseMatrix, StepHistory, Vector};
+use ngspice_rs::primitives::exact_unsigned_real;
 use ngspice_rs::primitives::{NodeId, SpiceResult};
 
 const TRAP: IntegrationMethod = IntegrationMethod::Trapezoidal;
@@ -315,7 +316,7 @@ fn companion_rc_and_rl_decays_converge_at_second_order() {
         let mut step_history = StepHistory::new();
         let dc = load(circuit, &history, initial, None).unwrap();
         accept(circuit, &mut history, initial, dc);
-        let h = 1e-3 / steps as f64;
+        let h = 1e-3 / exact_unsigned_real(steps).unwrap();
         let mut x = initial.to_vec();
         for _ in 0..steps {
             let order = step_history.available_order(method);

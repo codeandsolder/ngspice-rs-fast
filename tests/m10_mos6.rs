@@ -12,6 +12,7 @@ use ngspice_rs::devices::{AnalysisMode, Circuit, LoadRequest, ModelContext};
 use ngspice_rs::maths::{SparseMatrix, Vector};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
+use ngspice_rs::primitives::exact_unsigned_real;
 use ngspice_rs::primitives::{NodeKind, SpiceError, SpiceResult};
 use std::path::Path;
 
@@ -457,7 +458,7 @@ fn multiplicity_scales_completed_stamps_not_intrinsic_state() {
                 AnalysisMode::OperatingPoint
             } else {
                 AnalysisMode::Transient {
-                    time: 1e-9 * step as f64,
+                    time: 1e-9 * exact_unsigned_real(step).unwrap(),
                     dt,
                 }
             };

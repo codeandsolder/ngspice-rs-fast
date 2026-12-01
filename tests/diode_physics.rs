@@ -4,6 +4,7 @@
 use ngspice_rs::analysis::{Plot, RunConfig};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::path::Path;
 
 const K_OVER_Q: f64 = 1.380_648_52e-23 / 1.602_176_620_8e-19;
@@ -88,7 +89,7 @@ fn temperature_sweep_follows_the_saturation_current_law() {
     let tn = 35. + 273.15;
     let mut previous = f64::INFINITY;
     for point in 0..p.point_count() {
-        let celsius = 15.0f64.mul_add(point as f64, -40.);
+        let celsius = 15.0f64.mul_add(exact_unsigned_real(point).unwrap(), -40.);
         let t = celsius + 273.15;
         let vte = 1.05 * K_OVER_Q * t;
         let is = 2e-14 * f64::mul_add(2.5 / 1.05, (t / tn).ln(), (t / tn - 1.) * 1.2 / vte).exp();

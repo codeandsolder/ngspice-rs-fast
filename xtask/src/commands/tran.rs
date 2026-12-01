@@ -558,8 +558,8 @@ mod tests {
         plot(&times.iter().map(|&t| (t, f(t))).collect::<Vec<_>>())
     }
     fn times(step: f64) -> Vec<f64> {
-        (0..=(STOP / step).round() as usize)
-            .map(|i| i as f64 * step)
+        (0..=exact_nonnegative_integer::<usize>((STOP / step).round()).unwrap())
+            .map(|i| ngspice_rs::primitives::exact_unsigned_real(i).unwrap() * step)
             .collect()
     }
     fn grid() -> Grid {
@@ -1302,8 +1302,8 @@ mod tests {
         let times_from = |step: f64| -> Vec<f64> {
             let mut times = vec![0.4];
             times.extend(
-                (1..=(STOP / step).round() as usize)
-                    .map(|i| i as f64 * step)
+                (1..=exact_nonnegative_integer::<usize>((STOP / step).round()).unwrap())
+                    .map(|i| ngspice_rs::primitives::exact_unsigned_real(i).unwrap() * step)
                     .filter(|&t| t > 0.4),
             );
             times

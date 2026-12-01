@@ -90,7 +90,7 @@ fn passive_effective_geometry_temperature_and_precedence_match_c() {
                 'c' => format!("@{}[capacitance]", instance.name), // CAPask includes M.
                 _ => format!("@{}[inductance]/@{}[m]", instance.name, instance.name), // INDask excludes M.
             };
-            write!(lets, "let {name} = {expression}\n")
+            writeln!(lets, "let {name} = {expression}")
                 .expect("formatting into String cannot fail");
             expected.insert(name, value);
         }

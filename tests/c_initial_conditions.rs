@@ -17,6 +17,7 @@ use ngspice_conformance::process::{ProcessLimits, run};
 use ngspice_rs::analysis::{AnalysisContext, Plot, RawFile, RunConfig};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::fs;
 use std::path::Path;
 
@@ -84,7 +85,7 @@ fn compare(tag: &str, deck: &str, first: f64, grid: f64, stop: f64, vectors: &[&
     for name in vectors {
         let floor = if name.starts_with('i') { 1e-12 } else { 1e-6 };
         for k in 0..=count {
-            let t = (k as f64).mul_add(grid, first);
+            let t = exact_unsigned_real(k).unwrap().mul_add(grid, first);
             let (ours, theirs) = (at(&rust, name, t), at(&c, name, t));
             let bound = 1e-3f64.mul_add(theirs.abs(), floor);
             worst = worst.max((ours - theirs).abs() / bound);

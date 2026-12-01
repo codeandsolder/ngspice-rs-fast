@@ -2,6 +2,7 @@
 //! analytic derivatives for every `inpptree.c` function (finite-difference
 //! checks), C's value quirks, the `ASRCload` stamps and the consistency of
 //! the Newton residual with its Jacobian, and explicit errors.
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -470,7 +471,10 @@ fn newton_residuals_are_consistent_with_their_jacobians() {
     let n = c.unknown_count();
     let mut x = Vector::zeros(n);
     for (row, value) in x.as_mut_slice().iter_mut().enumerate() {
-        *value = 0.05f64.mul_add(-((row % 3) as Real), 0.17f64.mul_add(row as Real, 0.3));
+        *value = 0.05f64.mul_add(
+            -exact_unsigned_real(row % 3).unwrap(),
+            0.17f64.mul_add(exact_unsigned_real(row).unwrap(), 0.3),
+        );
     }
     let (a, _) = load(&c, &x, &ModelContext::default());
     let dense = |row: usize, col: usize| a.get(row, col);

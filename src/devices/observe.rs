@@ -1407,10 +1407,10 @@ mod tests {
             assert_eq!(work.loaded[1].currents, [] as [f64; 0]);
             assert_eq!(work.loaded[1].epoch, 0);
         }
-        assert!(
+        assert_eq!(
             run.observe_real_selected(&request, &[], None, None, &[])
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+            [] as [Complex; 0]
         );
         assert_eq!([first.get(), second.get()], [baseline[0] + 1, baseline[1]]);
         assert_eq!(

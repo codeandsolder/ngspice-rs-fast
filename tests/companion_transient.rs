@@ -3,6 +3,7 @@
 //!
 //! Accuracy is judged against closed-form solutions, never against the step
 //! sequence of another simulator.
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
@@ -422,7 +423,11 @@ fn truncation_error_rejects_and_shrinks_steps_without_advancing_history() {
         let time = time.unwrap();
         assert!(time > last || index == 0, "accept times must increase");
         last = time;
-        assert_eq!(*counter, Some(index as f64), "history advanced out of step");
+        assert_eq!(
+            *counter,
+            Some(exact_unsigned_real(index).unwrap()),
+            "history advanced out of step"
+        );
     }
     assert_eq!(log[0].0, Some(0.));
     assert_eq!(last, 6e-3);
@@ -741,7 +746,7 @@ fn nonlinear_trials_iterate_to_convergence_and_non_convergence_shrinks_the_step(
         if t <= now {
             return 0.;
         }
-        let h = (t - now) / n as f64;
+        let h = (t - now) / exact_unsigned_real(n).unwrap();
         for _ in 0..n {
             let k1 = rhs(v, 1.);
             let k2 = rhs((0.5 * h).mul_add(k1, v), 1.);

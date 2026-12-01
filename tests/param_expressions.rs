@@ -4,6 +4,7 @@
 //! `xpressn.c` and are cross-checked against the C binary by the opt-in
 //! `c_param_reference` test.
 
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::path::Path;
 
 use ngspice_rs::netlist::ast::{Netlist, ParameterKind, ScopedCardKind};
@@ -885,8 +886,8 @@ fn flat_chains_respect_structural_depth_before_boxing() {
                 let n = parse(&format!(".param a={{{accepted}}}")).unwrap();
                 let scope = ngspice_rs::netlist::eval::ParamScope::for_netlist(&n).unwrap();
                 let expected = match op {
-                    "+" => MAX_TREE_DEPTH as f64,
-                    "-" => 2.0 - MAX_TREE_DEPTH as f64,
+                    "+" => exact_unsigned_real(MAX_TREE_DEPTH).unwrap(),
+                    "-" => 2.0 - exact_unsigned_real(MAX_TREE_DEPTH).unwrap(),
                     _ => 1.0,
                 };
                 assert_eq!(scope.get("a"), Some(expected));

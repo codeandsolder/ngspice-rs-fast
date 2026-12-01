@@ -31,7 +31,8 @@ mod wide;
 pub use error::{SourceLoc, SpiceError, SpiceResult};
 pub use node::{GROUND_ALIAS, GROUND_NAME, Node, NodeAppend, NodeId, NodeKind, NodeTable};
 pub use numeric::{
-    c_integer, exact_nonnegative_integer, exact_signed_integer, truncating_signed_integer,
+    c_integer, exact_nonnegative_integer, exact_signed_integer, exact_unsigned_real,
+    truncating_signed_integer,
 };
 pub use value::{
     Complex, ParsedNumber, Real, almost_equal_ulps, approx_eq, format_spice_number,

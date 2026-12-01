@@ -1,4 +1,5 @@
 //! Exercise the actual producer/solver analysis artifact boundary.
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::fs;
 
 use model_analysis_plan::sweep::SweepTarget;
@@ -73,8 +74,8 @@ fn hspice_nested_transient_rebinds_timing_and_keeps_source_order() -> anyhow::Re
     plan.run(&work, |result| {
         assert_eq!(result.ordinal, count);
         assert_eq!(result.entry_index, 0);
-        let duration = 5.0f64.mul_add((count % 3) as f64, 10.) * 1e-9;
-        let temp = 25.0f64.mul_add((count / 3) as f64, 25.);
+        let duration = 5.0f64.mul_add(exact_unsigned_real(count % 3).unwrap(), 10.) * 1e-9;
+        let temp = 25.0f64.mul_add(exact_unsigned_real(count / 3).unwrap(), 25.);
         assert!((result.coordinates[0].value - duration).abs() < 1e-22);
         assert!((result.coordinates[1].value - temp).abs() < 1e-12);
         let plot = &result.plots[0];
@@ -490,10 +491,13 @@ fn hspice_parameter_dc_continuation_inside_independent_sweeps() -> anyhow::Resul
     let mut count = 0;
     plan.run(&work, |result| {
         assert_eq!(result.ordinal, count);
-        let resistance = 1000. * (1 + count % 2) as f64;
+        let resistance = 1000. * exact_unsigned_real(1 + count % 2).unwrap();
         assert!((result.coordinates[0].value - resistance).abs() < 1e-12);
         assert!(
-            (result.coordinates[1].value - 50.0f64.mul_add((count / 2) as f64, 25.)).abs() < 1e-12
+            (result.coordinates[1].value
+                - 50.0f64.mul_add(exact_unsigned_real(count / 2).unwrap(), 25.))
+            .abs()
+                < 1e-12
         );
         assert_eq!(result.continuation_axes.len(), 1);
         assert_eq!(

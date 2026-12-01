@@ -9,6 +9,7 @@ use ngspice_rs::maths::integrator::{Coefficients, DEFAULT_XMU, IntegrationMethod
 use ngspice_rs::maths::{SparseMatrix, Vector};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
+use ngspice_rs::primitives::exact_unsigned_real;
 use ngspice_rs::primitives::{AnalysisKind, NodeKind};
 use std::path::Path;
 
@@ -302,7 +303,7 @@ fn newton_and_companion_jacobians_are_exact() {
             // Move off the solution so every branch carries a nonzero residual.
             let mut x = bias;
             for (i, value) in x.as_mut_slice().iter_mut().enumerate() {
-                *value = 0.003f64.mul_add((i % 5) as f64 - 2., *value);
+                *value = 0.003f64.mul_add(exact_unsigned_real(i % 5).unwrap() - 2., *value);
             }
             let dt = 1e-9;
             let coefficients = StepHistory::new()
@@ -713,7 +714,7 @@ fn bipolar_and_diode_fixed_stamps_replay_the_unbound_matrix() {
             for (k, element) in x.as_mut_slice().iter_mut().enumerate() {
                 *element = f64::mul_add(
                     0.0001 * (f64::from(step) + 1.),
-                    (k % 3) as f64 - 1.,
+                    exact_unsigned_real(k % 3).unwrap() - 1.,
                     *element,
                 );
             }

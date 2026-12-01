@@ -5,6 +5,7 @@
 //! The C goldens `bsource_op`, `bsource_dc`, `bsource_ac`, `bsource_tran`,
 //! `evalue_op`, `gtable_dc` and `epoly_dc` are compared by
 //! `cargo xtask golden verify`.
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::path::Path;
 
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
@@ -109,7 +110,7 @@ fn dc_sweeps_follow_the_expression_and_temper() {
     )
     .unwrap();
     for point in 0..plot.point_count() {
-        let x = 0.5f64.mul_add(point as f64, -2.);
+        let x = 0.5f64.mul_add(exact_unsigned_real(point).unwrap(), -2.);
         close(
             value(&plot, "v(o)", point),
             2.0f64.mul_add(x, x * x) - 1.,
@@ -575,8 +576,8 @@ fn wide_polynomial_matches_independent_quadratic_and_directional_jacobian() {
     use std::fmt::Write as _;
     const DIM: usize = 32;
     let mut body = String::new();
-    let x = std::array::from_fn::<_, DIM, _>(|i| (i as f64 - 16.) / 16.);
-    let direction = std::array::from_fn::<_, DIM, _>(|i| (i + 1) as f64 / 32.);
+    let x = std::array::from_fn::<_, DIM, _>(|i| (exact_unsigned_real(i).unwrap() - 16.) / 16.);
+    let direction = std::array::from_fn::<_, DIM, _>(|i| exact_unsigned_real(i + 1).unwrap() / 32.);
     for i in 0..DIM {
         writeln!(body, "v{i} n{i} 0 dc {} ac {}", x[i], direction[i]).unwrap();
     }
@@ -588,7 +589,7 @@ fn wide_polynomial_matches_independent_quadratic_and_directional_jacobian() {
     let mut expected = 2.;
     let mut slope = 0.;
     for i in 0..DIM {
-        let c = (i % 7) as f64 - 3.;
+        let c = exact_unsigned_real(i % 7).unwrap() - 3.;
         coefficients.push(c.to_string());
         expected = c.mul_add(x[i], expected);
         slope = c.mul_add(direction[i], slope);
@@ -597,7 +598,7 @@ fn wide_polynomial_matches_independent_quadratic_and_directional_jacobian() {
     // sparse cursor. More than 256 nonzero terms as well as written ones.
     for i in 0..DIM {
         for j in i..DIM {
-            let c = ((i + j) % 7) as f64 - 3.;
+            let c = exact_unsigned_real((i + j) % 7).unwrap() - 3.;
             coefficients.push(c.to_string());
             expected = (c * x[i]).mul_add(x[j], expected);
             slope = c.mul_add(f64::mul_add(x[i], direction[j], direction[i] * x[j]), slope);

@@ -2,6 +2,7 @@
 //! Compare the homogeneous prepared-kernel batch against scalar calls and
 //! full circuit load/commit separately; repository splitting is not assumed
 //! to improve execution throughput.
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::{fmt::Write as _, hint::black_box, time::Instant};
 
 use super::{Fixture, prepare};
@@ -66,13 +67,13 @@ fn prepared_kernel_batch_throughput() {
     for tiles in [32_usize, 128, 512, 2048] {
         let bias: Vec<Bias> = (0..tiles)
             .map(|i| {
-                let x = i as f64;
+                let x = exact_unsigned_real(i).unwrap();
                 Bias {
-                    vgs: 2.4 + 5.0 * ((i * 17 % 127) as f64) / 127.0,
-                    vds: 0.1 + 14.0 * ((i * 31 % 131) as f64) / 131.0,
-                    vds_external: 0.2 + 13.0 * ((i * 31 % 131) as f64) / 131.0,
-                    vdiode: -0.2 + 0.8 * ((i * 13 % 97) as f64) / 97.0,
-                    recovery_node: 1e-4f64.mul_add((i * 11 % 19) as f64, 1e-3),
+                    vgs: 2.4 + 5.0 * exact_unsigned_real(i * 17 % 127).unwrap() / 127.0,
+                    vds: 0.1 + 14.0 * exact_unsigned_real(i * 31 % 131).unwrap() / 131.0,
+                    vds_external: 0.2 + 13.0 * exact_unsigned_real(i * 31 % 131).unwrap() / 131.0,
+                    vdiode: -0.2 + 0.8 * exact_unsigned_real(i * 13 % 97).unwrap() / 97.0,
+                    recovery_node: 1e-4f64.mul_add(exact_unsigned_real(i * 11 % 19).unwrap(), 1e-3),
                     temperature: 0.02f64.mul_add(x, 290.0),
                 }
             })
@@ -91,14 +92,17 @@ fn prepared_kernel_batch_throughput() {
                 }
                 black_box(&scalar);
             }
-            scalar_ns =
-                scalar_ns.min(start.elapsed().as_secs_f64() * 1e9 / (repeats * tiles) as f64);
+            scalar_ns = scalar_ns.min(
+                start.elapsed().as_secs_f64() * 1e9 / exact_unsigned_real(repeats * tiles).unwrap(),
+            );
             let start = Instant::now();
             for _ in 0..repeats {
                 evaluate_batch(&device, black_box(&bias), black_box(&mut batched)).unwrap();
                 black_box(&batched);
             }
-            batch_ns = batch_ns.min(start.elapsed().as_secs_f64() * 1e9 / (repeats * tiles) as f64);
+            batch_ns = batch_ns.min(
+                start.elapsed().as_secs_f64() * 1e9 / exact_unsigned_real(repeats * tiles).unwrap(),
+            );
         }
         for (index, (a, b)) in scalar.iter().zip(&batched).enumerate() {
             assert_eq!(
@@ -217,8 +221,8 @@ fn prepared_model_circuit_stamping_throughput() {
             circuit.unknown_count(),
             matrix.nnz(),
             dc.report.total_iterations,
-            best * 1e6 / repeats as f64,
-            best * 1e9 / (repeats * instances) as f64
+            best * 1e6 / exact_unsigned_real(repeats).unwrap(),
+            best * 1e9 / exact_unsigned_real(repeats * instances).unwrap()
         );
         black_box((matrix, rhs, trial));
     }

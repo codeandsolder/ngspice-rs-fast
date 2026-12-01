@@ -122,7 +122,7 @@ fn bsim4_model_setup_matches_c_fields() {
         let mut control = String::from(".control\nset numdgt=17\nop\n");
         for chunk in expected.chunks(40) {
             let names: Vec<_> = chunk.iter().map(|(n, _)| format!("@nn[{n}]")).collect();
-            write!(control, "print {}\n", names.join(" "))
+            writeln!(control, "print {}", names.join(" "))
                 .expect("formatting into String cannot fail");
         }
         control.push_str("quit\n.endc\n.end\n");

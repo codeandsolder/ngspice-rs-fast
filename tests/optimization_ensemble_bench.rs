@@ -2,6 +2,7 @@
 //! The generator, worker scheduler and objective sink remain bounded even
 //! at 100k candidates. The optimizer and any search heuristics are external.
 
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -37,7 +38,7 @@ enum Directions {
 }
 
 fn baseline(index: usize) -> f64 {
-    (index as f64).mul_add(7., 1000.)
+    exact_unsigned_real(index).unwrap().mul_add(7., 1000.)
 }
 
 fn direction(seed: u64, dimension: usize) -> f64 {
@@ -47,7 +48,7 @@ fn direction(seed: u64, dimension: usize) -> f64 {
     value ^= value >> 27;
     value = value.wrapping_mul(0x94d0_49bb_1331_11eb);
     value ^= value >> 31;
-    ((value % 2001) as f64 - 1000.) * 0.000_025
+    (exact_unsigned_real(value % 2001).unwrap() - 1000.) * 0.000_025
 }
 
 fn job(index: u64, dimensions: usize, mode: Directions) -> CandidateJob {
@@ -81,14 +82,14 @@ fn setup(
     let mut tunables = Vec::with_capacity(dimensions);
     for axis in 0..dimensions {
         let name = format!("p{axis}");
-        write!(body, ".param {name}={}\n", baseline(axis))
+        writeln!(body, ".param {name}={}", baseline(axis))
             .expect("formatting into String cannot fail");
         let (positive, negative) = if axis == 0 {
             ("in", "out")
         } else {
             ("out", "0")
         };
-        write!(body, "r{axis} {positive} {negative} {{{name}}}\n")
+        writeln!(body, "r{axis} {positive} {negative} {{{name}}}")
             .expect("formatting into String cannot fail");
         tunables.push(name);
     }
@@ -252,7 +253,7 @@ fn large_independent_candidate_cloud() {
             println!(
                 "workload=optimization_cloud,kind={scenario:?},dimensions={dimensions},directions={mode:?},candidates={count},workers={workers},elapsed_ns={},candidate_per_second={:.1},succeeded={},failed={},rebuilt={},peak_active={},peak_outstanding={},peak_reorder={},rss_peak_kib={:?},digest={digest:#018x}",
                 (elapsed * 1e9) as u128,
-                count as f64 / elapsed,
+                exact_unsigned_real(count).unwrap() / elapsed,
                 stats.succeeded,
                 stats.failed,
                 stats.rebuilt,

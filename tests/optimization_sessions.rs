@@ -1,4 +1,5 @@
 //! #113: independent candidate worker ownership and bounded deterministic scheduling.
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
@@ -234,7 +235,12 @@ fn parallel_stream_preserves_order_and_matches_serial_numeric_results() {
     let (plan, analyses, outputs) = simple();
     let scenarios = [independent(&analyses, &outputs)];
     let work = (0..37)
-        .map(|i| candidate(1000 + i, ((i % 13) as Real).mul_add(17., 1000.)))
+        .map(|i| {
+            candidate(
+                1000 + i,
+                exact_unsigned_real(i % 13).unwrap().mul_add(17., 1000.),
+            )
+        })
         .collect::<Vec<_>>();
     let mut serial = CandidateWorker::new(&plan, EvalLimits::default()).unwrap();
     let mut serial_values = Vec::new();
@@ -277,10 +283,10 @@ fn parallel_tail_resource_limit_and_rebuilt_topology_are_explicit() {
         .map(|i| CandidateJob {
             id: i,
             values: vec![
-                1000. + i as Real,
-                2000. + i as Real,
-                3000. + i as Real,
-                4000. + i as Real,
+                1000. + exact_unsigned_real(i).unwrap(),
+                2000. + exact_unsigned_real(i).unwrap(),
+                3000. + exact_unsigned_real(i).unwrap(),
+                4000. + exact_unsigned_real(i).unwrap(),
             ],
         })
         .collect::<Vec<_>>();
@@ -469,7 +475,7 @@ fn benchmark_ten_thousand_independent_candidates() {
         let stats = run_parallel(
             &plan,
             &scenarios,
-            (0..10_000).map(|i| candidate(i, 1000. + (i % 1000) as Real)),
+            (0..10_000).map(|i| candidate(i, 1000. + exact_unsigned_real(i % 1000).unwrap())),
             NonZeroUsize::new(workers).unwrap(),
             NonZeroUsize::new(10_000).unwrap(),
             EvalLimits::default(),

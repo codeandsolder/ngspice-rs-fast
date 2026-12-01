@@ -1,5 +1,6 @@
 //! Exercise the published producer bundle through the production native CLI.
 
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -151,7 +152,7 @@ fn independent_ltspice_candidates_follow_source_plan_order() -> anyhow::Result<(
                 AnalysisKind::OperatingPoint
             }
         );
-        let expected = 2. / ((index % 3 + 1) as f64 + 1.);
+        let expected = 2. / (exact_unsigned_real(index % 3 + 1).unwrap() + 1.);
         close(plot.plot.value("v(out)", 0).unwrap().re, expected, 1e-10);
     }
     Ok(())
@@ -261,7 +262,7 @@ fn source_frontend_resolves_measurements_per_candidate_before_selection() -> any
     let (report, raw) = run(&directory)?;
     assert_eq!(report.plots.len(), 2);
     for (index, plot) in raw.plots.iter().enumerate() {
-        let drive = 2. * (index + 1) as f64;
+        let drive = 2. * exact_unsigned_real(index + 1).unwrap();
         assert!(plot.plot.variable_index("v(in)").is_none());
         close(plot.plot.value("v(out)", 0).unwrap().re, drive / 2., 1e-10);
         let measurements = &report.plots[index].measurements;

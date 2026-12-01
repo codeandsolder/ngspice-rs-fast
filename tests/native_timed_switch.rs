@@ -3,6 +3,7 @@
 use ngspice_rs::analysis::{AnalysisInput, Plot, RunConfig, companion_transient};
 use ngspice_rs::devices::Circuit;
 use ngspice_rs::netlist::{Parser, source::parse_deck_text};
+use ngspice_rs::primitives::exact_unsigned_real;
 use ngspice_rs::primitives::{AnalysisKind, SpiceResult};
 use std::path::Path;
 
@@ -621,7 +622,7 @@ fn timed_switch_dc_sweeps_retain_accepted_hysteresis() -> SpiceResult<()> {
                     for outer in 0..2 {
                         let mut on = false;
                         for index in 0..points {
-                            let input = (index as f64).mul_add(step, start);
+                            let input = exact_unsigned_real(index).unwrap().mul_add(step, start);
                             if on {
                                 on = input >= -1.5;
                             } else {

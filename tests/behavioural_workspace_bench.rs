@@ -2,6 +2,7 @@
 //! network. Run under Valgrind DHAT for allocation counts, or natively for
 //! representative CPU times. Deliberately separates device stamps from solve.
 
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::hint::black_box;
 use std::path::Path;
 use std::time::Instant;
@@ -9,7 +10,6 @@ use std::time::Instant;
 use ngspice_rs::devices::{AnalysisMode, Circuit, IterationPhase, LoadRequest, ModelContext};
 use ngspice_rs::maths::Vector;
 use ngspice_rs::netlist::{Parser, source::parse_deck_text};
-use ngspice_rs::primitives::Real;
 
 const NETWORK: &str = "vin in 0 dc 0.7
 vb b 0 dc -0.4
@@ -42,7 +42,7 @@ fn build_circuit() -> Circuit {
 fn point(circuit: &Circuit) -> Vector {
     let mut x = Vector::zeros(circuit.unknown_count());
     for (n, value) in x.as_mut_slice().iter_mut().enumerate() {
-        *value = ((n % 5) as Real).mul_add(0.075, 0.2);
+        *value = exact_unsigned_real(n % 5).unwrap().mul_add(0.075, 0.2);
     }
     x
 }

@@ -1,4 +1,5 @@
 //! #112: topology-aware, independently reproducible reusable candidate plans.
+use ngspice_rs::primitives::exact_unsigned_real;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -172,20 +173,20 @@ fn one_hundred_twenty_eight_typed_resistor_sites_keep_numeric_fidelity_and_aba_s
     let netlist = |values: &[f64]| {
         let mut body = String::from("v1 in 0 dc 10\n");
         for (index, value) in values.iter().enumerate() {
-            write!(body, ".param p{index}={value:.17e}\n")
+            writeln!(body, ".param p{index}={value:.17e}")
                 .expect("formatting into String cannot fail");
             let (pos, neg) = if index == 0 {
                 ("in", "out")
             } else {
                 ("out", "0")
             };
-            write!(body, "r{index} {pos} {neg} {{p{index}}}\n")
+            writeln!(body, "r{index} {pos} {neg} {{p{index}}}")
                 .expect("formatting into String cannot fail");
         }
         deck(&body)
     };
     let starting: Vec<_> = (0..N)
-        .map(|index| (index as f64).mul_add(7., 1000.))
+        .map(|index| exact_unsigned_real(index).unwrap().mul_add(7., 1000.))
         .collect();
     let names: Vec<_> = (0..N).map(|index| format!("p{index}")).collect();
     let inputs: Vec<_> = names.iter().map(String::as_str).collect();
@@ -194,12 +195,12 @@ fn one_hundred_twenty_eight_typed_resistor_sites_keep_numeric_fidelity_and_aba_s
     let a: Vec<_> = starting
         .iter()
         .enumerate()
-        .map(|(index, value)| value * ((index % 13) as f64).mul_add(0.001, 1.))
+        .map(|(index, value)| value * exact_unsigned_real(index % 13).unwrap().mul_add(0.001, 1.))
         .collect();
     let b: Vec<_> = starting
         .iter()
         .enumerate()
-        .map(|(index, value)| value * ((index % 11) as f64).mul_add(0.002, 1.))
+        .map(|(index, value)| value * exact_unsigned_real(index % 11).unwrap().mul_add(0.002, 1.))
         .collect();
     for values in [&a, &b, &a, &starting] {
         session.update(values, &mut EvalBudget::default()).unwrap();

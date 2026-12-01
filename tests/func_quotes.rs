@@ -220,7 +220,7 @@ fn param_dependency_scan_is_bounded() {
     // into the node budget (C expands it textually and is no better).
     let mut body = String::from(".func f0(x) {x}\n");
     for i in 1..=60 {
-        write!(body, ".func f{i}(x) {{f{}(x)+f{}(x)}}\n", i - 1, i - 1)
+        writeln!(body, ".func f{i}(x) {{f{}(x)+f{}(x)}}", i - 1, i - 1)
             .expect("formatting into String cannot fail");
     }
     body.push_str(".param p={f60(1)}");
@@ -231,7 +231,7 @@ fn param_dependency_scan_is_bounded() {
     // A small DAG still resolves, with free names found through it.
     let mut body = String::from(".func f0(x) {x*k}\n");
     for i in 1..=15 {
-        write!(body, ".func f{i}(x) {{f{}(x)-f{}(x)+x}}\n", i - 1, i - 1)
+        writeln!(body, ".func f{i}(x) {{f{}(x)-f{}(x)+x}}", i - 1, i - 1)
             .expect("formatting into String cannot fail");
     }
     body.push_str(".param p={f15(2)}\n.param k=5");
@@ -240,7 +240,7 @@ fn param_dependency_scan_is_bounded() {
     // a stack overflow.
     let mut body = String::from(".func f0(x) {x}\n");
     for i in 1..=20_000 {
-        write!(body, ".func f{i}(x) {{f{}(x)}}\n", i - 1)
+        writeln!(body, ".func f{i}(x) {{f{}(x)}}", i - 1)
             .expect("formatting into String cannot fail");
     }
     body.push_str(".param p={f20000(1)}");
