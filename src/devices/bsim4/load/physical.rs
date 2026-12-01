@@ -180,14 +180,15 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
     // and junction charges are attached to the physical terminal sides.
     let mut qg = intrinsic.qgate;
     let mut qb = intrinsic.qbulk;
-    let qcheq = qg.clone().add(&qb).scale(-1.);
     let qdef = if here.trnqsMod != 0 {
         voltage(here.qNode)
     } else {
         constant(0.)
     };
-    let qdump = qdef.clone().scale(NQS_SCALE);
+    let mut nqs_history = None;
     let mut qd = if here.trnqsMod != 0 {
+        let qcheq = qg.clone().add(&qb).scale(-1.);
+        let qdump = qdef.clone().scale(NQS_SCALE);
         let oxide = oxide_area(model, size, here);
         let fraction = local_drain_fraction(model.xpart, oxide, &qcheq, intrinsic.qdrn)?;
         let relaxation = if model.xpart < 0. {
@@ -206,6 +207,7 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
             ([fs, g], local_source, terminal_scale),
             ([here.qNode, node::GROUND], relaxation, here.m),
         ]);
+        nqs_history = Some([qcheq, qdump]);
         // Intrinsic channel charge is represented by the augmented equation,
         // not by an additional quasi-static terminal capacitance.
         qg = constant(0.);
@@ -268,12 +270,11 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
         (state::QDEF, qdef.primal()),
         (state::QS, qs.primal()),
     ];
-    let qstate = qdump.add(&qcheq.clone().scale(-1.));
     let mut point = PhysicalPoint {
         currents,
         charges: Vec::new(),
         auxiliary,
-        nqs_history: (here.trnqsMod != 0).then_some([qcheq, qdump]),
+        nqs_history,
     };
     if here.rbodyMod == 0 {
         point
@@ -283,16 +284,21 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
     // One incidence declaration for both storage binding and evaluation.
     for (slot, rows) in charge_layout(here) {
         let law = match slot {
-            state::QB => &qb,
-            state::QG => &qg,
-            state::QD => &qd,
-            state::QGMID => &qmid,
-            state::QBS => &qbs,
-            state::QBD => &qbd,
-            state::QSTATE => &qstate,
+            state::QB => qb.clone(),
+            state::QG => qg.clone(),
+            state::QD => qd.clone(),
+            state::QGMID => qmid.clone(),
+            state::QBS => qbs.clone(),
+            state::QBD => qbd.clone(),
+            state::QSTATE => {
+                let [qeq, qdump] = point.nqs_history.as_ref().ok_or_else(|| {
+                    crate::primitives::SpiceError::circuit("missing BSIM4 NQS history")
+                })?;
+                qdump.clone().add(&qeq.clone().scale(-1.))
+            }
             _ => unreachable!("BSIM4 physical charge layout"),
         };
-        point.charges.push((slot, rows, law.clone()));
+        point.charges.push((slot, rows, law));
     }
     Ok(point)
 }
