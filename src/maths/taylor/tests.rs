@@ -1,0 +1,135 @@
+//! Exercise the solver storage and the producer storage through the same
+//! coefficient contract, including unequal orders and regular/singular germs.
+use super::{Jet, MAX_ORDER, differential::Differential};
+use crate::primitives::{Real, SpiceError, SpiceResult};
+use model_kernel_api::taylor::arithmetic::{Scalar, Series};
+use std::cmp::Ordering;
+
+fn series(jet: &Jet) -> SpiceResult<Series> {
+    Series::from_coefficients(jet.coefficients().iter().copied())
+        .map_err(|error| SpiceError::circuit(error.to_string()))
+}
+
+fn identical(native: &Jet, prepared: Series) {
+    assert_eq!(native.order(), prepared.order());
+    for (degree, &value) in native.coefficients().iter().enumerate() {
+        assert_eq!(
+            value.to_bits(),
+            prepared.coefficient(degree).to_bits(),
+            "coefficient {degree}: {value:e} != {:e}",
+            prepared.coefficient(degree)
+        );
+    }
+}
+
+fn germ(order: usize, primal: Real, scale: Real) -> SpiceResult<Jet> {
+    let mut coefficients = vec![primal];
+    coefficients.extend((1_u32..).take(order).map(|degree| {
+        let sign = if degree.is_multiple_of(2) { -1. } else { 1. };
+        sign * scale / f64::from(degree).powi(3)
+    }));
+    Jet::from_coefficients(coefficients)
+}
+
+#[test]
+fn native_and_prepared_coefficient_storage_agree_at_every_order() -> SpiceResult<()> {
+    for order in 0..=MAX_ORDER {
+        let lhs = germ(order, 2., 0.125)?;
+        let a = series(&lhs)?;
+        identical(&lhs.exp(), a.exp());
+        identical(&lhs.sqrt()?, a.sqrt());
+        identical(&lhs.ln()?, a.ln());
+        identical(&lhs.tanh(), a.tanh());
+        for rhs_order in [0, order / 2, order, MAX_ORDER - order] {
+            let rhs = germ(rhs_order, 1.25, -0.0625)?;
+            let b = series(&rhs)?;
+            let addend = germ(order / 3, 0.75, 0.03125)?;
+            let c = series(&addend)?;
+            identical(&lhs.clone().add(&rhs), a + b);
+            identical(&lhs.clone().midpoint(&rhs), a.midpoint(b));
+            identical(&lhs.multiply(&rhs), a * b);
+            identical(&lhs.divide(&rhs)?, a / b);
+            identical(&lhs.mul_add(&rhs, &addend), a.mul_add(b, c));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_germ_branch_and_domain_contract() -> SpiceResult<()> {
+    for (coefficients, expected) in [
+        (vec![-0., 0., -0.], Ordering::Equal),
+        (vec![0., -0., Real::from_bits(1)], Ordering::Greater),
+        (vec![-0., 0., -Real::from_bits(1)], Ordering::Less),
+    ] {
+        let jet = Jet::from_coefficients(coefficients)?;
+        let prepared = series(&jet)?;
+        assert_eq!(jet.compare(0.), Some(expected));
+        assert_eq!(jet.compare(0.), prepared.compare(0.));
+        assert_eq!(jet.direction(), expected);
+    }
+    let signed_zero = Jet::from_coefficients(vec![-0., -0., 0.])?;
+    identical(&signed_zero.sqrt()?, series(&signed_zero)?.sqrt());
+    let positive = Jet::affine(4, 2., 0.1);
+    let singular = Jet::affine(4, 0., 1.);
+    assert!(positive.divide(&singular).is_err());
+    assert!(singular.sqrt().is_err());
+    assert!(Jet::constant(2, -1.).sqrt().is_err());
+    assert!(positive.divide(&Jet::constant(2, Real::INFINITY)).is_err());
+    assert!(Jet::from_coefficients(vec![0., Real::NAN]).is_err());
+    assert_eq!(Jet::constant(0, -0.).multiply(&positive).order(), 4);
+    let short = Jet::constant(0, -0.);
+    identical(
+        &short.multiply(&positive),
+        series(&short)? * series(&positive)?,
+    );
+    Ok(())
+}
+
+#[test]
+fn saturated_tangent_keeps_the_physical_partial_germ() -> SpiceResult<()> {
+    for primal in [-373., -350., -20., 20., 350., 373.] {
+        let input = Jet::affine(4, primal, 1.);
+        let value = input.tanh();
+        let slope = input.tanh_slope(&value)?;
+        let exponent = -2. * primal.abs();
+        let expected = if exponent.exp() >= Real::MIN_POSITIVE {
+            4. * exponent.exp()
+        } else {
+            2_f64.mul_add(std::f64::consts::LN_2, exponent).exp()
+        };
+        let expected = expected / (1. + exponent.exp()).powi(2);
+        assert!(expected > 0.);
+        assert_eq!(slope.value().to_bits(), expected.to_bits());
+        assert_eq!(value.coefficients()[1].to_bits(), expected.to_bits());
+        let next = -2. * value.value() * expected;
+        assert_eq!(slope.coefficients()[1].to_bits(), next.to_bits());
+        identical(&value, series(&input)?.tanh());
+    }
+    Ok(())
+}
+
+#[test]
+fn fused_value_and_sparse_partial_ownership_are_independent() -> SpiceResult<()> {
+    type D = Differential<3>;
+    let x = D::variable(0, Jet::affine(8, 2., 0.25))?;
+    let y = D::variable(1, Jet::affine(8, 3., -0.5))?;
+    let z = D::variable(0, Jet::affine(8, 4., 0.125))?;
+    let result = x.clone().mul_add(&y, &z);
+    identical(
+        &result.value,
+        series(&x.value)?.mul_add(series(&y.value)?, series(&z.value)?),
+    );
+    let [Some(dx), Some(dy), None] = result.gradient else {
+        return Err(SpiceError::circuit("unexpected sparse fused partials"));
+    };
+    identical(&dx, series(&y.value)?.offset(1.));
+    identical(&dy, series(&x.value)?);
+    let result = x.midpoint(&y);
+    let [Some(dx), Some(dy), None] = result.gradient else {
+        return Err(SpiceError::circuit("unexpected sparse midpoint partials"));
+    };
+    assert_eq!(dx.value().to_bits(), 0.5_f64.to_bits());
+    assert_eq!(dy.value().to_bits(), 0.5_f64.to_bits());
+    Ok(())
+}

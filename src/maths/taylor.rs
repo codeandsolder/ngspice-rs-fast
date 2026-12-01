@@ -8,6 +8,8 @@ mod arithmetic;
 pub mod differential;
 pub(crate) mod implicit;
 mod local;
+#[cfg(test)]
+mod tests;
 
 use crate::primitives::{Real, SpiceError, SpiceResult};
 use differential::Differential;
