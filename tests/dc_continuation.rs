@@ -1336,6 +1336,10 @@ fn request_arguments_resolve_and_invalid_ones_fail() {
     );
     assert!(ngspice.continuation.skip_direct);
     assert_eq!(resolved_dc(request(&[])).unwrap(), DcSettings::default());
+}
+
+#[test]
+fn invalid_request_arguments_and_overflowing_ladders_are_rejected() {
     // A complete .op plan validates positional arguments too.
     assert!(resolved_dc(request(&["lin", "1"])).is_err());
     for bad in [
