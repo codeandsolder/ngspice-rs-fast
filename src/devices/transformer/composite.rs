@@ -3,7 +3,8 @@ use super::{Material, Regularization, Transformer};
 pub use crate::devices::nonlinear_storage::SaturatingFlux;
 use crate::devices::nonlinear_storage::SaturatingInductor;
 use crate::devices::{
-    BranchQuantity, Capacitor, Circuit, Device, Inductor, LinearContext, Resistor, StampContext,
+    BranchQuantity, Capacitor, Circuit, Device, Inductor, LinearContext, Resistor, ResistorNoise,
+    StampContext, ThermalConductance,
     elaboration::{ElaborationSize, reserve},
     linear::branch_stamp,
     noise::{DeviceNoise, NoiseContext, NoiseSource},
@@ -18,32 +19,43 @@ use std::sync::Arc;
 /// Physical magnetizing branch. Currents are positive into the internal primary.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MagnetizingBranch {
+    /// Explicit physical flux law, independent of source syntax.
     pub law: MagnetizingLaw,
+    /// Optional initial magnetizing current in amperes.
     pub initial_current: Option<Real>,
 }
 
+/// Constitutive law of the internal primary's magnetic branch.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MagnetizingLaw {
+    /// Constant inductance in henries.
     Linear(Real),
+    /// Monotonic nonlinear flux law, with an analytic differential.
     Saturating(SaturatingFlux),
 }
 
 /// Already resolved physical transformer parameters. No dialect defaults.
 #[derive(Debug, Clone, Copy)]
 pub struct PhysicalTransformerParameters {
+    /// Finite winding coupling and individual winding shunts.
     pub winding: Regularization,
     /// Capacitance directly across the external primary.
     pub primary_capacitance: Real,
     /// Conductance from the primary positive terminal to each secondary positive terminal.
     pub insulation_conductance: Real,
-    /// Series resistance and leakage inductance ahead of the internal primary.
+    /// Series resistance ahead of the internal primary, in ohms.
     pub series_resistance: Real,
+    /// Series leakage inductance in henries.
     pub series_inductance: Real,
+    /// Optional initial series current in amperes.
     pub series_initial_current: Option<Real>,
     /// Conductance in parallel with the entire series R+L branch.
     pub series_conductance: Real,
+    /// Optional magnetic storage across the internal primary.
     pub magnetizing: Option<MagnetizingBranch>,
-    /// Conductance directly across the internal primary.
+    /// Conductance directly across the internal primary. A signed negative
+    /// value is an active shunt; its thermal PSD is undefined and noise
+    /// analysis reports an error instead of manufacturing negative noise.
     pub magnetizing_conductance: Real,
 }
 
@@ -58,8 +70,12 @@ fn nonnegative(value: Real) -> bool {
     value.is_finite() && value >= 0.
 }
 
+fn signed_conductance(value: Real) -> bool {
+    value.is_finite() && (value == 0. || (1. / value).is_finite())
+}
+
 fn conductance(value: Real) -> bool {
-    nonnegative(value) && (value == 0. || (1. / value).is_finite())
+    value >= 0. && signed_conductance(value)
 }
 
 impl PhysicalTransformer {
@@ -82,7 +98,7 @@ impl PhysicalTransformer {
             || (p.series_resistance > 0. && !(1. / p.series_resistance).is_finite())
             || !nonnegative(p.series_inductance)
             || !conductance(p.series_conductance)
-            || !conductance(p.magnetizing_conductance)
+            || !signed_conductance(p.magnetizing_conductance)
             || p.series_initial_current
                 .is_some_and(|i| !i.is_finite() || p.series_inductance == 0.)
             || p.magnetizing.is_some_and(|m| {
@@ -93,6 +109,13 @@ impl PhysicalTransformer {
             return Err(SpiceError::circuit(
                 "invalid physical transformer coefficients",
             ));
+        }
+        if let Some(MagnetizingBranch {
+            law: MagnetizingLaw::Saturating(law),
+            initial_current: Some(current),
+        }) = p.magnetizing
+        {
+            law.evaluate(current)?;
         }
         Ok(Self {
             material,
@@ -139,7 +162,7 @@ impl PhysicalTransformer {
             + m
             + c
             + usize::from(r + l > 0 && p.series_conductance > 0.)
-            + usize::from(p.magnetizing_conductance > 0.);
+            + usize::from(p.magnetizing_conductance != 0.);
         ElaborationSize::new(
             count,
             self.material.ratios.len(),
@@ -160,7 +183,14 @@ impl PhysicalTransformer {
         let mut external = Vec::new();
         let mut probes = Vec::new();
         reserve(&mut external, ports.len(), None)?;
-        reserve(&mut probes, ports.len() * 2, None)?;
+        reserve(
+            &mut probes,
+            ports
+                .len()
+                .checked_mul(2)
+                .ok_or_else(|| SpiceError::circuit("transformer terminal count overflows"))?,
+            None,
+        )?;
         for (index, port) in ports.iter().enumerate() {
             let alias = new_node(nodes, &format!("{name}#port{index}"), NodeKind::ProbeAlias)?;
             external.push(PortTerminals {
@@ -242,12 +272,18 @@ impl PhysicalTransformer {
             };
             devices.push(storage);
         }
-        if p.magnetizing_conductance > 0. {
-            devices.push(Box::new(Resistor::new(
-                format!("{name}#magnetizing_g"),
-                [positive, primary.negative],
-                1. / p.magnetizing_conductance,
-            )?));
+        if p.magnetizing_conductance != 0. {
+            devices.push(Box::new(
+                Resistor::new(
+                    format!("{name}#magnetizing_g"),
+                    [positive, primary.negative],
+                    1. / p.magnetizing_conductance,
+                )?
+                .with_noise(ResistorNoise {
+                    thermal_conductance: ThermalConductance::Nonnegative,
+                    ..Default::default()
+                }),
+            ));
         }
         Ok(devices)
     }

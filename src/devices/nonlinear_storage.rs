@@ -331,6 +331,34 @@ impl Rows {
         }
         Ok(())
     }
+
+    fn small_signal(self, context: &mut LinearContext<'_>, point: StoragePoint) -> SpiceResult<()> {
+        self.static_stamp(&mut context.system.a)?;
+        self.dynamic_stamp(&mut context.system.e, point.differential)
+    }
+
+    fn nonlinear_charge(
+        self,
+        context: &mut ChargeContext<'_>,
+        point: StoragePoint,
+    ) -> SpiceResult<()> {
+        context.charge.add_to(self.branch, -point.stored)?;
+        self.dynamic_stamp(context.jacobian, point.differential)
+    }
+
+    fn nonlinear_taylor(
+        self,
+        context: &mut TaylorContext<'_>,
+        evaluate: impl FnOnce(Jet) -> SpiceResult<(Jet, Jet)>,
+    ) -> SpiceResult<()> {
+        for (row, col, value) in self.static_entries() {
+            context.linear_static(row, col, value)?;
+        }
+        let [p, n] = self.controls();
+        let coordinate = context.variable(p)?.add(&context.variable(n)?.scale(-1.));
+        let (value, gradient) = evaluate(coordinate)?;
+        context.branch_taylor([None, Some(self.branch)], [p, n], &value, &gradient, true)
+    }
 }
 
 impl Device for PolynomialDevice {
@@ -520,11 +548,7 @@ impl Device for PolynomialDevice {
         bias: &Vector,
     ) -> SpiceResult<()> {
         let rows = self.rows(context.unknowns, context.branch)?;
-        rows.static_stamp(&mut context.system.a)?;
-        rows.dynamic_stamp(
-            &mut context.system.e,
-            self.prepared.at(rows.coordinate(bias)?)?.differential,
-        )
+        rows.small_signal(context, self.prepared.at(rows.coordinate(bias)?)?)
     }
 
     fn assemble_pole_zero(
@@ -538,19 +562,12 @@ impl Device for PolynomialDevice {
     fn assemble_nonlinear_charge(&self, context: &mut ChargeContext<'_>) -> SpiceResult<()> {
         let rows = self.rows(context.unknowns, context.branch)?;
         let point = self.prepared.at(rows.coordinate(context.state)?)?;
-        context.charge.add_to(rows.branch, -point.stored)?;
-        rows.dynamic_stamp(context.jacobian, point.differential)
+        rows.nonlinear_charge(context, point)
     }
 
     fn assemble_nonlinear_taylor(&self, context: &mut TaylorContext<'_>) -> SpiceResult<()> {
         let rows = self.rows(context.unknowns, context.branch)?;
-        for (row, col, value) in rows.static_entries() {
-            context.linear_static(row, col, value)?;
-        }
-        let [p, n] = rows.controls();
-        let coordinate = context.variable(p)?.add(&context.variable(n)?.scale(-1.));
-        let (value, gradient) = self.prepared.taylor(coordinate)?;
-        context.branch_taylor([None, Some(rows.branch)], [p, n], &value, &gradient, true)
+        rows.nonlinear_taylor(context, |coordinate| self.prepared.taylor(coordinate))
     }
 
     fn noise(

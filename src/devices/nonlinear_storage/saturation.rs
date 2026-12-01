@@ -233,11 +233,7 @@ impl Device for SaturatingInductor {
         bias: &Vector,
     ) -> SpiceResult<()> {
         let rows = self.rows(context.unknowns, context.branch)?;
-        rows.static_stamp(&mut context.system.a)?;
-        rows.dynamic_stamp(
-            &mut context.system.e,
-            self.law.at(rows.coordinate(bias)?)?.differential,
-        )
+        rows.small_signal(context, self.law.at(rows.coordinate(bias)?)?)
     }
 
     fn assemble_pole_zero(
@@ -251,24 +247,12 @@ impl Device for SaturatingInductor {
     fn assemble_nonlinear_charge(&self, context: &mut ChargeContext<'_>) -> SpiceResult<()> {
         let rows = self.rows(context.unknowns, context.branch)?;
         let point = self.law.at(rows.coordinate(context.state)?)?;
-        context.charge.add_to(rows.branch, -point.stored)?;
-        rows.dynamic_stamp(context.jacobian, point.differential)
+        rows.nonlinear_charge(context, point)
     }
 
     fn assemble_nonlinear_taylor(&self, context: &mut TaylorContext<'_>) -> SpiceResult<()> {
         let rows = self.rows(context.unknowns, context.branch)?;
-        for (row, col, value) in rows.static_entries() {
-            context.linear_static(row, col, value)?;
-        }
-        let coordinate = context.variable(Some(rows.branch))?;
-        let (value, gradient) = self.law.taylor(&coordinate)?;
-        context.branch_taylor(
-            [None, Some(rows.branch)],
-            [Some(rows.branch), None],
-            &value,
-            &gradient,
-            true,
-        )
+        rows.nonlinear_taylor(context, |coordinate| self.law.taylor(&coordinate))
     }
 
     fn noise(
