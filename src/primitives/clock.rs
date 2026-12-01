@@ -66,7 +66,7 @@ impl ClockGrid {
         })?;
         let deadline = self
             .tick(at)
-            .map_or_else(|| Ok(at + duration), |tick| self.time(tick + ticks))?;
+            .map_or(Ok(at + duration), |tick| self.time(tick + ticks))?;
         checked_deadline(at, duration, deadline)
     }
 

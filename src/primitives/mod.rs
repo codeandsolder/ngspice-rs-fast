@@ -17,7 +17,7 @@
 //! that define it are named in each doc comment.
 
 pub mod ascii;
-mod clock;
+pub(crate) mod clock;
 pub(crate) use clock::{ClockGrid, checked_deadline};
 mod disjoint;
 pub(crate) use disjoint::DenseSets;

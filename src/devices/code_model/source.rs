@@ -1260,8 +1260,34 @@ fn voltage_material(card: &ModelCard) -> SpiceResult<[Real; 2]> {
     Ok(rails)
 }
 
-fn conductance_material(card: &ModelCard) -> SpiceResult<(ConductanceConfig, Real)> {
+fn resistance_slew(
+    duration: Option<[Real; 6]>,
+    shape: Option<Real>,
+    geometric: bool,
+    clock: Option<crate::primitives::ClockGrid>,
+) -> SpiceResult<Option<super::conductance::ResistanceSlew>> {
     use super::conductance::{ResistanceLaw, ResistanceSlew};
+    Ok(match (duration, shape, geometric) {
+        (None, None, false) if clock.is_none() => None,
+        (Some(duration), Some(shape), false) => Some(ResistanceSlew::new(
+            duration,
+            ResistanceLaw::NormalizedExponential { shape },
+            clock,
+        )?),
+        (Some(duration), None, true) => Some(ResistanceSlew::new(
+            duration,
+            ResistanceLaw::Geometric,
+            clock,
+        )?),
+        _ => {
+            return Err(SpiceError::circuit(
+                "resistance slew requires duration and exactly one interpolation law",
+            ));
+        }
+    })
+}
+
+fn conductance_material(card: &ModelCard) -> SpiceResult<(ConductanceConfig, Real)> {
     SourceModel::LogicConductance.validate_parameters(card)?;
     let mut table = None;
     let mut duration = None;
@@ -1325,24 +1351,7 @@ fn conductance_material(card: &ModelCard) -> SpiceResult<(ConductanceConfig, Rea
     let (values, representation) = table.ok_or_else(|| {
         SpiceError::circuit("logic conductance requires an electrical drive table")
     })?;
-    let slew = match (duration, shape, geometric.unwrap_or(false)) {
-        (None, None, false) if clock.is_none() => None,
-        (Some(duration), Some(shape), false) => Some(ResistanceSlew::new(
-            duration,
-            ResistanceLaw::NormalizedExponential { shape },
-            clock,
-        )?),
-        (Some(duration), None, true) => Some(ResistanceSlew::new(
-            duration,
-            ResistanceLaw::Geometric,
-            clock,
-        )?),
-        _ => {
-            return Err(SpiceError::circuit(
-                "resistance slew requires duration and exactly one interpolation law",
-            ));
-        }
-    };
+    let slew = resistance_slew(duration, shape, geometric.unwrap_or(false), clock)?;
     let config = if representation == "conductance_by_state" {
         let (entries, remainder) = values.as_chunks::<2>();
         if !remainder.is_empty() {
