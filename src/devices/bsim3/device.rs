@@ -485,8 +485,7 @@ impl Bsim3 {
         off: bool,
         ic: [Option<Real>; 3],
     ) -> SpiceResult<Self> {
-        let output =
-            PointBuffer::new(cached.artifact.descriptor().equations.len()).map_err(kernel_error)?;
+        let output = PointBuffer::new(cached.artifact.descriptor()).map_err(kernel_error)?;
         let [drain, _, source, _] = cached.metadata.intrinsic_rows;
         let (terminals, primes, deficit) = nodes.transaction(|staged| {
             let mut terminals: Vec<NodeId> = instance
@@ -992,14 +991,27 @@ fn limit(raw: [Real; 3], old: [Real; 3], von: Real, cached: &Cached) -> ([Real; 
     let (vgs, vds);
     if old_vds >= 0. {
         let limited_vgs = fetlim(vgs_in, old_vgs, von);
-        let limited_vds = limvds(limited_vgs - vgd_raw, old_vds);
+        let candidate = if limited_vgs.to_bits() == vgs_in.to_bits() {
+            vds_in
+        } else {
+            limited_vgs - vgd_raw
+        };
         vgs = limited_vgs;
-        vds = limited_vds;
+        vds = limvds(candidate, old_vds);
     } else {
         let limited_vgd = fetlim(vgd_raw, old_vgs - old_vds, von);
-        let limited_vds = -limvds(-(vgs_in - limited_vgd), -old_vds);
-        vds = limited_vds;
-        vgs = limited_vgd + limited_vds;
+        let same_gate = limited_vgd.to_bits() == vgd_raw.to_bits();
+        let candidate = if same_gate {
+            vds_in
+        } else {
+            vgs_in - limited_vgd
+        };
+        vds = -limvds(-candidate, -old_vds);
+        vgs = if same_gate && vds.to_bits() == vds_in.to_bits() {
+            vgs_in
+        } else {
+            limited_vgd + vds
+        };
     }
     let vbs = if vds >= 0. {
         let result = pnjlim(vbs_in, old_vbs, CONST_VT0, vcrit);
@@ -1009,7 +1021,11 @@ fn limit(raw: [Real; 3], old: [Real; 3], von: Real, cached: &Cached) -> ([Real; 
         let vbd_in = vbs_in - vds_in;
         let result = pnjlim(vbd_in, vbs_in - old_vds, CONST_VT0, vcrit);
         check |= result.limited;
-        result.value + vds
+        if !result.limited && vds.to_bits() == vds_in.to_bits() {
+            vbs_in
+        } else {
+            result.value + vds
+        }
     };
     ([vbs, vgs, vds], check)
 }
@@ -1155,10 +1171,43 @@ impl Device for Bsim3 {
             cached.require_charge(&self.location)?;
         }
         let observed = cached.evaluate(coordinates, &mut point)?;
+        if context.matrix.capturing_bias_residual() {
+            let width = self.terminals.len();
+            let series = [(0, rows[0]), (2, rows[2])].map(|(outer, inner)| {
+                let drop = context.node_voltage(self.terminals[outer])
+                    - context.node_voltage(self.terminals[inner]);
+                (
+                    (outer, inner),
+                    point.conductance[outer * width + outer] * drop,
+                )
+            });
+            crate::devices::prepared_model::capture_physical_bias(
+                context,
+                cached.artifact.descriptor(),
+                &self.terminals,
+                &point,
+                |incidence, value| {
+                    if let model_kernel_api::residual::Incidence::Branch { positive, negative } =
+                        incidence
+                    {
+                        for ((outer, inner), current) in series {
+                            if outer != inner && (positive, negative) == (outer, inner) {
+                                return current;
+                            }
+                        }
+                    }
+                    value
+                },
+            )?;
+        }
         let e = observed.dc;
         let report = match start {
             Start::Junction => true,
-            Start::Limited => check,
+            Start::Limited => {
+                check
+                    || (context.matrix.capturing_bias_residual()
+                        && raw.map(Real::to_bits) != [vbs, vgs, vds].map(Real::to_bits))
+            }
             Start::Conditions | Start::Exact | Start::HeldOff => false,
         };
         if report {

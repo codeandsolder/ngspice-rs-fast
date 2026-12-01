@@ -6,6 +6,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 use model_kernel_api::noise::{Sink, Source};
 use model_kernel_api::{
     Artifact, Binding, Capability, Descriptor, EquationKind, Kernel, Point, PointBuffer, Prepared,
+    residual::{AbsoluteTolerance, Incidence},
     trial::{
         Convergence, ConvergenceInput, TrialCapabilities, TrialInput, TrialOutcome, TrialPhase,
         TrialPolicy, TrialSample,
@@ -43,6 +44,64 @@ fn evaluation_error(error: model_kernel_api::Error) -> SpiceError {
         },
         other => kernel_error(other),
     }
+}
+
+/// Bind the evaluated physical terms to actual MNA nodes before measuring
+/// the scale. In particular, a branch shorted by circuit aliases supplies
+/// neither a residual nor a relative-tolerance allowance.
+pub(super) fn capture_physical_bias(
+    context: &mut StampContext<'_>,
+    descriptor: &Descriptor,
+    nodes: &[NodeId],
+    output: &Point<'_>,
+    value_at: impl Fn(Incidence, Real) -> Real,
+) -> SpiceResult<()> {
+    use crate::maths::sparse::BiasEquationUnits;
+    if !context.matrix.capturing_bias_residual() {
+        return Ok(());
+    }
+    for (i, (&node, equation)) in nodes.iter().zip(&descriptor.equations).enumerate() {
+        let Some(row) = context.unknowns.node_row(node) else {
+            continue;
+        };
+        let electrical = equation.kind == EquationKind::Electrical;
+        if !electrical {
+            let units = match output.residual.tolerances[i] {
+                AbsoluteTolerance::Current { factor } => BiasEquationUnits::weighted(factor, 0.),
+                AbsoluteTolerance::Voltage { factor } => BiasEquationUnits::weighted(0., factor),
+                AbsoluteTolerance::Physical { floor } => BiasEquationUnits::physical(floor),
+            };
+            context.matrix.physical_bias_equation(row, units)?;
+        }
+        // Explicitly mark even zero-current rows: their affine stamps are
+        // not an additional physical contribution.
+        context.matrix.physical_bias_row(row, 0., electrical)?;
+    }
+    for (&incidence, &value) in descriptor
+        .residual
+        .terms()
+        .iter()
+        .zip(output.residual.values.iter())
+    {
+        let value = value_at(incidence, value);
+        let local = match incidence {
+            Incidence::Branch { positive, .. } => positive,
+            Incidence::Owned { row } => row,
+        };
+        let electrical = descriptor.equations[local].kind == EquationKind::Electrical;
+        let bound = incidence
+            .bind(
+                |row| nodes.get(row).map(|&node| context.unknowns.node_row(node)),
+                value,
+            )
+            .map_err(kernel_error)?;
+        for (row, value) in bound.into_iter().flatten() {
+            context
+                .matrix
+                .physical_bias_component(row, value, electrical)?;
+        }
+    }
+    Ok(())
 }
 
 struct CircuitNoiseSink<'a> {
@@ -144,12 +203,13 @@ struct TrialWorkspace {
 }
 
 impl TrialWorkspace {
-    fn new(width: usize) -> SpiceResult<Self> {
+    fn new(descriptor: &Descriptor) -> SpiceResult<Self> {
+        let width = descriptor.equations.len();
         Ok(Self {
             proposed: vec![0.; width],
             reference: vec![0.; width],
-            previous: PointBuffer::new(width).map_err(kernel_error)?,
-            candidate: PointBuffer::new(width).map_err(kernel_error)?,
+            previous: PointBuffer::new(descriptor).map_err(kernel_error)?,
+            candidate: PointBuffer::new(descriptor).map_err(kernel_error)?,
             tolerances: vec![0.; width],
         })
     }
@@ -382,10 +442,10 @@ impl<K: Kernel> PreparedDevice<K> {
             physical: RefCell::new(Physical::Seed(None)),
             source: None,
             trial_workspace: (artifact.descriptor().trial != TrialCapabilities::ENGINE)
-                .then(|| TrialWorkspace::new(width).map(RefCell::new))
+                .then(|| TrialWorkspace::new(artifact.descriptor()).map(RefCell::new))
                 .transpose()?,
             voltage: RefCell::new(vec![0.; width]),
-            output: RefCell::new(PointBuffer::new(width).map_err(kernel_error)?),
+            output: RefCell::new(PointBuffer::new(artifact.descriptor()).map_err(kernel_error)?),
             dynamic: RefCell::new(vec![0.; width]),
             taylor_workspace: RefCell::new(None),
         })
@@ -769,6 +829,13 @@ impl<K: Kernel> PreparedDevice<K> {
                 context.states.set(2 * index + 1, 0.)?;
             }
         }
+        capture_physical_bias(
+            context,
+            self.artifact.descriptor(),
+            &self.terminals,
+            output,
+            |_, value| value,
+        )?;
         for (i, &row) in self.terminals.iter().enumerate() {
             let mut linearized = -output.current[i] - dynamic[i];
             for (j, &col) in self.terminals.iter().enumerate() {

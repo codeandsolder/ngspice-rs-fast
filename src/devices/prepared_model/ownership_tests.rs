@@ -5,7 +5,9 @@ use std::sync::{
 
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Kernel,
-    Parameter, Point, trial::TrialCapabilities,
+    Parameter, Point,
+    residual::{Incidence, Layout},
+    trial::TrialCapabilities,
 };
 
 use super::{InstanceTemperature, PreparedDevice};
@@ -39,6 +41,8 @@ impl Kernel for CountingConductance {
             return Err(model_kernel_api::Error::Shape("coordinates"));
         };
         let current = g * (p - n);
+        out.residual.electrical();
+        out.residual.set(0, current)?;
         out.current.copy_from_slice(&[current, -current]);
         out.conductance.copy_from_slice(&[*g, -*g, -*g, *g]);
         out.charge.fill(0.);
@@ -49,19 +53,22 @@ impl Kernel for CountingConductance {
 
 pub(super) fn counted_circuit() -> (Circuit, Arc<AtomicUsize>) {
     let count = Arc::new(AtomicUsize::new(0));
+    let equations: Vec<_> = ["p", "n"]
+        .into_iter()
+        .map(|name| Equation {
+            name: name.into(),
+            kind: EquationKind::Electrical,
+            binding: Binding::Terminal,
+        })
+        .collect();
+    let residual = Layout::new(&equations, vec![Incidence::branch(0, 1)]).unwrap();
     let artifact = Artifact::new(
         Descriptor {
             family: "candidate_conductance".into(),
             fingerprint: [1; 16],
             abi: ABI_VERSION,
-            equations: ["p", "n"]
-                .into_iter()
-                .map(|name| Equation {
-                    name: name.into(),
-                    kind: EquationKind::Electrical,
-                    binding: Binding::Terminal,
-                })
-                .collect(),
+            equations,
+            residual,
             parameters: vec![Parameter {
                 name: "g".into(),
                 default: 1e-3,
