@@ -212,7 +212,7 @@ pub(crate) fn expand_prepared(
     )
 }
 
-fn expand_with_prepared_output(
+pub(crate) fn expand_with_prepared_output(
     netlist: &Netlist,
     root: &Arc<ParamScope>,
     limits: SubcircuitLimits,

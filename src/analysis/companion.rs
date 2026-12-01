@@ -374,6 +374,10 @@ struct TrialPoint {
     seed: DerivativeSeed,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the successful physical trial is consumed on the hot transient path; boxing would allocate on each step merely to reduce the size of the short-lived result"
+)]
 enum PhysicalTrial {
     Converged(TrialPoint),
     NotConverged { last: Vector },
@@ -1355,7 +1359,9 @@ impl TransientRun<'_> {
             title,
             Some(("time", "time")),
             false,
-            crate::devices::passive_network::ReportPhase::Transient,
+            crate::devices::passive_network::ReportPhase::Transient {
+                startup: matches!(self, Self::Ordinary),
+            },
         )
     }
 }
@@ -2092,11 +2098,11 @@ impl Driver<'_> {
                 controls: &event.controls,
                 unknowns: self.circuit.unknowns(),
             };
-            if let Some(at) = self
-                .history
-                .edit_candidate(state, event.rows.clone(), |slots| {
-                    event.source.refine_trial(&context, slots)
-                })?
+            if let Some(at) =
+                self.history
+                    .edit_candidate(state, event.rows.clone(), |slots, events| {
+                        event.source.refine_trial(&context, slots, events)
+                    })?
             {
                 if !at.is_finite() || at > time {
                     return Err(failure("invalid device crossing time"));

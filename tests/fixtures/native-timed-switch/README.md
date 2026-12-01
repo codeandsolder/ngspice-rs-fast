@@ -44,3 +44,29 @@ commits at the coincident deadline and reverses after the fall delay.
 The native tests independently reconstruct analog threshold crossings at
 these timestamps. No custom code model or external dialect simulator is
 required for this reference.
+
+
+## Abrupt transport reference
+
+`transport-reference.tsv` records authored piecewise-linear control knots,
+SI delay and thresholds, initial output state and independent PSpice Lite
+17.2 observed transition brackets. Each bracket contains the last printed
+old-state time, first printed new-state time, and new binary state. In the
+reference circuit a 1 V source drives the switched resistance (10 ohm on,
+1000 ohm off) in series with a 100 ohm load. Voltage control uses a PWL
+source; current control uses the same PWL multiplied by 1 mA per volt
+through a zero-voltage sensing source. The native test checks both current
+binding forms and nonzero common-mode differential control. Brackets are
+at the reference print resolution, not its internal event times. Analytic
+PWL crossings supply a separate exact-timing witness for every recorded edge,
+including threshold plateaus.
+The equality plateau cases include three maximum-step refinements, not
+three different physical waveforms. The 24-edge burst is tested with a delay
+longer than its complete input duration. `transport-dc.tsv` contains the
+independent states for each point of bidirectional dyadic DC sweeps with
+four successive step refinements and zero-delay bias cases. Negative VH
+selects the existing continuous cubic-log resistance law;
+`continuous-negative-dc.tsv` retains numeric load-voltage samples rather
+than quantizing them to binary states. These references do not establish parity
+with solver-dependent near-miss switching of a ramp that never actually
+reaches a threshold.
