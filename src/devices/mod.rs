@@ -92,6 +92,7 @@ pub mod passive_network;
 pub mod physical_dae;
 mod polynomial_storage;
 pub mod prepared_model;
+mod prepared_mos;
 pub mod prepared_waveform;
 pub mod pulse;
 mod pwl_resistor;

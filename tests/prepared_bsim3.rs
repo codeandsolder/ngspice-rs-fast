@@ -47,6 +47,7 @@ fn declarations(bundle: &PreparedBundle) -> PreparedDeclarations<'_> {
         waveforms: &bundle.waveforms,
         pwl_resistors: &bundle.pwl_resistors,
         bsim3: Some(&bundle.bsim3),
+        bsim4: Some(&bundle.bsim4),
     }
 }
 
@@ -578,3 +579,55 @@ fn prepared_source_occurrence_retains_physical_taylor_histories() -> anyhow::Res
 
 #[path = "prepared_bsim3/releases.rs"]
 mod releases;
+
+#[test]
+fn prepared_mos_tables_preserve_family_and_occurrence_identity() -> anyhow::Result<()> {
+    let (bundle, netlist) = produce(
+        "vd d 0 1\nvg g 0 1\n.param width=3u\n.model n nmos level=54 version=4.5 acm=10\nm1 d g 0 0 n l=1u w={width}",
+    )?;
+    assert_eq!(bundle.bsim4.occurrences.len(), 1);
+    let config = RunConfig::from_netlist(&netlist)?;
+    let missing = PreparedDeclarations {
+        bsim4: None,
+        ..declarations(&bundle)
+    };
+    assert!(matches!(
+        config.prepared_circuit(&netlist, missing),
+        Err(error) if error.to_string().contains("prepared_bsim4_v1 model requires its occurrence declarations")
+    ));
+    let mut wrong = bundle.bsim4.clone();
+    wrong.occurrences.values_mut().next().unwrap().instance_name = "other".into();
+    let invalid = PreparedDeclarations {
+        bsim4: Some(&wrong),
+        ..declarations(&bundle)
+    };
+    assert!(matches!(
+        config.prepared_circuit(&netlist, invalid),
+        Err(error) if error.to_string().contains("prepared MOS source occurrence identity mismatch")
+    ));
+    assert!(matches!(
+        CircuitParameterPlan::with_declarations(netlist.clone(), &["width"], invalid),
+        Err(error) if error.to_string().contains("prepared MOS source occurrence identity mismatch")
+    ));
+    let swapped = PreparedDeclarations {
+        bsim3: Some(&bundle.bsim4),
+        bsim4: None,
+        ..declarations(&bundle)
+    };
+    assert!(config.prepared_circuit(&netlist, swapped).is_err());
+    let mut edited = netlist.clone();
+    let instance = edited.devices.iter_mut().find(|i| i.name == "m1").unwrap();
+    instance
+        .parameters
+        .push(ngspice_rs::netlist::ast::ParameterAssignment {
+            name: "w".into(),
+            value: "9u".into(),
+            kind: ngspice_rs::netlist::ast::ParameterKind::Scalar,
+            location: instance.location.clone(),
+        });
+    assert!(matches!(
+        config.prepared_circuit(&edited, declarations(&bundle)),
+        Err(error) if error.to_string().contains("marker must identify exactly one unmodified four-terminal occurrence")
+    ));
+    Ok(())
+}

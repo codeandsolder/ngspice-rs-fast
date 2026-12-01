@@ -224,6 +224,7 @@ fn actual_pspice_preparation_preserves_scoped_model_parameters()
             waveforms: &prepared.waveforms,
             pwl_resistors: &prepared.pwl_resistors,
             bsim3: Some(&prepared.bsim3),
+            bsim4: Some(&prepared.bsim4),
         },
         |_, target| {
             Err(SpiceError::circuit(format!(

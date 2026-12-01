@@ -56,6 +56,7 @@ fn plots(source: &str) -> Result<Vec<Plot>> {
             waveforms: &bundle.waveforms,
             pwl_resistors: &bundle.pwl_resistors,
             bsim3: Some(&bundle.bsim3),
+            bsim4: Some(&bundle.bsim4),
         },
         |_, target| {
             Err(SpiceError::circuit(format!(
@@ -383,6 +384,7 @@ fn native_witness(
             waveforms: &bundle.waveforms,
             pwl_resistors: &bundle.pwl_resistors,
             bsim3: Some(&bundle.bsim3),
+            bsim4: Some(&bundle.bsim4),
         },
     )?;
     Ok((dir, config, circuit))

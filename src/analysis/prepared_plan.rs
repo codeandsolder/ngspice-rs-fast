@@ -164,8 +164,10 @@ pub struct PreparedElectricalCandidate {
     pub waveforms: Vec<model_normalize_ngspice::waveform::PreparedWaveform>,
     /// Candidate-specific piecewise-linear resistor declarations.
     pub pwl_resistors: Vec<model_normalize_ngspice::pwl_resistor::PreparedPwlResistor>,
-    /// Candidate-specific occurrence-bound physical MOS recipes.
+    /// Candidate-specific occurrence-bound BSIM3 physical recipes.
     pub bsim3: Option<model_prepare_mos::HspiceMosDeck>,
+    /// Candidate-specific occurrence-bound BSIM4 physical recipes.
+    pub bsim4: Option<model_prepare_mos::HspiceMosDeck>,
 }
 
 /// Source-neutral interface to immutable physical candidate preparation.
@@ -619,6 +621,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 waveforms: &prepared.waveforms,
                 pwl_resistors: &prepared.pwl_resistors,
                 bsim3: prepared.bsim3.as_ref(),
+                bsim4: prepared.bsim4.as_ref(),
             },
             budget,
         )

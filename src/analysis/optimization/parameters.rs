@@ -84,6 +84,7 @@ pub struct CandidateDeckPlan {
     waveforms: Vec<PreparedWaveform>,
     pwl_resistors: Vec<PreparedPwlResistor>,
     bsim3: Option<model_prepare_mos::HspiceMosDeck>,
+    bsim4: Option<model_prepare_mos::HspiceMosDeck>,
     parameters: ParameterPlan,
     root: ParameterScopeId,
 }
@@ -128,6 +129,7 @@ impl CandidateDeckPlan {
             waveforms: declarations.waveforms.to_vec(),
             pwl_resistors: declarations.pwl_resistors.to_vec(),
             bsim3: declarations.bsim3.cloned(),
+            bsim4: declarations.bsim4.cloned(),
             parameters,
             root,
         })
@@ -147,6 +149,7 @@ impl CandidateDeckPlan {
             waveforms: &self.waveforms,
             pwl_resistors: &self.pwl_resistors,
             bsim3: self.bsim3.as_ref(),
+            bsim4: self.bsim4.as_ref(),
         }
     }
 
@@ -304,9 +307,10 @@ impl CircuitParameterPlan {
             || source.prepared_initialization.is_some()
             || !declarations.waveforms.is_empty()
             || !declarations.pwl_resistors.is_empty()
-            || declarations
-                .bsim3
-                .is_some_and(|deck| !deck.occurrences.is_empty());
+            || [declarations.bsim3, declarations.bsim4]
+                .into_iter()
+                .flatten()
+                .any(|deck| !deck.occurrences.is_empty());
         Ok(Self {
             deck,
             config,

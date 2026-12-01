@@ -545,6 +545,7 @@ R4 bb 0 100
             waveforms: &bundle.waveforms,
             pwl_resistors: &bundle.pwl_resistors,
             bsim3: Some(&bundle.bsim3),
+            bsim4: Some(&bundle.bsim4),
         },
     )?;
     let op =

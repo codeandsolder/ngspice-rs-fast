@@ -50,6 +50,7 @@ fn declarations(bundle: &PreparedBundle) -> PreparedDeclarations<'_> {
         waveforms: &bundle.waveforms,
         pwl_resistors: &bundle.pwl_resistors,
         bsim3: Some(&bundle.bsim3),
+        bsim4: Some(&bundle.bsim4),
     }
 }
 
@@ -611,6 +612,7 @@ impl ngspice_rs::analysis::prepared_plan::ModelCandidateRecipe for TopologyRecip
             waveforms: Vec::new(),
             pwl_resistors: Vec::new(),
             bsim3: None,
+            bsim4: None,
         })
     }
 }
@@ -853,6 +855,7 @@ impl ngspice_rs::analysis::prepared_plan::ModelCandidateRecipe for ProducerRecip
             waveforms: bundle.waveforms,
             pwl_resistors: bundle.pwl_resistors,
             bsim3: Some(bundle.bsim3),
+            bsim4: Some(bundle.bsim4),
         })
     }
 }

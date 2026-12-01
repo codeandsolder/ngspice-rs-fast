@@ -186,6 +186,7 @@ C1 out 0 1u
                     waveforms: &bundle.waveforms,
                     pwl_resistors: &bundle.pwl_resistors,
                     bsim3: Some(&bundle.bsim3),
+                    bsim4: Some(&bundle.bsim4),
                 },
             )
             .unwrap();
@@ -253,6 +254,7 @@ R2 b 0 1k
                 waveforms: &bundle.waveforms,
                 pwl_resistors: &bundle.pwl_resistors,
                 bsim3: Some(&bundle.bsim3),
+                bsim4: Some(&bundle.bsim4),
             },
         )
         .unwrap();
@@ -1026,6 +1028,7 @@ fn actual_ltspice_prepared_waveforms_drive_transient_with_exact_cutoffs() {
                 waveforms: &bundle.waveforms,
                 pwl_resistors: &bundle.pwl_resistors,
                 bsim3: Some(&bundle.bsim3),
+                bsim4: Some(&bundle.bsim4),
             },
         )
         .unwrap();
@@ -1109,6 +1112,7 @@ fn vendor_prepared_waveform_values_match_at_independent_samples() {
                 waveforms: &bundle.waveforms,
                 pwl_resistors: &bundle.pwl_resistors,
                 bsim3: Some(&bundle.bsim3),
+                bsim4: Some(&bundle.bsim4),
             },
         )
         .unwrap();
@@ -1245,6 +1249,7 @@ fn deferred_ltspice_exp_uses_analysis_cap_for_rc_startup_and_direct_loads() {
                     waveforms: &bundle.waveforms,
                     pwl_resistors: &bundle.pwl_resistors,
                     bsim3: Some(&bundle.bsim3),
+                    bsim4: Some(&bundle.bsim4),
                 },
                 |_, _| unreachable!("no sweep targets"),
                 None,
@@ -1353,6 +1358,7 @@ fn deferred_exp_matches_independent_ltspice_samples() {
                     waveforms: &bundle.waveforms,
                     pwl_resistors: &bundle.pwl_resistors,
                     bsim3: Some(&bundle.bsim3),
+                    bsim4: Some(&bundle.bsim4),
                 },
             )
             .unwrap();
@@ -1397,6 +1403,7 @@ fn nested_prepared_repeat_uses_exact_events_and_physical_slopes() {
                 waveforms: &bundle.waveforms,
                 pwl_resistors: &bundle.pwl_resistors,
                 bsim3: Some(&bundle.bsim3),
+                bsim4: Some(&bundle.bsim4),
             },
         )
         .unwrap();
@@ -1443,6 +1450,7 @@ fn nested_prepared_repeat_uses_exact_events_and_physical_slopes() {
             waveforms: &bundle.waveforms,
             pwl_resistors: &bundle.pwl_resistors,
             bsim3: Some(&bundle.bsim3),
+            bsim4: Some(&bundle.bsim4),
         },
         |_, _| unreachable!("no sweep targets"),
         None,
@@ -1493,6 +1501,7 @@ fn structured_repeat_event_windows_seek_without_expansion_and_report_late_errors
                 waveforms: &bundle.waveforms,
                 pwl_resistors: &bundle.pwl_resistors,
                 bsim3: Some(&bundle.bsim3),
+                bsim4: Some(&bundle.bsim4),
             },
         )
         .unwrap();
@@ -1746,6 +1755,7 @@ fn prepared_trigger_controls_bind_to_each_lexical_electrical_occurrence() {
                 waveforms: &bundle.waveforms,
                 pwl_resistors: &bundle.pwl_resistors,
                 bsim3: Some(&bundle.bsim3),
+                bsim4: Some(&bundle.bsim4),
             },
         )
         .unwrap();
@@ -1804,6 +1814,7 @@ fn triggered_sources_localize_nonlinear_control_and_restart_in_accepted_history(
                     waveforms: &bundle.waveforms,
                     pwl_resistors: &bundle.pwl_resistors,
                     bsim3: Some(&bundle.bsim3),
+                    bsim4: Some(&bundle.bsim4),
                 },
             )
             .unwrap();
@@ -1912,6 +1923,7 @@ fn triggered_nonlinear_storage_matches_independent_reference() {
                     waveforms: &bundle.waveforms,
                     pwl_resistors: &bundle.pwl_resistors,
                     bsim3: Some(&bundle.bsim3),
+                    bsim4: Some(&bundle.bsim4),
                 },
             )
             .unwrap();

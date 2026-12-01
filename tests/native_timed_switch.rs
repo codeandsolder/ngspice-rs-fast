@@ -239,6 +239,7 @@ S1 p n cp cn M IC={INIT}
             waveforms: &bundle.waveforms,
             pwl_resistors: &bundle.pwl_resistors,
             bsim3: Some(&bundle.bsim3),
+            bsim4: Some(&bundle.bsim4),
         },
     )?;
     let p = plan(&config, AnalysisKind::OperatingPoint, &[])?;

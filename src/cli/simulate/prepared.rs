@@ -99,6 +99,7 @@ fn declarations(bundle: &PreparedBundle) -> PreparedDeclarations<'_> {
         waveforms: &bundle.waveforms,
         pwl_resistors: &bundle.pwl_resistors,
         bsim3: Some(&bundle.bsim3),
+        bsim4: Some(&bundle.bsim4),
     }
 }
 
@@ -268,6 +269,7 @@ impl ModelCandidateRecipe for Recipe<'_> {
             waveforms: bundle.waveforms,
             pwl_resistors: bundle.pwl_resistors,
             bsim3: Some(bundle.bsim3),
+            bsim4: Some(bundle.bsim4),
         })
     }
 }

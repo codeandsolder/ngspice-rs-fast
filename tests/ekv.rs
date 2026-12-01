@@ -446,6 +446,7 @@ fn scoped_models_and_structural_sweeps_use_source_analysis_plan() -> Result<()> 
             waveforms: &bundle.waveforms,
             pwl_resistors: &bundle.pwl_resistors,
             bsim3: Some(&bundle.bsim3),
+            bsim4: Some(&bundle.bsim4),
         },
         |_, target| match target {
             model_analysis_plan::sweep::SweepTarget::Parameter { name } => {

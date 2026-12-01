@@ -6812,6 +6812,19 @@ impl Circuit {
                 .is_some_and(|analyses| {
                     analyses.contains(&(crate::primitives::AnalysisKind::Noise, false))
                 });
+        if super::prepared_mos::validated_declarations(
+            "prepared_bsim4_v1",
+            bindings.declarations.bsim4,
+            &expanded,
+            &netlist.location,
+        )?
+        .is_some()
+        {
+            return Err(SpiceError::Unsupported {
+                feature: "prepared BSIM4 physical occurrence binding is not available".into(),
+                location: Some(netlist.location.clone()),
+            });
+        }
         let prepared_bsim3 = crate::devices::bsim3::binding::compile(
             bindings.declarations.bsim3,
             &expanded,

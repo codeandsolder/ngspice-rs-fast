@@ -90,8 +90,10 @@ pub struct PreparedDeclarations<'a> {
     pub waveforms: &'a [model_normalize_ngspice::waveform::PreparedWaveform],
     /// Exact piecewise-linear resistor laws and advisory segment hints.
     pub pwl_resistors: &'a [model_normalize_ngspice::pwl_resistor::PreparedPwlResistor],
-    /// Occurrence-bound physical MOS recipes accompanying prepared model anchors.
+    /// Occurrence-bound BSIM3 physical recipes accompanying prepared model anchors.
     pub bsim3: Option<&'a model_prepare_mos::HspiceMosDeck>,
+    /// Occurrence-bound BSIM4 physical recipes accompanying prepared model anchors.
+    pub bsim4: Option<&'a model_prepare_mos::HspiceMosDeck>,
 }
 
 /// Lexical topology and electrical declarations for an immutable source deck.
@@ -112,7 +114,7 @@ pub struct ExpandedNetlist {
     /// Explicit prepared forcing resolved in each flattened instance scope.
     pub prepared_waveforms: Vec<(String, super::prepared_waveform::PreparedForcing)>,
     pub(super) prepared_resistors: super::pwl_resistor::BoundResistors,
-    pub(super) prepared_bsim3_instances: BTreeMap<String, String>,
+    pub(super) prepared_mos_instances: BTreeMap<String, String>,
     /// Root `.model` cards in declaration order, then each instance's renamed
     /// local models in first-reference order.
     pub models: Vec<ModelCard>,
@@ -270,7 +272,7 @@ pub(crate) fn expand_with_prepared_output(
         prepared_waveforms: Vec::new(),
         resistors,
         prepared_resistors: BTreeMap::new(),
-        bsim3: super::bsim3::binding::OccurrenceIndex::new(declarations.bsim3),
+        mos: super::prepared_mos::OccurrenceIndex::new([declarations.bsim3, declarations.bsim4]),
         models: Vec::new(),
         statistical_model_origins: BTreeSet::new(),
         frontend_cards: 0,
@@ -315,7 +317,7 @@ pub(crate) fn expand_with_prepared_output(
         devices: expander.devices,
         prepared_waveforms: expander.prepared_waveforms,
         prepared_resistors: expander.prepared_resistors,
-        prepared_bsim3_instances: expander.bsim3.into_names(),
+        prepared_mos_instances: expander.mos.into_names(),
         models: expander.models,
         statistical_model_origins: expander.statistical_model_origins,
         options: expander.frontend.options,
@@ -564,7 +566,7 @@ struct Expander<'a> {
     waveforms: PreparedIndex<'a>,
     resistors: super::pwl_resistor::Index,
     prepared_resistors: super::pwl_resistor::BoundResistors,
-    bsim3: super::bsim3::binding::OccurrenceIndex<'a>,
+    mos: super::prepared_mos::OccurrenceIndex<'a>,
     prepared_waveforms: Vec<(String, super::prepared_waveform::PreparedForcing)>,
     models: Vec<ModelCard>,
     statistical_model_origins: BTreeSet<String>,
@@ -1007,7 +1009,7 @@ impl<'a> Expander<'a> {
                 path,
                 directives.definition,
             )?;
-            self.bsim3.bind(original, &instance)?;
+            self.mos.bind(original, &instance)?;
             if let Some(resistor) = self.resistors.get(original, directives.definition)
                 && self
                     .prepared_resistors
