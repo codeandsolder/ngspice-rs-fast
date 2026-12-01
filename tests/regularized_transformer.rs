@@ -8,7 +8,7 @@ use ngspice_rs::devices::{
     transformer::{Regularization, Transformer},
 };
 use ngspice_rs::netlist::{Parser, source::parse_deck_text};
-use ngspice_rs::primitives::{NodeId, Real};
+use ngspice_rs::primitives::{Complex, NodeId, Real};
 
 fn close(actual: Real, expected: Real) {
     assert!(
@@ -126,11 +126,14 @@ fn regularized_winding_controls_and_dynamic_analyses() {
             let p = v("v(p)");
             let secondary = v("v(s)") - v("v(cm)");
             for (actual, expected) in [
-                (secondary, p * factor),
+                (secondary, p * Complex::real(factor)),
                 (v("i(atra:winding1)"), -secondary),
                 (v("v(meas)"), secondary),
-                (v("i(atra)"), p * shunt + secondary * (-2. * (1. + shunt))),
-                (v("i(vcm)"), p * 0.),
+                (
+                    v("i(atra)"),
+                    p * Complex::real(shunt) + secondary * Complex::real(-2. * (1. + shunt)),
+                ),
+                (v("i(vcm)"), Complex::ZERO),
             ] {
                 close(actual.re, expected.re);
                 close(actual.im, expected.im);
