@@ -147,6 +147,12 @@ impl TransientSchedule {
         self.minimum_ceiling
     }
 
+    pub(super) fn maximum_ceiling(&self) -> Real {
+        self.ceiling
+            .iter()
+            .fold(0., |max, segment| max.max(segment.step))
+    }
+
     pub(super) fn ceiling_at(&self, time: Real) -> TimingSegment {
         let index = self.ceiling.partition_point(|s| s.until <= time);
         self.ceiling[index.min(self.ceiling.len() - 1)]
