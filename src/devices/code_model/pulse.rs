@@ -4,7 +4,7 @@
 //! propagation deadline. Arrival windows in the interval analysis layer
 //! are a separate contract.
 
-use super::{Drive, Logic, Strength};
+use super::Drive;
 use crate::primitives::{Real, SpiceError, SpiceResult};
 use std::collections::BTreeMap;
 
@@ -137,6 +137,7 @@ impl PulseFilter {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Logic;
     use super::*;
     use crate::devices::code_model::Delays;
 
