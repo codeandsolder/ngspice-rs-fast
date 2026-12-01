@@ -359,3 +359,85 @@ fn source_lithography_is_applied_once_across_tasks_and_ambient_changes() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn source_v33_acnqs_has_independent_frequency_dependent_response() -> Result<()> {
+    let rows = include_str!("../fixtures/prepared_bsim3/acnqs-ngspice47.tsv")
+        .lines()
+        .filter(|row| !row.starts_with('#'))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 48);
+    for group in rows.as_chunks::<3>().0 {
+        let case = Case::parse(&mut group[0].split_whitespace())?;
+        let body = case
+            .deck(53, false, false)
+            .replace(" nqsmod=", " acnqsmod=1 nqsmod=");
+        let (bundle, netlist) = produce(&body)?;
+        let config = RunConfig::from_netlist(&netlist)?;
+        let mut circuit = config.prepared_circuit(&netlist, declarations(&bundle))?;
+        assert_eq!(
+            circuit
+                .device("m1")
+                .context("MOS occurrence")?
+                .state_count(),
+            if case.nqs == 1 { 31 } else { 28 }
+        );
+        let ac = solve(
+            &mut circuit,
+            &config,
+            AnalysisKind::Ac,
+            &["dec", "1", "1meg", "100meg"],
+        )?;
+        compare_sweep(&ac, group, true)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn exact_source_noise_boundary_does_not_substitute_native_laws() -> Result<()> {
+    for version in ["3.24", "3.3"] {
+        for nqs in [0, 1] {
+            let case = Case {
+                version,
+                sign: 1.,
+                capmod: 3,
+                nqs,
+            };
+            let (bundle, netlist) = produce(&case.deck(53, false, false))?;
+            let config = RunConfig::from_netlist(&netlist)?;
+            let mut circuit = config.prepared_circuit(&netlist, declarations(&bundle))?;
+            let result = solve(
+                &mut circuit,
+                &config,
+                AnalysisKind::Noise,
+                &["v(d)", "vg", "lin", "1", "1k", "1k"],
+            );
+            let Err(error) = result else {
+                anyhow::bail!("unqualified source noise admitted: {version}, {nqs}")
+            };
+            ensure!(
+                error
+                    .to_string()
+                    .contains("prepared BSIM3 source noise is not qualified"),
+                "{error:#}"
+            );
+        }
+    }
+    let old = Case {
+        version: "3.24",
+        sign: 1.,
+        capmod: 3,
+        nqs: 0,
+    };
+    let (bundle, netlist) = produce(
+        &old.deck(53, false, false)
+            .replace(" nqsmod=", " acnqsmod=1 nqsmod="),
+    )?;
+    let config = RunConfig::from_netlist(&netlist)?;
+    assert!(
+        config
+            .prepared_circuit(&netlist, declarations(&bundle))
+            .is_err()
+    );
+    Ok(())
+}

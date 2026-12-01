@@ -62,6 +62,16 @@ def generate(binary, root):
             for t in (0.25e-9,0.5e-9,0.75e-9,1e-9):
                 print(*prefix, "uic" if uic else "tran",f"{t:.17g}",*(f"{v:.17g}" for v in interpolated(rows,t)))
 
+def generate_acnqs(binary, root):
+    print("# ngspice-47 version polarity CAPMOD NQSMOD ACNQS coordinate complex outputs")
+    for sign, capmod, nqs in itertools.product((1,-1), range(4), (0,1)):
+        prefix = ("3.3.0", sign, capmod, nqs)
+        base = body(*prefix).replace(" nqsmod=", " acnqsmod=1 nqsmod=")
+        ac = run(binary, root, base, "ac dec 1 1meg 100meg\nwrdata ac.tsv v(d) i(vd) i(vg) i(vs) i(vb)", "ac.tsv")
+        for row in ac:
+            print(*prefix, "acnqs", *(f"{v:.17g}" for v in row))
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="source-bsim3-release-") as directory:
-        generate(sys.argv[1],Path(directory))
+        generator = generate_acnqs if "--acnqs" in sys.argv[2:] else generate
+        generator(sys.argv[1],Path(directory))
