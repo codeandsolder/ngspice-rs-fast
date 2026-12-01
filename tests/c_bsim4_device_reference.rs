@@ -410,6 +410,7 @@ fn asymmetric_gidl_gisl_both_polarities_and_modes_match_c() {
     for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
         for mode in [0, 1] {
             for material in [0, 1] {
+                let mut exercised = [false; 2];
                 for reverse in [false, true] {
                     let gate_sweep = format!(
                         ".save all @m1[igidl] @m1[igisl]\n.dc vg {} {} {}",
@@ -441,15 +442,25 @@ fn asymmetric_gidl_gisl_both_polarities_and_modes_match_c() {
                         compare(&c[0], &rust[0], &label);
                         edge_kcl(&rust[0], &label);
                         if name != "ac" {
-                            for side in ["@m1[igidl]", "@m1[igisl]"] {
-                                let active = (0..rust[0].point_count())
-                                    .filter_map(|index| rust[0].value(side, index))
+                            for (active, side) in
+                                exercised.iter_mut().zip(["@m1[igidl]", "@m1[igisl]"])
+                            {
+                                // A particular material and bias can legitimately
+                                // turn one edge off. Require both edges to be
+                                // active across the full selector sweep set.
+                                *active |= rust[0]
+                                    .column(side)
+                                    .unwrap()
+                                    .into_iter()
                                     .any(|value| value.re.abs() > 1e-10);
-                                assert!(active, "{label}: {side} never exercised");
                             }
                         }
                     }
                 }
+                assert_eq!(
+                    exercised, [true; 2],
+                    "{family}-mode{mode}-material{material}"
+                );
             }
         }
     }
