@@ -214,6 +214,37 @@ impl<'a> Constraint<'a> {
         }
     }
 
+    /// Reuse a fully solved right-hand germ if its canonical storage is
+    /// already consistent with every initial constraint.
+    fn event_matches(self, state: &Vector, history: &[Real], tol: Tolerances) -> SpiceResult<bool> {
+        let stored = |slot| {
+            history
+                .get(slot)
+                .copied()
+                .ok_or_else(|| failure("missing canonical event history"))
+        };
+        let potential = |vertex| crate::analysis::initial::potential(state, vertex);
+        let (actual, target) = match self {
+            Self::Coordinate(row, item) => (state.as_slice()[row], item.value),
+            Self::Voltage(item) => (
+                potential(item.positive) - potential(item.negative),
+                item.voltage,
+            ),
+            Self::Charge(_, item) => (stored(item.slot)?, item.target),
+            Self::LocalCharge(item) => (stored(item.slot)?, item.target),
+            Self::RateDrive(item) => (
+                item.polarity * (potential(item.positive) - potential(item.negative)),
+                item.drive_target,
+            ),
+            Self::Companion(_) => return Err(failure("unexpected numerical companion in event")),
+        };
+        let bound = self.tolerance(ResidualScale::comparison(actual, target, 0.), tol);
+        Ok(actual.is_finite()
+            && target.is_finite()
+            && bound.is_finite()
+            && (actual - target).abs() <= bound)
+    }
+
     fn absolute(self, tol: Tolerances) -> Real {
         match self {
             Self::Voltage(..) | Self::RateDrive(..) => tol.vntol,
@@ -252,6 +283,22 @@ fn constraints(storage: &ImpulseStorage) -> Vec<Constraint<'_>> {
                 .map(|(&AbsoluteRow(row), item)| Constraint::Charge(row, item)),
         )
         .collect()
+}
+
+/// Verify storage continuity of an independently converged right-hand
+/// germ, including derived inputs which cannot jump without an impulse.
+pub(in crate::analysis::initial) fn event_continuity_matches(
+    storage: &ImpulseStorage,
+    state: &Vector,
+    history: &[Real],
+    tol: Tolerances,
+) -> SpiceResult<bool> {
+    for constraint in constraints(storage) {
+        if !constraint.event_matches(state, history, tol)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A storage coordinate in the same units as its accepted history slots.

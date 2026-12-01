@@ -14,6 +14,7 @@ struct LocalizedEvent {
     time: Real,
     left: TrialPoint,
     right: TrialPoint,
+    right_limit: bool,
 }
 
 enum Localization {
@@ -66,10 +67,19 @@ impl Driver<'_> {
                 match self.resolve_branch(start, &seed, &attempt, point)? {
                     BranchResolution::Point(point) => (attempt, point, None),
                     BranchResolution::Event(event) => {
-                        let LocalizedEvent { time, left, right } = *event;
+                        let LocalizedEvent {
+                            time,
+                            left,
+                            right,
+                            right_limit,
+                        } = *event;
                         let mut ready = Self::branch_probe_step(start, &attempt, time);
                         ready.limit_to_event(time);
-                        (ready.begin(&self.steps, &self.settings)?, left, Some(right))
+                        (
+                            ready.begin(&self.steps, &self.settings)?,
+                            left,
+                            Some((right, right_limit)),
+                        )
                     }
                     BranchResolution::Probe(probe) => {
                         ready = probe;
@@ -93,7 +103,7 @@ impl Driver<'_> {
                     ready.clock.time = start.time;
                 }
                 StepDecision::Accept(next) => {
-                    return self.accept_physical(attempt, next, point, right.as_ref(), &output);
+                    return self.accept_physical(attempt, next, point, right, &output);
                 }
             }
         }
@@ -127,7 +137,7 @@ impl Driver<'_> {
         attempt: AttemptedStep,
         mut next: NextStep,
         point: TrialPoint,
-        right: Option<&TrialPoint>,
+        right: Option<(TrialPoint, bool)>,
         output: &OutputSelection<'_>,
     ) -> SpiceResult<AcceptedPoint> {
         let event = self.crosses_physical_event(&attempt);
@@ -138,7 +148,17 @@ impl Driver<'_> {
             seed,
         } = if event {
             next.order = Order::One;
-            self.derivative_event(&attempt, &point, right)?
+            match right {
+                Some((mut right, true)) => {
+                    if self.verify_derivative_event(&attempt, &point, &mut right)? {
+                        right
+                    } else {
+                        self.derivative_event(&attempt, &point, Some(&right))?
+                    }
+                }
+                Some((right, false)) => self.derivative_event(&attempt, &point, Some(&right))?,
+                None => self.derivative_event(&attempt, &point, None)?,
+            }
         } else {
             point
         };
@@ -315,6 +335,7 @@ impl Driver<'_> {
         let mut right_time = original.clock.time;
         let mut left_point = None;
         let mut right_point = endpoint;
+        let mut right_limit = original.event_start.is_none();
         let device = self
             .accepted_guards
             .changed_device(&right_point.guards)
@@ -332,6 +353,7 @@ impl Driver<'_> {
                 time: right_time,
                 left,
                 right: right_point,
+                right_limit,
             })));
         }
         // Keep both solved endpoints. Reintegrating at an unresolvable
@@ -354,6 +376,7 @@ impl Driver<'_> {
                     } else {
                         right_time = at;
                         right_point = point;
+                        right_limit = true;
                     }
                 }
                 PhysicalTrial::NotConverged { .. } => {
@@ -383,6 +406,7 @@ impl Driver<'_> {
             time: right_time,
             left,
             right: right_point,
+            right_limit,
         })))
     }
 

@@ -2850,17 +2850,16 @@ impl Driver<'_> {
         }
     }
 
-    fn derivative_event(
-        &self,
+    fn derivative_event_request<'a>(
+        &'a self,
         attempt: &AttemptedStep,
-        left: &TrialPoint,
-        right: Option<&TrialPoint>,
-    ) -> SpiceResult<TrialPoint> {
-        let request = LoadRequest {
+        solution: &'a Vector,
+    ) -> LoadRequest<'a> {
+        LoadRequest {
             mode: AnalysisMode::Instantaneous {
                 time: attempt.clock.time,
             },
-            solution: &left.x,
+            solution,
             model_context: &self.model_context,
             integration: None,
             history: &self.history,
@@ -2868,7 +2867,41 @@ impl Driver<'_> {
                 limit: crate::devices::Limit::Right,
                 timing: self.timing,
             }),
+        }
+    }
+
+    fn verify_derivative_event(
+        &self,
+        attempt: &AttemptedStep,
+        left: &TrialPoint,
+        right: &mut TrialPoint,
+    ) -> SpiceResult<bool> {
+        let request = self.derivative_event_request(attempt, &left.x);
+        let Some(overrides) = initial::verified_derivative_event(
+            &self.prepared,
+            &request,
+            &left.state,
+            &right.x,
+            &right.state,
+            self.physical_tolerances(),
+        )?
+        else {
+            return Ok(false);
         };
+        for (slot, value) in overrides {
+            self.history
+                .set_candidate_slot(&mut right.state, slot, value)?;
+        }
+        Ok(true)
+    }
+
+    fn derivative_event(
+        &self,
+        attempt: &AttemptedStep,
+        left: &TrialPoint,
+        right: Option<&TrialPoint>,
+    ) -> SpiceResult<TrialPoint> {
+        let request = self.derivative_event_request(attempt, &left.x);
         let consistent = initial::consistent_derivative_event(
             &self.prepared,
             &request,
