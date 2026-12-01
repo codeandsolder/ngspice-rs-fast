@@ -321,6 +321,8 @@ impl VoltageStorageHistory {
 /// that current and specify the local evolution equation to replace.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InitialVoltageStorage {
+    /// Oriented physical terminals of this storage coordinate.
+    pub terminals: [NodeId; 2],
     /// Optional instance voltage, otherwise read the seeded terminal voltages.
     pub voltage: Option<Real>,
     /// Local history slot containing the signed integrated quantity.
@@ -1549,26 +1551,30 @@ pub trait Device: fmt::Debug + std::any::Any {
     /// binding, independent of the physical charge scale.
     /// # Errors
     /// Invalid effective storage inputs or missing state slot.
-    fn initial_voltage_storage(
+    fn initial_voltage_storages(
         &self,
         context: &crate::devices::ModelContext,
-    ) -> SpiceResult<Option<InitialVoltageStorage>> {
+    ) -> SpiceResult<Vec<InitialVoltageStorage>> {
         let Some(storage) = self
             .storage_element(context)
             .transpose()?
             .filter(|storage| storage.kind == StorageKind::Capacitor)
         else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let slot = self
             .truncation_slot()
             .ok_or_else(|| SpiceError::circuit("missing capacitor storage slot"))?;
-        Ok(Some(InitialVoltageStorage {
+        let &[positive, negative, ..] = self.terminals() else {
+            return Err(SpiceError::circuit("voltage storage needs two terminals"));
+        };
+        Ok(vec![InitialVoltageStorage {
+            terminals: [positive, negative],
             voltage: storage.initial,
             slot,
             history: VoltageStorageHistory::Linear(storage.value),
             equation: None,
-        }))
+        }])
     }
 
     /// Nonlinear storage expression constraints used during UIC. Devices

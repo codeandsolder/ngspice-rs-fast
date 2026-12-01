@@ -43,6 +43,7 @@ impl ModelPassive {
     }
     fn reactive_load(&self, value: Real) -> ReactiveLoad<'_> {
         ReactiveLoad {
+            slot: 0,
             name: &self.name,
             terminals: self.terminals,
             value,

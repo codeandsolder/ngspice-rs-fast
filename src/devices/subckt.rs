@@ -1365,7 +1365,9 @@ impl<'a> Expander<'a> {
             .flat_map(|port| &mut port.terminals)
         {
             let rewrite = |name: &str| -> SpiceResult<String> {
-                if terminal.kind == CodePortKind::Digital {
+                if name.eq_ignore_ascii_case("null") {
+                    Ok("null".to_owned())
+                } else if terminal.kind == CodePortKind::Digital {
                     Ok(Self::rewrite_digital_node(name, &terminals.digital, path))
                 } else if terminal.kind == CodePortKind::BranchCurrent {
                     self.device_reference(name, path, definition, &instance.location)

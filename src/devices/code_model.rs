@@ -6,6 +6,9 @@ pub mod analog;
 mod continuous_switch;
 mod continuous_switch_device;
 mod frequency;
+mod phase_ramp;
+mod powered_gate;
+mod rail_output;
 pub mod rational;
 pub mod source;
 mod source_logic;
@@ -257,8 +260,10 @@ pub enum GateKind {
     And,
     /// OR.
     Or,
-    /// XOR.
+    /// Odd parity (XOR).
     Xor,
+    /// Exactly one asserted input (not odd parity for more than two inputs).
+    ExactlyOne,
     /// NAND.
     Nand,
     /// NOR.
@@ -305,6 +310,25 @@ impl GateKind {
             Self::And => and(),
             Self::Or => or(),
             Self::Xor => xor(),
+            Self::ExactlyOne => {
+                let mut asserted = false;
+                let mut unknown = false;
+                for drive in inputs {
+                    match drive.logic {
+                        Logic::One if asserted => return Logic::Zero,
+                        Logic::One => asserted = true,
+                        Logic::Unknown => unknown = true,
+                        Logic::Zero => {}
+                    }
+                }
+                if unknown {
+                    Logic::Unknown
+                } else if asserted {
+                    Logic::One
+                } else {
+                    Logic::Zero
+                }
+            }
             Self::Nand => and().invert(),
             Self::Nor => or().invert(),
             Self::Xnor => xor().invert(),
