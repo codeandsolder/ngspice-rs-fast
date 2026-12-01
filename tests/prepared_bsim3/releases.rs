@@ -273,3 +273,88 @@ fn off_and_partial_ic_are_not_lost_by_source_binding() -> Result<()> {
     }
     Ok(())
 }
+
+fn equal_plots(left: &Plot, right: &Plot, outputs: &[&str], label: &str) -> Result<()> {
+    assert_eq!(left.point_count(), right.point_count(), "{label}");
+    for row in 0..left.point_count() {
+        for name in outputs {
+            let a = left
+                .value(name, row)
+                .with_context(|| format!("{label}: missing {name}"))?;
+            let b = right
+                .value(name, row)
+                .with_context(|| format!("{label}: missing {name}"))?;
+            close(a.re, b.re, 1e-10, 1e-15, label);
+            close(a.im, b.im, 1e-10, 1e-15, label);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn hspice_level_defaults_equal_explicit_charge_selectors() -> Result<()> {
+    for version in ["3.24", "3.3"] {
+        for (level, capmod, xpart) in [(49, 0, 1), (53, 3, 0)] {
+            let case = Case {
+                version,
+                sign: 1.,
+                capmod,
+                nqs: 0,
+            };
+            let explicit = case
+                .deck(level, false, false)
+                .replace("xpart=0", &format!("xpart={xpart}"));
+            let implicit = explicit.replace(&format!(" capmod={capmod} xpart={xpart}"), "");
+            let (eb, en) = produce(&explicit)?;
+            let (ib, inn) = produce(&implicit)?;
+            let ec = RunConfig::from_netlist(&en)?;
+            let ic = RunConfig::from_netlist(&inn)?;
+            let mut e = ec.prepared_circuit(&en, declarations(&eb))?;
+            let mut i = ic.prepared_circuit(&inn, declarations(&ib))?;
+            for (kind, args) in [
+                (AnalysisKind::OperatingPoint, vec![]),
+                (AnalysisKind::Ac, vec!["dec", "1", "1meg", "100meg"]),
+            ] {
+                let left = solve(&mut e, &ec, kind, &args)?;
+                let right = solve(&mut i, &ic, kind, &args)?;
+                equal_plots(&left, &right, &OUTPUTS, version)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn source_lithography_is_applied_once_across_tasks_and_ambient_changes() -> Result<()> {
+    for version in ["3.24", "3.3"] {
+        let case = Case {
+            version,
+            sign: 1.,
+            capmod: 3,
+            nqs: 1,
+        };
+        let explicit = case.deck(53, false, false);
+        let source = explicit
+            .replace("l=1u w=5u", "l=1.25u w=2.5u")
+            .replace(" acm=10", " acm=10 lmlt=.8 wmlt=2");
+        let (sb, sn) = produce(&source)?;
+        let (eb, en) = produce(&explicit)?;
+        let sc = RunConfig::from_netlist(&sn)?;
+        let ec = RunConfig::from_netlist(&en)?;
+        let mut s = sc.prepared_circuit(&sn, declarations(&sb))?;
+        let mut e = ec.prepared_circuit(&en, declarations(&eb))?;
+        for temperature in [27., 27., 65., 65., 27.] {
+            let s_config = sc.clone().at_temperature(temperature, &sn.location)?;
+            let e_config = ec.clone().at_temperature(temperature, &en.location)?;
+            for (kind, args) in [
+                (AnalysisKind::OperatingPoint, vec![]),
+                (AnalysisKind::Ac, vec!["dec", "1", "1meg", "100meg"]),
+            ] {
+                let left = solve(&mut s, &s_config, kind, &args)?;
+                let right = solve(&mut e, &e_config, kind, &args)?;
+                equal_plots(&left, &right, &OUTPUTS, version)?;
+            }
+        }
+    }
+    Ok(())
+}
