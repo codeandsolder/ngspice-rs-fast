@@ -15,11 +15,11 @@ pub(in crate::devices) struct BinaryEvent {
 pub struct BinaryEventQueue(Option<Arc<VecDeque<BinaryEvent>>>);
 
 impl BinaryEventQueue {
-    pub(crate) fn first(&self) -> Option<BinaryEvent> {
+    pub(in crate::devices) fn first(&self) -> Option<BinaryEvent> {
         self.0.as_deref()?.front().copied()
     }
 
-    pub(crate) fn schedule(&mut self, time: Real, target: bool) -> SpiceResult<()> {
+    pub(in crate::devices) fn schedule(&mut self, time: Real, target: bool) -> SpiceResult<()> {
         if !time.is_finite() || time < 0. {
             return Err(super::state_error("invalid pending binary event time"));
         }
@@ -31,7 +31,7 @@ impl BinaryEventQueue {
         Ok(())
     }
 
-    pub(crate) fn pop_due(&mut self, time: Real) -> Option<BinaryEvent> {
+    pub(in crate::devices) fn pop_due(&mut self, time: Real) -> Option<BinaryEvent> {
         if self.first()?.time > time {
             return None;
         }
