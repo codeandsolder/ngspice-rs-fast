@@ -673,13 +673,13 @@ fn converged_diode_spectrum_matches_independent_qucsator_hb() {
     // convergence reported after 11 iterations. Qucs uses a cosine source
     // and reverses its diode terminal ordering relative to SPICE.
     let reference = [
-        Complex::real(-0.0594477961247413),
-        Complex::new(0.6918775968421407, -0.0083330897178689),
-        Complex::new(-0.0796899202417851, 0.0024747089337585),
-        Complex::new(-0.0448044643296278, 0.0019665426730398),
-        Complex::new(-0.0150255416861985, 0.0007072924002563),
-        Complex::new(0.0025148320465375, -0.0004129509216921),
-        Complex::new(0.0074792858699303, -0.0007828033738540),
+        Complex::real(-0.059_447_796_124_741_3),
+        Complex::new(0.691_877_596_842_140_7, -0.008_333_089_717_868_9),
+        Complex::new(-0.079_689_920_241_785_1, 0.002_474_708_933_758_5),
+        Complex::new(-0.044_804_464_329_627_8, 0.001_966_542_673_039_8),
+        Complex::new(-0.015_025_541_686_198_5, 0.000_707_292_400_256_3),
+        Complex::new(0.002_514_832_046_537_5, -0.000_412_950_921_692_1),
+        Complex::new(0.007_479_285_869_930_3, -0.000_782_803_373_854_0),
     ];
     let (mut circuit, config) = circuit(
         "v1 in 0 sin(0 0.8 100k 0 0 90)\nr1 in out 1k\nc1 out 0 20p\nd1 out 0 d\n.model d d(is=1e-12 cjo=0 tt=0 vj=0.7)\n.options temp=27 tnom=27",

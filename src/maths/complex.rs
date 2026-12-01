@@ -1708,7 +1708,7 @@ mod tests {
         }
         // Mixed coordinates and magnitudes plus exact cancellations.
         for i in 0..300 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let row = ((seed >> 32) % 3) as usize;
             let col = ((seed >> 40) % 3) as usize;
             let v = [1e16, 1., -1e16, 0.125, -0.125][i % 5];

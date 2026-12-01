@@ -434,7 +434,7 @@ fn prepared_polar_fir_matches_independent_three_tap_sinusoid_and_pulse() -> Spic
         write!(
             table,
             " {} {:.17e} {:.17e}",
-            k * 125000,
+            k * 125_000,
             20. * re.hypot(im).log10(),
             im.atan2(re).to_degrees()
         )

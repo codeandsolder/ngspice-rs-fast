@@ -1810,7 +1810,7 @@ mod tests {
     #[test]
     fn indexed_window_matches_original_delayed_repeat_iterator() {
         let knots = vec![(-0., 0.), (0.0012, 1.), (0.0025, 0.), (0.0031, 2.)];
-        for delay in [-0.000013, 0., 0.000013] {
+        for delay in [-0.000_013, 0., 0.000_013] {
             let source = PwlSource::new(knots.clone(), delay, Some(0.0012)).unwrap();
             let period = knots[3].0 - knots[1].0;
             let mut complete = Vec::<Real>::new();

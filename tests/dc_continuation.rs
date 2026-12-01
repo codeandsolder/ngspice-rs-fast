@@ -23,7 +23,7 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 
-const VT: f64 = (1.38064852e-23 / 1.6021766208e-19) * 300.15;
+const VT: f64 = (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
 /// 1 mA through a 1 mA-saturation diode: direct Newton needs more than four
 /// iterations, while source stepping converges within four at every stage.
 const DIFFICULT: &str = "i1 0 a 1m\nd1 a 0 dm\n.model dm d(is=1m)";

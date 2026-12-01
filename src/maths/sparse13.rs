@@ -4113,7 +4113,7 @@ mod tests {
     fn row_and_column_exchange_match_reference_permutations_for_sparse_patterns() {
         let mut seed = 0x22ac_b703_ef84_a911_u64;
         let mut sample = || {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             seed >> 32
         };
         for n in [1, 2, 3, 5, 9, 16] {
@@ -4353,7 +4353,7 @@ mod tests {
             let mut products = PivotProducts::new(size).unwrap();
             let mut seed = 71_u64;
             for i in 0..6000 {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
                 let at = ((seed >> 32) as usize) % size;
                 let v = ((seed >> 48) % 17) as i64 - 2;
                 products.set(at, v);
@@ -4412,7 +4412,7 @@ mod tests {
                 for row in 1..=n {
                     entries.push((row, (row - 1 + shift) % n + 1, 16.));
                     for _ in 0..3 {
-                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
                         let col = (seed >> 32) as usize % n + 1;
                         let value = if seed & 1 == 0 { 0.125 } else { -0.25 };
                         entries.push((row, col, value));
@@ -5471,7 +5471,7 @@ mod tests {
             entries.push((i, i, 20.));
             seen.insert((i, i));
             for j in 0..5 {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
                 let c = (seed >> 32) as usize % n + 1;
                 if seen.insert((i, c)) {
                     entries.push((i, c, if j == 0 { -0. } else { 0.125 }));

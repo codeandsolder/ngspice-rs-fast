@@ -2780,7 +2780,7 @@ mod tests {
             stepping: super::Stepping::Decade,
             steps: 3,
             start: 1.,
-            stop: 4.6060996915966586,
+            stop: 4.606_099_691_596_658_6,
         };
         // On platforms whose log10 differs, still check the grid policy
         // against the separately rounded product on that platform.

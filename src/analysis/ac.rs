@@ -645,7 +645,7 @@ mod tests {
         let mut circuit = config.circuit(&netlist).unwrap();
         let request = config.plan_for(&netlist.analyses[0]).unwrap();
         let plot = request.run(&mut circuit, &config.context()).unwrap();
-        for (row, reference) in [-4.5, 1.9951733971375833, 1.9999995498230105]
+        for (row, reference) in [-4.5, 1.995_173_397_137_583_3, 1.999_999_549_823_010_5]
             .into_iter()
             .enumerate()
         {

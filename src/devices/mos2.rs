@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn depletion_width_retains_reference_density_product_order() {
         let mut model = level(0., 0., true, 0.);
-        for nsub in [1.23456789e14, 1.3456789e16, 9.87345e17] {
+        for nsub in [1.234_567_89e14, 1.345_678_9e16, 9.87345e17] {
             model.surface.nsub = Some(nsub);
             let expected = ((EPSILON_SI + EPSILON_SI) / (CHARGE * nsub * 1e6)).sqrt();
             assert_eq!(

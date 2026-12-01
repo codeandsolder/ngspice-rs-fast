@@ -10,7 +10,7 @@ use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
 use ngspice_rs::primitives::AnalysisKind;
 use std::path::Path;
-const VT: f64 = (1.38064852e-23 / 1.6021766208e-19) * 300.15;
+const VT: f64 = (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
 fn circuit(body: &str) -> Circuit {
     let n = Parser::new()
         .parse_deck(&parse_deck_text(

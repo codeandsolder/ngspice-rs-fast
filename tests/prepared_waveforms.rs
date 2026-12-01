@@ -390,13 +390,13 @@ fn explicit_root_candidate_rebinds_without_changing_source_rows_or_ac() {
 
 #[test]
 fn rounded_periodic_knots_cannot_silently_collapse() {
-    let period = 1.169423730035861e-89;
-    let origin = -1.3266700643923667e-90;
+    let period = 1.169_423_730_035_861e-89;
+    let origin = -1.326_670_064_392_366_7e-90;
     let wave = pwl(
         vec![
             knot(0., 0., 0.),
-            knot(9.999089847601106e-90, 0., 1.),
-            knot(9.999089847601113e-90, 1., 0.),
+            knot(9.999_089_847_601_106e-90, 0., 1.),
+            knot(9.999_089_847_601_113e-90, 1., 0.),
         ],
         Some(Repeat {
             origin,

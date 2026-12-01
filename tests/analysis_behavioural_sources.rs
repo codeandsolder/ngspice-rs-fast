@@ -45,7 +45,7 @@ fn a_nonlinear_operating_point_satisfies_the_device_equations() {
     // A diode-like B current from a 1 V source through 1k: the solved node
     // must satisfy KCL with the exponential (to Newton tolerance).
     let deck = "vin in 0 dc 1\nr1 in a 1k\nb1 a 0 i=1e-14*(exp(v(a)/0.025852)-1)";
-    let kcl = |a: f64| (1. - a) / 1e3 - 1e-14 * ((a / 0.025852).exp() - 1.);
+    let kcl = |a: f64| (1. - a) / 1e3 - 1e-14 * ((a / 0.025_852).exp() - 1.);
     // ngspice's NIiter defaults (reltol 1e-3, vntol 1e-6) stop once the
     // update is within tolerance and return the iterate the last load used
     // (CKTrhsOld). C ngspice (SPARSE) gives v(a) = 0.6291468590192147 for

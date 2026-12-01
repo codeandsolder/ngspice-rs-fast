@@ -293,7 +293,7 @@ fn source_initialization_cannot_be_omitted_or_bound_for_the_wrong_analysis() -> 
     let mut count = 0;
     plan.run(&work, |result| {
         let plot = &result.plots[0];
-        for (name, expected) in [("v(cp)", 7.8125), ("v(cn)", 4.375), ("v(lp)", -19.9999998)] {
+        for (name, expected) in [("v(cp)", 7.8125), ("v(cn)", 4.375), ("v(lp)", -19.999_999_8)] {
             assert!((plot.value(name, 0).unwrap().re - expected).abs() < 1e-5);
         }
         count += 1;

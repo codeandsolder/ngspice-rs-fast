@@ -14,7 +14,7 @@ use std::path::Path;
 
 use ngspice_conformance::fixtures;
 
-const VT: f64 = (1.38064852e-23 / 1.6021766208e-19) * 300.15;
+const VT: f64 = (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
 
 fn netlist(body: &str) -> ngspice_rs::netlist::ast::Netlist {
     Parser::new()
@@ -51,7 +51,7 @@ fn entry(matrix: &SparseMatrix, row: usize, col: usize) -> f64 {
 #[test]
 fn operating_point_obeys_independent_gummel_poon_equations_and_kcl() {
     let model = "is=1e-15 bf=100 br=2 vaf=50 var=10 ikf=10m ikr=1m ise=1e-14 ne=1.5 isc=1e-14 nc=2 rb=100 rbm=10 re=2 rc=5";
-    let legacy_vt = (1.3806226e-23 / 1.6021918e-19) * 300.15;
+    let legacy_vt = (1.380_622_6e-23 / 1.602_191_8e-19) * 300.15;
     for (family, pol, vt) in [
         ("npn", 1., VT),
         ("pnp", -1., VT),
@@ -104,24 +104,24 @@ fn mixed_thermal_conventions_match_independent_saturation_currents() {
     for (temp, legacy_ic, native_ic, legacy_ib, native_ib) in [
         (
             -30.,
-            0.009273769520897595,
-            0.009268867219610736,
-            0.00010078238320271607,
-            0.00010071085939234458,
+            0.009_273_769_520_897_595,
+            0.009_268_867_219_610_736,
+            0.000_100_782_383_202_716_07,
+            0.000_100_710_859_392_344_58,
         ),
         (
             27.,
-            0.10677327952666454,
-            0.10672691389191268,
-            0.005358872646165118,
-            0.005354550361926742,
+            0.106_773_279_526_664_54,
+            0.106_726_913_891_912_68,
+            0.005_358_872_646_165_118,
+            0.005_354_550_361_926_742,
         ),
         (
             95.,
-            0.5772918837663642,
-            0.5770333602215145,
-            0.13844845897562896,
-            0.13832637287993252,
+            0.577_291_883_766_364_2,
+            0.577_033_360_221_514_5,
+            0.138_448_458_975_628_96,
+            0.138_326_372_879_932_52,
         ),
     ] {
         let mut deck = String::new();
