@@ -523,15 +523,15 @@ fn a_root_model_used_only_inside_a_body_is_evaluated() {
 #[test]
 fn inactive_models_respect_shadowing_and_defining_scope() {
     let mut c = circuit(
-        ".model dm r(r={missing})\n\\
-         .subckt div a b\n.param local_r=1k\n.model dm r(r={local_r})\n\\
-         .model unused d(is={missing_local})\nr1 a b dm\n.ends div\n\\
+        ".model dm r(r={missing})\n\
+         .subckt div a b\n.param local_r=1k\n.model dm r(r={local_r})\n\
+         .model unused d(is={missing_local})\nr1 a b dm\n.ends div\n\
          v1 in 0 10\nx1 in out div\nr2 out 0 1k\n.op",
     )
     .unwrap();
     assert_eq!(node_voltage(&mut c, "out"), 5.0);
     let active = circuit(
-        ".subckt div a b\n.model dm r(r={missing})\nr1 a b dm\n.ends div\n\\
+        ".subckt div a b\n.model dm r(r={missing})\nr1 a b dm\n.ends div\n\
          v1 in 0 10\nx1 in out div\nr2 out 0 1k\n.op",
     );
     assert!(active.unwrap_err().to_string().contains("missing"));
@@ -540,10 +540,10 @@ fn inactive_models_respect_shadowing_and_defining_scope() {
 #[test]
 fn shared_definition_demands_each_callers_visible_model() {
     let mut c = circuit(
-        ".param root_r=2k\n.model dm r(r={root_r})\n\\
-         .subckt leaf a b\nr1 a b dm\n.ends leaf\n\\
-         .subckt left a b\n.param local_r=1k\n.model dm r(r={local_r})\nxleaf a b leaf\n.ends left\n\\
-         .subckt right a b\nxleaf a b leaf\n.ends right\n\\
+        ".param root_r=2k\n.model dm r(r={root_r})\n\
+         .subckt leaf a b\nr1 a b dm\n.ends leaf\n\
+         .subckt left a b\n.param local_r=1k\n.model dm r(r={local_r})\nxleaf a b leaf\n.ends left\n\
+         .subckt right a b\nxleaf a b leaf\n.ends right\n\
          v1 in 0 10\nx1 in o1 left\nx2 in o2 right\nr1 o1 0 1k\nr2 o2 0 1k\n.op",
     ).unwrap();
     assert_eq!(node_voltage(&mut c, "o1"), 5.0);
