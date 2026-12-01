@@ -38,13 +38,13 @@ impl WhiteFlickerNoise {
     }
 
     /// Whether this generator is present at all spectral points.
-    #[must_use]
+    #[must_use = "the result indicates whether to allocate a noise source"]
     pub const fn active(self) -> bool {
         self.amplitude != 0.
     }
 
     /// Whether this generator requires frequency-local evaluation.
-    #[must_use]
+    #[must_use = "the result determines whether spectral refresh is needed"]
     pub const fn depends_on_frequency(self) -> bool {
         self.active() && self.corner != 0.
     }
@@ -83,7 +83,7 @@ impl WhiteFlickerNoise {
                 let (numerator, power) = if sum.is_finite() {
                     (sum, 0)
                 } else {
-                    (0.5 * frequency + 0.5 * self.corner, 1)
+                    (0.5_f64.mul_add(self.corner, 0.5 * frequency), 1)
                 };
                 Wide::product_ratio(
                     &[self.amplitude, self.amplitude, numerator],
@@ -100,8 +100,9 @@ impl WhiteFlickerNoise {
     }
 }
 
-/// Physical primary-input current noise, independent of the deterministic
-/// input filters. Each input has its own ground-referenced generator.
+/// Physical primary-input current noise, independent of the deterministic input filters.
+///
+/// Each input has its own ground-referenced generator.
 /// Frequency-proportional common-mode current has two independent coherent
 /// generators, one returning through each supply rail.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
