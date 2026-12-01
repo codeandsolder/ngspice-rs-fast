@@ -57,6 +57,11 @@ pub struct PreparedDifferentialInput {
     size: ElaborationSize,
 }
 
+pub(super) struct BoundInputNetwork {
+    pub(super) devices: Vec<Box<dyn Device>>,
+    pub(super) sense: [NodeId; 2],
+}
+
 fn invalid(message: &str) -> SpiceError {
     SpiceError::circuit(format!("differential input network: {message}"))
 }
@@ -163,9 +168,9 @@ impl PreparedDifferentialInput {
         }
         let mut sense = inputs;
         circuit.add_prepared_devices(self.size, |nodes| {
-            let (devices, bound) = self.build(nodes, name, inputs, rails)?;
-            sense = bound;
-            Ok(devices)
+            let bound = self.build(nodes, name, inputs, rails)?;
+            sense = bound.sense;
+            Ok(bound.devices)
         })?;
         Ok(sense)
     }
@@ -178,7 +183,7 @@ impl PreparedDifferentialInput {
         name: &str,
         inputs: [NodeId; 2],
         rails: [NodeId; 2],
-    ) -> SpiceResult<(Vec<Box<dyn Device>>, [NodeId; 2])> {
+    ) -> SpiceResult<BoundInputNetwork> {
         let mut devices: Vec<Box<dyn Device>> = Vec::new();
         reserve(&mut devices, self.size.devices, None)?;
         let mut sense = inputs;
@@ -204,7 +209,7 @@ impl PreparedDifferentialInput {
                 )?;
                 capacitance(
                     &mut devices,
-                    format!("{name}#pole{index}"),
+                    &format!("{name}#pole{index}"),
                     [*node, rails[1]],
                     buffer.capacitance,
                     0.,
@@ -215,7 +220,7 @@ impl PreparedDifferentialInput {
             for (rail, (&terminal, value)) in rails.iter().zip(row).enumerate() {
                 capacitance(
                     &mut devices,
-                    format!("{name}#input{index}rail{rail}"),
+                    &format!("{name}#input{index}rail{rail}"),
                     [node, terminal],
                     value,
                     self.damping_scale,
@@ -224,12 +229,12 @@ impl PreparedDifferentialInput {
         }
         capacitance(
             &mut devices,
-            format!("{name}#differential"),
+            &format!("{name}#differential"),
             sense,
             self.differential_capacitance,
             self.damping_scale,
         )?;
-        Ok((devices, sense))
+        Ok(BoundInputNetwork { devices, sense })
     }
 }
 
@@ -256,7 +261,7 @@ fn bind_stage(
 
 fn capacitance(
     devices: &mut Vec<Box<dyn Device>>,
-    name: String,
+    name: &str,
     terminals: [NodeId; 2],
     value: Real,
     damping_scale: Real,

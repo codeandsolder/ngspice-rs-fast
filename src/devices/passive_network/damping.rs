@@ -259,7 +259,7 @@ pub(in crate::devices) struct DampingShunt {
 }
 
 impl DampingShunt {
-    pub(in crate::devices) fn new(
+    pub(in crate::devices) const fn new(
         name: String,
         terminals: [NodeId; 2],
         damping: AnalysisDamping,
