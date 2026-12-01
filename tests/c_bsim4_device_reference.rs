@@ -372,6 +372,57 @@ fn bsim4_nqs_partition_regions_match_c() {
     }
 }
 
+/// Compare instantaneous physical samples to a substantially finer
+/// numerical companion trajectory. Refine the C step once more and
+/// independently require the two C estimates to agree at every port time.
+/// In particular, do not use C's first backward-difference gate current
+/// as an estimate of the exact one-sided derivative at that step's end.
+fn compare_refined_transient(coarse: &Plot, fine: &Plot, rust: &Plot, label: &str) {
+    let times = |plot: &Plot| {
+        plot.column("time")
+            .unwrap()
+            .iter()
+            .map(|t| t.re)
+            .collect::<Vec<_>>()
+    };
+    let coarse_grid = times(coarse);
+    let fine_grid = times(fine);
+    let rust_grid = times(rust);
+    assert!(coarse_grid.len() > rust_grid.len());
+    assert!(fine_grid.len() > coarse_grid.len());
+    assert!(!rust_grid.is_empty());
+    assert_eq!(rust_grid[0].to_bits(), fine_grid[0].to_bits());
+    assert!((rust_grid[rust_grid.len() - 1] - fine_grid[fine_grid.len() - 1]).abs() <= 1e-24);
+    for variable in fine.variables() {
+        let name = variable.name.as_str();
+        let fine_values: Vec<_> = fine.column(name).unwrap().iter().map(|v| v.re).collect();
+        let coarse_values: Vec<_> = coarse.column(name).unwrap().iter().map(|v| v.re).collect();
+        let actual = rust
+            .column(name)
+            .unwrap_or_else(|| panic!("{label}: port has no {name}"));
+        let scale = fine_values.iter().map(|v| v.abs()).fold(0., f64::max);
+        let sample = |grid: &[f64], values: &[f64], time: f64| {
+            let k = grid.partition_point(|&t| t < time).clamp(1, grid.len() - 1);
+            let weight = (time - grid[k - 1]) / (grid[k] - grid[k - 1]);
+            weight.mul_add(values[k] - values[k - 1], values[k - 1])
+        };
+        for (&time, value) in rust_grid.iter().zip(actual) {
+            let expected = sample(&fine_grid, &fine_values, time);
+            let bound = 1e-3_f64.mul_add(expected.abs(), 1e-6_f64.mul_add(scale, 1e-30));
+            let coarse_sample = sample(&coarse_grid, &coarse_values, time);
+            assert!(
+                (coarse_sample - expected).abs() <= bound,
+                "{label} {name} at {time:e}: C reference refinement {coarse_sample:e} vs {expected:e}"
+            );
+            assert!(
+                (value.re - expected).abs() <= bound,
+                "{label} {name} at {time:e}: port {:e}, C {expected:e}",
+                value.re
+            );
+        }
+    }
+}
+
 /// Compare the augmented physical transient against the ordinary C NQS
 /// companion. The two derivative sources force the physical derivative
 /// array without changing the transistor's electrical circuit.
@@ -397,11 +448,21 @@ fn bsim4_augmented_physical_transient_matches_c() {
                     ".tran ",
                     "b1 first 0 v=1p*ddt(v(s))\nb2 out 0 v=1p*ddt(v(first))\nr1 out 0 1k\n.tran ",
                 );
-                let c = c_plots(&binary, &deck, &label);
+                let coarse = c_plots(
+                    &binary,
+                    &deck.replace("50p 0 0.1p", "50p 0 0.0005p"),
+                    &label,
+                );
+                let fine = c_plots(
+                    &binary,
+                    &deck.replace("50p 0 0.1p", "50p 0 0.00025p"),
+                    &label,
+                );
                 let rust = rust_plots(&physical);
-                assert_eq!(c.len(), 1, "{label}: C plot count");
+                assert_eq!(coarse.len(), 1, "{label}: C plot count");
+                assert_eq!(fine.len(), 1, "{label}: refined C plot count");
                 assert_eq!(rust.len(), 1, "{label}: Rust plot count");
-                compare(&c[0], &rust[0], &label);
+                compare_refined_transient(&coarse[0], &fine[0], &rust[0], &label);
             }
         }
     }

@@ -1962,6 +1962,62 @@ mod tests {
         assert!(current.is_nan() && derivative.is_nan());
     }
 
+    fn nqs_candidate(
+        run: &crate::devices::PreparedRun<'_>,
+        request: &crate::devices::LoadRequest<'_>,
+        point: crate::devices::physical_dae::PhysicalDaeTaylor,
+        time_scale: Real,
+    ) -> SpiceResult<crate::devices::TrialState> {
+        let mut canonical = point.candidate_states;
+        for (slot, charge) in point.storage {
+            canonical.extend([
+                (slot, charge.values[0]),
+                (slot + 1, charge.values[1] / time_scale),
+            ]);
+        }
+        let candidate =
+            run.physical_candidate_state(request, &canonical, point.terminal_currents)?;
+        for (slot, value) in canonical {
+            assert_eq!(candidate.values()[slot].to_bits(), value.to_bits());
+        }
+        Ok(candidate)
+    }
+
+    fn check_nqs_publication(
+        run: &crate::devices::PreparedRun<'_>,
+        request: &crate::devices::LoadRequest<'_>,
+        first: crate::devices::physical_dae::PhysicalDaeTaylor,
+        again: crate::devices::physical_dae::PhysicalDaeTaylor,
+        changed: crate::devices::physical_dae::PhysicalDaeTaylor,
+        hot: &ModelContext,
+        storage_slot: usize,
+    ) -> SpiceResult<()> {
+        let accepted = nqs_candidate(run, request, first, 1e-12)?;
+        let stale = nqs_candidate(run, request, again, 1e-12)?;
+        let mut history = request.history.clone();
+        history.commit(accepted)?;
+        let snapshot = history.accepted(1).unwrap().to_vec();
+        let rejected = nqs_candidate(
+            run,
+            &crate::devices::LoadRequest {
+                model_context: hot,
+                history: &history,
+                ..*request
+            },
+            changed,
+            1e-12,
+        )?;
+        assert_ne!(
+            rejected.values()[storage_slot].to_bits(),
+            snapshot[storage_slot].to_bits()
+        );
+        drop(rejected);
+        assert_eq!(history.accepted(1), Some(snapshot.as_slice()));
+        assert!(history.commit(stale).is_err());
+        assert_eq!(history.accepted(1), Some(snapshot.as_slice()));
+        Ok(())
+    }
+
     #[test]
     fn traced_nqs_germs_preserve_net_storage_and_companion_observations() -> SpiceResult<()> {
         use crate::devices::{Circuit, Limit, TransientTiming};
@@ -2042,7 +2098,27 @@ mod tests {
         );
         assert_eq!(first.candidate_states, again.candidate_states);
         assert_eq!(before, circuit.state_history()?);
-        Ok(())
+        use crate::devices::{Forcing, LoadRequest};
+        let request = LoadRequest {
+            mode: AnalysisMode::Instantaneous { time: 0. },
+            solution: &state[0],
+            model_context: &model,
+            integration: None,
+            history: &before,
+            forcing: Some(Forcing {
+                limit: Limit::Right,
+                timing,
+            }),
+        };
+        check_nqs_publication(
+            &run,
+            &request,
+            first,
+            again,
+            changed,
+            &hot,
+            slots.start + state::QSTATE,
+        )
     }
 
     #[test]

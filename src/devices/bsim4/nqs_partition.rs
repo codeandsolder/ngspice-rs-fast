@@ -280,6 +280,38 @@ mod tests {
     }
 
     #[test]
+    fn physical_partition_selects_one_sided_thresholds() -> crate::primitives::SpiceResult<()> {
+        use crate::maths::taylor::{Jet, differential::Differential};
+        let oxide = 0.25;
+        let threshold = 1e-5 * oxide;
+        for (xpart, fallback) in [(0., 0.4_f64), (0.5, 0.5), (1., 0.)] {
+            for (charge, slope, outside) in [
+                (0., 0., false),
+                (threshold, 0., false),
+                (-threshold, 0., false),
+                (threshold, threshold, true),
+                (threshold, -threshold, false),
+                (-threshold, threshold, false),
+                (-threshold, -threshold, true),
+            ] {
+                let channel = Differential::<1>::variable(0, Jet::affine(2, charge, slope))?;
+                let drain = Differential::constant(2, charge * 0.25);
+                let fraction = super::local_drain_fraction(xpart, oxide, &channel, drain)?;
+                if outside {
+                    assert_eq!(fraction.value.value().to_bits(), 0.25_f64.to_bits());
+                    assert!((fraction.value.coefficients()[1] + 0.25).abs() <= 1e-15);
+                    assert!((fraction.value.coefficients()[2] - 0.25).abs() <= 1e-15);
+                } else {
+                    assert_eq!(fraction.value.value().to_bits(), fallback.to_bits());
+                    assert!(fraction.value.coefficients()[1..].iter().all(|v| *v == 0.));
+                    assert!(fraction.gradient.iter().all(Option::is_none));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn bulk_is_reconstructed_after_orientation_mapping() {
         // Fraction zero: the quotient's nonbulk derivatives reduce to the
         // supplied intrinsic drain derivatives. With this asymmetric scale,
