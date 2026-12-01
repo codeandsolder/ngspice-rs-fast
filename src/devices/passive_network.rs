@@ -252,6 +252,12 @@ enum TerminalDampingBias {
     Retained,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StorageShuntBias {
+    Retained,
+    Excluded,
+}
+
 /// Validated, occurrence-specific network. No source parsing or graph
 /// construction is required during analysis or device loading.
 #[derive(Debug, Clone, PartialEq)]
@@ -261,7 +267,7 @@ pub struct PreparedPassiveNetwork {
     temperature: Option<Real>,
     contextual: Option<Arc<PassiveParameters>>,
     terminal_damping_bias: TerminalDampingBias,
-    exclude_storage_shunts_in_bias: bool,
+    storage_shunt_bias: StorageShuntBias,
     noiseless: bool,
     parallel_noise_magnitude: bool,
     initialization: Option<PassiveInitialization>,
@@ -380,7 +386,7 @@ impl PreparedPassiveNetwork {
             temperature: input.temperature,
             contextual: None,
             terminal_damping_bias: TerminalDampingBias::Excluded,
-            exclude_storage_shunts_in_bias: false,
+            storage_shunt_bias: StorageShuntBias::Retained,
             noiseless: false,
             parallel_noise_magnitude: false,
             initialization,
@@ -646,7 +652,7 @@ impl PreparedPassiveNetwork {
                             Role::TerminalDamping | Role::ContextualTerminalDamping
                         ))
             } else {
-                self.exclude_storage_shunts_in_bias
+                self.storage_shunt_bias == StorageShuntBias::Excluded
                     && matches!(role, Role::StorageShunt | Role::StorageDamping)
             }
         })
@@ -931,7 +937,7 @@ pub(super) enum ConditionalNetworkSelection {
 /// A removed storage instance still reserves its written instance identity,
 /// but contributes no devices or private nodes.
 pub(super) enum NetworkPlan {
-    Storage(Option<PreparedPassiveNetwork>),
+    Storage(Option<Box<PreparedPassiveNetwork>>),
     Voltage(Box<PreparedVoltageNetwork>),
 }
 
@@ -990,7 +996,7 @@ impl StorageInput {
 }
 
 impl NetworkPlan {
-    pub(super) const fn conditional_selection(&self) -> Option<ConditionalNetworkSelection> {
+    pub(super) fn conditional_selection(&self) -> Option<ConditionalNetworkSelection> {
         match self {
             Self::Voltage(network) => network.conditional_selection,
             Self::Storage(Some(network)) => network.conditional_selection,
@@ -1193,7 +1199,11 @@ impl NetworkPlan {
         };
         contextual.apply(&mut network, &instance.location)?;
         network.terminal_damping_bias = terminal_damping_bias;
-        network.exclude_storage_shunts_in_bias = exclude_storage;
+        network.storage_shunt_bias = if exclude_storage {
+            StorageShuntBias::Excluded
+        } else {
+            StorageShuntBias::Retained
+        };
         network.conditional_selection = uncoupled
             .filter(|r| *r != 0.)
             .map(|_| ConditionalNetworkSelection::Inductor { coupled });
@@ -1221,7 +1231,7 @@ impl NetworkPlan {
         if let Some(control) = report::parse_control(values)? {
             network = network.with_current_control(control);
         }
-        Ok(Self::Storage(Some(network)))
+        Ok(Self::Storage(Some(Box::new(network))))
     }
 
     fn damping(
@@ -1256,6 +1266,32 @@ impl NetworkPlan {
         Ok((damping != AnalysisDamping::default()).then_some(damping))
     }
 
+    fn aggregate_bias(
+        terminal: bool,
+        coefficients: &std::collections::BTreeMap<&str, Real>,
+    ) -> SpiceResult<bool> {
+        Ok(
+            match coefficients
+                .get("pn_storage_bias_aggregate")
+                .copied()
+                .unwrap_or(0.)
+            {
+                0. => terminal,
+                1. if !terminal => true,
+                1. => {
+                    return Err(SpiceError::circuit(
+                        "aggregate storage bias conflicts with terminal bias",
+                    ));
+                }
+                _ => {
+                    return Err(SpiceError::circuit(
+                        "aggregate storage bias selector must be 0 or 1",
+                    ));
+                }
+            },
+        )
+    }
+
     fn initialization(
         kind: StorageKind,
         initial: Option<Real>,
@@ -1269,24 +1305,7 @@ impl NetworkPlan {
         let terminal = ["op", "dc", "ac", "noise", "tran"]
             .into_iter()
             .any(|phase| coefficients.contains_key(format!("pn_terminal_bias_{phase}").as_str()));
-        let aggregate = match coefficients
-            .get("pn_storage_bias_aggregate")
-            .copied()
-            .unwrap_or(0.)
-        {
-            0. => terminal,
-            1. if !terminal => true,
-            1. => {
-                return Err(SpiceError::circuit(
-                    "aggregate storage bias conflicts with terminal bias",
-                ));
-            }
-            _ => {
-                return Err(SpiceError::circuit(
-                    "aggregate storage bias selector must be 0 or 1",
-                ));
-            }
-        };
+        let aggregate = Self::aggregate_bias(terminal, coefficients)?;
         let zero_series = coefficients.get("pn_terminal_bias_zero_series").copied();
         if zero_series.is_some() && !terminal {
             return Err(SpiceError::circuit(
