@@ -159,7 +159,7 @@ fn diffusion_open_end(t: f64, rcl2: f64) -> f64 {
     for k in 0..200 {
         let n = f64::from(2 * k + 1);
         let sign = if k % 2 == 0 { 1. } else { -1. };
-        sum = f64::mul_add((sign / n), (-n * n * PI * PI * t / (4. * rcl2)).exp(), sum);
+        sum = f64::mul_add(sign / n, (-n * n * PI * PI * t / (4. * rcl2)).exp(), sum);
     }
     (4. / PI).mul_add(-sum, 1.)
 }
@@ -233,7 +233,7 @@ fn dc_matches_c_two_ports() {
     let vc = zin / (50. + zin);
     assert!((v("v(c)") - vc).abs() < 1e-9, "{} {vc}", v("v(c)"));
     // v(d) = v(c) / (cosh + Z0/RL sinh).
-    let vd = vc / f64::mul_add((z0 / 100.), gl.sinh(), gl.cosh());
+    let vd = vc / f64::mul_add(z0 / 100., gl.sinh(), gl.cosh());
     assert!((v("v(d)") - vd).abs() < 1e-9, "{} {vd}", v("v(d)"));
 }
 

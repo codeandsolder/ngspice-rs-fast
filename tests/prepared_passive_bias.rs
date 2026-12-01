@@ -152,7 +152,7 @@ fn inductor_bias_enforces_total_current_then_restores_flux_dynamics() {
         let tran = plans[1].run(&mut c, &config.context()).unwrap();
         close(
             last(&tran, "i(l1)"),
-            f64::mul_add((initial_i - 1e-2), (-3_f64).exp(), 1e-2),
+            f64::mul_add(initial_i - 1e-2, (-3_f64).exp(), 1e-2),
             1e-6,
         );
     }
@@ -431,8 +431,8 @@ fn polynomial_bias_reuses_storage_branches_and_releases_constraints() {
 
         let ac = plans[1].run(&mut c, &config.context()).unwrap();
         let omega = std::f64::consts::TAU * 1000.;
-        let cv = 1e-6 * f64::mul_add((0.1 * initial_v), initial_v, 0.25f64.mul_add(initial_v, 1.));
-        let li = 2e-3 * f64::mul_add((0.1 * initial_i), initial_i, 0.25f64.mul_add(initial_i, 1.));
+        let cv = 1e-6 * f64::mul_add(0.1 * initial_v, initial_v, 0.25f64.mul_add(initial_v, 1.));
+        let li = 2e-3 * f64::mul_add(0.1 * initial_i, initial_i, 0.25f64.mul_add(initial_i, 1.));
         let rc = omega * 10. * cv;
         let xl = omega * li;
         let cap = ac.value("v(b)", 0).unwrap();

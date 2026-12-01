@@ -706,7 +706,7 @@ fn bipolar_and_diode_fixed_stamps_replay_the_unbound_matrix() {
             let mut x = bias.clone();
             for (k, element) in x.as_mut_slice().iter_mut().enumerate() {
                 *element = f64::mul_add(
-                    (0.0001 * (f64::from(step) + 1.)),
+                    0.0001 * (f64::from(step) + 1.),
                     (k % 3) as f64 - 1.,
                     *element,
                 );
@@ -1004,7 +1004,7 @@ fn bipolar_reverse_diffusion_and_depletion_crossings_are_localized()
                 let base_current = 1e-12f64.mul_add(vbe + vbc, be / 100. + bc / 2.);
                 let collector_current = 1e-12f64.mul_add(
                     collector,
-                    1e-12f64.mul_add(-vbc, f64::mul_add((be - bc), inverse_qb, -(bc / 2.))),
+                    1e-12f64.mul_add(-vbc, f64::mul_add(be - bc, inverse_qb, -(bc / 2.))),
                 );
                 let diffusion = if vbe > 0. {
                     5e-9 * f64::mul_add(gbe, inverse_qb, -(be / 10.))

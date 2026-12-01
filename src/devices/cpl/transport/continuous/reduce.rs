@@ -848,7 +848,7 @@ mod tests {
                     .map(|i| {
                         let time = Real::from(i) / 64.;
                         let wave =
-                            sign * amplitude * f64::mul_add((0.001 * time), 1. - time, 0.2 + time);
+                            sign * amplitude * f64::mul_add(0.001 * time, 1. - time, 0.2 + time);
                         Knot { time, wave }
                     })
                     .collect();
@@ -927,9 +927,8 @@ mod tests {
                 let y = sample(knots, b, 0.).unwrap().evaluate(&delta);
                 let u = sample(&reduced, a, 0.).unwrap().evaluate(&delta);
                 let v = sample(&reduced, b, 0.).unwrap().evaluate(&delta);
-                exact_energy = f64::mul_add((b - a), product_integral(x, y, x, y), exact_energy);
-                reduced_energy =
-                    f64::mul_add((b - a), product_integral(u, v, u, v), reduced_energy);
+                exact_energy = f64::mul_add(b - a, product_integral(x, y, x, y), exact_energy);
+                reduced_energy = f64::mul_add(b - a, product_integral(u, v, u, v), reduced_energy);
                 assert!(energy_factor * reduced_energy <= exact_energy + 1e-12);
                 assert!((u - x).abs() <= 1e-3 * (1. + delta[0].abs() + delta[1].abs()));
             }

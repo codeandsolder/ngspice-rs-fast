@@ -870,7 +870,7 @@ fn assert_conserved(values: &[f64], label: &str) {
     let total: f64 = values.iter().sum();
     let magnitude: f64 = values.iter().map(|x| x.abs()).sum();
     assert!(
-        total.abs() <= f64::mul_add((256. * f64::EPSILON), magnitude, 1e-26),
+        total.abs() <= f64::mul_add(256. * f64::EPSILON, magnitude, 1e-26),
         "{label}: residual={total:e}, magnitude={magnitude:e}, values={values:?}"
     );
 }

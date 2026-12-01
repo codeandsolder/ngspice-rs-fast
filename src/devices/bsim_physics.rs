@@ -1899,7 +1899,7 @@ mod tests {
                     };
                     let arg = scale / (0.003 * 1e-10_f64.mul_add(t, depth).sqrt() * factor);
                     let e = arg.exp();
-                    let expected = e / f64::mul_add((2. * e), MIN_EXP, (e - 1.).powi(2));
+                    let expected = e / f64::mul_add(2. * e, MIN_EXP, (e - 1.).powi(2));
                     close(value_at(&rolloff.value.value, t), expected, 1e-15);
                 }
             }
@@ -1932,7 +1932,7 @@ mod tests {
                     x
                 };
                 let expected = f64::mul_add(
-                    (0.5 * eta),
+                    0.5 * eta,
                     -drain,
                     0.2f64.mul_add(
                         -narrow,
@@ -2533,7 +2533,7 @@ mod tests {
                 // Reference's original, unrationalized charge formula.
                 let reference = f64::mul_add(
                     extra,
-                    -f64::mul_add((0.5 * kappa), secondary - 1., half),
+                    -f64::mul_add(0.5 * kappa, secondary - 1., half),
                     (base + extra) * v,
                 );
                 close(value_at(&charge.value, sample), reference, 2e-23);

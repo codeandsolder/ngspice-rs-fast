@@ -111,7 +111,7 @@ fn uic_rl_current_matches_the_analytic_decay_and_has_the_branch_current_sign() {
         assert!((current[0] - i0).abs() < 1e-3, "{label}: {}", current[0]);
         if terminals == "a 0" {
             let error = max_error(&plot, "i(l1)", |t| {
-                f64::mul_add((i0 - 0.1), (-t / 1e-3).exp(), 0.1)
+                f64::mul_add(i0 - 0.1, (-t / 1e-3).exp(), 0.1)
             });
             assert!(error < 5e-6, "{label}: error {error:e}");
             println!("uic RL: max current error {error:.3e} A");

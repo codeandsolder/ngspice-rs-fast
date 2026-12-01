@@ -135,7 +135,7 @@ fn thermal_reduction_divides_by_one_plus_delta_power() {
     close(cold, 2e-3 * 1.5 * 1.5, 1e-7, 0.);
     close(
         channel(delta),
-        cold / f64::mul_add((delta / 2. * vds), cold, 1.),
+        cold / f64::mul_add(delta / 2. * vds, cold, 1.),
         1e-9,
         1e-15,
     );

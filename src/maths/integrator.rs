@@ -1241,7 +1241,7 @@ mod tests {
                         value(time)
                     })
                     .collect::<Vec<_>>();
-                let previous = f64::mul_add((2. * curvature), -c.dt(), 3.);
+                let previous = f64::mul_add(2. * curvature, -c.dt(), 3.);
                 let q = c.advance_from_rate(&accepted, Some(previous), 3.).unwrap();
                 assert!(close(q, value(0.)), "{method:?} order {order}: {q}");
                 let mut samples = vec![q];

@@ -66,7 +66,7 @@ fn mixed_voltage_current_column_scales_pivot_repeated_rhs_and_owned_snapshots() 
             );
             close(
                 error.row_bounds[1],
-                tol * f64::mul_add((1.0 + 2e20), x.max_abs(), b[1].abs()),
+                tol * f64::mul_add(1.0 + 2e20, x.max_abs(), b[1].abs()),
             );
             assert!(
                 error
@@ -140,7 +140,7 @@ fn complex_frequency_assembly_pivot_scales_phases_and_snapshot() {
         );
         close(
             error.row_bounds[1],
-            tol * f64::mul_add((1.0 + 2e20), max_x, rhs[1].magnitude()),
+            tol * f64::mul_add(1.0 + 2e20, max_x, rhs[1].magnitude()),
         );
         assert!(
             error

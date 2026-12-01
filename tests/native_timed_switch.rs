@@ -654,7 +654,7 @@ fn instantaneous_stiff_switch_rc_converges_to_piecewise_physical_solution() -> S
     let rise = 1.101e-6;
     let fall = 4.101e-6;
     // Exact convolution of the initial 1 ns linear source ramp with RC.
-    let initial = steady0 * f64::mul_add((tau0 / 1e-9), (-1e-9_f64 / tau0).exp_m1(), 1.);
+    let initial = steady0 * f64::mul_add(tau0 / 1e-9, (-1e-9_f64 / tau0).exp_m1(), 1.);
     let evolve = |initial: f64, steady: f64, dt: f64, tau: f64| {
         (initial - steady).mul_add((-dt / tau).exp(), steady)
     };
@@ -662,7 +662,7 @@ fn instantaneous_stiff_switch_rc_converges_to_piecewise_physical_solution() -> S
     let before_fall = evolve(before_rise, steady1, fall - rise, tau1);
     let expected = |time: f64| {
         if time < 1e-9 {
-            steady0 * f64::mul_add((tau0 / 1e-9), (-time / tau0).exp_m1(), time / 1e-9)
+            steady0 * f64::mul_add(tau0 / 1e-9, (-time / tau0).exp_m1(), time / 1e-9)
         } else if time < rise {
             evolve(initial, steady0, time - 1e-9, tau0)
         } else if time < fall {

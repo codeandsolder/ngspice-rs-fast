@@ -1173,7 +1173,7 @@ mod tests {
                 // Naive summation has O(n*epsilon) relative-to-L1 error.
                 // The unreduced phase also has O(k*periods*TAU*epsilon) error.
                 let bound =
-                    f64::mul_add((8. * 3.), std::f64::consts::TAU, geometry.samples() as Real)
+                    f64::mul_add(8. * 3., std::f64::consts::TAU, geometry.samples() as Real)
                         * Real::EPSILON
                         * magnitude;
                 for (obtained, expected) in prepared.sums.iter().zip(wanted) {

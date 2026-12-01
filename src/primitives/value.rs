@@ -767,7 +767,7 @@ mod tests {
             let quotient = a / b;
             // Exact real numerator is -epsilon^2 * scale^2, even though
             // the two rounded products cancel. It must not become zero.
-            let expected = -(epsilon * epsilon) / f64::mul_add((1. - epsilon), 1. - epsilon, 1.);
+            let expected = -(epsilon * epsilon) / f64::mul_add(1. - epsilon, 1. - epsilon, 1.);
             assert!((quotient.re / expected - 1.).abs() < 1e-14);
             assert!((quotient.im + 1.).abs() < 1e-14);
         }

@@ -514,7 +514,7 @@ fn continuous_physical_taylor_preserves_all_laws_and_one_sided_joins() -> SpiceR
             // Include the bounded joins and the unbounded floor. The
             // reference below is independent of the engine's local germs.
             let floor = if logarithmic {
-                (1e-12_f64).log((0.01_f64))
+                (1e-12_f64).log(0.01_f64)
             } else {
                 (1e-9 - 1000.) / (10. - 1000.)
             };

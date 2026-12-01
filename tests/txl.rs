@@ -511,7 +511,7 @@ fn fallback_rc_first_moment_matches_the_analytic_ladder() {
     }
     // 0.01 ns max step resolves the ~0.75 ns RC moment; the bound includes
     // trapezoidal quadrature and companion discretization, not C fitting.
-    close(area, f64::mul_add((9.8 / 1.3), 1e-10, 0.05e-9), 1e-3, 1e-15);
+    close(area, f64::mul_add(9.8 / 1.3, 1e-10, 0.05e-9), 1e-3, 1e-15);
     close(
         value(&plot, "v(2)", plot.point_count() - 1),
         dc_gain,

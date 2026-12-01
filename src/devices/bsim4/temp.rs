@@ -2505,7 +2505,7 @@ mod tests {
             let actual = thermal_bandgap_difference(nominal, temperature, 1.16, 7.02e-4, 1108.);
             let reverse = thermal_bandgap_difference(temperature, nominal, 1.16, 7.02e-4, 1108.);
             assert!(
-                (actual + reverse).abs() < f64::mul_add((8. * f64::EPSILON), actual.abs(), 1e-30)
+                (actual + reverse).abs() < f64::mul_add(8. * f64::EPSILON, actual.abs(), 1e-30)
             );
         }
         assert!(log_temperature_ratio(1e-300, 1e300).is_finite());
@@ -2880,8 +2880,8 @@ mod junction_preparation_tests {
                                     forward_threshold: 2e-12,
                                     reverse_threshold: ratio
                                         * f64::mul_add(
-                                            ((if side == 0 { 1e-6 } else { 2e-6 })
-                                                * (if side == 0 { 1.0 } else { 4.0 })),
+                                            (if side == 0 { 1e-6 } else { 2e-6 })
+                                                * (if side == 0 { 1.0 } else { 4.0 }),
                                             1e-10,
                                             area * density + perimeter * 1e-10,
                                         ),

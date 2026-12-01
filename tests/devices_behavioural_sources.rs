@@ -248,7 +248,7 @@ fn values_follow_the_c_functions() {
     // sin/cos/tan reduce their argument like C's MODULUS before evaluating.
     let x: Real = 100.;
     let reduced = f64::mul_add(
-        (Real::from((x / (2. * std::f64::consts::PI)) as i32) * 2.),
+        Real::from((x / (2. * std::f64::consts::PI)) as i32) * 2.,
         -std::f64::consts::PI,
         x,
     );

@@ -63,7 +63,7 @@ fn the_simplest_level_three_card_is_the_square_law_with_c_defaults() {
         let junction = 4.0f64.mul_add(GMIN, -reverse(1e-14, -4., vt));
         close(
             -p.value("i(vd)", 0).unwrap().re,
-            f64::mul_add((0.5 * kp * 5.), (3f64 - 0.8).powi(2), junction),
+            f64::mul_add(0.5 * kp * 5., (3f64 - 0.8).powi(2), junction),
             1e-9,
             1e-18,
         );

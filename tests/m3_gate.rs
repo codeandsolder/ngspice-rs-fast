@@ -389,7 +389,7 @@ fn coupled() -> Model {
     // E v' = [(vin - va)/R1 ; -vb/R2], E = [[c1+c12, -c12], [-c12, c2+c12]].
     let (r1, r2, c1, c12, c2) = (1e3, 1e3, 1e-6, 2e-6, 1e-6);
     let coupling_squared = c12 * c12;
-    let det = f64::mul_add((c1 + c12), c2 + c12, -coupling_squared);
+    let det = f64::mul_add(c1 + c12, c2 + c12, -coupling_squared);
     let inv = [[(c2 + c12) / det, c12 / det], [c12 / det, (c1 + c12) / det]];
     Model {
         lti: Lti {
@@ -629,7 +629,7 @@ fn energy_balance_holds_for_rc_rl_and_rlc_drives() {
             10.,
             |p, k| {
                 f64::mul_add(
-                    (0.5 * 1e-6),
+                    0.5 * 1e-6,
                     column(p, "v(out)")[k].powi(2),
                     0.5 * 1e-3 * column(p, "i(l1)")[k].powi(2),
                 )
@@ -641,7 +641,7 @@ fn energy_balance_holds_for_rc_rl_and_rlc_drives() {
             10.,
             |p, k| {
                 f64::mul_add(
-                    (0.5 * 1e-6),
+                    0.5 * 1e-6,
                     column(p, "v(out)")[k].powi(2),
                     0.5 * 1e-3 * column(p, "i(l1)")[k].powi(2),
                 )

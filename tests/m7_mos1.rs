@@ -160,8 +160,8 @@ fn transient_meyer_charge_advances_with_the_averaged_half_capacitances() {
     let (gs, gd) = meyer_linear(2.3 - 0.8, 0.35, cox);
     close(s[14], gs, 1e-12, 0.);
     close(s[15], gd, 1e-12, 0.);
-    let qgs = f64::mul_add((2.3 - 2.), gs + gs1 + ovs, old[4]);
-    let qgd = f64::mul_add(((2.3 - 0.35) - 1.8), gd + gd1 + ovd, old[6]);
+    let qgs = f64::mul_add(2.3 - 2., gs + gs1 + ovs, old[4]);
+    let qgd = f64::mul_add((2.3 - 0.35) - 1.8, gd + gd1 + ovd, old[6]);
     close(s[4], qgs, 1e-12, 0.);
     close(s[6], qgd, 1e-12, 0.);
     // Backward Euler: the derivative is (q - q1) / dt and the companion
@@ -336,7 +336,7 @@ fn process_extraction_follows_mos1temp() {
         -p.value("i(vd)", 0).unwrap().re,
         4.0f64.mul_add(
             GMIN,
-            f64::mul_add((0.5 * 40e-6 * 5.), (3. - vto).powi(2), 1e-14),
+            f64::mul_add(0.5 * 40e-6 * 5., (3. - vto).powi(2), 1e-14),
         ),
         1e-9,
         1e-15,
@@ -358,7 +358,7 @@ fn temperature_scales_kp_threshold_and_saturation_current_per_mos1temp() {
     let p = op(&mut c);
     close(
         -p.value("i(vd)", 0).unwrap().re,
-        4.0f64.mul_add(GMIN, f64::mul_add((0.5 * kp * 5.), (3. - vbi).powi(2), is)),
+        4.0f64.mul_add(GMIN, f64::mul_add(0.5 * kp * 5., (3. - vbi).powi(2), is)),
         1e-9,
         1e-15,
     );
@@ -371,7 +371,7 @@ fn temperature_scales_kp_threshold_and_saturation_current_per_mos1temp() {
         -p.value("i(vd)", 0).unwrap().re,
         4.0f64.mul_add(
             GMIN,
-            f64::mul_add((0.5 * 60e-6 * 5.), (3f64 - 0.9).powi(2), 1e-13),
+            f64::mul_add(0.5 * 60e-6 * 5., (3f64 - 0.9).powi(2), 1e-13),
         ),
         1e-12,
         1e-15,

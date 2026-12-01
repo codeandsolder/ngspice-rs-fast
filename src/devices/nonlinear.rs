@@ -2613,8 +2613,8 @@ mod tests {
                             }
                         } else {
                             let czf2 = cz / f2;
-                            let tail = czf2
-                                * f64::mul_add((m / (p + p)), v * v - fcp * fcp, f3 * (v - fcp));
+                            let tail =
+                                czf2 * f64::mul_add(m / (p + p), v * v - fcp * fcp, f3 * (v - fcp));
                             let c = czf2 * (f3 + m * v / p);
                             if diffusion.is_some() {
                                 (f64::mul_add(cz, f1, q0) + tail, c0 + c)
@@ -2657,7 +2657,7 @@ mod tests {
         assert_eq!(current.to_bits(), conductance.to_bits());
         let law = DepletionLaw::new(0.7, 1., 0.5);
         let (q, c) = law.charge(0.35, 2e-12, None);
-        assert!(f64::mul_add((0.7 * 2e-12), -std::f64::consts::LN_2, q).abs() < 1e-27);
+        assert!(f64::mul_add(0.7 * 2e-12, -std::f64::consts::LN_2, q).abs() < 1e-27);
         assert!((c - 4e-12).abs() < 1e-27);
     }
 
@@ -2812,7 +2812,7 @@ mod tests {
         let bottom = t.csat * (v / t.vt).exp() / t.vt;
         let expected = (current * factor).mul_add(
             c_derivative,
-            f64::mul_add((1e-11 * (v / vterec).exp() / vterec), factor, bottom),
+            f64::mul_add(1e-11 * (v / vterec).exp() / vterec, factor, bottom),
         );
         assert!((p.ac_conductance - expected).abs() < 1e-12 * expected);
         assert_ne!(p.ac_conductance, p.junction.conductance);
@@ -2829,13 +2829,8 @@ mod tests {
         let (tk, tn) = (398.15, 300.15);
         let vt = K_OVER_Q * tk;
         let t = thermal("is=1e-14 n=1.2 eg=1.2 xti=2", "", 125.);
-        let expected = 1e-14
-            * f64::mul_add(
-                (2. / 1.2),
-                (tk / tn).ln(),
-                (tk / tn - 1.) * 1.2 / (1.2 * vt),
-            )
-            .exp();
+        let expected =
+            1e-14 * f64::mul_add(2. / 1.2, (tk / tn).ln(), (tk / tn - 1.) * 1.2 / (1.2 * vt)).exp();
         assert!((t.csat / expected - 1.).abs() < 1e-12);
         // DTEMP offsets the circuit temperature; TEMP replaces it.
         let offset = thermal("is=1e-14", "dtemp=98", 27.);

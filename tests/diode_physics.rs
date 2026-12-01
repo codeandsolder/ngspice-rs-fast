@@ -91,7 +91,7 @@ fn temperature_sweep_follows_the_saturation_current_law() {
         let celsius = 15.0f64.mul_add(point as f64, -40.);
         let t = celsius + 273.15;
         let vte = 1.05 * K_OVER_Q * t;
-        let is = 2e-14 * f64::mul_add((2.5 / 1.05), (t / tn).ln(), (t / tn - 1.) * 1.2 / vte).exp();
+        let is = 2e-14 * f64::mul_add(2.5 / 1.05, (t / tn).ln(), (t / tn - 1.) * 1.2 / vte).exp();
         let rs = 5. * 3e-3f64.mul_add(t - tn, 1.);
         let v = real(&p, "v(a)", point);
         // Solve the junction (with gmin) for its voltage independently.
@@ -261,7 +261,7 @@ fn soft_recovery_ac_has_the_physical_relaxation_pole() {
                 .exp();
         let g = is * (0.7 / vt).exp() / vt + GMIN;
         let dt = temp - 27.;
-        let tt = 100e-9 * f64::mul_add((1e-5 * dt), dt, 0.003f64.mul_add(dt, 1.));
+        let tt = 100e-9 * f64::mul_add(1e-5 * dt, dt, 0.003f64.mul_add(dt, 1.));
         for k in 0..p.point_count() {
             let wtt = std::f64::consts::TAU * real(&p, "frequency", k) * tt;
             let x = vp * wtt;

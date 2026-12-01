@@ -113,7 +113,7 @@ fn threshold_clm_and_body_terms_follow_mos6load() {
         // The drain junction is reverse biased by vds + 0.8 V.
         close(
             n,
-            f64::mul_add((vds + 0.8), GMIN, expected + 1e-14),
+            f64::mul_add(vds + 0.8, GMIN, expected + 1e-14),
             1e-9,
             1e-18,
         );
@@ -124,7 +124,7 @@ fn threshold_clm_and_body_terms_follow_mos6load() {
         ));
         close(
             p,
-            -f64::mul_add((vds + 0.8), GMIN, expected + 1e-14),
+            -f64::mul_add(vds + 0.8, GMIN, expected + 1e-14),
             1e-9,
             1e-18,
         );

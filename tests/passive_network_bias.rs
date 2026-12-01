@@ -329,7 +329,7 @@ fn aggregate_storage_local_bias_excludes_leakage_but_preserves_series_and_observ
                 let tau = copies * 1e-6 / (1. / total + leak);
                 for i in 1..tran.point_count() {
                     let time = at(tran, "time", i).re;
-                    let vc = f64::mul_add((storage - asymptote), (-time / tau).exp(), asymptote);
+                    let vc = f64::mul_add(storage - asymptote, (-time / tau).exp(), asymptote);
                     let current = (1. - vc) / total;
                     close(
                         at(tran, "v(p)", i),
@@ -397,7 +397,7 @@ fn aggregate_winding_bias_is_independent_of_parallel_copy_count() -> SpiceResult
                 let steady = vth / total;
                 for i in 1..plots[3].point_count() {
                     let time = at(&plots[3], "time", i).re;
-                    let current = f64::mul_add((i0 - steady), (-time / tau).exp(), steady);
+                    let current = f64::mul_add(i0 - steady, (-time / tau).exp(), steady);
                     close(
                         at(&plots[3], "i(l1#intrinsic)", i),
                         Complex::real(current),

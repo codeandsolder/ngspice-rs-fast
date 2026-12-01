@@ -779,7 +779,7 @@ mod tests {
                         };
                         expected_current = f64::mul_add(density, -(value - 1.), expected_current);
                         expected_slope =
-                            f64::mul_add((density * gradient), derivative, expected_slope);
+                            f64::mul_add(density * gradient, derivative, expected_slope);
                     }
                     close(sample(&current.inner.value, time), expected_current, 1e-26);
                     close(sample(&slope.inner.value, time), expected_slope, 1e-26);

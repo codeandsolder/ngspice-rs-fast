@@ -294,7 +294,7 @@ fn prepared_model_stamps_exact_newton_equations_and_ac_linearization() {
     let history = c.state_history().unwrap();
     let (matrix, rhs, trial) = load(&c, &history, &[0.5, 0.], None);
     let i = 2e-4f64.mul_add((0.5_f64).powi(3), 1e-3 * 0.5);
-    let g = f64::mul_add((3. * 2e-4), 0.5_f64.powi(2), 1e-3);
+    let g = f64::mul_add(3. * 2e-4, 0.5_f64.powi(2), 1e-3);
     close(matrix.get(0, 0), g);
     close(matrix.get(0, 1), -g);
     close(rhs.as_slice()[0], g.mul_add(0.5, -i));
@@ -311,7 +311,7 @@ fn prepared_model_stamps_exact_newton_equations_and_ac_linearization() {
             None,
         )
         .unwrap();
-    let capacitance = f64::mul_add((3. * 2e-7), 0.5_f64.powi(2), 1e-6);
+    let capacitance = f64::mul_add(3. * 2e-7, 0.5_f64.powi(2), 1e-6);
     close(system.a.get(0, 0), g);
     close(system.e.get(0, 0), capacitance);
     close(system.e.get(0, 1), -capacitance);
@@ -361,13 +361,13 @@ fn transient_accept_reject_and_candidate_reprepare_are_isolated() {
     );
     close(
         matrix.get(0, 0),
-        f64::mul_add((3. * 2e-4), 0.5_f64.powi(2), 2e-3),
+        f64::mul_add(3. * 2e-4, 0.5_f64.powi(2), 2e-3),
     );
     close(
         load(&c, &c.state_history().unwrap(), &[0.5, 0.], None)
             .0
             .get(0, 0),
-        f64::mul_add((3. * 2e-4), 0.5_f64.powi(2), 1e-3),
+        f64::mul_add(3. * 2e-4, 0.5_f64.powi(2), 1e-3),
     );
 }
 
@@ -547,7 +547,7 @@ fn prepared_model_noise_is_source_backed_not_assumed_zero() {
                 *density,
                 4. * ngspice_rs::devices::noise::BOLTZMANN
                     * 300.15
-                    * f64::mul_add((3. * 2e-4), 0.4_f64.powi(2), 1e-3),
+                    * f64::mul_add(3. * 2e-4, 0.4_f64.powi(2), 1e-3),
             );
             assert_eq!(injections.len(), 2);
         }
@@ -884,7 +884,7 @@ impl Kernel for ElectrothermalKernel {
             0.,
             -2. * g * v,
             2. * g * v,
-            f64::mul_add((dgdt * v), -v, prepared.heat_conductance),
+            f64::mul_add(dgdt * v, -v, prepared.heat_conductance),
             0.,
             -prepared.relaxation_conductance,
             prepared.relaxation_conductance,

@@ -120,7 +120,7 @@ fn an_open_line_doubles_at_the_far_end_and_returns_at_two_td() {
         f64::midpoint(1., gamma) * source(t - 2e-9)
     });
     let near = worst(&plot, "v(a)", |t| {
-        f64::mul_add((0.5 * gamma), source(t - 4e-9), 0.5 * source(t))
+        f64::mul_add(0.5 * gamma, source(t - 4e-9), 0.5 * source(t))
     });
     assert!(far < 1e-9, "{far}");
     assert!(near < 1e-9, "{near}");

@@ -98,7 +98,7 @@ fn repeated_analysis_contexts_adjust_without_cached_or_cumulative_temperature() 
         AnalysisContext::default(),
     ] {
         let dt = context.temperature - context.nominal_temperature;
-        let r = 1000.0 * f64::mul_add((0.0001 * dt), dt, 0.01f64.mul_add(dt, 1.0));
+        let r = 1000.0 * f64::mul_add(0.0001 * dt, dt, 0.01f64.mul_add(dt, 1.0));
         let c = 1e-6 * 0.002f64.mul_add(dt, 1.0);
         let l = 1e-3 * 0.004f64.mul_add(dt, 1.0);
         let literal = format!(
