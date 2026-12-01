@@ -26,19 +26,12 @@ Independent native ngspice 47 circuit fixtures in
 `tests/fixtures/native_bsim3v32` cover 256 loaded DC/AC/noise circuits, 128
 transient circuits with both channel orientations, and repeated setup,
 temperature sweeps and reset. Native references include internal prime and
-charge coordinates. The physical laws are shared, not separate solver-side
-copies of the native model.
-
-Reference fixture generation is CI-only tooling in
-`.github/scripts/native-bsim3v32`. To regenerate the fixtures with a pinned
-native simulator, run from the repository root:
-
-```sh
-uv run --no-project python .github/scripts/native-bsim3v32/generate.py "$NGSPICE_BIN" > tests/fixtures/native_bsim3v32/circuit.tsv
-uv run --no-project python .github/scripts/native-bsim3v32/lifecycle.py "$NGSPICE_BIN" > tests/fixtures/native_bsim3v32/lifecycle.tsv
-uv run --no-project python .github/scripts/native-bsim3v32/lifecycle.py "$NGSPICE_BIN" --mixed > tests/fixtures/native_bsim3v32/lifecycle-mixed.tsv
-uv run --no-project python .github/scripts/native-bsim3v32/transient.py "$NGSPICE_BIN" > tests/fixtures/native_bsim3v32/transient.tsv
-```
+charge coordinates. Reproduce all four committed tables without modifying them
+using `cargo xtask native-bsim3-fixtures --ngspice /path/to/ngspice-47 --check`.
+The command uses independent ngspice 47 KLU decks, bounded execution, isolated
+scratch storage, and exact binary64 comparison. Explicit `--capture` writes
+new evidence for review; the default is read-only. The physical laws are
+shared, not separate solver-side copies of the native model.
 
 The mixed lifecycle fixture was reproduced byte-for-byte with the installed
 ngspice 47 reference (executable SHA-256
@@ -46,9 +39,7 @@ ngspice 47 reference (executable SHA-256
 The separate 47+ reference at revision `059066b5` differs for nominal
 temperature setup events in this matrix (138 of 448 rows, maximum relative
 capacitance difference 5.85%). Do not regenerate this fixture against the
-newer oracle without explicitly reconciling its setup semantics. Both
-original and relocated generators produce identical results for the same
-reference binary.
+newer oracle without explicitly reconciling its setup semantics.
 
 **BSIM4 (4.8.3, `bsim4/`, levels 14/54) is ported and simulates every
 analysis C supports for it:** `.op`, `.dc` (sources, temperature, instance
