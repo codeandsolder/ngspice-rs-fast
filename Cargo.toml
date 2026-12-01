@@ -99,27 +99,27 @@ winnow = { version = "1.0.4", default-features = false, features = ["std", "pars
 
 [dependencies]
 winnow.workspace = true
-model-compact-intrinsic = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4859a6b34404c7a32337541d0f8a5e7fbc008686" }
-model-kernel-bsim = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4859a6b34404c7a32337541d0f8a5e7fbc008686" }
-model-kernel-mextram = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4859a6b34404c7a32337541d0f8a5e7fbc008686" }
-model-kernel-api = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4859a6b34404c7a32337541d0f8a5e7fbc008686" }
-model-analysis-plan = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4859a6b34404c7a32337541d0f8a5e7fbc008686" }
-model-normalize-ngspice = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4859a6b34404c7a32337541d0f8a5e7fbc008686" }
-model-kernel-diode = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4859a6b34404c7a32337541d0f8a5e7fbc008686" }
-model-preprocess-command = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4859a6b34404c7a32337541d0f8a5e7fbc008686" }
-model-statistics = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4859a6b34404c7a32337541d0f8a5e7fbc008686" }
-model-kernel-ekv = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4859a6b34404c7a32337541d0f8a5e7fbc008686" }
-model-prepare-mos = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4859a6b34404c7a32337541d0f8a5e7fbc008686" }
-model-prepare-osdi = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4859a6b34404c7a32337541d0f8a5e7fbc008686" }
+model-compact-intrinsic = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "c09e293c5d8385456594e28ce8792cfe3c197591" }
+model-kernel-bsim = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "c09e293c5d8385456594e28ce8792cfe3c197591" }
+model-kernel-mextram = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "c09e293c5d8385456594e28ce8792cfe3c197591" }
+model-kernel-api = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "c09e293c5d8385456594e28ce8792cfe3c197591" }
+model-analysis-plan = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "c09e293c5d8385456594e28ce8792cfe3c197591" }
+model-normalize-ngspice = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "c09e293c5d8385456594e28ce8792cfe3c197591" }
+model-kernel-diode = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "c09e293c5d8385456594e28ce8792cfe3c197591" }
+model-preprocess-command = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "c09e293c5d8385456594e28ce8792cfe3c197591" }
+model-statistics = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "c09e293c5d8385456594e28ce8792cfe3c197591" }
+model-kernel-ekv = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "c09e293c5d8385456594e28ce8792cfe3c197591" }
+model-prepare-mos = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "c09e293c5d8385456594e28ce8792cfe3c197591" }
+model-prepare-osdi = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "c09e293c5d8385456594e28ce8792cfe3c197591" }
 object = { version = "0.41.0", default-features = false, features = ["read_core"] }
 sha2 = "0.11"
 anyhow = "1"
 
-ngspice-rs-preprocess = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4859a6b34404c7a32337541d0f8a5e7fbc008686" }
+ngspice-rs-preprocess = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "c09e293c5d8385456594e28ce8792cfe3c197591" }
 
 [dev-dependencies]
 ngspice-conformance = { path = "conformance/support" }
-model-kernel-vdmos = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4859a6b34404c7a32337541d0f8a5e7fbc008686" }
+model-kernel-vdmos = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "c09e293c5d8385456594e28ce8792cfe3c197591" }
 tempfile = "3"
 serde_json = "1"
 

@@ -1,0 +1,16 @@
+Nested brace phase witnesses
+Vx x 0 0
+.func d() {(V(x)+.3-3/10)*1e16}
+.func s() {(.3-3/10)*1e16}
+.func discard(x) {0}
+.func select(a,b) {a}
+B1 a 0 V={(V(x)+{.3}-3/10)*1e16}
+B2 b 0 V={(V(x)+.3-{3/10})*1e16}
+B3 c 0 V={d()+{s()}}
+B4 e 0 V={discard(V(x))+(0.3-3/10)*1e16}
+B5 f 0 V={select(0,V(x))+(0.3-3/10)*1e16}
+B6 g 0 V={if(1,0,V(x))+(0.3-3/10)*1e16}
+B7 h 0 V={d()+(0.3-3/10)*1e16}
+B8 i 0 V={d()+{(0.3-3/10)*1e16}}
+.op
+.end

@@ -716,6 +716,8 @@ fn parse_error(span: &SourceSpan, message: String) -> SpiceError {
     SpiceError::parse(span.start.clone(), message)
 }
 
+use model_normalize_ngspice::native_scalar::LTSPICE_RUNTIME_VALUE;
+
 impl Resolver<'_> {
     // Macro arguments retain their original source spans when textually
     // substituted. Resolve their prepared identity in the caller frame, not
@@ -744,7 +746,7 @@ impl Resolver<'_> {
         if self.exact {
             BExprKind::Number {
                 value,
-                spelling: format_literal(value),
+                spelling: value.to_string(),
             }
         } else {
             spliced(value)
@@ -997,6 +999,94 @@ impl Resolver<'_> {
         self.resolve(operand, depth, frame)
     }
 
+    fn prepared_runtime_leaf(
+        &mut self,
+        expr: &BExpr,
+        arguments: &[BExpr],
+        depth: usize,
+        frame: Option<&MacroFrame<'_, BExpr>>,
+    ) -> SpiceResult<BExpr> {
+        let [leaf] = arguments else {
+            return Err(parse_error(
+                &expr.span,
+                "prepared runtime value expects one leaf".into(),
+            ));
+        };
+        match &leaf.kind {
+            BExprKind::Number { .. } => Ok(leaf.clone()),
+            BExprKind::Name(name) => {
+                if let Some((actual, outer)) = macro_argument(frame, name) {
+                    return self.resolve(actual, depth + 1, outer);
+                }
+                let Some(value) = self.scope.get(name) else {
+                    return self.name(leaf, name);
+                };
+                if self.syntax_only {
+                    // Preserve parameter dependencies even for a formal
+                    // source name that would otherwise be a runtime symbol.
+                    let span = leaf.span.clone();
+                    return Ok(BExpr {
+                        kind: BExprKind::Value(Box::new(ParameterExpression {
+                            text: name.clone(),
+                            braced: false,
+                            quoted: false,
+                            span: span.clone(),
+                            behavioural_alternative: None,
+                            root: Expr {
+                                kind: ExprKind::Identifier(name.clone()),
+                                span: span.clone(),
+                            },
+                        })),
+                        span,
+                    });
+                }
+                let value = model_normalize_ngspice::ltspice::substitute_parameter(value)
+                    .map_err(|error| parse_error(&expr.span, error.to_string()))?;
+                Ok(BExpr {
+                    kind: BExprKind::Number {
+                        value,
+                        spelling: value.to_string(),
+                    },
+                    span: expr.span.clone(),
+                })
+            }
+            _ => Err(parse_error(
+                &expr.span,
+                "prepared runtime value requires a number or name".into(),
+            )),
+        }
+    }
+
+    fn prepared_phase(
+        &mut self,
+        expr: &BExpr,
+        arguments: &[BExpr],
+        depth: usize,
+        frame: Option<&MacroFrame<'_, BExpr>>,
+    ) -> SpiceResult<BExpr> {
+        let [static_branch, runtime_branch] = arguments else {
+            return Err(parse_error(
+                &expr.span,
+                "prepared phase selection expects two alternatives".into(),
+            ));
+        };
+        // Expand only dependency syntax first. In particular, an unused
+        // formal must not make an otherwise static occurrence dynamic.
+        let previous = std::mem::replace(&mut self.syntax_only, true);
+        let expanded = self.resolve(runtime_branch, depth + 1, frame);
+        self.syntax_only = previous;
+        let expanded = expanded?;
+        if expanded.uses_runtime() {
+            if previous {
+                Ok(expanded)
+            } else {
+                self.resolve(runtime_branch, depth + 1, frame)
+            }
+        } else {
+            self.resolve(static_branch, depth + 1, frame)
+        }
+    }
+
     fn call(
         &mut self,
         expr: &BExpr,
@@ -1005,6 +1095,32 @@ impl Resolver<'_> {
         depth: usize,
         frame: Option<&MacroFrame<'_, BExpr>>,
     ) -> SpiceResult<BExpr> {
+        use model_normalize_ngspice::native_scalar::{LTSPICE_INVALID_PHASE, LTSPICE_PHASE_SELECT};
+        match name {
+            LTSPICE_RUNTIME_VALUE => {
+                return self.prepared_runtime_leaf(expr, arguments, depth, frame);
+            }
+            LTSPICE_PHASE_SELECT => return self.prepared_phase(expr, arguments, depth, frame),
+            "ltspice_substitute" => {
+                let [value] = arguments else {
+                    return Err(parse_error(
+                        &expr.span,
+                        "prepared substitution expects one scalar".into(),
+                    ));
+                };
+                let previous = std::mem::replace(&mut self.exact, true);
+                let result = self.resolve(value, depth + 1, frame);
+                self.exact = previous;
+                return result;
+            }
+            LTSPICE_INVALID_PHASE if !self.syntax_only => {
+                return Err(parse_error(
+                    &expr.span,
+                    "selected LTspice numeric phase is syntactically invalid".into(),
+                ));
+            }
+            _ => {}
+        }
         if !self.syntax_only && name.starts_with(model_statistics::PREPARED_PREFIX) {
             return self.prepared_call(expr, name, arguments, depth, frame);
         }
