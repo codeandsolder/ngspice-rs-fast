@@ -118,8 +118,44 @@ fn measured_coupled_bias_and_physical_flux() -> SpiceResult<()> {
             assert_eq!(plot.point_count(), group.len());
             Vec::new()
         };
+        // The reference labels a backward-Euler 0.1 ns startup step
+        // as t=0 under UIC. Prove that step from both winding equations
+        // before aligning the subsequent measured physical time.
+        let startup_step = if phase == "tran-uic" {
+            let initial = group[0];
+            assert_eq!(real(initial[3]), 0.);
+            let primary = real(initial[4]);
+            let secondary = real(initial[6]);
+            let l1 = 1e-3 / real(m);
+            let l2 = 4e-3;
+            let mutual = 0.6 * (l1 * l2).sqrt();
+            let step = 1e-10;
+            let resistance = real(rs) / real(m);
+            let primary_flux = l1.mul_add(primary, mutual * secondary);
+            let secondary_flux = mutual.mul_add(primary, l2 * secondary);
+            compare(
+                Complex::real(primary_flux),
+                Complex::real(step * resistance.mul_add(-primary, 1e-3)),
+                1e-12,
+                1e-26,
+                &initial,
+            );
+            compare(
+                Complex::real(secondary_flux),
+                Complex::real(-step * 5. * secondary),
+                1e-8,
+                1e-26,
+                &initial,
+            );
+            step
+        } else {
+            0.
+        };
         for (index, row) in group.iter().enumerate() {
-            let time = real(row[3]);
+            let time = real(row[3]) + startup_step;
+            if phase == "tran-uic" && index == 0 {
+                continue;
+            }
             if phase == "ac" {
                 compare(
                     at(plot, "frequency", index),

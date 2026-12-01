@@ -400,6 +400,8 @@ impl PreparedPassiveNetwork {
             return Ok(None);
         }
 
+        let initialization = initialization
+            .map(|policy| policy.resolve_winding_series_loss(input.series_resistance));
         let mut edges = Vec::new();
         reserve(&mut edges, 10, None)?;
         let mut append = |role, element: Element, nodes| -> SpiceResult<()> {
@@ -1373,8 +1375,6 @@ impl NetworkPlan {
 
     fn winding_bias_resistance(
         kind: StorageKind,
-        multiplicity: Real,
-        series_resistance: Real,
         coefficients: &std::collections::BTreeMap<&str, Real>,
     ) -> SpiceResult<Option<[Real; 2]>> {
         let constant = coefficients.get("pn_bias_rseries").copied().unwrap_or(0.);
@@ -1385,11 +1385,10 @@ impl NetworkPlan {
         if !constant.is_finite() || !scale.is_finite() {
             return Err(SpiceError::circuit("invalid winding bias resistance"));
         }
-        Ok((kind == StorageKind::Inductor
-            && multiplicity != 0.
-            && series_resistance == 0.
-            && (constant != 0. || scale != 0.))
-            .then_some([constant, scale]))
+        Ok(
+            (kind == StorageKind::Inductor && (constant != 0. || scale != 0.))
+                .then_some([constant, scale]),
+        )
     }
 
     fn initialization(
@@ -1478,8 +1477,7 @@ impl NetworkPlan {
                 constraints.push((analysis, bias));
             }
         }
-        let winding =
-            Self::winding_bias_resistance(kind, multiplicity, series_resistance, coefficients)?;
+        let winding = Self::winding_bias_resistance(kind, coefficients)?;
         if initial.is_none() && constraints.is_empty() && !exact && winding.is_none() {
             return Ok(None);
         }

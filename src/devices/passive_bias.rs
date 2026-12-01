@@ -165,6 +165,13 @@ impl PassiveInitialization {
         Ok(self)
     }
 
+    pub(super) const fn resolve_winding_series_loss(mut self, series_resistance: Real) -> Self {
+        if series_resistance != 0. {
+            self.winding_resistance = None;
+        }
+        self
+    }
+
     /// Select a bias network across the external terminal pair, independently
     /// of the physical series path and shunts. Bias conductances are aggregate.
     #[must_use = "the returned policy selects terminal rather than storage bias"]
