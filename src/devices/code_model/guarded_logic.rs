@@ -5,10 +5,10 @@ use super::sequential_timing::{TimingCheck, TimingContract, TimingState, Violati
 use super::source_logic::{
     CausalPaths, Causes, DriveStrengths, LogicKernel, LogicMemory, Operation,
 };
-use super::window_gate::WindowPaths;
+use super::window_delays::WindowPaths;
 use super::{
-    DelayMode, Delays, Drive, GuardedLogic, GuardedLogicState, GuardedTimingViolation, Logic,
-    WindowDelays,
+    CodeModel, DelayMode, Delays, Drive, EventContext, GateKind, GuardedLogic, GuardedLogicState,
+    GuardedTimingViolation, Logic, ModelSchema, Output, Strength, WindowDelays,
 };
 use crate::analysis::digital::timing::{Origin, TimingGuard, TimingRelation, TimingWindow};
 use crate::primitives::{SpiceError, SpiceResult};
@@ -92,6 +92,29 @@ impl SymbolicTiming {
 }
 
 impl GuardedLogic {
+    /// Construct a strongly driven gate with exact or bounded propagation.
+    ///
+    /// # Errors
+    /// Invalid gate arity.
+    pub fn gate(
+        kind: GateKind,
+        inputs: usize,
+        delays: WindowDelays,
+        mode: DelayMode,
+    ) -> SpiceResult<Self> {
+        if inputs == 0 || (matches!(kind, GateKind::Buffer | GateKind::Inverter) && inputs != 1) {
+            return Err(SpiceError::circuit("invalid guarded gate arity"));
+        }
+        Ok(Self::from_gate(
+            Operation::Gate(kind),
+            inputs,
+            delays,
+            mode,
+            DriveStrengths::uniform(Strength::STRONG),
+            vec![false; inputs],
+        ))
+    }
+
     pub(super) fn from_kernel(
         kernel: LogicKernel,
         primary: WindowDelays,
@@ -243,6 +266,36 @@ impl GuardedLogic {
     }
 }
 
+// A bounded binding is a native guarded law, never a scalar phase model.
+impl CodeModel for GuardedLogic {
+    type State = ();
+
+    fn schema(&self) -> ModelSchema {
+        ModelSchema::digital(self.kernel.inputs, 1)
+    }
+
+    fn initial_state(&self) -> Self::State {}
+
+    fn guarded_logic(&self) -> Option<GuardedLogic> {
+        Some(self.clone())
+    }
+
+    fn requires_guarded(&self) -> bool {
+        true
+    }
+
+    fn evaluate(
+        &self,
+        _context: EventContext,
+        _inputs: &[Drive],
+        _state: &mut Self::State,
+    ) -> SpiceResult<Vec<Output>> {
+        Err(SpiceError::circuit(
+            "guarded logical binding cannot execute in a scalar event domain",
+        ))
+    }
+}
+
 impl GuardedLogicState {
     pub(crate) fn equivalent(&self, other: &Self) -> SpiceResult<bool> {
         if self.memory != other.memory || self.inputs != other.inputs {
@@ -279,16 +332,14 @@ impl GuardedLogicState {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Strength;
     use super::super::sequential_timing::TimingSpec;
-    use super::super::window_clocked::WindowClocked;
     use super::*;
     use crate::analysis::digital::timing::DelayWindow;
     use crate::analysis::digital::{Limits, Network, guarded::GuardedEngine};
     use crate::primitives::Real;
     use std::collections::BTreeMap;
 
-    fn dff(timing: Option<(Real, Real)>) -> SpiceResult<WindowClocked> {
+    fn dff(timing: Option<(Real, Real)>) -> SpiceResult<GuardedLogic> {
         let operation = Operation::from_value(11., 2, None)?;
         let timing = timing
             .map(|(minimum, policy)| {
@@ -311,11 +362,11 @@ mod tests {
             invert: vec![false; 2],
             timing,
         };
-        WindowClocked::new(
+        Ok(GuardedLogic::from_kernel(
             kernel,
             WindowDelays::exact(Delays::ZERO),
             &WindowPaths::default(),
-        )
+        ))
     }
 
     #[test]
@@ -529,3 +580,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod sequential_tests;

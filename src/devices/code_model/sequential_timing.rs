@@ -51,11 +51,6 @@ impl CheckKind {
 pub(super) struct ViolationPolicies([ViolationPolicy; 5]);
 
 impl ViolationPolicies {
-    #[cfg(test)]
-    pub(super) const fn uniform(policy: ViolationPolicy) -> Self {
-        Self([policy; 5])
-    }
-
     fn from_values(values: [Real; 5]) -> SpiceResult<Self> {
         let mut policies = Self::default();
         for (policy, value) in policies.0.iter_mut().zip(values) {

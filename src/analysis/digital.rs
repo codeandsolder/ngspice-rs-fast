@@ -7,11 +7,9 @@ pub mod guarded;
 pub mod timing;
 use diagnostics::DiagnosticLog;
 pub use diagnostics::{DiagnosticDetail, EventDiagnostic};
-use timing::{Arrival, TimedInput, TimedOutput, TimingWindow};
 
 use crate::devices::code_model::{
     AutonomousAdvance, CodeModel, DelayMode, Drive, EventContext, Logic, ModelDiagnostic, Output,
-    Strength,
 };
 use crate::primitives::{Real, SpiceError, SpiceResult};
 
@@ -50,7 +48,6 @@ struct Key {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EventId {
     key: Key,
-    completion: Option<Key>,
     identity: u64,
 }
 
@@ -67,16 +64,8 @@ enum Event {
         driver: usize,
         drive: Drive,
         external: Option<u64>,
-        arrival: Option<ArrivalDelivery>,
     },
     Wake(usize),
-}
-
-#[derive(Clone, Debug)]
-struct ArrivalDelivery {
-    arrival: Arrival,
-    start: Key,
-    complete: bool,
 }
 
 #[derive(Debug, Default)]
@@ -118,12 +107,6 @@ trait ErasedModel: std::fmt::Debug {
         inputs: &[Drive],
         state: &mut dyn ModelState,
     ) -> SpiceResult<(Vec<Output>, Vec<ModelDiagnostic>)>;
-    fn evaluate_timed(
-        &self,
-        context: EventContext,
-        inputs: &[TimedInput],
-        state: &mut dyn ModelState,
-    ) -> SpiceResult<(Vec<TimedOutput>, Vec<ModelDiagnostic>)>;
 }
 
 impl<M: CodeModel> ErasedModel for M {
@@ -166,18 +149,6 @@ impl<M: CodeModel> ErasedModel for M {
         let outputs = CodeModel::evaluate(self, context, inputs, state)?;
         Ok((outputs, CodeModel::take_diagnostics(self, state)))
     }
-    fn evaluate_timed(
-        &self,
-        context: EventContext,
-        inputs: &[TimedInput],
-        state: &mut dyn ModelState,
-    ) -> SpiceResult<(Vec<TimedOutput>, Vec<ModelDiagnostic>)> {
-        let state = (state as &mut dyn std::any::Any)
-            .downcast_mut::<M::State>()
-            .ok_or_else(|| SpiceError::circuit("digital model state identity mismatch"))?;
-        let outputs = CodeModel::evaluate_timed(self, context, inputs, state)?;
-        Ok((outputs, CodeModel::take_diagnostics(self, state)))
-    }
 }
 
 #[derive(Debug)]
@@ -196,7 +167,7 @@ pub struct Network {
     sources: Vec<usize>,
     models: Vec<Model>,
     lookahead: Vec<usize>,
-    track_arrivals: bool,
+    requires_guarded: bool,
 }
 
 impl Network {
@@ -298,7 +269,7 @@ impl Network {
             self.check_net(net)?;
         }
         let index = self.models.len();
-        self.track_arrivals |= model.tracks_arrivals();
+        self.requires_guarded |= model.requires_guarded();
         if model.requires_lookahead() {
             self.lookahead.push(index);
         }
@@ -360,8 +331,6 @@ pub struct Change {
     pub net: NetId,
     /// Resolved value.
     pub drive: Drive,
-    /// Causal transition behind this boundary, if tracked.
-    pub arrival: Option<Arrival>,
 }
 
 #[derive(Clone, Debug)]
@@ -374,174 +343,6 @@ struct Prediction {
 struct Group {
     time: Time,
     delta: usize,
-}
-
-/// A driver waveform consists of a settled prefix and an ordered set
-/// of arrivals whose starts have been announced but whose ends have not
-/// yet become certain. A later completion supersedes any earlier event
-/// that could still have been pending. This is transport queue ordering,
-/// applied to each admissible realization rather than a guessed delay.
-#[derive(Clone, Debug)]
-struct DriverArrivals {
-    stable: Drive,
-    latest: Option<Arrival>,
-    active: BTreeMap<Key, Arrival>,
-    targets: BTreeMap<(Strength, Logic), usize>,
-    completed: Option<Key>,
-}
-
-impl DriverArrivals {
-    const fn new(stable: Drive) -> Self {
-        Self {
-            stable,
-            latest: None,
-            active: BTreeMap::new(),
-            targets: BTreeMap::new(),
-            completed: None,
-        }
-    }
-
-    fn envelope(&self) -> Drive {
-        match self.targets.len() {
-            0 => self.stable,
-            1 => {
-                let Some((&(strength, logic), _)) = self.targets.first_key_value() else {
-                    return self.stable;
-                };
-                timing::phase_between(self.stable, Drive { logic, strength })
-            }
-            _ => {
-                let strength = self
-                    .targets
-                    .last_key_value()
-                    .map_or(self.stable.strength, |(&(strength, _), _)| {
-                        strength.max(self.stable.strength)
-                    });
-                Drive {
-                    logic: Logic::Unknown,
-                    strength,
-                }
-            }
-        }
-    }
-
-    fn finish(&mut self, order: Key, drive: Drive) -> SpiceResult<()> {
-        self.stable = drive;
-        self.completed = Some(order);
-        while let Some((&first, _)) = self.active.first_key_value() {
-            if first > order {
-                break;
-            }
-            let (_, arrival) = self
-                .active
-                .pop_first()
-                .ok_or_else(|| SpiceError::circuit("missing active causal arrival"))?;
-            let key = (arrival.to().strength, arrival.to().logic);
-            let count = self
-                .targets
-                .get_mut(&key)
-                .ok_or_else(|| SpiceError::circuit("missing active causal drive count"))?;
-            *count -= 1;
-            if *count == 0 {
-                self.targets.remove(&key);
-            }
-        }
-        Ok(())
-    }
-
-    fn start(&mut self, delivery: ArrivalDelivery) -> SpiceResult<Option<DiagnosticDetail>> {
-        let ArrivalDelivery {
-            arrival,
-            start,
-            complete,
-        } = delivery;
-        let prior = self.latest.as_ref().map_or(self.stable, Arrival::to);
-        if prior != arrival.from() {
-            return Err(SpiceError::circuit(
-                "causal driver transitions have inconsistent logical endpoints",
-            ));
-        }
-        let overlap = if let Some((_, previous)) = self.active.last_key_value()
-            && previous.window().bounds().maximum() > arrival.window().bounds().minimum()
-        {
-            let earlier = previous.window().bounds();
-            let later = arrival.window().bounds();
-            Some(DiagnosticDetail::CumulativeAmbiguity {
-                earlier,
-                later,
-                separation: arrival.window().relative_to(previous.window(), 100_000)?,
-            })
-        } else {
-            None
-        };
-        self.latest = Some(arrival.clone());
-        if complete {
-            self.finish(start, arrival.to())?;
-        } else {
-            *self
-                .targets
-                .entry((arrival.to().strength, arrival.to().logic))
-                .or_default() += 1;
-            self.active.insert(start, arrival);
-        }
-        Ok(overlap)
-    }
-
-    fn deliver(&mut self, delivery: ArrivalDelivery) -> SpiceResult<Option<DiagnosticDetail>> {
-        if !delivery.complete || delivery.arrival.window().bounds().is_exact() {
-            return self.start(delivery);
-        }
-        if self.completed.is_some_and(|order| delivery.start <= order) {
-            // A newer completion has made this delivery irrelevant.
-            return Ok(None);
-        }
-        if !self
-            .active
-            .get(&delivery.start)
-            .is_some_and(|a| a.same_transition(&delivery.arrival))
-        {
-            return Err(SpiceError::circuit(
-                "causal completion without matching start",
-            ));
-        }
-        self.finish(delivery.start, delivery.arrival.to())?;
-        Ok(None)
-    }
-}
-
-#[derive(Clone, Debug)]
-struct Arrivals {
-    drivers: Vec<DriverArrivals>,
-    nets: Vec<Option<Arrival>>,
-}
-
-impl Arrivals {
-    fn new(drivers: impl IntoIterator<Item = Drive>, nets: usize) -> Self {
-        Self {
-            drivers: drivers.into_iter().map(DriverArrivals::new).collect(),
-            nets: vec![None; nets],
-        }
-    }
-}
-
-fn same_arrival(a: Option<&Arrival>, b: Option<&Arrival>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => a.same_transition(b),
-        (None, None) => true,
-        _ => false,
-    }
-}
-
-fn exact_arrival(from: Drive, to: Drive, time: Real) -> SpiceResult<Option<Arrival>> {
-    use crate::devices::code_model::Logic;
-    if from == to
-        || [from, to]
-            .iter()
-            .any(|d| matches!(d.logic, Logic::Rising | Logic::Falling))
-    {
-        return Ok(None);
-    }
-    Ok(Some(Arrival::new(from, to, TimingWindow::exact(time)?)?))
 }
 
 #[derive(Clone, Debug)]
@@ -557,7 +358,6 @@ struct State {
     pending: Vec<BTreeSet<Key>>,
     wakeups: Vec<Option<Key>>,
     nets: Vec<Drive>,
-    arrivals: Option<Arrivals>,
     models: Vec<Box<dyn ModelState>>,
     predictions: Vec<Option<Prediction>>,
     stats: Stats,
@@ -581,12 +381,6 @@ impl State {
             pending: vec![BTreeSet::new(); network.drivers.len()],
             wakeups: vec![None; network.models.len()],
             nets: vec![Drive::default(); network.nets.len()],
-            arrivals: (!symbolic && network.track_arrivals).then(|| {
-                Arrivals::new(
-                    std::iter::repeat_n(Drive::default(), network.drivers.len()),
-                    network.nets.len(),
-                )
-            }),
             models: if symbolic {
                 Vec::new()
             } else {
@@ -621,329 +415,8 @@ impl State {
                 driver,
                 drive,
                 external,
-                arrival: None,
             },
         )
-    }
-
-    fn enable_arrivals(&mut self) {
-        if self.arrivals.is_none() {
-            self.arrivals = Some(Arrivals::new(self.drivers.iter().copied(), self.nets.len()));
-        }
-    }
-
-    fn schedule_arrival(
-        &mut self,
-        driver: usize,
-        arrival: Arrival,
-        external: Option<u64>,
-    ) -> SpiceResult<(Key, Option<Key>)> {
-        let bounds = arrival.window().bounds();
-        let start = Time::new(bounds.minimum())?;
-        let end = Time::new(bounds.maximum())?;
-        if start == Time(0) && start != end {
-            return Err(SpiceError::circuit(
-                "causal uncertainty starts before initial settlement",
-            ));
-        }
-        if start < self.time
-            || self
-                .sequence
-                .checked_add(if start == end { 1 } else { 2 })
-                .is_none()
-            || (start == self.time && self.initialized && self.delta == usize::MAX)
-        {
-            return Err(SpiceError::circuit(
-                "noncausal or unrepresentable arrival boundaries",
-            ));
-        }
-        self.enable_arrivals();
-        let order = self.next_key(start)?;
-        let key = self.schedule_event(
-            start,
-            Event::Drive {
-                driver,
-                drive: if start == end {
-                    arrival.to()
-                } else {
-                    arrival.phase()
-                },
-                external,
-                arrival: Some(ArrivalDelivery {
-                    arrival: arrival.clone(),
-                    start: order,
-                    complete: start == end,
-                }),
-            },
-        )?;
-        let completion = if start == end {
-            None
-        } else {
-            Some(self.schedule_event(
-                end,
-                Event::Drive {
-                    driver,
-                    drive: arrival.to(),
-                    external,
-                    arrival: Some(ArrivalDelivery {
-                        arrival,
-                        start: order,
-                        complete: true,
-                    }),
-                },
-            )?)
-        };
-        Ok((key, completion))
-    }
-
-    fn deliver_drive(
-        &mut self,
-        network: &Network,
-        driver: usize,
-        drive: Drive,
-        delivery: Option<ArrivalDelivery>,
-    ) -> SpiceResult<bool> {
-        let previous = self.drivers[driver];
-        let mut next = drive;
-        let mut changed = previous != drive;
-        let mut diagnostic = None;
-        if let Some(records) = &mut self.arrivals {
-            let history = &mut records.drivers[driver];
-            let prior = history.latest.clone();
-            if let Some(delivery) = delivery {
-                diagnostic = history.deliver(delivery)?;
-                next = history.envelope();
-            } else {
-                if !history.active.is_empty() {
-                    return Err(SpiceError::circuit(
-                        "scalar event interrupts causal driver transition",
-                    ));
-                }
-                if previous == drive {
-                    return Ok(false);
-                }
-                history.stable = drive;
-                history.latest = exact_arrival(previous, drive, self.time.value())?;
-            }
-            changed = previous != next || !same_arrival(prior.as_ref(), history.latest.as_ref());
-        }
-        self.drivers[driver] = next;
-        if let Some(detail) = diagnostic {
-            let model = network
-                .models
-                .iter()
-                .find(|m| m.outputs.contains(&driver))
-                .map_or_else(|| format!("source#{driver}").into(), |m| m.name.clone());
-            self.record_diagnostic(EventDiagnostic {
-                model,
-                time: self.time.value(),
-                delta: self.delta,
-                detail,
-            })?;
-        }
-        Ok(changed)
-    }
-
-    fn net_arrival(
-        &self,
-        binding: &Net,
-        net: NetId,
-        resolved: Drive,
-    ) -> SpiceResult<Option<Arrival>> {
-        let Some(records) = &self.arrivals else {
-            return Ok(None);
-        };
-        let now = self.time.value();
-        if let [driver] = binding.drivers.as_slice() {
-            return self.single_driver_arrival(records, *driver, net, resolved, now);
-        }
-        if binding
-            .drivers
-            .iter()
-            .any(|&id| records.drivers[id].active.len() > 1)
-        {
-            return Err(SpiceError::circuit(
-                "multi-driver cumulative waveform requires correlated bus resolution",
-            ));
-        }
-        let margin = binding.margin.unwrap_or(std::num::NonZeroU8::MIN);
-        let mut active = binding.drivers.iter().filter_map(|&id| {
-            records.drivers[id]
-                .latest
-                .as_ref()
-                .filter(|a| a.active_at(now))
-        });
-        if let Some(first) = active.next() {
-            // A stable driver which dominates every possible endpoint
-            // masks uncertainty independently of the transition order.
-            let masked =
-                binding.drivers.iter().any(|&id| {
-                    self.drivers[id] == resolved
-                        && records.drivers[id]
-                            .latest
-                            .as_ref()
-                            .is_none_or(|a| !a.active_at(now))
-                        && binding.drivers.iter().all(|&other| {
-                            records.drivers[other]
-                                .latest
-                                .as_ref()
-                                .filter(|a| a.active_at(now))
-                                .is_none_or(|a| {
-                                    resolved.strength.rank().saturating_sub(
-                                        a.from().strength.max(a.to().strength).rank(),
-                                    ) >= margin.get()
-                                })
-                        })
-                });
-            if masked {
-                return if self.nets[net.0] == resolved {
-                    Ok(records.nets[net.0].clone())
-                } else {
-                    exact_arrival(self.nets[net.0], resolved, now)
-                };
-            }
-            if active.any(|a| !a.window().same_expression(first.window())) {
-                return Err(SpiceError::circuit(
-                    "independent overlapping causal arrivals on resolved bus",
-                ));
-            }
-            let endpoint = |after: bool| {
-                Drive::resolve_with_margin(
-                    binding.drivers.iter().map(|&id| {
-                        records.drivers[id]
-                            .latest
-                            .as_ref()
-                            .filter(|a| a.active_at(now))
-                            .map_or(self.drivers[id], |a| if after { a.to() } else { a.from() })
-                    }),
-                    margin,
-                )
-            };
-            let from = endpoint(false);
-            let to = endpoint(true);
-            if from == to && from == resolved {
-                return if self.nets[net.0] == resolved {
-                    Ok(records.nets[net.0].clone())
-                } else {
-                    exact_arrival(self.nets[net.0], resolved, now)
-                };
-            }
-            let arrival = Arrival::new(from, to, first.window().clone())?;
-            if arrival.phase() != resolved
-                || (self.nets[net.0] != from
-                    && !records.nets[net.0]
-                        .as_ref()
-                        .is_some_and(|old| old.same_transition(&arrival)))
-            {
-                return Err(SpiceError::circuit(
-                    "bus resolution changes within causal arrival",
-                ));
-            }
-            return Ok(Some(arrival));
-        }
-        let prior = &records.nets[net.0];
-        if prior.as_ref().is_some_and(|a| {
-            a.window().bounds().maximum().partial_cmp(&now) == Some(core::cmp::Ordering::Equal)
-                && a.to() == resolved
-        }) {
-            return Ok(prior.clone());
-        }
-        if self.nets[net.0] == resolved {
-            return Ok(prior.clone());
-        }
-        exact_arrival(self.nets[net.0], resolved, now)
-    }
-
-    fn single_driver_arrival(
-        &self,
-        records: &Arrivals,
-        driver: usize,
-        net: NetId,
-        resolved: Drive,
-        now: Real,
-    ) -> SpiceResult<Option<Arrival>> {
-        if let Some(arrival) = &records.drivers[driver].latest {
-            let from = Drive::resolve([arrival.from()]);
-            let to = Drive::resolve([arrival.to()]);
-            if from != to {
-                return Ok(Some(Arrival::new(from, to, arrival.window().clone())?));
-            }
-            if arrival.active_at(now) {
-                return Err(SpiceError::circuit(
-                    "causal drive has indistinguishable resolved endpoints",
-                ));
-            }
-        }
-        if self.nets[net.0] == resolved {
-            Ok(records.nets[net.0].clone())
-        } else {
-            exact_arrival(self.nets[net.0], resolved, now)
-        }
-    }
-
-    fn model_arrival(&mut self, driver: usize, arrival: &Arrival) -> SpiceResult<()> {
-        let earliest = Time::new(arrival.window().bounds().minimum())?;
-        if self.desired[driver].unwrap_or(self.drivers[driver]) != arrival.from() {
-            return Err(SpiceError::circuit(
-                "causal output transition disagrees with requested endpoint",
-            ));
-        }
-        // A later posted transition that is guaranteed to occur no
-        // later than an undelivered predecessor supersedes that whole
-        // predecessor, including its completion. This applies to
-        // asymmetric exact delays and correlated bounded arrivals.
-        let mut superseded = Vec::new();
-        for key in self.pending[driver].iter().rev() {
-            if let Some(Event::Drive {
-                arrival: Some(delivery),
-                ..
-            }) = self.queue.get(key)
-                && *key == delivery.start
-                && key.time >= earliest
-            {
-                let separation = arrival
-                    .window()
-                    .relative_to(delivery.arrival.window(), 100_000)?;
-                if separation.maximum() <= 0. {
-                    superseded.push((delivery.start, delivery.arrival.from()));
-                } else if key.time > earliest {
-                    return Err(SpiceError::circuit(
-                        "causal output earliest order may reverse; conditional waveform required",
-                    ));
-                } else {
-                    break;
-                }
-            }
-        }
-        let from = superseded
-            .last()
-            .map_or_else(|| arrival.from(), |(_, from)| *from);
-        if !superseded.is_empty() {
-            let removed: BTreeSet<_> = superseded.into_iter().map(|(key, _)| key).collect();
-            let keys: Vec<_> = self.pending[driver]
-                .iter()
-                .copied()
-                .filter(|key| {
-                    matches!(self.queue.get(key), Some(Event::Drive { arrival: Some(delivery), .. })
-                    if removed.contains(&delivery.start))
-                })
-                .collect();
-            for key in keys {
-                self.pending[driver].remove(&key);
-                self.queue.remove(&key);
-            }
-        }
-        self.desired[driver] = Some(arrival.to());
-        if from == arrival.to() {
-            return Ok(());
-        }
-        let arrival = Arrival::new(from, arrival.to(), arrival.window().clone())?;
-        let (start, end) = self.schedule_arrival(driver, arrival, None)?;
-        self.pending[driver].insert(start);
-        if let Some(end) = end {
-            self.pending[driver].insert(end);
-        }
-        Ok(())
     }
 
     fn next_key(&self, time: Time) -> SpiceResult<Key> {
@@ -985,21 +458,6 @@ impl State {
             runtime.request_driver(driver, at.value(), output)?;
             self.desired[driver] = Some(output.drive);
             return Ok(());
-        }
-        if self.arrivals.is_some()
-            && self.pending[driver].iter().any(|key| {
-                matches!(
-                    self.queue.get(key),
-                    Some(Event::Drive {
-                        arrival: Some(_),
-                        ..
-                    })
-                )
-            })
-        {
-            return Err(SpiceError::circuit(
-                "scalar output supersedes an unfinished causal transition",
-            ));
         }
         let previous = self.desired[driver];
         if previous == Some(output.drive) {
@@ -1101,10 +559,6 @@ impl State {
         before: Stats,
         limit: usize,
     ) -> SpiceResult<()> {
-        enum Evaluated {
-            Scalar(Vec<Output>),
-            Timed(Vec<TimedOutput>),
-        }
         for index in dirty {
             self.stats.evaluations += 1;
             self.charge_work(before, limit)?;
@@ -1114,29 +568,11 @@ impl State {
                 delta: self.delta,
                 initial: self.time == Time(0),
             };
-            let (outputs, diagnostics) = if let Some(records) = &self.arrivals {
-                let inputs: Vec<_> = instance
-                    .inputs
-                    .iter()
-                    .map(|id| TimedInput {
-                        drive: self.nets[id.0],
-                        arrival: records.nets[id.0].clone(),
-                    })
-                    .collect();
-                let (outputs, diagnostics) = instance.kernel.evaluate_timed(
-                    context,
-                    &inputs,
-                    self.models[index].as_mut(),
-                )?;
-                (Evaluated::Timed(outputs), diagnostics)
-            } else {
-                let inputs: Vec<_> = instance.inputs.iter().map(|id| self.nets[id.0]).collect();
-                let (outputs, diagnostics) =
-                    instance
-                        .kernel
-                        .evaluate(context, &inputs, self.models[index].as_mut())?;
-                (Evaluated::Scalar(outputs), diagnostics)
-            };
+            let inputs: Vec<_> = instance.inputs.iter().map(|id| self.nets[id.0]).collect();
+            let (outputs, diagnostics) =
+                instance
+                    .kernel
+                    .evaluate(context, &inputs, self.models[index].as_mut())?;
             for detail in diagnostics {
                 self.record_diagnostic(EventDiagnostic {
                     model: instance.name.clone(),
@@ -1146,10 +582,7 @@ impl State {
                 })?;
             }
             self.charge_work(before, limit)?;
-            match outputs {
-                Evaluated::Scalar(outputs) => self.accept_model_outputs(network, index, outputs)?,
-                Evaluated::Timed(outputs) => self.accept_timed_outputs(network, index, outputs)?,
-            }
+            self.accept_model_outputs(network, index, outputs)?;
         }
         Ok(())
     }
@@ -1168,33 +601,6 @@ impl State {
         }
         for (&driver, output) in instance.outputs.iter().zip(outputs) {
             self.model_output(driver, output)?;
-        }
-        self.update_wakeup(network, index)
-    }
-
-    fn accept_timed_outputs(
-        &mut self,
-        network: &Network,
-        index: usize,
-        outputs: Vec<TimedOutput>,
-    ) -> SpiceResult<()> {
-        let instance = &network.models[index];
-        if outputs.len() != instance.outputs.len() {
-            return Err(SpiceError::circuit(
-                "digital model returned incorrect output count",
-            ));
-        }
-        for (&driver, output) in instance.outputs.iter().zip(outputs) {
-            match output {
-                TimedOutput::Retain => {}
-                TimedOutput::Scalar(output) => self.model_output(driver, output)?,
-                TimedOutput::Arrival(arrival) => self.model_arrival(driver, &arrival)?,
-                TimedOutput::Waveform(arrivals) => {
-                    for arrival in arrivals {
-                        self.model_arrival(driver, &arrival)?;
-                    }
-                }
-            }
         }
         self.update_wakeup(network, index)
     }
@@ -1444,14 +850,10 @@ impl State {
                 self.stats.events += 1;
                 self.charge_work(before, limits.work)?;
                 match event {
-                    Event::Drive {
-                        driver,
-                        drive,
-                        arrival,
-                        ..
-                    } => {
+                    Event::Drive { driver, drive, .. } => {
                         self.pending[driver].remove(&key);
-                        if self.deliver_drive(network, driver, drive, arrival)? {
+                        if self.drivers[driver] != drive {
+                            self.drivers[driver] = drive;
                             affected.insert(network.drivers[driver]);
                         }
                     }
@@ -1467,23 +869,13 @@ impl State {
                     binding.drivers.iter().map(|&id| self.drivers[id]),
                     binding.margin.unwrap_or(std::num::NonZeroU8::MIN),
                 );
-                let arrival = self.net_arrival(binding, net, resolved)?;
-                let provenance_changed = if let Some(records) = &mut self.arrivals {
-                    let distinct_arrival =
-                        !same_arrival(records.nets[net.0].as_ref(), arrival.as_ref());
-                    records.nets[net.0].clone_from(&arrival);
-                    distinct_arrival
-                } else {
-                    false
-                };
-                if self.nets[net.0] != resolved || provenance_changed {
+                if self.nets[net.0] != resolved {
                     self.nets[net.0] = resolved;
                     changes.push(Change {
                         time: self.time.value(),
                         delta: self.delta,
                         net,
                         drive: resolved,
-                        arrival,
                     });
                     dirty.extend(binding.subscribers.iter().copied());
                 }
@@ -1518,23 +910,25 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Bind a network with explicit event work limits.
+    /// Bind an exact-time network with explicit event work limits.
     ///
     /// # Errors
-    /// Zero work or delta-cycle bound.
+    /// Zero work or delta-cycle bound, or a bounded model requiring
+    /// the guarded executor.
     pub fn new(network: Network, limits: Limits) -> SpiceResult<Self> {
-        Self::from_shared(std::rc::Rc::new(network), limits, false)
+        if network.requires_guarded {
+            return Err(SpiceError::circuit(
+                "bounded native models require GuardedEngine",
+            ));
+        }
+        Self::from_shared(std::rc::Rc::new(network), limits)
     }
 
-    fn from_shared(
-        network: std::rc::Rc<Network>,
-        limits: Limits,
-        guarded: bool,
-    ) -> SpiceResult<Self> {
+    fn from_shared(network: std::rc::Rc<Network>, limits: Limits) -> SpiceResult<Self> {
         if limits.delta_cycles == 0 || limits.work == 0 {
             return Err(SpiceError::circuit("zero digital work limit"));
         }
-        let runtime = if guarded {
+        let runtime = if network.requires_guarded {
             Some(Box::new(guarded::GuardedEngine::from_shared(
                 network.clone(),
                 limits,
@@ -1583,12 +977,6 @@ impl Engine {
     #[must_use = "the returned option distinguishes the accepted drive of a valid net from an invalid net ID"]
     pub fn value(&self, net: NetId) -> Option<Drive> {
         self.accepted.nets.get(net.0).copied()
-    }
-
-    /// Latest accepted causal arrival for a valid net, if tracked.
-    #[must_use = "the accepted expression retains correlated event timing"]
-    pub fn arrival(&self, net: NetId) -> Option<&Arrival> {
-        self.accepted.arrivals.as_ref()?.nets.get(net.0)?.as_ref()
     }
 
     /// Accepted counters.
@@ -1640,49 +1028,19 @@ impl Trial<'_> {
         let key = self
             .state
             .schedule(Time::new(time)?, driver, drive, Some(identity))?;
-        Ok(EventId {
-            key,
-            completion: None,
-            identity,
-        })
+        Ok(EventId { key, identity })
     }
 
-    /// Queue both boundaries of one causal transition atomically.
-    ///
-    /// # Errors
-    /// Invalid source, past arrival or exhausted event identifiers.
-    /// Overlapping or inconsistent source waveforms are rejected at delivery.
-    pub fn schedule_arrival(&mut self, source: SourceId, arrival: Arrival) -> SpiceResult<EventId> {
-        let driver = *self
-            .engine
-            .network
-            .sources
-            .get(source.0)
-            .ok_or_else(|| SpiceError::circuit("unknown digital source"))?;
-        let identity = external_identity()?;
-        let (key, completion) = self
-            .state
-            .schedule_arrival(driver, arrival, Some(identity))?;
-        Ok(EventId {
-            key,
-            completion,
-            identity,
-        })
-    }
-
-    /// Cancel an external event before its first boundary has been delivered.
+    /// Cancel a pending external event.
     pub fn cancel(&mut self, event: EventId) -> bool {
         let matches = |key| {
             self.state.queue.get(&key).is_some_and(
             |queued| matches!(queued, Event::Drive { external: Some(id), .. } if *id == event.identity))
         };
-        if !matches(event.key) || event.completion.is_some_and(|key| !matches(key)) {
+        if !matches(event.key) {
             return false;
         }
         self.state.queue.remove(&event.key);
-        if let Some(key) = event.completion {
-            self.state.queue.remove(&key);
-        }
         true
     }
 
@@ -1712,12 +1070,6 @@ impl Trial<'_> {
     #[must_use = "the returned option identifies the provisional net drive without committing trial state"]
     pub fn value(&self, net: NetId) -> Option<Drive> {
         self.state.nets.get(net.0).copied()
-    }
-
-    /// Latest provisional causal arrival for a valid net, if tracked.
-    #[must_use = "the provisional expression retains correlated event timing"]
-    pub fn arrival(&self, net: NetId) -> Option<&Arrival> {
-        self.state.arrivals.as_ref()?.nets.get(net.0)?.as_ref()
     }
 
     /// Diagnostics in the disposable event state, including prior committed
@@ -1942,7 +1294,6 @@ impl NativeTopology {
         let mut mixed = MixedSignal::new(Engine::from_shared(
             std::rc::Rc::clone(&self.network),
             Limits::default(),
-            self.network.track_arrivals,
         )?);
         mixed.receivers.clone_from(&self.receivers);
         mixed.range_states = self

@@ -141,12 +141,14 @@ and clock delay [40,60] gives data arrival [25,60] and clock arrival
 [55,90]. Independent absolute comparisons would permit a negative
 setup interval; the shared-origin comparison gives [10,50].
 
-The source-bound causal scheduler transports this provenance through
-bounded and exact transport paths. Uncertain rising/falling transitions
-retain their original arrival expression, rather than becoming an
-ordinary unknown logic drive. Optional hazards and revisions of an
-already announced conditional waveform require the guarded representation
-described below.
+The native guarded event executor carries the actual joint physical
+state of the circuit, not R/F envelopes. Each feasible branch holds
+its own resolved drivers, logical storage and pending requests. Exact
+and bounded propagation paths coexist in this executor without topology
+rewriting. Direct bounded networks use `GuardedEngine`; source-bound
+mixed-signal topology selects the guarded executor when any model
+declares bounded timing. The ordinary `Engine` is the exact-time
+specialization and cannot bind a bounded-only model.
 
 ## Pulse qualification and directional ambiguity
 
@@ -210,21 +212,15 @@ source-specific qualification. Converter input resistance and capacitance
 are ordinary physical elements; this receiver does not replace them with
 a digital approximation.
 
-## Cumulative arrival overlap
+## Overlapping physical arrivals
 
-A causal transport driver retains every active arrival and the most
-recent guaranteed delivery. Overlapping envelopes may expose an X phase;
-when the earlier transition completes the remaining envelope can recover
-its directional state. A later completion supersedes an earlier pending
-completion, preventing stale events from reviving an obsolete level.
-The latest causal transition remains available at fanout even while
-multiple arrival envelopes overlap. Accepted diagnostics report both
-absolute intervals and the relative separation after common-origin
-cancellation. Absolute overlap alone does not prove that the physical
-pulse order can reverse. The current causal transport contract requires
-consistent announced endpoint order; reversed earliest-boundary order
-and independent multi-driver waveform convergence need further
-qualification and are diagnosed instead of treated as exact transitions.
+Overlapping absolute intervals alone do not prove any logical ambiguity.
+The guarded queue partitions by actual physical order, including equality
+and supersession by newer transport requests. Each branch resolves its
+drivers and propagates only physical transitions. Optional pulses retain
+their joint conditions; an overlap of independent bounds is not a timing
+violation. Observations report the feasible drive set, not a fictional
+extra transition or a cumulative-overlap warning.
 
 ## Physical electrical realization
 
@@ -264,15 +260,10 @@ drive paths, and storing the last logical value would discard leakage.
 The physical RC network retains charge independently of the digital
 event history.
 
-For bounded transport, causally ordered input transitions are evaluated
-in their provable physical order even when their absolute timing windows
-overlap. Equal arrival expressions are evaluated together. The output
-may therefore contain several arrivals; preserving each expression
-retains common-origin correlation in downstream timing checks. This
-applies to non-monotone gates and tri-state enables as well as binary
-gates. Where no total order can be proven, monotone earliest/latest
-joins remain available; conditional waveforms and revision of previously
-announced arrivals are not silently replaced by scalar timing.
+Both bounded and exact paths are evaluated on actual branch-local
+physical input groups. Equal-time changes settle together; separate
+physical groups preserve the full request sequence. Gates, tri-state
+connections, and sequential storage share the same native logic law.
 
 For clocked storage, `delay_preset_windows` and `delay_clear_windows`
 are independent bounded propagation tables. As with `delay_windows`,
@@ -284,17 +275,14 @@ When both asynchronous controls assert at the same causal instant, their
 two propagation expressions are joined by latest arrival. Resistive
 loading applies independently to each declared path.
 
-An ordinary transport path downstream of bounded timing carries the
-incoming causal expression through its exact delay. Zero-delay inertial
-paths also have no nonzero rejection interval and can carry that
-expression. Reachability is computed over the flattened digital topology,
-independently of device declaration order, so unrelated scalar components
-keep their existing event path. Exact propagation preserves the scalar
-law's actual X and impedance-transition selections, rather than inventing
-an additional local interval. Nonzero inertial and explicit pulse-reject
-policies require their own causal cancellation semantics and are not
-silently converted into transport.
-
+An exact-delay descendant carries the incoming physical expression
+through its native propagation law. Explicit transport and inertial
+policies retain their own supersession and cancellation semantics.
+A bounded model defaults to transport; `inertial=1` selects branch-local
+inertial cancellation. An explicit `pulse_reject` is a distinct policy
+and requires a symbolic qualification law before it can join a guarded
+network. Models with no native guarded timing law are rejected rather
+than evaluated at a guessed scalar time.
 
 ## Level-sensitive storage and conditional ordering
 
@@ -318,16 +306,12 @@ request sequence. A later-posted arrival suppresses older events that
 would otherwise occur after it; same-time announcement delta groups
 retain the explicit native ordering convention.
 
-An unconstrained latch retains the unresolved input suffix and its
-published logical requests. If every guarded case produces the same
-state and request sequence, the common trace can be emitted or extended
-without an artificial uncertainty state. A settled prefix can be
-compacted even when its absolute envelopes overlap the remaining suffix,
-provided relative comparisons prove the physical order. If branches
-differ or an already-published request requires revision, conditional
-delivery is required. The branch representation preserves optional
-pulses; the event engine still needs guarded delivery and conditional sequential
-timing checks. These are not silently replaced by deterministic paths.
+Every feasible branch retains the actual requested storage value and
+sequential timing history through subsequent events. Distinct outcomes
+are not replaced by a single X storage value at an observation boundary.
+Rank-only input changes preserve prior logical-edge timestamps. An
+asynchronous capture mask and its timing checks are evaluated in the
+same branch.
 
 ### Exact joint feasibility and observation projection
 
@@ -380,9 +364,12 @@ may be announced at or after the accepted observation. Equal-time
 announcements follow the last settled group in each branch. The
 executor rejects a noncausal reducer, bounds work and delta cycles,
 and retains the original frontier if a speculative advance fails.
-The ordinary native mixed-signal event engine has not yet been
-converted to this full guarded frontier; guarded waveform execution
-and this incremental frontier are its shared scheduling foundation.
+The source-bound mixed-signal event engine observes this frontier:
+electrical target changes determine analog breakpoints, while projected
+drives never feed back into the native logical state. Repeated
+observation-only cuts replay from the last causal anchor rather than
+accumulating artificial timing partitions. A quiescent complete
+partition may be collapsed only when all live model state agrees.
 
 Native clocked capture now selects each port's latest physically
 visible request by a priority guard (the request must have arrived,

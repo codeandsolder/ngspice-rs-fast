@@ -419,7 +419,7 @@ fn validate_value(
 use super::pulse::PulseFilter;
 use super::sequential_timing::TimingSpec;
 use super::source_logic::{AsyncPolicy, CausalPaths, DriveStrengths, LogicKernel, Operation};
-use super::window_gate::WindowPaths;
+use super::window_delays::WindowPaths;
 use super::{
     Adc, AnalogOutputConfig, AnalogOutputDevice, ConductanceConfig, DacConfig, DelayMode, Delays,
     Drive, GapPolicy, Logic, OutputPort, RangeReceiver, Strength, VoltageRange,
@@ -650,12 +650,14 @@ impl LogicMaterial {
             material.windows = Some(super::WindowDelays::exact(material.delays));
         }
         if material.windows.is_some() {
-            if material.pulse.is_some() || (mode_given && material.inertial) {
+            if material.pulse.is_some() {
                 return Err(SpiceError::circuit(
-                    "causal arrival windows require transport mode",
+                    "explicit pulse rejection requires its own bounded timing law",
                 ));
             }
-            material.inertial = false;
+            if !mode_given {
+                material.inertial = false;
+            }
         }
         Adc::qualified(material.low, material.high, Logic::Zero, false)?;
         Ok(material)
@@ -1330,30 +1332,12 @@ fn bind_receiver(
         window_paths = window_paths.with_load(load)?;
     }
     if let Some(windows) = windows {
-        match kernel.operation {
-            Operation::Gate(kind) => {
-                let model = super::WindowGate::new(kind, inputs.len(), windows)?
-                    .with_binding(kernel.strength, kernel.invert);
-                network.add_named_model(&device.name, model, &inputs, &[output])
-            }
-            Operation::TriState(active) => {
-                let model = super::WindowGate::tristate(active, windows)?
-                    .with_binding(kernel.strength, kernel.invert);
-                network.add_named_model(&device.name, model, &inputs, &[output])
-            }
-            Operation::Clocked { .. } => network.add_named_model(
-                &device.name,
-                super::window_clocked::WindowClocked::new(kernel, windows, &window_paths)?,
-                &inputs,
-                &[output],
-            ),
-            Operation::Enabled { .. } | Operation::Sr(_) => network.add_named_model(
-                &device.name,
-                super::window_latch::WindowLatch::new(kernel, windows, &window_paths)?,
-                &inputs,
-                &[output],
-            ),
-        }
+        network.add_named_model(
+            &device.name,
+            super::GuardedLogic::from_kernel(kernel, windows, &window_paths),
+            &inputs,
+            &[output],
+        )
     } else {
         network.add_named_model(&device.name, kernel, &inputs, &[output])
     }

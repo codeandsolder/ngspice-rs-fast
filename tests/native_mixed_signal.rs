@@ -1176,3 +1176,29 @@ fn bounded_latch_paths_preserve_transparency_hold_and_async_controls() -> SpiceR
     assert!(samples.iter().all(|&n| n > 4), "{samples:?}");
     Ok(())
 }
+
+#[test]
+fn bounded_inertial_windows_cancel_pending_pulses() -> SpiceResult<()> {
+    let mut c = circuit(
+        "vd data 0 PWL(0 0 1u 0 1002n 4 1008n 4 1010n 0 2u 0 2002n 4 2200n 4 2202n 0 3u 0)\n\
+         a1 %v[data] q model1\n.model model1 preprocess_logic_event(operation=25 delay_windows=[10n 30n 20n 40n] inertial=1)\n\
+         a2 q out bridge\n.model bridge preprocess_logic_voltage(out_high=5)\nr1 out 0 1k",
+    )?;
+    let plot = run(&mut c, AnalysisKind::Transient, &["1n", "3u", "0", "1n"])?;
+    let mut checked = [0; 3];
+    for i in 0..plot.point_count() {
+        let t = plot.value("time", i).unwrap().re;
+        if t < 2e-6 {
+            close(output(&plot, i), 0.);
+            checked[0] += 1;
+        } else if (2.035e-6..2.2e-6).contains(&t) {
+            close(output(&plot, i), 5.);
+            checked[1] += 1;
+        } else if t > 2.245e-6 {
+            close(output(&plot, i), 0.);
+            checked[2] += 1;
+        }
+    }
+    assert!(checked.iter().all(|&n| n > 10), "{checked:?}");
+    Ok(())
+}

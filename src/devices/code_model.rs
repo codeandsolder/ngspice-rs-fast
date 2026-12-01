@@ -3,9 +3,6 @@
 
 use crate::primitives::{Real, SpiceError, SpiceResult};
 pub mod analog;
-mod causal_checks;
-mod causal_history;
-mod conditional_logic;
 mod conductance;
 use conductance::{DriveTable, ResistanceSlew};
 mod continuous_switch;
@@ -22,10 +19,8 @@ mod source_logic;
 mod switch_control;
 mod timed_switch;
 mod timed_switch_device;
-mod window_clocked;
-mod window_gate;
-mod window_latch;
-pub use window_gate::{WindowDelays, WindowGate, WindowGateState};
+mod window_delays;
+pub use window_delays::WindowDelays;
 
 /// Stable digital logic and directional timing ambiguity.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -281,55 +276,6 @@ impl Delays {
             },
         )
     }
-
-    pub(super) fn is_zero(self) -> bool {
-        self.rise == 0.
-            && self.fall == 0.
-            && self.impedance.is_none_or(|p| {
-                [p.low_to_z, p.high_to_z, p.z_to_low, p.z_to_high]
-                    .into_iter()
-                    .all(|d| d == 0.)
-            })
-    }
-
-    /// Select the physical transition using both logic and drive strength.
-    /// An unknown endpoint of an explicitly specified Z path uses the later
-    /// of its two possible known transitions. Ordinary XSPICE rise/fall
-    /// timing retains the previous-state rule for unknown transitions.
-    #[must_use = "the returned delay determines the scheduled transition time"]
-    pub fn transition(self, previous: Drive, next: Drive) -> Real {
-        if let Some(paths) = self.impedance {
-            let old_z = previous.strength == Strength::HIGH_IMPEDANCE;
-            let new_z = next.strength == Strength::HIGH_IMPEDANCE;
-            match (old_z, new_z) {
-                (true, true) => return 0.,
-                (false, true) => {
-                    return match previous.logic {
-                        Logic::Zero => paths.low_to_z,
-                        Logic::One => paths.high_to_z,
-                        Logic::Unknown | Logic::Rising | Logic::Falling => {
-                            paths.low_to_z.max(paths.high_to_z)
-                        }
-                    };
-                }
-                (true, false) => {
-                    return match next.logic {
-                        Logic::Zero => paths.z_to_low,
-                        Logic::One => paths.z_to_high,
-                        Logic::Unknown | Logic::Rising | Logic::Falling => {
-                            paths.z_to_low.max(paths.z_to_high)
-                        }
-                    };
-                }
-                (false, false) => {}
-            }
-        }
-        match next.logic {
-            Logic::One | Logic::Rising => self.rise,
-            Logic::Unknown if previous.logic == Logic::Zero => self.rise,
-            Logic::Zero | Logic::Falling | Logic::Unknown => self.fall,
-        }
-    }
 }
 
 /// Desired output and its propagation policy.
@@ -509,40 +455,9 @@ pub trait CodeModel: std::fmt::Debug + Send + Sync + 'static {
         None
     }
 
-    /// Request causal arrival tracking, including exact input events.
-    fn tracks_arrivals(&self) -> bool {
+    /// Require the guarded physical event executor for this binding.
+    fn requires_guarded(&self) -> bool {
         false
-    }
-
-    /// Evaluate resolved inputs with causal provenance. A scalar model
-    /// must explicitly handle nonexact arrivals rather than flattening
-    /// them to a guessed physical instant.
-    ///
-    /// # Errors
-    /// Unsupported arrival uncertainty, invalid inputs or state.
-    fn evaluate_timed(
-        &self,
-        context: EventContext,
-        inputs: &[crate::analysis::digital::timing::TimedInput],
-        state: &mut Self::State,
-    ) -> SpiceResult<Vec<crate::analysis::digital::timing::TimedOutput>> {
-        use crate::analysis::digital::timing::TimedOutput;
-        if inputs.iter().any(|input| {
-            input
-                .arrival
-                .as_ref()
-                .is_some_and(|arrival| !arrival.window().bounds().is_exact())
-        }) {
-            return Err(SpiceError::circuit(
-                "code model has no causal interval semantics",
-            ));
-        }
-        let drives: Vec<_> = inputs.iter().map(|input| input.drive).collect();
-        Ok(self
-            .evaluate(context, &drives, state)?
-            .into_iter()
-            .map(TimedOutput::Scalar)
-            .collect())
     }
 
     /// Evaluate the model against resolved inputs.

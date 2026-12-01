@@ -989,7 +989,7 @@ fn ordinal_drive_resolution_is_order_independent_and_margin_exact() -> SpiceResu
 
 use ngspice_rs::analysis::digital::guarded::GuardedEngine;
 use ngspice_rs::analysis::digital::timing::{Bounds, DelayWindow, Guarded, Origin, TimingWindow};
-use ngspice_rs::devices::code_model::{WindowDelays, WindowGate};
+use ngspice_rs::devices::code_model::{GuardedLogic, WindowDelays};
 
 fn assert_possible(value: &Guarded<Drive>, expected: &[Drive]) {
     assert!(
@@ -1011,7 +1011,12 @@ fn causal_arrival_boundaries_fanout_and_rollback_preserve_correlation() -> Spice
     for (net, low, high) in [(data, 10., 30.), (clock, 40., 60.)] {
         let delay = DelayWindow::new(low, high)?;
         network.add_model(
-            WindowGate::new(GateKind::Buffer, 1, WindowDelays::binary(delay, delay))?,
+            GuardedLogic::gate(
+                GateKind::Buffer,
+                1,
+                WindowDelays::binary(delay, delay),
+                DelayMode::Transport,
+            )?,
             &[input],
             &[net],
         )?;
@@ -1076,7 +1081,12 @@ fn monotone_causal_gate_joins_previously_masked_arrivals() -> SpiceResult<()> {
     let sb = network.add_source(b)?;
     let delay = DelayWindow::new(2., 3.)?;
     network.add_model(
-        WindowGate::new(GateKind::And, 2, WindowDelays::binary(delay, delay))?,
+        GuardedLogic::gate(
+            GateKind::And,
+            2,
+            WindowDelays::binary(delay, delay),
+            DelayMode::Transport,
+        )?,
         &[a, b],
         &[output],
     )?;
@@ -1113,7 +1123,12 @@ fn same_causal_expression_cancels_xor_reconvergence() -> SpiceResult<()> {
     let source = network.add_source(input)?;
     let delay = DelayWindow::new(1., 2.)?;
     network.add_model(
-        WindowGate::new(GateKind::Xor, 2, WindowDelays::binary(delay, delay))?,
+        GuardedLogic::gate(
+            GateKind::Xor,
+            2,
+            WindowDelays::binary(delay, delay),
+            DelayMode::Transport,
+        )?,
         &[input, input],
         &[output],
     )?;
@@ -1150,20 +1165,26 @@ fn overlapping_arrivals_preserve_feasible_pulses_and_rollback() -> SpiceResult<(
         let inverse = network.add_net();
         let source = network.add_source(input)?;
         network.add_model(
-            WindowGate::new(
+            GuardedLogic::gate(
                 GateKind::Buffer,
                 1,
                 WindowDelays::binary(
                     DelayWindow::new(1., rise_max)?,
                     DelayWindow::new(1., fall_max)?,
                 ),
+                DelayMode::Transport,
             )?,
             &[input],
             &[output],
         )?;
         let zero = DelayWindow::new(0., 0.)?;
         network.add_model(
-            WindowGate::new(GateKind::Inverter, 1, WindowDelays::binary(zero, zero))?,
+            GuardedLogic::gate(
+                GateKind::Inverter,
+                1,
+                WindowDelays::binary(zero, zero),
+                DelayMode::Transport,
+            )?,
             &[output],
             &[inverse],
         )?;
@@ -1242,10 +1263,11 @@ fn bounded_transport_suppresses_unseen_earlier_request() -> SpiceResult<()> {
     let output = network.add_net();
     let source = network.add_source(input)?;
     network.add_model(
-        WindowGate::new(
+        GuardedLogic::gate(
             GateKind::Buffer,
             1,
             WindowDelays::binary(DelayWindow::new(10., 20.)?, DelayWindow::new(1., 2.)?),
+            DelayMode::Transport,
         )?,
         &[input],
         &[output],
@@ -1278,7 +1300,12 @@ fn shared_origin_ordered_xor_retains_exact_pulse() -> SpiceResult<()> {
     let sb = network.add_source(b)?;
     let zero = DelayWindow::new(0., 0.)?;
     network.add_model(
-        WindowGate::new(GateKind::Xor, 2, WindowDelays::binary(zero, zero))?,
+        GuardedLogic::gate(
+            GateKind::Xor,
+            2,
+            WindowDelays::binary(zero, zero),
+            DelayMode::Transport,
+        )?,
         &[a, b],
         &[q],
     )?;

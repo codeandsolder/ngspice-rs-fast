@@ -22,8 +22,7 @@ mod queue;
 pub use queue::{EventDelta, GuardedFrontier, GuardedReduction, Scheduled, SymbolicQueue};
 mod waveform;
 mod waveform_execution;
-pub(super) use delivery::phase_between;
-pub use delivery::{Arrival, TimedInput, TimedOutput};
+pub use delivery::Arrival;
 pub use waveform::{
     DriveTrace, GuardedWaveform, ProjectedDriveChange, WaveformProjection, WaveformRequest,
 };

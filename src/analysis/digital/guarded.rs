@@ -759,7 +759,6 @@ fn project_changes(
                     delta: 0,
                     net,
                     drive,
-                    arrival: None,
                 });
             }
         }
@@ -1051,7 +1050,7 @@ impl GuardedTrial<'_> {
 mod tests {
     use super::*;
     use crate::analysis::digital::timing::{DelayWindow, Origin};
-    use crate::devices::code_model::{Delays, Gate, GateKind, WindowDelays, WindowGate};
+    use crate::devices::code_model::{Delays, Gate, GateKind, WindowDelays};
     use std::collections::BTreeMap;
 
     #[test]
@@ -1065,7 +1064,12 @@ mod tests {
         let input_b = network.add_source(b)?;
         let zero = DelayWindow::new(0., 0.)?;
         network.add_model(
-            WindowGate::new(GateKind::And, 2, WindowDelays::binary(zero, zero))?,
+            GuardedLogic::gate(
+                GateKind::And,
+                2,
+                WindowDelays::binary(zero, zero),
+                DelayMode::Transport,
+            )?,
             &[a, b],
             &[pulse],
         )?;
@@ -1280,7 +1284,12 @@ mod tests {
         for (from, to, max) in [(input, middle, 3.), (middle, output, 2.)] {
             let delay = DelayWindow::new(1., max)?;
             network.add_model(
-                WindowGate::new(GateKind::Buffer, 1, WindowDelays::binary(delay, delay))?,
+                GuardedLogic::gate(
+                    GateKind::Buffer,
+                    1,
+                    WindowDelays::binary(delay, delay),
+                    DelayMode::Transport,
+                )?,
                 &[from],
                 &[to],
             )?;
@@ -1326,7 +1335,12 @@ mod tests {
         let source = network.add_source(input)?;
         let delay = DelayWindow::new(1., 2.)?;
         network.add_model(
-            WindowGate::new(GateKind::Buffer, 1, WindowDelays::binary(delay, delay))?,
+            GuardedLogic::gate(
+                GateKind::Buffer,
+                1,
+                WindowDelays::binary(delay, delay),
+                DelayMode::Transport,
+            )?,
             &[input],
             &[output],
         )?;

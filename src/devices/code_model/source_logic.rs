@@ -706,7 +706,7 @@ impl CodeModel for LogicKernel {
             super::GuardedLogic::from_kernel(
                 self.clone(),
                 super::WindowDelays::exact(self.delays),
-                &super::window_gate::WindowPaths::default(),
+                &super::window_delays::WindowPaths::default(),
             )
         })
     }
