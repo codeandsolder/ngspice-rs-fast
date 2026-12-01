@@ -1115,7 +1115,7 @@ fn candidate_frontend_observations_and_scope_are_not_nominal() -> anyhow::Result
         assert_eq!(result.kind, AnalysisKind::Transient);
         assert_eq!(result.output.output.saves.len(), 1);
         assert_eq!(result.output.measurements.len(), 1);
-        let location = SourceLoc::new("deck.cir".into(), 2, 1);
+        let location = SourceLoc::new(Path::new("deck.cir").to_path_buf(), 2, 1);
         let value = result
             .config
             .prepared_scalar("r", &location, &mut EvalBudget::default())?;
