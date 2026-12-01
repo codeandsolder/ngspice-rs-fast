@@ -354,9 +354,15 @@ fn ac_capacitances_are_the_statz_charge_partials() {
     );
     let c = circuit(&body).unwrap();
     let context = ModelContext::default();
-    let solved =
-        ngspice_rs::analysis::bias::solve_dc(&c, &context, &Default::default(), &[], None, None)
-            .unwrap();
+    let solved = ngspice_rs::analysis::bias::solve_dc(
+        &c,
+        &context,
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
+        &[],
+        None,
+        None,
+    )
+    .unwrap();
     let system = c.small_signal_system(&context, &solved.values).unwrap();
     let g = c.unknowns().node_row(c.nodes().get("g").unwrap()).unwrap();
     let d = c.unknowns().node_row(c.nodes().get("d").unwrap()).unwrap();
@@ -612,7 +618,7 @@ fn the_transient_jacobian_follows_mesloads_matrix() {
         let solved = ngspice_rs::analysis::bias::solve_dc(
             &c,
             &ModelContext::default(),
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None,

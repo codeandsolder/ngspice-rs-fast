@@ -205,9 +205,15 @@ fn internal_nodes_follow_bjtsetup_and_stay_internal() {
 const FULL: &str = "vc c 0 2.5\nvb b 0 0.8\nve e 0 0.05\nvs s 0 -1\nq1 c b e s qm area=1.5 m=2\n.model qm npn(is=1e-15 bf=120 br=3 vaf=40 var=9 ikf=8m ikr=1m nkf=0.6 ise=1e-14 ne=1.6 isc=1e-14 nc=1.8 rb=200 rbm=20 irb=0.1m re=1.5 rc=12 cje=3p mje=0.4 cjc=2p mjc=0.45 xcjc=0.5 cjs=1.5p mjs=0.3 iss=1e-17 tf=0.3n xtf=5 vtf=2 itf=30m tr=20n fc=0.7)";
 
 fn solved(c: &Circuit, context: &ModelContext) -> (Vector, StateHistory) {
-    let solved =
-        ngspice_rs::analysis::bias::solve_dc(c, context, &Default::default(), &[], None, None)
-            .unwrap();
+    let solved = ngspice_rs::analysis::bias::solve_dc(
+        c,
+        context,
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
+        &[],
+        None,
+        None,
+    )
+    .unwrap();
     let mut history = c.state_history().unwrap();
     history.initialize(solved.trial).unwrap();
     (solved.values, history)

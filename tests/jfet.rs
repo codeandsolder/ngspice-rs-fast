@@ -216,9 +216,15 @@ fn ac_capacitance_is_the_gate_depletion_charge_derivative() {
                 .model jm njf(vto=-3 beta=1m cgs=2p cgd=1p pb=0.8)";
     let c = circuit(body).unwrap();
     let context = ModelContext::default();
-    let solved =
-        ngspice_rs::analysis::bias::solve_dc(&c, &context, &Default::default(), &[], None, None)
-            .unwrap();
+    let solved = ngspice_rs::analysis::bias::solve_dc(
+        &c,
+        &context,
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
+        &[],
+        None,
+        None,
+    )
+    .unwrap();
     let system = c.small_signal_system(&context, &solved.values).unwrap();
     let g = c.unknowns().node_row(c.nodes().get("g").unwrap()).unwrap();
     let d = c.unknowns().node_row(c.nodes().get("d").unwrap()).unwrap();

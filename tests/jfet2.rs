@@ -194,7 +194,7 @@ fn ac_without_time_constants_is_frequency_independent_conductance() {
     let solved = ngspice_rs::analysis::bias::solve_dc(
         &c,
         &ModelContext::default(),
-        &Default::default(),
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
         &[],
         None,
         None,
@@ -397,7 +397,7 @@ fn the_transient_jacobian_matches_finite_differences_with_filters() {
         let solved = ngspice_rs::analysis::bias::solve_dc(
             &c,
             &ModelContext::default(),
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None,

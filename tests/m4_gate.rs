@@ -202,7 +202,7 @@ fn all_device_charge_pairs_are_disposable_and_integrate_actual_nonlinear_q() {
         let solved = ngspice_rs::analysis::bias::solve_dc(
             &c,
             &context,
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None,
@@ -401,7 +401,7 @@ fn transistor_small_signal_jacobians_are_derivatives_of_the_dc_equations() {
         let bias = ngspice_rs::analysis::bias::solve_dc(
             &c,
             &context,
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None,
@@ -587,7 +587,7 @@ fn gmin_stepping_resolves_a_singular_initial_jacobian_without_accepting_trials()
     let solved = ngspice_rs::analysis::bias::solve_dc(
         &c,
         &ModelContext::default(),
-        &Default::default(),
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
         &[],
         None,
         None,
@@ -606,7 +606,7 @@ fn continuation_never_accepts_a_regularized_nonunique_final_circuit() {
         ngspice_rs::analysis::bias::solve_dc(
             &c,
             &ModelContext::default(),
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None

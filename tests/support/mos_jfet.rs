@@ -75,7 +75,7 @@ pub fn bias(circuit: &Circuit) -> ngspice_rs::analysis::newton::NewtonSolution<T
     ngspice_rs::analysis::bias::solve_dc(
         circuit,
         &ModelContext::default(),
-        &Default::default(),
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
         &[],
         None,
         None,

@@ -78,7 +78,7 @@ fn signed_storage_and_loss_match_independent_ac_witnesses() -> SpiceResult<()> {
         (
             "c1 p 0 2u pn_lseries=-3m pn_gseries_ac=-.05 pn_cparallel=2p",
             1.497_007_811_313_457,
-            -0.511_186_462_826_253_0,
+            -0.511_186_462_826_253,
         ),
         (
             "c1 p 0 2u pn_rseries=-2 pn_cparallel=-1u",
@@ -107,7 +107,7 @@ fn signed_storage_and_loss_match_independent_ac_witnesses() -> SpiceResult<()> {
         ),
         (
             "l1 p 0 -3m pn_rseries=0",
-            0.997_193_421_727_506_0,
+            0.997_193_421_727_506,
             -0.052_902_754_095_551_2,
         ),
         (
@@ -160,7 +160,7 @@ fn signed_bias_and_damping_are_physical_equations() -> SpiceResult<()> {
 #[test]
 fn signed_noise_selection_never_changes_electrical_coefficients() -> SpiceResult<()> {
     for (device, want) in [
-        ("c1 p 0 2u", 2.128_643_511_035_140e-10),
+        ("c1 p 0 2u", 2.128_643_511_035_14e-10),
         ("l1 p 0 3m", 5.725_653_305_296_391e-10),
     ] {
         let body =
