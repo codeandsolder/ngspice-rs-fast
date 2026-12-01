@@ -701,8 +701,8 @@ impl<'a> ModelResolver<'a> {
     }
 
     /// Declarations a reference can bind: the exact card when one exists,
-    /// otherwise every binning candidate. C's `inp_rem_unused_models`
-    /// (`mark_all_binned`) treats all of them as used.
+    /// otherwise every unique binning candidate. Unlike source-declaration
+    /// retention, this exposes only cards that can supply physical material.
     pub fn declarations_for<'b>(
         &'b self,
         name: &str,

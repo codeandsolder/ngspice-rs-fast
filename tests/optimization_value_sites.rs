@@ -458,6 +458,8 @@ fn retained_duplicate_expressions_are_candidate_validation_sites() {
     assert_eq!(session.site_value(0), Some(1000.));
     session.update(&[5.], &mut EvalBudget::default()).unwrap();
     assert_eq!(session.site_value(0), Some(500.));
+    assert_eq!(session.topology(), CandidateTopology::Reused);
+    assert_eq!(session.last_site_evaluations(), 1);
     let context = session.analysis_context();
     let plot = AnalysisInput::new(AnalysisKind::OperatingPoint)
         .resolve()
