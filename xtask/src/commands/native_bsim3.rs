@@ -44,20 +44,24 @@ impl Case {
     fn body(self, noimod: u8, direction: Option<i8>) -> String {
         let sign = f64::from(self.sign);
         let family = if self.sign > 0 { "nmos" } else { "pmos" };
-        let (supply, gate, body, tolerances) = match direction {
-            None => (
-                1.8 * sign,
-                format!("dc {} ac 1", 1.5 * sign),
-                -0.25 * sign,
-                "reltol=1e-9 abstol=1e-15 vntol=1e-12",
-            ),
-            Some(direction) => (
-                (if direction > 0 { 1.8 } else { -0.8 }) * sign,
-                format!("sin({} {} 500meg)", 1.5 * sign, 0.3 * sign),
-                (if direction > 0 { -0.3 } else { -1.1 }) * sign,
-                "reltol=1e-6 abstol=1e-12 vntol=1e-8",
-            ),
-        };
+        let (supply, gate, body, tolerances) = direction.map_or_else(
+            || {
+                (
+                    1.8 * sign,
+                    format!("dc {} ac 1", 1.5 * sign),
+                    -0.25 * sign,
+                    "reltol=1e-9 abstol=1e-15 vntol=1e-12",
+                )
+            },
+            |direction| {
+                (
+                    (if direction > 0 { 1.8 } else { -0.8 }) * sign,
+                    format!("sin({} {} 500meg)", 1.5 * sign, 0.3 * sign),
+                    (if direction > 0 { -0.3 } else { -1.1 }) * sign,
+                    "reltol=1e-6 abstol=1e-12 vntol=1e-8",
+                )
+            },
+        );
         format!(
             "vd supply 0 {supply}\nvg g 0 {gate}\nvb b 0 {body}\nvs s 0 0\nrl supply d 2k\ncl d 0 500f\nm1 d g s b mm l=1u w=5u m=2 ad=2p as=3p pd=7u ps=9u nrd=2 nrs=3\n.model mm {family} level=8 version={} nqsmod={} capmod={} noimod={noimod} vth0={} k1=0.5 k2=-0.02 tox=8n rsh=25 cgso=3e-10 cgdo=2e-10 cj=1m cjsw=1e-10 cjswg=2e-10\n.options temp=85 tnom=27 {tolerances} gmin=1e-12\n",
             self.revision,
