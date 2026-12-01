@@ -1217,6 +1217,12 @@ impl NetworkPlan {
         let damping = AnalysisDamping {
             steady: law("dc"),
             small_signal: law("ac"),
+            noise: (get("noise", "_g").is_some() || get("noise", "_gmin").is_some()).then(|| {
+                ConductanceLaw {
+                    constant: get("noise", "_g").unwrap_or(0.),
+                    gmin_scale: get("noise", "_gmin").unwrap_or(0.),
+                }
+            }),
             transient: law("tran"),
             noisy: noisy != 0.,
         };
