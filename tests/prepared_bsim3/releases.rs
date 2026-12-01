@@ -154,6 +154,43 @@ fn exact_release_loaded_dc_and_ac_match_ngspice() -> Result<()> {
     Ok(())
 }
 
+fn compare_transient(case: &Case<'_>, reference: &[&str], uic: bool) -> Result<()> {
+    let (bundle, netlist) = produce(&case.deck(53, true, uic))?;
+    let config = RunConfig::from_netlist(&netlist)?;
+    let mut circuit = config.prepared_circuit(&netlist, declarations(&bundle))?;
+    assert_eq!(
+        circuit
+            .device("m1")
+            .context("MOS occurrence")?
+            .has_start_settings(),
+        uic
+    );
+    let mut request =
+        AnalysisInput::with_arguments(AnalysisKind::Transient, ["0.5p", "1.1n", "0", "0.5p"]);
+    request.uic = uic;
+    let plan = config.plan(request)?;
+    assert_eq!(plan.initial_conditions().len(), if uic { 4 } else { 0 });
+    let plot = plan.run(&mut circuit, &config.context())?;
+    for row in reference {
+        let data = row
+            .split_whitespace()
+            .skip(5)
+            .map(str::parse::<f64>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        assert_eq!(data.len(), 6);
+        for (i, name) in OUTPUTS.into_iter().enumerate() {
+            close(
+                sample(&plot, name, data[0])?,
+                data[i + 1],
+                2e-5,
+                if i == 0 { 1e-8 } else { 1e-12 },
+                row,
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn exact_release_loaded_transients_match_ngspice() -> Result<()> {
     let rows = include_str!("../fixtures/prepared_bsim3/releases-ngspice47.tsv")
@@ -163,41 +200,21 @@ fn exact_release_loaded_transients_match_ngspice() -> Result<()> {
     assert_eq!(rows.len(), 512);
     for group in rows.as_chunks::<16>().0 {
         let case = Case::parse(&mut group[0].split_whitespace())?;
-        for (uic, reference) in [(false, &group[8..12]), (true, &group[12..16])] {
-            let (bundle, netlist) = produce(&case.deck(53, true, uic))?;
-            let config = RunConfig::from_netlist(&netlist)?;
-            let mut circuit = config.prepared_circuit(&netlist, declarations(&bundle))?;
-            assert_eq!(
-                circuit
-                    .device("m1")
-                    .context("MOS occurrence")?
-                    .has_start_settings(),
-                uic
-            );
-            let mut request = AnalysisInput::with_arguments(
-                AnalysisKind::Transient,
-                ["0.5p", "1.1n", "0", "0.5p"],
-            );
-            request.uic = uic;
-            let plot = config.plan(request)?.run(&mut circuit, &config.context())?;
-            for row in reference {
-                let data = row
-                    .split_whitespace()
-                    .skip(5)
-                    .map(str::parse::<f64>)
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                assert_eq!(data.len(), 6);
-                for (i, name) in OUTPUTS.into_iter().enumerate() {
-                    close(
-                        sample(&plot, name, data[0])?,
-                        data[i + 1],
-                        2e-5,
-                        if i == 0 { 1e-8 } else { 1e-12 },
-                        row,
-                    );
-                }
-            }
-        }
+        compare_transient(&case, &group[8..12], false)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn exact_release_consistent_uic_matches_independent_charge_start() -> Result<()> {
+    let rows = include_str!("../fixtures/prepared_bsim3/consistent-uic-ngspice47.tsv")
+        .lines()
+        .filter(|row| !row.starts_with('#'))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 160);
+    for group in rows.as_chunks::<5>().0 {
+        let case = Case::parse(&mut group[0].split_whitespace())?;
+        compare_transient(&case, group, true)?;
     }
     Ok(())
 }
@@ -429,15 +446,19 @@ fn exact_source_noise_boundary_does_not_substitute_native_laws() -> Result<()> {
         capmod: 3,
         nqs: 0,
     };
-    let (bundle, netlist) = produce(
+    let error = match produce(
         &old.deck(53, false, false)
             .replace(" nqsmod=", " acnqsmod=1 nqsmod="),
-    )?;
-    let config = RunConfig::from_netlist(&netlist)?;
-    assert!(
-        config
-            .prepared_circuit(&netlist, declarations(&bundle))
-            .is_err()
-    );
+    ) {
+        Err(error) => error,
+        Ok((bundle, netlist)) => {
+            let config = RunConfig::from_netlist(&netlist)?;
+            match config.prepared_circuit(&netlist, declarations(&bundle)) {
+                Err(error) => error.into(),
+                Ok(_) => anyhow::bail!("v3.2.4 admitted ACNQSMOD"),
+            }
+        }
+    };
+    ensure!(error.to_string().contains("acnqsmod"), "{error:#}");
     Ok(())
 }

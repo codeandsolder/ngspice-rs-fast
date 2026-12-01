@@ -27,3 +27,20 @@ The solver test compares the native C DC/AC outputs directly. Independent
 source-default, geometry lifecycle and mixed-bin tests separately exercise
 the source-only semantics, without assuming that arbitrary proprietary
 HSPICE model defaults are identical to native Berkeley defaults.
+
+For UIC, the direct ngspice-47 reference is retained for diagnosis, not used
+as an accuracy oracle. The first v3.2.4 NMOS CAPMOD=0 QS case starts with all
+terminal voltages specified and consistent with the instance IC vector, yet C
+jumps from 0.8 V to 0.76330849 V at 5 fs and reports 3.10 A gate current.
+An explicit capacitor IC of 0.8 V does not change this result. A constrained
+initial operating point instead initializes the same charge state without an
+impulse. At 250 ps the latter reference gives 0.9351205062710681 V; both native
+and prepared Rust give 0.9351205243084163 V.
+
+Regenerate the separate 160-row physically consistent UIC witness with
+`uv run --no-project python tests/fixtures/prepared_bsim3/releases.py /usr/bin/ngspice --consistent-uic`.
+The generator verifies the initial terminal voltages and zero NQS deficit in
+C before releasing the constraints. The actual solver uses UIC, not a forced
+OP. This checks all 32 cases at 1 ps and four later times with unchanged
+voltage/current tolerances. Ordinary OP-seeded transient comparisons remain
+against the original independent references.

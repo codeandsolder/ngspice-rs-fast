@@ -71,7 +71,39 @@ def generate_acnqs(binary, root):
         for row in ac:
             print(*prefix, "acnqs", *(f"{v:.17g}" for v in row))
 
+def generate_consistent_uic(binary, root):
+    """Same initial physical state, independently established with C .ic forcing.
+
+    The native UIC load can jump despite an impulse-free initial state.
+    Retain the original UIC rows in the main fixture for diagnosis, but use
+    the constrained OP to establish the exact initial terminal charge.
+    """
+    print("# ngspice-47 version polarity CAPMOD NQSMOD constrained initial charge coordinate outputs")
+    for version, sign, capmod, nqs in itertools.product(("3.2.4","3.3.0"), (1,-1), range(4), (0,1)):
+        prefix = (version,sign,capmod,nqs)
+        base = body(*prefix,uic=True).replace(f"vg g 0 dc {1.2*sign} ac 1", f"vg g 0 sin({1.2*sign} {0.15*sign} 500meg)")
+        base += f".ic v(d)={0.8*sign} v(g)={1.2*sign} v(b)={-0.2*sign} v(s)=0\n"
+        variables = "v(d) i(vd) i(vg) i(vs) i(vb) v(g) v(b) v(s)"
+        if nqs:
+            variables += " v(m1#charge)"
+        rows = run(binary, root, base, f"tran 0.5p 1.1n 0 0.5p\nwrdata consistent.tsv {variables}", "consistent.tsv")
+        initial = rows[0]
+        assert initial[0] == 0
+        assert abs(initial[1] - 0.8*sign) < 1e-10
+        assert abs(initial[6] - 1.2*sign) < 1e-10
+        assert abs(initial[7] + 0.2*sign) < 1e-10
+        assert abs(initial[8]) < 1e-10
+        if nqs:
+            assert abs(initial[9]) < 1e-12
+        for t in (1e-12,0.25e-9,0.5e-9,0.75e-9,1e-9):
+            print(*prefix, "uic",f"{t:.17g}",*(f"{v:.17g}" for v in interpolated(rows,t)[:5]))
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="source-bsim3-release-") as directory:
-        generator = generate_acnqs if "--acnqs" in sys.argv[2:] else generate
+        if "--acnqs" in sys.argv[2:]:
+            generator = generate_acnqs
+        elif "--consistent-uic" in sys.argv[2:]:
+            generator = generate_consistent_uic
+        else:
+            generator = generate
         generator(sys.argv[1],Path(directory))
