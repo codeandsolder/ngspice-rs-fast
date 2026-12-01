@@ -33,12 +33,21 @@ impl<const N: usize> Differential<N> {
         Ok(Self { value, gradient })
     }
 
+    /// The physical scatter consumes every gradient at the same requested
+    /// order as its value, regardless of which input owns that partial.
+    fn aligned(value: Jet, mut gradient: [Option<Jet>; N]) -> Self {
+        for entry in gradient.iter_mut().flatten() {
+            entry.resize_order(value.order());
+        }
+        Self { value, gradient }
+    }
+
     /// Apply a unary law with an already computed value and derivative germ.
     pub(crate) fn lift(self, value: Jet, slope: &Jet) -> Self {
-        Self {
+        Self::aligned(
             value,
-            gradient: self.gradient.map(|entry| entry.map(|g| g.multiply(slope))),
-        }
+            self.gradient.map(|entry| entry.map(|g| g.multiply(slope))),
+        )
     }
 
     pub(crate) fn add(mut self, rhs: &Self) -> Self {
@@ -46,7 +55,7 @@ impl<const N: usize> Differential<N> {
         for (lhs, rhs) in self.gradient.iter_mut().zip(&rhs.gradient) {
             *lhs = sum(lhs.take(), rhs.clone());
         }
-        self
+        Self::aligned(self.value, self.gradient)
     }
 
     pub(crate) fn offset(mut self, value: Real) -> Self {
@@ -62,8 +71,8 @@ impl<const N: usize> Differential<N> {
         self
     }
 
-    pub(crate) fn multiply(self, rhs: &Self) -> Self {
-        let gradient = std::array::from_fn(|index| {
+    fn product_gradient(&self, rhs: &Self) -> [Option<Jet>; N] {
+        std::array::from_fn(|index| {
             sum(
                 self.gradient[index]
                     .as_ref()
@@ -72,11 +81,32 @@ impl<const N: usize> Differential<N> {
                     .as_ref()
                     .map(|g| g.multiply(&self.value)),
             )
-        });
-        Self {
-            value: self.value.multiply(&rhs.value),
-            gradient,
+        })
+    }
+
+    pub(crate) fn multiply(self, rhs: &Self) -> Self {
+        Self::aligned(self.value.multiply(&rhs.value), self.product_gradient(rhs))
+    }
+
+    pub(super) fn mul_add(self, rhs: &Self, addend: &Self) -> Self {
+        let mut gradient = self.product_gradient(rhs);
+        for (lhs, rhs) in gradient.iter_mut().zip(&addend.gradient) {
+            *lhs = sum(lhs.take(), rhs.clone());
         }
+        Self::aligned(self.value.mul_add(&rhs.value, &addend.value), gradient)
+    }
+
+    pub(super) fn midpoint(self, rhs: &Self) -> Self {
+        let mut gradient = self.gradient;
+        for (lhs, rhs) in gradient.iter_mut().zip(&rhs.gradient) {
+            *lhs = match (lhs.take(), rhs) {
+                (Some(a), Some(b)) => Some(a.midpoint(b)),
+                (Some(a), None) => Some(a.scale(0.5)),
+                (None, Some(b)) => Some(b.clone().scale(0.5)),
+                (None, None) => None,
+            };
+        }
+        Self::aligned(self.value.midpoint(&rhs.value), gradient)
     }
 
     pub(crate) fn divide(self, rhs: &Self) -> SpiceResult<Self> {
@@ -88,7 +118,7 @@ impl<const N: usize> Differential<N> {
                 .map(|g| g.divide(&rhs.value))
                 .transpose()?;
         }
-        Ok(Self { value, gradient })
+        Ok(Self::aligned(value, gradient))
     }
 
     pub(crate) fn reciprocal(self) -> SpiceResult<Self> {
