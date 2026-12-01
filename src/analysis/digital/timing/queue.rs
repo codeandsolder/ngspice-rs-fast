@@ -1071,7 +1071,7 @@ mod tests {
         frontier.announce(&TimingWindow::exact(1.)?, (), 100_000)?;
         let u = Origin::shared(0);
         frontier.advance_to(1., 100_000, 32, |time, delta, _, reduction, budget| {
-            reduction.apply(budget, |_, queue, _, ()| {
+            reduction.apply(budget, |_, queue, (), _| {
                 let future = time.after(DelayWindow::new(10., 11.)?, u)?;
                 queue.post(
                     future,
