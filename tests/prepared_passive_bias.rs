@@ -252,7 +252,6 @@ m1 d g 0 0 nch l=1u w=1u
     let mut netlist = Parser::new().parse_file(&path).unwrap();
     PreparedInitialConditions::attach(
         &mut netlist,
-        dir.path(),
         InitialConditions {
             devices: vec![PassiveInitialCondition {
                 missing_storage: MissingStorage::NodeHints,
@@ -575,7 +574,6 @@ fn parameter_candidates_rebind_the_source_prepared_bias() {
     let mut source = Parser::new().parse_file(&path).unwrap();
     PreparedInitialConditions::attach(
         &mut source,
-        dir.path(),
         InitialConditions {
             devices: vec![PassiveInitialCondition {
                 missing_storage: model_normalize_ngspice::passive_ic::MissingStorage::NodeHints,
