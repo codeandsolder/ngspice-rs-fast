@@ -5,6 +5,49 @@
 //! physical terminal order. Transient and PZ callers own their distinct
 //! equilibrium charge sources and all charge-deficit stamping.
 use super::fields::{Instance, Model, SizeParam};
+use crate::maths::taylor::Constitutive;
+use crate::primitives::SpiceResult;
+use std::cmp::Ordering;
+
+/// Physical charge represented by one unit of the normalized deficit.
+pub(super) const NQS_SCALE: f64 = 1e-9;
+
+fn partition_fallback<S: Constitutive>(channel: &S, xpart: f64, oxide_area: f64) -> Option<f64> {
+    let threshold = 1e-5 * oxide_area;
+    if matches!(
+        channel.compare(threshold),
+        Some(Ordering::Less | Ordering::Equal)
+    ) && matches!(
+        channel.compare(-threshold),
+        Some(Ordering::Greater | Ordering::Equal)
+    ) {
+        Some(if xpart < 0.5 {
+            0.4
+        } else if xpart > 0.5 {
+            0.
+        } else {
+            0.5
+        })
+    } else {
+        None
+    }
+}
+
+/// Local drain fraction, with the same inclusive charge threshold as the
+/// scalar companion. Comparisons are executed on the constitutive germ so
+/// crossing either charge threshold is visible to the event locator.
+pub(super) fn local_drain_fraction<S: Constitutive>(
+    xpart: f64,
+    oxide_area: f64,
+    channel: &S,
+    drain: S,
+) -> SpiceResult<S> {
+    if let Some(value) = partition_fallback(channel, xpart, oxide_area) {
+        Ok(channel.constant(value))
+    } else {
+        drain.divide(channel)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Orientation {
@@ -120,14 +163,7 @@ impl NqsPartition {
         local_drain_charge: f64,
         h: &Instance,
     ) -> Self {
-        if channel_charge.abs() <= 1e-5 * oxide_area {
-            let value = if xpart < 0.5 {
-                0.4
-            } else if xpart > 0.5 {
-                0.
-            } else {
-                0.5
-            };
+        if let Some(value) = partition_fallback(&channel_charge, xpart, oxide_area) {
             let fraction = Fraction::constant(value);
             return orientation.pair(fraction, fraction.complementary());
         }

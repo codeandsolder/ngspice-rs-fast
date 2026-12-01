@@ -448,6 +448,19 @@ impl Bsim4 {
             .ok_or_else(|| SpiceError::circuit("invalid BSIM4 source prime"))
     }
 
+    /// The deficit is an absolute normalized charge coordinate. Electrical
+    /// nodes remain voltages relative to source prime.
+    fn physical_coordinates(&self, source: NodeId) -> [[NodeId; 2]; node::COUNT] {
+        std::array::from_fn(|index| {
+            let reference = if i32::try_from(index).ok() == Some(node::Q) {
+                NodeId::GROUND
+            } else {
+                source
+            };
+            [self.nodes[index], reference]
+        })
+    }
+
     fn physical_scalar_point(
         &self,
         prepared: &Prepared,
@@ -457,15 +470,14 @@ impl Bsim4 {
     ) -> SpiceResult<load::physical::PhysicalPoint<Differential<{ node::COUNT }>>> {
         let source = self.physical_source(here)?;
         let polarity = Real::from(prepared.model.r#type);
-        let reference = voltage(source);
         let values = self
-            .nodes
+            .physical_coordinates(source)
             .into_iter()
             .enumerate()
-            .map(|(index, id)| {
+            .map(|(index, [positive, reference])| {
                 Differential::variable(
                     index,
-                    Jet::constant(0, polarity * (voltage(id) - reference)),
+                    Jet::constant(0, polarity * (voltage(positive) - voltage(reference))),
                 )
             })
             .collect::<SpiceResult<Vec<_>>>()?;
@@ -493,14 +505,14 @@ impl Bsim4 {
     ) -> SpiceResult<()> {
         let source = self.physical_source(here)?;
         let pol = Real::from(prepared.model.r#type);
-        let scale = here.mult_i * here.m;
         let point = self.physical_scalar_point(prepared, here, context.gmin, |node| {
             context.node_voltage(node)
         })?;
-        let normalized = self
-            .nodes
-            .map(|node| pol * (context.node_voltage(node) - context.node_voltage(source)));
-        for ([a, b], law) in point.currents {
+        let controls = self.physical_coordinates(source);
+        let normalized = controls.map(|[positive, reference]| {
+            pol * (context.node_voltage(positive) - context.node_voltage(reference))
+        });
+        for ([a, b], law, scale) in point.currents {
             let a = self.node_id(a).unwrap_or(NodeId::GROUND);
             let b = self.node_id(b).unwrap_or(NodeId::GROUND);
             if a == b {
@@ -508,10 +520,10 @@ impl Bsim4 {
             }
             law.value.check()?;
             let mut rhs = -law.value.value();
-            for ((control, value), partial) in
-                self.nodes.into_iter().zip(normalized).zip(law.gradient)
+            for (([control, reference], value), partial) in
+                controls.into_iter().zip(normalized).zip(law.gradient)
             {
-                if control == source {
+                if control == reference {
                     continue;
                 }
                 if let Some(partial) = partial {
@@ -521,9 +533,9 @@ impl Bsim4 {
                     if derivative != 0. {
                         let conductance = scale * derivative;
                         context.stamp(a, control, conductance)?;
-                        context.stamp(a, source, -conductance)?;
+                        context.stamp(a, reference, -conductance)?;
                         context.stamp(b, control, -conductance)?;
-                        context.stamp(b, source, conductance)?;
+                        context.stamp(b, reference, conductance)?;
                     }
                 }
             }
@@ -1462,15 +1474,16 @@ impl Device for Bsim4 {
             .any_setup()
             .ok_or_else(|| SpiceError::circuit("missing BSIM4 physical setup"))?;
         let here = &prepared.instance;
-        load::physical::require_quasi_static(here)?;
         let scale = Real::from(prepared.model.r#type) * here.mult_q * here.m;
         for (slot, nodes) in load::physical::charge_layout(here) {
             visit(PhysicalChargeHistory {
                 slot,
-                electrical: Some((
-                    nodes.map(|local| self.node_id(local).unwrap_or(NodeId::GROUND)),
-                    scale,
-                )),
+                electrical: (!load::physical::hidden_history(slot)).then(|| {
+                    (
+                        nodes.map(|local| self.node_id(local).unwrap_or(NodeId::GROUND)),
+                        scale,
+                    )
+                }),
             })?;
         }
         Ok(())
@@ -1480,12 +1493,13 @@ impl Device for Bsim4 {
         let prepared = self.ensure(context.model.temperature, context.model.nominal_temperature)?;
         let mut here = prepared.instance.clone();
         let source = self.physical_source(&here)?;
-        let source_row = context.unknowns.node_row(source);
         let polarity = Real::from(prepared.model.r#type);
-        let controls = self.nodes.map(|node| TaylorControl {
-            rows: [context.unknowns.node_row(node), source_row],
-            polarity,
-        });
+        let controls = self
+            .physical_coordinates(source)
+            .map(|nodes| TaylorControl {
+                rows: nodes.map(|node| context.unknowns.node_row(node)),
+                polarity,
+            });
         let comparisons: Option<RefCell<BranchCapture>> =
             context.output.guards.is_some().then(RefCell::default);
         let values = controls
@@ -1521,21 +1535,15 @@ impl Device for Bsim4 {
         let rows = |nodes: [i32; 2]| {
             nodes.map(|local| self.node_id(local).and_then(|node| unknowns.node_row(node)))
         };
-        for (nodes, law) in point.currents {
-            context.local_law(
-                rows(nodes),
-                &law.inner,
-                &controls,
-                polarity * here.mult_i * here.m,
-                None,
-            )?;
+        for (nodes, law, scale) in point.currents {
+            context.local_law(rows(nodes), &law.inner, &controls, polarity * scale, None)?;
         }
         for (slot, nodes, law) in point.charges {
             context.local_law(
                 rows(nodes),
                 &law.inner,
                 &controls,
-                polarity * here.mult_q * here.m,
+                polarity * load::physical::charge_multiplier(&here, slot),
                 Some(slot),
             )?;
         }
@@ -1557,18 +1565,22 @@ impl Device for Bsim4 {
         let prepared = self.ensure(context.model.temperature, context.model.nominal_temperature)?;
         let mut here = prepared.instance.clone();
         let source = self.physical_source(&here)?;
-        let scale = here.mult_q * here.m;
         let polarity = Real::from(prepared.model.r#type);
         let point =
             self.physical_scalar_point(&prepared, &mut here, context.model.gmin, |node| {
                 context.voltage(node)
             })?;
-        for (_, nodes, law) in point.charges {
+        for (slot, nodes, law) in point.charges {
+            let scale = load::physical::charge_multiplier(&here, slot);
             let output = nodes.map(|local| self.node_id(local).unwrap_or(NodeId::GROUND));
             context.branch(output, polarity * scale * law.value.value(), 0.)?;
-            for (control, gradient) in self.nodes.into_iter().zip(law.gradient) {
+            for (control, gradient) in self
+                .physical_coordinates(source)
+                .into_iter()
+                .zip(law.gradient)
+            {
                 if let Some(gradient) = gradient {
-                    context.coupling(output, [control, source], scale * gradient.value())?;
+                    context.coupling(output, control, scale * gradient.value())?;
                 }
             }
         }
@@ -1680,8 +1692,7 @@ impl Device for Bsim4 {
     }
 
     fn supports_memoryless_physical_dae(&self) -> bool {
-        self.any_setup()
-            .is_some_and(|prepared| prepared.instance.trnqsMod == 0)
+        self.any_setup().is_some()
     }
 
     fn assemble_small_signal(

@@ -1,19 +1,13 @@
-//! Physical quasi-static branch incidence, independent of companion integration.
+//! Physical branch incidence, independent of companion integration.
 //! All constitutive laws are shared with the reference DC/transient load.
+use super::super::{
+    host::node,
+    nqs_partition::{NQS_SCALE, local_drain_fraction, oxide_area},
+};
 use super::{Instance, Model, SizeParam, channel, charge, junction, leakage, state};
 use crate::devices::bsim_physics::overlap;
 use crate::maths::taylor::Constitutive;
-use crate::primitives::{Real, SpiceError, SpiceResult};
-
-pub(in crate::devices::bsim4) fn require_quasi_static(here: &Instance) -> SpiceResult<()> {
-    if here.trnqsMod != 0 {
-        return Err(SpiceError::Unsupported {
-            feature: "BSIM4 physical non-quasi-static charge-deficit equation".to_owned(),
-            location: None,
-        });
-    }
-    Ok(())
-}
+use crate::primitives::{Real, SpiceResult};
 
 /// Independent physical histories are the node charges stored by the
 /// reference load, not separate copies of the junction charge on both sides.
@@ -29,13 +23,30 @@ pub(in crate::devices::bsim4) fn charge_layout(
         (here.rgateMod == 3).then_some((state::QGMID, [here.gNodeMid, source])),
         (here.rbodyMod != 0).then_some((state::QBS, [here.sbNode, source])),
         (here.rbodyMod != 0).then_some((state::QBD, [here.dbNode, source])),
+        (here.trnqsMod != 0).then_some((state::QCHEQ, [here.qNode, node::GROUND])),
+        (here.trnqsMod != 0).then_some((state::QCDUMP, [here.qNode, node::GROUND])),
     ]
     .into_iter()
     .flatten()
 }
 
+/// The hidden charge-deficit equation is normalized independently of the
+/// electrical terminal currents and charges. Its equilibrium charge enters
+/// with negative incidence, while the deficit charge enters positively.
+pub(in crate::devices::bsim4) const fn charge_multiplier(here: &Instance, slot: usize) -> Real {
+    match slot {
+        state::QCHEQ => -here.m,
+        state::QCDUMP => here.m,
+        _ => here.mult_q * here.m,
+    }
+}
+
+pub(in crate::devices::bsim4) const fn hidden_history(slot: usize) -> bool {
+    matches!(slot, state::QCHEQ | state::QCDUMP)
+}
+
 pub(in crate::devices::bsim4) struct PhysicalPoint<S> {
-    pub(in crate::devices::bsim4) currents: Vec<([i32; 2], S)>,
+    pub(in crate::devices::bsim4) currents: Vec<([i32; 2], S, Real)>,
     pub(in crate::devices::bsim4) charges: Vec<(usize, [i32; 2], S)>,
     pub(in crate::devices::bsim4) auxiliary: Vec<(usize, Real)>,
 }
@@ -54,7 +65,6 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
     gmin: Real,
     voltage: impl Fn(i32) -> S,
 ) -> SpiceResult<PhysicalPoint<S>> {
-    require_quasi_static(here)?;
     let d = here.dNodePrime;
     let g = here.gNodePrime;
     let s = here.sNodePrime;
@@ -115,7 +125,8 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
         .junctions
         .charge_constitutive(here, &junction_bias, |_, _| {})?;
     let (fd, fs) = if here.mode > 0 { (d, s) } else { (s, d) };
-    let mut branches = vec![
+    let current_scale = here.mult_i * here.m;
+    let mut currents: Vec<_> = [
         ([fd, fs], currents.channel),
         ([fd, b], currents.substrate),
         ([d, b], currents.gidl),
@@ -127,10 +138,13 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
         ([g, b], currents.igb),
         ([sb, s], ibs),
         ([db, d], ibd),
-    ];
+    ]
+    .into_iter()
+    .map(|(rows, law)| (rows, law, current_scale))
+    .collect();
     let mut resistor = |a, b, conductance: S| {
         if a != b {
-            branches.push(([a, b], drop(a, b).multiply(&conductance)));
+            currents.push(([a, b], drop(a, b).multiply(&conductance), current_scale));
         }
     };
     let constant = |value| vd.constant(value);
@@ -143,10 +157,10 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
     }
     match here.rgateMod {
         1 => resistor(ge, g, constant(here.grgeltd)),
-        2 => resistor(ge, g, transport.gate_conductance),
+        2 => resistor(ge, g, transport.gate_conductance.clone()),
         3 => {
             resistor(ge, gm, constant(here.grgeltd));
-            resistor(gm, g, transport.gate_conductance);
+            resistor(gm, g, transport.gate_conductance.clone());
         }
         _ => {}
     }
@@ -166,7 +180,38 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
     // and junction charges are attached to the physical terminal sides.
     let mut qg = intrinsic.qgate;
     let mut qb = intrinsic.qbulk;
-    let mut qd = if here.mode > 0 {
+    let qcheq = qg.clone().add(&qb).scale(-1.);
+    let qdef = if here.trnqsMod != 0 {
+        voltage(here.qNode)
+    } else {
+        constant(0.)
+    };
+    let qdump = qdef.clone().scale(NQS_SCALE);
+    let mut qd = if here.trnqsMod != 0 {
+        let oxide = oxide_area(model, size, here);
+        let fraction = local_drain_fraction(model.xpart, oxide, &qcheq, intrinsic.qdrn)?;
+        let relaxation = if model.xpart < 0. {
+            constant(0.)
+        } else {
+            transport
+                .gate_conductance
+                .divide_constant(oxide)?
+                .multiply(&qdump)
+        };
+        let local_drain = relaxation.clone().multiply(&fraction);
+        let local_source = relaxation.clone().add(&local_drain.clone().scale(-1.));
+        let terminal_scale = here.mult_q * here.m;
+        currents.extend([
+            ([fd, g], local_drain, terminal_scale),
+            ([fs, g], local_source, terminal_scale),
+            ([here.qNode, node::GROUND], relaxation, here.m),
+        ]);
+        // Intrinsic channel charge is represented by the augmented equation,
+        // not by an additional quasi-static terminal capacitance.
+        qg = constant(0.);
+        qb = constant(0.);
+        constant(0.)
+    } else if here.mode > 0 {
         intrinsic.qdrn
     } else {
         qg.clone().add(&qb).add(&intrinsic.qdrn).scale(-1.)
@@ -220,11 +265,11 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
         (state::VSBS, drop(sb, s).primal()),
         (state::VSES, external_source.primal()),
         (state::VDES, external_drain.primal()),
-        (state::QDEF, 0.),
+        (state::QDEF, qdef.primal()),
         (state::QS, qs.primal()),
     ];
     let mut point = PhysicalPoint {
-        currents: branches,
+        currents,
         charges: Vec::new(),
         auxiliary,
     };
@@ -242,7 +287,9 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
             state::QGMID => &qmid,
             state::QBS => &qbs,
             state::QBD => &qbd,
-            _ => unreachable!("BSIM4 quasi-static charge layout"),
+            state::QCHEQ => &qcheq,
+            state::QCDUMP => &qdump,
+            _ => unreachable!("BSIM4 physical charge layout"),
         };
         point.charges.push((slot, rows, law.clone()));
     }
