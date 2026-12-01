@@ -630,31 +630,6 @@ fn coupled_multiconductor_transient_propagates_a_delayed_pulse_causally() {
 
 #[test]
 fn four_conductor_lc_corpus_transient_against_c_reference() {
-    // Adapted only at the source/load boundary from ngspice's
-    // tests/transmission/cpl3_4_line.cir. The R/L/G/C per-length upper
-    // triangles and 6.3 length are exactly those of the C fixture.
-    // C ngspice 47 generated the comparison samples on 2026-11-24.
-    let plot = run_transient_cpl(
-        "vin in 0 pulse(0 1 1n 0.2n 0.2n 5n 12n)\n\
-        rs in a1 100\n\
-        r2 a2 0 100\n\
-        r3 a3 0 100\n\
-        r4 a4 0 100\n\
-        p1 a1 a2 a3 a4 0 b1 b2 b3 b4 0 coupled\n\
-        rl1 b1 0 100\n\
-        rl2 b2 0 100\n\
-        rl3 b3 0 100\n\
-        rl4 b4 0 100\n\
-        .model coupled cpl\n\
-        + r=0.3 0 0 0 0.3 0 0 0.3 0 0.3\n\
-        + l=9n 5.4n 0 0 9n 5.4n 0 9n 5.4n 9n\n\
-        + g=0 0 0 0 0 0 0 0 0 0\n\
-        + c=0.35p -0.03p 0 0 0.35p -0.03p 0 0.35p -0.03p 0.35p\n\
-        + length=6.3 sections=64\n\
-        .tran 0.05n 6n 0 0.05n",
-    );
-    let times = transient_column(&plot, "time");
-    assert!(times.len() > 60);
     // Interpolated from the 134-row ngspice 47 run on the source/loads
     // above. This tests the C waveform shape, while the separate physical
     // DC/AC oracles remain authoritative for continuous-line accuracy.
@@ -705,6 +680,31 @@ fn four_conductor_lc_corpus_transient_against_c_reference() {
             ],
         ),
     ];
+    // Adapted only at the source/load boundary from ngspice's
+    // tests/transmission/cpl3_4_line.cir. The R/L/G/C per-length upper
+    // triangles and 6.3 length are exactly those of the C fixture.
+    // C ngspice 47 generated the comparison samples on 2026-11-24.
+    let plot = run_transient_cpl(
+        "vin in 0 pulse(0 1 1n 0.2n 0.2n 5n 12n)\n\
+        rs in a1 100\n\
+        r2 a2 0 100\n\
+        r3 a3 0 100\n\
+        r4 a4 0 100\n\
+        p1 a1 a2 a3 a4 0 b1 b2 b3 b4 0 coupled\n\
+        rl1 b1 0 100\n\
+        rl2 b2 0 100\n\
+        rl3 b3 0 100\n\
+        rl4 b4 0 100\n\
+        .model coupled cpl\n\
+        + r=0.3 0 0 0 0.3 0 0 0.3 0 0.3\n\
+        + l=9n 5.4n 0 0 9n 5.4n 0 9n 5.4n 9n\n\
+        + g=0 0 0 0 0 0 0 0 0 0\n\
+        + c=0.35p -0.03p 0 0 0.35p -0.03p 0 0.35p -0.03p 0.35p\n\
+        + length=6.3 sections=64\n\
+        .tran 0.05n 6n 0 0.05n",
+    );
+    let times = transient_column(&plot, "time");
+    assert!(times.len() > 60);
     for (name, reference) in C_WAVEFORMS {
         let values = transient_column(&plot, name);
         assert_eq!(values.len(), times.len());
@@ -925,14 +925,14 @@ fn lossy_coupled_three_conductor_y_is_reciprocal_and_positive_real() {
 
 #[test]
 fn ideal_series_voltage_constraints_with_large_shunt_remain_exact() {
+    use ngspice_rs::analysis::RunConfig;
+    use ngspice_rs::netlist::{Parser, source::parse_deck_text};
+    use std::path::Path;
     // Zero R and L means zero total series impedance at DC. There is no
     // finite Y-matrix, but the conductor is still an ideal wire with
     // distributed shunt G*length; native branch MNA is the correct form.
     let plan = model(1, 1000., &[0.], &[0.], &[1.], &[1e-9]);
     assert!(plan.admittance_at(0.).is_err());
-    use ngspice_rs::analysis::RunConfig;
-    use ngspice_rs::netlist::{Parser, source::parse_deck_text};
-    use std::path::Path;
     let deck = "ideal zero series cable\n\
         v1 source 0 dc 1\n\
         rs source a 10\n\

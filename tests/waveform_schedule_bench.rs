@@ -24,6 +24,8 @@ fn sparse_sources_and_large_pwl_deck() {
     const SOURCES: u32 = 4096;
     // Match the parser's existing maximum of 4096 numeric fields.
     const KNOTS: u32 = 2048;
+    // The programmatic waveform API has no parser field limit.
+    const LARGE_KNOTS: u32 = 65_536;
     let mut deck = String::from("sparse schedules\nr1 out 0 1k\n");
     for source in 0..SOURCES {
         write!(deck, "i{source} out 0 pwl(").unwrap();
@@ -84,8 +86,6 @@ fn sparse_sources_and_large_pwl_deck() {
     deck.push_str(")\nr1 out 0 1k\n.end\n");
     let large = system(&deck);
     benchmark_lookup(&large.sources[0].waveform, KNOTS);
-    // The programmatic waveform API has no parser field limit.
-    const LARGE_KNOTS: u32 = 65_536;
     let large_waveform = Waveform::Pwl(
         PwlSource::plain(
             (0..LARGE_KNOTS)

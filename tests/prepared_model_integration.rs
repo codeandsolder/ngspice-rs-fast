@@ -637,6 +637,7 @@ fn prepared_kernel_load_benchmark_against_in_tree_behavioural_model() {
 
     use ngspice_rs::netlist::{Parser, source::parse_deck_text};
 
+    const REPEATS: usize = 10_000;
     let native = source_driven_model(false);
     let source = "analytic behavioural reference
 v1 in 0 dc 0 ac 1
@@ -686,7 +687,6 @@ b1 out 0 i=0.001*v(out)+0.0002*v(out)^3
         }
         (start.elapsed(), digest)
     };
-    const REPEATS: usize = 10_000;
     let (a_time, a_digest) = load_one(&native, REPEATS);
     let (b_time, b_digest) = load_one(&behavioural, REPEATS);
     close(a_digest, b_digest);

@@ -180,6 +180,11 @@ fn model_temperature_and_parallel_copy_coordinates() -> SpiceResult<()> {
 #[test]
 fn actual_pspice_preparation_preserves_scoped_model_parameters()
 -> Result<(), Box<dyn std::error::Error>> {
+    use model_preprocess_command::WorkBudget;
+    use ngspice_rs::analysis::prepared_plan::PreparedAnalysisPlan;
+    use ngspice_rs::devices::subckt::PreparedDeclarations;
+    use ngspice_rs::primitives::SpiceError;
+
     use ngspice_rs_preprocess::{
         Cancellation, InputFormat, Options, Request, SourceInput, prepare,
     };
@@ -199,11 +204,6 @@ fn actual_pspice_preparation_preserves_scoped_model_parameters()
         &Options::default(),
         &Cancellation::default(),
     )?;
-    use model_preprocess_command::WorkBudget;
-    use ngspice_rs::analysis::prepared_plan::PreparedAnalysisPlan;
-    use ngspice_rs::devices::subckt::PreparedDeclarations;
-    use ngspice_rs::primitives::SpiceError;
-
     for artifact in prepared.artifacts() {
         std::fs::write(directory.path().join(&artifact.filename), &artifact.bytes)?;
     }

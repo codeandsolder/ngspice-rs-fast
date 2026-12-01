@@ -125,8 +125,8 @@ fn mixed_thermal_conventions_match_independent_saturation_currents() {
             0.138_326_372_879_932_52,
         ),
     ] {
-        let mut deck = String::new();
         use std::fmt::Write as _;
+        let mut deck = String::new();
         let cases = [
             ("npn", 1., native_ic, native_ib),
             ("pnp", -1., native_ic, native_ib),

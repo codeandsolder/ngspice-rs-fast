@@ -11820,6 +11820,8 @@ fn the_transient_golden_matches_the_analytic_rc_curve() {
 /// golden being captured from the wrong deck.
 #[test]
 fn the_diode_golden_is_self_consistent() {
+    // Roundoff and the nonzero leakage voltage at zero sweep.
+    const SLACK: Real = 1e-15;
     let rawfile = RawFile::parse(&golden_text("diode_dc")).expect("parses");
     let plot = &rawfile.plots[0].plot;
     let mut previous = Real::NEG_INFINITY;
@@ -11833,7 +11835,6 @@ fn the_diode_golden_is_self_consistent() {
         // sweep it is not exactly zero: the diode's junction leakage leaves
         // 7.3e-29 V at the tap, so the bounds carry a slack rather than being
         // exactly [0, swept].
-        const SLACK: Real = 1e-15;
         assert!(
             output <= swept + SLACK,
             "v(out) = {output} above the sweep {swept}"

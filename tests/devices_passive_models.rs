@@ -425,13 +425,6 @@ fn model_backed_capacitors_and_inductors_own_companion_state() {
     use ngspice_rs::devices::LoadRequest;
     use ngspice_rs::maths::integrator::DEFAULT_XMU;
     use ngspice_rs::maths::{IntegrationMethod, StepHistory};
-    let n = deck("c1 a 0 cmod l=2 w=1\nl1 a 0 lmod\n.model cmod c(cj=1u)\n.model lmod l(ind=1m)");
-    let circuit = Circuit::from_netlist(&n).unwrap();
-    assert_eq!(circuit.state_rows(0), Some(0..2));
-    assert_eq!(circuit.state_rows(1), Some(2..4));
-    let mut history = circuit.state_history().unwrap();
-    let solution = Vector::from_slice(&[1.0, 0.5]);
-    let context = ModelContext::default();
     fn request<'a>(
         mode: AnalysisMode,
         integration: Option<&'a ngspice_rs::maths::Coefficients>,
@@ -448,6 +441,13 @@ fn model_backed_capacitors_and_inductors_own_companion_state() {
             forcing: None,
         }
     }
+    let n = deck("c1 a 0 cmod l=2 w=1\nl1 a 0 lmod\n.model cmod c(cj=1u)\n.model lmod l(ind=1m)");
+    let circuit = Circuit::from_netlist(&n).unwrap();
+    assert_eq!(circuit.state_rows(0), Some(0..2));
+    assert_eq!(circuit.state_rows(1), Some(2..4));
+    let mut history = circuit.state_history().unwrap();
+    let solution = Vector::from_slice(&[1.0, 0.5]);
+    let context = ModelContext::default();
     let mut trial = history.trial();
     circuit
         .load(

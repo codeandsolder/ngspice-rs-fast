@@ -699,6 +699,7 @@ fn rf_sweep_benchmark_32() {
 #[test]
 fn rf_resource_limits_are_configurable_and_aggregate() {
     use ngspice_rs::analysis::RfLimits;
+    use std::fmt::Write as _;
     let deck = "RF limits\nv1 in 0 portnum 1 z0 50\nr1 in 0 100\nv2 out 0 portnum 2 z0 75\nr2 in out 25\nr3 out 0 100\n.sp lin 4 1k 4k 1\n.end\n";
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(Path::new("rf-limits.cir"), deck))
@@ -738,7 +739,6 @@ fn rf_resource_limits_are_configurable_and_aggregate() {
         );
     }
     let mut text = String::new();
-    use std::fmt::Write as _;
     for i in 1..=32 {
         writeln!(text, "v{i} n{i} 0 portnum {i}\nr{i} n{i} 0 100").unwrap();
     }
