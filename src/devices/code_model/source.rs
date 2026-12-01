@@ -240,9 +240,7 @@ impl SourceModel {
                 _ => None,
             },
             Self::LogicEvent => match name {
-                "operation" | "ic" | "strength" | "override_margin" | "timing_violation" => {
-                    Some(Integer)
-                }
+                "operation" | "ic" | "strength" | "override_margin" => Some(Integer),
                 "delay" | "low" | "high" | "output_capacitance" | "pulse_reject" => Some(Real),
                 "input_capacitance"
                 | "load_resistance"
@@ -261,7 +259,9 @@ impl SourceModel {
                 | "timing_recovery" => Some(RealVector),
                 "inertial" => Some(Boolean),
                 "inverted" => Some(BooleanVector),
-                "rx_ic" | "async_policy" | "strength_paths" => Some(IntegerVector),
+                "rx_ic" | "async_policy" | "strength_paths" | "timing_violation" => {
+                    Some(IntegerVector)
+                }
                 _ => None,
             },
             Self::LogicRange => match name {
@@ -624,7 +624,7 @@ impl LogicMaterial {
                         .timing
                         .set_vector(&parameter.name, numeric_vector(parameter)?)?;
                 }
-                "timing_violation" => material.timing.set_policy(numeric_scalar(parameter)?)?,
+                "timing_violation" => material.timing.set_policies(numeric_vector(parameter)?)?,
                 "low" => material.low = numeric_scalar(parameter)?,
                 "high" => material.high = numeric_scalar(parameter)?,
                 "inverted" => {

@@ -53,15 +53,19 @@ logic levels establish state but do not claim a transition prior to time zero.
 Exact deadline equality passes, including explicitly disabled zero intervals.
 Known asserted asynchronous controls supersede synchronous captures.
 
-`timing_violation=0` (default when a constraint is declared) prevents
-acceptance of the offending candidate, not its speculative evaluation; `1` emits a diagnostic and invalidates affected storage to X;
-`2` reports a diagnostic without changing the ideal logical result. Diagnostic
+`timing_violation=[setup hold clock_width async_width recovery]` selects
+independent policies for the five check families in that order. Each entry
+is `0` (default: reject acceptance of the offending candidate, not its
+speculative evaluation), `1` (diagnose and invalidate affected storage to X),
+or `2` (diagnose without changing the ideal logical result). The binding
+accepts normalized nonnegative timing intervals: source-specific validation
+and any prescribed clamping of source parameters belongs to the producer. Diagnostic
 records carry the flattened instance name, physical time, delta, input port,
 observed interval and required interval. Only accepted event transactions
 publish them; analog Newton retries cannot duplicate warnings. Successful
 mixed analyses expose them through `Circuit::last_digital_diagnostics` and
-batch/control output. These policies are generic: a source dialect may select
-one only after its own timing semantics have been independently established.
+batch/control output. These policies are generic: a source dialect selects the policy for each
+check family only after its timing semantics have been independently established.
 
 ## Physical output conductance
 

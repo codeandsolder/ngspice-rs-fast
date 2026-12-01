@@ -78,14 +78,15 @@ impl SymbolicTiming {
             .checks
             .get(index)
             .ok_or_else(|| SpiceError::circuit("missing guarded timing check"))?;
-        self.poisoned |= check.poisons && matches!(timing.policy, ViolationPolicy::Unknown);
+        let policy = timing.policies.get(check.kind);
+        self.poisoned |= check.poisons && matches!(policy, ViolationPolicy::Unknown);
         Ok(GuardedTimingViolation {
-            kind: check.kind,
+            kind: check.kind.label(),
             input: check.input,
             minimum: check.minimum,
             time: time.clone(),
             previous: check.previous.clone(),
-            fatal: matches!(timing.policy, ViolationPolicy::Error),
+            fatal: matches!(policy, ViolationPolicy::Error),
         })
     }
 }
@@ -293,7 +294,7 @@ mod tests {
             .map(|(minimum, policy)| {
                 let mut spec = TimingSpec::default();
                 spec.set_vector("timing_setup", vec![minimum])?;
-                spec.set_policy(policy)?;
+                spec.set_policies(vec![policy; 5])?;
                 spec.bind(operation, 2)
             })
             .transpose()?
@@ -411,6 +412,120 @@ mod tests {
                 trial.commit()?;
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn report_only_capture_and_unknown_async_width_share_native_policy() -> SpiceResult<()> {
+        use super::super::source_logic::AsyncPolicy;
+        use crate::analysis::digital::{Engine, NetId, SourceId};
+        use Logic::{One, Unknown, Zero};
+
+        let bind = || -> SpiceResult<(Network, [SourceId; 4], NetId)> {
+            let mut network = Network::default();
+            let ports = std::array::from_fn::<_, 4, _>(|_| network.add_net());
+            let output = network.add_net();
+            let [data, clock, preset, clear] = ports;
+            let sources = [
+                network.add_source(data)?,
+                network.add_source(clock)?,
+                network.add_source(preset)?,
+                network.add_source(clear)?,
+            ];
+            let operation = Operation::from_value(
+                11.,
+                4,
+                Some(AsyncPolicy {
+                    preset: Zero,
+                    clear: Zero,
+                    both: Unknown,
+                }),
+            )?;
+            let mut spec = TimingSpec::default();
+            spec.set_vector("timing_setup", vec![2.])?;
+            spec.set_vector("timing_hold", vec![2.])?;
+            spec.set_vector("timing_clock_min", vec![3., 3.])?;
+            spec.set_vector("timing_async_min", vec![3., 3.])?;
+            spec.set_vector("timing_recovery", vec![2., 2.])?;
+            spec.set_policies(vec![2., 2., 2., 1., 2.])?;
+            network.add_model(
+                LogicKernel {
+                    operation,
+                    inputs: 4,
+                    initial: Zero,
+                    delays: Delays::ZERO,
+                    causal: CausalPaths::default(),
+                    mode: DelayMode::Transport,
+                    pulse: None,
+                    strength: DriveStrengths::uniform(Strength::STRONG),
+                    invert: Vec::new(),
+                    timing: spec.bind(operation, 4)?,
+                },
+                &ports,
+                &[output],
+            )?;
+            Ok((network, sources, output))
+        };
+        let (network, sources, output) = bind()?;
+        let mut scalar = Engine::new(network, Limits::default())?;
+        let (network, guarded_sources, guarded_output) = bind()?;
+        let mut guarded = GuardedEngine::new(network, Limits::default())?;
+        let mut st = scalar.trial();
+        let mut gt = guarded.trial();
+        for (port, logic) in [Zero, Zero, One, One].into_iter().enumerate() {
+            st.schedule(sources[port], 0., Drive::strong(logic))?;
+            gt.schedule(guarded_sources[port], 0., Drive::strong(logic))?;
+        }
+        // Positive setup/hold violations do not poison a capture.
+        // A short asynchronous clear pulse does, and a later legal
+        // capture restores known state in either execution domain.
+        let events = [
+            (0, 9., One, Zero),
+            (1, 10., One, One),
+            (0, 11., Zero, One),
+            (1, 20., Zero, One),
+            (3, 21., Zero, Zero),
+            (3, 22., One, Unknown),
+            (0, 24., One, Unknown),
+            (1, 30., One, One),
+        ];
+        for (port, time, logic, expected) in events {
+            st.schedule(sources[port], time, Drive::strong(logic))?;
+            gt.schedule(guarded_sources[port], time, Drive::strong(logic))?;
+            st.advance_to(time)?;
+            gt.advance_to(time)?;
+            assert_eq!(
+                st.value(output),
+                Some(Drive::strong(expected)),
+                "scalar at {time}"
+            );
+            assert!(
+                gt.value(guarded_output)?
+                    .branches()
+                    .all(|(_, drive)| *drive == Drive::strong(expected)),
+                "guarded at {time}"
+            );
+        }
+        let expected = ["setup", "hold", "asynchronous pulse width"];
+        let scalar_records = st.diagnostics();
+        assert_eq!(scalar_records.len(), expected.len());
+        for (diagnostic, kind) in scalar_records.iter().zip(expected) {
+            let timing = diagnostic
+                .timing()
+                .ok_or_else(|| SpiceError::circuit("expected timing diagnostic"))?;
+            assert_eq!(timing.kind, kind);
+            assert!(!timing.fatal);
+        }
+        let symbolic = gt.diagnostics()?;
+        assert!(symbolic.branches().all(|(_, ds)| {
+            ds.len() == expected.len()
+                && ds
+                    .iter()
+                    .zip(expected)
+                    .all(|(d, kind)| d.violation.kind == kind && !d.violation.fatal)
+        }));
+        st.commit()?;
+        gt.commit()?;
         Ok(())
     }
 }

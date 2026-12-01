@@ -1,6 +1,6 @@
 //! Shared timing constraints for arrival-aware sequential primitives.
 use super::causal_history::{COMPARISON_BUDGET, InputEdge, PortHistory, sample_joint};
-use super::sequential_timing::{TimingContract, ViolationPolicy};
+use super::sequential_timing::{CheckKind, TimingContract, ViolationPolicy};
 use super::source_logic::AsyncPolicy;
 use super::{Logic, ModelDiagnostic};
 use crate::analysis::digital::timing::{
@@ -85,16 +85,16 @@ fn aperture_with_condition(
     let bounds = result.capture_minus_data;
     let mut violated = false;
     for (kind, certainty, minimum, elapsed) in [
-        ("setup", result.setup, timing.setup[index], bounds),
+        (CheckKind::Setup, result.setup, timing.setup[index], bounds),
         (
-            "hold",
+            CheckKind::Hold,
             result.hold,
             timing.hold[index],
             Bounds::new(-bounds.maximum(), -bounds.minimum())?,
         ),
     ] {
         violated |= report(
-            timing.policy,
+            timing.policies.get(kind),
             kind,
             index,
             ConstraintResult {
@@ -122,7 +122,7 @@ pub(super) fn check_widths(
         };
         let (kind, minimum) = if index == clock {
             (
-                "clock/gate pulse width",
+                CheckKind::ClockWidth,
                 match edge.from.logic {
                     Logic::Zero => timing.clock_min[0],
                     Logic::One => timing.clock_min[1],
@@ -136,7 +136,7 @@ pub(super) fn check_widths(
                 policy.clear
             };
             (
-                "asynchronous pulse width",
+                CheckKind::AsyncWidth,
                 if edge.from.logic == active && edge.to.logic != active {
                     timing.async_min[index - clock - 1]
                 } else {
@@ -162,7 +162,7 @@ pub(super) fn check_widths(
                 minimum,
                 COMPARISON_BUDGET,
             )?;
-            let unknown = report(timing.policy, kind, index, result, diagnostics);
+            let unknown = report(timing.policies.get(kind), kind, index, result, diagnostics);
             if unknown {
                 poisoned |= if index == clock {
                     let enabled = capture_condition(timing, ports, edge)?;
@@ -225,8 +225,8 @@ pub(super) fn check_capture(
                 let bounds = result.capture_minus_data;
                 let certainty = result.setup;
                 poisoned |= report(
-                    timing.policy,
-                    "asynchronous recovery",
+                    timing.policies.get(CheckKind::Recovery),
+                    CheckKind::Recovery,
                     index,
                     ConstraintResult {
                         separation: bounds,
@@ -243,7 +243,7 @@ pub(super) fn check_capture(
 
 fn report(
     policy: ViolationPolicy,
-    kind: &'static str,
+    kind: CheckKind,
     input: usize,
     result: ConstraintResult,
     diagnostics: &mut Vec<ModelDiagnostic>,
@@ -253,7 +253,7 @@ fn report(
     }
     diagnostics.push(ModelDiagnostic {
         fatal: matches!(policy, ViolationPolicy::Error),
-        kind,
+        kind: kind.label(),
         input,
         elapsed: result.separation.minimum(),
         maximum_elapsed: result.separation.maximum(),
@@ -265,6 +265,7 @@ fn report(
 
 #[cfg(test)]
 mod tests {
+    use super::super::sequential_timing::ViolationPolicies;
     use super::super::source_logic::Edge;
     use super::super::{Drive, EventContext};
     use super::*;
@@ -290,7 +291,7 @@ mod tests {
             clock_min: [0.; 2],
             async_min: [0.; 2],
             recovery: [0.; 2],
-            policy: ViolationPolicy::Error,
+            policies: ViolationPolicies::uniform(ViolationPolicy::Error),
         };
         let context = |time| EventContext {
             time,
@@ -353,7 +354,7 @@ mod tests {
             clock_min: [5., 0.],
             async_min: [0.; 2],
             recovery: [0.; 2],
-            policy: ViolationPolicy::Unknown,
+            policies: ViolationPolicies::uniform(ViolationPolicy::Unknown),
         };
         let context = |time| EventContext {
             time,

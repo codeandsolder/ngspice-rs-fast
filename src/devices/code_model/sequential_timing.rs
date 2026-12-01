@@ -13,6 +13,71 @@ pub(super) enum ViolationPolicy {
     Warn,
 }
 
+/// Independent classes of sequential timing requirements. A dialect
+/// can report an aperture violation without poisoning a capture while
+/// invalidating storage after an insufficient asynchronous pulse.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CheckKind {
+    Setup,
+    Hold,
+    ClockWidth,
+    AsyncWidth,
+    Recovery,
+}
+
+impl CheckKind {
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Setup => "setup",
+            Self::Hold => "hold",
+            Self::ClockWidth => "clock/gate pulse width",
+            Self::AsyncWidth => "asynchronous pulse width",
+            Self::Recovery => "asynchronous recovery",
+        }
+    }
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Setup => 0,
+            Self::Hold => 1,
+            Self::ClockWidth => 2,
+            Self::AsyncWidth => 3,
+            Self::Recovery => 4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ViolationPolicies([ViolationPolicy; 5]);
+
+impl ViolationPolicies {
+    #[cfg(test)]
+    pub(super) const fn uniform(policy: ViolationPolicy) -> Self {
+        Self([policy; 5])
+    }
+
+    fn from_values(values: [Real; 5]) -> SpiceResult<Self> {
+        let mut policies = Self::default();
+        for (policy, value) in policies.0.iter_mut().zip(values) {
+            *policy = match value {
+                0. => ViolationPolicy::Error,
+                1. => ViolationPolicy::Unknown,
+                2. => ViolationPolicy::Warn,
+                _ => {
+                    return Err(SpiceError::circuit(
+                        "invalid sequential timing violation policy",
+                    ));
+                }
+            };
+        }
+        Ok(policies)
+    }
+
+    pub(super) const fn get(self, kind: CheckKind) -> ViolationPolicy {
+        self.0[kind.index()]
+    }
+}
+
 /// Optional timing declarations. Explicit zero means no required interval;
 /// omission never substitutes a finite propagation delay.
 #[derive(Clone, Debug, Default)]
@@ -22,7 +87,7 @@ pub(super) struct TimingSpec {
     clock_min: Option<[Real; 2]>,
     async_min: Option<[Real; 2]>,
     recovery: Option<[Real; 2]>,
-    policy: Option<ViolationPolicy>,
+    policies: Option<ViolationPolicies>,
 }
 
 impl TimingSpec {
@@ -46,17 +111,10 @@ impl TimingSpec {
         Ok(())
     }
 
-    pub(super) fn set_policy(&mut self, value: Real) -> SpiceResult<()> {
-        self.policy = Some(match value {
-            0. => ViolationPolicy::Error,
-            1. => ViolationPolicy::Unknown,
-            2. => ViolationPolicy::Warn,
-            _ => {
-                return Err(SpiceError::circuit(
-                    "invalid sequential timing violation policy",
-                ));
-            }
-        });
+    pub(super) fn set_policies(&mut self, values: Vec<Real>) -> SpiceResult<()> {
+        self.policies = Some(ViolationPolicies::from_values(values.try_into().map_err(|_| {
+            SpiceError::circuit("timing_violation requires setup, hold, clock width, asynchronous width and recovery policies")
+        })?)?);
         Ok(())
     }
 
@@ -70,7 +128,7 @@ impl TimingSpec {
             && self.clock_min.is_none()
             && self.async_min.is_none()
             && self.recovery.is_none()
-            && self.policy.is_none()
+            && self.policies.is_none()
         {
             return Ok(None);
         }
@@ -124,7 +182,7 @@ impl TimingSpec {
             clock_min: self.clock_min.unwrap_or([0.; 2]),
             async_min: self.async_min.unwrap_or([0.; 2]),
             recovery: self.recovery.unwrap_or([0.; 2]),
-            policy: self.policy.unwrap_or_default(),
+            policies: self.policies.unwrap_or_default(),
         }))
     }
 }
@@ -140,7 +198,7 @@ pub(super) struct TimingContract {
     pub(super) clock_min: [Real; 2],
     pub(super) async_min: [Real; 2],
     pub(super) recovery: [Real; 2],
-    pub(super) policy: ViolationPolicy,
+    pub(super) policies: ViolationPolicies,
 }
 
 #[derive(Clone, Debug)]
@@ -180,7 +238,7 @@ impl<T> TimingState<T> {
 /// a scalar event uses its clock, a guarded event retains its expression.
 #[derive(Clone, Debug)]
 pub(super) struct TimingCheck<T> {
-    pub(super) kind: &'static str,
+    pub(super) kind: CheckKind,
     pub(super) input: usize,
     pub(super) previous: T,
     pub(super) minimum: Real,
@@ -190,7 +248,7 @@ pub(super) struct TimingCheck<T> {
 impl<T: Clone> TimingCheck<T> {
     fn append(
         checks: &mut Vec<Self>,
-        kind: &'static str,
+        kind: CheckKind,
         input: usize,
         previous: Option<&T>,
         minimum: Real,
@@ -216,7 +274,7 @@ impl TimingCheck<Real> {
         // convention. Symbolic comparisons use the full expression.
         (now <= self.previous || now < self.previous + self.minimum).then_some(ModelDiagnostic {
             fatal: matches!(policy, ViolationPolicy::Error),
-            kind: self.kind,
+            kind: self.kind.label(),
             input: self.input,
             elapsed: now - self.previous,
             maximum_elapsed: now - self.previous,
@@ -293,7 +351,7 @@ impl TimingContract {
             };
             TimingCheck::append(
                 checks,
-                "clock/gate pulse width",
+                CheckKind::ClockWidth,
                 self.clock,
                 state.changed[self.clock].as_ref(),
                 minimum,
@@ -306,7 +364,7 @@ impl TimingContract {
                 if state.previous[index] == active && inputs[index].logic != active {
                     TimingCheck::append(
                         checks,
-                        "asynchronous pulse width",
+                        CheckKind::AsyncWidth,
                         index,
                         state.changed[index].as_ref(),
                         self.async_min[offset],
@@ -321,7 +379,7 @@ impl TimingContract {
         for (index, &minimum) in self.setup.iter().enumerate() {
             TimingCheck::append(
                 checks,
-                "setup",
+                CheckKind::Setup,
                 index,
                 state.changed[index].as_ref(),
                 minimum,
@@ -333,7 +391,7 @@ impl TimingContract {
                 let index = self.clock + 1 + offset;
                 TimingCheck::append(
                     checks,
-                    "asynchronous recovery",
+                    CheckKind::Recovery,
                     index,
                     state.changed[index].as_ref(),
                     minimum,
@@ -380,7 +438,7 @@ impl TimingContract {
                 if previous != input.logic {
                     TimingCheck::append(
                         &mut checks,
-                        "hold",
+                        CheckKind::Hold,
                         index,
                         state.capture.as_ref(),
                         self.hold[index],
@@ -421,8 +479,9 @@ impl TimingContract {
     ) -> SpiceResult<bool> {
         let mut unknown = false;
         for check in self.checks(context.initial, &context.time, inputs, state)? {
-            if let Some(diagnostic) = check.evaluate(context.time, self.policy) {
-                unknown |= check.poisons && matches!(self.policy, ViolationPolicy::Unknown);
+            let policy = self.policies.get(check.kind);
+            if let Some(diagnostic) = check.evaluate(context.time, policy) {
+                unknown |= check.poisons && matches!(policy, ViolationPolicy::Unknown);
                 diagnostics.push(diagnostic);
             }
         }
@@ -446,7 +505,7 @@ mod tests {
         ] {
             spec.set_vector(name, values)?;
         }
-        spec.set_policy(policy)?;
+        spec.set_policies(vec![policy; 5])?;
         let operation = Operation::from_value(
             11.,
             4,
@@ -522,6 +581,44 @@ mod tests {
         sample(&timing, &mut state, 0., [Zero, Zero, Zero, Zero])?;
         sample(&timing, &mut state, 1., [One, Zero, Zero, Zero])?;
         assert!(sample(&timing, &mut state, 2., [One, One, Zero, Zero])?);
+        Ok(())
+    }
+
+    #[test]
+    fn violation_policy_vector_has_one_valid_entry_per_check_family() -> SpiceResult<()> {
+        let mut spec = TimingSpec::default();
+        for invalid in [
+            vec![2.],
+            vec![2.; 6],
+            vec![2., 2., 2., 3., 2.],
+            vec![2., 2., 2., f64::NAN, 2.],
+        ] {
+            assert!(spec.set_policies(invalid).is_err());
+        }
+        spec.set_policies(vec![0., 1., 2., 1., 0.])?;
+        let policies = spec
+            .policies
+            .ok_or_else(|| SpiceError::circuit("missing policies"))?;
+        assert!(matches!(
+            policies.get(CheckKind::Setup),
+            ViolationPolicy::Error
+        ));
+        assert!(matches!(
+            policies.get(CheckKind::Hold),
+            ViolationPolicy::Unknown
+        ));
+        assert!(matches!(
+            policies.get(CheckKind::ClockWidth),
+            ViolationPolicy::Warn
+        ));
+        assert!(matches!(
+            policies.get(CheckKind::AsyncWidth),
+            ViolationPolicy::Unknown
+        ));
+        assert!(matches!(
+            policies.get(CheckKind::Recovery),
+            ViolationPolicy::Error
+        ));
         Ok(())
     }
 }

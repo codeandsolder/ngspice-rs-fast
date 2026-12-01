@@ -540,7 +540,7 @@ mod tests {
         let mut timing = TimingSpec::default();
         timing.set_vector("timing_setup", vec![setup])?;
         timing.set_vector("timing_hold", vec![hold])?;
-        timing.set_policy(policy)?;
+        timing.set_policies(vec![policy; 5])?;
         let kernel = LogicKernel {
             operation,
             inputs: 2,

@@ -431,7 +431,7 @@ mod tests {
         let mut timing = TimingSpec::default();
         timing.set_vector("timing_setup", vec![setup])?;
         timing.set_vector("timing_hold", vec![hold])?;
-        timing.set_policy(policy)?;
+        timing.set_policies(vec![policy; 5])?;
         let kernel = LogicKernel {
             operation,
             inputs: 2,
@@ -560,7 +560,7 @@ mod tests {
         let operation = Operation::from_value(15., 2, None)?;
         let mut spec = TimingSpec::default();
         spec.set_vector("timing_clock_min", vec![0., 6.])?;
-        spec.set_policy(2.)?;
+        spec.set_policies(vec![2.; 5])?;
         let mut latch = model(15., 0., 0., 2.)?;
         latch.kernel.timing = spec.bind(operation, 2)?;
         let mut network = Network::default();

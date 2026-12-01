@@ -647,7 +647,7 @@ fn source_bound_sequential_timing_policies() -> SpiceResult<()> {
     for (policy, expected) in [(0, None), (1, Some(2.5)), (2, Some(5.))] {
         let mut c = circuit(&format!(
             "vd d 0 PWL(0 0 1u 0 1002n 4 3u 4)\nvc clk 0 PWL(0 0 1050n 0 1052n 4 3u 4)\n\
-             a1 %v[d clk] q ff\n.model ff preprocess_logic_event(operation=11 timing_setup=[100n] timing_hold=[0] timing_violation={policy})\n\
+             a1 %v[d clk] q ff\n.model ff preprocess_logic_event(operation=11 timing_setup=[100n] timing_hold=[0] timing_violation=[{policy} {policy} {policy} {policy} {policy}])\n\
              a2 q out bridge\n.model bridge preprocess_logic_voltage(out_high=5)\nr1 out 0 1k"
         ))?;
         let result = run(&mut c, AnalysisKind::Transient, &["1n", "3u", "0", "25n"]);
@@ -944,7 +944,7 @@ fn deck_bound_causal_clock_cancels_common_path_uncertainty() -> SpiceResult<()> 
              a0 %v[data] root common\n.model common preprocess_logic_event(operation=25 delay_windows=[15n 30n 15n 30n])\n\
              a1 %d[root] d data_delay\n.model data_delay preprocess_logic_event(operation=25 delay_windows=[10n 30n 10n 30n])\n\
              a2 %d[root] clk clock_delay\n.model clock_delay preprocess_logic_event(operation=25 delay_windows=[40n 60n 40n 60n])\n\
-             a3 %d[d clk] q ff\n.model ff preprocess_logic_event(operation=11 delay_windows=[1n 2n 1n 2n] timing_setup=[{setup}n] timing_violation={policy})\n\
+             a3 %d[d clk] q ff\n.model ff preprocess_logic_event(operation=11 delay_windows=[1n 2n 1n 2n] timing_setup=[{setup}n] timing_violation=[{policy} {policy} {policy} {policy} {policy}])\n\
              a4 q out bridge\n.model bridge preprocess_logic_voltage(out_high=5)\nr1 out 0 1k"
         ))?;
         let plot = run(&mut c, AnalysisKind::Transient, &["1n", "2u", "0", "5n"])?;

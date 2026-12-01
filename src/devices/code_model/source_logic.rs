@@ -1179,7 +1179,7 @@ mod tests {
         let operation = Operation::from_value(11., 2, None)?;
         let mut spec = TimingSpec::default();
         spec.set_vector("timing_setup", vec![2.])?;
-        spec.set_policy(2.)?;
+        spec.set_policies(vec![2.; 5])?;
         network.add_named_model(
             "xstage.a1",
             LogicKernel {

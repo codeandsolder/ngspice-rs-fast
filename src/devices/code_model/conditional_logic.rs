@@ -474,7 +474,7 @@ mod tests {
         kernel.operation = Operation::from_value(11., 2, None)?;
         let mut spec = TimingSpec::default();
         spec.set_vector("timing_setup", vec![2.])?;
-        spec.set_policy(1.)?;
+        spec.set_policies(vec![1.; 5])?;
         kernel.timing = spec.bind(kernel.operation, 2)?;
         let mut memory = LogicMemory::new(low);
         memory.requested = kernel
