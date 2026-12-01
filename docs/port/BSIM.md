@@ -26,8 +26,34 @@ Independent native ngspice 47 circuit fixtures in
 `tests/fixtures/native_bsim3v32` cover 256 loaded DC/AC/noise circuits, 128
 transient circuits with both channel orientations, and repeated setup,
 temperature sweeps and reset. Native references include internal prime and
-charge coordinates. The physical laws are shared, not separate solver-side
-copies of the native model.
+charge coordinates. Reproduce all four committed tables without modifying them
+using `cargo xtask native-bsim3-fixtures --ngspice /path/to/ngspice-47 --check`.
+The command uses independent ngspice 47 KLU decks, bounded execution, isolated
+scratch storage, and exact binary64 comparison. Explicit `--capture` writes
+new evidence for review; the default is read-only. The physical laws are
+shared, not separate solver-side copies of the native model.
+
+## HSPICE source-selected BSIM3
+
+The prepared source binding accepts exact v3.2.4 and v3.3 artifacts from
+the source preprocessor's level 49/53 projection, including CAPMOD 0–3
+and qualified QS/NQS modes. It checks the artifact's physical release
+against the occurrence parameter schema and scope. The v3.2 IC vector
+is ordered VDS/VGS/VBS; v3.3 has separate scalar IC slots. Component
+presence and the source OFF flag survive binding, including explicit
+zero IC values. The trial/load policy consumes VBS/VGS/VDS in its
+existing order and fills only absent components during UIC.
+
+A prepared occurrence is already source-resolved: physical SI geometry
+and source junction/overlap laws belong to the immutable artifact. It
+never joins the native v3.2 accepted setup history and does not compound
+LMLT on repeated analyses. Ambient and gmin re-preparation reuses the
+artifact; candidate changes that alter source bin, release, charge layout
+or nominal model temperature require transactional elaboration. The
+solver allocates its existing physical prime and charge-deficit rows
+from the actual artifact metadata; there is no duplicate source-specific
+MOS equation implementation. Prepared source noise remains explicitly
+unavailable.
 
 **BSIM4 (4.8.3, `bsim4/`, levels 14/54) is ported and simulates every
 analysis C supports for it:** `.op`, `.dc` (sources, temperature, instance

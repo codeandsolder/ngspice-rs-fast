@@ -3507,7 +3507,11 @@ impl Circuit {
             let voltage = spec
                 .terminals
                 .map(|node| self.bindings.unknowns.node_row(node));
-            let report = BoundCurrentReport::new(spec, original, terminal, primary, voltage)?;
+            let storage = spec.storage_terminals.map_or([None; 2], |nodes| {
+                nodes.map(|node| self.bindings.unknowns.node_row(node))
+            });
+            let report =
+                BoundCurrentReport::new(spec, original, terminal, primary, voltage, storage)?;
             if branch(original).is_some() && names.get(&report.intrinsic).is_some() {
                 return Err(SpiceError::circuit(format!(
                     "reported-current name collision: {}",

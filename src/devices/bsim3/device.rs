@@ -291,6 +291,46 @@ pub(crate) struct BoundOccurrence {
     ic: [Option<Real>; 3],
 }
 
+/// Preserve the selected producer schema and component presence. Native
+/// setup defaults are not source initial conditions.
+fn prepared_start_settings(
+    inputs: &model_compact_intrinsic::BoundParameters,
+    revision: model_compact_intrinsic::Bsim3Revision,
+) -> SpiceResult<(bool, [Option<Real>; 3])> {
+    use model_compact_intrinsic::{Bsim3Revision, ParameterScope, ParameterValue};
+    let variant = revision.variant();
+    if inputs.variant() != variant || inputs.scope() != ParameterScope::Instance {
+        return Err(SpiceError::circuit(
+            "prepared BSIM3 startup schema mismatch",
+        ));
+    }
+    let get = |name| {
+        let spec = variant.parameter(ParameterScope::Instance, name)?;
+        inputs.get_slot(spec.slot)
+    };
+    let off = matches!(get("off"), Some(ParameterValue::Flag(true)));
+    let ic = match revision {
+        Bsim3Revision::V32(_) => {
+            let mut initial = [None; 3];
+            if let Some(ParameterValue::RealVector(values)) = get("ic") {
+                if !(1..=3).contains(&values.len()) {
+                    return Err(SpiceError::circuit("invalid prepared BSIM3 IC vector"));
+                }
+                // Source vector order is VDS, VGS, VBS; load order is reversed.
+                for (slot, &value) in initial.iter_mut().rev().zip(values) {
+                    *slot = Some(value);
+                }
+            }
+            initial
+        }
+        Bsim3Revision::V33 => ["icvbs", "icvgs", "icvds"].map(|name| match get(name) {
+            Some(ParameterValue::Real(value)) => Some(*value),
+            _ => None,
+        }),
+    };
+    Ok((off, ic))
+}
+
 impl BoundOccurrence {
     pub(crate) fn new(
         instance_name: String,
@@ -300,17 +340,8 @@ impl BoundOccurrence {
         inputs: &model_compact_intrinsic::BoundParameters,
         context: &ModelContext,
     ) -> SpiceResult<Self> {
-        use model_compact_intrinsic::{ModelVariant, ParameterScope, ParameterValue};
         let metadata = artifact.metadata(&prepared).map_err(kernel_error)?;
-        let get = |name| {
-            let spec = ModelVariant::Bsim3V33.parameter(ParameterScope::Instance, name)?;
-            inputs.get_slot(spec.slot)
-        };
-        let off = matches!(get("off"), Some(ParameterValue::Flag(true)));
-        let ic = ["icvbs", "icvgs", "icvds"].map(|name| match get(name) {
-            Some(ParameterValue::Real(value)) => Some(*value),
-            _ => None,
-        });
+        let (off, ic) = prepared_start_settings(inputs, metadata.revision)?;
         Ok(Self {
             instance_name,
             model_name,
@@ -1903,6 +1934,61 @@ mod tests {
         }
         assert_eq!(before, circuit.state_history()?);
         Ok(())
+    }
+
+    #[test]
+    fn prepared_start_settings_preserve_exact_schema_and_given_components() {
+        use model_compact_intrinsic::{
+            BoundParameters, Bsim3Revision, ModelVariant, ParameterScope, ParameterValue,
+            bsim3v32::Revision,
+        };
+        let old = Bsim3Revision::V32(Revision::V324);
+        let new = Bsim3Revision::V33;
+        for (fields, expected) in [
+            (vec![], [None; 3]),
+            (vec![0.], [None, None, Some(0.)]),
+            (vec![0.1, 0.2], [None, Some(0.2), Some(0.1)]),
+            (vec![0.1, 0.2, -0.3], [Some(-0.3), Some(0.2), Some(0.1)]),
+        ] {
+            let mut assignments = vec![("off", ParameterValue::Flag(true))];
+            if !fields.is_empty() {
+                assignments.push(("ic", ParameterValue::RealVector(fields)));
+            }
+            let bound = BoundParameters::bind(
+                ModelVariant::Bsim3V32,
+                ParameterScope::Instance,
+                assignments,
+            )
+            .unwrap();
+            assert_eq!(
+                prepared_start_settings(&bound, old).unwrap(),
+                (true, expected)
+            );
+            assert!(prepared_start_settings(&bound, new).is_err());
+        }
+        let bound = BoundParameters::bind(
+            ModelVariant::Bsim3V33,
+            ParameterScope::Instance,
+            [
+                ("off", ParameterValue::Flag(false)),
+                ("icvgs", ParameterValue::Real(0.)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            prepared_start_settings(&bound, new).unwrap(),
+            (false, [None, Some(0.), None])
+        );
+        assert!(prepared_start_settings(&bound, old).is_err());
+        for len in [0, 4] {
+            let invalid = BoundParameters::bind(
+                ModelVariant::Bsim3V32,
+                ParameterScope::Instance,
+                [("ic", ParameterValue::RealVector(vec![0.; len]))],
+            )
+            .unwrap();
+            assert!(prepared_start_settings(&invalid, old).is_err());
+        }
     }
 
     #[test]
