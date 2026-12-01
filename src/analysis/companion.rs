@@ -485,6 +485,7 @@ enum StepDecision {
 /// Event retries and truncation retries have different boundary semantics.
 enum CompanionRetry {
     Mixed(NextStep),
+    MixedSample(Real),
     Device(NextStep),
     Restart,
     Truncation(NextStep),
@@ -507,6 +508,26 @@ impl CompanionRetry {
                 let mut ready = attempt.retry(next, min_step)?;
                 ready.boundary = Boundary::Forced;
                 Ok(ready)
+            }
+            Self::MixedSample(at) => {
+                // A sampled receiver is a physical observation at one
+                // exact time; do not reconstruct it by floating addition
+                // or let the minimum-step heuristic pass over its tick.
+                let mut clock = attempt.clock;
+                if at <= start || at >= clock.time {
+                    return Err(failure("invalid mixed receiver sample boundary"));
+                }
+                clock.time = start;
+                clock.next = NextStep {
+                    delta: at - start,
+                    order: Order::One,
+                };
+                Ok(ReadyStep {
+                    clock,
+                    boundary: Boundary::Forced,
+                    event_landing: Some(at),
+                    probe_landing: None,
+                })
             }
             Self::Device(next) => {
                 let mut ready = attempt.retry(next, min_step)?;
@@ -2021,24 +2042,26 @@ impl Driver<'_> {
         &self,
         attempt: &AttemptedStep,
         solution: &Vector,
-    ) -> SpiceResult<Option<NextStep>> {
+    ) -> SpiceResult<Option<CompanionRetry>> {
         let Some(mixed) = self.mixed.as_deref() else {
             return Ok(None);
         };
         let time = attempt.clock.time;
         let min_step = self.settings.min_step();
-        if let Some(at) = mixed.first_crossing(self.circuit, solution, time)?
-            && time - at > min_step
-        {
+        if let Some(crossing) = mixed.first_crossing(self.circuit, solution, time, min_step)? {
+            let at = crossing.time;
+            if crossing.exact {
+                return Ok(Some(CompanionRetry::MixedSample(at)));
+            }
             let start = attempt
                 .exact_start
                 .unwrap_or(time - attempt.clock.next.delta);
             let delta = (at - start).max(min_step).max(start.next_up() - start);
             if delta < attempt.clock.next.delta {
-                return Ok(Some(NextStep {
+                return Ok(Some(CompanionRetry::Mixed(NextStep {
                     delta,
                     order: Order::One,
-                }));
+                })));
             }
         }
         Ok(None)
@@ -2325,7 +2348,12 @@ impl Driver<'_> {
                         ready.clock.time,
                         &midpoint,
                     )?;
-                    if !matches!(decision, CompanionDecision::Retry(CompanionRetry::Mixed(_))) {
+                    if !matches!(
+                        decision,
+                        CompanionDecision::Retry(
+                            CompanionRetry::Mixed(_) | CompanionRetry::MixedSample(_)
+                        )
+                    ) {
                         self.stats.device_event_trial_probes += self.event_devices.len();
                     }
                     match decision {
@@ -2398,6 +2426,18 @@ impl Driver<'_> {
                     ready.clock.time = start;
                     continue;
                 }
+                RestartProbe::Sample { at, last } => {
+                    iterate = last;
+                    self.stats.rejected += 1;
+                    let mut restart = restarting;
+                    ready = CompanionRetry::MixedSample(at).apply(
+                        attempt,
+                        ready.clock.time,
+                        min_step,
+                        &mut restart,
+                    )?;
+                    continue;
+                }
                 other => other,
             };
             return Ok(CompanionAttempt {
@@ -2420,7 +2460,7 @@ impl Driver<'_> {
         midpoint: &RestartProbe,
     ) -> SpiceResult<CompanionDecision> {
         if let Some(next) = self.mixed_retry(attempt, x)? {
-            return Ok(CompanionDecision::Retry(CompanionRetry::Mixed(next)));
+            return Ok(CompanionDecision::Retry(next));
         }
         if let Some(next) = self.device_retry(attempt, x, state)? {
             return Ok(CompanionDecision::Retry(CompanionRetry::Device(next)));
@@ -2639,7 +2679,7 @@ impl Driver<'_> {
                 };
             let device_breaks = self.commit_point(Acceptance::Initial, &x, trial)?;
             if let Some(mixed) = self.mixed.as_deref_mut() {
-                mixed.accept_initial();
+                mixed.accept_initial()?;
             }
             return Ok(AcceptedPoint {
                 cursor: AcceptedCursor::initial(&self.settings),
