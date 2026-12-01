@@ -1208,3 +1208,43 @@ fn bounded_inertial_windows_cancel_pending_pulses() -> SpiceResult<()> {
     assert!(checked.iter().all(|&n| n > 10), "{checked:?}");
     Ok(())
 }
+
+#[test]
+fn gated_sr_conflict_output_and_retention_are_independent() -> SpiceResult<()> {
+    for timing in ["delay_paths=[2n 3n]", "delay_windows=[2n 4n 3n 5n]"] {
+        let mut c = circuit(&format!(
+            "vs sr 0 PWL(0 0 1u 0 1002n 4 2u 4 2002n 0 6u 0)\n\
+             vg gate 0 4\n\
+             va async 0 PWL(0 4 3u 4 3002n 0 4u 0 4002n 4 6u 4)\n\
+             a1 %v[sr sr gate async async] q m1\n\
+             a2 %v[sr sr gate async async] qb m2\n\
+             .model m1 preprocess_logic_event(operation=27 {timing} ic=0 async_policy=[0 0 1 2] delay_preset=[6n 7n] delay_clear=[6n 7n] inertial=1)\n\
+             .model m2 preprocess_logic_event(operation=27 {timing} ic=1 async_policy=[0 0 1 2] delay_preset=[6n 7n] delay_clear=[6n 7n] inertial=1)\n\
+             a3 q out bridge\n\
+             a4 qb outb bridge\n\
+             .model bridge preprocess_logic_voltage(out_high=5)\n\
+             r1 out 0 1k\n\
+             r2 outb 0 1k"
+        ))?;
+        let plot = run(&mut c, AnalysisKind::Transient, &["5n", "5u", "0", "5n"])?;
+        for (start, end, expected) in [
+            (0., 0.9e-6, [0., 5.]),
+            (1.05e-6, 1.9e-6, [5., 5.]),
+            (2.05e-6, 2.9e-6, [2.5, 2.5]),
+            (3.05e-6, 3.9e-6, [5., 5.]),
+            (4.05e-6, 4.9e-6, [2.5, 2.5]),
+        ] {
+            let mut observed = 0;
+            for index in 0..plot.point_count() {
+                let t = plot.value("time", index).unwrap().re;
+                if (start..end).contains(&t) {
+                    close(output(&plot, index), expected[0]);
+                    close(plot.value("v(outb)", index).unwrap().re, expected[1]);
+                    observed += 1;
+                }
+            }
+            assert!(observed > 10, "missing retained-state region at {start:e}");
+        }
+    }
+    Ok(())
+}
