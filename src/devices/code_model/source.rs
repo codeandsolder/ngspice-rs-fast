@@ -314,9 +314,13 @@ impl SourceModel {
                 _ => None,
             },
             Self::LogicConductance => match name {
-                "conductance" | "conductance_by_rank" | "resistance_duration" => Some(RealVector),
+                "conductance"
+                | "conductance_by_rank"
+                | "conductance_by_state"
+                | "resistance_duration" => Some(RealVector),
                 "resistance_shape" => Some(Real),
                 "resistance_geometric" => Some(Boolean),
+                "initial_state" => Some(Integer),
                 _ => None,
             },
             Self::TimedSwitch => match name {
@@ -1186,16 +1190,23 @@ fn conductance_material(card: &ModelCard) -> SpiceResult<ConductanceConfig> {
     let mut duration = None;
     let mut shape = None;
     let mut geometric = None;
+    let mut initial = None;
     for parameter in &card.parameters {
         match parameter.name.as_str() {
-            "conductance" | "conductance_by_rank" => {
+            "conductance" | "conductance_by_rank" | "conductance_by_state" => {
                 if table.is_some() {
                     return Err(SpiceError::circuit("specify one electrical drive table"));
                 }
-                table = Some((
-                    numeric_vector(parameter)?,
-                    parameter.name == "conductance_by_rank",
-                ));
+                table = Some((numeric_vector(parameter)?, parameter.name.as_str()));
+            }
+            "initial_state" => {
+                if initial.is_some() {
+                    return Err(SpiceError::circuit("duplicate initial electrical state"));
+                }
+                initial = Some(
+                    crate::primitives::exact_nonnegative_integer(numeric_scalar(parameter)?)
+                        .ok_or_else(|| SpiceError::circuit("invalid initial electrical state"))?,
+                );
             }
             "resistance_duration" => {
                 if duration.is_some() {
@@ -1223,7 +1234,7 @@ fn conductance_material(card: &ModelCard) -> SpiceResult<ConductanceConfig> {
             _ => return Err(SpiceError::circuit("unregistered conductance parameter")),
         }
     }
-    let (values, ranked) = table.ok_or_else(|| {
+    let (values, representation) = table.ok_or_else(|| {
         SpiceError::circuit("logic conductance requires an electrical drive table")
     })?;
     let slew = match (duration, shape, geometric.unwrap_or(false)) {
@@ -1241,7 +1252,30 @@ fn conductance_material(card: &ModelCard) -> SpiceResult<ConductanceConfig> {
             ));
         }
     };
-    ConductanceConfig::new(&values, ranked, slew)
+    if representation == "conductance_by_state" {
+        let (entries, remainder) = values.as_chunks::<2>();
+        if !remainder.is_empty() {
+            return Err(SpiceError::circuit(
+                "state conductance requires state, value pairs",
+            ));
+        }
+        let entries = entries
+            .iter()
+            .map(|&[state, value]| {
+                let state = crate::primitives::exact_nonnegative_integer(state)
+                    .ok_or_else(|| SpiceError::circuit("invalid electrical state index"))?;
+                Ok((state, value))
+            })
+            .collect::<SpiceResult<Vec<_>>>()?;
+        ConductanceConfig::new_states(&entries, initial, slew)
+    } else {
+        if initial.is_some() {
+            return Err(SpiceError::circuit(
+                "initial_state requires conductance_by_state",
+            ));
+        }
+        ConductanceConfig::new(&values, representation == "conductance_by_rank", slew)
+    }
 }
 
 pub(in crate::devices) fn instantiate(

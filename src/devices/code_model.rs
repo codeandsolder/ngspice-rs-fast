@@ -1186,6 +1186,7 @@ impl DacConfig {
                 from: target,
                 target,
                 law: RampLaw::Linear,
+                held_state: None,
             });
         };
         let from = ramp.value(time);
@@ -1203,6 +1204,7 @@ impl DacConfig {
             from,
             target,
             law: RampLaw::Linear,
+            held_state: None,
         })
     }
 }
@@ -1227,10 +1229,28 @@ impl AnalogOutputConfig {
         matches!(self, Self::Voltage(_))
     }
 
-    pub(crate) fn target(&self, drive: Drive) -> SpiceResult<Real> {
+    pub(crate) fn initial_guess(&self, drive: Drive) -> SpiceResult<Real> {
         match self {
             Self::Voltage(config) => config.target(drive.logic),
-            Self::Conductance(config) => config.target(drive),
+            Self::Conductance(config) => config.initial_guess(drive),
+        }
+    }
+
+    pub(crate) fn initial_output(
+        &self,
+        drive: Drive,
+        previous: OutputRamp,
+    ) -> SpiceResult<OutputRamp> {
+        match self {
+            Self::Voltage(config) => config.target(drive.logic).map(OutputRamp::initial),
+            Self::Conductance(config) => config.initial_output(drive, previous),
+        }
+    }
+
+    pub(crate) fn validate_initial(&self, drive: Drive) -> SpiceResult<()> {
+        match self {
+            Self::Voltage(_) => Ok(()),
+            Self::Conductance(config) => config.validate_initial(drive),
         }
     }
 
@@ -1260,6 +1280,9 @@ pub(crate) struct OutputRamp {
     from: Real,
     target: Real,
     law: RampLaw,
+    // Source-selected initial state is held until the time-zero digital
+    // state label changes; a strength-only change does not release it.
+    held_state: Option<usize>,
 }
 
 impl OutputRamp {
@@ -1270,6 +1293,7 @@ impl OutputRamp {
             from: target,
             target,
             law: RampLaw::Linear,
+            held_state: None,
         }
     }
 
@@ -1289,6 +1313,10 @@ impl OutputRamp {
 
     pub(crate) const fn same_target(self, other: Self) -> bool {
         self.target.to_bits() == other.target.to_bits()
+    }
+
+    pub(crate) fn same_request(self, other: Self) -> bool {
+        self.same_target(other) && self.held_state == other.held_state
     }
 
     pub(crate) const fn next_break(self, time: Real) -> Option<Real> {

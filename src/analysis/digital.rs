@@ -1509,7 +1509,7 @@ impl MixedSignal {
             .map(|binding| {
                 binding
                     .config
-                    .target(self.engine.accepted.nets[binding.net.0])
+                    .initial_guess(self.engine.accepted.nets[binding.net.0])
                     .map(OutputRamp::initial)
             })
             .collect::<SpiceResult<Vec<_>>>()?;
@@ -1657,11 +1657,15 @@ impl MixedSignal {
             &mut changes,
             |trial| {
                 for binding in &self.analog_outputs {
-                    let old = binding
-                        .config
-                        .target(self.engine.accepted.nets[binding.net.0])?;
-                    let new = binding.config.target(trial.nets[binding.net.0])?;
-                    if old.to_bits() != new.to_bits() {
+                    let old = binding.port.ramp()?;
+                    // An unmodeled candidate state is a boundary, not a
+                    // fatal preview: replay with converged analog samples
+                    // before deciding whether it was actually requested.
+                    let new =
+                        binding
+                            .config
+                            .retarget(old, trial.time.value(), trial.nets[binding.net.0]);
+                    if !new.is_ok_and(|new| old.same_request(new)) {
                         return Ok(true);
                     }
                 }
@@ -1774,7 +1778,7 @@ impl MixedSignal {
             let drive = state.nets[binding.net.0];
             let previous_ramp = binding.port.ramp()?;
             let ramp = if end == Time(0) {
-                OutputRamp::initial(binding.config.target(drive)?)
+                binding.config.initial_output(drive, previous_ramp)?
             } else {
                 binding.config.retarget(previous_ramp, time, drive)?
             };
@@ -1832,6 +1836,12 @@ impl MixedSignal {
             if binding.port.ramp()?.value(0.).to_bits() != ramp.value(0.).to_bits() {
                 return Ok(true);
             }
+        }
+        // Only a converged bias point may fail for an unmodeled state,
+        // before any analog integration history has been committed.
+        let state = point.state.as_ref().unwrap_or(&self.engine.accepted);
+        for binding in &self.analog_outputs {
+            binding.config.validate_initial(state.nets[binding.net.0])?;
         }
         Ok(false)
     }

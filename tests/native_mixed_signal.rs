@@ -1178,6 +1178,47 @@ fn resistance_slews_match_analytic_interrupted_waveforms() -> SpiceResult<()> {
 }
 
 #[test]
+fn explicit_driver_state_table_bias_override_and_unmodeled_state() -> SpiceResult<()> {
+    for (selector, initial) in [("", 100.), ("initial_state=1", 1000.)] {
+        let mut c = circuit(&format!(
+            "vhi hi 0 5\nvd data 0 PWL(0 0 10n 0 11n 5 20n 5 21n 0 30n 0)\n\
+             a1 %v(data) q r\n.model r preprocess_logic_range(ranges=[-1 2.5 0 63 2.5 6 1 17] sample_frequency=1e9)\n\
+             a2 q %gd(out hi) b\n.model b preprocess_logic_conductance(conductance_by_state=[0 .01 1 .001] {selector})\n\
+             r1 out 0 1k"
+        ))?;
+        let plot = run(&mut c, AnalysisKind::Transient, &[".1n", "30n", "0", ".2n"])?;
+        for i in 0..plot.point_count() {
+            let time = plot.value("time", i).unwrap().re;
+            if [11e-9, 21e-9]
+                .iter()
+                .any(|edge| (time - edge).abs() <= 0.21e-9)
+            {
+                continue;
+            }
+            let resistance = if time < 11e-9 {
+                initial
+            } else if time < 21e-9 {
+                1000.
+            } else {
+                100.
+            };
+            close(output(&plot, i), 5000. / (1000. + resistance));
+        }
+    }
+    let mut invalid = circuit(
+        "vhi hi 0 5\nvd data 0 2\n\
+         a1 %v(data) q r\n.model r preprocess_logic_range(ranges=[-1 1 0 63 1 3 2 63 3 6 1 63])\n\
+         a2 q %gd(out hi) b\n.model b preprocess_logic_conductance(conductance_by_state=[0 .01 1 .001])\n\
+         r1 out 0 1k",
+    )?;
+    let result = run(&mut invalid, AnalysisKind::OperatingPoint, &[]);
+    assert!(
+        matches!(result, Err(error) if error.to_string().contains("unmodeled electrical drive state"))
+    );
+    Ok(())
+}
+
+#[test]
 fn independent_physical_driver_branches_retain_charge_after_disconnect() -> SpiceResult<()> {
     // Driver occurrences are electrically realized BEFORE resolution.
     // The analog node, not an arbitrary digital latch, retains charge.

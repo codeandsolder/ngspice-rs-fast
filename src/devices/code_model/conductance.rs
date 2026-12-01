@@ -15,6 +15,18 @@ pub(super) enum DriveTable {
         phases: Option<[Real; 4]>,
     },
     Ranked(Arc<[Real]>),
+    States {
+        values: [Option<Real>; 6],
+        initial: Option<usize>,
+    },
+}
+
+const fn state_index(drive: Drive) -> usize {
+    if drive.strength.rank() == 0 {
+        LEVELS
+    } else {
+        drive.logic.index()
+    }
 }
 
 impl DriveTable {
@@ -22,6 +34,9 @@ impl DriveTable {
         let rank = usize::from(drive.strength.rank());
         let logic = drive.logic;
         match self {
+            Self::States { values, .. } => values[state_index(drive)].ok_or_else(|| {
+                SpiceError::circuit(format!("unmodeled electrical drive state {:?}", drive))
+            }),
             Self::Ranked(values) => Ok(values[if rank == 0 {
                 0
             } else {
@@ -52,7 +67,22 @@ impl DriveTable {
                 values.iter().all(valid) && phases.as_ref().is_none_or(|p| p.iter().all(valid))
             }
             Self::Ranked(values) => values.iter().all(valid),
+            Self::States { values, .. } => values.iter().flatten().all(valid),
         }
+    }
+
+    fn initial_guess(&self, drive: Drive) -> SpiceResult<Real> {
+        if let Self::States { values, initial } = self {
+            // Before digital bias settlement the net may not have a
+            // modeled state. This is only a numerical starting guess;
+            // the converged time-zero drive is validated separately.
+            return initial
+                .and_then(|index| values[index])
+                .or(values[state_index(drive)])
+                .or_else(|| values.iter().flatten().copied().next())
+                .ok_or_else(|| SpiceError::circuit("empty electrical state table"));
+        }
+        self.target(drive)
     }
 }
 
@@ -138,6 +168,36 @@ impl ConductanceConfig {
             };
             DriveTable::Grouped { values, phases }
         };
+        Self::from_table(table, slew)
+    }
+
+    pub(super) fn new_states(
+        entries: &[(usize, Real)],
+        initial: Option<usize>,
+        slew: Option<ResistanceSlew>,
+    ) -> SpiceResult<Self> {
+        let mut values = [None; 6];
+        for &(state, value) in entries {
+            let slot = values
+                .get_mut(state)
+                .ok_or_else(|| SpiceError::circuit("invalid electrical state index"))?;
+            if !value.is_finite() || value < 0. || slot.replace(value).is_some() {
+                return Err(SpiceError::circuit(
+                    "invalid or duplicate electrical state conductance",
+                ));
+            }
+        }
+        if entries.is_empty()
+            || initial.is_some_and(|state| values.get(state).is_none_or(Option::is_none))
+        {
+            return Err(SpiceError::circuit(
+                "empty table or unmodeled initial electrical state",
+            ));
+        }
+        Self::from_table(DriveTable::States { values, initial }, slew)
+    }
+
+    fn from_table(table: DriveTable, slew: Option<ResistanceSlew>) -> SpiceResult<Self> {
         if slew.is_some_and(|s| s.duration.iter().any(|&d| d > 0.)) && !table.finite_resistances() {
             return Err(SpiceError::circuit(
                 "resistance slew requires finite positive resistance at every declared state",
@@ -170,13 +230,54 @@ impl ConductanceConfig {
         self.table.target(self.physical_drive(drive))
     }
 
+    pub(super) fn initial_guess(&self, drive: Drive) -> SpiceResult<Real> {
+        self.table.initial_guess(self.physical_drive(drive))
+    }
+
+    pub(super) fn initial_output(
+        &self,
+        drive: Drive,
+        previous: OutputRamp,
+    ) -> SpiceResult<OutputRamp> {
+        let drive = self.physical_drive(drive);
+        match &self.table {
+            DriveTable::States {
+                values,
+                initial: Some(index),
+            } => {
+                let target = values[*index]
+                    .ok_or_else(|| SpiceError::circuit("unmodeled initial electrical state"))?;
+                Ok(OutputRamp {
+                    held_state: Some(state_index(drive)),
+                    ..OutputRamp::initial(target)
+                })
+            }
+            DriveTable::States {
+                values,
+                initial: None,
+            } => Ok(values[state_index(drive)].map_or(previous, OutputRamp::initial)),
+            _ => self.table.target(drive).map(OutputRamp::initial),
+        }
+    }
+
+    pub(super) fn validate_initial(&self, drive: Drive) -> SpiceResult<()> {
+        if matches!(self.table, DriveTable::States { initial: None, .. }) {
+            self.target(drive)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn retarget(
         &self,
-        ramp: OutputRamp,
+        mut ramp: OutputRamp,
         time: Real,
         drive: Drive,
     ) -> SpiceResult<OutputRamp> {
         let drive = self.physical_drive(drive);
+        if ramp.held_state == Some(state_index(drive)) {
+            return Ok(ramp);
+        }
+        ramp.held_state = None;
         let target = self.table.target(drive)?;
         if ramp.target.to_bits() == target.to_bits() {
             return Ok(ramp);
@@ -201,6 +302,7 @@ impl ConductanceConfig {
             from,
             target,
             law: RampLaw::Resistance(slew.law),
+            held_state: None,
         })
     }
 }
@@ -246,6 +348,46 @@ fn geometric_value(from: Real, to: Real, u: Real) -> Real {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_table_preserves_absence_and_bias_override_until_label_changes() -> SpiceResult<()> {
+        let states = [(0, 0.1), (1, 0.001), (2, 0.01)];
+        let low = Drive::strong(Logic::Zero);
+        let high = Drive::strong(Logic::One);
+        let unknown = Drive::strong(Logic::Unknown);
+        let weak_low = Drive {
+            logic: Logic::Zero,
+            strength: Strength::from_rank(17)?,
+        };
+        let absent = Drive::strong(Logic::Falling);
+        let config = ConductanceConfig::new_states(&states, None, None)?;
+        assert_eq!(config.target(low)?, 0.1);
+        assert_eq!(config.target(weak_low)?, 0.1);
+        assert!(config.target(absent).is_err());
+        assert!(config.target(Drive::default()).is_err());
+        assert_eq!(config.initial_guess(Drive::default())?, 0.1);
+        assert!(config.validate_initial(Drive::default()).is_err());
+        let guess = OutputRamp::initial(config.initial_guess(Drive::default())?);
+        assert!(config.initial_output(absent, guess)?.same_request(guess));
+        let config = ConductanceConfig::new_states(&states, Some(1), None)?;
+        let guess = OutputRamp::initial(config.initial_guess(Drive::default())?);
+        let initial = config.initial_output(low, guess)?;
+        assert_eq!(initial.value(0.), 0.001);
+        assert!(
+            config
+                .retarget(initial, 1., weak_low)?
+                .same_request(initial)
+        );
+        let release = config.retarget(initial, 2., high)?;
+        assert_eq!(release.value(2.), 0.001);
+        assert!(!release.same_request(initial));
+        assert_eq!(config.retarget(release, 3., low)?.value(3.), 0.1);
+        assert_eq!(config.retarget(release, 3., unknown)?.value(3.), 0.01);
+        assert!(config.retarget(release, 3., absent).is_err());
+        assert!(ConductanceConfig::new_states(&states, Some(5), None).is_err());
+        assert!(ConductanceConfig::new_states(&[(0, 0.1), (0, 0.2)], None, None).is_err());
+        Ok(())
+    }
 
     #[test]
     fn exact_rank_table_preserves_all_levels_and_disconnection() -> SpiceResult<()> {
