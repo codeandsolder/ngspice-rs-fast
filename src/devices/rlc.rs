@@ -32,6 +32,13 @@ pub(super) const QUANTITY: usize = 0;
 pub(super) const REACTIVE_STATE_COUNT: usize = 2;
 const DERIVATIVE: usize = 1;
 
+/// Both the supplied initial coordinate and its stored charge or flux must
+/// be representable. Zero and signed coefficients retain their native law.
+pub(super) fn valid_linear_storage_initial(coefficient: Real, initial: Option<Real>) -> bool {
+    coefficient.is_finite()
+        && initial.is_none_or(|value| value.is_finite() && (coefficient * value).is_finite())
+}
+
 /// The coefficients of a companion transient load, checked against the mode.
 fn companion_coefficients<'a>(
     context: &StampContext<'a>,
@@ -773,8 +780,7 @@ impl Capacitor {
     ///
     /// # Errors
     ///
-    /// [`SpiceError::Circuit`] for non-finite capacitance or non-finite
-    /// IC. A zero capacitance is accepted, as in C (it stamps nothing).
+    /// [`SpiceError::Circuit`] for non-finite capacitance, IC or initial charge. A zero capacitance is accepted, as in C (it stamps nothing).
     pub fn new(
         name: impl Into<String>,
         terminals: [NodeId; 2],
@@ -782,9 +788,9 @@ impl Capacitor {
         initial_voltage: Option<Real>,
     ) -> SpiceResult<Self> {
         let name = name.into();
-        if !capacitance.is_finite() || initial_voltage.is_some_and(|v| !v.is_finite()) {
+        if !valid_linear_storage_initial(capacitance, initial_voltage) {
             return Err(SpiceError::circuit(format!(
-                "capacitor {name}: capacitance must be finite; initial voltage must be finite"
+                "capacitor {name}: capacitance, initial voltage and initial charge must be finite"
             )));
         }
         Ok(Self {
@@ -832,6 +838,12 @@ impl Device for Capacitor {
         &mut self,
         policy: crate::devices::passive_bias::PassiveInitialization,
     ) -> SpiceResult<()> {
+        if !valid_linear_storage_initial(self.capacitance, policy.storage_ic()) {
+            return Err(SpiceError::circuit(format!(
+                "capacitor {}: prepared initial charge must be finite",
+                self.name
+            )));
+        }
         crate::devices::passive_bias::bind(
             &mut self.bias,
             crate::devices::traits::StorageKind::Capacitor,
@@ -1036,8 +1048,7 @@ impl Inductor {
     ///
     /// # Errors
     ///
-    /// [`SpiceError::Circuit`] for non-finite inductance or non-finite
-    /// IC. A zero inductance is accepted, as in C (a short at every analysis).
+    /// [`SpiceError::Circuit`] for non-finite inductance, IC or initial flux. A zero inductance is accepted, as in C (a short at every analysis).
     pub fn new(
         name: impl Into<String>,
         terminals: [NodeId; 2],
@@ -1045,9 +1056,9 @@ impl Inductor {
         initial_current: Option<Real>,
     ) -> SpiceResult<Self> {
         let name = name.into();
-        if !inductance.is_finite() || initial_current.is_some_and(|v| !v.is_finite()) {
+        if !valid_linear_storage_initial(inductance, initial_current) {
             return Err(SpiceError::circuit(format!(
-                "inductor {name}: inductance must be finite; initial current must be finite"
+                "inductor {name}: inductance, initial current and initial flux must be finite"
             )));
         }
         Ok(Self {
@@ -1095,6 +1106,12 @@ impl Device for Inductor {
         &mut self,
         policy: crate::devices::passive_bias::PassiveInitialization,
     ) -> SpiceResult<()> {
+        if !valid_linear_storage_initial(self.inductance, policy.storage_ic()) {
+            return Err(SpiceError::circuit(format!(
+                "inductor {}: prepared initial flux must be finite",
+                self.name
+            )));
+        }
         crate::devices::passive_bias::bind(
             &mut self.bias,
             crate::devices::traits::StorageKind::Inductor,
@@ -1330,6 +1347,35 @@ mod tests {
         assert!(Resistor::new("r1", nodes(), f64::INFINITY).is_err());
         assert!(Capacitor::new("c1", nodes(), f64::NAN, None).is_err());
         assert!(Inductor::new("l1", nodes(), f64::INFINITY, None).is_err());
+        for initial in [-2., 2.] {
+            assert!(Capacitor::new("c1", nodes(), f64::MAX, Some(initial)).is_err());
+            assert!(Inductor::new("l1", nodes(), f64::MAX, Some(initial)).is_err());
+        }
+        assert!(Capacitor::new("c1", nodes(), -f64::MAX, Some(0.5)).is_ok());
+        assert!(Inductor::new("l1", nodes(), 0., Some(f64::MAX)).is_ok());
+    }
+
+    #[test]
+    fn prepared_initial_storage_must_be_representable() {
+        use crate::devices::{passive_bias::PassiveInitialization, traits::StorageKind};
+
+        let mut capacitor = Capacitor::new("c1", nodes(), f64::MAX, None).unwrap();
+        let mut inductor = Inductor::new("l1", nodes(), f64::MAX, None).unwrap();
+        for (device, kind) in [
+            (&mut capacitor as &mut dyn Device, StorageKind::Capacitor),
+            (&mut inductor as &mut dyn Device, StorageKind::Inductor),
+        ] {
+            let valid = PassiveInitialization::new(kind, Some(-0.5), []).unwrap();
+            device.bind_passive_initialization(valid).unwrap();
+            for initial in [-2., 2.] {
+                let invalid = PassiveInitialization::new(kind, Some(initial), []).unwrap();
+                assert!(device.bind_passive_initialization(invalid).is_err());
+                assert_eq!(
+                    device.passive_initialization().unwrap().storage_ic(),
+                    Some(-0.5)
+                );
+            }
+        }
     }
 
     #[test]

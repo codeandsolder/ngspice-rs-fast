@@ -393,7 +393,23 @@ fn invalid_composites_fail_atomically() -> SpiceResult<()> {
     settings.series_inductance = -1.;
     assert!(PhysicalTransformer::prepare(vec![1., 2.], settings).is_err());
     assert!(SaturatingFlux::new(1., 2., 1.).is_err());
+    settings.series_inductance = f64::MAX;
+    for initial in [-2., 2.] {
+        settings.series_initial_current = Some(initial);
+        assert!(PhysicalTransformer::prepare(vec![1., 2.], settings).is_err());
+    }
+    settings.series_initial_current = Some(-0.5);
+    assert!(PhysicalTransformer::prepare(vec![1., 2.], settings).is_ok());
     settings.series_inductance = 0.;
+    settings.series_initial_current = None;
+    for initial in [-2., 2.] {
+        settings.magnetizing = Some(MagnetizingBranch {
+            law: MagnetizingLaw::Linear(f64::MAX),
+            initial_current: Some(initial),
+        });
+        assert!(PhysicalTransformer::prepare(vec![1., 2.], settings).is_err());
+    }
+    settings.magnetizing = None;
     let transformer = PhysicalTransformer::prepare(vec![1., 2.], settings)?;
     let node_count = c.nodes().len();
     c.add_device(Box::new(ngspice_rs::devices::Resistor::new(

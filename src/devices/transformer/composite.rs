@@ -9,7 +9,7 @@ use crate::devices::{
     linear::branch_stamp,
     noise::{DeviceNoise, NoiseContext, NoiseSource},
     nport::PortTerminals,
-    rlc::REACTIVE_STATE_COUNT,
+    rlc::{REACTIVE_STATE_COUNT, valid_linear_storage_initial},
     setup::MatrixSetup,
 };
 use crate::maths::Vector;
@@ -99,11 +99,13 @@ impl PhysicalTransformer {
             || !nonnegative(p.series_inductance)
             || !conductance(p.series_conductance)
             || !signed_conductance(p.magnetizing_conductance)
-            || p.series_initial_current
-                .is_some_and(|i| !i.is_finite() || p.series_inductance == 0.)
-            || p.magnetizing.is_some_and(|m| {
-                matches!(m.law, MagnetizingLaw::Linear(l) if !l.is_finite() || l <= 0.)
-                    || m.initial_current.is_some_and(|i| !i.is_finite())
+            || !valid_linear_storage_initial(p.series_inductance, p.series_initial_current)
+            || (p.series_inductance == 0. && p.series_initial_current.is_some())
+            || p.magnetizing.is_some_and(|m| match m.law {
+                MagnetizingLaw::Linear(l) => {
+                    l <= 0. || !valid_linear_storage_initial(l, m.initial_current)
+                }
+                MagnetizingLaw::Saturating(_) => m.initial_current.is_some_and(|i| !i.is_finite()),
             })
         {
             return Err(SpiceError::circuit(
