@@ -314,6 +314,7 @@ pub(super) fn smoothed_extrema_law<T: crate::devices::mos::arithmetic::Value>(
 }
 
 /// Scalar specialization used by the Parker–Skellern reference equations.
+#[cfg(test)]
 pub(super) fn smoothed_extrema(a: Real, b: Real, width: Real) -> SmoothedExtrema {
     match smoothed_extrema_law(&a, &b, width) {
         Ok(result) => result,
@@ -901,6 +902,11 @@ pub(super) fn instance_parameter(keyword: &str) -> Option<&'static str> {
 }
 
 impl Device for Jfet {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        use crate::devices::models::PreparationDependencies;
+        PreparationDependencies::THERMAL
+    }
+
     fn validate_dc_inputs(&self, context: &crate::devices::ModelContext) -> SpiceResult<()> {
         self.operating(context).map(|_| ())
     }

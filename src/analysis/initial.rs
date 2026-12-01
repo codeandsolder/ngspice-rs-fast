@@ -1055,14 +1055,15 @@ pub(super) fn check_impulse_free(
     }
 }
 
-/// Whether this circuit has explicitly derived, rather than physical,
-/// initial storage. Ordinary RLC and charge-law circuits keep their established
+/// Whether initialization needs exact physical germs for derived storage
+/// or accepted-state source clocks. Other circuits retain their ordinary
 /// operating-point and UIC initialization path.
-pub(super) fn has_derived_storage(circuit: &Circuit) -> bool {
+pub(super) fn requires_physical_transient(circuit: &Circuit) -> bool {
     circuit.devices().iter().any(|device| {
-        device
-            .initial_expression_storage()
-            .is_some_and(|storage| storage.policy == InitialStoragePolicy::Derived)
+        device.clocked_forcing().is_some()
+            || device
+                .initial_expression_storage()
+                .is_some_and(|storage| storage.policy == InitialStoragePolicy::Derived)
     })
 }
 
@@ -1248,7 +1249,7 @@ pub(super) fn consistent_derivative_start(
     options: &crate::analysis::newton::NewtonOptions,
 ) -> SpiceResult<Option<DerivativePoint>> {
     let circuit = prepared.circuit();
-    if !has_derived_storage(circuit) {
+    if !requires_physical_transient(circuit) {
         return Ok(None);
     }
     let forcing = request
@@ -1272,7 +1273,7 @@ pub(super) fn consistent_derivative_start(
         let solve = |seed: &Vector| {
             system::solve_right_limit(
                 &dae,
-                seed,
+                &dae.extend_seed(seed, trial.values())?,
                 &storage,
                 forcing.timing.step(),
                 tolerances,
@@ -1306,7 +1307,7 @@ pub(super) fn consistent_derivative_start(
         let canonical =
             storage.consistent_history(circuit, &right, (!uic).then_some(0.), tolerances, None)?;
         Ok(DerivativePoint {
-            solution: right.state,
+            solution: Vector::from_slice(&right.state.as_slice()[..circuit.unknown_count()]),
             rate: right.rate,
             order_hint: right.order_hint,
             guards: right.guards,
@@ -1317,7 +1318,14 @@ pub(super) fn consistent_derivative_start(
     match result {
         // Existing ordinary transient loads remain available for device
         // families that have not yet acquired a high-order physical kernel.
-        Err(SpiceError::Unsupported { .. }) => Ok(None),
+        Err(SpiceError::Unsupported { .. })
+            if !circuit
+                .devices()
+                .iter()
+                .any(|device| device.clocked_forcing().is_some()) =>
+        {
+            Ok(None)
+        }
         other => other.map(Some),
     }
 }
@@ -1353,14 +1361,18 @@ pub(super) fn consistent_derivative_step(
         .ok_or_else(|| failure("missing derivative step history"))?;
     let mut storage =
         ImpulseStorage::collect(circuit, request.solution, request.model_context, values)?;
-    let dae = prepared.prepare_physical_dae(request.model_context, forcing.timing)?;
+    let dae = prepared
+        .prepare_physical_dae(request.model_context, forcing.timing)?
+        .with_clock_history(values);
     storage.bind_physical_histories(&dae, values, false)?;
     let right = match system::solve_step(
         &dae, circuit, request, &storage, tolerances, iterations, guess,
     )? {
         system::SolveOutcome::Converged(right) => *right,
         system::SolveOutcome::NotConverged { last, .. } => {
-            return Ok(DerivativeTrial::NotConverged(last));
+            return Ok(DerivativeTrial::NotConverged(Vector::from_slice(
+                &last.as_slice()[..circuit.unknown_count()],
+            )));
         }
     };
     let canonical = storage.consistent_history(
@@ -1376,7 +1388,7 @@ pub(super) fn consistent_derivative_step(
         )),
     )?;
     Ok(DerivativeTrial::Converged(DerivativePoint {
-        solution: right.state,
+        solution: Vector::from_slice(&right.state.as_slice()[..circuit.unknown_count()]),
         rate: right.rate,
         order_hint: right.order_hint,
         guards: right.guards,
@@ -1409,9 +1421,19 @@ pub(super) fn consistent_derivative_event(
         left.values(),
     )?;
     storage.retain_operating_point(request.solution);
-    let dae = prepared.prepare_physical_dae(request.model_context, forcing.timing)?;
+    let dae = prepared
+        .prepare_physical_dae(request.model_context, forcing.timing)?
+        .with_clock_history(left.values());
     storage.bind_physical_histories(&dae, left.values(), false)?;
-    let right = match system::solve_event(&dae, request, &storage, tolerances, iterations, guess) {
+    let right = match system::solve_event(
+        &dae,
+        request,
+        &storage,
+        left.values(),
+        tolerances,
+        iterations,
+        guess,
+    ) {
         // A one-sided germ may have a different admissible derivative
         // domain than the incoming one. Retry without the disposable rate
         // hint, retaining exactly the same physical event constraints.
@@ -1419,6 +1441,7 @@ pub(super) fn consistent_derivative_event(
             &dae,
             request,
             &storage,
+            left.values(),
             tolerances,
             iterations,
             DerivativeGuess {
@@ -1431,7 +1454,7 @@ pub(super) fn consistent_derivative_event(
     .map_err(|error| failure(format!("source event at t = {time:e}: {error}")))?;
     let canonical = storage.consistent_history(circuit, &right, Some(time), tolerances, None)?;
     Ok(DerivativePoint {
-        solution: right.state,
+        solution: Vector::from_slice(&right.state.as_slice()[..circuit.unknown_count()]),
         rate: right.rate,
         order_hint: right.order_hint,
         guards: right.guards,

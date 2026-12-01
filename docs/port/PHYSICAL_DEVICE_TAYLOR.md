@@ -170,6 +170,68 @@ bias dependence, not frozen as in the ordinary C Newton load. On the
 substrate exponential clamp the physical derivative is the derivative of
 the clamped current, not the C load's retained exponential slope.
 
+## Conservative BSIM4
+
+The scalar current and charge laws and physical differential jets share
+constitutive arithmetic, including channel orientation, depletion, overlap,
+velocity saturation, mobility, substrate current, gate tunnelling
+and GIDL/GISL. The ordinary reference Newton and AC stamp conventions remain
+separate from the physical derivative of the actual value law. In particular,
+a clamped scalar value may have a different reference Newton partial than
+its physical derivative.
+
+BSIM4 capMod 0–2 are the conservative charge modes implemented here.
+Their local histories retain the normalized QB, QG, and
+QD charge/rate pairs at bulk, gate, and drain prime relative to source prime.
+BSIM4 also retains QGMID for distributed gate resistance and QBS/QBD for
+split body resistance. In the split case QD includes the drain-side depletion
+charge with its terminal sign; the independent body histories add the
+corresponding charge on the body sides. Raw source/drain junction and overlap
+incidences do not reverse with channel orientation. Current/charge scales
+include polarity and multiplicity, including the BSIM4 per-instance
+multipliers; finger scaling belongs to the underlying model laws.
+
+Bias-dependent piecewise laws observe comparisons of the active one-sided
+germ, not just its constant coefficient. Constitutive guards retain the
+compiled comparison site, enclosing lexical invocation path, and structural
+operand ordinals. Inactive helper invocations cannot renumber another
+physical comparison. Duplicate identities are reported as a kernel error.
+Numerical rearrangements of the same analytic law do not emit physical
+branch events. The shared differential arithmetic carries the exact
+state-gradient jets alongside the values.
+The scalar reference load uses stack-local first derivatives, with no
+Taylor-series allocation. Junction geometry, active tunnelling regions,
+depletion continuations and bias-independent transport coefficients are
+bound once in the temperature/instance setup. Model-constant operands
+avoid redundant tangent terms, and the shared effective-drain root
+evaluates only the outputs its consumer requires. The scalar host resolves
+local MNA rows once per load and submits ordered, bounded sparse batches;
+trace divergence resumes coordinate-checked stamping, with every original
+contribution and column peak retained. Bias selection binds the immutable
+mode and source potential once and only reads the limiting history when
+required. Inactive charge companions carry their exact zero contributions
+and NQS equilibrium partition directly, after the DC-sweep charge-state
+updates where required. The companion records whether its charge-deficit
+partition terms are present; absent terms need no product reduction, while
+active terms and nonfinite charge-deficit products retain the ordered law.
+Trial state initialization and writeback use bounded bulk access with the
+same per-slot history precedence and first-error semantics. Cancellation-
+sensitive residuals use exact integer alignment when the actual significands
+fit, and the full exact accumulator otherwise. Both round directly at the
+final binary64 precision, including subnormal midpoints; value-only sums
+avoid decomposing multiplication by one. The separately scaled complex
+arithmetic retains its exponent-bearing intermediate. The instantaneous physical load uses order-zero
+differential arithmetic and independent storage constraints; the verified
+trajectory supplies accepted local charge rates. BSIM4's frequency-specific AC
+reassembly does not imply time-domain memory. Transient NQS modes are
+explicitly outside this implementation.
+
+BSIM3 now uses the prepared physical producer. Its quasi-static Taylor
+capability (all four charge modes) is tracked in
+[preprocess #129](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/129),
+with the consumer binding in [#270](https://github.com/codeandsolder/ngspice-rs-fast/issues/270).
+Do not reintroduce a solver-local copy of those constitutive laws.
+
 ## Boundary of memoryless storage
 
 A device's AC capacitance is not sufficient to specify its physical charge.
@@ -248,26 +310,56 @@ convention. The two accumulated history offsets are seeded as `C(v)*v`
 at transient startup and advanced independently thereafter. Carrier-density
 cutoff and zero-smoothing branches retain their one-sided limits.
 
-Parker–Skellern delayed gate/power coordinates, HFET1-specific corrections
-and MESA incremental storage remain separate family qualification obligations. No memoryless substitute is
-provided.
+MESA levels 2–4 bind the two independent charge rates to the prime-prime
+voltage differences; the capacitance coefficients depend on the prime-node
+biases and the absolute source-voltage threshold correction. Shared scalar
+and differential transport retains the original level-specific Newton and
+spectral conventions, whereas the physical residual differentiates the
+actual signed channel and gate currents, including the AG correction.
+The stored offsets start at `C(v)*Vpp` and are advanced independently.
+Nonanalytic fractional powers at zero drain bias cannot supply arbitrary
+Taylor order. The empirical frequency-dependent lambda blend has no
+time-domain physical law and remains explicitly unsupported here.
 
-History-dependent models require their own physical state coordinates or
-rate equations and independent validation of their continuous limits
-([#253](https://github.com/codeandsolder/ngspice-rs-fast/issues/253)). Keep
-an explicit unsupported diagnostic in the memoryless path until such an
-implementation is available. Model variants that are genuinely memoryless
-may be qualified on their own exact equations, not an approximate removal
-of their history terms.
+JFET2 shares its Parker–Skellern total-charge and channel laws with the
+ordinary load. The Statz partition evolves through separate gate rates
+and the drain-source capacitance is an exact charge. With nonzero
+`TAUG`, the sorted high and low junction voltages drive independent
+first-order relaxation states; with nonzero `TAUD`, the unreduced
+channel power drives its own state. The continuous equations are
+`tau * z' + z - input = 0`; at zero time constant the corresponding
+state is algebraically eliminated. A drain reversal changes the sorted
+drives, not the identities of the stored filter states. Their rows are
+allocated only in the physical derivative array, leaving the ordinary
+MNA topology and finite-step reference filter recurrence unchanged.
+Accepted histories and the state rates seed each new derivative array;
+source events constrain the independent state values rather than resetting
+them to their instantaneous inputs. A JFET2 with no gate storage or
+delayed states is memoryless, including its exact drain-source charge.
+
+HFET1 uses the same transport and capacitance laws as HFET2, and shares
+its own two-exponential gate leakage, thermionic gate current and
+`A1`/`A2` channel corrections between scalar and differential evaluation.
+The removable common zero of the leakage approximation is evaluated
+by analytic local series division rather than a finite difference.
+HFET1's gate rates use the prime-prime voltage drives, which may be
+distinct from the channel's prime-node controls. Its drain-source charge
+is exact and coexists with these non-exact rates.
+
+For these families, the physical derivative formulation keeps the independent
+accumulated charge offsets and delayed states, evaluating their rates and
+partial derivatives without differentiating an integrated companion.
+Memoryless evaluation refuses non-exact rate laws or independent delayed
+states. The ordinary transient load retains its C-compatible recurrence.
+These rules qualify the path-dependent storage work of
+[#253](https://github.com/codeandsolder/ngspice-rs-fast/issues/253).
 
 Prepared compact models must expose the same exact Taylor equations at the
 producer-owned kernel boundary. Scalar residual and Jacobian values do
 not determine higher derivatives. The ABI work is tracked in
 [preprocess #79](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/79).
 
-Conservative BSIM charge modes and their exact multivariate kernels are
-tracked in [#256](https://github.com/codeandsolder/ngspice-rs-fast/issues/256).
 Continuous switch and prepared PWL-resistor branch laws are tracked in
 [#257](https://github.com/codeandsolder/ngspice-rs-fast/issues/257).
-These are separate implementation and qualification obligations, not
-claims that their current scalar models support high-index derivatives.
+That is a separate implementation and qualification obligation, not
+a claim that the current scalar models support high-index derivatives.

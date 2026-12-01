@@ -1273,7 +1273,7 @@ mod tests {
     const R: Limit = Limit::Right;
 
     fn timing() -> TransientTiming {
-        TransientTiming::new(1e-3, 1.).unwrap()
+        TransientTiming::new(1e-3, 1., 1e-3).unwrap()
     }
     fn close(a: Real, b: Real) -> bool {
         (a - b).abs() <= 1e-12 * (1. + a.abs().max(b.abs()))

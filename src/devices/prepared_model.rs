@@ -544,6 +544,8 @@ impl<K: Kernel> PreparedDevice<K> {
         values: &[Real],
         temperature: InstanceTemperature,
     ) -> SpiceResult<Self> {
+        #[cfg(test)]
+        crate::devices::circuit::preparation_metrics::record(|counts| counts.recipe_copies += 1);
         let mut device = Self::from_recipe(
             &self.artifact,
             self.name.clone(),
@@ -882,6 +884,20 @@ impl<K: Kernel> PreparedDevice<K> {
 }
 
 impl<K: Kernel> Device for PreparedDevice<K> {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        use crate::devices::models::PreparationDependencies as Inputs;
+        let mut inputs = Inputs::TEMPERATURE;
+        if let Some(source) = &self.source {
+            if source.default_nominal_temperature.is_some() {
+                inputs = inputs.union(Inputs::NOMINAL_TEMPERATURE);
+            }
+            if source.gmin_slot.is_some() {
+                inputs = inputs.union(Inputs::GMIN);
+            }
+        }
+        inputs
+    }
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -1205,34 +1221,111 @@ impl<K: Kernel> Device for PreparedDevice<K> {
         )?))
     }
 
-    fn prepared_run_instance(
+    fn matches_prepared_run_instance(
         &self,
         context: &crate::devices::ModelContext,
+        previous: &dyn Device,
+    ) -> bool {
+        let Some(previous) = (previous as &dyn std::any::Any).downcast_ref::<Self>() else {
+            return false;
+        };
+        let same_source = match (&self.source, &previous.source) {
+            (Some(source), Some(old)) => Arc::ptr_eq(source, old),
+            (None, None) => true,
+            _ => false,
+        };
+        let same_ambient = match (self.temperature.ambient, previous.temperature.ambient) {
+            (AmbientTemperature::Circuit, AmbientTemperature::Circuit) => true,
+            (AmbientTemperature::AbsoluteKelvin(a), AmbientTemperature::AbsoluteKelvin(b))
+            | (AmbientTemperature::DeltaKelvin(a), AmbientTemperature::DeltaKelvin(b)) => {
+                a.to_bits() == b.to_bits()
+            }
+            _ => false,
+        };
+        if !Arc::ptr_eq(&self.artifact, &previous.artifact)
+            || self.name != previous.name
+            || self.terminals != previous.terminals
+            || !same_source
+            || !same_ambient
+            || previous.temperature.circuit_celsius.to_bits() != context.temperature.to_bits()
+            || self
+                .source
+                .as_ref()
+                .and_then(|source| source.default_nominal_temperature)
+                .is_some_and(|nominal| nominal.to_bits() != context.nominal_temperature.to_bits())
+        {
+            return false;
+        }
+        let gmin_slot = self.source.as_ref().and_then(|source| source.gmin_slot);
+        self.values.len() == previous.values.len()
+            && self
+                .values
+                .iter()
+                .zip(&previous.values)
+                .enumerate()
+                .all(|(slot, (value, old))| {
+                    let value = if Some(slot) == gmin_slot {
+                        context.gmin
+                    } else {
+                        *value
+                    };
+                    value.to_bits() == old.to_bits()
+                })
+    }
+
+    fn clone_prepared_recipe(&self) -> SpiceResult<Box<dyn Device>> {
+        Ok(Box::new(
+            self.recipe_rebound(&self.values, self.temperature)?,
+        ))
+    }
+
+    fn bind_prepared_recipe(
+        &mut self,
+        context: &crate::devices::ModelContext,
+        baseline: &dyn Device,
         previous: Option<&dyn Device>,
-    ) -> SpiceResult<Box<dyn Device>> {
+    ) -> SpiceResult<()> {
         self.check_nominal_temperature(context.nominal_temperature)?;
-        let mut candidate = self.recipe_rebound(
-            &self.context_values(context),
-            self.temperature.at(context.temperature),
-        )?;
+        if !matches!(self.physical.get_mut(), Physical::Seed(None)) {
+            return Err(SpiceError::circuit(
+                "run binding requires an unpublished prepared recipe",
+            ));
+        }
+        if !context.temperature.is_finite() || context.temperature <= -CELSIUS_TO_KELVIN {
+            return Err(SpiceError::circuit("invalid circuit temperature"));
+        }
+        // The setter already constructed unpublished evaluation scratch. Only
+        // contextual values and physical ownership remain to be established.
+        self.temperature = self.temperature.at(context.temperature);
+        if let Some(slot) = self.source.as_ref().and_then(|source| source.gmin_slot) {
+            self.values[slot] = context.gmin;
+        }
+        let baseline = (baseline as &dyn std::any::Any).downcast_ref::<Self>();
         let previous =
             previous.and_then(|device| (device as &dyn std::any::Any).downcast_ref::<Self>());
-        *candidate.physical.get_mut() = Physical::Pending(None);
-        if let Some(previous) = previous {
-            let old = previous.physical.borrow();
-            if let Physical::Scalar(data) = &*old {
-                if candidate.same_physics(previous) {
-                    *candidate.physical.get_mut() = Physical::Scalar(Rc::clone(data));
-                } else if candidate.same_physics(self) {
-                    *candidate.physical.get_mut() = Physical::Pending(self.initial_seed());
+        let seed = || {
+            baseline
+                .filter(|base| self.same_physics(base))
+                .and_then(Self::initial_seed)
+        };
+        let physical = previous.map_or_else(
+            || Physical::Pending(seed()),
+            |previous| {
+                let old = previous.physical.borrow();
+                if let Physical::Scalar(data) = &*old {
+                    if self.same_physics(previous) {
+                        Physical::Scalar(Rc::clone(data))
+                    } else {
+                        Physical::Pending(seed())
+                    }
+                } else {
+                    // The existing tile owns any required lane preparation.
+                    Physical::Pending(None)
                 }
-            }
-            // Grouped candidates never move an unused baseline seed into an
-            // existing tile; the typed lane transaction owns that preparation.
-        } else if candidate.same_physics(self) {
-            *candidate.physical.get_mut() = Physical::Pending(self.initial_seed());
-        }
-        Ok(Box::new(candidate))
+            },
+        );
+        *self.physical.get_mut() = physical;
+        Ok(())
     }
 
     fn activate_prepared_scalar(&self) -> SpiceResult<()> {

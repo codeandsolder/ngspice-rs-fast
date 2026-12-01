@@ -1288,6 +1288,26 @@ impl<'a> DeviceState<'a> {
         self.carried.and_then(|carried| carried.get(slot)).copied()
     }
 
+    /// Initialize a local state buffer from the previous iterate, then the
+    /// carried state where the iterate has no slot. Missing and nonfinite
+    /// values are zero; a nonfinite iterate does not expose carried history.
+    pub(crate) fn copy_latest_finite(&self, out: &mut [Real]) {
+        let previous = self.previous.unwrap_or_default();
+        let carried = self.carried.unwrap_or_default();
+        let n = previous.len().min(out.len());
+        let (head, tail) = out.split_at_mut(n);
+        for (dst, &src) in head.iter_mut().zip(previous) {
+            *dst = if src.is_finite() { src } else { 0. };
+        }
+        let carried_tail = carried.get(n..).unwrap_or_default();
+        let m = carried_tail.len().min(tail.len());
+        let (head, tail) = tail.split_at_mut(m);
+        for (dst, &src) in head.iter_mut().zip(carried_tail) {
+            *dst = if src.is_finite() { src } else { 0. };
+        }
+        tail.fill(0.);
+    }
+
     /// Marks this load as not converged (C `CKTnoncon++`): a discrete state
     /// changed since the previous iterate, so one more iteration is needed.
     ///
@@ -1342,6 +1362,21 @@ impl<'a> DeviceState<'a> {
             }
             _ => Err(set_error(slot, value)),
         }
+    }
+
+    /// Write a contiguous trial prefix, retaining the same first-error and
+    /// partial-write semantics as sequential calls to [`Self::set`].
+    pub(crate) fn write_prefix(&mut self, values: &[Real]) -> SpiceResult<()> {
+        let limit = self.trial.len().min(values.len());
+        let valid = values[..limit]
+            .iter()
+            .position(|value| !value.is_finite())
+            .unwrap_or(limit);
+        self.trial[..valid].copy_from_slice(&values[..valid]);
+        if let Some(&value) = values.get(valid) {
+            return Err(set_error(valid, value));
+        }
+        Ok(())
     }
 
     /// The accepted value of `slot`, `age` points back (1 is the latest).
@@ -1655,6 +1690,50 @@ mod tests {
         assert_eq!(none.accepted(1, 0), None);
         assert_eq!(none.iterate(0), None);
         assert!(none.report_nonconvergence().is_err());
+    }
+
+    #[test]
+    fn bulk_state_matches_individual_access_and_first_error() {
+        let history = StateHistory::new(4);
+        let mut trial = history.trial();
+        let mut device = history.device(&mut trial, 0..4).unwrap();
+        let previous = [-0., f64::NAN];
+        let carried = [7., 8., 9., f64::INFINITY];
+        device.previous = Some(&previous);
+        device.carried = Some(&carried);
+        let mut values = [42.; 5];
+        device.copy_latest_finite(&mut values);
+        for (slot, &value) in values.iter().enumerate() {
+            let individual = device
+                .iterate(slot)
+                .or_else(|| device.carried(slot))
+                .filter(|value| value.is_finite())
+                .unwrap_or(0.);
+            assert_eq!(value.to_bits(), individual.to_bits());
+        }
+        assert_eq!(values, [-0., 0., 9., 0., 0.]);
+        device.previous = None;
+        device.copy_latest_finite(&mut values);
+        assert_eq!(values, [7., 8., 9., 0., 0.]);
+        device.carried = None;
+        device.copy_latest_finite(&mut values);
+        assert_eq!(values, [0.; 5]);
+        device.write_prefix(&[1., 2., 3., 4.]).unwrap();
+        assert!(device.write_prefix(&[5., f64::NAN, 6.]).is_err());
+        assert_eq!(device.trial, &[5., 2., 3., 4.]);
+        let error = device.write_prefix(&[1., 2., 3., 4., 5.]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            device.set(4, 5.).unwrap_err().to_string()
+        );
+        assert_eq!(device.trial, &[1., 2., 3., 4.]);
+        let error = device
+            .write_prefix(&[1., 2., 3., 4., f64::INFINITY])
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            device.set(4, f64::INFINITY).unwrap_err().to_string()
+        );
     }
 
     #[test]

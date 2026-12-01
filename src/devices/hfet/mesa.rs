@@ -33,16 +33,19 @@
     clippy::too_many_lines,
     reason = "a complete translated C numerical routine remains contiguous for equation parity review"
 )]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "physical-model equation symbols are kept consistent with the ngspice C reference"
-)]
+
+mod channel;
+mod taylor;
+
+const DRIVE: [usize; 2] = [slot::COUNT, slot::COUNT + 2];
+const STATE_COUNT: usize = slot::COUNT + 4;
 
 use super::lifecycle::{ChargeInput, Linearization, Start, accepted, charge_step, prime_prime};
 use super::{NodeSetup, TemperatureCache, given_celsius, physical_temperature};
 use crate::devices::hfet::{Instance, Model};
 use crate::devices::initial::InstanceInitial;
-use crate::devices::jfet::{self, BOLTZMANN, CHARGE};
+use crate::devices::jfet::{BOLTZMANN, CHARGE};
+use crate::devices::mos::arithmetic::Value;
 use crate::devices::nonlinear::unaliased_conductance;
 use crate::devices::sensitivity::{
     ParameterScope, RecordPair, ResetAcDevice, SensitivityFamily, SensitivityKernel,
@@ -540,28 +543,26 @@ impl Mesa {
     /// The gate junction of `mesaload.c`: a Schottky diode
     /// `csat (exp(v/vt) - 1)` plus the reverse term
     /// `ggrwl e^{-v del/vt} (1 + v del/vt)` and `gmin`.
-    fn junction(
+    fn junction<T: Value>(
         &self,
         derived: &Derived,
-        v: Real,
+        v: &T,
         vt: Real,
         vte: Real,
         csat: Real,
         gmin: Real,
-    ) -> (Real, Real) {
-        let arg = -v * self.model.del / vt;
-        let earg = arg.exp();
-        let (diode_current, diode_conductance) =
-            crate::devices::nonlinear::exponential_junction(v, vte, csat);
-        let conductance = (derived.ggrwl * earg).mul_add(1. - arg, diode_conductance) + gmin;
-        let current = gmin.mul_add(v, (derived.ggrwl * v).mul_add(earg, diode_current));
-        (current, conductance)
+    ) -> (T, Real) {
+        super::GateJunction {
+            thermal: vt,
+            ideality_thermal: vte,
+            saturation: csat,
+            leakage: derived.ggrwl,
+            delta: self.model.del,
+            gmin,
+        }
+        .evaluate(v)
     }
 
-    /// The level's channel: `mesa1` (level 2), `mesa2` (level 3) or `mesa3`
-    /// (level 4). `mesaload.c` selects between them on `model->MESAlevel`, and
-    /// everything around them - the junctions, the charge storage, the load
-    /// and the small-signal assembly - is shared.
     fn channel(
         &self,
         derived: &Derived,
@@ -570,398 +571,7 @@ impl Mesa {
         vds: Real,
         von: Real,
     ) -> SpiceResult<(Real, Real, Real, Real, Real)> {
-        if self.level == 2. {
-            self.mesa1(derived, spectral, vgs, vds, von)
-        } else if self.level == 3. {
-            self.mesa2(derived, spectral, vgs, vds, von)
-        } else if self.level == 4. {
-            self.mesa3(derived, derived.tlambda, vgs, vds, von)
-        } else {
-            // C's chain has no `else`: the channel variables keep the zeros
-            // they were initialized with, so only the gate junctions load.
-            Ok((0., 0., 0., 0., 0.))
-        }
-    }
-
-    /// `mesa2` (`mesaload.c:690`): level 3's two-population channel. The
-    /// expressions and their order are C's, including the four regions of
-    /// `nsa`'s `vpo` selection and the `ca`/`cb` capacitance split.
-    fn mesa2(
-        &self,
-        derived: &Derived,
-        spectral: Option<SpectralLambda>,
-        vgs: Real,
-        vds: Real,
-        von: Real,
-    ) -> SpiceResult<(Real, Real, Real, Real, Real)> {
-        let model = &self.model;
-        let lambda = derived.tlambda;
-        let vt = derived.vts;
-        let etavth = derived.teta * vt;
-        let rt = derived.trsi + derived.trdi;
-        let vgt0 = vgs - von;
-        let (rolloff, rolloff_slope) = super::rolloff((vgt0 - model.vsigmat) / model.vsigma);
-        let sigma = model.sigma0 * rolloff;
-        let vgt = sigma.mul_add(vds, vgt0);
-        let t = vgt / vt - 1.;
-        let smoothed = jfet::smoothed_extrema(t, 0., derived.delta_sqr.sqrt());
-        let vgte = vt * (1. + smoothed.high);
-        let a = 2. * model.beta * vgte;
-        // `mesa2` selects the donor density by where `vgte` sits relative to
-        // the two threshold terms.
-        let (nsa, ca, delnsavgte) = if vgt > derived.vpod {
-            if vgte > derived.vpo {
-                (
-                    model.ndu.mul_add(model.du, model.ndelta * model.th),
-                    EPSILON_GAAS / model.du,
-                    0.,
-                )
-            } else {
-                let r = ((derived.vpo - vgte) / derived.vpou).sqrt();
-                (
-                    (model.ndu * model.du).mul_add(1. - r, model.ndelta * model.th),
-                    EPSILON_GAAS / model.du / r,
-                    model.ndu * model.du / derived.vpou / 2. / r,
-                )
-            }
-        } else if derived.vpod - vgte < 0. {
-            (
-                model.ndelta * model.th * (1. - model.du / model.th),
-                EPSILON_GAAS / model.du,
-                0.,
-            )
-        } else {
-            let r = (1. + model.ndu / model.ndelta * (derived.vpod - vgte) / derived.vpou).sqrt();
-            (
-                model.ndelta * model.th * (model.du / model.th).mul_add(-(r - 1.), 1.),
-                EPSILON_GAAS / model.du / r,
-                model.du * model.ndu / 2. / derived.vpou / r,
-            )
-        };
-        let b = (vgt / etavth).exp();
-        let cb = EPSILON_GAAS / (model.du + model.th) * b;
-        let nsb = derived.nsb0 * b;
-        let delnsbvgt = nsb / etavth;
-        let ns = nsa * nsb / (nsa + nsb);
-        if ns < N_MIN {
-            return Ok((0., 0., 0., derived.cf, derived.cf));
-        }
-        let gchi = derived.gchi0 * ns;
-        let gch = gchi / gchi.mul_add(rt, 1.);
-        let f = (2. * a).mul_add(derived.trsi, 1.).sqrt();
-        let d = a.mul_add(derived.trsi, 1.) + f;
-        let e = model.tc.mul_add(vgte, 1.);
-        let isata = a * vgte / d / e;
-        let isatb = derived.isatb0 * b;
-        let isat = isata * isatb / (isata + isatb);
-        let vsate = isat / gch;
-        let vdse = vds * (1. + (vds / vsate).powf(model.mc)).powf(-1. / model.mc);
-        let g = (vds / vsate).powf(model.m);
-        let h = (1. + g).powf(1. / model.m);
-        let delidgch0 = vds / h;
-        let delidgch = delidgch0 * lambda.mul_add(vds, 1.);
-        let cdrain = gch * delidgch;
-        let cgc = self.instance.w * self.instance.l * ca * cb / (ca + cb);
-        let c = (vsate - vdse) / 2.0f64.mul_add(vsate, -vdse);
-        let c = c * c;
-        let capgs = (2. / 3. * cgc).mul_add(1. - c, derived.cf);
-        let c = vsate / 2.0f64.mul_add(vsate, -vdse);
-        let c = c * c;
-        let capgd = (2. / 3. * cgc).mul_add(1. - c, derived.cf);
-        let delvgtevgt = smoothed.high_weights[0];
-        let delidvds0 = gch / h;
-        let delidvds1 = if vds == 0. {
-            0.
-        } else {
-            cdrain * (vds / vsate).powf(model.m - 1.) / vsate / (1. + g)
-        };
-        let delidvds = delidvds0.mul_add((2. * lambda).mul_add(vds, 1.), -delidvds1);
-        let delgchgchi = 1. / gchi.mul_add(rt, 1.) / gchi.mul_add(rt, 1.);
-        let delgchins = derived.gchi0;
-        let r = nsa + nsb;
-        let r = r * r;
-        let delnsvgt = f64::mul_add(nsa * nsa, delnsbvgt, nsb * nsb * delvgtevgt * delnsavgte) / r;
-        let delidvsate = cdrain * g / vsate / (1. + g);
-        let delvsateisat = 1. / gch;
-        let r = isata + isatb;
-        let r = r * r;
-        let delisatisata = isatb * isatb / r;
-        let ddevgte = d.mul_add(model.tc, 2. * model.beta * derived.trsi * (1. + 1. / f) * e);
-        let delisatavgte = (a * vgte).mul_add(-ddevgte, 2. * a * d * e) / d / d / e / e;
-        let delisatisatb = isata * isata / r;
-        let delisatbvgt = isatb / etavth;
-        let delvsategch = -vsate / gch;
-        let delvgtvgs = (vds * model.sigma0 / model.vsigma).mul_add(-rolloff_slope, 1.);
-        let p = delgchgchi * delgchins * delnsvgt;
-        let delvsatevgt = delvsategch.mul_add(
-            p,
-            delvsateisat
-                * delisatisatb.mul_add(delisatbvgt, delisatisata * delisatavgte * delvgtevgt),
-        );
-        let gm1 = delidvsate * delvsatevgt;
-        let g = delidgch.mul_add(p, gm1);
-        let (gm, gds) = spectral.map_or_else(
-            || (g * delvgtvgs, g.mul_add(sigma, delidvds)),
-            |ac| {
-                let ac_gch = delidgch0 * ac.lambda.mul_add(ac.vds, 1.);
-                let ac_vds = delidvds0.mul_add((2. * ac.lambda).mul_add(ac.vds, 1.), -delidvds1);
-                // The DC load stores gds0 before the AC lambda substitution.
-                let gds0 = g * sigma;
-                (ac_gch.mul_add(p, gm1) * delvgtvgs, ac_vds + gds0)
-            },
-        );
-        let values = [cdrain, gm, gds, capgs, capgd];
-        if values.iter().any(|v| !v.is_finite()) {
-            return Err(self.numerical("nonfinite mesa2 channel equations"));
-        }
-        Ok((cdrain, gm, gds, capgs, capgd))
-    }
-
-    /// `mesa3` (`mesaload.c:858`): level 4's `nmax`/`gamma` channel, the same
-    /// shape as `hfeta2` but with the `cas`/`cbs` capacitance split.
-    fn mesa3(
-        &self,
-        derived: &Derived,
-        lambda: Real,
-        vgs: Real,
-        vds: Real,
-        von: Real,
-    ) -> SpiceResult<(Real, Real, Real, Real, Real)> {
-        let model = &self.model;
-        let vt = derived.vts;
-        let etavth = derived.teta * vt;
-        let vl = model.vs / derived.tmu * self.instance.l;
-        let rt = derived.trsi + derived.trdi;
-        let vgt0 = vgs - von;
-        let (rolloff, rolloff_slope) = super::rolloff((vgt0 - model.vsigmat) / model.vsigma);
-        let sigma = model.sigma0 * rolloff;
-        let vgt = sigma.mul_add(vds, vgt0);
-        let u = 0.5 * vgt / vt - 1.;
-        let smoothed = jfet::smoothed_extrema(u, 0., derived.delta_sqr.sqrt());
-        let vgte = (2. * vt) * (1. + smoothed.high);
-        let (nsm, delnsmvgt) = super::soft_density(derived.n0, vgt, etavth);
-        if nsm < N_MIN {
-            return Ok((0., 0., 0., derived.cf, derived.cf));
-        }
-        let c = (nsm / model.nmax).powf(model.gamma);
-        let q = (1. + c).powf(1. / model.gamma);
-        let ns = nsm / q;
-        let gchi = derived.gchi0 * ns;
-        let gch = gchi / gchi.mul_add(rt, 1.);
-        let gchim = derived.gchi0 * nsm;
-        let h = ((2. * gchim).mul_add(model.rsi, 1.) + vgte * vgte / (vl * vl)).sqrt();
-        let p = gchim.mul_add(derived.trsi, 1.) + h;
-        let isatm = gchim * vgte / p;
-        let g = (isatm / derived.imax).powf(model.gamma);
-        let isat = isatm / (1. + g).powf(1. / model.gamma);
-        let vsate = isat / gch;
-        let vdse = vds * (1. + (vds / vsate).powf(model.mc)).powf(-1. / model.mc);
-        let d = (vds / vsate).powf(model.m);
-        let e = (1. + d).powf(1. / model.m);
-        let delidgch = vds * lambda.mul_add(vds, 1.) / e;
-        let cdrain = gch * delidgch;
-        // `mesa3`'s capacitance split, which is the only place `cas`/`cbs`
-        // and the model's `epsi` enter the channel.
-        let cgcm = 1.
-            / (1. / model.cbs * etavth / CHARGE / derived.n0)
-                .mul_add((-vgt / etavth).exp(), 1. / model.cas * model.d / model.epsi);
-        let cgc = self.instance.w * self.instance.l * cgcm / (1. + c).powf(1. + 1. / model.gamma);
-        let third = 2.0 / 3.0;
-        let a = (vsate - vdse) / 2.0f64.mul_add(vsate, -vdse);
-        let a = a * a;
-        let capgs = (third * cgc).mul_add(1. - a, derived.cf);
-        let a = vsate / 2.0f64.mul_add(vsate, -vdse);
-        let a = a * a;
-        let capgd = (third * cgc).mul_add(1. - a, derived.cf);
-        let delidvsate = cdrain * d / vsate / (1. + d);
-        let delidvds = gch / e * lambda.mul_add(vds, lambda.mul_add(vds, 1.) / (1. + d));
-        let a = gchi.mul_add(rt, 1.);
-        let delgchgchi = 1. / (a * a);
-        let delgchins = derived.gchi0;
-        let delnsnsm = ns / nsm / (1. + c);
-        let delvgtevgt = smoothed.high_weights[0];
-        let delvsateisat = 1. / gch;
-        let delisatisatm = isat / isatm / (1. + g);
-        let delisatmvgte = gchim * (p - vgte * vgte / (vl * vl * h)) / (p * p);
-        let delvsategch = -vsate / gch;
-        let delisatmgchim = vgte * (gchim * derived.trsi).mul_add(-(1. + 1. / h), p) / (p * p);
-        let delvgtvgs = (vds * model.sigma0 / model.vsigma).mul_add(-rolloff_slope, 1.);
-        let p = delgchgchi * delgchins * delnsnsm * delnsmvgt;
-        let delvsatevgt = delvsategch.mul_add(
-            p,
-            delvsateisat
-                * delisatisatm
-                * (delisatmgchim * derived.gchi0).mul_add(delnsmvgt, delisatmvgte * delvgtevgt),
-        );
-        let g = delidvsate.mul_add(delvsatevgt, delidgch * p);
-        let gm = g * delvgtvgs;
-        let gds = g.mul_add(sigma, delidvds);
-        let values = [cdrain, gm, gds, capgs, capgd];
-        if values.iter().any(|v| !v.is_finite()) {
-            return Err(self.numerical("nonfinite mesa3 channel equations"));
-        }
-        Ok((cdrain, gm, gds, capgs, capgd))
-    }
-
-    /// `mesa1` (`mesaload.c:499`): the drain current and its derivatives. The
-    /// expressions and their order are C's.
-    fn mesa1(
-        &self,
-        derived: &Derived,
-        spectral: Option<SpectralLambda>,
-        vgs: Real,
-        vds: Real,
-        von: Real,
-    ) -> SpiceResult<(Real, Real, Real, Real, Real)> {
-        let model = &self.model;
-        let lambda = derived.tlambda;
-        let eta = derived.teta;
-        let vt = derived.vts;
-        let etavth = eta * vt;
-        let rt = derived.trsi + derived.trdi;
-        let vgt0 = vgs - von;
-        let (rolloff, rolloff_slope) = super::rolloff((vgt0 - model.vsigmat) / model.vsigma);
-        let sigma = model.sigma0 * rolloff;
-        let vgt = sigma.mul_add(vds, vgt0);
-        let mu = model.theta.mul_add(vgt, derived.tmu);
-        let vl = model.vs / mu * self.instance.l;
-        let beta = derived.beta / 3.0f64.mul_add(vl, derived.vpo);
-        let u = vgt / vt - 1.;
-        let smoothed = jfet::smoothed_extrema(u, 0., derived.delta_sqr.sqrt());
-        let vgte = vt * (1. + smoothed.high);
-        let a = 2. * beta * vgte;
-        let b = (-vgt / etavth).exp();
-        let sqrt1 = if vgte > derived.vpo {
-            0.
-        } else {
-            (1. - vgte / derived.vpo).sqrt()
-        };
-        // `mesaload.c`'s `1.0/ND/D/(1-sqrt1)`, i.e. `1/(ND D (1 - sqrt1))`;
-        // the `b/n0` term dominates in subthreshold, where the two spellings
-        // agree, and it is the whole difference in strong inversion.
-        let denom = 1. / model.nd / model.d / (1. - sqrt1);
-        let ns = 1. / (1. / derived.n0).mul_add(b, denom);
-        if ns < N_MIN {
-            return Ok((0., 0., 0., derived.cf, derived.cf));
-        }
-        let gchi = derived.gchi0 * mu * ns;
-        let gch = gchi / gchi.mul_add(rt, 1.);
-        let f = (2. * a).mul_add(derived.trsi, 1.).sqrt();
-        let d = a.mul_add(derived.trsi, 1.) + f;
-        let e = model.tc.mul_add(vgte, 1.);
-        let isata = a * vgte / (d * e);
-        let isatb = derived.isatb0 * mu * (vgt / etavth).exp();
-        let isat = isata * isatb / (isata + isatb);
-        let vsate = isat / gch;
-        let vdse = vds * (1. + (vds / vsate).powf(model.mc)).powf(-1. / model.mc);
-        let m = model.alpha.mul_add(vgte, model.m);
-        let g = (vds / vsate).powf(m);
-        let h = (1. + g).powf(1. / m);
-        let delidgch0 = vds / h;
-        let delidgch = delidgch0 * lambda.mul_add(vds, 1.);
-        let cdrain = gch * delidgch;
-        let temp = if vgt > derived.vpo {
-            0.
-        } else {
-            (1. - vgt / derived.vpo).sqrt()
-        };
-        let cgc = self.instance.w * self.instance.l * EPSILON_GAAS / (temp + b) / model.d;
-        let c = (vsate - vdse) / 2.0f64.mul_add(vsate, -vdse);
-        let c = c * c;
-        let capgs = (2. / 3. * cgc).mul_add(1. - c, derived.cf);
-        let c = vsate / 2.0f64.mul_add(vsate, -vdse);
-        let c = c * c;
-        let capgd = (2. / 3. * cgc).mul_add(1. - c, derived.cf);
-        let temp = gchi.mul_add(rt, 1.);
-        let delgchgchi = 1. / (temp * temp);
-        let delgchins = derived.gchi0 * mu;
-        let delnsvgt = ns * ns * 1. / derived.n0 / etavth * b;
-        let q = 1. - sqrt1;
-        let delnsvgte = if sqrt1 == 0. {
-            0.
-        } else {
-            0.5 * ns * ns / (derived.vpo * model.nd * model.d * sqrt1 * q * q)
-        };
-        let delvgtevgt = smoothed.high_weights[0];
-        let delidvds0 = gch / h;
-        let delidvds1 = if vds == 0. {
-            0.
-        } else {
-            cdrain * (vds / vsate).powf(m - 1.) / (vsate * (1. + g))
-        };
-        let delidvds = delidvds0.mul_add((2. * lambda).mul_add(vds, 1.), -delidvds1);
-        let delidvsate = cdrain * g / (vsate * (1. + g));
-        let delvsateisat = 1. / gch;
-        let r = isata + isatb;
-        let r = r * r;
-        let delisatisata = isatb * isatb / r;
-        let v = 1. + 1. / f;
-        let ddevgte = d.mul_add(model.tc, 2. * beta * derived.trsi * v * e);
-        let temp = d * d * e * e;
-        let delisatavgte = (a * vgte).mul_add(-ddevgte, 2. * a * d * e) / temp;
-        let delisatabeta = 2. * vgte * vgte * (a * e * derived.trsi).mul_add(-v, d * e) / temp;
-        let delisatisatb = isata * isata / r;
-        let delvsategch = -vsate / gch;
-        let dvgtvgs = (vds * model.sigma0 / model.vsigma).mul_add(-rolloff_slope, 1.);
-        let temp = derived.gchi0 * ns * model.theta;
-        let dgchivgt = delgchins.mul_add(f64::mul_add(delnsvgte, delvgtevgt, delnsvgt), temp);
-        let dvgtevds = delvgtevgt * sigma;
-        let dgchivds = temp.mul_add(
-            sigma,
-            delgchins * delnsvgt.mul_add(sigma, delnsvgte * dvgtevds),
-        );
-        let temp2 =
-            delisatabeta * 3. * beta * vl * model.theta / (mu * 3.0f64.mul_add(vl, derived.vpo));
-        let disatavgt = delisatavgte.mul_add(delvgtevgt, temp2);
-        let disatavds = temp2.mul_add(sigma, delisatavgte * dvgtevds);
-        let disatbvgt = (isatb / mu).mul_add(model.theta, isatb / etavth);
-        let p = delgchgchi * dgchivgt;
-        let w = delgchgchi * dgchivds;
-        let dvsatevgt = delvsategch.mul_add(
-            p,
-            delvsateisat * delisatisatb.mul_add(disatbvgt, delisatisata * disatavgt),
-        );
-        let dvsatevds = delvsategch.mul_add(
-            w,
-            delvsateisat * (delisatisatb * disatbvgt).mul_add(sigma, delisatisata * disatavds),
-        );
-        let (gmmadd, gdsmadd) = if model.alpha == 0. {
-            (0., 0.)
-        } else {
-            let gmmadd = if vds == 0. {
-                0.
-            } else {
-                cdrain
-                    * (g.ln_1p() / (m * m) - g * (vds / vsate).ln() / (m * (1. + g)))
-                    * model.alpha
-                    * delvgtevgt
-            };
-            (gmmadd, gmmadd * sigma)
-        };
-        let gm1 = delidvsate * dvsatevgt;
-        let g = delidvsate.mul_add(dvsatevgt, delidgch * p);
-        let (gm, gds) = spectral.map_or_else(
-            || {
-                (
-                    (g + gmmadd) * dvgtvgs,
-                    delidgch.mul_add(w, delidvsate.mul_add(dvsatevds, delidvds)) + gdsmadd,
-                )
-            },
-            |ac| {
-                // The DC load records these terms before the lambda blend. The
-                // AC load only substitutes the two direct lambda factors and
-                // does not add the DC-only exponent derivative to gm.
-                let gds0 = delidvsate.mul_add(dvsatevds, delidgch * w) + gdsmadd;
-                let ac_gch = delidgch0 * ac.lambda.mul_add(ac.vds, 1.);
-                let ac_vds = delidvds0.mul_add((2. * ac.lambda).mul_add(ac.vds, 1.), -delidvds1);
-                (ac_gch.mul_add(p, gm1) * dvgtvgs, ac_vds + gds0)
-            },
-        );
-        let values = [cdrain, gm, gds, capgs, capgd];
-        if values.iter().any(|v| !v.is_finite()) {
-            return Err(self.numerical("nonfinite mesa1 channel equations"));
-        }
-        Ok((cdrain, gm, gds, capgs, capgd))
+        self.scalar_channel(derived, spectral, vgs, vds, von)
     }
 
     fn numerical(&self, message: &str) -> SpiceError {
@@ -994,7 +604,7 @@ impl Mesa {
     ) -> SpiceResult<Point> {
         let (cgs, ggs) = self.junction(
             derived,
-            vgs,
+            &vgs,
             derived.vts,
             derived.vtes,
             derived.csatfs,
@@ -1002,7 +612,7 @@ impl Mesa {
         );
         let (cgd, ggd) = self.junction(
             derived,
-            vgd,
+            &vgd,
             derived.vtd,
             derived.vted,
             derived.csatfd,
@@ -1123,12 +733,42 @@ impl Mesa {
 }
 
 impl Device for Mesa {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        use crate::devices::models::PreparationDependencies;
+        PreparationDependencies::NONE
+    }
+
     fn validate_dc_inputs(&self, context: &crate::devices::ModelContext) -> SpiceResult<()> {
         self.derived(context.temperature, context.nominal_temperature)
             .map(|_| ())
     }
 
-    super::identity::heterostructure_identity!(slot::COUNT, [slot::QGS, slot::QGD]);
+    super::identity::heterostructure_identity!(STATE_COUNT, [slot::QGS, slot::QGD]);
+    fn physical_rate_histories(
+        &self,
+        visit: &mut dyn FnMut(crate::devices::traits::PhysicalRateHistory) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        for ((slot, drive_slot), node) in [slot::QGS, slot::QGD]
+            .into_iter()
+            .zip(DRIVE)
+            .zip([self.nodes.spp, self.nodes.dpp])
+        {
+            visit(crate::devices::traits::PhysicalRateHistory {
+                slot,
+                drive_slot,
+                drive: [self.nodes.gp, node],
+                polarity: 1.,
+            })?;
+        }
+        Ok(())
+    }
+    fn assemble_nonlinear_taylor(
+        &self,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<()> {
+        self.stamp_taylor(context)
+    }
+
     /// `mesaask.c`: `l`, `m`, the given `icvds`/`icvgs`, and the instance
     /// temperatures in Celsius (`td`/`ts` store kelvin) plus `dtemp`.
     fn observation_parameter(
@@ -1373,7 +1013,18 @@ impl Device for Mesa {
                 cg += gd.derivative;
                 cd -= gd.derivative;
             }
+        } else if context.mode == AnalysisMode::OperatingPoint
+            && (context.forcing.is_some() || context.states.initial_conditions())
+        {
+            // Same initial constants as the ordinary MODEINITTRAN path.
+            qgs = point.capgs * vgspp;
+            qgd = point.capgd * vgdpp;
         }
+        crate::devices::nonlinear::charge::store_drive_histories(
+            &mut context.states,
+            context.integration,
+            DRIVE.into_iter().zip([vgspp, vgdpp]),
+        )?;
         // The convergence test compares the predicted currents with the
         // integrated ones (C's `cg`/`cd` after the charge block).
         let point = Point { cd, cg, ..point };

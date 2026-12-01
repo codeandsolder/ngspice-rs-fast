@@ -230,7 +230,7 @@ fn all_device_charge_pairs_are_disposable_and_integrate_actual_nonlinear_q() {
                     history: &history,
                     forcing: Some(Forcing {
                         limit: Limit::Right,
-                        timing: TransientTiming::new(dt, 10. * dt).unwrap(),
+                        timing: TransientTiming::new(dt, 10. * dt, dt).unwrap(),
                     }),
                 },
                 &mut SparseMatrix::new(c.unknown_count(), c.unknown_count()),

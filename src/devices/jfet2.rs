@@ -77,6 +77,10 @@
     reason = "a complete translated C numerical routine remains contiguous for equation parity review"
 )]
 
+mod channel;
+mod charge;
+mod taylor;
+
 use crate::devices::jfet::{
     self, IC_COMPONENTS, Instance, K_OVER_Q,
     lifecycle::{self, GateStamp, GateUpdate, Junctions, LoadPhase, Loaded, carry},
@@ -127,7 +131,14 @@ mod slot {
     pub(super) const VGSTRAP: usize = 17;
     /// C `JFET2unknown`: allocated, never written.
     pub(super) const UNKNOWN: usize = 18;
-    pub(super) const COUNT: usize = 19;
+    pub(super) const DRIVE: [usize; 2] = [19, 21];
+    pub(super) const TRAP_GS: usize = 23;
+    pub(super) const TRAP_GD: usize = 25;
+    pub(super) const POWER: usize = 27;
+    // Absolute drain charge for the physical formulation, even on an
+    // ordinary OP load that deliberately carries the reference QDS slot.
+    pub(super) const PHYSICAL_QDS: usize = 29;
+    pub(super) const COUNT: usize = 31;
 }
 
 /// Model setters of `jfet2parm.h` with the defaults of `jfet2set.c`. The two
@@ -299,54 +310,6 @@ struct Point {
     pave: Real,
 }
 
-/// `psmodel.c` `qgg`: Statz gate charge and its partials `(q, cgs, cgd)`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "keeps the positional interface explicit at the reference solver or device boundary"
-)]
-fn qgg(
-    vgs: Real,
-    vgd: Real,
-    gamma: Real,
-    pb: Real,
-    alpha: Real,
-    vto: Real,
-    vmax: Real,
-    xc: Real,
-    cgso: Real,
-    cgdo: Real,
-) -> (Real, Real, Real) {
-    let vds = vgs - vgd;
-    let d1_xc = 1. - xc;
-    let gate = jfet::smoothed_extrema(vgs, vgd, alpha.sqrt());
-    let veff = gamma.mul_add(vds, gate.high);
-    let vnr = d1_xc * (veff - vto);
-    let threshold = jfet::smoothed_extrema(vnr, 0., 0.2);
-    let vnew = if vnr < 0. {
-        xc.mul_add(veff, d1_xc * vto) + threshold.high
-    } else {
-        veff - threshold.low
-    };
-    let derivative = d1_xc.mul_add(threshold.high_weights[0], xc);
-    let voltage = vnew.min(vmax);
-    let qrt = (1. - voltage / pb).sqrt();
-    let (ext, cgso_eff) = if vnew < vmax {
-        (0., cgso * derivative / qrt)
-    } else {
-        let vx = 0.5 * (vnew - vmax);
-        let par = 1. + vx / (pb - vmax);
-        (vx * (1. + par) / qrt, cgso * derivative / qrt * par)
-    };
-    let [cplus, cminus] = gate.high_weights;
-    let cgs = cgso_eff.mul_add(cplus + gamma, cgdo * (cminus + gamma));
-    let cgd = cgso_eff.mul_add(cminus - gamma, cgdo * (cplus - gamma));
-    let charge = cgso.mul_add(
-        voltage / 1_f64.midpoint(qrt) + ext,
-        cgdo * gamma.mul_add(vds, gate.low),
-    );
-    (charge, cgs, cgd)
-}
-
 /// One forward gate diode of `PSids` (`isat`, `N Vt`, `gmin`): current and
 /// conductance.
 fn forward_diode(v: Real, isat: Real, nvt: Real, gmin: Real) -> (Real, Real) {
@@ -397,6 +360,10 @@ fn relaxation(tau: Real, step: Real) -> Real {
 }
 
 impl Model {
+    fn has_statz_storage(&self) -> bool {
+        self.cgs != 0. || self.cgd != 0.
+    }
+
     /// `psmodel.c` `PSids` at (`vgs`, `vgd`) with `vgs >= vgd`; `memory` is
     /// the accepted filter state of a transient load (`TRAN_ANAL`).
     #[expect(
@@ -437,94 +404,26 @@ impl Model {
             )
         });
         let (lfg, lfg1, lfg2) = (self.lfgam, self.lfg1, self.lfg2);
-        let (hfg, hfg1, hfg2) = (self.hfgam, self.hfg1, self.hfg2);
-        let (hfe, hfe1, hfe2) = (self.hfeta, self.hfe1, self.hfe2);
-        let mut vgst = vgs - self.vto;
-        vgst = f64::mul_add(
-            f64::mul_add(lfg2, vgdtrap, f64::mul_add(lfg1, -vgstrap, lfg)),
-            -vgdtrap,
-            vgst,
-        );
-        let eta = f64::mul_add(hfe2, vgstrap, f64::mul_add(hfe1, -vgdtrap, hfe));
-        let dvgs = vgstrap - vgs;
-        vgst = f64::mul_add(eta, dvgs, vgst);
-        let gam = f64::mul_add(hfg2, vgdtrap, f64::mul_add(hfg1, -vgstrap, hfg));
-        let dvgd = vgdtrap - vgd;
-        vgst = f64::mul_add(gam, dvgd, vgst);
-        let (mut idrain, mut gm, mut gds);
-        {
-            // Exponential subthreshold effect ids(vgst, vdst).
-            let mvst = self.mvst;
-            let vst = self.vst * mvst.mul_add(vdst, 1.);
-            if vgst > FX * vst {
-                let (vgt, subfac, derivative);
-                let large = MX * vst;
-                if vgst > large {
-                    // Numerically large.
-                    subfac = EMX + 1.;
-                    derivative = EMX / subfac;
-                    vgt = derivative.mul_add(vgst - large, large);
-                } else {
-                    // Limit gate bias exponentially.
-                    let exp = (vgst / vst).exp();
-                    subfac = 1. + exp;
-                    vgt = vst * exp.ln_1p();
-                    derivative = exp / subfac;
-                }
-                // Dual power-law ids(vgt, vdst).
-                let m_q = self.q;
-                let p_m_q = self.p - m_q;
-                let dvpd_dvdst = op.d3 * vgt.powf(p_m_q);
-                let vdp = vdst * dvpd_dvdst;
-                // Early saturation effect ids(vgt, vdp).
-                let za = op.za;
-                let mxi = self.mxi;
-                let vsat_fac = vgt / mxi.mul_add(vgt, op.xi_woo);
-                let vsat = vgt / (1. + vsat_fac);
-                let half = vsat * 0.5;
-                let aa = za.mul_add(vdp, half);
-                let a_aa = za.mul_add(vdp, -half);
-                let knee = half * self.z.sqrt();
-                let rpt = aa.hypot(knee);
-                let a_rpt = a_aa.hypot(knee);
-                // Rationalized difference of the two positive roots.
-                let vdt = vsat * (za * vdp / rpt.midpoint(a_rpt));
-                let dvdt_dvdp = za * (aa / rpt - a_aa / a_rpt);
-                let dvdt_dvgt = vdp.mul_add(-dvdt_dvdp, vdt)
-                    * (mxi * vsat_fac).mul_add(vsat_fac, 1.)
-                    / (1. + vsat_fac)
-                    / vgt;
-                // Intrinsic Q-law FET equation ids(vgt, vdt).
-                let exponent = m_q - 1.;
-                let full = vgt.powf(exponent);
-                let ratio = vdt / vgt;
-                if ratio.abs() < 0.5 {
-                    let increment = (exponent * (-ratio).ln_1p()).exp_m1();
-                    gds = full.mul_add(increment, full);
-                    gm = -full * increment;
-                } else {
-                    gds = (vgt - vdt).powf(exponent);
-                    gm = full - gds;
-                }
-                idrain = vdt.mul_add(gds, vgt * gm);
-                gds *= m_q;
-                gm *= m_q;
-                gm = f64::mul_add(gds, dvdt_dvgt, gm);
-                gds *= dvdt_dvdp;
-                gm += gds * p_m_q * vdp / vgt;
-                gds *= dvpd_dvdst;
-                let arg = derivative;
-                if vst != 0. {
-                    gds += gm * self.vst * mvst * vgst.mul_add(-arg, vgt) / vst;
-                }
-                gm *= arg;
-            } else {
-                // In extreme cut-off (numerically).
-                idrain = 0.;
-                gm = 0.;
-                gds = 0.;
-            }
-        }
+        let (hfg1, hfg2) = (self.hfg1, self.hfg2);
+        let (hfe1, hfe2) = (self.hfe1, self.hfe2);
+        let modulation = self.modulation(&vgs, &vgd, &vgstrap, &vgdtrap);
+        let channel::Modulation {
+            overdrive,
+            eta,
+            gamma: gam,
+            delta_gs: dvgs,
+            delta_gd: dvgd,
+        } = modulation;
+        let channel::Intrinsic {
+            current: mut idrain,
+            mut gm,
+            mut gds,
+        } = match self.intrinsic(op, &overdrive, &vdst, |_, law, boundary, direction| {
+            Ok(law.partial_cmp(&boundary) == Some(direction))
+        }) {
+            Ok(value) => value,
+            Err(never) => match never {},
+        };
         let arg = f64::mul_add(
             1. - h,
             f64::mul_add(
@@ -580,9 +479,12 @@ impl Model {
 
     /// `PScharge`'s `qgg` with this device's parameters.
     fn qgg(&self, op: &Operating, vgs: Real, vgd: Real) -> (Real, Real, Real) {
-        qgg(
-            vgs, vgd, self.acgam, op.pb, op.alpha, self.vto, op.vmax, self.xc, op.czgs, op.czgd,
-        )
+        match self.charge_law(op, &vgs, &vgd, |_, law, boundary, direction| {
+            Ok(law.partial_cmp(&boundary) == Some(direction))
+        }) {
+            Ok((charge, [cgs, cgd])) => (charge, cgs, cgd),
+            Err(never) => match never {},
+        }
     }
 
     /// `psmodel.c` `PSacload`: the AC transconductance and output
@@ -960,6 +862,11 @@ impl Jfet2 {
 /// untouched there): the previous load's, else the accepted or carried one,
 /// else zero.
 impl Device for Jfet2 {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        use crate::devices::models::PreparationDependencies;
+        PreparationDependencies::THERMAL
+    }
+
     fn validate_dc_inputs(&self, context: &crate::devices::ModelContext) -> SpiceResult<()> {
         self.operating(context).map(|_| ())
     }
@@ -1045,6 +952,90 @@ impl Device for Jfet2 {
         device.operating(context)?;
         Ok(Box::new(device))
     }
+    fn supports_physical_time_law(&self) -> bool {
+        true
+    }
+
+    fn physical_auxiliary_states(&self) -> Vec<usize> {
+        let mut slots = Vec::new();
+        if self.model.taug > 0. {
+            slots.extend([slot::TRAP_GS, slot::TRAP_GD]);
+        }
+        if self.model.taud > 0. {
+            slots.push(slot::POWER);
+        }
+        slots
+    }
+
+    fn physical_charge_histories(
+        &self,
+        visit: &mut dyn FnMut(crate::devices::traits::PhysicalChargeHistory) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        use crate::devices::traits::PhysicalChargeHistory;
+        if self.model.cds != 0. {
+            visit(PhysicalChargeHistory {
+                slot: slot::PHYSICAL_QDS,
+                electrical: Some((
+                    [self.inner[0], self.inner[2]],
+                    self.model.pol * self.instance.m,
+                )),
+            })?;
+        }
+        for slot in self.physical_auxiliary_states() {
+            visit(PhysicalChargeHistory {
+                slot,
+                electrical: None,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn physical_rate_histories(
+        &self,
+        visit: &mut dyn FnMut(crate::devices::traits::PhysicalRateHistory) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        if self.model.has_statz_storage() {
+            let [drain, gate, source] = self.inner;
+            for ((slot, drive_slot), node) in [slot::QGS, slot::QGD]
+                .into_iter()
+                .zip(slot::DRIVE)
+                .zip([source, drain])
+            {
+                visit(crate::devices::traits::PhysicalRateHistory {
+                    slot,
+                    drive_slot,
+                    drive: [gate, node],
+                    polarity: self.model.pol,
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn assemble_nonlinear_charge(
+        &self,
+        context: &mut crate::devices::traits::ChargeContext<'_>,
+    ) -> SpiceResult<()> {
+        if self.model.has_statz_storage() || !self.physical_auxiliary_states().is_empty() {
+            return Err(SpiceError::Unsupported {
+                feature: format!("memoryless physical storage for {}", self.name),
+                location: None,
+            });
+        }
+        let op = self.operating(context.model)?;
+        let terminals = [self.inner[0], self.inner[2]];
+        let voltage = context.voltage(terminals[0]) - context.voltage(terminals[1]);
+        let cap = self.instance.m * op.capds;
+        context.branch(terminals, cap * voltage, cap)
+    }
+
+    fn assemble_nonlinear_taylor(
+        &self,
+        context: &mut crate::devices::physical_dae::TaylorContext<'_>,
+    ) -> SpiceResult<()> {
+        self.stamp_taylor(context)
+    }
+
     /// `JFET2load` (`jfet2load.c`) without bypass, which ngspice disables by
     /// default. As for level 1 the load's own `icheck`/`cghat`/`cdhat` test
     /// is the convergence test (`DEVconvTest = NULL`).
@@ -1133,6 +1124,16 @@ impl Device for Jfet2 {
         ] {
             context.states.set(s, value)?;
         }
+        crate::devices::nonlinear::charge::store_drive_histories(
+            &mut context.states,
+            context.integration,
+            slot::DRIVE.into_iter().zip([vgs, vgd]).chain([
+                (slot::TRAP_GS, point.vgstrap),
+                (slot::TRAP_GD, point.vgdtrap),
+                (slot::POWER, point.pave),
+                (slot::PHYSICAL_QDS, op.capds * vds),
+            ]),
+        )?;
         GateStamp {
             terminals: &self.terminals,
             inner: self.inner,
@@ -1734,6 +1735,80 @@ mod tests {
     }
 
     #[test]
+    fn exact_channel_partials_reconstruct_the_filtered_companion() -> SpiceResult<()> {
+        use crate::devices::mos::arithmetic::Value;
+        use crate::maths::taylor::{Jet, differential::Differential};
+
+        let memory = Memory {
+            step: 3e-8,
+            vgstrap: -0.7,
+            vgdtrap: -2.4,
+            powr: 4e-3,
+        };
+        for (taug, taud) in [(0., 0.), (2e-7, 0.), (0., 1e-7), (2e-7, 1e-7)] {
+            let mut m = model();
+            m.taug = taug;
+            m.taud = taud;
+            let (device, op) = device(m);
+            let m = &device.model;
+            let hg = relaxation(taug, memory.step);
+            let hd = relaxation(taud, memory.step);
+            for gs in [-3.2, -2.3, -1.9, -1., 0., 0.4, 3.5] {
+                for vds in [1e-8, 0.05, 0.4, 1.2, 3.] {
+                    let gd = gs - vds;
+                    let scalar = m.ids(&op, gs, gd, 1e-12, Some(&memory));
+                    let values = [gs, gd, scalar.vgstrap, scalar.vgdtrap, scalar.pave];
+                    let input = |index: usize| {
+                        Differential::<5>::variable(index, Jet::constant(0, values[index]))
+                    };
+                    let [gs_law, gd_law, high, low, power_state] =
+                        [input(0)?, input(1)?, input(2)?, input(3)?, input(4)?];
+                    let drain = gs_law.minus(&gd_law);
+                    let modulation = m.modulation(&gs_law, &gd_law, &high, &low);
+                    let intrinsic = m.intrinsic(
+                        &op,
+                        &modulation.overdrive,
+                        &drain,
+                        |_, law, boundary, direction| {
+                            Ok(law.value.compare(boundary) == Some(direction))
+                        },
+                    )?;
+                    let raw = intrinsic.current.times(
+                        &drain
+                            .scaled_add(m.lambda, &drain.constant(1.))
+                            .scaled(op.beta),
+                    );
+                    let power = drain.times(&raw);
+                    let current =
+                        raw.ratio(&power_state.scaled_add(op.delta, &drain.constant(1.)))?;
+                    let gradient = |law: &Differential<5>, index: usize| {
+                        law.gradient[index].as_ref().map_or(0., Jet::value)
+                    };
+                    // Reconstruct the reference companion Jacobian from
+                    // independent voltage, trap and thermal partials.
+                    let derivative = |index: usize| {
+                        let dpave = (1. - hd)
+                            * (gradient(&power, index) + (1. - hg) * gradient(&power, index + 2));
+                        gradient(&current, index)
+                            + (1. - hg) * gradient(&current, index + 2)
+                            + dpave * gradient(&current, 4)
+                    };
+                    let close = |actual: Real, expected: Real| {
+                        assert!(
+                            (actual - expected).abs() <= 2e-11 * expected.abs() + 1e-14,
+                            "gs={gs} vds={vds} taug={taug} taud={taud}: {actual:e} != {expected:e}"
+                        );
+                    };
+                    close(current.point(), scalar.current);
+                    close(derivative(0) + derivative(1), scalar.gm);
+                    close(-derivative(1), scalar.gds);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn the_channel_is_antisymmetric_without_filters() {
         let (device, op) = device(model());
         for (vgs, vgd) in [(-1., -1.5), (0.2, -2.), (-1.9, -1.95)] {
@@ -1764,6 +1839,128 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn statz_germs_match_independent_charge_hessian() -> SpiceResult<()> {
+        use crate::maths::taylor::{Jet, differential::Differential};
+
+        for gamma in [-0.3, 0., 0.1] {
+            for caps in [[2e-12, 1e-12], [0., 1e-12], [2e-12, 0.], [0., 0.]] {
+                let mut m = model();
+                m.acgam = gamma;
+                [m.cgs, m.cgd] = caps;
+                let (device, op) = device(m);
+                for bias in [[-4., -3.], [-1., -2.], [-2., -1.], [0.85, 0.2], [0.2, 0.85]] {
+                    let [gs, gd] = bias;
+                    let slopes = [0.31, -0.17];
+                    let input = |index: usize| {
+                        Differential::<2>::variable(
+                            index,
+                            Jet::from_coefficients(vec![bias[index], slopes[index], -0.07, 0.015])?,
+                        )
+                    };
+                    let (charge, cap) = device.model.charge_law(
+                        &op,
+                        &input(0)?,
+                        &input(1)?,
+                        |_, law, boundary, direction| {
+                            Ok(law.value.compare(boundary) == Some(direction))
+                        },
+                    )?;
+                    let (scalar_q, scalar_gs, scalar_gd) = device.model.qgg(&op, gs, gd);
+                    let close = |actual: Real, expected: Real| {
+                        assert!(
+                            (actual - expected).abs() <= 2e-13 * expected.abs() + 1e-24,
+                            "gamma={gamma} bias={bias:?} caps={caps:?}: {actual:e} != {expected:e}"
+                        );
+                    };
+                    close(charge.value.value(), scalar_q);
+                    // Independent radical representation; differentiate the
+                    // total charge rather than the incremental companion.
+                    let difference = gs - gd;
+                    let span = difference.hypot(op.alpha.sqrt());
+                    let high = 0.5 * (gs + gd + span);
+                    let weight = 0.5 * (1. + difference / span);
+                    let curvature = 0.5 * op.alpha / span.powi(3);
+                    let effective = high + gamma * difference;
+                    let xc = device.model.xc;
+                    let threshold = (1. - xc) * (effective - device.model.vto);
+                    let width = threshold.hypot(0.2);
+                    let voltage =
+                        xc * effective + (1. - xc) * device.model.vto + 0.5 * (threshold + width);
+                    let first = xc + (1. - xc) * 0.5 * (1. + threshold / width);
+                    let second = (1. - xc).powi(2) * 0.02 / width.powi(3);
+                    let root = (1. - voltage.min(op.vmax) / op.pb).sqrt();
+                    let extension = (voltage - op.vmax).max(0.);
+                    let slope_q = op.czgs / root * (1. + extension / (2. * (op.pb - op.vmax)));
+                    let curvature_q = op.czgs / (2. * op.pb * root.powi(3));
+                    let effective_gradient = [weight + gamma, 1. - weight - gamma];
+                    let low_gradient = [1. - weight + gamma, weight - gamma];
+                    for i in 0..2 {
+                        let expected =
+                            slope_q * first * effective_gradient[i] + op.czgd * low_gradient[i];
+                        close(cap[i].value.value(), expected);
+                        close(cap[i].value.value(), [scalar_gs, scalar_gd][i]);
+                        for j in 0..2 {
+                            let sign = if i == j { 1. } else { -1. };
+                            let hessian = (curvature_q * first * first + slope_q * second)
+                                * effective_gradient[i]
+                                * effective_gradient[j]
+                                + (slope_q * first - op.czgd) * curvature * sign;
+                            let actual = cap[i].gradient[j].as_ref().map_or(0., Jet::value);
+                            close(actual, hessian);
+                        }
+                        // Every time coefficient of the total-charge partial
+                        // must equal the corresponding one-form coefficient.
+                        for (degree, &coefficient) in cap[i].value.coefficients().iter().enumerate()
+                        {
+                            let partial = charge.gradient[i]
+                                .as_ref()
+                                .map_or(0., |g| g.coefficients()[degree]);
+                            close(coefficient, partial);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn statz_nonsmoothed_tie_uses_the_moving_side_or_symmetric_stationary_limit() -> SpiceResult<()>
+    {
+        use crate::maths::taylor::{Jet, differential::Differential};
+
+        let mut m = model();
+        m.cgs = 0.;
+        let (device, mut op) = device(m);
+        op.alpha = 0.;
+        let gamma = device.model.acgam;
+        let base = -1.;
+        for (slope, weights) in [(0.3, [0., 1.]), (-0.3, [1., 0.]), (0., [0.5, 0.5])] {
+            let gs = Differential::<2>::variable(0, Jet::affine(2, base, slope))?;
+            let gd = Differential::<2>::variable(1, Jet::constant(2, base))?;
+            let (charge, caps) =
+                device
+                    .model
+                    .charge_law(&op, &gs, &gd, |_, law, boundary, direction| {
+                        Ok(law.value.compare(boundary) == Some(direction))
+                    })?;
+            let expected = [weights[0] + gamma, weights[1] - gamma];
+            for ((cap, gradient), expected) in caps.iter().zip(charge.gradient.iter()).zip(expected)
+            {
+                let target = op.czgd * expected;
+                assert!((cap.value.value() - target).abs() <= 1e-25);
+                assert!((gradient.as_ref().map_or(0., Jet::value) - target).abs() <= 1e-25);
+                assert!(
+                    cap.value.coefficients()[1..]
+                        .iter()
+                        .all(|coefficient| *coefficient == 0.)
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]

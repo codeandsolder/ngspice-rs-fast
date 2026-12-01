@@ -309,7 +309,7 @@ impl Passive {
         let factor = self.expression.checked_factor(model.temperature)?;
         let columns = self.columns(unknowns, branch);
         let values = columns.map(|column| column.and_then(|row| solution.get(row)).unwrap_or(0.));
-        self.expression.with_linearization(
+        self.expression.runtime.with_linearization(
             solution,
             unknowns,
             controls,
@@ -528,7 +528,7 @@ impl Device for Passive {
             for column in [pos, neg, current, auxiliary] {
                 setup.element(row, column);
             }
-            for variable in &self.expression.variables {
+            for variable in &self.expression.runtime.variables {
                 let column = match *variable {
                     super::Variable::Node(node) => setup.node(node),
                     super::Variable::Branch(index) => Some(
@@ -720,7 +720,7 @@ impl Device for Passive {
             context.linear_static(columns[0], Some(branch), 1.)?;
             context.linear_static(columns[1], Some(branch), -1.)?;
         }
-        let (evaluation, controls) = self.expression.bound_taylor(context)?;
+        let (evaluation, controls) = self.expression.runtime.bound_taylor(context)?;
         if let Some(trace) = &mut context.output.guards {
             trace.extend(context.device, evaluation.guards)?;
         }
@@ -801,7 +801,7 @@ impl Device for Passive {
         let factor = self
             .expression
             .checked_factor(context.model_context.temperature)?;
-        let resistance = self.expression.with_linearization(
+        let resistance = self.expression.runtime.with_linearization(
             context.bias,
             context.unknowns,
             context.controls,

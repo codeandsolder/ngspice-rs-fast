@@ -53,7 +53,9 @@ fn extrapolate(previous: f64, older: f64, ratio: f64) -> f64 {
 }
 
 /// Select C's prior state or trial voltage, then limit junctions where enabled.
-pub(super) fn select(model: &Model, here: &Instance, ckt: &mut dyn LoadCkt) -> LoadBias {
+#[inline(never)]
+pub(super) fn select(model: &Model, here: &Instance, ckt: &mut impl LoadCkt) -> LoadBias {
+    let load_mode = ckt.mode();
     let mut vses: f64 = 0.0;
     let mut vdes: f64 = 0.0;
     let mut vges: f64 = 0.0;
@@ -86,16 +88,15 @@ pub(super) fn select(model: &Model, here: &Instance, ckt: &mut dyn LoadCkt) -> L
     let mut Check2: i32 = 0;
     // No integration if DC sweep, but keep evaluating capacitances.
     ChargeComputationNeeded = i32::from(
-        (ckt.mode()
-            & (mode::MODEDCTRANCURVE | mode::MODEAC | mode::MODETRAN | mode::MODEINITSMSIG))
+        (load_mode & (mode::MODEDCTRANCURVE | mode::MODEAC | mode::MODETRAN | mode::MODEINITSMSIG))
             != 0
-            || ((ckt.mode() & mode::MODETRANOP) != 0 && (ckt.mode() & mode::MODEUIC) != 0),
+            || ((load_mode & mode::MODETRANOP) != 0 && (load_mode & mode::MODEUIC) != 0),
     );
 
     Check2 = 1;
     Check1 = Check2;
     Check = Check1;
-    if (ckt.mode() & mode::MODEINITSMSIG) != 0 {
+    if (load_mode & mode::MODEINITSMSIG) != 0 {
         vds = ckt.state0(state::VDS);
         vgs = ckt.state0(state::VGS);
         vbs = ckt.state0(state::VBS);
@@ -106,7 +107,7 @@ pub(super) fn select(model: &Model, here: &Instance, ckt: &mut dyn LoadCkt) -> L
         vses = ckt.state0(state::VSES);
         vdes = ckt.state0(state::VDES);
         qdef = ckt.state0(state::QDEF);
-    } else if (ckt.mode() & mode::MODEINITTRAN) != 0 {
+    } else if (load_mode & mode::MODEINITTRAN) != 0 {
         vds = ckt.state1(state::VDS);
         vgs = ckt.state1(state::VGS);
         vbs = ckt.state1(state::VBS);
@@ -117,7 +118,7 @@ pub(super) fn select(model: &Model, here: &Instance, ckt: &mut dyn LoadCkt) -> L
         vses = ckt.state1(state::VSES);
         vdes = ckt.state1(state::VDES);
         qdef = ckt.state1(state::QDEF);
-    } else if ((ckt.mode() & mode::MODEINITJCT) != 0) && (here.off == 0) {
+    } else if ((load_mode & mode::MODEINITJCT) != 0) && (here.off == 0) {
         vds = f64::from(model.r#type) * here.icVDS;
         vgms = f64::from(model.r#type) * here.icVGS;
         vges = vgms;
@@ -139,10 +140,10 @@ pub(super) fn select(model: &Model, here: &Instance, ckt: &mut dyn LoadCkt) -> L
         if (vds == 0.0)
             && (vgs == 0.0)
             && (vbs == 0.0)
-            && (((ckt.mode()
+            && (((load_mode
                 & (((mode::MODETRAN | mode::MODEAC) | mode::MODEDCOP) | mode::MODEDCTRANCURVE))
                 != 0)
-                || ((ckt.mode() & mode::MODEUIC) == 0))
+                || ((load_mode & mode::MODEUIC) == 0))
         {
             vds = 0.1;
             vdes = 0.11;
@@ -154,7 +155,7 @@ pub(super) fn select(model: &Model, here: &Instance, ckt: &mut dyn LoadCkt) -> L
             vdbs = vsbs;
             vbs = vdbs;
         }
-    } else if ((ckt.mode() & (mode::MODEINITJCT | mode::MODEINITFIX)) != 0) && ((here.off) != 0) {
+    } else if ((load_mode & (mode::MODEINITJCT | mode::MODEINITFIX)) != 0) && ((here.off) != 0) {
         vgms = 0.0;
         vges = vgms;
         vbs = vges;
@@ -166,7 +167,7 @@ pub(super) fn select(model: &Model, here: &Instance, ckt: &mut dyn LoadCkt) -> L
         vsbs = vdes;
         vdbs = vsbs;
     } else {
-        if (ckt.mode() & mode::MODEINITPRED) != 0 {
+        if (load_mode & mode::MODEINITPRED) != 0 {
             xfact = ckt.delta() / ckt.delta_old(1);
             ckt.set_state0(state::VDS, ckt.state1(state::VDS));
             vds = extrapolate(ckt.state1(state::VDS), ckt.state2(state::VDS), xfact);
@@ -194,29 +195,20 @@ pub(super) fn select(model: &Model, here: &Instance, ckt: &mut dyn LoadCkt) -> L
             ckt.set_state0(state::QDEF, ckt.state1(state::QDEF));
             qdef = extrapolate(ckt.state1(state::QDEF), ckt.state2(state::QDEF), xfact);
         } else {
-            vds = f64::from(model.r#type)
-                * (ckt.rhs_old(here.dNodePrime) - ckt.rhs_old(here.sNodePrime));
-            vgs = f64::from(model.r#type)
-                * (ckt.rhs_old(here.gNodePrime) - ckt.rhs_old(here.sNodePrime));
-            vbs = f64::from(model.r#type)
-                * (ckt.rhs_old(here.bNodePrime) - ckt.rhs_old(here.sNodePrime));
-            vges = f64::from(model.r#type)
-                * (ckt.rhs_old(here.gNodeExt) - ckt.rhs_old(here.sNodePrime));
-            vgms = f64::from(model.r#type)
-                * (ckt.rhs_old(here.gNodeMid) - ckt.rhs_old(here.sNodePrime));
-            vdbs =
-                f64::from(model.r#type) * (ckt.rhs_old(here.dbNode) - ckt.rhs_old(here.sNodePrime));
-            vsbs =
-                f64::from(model.r#type) * (ckt.rhs_old(here.sbNode) - ckt.rhs_old(here.sNodePrime));
-            vses =
-                f64::from(model.r#type) * (ckt.rhs_old(here.sNode) - ckt.rhs_old(here.sNodePrime));
-            vdes =
-                f64::from(model.r#type) * (ckt.rhs_old(here.dNode) - ckt.rhs_old(here.sNodePrime));
-            qdef = f64::from(model.r#type) * (ckt.rhs_old(here.qNode));
+            let source = ckt.rhs_old(here.sNodePrime);
+            let polarity = f64::from(model.r#type);
+            let relative = |node| polarity * (ckt.rhs_old(node) - source);
+            vds = relative(here.dNodePrime);
+            vgs = relative(here.gNodePrime);
+            vbs = relative(here.bNodePrime);
+            vges = relative(here.gNodeExt);
+            vgms = relative(here.gNodeMid);
+            vdbs = relative(here.dbNode);
+            vsbs = relative(here.sbNode);
+            vses = relative(here.sNode);
+            vdes = relative(here.dNode);
+            qdef = polarity * ckt.rhs_old(here.qNode);
         }
-        vgdo = ckt.state0(state::VGS) - ckt.state0(state::VDS);
-        vgedo = ckt.state0(state::VGES) - ckt.state0(state::VDS);
-        vgmdo = ckt.state0(state::VGMS) - ckt.state0(state::VDS);
         vbd = vbs - vds;
         vdbd = vdbs - vds;
         vgd = vgs - vds;
@@ -241,11 +233,15 @@ pub(super) fn select(model: &Model, here: &Instance, ckt: &mut dyn LoadCkt) -> L
                 track(voltage, limited.value);
                 limited
             };
+            let previous_drain = ckt.state0(state::VDS);
+            vgdo = ckt.state0(state::VGS) - previous_drain;
+            vgedo = ckt.state0(state::VGES) - previous_drain;
+            vgmdo = ckt.state0(state::VGMS) - previous_drain;
             von = here.von;
-            if ckt.state0(state::VDS) >= 0.0 {
+            if previous_drain >= 0.0 {
                 vgs = fetlim(vgs, ckt.state0(state::VGS), von);
                 vds = vgs - vgd;
-                vds = limvds(vds, ckt.state0(state::VDS));
+                vds = limvds(vds, previous_drain);
                 vgd = vgs - vds;
                 if here.rgateMod == 3 {
                     vges = fetlim(vges, ckt.state0(state::VGES), von);
@@ -263,7 +259,7 @@ pub(super) fn select(model: &Model, here: &Instance, ckt: &mut dyn LoadCkt) -> L
             } else {
                 vgd = fetlim(vgd, vgdo, von);
                 vds = vgs - vgd;
-                vds = -limvds(-vds, -(ckt.state0(state::VDS)));
+                vds = -limvds(-vds, -(previous_drain));
                 vgs = vgd + vds;
                 if here.rgateMod == 3 {
                     vged = fetlim(vged, vgedo, von);
@@ -309,7 +305,7 @@ pub(super) fn select(model: &Model, here: &Instance, ckt: &mut dyn LoadCkt) -> L
                     vdbd = limited.value;
                     Check1 = i32::from(limited.limited);
                     vdbs = vdbd + vds;
-                    vsbdo = ckt.state0(state::VSBS) - ckt.state0(state::VDS);
+                    vsbdo = ckt.state0(state::VSBS) - previous_drain;
                     vsbd = vsbs - vds;
                     let limited = pnjlim(vsbd, vsbdo, CONST_VT0, model.vcrit);
                     vsbd = limited.value;
@@ -372,7 +368,7 @@ pub(super) fn select(model: &Model, here: &Instance, ckt: &mut dyn LoadCkt) -> L
 }
 
 /// Store limited terminal voltages and report limiting in C order.
-pub(super) fn commit(here: &Instance, ckt: &mut dyn LoadCkt, bias: &LoadBias) {
+pub(super) fn commit(here: &Instance, ckt: &mut impl LoadCkt, bias: &LoadBias) {
     let &LoadBias {
         Check,
         qdef,

@@ -110,7 +110,7 @@ fn verify<K: Kernel>(
         (&changed, true),
         (&nominal_context, false),
     ] {
-        let dae = run.prepare_physical_dae(model, TransientTiming::new(1e-6, 1e-3)?)?;
+        let dae = run.prepare_physical_dae(model, TransientTiming::new(1e-6, 1e-3, 1e-6)?)?;
         for order in [1, 4, 64, 1] {
             let mut state = vec![Vector::zeros(n); order + 1];
             for lane_rows in &rows {
@@ -298,8 +298,10 @@ fn unsupported_prepared_taylor_is_not_replaced_by_scalar_evaluation() -> SpiceRe
     use crate::devices::prepared_model::ownership_tests::counted_circuit;
     let (circuit, _) = counted_circuit();
     let run = circuit.prepare_run();
-    let dae =
-        run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(1e-6, 1e-3)?)?;
+    let dae = run.prepare_physical_dae(
+        &ModelContext::default(),
+        TransientTiming::new(1e-6, 1e-3, 1e-6)?,
+    )?;
     let state = vec![Vector::zeros(circuit.unknown_count()); 2];
     let result = dae.evaluate_taylor(&state, 0., 1e-6, Limit::Right);
     assert!(matches!(
@@ -348,8 +350,10 @@ fn producer_guards_use_intrinsic_germ_and_exact_one_sided_selection() -> TestRes
             .unwrap_or(circuit.unknowns().node_row(anode).unwrap());
         let outer = circuit.unknowns().node_row(anode).unwrap();
         let run = circuit.prepare_run();
-        let dae =
-            run.prepare_physical_dae(&ModelContext::default(), TransientTiming::new(1e-6, 1e-3)?)?;
+        let dae = run.prepare_physical_dae(
+            &ModelContext::default(),
+            TransientTiming::new(1e-6, 1e-3, 1e-6)?,
+        )?;
         let mut state = vec![Vector::zeros(circuit.unknown_count()); 4];
         state[0].set(outer, 2.)?;
         state[1].set(outer, -0.5)?;
@@ -486,7 +490,7 @@ fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestRe
     }
     circuit.finalize()?;
     let model = ModelContext::default();
-    let timing = TransientTiming::new(1e-6, 1e-3)?;
+    let timing = TransientTiming::new(1e-6, 1e-3, 1e-6)?;
     let run = circuit.prepare_run();
     let dae = run.prepare_physical_dae(&model, timing)?;
     let history = circuit.state_history()?;

@@ -1186,6 +1186,11 @@ impl Bjt {
 }
 
 impl Device for Bjt {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        use crate::devices::models::PreparationDependencies;
+        PreparationDependencies::THERMAL.union(PreparationDependencies::GMIN)
+    }
+
     fn validate_dc_inputs(&self, context: &crate::devices::ModelContext) -> SpiceResult<()> {
         self.thermal(context).map(|_| ())
     }

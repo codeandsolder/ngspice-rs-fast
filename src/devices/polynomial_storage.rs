@@ -323,6 +323,10 @@ impl Rows {
 }
 
 impl Device for PolynomialDevice {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::THERMAL
+    }
+
     fn bind_passive_initialization(&mut self, policy: PassiveInitialization) -> SpiceResult<()> {
         passive_bias::bind(&mut self.bias, self.recipe.kind.storage_kind(), policy)
     }

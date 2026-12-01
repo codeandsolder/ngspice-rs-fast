@@ -552,7 +552,7 @@ fn nqs_trial_history_isolated_across_rejected_steps_and_temperature_candidates()
         let a = ModelContext::default();
         let b = ModelContext {
             temperature: 85.,
-            ..a.clone()
+            ..a
         };
         let dt = 0.25e-12;
         let coefficients = StepHistory::new()

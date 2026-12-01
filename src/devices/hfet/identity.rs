@@ -20,6 +20,9 @@ macro_rules! heterostructure_identity {
     };
     // HFET1/2 share one instance temperature and scalar ask contract.
     (hfet, $count:expr, [$qgs:expr, $qgd:expr]) => {
+        fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+            crate::devices::models::PreparationDependencies::TEMPERATURE
+        }
         $crate::devices::hfet::identity::heterostructure_identity!($count, [$qgs, $qgd]);
         fn validate_dc_inputs(&self, context: &ModelContext) -> SpiceResult<()> {
             self.derived(context.temperature).map(|_| ())

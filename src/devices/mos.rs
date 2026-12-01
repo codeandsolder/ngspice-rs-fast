@@ -1433,6 +1433,10 @@ fn series_conductance(
 }
 
 impl<L: MosLevel> Device for Mosfet<L> {
+    fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
+        crate::devices::models::PreparationDependencies::THERMAL
+    }
+
     fn validate_dc_inputs(&self, context: &crate::devices::ModelContext) -> SpiceResult<()> {
         self.operating(context).map(|_| ())
     }

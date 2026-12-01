@@ -434,7 +434,7 @@ impl Device for PwlResistor {
         let segment = &self.curve.segments[index];
         context.candidate_state(0, independent.value())?;
         if let Some(trace) = &mut context.output.guards {
-            use crate::devices::physical_dae::{LocalGuard, Region};
+            use crate::devices::physical_dae::{GuardSite, LocalGuard, Region};
             let lower = index
                 .checked_sub(1)
                 .map(|previous| self.curve.segments[previous].upper);
@@ -442,7 +442,7 @@ impl Device for PwlResistor {
             trace.extend(
                 context.device,
                 vec![LocalGuard {
-                    slot: 0,
+                    site: GuardSite::Indexed(0),
                     operand: 0,
                     region: Region::Interval(index),
                     argument: independent,
