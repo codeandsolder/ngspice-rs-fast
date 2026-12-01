@@ -19,7 +19,7 @@ use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::ast::Netlist;
 use ngspice_rs::netlist::source::parse_deck_text;
 use ngspice_rs::primitives::{AnalysisKind, SpiceError, SpiceResult};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -127,6 +127,7 @@ fn dc_rhs(c: &Circuit) -> Vec<f64> {
 struct Cubic {
     nodes: [ngspice_rs::primitives::NodeId; 2],
     accepted: Rc<Cell<usize>>,
+    loads: Option<Rc<RefCell<Vec<f64>>>>,
 }
 impl ngspice_rs::devices::Device for Cubic {
     /// Like a C device's `DEVsetup`, allocate the conductance elements even
@@ -153,6 +154,9 @@ impl ngspice_rs::devices::Device for Cubic {
     fn stamp(&self, context: &mut ngspice_rs::devices::StampContext<'_>) -> SpiceResult<()> {
         let [a, b] = self.nodes;
         let v = context.node_voltage(a) - context.node_voltage(b);
+        if let Some(loads) = &self.loads {
+            loads.borrow_mut().push(v);
+        }
         let g = 3. * v * v;
         context.stamp(a, a, g)?;
         context.stamp(b, b, g)?;
@@ -189,6 +193,7 @@ fn cubic(accepted: &Rc<Cell<usize>>) -> Circuit {
     c.add_device(Box::new(Cubic {
         nodes: [a, ngspice_rs::primitives::NodeId::GROUND],
         accepted: Rc::clone(accepted),
+        loads: None,
     }))
     .unwrap();
     c.finalize().unwrap();
@@ -618,6 +623,204 @@ fn default_budget_distinguishes_direct_and_continuation_iteration_limits() {
         let solved = solve_dc_with(&c, &context, &settings, &[], None, None).unwrap();
         assert_eq!(solved.report.budget, expected, "{settings:?}");
         assert_original_equations_solved(&solved.report);
+    }
+}
+
+#[test]
+fn fixed_gmin_reuses_failed_direct_coordinate_without_accepting_state() {
+    let loads = Rc::new(RefCell::new(Vec::new()));
+    let accepted = Rc::new(Cell::new(0));
+    let mut c = circuit("i1 0 a 1");
+    let a = c.nodes().get("a").unwrap();
+    c.add_device(Box::new(Cubic {
+        nodes: [a, ngspice_rs::primitives::NodeId::GROUND],
+        accepted: Rc::clone(&accepted),
+        loads: Some(Rc::clone(&loads)),
+    }))
+    .unwrap();
+    c.finalize().unwrap();
+    loads.borrow_mut().clear();
+    let mut seed = Vector::zeros(c.unknown_count());
+    seed.set(0, 2.).unwrap();
+    let policy = ContinuationPolicy {
+        stage_max_iterations: Some(IterationLimit::new(1).unwrap()),
+        ..ContinuationPolicy::ngspice(NgspiceStepping::new(2, 0, 10., 50).unwrap())
+    };
+    let options = NewtonOptions {
+        max_iterations: 2,
+        ..NewtonOptions::default()
+    };
+    let result = solve_dc_with(
+        &c,
+        &ModelContext::default(),
+        &settings(options, policy),
+        &[],
+        Some(&seed),
+        None,
+    );
+    let report = match &result {
+        Ok(solved) => &solved.report,
+        Err(failure) => &failure.report,
+    };
+    assert!(!report.stages[0].converged());
+    assert_eq!(report.stages[0].iterations, 3);
+    assert_eq!(report.stages[1].strategy, DcStrategy::GminStepping);
+    let loads = loads.borrow();
+    assert!(loads.len() >= 4);
+    assert_eq!(loads[0], 2.);
+    assert_ne!(loads[2], loads[0]);
+    assert_eq!(loads[3], loads[2]);
+    assert_eq!(accepted.get(), 0);
+}
+
+#[test]
+fn fixed_gmin_closes_after_regularization_removes_the_physical_roots() {
+    // Independent ngspice-47 witness: the first 2 mS stage is singular
+    // at zero, then spice3_gmin completes at v(a)=0.5 V.
+    // F(v)=1m*(v^2-2v+0.75); adding 2m*v removes both real roots.
+    let c = circuit("b1 a 0 i={1m*v(a)*v(a)-2m*v(a)+0.75m}");
+    let context = ModelContext::default().with_gmin(20e-6);
+    let policy = ContinuationPolicy {
+        skip_direct: true,
+        ..ContinuationPolicy::ngspice(NgspiceStepping::new(2, 0, 10., 50).unwrap())
+    };
+    let solved = solve_dc_with(
+        &c,
+        &context,
+        &settings(NewtonOptions::default(), policy),
+        &[],
+        None,
+        None,
+    )
+    .unwrap();
+    let report = &solved.report;
+    assert_eq!(
+        report.outcome,
+        DcOutcome::Converged(DcStrategy::GminStepping)
+    );
+    assert_eq!(report.stages.len(), 2);
+    close(report.stages[0].gmin, 2e-3, 1e-14, 0.);
+    assert!(!report.stages[0].converged());
+    assert_original_equations_solved(report);
+    close(solved.solution.values.as_slice()[0], 0.5, 1e-8, 1e-12);
+}
+
+#[test]
+fn adaptive_gmin_closes_after_singular_regularized_negative_conductance() {
+    // Independent ngspice-47 witness: the first artificial conductance
+    // cancels the device's negative conductance. C closes at 0.500005 V.
+    let c = circuit("b1 a 0 i={5m-(0.01/1.00001)*v(a)}");
+    let policy = ContinuationPolicy {
+        skip_direct: true,
+        ..ContinuationPolicy::ngspice(NgspiceStepping::new(1, 0, 1.00001, 50).unwrap())
+    };
+    let solved = solve_dc_with(
+        &c,
+        &ModelContext::default(),
+        &settings(NewtonOptions::default(), policy),
+        &[],
+        None,
+        None,
+    )
+    .unwrap();
+    let report = &solved.report;
+    assert_eq!(
+        report.outcome,
+        DcOutcome::Converged(DcStrategy::GminStepping)
+    );
+    assert_eq!(report.stages.len(), 2);
+    close(report.stages[0].gmin, 0.01 / 1.00001, 1e-14, 0.);
+    assert!(!report.stages[0].converged());
+    assert_original_equations_solved(report);
+    close(solved.solution.values.as_slice()[0], 0.500_005, 1e-12, 1e-12);
+}
+
+#[test]
+fn ngspice_gmin_closes_after_terminal_failure_at_the_direct_limit() {
+    // A deliberately short stage limit isolates the closing solve from the
+    // adaptation policy. The diode equation has a unique unregularized root.
+    let c = circuit(DIFFICULT);
+    let context = ModelContext::default();
+    for (steps, factor) in [(2, 10.), (1, 1.00001)] {
+        let policy = ContinuationPolicy {
+            skip_direct: true,
+            stage_max_iterations: Some(IterationLimit::new(1).unwrap()),
+            ..ContinuationPolicy::ngspice(NgspiceStepping::new(steps, 0, factor, 50).unwrap())
+        };
+        let config = settings(NewtonOptions::default(), policy);
+        let solved = solve_dc_with(&c, &context, &config, &[], None, None).unwrap();
+        let report = &solved.report;
+        assert_eq!(
+            report.outcome,
+            DcOutcome::Converged(DcStrategy::GminStepping)
+        );
+        assert_eq!(report.stages.len(), 2);
+        let failed = &report.stages[0];
+        assert!(!failed.converged() && failed.gmin > 0.);
+        assert_eq!(failed.iterations, 2);
+        assert!(report.stages[1].iterations > 1);
+        assert_original_equations_solved(report);
+        let v = solved.solution.values.as_slice()[0];
+        assert!(diode_residual(v).abs() <= 2e-6);
+    }
+}
+
+#[test]
+fn failed_gmin_closing_solve_cannot_return_a_regularized_point_or_exceed_budget() {
+    let c = circuit(DIFFICULT);
+    let context = ModelContext::default();
+    for (steps, factor) in [(2, 10.), (1, 1.00001)] {
+        let policy = ContinuationPolicy {
+            skip_direct: true,
+            stage_max_iterations: Some(IterationLimit::new(1).unwrap()),
+            ..ContinuationPolicy::ngspice(NgspiceStepping::new(steps, 0, factor, 50).unwrap())
+        };
+        let config = settings(
+            NewtonOptions {
+                max_iterations: 1,
+                ..NewtonOptions::default()
+            },
+            policy.clone(),
+        );
+        let failure = solve_dc_with(&c, &context, &config, &[], None, None).unwrap_err();
+        assert_eq!(failure.report.outcome, DcOutcome::Exhausted);
+        assert!(
+            failure
+                .report
+                .stages
+                .iter()
+                .any(|stage| stage.is_unregularized() && !stage.converged())
+        );
+        assert!(failure.report.stages.iter().all(|stage| !stage.converged()));
+        if steps == 1 {
+            assert!(
+                failure
+                    .report
+                    .stages
+                    .iter()
+                    .any(|stage| stage.strategy == DcStrategy::JunctionGminStepping
+                        && stage.junction_gmin.is_some())
+            );
+            assert!(
+                failure
+                    .report
+                    .stages
+                    .iter()
+                    .any(|stage| stage.strategy == DcStrategy::JunctionGminStepping
+                        && stage.is_unregularized())
+            );
+        }
+        let constrained = settings(
+            NewtonOptions::default(),
+            ContinuationPolicy {
+                max_total_iterations: Some(IterationBudget::new(3).unwrap()),
+                ..policy
+            },
+        );
+        let failure = solve_dc_with(&c, &context, &constrained, &[], None, None).unwrap_err();
+        assert_eq!(failure.report.outcome, DcOutcome::BudgetExhausted);
+        assert_eq!(failure.report.total_iterations, 2);
+        assert_eq!(failure.report.stages.len(), 1);
     }
 }
 
