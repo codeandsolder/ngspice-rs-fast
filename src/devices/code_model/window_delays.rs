@@ -1,6 +1,6 @@
 //! Directional exact and bounded propagation laws.
 
-use super::{Delays, Drive, Logic, Strength};
+use super::{Delays, Drive, Logic, PropagationLoad, Strength};
 use crate::analysis::digital::timing::DelayWindow;
 use crate::primitives::{Real, SpiceResult};
 
@@ -99,7 +99,7 @@ impl WindowDelays {
         }
     }
 
-    pub(super) fn with_load(self, load: [Real; 3]) -> SpiceResult<Self> {
+    pub(super) fn with_load(self, load: PropagationLoad) -> SpiceResult<Self> {
         let (rise, fall, impedance) = match self.0 {
             WindowDelayLaw::Exact(delays) => return Ok(Self::exact(delays.with_load(load)?)),
             WindowDelayLaw::Bounded {
@@ -108,21 +108,16 @@ impl WindowDelays {
                 impedance,
             } => (rise, fall, impedance),
         };
-        let add = |window: DelayWindow, extra: Real| {
+        let add = |window: DelayWindow, target: usize| {
             let b = window.bounds();
-            let endpoint = |value| if value == 0. { 0. } else { value + extra };
+            let endpoint = |value| load.endpoint(value, target);
             DelayWindow::new(endpoint(b.minimum()), endpoint(b.maximum()))
         };
-        let rise = add(rise, load[1])?;
-        let fall = add(fall, load[0])?;
+        let rise = add(rise, 1)?;
+        let fall = add(fall, 0)?;
         let impedance = impedance
             .map(|[lz, hz, zl, zh]| -> SpiceResult<_> {
-                Ok([
-                    add(lz, load[2])?,
-                    add(hz, load[2])?,
-                    add(zl, load[0])?,
-                    add(zh, load[1])?,
-                ])
+                Ok([add(lz, 2)?, add(hz, 2)?, add(zl, 0)?, add(zh, 1)?])
             })
             .transpose()?;
         Ok(Self(WindowDelayLaw::Bounded {
@@ -147,7 +142,7 @@ impl WindowPaths {
         self.gate.is_some() || self.preset.is_some() || self.clear.is_some()
     }
 
-    pub(super) fn with_load(self, load: [Real; 3]) -> SpiceResult<Self> {
+    pub(super) fn with_load(self, load: PropagationLoad) -> SpiceResult<Self> {
         let apply = |path: Option<WindowDelays>| path.map(|d| d.with_load(load)).transpose();
         Ok(Self {
             gate: apply(self.gate)?,
@@ -159,6 +154,44 @@ impl WindowPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_quantizes_nominal_and_loading_independently_for_each_path() -> SpiceResult<()> {
+        let load = PropagationLoad {
+            extra: [0.51, 0.49, 1.5],
+            frequency: Some(1.),
+        };
+        let low = Drive::strong(Logic::Zero);
+        let high = Drive::strong(Logic::One);
+        let z = Drive::default();
+        let scalar = Delays::paths([0.5, 1.5, 2.5, 3.5, 4.5, 5.5])?.with_load(load)?;
+        let exact =
+            WindowDelays::exact(Delays::paths([0.5, 1.5, 2.5, 3.5, 4.5, 5.5])?).with_load(load)?;
+        let expected = [
+            (low, high, 0.),
+            (high, low, 3.),
+            (low, z, 4.),
+            (high, z, 6.),
+            (z, low, 5.),
+            (z, high, 6.),
+        ];
+        for (from, to, delay) in expected {
+            assert_eq!(scalar.transition(from, to), delay);
+            let bounds = exact.transition(from, to)?.bounds();
+            assert_eq!((bounds.minimum(), bounds.maximum()), (delay, delay));
+        }
+        let bounded =
+            WindowDelays::binary(DelayWindow::new(0.49, 0.51)?, DelayWindow::new(1.49, 1.51)?)
+                .with_load(PropagationLoad {
+                    extra: [0.51; 3],
+                    frequency: Some(1.),
+                })?;
+        let rise = bounded.transition(low, high)?.bounds();
+        let fall = bounded.transition(high, low)?.bounds();
+        assert_eq!((rise.minimum(), rise.maximum()), (0., 2.));
+        assert_eq!((fall.minimum(), fall.maximum()), (2., 3.));
+        Ok(())
+    }
 
     #[test]
     fn exact_window_paths_preserve_scalar_selection_for_every_drive_pair() -> SpiceResult<()> {
@@ -176,8 +209,14 @@ mod tests {
             Delays::new(1., 2.)?,
             Delays::paths([1., 2., 3., 4., 5., 6.])?,
         ] {
-            let loaded = scalar.with_load([0.25, 0.5, 0.75])?;
-            let windows = WindowDelays::exact(scalar).with_load([0.25, 0.5, 0.75])?;
+            let loaded = scalar.with_load(PropagationLoad {
+                extra: [0.25, 0.5, 0.75],
+                frequency: None,
+            })?;
+            let windows = WindowDelays::exact(scalar).with_load(PropagationLoad {
+                extra: [0.25, 0.5, 0.75],
+                frequency: None,
+            })?;
             for from in drives {
                 for to in drives {
                     let bounds = windows.transition(from, to)?.bounds();

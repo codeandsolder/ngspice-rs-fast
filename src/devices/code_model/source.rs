@@ -266,7 +266,12 @@ impl SourceModel {
                     Some(Integer)
                 }
                 "gate_enable" | "zero_rank_competes" => Some(Boolean),
-                "delay" | "low" | "high" | "output_capacitance" | "pulse_reject" => Some(Real),
+                "delay"
+                | "low"
+                | "high"
+                | "output_capacitance"
+                | "pulse_reject"
+                | "delay_grid_frequency" => Some(Real),
                 "input_capacitance"
                 | "load_resistance"
                 | "delay_paths"
@@ -478,6 +483,7 @@ struct LogicMaterial {
     input_capacitance: Option<Vec<Real>>,
     output_capacitance: Real,
     load_resistance: Option<[Real; 3]>,
+    delay_grid_frequency: Option<Real>,
     asynchronous: Option<AsyncPolicy>,
     edge_enable: Option<EdgeEnablePolicy>,
     group_width: Option<std::num::NonZeroUsize>,
@@ -506,6 +512,7 @@ impl Default for LogicMaterial {
             input_capacitance: None,
             output_capacitance: 0.,
             load_resistance: None,
+            delay_grid_frequency: None,
             asynchronous: None,
             edge_enable: None,
             group_width: None,
@@ -649,6 +656,13 @@ impl LogicMaterial {
                     } else {
                         material.pulse = Some(PulseFilter::new(numeric_scalar(parameter)?)?);
                     }
+                }
+                "delay_grid_frequency" => {
+                    let frequency = numeric_scalar(parameter)?;
+                    if !frequency.is_finite() || frequency <= 0. {
+                        return Err(SpiceError::circuit("invalid propagation grid frequency"));
+                    }
+                    material.delay_grid_frequency = Some(frequency);
                 }
                 "ic" => material.initial = three_logic(numeric_scalar(parameter)?)?,
                 "zero_rank_competes" => {
@@ -988,6 +1002,7 @@ struct LogicReceiverDevice {
     resolution: Option<super::ResolutionPolicy>,
     output_capacitance: Real,
     load_resistance: Option<[Real; 3]>,
+    delay_grid_frequency: Option<Real>,
     inputs: Vec<LogicInput>,
 }
 
@@ -1244,6 +1259,7 @@ pub(in crate::devices) fn instantiate(
                 },
                 output_capacitance: material.output_capacitance,
                 load_resistance: material.load_resistance,
+                delay_grid_frequency: material.delay_grid_frequency,
                 inputs,
             }))
         }
@@ -1403,7 +1419,8 @@ fn bind_receiver(
     let mut kernel = device.kernel.clone();
     let mut windows = device.windows;
     let mut window_paths = device.window_paths;
-    if let Some(resistances) = device.load_resistance {
+    if device.load_resistance.is_some() || device.delay_grid_frequency.is_some() {
+        let resistances = device.load_resistance.unwrap_or([0.; 3]);
         let total = capacitances
             .get(device.output.as_str())
             .copied()
@@ -1412,6 +1429,10 @@ fn bind_receiver(
         if load.iter().any(|value| !value.is_finite()) {
             return Err(SpiceError::circuit("digital loading delay overflow"));
         }
+        let load = super::PropagationLoad {
+            extra: load,
+            frequency: device.delay_grid_frequency,
+        };
         kernel.delays = kernel.delays.with_load(load)?;
         kernel.causal = kernel.causal.with_load(load)?;
         windows = windows.map(|w| w.with_load(load)).transpose()?;

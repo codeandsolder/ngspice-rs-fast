@@ -283,6 +283,32 @@ struct ImpedanceDelays {
     z_to_high: Real,
 }
 
+/// Loading and optional independent quantization of propagation components.
+/// Source binding selects the frequency; ordinary native paths are continuous.
+#[derive(Clone, Copy, Debug)]
+struct PropagationLoad {
+    extra: [Real; 3],
+    frequency: Option<Real>,
+}
+
+impl PropagationLoad {
+    fn endpoint(self, nominal: Real, target: usize) -> Real {
+        let extra = self.extra[target];
+        if let Some(frequency) = self.frequency {
+            let ticks = (nominal * frequency).round_ties_even();
+            if ticks == 0. {
+                0.
+            } else {
+                (ticks + (extra * frequency).round_ties_even()) / frequency
+            }
+        } else if nominal == 0. {
+            0.
+        } else {
+            nominal + extra
+        }
+    }
+}
+
 impl Delays {
     pub(super) const ZERO: Self = Self {
         rise: 0.,
@@ -333,18 +359,18 @@ impl Delays {
     /// Add precomputed loading delays for target L, H and Z. A declared
     /// zero propagation path remains zero; it is not replaced by an RC
     /// estimate. The ordinary two-state law retains its unknown-state rule.
-    pub(super) fn with_load(self, load: [Real; 3]) -> SpiceResult<Self> {
-        let add = |path: Real, extra: Real| if path == 0. { 0. } else { path + extra };
+    fn with_load(self, load: PropagationLoad) -> SpiceResult<Self> {
+        let add = |path, target| load.endpoint(path, target);
         self.impedance.map_or_else(
-            || Self::new(add(self.rise, load[1]), add(self.fall, load[0])),
+            || Self::new(add(self.rise, 1), add(self.fall, 0)),
             |paths| {
                 Self::paths([
-                    add(self.rise, load[1]),
-                    add(self.fall, load[0]),
-                    add(paths.low_to_z, load[2]),
-                    add(paths.high_to_z, load[2]),
-                    add(paths.z_to_low, load[0]),
-                    add(paths.z_to_high, load[1]),
+                    add(self.rise, 1),
+                    add(self.fall, 0),
+                    add(paths.low_to_z, 2),
+                    add(paths.high_to_z, 2),
+                    add(paths.z_to_low, 0),
+                    add(paths.z_to_high, 1),
                 ])
             },
         )

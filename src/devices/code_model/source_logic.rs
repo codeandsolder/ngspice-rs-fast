@@ -832,7 +832,7 @@ impl CausalPaths {
         Ok(())
     }
 
-    pub(super) fn with_load(self, load: [Real; 3]) -> SpiceResult<Self> {
+    pub(super) fn with_load(self, load: super::PropagationLoad) -> SpiceResult<Self> {
         let apply = |path: Option<Delays>| path.map(|delays| delays.with_load(load)).transpose();
         Ok(Self {
             gate: apply(self.gate)?,

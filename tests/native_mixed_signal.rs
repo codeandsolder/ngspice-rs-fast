@@ -810,6 +810,44 @@ fn digital_fanout_loading_is_occurrence_based_and_respects_zero_paths() -> Spice
 }
 
 #[test]
+fn native_propagation_grid_rounds_before_adding_fanout_load() -> SpiceResult<()> {
+    for (nominal, load, expected) in [
+        (0.5, 0.8, 0.),
+        (0.51, 0.4, 1.),
+        (1., 0.51, 2.),
+        (2., 0.51, 3.),
+        (2.5, 0.49, 2.),
+        (3.5, 0.49, 4.),
+    ] {
+        for timing in [
+            format!("delay_paths=[{nominal}n {nominal}n]"),
+            format!("delay_windows=[{nominal}n {nominal}n {nominal}n {nominal}n]"),
+        ] {
+            let cap = load * 1e-9 / (100. * std::f64::consts::LN_2);
+            let mut c = circuit(&format!(
+                "vd data 0 PWL(0 0 100n 0 102n 4 200n 4)\n a1 %v[data] bus driver\n.model driver preprocess_logic_event(operation=25 {timing} delay_grid_frequency=1e9 load_resistance=[100 100 0] output_capacitance={cap:e})\n a2 bus out bridge\n.model bridge preprocess_logic_voltage(out_high=5)\nr1 out 0 1k"
+            ))?;
+            let plot = run(
+                &mut c,
+                AnalysisKind::Transient,
+                &["0.1n", "200n", "0", "0.1n"],
+            )?;
+            let edge = (1..plot.point_count())
+                .find(|&i| output(&plot, i) > 2.5)
+                .expect("missing grid output edge");
+            let time = plot.value("time", edge).unwrap().re;
+            // Native analog threshold at 3 V is 101.5ns; only the
+            // propagation components, not receiver time, are quantized.
+            assert!(
+                (time - (101.5 + expected) * 1e-9).abs() <= 0.11e-9,
+                "nominal={nominal} load={load} {timing}: {time}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn short_pulse_direction_reaches_explicit_physical_interface() -> SpiceResult<()> {
     for (operation, base, phase) in [(25, 0., 2.5), (26, 5. * 0.01 / 0.011, 4.)] {
         for (delays, latest) in [
