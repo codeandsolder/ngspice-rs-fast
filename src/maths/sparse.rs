@@ -40,6 +40,7 @@ mod symbolic;
 pub(crate) struct BiasEquationUnits {
     current: Real,
     voltage: Real,
+    floor: Real,
 }
 
 impl BiasEquationUnits {
@@ -48,11 +49,32 @@ impl BiasEquationUnits {
     pub(crate) const FAMILY: Self = Self::weighted(0., 0.);
 
     pub(crate) const fn weighted(current: Real, voltage: Real) -> Self {
-        Self { current, voltage }
+        Self {
+            current,
+            voltage,
+            floor: 0.,
+        }
+    }
+
+    pub(crate) const fn physical(floor: Real) -> Self {
+        Self {
+            current: 0.,
+            voltage: 0.,
+            floor,
+        }
     }
 
     fn absolute(self, current: Real, voltage: Real) -> Real {
-        self.current.mul_add(current, self.voltage * voltage)
+        self.current
+            .mul_add(current, self.voltage.mul_add(voltage, self.floor))
+    }
+
+    fn merge(self, other: Self) -> Self {
+        Self {
+            current: self.current.max(other.current),
+            voltage: self.voltage.max(other.voltage),
+            floor: self.floor.max(other.floor),
+        }
     }
 }
 
@@ -1374,8 +1396,28 @@ impl SparseMatrix {
         row: usize,
         current: Real,
     ) -> SpiceResult<()> {
+        self.physical_bias_component(row, current, true)
+    }
+
+    pub(crate) fn physical_bias_component(
+        &mut self,
+        row: usize,
+        value: Real,
+        electrical: bool,
+    ) -> SpiceResult<()> {
         if let Some(capture) = &mut self.bias_residual {
-            capture.current_component(row, current)?;
+            capture.component(row, value, electrical)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn physical_bias_equation(
+        &mut self,
+        row: usize,
+        units: BiasEquationUnits,
+    ) -> SpiceResult<()> {
+        if let Some(capture) = &mut self.bias_residual {
+            capture.physical_equation(row, units)?;
         }
         Ok(())
     }

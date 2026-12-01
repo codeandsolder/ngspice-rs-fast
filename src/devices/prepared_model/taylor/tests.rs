@@ -441,19 +441,22 @@ fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestRe
     }
 
     let count = Arc::new(AtomicUsize::new(0));
+    let equations: Vec<_> = ["p", "n"]
+        .into_iter()
+        .map(|name| Equation {
+            name: name.into(),
+            kind: EquationKind::Electrical,
+            binding: Binding::Terminal,
+        })
+        .collect();
+    let residual = model_kernel_api::residual::Layout::new(&equations, Vec::new())?;
     let artifact = Artifact::new(
         Descriptor {
             family: "germ_only".into(),
             fingerprint: [0x84; 16],
             abi: ABI_VERSION,
-            equations: ["p", "n"]
-                .into_iter()
-                .map(|name| Equation {
-                    name: name.into(),
-                    kind: EquationKind::Electrical,
-                    binding: Binding::Terminal,
-                })
-                .collect(),
+            equations,
+            residual,
             parameters: vec![Parameter {
                 name: "c".into(),
                 default: 1e-6,

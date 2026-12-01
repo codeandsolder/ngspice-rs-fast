@@ -8,6 +8,7 @@ use model_kernel_api::batch::{BatchOutput, PreparedTile};
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point,
+    residual::{AbsoluteTolerance, Incidence, Layout},
 };
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput};
 use ngspice_rs::devices::noise::{NoiseContext, NoiseKind};
@@ -82,6 +83,10 @@ impl Kernel for PolynomialKernel {
         let conductance = prepared.g + 3. * prepared.cubic * v2;
         let charge = prepared.c * v + prepared.charge_cubic * v * v2;
         let capacitance = prepared.c + 3. * prepared.charge_cubic * v2;
+        out.residual.electrical();
+        out.residual
+            .values
+            .copy_from_slice(&[prepared.g * v, prepared.cubic * v * v2]);
         out.current.copy_from_slice(&[current, -current]);
         out.conductance
             .copy_from_slice(&[conductance, -conductance, -conductance, conductance]);
@@ -127,22 +132,25 @@ impl Kernel for PolynomialKernel {
 }
 
 fn descriptor(charge: Capability) -> Descriptor {
+    let equations = vec![
+        Equation {
+            name: "p".into(),
+            kind: EquationKind::Electrical,
+            binding: Binding::Terminal,
+        },
+        Equation {
+            name: "n".into(),
+            kind: EquationKind::Electrical,
+            binding: Binding::Terminal,
+        },
+    ];
+    let residual = Layout::new(&equations, vec![Incidence::branch(0, 1); 2]).unwrap();
     Descriptor {
         family: "analytic_polynomial".into(),
         fingerprint: [0x35; 16],
         abi: ABI_VERSION,
-        equations: vec![
-            Equation {
-                name: "p".into(),
-                kind: EquationKind::Electrical,
-                binding: Binding::Terminal,
-            },
-            Equation {
-                name: "n".into(),
-                kind: EquationKind::Electrical,
-                binding: Binding::Terminal,
-            },
-        ],
+        equations,
+        residual,
         parameters: ["g", "cubic", "c", "charge_cubic"]
             .into_iter()
             .zip([1e-3, 2e-4, 1e-6, 2e-7])
@@ -225,7 +233,7 @@ fn homogeneous_tile_matches_scalar_equations_and_conserves_kcl_and_charge() {
         kernel.prepare(&[3e-3, 4e-4, 2e-6, 1e-7], 263.15).unwrap(),
     ];
 
-    let mut out = BatchOutput::new(2, prepared.len()).unwrap();
+    let mut out = BatchOutput::new(model.descriptor(), prepared.len()).unwrap();
     let voltage = [0.5, 0., 1.1, 0.3, -0.4, 0.2];
     let candidates: &[(&[Real], Real)] = &[
         (&[1e-3, 2e-4, 1e-6, 2e-7], 300.15),
@@ -244,8 +252,8 @@ fn homogeneous_tile_matches_scalar_equations_and_conserves_kcl_and_charge() {
             data.c * v + data.charge_cubic * v.powi(3),
         );
     }
-    assert!(BatchOutput::new(usize::MAX, 2).is_err());
-    assert!(BatchOutput::new(2, 0).is_err());
+    assert!(BatchOutput::new(model.descriptor(), usize::MAX).is_err());
+    assert!(BatchOutput::new(model.descriptor(), 0).is_err());
 }
 
 fn load(
@@ -410,6 +418,127 @@ fn real_operating_point_driver_accepts_prepared_native_device() {
     let residual = (1. - voltage) / 1000. - current;
     assert!(residual.abs() <= 5e-10 * current.abs(), "{residual:e}");
     assert!(voltage > 0. && voltage < 1.);
+}
+
+// A current source connected between aliased model ports can circulate an
+// arbitrarily large current without contributing to the circuit's KCL.
+// Its scale must disappear before acceptance, while the independent load
+// current remains visible even if the assembled local residual rounds it away.
+#[test]
+fn prepared_alias_eliminates_circulating_current_before_bias_acceptance() {
+    #[derive(Debug)]
+    struct AliasedBranch;
+    impl Kernel for AliasedBranch {
+        type Prepared = Real;
+
+        fn prepare(&self, values: &[Real], _: Real) -> model_kernel_api::Result<Real> {
+            match values {
+                [current] if current.is_finite() => Ok(*current),
+                _ => Err(Error::Shape("circulating current")),
+            }
+        }
+
+        fn evaluate(
+            &self,
+            circulating: &Real,
+            coordinates: &[Real],
+            out: &mut Point<'_>,
+        ) -> model_kernel_api::Result<()> {
+            let [positive, _, negative] = coordinates else {
+                return Err(Error::Shape("alias test coordinates"));
+            };
+            let g = 1e-3;
+            let load = g * (positive - negative);
+            out.residual.electrical();
+            out.residual.values.copy_from_slice(&[*circulating, load]);
+            out.current
+                .copy_from_slice(&[circulating + load, -circulating, -load]);
+            out.conductance
+                .copy_from_slice(&[g, 0., -g, 0., 0., 0., -g, 0., g]);
+            out.charge.fill(0.);
+            out.capacitance.fill(0.);
+            Ok(())
+        }
+    }
+
+    let equations = ["p", "alias", "n"]
+        .map(|name| Equation {
+            name: name.into(),
+            kind: EquationKind::Electrical,
+            binding: Binding::Terminal,
+        })
+        .to_vec();
+    let residual = Layout::new(
+        &equations,
+        vec![Incidence::branch(0, 1), Incidence::branch(0, 2)],
+    )
+    .unwrap();
+    let model = Artifact::new(
+        Descriptor {
+            family: "circulating_alias".into(),
+            fingerprint: [0x93; 16],
+            abi: ABI_VERSION,
+            equations,
+            residual,
+            parameters: vec![Parameter {
+                name: "circulating".into(),
+                default: 0.,
+                changes_topology: false,
+            }],
+            charge: Capability::Zero,
+            noise: Capability::Zero,
+            trial: model_kernel_api::trial::TrialCapabilities::ENGINE,
+            taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
+        },
+        AliasedBranch,
+    )
+    .unwrap();
+    // Singleton and multi-lane paths exercise the same physical incidence.
+    for count in [1, 2] {
+        let mut circuit = Circuit::new();
+        let supply = circuit.add_node("supply").unwrap();
+        circuit
+            .add_device(Box::new(
+                IndependentSource::new(
+                    "v1",
+                    [supply, NodeId::GROUND],
+                    true,
+                    1.,
+                    Complex::ZERO,
+                    Waveform::Constant(1.),
+                )
+                .unwrap(),
+            ))
+            .unwrap();
+        for index in 0..count {
+            let output = circuit.add_node(&format!("out{index}")).unwrap();
+            circuit
+                .add_device(Box::new(
+                    Resistor::new(&format!("r{index}"), [supply, output], 1000.).unwrap(),
+                ))
+                .unwrap();
+            let circulating = if index == 0 { 1e16 } else { 0. };
+            PreparedDevice::bind(
+                &mut circuit,
+                &model,
+                &format!("x{index}"),
+                &[output, output, NodeId::GROUND],
+                &[circulating],
+                InstanceTemperature::circuit(27.),
+            )
+            .unwrap();
+        }
+        circuit.finalize().unwrap();
+        let result = AnalysisInput::new(AnalysisKind::OperatingPoint)
+            .resolve()
+            .unwrap()
+            .run(&mut circuit, &AnalysisContext::default())
+            .unwrap();
+        for index in 0..count {
+            let voltage = result.value(&format!("v(out{index})"), 0).unwrap().re;
+            close(voltage, 0.5);
+        }
+    }
 }
 
 fn source_driven_model(step: bool) -> Circuit {
@@ -860,6 +989,16 @@ impl Kernel for ElectrothermalKernel {
             prepared.heat_conductance * thermal - i * v,
             prepared.relaxation_conductance * (recovery - v),
         ];
+        output.residual.electrical();
+        output.residual.values.copy_from_slice(&[
+            i,
+            prepared.heat_conductance * thermal,
+            -i * v,
+            prepared.relaxation_conductance * recovery,
+            -prepared.relaxation_conductance * v,
+        ]);
+        output.residual.tolerances[2] = AbsoluteTolerance::Physical { floor: 0. };
+        output.residual.tolerances[3] = AbsoluteTolerance::Current { factor: 1. };
         output.current.copy_from_slice(&flow);
         output.conductance.copy_from_slice(&[
             g,
@@ -911,23 +1050,36 @@ impl Kernel for ElectrothermalKernel {
 const ELECTROTHERMAL_PARAMETERS: [Real; 8] = [1e-3, 0.02, 1e-6, 2e-7, 0.1, 1e-3, 5e-4, 1e-6];
 
 fn electrothermal_descriptor() -> Descriptor {
+    let equations: Vec<_> = [
+        ("p", EquationKind::Electrical),
+        ("n", EquationKind::Electrical),
+        ("temperature", EquationKind::Thermal),
+        ("recovery", EquationKind::Internal),
+    ]
+    .into_iter()
+    .map(|(name, kind)| Equation {
+        name: name.into(),
+        kind,
+        binding: Binding::Terminal,
+    })
+    .collect();
+    let residual = Layout::new(
+        &equations,
+        vec![
+            Incidence::branch(0, 1),
+            Incidence::Owned { row: 2 },
+            Incidence::Owned { row: 2 },
+            Incidence::Owned { row: 3 },
+            Incidence::Owned { row: 3 },
+        ],
+    )
+    .unwrap();
     Descriptor {
         family: "verified_electrothermal_dae".into(),
         fingerprint: [0x57; 16],
         abi: ABI_VERSION,
-        equations: [
-            ("p", EquationKind::Electrical),
-            ("n", EquationKind::Electrical),
-            ("temperature", EquationKind::Thermal),
-            ("recovery", EquationKind::Internal),
-        ]
-        .into_iter()
-        .map(|(name, kind)| Equation {
-            name: name.into(),
-            kind,
-            binding: Binding::Terminal,
-        })
-        .collect(),
+        equations,
+        residual,
         parameters: [
             "conductance",
             "tempco",
@@ -960,7 +1112,7 @@ fn prepared_kernel_supports_thermal_and_internal_dae_rows_without_electrical_uni
     let kernel = ElectrothermalKernel;
     let prepared = kernel.prepare(&ELECTROTHERMAL_PARAMETERS, 300.15).unwrap();
     let bias = [0.6, -0.2, 305.15, 0.1];
-    let mut buffer = PointBuffer::new(4).unwrap();
+    let mut buffer = PointBuffer::new(&descriptor).unwrap();
     let mut output = buffer.point();
     output.reset(Capability::Computed);
     kernel.evaluate(&prepared, &bias, &mut output).unwrap();
@@ -1261,7 +1413,7 @@ fn actual_vdmos_artifact_binds_hidden_rows_solves_and_reprepares_candidates() {
             })
             .collect();
         let prepared = model.prepare(&[1. + lane as f64], 300.15).unwrap();
-        let mut buffer = model_kernel_api::PointBuffer::new(coordinates.len()).unwrap();
+        let mut buffer = model_kernel_api::PointBuffer::new(model.descriptor()).unwrap();
         model
             .evaluate(&prepared, &coordinates, &mut buffer.point())
             .unwrap();
@@ -2131,7 +2283,7 @@ fn kernel_trial_policy_stamps_limited_thermal_and_internal_coordinates() {
         let prepared = artifact
             .prepare(&ELECTROTHERMAL_PARAMETERS, 300.15)
             .unwrap();
-        let mut buffer = model_kernel_api::PointBuffer::new(4).unwrap();
+        let mut buffer = model_kernel_api::PointBuffer::new(artifact.descriptor()).unwrap();
         let mut point = buffer.point();
         let actual = [0.5, 0., 305.15, 0.125];
         artifact.evaluate(&prepared, &actual, &mut point).unwrap();

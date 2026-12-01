@@ -32,6 +32,7 @@ struct Row {
     forced_weight: Option<Real>,
     equation: Option<BiasEquationUnits>,
     equation_scale: Option<Real>,
+    physical_equation: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -57,8 +58,12 @@ impl Row {
             (Some(weight), _) => (tolerance.voltage * weight, self.affine_scale),
             (None, Some(units)) => (
                 units.absolute(tolerance.current, tolerance.voltage),
-                self.equation_scale
-                    .unwrap_or_else(|| self.affine_scale.max(physical_scale)),
+                if self.physical_equation {
+                    physical_scale.max(self.component_scale)
+                } else {
+                    self.equation_scale
+                        .unwrap_or_else(|| self.affine_scale.max(physical_scale))
+                },
             ),
             (None, None) if self.nonelectrical || default == BiasDefaultRow::Family => {
                 // A family-defined residual has no engine-defined electrical absolute tolerance.
@@ -116,10 +121,35 @@ impl BiasResidual {
     /// One actual, non-aliased physical current component of a device.
     /// Retain the component's scale even when several such components
     /// nearly cancel in an internal KCL row owned by this one device.
-    pub(super) fn current_component(&mut self, row: usize, current: Real) -> SpiceResult<()> {
+    pub(super) fn component(
+        &mut self,
+        row: usize,
+        value: Real,
+        electrical: bool,
+    ) -> SpiceResult<()> {
         let info = self.rows.get_mut(row).ok_or_else(invalid)?;
-        info.component_scale = info.component_scale.max(current.abs());
-        self.physical(row, current, true)
+        info.component_scale = info.component_scale.max(value.abs());
+        self.physical(row, value, electrical)
+    }
+
+    pub(super) fn physical_equation(
+        &mut self,
+        row: usize,
+        units: BiasEquationUnits,
+    ) -> SpiceResult<()> {
+        if [units.current, units.voltage, units.floor]
+            .into_iter()
+            .any(|value| !value.is_finite() || value < 0.)
+        {
+            return Err(invalid());
+        }
+        let info = self.rows.get_mut(row).ok_or_else(invalid)?;
+        info.equation = Some(
+            info.equation
+                .map_or(units, |existing| existing.merge(units)),
+        );
+        info.physical_equation = true;
+        Ok(())
     }
 
     pub(super) fn equation(
@@ -128,7 +158,7 @@ impl BiasResidual {
         units: BiasEquationUnits,
         scale: Option<Real>,
     ) -> SpiceResult<()> {
-        if [units.current, units.voltage]
+        if [units.current, units.voltage, units.floor]
             .into_iter()
             .chain(scale)
             .any(|value| !value.is_finite() || value < 0.)
@@ -378,6 +408,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn owned_physical_scale_ignores_affine_cancellation_and_maps_absolute_units() -> SpiceResult<()>
+    {
+        let x = Vector::from(vec![300.]);
+        let matrix = [Triplet {
+            row: 0,
+            col: 0,
+            value: 1e12,
+        }];
+        let rhs = [(0, 3e14)];
+        let tolerance = BiasResidualTolerance {
+            default_row: |_| BiasDefaultRow::Family,
+            relative: 1e-3,
+            current: 1e-12,
+            voltage: 1e-6,
+        };
+        let mut check = BiasResidual::new(1)?;
+        check.physical_equation(0, BiasEquationUnits::physical(1e-9))?;
+        check.component(0, 1e-3, false)?;
+        check.component(0, -0.9995e-3, false)?;
+        check.capture(&matrix, &rhs, &x)?;
+        assert!(check.converged(&x, None, &tolerance)?);
+        check.reset();
+        check.physical_equation(0, BiasEquationUnits::physical(1e-9))?;
+        check.component(0, 1e-3, false)?;
+        check.component(0, -0.99e-3, false)?;
+        check.capture(&matrix, &rhs, &x)?;
+        assert!(!check.converged(&x, None, &tolerance)?);
+        Ok(())
+    }
+
+    #[test]
     fn exact_current_not_affine_slope_sets_the_kcl_scale() -> SpiceResult<()> {
         let x = Vector::from(vec![10.]);
         let mut check = BiasResidual::new(1)?;
@@ -548,8 +609,8 @@ mod tests {
             col: 0,
             value: 1e9,
         }];
-        check.current_component(0, 0.001)?;
-        check.current_component(0, -0.0010005)?;
+        check.component(0, 0.001, true)?;
+        check.component(0, -0.0010005, true)?;
         check.capture(&matrix, &[], &x)?;
         let tol = BiasResidualTolerance {
             default_row: |_| BiasDefaultRow::Kcl,
@@ -559,8 +620,8 @@ mod tests {
         };
         assert!(check.converged(&x, None, &tol)?);
         check.reset();
-        check.current_component(0, 0.001)?;
-        check.current_component(0, -0.00101)?;
+        check.component(0, 0.001, true)?;
+        check.component(0, -0.00101, true)?;
         check.capture(&matrix, &[], &x)?;
         assert!(!check.converged(&x, None, &tol)?);
         Ok(())
