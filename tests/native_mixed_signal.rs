@@ -970,13 +970,24 @@ fn sampled_receiver_rejects_subtick_pulses_and_lands_on_observation_grid() -> Sp
             "vd data 0 PWL(0 0 10.1n 0 10.2n 5 10.4n 5 10.5n 0 20.1n 0 20.2n 5 21.3n 5 21.4n 0 30n 0 31n 5 35n 5 36n 0 40n 0)\n\
              a1 %v(data) d r\n.model r preprocess_logic_range(ranges=[-1 2.5 0 63 2.5 6 1 63] gap_policy=0 sample_frequency=1e9)\n\
              a2 %d[d] q g\n.model g preprocess_logic_event(operation=25 {delay})\n\
-             a3 q out b\n.model b preprocess_logic_voltage(out_high=5)\nr1 out 0 1k"
+             a3 q out b\n.model b preprocess_logic_voltage(out_high=5)\nr1 out 0 1k\na4 d observed b\nr2 observed 0 1k"
         ))?;
         let plot = run(
             &mut c,
             AnalysisKind::Transient,
             &["0.05n", "40n", "0", "0.2n"],
         )?;
+        let mut edges = Vec::new();
+        let mut last = None;
+        for i in 0..plot.point_count() {
+            let values = (plot.value("v(observed)", i).unwrap().re, output(&plot, i));
+            if last.is_none_or(|(a, b): (f64, f64)| {
+                (values.0 - a).abs() > 1e-8 || (values.1 - b).abs() > 1e-8
+            }) {
+                edges.push((plot.value("time", i).unwrap().re, values));
+                last = Some(values);
+            }
+        }
         let mut seen = [false; 5];
         for i in 0..plot.point_count() {
             let t = plot.value("time", i).unwrap().re;
@@ -997,7 +1008,12 @@ fn sampled_receiver_rejects_subtick_pulses_and_lands_on_observation_grid() -> Sp
             } else {
                 (4, 0.)
             };
-            close(output(&plot, i), expected);
+            assert!(
+                (output(&plot, i) - expected).abs() < 1e-8,
+                "{delay}: t={t:e}, region={region}, out={}, expected={expected}; stats={:?}; edges={edges:?}",
+                output(&plot, i),
+                c.last_digital_stats()
+            );
             seen[region] = true;
         }
         assert!(seen.into_iter().all(|value| value), "{delay}: {seen:?}");
