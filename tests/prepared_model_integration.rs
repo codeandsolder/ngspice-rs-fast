@@ -738,7 +738,7 @@ fn declared_physical_zero_and_unavailable_channels_have_distinct_semantics() {
         result,
         ngspice_rs::devices::noise::DeviceNoise::Noiseless
     ));
-    assert!(sources.is_empty());
+    assert_eq!(sources, [] as [ngspice_rs::devices::noise::NoiseSource; 0]);
 
     // The fixture returns nonzero charge; falsely labeling it physically
     // zero is detected as a model-contract violation.

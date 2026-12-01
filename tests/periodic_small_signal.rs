@@ -252,7 +252,7 @@ fn zero_pump_native_ports_reduce_to_ordinary_sp() {
     let context = config.context().model_context();
     let orbit = solve_circuit(
         &mut circuit,
-        context.clone(),
+        context,
         &lattice,
         None,
         &tolerance,
@@ -769,7 +769,7 @@ struct CoherentThermal {
     fail: bool,
 }
 impl ngspice_rs::devices::Device for CoherentThermal {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "ncoherent"
     }
     fn designator(&self) -> char {

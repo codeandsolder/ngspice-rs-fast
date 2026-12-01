@@ -2,7 +2,7 @@
 //! using GNU time for peak RSS and Valgrind DHAT for allocation counts.
 //! Legacy reproduces the previous Vec<Vec<Complex>> storage and copied
 //! column queries; packed uses the actual Plot API. Both visit the same
-//! values in the same order. Codec workloads are in rawfile_codec_bench.
+//! values in the same order. Codec workloads are in `rawfile_codec_bench`.
 
 use std::hint::black_box;
 use std::time::Instant;

@@ -339,9 +339,9 @@ mod tests {
             let v1 = modes.voltage_basis[2 + mode];
             close(v0.abs(), v1.abs(), 1e-6);
             if mode == 0 {
-                assert!(v0.signum() == v1.signum());
+                assert_eq!(v0.signum(), v1.signum());
             } else {
-                assert!(v0.signum() != v1.signum());
+                assert_ne!(v0.signum(), v1.signum());
             }
         }
     }

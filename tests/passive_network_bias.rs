@@ -1,4 +1,4 @@
-//! Independent LTspice 24.0.12 synthetic startup witnesses. The native
+//! Independent `LTspice` 24.0.12 synthetic startup witnesses. The native
 //! deck explicitly selects bias topology, aggregate equations and history.
 
 use std::{f64::consts::TAU, path::Path};

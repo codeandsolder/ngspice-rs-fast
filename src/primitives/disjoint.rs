@@ -102,12 +102,9 @@ mod tests {
         assert_eq!(sets.find(0), 4);
         assert!(!sets.equiv(0, 2));
         assert_eq!(sets.into_partition().unwrap(), [0, 1, 2, 0, 0, 0, 3, 2]);
-        assert!(
-            DenseSets::new(0)
-                .unwrap()
-                .into_partition()
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            DenseSets::new(0).unwrap().into_partition().unwrap(),
+            [] as [usize; 0]
         );
     }
 }

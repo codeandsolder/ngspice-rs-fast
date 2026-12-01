@@ -735,7 +735,7 @@ fn lending_rows_match_collected_data_with_small_input_buffers() {
         let mut decoder = RawFileReader::new(input).with_byte_order(order);
         for expected_plot in &expected.plots {
             let mut rows = decoder.next_plot().unwrap().unwrap();
-            assert!(rows.header().plot.point_count() == 0);
+            assert_eq!(rows.header().plot.point_count(), 0);
             assert_eq!(rows.point_count(), expected_plot.plot.point_count());
             let mut address = None;
             for expected_row in expected_plot.plot.rows() {
@@ -1018,7 +1018,7 @@ fn rootless_pole_zero_rows_round_trip_without_consuming_next_header() {
     assert_eq!(raw.len(), 2);
     for raw_plot in &raw.plots {
         assert_eq!(raw_plot.plot.point_count(), 1);
-        assert!(raw_plot.plot.cells().is_empty());
+        assert_eq!(raw_plot.plot.cells(), []);
         assert_eq!(raw_plot.plot.rows().count(), 1);
     }
     assert_eq!(RawFile::parse(&raw.to_ascii().unwrap()).unwrap(), raw);
@@ -1125,7 +1125,7 @@ fn empty_pz_streaming_preserves_following_plot_and_exact_row_budget() {
                 .unwrap();
             assert_eq!(collected.len(), 2);
             assert_eq!(collected.plots[0].plot.point_count(), empty_rows);
-            assert!(collected.plots[0].plot.cells().is_empty());
+            assert_eq!(collected.plots[0].plot.cells(), []);
             assert_eq!(collected.plots[1], expected.plots[0]);
             policy.collect.rows -= 1;
             assert!(

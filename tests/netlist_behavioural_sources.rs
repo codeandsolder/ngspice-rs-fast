@@ -475,7 +475,7 @@ fn malformed_nonlinear_shapes_are_rejected_by_both_writer_and_lowering() {
     duplicate_input.devices[0].parameters.insert(1, extra);
     malformed.push(duplicate_input);
 
-    let mut misplaced_point = table.clone();
+    let mut misplaced_point = table;
     misplaced_point.devices[0].parameters.swap(4, 5);
     malformed.push(misplaced_point);
 
@@ -563,7 +563,7 @@ fn behavioural_flat_chains_are_bounded_before_recursive_consumers() {
                 let accepted = format!("{}1", format!("1{op}").repeat(MAX_TREE_DEPTH - 1));
                 let n = parse(&format!("b1 o 0 v={accepted}"));
                 assert_eq!(n, n.clone());
-                assert!(!shape(&expression(&n.devices[0], "v").root).is_empty());
+                assert_ne!(shape(&expression(&n.devices[0], "v").root), "");
                 let written = write_netlist(&n).unwrap();
                 let reparsed = Parser::new()
                     .parse_deck(&parse_deck_text(Path::new("in.cir"), &written))

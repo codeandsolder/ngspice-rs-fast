@@ -366,10 +366,8 @@ fn electrothermal_small_signal_is_derivative_of_its_dc_residual() {
             let tol = 0.007_f64.mul_add(finite_difference.abs(), 0.005);
             assert!(
                 (low.re - finite_difference).abs() < tol,
-                "{name} {key}: low-frequency AC {} vs DC derivative {} (tol {})",
-                low.re,
-                finite_difference,
-                tol
+                "{name} {key}: low-frequency AC {} vs DC derivative {finite_difference} (tol {tol})",
+                low.re
             );
             assert!(
                 low.im.abs() < 1e-3,
@@ -694,9 +692,8 @@ fn physical_vdmos_gate_and_thermal_ramps_follow_independent_charge_rates() {
     for (model, sign) in [("nchan", 1.), ("pchan", -1.)] {
         for (tt, vp) in [(0., 0.), (80e-9, 0.2)] {
             let deck = format!(
-                "Physical VDMOS witness\nvg g 0 PWL(0 {} 1u {} 2u {})\nvtj tj 0 PWL(0 1 2u 5)\nvtc tc 0 0\nvaux aux 0 PWL(0 0 3u 3)\nb1 first 0 v=1u*ddt(v(aux))\nb2 out 0 v=1u*ddt(v(first))\nr1 out 0 1k\nm1 0 g 0 tj tc dut thermal m=2\n.model dut vdmos({model} vto={} kp=2 rd=0 rs=0 rg=0 rb=0 cgs=1n cgdmin=20p cgdmax=2n a=1 rthjc=2 rthca=4 cthj=100u tt={tt} vp={vp})\n.options reltol=1e-8 vntol=1n abstol=1e-12 method=gear\n.end\n",
+                "Physical VDMOS witness\nvg g 0 PWL(0 {} 1u {sign} 2u {})\nvtj tj 0 PWL(0 1 2u 5)\nvtc tc 0 0\nvaux aux 0 PWL(0 0 3u 3)\nb1 first 0 v=1u*ddt(v(aux))\nb2 out 0 v=1u*ddt(v(first))\nr1 out 0 1k\nm1 0 g 0 tj tc dut thermal m=2\n.model dut vdmos({model} vto={} kp=2 rd=0 rs=0 rg=0 rb=0 cgs=1n cgdmin=20p cgdmax=2n a=1 rthjc=2 rthca=4 cthj=100u tt={tt} vp={vp})\n.options reltol=1e-8 vntol=1n abstol=1e-12 method=gear\n.end\n",
                 -sign,
-                sign,
                 3. * sign,
                 3. * sign,
             );

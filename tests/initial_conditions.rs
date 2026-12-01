@@ -416,7 +416,7 @@ struct Probe {
     log: Log,
 }
 impl Device for Probe {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "x1"
     }
     fn designator(&self) -> char {

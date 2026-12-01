@@ -479,10 +479,9 @@ mod tests {
     #[test]
     fn a_card_without_vectors_or_without_cards_has_no_result() {
         let plot = tran(&on_grid(sine(1.0, 1, 0.0)));
-        assert!(
-            resolve(&plot, AnalysisKind::Transient, &[])
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            resolve(&plot, AnalysisKind::Transient, &[]).unwrap(),
+            [] as [analysis::fourier::FourierAnalysis; 0]
         );
     }
 
@@ -870,7 +869,7 @@ mod tests {
         assert!(printed(&text, "thd").abs() < 1e-14, "{text}");
     }
     /// Comparing the metadata separately and the floats by their bits also
-    /// catches signed-zero drift, unlike PartialEq alone.
+    /// catches signed-zero drift, unlike `PartialEq` alone.
     fn assert_identical(actual: &[FourierAnalysis], expected: &[FourierAnalysis]) {
         assert_eq!(actual, expected);
         let bits = |result: &FourierAnalysis| {

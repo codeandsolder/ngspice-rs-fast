@@ -148,7 +148,7 @@ fn transient_meyer_charge_advances_with_the_averaged_half_capacitances() {
     close(old[6], 1.8 * 2.0f64.mul_add(gd1, ovd), 1e-12, 0.);
     // Move the gate and drain: the new charge is the old one plus the voltage
     // step times (half(new) + half(old) + overlap).
-    let mut x = solved.values.clone();
+    let mut x = solved.values;
     x.as_mut_slice()[row(&c, "g")] = 2.3;
     x.as_mut_slice()[row(&c, "d")] = 0.35;
     let dt = 1e-9;
@@ -195,7 +195,7 @@ fn transient_companion_jacobian_is_exact_where_the_meyer_halves_are_constant() {
     let coefficients = steps
         .trial(IntegrationMethod::Trapezoidal, 2, dt, DEFAULT_XMU)
         .unwrap();
-    let mut x = solved.values.clone();
+    let mut x = solved.values;
     x.as_mut_slice()[row(&c, "g")] += 0.05;
     x.as_mut_slice()[row(&c, "d")] -= 0.1;
     let (a, _, _) = transient_load(&c, &history, &coefficients, &x);

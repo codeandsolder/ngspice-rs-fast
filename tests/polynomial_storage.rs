@@ -207,7 +207,7 @@ fn actual_pspice_preparation_preserves_scoped_model_parameters()
     for artifact in prepared.artifacts() {
         std::fs::write(directory.path().join(&artifact.filename), &artifact.bytes)?;
     }
-    let parsed = Parser::new().parse_file(&directory.path().join(&prepared.primary.filename))?;
+    let parsed = Parser::new().parse_file(directory.path().join(&prepared.primary.filename))?;
     assert!(
         parsed.analyses.is_empty(),
         "analysis belongs to the source plan"

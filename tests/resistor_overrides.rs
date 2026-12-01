@@ -391,7 +391,7 @@ struct PreparationProbe {
 }
 
 impl ngspice_rs::devices::Device for PreparationProbe {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "rprobe"
     }
     fn designator(&self) -> char {

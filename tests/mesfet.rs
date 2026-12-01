@@ -655,7 +655,7 @@ fn the_transient_jacobian_follows_mesloads_matrix() {
         };
         // Move the gate and drain away from the accepted point so the
         // incremental charges and their cross derivatives are exercised.
-        let mut x = solved.values.clone();
+        let mut x = solved.values;
         let (d, g) = (
             c.unknowns().node_row(c.nodes().get("d").unwrap()).unwrap(),
             c.unknowns().node_row(c.nodes().get("g").unwrap()).unwrap(),

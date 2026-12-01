@@ -1331,7 +1331,7 @@ mod tests {
                 private_storage: &[],
                 first: IterationPhase::Junction,
                 previous: None,
-                nonconvergent: |_: &()| false,
+                nonconvergent: |(): &()| false,
                 damped: false,
                 initial_transient: false,
                 nodesets: false,
@@ -1356,8 +1356,8 @@ mod tests {
                     storage.loaded(matrix.clone(), rhs);
                     Ok(())
                 },
-                |_, _, _| Ok(false),
-                |_: &mut ()| {},
+                |_, _, ()| Ok(false),
+                |(): &mut ()| {},
             )
         };
         let first = run(&initial, &mut storage, false).unwrap();

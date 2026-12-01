@@ -793,10 +793,7 @@ fn frequency_sampled_cpw_dispersion_matches_independent_wideband_reference() {
             .collect(),
     )
     .unwrap();
-    let prepared = original
-        .clone()
-        .with_dispersion(vec![Some(dispersion)])
-        .unwrap();
+    let prepared = original.with_dispersion(vec![Some(dispersion)]).unwrap();
     assert!(!Arc::ptr_eq(
         &initial,
         &prepared.relations(1e10, 27.).unwrap()

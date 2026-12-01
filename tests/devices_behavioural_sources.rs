@@ -529,7 +529,7 @@ fn the_ac_jacobian_is_the_bias_point_derivative() {
     let (input, p) = (row(&c, "in"), row(&c, "p"));
     assert_eq!(system.a.get(branch(&c, "b1"), input), -3.);
     assert!(2e-3f64.mul_add(0.5_f64.exp(), system.a.get(p, input)).abs() < 1e-18);
-    assert!(system.e.triplets().is_empty());
+    assert_eq!(system.e.triplets(), []);
 }
 
 #[test]

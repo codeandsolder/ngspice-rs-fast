@@ -562,17 +562,13 @@ mod tests {
                     let scale = expected.re.abs().max(expected.im.abs()).max(1.);
                     assert!(
                         (actual.re - expected.re).abs() <= 2e-12 * scale,
-                        "{} at row {row}: {:?} != {:?}",
-                        var.name,
-                        actual,
-                        expected
+                        "{} at row {row}: {actual:?} != {expected:?}",
+                        var.name
                     );
                     assert!(
                         (actual.im - expected.im).abs() <= 2e-12 * scale,
-                        "{} at row {row}: {:?} != {:?}",
-                        var.name,
-                        actual,
-                        expected
+                        "{} at row {row}: {actual:?} != {expected:?}",
+                        var.name
                     );
                 }
                 row += 1;

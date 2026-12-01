@@ -53,11 +53,11 @@ fn an_empty_geometric_schedule_still_validates_its_start() {
     for start in [f64::NAN, f64::INFINITY, 0., -1., 2.] {
         assert!(ContinuationPolicy::geometric_gmin(start, 10., 0).is_err());
     }
-    assert!(
+    assert_eq!(
         ContinuationPolicy::geometric_gmin(1e-3, 10., 0)
             .unwrap()
-            .as_slice()
-            .is_empty()
+            .as_slice(),
+        []
     );
 }
 

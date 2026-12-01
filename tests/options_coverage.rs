@@ -731,7 +731,7 @@ fn itl2_bounds_every_continuation_stage_of_the_dc_bias() {
         5000
     );
     // Explicit request entries win.
-    let mut explicit = op.clone();
+    let mut explicit = op;
     explicit.arguments.push("stagemaxiter=7".into());
     assert_eq!(stage_limit(&c.plan(explicit).unwrap()), Some(7));
 
@@ -1004,7 +1004,7 @@ fn existing_effective_options_are_still_applied() {
         (Some(2), Some(4), Some(5.))
     );
     assert_eq!(c.applied().len(), 12);
-    assert!(c.ignored().is_empty());
+    assert_eq!(c.ignored(), []);
 }
 
 #[test]

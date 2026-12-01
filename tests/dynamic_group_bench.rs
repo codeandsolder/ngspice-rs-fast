@@ -200,10 +200,9 @@ fn benchmark_many_grouped_stamps_and_arena_reuse() {
         }
     }
     eprintln!(
-        "packed groups: {RUNS} assemblies x {GROUPS} groups x {} source terms: {:?}, capacities {:?}",
+        "packed groups: {RUNS} assemblies x {GROUPS} groups x {} source terms: {:?}, capacities {initial_capacity:?}",
         TERMS.len(),
-        start.elapsed(),
-        initial_capacity
+        start.elapsed()
     );
 }
 

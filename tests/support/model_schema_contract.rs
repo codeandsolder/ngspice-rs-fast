@@ -15,7 +15,7 @@ use ngspice_rs::primitives::{SpiceError, SpiceResult};
 
 use ngspice_rs::devices::bsim3::{Access, InputType, Inputs, Parameter, Value};
 
-pub(super) struct SchemaContract {
+pub struct SchemaContract {
     pub(super) family: &'static str,
     pub(super) level: u8,
     pub(super) model_version: &'static str,

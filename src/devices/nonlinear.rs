@@ -2815,7 +2815,7 @@ mod tests {
             f64::mul_add((1e-11 * (v / vterec).exp() / vterec), factor, bottom),
         );
         assert!((p.ac_conductance - expected).abs() < 1e-12 * expected);
-        assert!(p.ac_conductance != p.junction.conductance);
+        assert_ne!(p.ac_conductance, p.junction.conductance);
     }
 
     #[test]

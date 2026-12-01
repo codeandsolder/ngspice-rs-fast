@@ -136,7 +136,7 @@ impl CircuitComponents {
 #[cfg(test)]
 pub(crate) mod preparation_metrics {
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-    pub(crate) struct Counts {
+    pub struct Counts {
         pub(crate) name_lookups: usize,
         pub(crate) bindings: usize,
         pub(crate) contexts: usize,
@@ -164,7 +164,7 @@ pub(crate) mod preparation_metrics {
         }) };
     }
 
-    pub(crate) fn record(update: impl FnOnce(&mut Counts)) {
+    pub fn record(update: impl FnOnce(&mut Counts)) {
         COUNTS.with(|cell| {
             let mut counts = cell.get();
             update(&mut counts);
@@ -172,7 +172,7 @@ pub(crate) mod preparation_metrics {
         });
     }
 
-    pub(crate) fn take() -> Counts {
+    pub fn take() -> Counts {
         COUNTS.with(|cell| cell.replace(Counts::default()))
     }
 }
@@ -7754,7 +7754,7 @@ o7 m 0 n 0 rg
         let incidence = circuit.incidence().unwrap();
         assert_eq!(incidence.node_count(), 1); // ground, not its branch rows
         assert_eq!(incidence.device_count(), 1);
-        assert!(incidence.terminals(0).unwrap().is_empty());
+        assert_eq!(incidence.terminals(0).unwrap(), []);
         let components = incidence.components().unwrap();
         assert_eq!(components.count(), 2);
         assert_ne!(components.nodes()[0], components.devices()[0]);

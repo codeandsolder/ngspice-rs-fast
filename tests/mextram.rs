@@ -109,7 +109,7 @@ fn clamps(case: &[f64], excitation: usize, ramp: bool) -> Result<String> {
 fn independent_four_port_dc_and_ac() -> Result<()> {
     let data = rows(include_str!("fixtures/mextram/ports.tsv"))?;
     ensure!(data.len() == 4 * 4 * 7, "unexpected reference size");
-    for (block_index, block) in data.chunks_exact(7).enumerate() {
+    for (block_index, block) in data.as_chunks::<7>().0.iter().enumerate() {
         let case = &block[0];
         let excitation = block_index % 4;
         let netlist = project(&clamps(case, excitation, false)?)?;
@@ -181,7 +181,7 @@ fn independent_transient_and_noise() -> Result<()> {
     let data = rows(include_str!("fixtures/mextram/ports.tsv"))?;
     let transient = rows(include_str!("fixtures/mextram/transient.tsv"))?;
     let noise = rows(include_str!("fixtures/mextram/noise.tsv"))?;
-    for (index, block) in data.chunks_exact(28).enumerate() {
+    for (index, block) in data.as_chunks::<28>().0.iter().enumerate() {
         let case = &block[0];
         let case_index = f64::from(u32::try_from(index)?);
         let netlist = project(&clamps(case, 1, true)?)?;
@@ -388,7 +388,7 @@ fn independent_electrothermal_and_feedback_circuits() -> Result<()> {
     let cases = rows(include_str!("fixtures/mextram/ports.tsv"))?;
     let thermal = rows(include_str!("fixtures/mextram/thermal.tsv"))?;
     let feedback = rows(include_str!("fixtures/mextram/feedback.tsv"))?;
-    for (index, block) in cases.chunks_exact(28).enumerate() {
+    for (index, block) in cases.as_chunks::<28>().0.iter().enumerate() {
         let case = &block[0];
         for (col, witness) in thermal[index * 5..index * 5 + 5].iter().enumerate() {
             let mut body = String::new();

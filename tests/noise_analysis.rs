@@ -379,7 +379,7 @@ struct Unported {
 }
 
 impl Device for Unported {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "x1"
     }
     fn designator(&self) -> char {

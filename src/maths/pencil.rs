@@ -582,7 +582,10 @@ mod tests {
     fn a_pencil_without_finite_roots_has_none() {
         let a = matrix(&[&[1.0, 0.0], &[0.0, 1.0]]);
         let e = matrix(&[&[0.0, 0.0], &[0.0, 0.0]]);
-        assert!(pencil_roots(&a, &e).unwrap().roots.is_empty());
+        assert_eq!(
+            pencil_roots(&a, &e).unwrap().roots,
+            [] as [primitives::value::Complex; 0]
+        );
     }
 
     #[test]

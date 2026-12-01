@@ -263,7 +263,7 @@ fn selector_aliases_match_pinned_c_dc_sweeps() {
 }
 
 /// The selected diode is close enough to the breakdown-current floor that
-/// changing CKTreltol materially changes the matched voltage. Compare
+/// changing `CKTreltol` materially changes the matched voltage. Compare
 /// currents and small-signal admittance, not merely the forced node voltage.
 #[test]
 #[ignore = "requires absolute NGSPICE_BIN; C diode breakdown preparation"]

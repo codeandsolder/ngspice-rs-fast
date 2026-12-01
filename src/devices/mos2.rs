@@ -939,7 +939,7 @@ mod tests {
         )?;
         // With GAMMA=DELTA=UEXP=0, y=VDSAT solves
         // y²-2(u+xv)y+2*u*xv=0; the smaller root is independent of bulk.
-        let u = gate.clone().offset(-operating.vbi);
+        let u = gate.offset(-operating.vbi);
         let xv = model.vmax * operating.params.length / (operating.params.mobility * 1e-4);
         let norm = u.clone().multiply(&u).offset(xv * xv).sqrt()?;
         let sat = u

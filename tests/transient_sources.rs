@@ -214,7 +214,7 @@ fn unintegrated_physical_dae_matches_nonlinear_charge_equations() -> SpiceResult
         assert!(
             (actual - expected).abs() < 1e-12,
             "{actual:e} != {expected:e}"
-        )
+        );
     };
     let point = dae.evaluate(&x, 5e-4, Limit::Right)?;
     for (r, expected) in [
@@ -475,7 +475,7 @@ fn physical_taylor_equations_preserve_nonlinear_coefficients_and_gradients() -> 
         assert!(
             (a - b).abs() <= 2e-11 * a.abs().max(b.abs()).max(1e-9),
             "{a:e} != {b:e}"
-        )
+        );
     };
     // F_b = v(b)-v(a)^2-1000*time.
     for (degree, expected) in [1., -1., -1., -1., -0.25].into_iter().enumerate() {
@@ -616,8 +616,7 @@ fn delayed_pulse_germs_agree_with_every_scheduled_corner() -> SpiceResult<()> {
             assert_eq!(actual[0], levels[edge], "{index} {limit:?}");
             assert!(
                 (actual[1] - slope).abs() < 1e-15,
-                "{index} {limit:?}: {:?}",
-                actual
+                "{index} {limit:?}: {actual:?}"
             );
             assert_eq!(actual[2], 0.);
         }

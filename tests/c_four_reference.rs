@@ -185,7 +185,7 @@ fn compare(
             // the port's count is smaller, which the loop below checks.
             continue;
         };
-        assert_eq!(harmonic.frequency, row.order as Real * ours.fundamental);
+        assert_eq!(harmonic.frequency, Real::from(row.order) * ours.fundamental);
         compared_magnitudes += 1;
         let error = (harmonic.amplitude - row.magnitude).abs();
         assert!(

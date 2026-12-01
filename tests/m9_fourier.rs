@@ -26,7 +26,7 @@ fn configured_fourier_recovers_multiple_periods_and_polynomial_interpolation() {
     plot.push_variable(Variable::new("v(out)", "voltage"));
     let mut plot = plot.build();
     for i in 0..=4000 {
-        let t = i as f64 * 1e-6;
+        let t = f64::from(i) * 1e-6;
         let value = 0.25f64.mul_add(
             (std::f64::consts::TAU * 2000. * t).sin(),
             0.5 + (std::f64::consts::TAU * 1000. * t).sin(),

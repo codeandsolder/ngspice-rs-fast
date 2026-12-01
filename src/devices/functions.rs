@@ -1608,7 +1608,7 @@ mod tests {
         // vsrcload.c evaluates one value whatever the limit: the end of the
         // first pass is not folded (`time > end_time` is strict), later exact
         // boundaries fold to the restart value.
-        let p = PwlSource::new(knots.clone(), 0.5, Some(1.)).unwrap();
+        let p = PwlSource::new(knots, 0.5, Some(1.)).unwrap();
         assert_eq!(p.repeat(), Some(1));
         assert_eq!(p.value_at(2.5, L).unwrap(), 0.5);
         assert_eq!(p.value_at(2.5, R).unwrap(), 0.5);

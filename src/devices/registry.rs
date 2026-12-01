@@ -529,7 +529,7 @@ mod tests {
         #[derive(Debug)]
         struct Nothing;
         impl Device for Nothing {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "nothing"
             }
             fn designator(&self) -> char {

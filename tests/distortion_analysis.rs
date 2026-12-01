@@ -70,14 +70,14 @@ impl DiodeStage {
             |v: f64| GMIN.mul_add(v, self.is.mul_add((v / vte).exp() - 1., v / self.r)) - self.i0;
         let (mut low, mut high) = (0., 2.);
         for _ in 0..200 {
-            let mid = 0.5 * (low + high);
+            let mid = f64::midpoint(low, high);
             if f(mid) > 0. {
                 high = mid;
             } else {
                 low = mid;
             }
         }
-        0.5 * (low + high)
+        f64::midpoint(low, high)
     }
 
     /// (total small-signal conductance, c2, c3) at the bias: the exponential's
@@ -239,7 +239,7 @@ mod binding {
     }
 
     impl Device for Terms {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "x1"
         }
         fn designator(&self) -> char {

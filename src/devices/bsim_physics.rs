@@ -1992,7 +1992,7 @@ mod tests {
             let resistance = local(3)?;
             let shape = local(4)?;
             let body = local(5)?;
-            let drive = overdrive.clone().offset(2. * thermal);
+            let drive = overdrive.offset(2. * thermal);
             let saturation = saturation_voltage(&drive, &bulk, &field, &resistance, &shape)?;
             for (coordinate, partial) in saturation.partials.iter().enumerate() {
                 for (degree, &expected) in partial.value.coefficients().iter().enumerate() {
@@ -2008,16 +2008,16 @@ mod tests {
                 &local(0)?,
                 &local(1)?,
                 &independent_sat,
-                &Local::variable(3, field.value.clone())?,
-                &Local::variable(4, resistance.value.clone())?,
-                &Local::variable(5, shape.value.clone())?,
+                &Local::variable(3, field.value)?,
+                &Local::variable(4, resistance.value)?,
+                &Local::variable(5, shape.value)?,
                 thermal,
             )?;
             let dibl = dibl_early_voltage(
                 &drive,
                 &bulk,
                 &independent_sat,
-                &Local::variable(3, body.value.clone())?,
+                &Local::variable(3, body.value)?,
                 0.2,
                 1.,
             )?;
@@ -2312,7 +2312,7 @@ mod tests {
         // nearly equal sampled voltages in the reference calculation.
         for time in [0., 0.01, 0.025] {
             let g = (-rate).mul_add(time, gap);
-            let width = 0.5 * (drive + g);
+            let width = f64::midpoint(drive, g);
             let reference = -0.5 * area * g * g / width;
             close(value_at(&charge.value.value, time), reference, 0.);
         }

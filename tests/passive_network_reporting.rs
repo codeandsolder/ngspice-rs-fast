@@ -30,7 +30,7 @@ fn run(circuit: &mut Circuit, kind: AnalysisKind, arguments: &[&str]) -> SpiceRe
         .run(circuit, &AnalysisContext::default())
 }
 
-/// LTspice 24.0.12, four multiplicities, each with resistor/capacitor/both
+/// `LTspice` 24.0.12, four multiplicities, each with resistor/capacitor/both
 /// parallel parasitics, 3 AC frequencies, OP, 3 DC points. The reference
 /// columns are terminal voltage, current through the driving resistor, and
 /// reported storage current (real/imag pairs).
@@ -68,7 +68,7 @@ fn independent_oracle_distinguishes_physical_and_reported_currents() -> SpiceRes
         let phase = fields[0];
         let point = fields[1].parse::<usize>().unwrap();
         let s = fields[2];
-        let name = format!("{}{}", &s[..1], s);
+        let name = format!("{}{s}", &s[..1]);
         let plot = match phase {
             "ac" => &ac,
             "op" => &op,
@@ -634,7 +634,7 @@ fn descendant_references_bind_at_the_containing_occurrence() -> SpiceResult<()> 
     Ok(())
 }
 
-/// The producer's LTspice reference includes a zero coupling coefficient:
+/// The producer's `LTspice` reference includes a zero coupling coefficient:
 /// the K card still selects the ideal-winding topology for both occurrences.
 #[test]
 fn winding_loss_and_bias_follow_resolved_coupling_membership() -> SpiceResult<()> {

@@ -583,7 +583,7 @@ fn typed_a_ports_roundtrip_without_flattening_domains() -> SpiceResult<()> {
         "a1 %vd[(a GND) (b 0) %v c d %vd(e f)] %d(~GND) logic\na2 %d(d) %gd(out ref) switch",
     )?;
     let ports = &netlist.devices[0].code_ports;
-    assert!(netlist.devices[0].nodes.is_empty());
+    assert_eq!(netlist.devices[0].nodes, [] as [std::string::String; 0]);
     assert_eq!(ports.len(), 2);
     assert_eq!(
         ports[0].terminals[0].kind,

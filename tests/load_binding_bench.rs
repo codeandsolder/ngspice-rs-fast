@@ -13,7 +13,7 @@ fn benchmark(family: &str, count: usize, iterations: u32, transient: bool) {
         writeln!(deck, "r{i} vdd n{i} 1k").unwrap();
         match family {
             "passive" | "overlay" | "overlay_sweep" => {
-                writeln!(deck, "g{i} n{i} 0 in 0 1m").unwrap()
+                writeln!(deck, "g{i} n{i} 0 in 0 1m").unwrap();
             }
             "diode" | "prepared" => writeln!(deck, "d{i} n{i} 0 dm").unwrap(),
             "bsim" => writeln!(deck, "m{i} n{i} in 0 0 nm w=10u l=1u").unwrap(),
@@ -27,7 +27,7 @@ fn benchmark(family: &str, count: usize, iterations: u32, transient: bool) {
     match family {
         "diode" => deck.push_str(".model dm D(IS=1p CJO=100p TT=20n RS=10)\n"),
         "prepared" => {
-            deck.push_str(".model dm simetrix_diode_level1(IS=1p CJO=100p TT=20n RS=10)\n")
+            deck.push_str(".model dm simetrix_diode_level1(IS=1p CJO=100p TT=20n RS=10)\n");
         }
         "bsim" => deck.push_str(".model nm nmos(level=8 vth0=.5 rsh=20)\n"),
         _ => {}

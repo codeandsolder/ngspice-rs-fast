@@ -96,7 +96,7 @@ fn the_expansion_follows_urcsetup_names_and_order() {
     // The instance itself stays, without terminals or load, as in C.
     let line = c.device("u1").unwrap();
     assert_eq!(line.designator(), 'u');
-    assert!(line.terminals().is_empty());
+    assert_eq!(line.terminals(), []);
     assert_eq!(parameter(&c, "u1", "l"), 1e-5);
     assert_eq!(parameter(&c, "u1", "n"), 3.);
     // Topology: rlo1 from the first terminal, the last section meets in hi3,

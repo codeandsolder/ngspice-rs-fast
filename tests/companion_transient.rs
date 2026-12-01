@@ -569,7 +569,7 @@ struct Probe {
     fail_after: f64,
 }
 impl Device for Probe {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "x1"
     }
     fn designator(&self) -> char {
@@ -661,7 +661,7 @@ struct Cubic {
     k: f64,
 }
 impl Device for Cubic {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "x1"
     }
     fn designator(&self) -> char {
@@ -706,7 +706,7 @@ impl Oscillator {
     const GAIN: f64 = 1e12;
 }
 impl Device for Oscillator {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "x2"
     }
     fn designator(&self) -> char {

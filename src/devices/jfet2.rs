@@ -1883,7 +1883,7 @@ mod tests {
                     let difference = gs - gd;
                     let span = difference.hypot(op.alpha.sqrt());
                     let high = 0.5 * (gs + gd + span);
-                    let weight = 0.5 * (1. + difference / span);
+                    let weight = f64::midpoint(1., difference / span);
                     let curvature = 0.5 * op.alpha / span.powi(3);
                     let effective = f64::mul_add(gamma, difference, high);
                     let xc = device.model.xc;

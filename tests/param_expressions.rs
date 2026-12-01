@@ -678,7 +678,10 @@ fn braced_values_parse_at_device_model_and_analysis_sites() {
             .collect::<Vec<_>>(),
         [(0, "tstep"), (1, "tstop")]
     );
-    assert!(n.analyses[1].expressions.is_empty());
+    assert_eq!(
+        n.analyses[1].expressions,
+        [] as [ngspice_rs::netlist::ast::ArgumentExpression; 0]
+    );
 }
 
 #[test]
@@ -878,7 +881,7 @@ fn flat_chains_respect_structural_depth_before_boxing() {
                 let accepted = format!("{}1", format!("1{op}").repeat(MAX_TREE_DEPTH - 1));
                 let expr = expression(&accepted).unwrap();
                 assert_eq!(expr, expr.clone());
-                assert!(!sexp(&expr.root).is_empty());
+                assert_ne!(sexp(&expr.root), "");
                 let n = parse(&format!(".param a={{{accepted}}}")).unwrap();
                 let scope = ngspice_rs::netlist::eval::ParamScope::for_netlist(&n).unwrap();
                 let expected = match op {
@@ -896,7 +899,7 @@ fn flat_chains_respect_structural_depth_before_boxing() {
                     &n,
                     &ngspice_rs::netlist::dump::PathMapper::new(Path::new(".")),
                 );
-                assert!(!dumped.is_empty());
+                assert_ne!(dumped, "");
                 let excessive = format!("{}1", format!("1{op}").repeat(200_000));
                 let error = expression(&excessive).unwrap_err();
                 match error {

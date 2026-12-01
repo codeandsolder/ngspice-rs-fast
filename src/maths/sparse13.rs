@@ -1778,7 +1778,7 @@ impl PivotProducts {
     }
 
     #[cfg(test)]
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 }
@@ -4514,7 +4514,7 @@ mod tests {
         }
         assert!(
             factor
-                .solve_batch_into(&rhs[..n + 1], &mut batch, &mut out, false)
+                .solve_batch_into(&rhs[..=n], &mut batch, &mut out, false)
                 .is_err()
         );
     }
@@ -5281,8 +5281,8 @@ mod tests {
         let next = std::sync::Arc::get_mut(&mut changed).unwrap();
         assert_eq!(&next.values[..4], &[8., 1., 2., 5.]);
         assert!(next.values[4..].iter().all(|v| *v == 0.));
-        assert!(next.ordering_scratch.row.is_empty());
-        assert!(next.ordering_scratch.col.is_empty());
+        assert_eq!(next.ordering_scratch.row, [] as [i64; 0]);
+        assert_eq!(next.ordering_scratch.col, [] as [i64; 0]);
         assert!(next.ordering_scratch.products.is_empty());
         assert_eq!(next.factor(), Status::Okay);
         assert_ne!(next.solve(&rhs), expected);
@@ -5295,11 +5295,11 @@ mod tests {
         // must be allocated before searching and creating fill-ins.
         next.reload_originals(&[0., 1., 2., 5.]);
         assert_eq!(next.order_and_factor(1e-3, 0.), Status::Okay);
-        assert!(!next.ordering_scratch.row.is_empty());
+        assert_ne!(next.ordering_scratch.row, [] as [i64; 0]);
         assert_eq!(saved.solve(&rhs), expected);
         let c: Sparse<Complex> = Sparse::retype_shared(std::sync::Arc::clone(&saved));
         assert!(c.values.iter().all(|v| *v == Complex::ZERO));
-        assert!(c.ordering_scratch.row.is_empty());
+        assert_eq!(c.ordering_scratch.row, [] as [i64; 0]);
         assert_eq!(saved.solve(&rhs), expected);
     }
 

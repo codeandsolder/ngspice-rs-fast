@@ -51,7 +51,7 @@ fn k_devices_have_no_terminals_branches_or_state() {
     let c = circuit(&format!("{PAIR}\nk1 l1 l2 0.5")).unwrap();
     let k = c.device("k1").unwrap();
     assert_eq!(k.designator(), 'k');
-    assert!(k.terminals().is_empty());
+    assert_eq!(k.terminals(), []);
     assert_eq!(k.branch_currents(), 0);
     assert_eq!(k.state_count(), 0);
     let coupling = k.mutual_coupling().unwrap();
@@ -142,7 +142,10 @@ fn multi_inductor_cards_couple_every_pair() {
     assert_eq!(terms[index("l1")].len(), 2);
     assert_eq!(terms[index("l2")].len(), 2);
     assert_eq!(terms[index("l3")].len(), 2);
-    assert!(terms[index("k1")].is_empty());
+    assert_eq!(
+        terms[index("k1")],
+        [] as [ngspice_rs::devices::MutualTerm; 0]
+    );
 }
 
 #[test]
@@ -242,7 +245,10 @@ fn model_backed_storage_elements_seed_uic_and_join_truncation_control() {
     for name in ["l1", "c1"] {
         assert_eq!(c.devices()[index(name)].truncation_slots(), [0], "{name}");
     }
-    assert!(c.devices()[index("r1")].truncation_slots().is_empty());
+    assert_eq!(
+        c.devices()[index("r1")].truncation_slots(),
+        [] as [usize; 0]
+    );
 }
 
 fn load(

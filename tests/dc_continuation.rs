@@ -138,7 +138,7 @@ impl ngspice_rs::devices::Device for Cubic {
         setup.conductance(self.nodes[0], self.nodes[1]);
         Ok(true)
     }
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "x1"
     }
     fn designator(&self) -> char {
@@ -204,7 +204,7 @@ struct Rejecting {
     accepted: Rc<Cell<usize>>,
 }
 impl ngspice_rs::devices::Device for Rejecting {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "x1"
     }
     fn designator(&self) -> char {
@@ -747,7 +747,10 @@ fn impossible_ideal_source_loops_fail_boundedly_without_a_regularized_answer() {
         )
         .unwrap_err();
         assert!(matches!(failure.report.outcome, DcOutcome::Exhausted));
-        assert!(!failure.report.stages.is_empty());
+        assert_ne!(
+            failure.report.stages,
+            [] as [ngspice_rs::analysis::bias::DcStage; 0]
+        );
         assert!(
             failure
                 .report
@@ -1133,7 +1136,10 @@ fn request_arguments_resolve_and_invalid_ones_fail() {
     )
     .unwrap_err();
     assert_eq!(failure.report.outcome, DcOutcome::Rejected);
-    assert!(failure.report.stages.is_empty());
+    assert_eq!(
+        failure.report.stages,
+        [] as [ngspice_rs::analysis::bias::DcStage; 0]
+    );
     for bad in [
         "continuation=dynamic",
         "adaptiter=0",

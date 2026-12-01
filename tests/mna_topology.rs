@@ -41,11 +41,9 @@ fn row_zero_is_the_only_unknown_not_an_implicit_ground() {
 
 #[test]
 fn empty_matrix_has_no_invented_ground_vertex() {
-    assert!(
-        SparseMatrix::new(0, 0)
-            .coupled_components()
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        SparseMatrix::new(0, 0).coupled_components().unwrap(),
+        [] as [usize; 0]
     );
 }
 

@@ -346,12 +346,8 @@ fn instantaneous_physical_residual_releases_all_bias_constraints() {
     circuit
         .bind_node_initialization(
             "b",
-            NodeInitialization::new(
-                3.,
-                netlist.location.clone(),
-                [(AnalysisKind::Transient, 3., 0.1)],
-            )
-            .unwrap(),
+            NodeInitialization::new(3., netlist.location, [(AnalysisKind::Transient, 3., 0.1)])
+                .unwrap(),
         )
         .unwrap();
     circuit.finalize().unwrap();

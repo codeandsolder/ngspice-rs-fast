@@ -632,7 +632,7 @@ fn the_registry_reports_a_bounded_y() {
         entry.support,
         ngspice_rs::devices::registry::DeviceSupport::Bounded
     ));
-    assert!(!entry.description.is_empty());
+    assert_ne!(entry.description, "");
 }
 
 #[test]

@@ -60,7 +60,7 @@ impl Fixture {
         let mut request = self.input();
         request
             .arguments
-            .extend(extra.iter().map(|s| s.to_string()));
+            .extend(extra.iter().map(std::string::ToString::to_string));
         let request = self.config.plan(request)?;
         let mut circuit = self.config.circuit(&self.netlist)?;
         companion_transient(&mut circuit, &request, &self.config.context())
@@ -73,7 +73,7 @@ impl Fixture {
         let mut request = self.input();
         request
             .arguments
-            .extend(extra.iter().map(|s| s.to_string()));
+            .extend(extra.iter().map(std::string::ToString::to_string));
         let request = self.config.plan(request)?;
         let mut circuit = self.config.circuit(&self.netlist)?;
         request.run(&mut circuit, &self.config.context())
@@ -184,7 +184,7 @@ impl Lti {
                 continue;
             }
             // Linear input on [start, end]: u(s) = u0 + slope (s - start).
-            let mid = 0.5 * (start + end);
+            let mid = f64::midpoint(start, end);
             let slope = self.slope(mid);
             let u0 = slope.mul_add(-(mid - start), self.input(mid));
             let mut m = vec![vec![0.; n + 2]; n + 2];

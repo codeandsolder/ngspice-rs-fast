@@ -519,7 +519,7 @@ mod tests {
             "Measurements for DC Analysis\n\n\n\nTotal analysis time (seconds) = 0.00339845\nStack = 0 bytes.\n",
             "Error: measure nohit when(WHEN) : out of interval\n .meas dc nohit when v(in)=2 failed!\n",
         ).unwrap();
-        assert!(report.sections[0].rows.is_empty());
+        assert_eq!(report.sections[0].rows, [] as [measurement::Row; 0]);
         assert_eq!(report.failures[0].run, Some(0));
         assert_eq!(report.failures[0].name, "nohit");
         assert!(compare(&report, &one(Analysis::Dc, []), |_| 0.).is_err());

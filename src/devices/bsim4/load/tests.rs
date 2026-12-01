@@ -508,7 +508,7 @@ fn smoothed_drain_preserves_small_signal_and_saturation_limits() {
         (1e-6, 9.803_921_191_697_806e-7),
         (1e-9, 9.803_921_568_250_522e-10),
         (1e-12, 9.803_921_568_627_074e-13),
-        (1e-15, 9.803_921_568_627_451e-16),
+        (1e-15, 9.803_921_568_627_45e-16),
         (1e-18, 9.803_921_568_627_452e-19),
     ] {
         let p = super::smooth_drain(sat, drain, delta)

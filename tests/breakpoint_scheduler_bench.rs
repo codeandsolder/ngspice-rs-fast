@@ -1,4 +1,4 @@
-//! Opt-in breakpoint scheduling throughput. Exercise actual BreakTable
+//! Opt-in breakpoint scheduling throughput. Exercise actual `BreakTable`
 //! operations, with no timing in the correctness oracle.
 use std::hint::black_box;
 use std::time::Instant;

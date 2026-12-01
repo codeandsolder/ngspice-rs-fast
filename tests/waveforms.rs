@@ -364,7 +364,7 @@ fn hand_built_function_asts_with_bad_field_counts_are_refused() {
                     feature.contains(&format!("sin with {keep} fields")),
                     "{feature}"
                 );
-                assert_eq!(location, Some(setter_at.clone()));
+                assert_eq!(location, Some(setter_at));
             }
             other => panic!("{keep}-field SIN accepted: {other:?}"),
         }

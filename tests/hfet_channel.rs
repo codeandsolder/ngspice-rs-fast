@@ -96,7 +96,7 @@ fn both_hfet_channels_match_c_at_forward_and_reverse_bias() {
     }
 }
 
-/// Unlike C HFETAload's sticky inverse flag, the orientation belongs to
+/// Unlike C `HFETAload`'s sticky inverse flag, the orientation belongs to
 /// each instance. Reordering unrelated devices must not change their bias.
 #[test]
 fn mixed_orientation_instances_are_independent() {

@@ -353,7 +353,7 @@ mod tests {
     fn limited_tail_preserves_representable_conductance_at_extreme_scales() -> SpiceResult<()> {
         // Independent 100-digit decimal evaluation of 4*g*exp(-2*z)/(1+exp(-2*z))^2.
         for (on, voltage, expected) in [
-            (1e300, 400., 1.467_149_833_671_074_9e-47),
+            (1e300, 400., 1.467_149_833_671_075e-47),
             (1e300, 700., 3.888_528_861_902_665e-308),
             (1e308, 720., 1.651_984_6e-317),
             (1e308, 727., Real::from_bits(3)),

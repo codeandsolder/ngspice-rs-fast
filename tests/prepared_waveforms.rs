@@ -283,7 +283,7 @@ R2 b 0 1k
             )
             .is_err()
     );
-    let mut missing = bundle.waveforms.clone();
+    let mut missing = bundle.waveforms;
     missing[0].source = "missing_source".into();
     assert!(
         config

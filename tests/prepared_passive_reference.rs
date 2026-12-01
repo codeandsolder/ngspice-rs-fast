@@ -117,7 +117,7 @@ fn bind_source_sweep(bundle: &PreparedBundle, arguments: &[String]) -> SpiceResu
         ));
     }
     let mut bound = arguments.to_vec();
-    for axis in bound.chunks_exact_mut(4) {
+    for axis in bound.as_chunks_mut::<4>().0 {
         let target = &axis[0];
         let mut matches = bundle.device_identities.iter().filter(|identity| {
             identity.scope.is_empty() && identity.displayed.eq_ignore_ascii_case(target)

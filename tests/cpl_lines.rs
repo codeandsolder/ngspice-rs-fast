@@ -1633,7 +1633,7 @@ fn noncommuting_singular_ac_cable_retains_exact_voltage_constraint() {
         let q = y12 / y11;
         let effective = y22 - y12 * q;
         let ratio = y11 / z;
-        let real = (0.5 * (ratio.magnitude() + ratio.re)).sqrt();
+        let real = f64::midpoint(ratio.magnitude(), ratio.re).sqrt();
         let characteristic = Complex::new(real, ratio.im / (2. * real));
         let current = characteristic / (one + characteristic);
         let ideal = -q * current / (two + Complex::real(1000.) * effective + two * q * q * current);

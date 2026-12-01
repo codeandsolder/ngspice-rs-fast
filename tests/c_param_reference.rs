@@ -54,10 +54,10 @@ fn evaluate(expr: &Expr, names: &BTreeMap<&str, f64>) -> f64 {
             then,
             otherwise,
         } => evaluate(
-            if evaluate(condition, names) != 0.0 {
-                then
-            } else {
+            if evaluate(condition, names) == 0.0 {
                 otherwise
+            } else {
+                then
             },
             names,
         ),

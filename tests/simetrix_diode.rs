@@ -1,5 +1,5 @@
 //! Source-selected diode integration. The physical references are independent
-//! SIMetrix Elements measurements and analytic electrical witnesses.
+//! `SIMetrix` Elements measurements and analytic electrical witnesses.
 use std::{path::Path, sync::Arc};
 
 use model_kernel_diode::MODEL_FAMILY;

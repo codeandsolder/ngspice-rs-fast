@@ -928,7 +928,9 @@ mod tests {
         // unrelated, non-nested sample sequences must pass.
         let line = |t: f64| 2.0f64.mul_add(t, 1.0);
         let got = sampled(&times(0.25), line);
-        let mut odd: Vec<f64> = (0..=40).map(|i| (i as f64 * 0.2437).min(STOP)).collect();
+        let mut odd: Vec<f64> = (0..=40)
+            .map(|i| (f64::from(i) * 0.2437).min(STOP))
+            .collect();
         odd.dedup();
         odd.push(STOP);
         odd.dedup();
@@ -945,7 +947,7 @@ mod tests {
         let got = plot(&[(0.0, 1.0), (1.0, 1.2), (10.0, 3.0)]);
         let want = plot(&[(0.0, 1.0), (10.0, 3.0)]);
         run(&got, &want, &[]).unwrap();
-        let mut wrong = want.clone();
+        let mut wrong = want;
         wrong.point_mut(1).unwrap()[1] = Complex::real(3.1);
         let error = run(&got, &wrong, &[]).unwrap_err();
         assert!(
@@ -1095,7 +1097,7 @@ mod tests {
     #[test]
     fn current_uses_its_own_absolute_floor_and_relative_scales_with_value() {
         let want = edit(&sampled(&times(1.0), |_| 0.0), |_, v| {
-            v[1] = Variable::new("i(v1)", "current")
+            v[1] = Variable::new("i(v1)", "current");
         });
         let mut got = want.clone();
         for row in got.rows_mut() {
@@ -1273,9 +1275,15 @@ mod tests {
     #[test]
     fn non_source_devices_and_out_of_range_corners_are_ignored() {
         let netlist = deck("v1 in 0 dc 1");
-        assert!(deck_breakpoints(&netlist, 1.0, 5.0).unwrap().is_empty());
+        assert_eq!(
+            deck_breakpoints(&netlist, 1.0, 5.0).unwrap(),
+            [] as [f64; 0]
+        );
         let netlist = deck("v1 in 0 pwl(0 0 9 1)");
-        assert!(deck_breakpoints(&netlist, 1.0, 5.0).unwrap().is_empty());
+        assert_eq!(
+            deck_breakpoints(&netlist, 1.0, 5.0).unwrap(),
+            [] as [f64; 0]
+        );
     }
 
     #[test]

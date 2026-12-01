@@ -556,7 +556,7 @@ fn user_calls_are_syntax_until_evaluated() {
         }
         other => panic!("{other:?}"),
     }
-    assert!(e.references().is_empty());
+    assert_eq!(e.references(), [] as [&str; 0]);
 }
 
 fn round_trip(text: &str) -> String {

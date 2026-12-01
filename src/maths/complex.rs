@@ -1664,10 +1664,10 @@ mod tests {
             plan.refresh(Some(Arc::clone(&pattern)), &a, &e, &groups)
                 .unwrap();
             assert!(!plan.uses_circuit_pattern());
-            if let Some((old, contains)) = previous.take() {
-                if contains == (row, col) {
-                    assert!(Arc::ptr_eq(&old, &plan.pattern));
-                }
+            if let Some((old, contains)) = previous.take()
+                && contains == (row, col)
+            {
+                assert!(Arc::ptr_eq(&old, &plan.pattern));
             }
             previous = Some((Arc::clone(&plan.pattern), (row, col)));
             let omega = 2.;

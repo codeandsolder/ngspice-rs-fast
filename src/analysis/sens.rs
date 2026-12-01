@@ -2517,7 +2517,7 @@ mod tests {
         let mut result = [Complex::ZERO; 3];
         perturbed
             .visit_products(&x, |row, [real, imaginary]| {
-                result[row] = Complex::new(real.total(), imaginary.total())
+                result[row] = Complex::new(real.total(), imaginary.total());
             })
             .unwrap();
         assert_eq!(result, [Complex::real(1.), Complex::ZERO, Complex::ZERO]);
@@ -2528,7 +2528,7 @@ mod tests {
             .unwrap()
             .negate()
             .visit_products(&x, |row, [real, imaginary]| {
-                result[row] = Complex::new(real.total(), imaginary.total())
+                result[row] = Complex::new(real.total(), imaginary.total());
             })
             .unwrap();
         assert_eq!(result, [Complex::ZERO; 3]);
@@ -2631,7 +2631,7 @@ mod tests {
         let mut seen = Vec::new();
         perturbed
             .visit_products(&[Complex::real(1.); 4], |row, [real, imaginary]| {
-                seen.push((row, Complex::new(real.total(), imaginary.total())))
+                seen.push((row, Complex::new(real.total(), imaginary.total())));
             })
             .unwrap();
         assert_eq!(
@@ -2693,7 +2693,7 @@ mod tests {
         ));
         let capacity = tainted.capacity();
         mask_nonfinite(&mut rhs, &blocks, &mut tainted);
-        assert!(tainted.is_empty());
+        assert_eq!(tainted, [] as [bool; 0]);
         assert_eq!(tainted.capacity(), capacity);
         assert!(!probe_tainted(Probe::Current { row: 0 }, &blocks, &tainted));
         assert!(rhs.is_finite());

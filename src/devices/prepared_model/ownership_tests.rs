@@ -224,7 +224,9 @@ fn numeric_load_context_transitions_reuse_the_prepared_recipes() {
     let base = ModelContext::default();
     run.validate_context(&base).unwrap();
     let _ = preparation_metrics::take();
-    let first = run.point(&base).unwrap().device(&circuit, 3) as *const dyn crate::devices::Device;
+    let first = std::ptr::from_ref::<dyn crate::devices::Device>(
+        run.point(&base).unwrap().device(&circuit, 3),
+    );
     for context in [
         base.with_frequency(1e6),
         base.with_source_factor(0.25),
@@ -257,7 +259,9 @@ fn single_lane_change_preserves_other_views_and_skips_unaffected_tiles() {
     let context = ModelContext::default();
     let initial = run.point(&context).unwrap();
     let addresses: Vec<_> = (0..129)
-        .map(|index| initial.device(&circuit, index) as *const dyn crate::devices::Device)
+        .map(|index| {
+            std::ptr::from_ref::<dyn crate::devices::Device>(initial.device(&circuit, index))
+        })
         .collect();
     drop(initial);
     let first = circuit.bind_instance_target("m3", "g").unwrap();
@@ -283,7 +287,7 @@ fn single_lane_change_preserves_other_views_and_skips_unaffected_tiles() {
     // Stage a valid replacement in the first tile and an invalid one in
     // the second. Even the first tile must keep its old recipe and view.
     let before = run.point(&changed).unwrap();
-    let first_view = before.device(&circuit, 3) as *const dyn crate::devices::Device;
+    let first_view = std::ptr::from_ref::<dyn crate::devices::Device>(before.device(&circuit, 3));
     drop(before);
     let rejected = context
         .with_instance_override(first.at(3e-3).unwrap())
@@ -337,7 +341,9 @@ fn dense_candidate_grouping_preserves_unchanged_lanes_and_rejects_duplicate_site
         let run = circuit.prepare_run();
         let point = run.point(&context).unwrap();
         (0..129)
-            .map(|index| point.device(&circuit, index) as *const dyn crate::devices::Device)
+            .map(|index| {
+                std::ptr::from_ref::<dyn crate::devices::Device>(point.device(&circuit, index))
+            })
             .collect()
     };
     let _ = preparation_metrics::take();
@@ -360,7 +366,7 @@ fn dense_candidate_grouping_preserves_unchanged_lanes_and_rejects_duplicate_site
                 index != 3
             );
         }
-        point.device(&circuit, 3) as *const dyn crate::devices::Device
+        std::ptr::from_ref::<dyn crate::devices::Device>(point.device(&circuit, 3))
     };
     let mut invalid = candidate(false);
     invalid.push(CandidateNumericOverride::Instance(
@@ -405,7 +411,7 @@ fn native_candidate_groups_retain_only_exactly_unchanged_recipes() {
     let address = {
         let run = circuit.prepare_run();
         let point = run.point(&context).unwrap();
-        point.device(&circuit, 2) as *const dyn crate::devices::Device
+        std::ptr::from_ref::<dyn crate::devices::Device>(point.device(&circuit, 2))
     };
     let _ = preparation_metrics::take();
     // Remove one site, add a different one, and keep the last group intact.
@@ -462,7 +468,7 @@ fn two_fixed_override_slots_invalidate_independent_device_recipes() {
     let run = circuit.prepare_run();
     let address = {
         let point = run.point(&initial).unwrap();
-        point.device(&circuit, 1) as *const dyn crate::devices::Device
+        std::ptr::from_ref::<dyn crate::devices::Device>(point.device(&circuit, 1))
     };
     let _ = preparation_metrics::take();
     let point = run.point(&changed).unwrap();
@@ -499,7 +505,7 @@ fn unrelated_candidate_retains_context_only_storage_preparation() {
         let point = run.point(&warm).unwrap();
         let device = point.device(&circuit, ordinal);
         assert!(!std::ptr::eq(circuit.devices()[ordinal].as_ref(), device));
-        device as *const dyn crate::devices::Device
+        std::ptr::from_ref::<dyn crate::devices::Device>(device)
     };
     let changed = warm
         .with_resistor_override(resistor.at_resistance(250.).unwrap())
@@ -578,7 +584,9 @@ fn native_osdi_sessions_follow_exact_setup_dependencies() -> anyhow::Result<()> 
     let initial = ModelContext::new(27., 27.);
     let address = |context: &ModelContext| -> anyhow::Result<*const dyn crate::devices::Device> {
         let point = run.point(context)?;
-        Ok(point.device(&circuit, ordinal) as *const dyn crate::devices::Device)
+        Ok(std::ptr::from_ref::<dyn crate::devices::Device>(
+            point.device(&circuit, ordinal),
+        ))
     };
     let original = address(&initial)?;
     let target = circuit.bind_resistor_target("r1")?;

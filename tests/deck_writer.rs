@@ -528,7 +528,7 @@ fn unrepresentable_asts_are_explicit_errors() {
     refused(&n, "out of range");
 
     // A stray closing card.
-    let mut n = base.clone();
+    let mut n = base;
     n.cards.push(ngspice_rs::netlist::ast::ScopedCard {
         kind: ScopedCardKind::Ends,
         source: n.cards[0].source.clone(),
@@ -623,7 +623,7 @@ fn malformed_function_asts_are_refused() {
         f.values.truncate(1);
     }
     refused(&n, "fields");
-    let mut n = base.clone();
+    let mut n = base;
     n.devices[0].parameters[0].name = "exp".into();
     refused(&n, "holds a sin");
 }

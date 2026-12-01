@@ -1064,8 +1064,8 @@ mod tests {
                     )
                     .is_err()
                 );
-                assert!(context.system.a.triplets().is_empty());
-                assert!(context.system.e.triplets().is_empty());
+                assert_eq!(context.system.a.triplets(), []);
+                assert_eq!(context.system.e.triplets(), []);
                 stamp_reset(
                     "z1",
                     node_stamps(&real, StampPart::Real)

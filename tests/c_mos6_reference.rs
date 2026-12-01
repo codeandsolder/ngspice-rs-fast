@@ -227,7 +227,7 @@ fn classic_mos_intrinsic_op_matches_captured_c() {
             3,
             9.133_470_726_803_669e-4,
             -3.394_570_995_346_575e-12,
-            -9.133_470_692_857_960e-4,
+            -9.133_470_692_857_96e-4,
             9.133_470_726_803_705e-4,
         ),
         (
@@ -241,7 +241,7 @@ fn classic_mos_intrinsic_op_matches_captured_c() {
             9,
             9.133_470_726_803_669e-4,
             -3.394_570_995_346_575e-12,
-            -9.133_470_692_857_960e-4,
+            -9.133_470_692_857_96e-4,
             9.133_470_726_803_705e-4,
         ),
     ] {
@@ -316,10 +316,9 @@ fn classic_mos_intrinsic_transient_matches_c() {
         for polarity in [1., -1.] {
             let deck = format!(
                 "classic MOS transient observations\n\
-                vd d 0 PWL(0 {} 2n {})\nvg g 0 PWL(0 {} 2n {})\nvs s 0 0\n\
+                vd d 0 PWL(0 {} 2n {polarity})\nvg g 0 PWL(0 {} 2n {})\nvs s 0 0\n\
                 vb b 0 PWL(0 {} 2n {})\n{}\n.tran 20p 2n 0 5p\n",
                 0.4 * polarity,
-                polarity,
                 2.2 * polarity,
                 2.6 * polarity,
                 -0.8 * polarity,

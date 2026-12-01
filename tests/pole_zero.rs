@@ -113,7 +113,7 @@ fn a_series_rlc_has_a_conjugate_pole_pair_positive_part_first() {
     .unwrap();
     let poles = roots(&plot, "pole");
     assert_eq!(poles.len(), 2);
-    assert!(roots(&plot, "zero").is_empty());
+    assert_eq!(roots(&plot, "zero"), [] as [ngspice_rs::Complex; 0]);
     let (sigma, omega) = (
         -r / (2.0 * l),
         (r / (2.0 * l))
@@ -256,7 +256,7 @@ fn a_capacitor_across_an_ideal_supply_adds_no_spurious_pole() {
     .unwrap();
     assert_eq!(roots(&plot, "pole").len(), 1, "{plot:?}");
     assert_close(roots(&plot, "pole")[0], -1e3, 0.0, 1e-12);
-    assert!(roots(&plot, "zero").is_empty());
+    assert_eq!(roots(&plot, "zero"), [] as [ngspice_rs::Complex; 0]);
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn a_resistive_circuit_gives_an_empty_real_plot() {
     .unwrap();
     // C writes `Flags: real`, no variables and one point.
     assert_eq!(plot.flags(), PlotFlags::Real);
-    assert!(plot.variables().is_empty());
+    assert_eq!(plot.variables(), []);
     assert_eq!(plot.point_count(), 1);
 }
 
@@ -362,7 +362,7 @@ fn native_polynomial_source_preserves_the_rc_pole() {
     let poles = roots(&plot, "pole");
     assert_eq!(poles.len(), 1);
     assert_close(poles[0], -1000., 0., 1e-12);
-    assert!(roots(&plot, "zero").is_empty());
+    assert_eq!(roots(&plot, "zero"), [] as [ngspice_rs::Complex; 0]);
 }
 
 #[test]

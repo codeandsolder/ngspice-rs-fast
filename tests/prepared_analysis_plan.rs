@@ -31,7 +31,7 @@ fn produce(
     for artifact in bundle.artifacts() {
         fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
     }
-    let netlist = Parser::new().parse_file(&dir.path().join(&bundle.primary.filename))?;
+    let netlist = Parser::new().parse_file(dir.path().join(&bundle.primary.filename))?;
     Ok((dir, bundle, netlist))
 }
 
@@ -81,7 +81,10 @@ fn hspice_nested_transient_rebinds_timing_and_keeps_source_order() -> anyhow::Re
             .collect::<Vec<_>>();
         assert!(time[0] >= 12e-9 - 1e-22);
         assert!((time.last().unwrap() - 30e-9).abs() < 1e-22);
-        assert!(time.iter().any(|&value| (value - duration).abs() < 1e-22) == (duration >= 12e-9));
+        assert_eq!(
+            time.iter().any(|&value| (value - duration).abs() < 1e-22),
+            (duration >= 12e-9)
+        );
         assert!(
             plot.column("v(out)")
                 .unwrap()
@@ -164,7 +167,7 @@ fn hspice_nested_ac_binds_shared_device_parameters_and_temperature() -> anyhow::
     )?;
     let mut count = 0;
     plan.run(&work, |result| {
-        let r = 1000. * (1 + count % 2) as f64;
+        let r = 1000. * f64::from(1 + count % 2);
         assert!((result.coordinates[0].value - r).abs() < 1e-12);
         assert!(
             (result.coordinates[1].value - 50.0f64.mul_add((count / 2) as f64, 25.)).abs() < 1e-12
@@ -508,9 +511,9 @@ fn hspice_nested_ac_uses_level_three_junction_temperature_and_model_rebind() -> 
     // temperature and saturation-current pair; 1 kHz branch admittance.
     // Use emitted VJ=PHP=0.8 and DCAP=2 (FC=FCS=0), not native defaults.
     let expected = [
-        (-1.079_754_939_368_119_4e-2, -1.727_875_959_474_386_1e-8),
-        (-2.159_509_878_636_238_5e-2, -1.727_875_959_474_386_1e-8),
-        (-2.547_261_813_395_175_2e-1, -1.889_437_189_278_249e-8),
+        (-1.079_754_939_368_119_4e-2, -1.727_875_959_474_386e-8),
+        (-2.159_509_878_636_238_5e-2, -1.727_875_959_474_386e-8),
+        (-2.547_261_813_395_175e-1, -1.889_437_189_278_249e-8),
         (-5.094_523_626_780_351e-1, -1.889_437_189_278_249e-8),
     ];
     let mut count = 0;

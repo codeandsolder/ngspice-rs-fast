@@ -1,5 +1,5 @@
 //! Independent physical BSIM4 sensitivity references. The C-compatible
-//! .sens oracle is covered separately in tests/bsim4_sens.rs.
+//! .sens oracle is covered separately in `tests/bsim4_sens.rs`.
 use std::path::Path;
 
 use ngspice_rs::analysis::RunConfig;

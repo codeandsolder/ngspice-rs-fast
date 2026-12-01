@@ -565,7 +565,7 @@ mod tests {
                             }),
                             bits(&expected),
                             "{text} at {point:?}"
-                        )
+                        );
                     }
                     (Err(actual), Err(expected)) => assert_eq!(
                         actual.to_string(),
@@ -597,7 +597,7 @@ mod tests {
                     match (old.evaluate(&env), new.evaluate(&env)) {
                         (Ok(old), Ok(new)) => assert_eq!(bits(&old), bits(&new), "{text}"),
                         (Err(old), Err(new)) => {
-                            assert_eq!(old.to_string(), new.to_string(), "{text}")
+                            assert_eq!(old.to_string(), new.to_string(), "{text}");
                         }
                         (old, new) => panic!("{text}: {old:?} != {new:?}"),
                     }
@@ -702,10 +702,10 @@ mod tests {
                             gradient: actual.gradient.to_vec()
                         }),
                         bits(&expected)
-                    )
+                    );
                 }
                 (Err(actual), Err(expected)) => {
-                    assert_eq!(actual.to_string(), expected.to_string())
+                    assert_eq!(actual.to_string(), expected.to_string());
                 }
                 (actual, expected) => panic!("{actual:?} != {expected:?}"),
             }

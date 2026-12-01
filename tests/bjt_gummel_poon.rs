@@ -294,7 +294,7 @@ fn newton_and_companion_jacobians_are_exact() {
             let context = ModelContext::new(temperature, 27.);
             let (bias, history) = solved(&c, &context);
             // Move off the solution so every branch carries a nonzero residual.
-            let mut x = bias.clone();
+            let mut x = bias;
             for (i, value) in x.as_mut_slice().iter_mut().enumerate() {
                 *value = 0.003f64.mul_add((i % 5) as f64 - 2., *value);
             }

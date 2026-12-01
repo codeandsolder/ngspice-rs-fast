@@ -84,7 +84,7 @@ fn run(name: &str, text: &str, verify: impl Fn(&Plot)) {
         let plots = plan.run_plots(&mut circuit, &config.context()).unwrap();
         report(name, "analysis_retained", 1, started.elapsed());
         report_final_cache(name, "retained_final_cache_epoch", &circuit);
-        assert!(!plots.is_empty());
+        assert_ne!(plots, [] as [ngspice_rs::analysis::Plot; 0]);
         for plot in &plots {
             assert!(plot.is_finite());
         }
@@ -282,7 +282,7 @@ fn transient_stats(name: &str, text: &str) {
     }
 }
 
-pub(super) fn rc() {
+pub fn rc() {
     let text = rc_text(64, 1000);
     run("rc_transient", &text, |plot| {
         let out = plot.column("v(n1)").unwrap();
@@ -314,7 +314,7 @@ fn verify_inverter(plot: &Plot) {
     );
 }
 
-pub(super) fn nonlinear() {
+pub fn nonlinear() {
     let text = nonlinear_text(48, 64);
     run("nonlinear_mixed", &text, verify_inverter);
     // A separate operating-point load fixture with both channels conducting.
@@ -357,13 +357,13 @@ fn verify_compact(plot: &Plot) {
     }
 }
 
-pub(super) fn compact() {
+pub fn compact() {
     let text = compact_text(96, 32, true);
     run("compact_model_array", &text, verify_compact);
     load_kernel("compact_model_device_load", &text, 64);
 }
 
-pub(super) fn compact_bsim4() {
+pub fn compact_bsim4() {
     let text = compact_text(96, 32, false);
     run("bsim4_model_array", &text, verify_compact);
     load_kernel("bsim4_device_load", &text, 64);
@@ -371,7 +371,7 @@ pub(super) fn compact_bsim4() {
 
 /// A long settled-bias run isolates nonlinear constitutive evaluation,
 /// state writeback, and sparse assembly from parsing, solving and encoding.
-pub(super) fn bsim4_load_kernel(diverse: bool) {
+pub fn bsim4_load_kernel(diverse: bool) {
     let (name, text) = if diverse {
         ("bsim4_modes_load_kernel", compact_modes_text(32))
     } else {
@@ -425,7 +425,7 @@ fn compact_modes_text(sweeps: u32) -> String {
     deck
 }
 
-pub(super) fn compact_modes() {
+pub fn compact_modes() {
     let text = compact_modes_text(32);
     run("compact_mode_matrix", &text, |plot| {
         let last = plot.point_count() - 1;
@@ -486,13 +486,13 @@ fn verify_ltra(plot: &Plot) {
     assert!(out.into_iter().any(|v| v.re > 0.1));
 }
 
-pub(super) fn ltra() {
+pub fn ltra() {
     let text = ltra_text(1500);
     run("ltra_history", &text, verify_ltra);
     transient_stats("ltra_history", &text);
 }
 
-pub(super) fn parameters() {
+pub fn parameters() {
     let text = "independent resistor and stimulus ensemble\nv1 in 0 1\nr1 in out 1k\nr2 out 0 1k\n.dc @r1[resistance] 1k 16k 1k v1 1 8 1\n.end\n";
     run("parameter_ensemble", text, |plot| {
         assert_eq!(plot.point_count(), 128);
@@ -590,9 +590,9 @@ pub(super) fn parameters() {
     }
 }
 
-pub(super) fn smoke() {
+pub fn smoke() {
     run("smoke_rc", &rc_text(4, 100), |p| {
-        assert!(p.point_count() > 10)
+        assert!(p.point_count() > 10);
     });
     let mixed = nonlinear_text(2, 4);
     run("smoke_nonlinear", &mixed, verify_inverter);

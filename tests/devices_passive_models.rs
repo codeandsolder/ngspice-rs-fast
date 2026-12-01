@@ -614,7 +614,10 @@ fn modeled_noise_uses_the_same_resistor_kernel_and_model_identity() {
             device.noise(&context, &mut modeled_sources).unwrap(),
             DeviceNoise::Noiseless
         );
-        assert!(modeled_sources.is_empty());
+        assert_eq!(
+            modeled_sources,
+            [] as [ngspice_rs::devices::noise::NoiseSource; 0]
+        );
     }
 }
 

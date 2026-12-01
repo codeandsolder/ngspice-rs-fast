@@ -133,11 +133,10 @@ fn mos1_cutoff_linear_saturation_reversal_and_polarity_follow_square_law() {
     for (family, pol) in [("nmos", 1.), ("pmos", -1.)] {
         for (vd, vg) in [(0.2_f64, 0.), (0.2, 2.), (2., 2.), (-0.2, 2.), (-2., 2.)] {
             let mut c = circuit(&format!(
-                "vd d 0 {}\nvg g 0 {}\nvb bulk 0 {}\nm1 d g 0 bulk mm w=10u l=1u\n.model mm {family}(vto={} kp=1e-4 lambda=0.02)",
+                "vd d 0 {}\nvg g 0 {}\nvb bulk 0 {}\nm1 d g 0 bulk mm w=10u l=1u\n.model mm {family}(vto={pol} kp=1e-4 lambda=0.02)",
                 pol * vd,
                 pol * vg,
-                pol * vd.min(0.),
-                pol
+                pol * vd.min(0.)
             ));
             let p = run(&mut c, AnalysisKind::OperatingPoint, &[]).unwrap();
             let vds = f64::abs(vd);
@@ -524,7 +523,7 @@ fn gmin_stepping_resolves_a_singular_initial_jacobian_without_accepting_trials()
             setup.conductance(self.nodes[0], self.nodes[1]);
             Ok(true)
         }
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "x1"
         }
         fn designator(&self) -> char {

@@ -749,7 +749,7 @@ mod tests {
                     let reference = shared.as_ref().clone();
                     for step in 0..500 {
                         let index = (step * 97 + worker * 43) % 500;
-                        let t = index as Real * 0.0002;
+                        let t = Real::from(index) * 0.0002;
                         let limit = if step % 2 == 0 {
                             Limit::Left
                         } else {
@@ -784,7 +784,7 @@ mod tests {
         });
         let a = StochasticWaveform::new(spec).unwrap();
         let expected: Vec<_> = (0..400)
-            .map(|i| a.value_at(i as Real * 0.001, Limit::Right).unwrap())
+            .map(|i| a.value_at(Real::from(i) * 0.001, Limit::Right).unwrap())
             .collect();
         for (i, &value) in expected.iter().enumerate().rev() {
             assert_eq!(a.value_at(i as Real * 0.001, Limit::Right).unwrap(), value);

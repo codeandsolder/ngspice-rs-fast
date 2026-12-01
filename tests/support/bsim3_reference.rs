@@ -1,7 +1,7 @@
 //! Independent body derivatives from physical DC and charge observations.
 //!
 //! The native BSIM3 source has known derivative inconsistencies in its
-//! body-potential clamp and CTM VdseffCV product rule. Differentiating the
+//! body-potential clamp and CTM `VdseffCV` product rule. Differentiating the
 //! stored quantities in C itself avoids reproducing the erroneous derivative.
 use model_compact_intrinsic::bsim3v33::Bias;
 use ngspice_conformance::{
@@ -10,7 +10,7 @@ use ngspice_conformance::{
 };
 use std::{fmt::Write as _, fs, path::Path};
 
-pub(super) struct BodyProbe<'a> {
+pub struct BodyProbe<'a> {
     pub binary: &'a Path,
     pub model: &'a str,
     pub instance: &'a str,

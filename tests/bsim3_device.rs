@@ -510,7 +510,7 @@ fn nqs_states_are_independent_and_not_electrical_shunt_targets() {
     assert_eq!(one.constitutive_nodes().len(), 1);
     assert_eq!(two.constitutive_nodes().len(), 1);
     assert_ne!(one.constitutive_nodes(), two.constitutive_nodes());
-    assert!(three.constitutive_nodes().is_empty());
+    assert_eq!(three.constitutive_nodes(), []);
     for node in one
         .constitutive_nodes()
         .iter()
@@ -629,13 +629,7 @@ fn acnqs_only_keeps_the_quasi_static_transient_law() {
             ));
             let config = RunConfig::from_netlist(&netlist).unwrap();
             let mut circuit = config.circuit(&netlist).unwrap();
-            assert!(
-                circuit
-                    .device("m1")
-                    .unwrap()
-                    .constitutive_nodes()
-                    .is_empty()
-            );
+            assert_eq!(circuit.device("m1").unwrap().constitutive_nodes(), []);
             config
                 .plan_for(&netlist.analyses[0])
                 .unwrap()
