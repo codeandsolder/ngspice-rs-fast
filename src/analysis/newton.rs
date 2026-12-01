@@ -753,12 +753,17 @@ struct Phases<'a, T, F> {
 impl<T, F> Phases<'_, T, F> {
     /// Float is the only mode in which the current load may be accepted.
     /// The first floating pass after a nodeset-fixed phase is compulsory.
-    const fn float_converged(&self, phase: IterationPhase, noncon: bool, ipass: &mut bool) -> bool {
+    const fn float_converged(
+        nodesets: bool,
+        phase: IterationPhase,
+        noncon: bool,
+        ipass: &mut bool,
+    ) -> bool {
         if !matches!(phase, IterationPhase::Float) {
             return false;
         }
-        let pending = self.nodesets && *ipass;
-        if self.nodesets {
+        let pending = nodesets && *ipass;
+        if nodesets {
             *ipass = false;
         }
         !noncon && !pending
@@ -1043,7 +1048,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             storage.spare_trial = Some(trial);
             continue;
         }
-        if phases.float_converged(phase, noncon, &mut ipass) {
+        if Phases::<T, F>::float_converged(phases.nodesets, phase, noncon, &mut ipass) {
             // NIiter returns before swapping CKTrhs and CKTrhsOld:
             // the solution ngspice keeps (CKTdump writes CKTrhsOld,
             // the next solve starts from it) is the iterate the last
