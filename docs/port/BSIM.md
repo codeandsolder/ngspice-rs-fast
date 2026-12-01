@@ -29,6 +29,28 @@ temperature sweeps and reset. Native references include internal prime and
 charge coordinates. The physical laws are shared, not separate solver-side
 copies of the native model.
 
+## HSPICE source-selected BSIM3
+
+The prepared source binding accepts exact v3.2.4 and v3.3 artifacts from
+the source preprocessor's level 49/53 projection, including CAPMOD 0–3
+and qualified QS/NQS modes. It checks the artifact's physical release
+against the occurrence parameter schema and scope. The v3.2 IC vector
+is ordered VDS/VGS/VBS; v3.3 has separate scalar IC slots. Component
+presence and the source OFF flag survive binding, including explicit
+zero IC values. The trial/load policy consumes VBS/VGS/VDS in its
+existing order and fills only absent components during UIC.
+
+A prepared occurrence is already source-resolved: physical SI geometry
+and source junction/overlap laws belong to the immutable artifact. It
+never joins the native v3.2 accepted setup history and does not compound
+LMLT on repeated analyses. Ambient and gmin re-preparation reuses the
+artifact; candidate changes that alter source bin, release, charge layout
+or nominal model temperature require transactional elaboration. The
+solver allocates its existing physical prime and charge-deficit rows
+from the actual artifact metadata; there is no duplicate source-specific
+MOS equation implementation. Prepared source noise remains explicitly
+unavailable.
+
 **BSIM4 (4.8.3, `bsim4/`, levels 14/54) is ported and simulates every
 analysis C supports for it:** `.op`, `.dc` (sources, temperature, instance
 parameters), `.ac`, `.noise`, `.pz`, `.tf`, `.disto` (BSIM4 has no `DEVdisto`,

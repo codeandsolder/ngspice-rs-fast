@@ -575,3 +575,6 @@ fn prepared_source_occurrence_retains_physical_taylor_histories() -> anyhow::Res
     }
     Ok(())
 }
+
+#[path = "prepared_bsim3/releases.rs"]
+mod releases;
