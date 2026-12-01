@@ -25,9 +25,7 @@ use crate::devices::limiting::{fetlim, limvds, pnjlim};
 use crate::devices::models::{ModelContext, ResolvedModel};
 use crate::devices::nonlinear::{JunctionPoint, junction_companion};
 use crate::devices::physical_dae::TaylorContext;
-use crate::devices::prepared_model::taylor::{
-    Workspace, gather_coordinates, record_guards, stamp_output,
-};
+use crate::devices::prepared_model::taylor::{Origin, Projection, Workspace};
 use crate::devices::state::{DeviceState, IterationPhase};
 use crate::devices::traits::{Device, PhysicalChargeHistory, StampContext};
 use crate::netlist::ast::DeviceInstance;
@@ -1329,70 +1327,41 @@ impl Device for Bsim3 {
     }
 
     fn assemble_nonlinear_taylor(&self, context: &mut TaylorContext<'_>) -> SpiceResult<()> {
-        use model_kernel_api::taylor::{TaylorCapability, TaylorInput};
         let model = context.model;
         let cached = self.ensure(model.temperature, model.nominal_temperature, model.gmin)?;
         cached.require_charge(&self.location)?;
-        let descriptor = cached.artifact.descriptor();
-        let order = context.time.order();
-        if !matches!(descriptor.taylor, TaylorCapability::Computed { max_order } if order <= max_order)
-        {
-            return Err(SpiceError::Unsupported {
-                feature: format!("physical Taylor order {order} for {}", self.name),
-                location: Some(self.location.clone()),
-            });
-        }
-        let width = self.terminals.len();
-        let rows = self
-            .terminals
-            .iter()
-            .map(|&node| context.unknowns.checked_node_row(node))
-            .collect::<SpiceResult<Vec<_>>>()?;
-        let mut workspace = self.taylor_workspace.borrow_mut();
-        if workspace.as_ref().is_none_or(|value| value.order != order) {
-            *workspace = Some(Workspace::new(width, order)?);
-        }
-        let Workspace {
-            coordinates,
-            output,
-            ..
-        } = workspace
-            .as_mut()
-            .ok_or_else(|| SpiceError::circuit("missing BSIM3 Taylor workspace"))?;
-        gather_coordinates(context, &rows, &descriptor.equations, 0., coordinates)?;
-        // Reference electrical voltages to intrinsic source exactly as the
-        // scalar load does. The signed charge coordinate is not a voltage.
-        for degree in coordinates.chunks_exact_mut(width) {
-            let origin = degree[cached.metadata.intrinsic_rows[2]];
-            for (row, value) in degree.iter_mut().enumerate() {
-                if Some(row) != cached.metadata.deficit_row {
-                    *value -= origin;
-                }
-            }
-        }
-        let mut point = output.point();
-        cached
-            .artifact
-            .evaluate_taylor(
-                &cached.prepared,
-                TaylorInput {
-                    order,
-                    coefficients: coordinates,
-                },
-                &mut point,
-            )
-            .map_err(kernel_error)?;
-        let scale = self.polarity * cached.metadata.multiplier;
-        stamp_output(
+        let projection = Projection::new(
             context,
-            &rows,
-            &descriptor.equations,
+            cached.artifact.descriptor(),
+            &self.terminals,
+            &self.name,
+            Some(&self.location),
+        )?;
+        let mut workspace = self.taylor_workspace.borrow_mut();
+        let evaluation = projection.evaluate(
+            context,
+            &mut workspace,
+            Origin {
+                electrical_reference: Some(cached.metadata.intrinsic_rows[2]),
+                ..Origin::default()
+            },
+            |input, point| {
+                cached
+                    .artifact
+                    .evaluate_taylor(&cached.prepared, input, point)
+                    .map_err(kernel_error)
+            },
+        )?;
+        let scale = self.polarity * cached.metadata.multiplier;
+        projection.stamp(
+            context,
             |row| {
                 history_rows(&cached.metadata)
                     .find_map(|(i, slot)| (row == i).then_some((slot, 1. / scale)))
             },
-            &point,
+            &evaluation,
         )?;
+        let coordinates = evaluation.coordinates();
         if let Some(row) = cached.metadata.deficit_row {
             context.candidate_state(slot::DEFICIT, coordinates[row])?;
         }
@@ -1400,7 +1369,7 @@ impl Device for Bsim3 {
         // never by this ordinary scalar observation refresh.
         if context.output.guards.is_some() {
             let mut buffer = self.output.borrow_mut();
-            let observed = cached.evaluate(&coordinates[..width], &mut buffer.point())?;
+            let observed = cached.evaluate(coordinates, &mut buffer.point())?;
             let [drain, gate, source, bulk] = cached.metadata.intrinsic_rows;
             let vbs = self.polarity * (coordinates[bulk] - coordinates[source]);
             let vgs = self.polarity * (coordinates[gate] - coordinates[source]);
@@ -1418,7 +1387,7 @@ impl Device for Bsim3 {
                 }
             }
         }
-        record_guards(context, &point)
+        Ok(())
     }
 
     fn assemble_nonlinear_charge(
