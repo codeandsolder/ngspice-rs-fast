@@ -17,6 +17,7 @@ equivalents are `src/frontend/main.c`, the batch path of `src/ngspice.c`
 | `spice-rs tokens <netlist>` | dumps the token stream |
 | `spice-rs parse <netlist>` | builds the semantic netlist and reports unported gaps |
 | `spice-rs simulate --output <path> <netlist>` | runs every analysis of the deck in ngspice batch order and writes one ASCII rawfile with a plot per analysis |
+| `spice-rs simulate-bundle --output <path> <bundle-directory>` | reads the current producer manifest and executes the complete prepared artifact graph, preserving the typed analysis order |
 | `spice-rs devices` | lists every device designator as `ported` (built from its card), `bounded` (built from a deck for a stated subset: D/Q/M/J/Z/O/U, S/W, X) or `pending` (`NotYetPorted` with its C reference) |
 | `spice-rs analyses` | lists every analysis kind with its status: `.op`/`.dc`/`.ac`/`.tran`/`.noise`/`.disto`/`.pz`/`.sens`/`.tf`/`.sp` are driver-backed bounded subsets, and `.four` post-processes the `.tran` plot |
 | `spice-rs help`, `spice-rs version` | usage and version |
@@ -33,7 +34,7 @@ variable) reaches the parser for every command that reads a deck. It does not
 change the device node table: `Circuit` always builds its `NodeTable` with
 aliasing on, so a deck using `gnd` folds to `0` either way. That is pre-existing
 `devices` behaviour, not something `simulate` chooses. `--output` is
-accepted by `simulate` only, and is required there.
+required by both `simulate` and `simulate-bundle`.
 
 ## `simulate`
 
@@ -260,6 +261,34 @@ because C `raw_read()` executes command headers that do not begin with its
 simulator name. The actual Rust writer and version remain explicit.
 Process tests cover selection precedence, multi-plot binary readback, and live
 C loading of the unmodified binary output.
+
+## Complete prepared bundles (#347)
+
+```text
+spice-rs simulate-bundle --format ascii --output result.raw prepared/
+```
+
+The directory is an artifact bundle published by the current pinned
+preprocessor, including its `manifest.json`. The shared producer reader
+validates the manifest version, artifact identities, lengths and dependency
+graph. The consumer resolves generated companion includes in memory, without
+opening the original source or falling back to ordinary file admission.
+
+The electrical deck alone is not the executable input when an analysis plan
+is present. Prepared execution binds its typed analyses, independent axes,
+physical model sweeps, waveform and resistor declarations, and initialization
+policy. The native analysis drivers run each electrical candidate with its own
+parameter scope and observation requests. Root source-plan SAVE, PRINT, PLOT,
+MEASURE and FOUR cards use the existing native frontend grammar and output
+consumers. Implicit measurement selectors require exactly one analysis kind;
+unsupported observation syntax and unresolved scoped identities fail explicitly.
+
+For native bundles without an extracted analysis plan, the native batch
+scheduler and output path are used with the same mandatory electrical
+sidecars. Unqualified model recipes, current scalings, statistical realizations,
+or other required execution policies cause an error rather than omission.
+The output format flag has the same meaning as in `simulate`. All candidates
+and frontend requests must succeed before the rawfile is atomically published.
 
 ## Optional source preprocessing Command (#197)
 

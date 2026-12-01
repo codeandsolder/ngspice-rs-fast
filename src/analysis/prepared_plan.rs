@@ -484,7 +484,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 "prepared analysis requires an executable nonsampled deck",
             ));
         }
-        let (source, frontend) = PreparedOutput::split(parsed);
+        let (source, frontend) = PreparedOutput::split(parsed, plan, work)?;
         validate_initialization(&source, plan)?;
         let nominal = ParamScope::for_netlist(&source)?;
         let mut budget = EvalBudget::for_netlist(&source)?;
@@ -496,6 +496,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
             if !entry.is_analysis() {
                 if entry.disposition == Disposition::RequiresBinding
                     && !matches!(&entry.directive, Directive::Sweep { axis } if axis.execution == SweepExecution::Independent)
+                    && !frontend::source_frontend(entry)
                 {
                     return Err(at(
                         entry,
@@ -609,7 +610,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 "prepared candidate coordinate identity mismatch",
             ));
         }
-        let (netlist, frontend) = PreparedOutput::split(prepared.parsed);
+        let (netlist, frontend) = PreparedOutput::split(prepared.parsed, self.source, work)?;
         validate_initialization(&netlist, self.source)?;
         CandidateDeckPlan::compile(
             netlist,
