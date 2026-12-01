@@ -52,7 +52,7 @@ pub(in crate::devices) struct Projection<'a> {
 /// Coordinate convention chosen by the physical artifact, never by its
 /// output equations. The optional electrical reference does not affect
 /// thermal or internal constitutive coordinates.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(in crate::devices) struct Origin {
     pub(in crate::devices) thermal_offset: Real,
     pub(in crate::devices) electrical_reference: Option<usize>,
@@ -64,7 +64,7 @@ pub(in crate::devices) struct Evaluation<'a> {
 }
 
 impl Evaluation<'_> {
-    pub(in crate::devices) fn coordinates(&self) -> &[Real] {
+    pub(in crate::devices) const fn coordinates(&self) -> &[Real] {
         self.coordinates
     }
 }
