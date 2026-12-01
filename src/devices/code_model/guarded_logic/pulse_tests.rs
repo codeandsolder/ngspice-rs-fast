@@ -193,3 +193,87 @@ fn bounded_deadline_partitions_qualification_and_return_supersession() -> SpiceR
     assert_eq!(projection.possible_at(17.)?, &[low]);
     trial.commit()
 }
+
+struct VendorSample {
+    time: Real,
+    stimulus: Drive,
+    observed: [Drive; 4],
+}
+
+fn vendor_drive(value: &str) -> SpiceResult<Drive> {
+    let logic = match value {
+        "0" => Logic::Zero,
+        "1" => Logic::One,
+        "R" => Logic::Rising,
+        "F" => Logic::Falling,
+        "X" => Logic::Unknown,
+        _ => return Err(SpiceError::circuit("invalid vendor pulse sample")),
+    };
+    Ok(Drive::strong(logic))
+}
+
+fn vendor_samples() -> SpiceResult<Vec<VendorSample>> {
+    include_str!("../../../../tests/fixtures/native-logic/pulse-qualification.csv")
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let fields: Vec<_> = line.split(',').collect();
+            let [time, stimulus, buffer, inverse, zero, asymmetric] = fields.as_slice() else {
+                return Err(SpiceError::circuit("invalid vendor pulse row"));
+            };
+            Ok(VendorSample {
+                time: time
+                    .parse()
+                    .map_err(|_| SpiceError::circuit("invalid vendor sample time"))?,
+                stimulus: vendor_drive(stimulus)?,
+                observed: [
+                    vendor_drive(buffer)?,
+                    vendor_drive(inverse)?,
+                    vendor_drive(zero)?,
+                    vendor_drive(asymmetric)?,
+                ],
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn pulse_qualification_matches_independent_pspice_samples() -> SpiceResult<()> {
+    // All times are expressed in ns in this native network. Scaling
+    // the whole timing law avoids a binary64 conversion at equality.
+    let samples = vendor_samples()?;
+    assert_eq!(samples.len(), 221);
+    for (minimum, delays, columns) in [
+        (2., Delays::new(4., 4.)?, [Some(0), Some(1)]),
+        (0., Delays::new(4., 4.)?, [Some(2), None]),
+        (2., Delays::new(4., 1.)?, [Some(3), None]),
+    ] {
+        let (network, source, nets) =
+            pulse_network(minimum, delays, Some(WindowDelays::exact(delays)))?;
+        let mut engine = GuardedEngine::new(network, Limits::default())?;
+        let mut trial = engine.trial();
+        let mut previous = None;
+        for sample in &samples {
+            if previous != Some(sample.stimulus) {
+                trial.schedule(source, sample.time, sample.stimulus)?;
+                previous = Some(sample.stimulus);
+            }
+        }
+        trial.advance_to(110.)?;
+        for (net, column) in nets.into_iter().zip(columns) {
+            if let Some(column) = column {
+                let projection = trial.waveform(net)?.project(1_000_000)?;
+                for sample in &samples {
+                    assert_eq!(
+                        projection.possible_at(sample.time)?,
+                        &[sample.observed[column]],
+                        "vendor column {column} at {} ns",
+                        sample.time
+                    );
+                }
+            }
+        }
+        trial.commit()?;
+    }
+    Ok(())
+}
