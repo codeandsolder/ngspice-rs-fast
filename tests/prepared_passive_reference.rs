@@ -207,8 +207,8 @@ fn at(plot: &Plot, name: &str, time: f64) -> f64 {
 
 #[test]
 fn source_prepared_passive_reference_matrix() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/passive-ic");
-    let mut paths = fs::read_dir(&root)
+    let root = Path::new("tests/fixtures/passive-ic");
+    let mut paths = fs::read_dir(root)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "net"))
