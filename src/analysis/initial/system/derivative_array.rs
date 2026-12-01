@@ -570,7 +570,72 @@ impl Array {
         {
             return Err(failure("nonfinite derivative array residual or scale"));
         }
+        // Numerical companions constrain independent storage coordinates,
+        // not independent derivatives of nonlinear storage relations.
+        // Select the coordinate tangent basis before imposing integration.
+        // Otherwise dependent charges q2=f(q1) can become independent after
+        // differentiation, consuming a degree of freedom belonging to an
+        // entirely different physical storage element.
+        if initial
+            .iter()
+            .any(|constraint| matches!(constraint, Constraint::Companion(_)))
+        {
+            array.select_companions(point, initial, 2 * width)?;
+        }
         Ok(array)
+    }
+
+    fn select_companions(
+        &mut self,
+        point: &PhysicalDaeTaylor,
+        initial: &[Constraint<'_>],
+        prefix: usize,
+    ) -> SpiceResult<()> {
+        let mut tangent = SparseMatrix::new(self.matrix.rows(), self.matrix.cols());
+        let mut stamps = Stamps {
+            matrix: &mut tangent,
+            remaining: MAX_ARRAY_ENTRIES,
+        };
+        for term in self.matrix.triplets() {
+            if term.row < self.physical_rows {
+                stamps.add(term.row, term.col, term.value)?;
+            }
+        }
+        for (index, constraint) in initial.iter().enumerate() {
+            let row = self.physical_rows + index;
+            if let Constraint::Companion(companion) = constraint {
+                companion.quantity.gradient(point, 0, |column, gradient| {
+                    stamps.add(row, column, gradient)
+                })?;
+            } else {
+                for term in folded_row(&self.matrix, row) {
+                    stamps.add(row, term.col, term.value)?;
+                }
+            }
+        }
+        tangent.fold_duplicates();
+        let selection = rank::projected_step(
+            &tangent,
+            &vec![0.; tangent.rows()],
+            &self.late,
+            &self.optional,
+            prefix,
+        )?;
+        let mut selected = SparseMatrix::new(self.matrix.rows(), self.matrix.cols());
+        for term in self.matrix.triplets() {
+            if term.row < self.physical_rows
+                || !matches!(
+                    initial[term.row - self.physical_rows],
+                    Constraint::Companion(_)
+                )
+                || selection.independent[term.row]
+            {
+                selected.add(term.row, term.col, term.value)?;
+            }
+        }
+        selected.fold_duplicates();
+        self.matrix = selected;
+        Ok(())
     }
 
     fn merit(
@@ -1114,6 +1179,85 @@ mod assembly_tests {
         for row in [0, 2, 4, 6, 7] {
             assert!(folded_row(&matrix, row).is_empty());
         }
+    }
+
+    #[test]
+    fn nonlinear_redundant_history_cannot_displace_independent_storage() {
+        use crate::devices::{
+            Capacitor, ModelContext, Resistor, TransientTiming, physical_dae::LocalChargeTaylor,
+        };
+        use crate::maths::{IntegrationMethod, StepHistory};
+        use crate::primitives::NodeId;
+
+        // x and y are coupled, independently dynamic coordinates. A second
+        // nonlinear history of x must not acquire its own numerical
+        // companion merely because its gradient changes along the germ.
+        let mut circuit = Circuit::new();
+        let x = circuit.add_node("x").unwrap();
+        let y = circuit.add_node("y").unwrap();
+        circuit
+            .add_device(Box::new(Resistor::new("r1", [x, y], 1.).unwrap()))
+            .unwrap();
+        circuit
+            .add_device(Box::new(
+                Resistor::new("r2", [y, NodeId::GROUND], 1.).unwrap(),
+            ))
+            .unwrap();
+        for (name, node) in [("c1", x), ("c2", y)] {
+            circuit
+                .add_device(Box::new(
+                    Capacitor::new(name, [node, NodeId::GROUND], 1., None).unwrap(),
+                ))
+                .unwrap();
+        }
+        circuit.finalize().unwrap();
+        let run = circuit.prepare_run();
+        let mut dae = run
+            .prepare_physical_dae(
+                &ModelContext::default(),
+                TransientTiming::new(1., 10.).unwrap(),
+            )
+            .unwrap();
+        let state = [
+            Vector::from_slice(&[1., 0.5]),
+            Vector::from_slice(&[-0.5, 0.]),
+        ];
+        let mut point = dae.evaluate_taylor(&state, 1., 1., Limit::Right).unwrap();
+        for (slot, values, gradients) in [
+            (0, vec![1., -0.5], vec![(0, vec![1., 0.])]),
+            (2, vec![1., -1.], vec![(0, vec![2., -1.])]),
+            (4, vec![0.5, 0.], vec![(1, vec![1., 0.])]),
+        ] {
+            point
+                .storage
+                .insert(slot, LocalChargeTaylor { values, gradients });
+        }
+        let mut history = StateHistory::new(6);
+        let mut trial = history.trial();
+        for (slot, value) in [1.1, -0.5, 1.21, -1.1, 0.5, 0.].into_iter().enumerate() {
+            history.set_candidate_slot(&mut trial, slot, value).unwrap();
+        }
+        history.initialize(trial).unwrap();
+        let coefficients = StepHistory::new()
+            .trial(IntegrationMethod::Trapezoidal, 1, 1., 0.5)
+            .unwrap();
+        let constraints = [0, 2, 4].map(|slot| {
+            Constraint::Companion(CompanionConstraint {
+                quantity: StoredQuantity::LocalCharge(slot),
+                slot,
+                derived: false,
+                history: &history,
+                coefficients: &coefficients,
+            })
+        });
+        let array = Array::build(&point, &state, 1., &constraints).unwrap();
+        assert!(!folded_row(&array.matrix, 2).is_empty());
+        assert!(folded_row(&array.matrix, 3).is_empty());
+        assert!(!folded_row(&array.matrix, 4).is_empty());
+        let rank =
+            rank::projected_step(&array.matrix, &[0.; 5], &array.late, &array.optional, 4).unwrap();
+        assert_eq!(rank.prefix_rank, 4);
+        assert_eq!(&rank.independent[2..], &[true, false, true]);
     }
 
     #[test]

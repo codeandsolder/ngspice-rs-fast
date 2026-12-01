@@ -253,8 +253,15 @@ including the additional initial and companion constraint rows.
 
 During a smooth transient step, the physical array is completed with
 independent companion constraints, in physical-before-derived order.
-Redundant numerical derivative constraints are not imposed: they would
-differentiate the integration error of an already determined quantity.
+The independent storage basis is selected from the instantaneous value
+gradients of the stored quantities, projected through the physical array.
+Only the selected quantities receive numerical companion equations.
+Selecting directly from differentiated companion Jacobians is incorrect:
+a nonlinear redundant history (e.g. q2 = q1²) has a derivative-gradient
+term which can make its discretization error appear to supply an
+independent equation. In a coupled circuit this can displace an actual
+dynamic coordinate, such as a separate feedback capacitor. All original
+physical rows remain mandatory; dependent companion rows are not imposed.
 Accepted history stores the independently evaluated storage rates.
 Mandatory initial conditions are checked in the units of the stored
 quantity (including differential voltage, not common-mode voltage);
