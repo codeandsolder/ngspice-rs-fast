@@ -157,7 +157,7 @@ this coordinate convention.
 
 `prepared_bsim3_v1` is an electrical marker, not a native MOS model or a
 substitute for a native level number. Supply the matching producer
-`HspiceBsim3Deck` through `PreparedDeclarations::bsim3` when elaborating a
+`HspiceMosDeck` through `PreparedDeclarations::bsim3` when elaborating a
 `PreparedSolverV1` electrical deck. Every marker must identify exactly one
 unmodified four-terminal occurrence. Missing, extra, reused or edited
 markers are errors. The model and occurrence expressions are evaluated

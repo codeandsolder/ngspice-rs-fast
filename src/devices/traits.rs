@@ -1303,6 +1303,15 @@ pub trait Device: fmt::Debug + std::any::Any {
         false
     }
 
+    /// Whether the device's physical time-domain equations admit a memoryless
+    /// residual/charge representation. An AC implementation that reassembles
+    /// at each frequency does not necessarily imply time-domain memory.
+    /// Frequency-dependent small-signal devices require explicit qualification
+    /// before opting into physical storage.
+    fn supports_memoryless_physical_dae(&self) -> bool {
+        !self.small_signal_depends_on_frequency()
+    }
+
     /// Identity of a homogeneous prepared artifact, if this device supports
     /// tile evaluation. Only exact artifact identity may share a tile.
     fn prepared_batch_key(&self) -> Option<crate::devices::prepared_model::batch::Key> {
@@ -1449,6 +1458,7 @@ pub trait Device: fmt::Debug + std::any::Any {
     fn initial_voltage_relations(&self, inductors_short: bool) -> Vec<InitialVoltageRelation> {
         let law = match self.designator() {
             'e' | 'h' => InitialVoltageLaw::Controlled,
+            'v' if self.clocked_forcing().is_some() => InitialVoltageLaw::Controlled,
             'v' if self.branch_currents() == 1 => InitialVoltageLaw::Source(0),
             'l' if inductors_short => InitialVoltageLaw::Fixed(0.),
             _ => return Vec::new(),
@@ -1786,6 +1796,15 @@ pub trait Device: fmt::Debug + std::any::Any {
         &self,
     ) -> Option<(crate::devices::SourceKind, &crate::devices::Waveform)> {
         None
+    }
+
+    /// A time-dependent source with an occurrence-bound runtime clock. Its
+    /// accepted device-local history determines future waveform boundaries.
+    fn clocked_forcing(&self) -> Option<&crate::devices::prepared_waveform::PreparedForcing> {
+        let (_, crate::devices::Waveform::Prepared(forcing)) = self.independent_waveform()? else {
+            return None;
+        };
+        forcing.trigger_control().map(|_| forcing)
     }
 
     /// When this device is an independent V/I source: its kind and whether an

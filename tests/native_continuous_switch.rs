@@ -504,7 +504,7 @@ fn continuous_physical_taylor_preserves_all_laws_and_one_sided_joins() -> SpiceR
             let prepared = c.prepare_run();
             let dae = prepared.prepare_physical_dae(
                 &config.context().model_context(),
-                TransientTiming::new(1e-6, 1e-3)?,
+                TransientTiming::new(1e-6, 1e-3, 1e-6)?,
             )?;
             let width = on - off;
             // Include the bounded joins and the unbounded floor. The

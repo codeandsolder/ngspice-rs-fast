@@ -1,7 +1,7 @@
 //! Memoryless, lossless multiwinding ideal transformer.
 //!
-//! With signed turns ratios r_i = N_i/N_0 and currents entering the
-//! positive terminals, v_i = r_i v_0 and sum(r_i i_i) = 0.
+//! With signed turns ratios `r_i = N_i/N_0` and currents entering the
+//! positive terminals, `v_i = r_i v_0` and `sum(r_i i_i) = 0`.
 //! All winding currents are explicit MNA unknowns. No magnetic storage,
 //! leakage inductance, or artificial conductance is introduced.
 

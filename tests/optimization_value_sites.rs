@@ -326,7 +326,7 @@ fn waveform_candidate_sites_rebuild_and_restore_immutable_forcing() {
         session.update(&coords, &mut EvalBudget::default()).unwrap();
         let mut system = session.circuit_mut().linear_system().unwrap();
         system
-            .bind_transient_timing(&TransientTiming::new(0.015625, 2.).unwrap())
+            .bind_transient_timing(&TransientTiming::new(0.015625, 2., 0.015625).unwrap())
             .unwrap();
         let actual = system.sources[0]
             .waveform
@@ -342,7 +342,7 @@ fn waveform_candidate_sites_rebuild_and_restore_immutable_forcing() {
     );
     let mut system = session.circuit_mut().linear_system().unwrap();
     system
-        .bind_transient_timing(&TransientTiming::new(0.015625, 2.).unwrap())
+        .bind_transient_timing(&TransientTiming::new(0.015625, 2., 0.015625).unwrap())
         .unwrap();
     assert_eq!(
         system.sources[0]

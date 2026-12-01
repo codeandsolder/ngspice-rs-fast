@@ -38,7 +38,7 @@ fn produce(body: &str) -> anyhow::Result<(PreparedBundle, Netlist)> {
     for artifact in bundle.artifacts() {
         fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
     }
-    let netlist = Parser::new().parse_file(&dir.path().join(&bundle.primary.filename))?;
+    let netlist = Parser::new().parse_file(dir.path().join(&bundle.primary.filename))?;
     Ok((bundle, netlist))
 }
 

@@ -39,7 +39,7 @@ fn store<T>(
             Some(slot) => *slot = i32::from(*v),
             None => return Err(missing()),
         },
-        Value::String(_) => return Err(missing()),
+        Value::String(_) | Value::InitialConditions(_) => return Err(missing()),
     }
     if let Some(given) = given {
         *flag(target, given).ok_or_else(|| {

@@ -27,9 +27,14 @@ use super::host::{LoadCkt, SmallSignalCkt, mode, node, state};
 use super::{Inputs, ModelParameters, acld, apply, cvtest, elements, load, noise, pzld, set, temp};
 use crate::devices::linear::LinearContext;
 use crate::devices::models::{ModelContext, PreparationKey, ResolvedModel};
+use crate::devices::physical_dae::{LocalGuard, TaylorContext, TaylorControl};
 use crate::devices::schema::temperature_kelvin;
 use crate::devices::state::IterationPhase;
-use crate::devices::traits::{AnalysisMode, ConvergenceContext, Device, StampContext};
+use crate::devices::traits::{
+    AnalysisMode, ChargeContext, ConvergenceContext, Device, PhysicalChargeHistory, StampContext,
+};
+use crate::maths::Triplet;
+use crate::maths::taylor::{BranchCapture, Jet, ObservedDifferential, differential::Differential};
 use crate::netlist::ast::DeviceInstance;
 use crate::primitives::{NodeAppend, NodeId, NodeKind, Real, SourceLoc, SpiceError, SpiceResult};
 
@@ -43,6 +48,7 @@ pub(super) struct Prepared {
     pub(super) model: Model,
     pub(super) instance: Instance,
     pub(super) size: SizeParam,
+    load_parameters: load::LoadParameters,
     /// `b4set.c`/`b4temp.c`/`b4check.c` messages, in C order. Kept for
     /// inspection: the port has no channel that reports device warnings
     /// yet (C prints them).
@@ -75,6 +81,36 @@ pub(in crate::devices) struct Bsim4 {
     /// C's structs, shared with this instance's `.dc @inst[param]`
     /// stand-ins (which C's `DCTsetInstParam` writes into the same struct).
     shared: Rc<RefCell<Shared>>,
+}
+
+/// Inputs to the temperature pass: checked initial setup or a fresh copy
+/// of the immutable first setup. Neither construction depends on a live
+/// instance borrow, so the load can retain one borrow across cache lookup.
+struct TemperatureInput {
+    model: Model,
+    instance: Instance,
+    warnings: Vec<String>,
+    check: bool,
+}
+
+impl TemperatureInput {
+    fn initial(setup: set::PreparedSetup) -> Self {
+        Self {
+            model: setup.model,
+            instance: setup.instance,
+            warnings: setup.warnings,
+            check: true,
+        }
+    }
+
+    fn from_first(first: &Prepared) -> Self {
+        Self {
+            model: first.model.clone(),
+            instance: first.instance.clone(),
+            warnings: Vec::new(),
+            check: false,
+        }
+    }
 }
 
 /// A real setter and its given bit, with an exact floating-point cache key.
@@ -117,8 +153,39 @@ impl Shared {
         }
     }
 
+    /// Reuse the exact current preparation when it matches, including a
+    /// live setup retained after eviction from the recent-setup list.
+    fn ensure(
+        &mut self,
+        device: &Bsim4,
+        temperature: Real,
+        nominal: Real,
+    ) -> SpiceResult<Rc<Prepared>> {
+        let same = |p: &Prepared| p.matches(temperature, nominal, &device.swept);
+        if let Some((prepared, _)) = self.live.as_ref().filter(|(p, _)| same(p)) {
+            return Ok(Rc::clone(prepared));
+        }
+        if let Some(prepared) = self.setups.iter().find(|p| same(p)) {
+            return Ok(Rc::clone(prepared));
+        }
+        let first = self.setups.first().ok_or_else(|| {
+            SpiceError::circuit(format!("{}: missing initial BSIM4 setup", device.name))
+        })?;
+        let prepared =
+            Rc::new(device.prepare(temperature, nominal, TemperatureInput::from_first(first))?);
+        // Keep the first checked setup as the base for every later pass.
+        if self.setups.len() >= SETUPS_KEPT {
+            self.setups.remove(1);
+        }
+        self.setups.push(Rc::clone(&prepared));
+        Ok(prepared)
+    }
+
     /// Install a live instance only when the prepared snapshot changes.
-    fn live_instance(&mut self, prepared: &Rc<Prepared>) -> SpiceResult<&mut Instance> {
+    fn live_instance(
+        &mut self,
+        prepared: &Rc<Prepared>,
+    ) -> SpiceResult<(&Prepared, &mut Instance)> {
         if !self
             .live
             .as_ref()
@@ -126,10 +193,34 @@ impl Shared {
         {
             self.live = Some((Rc::clone(prepared), self.live_copy(prepared)));
         }
-        self.live
+        self.live_pair()
+    }
+
+    fn live_pair(&mut self) -> SpiceResult<(&Prepared, &mut Instance)> {
+        let (prepared, instance) = self
+            .live
             .as_mut()
-            .map(|(_, instance)| instance)
-            .ok_or_else(|| SpiceError::circuit("BSIM4 live instance missing"))
+            .ok_or_else(|| SpiceError::circuit("BSIM4 live instance missing"))?;
+        Ok((prepared, instance))
+    }
+
+    /// Hot Newton loads keep one borrow and reuse the exact prepared/live
+    /// pair without scanning recent setups or adjusting Rc counts.
+    fn current_load(
+        &mut self,
+        device: &Bsim4,
+        temperature: Real,
+        nominal: Real,
+    ) -> SpiceResult<(&Prepared, &mut Instance)> {
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|(p, _)| p.matches(temperature, nominal, &device.swept))
+        {
+            return self.live_pair();
+        }
+        let prepared = self.ensure(device, temperature, nominal)?;
+        self.live_instance(&prepared)
     }
 }
 
@@ -191,7 +282,7 @@ impl Bsim4 {
         let prepared = device.prepare(
             context.temperature,
             context.nominal_temperature,
-            Some(setup),
+            TemperatureInput::initial(setup),
         )?;
         nodes.transaction(|staged| {
             let external: Vec<NodeId> = instance
@@ -278,22 +369,14 @@ impl Bsim4 {
         &self,
         temperature: Real,
         nominal: Real,
-        initial: Option<set::PreparedSetup>,
+        input: TemperatureInput,
     ) -> SpiceResult<Prepared> {
-        let (mut model, mut instance, mut warnings, check) = if let Some(setup) = initial {
-            (setup.model, setup.instance, setup.warnings, true)
-        } else {
-            let shared = self.borrow_shared()?;
-            let first = shared.setups.first().ok_or_else(|| {
-                SpiceError::circuit(format!("{}: missing initial BSIM4 setup", self.name))
-            })?;
-            (
-                first.model.clone(),
-                first.instance.clone(),
-                Vec::new(),
-                false,
-            )
-        };
+        let TemperatureInput {
+            mut model,
+            mut instance,
+            mut warnings,
+            check,
+        } = input;
         for &setter in self.swept.iter() {
             setter.apply(&mut instance)?;
         }
@@ -316,6 +399,7 @@ impl Bsim4 {
             temperature,
             nominal,
             swept: Rc::clone(&self.swept),
+            load_parameters: load::LoadParameters::new(&model, &instance, &size, kelvin),
             model,
             instance,
             size,
@@ -326,23 +410,7 @@ impl Bsim4 {
     /// The setup for these temperatures (and this device's swept values),
     /// rebuilt when C would re-run `BSIM4temp`.
     pub(super) fn ensure(&self, temperature: Real, nominal: Real) -> SpiceResult<Rc<Prepared>> {
-        let same =
-            |p: &Prepared| p.matches_temperatures(temperature, nominal) && p.swept == self.swept;
-        {
-            let shared = self.borrow_shared()?;
-            if let Some(prepared) = shared.setups.iter().find(|p| same(p)) {
-                return Ok(Rc::clone(prepared));
-            }
-        }
-        let prepared = Rc::new(self.prepare(temperature, nominal, None)?);
-        let mut shared = self.borrow_shared_mut()?;
-        // The first setup is C's struct as `BSIM4setup` and the checked
-        // `BSIM4temp` left it; later passes start from it, so keep it.
-        if shared.setups.len() >= SETUPS_KEPT {
-            shared.setups.remove(1);
-        }
-        shared.setups.push(Rc::clone(&prepared));
-        Ok(prepared)
+        self.borrow_shared_mut()?.ensure(self, temperature, nominal)
     }
 
     fn borrow_shared(&self) -> SpiceResult<std::cell::Ref<'_, Shared>> {
@@ -372,6 +440,110 @@ impl Bsim4 {
             .ok()
             .and_then(|i| self.nodes.get(i))
             .copied()
+    }
+
+    fn physical_source(&self, here: &Instance) -> SpiceResult<NodeId> {
+        self.node_id(here.sNodePrime)
+            .or_else(|| (here.sNodePrime == node::GROUND).then_some(NodeId::GROUND))
+            .ok_or_else(|| SpiceError::circuit("invalid BSIM4 source prime"))
+    }
+
+    fn physical_scalar_point(
+        &self,
+        prepared: &Prepared,
+        here: &mut Instance,
+        gmin: Real,
+        voltage: impl Fn(NodeId) -> Real,
+    ) -> SpiceResult<load::physical::PhysicalPoint<Differential<{ node::COUNT }>>> {
+        let source = self.physical_source(here)?;
+        let polarity = Real::from(prepared.model.r#type);
+        let reference = voltage(source);
+        let values = self
+            .nodes
+            .into_iter()
+            .enumerate()
+            .map(|(index, id)| {
+                Differential::variable(
+                    index,
+                    Jet::constant(0, polarity * (voltage(id) - reference)),
+                )
+            })
+            .collect::<SpiceResult<Vec<_>>>()?;
+        load::physical::evaluate(
+            &prepared.model,
+            here,
+            &prepared.size,
+            &prepared.load_parameters,
+            gmin,
+            |local| {
+                usize::try_from(local)
+                    .ok()
+                    .and_then(|i| values.get(i))
+                    .cloned()
+                    .unwrap_or_else(|| Differential::constant(0, 0.))
+            },
+        )
+    }
+
+    fn stamp_physical_static(
+        &self,
+        prepared: &Prepared,
+        here: &mut Instance,
+        context: &mut StampContext<'_>,
+    ) -> SpiceResult<()> {
+        let source = self.physical_source(here)?;
+        let pol = Real::from(prepared.model.r#type);
+        let scale = here.mult_i * here.m;
+        let point = self.physical_scalar_point(prepared, here, context.gmin, |node| {
+            context.node_voltage(node)
+        })?;
+        let normalized = self
+            .nodes
+            .map(|node| pol * (context.node_voltage(node) - context.node_voltage(source)));
+        for ([a, b], law) in point.currents {
+            let a = self.node_id(a).unwrap_or(NodeId::GROUND);
+            let b = self.node_id(b).unwrap_or(NodeId::GROUND);
+            if a == b {
+                continue;
+            }
+            law.value.check()?;
+            let mut rhs = -law.value.value();
+            for ((control, value), partial) in
+                self.nodes.into_iter().zip(normalized).zip(law.gradient)
+            {
+                if control == source {
+                    continue;
+                }
+                if let Some(partial) = partial {
+                    partial.check()?;
+                    let derivative = partial.value();
+                    rhs = derivative.mul_add(value, rhs);
+                    if derivative != 0. {
+                        let conductance = scale * derivative;
+                        context.stamp(a, control, conductance)?;
+                        context.stamp(a, source, -conductance)?;
+                        context.stamp(b, control, -conductance)?;
+                        context.stamp(b, source, conductance)?;
+                    }
+                }
+            }
+            context.stamp_rhs(a, pol * scale * rhs)?;
+            context.stamp_rhs(b, -pol * scale * rhs)?;
+        }
+        // A static physical point has no integration companion. Initialize
+        // inactive coordinates and provisional rates explicitly; the accepted
+        // derivative-array candidate replaces the active history rates.
+        let mut states = [0.; state::COUNT];
+        for (slot, _, law) in point.charges {
+            states[slot] = law.value.value();
+        }
+        for (slot, value) in point.auxiliary {
+            states[slot] = value;
+        }
+        for (slot, value) in states.into_iter().enumerate() {
+            context.states.set(slot, value)?;
+        }
+        Ok(())
     }
 
     /// `h`'s node fields after `CKTpzSetup` has re-run `BSIM4setup`
@@ -431,10 +603,15 @@ impl Bsim4 {
             mode: mode::MODEDCOP | mode::MODEINITSMSIG,
             limiting: false,
             gmin,
-            temperature: prepared.model_temperature(),
             s0: state0,
         };
-        load::load(&prepared.model, &mut h, &prepared.size, &mut probe)?;
+        load::load(
+            &prepared.model,
+            &mut h,
+            &prepared.size,
+            &prepared.load_parameters,
+            &mut probe,
+        )?;
         Ok((h, probe.s0))
     }
 
@@ -453,10 +630,15 @@ impl Bsim4 {
             mode: mode::MODEDCOP | mode::MODEINITFLOAT,
             limiting: false,
             gmin,
-            temperature: prepared.model_temperature(),
             s0: [0.; state::COUNT],
         };
-        load::load(&prepared.model, &mut h, &prepared.size, &mut probe)?;
+        load::load(
+            &prepared.model,
+            &mut h,
+            &prepared.size,
+            &prepared.load_parameters,
+            &mut probe,
+        )?;
         Ok(probe.s0)
     }
 }
@@ -482,10 +664,10 @@ pub(super) fn reset_load(
         mode: mode::MODEDCOP | mode::MODEINITFLOAT,
         limiting: false,
         gmin,
-        temperature,
         s0: [0.; state::COUNT],
     };
-    load::load(model, h, size, &mut probe)?;
+    let parameters = load::LoadParameters::new(model, h, size, temperature);
+    load::load(model, h, size, &parameters, &mut probe)?;
     Ok(probe.s0)
 }
 
@@ -529,6 +711,12 @@ impl Bsim4 {
             temperature: context.temperature,
             nominal: context.nominal_temperature,
             swept: Rc::default(),
+            load_parameters: load::LoadParameters::new(
+                &model,
+                &instance,
+                &size,
+                context.temperature + 273.15,
+            ),
             model,
             instance,
             size,
@@ -560,10 +748,9 @@ impl Prepared {
     const fn matches_temperatures(&self, temperature: Real, nominal: Real) -> bool {
         self.temperature == temperature && self.nominal == nominal
     }
-
-    /// `CKTtemp` in kelvin for the loads.
-    fn model_temperature(&self) -> Real {
-        self.temperature + 273.15
+    fn matches(&self, temperature: Real, nominal: Real, swept: &Rc<[SweptValue]>) -> bool {
+        self.matches_temperatures(temperature, nominal)
+            && (Rc::ptr_eq(&self.swept, swept) || self.swept == *swept)
     }
 }
 
@@ -599,26 +786,28 @@ fn load_mode(context: &StampContext<'_>) -> SpiceResult<(u32, bool)> {
     Ok((uic | base | init, true))
 }
 
+/// Bounded staging amortizes sparse trace replay without retaining a device
+/// layout or allocating a buffer for each nonlinear load.
+const STAMP_BATCH: usize = 16;
+
 /// [`LoadCkt`] over a Newton/transient load.
 struct StampHost<'h, 'c> {
     context: &'h mut StampContext<'c>,
-    nodes: &'h [NodeId; node::COUNT],
+    rows: [Option<usize>; node::COUNT],
+    pending: [Triplet; STAMP_BATCH],
+    pending_len: usize,
     mode: u32,
     limiting: bool,
-    temperature: Real,
     s0: [Real; state::COUNT],
     error: Option<SpiceError>,
 }
 
 impl StampHost<'_, '_> {
-    fn id(&self, local: i32) -> Option<NodeId> {
-        if local == node::GROUND {
-            return None;
-        }
+    #[inline]
+    fn row(&self, local: i32) -> Option<usize> {
         usize::try_from(local)
             .ok()
-            .and_then(|i| self.nodes.get(i))
-            .copied()
+            .and_then(|i| self.rows.get(i).copied().flatten())
     }
 
     fn fail(&mut self, error: SpiceError) {
@@ -637,15 +826,27 @@ impl StampHost<'_, '_> {
         0.
     }
 
+    #[inline(never)]
+    fn flush_matrix(&mut self) {
+        if self.pending_len != 0 {
+            if let Err(error) = self
+                .context
+                .matrix
+                .add_ordered(&self.pending[..self.pending_len])
+            {
+                self.fail(error);
+            }
+            self.pending_len = 0;
+        }
+    }
+
     /// Commit `CKTstate0` to the trial.
-    fn finish(self) -> SpiceResult<()> {
+    fn finish(mut self) -> SpiceResult<()> {
+        self.flush_matrix();
         if let Some(error) = self.error {
             return Err(error);
         }
-        for (slot, value) in self.s0.into_iter().enumerate() {
-            self.context.states.set(slot, value)?;
-        }
-        Ok(())
+        self.context.states.write_prefix(&self.s0)
     }
 }
 
@@ -658,9 +859,6 @@ impl LoadCkt for StampHost<'_, '_> {
     }
     fn gmin(&self) -> f64 {
         self.context.gmin
-    }
-    fn temp(&self) -> f64 {
-        self.temperature
     }
     fn ag(&self, i: usize) -> f64 {
         self.context
@@ -682,7 +880,9 @@ impl LoadCkt for StampHost<'_, '_> {
             .unwrap_or(0.)
     }
     fn rhs_old(&self, node: i32) -> f64 {
-        self.id(node).map_or(0., |id| self.context.node_voltage(id))
+        self.row(node)
+            .and_then(|row| self.context.solution.get(row))
+            .unwrap_or(0.)
     }
     fn state0(&self, slot: usize) -> f64 {
         self.s0.get(slot).copied().unwrap_or(0.)
@@ -745,18 +945,24 @@ impl LoadCkt for StampHost<'_, '_> {
         }
     }
     fn matrix(&mut self, row: i32, col: i32, value: f64) {
-        let (Some(r), Some(c)) = (self.id(row), self.id(col)) else {
+        let (Some(r), Some(c)) = (self.row(row), self.row(col)) else {
             return;
         };
-        if let Err(error) = self.context.stamp(r, c, value) {
-            self.fail(error);
+        self.pending[self.pending_len] = Triplet {
+            row: r,
+            col: c,
+            value,
+        };
+        self.pending_len += 1;
+        if self.pending_len == STAMP_BATCH {
+            self.flush_matrix();
         }
     }
     fn rhs(&mut self, node: i32, value: f64) {
-        let Some(n) = self.id(node) else {
+        let Some(n) = self.row(node) else {
             return;
         };
-        if let Err(error) = self.context.stamp_rhs(n, value) {
+        if let Err(error) = self.context.rhs.add_to(n, value) {
             self.fail(error);
         }
     }
@@ -786,7 +992,6 @@ struct Probe<'p> {
     mode: u32,
     limiting: bool,
     gmin: Real,
-    temperature: Real,
     s0: [Real; state::COUNT],
 }
 
@@ -799,9 +1004,6 @@ impl LoadCkt for Probe<'_> {
     }
     fn gmin(&self) -> f64 {
         self.gmin
-    }
-    fn temp(&self) -> f64 {
-        self.temperature
     }
     fn ag(&self, _i: usize) -> f64 {
         0.
@@ -1194,10 +1396,13 @@ impl Device for Bsim4 {
     }
 
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
-        let prepared = self.ensure(context.temperature, context.nominal_temperature)?;
         let (mode, limiting) = load_mode(context)?;
         let mut shared = self.borrow_shared_mut()?;
-        let h = shared.live_instance(&prepared)?;
+        let (prepared, h) =
+            shared.current_load(self, context.temperature, context.nominal_temperature)?;
+        if matches!(context.mode, AnalysisMode::Instantaneous { .. }) {
+            return self.stamp_physical_static(prepared, h, context);
+        }
         if mode & mode::MODEUIC != 0 && context.states.initial_conditions() {
             // b4getic.c: unset IC components are the solution's terminal
             // voltages (CKTic runs only under MODEUIC).
@@ -1216,32 +1421,158 @@ impl Device for Bsim4 {
             }
         }
         let mut s0 = [0.; state::COUNT];
-        for (slot, value) in s0.iter_mut().enumerate() {
-            if let Some(previous) = context
-                .states
-                .iterate(slot)
-                .or_else(|| context.states.carried(slot))
-                .filter(|v| v.is_finite())
-            {
-                *value = previous;
-            }
-        }
-        let temperature = prepared.model_temperature();
+        context.states.copy_latest_finite(&mut s0);
+        // The finalized MNA rows are invariant for this load, including
+        // aliased terminals and ground. Resolve each local node once rather
+        // than repeating the two-level lookup for every contribution.
+        let rows = self.nodes.map(|node| context.unknowns.node_row(node));
         let mut host = StampHost {
             context,
-            nodes: &self.nodes,
+            rows,
+            pending: [Triplet {
+                row: 0,
+                col: 0,
+                value: 0.,
+            }; STAMP_BATCH],
+            pending_len: 0,
             mode,
             limiting,
-            temperature,
             s0,
             error: None,
         };
-        load::load(&prepared.model, h, &prepared.size, &mut host)?;
+        load::load(
+            &prepared.model,
+            h,
+            &prepared.size,
+            &prepared.load_parameters,
+            &mut host,
+        )?;
         host.finish()
     }
 
     fn convergence_hook(&self) -> Option<&dyn crate::devices::DeviceConvergence> {
         Some(self)
+    }
+
+    fn physical_charge_histories(
+        &self,
+        visit: &mut dyn FnMut(PhysicalChargeHistory) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        let prepared = self
+            .any_setup()
+            .ok_or_else(|| SpiceError::circuit("missing BSIM4 physical setup"))?;
+        let here = &prepared.instance;
+        load::physical::require_quasi_static(here)?;
+        let scale = Real::from(prepared.model.r#type) * here.mult_q * here.m;
+        for (slot, nodes) in load::physical::charge_layout(here) {
+            visit(PhysicalChargeHistory {
+                slot,
+                electrical: Some((
+                    nodes.map(|local| self.node_id(local).unwrap_or(NodeId::GROUND)),
+                    scale,
+                )),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn assemble_nonlinear_taylor(&self, context: &mut TaylorContext<'_>) -> SpiceResult<()> {
+        let prepared = self.ensure(context.model.temperature, context.model.nominal_temperature)?;
+        let mut here = prepared.instance.clone();
+        let source = self.physical_source(&here)?;
+        let source_row = context.unknowns.node_row(source);
+        let polarity = Real::from(prepared.model.r#type);
+        let controls = self.nodes.map(|node| TaylorControl {
+            rows: [context.unknowns.node_row(node), source_row],
+            polarity,
+        });
+        let comparisons: Option<RefCell<BranchCapture>> =
+            context.output.guards.is_some().then(RefCell::default);
+        let values = controls
+            .iter()
+            .enumerate()
+            .map(|(index, control)| {
+                Ok(ObservedDifferential::new(
+                    control.input::<{ node::COUNT }>(index, context)?,
+                    comparisons.as_ref(),
+                ))
+            })
+            .collect::<SpiceResult<Vec<_>>>()?;
+        let point = load::physical::evaluate(
+            &prepared.model,
+            &mut here,
+            &prepared.size,
+            &prepared.load_parameters,
+            context.model.gmin,
+            |local| {
+                usize::try_from(local)
+                    .ok()
+                    .and_then(|i| values.get(i))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        ObservedDifferential::new(
+                            Differential::constant(context.time.order(), 0.),
+                            comparisons.as_ref(),
+                        )
+                    })
+            },
+        )?;
+        let unknowns = context.unknowns;
+        let rows = |nodes: [i32; 2]| {
+            nodes.map(|local| self.node_id(local).and_then(|node| unknowns.node_row(node)))
+        };
+        for (nodes, law) in point.currents {
+            context.local_law(
+                rows(nodes),
+                &law.inner,
+                &controls,
+                polarity * here.mult_i * here.m,
+                None,
+            )?;
+        }
+        for (slot, nodes, law) in point.charges {
+            context.local_law(
+                rows(nodes),
+                &law.inner,
+                &controls,
+                polarity * here.mult_q * here.m,
+                Some(slot),
+            )?;
+        }
+        for (slot, value) in point.auxiliary {
+            context.candidate_state(slot, value)?;
+        }
+        if let (Some(trace), Some(comparisons)) = (&mut context.output.guards, comparisons.as_ref())
+        {
+            let guards = std::mem::take(&mut *comparisons.borrow_mut())
+                .finish()?
+                .into_iter()
+                .map(LocalGuard::from_constitutive);
+            trace.extend(context.device, guards)?;
+        }
+        Ok(())
+    }
+
+    fn assemble_nonlinear_charge(&self, context: &mut ChargeContext<'_>) -> SpiceResult<()> {
+        let prepared = self.ensure(context.model.temperature, context.model.nominal_temperature)?;
+        let mut here = prepared.instance.clone();
+        let source = self.physical_source(&here)?;
+        let scale = here.mult_q * here.m;
+        let polarity = Real::from(prepared.model.r#type);
+        let point =
+            self.physical_scalar_point(&prepared, &mut here, context.model.gmin, |node| {
+                context.voltage(node)
+            })?;
+        for (_, nodes, law) in point.charges {
+            let output = nodes.map(|local| self.node_id(local).unwrap_or(NodeId::GROUND));
+            context.branch(output, polarity * scale * law.value.value(), 0.)?;
+            for (control, gradient) in self.nodes.into_iter().zip(law.gradient) {
+                if let Some(gradient) = gradient {
+                    context.coupling(output, [control, source], scale * gradient.value())?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Every real instance setter of `b4.c`'s table (`DCTfindInstParam`
@@ -1346,6 +1677,11 @@ impl Device for Bsim4 {
     /// terms (and the NQS terms) are computed with C's `CKTomega`.
     fn small_signal_depends_on_frequency(&self) -> bool {
         true
+    }
+
+    fn supports_memoryless_physical_dae(&self) -> bool {
+        self.any_setup()
+            .is_some_and(|prepared| prepared.instance.trnqsMod == 0)
     }
 
     fn assemble_small_signal(
@@ -1533,18 +1869,22 @@ mod tests {
     }
 
     fn prepared(length: Real) -> Rc<Prepared> {
+        let model = Model::default();
+        let instance = Instance {
+            l: length,
+            cgdo: length * 2.,
+            cgso: length * 3.,
+            ..Instance::default()
+        };
+        let size = SizeParam::default();
         Rc::new(Prepared {
             temperature: 27.,
             nominal: 27.,
             swept: Rc::default(),
-            model: Model::default(),
-            instance: Instance {
-                l: length,
-                cgdo: length * 2.,
-                cgso: length * 3.,
-                ..Instance::default()
-            },
-            size: SizeParam::default(),
+            load_parameters: load::LoadParameters::new(&model, &instance, &size, 300.15),
+            model,
+            instance,
+            size,
             warnings: Vec::new(),
         })
     }
@@ -1631,17 +1971,71 @@ mod tests {
     }
 
     #[test]
+    fn current_load_reuses_exact_live_snapshot_after_cache_eviction() {
+        let first = prepared(1e-6);
+        let mut second = prepared(2e-6);
+        let swept = SweptValue {
+            field: "BSIM4l",
+            given: Some("BSIM4lGiven"),
+            bits: 2e-6_f64.to_bits(),
+        };
+        let snapshot = Rc::get_mut(&mut second).unwrap();
+        snapshot.temperature = 42.;
+        snapshot.swept = Rc::from([swept]);
+        let mut device = Bsim4 {
+            name: "m1".into(),
+            model_name: "test".into(),
+            terminals: Vec::new(),
+            nodes: [NodeId::GROUND; node::COUNT],
+            has_start_settings: false,
+            location: SourceLoc::new(std::path::PathBuf::from("cache-test.cir"), 1, 1),
+            noise_analysis: false,
+            swept: Rc::default(),
+            shared: Rc::new(RefCell::new(Shared::default())),
+        };
+        let mut shared = Shared {
+            setups: vec![Rc::clone(&first), Rc::clone(&second)],
+            live: None,
+        };
+        let (owner, live) = shared.current_load(&device, 27., 27.).unwrap();
+        assert!(std::ptr::eq(owner, first.as_ref()));
+        live.gm = 0.123;
+        // A structurally equal but independently allocated sweep key matches.
+        device.swept = Rc::from([swept]);
+        let (owner, live) = shared.current_load(&device, 42., 27.).unwrap();
+        assert!(std::ptr::eq(owner, second.as_ref()));
+        assert_eq!(live.l.to_bits(), 2e-6_f64.to_bits());
+        assert_eq!(live.gm.to_bits(), 0.123_f64.to_bits());
+        live.cgdo = 789.;
+        shared.setups.pop();
+        let count = Rc::strong_count(&second);
+        let (owner, live) = shared.current_load(&device, 42., 27.).unwrap();
+        assert!(std::ptr::eq(owner, second.as_ref()));
+        assert_eq!(live.cgdo.to_bits(), 789_f64.to_bits());
+        assert_eq!(Rc::strong_count(&second), count);
+        assert!(Rc::ptr_eq(
+            &shared.ensure(&device, 42., 27.).unwrap(),
+            &second
+        ));
+        device.swept = Rc::default();
+        let (owner, live) = shared.current_load(&device, 27., 27.).unwrap();
+        assert!(std::ptr::eq(owner, first.as_ref()));
+        assert_eq!(live.cgdo.to_bits(), first.instance.cgdo.to_bits());
+        assert_eq!(live.gm.to_bits(), 0.123_f64.to_bits());
+    }
+
+    #[test]
     fn live_snapshot_changes_keep_load_members_not_geometry() {
         let first = prepared(1e-6);
         let second = prepared(2e-6);
         let mut shared = Shared::default();
-        let live = shared.live_instance(&first).unwrap();
+        let (_, live) = shared.live_instance(&first).unwrap();
         live.gm = 0.123;
         live.qgate = 0.456;
         live.cgdo = 123.;
         live.cgso = 456.;
         assert_eq!(
-            shared.live_instance(&first).unwrap().gm.to_bits(),
+            shared.live_instance(&first).unwrap().1.gm.to_bits(),
             0.123_f64.to_bits()
         );
         let mut probe = shared.live_copy(&second);
@@ -1653,13 +2047,13 @@ mod tests {
         probe.gm = 0.456;
         assert_eq!(probe.gm.to_bits(), 0.456_f64.to_bits());
         assert_eq!(shared.live_copy(&first).gm.to_bits(), 0.123_f64.to_bits());
-        let live = shared.live_instance(&second).unwrap();
+        let (_, live) = shared.live_instance(&second).unwrap();
         assert_eq!(live.l.to_bits(), 2e-6_f64.to_bits());
         assert_eq!(live.gm.to_bits(), 0.123_f64.to_bits());
         assert_eq!(second.instance.gm.to_bits(), 0.0_f64.to_bits());
         live.gm = 0.789;
         live.cgdo = 789.;
-        let live = shared.live_instance(&first).unwrap();
+        let (_, live) = shared.live_instance(&first).unwrap();
         assert_eq!(live.gm.to_bits(), 0.789_f64.to_bits());
         assert_eq!(live.cgdo.to_bits(), first.instance.cgdo.to_bits());
         assert_eq!(live.cgso.to_bits(), first.instance.cgso.to_bits());

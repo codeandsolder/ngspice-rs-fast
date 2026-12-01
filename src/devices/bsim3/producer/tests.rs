@@ -75,7 +75,8 @@ m2 d g s b m nrd=0 nrs=0 m=2\n\
     let bound = model
         .instance_parameters(&deck.devices[0], context.geometry_scale)
         .unwrap();
-    let inputs = occurrence_inputs(&bound, &deck.devices[0].location).unwrap();
+    let inputs =
+        occurrence_inputs(&bound, &deck.devices[0].location, ModelVariant::Bsim3V33).unwrap();
     for (name, value) in [
         ("l", 4e-6),
         ("w", 8e-6),

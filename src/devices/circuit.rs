@@ -260,6 +260,7 @@ impl AsRef<dyn Device> for ElaboratedDevice {
 /// Bindings are inaccessible until finalization publishes a layout.
 #[derive(Default)]
 pub struct Circuit {
+    native_task_started: std::cell::Cell<bool>,
     nodes: NodeTable,
     devices: Vec<ElaboratedDevice>,
     absent_storage: super::passive_network::AbsentStorage,
@@ -294,6 +295,7 @@ struct TopologyBindings {
     stochastic_sources: Vec<usize>,
     prepared_devices: Vec<usize>,
     native_devices: Vec<usize>,
+    native_bsim3_v32: Vec<usize>,
     context_devices: Vec<usize>,
     derived_storage_shunts: Vec<(usize, usize)>,
     native_mixed: Option<crate::analysis::digital::NativeTopology>,
@@ -1584,10 +1586,11 @@ impl<'a> PreparedRun<'a> {
             let device = point.device(self.circuit, index);
             if (!time_dependent && device.depends_on_time())
                 || device.depends_on_frequency()
-                || (device.small_signal_depends_on_frequency()
+                || (!device.supports_memoryless_physical_dae()
                     && (!time_dependent || !device.supports_physical_time_law()))
                 || device.delay_line().is_some()
-                || device.has_discrete_state()
+                || (device.has_discrete_state()
+                    && (!time_dependent || device.clocked_forcing().is_none()))
             {
                 return Err(SpiceError::Unsupported {
                     feature: format!("memoryless physical DAE for {}", device.name()),
@@ -1713,6 +1716,7 @@ impl<'a> PreparedRun<'a> {
         model: &ModelContext,
         state: &[Vector],
         time: &crate::maths::taylor::Jet,
+        clocks: crate::devices::physical_dae::ClockTaylor<'_>,
         output: &mut crate::devices::physical_dae::PhysicalDaeTaylor,
         auxiliary: &[std::ops::Range<usize>],
     ) -> SpiceResult<()> {
@@ -1742,6 +1746,7 @@ impl<'a> PreparedRun<'a> {
                     controls: self.circuit.controls(index)?,
                     state,
                     time,
+                    clocks: Some(clocks),
                     output,
                     terminal_taylor,
                 };
@@ -3383,6 +3388,17 @@ impl Circuit {
             .copied()
             .filter(|&index| super::osdi::batch::native(self.devices[index].as_ref()).is_some())
             .collect();
+        self.bindings.native_bsim3_v32 = self
+            .devices
+            .iter()
+            .enumerate()
+            .filter_map(|(index, device)| {
+                (device.as_ref() as &dyn std::any::Any)
+                    .downcast_ref::<super::bsim3::device::Bsim3>()
+                    .filter(|device| device.has_native_v32_history())
+                    .map(|_| index)
+            })
+            .collect();
         self.bindings.context_devices = self
             .bindings
             .order
@@ -4700,6 +4716,50 @@ impl Circuit {
         }
     }
 
+    /// Start one native task, including its accepted setup and temperature pass.
+    /// Elaboration has already staged the first pass; a changed first-task
+    /// context replaces that projection instead of advancing it twice.
+    pub(crate) fn begin_native_task(&self, context: &ModelContext) -> SpiceResult<()> {
+        use super::bsim3::device::{Bsim3, NativeSetupEvent};
+        let event = if self.native_task_started.get() {
+            NativeSetupEvent::NextTask
+        } else {
+            NativeSetupEvent::FirstTask
+        };
+        Bsim3::advance_native_v32(
+            &self.devices,
+            &self.bindings.native_bsim3_v32,
+            context,
+            event,
+        )?;
+        self.native_task_started.set(true);
+        Ok(())
+    }
+
+    /// Restore the source-native setup projection before the next task.
+    pub(crate) fn reset_native_task(&self, context: &ModelContext) -> SpiceResult<()> {
+        use super::bsim3::device::{Bsim3, NativeSetupEvent};
+        Bsim3::advance_native_v32(
+            &self.devices,
+            &self.bindings.native_bsim3_v32,
+            context,
+            NativeSetupEvent::Reset,
+        )?;
+        self.native_task_started.set(false);
+        Ok(())
+    }
+
+    /// One real native temperature event; does not apply LMLT.
+    pub(crate) fn native_temperature_pass(&self, context: &ModelContext) -> SpiceResult<()> {
+        use super::bsim3::device::{Bsim3, NativeSetupEvent};
+        Bsim3::advance_native_v32(
+            &self.devices,
+            &self.bindings.native_bsim3_v32,
+            context,
+            NativeSetupEvent::Temperature,
+        )
+    }
+
     /// Clear analysis-scoped accepted/trial state when an optimizer session
     /// changes its candidate. Preserve finalized bindings, sparse pattern and
     /// prepared names; only independent simulation state is invalidated.
@@ -5350,6 +5410,26 @@ impl Circuit {
         Ok(Some(next))
     }
 
+    /// Reuse accepted native physical histories across a same-source
+    /// control topology rebuild. Artifact row layout, not global matrix
+    /// numbering, determines whether each immutable kernel remains usable.
+    pub(crate) fn inherit_native_bsim3_history(&self, previous: &Self) {
+        use super::bsim3::device::Bsim3;
+        for &index in &self.bindings.native_bsim3_v32 {
+            let entry = &self.devices[index];
+            if let Some(old) = previous.device(entry.name())
+                && let (Some(next), Some(old)) = (
+                    (entry.as_ref() as &dyn std::any::Any).downcast_ref::<Bsim3>(),
+                    (old as &dyn std::any::Any).downcast_ref::<Bsim3>(),
+                )
+            {
+                next.inherit_native_v32(old);
+            }
+        }
+        self.native_task_started
+            .set(previous.native_task_started.get());
+    }
+
     /// Takes over `previous`'s matrix (C's one `CKTmatrix`, with its pivot
     /// order and reorder flags), carried state vector (C's `CKTstate0`) and
     /// final transient load snapshot (instance fields such as MOS junction
@@ -5371,6 +5451,7 @@ impl Circuit {
         if !self.compatible_topology(previous) {
             return;
         }
+        self.inherit_native_bsim3_history(previous);
         self.runtime
             .continuation_diagonal
             .set(previous.continuation_diagonal());
@@ -7073,7 +7154,7 @@ o7 m 0 n 0 rg
         let n = circuit.unknown_count();
         let forcing = Forcing {
             limit: Limit::Right,
-            timing: TransientTiming::new(0.25, 4.).unwrap(),
+            timing: TransientTiming::new(0.25, 4., 0.25).unwrap(),
         };
         let coefficients = StepHistory::with_fill(0.25)
             .trial(IntegrationMethod::Trapezoidal, 1, 0.25, 0.5)

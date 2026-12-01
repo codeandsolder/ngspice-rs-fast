@@ -1,10 +1,10 @@
 // Generated interface facts; no C implementation code. Do not hand edit.
-// Source: ngspice 059066b532f7073fccf4173ef269309eafdc7f0c, bsim3/{b3.c,bsim3def.h,b3mpar.c,b3par.c}.
+// Source: ngspice fa6c2a236507fd440c671de237cad4f49a4e6b68, bsim3/{b3.c,bsim3def.h,b3mpar.c,b3par.c}.
 // Regenerate: cargo xtask bsim3-schema --source /path/to/ngspice
 use super::{Access, InputType, Parameter};
 
 /// Upstream revision of the four clean generator inputs.
-pub const SOURCE_REVISION: &str = "059066b532f7073fccf4173ef269309eafdc7f0c";
+pub const SOURCE_REVISION: &str = "fa6c2a236507fd440c671de237cad4f49a4e6b68";
 
 /// `MODEL` `IFparm` entries in C table order, including aliases and ask-only rows.
 #[rustfmt::skip]

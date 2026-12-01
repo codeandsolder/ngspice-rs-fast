@@ -51,13 +51,42 @@ impl ExactTerm {
     }
 }
 
-/// Exact sum of up to four products, before normalization and rounding.
-/// With exponents within 19 bits, four 106-bit significands fit in a
-/// signed i128. Use the full finite-binary64 superaccumulator only when
-/// the products span a wider range.
-#[cold]
-pub(super) fn exact_product_sum<const N: usize>(pairs: [(Real, Real); N]) -> ScaledNumber {
-    let terms = pairs.map(|(a, b)| ExactTerm::from_real(a).product(ExactTerm::from_real(b)));
+/// Exact integer alignment for finite products whose actual significands
+/// fit in a signed word. Removing zero low bits permits a much wider
+/// exponent span for products with integer or power-of-two factors.
+fn aligned_sum<const N: usize>(mut terms: [ExactTerm; N]) -> Option<(i128, i32)> {
+    let mut min = i32::MAX;
+    for term in &mut terms {
+        if term.significand != 0 {
+            let zeros = term.significand.trailing_zeros();
+            term.significand >>= zeros;
+            term.exponent += i32::try_from(zeros).ok()?;
+            min = min.min(term.exponent);
+        }
+    }
+    if min == i32::MAX {
+        return Some((0, 0));
+    }
+    let mut sum = 0_i128;
+    for term in terms {
+        if term.significand == 0 {
+            continue;
+        }
+        let shift = u32::try_from(term.exponent - min).ok()?;
+        // Reserve the sign bit before shifting; checked_add also bounds
+        // intermediate partial sums, not just the final cancellation.
+        if shift >= term.significand.unsigned_abs().leading_zeros() {
+            return None;
+        }
+        sum = sum.checked_add(term.significand << shift)?;
+    }
+    Some((sum, min))
+}
+
+/// Align the exact finite products in one signed word whenever possible.
+/// Four 106-bit significands with a span of at most 19 bits fit directly;
+/// for other sets, exploit the actual significand widths and low zeros.
+fn compact_sum<const N: usize>(terms: &[ExactTerm; N]) -> Option<(i128, i32)> {
     let mut min = i32::MAX;
     let mut max = i32::MIN;
     for term in terms.iter().filter(|term| term.significand != 0) {
@@ -65,10 +94,7 @@ pub(super) fn exact_product_sum<const N: usize>(pairs: [(Real, Real); N]) -> Sca
         max = max.max(term.exponent);
     }
     if min > max {
-        return ScaledNumber {
-            mantissa: 0.,
-            exponent: 0,
-        };
+        return Some((0, 0));
     }
     if N <= 4 && max - min <= 19 {
         let sum = terms
@@ -76,13 +102,76 @@ pub(super) fn exact_product_sum<const N: usize>(pairs: [(Real, Real); N]) -> Sca
             .filter(|term| term.significand != 0)
             .map(|term| term.significand << (term.exponent - min))
             .sum::<i128>();
-        return scaled_integer(sum, min);
+        return Some((sum, min));
+    }
+    aligned_sum(*terms)
+}
+
+/// Exact sum before normalization for callers that require a scaled
+/// intermediate even outside the native binary64 exponent range.
+#[cold]
+pub(super) fn exact_product_sum<const N: usize>(pairs: [(Real, Real); N]) -> ScaledNumber {
+    let terms = pairs.map(|(a, b)| ExactTerm::from_real(a).product(ExactTerm::from_real(b)));
+    if let Some((sum, exponent)) = compact_sum(&terms) {
+        return scaled_integer(sum, exponent);
     }
     let mut sum = ExactSum::new();
     for term in terms {
         sum.add(term);
     }
     sum.magnitude().scaled()
+}
+
+/// Pack an already correctly rounded integer significand and unit exponent.
+fn pack_rounded(mut mantissa: u64, mut exponent: i32, negative: bool) -> Real {
+    let sign = u64::from(negative) << 63;
+    if mantissa == 0 {
+        return Real::from_bits(sign);
+    }
+    if mantissa == 1_u64 << 53 {
+        mantissa >>= 1;
+        exponent += 1;
+    }
+    let top = i32::try_from(mantissa.ilog2()).unwrap_or_default();
+    let binade = exponent + top;
+    let bits = if binade > 1023 {
+        0x7ff_u64 << 52
+    } else if binade < -1022 {
+        mantissa << (exponent + 1074)
+    } else {
+        (u64::try_from(binade + 1023).unwrap_or_default() << 52)
+            | ((mantissa << (52 - top)) & ((1_u64 << 52) - 1))
+    };
+    Real::from_bits(sign | bits)
+}
+
+/// Round a compact signed dyadic directly to binary64. Choose the final
+/// subnormal unit before discarding bits, rather than first rounding a
+/// normalized mantissa and subsequently rounding it a second time.
+fn round_integer(sum: i128, exponent: i32) -> Real {
+    if sum == 0 {
+        return 0.;
+    }
+    let magnitude = sum.unsigned_abs();
+    let high = i32::try_from(magnitude.ilog2()).unwrap_or_default();
+    let shift = u32::try_from((high - 52).max(-1074 - exponent).max(0)).unwrap_or_default();
+    if shift >= u128::BITS {
+        // A signed i128 magnitude cannot exceed the half-unit in this case.
+        return pack_rounded(0, 0, sum < 0);
+    }
+    let mut retained = magnitude >> shift;
+    if shift != 0 {
+        let halfway = 1_u128 << (shift - 1);
+        let remainder = magnitude & ((1_u128 << shift) - 1);
+        if remainder > halfway || (remainder == halfway && retained & 1 != 0) {
+            retained += 1;
+        }
+    }
+    pack_rounded(
+        u64::try_from(retained).unwrap_or_default(),
+        exponent + shift.cast_signed(),
+        sum < 0,
+    )
 }
 
 #[expect(
@@ -212,13 +301,41 @@ impl ExactSum {
     /// Round the full signed product sum once, including recoverable
     /// cancellation across otherwise overflowing or subnormal products.
     pub(crate) fn rounded_sum(&self) -> Real {
-        let normalized = Self {
+        // The even divisor lets the same exact quotient routine inspect
+        // the discarded bits at a binary64 midpoint. Compensate its factor
+        // of two in the unit exponent.
+        Self {
             bins: self.bins,
             terms: self.terms,
         }
         .magnitude()
-        .scaled();
-        scale_power(normalized.mantissa, normalized.exponent)
+        .rounded(2, MIN_EXP + 1)
+    }
+
+    /// Round a finite product sum using exact compact alignment when its
+    /// significands fit, otherwise the same full accumulator as streaming
+    /// contributions. The caller must validate that every operand is finite.
+    pub(crate) fn rounded_products<const N: usize>(pairs: [(Real, Real); N]) -> Real {
+        Self::rounded_terms(
+            pairs.map(|(a, b)| ExactTerm::from_real(a).product(ExactTerm::from_real(b))),
+        )
+    }
+
+    /// Sum finite values without decomposing a redundant multiplication by
+    /// one. The same compact/wide path rounds once at the target precision.
+    pub(crate) fn rounded_values<const N: usize>(values: [Real; N]) -> Real {
+        Self::rounded_terms(values.map(ExactTerm::from_real))
+    }
+
+    fn rounded_terms<const N: usize>(terms: [ExactTerm; N]) -> Real {
+        if let Some((sum, exponent)) = compact_sum(&terms) {
+            return round_integer(sum, exponent);
+        }
+        let mut sum = Self::new();
+        for term in terms {
+            sum.add(term);
+        }
+        sum.magnitude().rounded(2, MIN_EXP + 1)
     }
 
     /// The absolute quotient of two superaccumulators. The components are
@@ -450,26 +567,11 @@ impl Magnitude {
         {
             mantissa += 1;
         }
-        let sign = u64::from(self.negative) << 63;
-        if mantissa == 0 {
-            return Real::from_bits(sign);
-        }
-        let mut exponent = scale + i32::try_from(shift).unwrap_or_default();
-        if mantissa == 1_u64 << 53 {
-            mantissa >>= 1;
-            exponent += 1;
-        }
-        let top = i32::try_from(mantissa.ilog2()).unwrap_or_default();
-        let binade = exponent + top;
-        let bits = if binade > 1023 {
-            0x7ff_u64 << 52
-        } else if binade < -1022 {
-            mantissa << (exponent + 1074)
-        } else {
-            (u64::try_from(binade + 1023).unwrap_or_default() << 52)
-                | ((mantissa << (52 - top)) & ((1_u64 << 52) - 1))
-        };
-        Real::from_bits(sign | bits)
+        pack_rounded(
+            mantissa,
+            scale + i32::try_from(shift).unwrap_or_default(),
+            self.negative,
+        )
     }
 
     fn compare(&self, other: &Self) -> Ordering {
@@ -577,26 +679,11 @@ impl Magnitude {
             Ordering::Equal if mantissa & 1 != 0 => mantissa += 1,
             _ => {}
         }
-        if mantissa == 0 {
-            return Real::from_bits(sign);
-        }
-        let mut quantum = -1074 + i32::try_from(shift).unwrap_or_default();
-        if mantissa == 1_u64 << 53 {
-            mantissa >>= 1;
-            quantum += 1;
-        }
-        let high = i32::try_from(mantissa.ilog2()).unwrap_or_default();
-        let binade = quantum + high;
-        if binade > 1023 {
-            return Real::from_bits(sign | (0x7ff_u64 << 52));
-        }
-        let bits = if binade < -1022 {
-            mantissa << (quantum + 1074)
-        } else {
-            (u64::try_from(binade + 1023).unwrap_or_default() << 52)
-                | ((mantissa << (52 - high)) & ((1_u64 << 52) - 1))
-        };
-        Real::from_bits(sign | bits)
+        pack_rounded(
+            mantissa,
+            -1074 + i32::try_from(shift).unwrap_or_default(),
+            self.negative != denominator.negative,
+        )
     }
 
     fn scaled(&self) -> ScaledNumber {
@@ -702,6 +789,105 @@ mod tests {
         assert_eq!(tie.rounded_sum(), 1.);
         tie.add_product(2_f64.powi(-53), 1.);
         assert_eq!(tie.rounded_sum(), 1. + f64::EPSILON);
+    }
+
+    #[test]
+    fn product_sums_round_once_at_subnormal_midpoints() {
+        let tiny = Real::from_bits(1);
+        let perturbation = 2_f64.powi(-54);
+        for sign in [1., -1.] {
+            for (multiple, delta, expected) in [
+                (0.5, 1., 1),
+                (0.5, -1., 0),
+                (1.5, 1., 2),
+                (1.5, -1., 1),
+                (2.5, 1., 3),
+                (2.5, -1., 2),
+            ] {
+                let terms = [(sign * tiny, multiple), (sign * delta * tiny, perturbation)];
+                let bits = (if sign < 0. { 1_u64 << 63 } else { 0 }) | expected;
+                assert_eq!(ExactSum::rounded_products(terms).to_bits(), bits);
+                let mut total = ExactSum::new();
+                for (a, b) in terms {
+                    total.add_product(a, b);
+                }
+                assert_eq!(total.rounded_sum().to_bits(), bits);
+                // Force the wide path through cancellation at a distant exponent.
+                let wide = [
+                    (Real::MAX, Real::MAX),
+                    (-Real::MAX, Real::MAX),
+                    terms[0],
+                    terms[1],
+                ];
+                assert_eq!(ExactSum::rounded_products(wide).to_bits(), bits);
+            }
+        }
+    }
+
+    #[test]
+    fn compact_product_sums_match_full_accumulator() {
+        let check = |terms: [(Real, Real); 8]| {
+            let mut full = ExactSum::new();
+            for (a, b) in terms {
+                full.add_product(a, b);
+            }
+            assert_eq!(
+                ExactSum::rounded_products(terms).to_bits(),
+                full.rounded_sum().to_bits(),
+                "{terms:?}"
+            );
+            assert_eq!(
+                ExactSum::rounded_products(terms).to_bits(),
+                super::rounded_product_ratio(terms.map(|(a, b)| (a, b, false)), [(1., false)])
+                    .to_bits(),
+                "exact ratio: {terms:?}"
+            );
+        };
+        check([
+            (1e16, 1.),
+            (1., 1.),
+            (-1e16, 1.),
+            (0., 1.),
+            (0., 1.),
+            (0., 1.),
+            (0., 1.),
+            (0., 1.),
+        ]);
+        check([
+            (Real::MAX, 2.),
+            (-Real::MAX, 2.),
+            (Real::from_bits(1), 1.),
+            (0., 1.),
+            (0., 1.),
+            (0., 1.),
+            (0., 1.),
+            (0., 1.),
+        ]);
+        check([(Real::MAX, Real::MAX); 8]);
+        let mut state = 0x7d13_61a9_4a5b_2171_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for spread in [0_u64, 4, 20, 64, 1024, 2047] {
+            for _ in 0..1024 {
+                let base = next() % (2047 - spread.min(2046));
+                let terms = std::array::from_fn(|_| {
+                    let bits = next();
+                    let exponent = (base + next() % (spread + 1)).min(2046);
+                    let a = Real::from_bits((bits & 0x800f_ffff_ffff_ffff) | (exponent << 52));
+                    let b = if next() & 1 == 0 {
+                        1.
+                    } else {
+                        Real::from_bits((next() & 0x800f_ffff_ffff_ffff) | (1023_u64 << 52))
+                    };
+                    (a, b)
+                });
+                check(terms);
+            }
+        }
     }
 
     #[test]
