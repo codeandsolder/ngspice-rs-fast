@@ -1355,7 +1355,9 @@ impl TransientRun<'_> {
             title,
             Some(("time", "time")),
             false,
-            crate::devices::passive_network::ReportPhase::Transient,
+            crate::devices::passive_network::ReportPhase::Transient {
+                startup: matches!(self, Self::Ordinary),
+            },
         )
     }
 }

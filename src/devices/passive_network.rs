@@ -252,6 +252,12 @@ enum TerminalDampingBias {
     Retained,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StorageShuntBias {
+    Retained,
+    Excluded,
+}
+
 /// Validated, occurrence-specific network. No source parsing or graph
 /// construction is required during analysis or device loading.
 #[derive(Debug, Clone, PartialEq)]
@@ -261,6 +267,7 @@ pub struct PreparedPassiveNetwork {
     temperature: Option<Real>,
     contextual: Option<Arc<PassiveParameters>>,
     terminal_damping_bias: TerminalDampingBias,
+    storage_shunt_bias: StorageShuntBias,
     noiseless: bool,
     parallel_noise_magnitude: bool,
     initialization: Option<PassiveInitialization>,
@@ -379,6 +386,7 @@ impl PreparedPassiveNetwork {
             temperature: input.temperature,
             contextual: None,
             terminal_damping_bias: TerminalDampingBias::Excluded,
+            storage_shunt_bias: StorageShuntBias::Retained,
             noiseless: false,
             parallel_noise_magnitude: false,
             initialization,
@@ -567,11 +575,17 @@ impl PreparedPassiveNetwork {
         } else {
             binding.primary.clone()
         };
+        let storage_terminals = self
+            .edges
+            .iter()
+            .find(|edge| edge.role == Role::Primary)
+            .map(|edge| edge.nodes.map(|index| ids[index]));
         let report =
             (self.reporting.is_some() || self.control.is_some()).then(|| CurrentReportSpec {
                 original: binding.primary.clone(),
                 primary: primary.clone(),
                 terminals,
+                storage_terminals,
                 reporting: self.reporting,
                 control: self.control,
             });
@@ -580,8 +594,14 @@ impl PreparedPassiveNetwork {
             [positive, alias],
             report,
         )?));
-        let terminal_bias = self.terminal_bias().map(|policy| Arc::new(policy.clone()));
-        if let Some(policy) = &terminal_bias {
+        let bias = self
+            .initialization
+            .as_ref()
+            .map(|policy| Arc::new(policy.clone()));
+        if let Some(policy) = bias
+            .as_ref()
+            .filter(|policy| policy.terminal_bias() && policy.has_constraints())
+        {
             devices.push(Box::new(TerminalBias {
                 name: format!("{}#terminal_bias", binding.primary),
                 terminals: [alias, negative],
@@ -592,7 +612,7 @@ impl PreparedPassiveNetwork {
             Element::DerivedDamping(law) => Some(Arc::new(StorageDampingSpec {
                 terminals: edge.nodes.map(|index| ids[index]),
                 law,
-                excluded_bias: self.excluded_bias(edge.role, terminal_bias.as_ref()),
+                excluded_bias: self.excluded_bias(edge.role, bias.as_ref()),
             })),
             _ => None,
         });
@@ -611,7 +631,7 @@ impl PreparedPassiveNetwork {
                 edge,
                 &binding.primary,
                 terminals,
-                terminal_bias.as_ref(),
+                bias.as_ref(),
                 derived.as_ref(),
             )?);
         }
@@ -621,18 +641,22 @@ impl PreparedPassiveNetwork {
     fn excluded_bias(
         &self,
         role: Role,
-        terminal_bias: Option<&Arc<PassiveInitialization>>,
+        bias: Option<&Arc<PassiveInitialization>>,
     ) -> Option<Arc<PassiveInitialization>> {
-        terminal_bias
-            .filter(|_| {
+        bias.filter(|policy| {
+            if policy.terminal_bias() {
                 role != Role::SeriesResistance
                     && !(self.terminal_damping_bias == TerminalDampingBias::Retained
                         && matches!(
                             role,
                             Role::TerminalDamping | Role::ContextualTerminalDamping
                         ))
-            })
-            .cloned()
+            } else {
+                self.storage_shunt_bias == StorageShuntBias::Excluded
+                    && matches!(role, Role::StorageShunt | Role::StorageDamping)
+            }
+        })
+        .cloned()
     }
 
     fn build_edge(
@@ -640,11 +664,11 @@ impl PreparedPassiveNetwork {
         edge: &Edge,
         primary: &str,
         terminals: [NodeId; 2],
-        terminal_bias: Option<&Arc<PassiveInitialization>>,
+        bias: Option<&Arc<PassiveInitialization>>,
         derived: Option<&Arc<StorageDampingSpec>>,
     ) -> SpiceResult<Box<dyn Device>> {
         let name = edge.role.name(primary);
-        let excluded = self.excluded_bias(edge.role, terminal_bias);
+        let excluded = self.excluded_bias(edge.role, bias);
         let mut device: Box<dyn Device> = match edge.element {
             Element::Resistance(r) if excluded.is_some() => Box::new(DampingShunt::resistive(
                 name,
@@ -863,6 +887,7 @@ impl PreparedVoltageNetwork {
                 original: name.clone(),
                 primary: name.clone(),
                 terminals: [positive, negative],
+                storage_terminals: None,
                 reporting: self.reporting,
                 control: self.control,
             });
@@ -912,7 +937,7 @@ pub(super) enum ConditionalNetworkSelection {
 /// A removed storage instance still reserves its written instance identity,
 /// but contributes no devices or private nodes.
 pub(super) enum NetworkPlan {
-    Storage(Option<PreparedPassiveNetwork>),
+    Storage(Option<Box<PreparedPassiveNetwork>>),
     Voltage(Box<PreparedVoltageNetwork>),
 }
 
@@ -971,7 +996,7 @@ impl StorageInput {
 }
 
 impl NetworkPlan {
-    pub(super) const fn conditional_selection(&self) -> Option<ConditionalNetworkSelection> {
+    pub(super) fn conditional_selection(&self) -> Option<ConditionalNetworkSelection> {
         match self {
             Self::Voltage(network) => network.conditional_selection,
             Self::Storage(Some(network)) => network.conditional_selection,
@@ -1096,7 +1121,7 @@ impl NetworkPlan {
                 (conditional != 0.).then_some(ConditionalNetworkSelection::Voltage {
                     referenced: electrically_referenced,
                 });
-            if let Some(reporting) = report::parse(&values, 0.)? {
+            if let Some(reporting) = report::parse(&values, 0., 0.)? {
                 network = network.with_reporting(reporting)?;
             }
             if let Some(control) = report::parse_control(&values)? {
@@ -1162,17 +1187,23 @@ impl NetworkPlan {
             TerminalDampingBias::Excluded
         };
         let noiseless = flag("pn_noiseless")?;
+        let exclude_storage = flag("pn_storage_bias_exclude_shunt")?;
         let parallel_magnitude = flag("pn_rparallel_noise_abs")?;
         let initialization =
             Self::initialization(kind, initial, multiplicity, series_resistance, values)?;
         let Some(mut network) = PreparedPassiveNetwork::prepare(&coefficients, initialization)?
         else {
-            report::parse(values, 0.)?;
+            report::parse(values, 0., 0.)?;
             report::parse_control(values)?;
             return Ok(Self::Storage(None));
         };
         contextual.apply(&mut network, &instance.location)?;
         network.terminal_damping_bias = terminal_damping_bias;
+        network.storage_shunt_bias = if exclude_storage {
+            StorageShuntBias::Excluded
+        } else {
+            StorageShuntBias::Retained
+        };
         network.conditional_selection = uncoupled
             .filter(|r| *r != 0.)
             .map(|_| ConditionalNetworkSelection::Inductor { coupled });
@@ -1180,21 +1211,27 @@ impl NetworkPlan {
         if let Some(voltage) = get("pn_parallel_ic") {
             network = network.with_parallel_initial_voltage(voltage)?;
         }
-        let conductance = network
-            .edges
-            .iter()
-            .find_map(|edge| match (edge.role, edge.element) {
-                (Role::ParallelResistance, Element::Resistance(r)) => Some(1. / r),
-                _ => None,
-            })
-            .unwrap_or(0.);
-        if let Some(reporting) = report::parse(values, conductance)? {
+        let conductance = |role| {
+            network
+                .edges
+                .iter()
+                .find_map(|edge| match edge.element {
+                    Element::Resistance(r) if edge.role == role => Some(1. / r),
+                    _ => None,
+                })
+                .unwrap_or(0.)
+        };
+        if let Some(reporting) = report::parse(
+            values,
+            conductance(Role::ParallelResistance),
+            conductance(Role::StorageShunt),
+        )? {
             network = network.with_reporting(reporting)?;
         }
         if let Some(control) = report::parse_control(values)? {
             network = network.with_current_control(control);
         }
-        Ok(Self::Storage(Some(network)))
+        Ok(Self::Storage(Some(Box::new(network))))
     }
 
     fn damping(
@@ -1229,6 +1266,32 @@ impl NetworkPlan {
         Ok((damping != AnalysisDamping::default()).then_some(damping))
     }
 
+    fn aggregate_bias(
+        terminal: bool,
+        coefficients: &std::collections::BTreeMap<&str, Real>,
+    ) -> SpiceResult<bool> {
+        Ok(
+            match coefficients
+                .get("pn_storage_bias_aggregate")
+                .copied()
+                .unwrap_or(0.)
+            {
+                0. => terminal,
+                1. if !terminal => true,
+                1. => {
+                    return Err(SpiceError::circuit(
+                        "aggregate storage bias conflicts with terminal bias",
+                    ));
+                }
+                _ => {
+                    return Err(SpiceError::circuit(
+                        "aggregate storage bias selector must be 0 or 1",
+                    ));
+                }
+            },
+        )
+    }
+
     fn initialization(
         kind: StorageKind,
         initial: Option<Real>,
@@ -1239,9 +1302,10 @@ impl NetworkPlan {
         use super::passive_bias::PassiveBias;
         use crate::primitives::AnalysisKind;
         let mut constraints = Vec::new();
-        let terminal = ["op", "dc", "ac", "tran"]
+        let terminal = ["op", "dc", "ac", "noise", "tran"]
             .into_iter()
             .any(|phase| coefficients.contains_key(format!("pn_terminal_bias_{phase}").as_str()));
+        let aggregate = Self::aggregate_bias(terminal, coefficients)?;
         let zero_series = coefficients.get("pn_terminal_bias_zero_series").copied();
         if zero_series.is_some() && !terminal {
             return Err(SpiceError::circuit(
@@ -1256,7 +1320,7 @@ impl NetworkPlan {
         // Terminal bias uses aggregate physical coordinates. Ordinary
         // storage IC and local bias continue to use per-copy winding current.
         let initial = initial.map(|value| {
-            if kind == StorageKind::Inductor && !terminal {
+            if kind == StorageKind::Inductor && !aggregate {
                 value * multiplicity
             } else {
                 value
@@ -1275,6 +1339,7 @@ impl NetworkPlan {
             (AnalysisKind::OperatingPoint, "op"),
             (AnalysisKind::DcSweep, "dc"),
             (AnalysisKind::Ac, "ac"),
+            (AnalysisKind::Noise, "noise"),
             (AnalysisKind::Transient, "tran"),
         ] {
             let storage = coefficients.get(format!("pn_bias_{phase}").as_str());
@@ -1298,7 +1363,7 @@ impl NetworkPlan {
             if !g.is_finite() {
                 return Err(SpiceError::circuit("invalid physical bias conductance"));
             }
-            let conductance = if terminal { g } else { g * multiplicity };
+            let conductance = if aggregate { g } else { g * multiplicity };
             let bias = match kind {
                 StorageKind::Capacitor => PassiveBias::Voltage {
                     voltage: target,
@@ -1376,7 +1441,33 @@ impl NetworkPlan {
 pub(crate) enum ReportPhase {
     Steady,
     SmallSignal,
-    Transient,
+    Transient { startup: bool },
+}
+
+/// One affine current observation over the physical solution coordinates.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AffineCurrent {
+    row: Option<usize>,
+    voltage_rows: [Option<usize>; 2],
+    storage_rows: [Option<usize>; 2],
+    conductance: Real,
+    storage_conductance: Real,
+}
+
+impl AffineCurrent {
+    fn evaluate(self, mut value: impl FnMut(usize) -> Complex) -> Complex {
+        let mut current = self.row.map_or(Complex::ZERO, &mut value);
+        for (rows, g) in [
+            (self.voltage_rows, self.conductance),
+            (self.storage_rows, self.storage_conductance),
+        ] {
+            if g != 0. {
+                let [p, n] = rows.map(|row| row.map_or(Complex::ZERO, &mut value));
+                current = current + (p - n) * Complex::real(g);
+            }
+        }
+        current
+    }
 }
 
 /// Bound output projection, independent of the solver's unknown layout.
@@ -1384,30 +1475,28 @@ pub(crate) enum ReportPhase {
 pub(crate) enum OutputProjection {
     /// An observation-only value with no physical MNA coordinate.
     Zero,
-    /// A physical current and its phase-specific voltage contribution.
+    /// Ordinary affine observation and optional transient-startup override.
     Current {
-        row: usize,
-        voltage_rows: [Option<usize>; 2],
-        conductance: Real,
+        ordinary: AffineCurrent,
+        initial: Option<AffineCurrent>,
     },
 }
 
 impl OutputProjection {
-    pub(crate) fn evaluate(self, mut value: impl FnMut(usize) -> Complex) -> Complex {
-        let Self::Current {
-            row,
-            voltage_rows,
-            conductance,
-        } = self
-        else {
-            return Complex::ZERO;
-        };
-        let current = value(row);
-        if conductance == 0. {
-            return current;
+    pub(crate) fn evaluate(
+        self,
+        scale: Option<Real>,
+        value: impl FnMut(usize) -> Complex,
+    ) -> Complex {
+        match self {
+            Self::Zero => Complex::ZERO,
+            Self::Current { ordinary, initial } => if scale == Some(0.) {
+                initial.unwrap_or(ordinary)
+            } else {
+                ordinary
+            }
+            .evaluate(value),
         }
-        let [p, n] = voltage_rows.map(|row| row.map_or(Complex::ZERO, &mut value));
-        current + (p - n) * Complex::real(conductance)
     }
 }
 
@@ -1420,6 +1509,7 @@ pub(crate) struct BoundCurrentReport {
     terminal_row: usize,
     primary_row: Option<usize>,
     voltage_rows: [Option<usize>; 2],
+    storage_rows: [Option<usize>; 2],
     reporting: CurrentReporting,
 }
 
@@ -1430,6 +1520,7 @@ impl BoundCurrentReport {
         terminal_row: usize,
         primary_row: Option<usize>,
         voltage_rows: [Option<usize>; 2],
+        storage_rows: [Option<usize>; 2],
     ) -> SpiceResult<Self> {
         let reporting = spec
             .reporting
@@ -1446,7 +1537,26 @@ impl BoundCurrentReport {
             terminal_row,
             primary_row,
             voltage_rows,
+            storage_rows,
             reporting,
+        })
+    }
+
+    fn affine(&self, law: CurrentReportingLaw) -> SpiceResult<AffineCurrent> {
+        let row = match law.reference {
+            None => None,
+            Some(CurrentReference::Terminal) => Some(self.terminal_row),
+            Some(CurrentReference::Primary) => Some(
+                self.primary_row
+                    .ok_or_else(|| SpiceError::circuit("unbound primary current"))?,
+            ),
+        };
+        Ok(AffineCurrent {
+            row,
+            voltage_rows: self.voltage_rows,
+            storage_rows: self.storage_rows,
+            conductance: law.voltage_conductance,
+            storage_conductance: law.storage_voltage_conductance,
         })
     }
 
@@ -1454,18 +1564,19 @@ impl BoundCurrentReport {
         let law = match phase {
             ReportPhase::Steady => self.reporting.steady,
             ReportPhase::SmallSignal => self.reporting.small_signal,
-            ReportPhase::Transient => self.reporting.transient,
+            ReportPhase::Transient { .. } => self.reporting.transient,
         };
-        let row = match law.reference {
-            CurrentReference::Terminal => self.terminal_row,
-            CurrentReference::Primary => self
-                .primary_row
-                .ok_or_else(|| SpiceError::circuit("unbound primary current"))?,
+        let initial = if matches!(phase, ReportPhase::Transient { startup: true }) {
+            self.reporting
+                .initial
+                .map(|law| self.affine(law))
+                .transpose()?
+        } else {
+            None
         };
         Ok(OutputProjection::Current {
-            row,
-            voltage_rows: self.voltage_rows,
-            conductance: law.voltage_conductance,
+            ordinary: self.affine(law)?,
+            initial,
         })
     }
 }

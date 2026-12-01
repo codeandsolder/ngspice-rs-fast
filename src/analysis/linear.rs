@@ -29,8 +29,9 @@ pub(super) struct LinearOutput {
 
 impl LinearOutput {
     pub(super) fn append_reports(&self, point: &mut Vec<Complex>) {
+        let scale = (self.first_unknown != 0).then(|| point[0].re);
         for &report in &self.reports {
-            let value = report.evaluate(|row| point[self.first_unknown + row]);
+            let value = report.evaluate(scale, |row| point[self.first_unknown + row]);
             point.push(value);
         }
     }
