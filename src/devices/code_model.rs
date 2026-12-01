@@ -7,6 +7,7 @@ mod continuous_switch;
 mod continuous_switch_device;
 mod frequency;
 pub mod rational;
+mod resistor_ladder;
 pub mod source;
 mod source_logic;
 mod switch_control;

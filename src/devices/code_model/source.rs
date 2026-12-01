@@ -18,6 +18,8 @@ pub enum SourceModel {
     LogicEvent,
     /// Ideal digital-to-voltage bridge.
     LogicVoltage,
+    /// Physical binary resistor ladder with differential receivers.
+    ResistorLadder,
     /// Timed conductance switch.
     TimedSwitch,
     /// Cubic logarithmic or linear PSpice-style switch.
@@ -116,6 +118,8 @@ impl SourceModel {
             Some(Self::LogicEvent)
         } else if base.eq_ignore_ascii_case("preprocess_logic_voltage") {
             Some(Self::LogicVoltage)
+        } else if base.eq_ignore_ascii_case("resistor_ladder_dac") {
+            Some(Self::ResistorLadder)
         } else if base.eq_ignore_ascii_case("preprocess_timed_switch") {
             Some(Self::TimedSwitch)
         } else if base.eq_ignore_ascii_case("pswitch") {
@@ -185,6 +189,13 @@ impl SourceModel {
             ),
             PortSpec::new(ConductanceDifferential, BRANCH, false, false),
         ];
+        const LADDER_PORTS: &[PortSpec] = &[
+            PortSpec::new(VoltageDifferential, ANALOG, true, false),
+            PortSpec::new(VoltageDifferential, ANALOG, false, false),
+            PortSpec::new(Voltage, &[Voltage], false, false),
+            PortSpec::new(Voltage, &[Voltage], false, false),
+            PortSpec::new(Voltage, &[Voltage], false, false),
+        ];
         const TRANSFORMER_PORTS: &[PortSpec] =
             &[PortSpec::new(ConductanceDifferential, BRANCH, true, false)];
         match self {
@@ -197,6 +208,7 @@ impl SourceModel {
             Self::LogicEvent => LOGIC_PORTS,
             Self::LogicVoltage => VOLTAGE_PORTS,
             Self::TimedSwitch => SWITCH_PORTS,
+            Self::ResistorLadder => LADDER_PORTS,
         }
     }
 
@@ -246,6 +258,14 @@ impl SourceModel {
                 "log" => Some(Boolean),
                 "r_cntl_in" if self == Self::PSwitch => Some(Real),
                 "limit" if self == Self::ASwitch => Some(Boolean),
+                _ => None,
+            },
+            Self::ResistorLadder => match name {
+                "resistance" | "off_conductance" | "isolation_conductance" | "timetol" => {
+                    Some(Real)
+                }
+                "high_termination" | "initial_power" | "thermal" => Some(Boolean),
+                "initial_bits" => Some(BooleanVector),
                 _ => None,
             },
             Self::TimedSwitch => match name {
@@ -644,6 +664,7 @@ pub(in crate::devices) fn instantiate(
         SourceModel::PSwitch | SourceModel::ASwitch => {
             super::continuous_switch_device::instantiate(schema, instance, nodes, model)
         }
+        SourceModel::ResistorLadder => super::resistor_ladder::instantiate(instance, nodes, model),
         SourceModel::TimedSwitch => {
             let material = model.prepare(PreparationKey::Inputs, || {
                 super::timed_switch_device::compile(model.card())
