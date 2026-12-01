@@ -115,10 +115,11 @@ object = { version = "0.41.0", default-features = false, features = ["read_core"
 sha2 = "0.11"
 anyhow = "1"
 
+ngspice-rs-preprocess = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "bfbeaf652354a2a6f9edf1c2e483665dd32202d6" }
+
 [dev-dependencies]
 ngspice-conformance = { path = "conformance/support" }
 model-kernel-vdmos = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "bfbeaf652354a2a6f9edf1c2e483665dd32202d6" }
-ngspice-rs-preprocess = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "bfbeaf652354a2a6f9edf1c2e483665dd32202d6" }
 tempfile = "3"
 serde_json = "1"
 

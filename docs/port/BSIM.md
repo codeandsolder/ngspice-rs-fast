@@ -33,6 +33,14 @@ scratch storage, and exact binary64 comparison. Explicit `--capture` writes
 new evidence for review; the default is read-only. The physical laws are
 shared, not separate solver-side copies of the native model.
 
+The mixed lifecycle fixture was reproduced byte-for-byte with the installed
+ngspice 47 reference (executable SHA-256
+`3e0f126c93dc66ac2b80ac3043eba5c57b0ee545aa323cdc06f59b3d86f6a70e`).
+The separate 47+ reference at revision `059066b5` differs for nominal
+temperature setup events in this matrix (138 of 448 rows, maximum relative
+capacitance difference 5.85%). Do not regenerate this fixture against the
+newer oracle without explicitly reconciling its setup semantics.
+
 ## HSPICE source-selected BSIM3
 
 The prepared source binding accepts exact v3.2.4 and v3.3 artifacts from
@@ -540,3 +548,20 @@ Done; see [BSIM4](#bsim4).
 B3-0, because it is where the size is: if 429 schema entries plus the `(keyword,
 field, unit)` map cannot be generated and reviewed, the rest of the plan needs
 re-scoping before any load is written.
+
+### Shared BSIM4 edge leakage
+
+The drain and source edge adapters supply independent GIDL/GISL coefficients
+and side-local voltages to one scalar/Taylor constitutive law. Both material
+selectors and both GIDL modes share the oxide-field calculation. Mode zero
+uses the reverse-junction cubic body factor; mode one uses the exponential
+body factor with its configured clamp. The field exponential retains the
+reference cutoff and linear tail. At the body clamp, the mode-one C stamp
+retains its local body partial even though the physical voltage germ is flat
+on the clamped side. The two derivatives are intentionally not conflated.
+
+The edge-law tests independently evaluate the scalar formula and its local
+finite-difference partials, including directional clamp germs. The circuit
+reference matrix checks both polarities, terminal orientations, material and
+leakage selectors, with asymmetric coefficients and independent gate/body
+sweeps and AC terminal-current conservation.

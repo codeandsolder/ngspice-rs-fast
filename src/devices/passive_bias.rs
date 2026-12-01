@@ -65,6 +65,28 @@ impl PassiveBias {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WindingBiasResistance {
+    constant: Real,
+    configured_gmin_scale: Real,
+}
+
+impl WindingBiasResistance {
+    const fn nonzero(self) -> bool {
+        self.constant != 0. || self.configured_gmin_scale != 0.
+    }
+
+    fn evaluate(self, configured_gmin: Real) -> SpiceResult<Real> {
+        let resistance = self
+            .configured_gmin_scale
+            .mul_add(configured_gmin, self.constant);
+        if !resistance.is_finite() {
+            return Err(SpiceError::circuit("nonfinite winding bias resistance"));
+        }
+        Ok(resistance)
+    }
+}
+
 /// Immutable occurrence-specific constraints for the enclosing analysis.
 /// The storage IC is independent of the selected bias equation.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +95,7 @@ pub struct PassiveInitialization {
     storage_ic: Option<Real>,
     bias: BTreeMap<AnalysisKind, PassiveBias>,
     hard_branch: bool,
+    winding_resistance: Option<WindingBiasResistance>,
     exact_history: bool,
     terminal_bias: bool,
 }
@@ -112,9 +135,41 @@ impl PassiveInitialization {
             storage_ic,
             bias,
             hard_branch,
+            winding_resistance: None,
             exact_history: false,
             terminal_bias: false,
         })
+    }
+
+    /// Bind an aggregate winding resistance used only during equilibrium
+    /// bias in the absence of an overriding current constraint.
+    ///
+    /// The second coefficient multiplies configured (not continuation) gmin.
+    /// Neither coefficient is multiplied by the number of copies.
+    ///
+    /// # Errors
+    /// Nonfinite coefficients or a non-inductor storage family.
+    pub fn with_winding_bias_resistance(
+        mut self,
+        constant: Real,
+        configured_gmin_scale: Real,
+    ) -> SpiceResult<Self> {
+        self.check_kind(StorageKind::Inductor)?;
+        if !constant.is_finite() || !configured_gmin_scale.is_finite() {
+            return Err(SpiceError::circuit("invalid winding bias resistance"));
+        }
+        self.winding_resistance = Some(WindingBiasResistance {
+            constant,
+            configured_gmin_scale,
+        });
+        Ok(self)
+    }
+
+    pub(super) const fn resolve_winding_series_loss(mut self, series_resistance: Real) -> Self {
+        if series_resistance != 0. {
+            self.winding_resistance = None;
+        }
+        self
     }
 
     /// Select a bias network across the external terminal pair, independently
@@ -186,12 +241,16 @@ impl PassiveInitialization {
         self.storage_ic
     }
 
+    const fn has_winding_bias(&self) -> bool {
+        matches!(self.winding_resistance, Some(law) if law.nonzero())
+    }
+
     pub(super) const fn has_constraints(&self) -> bool {
-        !self.bias.is_empty()
+        !self.bias.is_empty() || self.has_winding_bias()
     }
 
     pub(super) fn constrains(&self, analysis: AnalysisKind) -> bool {
-        self.bias.contains_key(&analysis)
+        self.bias.contains_key(&analysis) || self.has_winding_bias()
     }
 
     pub(super) const fn needs_branch(&self) -> bool {
@@ -251,22 +310,27 @@ impl PassiveInitialization {
         row: usize,
         context: &mut StampContext<'_>,
     ) -> SpiceResult<bool> {
-        let Some(constraint) = self.active(context) else {
-            return Ok(false);
-        };
-        let (voltage, current, rhs) = match constraint {
-            PassiveBias::Voltage {
+        let (voltage, current, rhs) = match self.active(context) {
+            Some(PassiveBias::Voltage {
                 voltage,
                 conductance: None,
-            } => (1., 0., voltage),
-            PassiveBias::Voltage {
+            }) => (1., 0., voltage),
+            Some(PassiveBias::Voltage {
                 voltage,
                 conductance: Some(g),
-            } => (-g, 1., -g * voltage),
-            PassiveBias::Current {
+            }) => (-g, 1., -g * voltage),
+            Some(PassiveBias::Current {
                 current,
                 conductance,
-            } => (-conductance, 1., current),
+            }) => (-conductance, 1., current),
+            None if context.mode.is_bias() && context.bias_analysis.is_some() => {
+                let Some(law) = self.winding_resistance.filter(|law| law.nonzero()) else {
+                    return Ok(false);
+                };
+                let resistance = law.evaluate(context.configured_gmin)?;
+                (1., -resistance, 0.)
+            }
+            None => return Ok(false),
         };
         for (node, sign) in [(terminals[0], 1.), (terminals[1], -1.)] {
             if let Some(node_row) = context.unknowns.node_row(node) {
@@ -327,9 +391,16 @@ pub(super) fn release_capacitor_branch(
 pub(super) fn bind(
     slot: &mut Option<Box<PassiveInitialization>>,
     kind: StorageKind,
-    policy: PassiveInitialization,
+    mut policy: PassiveInitialization,
 ) -> SpiceResult<()> {
     policy.check_kind(kind)?;
+    // A subsequently bound prepared IC replaces the explicit initialization
+    // equations, not an independently resolved winding resistance. An
+    // explicitly supplied zero winding law can still clear that policy.
+    policy.winding_resistance = policy.winding_resistance.or_else(|| {
+        slot.as_deref()
+            .and_then(|previous| previous.winding_resistance)
+    });
     *slot = Some(Box::new(policy));
     Ok(())
 }
