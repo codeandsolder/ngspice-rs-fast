@@ -28,6 +28,7 @@ use crate::netlist::{ParsedDeck, ast::Netlist};
 use crate::primitives::{AnalysisKind, Real, SourceLoc, SpiceError, SpiceResult};
 
 mod frontend;
+mod retention;
 pub use frontend::PreparedOutput;
 
 /// An explicitly resolved target in the electrical artifact's namespace.
@@ -649,7 +650,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
         budget: &mut EvalBudget,
         kind: AnalysisKind,
     ) -> SpiceResult<CandidateExecution> {
-        let (mut circuit, config, output) =
+        let (mut circuit, config, mut output) =
             if let Some((deck, frontend)) = self.external_deck(candidate, work, budget)? {
                 let (circuit, config) =
                     deck.session()

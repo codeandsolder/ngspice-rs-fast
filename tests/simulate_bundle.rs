@@ -341,3 +341,57 @@ fn caller_work_budget_reaches_native_and_source_bound_bundles_atomically() -> an
     }
     Ok(())
 }
+
+#[test]
+fn simetrix_keep_is_additive_and_resolves_named_voltage_identity() -> anyhow::Result<()> {
+    let deck = "Divider\nV1 in 0 2\nR1 in 17 1k\nR2 17 0 1k\n.op\n";
+    let (_base_dir, _, baseline) = produced(InputFormat::SimetrixDeck, &format!("{deck}.end\n"))?;
+    let (_, expected) = run(&baseline)?;
+    for keep in [".KEEP 17", ".keep IN 17", ".KEEP 17 17\n.keep in"] {
+        let (_dir, _, directory) =
+            produced(InputFormat::SimetrixDeck, &format!("{deck}{keep}\n.end\n"))?;
+        let (_, actual) = run(&directory)?;
+        let actual = &actual.plots[0].plot;
+        let expected = &expected.plots[0].plot;
+        assert_eq!(actual.variables(), expected.variables());
+        close(actual.value("v(17)", 0).unwrap().re, 1., 1e-10);
+        close(actual.value("v(in)", 0).unwrap().re, 2., 1e-10);
+        close(actual.value("i(v1)", 0).unwrap().re, -0.001, 1e-12);
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_keep_rejects_unbound_and_unqualified_signals() -> anyhow::Result<()> {
+    let deck = "Divider\nV1 in 0 2\nR1 in out 1k\nR2 out 0 1k\n.op\n";
+    for keep in [
+        ".KEEP absent",
+        ".KEEP /INTERNAL",
+        ".KEEP ^out*",
+        ".KEEP R1#P",
+    ] {
+        let (_dir, _, directory) =
+            produced(InputFormat::SimetrixDeck, &format!("{deck}{keep}\n.end\n"))?;
+        let output = directory.with_extension("raw");
+        assert!(
+            run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None).is_err(),
+            "{keep}"
+        );
+        assert!(!output.exists(), "{keep}");
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_keep_binds_expanded_voltage_occurrences() -> anyhow::Result<()> {
+    let (_dir, _, directory) = produced(
+        InputFormat::SimetrixDeck,
+        "Two dividers\nV1 a 0 2\nV2 b 0 4\nX1 a 0 divider\nX2 b 0 divider\n.subckt divider p n\nR1 p mid 1k\nR2 mid n 1k\n.ends\n.KEEP X1.mid X2.mid\n.op\n.end\n",
+    )?;
+    let (_, raw) = run(&directory)?;
+    let plot = &raw.plots[0].plot;
+    close(plot.value("v(x1.mid)", 0).unwrap().re, 1., 1e-10);
+    close(plot.value("v(x2.mid)", 0).unwrap().re, 2., 1e-10);
+    close(plot.value("i(v2)", 0).unwrap().re, -0.002, 1e-12);
+    Ok(())
+}
