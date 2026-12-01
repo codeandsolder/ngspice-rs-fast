@@ -13,7 +13,9 @@ use ngspice_rs::{
     devices::{
         Circuit, ControlledKind, ControlledSource, ElaborationLimits,
         code_model::{
-            input_network::{DifferentialInputSpec, InputBufferPole, PreparedDifferentialInput},
+            input_network::{
+                DifferentialInputSpec, InputBufferPole, InputCandidates, PreparedDifferentialInput,
+            },
             rational::LoadedVoltageSpec,
         },
     },
@@ -58,7 +60,9 @@ fn circuit(body: &str, material: &PreparedDifferentialInput) -> SpiceResult<Circ
     let mut c = Circuit::from_netlist(&deck)?;
     let inputs = ["plus", "minus"].map(|name| c.nodes().get(name).unwrap());
     let rails = ["dd", "ss"].map(|name| c.nodes().get(name).unwrap());
-    let sense = material.bind(&mut c, "network", inputs, rails)?;
+    let sense = material
+        .bind(&mut c, "network", InputCandidates::primary(inputs), rails)?
+        .primary;
     for (name, terminal) in ["senseplus", "senseminus"].into_iter().zip(sense) {
         let out = c.add_node(name)?;
         c.add_device(Box::new(ControlledSource::voltage_controlled(
@@ -349,7 +353,12 @@ fn generated_input_network_is_noiseless_and_transactional() -> SpiceResult<()> {
     let before = c.nodes().len();
     assert!(
         material
-            .bind(&mut c, "network", [plus, minus], [NodeId::GROUND; 2])
+            .bind(
+                &mut c,
+                "network",
+                InputCandidates::primary([plus, minus]),
+                [NodeId::GROUND; 2]
+            )
             .is_err()
     );
     assert_eq!(c.nodes().len(), before);
@@ -362,7 +371,12 @@ fn generated_input_network_is_noiseless_and_transactional() -> SpiceResult<()> {
     let before = c.nodes().len();
     assert!(
         material
-            .bind(&mut c, "network", [plus, minus], [NodeId::GROUND; 2])
+            .bind(
+                &mut c,
+                "network",
+                InputCandidates::primary([plus, minus]),
+                [NodeId::GROUND; 2]
+            )
             .is_err()
     );
     assert_eq!(c.nodes().len(), before);
@@ -376,8 +390,13 @@ fn generated_input_network_is_noiseless_and_transactional() -> SpiceResult<()> {
         damping_scale: 1.,
     })?;
     assert_eq!(
-        empty.bind(&mut c, "empty", [plus, minus], [NodeId::GROUND; 2])?,
-        [plus, minus]
+        empty.bind(
+            &mut c,
+            "empty",
+            InputCandidates::primary([plus, minus]),
+            [NodeId::GROUND; 2]
+        )?,
+        InputCandidates::primary([plus, minus])
     );
     assert_eq!(c.nodes().len(), before);
     assert!(c.devices().is_empty());

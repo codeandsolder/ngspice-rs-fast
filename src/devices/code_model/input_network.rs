@@ -45,6 +45,7 @@ pub struct DifferentialInputSpec<'a> {
 #[derive(Debug, Clone)]
 struct Buffer {
     transfer: PreparedLoadedVoltage,
+    resistance: Real,
     capacitance: Real,
 }
 
@@ -60,9 +61,37 @@ pub struct PreparedDifferentialInput {
     size: ElaborationSize,
 }
 
+/// Ordered electrical candidates for the two differential inputs. Only the
+/// primary pair carries the physical capacitance matrix and phase filter.
+/// Additional candidates have an unloaded copy of the bandwidth pole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputCandidates {
+    /// Physical primary nodes, in positive/negative order.
+    pub primary: [NodeId; 2],
+    /// Optional unloaded alternative sense nodes in the same order.
+    pub secondary: [Option<NodeId>; 2],
+}
+
+impl InputCandidates {
+    /// A differential input with no secondary candidates.
+    #[must_use]
+    pub const fn primary(nodes: [NodeId; 2]) -> Self {
+        Self {
+            primary: nodes,
+            secondary: [None; 2],
+        }
+    }
+
+    fn nodes(self) -> impl Iterator<Item = NodeId> {
+        self.primary
+            .into_iter()
+            .chain(self.secondary.into_iter().flatten())
+    }
+}
+
 pub(super) struct BoundInputNetwork {
     pub(super) devices: Vec<Box<dyn Device>>,
-    pub(super) sense: [NodeId; 2],
+    pub(super) sense: InputCandidates,
 }
 
 fn invalid(message: &str) -> SpiceError {
@@ -97,6 +126,7 @@ impl PreparedDifferentialInput {
                         frequency_scale: 1.,
                         initial: None,
                     })?,
+                    resistance: pole.resistance,
                     capacitance: pole.capacitance,
                 })
             })
@@ -148,34 +178,86 @@ impl PreparedDifferentialInput {
         })
     }
 
-    /// Bind atomically to the primary inputs and positive/negative rails.
-    /// Returns the actual two sense nodes. Without buffering they are the
-    /// original inputs; with buffering they are the last stage's outputs.
-    ///
+    /// Bind atomically to the primary/secondary candidates and positive/
+    /// negative rails. Returns the resulting sense identities in the same
+    /// order, including absent secondary candidates.
     /// # Errors
-    /// Invalid terminal IDs, generated identity collisions or resource limits.
+    /// Invalid terminal IDs, generated identity collisions, unrepresentable
+    /// unloaded pole or resource limits.
     pub fn bind(
         &self,
         circuit: &mut Circuit,
         name: &str,
-        inputs: [NodeId; 2],
+        inputs: InputCandidates,
         rails: [NodeId; 2],
-    ) -> SpiceResult<[NodeId; 2]> {
+    ) -> SpiceResult<InputCandidates> {
         if name.is_empty()
             || inputs
-                .into_iter()
+                .nodes()
                 .chain(rails)
                 .any(|id| circuit.nodes().node(id).is_none())
         {
             return Err(invalid("invalid terminal binding"));
         }
+        let secondary = self.secondary_stage(inputs)?;
+        let size = self.binding_size(inputs, secondary.as_ref())?;
         let mut sense = inputs;
-        circuit.add_prepared_devices(self.size, |nodes| {
-            let bound = self.build(nodes, name, inputs, rails)?;
+        circuit.add_prepared_devices(size, |nodes| {
+            let bound = self.build(nodes, name, inputs, rails, secondary.as_ref())?;
             sense = bound.sense;
             Ok(bound.devices)
         })?;
         Ok(sense)
+    }
+
+    // Only the unloaded secondary path uses this ideal rational response.
+    // The primary buffer must retain its physical resistor and capacitor,
+    // whose displacement current returns to the supply.
+    pub(super) fn secondary_stage(
+        &self,
+        inputs: InputCandidates,
+    ) -> SpiceResult<Option<PreparedLoadedVoltage>> {
+        if inputs.secondary.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        let Some(buffer) = &self.buffer else {
+            return Ok(None);
+        };
+        if buffer.capacitance == 0. {
+            return Ok(None);
+        }
+        let product = buffer.resistance * buffer.capacitance;
+        let scale = if product.is_normal() {
+            product.recip()
+        } else {
+            // Form the reciprocal without an overflowing/underflowing RC
+            // intermediate. Split factors share a bounded significand.
+            let (r, re) = crate::primitives::numeric::split_power(buffer.resistance);
+            let (c, ce) = crate::primitives::numeric::split_power(buffer.capacitance);
+            crate::primitives::numeric::scale_power((r * c).recip(), -re - ce)
+        };
+        Ok(Some(PreparedLoadedVoltage::compile(LoadedVoltageSpec {
+            transfer_numerator: &[1.],
+            impedance_numerator: &[0.],
+            denominator: &[1., 1.],
+            frequency_scale: scale,
+            initial: None,
+        })?))
+    }
+
+    pub(super) fn binding_size(
+        &self,
+        inputs: InputCandidates,
+        secondary: Option<&PreparedLoadedVoltage>,
+    ) -> SpiceResult<ElaborationSize> {
+        let Some(stage) = secondary else {
+            return Ok(self.size);
+        };
+        let mut size = self.size;
+        for _ in inputs.secondary.into_iter().flatten() {
+            size = size.checked_add(ElaborationSize::new(1, 1, 2 * stage.order()), None)?;
+        }
+        Ok(size)
     }
 
     // Also used by composite code-model elaboration; the caller owns the
@@ -184,13 +266,18 @@ impl PreparedDifferentialInput {
         &self,
         nodes: &mut NodeAppend<'_>,
         name: &str,
-        inputs: [NodeId; 2],
+        inputs: InputCandidates,
         rails: [NodeId; 2],
+        secondary: Option<&PreparedLoadedVoltage>,
     ) -> SpiceResult<BoundInputNetwork> {
         let mut devices: Vec<Box<dyn Device>> = Vec::new();
-        reserve(&mut devices, self.size.devices, None)?;
+        reserve(
+            &mut devices,
+            self.binding_size(inputs, secondary)?.devices,
+            None,
+        )?;
         let mut sense = inputs;
-        for (index, node) in sense.iter_mut().enumerate() {
+        for (index, node) in sense.primary.iter_mut().enumerate() {
             if let Some(stage) = &self.compensation {
                 *node = bind_stage(
                     nodes,
@@ -219,7 +306,7 @@ impl PreparedDifferentialInput {
                 )?;
             }
         }
-        for (index, (&node, row)) in sense.iter().zip(self.rail_capacitance).enumerate() {
+        for (index, (&node, row)) in sense.primary.iter().zip(self.rail_capacitance).enumerate() {
             for (rail, (&terminal, value)) in rails.iter().zip(row).enumerate() {
                 capacitance(
                     &mut devices,
@@ -233,10 +320,24 @@ impl PreparedDifferentialInput {
         capacitance(
             &mut devices,
             &format!("{name}#differential"),
-            sense,
+            sense.primary,
             self.differential_capacitance,
             self.damping_scale,
         )?;
+        if let Some(stage) = secondary {
+            for (index, candidate) in sense.secondary.iter_mut().enumerate() {
+                if let Some(node) = candidate {
+                    *node = bind_stage(
+                        nodes,
+                        &mut devices,
+                        stage,
+                        format!("{name}#secondary{index}"),
+                        *node,
+                        rails[1],
+                    )?;
+                }
+            }
+        }
         Ok(BoundInputNetwork { devices, sense })
     }
 }

@@ -87,13 +87,7 @@ fn command(nodes: [NodeId; 10]) -> CommandSpec {
     }
 }
 
-fn forced(
-    dc: [f64; 10],
-    ac: [f64; 10],
-    material: ComplementaryDriver,
-    policy: SmallSignalPolicy,
-    bind: impl FnOnce([NodeId; 10]) -> CommandSpec,
-) -> SpiceResult<Circuit> {
+fn forced_nodes(dc: [f64; 10], ac: [f64; 10]) -> SpiceResult<(Circuit, [NodeId; 10])> {
     use std::fmt::Write as _;
     let mut body = String::from("rail stage\n");
     for ((name, voltage), perturbation) in NAMES.into_iter().zip(dc).zip(ac) {
@@ -105,8 +99,19 @@ fn forced(
     }
     body.push_str(".end\n");
     let deck = Parser::new().parse_deck(&parse_deck_text(Path::new("rail-stage.cir"), &body))?;
-    let mut circuit = Circuit::from_netlist(&deck)?;
+    let circuit = Circuit::from_netlist(&deck)?;
     let nodes = NAMES.map(|name| circuit.nodes().get(name).unwrap());
+    Ok((circuit, nodes))
+}
+
+fn forced(
+    dc: [f64; 10],
+    ac: [f64; 10],
+    material: ComplementaryDriver,
+    policy: SmallSignalPolicy,
+    bind: impl FnOnce([NodeId; 10]) -> CommandSpec,
+) -> SpiceResult<Circuit> {
+    let (mut circuit, nodes) = forced_nodes(dc, ac)?;
     circuit.add_device(Box::new(RailDriver::new(
         "driver",
         [nodes[0], nodes[1], nodes[2]],
@@ -331,5 +336,114 @@ fn exact_jacobian_matches_terminal_finite_differences() -> TestResult {
             2e-10,
         );
     }
+    Ok(())
+}
+
+#[test]
+fn secondary_candidates_keep_primary_loading_and_use_unloaded_bandwidth() -> TestResult {
+    use ngspice_rs::devices::code_model::input_network::{
+        DifferentialInputSpec, InputBufferPole, InputCandidates, PreparedDifferentialInput,
+    };
+    let driver = ComplementaryDriver::from_current_command(
+        1e-5,
+        rail(0.5, 1e-11, None),
+        rail(0.5, 1e-11, None),
+    )?;
+    let mut count = 0;
+    for line in include_str!("fixtures/rail_driver/secondary_ac.tsv")
+        .lines()
+        .skip(1)
+    {
+        let fields: Vec<_> = line.split('\t').collect();
+        let [mode, lower, ft, basis, frequency, observations @ ..] = fields.as_slice() else {
+            return Err("invalid secondary witness".into());
+        };
+        let lower = *lower == "1";
+        let seci = if lower { 1. } else { 3. };
+        let secn = if *mode == "both" {
+            if lower { 1.2 } else { 3.2 }
+        } else if lower {
+            3.2
+        } else {
+            1.2
+        };
+        let dc = [5., 2.5, 0., 1.8, 1.5, secn, seci, 0., 0., 1.];
+        let basis = match *basis {
+            "dd" => 0,
+            "ss" => 2,
+            "non" => 3,
+            "inv" => 4,
+            "secn" => 5,
+            "seci" => 6,
+            _ => return Err("invalid excitation basis".into()),
+        };
+        let ac = std::array::from_fn(|index| f64::from(index == basis));
+        let (mut circuit, nodes) = forced_nodes(dc, ac)?;
+        let network = PreparedDifferentialInput::prepare(DifferentialInputSpec {
+            compensation: None,
+            buffer: (*ft == "1").then_some(InputBufferPole {
+                resistance: 1.,
+                capacitance: 1. / (100_000. * std::f64::consts::TAU),
+            }),
+            rail_capacitance: [[0.25e-9; 2]; 2],
+            differential_capacitance: 1.75e-9,
+            damping_scale: 1.,
+        })?;
+        let sense = network.bind(
+            &mut circuit,
+            "network",
+            InputCandidates {
+                primary: [nodes[3], nodes[4]],
+                secondary: [Some(nodes[5]), Some(nodes[6])],
+            },
+            [nodes[0], nodes[2]],
+        )?;
+        let mut spec = command(nodes);
+        spec.input = CommandInput::Differential {
+            primary: sense.primary,
+            secondary: sense.secondary,
+            shaper: InputShaper::default(),
+            offset: 0.,
+        };
+        spec.transconductance = 0.01;
+        circuit.add_device(Box::new(RailDriver::new(
+            "driver",
+            [nodes[0], nodes[1], nodes[2]],
+            RailDriverSpec {
+                material: driver,
+                command: spec,
+                small_signal: selected(1e-5),
+            },
+        )?))?;
+        circuit.finalize()?;
+        let plot =
+            AnalysisInput::with_arguments(AnalysisKind::Ac, ["lin", "1", *frequency, *frequency])
+                .resolve()?
+                .run(
+                    &mut circuit,
+                    &AnalysisContext {
+                        gmin: 1e-8,
+                        ..Default::default()
+                    },
+                )?;
+        for (pair, name) in observations.chunks_exact(2).zip([
+            "i(vplus)",
+            "i(vminus)",
+            "i(vsecondn)",
+            "i(vsecond)",
+            "i(vdd)",
+            "i(vss)",
+            "i(vout)",
+        ]) {
+            let expected = ngspice_rs::primitives::Complex::new(pair[0].parse()?, pair[1].parse()?);
+            let actual = plot.value(name, 0).unwrap();
+            assert!(
+                (actual - expected).magnitude() <= 5e-8_f64.mul_add(expected.magnitude(), 5e-12),
+                "{mode} {lower} {ft} {basis} {frequency} {name}: {actual:?} != {expected:?}"
+            );
+        }
+        count += 1;
+    }
+    assert_eq!(count, 96);
     Ok(())
 }
