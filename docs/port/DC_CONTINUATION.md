@@ -36,8 +36,10 @@ ported.
    Requested persistent regularization is reported as such.
 4. **A returned point is an exact evaluation.** With device limiting, a load in
    which any device limited a voltage (or the `MODEINITJCT` load) is marked
-   nonconvergent (C `CKTnoncon`), so Newton can only stop on a load evaluated at
-   the iterate itself; the residual checks are never weakened.
+   nonconvergent (C `CKTnoncon`), so Newton can only stop on a load evaluated
+   at the iterate itself. For an ordinary physical bias solve, a tentative
+   FLOAT load captures original contributions and must also satisfy the
+   physical row residual gate below before its loaded point can be accepted.
 5. **Continuation is invisible to everything else.** Stages are disposable loads
    against the circuit's state history; no trial/accepted device state is
    adopted, no accept hook runs and no stored source value is edited. Callers
@@ -48,6 +50,72 @@ ported.
    total (`ContinuationPolicy::max_total_iterations`). Failed stages are charged
    the iterations they used. A stage cut short by the budget ends the solve as
    `BudgetExhausted`.
+
+## Physical bias acceptance (#350)
+
+Coordinate convergence alone does not establish Kirchhoff's current law:
+a 10 mV voltage allowance at a 10 V node is too loose for a steep
+exponential current law. The existing FLOAT load captures the original matrix/RHS stamp
+contributions with device boundaries preserved. Only after the usual
+coordinate and device checks pass does it evaluate the physical residual
+at the loaded point, without another load or linear solve. Prepared-model rows report their
+evaluated static physical residual directly, avoiding reconstruction from
+a potentially cancellation-dominated affine source. Other stamped rows are
+reconstructed as exact sums of the original binary64 products.
+
+The electrical KCL row uses `abstol + reltol * max(abs(device current))`,
+where each device's contribution is summed at the actual loaded point
+before establishing the scale. Prepared physical models and scalar
+behavioural laws supply their evaluated residuals directly, not the
+cancellation-prone affine source. An owned constitutive row uses the
+units of the **equation**, independently of the unknown allocated in that
+row: current constraints use `abstol`, voltage constraints use `vntol`,
+and family-defined coordinates use the actual family residual scale.
+Normalized modal transmission-line constraints transform the absolute
+tolerance using the same physical weights as the stamped equations.
+The evaluated output scale of nonlinear behavioural and piecewise-linear
+owned equations is independent of their tangent. Explicit forced bias
+rows are evaluated from the final replacement stamps, with their
+constraint weight applied to the voltage tolerance.
+
+The gate runs after the ordinary correction decision, so a cancellation
+risk still triggers original-coordinate correction before physical
+acceptance. A binary64 node voltage can fail to represent the drop across
+a very small physical resistance at large common mode even when its branch
+current has been solved accurately. In correction coordinates, retain
+only the actual signed increments whose addition leaves the corresponding
+coordinate unchanged. Evaluate their contribution with the original
+Jacobian and test the resulting residual against the *same* physical
+tolerance. No arbitrary affine-product roundoff allowance is added, and
+a representable, merely tolerance-small increment cannot excuse a failed
+physical residual.
+
+For native devices that contain embedded conducting branches, the
+evaluated physical current of each non-aliased branch is retained before
+summing the row. This is necessary at a series-resistance prime node:
+the large, opposing channel and series currents belong to one device,
+so the magnitude of the net residual is not its physical current scale.
+A branch with coincident global endpoints contributes neither a current
+nor a tolerance scale. In an exact FLOAT correction load the correction
+RHS is the negative of these same physical residuals, not a reconstruction
+from the rounded affine source. Startup and limited loads still use their
+selected affine equations. Native recovery equations carry the actual
+scaling from amperes to the normalized equation.
+
+The prepared-model ABI must also expose physical component scales before
+hidden electrical, thermal and internal balances cancel (producer #148).
+The net prepared residual alone cannot supply such a scale. Do not
+substitute a maximum affine Jacobian product or change user tolerances.
+Independent convergence tests include the native series diode temperature
+sweep, high-slope prepared diode, behavioural source, and extreme
+common-mode current recovery witnesses.
+
+The residual gate is separate from the existing coordinate and family
+convergence checks, and it does not change model parameters or the
+user-requested tolerances. Temporary numerical pivot-diagonal stages still
+use their existing continuation convergence rule; the physical closing
+solve verifies its actual nodal equations. Transient companion acceptance
+is unchanged.
 
 ## Newton step control
 

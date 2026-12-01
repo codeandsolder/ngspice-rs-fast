@@ -537,7 +537,7 @@ impl CircuitNewton<'_, '_> {
                         )
                         .with_uic(uic);
                 }
-                let (matrix, rhs) = storage.prepare_load(circuit)?;
+                let (matrix, rhs) = storage.prepare_load(circuit, phase)?;
                 if let Some(attempt) = &mut attempt {
                     attempt.load(guess, matrix, rhs, &mut trial)?;
                 } else {
@@ -556,6 +556,7 @@ impl CircuitNewton<'_, '_> {
                     )?;
                 }
                 circuit.stamp_nodal_regularization(matrix, gmin)?;
+                matrix.capture_bias_group(rhs, guess)?;
                 after_load(phase, matrix, rhs)?;
                 Ok(trial)
             },
@@ -582,6 +583,7 @@ struct IterateBuffers {
     current: Vector,
     next: Vector,
     correction: Vector,
+    lost_update: Vec<Real>,
     nominal: Vector,
     linear: crate::maths::NiWorkspace,
 }
@@ -596,7 +598,7 @@ struct LoadStorage<T> {
     spare_trial: Option<T>,
     buffers: IterateBuffers,
     correction: Correction,
-    late_recovery: bool,
+    physical_bias: bool,
     probe_transient: bool,
     retain_linearization: bool,
 }
@@ -609,7 +611,7 @@ impl<T> Default for LoadStorage<T> {
             spare_trial: None,
             buffers: IterateBuffers::default(),
             correction: Correction::Absolute,
-            late_recovery: false,
+            physical_bias: false,
             probe_transient: false,
             retain_linearization: false,
         }
@@ -618,9 +620,9 @@ impl<T> Default for LoadStorage<T> {
 
 impl<T> LoadStorage<T> {
     fn configure_recovery(&mut self, bias: bool, options: &NewtonOptions) {
-        self.late_recovery = bias && options.diag_gmin == 0.;
+        self.physical_bias = bias && options.diag_gmin == 0.;
         self.probe_transient = !bias;
-        self.retain_linearization = bias && options.diag_gmin == 0. && options.retain_linearization;
+        self.retain_linearization = self.physical_bias && options.retain_linearization;
     }
 
     const fn begin_iteration(&mut self, progress: &mut Progress<T>) -> usize {
@@ -631,7 +633,7 @@ impl<T> LoadStorage<T> {
         // initial passes, then evaluate the same equations in update
         // coordinates instead of waiting for all continuation stages to fail.
         // This is a recovery trigger, not a change to the iteration budget.
-        if self.late_recovery
+        if self.physical_bias
             && iteration > ABSOLUTE_RECOVERY_PASSES
             && !self.correction.capturing()
         {
@@ -640,10 +642,11 @@ impl<T> LoadStorage<T> {
         iteration
     }
 
-    const fn linearization(&self) -> Linearization {
+    const fn linearization(&self, phase: IterationPhase, flagged: bool) -> Linearization {
         Linearization {
             correction: self.correction,
             retain: self.retain_linearization,
+            exact_bias: self.physical_bias && matches!(phase, IterationPhase::Float) && !flagged,
         }
     }
 
@@ -698,6 +701,7 @@ impl LoadStorage<TrialState> {
     fn prepare_load(
         &mut self,
         circuit: &crate::devices::Circuit,
+        phase: IterationPhase,
     ) -> SpiceResult<(&mut SparseMatrix, &mut Vector)> {
         let n = circuit.unknown_count();
         let pattern = circuit.matrix_pattern();
@@ -728,8 +732,12 @@ impl LoadStorage<TrialState> {
             .ok_or_else(|| failure("missing Newton RHS"))?;
         matrix.clear();
         rhs.clear();
-        matrix.record_original(self.correction.capturing() || self.retain_linearization);
-        rhs.record_original(self.correction.capturing());
+        let capture_bias = self.physical_bias && phase == IterationPhase::Float;
+        matrix.record_original(
+            self.correction.capturing() || self.retain_linearization || capture_bias,
+        );
+        rhs.record_original(self.correction.capturing() || capture_bias);
+        matrix.record_bias_residual(capture_bias)?;
         Ok((matrix, rhs))
     }
 }
@@ -979,7 +987,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         let iterno = storage.begin_iteration(progress);
         let mut trial = load(&buffers.current, phase, previous.as_ref(), storage)?;
         let flagged = (phases.nonconvergent)(&trial);
-        let linearization = storage.linearization();
+        let linearization = storage.linearization(phase, flagged);
         let probe_transient = storage.probe_transient;
         let (matrix, rhs) = storage.checked_system(n)?;
         reorder |= phase == IterationPhase::Junction;
@@ -1014,16 +1022,16 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         }
         reconstruct_storage(matrix, rhs, &mut buffers.next, phases.private_storage)?;
         trial = progress.checked_trial(buffers, trial, phase, options)?;
-        let IterateBuffers {
-            current: guess,
-            next,
-            nominal,
-            ..
-        } = buffers;
-        let mut noncon = flagged
+        let noncon = flagged
             || iterno == 1
-            || !converged(next, guess, branch_rows, phases.coordinate_kinds, options)
-            || device_test(next, guess, &trial)?;
+            || !converged(
+                &buffers.next,
+                &buffers.current,
+                branch_rows,
+                phases.coordinate_kinds,
+                options,
+            )
+            || device_test(&buffers.next, &buffers.current, &trial)?;
         let decision = CorrectionCheck {
             noncon,
             phase,
@@ -1032,18 +1040,16 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             coordinate_kinds: phases.coordinate_kinds,
             options,
         }
-        .decide(linearization.correction, guess, next, nominal, |values| {
-            phases.coordinate_kinds.is_some()
-                && options.diag_gmin == 0.
-                && correction_risk(matrix, rhs, values, options)
-        });
-        (storage.correction, noncon) = (decision.correction, decision.noncon);
+        .decide_loaded(linearization, matrix, rhs, buffers)?;
+        storage.correction = decision.correction;
+        let noncon = decision.noncon;
         if decision.replay {
             // Retain the same iterate, phase and predecessor for the probe.
             release_previous(&mut trial);
             storage.spare_trial = Some(trial);
             continue;
         }
+        let (guess, next) = (&mut buffers.current, &mut buffers.next);
         if Phases::<T, F>::float_converged(phases.nodesets, phase, noncon, &mut ipass) {
             return Ok(accept_loaded(storage, guess, next, trial, previous, iterno));
         }
@@ -1091,6 +1097,7 @@ const ABSOLUTE_RECOVERY_PASSES: usize = 8;
 struct Linearization {
     correction: Correction,
     retain: bool,
+    exact_bias: bool,
 }
 
 /// A corrective load must be followed by a state-owning reload if the
@@ -1145,6 +1152,56 @@ struct CorrectionCheck<'a> {
 }
 
 impl CorrectionCheck<'_> {
+    fn decide_loaded(
+        self,
+        linearization: Linearization,
+        matrix: &mut SparseMatrix,
+        rhs: &Vector,
+        buffers: &mut IterateBuffers,
+    ) -> SpiceResult<CorrectionDecision> {
+        let correction = linearization.correction;
+        let options = self.options;
+        let branch_rows = self.branch_rows;
+        let coordinate_kinds = self.coordinate_kinds;
+        let mut decision = self.decide(
+            correction,
+            &buffers.current,
+            &mut buffers.next,
+            &mut buffers.nominal,
+            |values| {
+                coordinate_kinds.is_some()
+                    && options.diag_gmin == 0.
+                    && correction_risk(matrix, rhs, values, options)
+            },
+        );
+        if !decision.noncon && !decision.replay && linearization.exact_bias {
+            use crate::maths::sparse::{BiasDefaultRow, BiasResidualTolerance};
+            let kinds =
+                coordinate_kinds.ok_or_else(|| failure("missing physical bias row kinds"))?;
+            decision.noncon = !matrix.bias_residual_converged(
+                &buffers.current,
+                correction
+                    .capturing()
+                    .then_some(buffers.lost_update.as_slice()),
+                &BiasResidualTolerance {
+                    default_row: |row| {
+                        if kinds[row] == crate::devices::ConvergenceKind::Constitutive {
+                            BiasDefaultRow::Family
+                        } else if branch_rows[row] {
+                            BiasDefaultRow::Voltage
+                        } else {
+                            BiasDefaultRow::Kcl
+                        }
+                    },
+                    relative: options.reltol,
+                    current: options.abstol,
+                    voltage: options.vntol,
+                },
+            )?;
+        }
+        Ok(decision)
+    }
+
     fn decide(
         self,
         correction: Correction,
@@ -1297,6 +1354,7 @@ fn linearised_solve(
         current: guess,
         next,
         correction,
+        lost_update,
         linear: workspace,
         ..
     } = buffers;
@@ -1308,8 +1366,17 @@ fn linearised_solve(
         return Ok(crate::maths::NiStep::Solved);
     }
     let capturing = linearization.correction.capturing();
+    if linearization.exact_bias {
+        matrix.finish_bias_residual(rhs, guess, capturing)?;
+    }
     let solve_rhs = if capturing {
-        matrix.original_correction_into(rhs, guess, correction)?;
+        if linearization.exact_bias {
+            matrix.physical_bias_correction_into(guess, correction)?;
+        } else {
+            // Limited/startup loads still solve the device's chosen affine
+            // linearization, not a physical residual at another coordinate.
+            matrix.original_correction_into(rhs, guess, correction)?;
+        }
         correction
     } else {
         rhs
@@ -1327,8 +1394,27 @@ fn linearised_solve(
         )?
     };
     if capturing && matches!(step, crate::maths::NiStep::Solved) {
-        for (new, old) in next.as_mut_slice().iter_mut().zip(guess.as_slice()) {
+        let capture = matrix.capturing_bias_residual();
+        if capture {
+            lost_update.resize(guess.len(), 0.);
+        }
+        for (index, (new, old)) in next
+            .as_mut_slice()
+            .iter_mut()
+            .zip(guess.as_slice())
+            .enumerate()
+        {
+            let update = *new;
             *new += old;
+            // Do not compensate a merely tolerance-small coordinate
+            // change. Only a genuinely unrepresentable update is eligible.
+            if capture {
+                lost_update[index] = if new.to_bits() == old.to_bits() {
+                    update
+                } else {
+                    0.
+                };
+            }
         }
     }
     Ok(step)
@@ -1396,11 +1482,17 @@ mod tests {
         let b = circuit("second circuit\nv1 in 0 1\nr1 in out 1k\nr2 out 0 1k\n.end\n");
         assert_ne!(a.unknown_count(), b.unknown_count());
         let mut storage = CircuitNewtonWorkspace::default();
-        let (matrix, rhs) = storage.load.prepare_load(&a).unwrap();
+        let (matrix, rhs) = storage
+            .load
+            .prepare_load(&a, IterationPhase::Float)
+            .unwrap();
         matrix.set(0, 0, 12.).unwrap();
         rhs.set(0, 14.).unwrap();
         let rhs_address = rhs.as_slice().as_ptr();
-        let (matrix, rhs) = storage.load.prepare_load(&a).unwrap();
+        let (matrix, rhs) = storage
+            .load
+            .prepare_load(&a, IterationPhase::Float)
+            .unwrap();
         assert_eq!(matrix.get(0, 0).to_bits(), 0_f64.to_bits());
         assert_eq!(rhs.as_slice().as_ptr(), rhs_address);
         assert!(
@@ -1413,14 +1505,20 @@ mod tests {
         // reused as another circuit's stamp workspace.
         let foreign = Arc::new(crate::maths::Pattern::new(a.unknown_count(), [(0, 0)]).unwrap());
         storage.load.matrix = Some(SparseMatrix::bound(Arc::clone(&foreign)).unwrap());
-        let (matrix, rhs) = storage.load.prepare_load(&a).unwrap();
+        let (matrix, rhs) = storage
+            .load
+            .prepare_load(&a, IterationPhase::Float)
+            .unwrap();
         assert_eq!(rhs.as_slice().as_ptr(), rhs_address);
         assert!(
             matrix
                 .bound_values()
                 .is_none_or(|(pattern, _)| !Arc::ptr_eq(pattern, &foreign))
         );
-        let (matrix, rhs) = storage.load.prepare_load(&b).unwrap();
+        let (matrix, rhs) = storage
+            .load
+            .prepare_load(&b, IterationPhase::Float)
+            .unwrap();
         assert_eq!(matrix.rows(), b.unknown_count());
         assert_eq!(rhs.len(), b.unknown_count());
         assert!(rhs.as_slice().iter().all(|&value| value == 0.));

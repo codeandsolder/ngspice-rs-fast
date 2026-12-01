@@ -219,6 +219,20 @@ pub(super) fn select(model: &Model, here: &Instance, ckt: &mut impl LoadCkt) -> 
         // Port-only: an exact (unlimited) load evaluates the CKTrhsOld
         // voltages unchanged and reports no limiting; C always limits here.
         if ckt.limiting() {
+            let raw = [vds, vgs, vbs, vges, vgms, vdbs, vsbs, vses, vdes];
+            let changed = std::cell::Cell::new(false);
+            let track = |before: f64, after: f64| {
+                changed.set(changed.get() || before.to_bits() != after.to_bits());
+                after
+            };
+            let fetlim =
+                |voltage, previous, threshold| track(voltage, fetlim(voltage, previous, threshold));
+            let limvds = |voltage, previous| track(voltage, limvds(voltage, previous));
+            let pnjlim = |voltage, previous, thermal, critical| {
+                let limited = pnjlim(voltage, previous, thermal, critical);
+                track(voltage, limited.value);
+                limited
+            };
             let previous_drain = ckt.state0(state::VDS);
             vgdo = ckt.state0(state::VGS) - previous_drain;
             vgedo = ckt.state0(state::VGES) - previous_drain;
@@ -302,6 +316,16 @@ pub(super) fn select(model: &Model, here: &Instance, ckt: &mut impl LoadCkt) -> 
                     } else {
                         Check = 1;
                     }
+                }
+            }
+            if ckt.capturing_bias_residual() {
+                if changed.get() {
+                    Check = 1;
+                } else {
+                    // Preserve the actual physical coordinates when the
+                    // limiter only reconstructed a rounded voltage difference.
+                    [vds, vgs, vbs, vges, vgms, vdbs, vsbs, vses, vdes] = raw;
+                    Check = 0;
                 }
             }
         } else {
