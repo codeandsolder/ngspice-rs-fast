@@ -996,7 +996,7 @@ fn negative_voltage_hysteresis_uses_existing_continuous_resistance_law() -> Spic
         let off = 0.5 + width;
         let on = 0.5 - width;
         let source = format!(
-            "negative voltage hysteresis reference\nvc c 0 0\nvd p 0 1\na1 %v(c) %gd(p out) m\nrload out 0 100\n.model m pswitch(cntl_off={off} cntl_on={on} r_on=10 r_off=1000 log=1 r_cntl_in=1e12)\n.end\n"
+            "negative voltage hysteresis reference\nvc c 0 0\nvd p 0 1\na1 %g(c) %gd(p out) m\nrload out 0 100\n.model m pswitch(cntl_off={off} cntl_on={on} r_on=10 r_off=1000 log=1 r_cntl_in=1e12)\n.end\n"
         );
         let (mut c, config) = deck(&source)?;
         let plot = plan(&config, AnalysisKind::DcSweep, &["vc", start, stop, step])?

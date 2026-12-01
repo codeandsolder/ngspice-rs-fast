@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct BinaryEvent {
+pub struct BinaryEvent {
     pub(crate) time: Real,
     pub(crate) target: bool,
 }

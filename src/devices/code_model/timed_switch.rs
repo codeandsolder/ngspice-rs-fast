@@ -162,11 +162,11 @@ impl Material {
         clippy::float_cmp,
         reason = "equality marks an actual threshold contact, not a voltage tolerance"
     )]
-    fn receiver(self, old: State, time: Real, control: Real) -> (bool, bool) {
+    fn receiver(self, old: State, time: Real, control: Real) -> (bool, ThresholdContact) {
         if !matches!(self.threshold_policy, ThresholdPolicy::UpperBiasCrossing)
             || self.delay == [0.; 2]
         {
-            return (self.receive(control, old.requested), false);
+            return (self.receive(control, old.requested), ThresholdContact::None);
         }
         let boundary = self.threshold[usize::from(!old.requested)];
         let rising = old.control < boundary && control >= boundary;
@@ -175,11 +175,15 @@ impl Material {
         // that same crossing must not create another edge merely because the
         // integrator landed exactly on the root. A genuine finite equality
         // dwell rearms the threshold, as does a new arrival from below.
-        let departing = old.control == boundary && control < boundary && !old.falling_contact;
+        let departing =
+            old.control == boundary && control < boundary && old.contact == ThresholdContact::None;
         let requested = old.requested ^ (rising || falling || departing);
         let falling_contact = control == boundary
-            && (falling || (old.falling_contact && old.control == boundary && time == old.time));
-        (requested, falling_contact)
+            && (falling
+                || (old.contact == ThresholdContact::Falling
+                    && old.control == boundary
+                    && time == old.time));
+        (requested, ThresholdContact::from_falling(falling_contact))
     }
 
     pub(super) fn equilibrium(self, control: Real) -> SpiceResult<State> {
@@ -211,7 +215,7 @@ impl Material {
             requested: bit,
             deadline: None,
             bias_reference,
-            falling_contact: false,
+            contact: ThresholdContact::None,
         })
     }
 
@@ -371,8 +375,8 @@ impl Material {
             return Err(invalid("transport queue does not match accepted deadline"));
         }
         let mut next = old;
-        let (request, falling_contact) = self.receiver(old, time, control);
-        next.falling_contact = falling_contact;
+        let (request, contact) = self.receiver(old, time, control);
+        next.contact = contact;
         if request != old.requested {
             let edge = self.crossing(old, time, control, request);
             let deadline = future(edge, self.delay[usize::from(request)])?;
@@ -410,6 +414,19 @@ fn future(time: Real, interval: Real) -> SpiceResult<Real> {
     }
 }
 
+/// Whether the armed threshold has already counted a falling contact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ThresholdContact {
+    None,
+    Falling,
+}
+
+impl ThresholdContact {
+    const fn from_falling(falling: bool) -> Self {
+        if falling { Self::Falling } else { Self::None }
+    }
+}
+
 /// Accepted state; serializable to ordinary finite device slots.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct State {
@@ -423,7 +440,7 @@ pub(super) struct State {
     /// Fixed reference for a zero-time bias solve, never a tentative state.
     pub(super) bias_reference: bool,
     /// Suppress repeated detection of one falling root on the next step.
-    falling_contact: bool,
+    contact: ThresholdContact,
 }
 
 impl State {
@@ -512,7 +529,7 @@ impl State {
             self.target,
             self.requested,
             self.deadline.is_some(),
-            self.falling_contact,
+            matches!(self.contact, ThresholdContact::Falling),
         )
     }
 
@@ -526,7 +543,7 @@ impl State {
             Real::from(u8::from(self.requested)),
             self.deadline.unwrap_or(-1.),
             Real::from(u8::from(self.bias_reference)),
-            Real::from(u8::from(self.falling_contact)),
+            Real::from(u8::from(matches!(self.contact, ThresholdContact::Falling))),
         ]
     }
 
@@ -571,7 +588,7 @@ impl State {
             requested: request == 1.,
             deadline: (deadline >= 0.).then_some(deadline),
             bias_reference: bias_reference == 1.,
-            falling_contact: falling_contact == 1.,
+            contact: ThresholdContact::from_falling(falling_contact == 1.),
         })
     }
 

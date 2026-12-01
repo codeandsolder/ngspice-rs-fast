@@ -374,6 +374,10 @@ struct TrialPoint {
     seed: DerivativeSeed,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the successful physical trial is consumed on the hot transient path; boxing would allocate on each step merely to reduce the size of the short-lived result"
+)]
 enum PhysicalTrial {
     Converged(TrialPoint),
     NotConverged { last: Vector },
