@@ -66,8 +66,8 @@ fn inputs(model: &str, instance: &str) -> SpiceResult<(ModelParameters, Inputs)>
         "m1 drain gate source bulk nn {instance}\n.model nn nmos level=14 {model}"
     ));
     let resolver = ModelResolver::new(&netlist.models)?;
-    let resolved = resolver.resolve(&netlist.devices[0])?.unwrap();
-    let model = bsim4::model_parameters(&resolved)?;
+    let model_selection = resolver.resolve(&netlist.devices[0])?.unwrap();
+    let model = bsim4::model_parameters(&model_selection)?;
     let instance = model.instance_parameters(&netlist.devices[0], 1.)?;
     Ok((model, instance))
 }
@@ -309,7 +309,7 @@ fn version_strings_select_or_refuse_the_right_c_directory() {
         let resolver = ModelResolver::new(&netlist.models).unwrap();
         let error = resolver
             .resolve(&netlist.devices[0])
-            .and_then(|resolved| bsim4::model_parameters(&resolved.unwrap()))
+            .and_then(|model_selection| bsim4::model_parameters(&model_selection.unwrap()))
             .unwrap_err();
         assert!(error.is_not_yet_ported(), "{version}: {error}");
         assert!(error.to_string().contains(reference), "{version}: {error}");

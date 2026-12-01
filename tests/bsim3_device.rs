@@ -415,9 +415,9 @@ fn nqs_ac_matches_prepared_admittance_in_all_selector_modes() {
                 ));
                 let resolver = ModelResolver::new(&netlist.models).unwrap();
                 let instance = &netlist.devices[0];
-                let resolved = resolver.resolve(instance).unwrap().unwrap();
+                let model_selection = resolver.resolve(instance).unwrap().unwrap();
                 let context = ModelContext::default();
-                let (artifact, prepared) = bsim3::model_parameters(&resolved)
+                let (artifact, prepared) = bsim3::model_parameters(&model_selection)
                     .unwrap()
                     .physical_model(&context)
                     .unwrap()

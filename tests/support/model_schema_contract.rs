@@ -237,7 +237,7 @@ impl SchemaContract {
             &deck,
         ))?;
         let resolver = ModelResolver::new(&parsed.models)?;
-        let resolved = resolver
+        let model_selection = resolver
             .resolve(&parsed.devices[0])?
             .ok_or_else(|| SpiceError::circuit("missing contract model"))?;
         let mut device = parsed.devices[0].clone();
@@ -247,6 +247,6 @@ impl SchemaContract {
             kind: ParameterKind::Scalar,
             location: device.location.clone(),
         });
-        (self.instantiate)(&resolved, &device)
+        (self.instantiate)(&model_selection, &device)
     }
 }

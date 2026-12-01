@@ -142,9 +142,9 @@ fn channel_reversal(
     let bsim3 = if level == 8 {
         let resolver = ModelResolver::new(&deck.models)?;
         let instance = &deck.devices[0];
-        let resolved = resolver.resolve(instance)?.unwrap();
+        let model_selection = resolver.resolve(instance)?.unwrap();
         Some(
-            bsim3::model_parameters(&resolved)?
+            bsim3::model_parameters(&model_selection)?
                 .physical_model(&ModelContext::default())?
                 .compile_occurrence(instance, [11; 16])?,
         )

@@ -302,8 +302,8 @@ fn explicit_family_isolated_from_native_selectors_and_invalid_inputs() -> Result
         .context("missing native model")?;
     assert_eq!(native_model.levels().backend, ModelBackend::Bsim2);
     let source = project("m1 d g s b em l=1u w=2u np=2 ns=3 nrg=1 nrb=2\n.model em nmos(level=5)")?;
-    let resolved = ModelResolver::new(&source.models)?;
-    let selected = resolved
+    let model_catalog = ModelResolver::new(&source.models)?;
+    let selected = model_catalog
         .resolve(&source.devices[0])?
         .context("missing selected model")?;
     assert_eq!(selected.levels().backend, ModelBackend::Ekv26);

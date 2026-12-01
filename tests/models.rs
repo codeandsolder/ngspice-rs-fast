@@ -62,13 +62,13 @@ fn families_and_forward_resolution_are_not_backend_availability() {
         ('m', "pmos", ModelFamily::Pmos),
     ] {
         let n = deck(&format!("{}\n.model mdl {base}", instance(d)));
-        let resolved = ModelResolver::new(&n.models)
+        let model_selection = ModelResolver::new(&n.models)
             .unwrap()
             .resolve(&n.devices[0])
             .unwrap()
             .unwrap();
-        assert_eq!(resolved.family(), family);
-        assert_eq!(resolved.levels().selector, 1);
+        assert_eq!(model_selection.family(), family);
+        assert_eq!(model_selection.levels().selector, 1);
         if matches!(
             family,
             ModelFamily::Diode
@@ -169,8 +169,8 @@ fn model_symbols_do_not_share_numeric_or_ground_node_namespaces() {
     );
     let resolver = ModelResolver::new(&n.models).unwrap();
     for (i, name) in ["gnd", "0", "123"].iter().enumerate() {
-        let resolved = resolver.resolve(&n.devices[i]).unwrap().unwrap();
-        assert_eq!(resolved.card().name, *name);
+        let model_selection = resolver.resolve(&n.devices[i]).unwrap().unwrap();
+        assert_eq!(model_selection.card().name, *name);
         assert_eq!(n.devices[i].model.as_deref(), Some(*name));
     }
     assert_eq!(n.devices[0].nodes, ["0", "0"]);
@@ -342,10 +342,10 @@ fn diode_fixture_and_context_defaults_are_typed_without_simulation() {
     let n = Parser::new().parse_file(fixture).unwrap();
     let resolver = ModelResolver::new(&n.models).unwrap();
     let instance = n.device("d1").unwrap();
-    let resolved = resolver.resolve(instance).unwrap().unwrap();
+    let model_selection = resolver.resolve(instance).unwrap().unwrap();
     let context = ModelContext::default();
-    let model = resolved.diode_parameters(&context).unwrap();
-    let device = resolved
+    let model = model_selection.diode_parameters(&context).unwrap();
+    let device = model_selection
         .diode_instance_parameters(instance, &context)
         .unwrap();
     assert_eq!(model.saturation_current, 1e-14);
@@ -356,14 +356,14 @@ fn diode_fixture_and_context_defaults_are_typed_without_simulation() {
     assert_eq!(device.area, 1.0);
     let context = ModelContext::new(50.0, 20.0);
     assert_eq!(
-        resolved
+        model_selection
             .diode_parameters(&context)
             .unwrap()
             .nominal_temperature_kelvin,
         293.15
     );
     assert_eq!(
-        resolved
+        model_selection
             .diode_instance_parameters(instance, &context)
             .unwrap()
             .temperature_kelvin,
@@ -384,14 +384,14 @@ fn diode_setters_use_ordered_precedence_and_independent_temperatures() {
         "d1 a 0 mdl 2 area=3 temp=50 temp=40\n.model mdl d(is=1e-14 is=2e-14 n=1 n=2 rs=1 rs=3 tnom=20 tnom=30)",
     );
     let before = n.clone();
-    let resolved = ModelResolver::new(&n.models)
+    let model_selection = ModelResolver::new(&n.models)
         .unwrap()
         .resolve(&n.devices[0])
         .unwrap()
         .unwrap();
     let context = ModelContext::new(75.0, 10.0);
-    let model = resolved.diode_parameters(&context).unwrap();
-    let device = resolved
+    let model = model_selection.diode_parameters(&context).unwrap();
+    let device = model_selection
         .diode_instance_parameters(&n.devices[0], &context)
         .unwrap();
     assert_eq!(

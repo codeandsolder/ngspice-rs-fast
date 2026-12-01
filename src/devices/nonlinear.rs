@@ -2403,14 +2403,14 @@ mod tests {
         let n = deck(model, instance);
         let resolver = ModelResolver::new(&n.models)?;
         let instance = &n.devices[0];
-        let resolved = resolver.resolve(instance)?.unwrap();
+        let model_selection = resolver.resolve(instance)?.unwrap();
         let setters = canonical(
-            resolved.card().parameters.iter(),
+            model_selection.card().parameters.iter(),
             MODEL_ALIASES,
             MODEL_PENDING,
             "model",
         )?;
-        let m = MODEL.validate(&setters, &resolved.card().location)?;
+        let m = MODEL.validate(&setters, &model_selection.card().location)?;
         let (_, setters) = crate::devices::initial::split(&instance.parameters, &["ic"])?;
         let setters = canonical(&setters, &[("perim", "pj")], INSTANCE_PENDING, "instance")?;
         let i = INSTANCE.validate(&setters, &instance.location)?;
@@ -2425,9 +2425,9 @@ mod tests {
     fn instantiate(model: &str, instance: &str) -> SpiceResult<Box<dyn Device>> {
         let n = deck(model, instance);
         let resolver = ModelResolver::new(&n.models)?;
-        let resolved = resolver.resolve(&n.devices[0])?.unwrap();
+        let model_selection = resolver.resolve(&n.devices[0])?.unwrap();
         crate::primitives::NodeTable::new().transaction(|nodes| {
-            Diode::instantiate(&n.devices[0], nodes, &resolved, &ModelContext::default())
+            Diode::instantiate(&n.devices[0], nodes, &model_selection, &ModelContext::default())
         })
     }
 

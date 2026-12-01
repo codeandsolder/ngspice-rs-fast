@@ -19,8 +19,8 @@ fn producer_preserves_the_native_model_setter_catalog_and_values() {
             .parse_deck(&parse_deck_text(Path::new("producer.cir"), &text))
             .unwrap();
         let resolver = ModelResolver::new(&deck.models).unwrap();
-        let resolved = resolver.resolve(&deck.devices[0]).unwrap().unwrap();
-        let inputs = model_parameters(&resolved).unwrap();
+        let model_selection = resolver.resolve(&deck.devices[0]).unwrap().unwrap();
+        let inputs = model_parameters(&model_selection).unwrap();
         let context = ModelContext::new(27., 42.);
         let physical = inputs.physical_model(&context).unwrap();
         let defaults = physical.setup.defaults();
@@ -67,8 +67,8 @@ m2 d g s b m nrd=0 nrs=0 m=2\n\
         .parse_deck(&parse_deck_text(Path::new("producer.cir"), text))
         .unwrap();
     let resolver = ModelResolver::new(&deck.models).unwrap();
-    let resolved = resolver.resolve(&deck.devices[0]).unwrap().unwrap();
-    let model = model_parameters(&resolved).unwrap();
+    let model_selection = resolver.resolve(&deck.devices[0]).unwrap().unwrap();
+    let model = model_parameters(&model_selection).unwrap();
     let mut context = ModelContext::new(27., 27.);
     context.geometry_scale = 2.;
     let mut physical = model.physical_model(&context).unwrap();

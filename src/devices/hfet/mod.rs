@@ -1280,7 +1280,7 @@ mod tests {
             )).unwrap();
             let instance = &deck.devices[0];
             let resolver = ModelResolver::new(&deck.models).unwrap();
-            let resolved = resolver.resolve(instance).unwrap().unwrap();
+            let model_selection = resolver.resolve(instance).unwrap().unwrap();
             let mut nodes = NodeTable::new();
             let existing = nodes.intern("existing").unwrap();
             let count = nodes.len();
@@ -1288,7 +1288,7 @@ mod tests {
                 instantiate(
                     instance,
                     nodes,
-                    &resolved,
+                    &model_selection,
                     &ModelContext::new(-CELSIUS_TO_KELVIN, 27.),
                 )
             }) else {
@@ -1304,7 +1304,7 @@ mod tests {
             assert_eq!(nodes.get("z1#source"), None);
             let device = nodes
                 .transaction(|nodes| {
-                    instantiate(instance, nodes, &resolved, &ModelContext::new(27., 27.))
+                    instantiate(instance, nodes, &model_selection, &ModelContext::new(27., 27.))
                 })
                 .unwrap();
             assert_eq!(device.terminals().len(), 5);

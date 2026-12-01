@@ -24,12 +24,12 @@ fn model_resolver_and_diode_defaults_match_c_setup() {
         if instance.designator != 'd' {
             continue;
         }
-        let resolved = resolver.resolve(instance).unwrap().unwrap();
-        let model = resolved.diode_parameters(&context).unwrap();
-        let device = resolved
+        let model_selection = resolver.resolve(instance).unwrap().unwrap();
+        let model = model_selection.diode_parameters(&context).unwrap();
+        let device = model_selection
             .diode_instance_parameters(instance, &context)
             .unwrap();
-        let name = &resolved.card().name;
+        let name = &model_selection.card().name;
         expected.insert(format!("@{name}[is]"), model.saturation_current);
         expected.insert(format!("@{name}[n]"), model.emission_coefficient);
         expected.insert(format!("@{name}[rs]"), model.series_resistance);
@@ -39,7 +39,7 @@ fn model_resolver_and_diode_defaults_match_c_setup() {
         );
         expected.insert(
             format!("@{name}[level]"),
-            f64::from(resolved.levels().applied.unwrap()),
+            f64::from(model_selection.levels().applied.unwrap()),
         );
         expected.insert(
             format!("@{}[temp]", instance.name),

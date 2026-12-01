@@ -1889,11 +1889,11 @@ mod tests {
             .unwrap();
         let resolver = ModelResolver::new(&deck.models).unwrap();
         let inst = &deck.devices[0];
-        let resolved = resolver.resolve(inst).unwrap().unwrap();
-        let params = super::super::model_parameters(&resolved).unwrap();
-        let a = Bsim4::model_setup(&resolved, &params, &inst.location, 27.).unwrap();
-        let b = Bsim4::model_setup(&resolved, &params, &inst.location, 42.).unwrap();
-        let again = Bsim4::model_setup(&resolved, &params, &inst.location, 27.).unwrap();
+        let model_selection = resolver.resolve(inst).unwrap().unwrap();
+        let params = super::super::model_parameters(&model_selection).unwrap();
+        let a = Bsim4::model_setup(&model_selection, &params, &inst.location, 27.).unwrap();
+        let b = Bsim4::model_setup(&model_selection, &params, &inst.location, 42.).unwrap();
+        let again = Bsim4::model_setup(&model_selection, &params, &inst.location, 27.).unwrap();
         assert!(Arc::ptr_eq(&a, &again));
         assert!(!Arc::ptr_eq(&a, &b));
         let inputs = params.instance_parameters(inst, 1.).unwrap();
