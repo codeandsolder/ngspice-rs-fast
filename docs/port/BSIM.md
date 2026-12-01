@@ -40,6 +40,16 @@ uv run --no-project python .github/scripts/native-bsim3v32/lifecycle.py "$NGSPIC
 uv run --no-project python .github/scripts/native-bsim3v32/transient.py "$NGSPICE_BIN" > tests/fixtures/native_bsim3v32/transient.tsv
 ```
 
+The mixed lifecycle fixture was reproduced byte-for-byte with the installed
+ngspice 47 reference (executable SHA-256
+`3e0f126c93dc66ac2b80ac3043eba5c57b0ee545aa323cdc06f59b3d86f6a70e`).
+The separate 47+ reference at revision `059066b5` differs for nominal
+temperature setup events in this matrix (138 of 448 rows, maximum relative
+capacitance difference 5.85%). Do not regenerate this fixture against the
+newer oracle without explicitly reconciling its setup semantics. Both
+original and relocated generators produce identical results for the same
+reference binary.
+
 **BSIM4 (4.8.3, `bsim4/`, levels 14/54) is ported and simulates every
 analysis C supports for it:** `.op`, `.dc` (sources, temperature, instance
 parameters), `.ac`, `.noise`, `.pz`, `.tf`, `.disto` (BSIM4 has no `DEVdisto`,
