@@ -71,7 +71,11 @@ pub(crate) fn network_parameter(designator: char, name: &str) -> bool {
     if designator == 'l'
         && matches!(
             name,
-            "pn_rseries_uncoupled" | "pn_terminal_bias_zero_series" | "pn_coupling_nominal"
+            "pn_rseries_uncoupled"
+                | "pn_terminal_bias_zero_series"
+                | "pn_coupling_nominal"
+                | "pn_bias_rseries"
+                | "pn_bias_rseries_gmin"
         )
     {
         return true;
@@ -87,6 +91,14 @@ pub(crate) fn network_parameter(designator: char, name: &str) -> bool {
                 | "pn_rstorage_shunt"
                 | "pn_rparallel"
                 | "pn_rparallel_noise_abs"
+                | "pn_rseries_noise_abs"
+                | "pn_rseries_shunt_noise_abs"
+                | "pn_gseries_noise_abs"
+                | "pn_rstorage_shunt_noise_abs"
+                | "pn_gstorage_noise_abs"
+                | "pn_gterminal_noise_abs"
+                | "pn_gterminal_derived_noise"
+                | "pn_gterminal_derived_noise_abs"
                 | "pn_noiseless"
                 | "pn_cparallel"
                 | "pn_bias_op"

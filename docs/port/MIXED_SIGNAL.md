@@ -127,9 +127,12 @@ an existing named branch (`%vnam(name)`), and a differential conducting
 branch. Current is signed from the first control terminal to the second;
 the single-ended sensor references ground. A named branch is sampled
 directly without inserting a sensor or another electrical branch.
-Independent input loading remains an ordinary circuit element. Each instance retains eight finite history slots: the previous time/control,
-phase anchor time and phase, target, requested direction, optional deadline,
-and the fixed zero-time bias reference. A warm-started DC point selects its
+Independent input loading remains an ordinary circuit element. Each instance retains nine finite history slots: the previous time/control,
+phase anchor time and phase, target, requested direction, optional earliest
+deadline, fixed zero-time bias reference, and falling-threshold contact flag.
+Transport devices additionally retain variable-length pending event history
+owned by the run, shared until mutation and committed atomically with the
+scalar slots. No fixed event capacity or speculative event mutation is used. A warm-started DC point selects its
 reference from the previous accepted point, not intermediate Newton iterates;
 a fresh operating-point initialization uses the model hint. Newton candidates
 derive a new state exclusively from the preceding accepted state.
@@ -147,16 +150,30 @@ current noise with spectral density `4 k T G` in either mode.
 
 The explicit Boolean model parameter `instantaneous=1` selects an abrupt
 transition instead of a finite slew. The optional integer `delay_policy`
-selects generic deadline-first inertial scheduling (1, the default) or
-exact zero-delay only (0). The latter rejects a nonzero bound TD rather
+selects generic deadline-first inertial scheduling (1, the default),
+transport scheduling (2), or exact zero-delay only (0). The latter rejects a nonzero bound TD rather
 than guessing an unqualified source cancellation law. `TD_ON` and `TD_OFF` remain
 the directional propagation delays; `TON` and `TOFF` must be omitted in
-this mode. Short requests cancel, but a pending deadline coincident with
-a reversing threshold crossing commits before the reversal is scheduled.
+this mode. In inertial mode short requests cancel, but a pending deadline
+coincident with a reversing threshold crossing commits before the reversal
+is scheduled. Transport retains every receiver transition, sorted by
+physical deadline and receiver-edge order at equal deadlines; directional
+delays may reorder deadlines.
 This deadline-first policy is independently qualified against the built-in
 ngspice digital inertial buffer. It is not a claim that every external
 dialect uses this event policy. The default finite-slew mode retains its
 existing crossing-first cancellation rule.
+
+The separate integer `threshold_policy=1` requires instantaneous transport
+and selects an inclusive upper threshold in DC, independent of the previous
+bias. At zero propagation delay the receiver uses an inclusive upper and
+strict lower comparison. For nonzero propagation delay, the armed threshold
+can be reached in either direction; a falling root is counted once, and a
+finite equality dwell rearms a downward departure. This policy is distinct
+from the ordinary Schmitt receiver (`threshold_policy=0`, default) and cannot
+be combined with `inclusive_rise`. It represents exact crossings, not a
+vendor integrator's numerical near-miss extrapolation; no voltage epsilon is
+added. Near-miss behavior is not yet qualified as vendor-equivalent.
 
 An opt-in device-local event interface lets the existing transient
 driver land on accepted deadlines and ramp endpoints, and localize

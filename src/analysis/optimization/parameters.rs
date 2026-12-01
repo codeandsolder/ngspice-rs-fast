@@ -150,6 +150,13 @@ impl CandidateDeckPlan {
         }
     }
 
+    pub(crate) fn bindings(&self) -> crate::devices::subckt::ExpansionBindings<'_> {
+        crate::devices::subckt::ExpansionBindings {
+            declarations: self.declarations(),
+            dependencies: &self.dependencies,
+        }
+    }
+
     fn elaborate(
         &self,
         context: &ModelContext,
@@ -162,10 +169,7 @@ impl CandidateDeckPlan {
             crate::devices::MutualLimits::default(),
             crate::devices::ElaborationLimits::default(),
             Some(scope),
-            crate::devices::subckt::ExpansionBindings {
-                declarations: self.declarations(),
-                dependencies: &self.dependencies,
-            },
+            self.bindings(),
             edits,
         )
     }
