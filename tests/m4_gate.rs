@@ -9,6 +9,7 @@ use ngspice_rs::maths::{SparseMatrix, Vector};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
 use ngspice_rs::primitives::AnalysisKind;
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::path::Path;
 const VT: f64 = (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
 fn circuit(body: &str) -> Circuit {
@@ -312,8 +313,11 @@ fn typed_nested_source_and_temperature_sweeps_are_bounded_and_nonmutating() {
     assert_eq!(p.variables()[0].name, "v(v-sweep)");
     assert!(p.variable_index("sweep(v2)").is_none());
     for row in 0..6 {
-        let inner = (row % 3) as f64 * 0.5;
-        let outer = 1. + (row / 3) as f64;
+        let inner = exact_real_from_unsigned(row % 3)
+            .expect("fixture integer is exactly representable")
+            * 0.5;
+        let outer = 1.
+            + exact_real_from_unsigned(row / 3).expect("fixture integer is exactly representable");
         close(
             p.value("i(v1)", row).unwrap().re,
             (outer - inner) / 1e3,

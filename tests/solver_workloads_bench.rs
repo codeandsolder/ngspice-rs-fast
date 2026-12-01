@@ -1,4 +1,5 @@
 //! Bounded deterministic performance workloads. See docs/port/PERFORMANCE.md.
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::time::Duration;
 
 #[path = "performance_workloads/decks.rs"]
@@ -238,7 +239,14 @@ fn independent_complex_mesh_crossover() {
         for node in 0..size {
             g.add(node, node, ((node % 5) as f64).mul_add(0.125, 4.))
                 .unwrap();
-            c.add(node, node, (node % 13 + 1) as f64 * 0.001).unwrap();
+            c.add(
+                node,
+                node,
+                exact_real_from_unsigned(node % 13 + 1)
+                    .expect("fixture integer is exactly representable")
+                    * 0.001,
+            )
+            .unwrap();
             for next in [
                 (node + side < size).then_some(node + side),
                 (node % side + 1 < side).then_some(node + 1),

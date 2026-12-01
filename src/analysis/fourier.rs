@@ -334,7 +334,12 @@ mod tests {
     ) -> Vec<(Real, Real)> {
         (0..=steps)
             .map(|step| {
-                let time = from + (to - from) * (step as Real) / (steps as Real);
+                let time = from
+                    + (to - from)
+                        * crate::primitives::numeric::exact_real_from_unsigned(step)
+                            .expect("fixture integer is exactly representable")
+                        / crate::primitives::numeric::exact_real_from_unsigned(steps)
+                            .expect("fixture integer is exactly representable");
                 (time, value(time))
             })
             .collect()
@@ -343,10 +348,14 @@ mod tests {
     /// The samples the resampling grid itself lands on: an exact-grid trace, so
     /// the quadrature's own error is the only one left.
     fn on_grid(value: impl Fn(Real) -> Real) -> Vec<(Real, Real)> {
-        let step = PERIOD / DIVISIONS as Real;
+        let step = PERIOD
+            / crate::primitives::numeric::exact_real_from_unsigned(DIVISIONS)
+                .expect("fixture integer is exactly representable");
         (0..=DIVISIONS)
             .map(|i| {
-                let time = (i as Real) * step;
+                let time = crate::primitives::numeric::exact_real_from_unsigned(i)
+                    .expect("fixture integer is exactly representable")
+                    * step;
                 (time, value(time))
             })
             .collect()
@@ -643,7 +652,10 @@ mod tests {
     fn a_jump_at_a_grid_point_is_refused_instead_of_choosing_a_limit() {
         // A duplicated time whose values differ is an unrepresented
         // discontinuity; the grid point at half a period lands exactly on it.
-        let half = 100.0 * (PERIOD / DIVISIONS as Real);
+        let half = 100.0
+            * (PERIOD
+                / crate::primitives::numeric::exact_real_from_unsigned(DIVISIONS)
+                    .expect("fixture integer is exactly representable"));
         let mut rows = on_grid(sine(1.0, 1, 0.0));
         let at = rows
             .iter()

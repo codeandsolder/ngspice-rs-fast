@@ -1,4 +1,5 @@
 //! #113: independent candidate worker ownership and bounded deterministic scheduling.
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
@@ -277,10 +278,18 @@ fn parallel_tail_resource_limit_and_rebuilt_topology_are_explicit() {
         .map(|i| CandidateJob {
             id: i,
             values: vec![
-                1000. + i as Real,
-                2000. + i as Real,
-                3000. + i as Real,
-                4000. + i as Real,
+                1000.
+                    + exact_real_from_unsigned(i)
+                        .expect("fixture integer is exactly representable"),
+                2000.
+                    + exact_real_from_unsigned(i)
+                        .expect("fixture integer is exactly representable"),
+                3000.
+                    + exact_real_from_unsigned(i)
+                        .expect("fixture integer is exactly representable"),
+                4000.
+                    + exact_real_from_unsigned(i)
+                        .expect("fixture integer is exactly representable"),
             ],
         })
         .collect::<Vec<_>>();
@@ -469,7 +478,14 @@ fn benchmark_ten_thousand_independent_candidates() {
         let stats = run_parallel(
             &plan,
             &scenarios,
-            (0..10_000).map(|i| candidate(i, 1000. + (i % 1000) as Real)),
+            (0..10_000).map(|i| {
+                candidate(
+                    i,
+                    1000.
+                        + exact_real_from_unsigned(i % 1000)
+                            .expect("fixture integer is exactly representable"),
+                )
+            }),
             NonZeroUsize::new(workers).unwrap(),
             NonZeroUsize::new(10_000).unwrap(),
             EvalLimits::default(),

@@ -2,6 +2,7 @@
 //! The generator, worker scheduler and objective sink remain bounded even
 //! at 100k candidates. The optimizer and any search heuristics are external.
 
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Instant;
@@ -46,7 +47,9 @@ fn direction(seed: u64, dimension: usize) -> f64 {
     value ^= value >> 27;
     value = value.wrapping_mul(0x94d0_49bb_1331_11eb);
     value ^= value >> 31;
-    ((value % 2001) as f64 - 1000.) * 0.000_025
+    (exact_real_from_unsigned(value % 2001).expect("fixture integer is exactly representable")
+        - 1000.)
+        * 0.000_025
 }
 
 fn job(index: u64, dimensions: usize, mode: Directions) -> CandidateJob {
@@ -249,7 +252,8 @@ fn large_independent_candidate_cloud() {
             println!(
                 "workload=optimization_cloud,kind={scenario:?},dimensions={dimensions},directions={mode:?},candidates={count},workers={workers},elapsed_ns={},candidate_per_second={:.1},succeeded={},failed={},rebuilt={},peak_active={},peak_outstanding={},peak_reorder={},rss_peak_kib={:?},digest={digest:#018x}",
                 (elapsed * 1e9) as u128,
-                count as f64 / elapsed,
+                exact_real_from_unsigned(count).expect("fixture integer is exactly representable")
+                    / elapsed,
                 stats.succeeded,
                 stats.failed,
                 stats.rebuilt,

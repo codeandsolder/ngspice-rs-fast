@@ -1,4 +1,5 @@
 //! Independent measurements and dynamic checks of finite winding constraints.
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::{fmt::Write as _, path::Path};
 
 use ngspice_rs::analysis::RunConfig;
@@ -83,7 +84,8 @@ fn driven_windings_match_independent_terminal_current_measurements() {
             write!(ports, "(p{i} m{i}) ").unwrap();
             write!(turns, "{turns_i} ").unwrap();
         }
-        let resistance = 1e-9 / (n - 1) as Real;
+        let resistance = 1e-9
+            / exact_real_from_unsigned(n - 1).expect("fixture integer is exactly representable");
         writeln!(body,"Atra %gd[{ports}] tr\n.model tr regularized_transformer(turns=[{turns}] edge_resistance={resistance:.17e} shunt_conductance=1e-9)").unwrap();
         let mut c = circuit(&body);
         let system = c.linear_system().unwrap();

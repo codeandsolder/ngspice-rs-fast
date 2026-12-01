@@ -5,6 +5,7 @@
 //! The C goldens `bsource_op`, `bsource_dc`, `bsource_ac`, `bsource_tran`,
 //! `evalue_op`, `gtable_dc` and `epoly_dc` are compared by
 //! `cargo xtask golden verify`.
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::path::Path;
 
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
@@ -575,8 +576,12 @@ fn wide_polynomial_matches_independent_quadratic_and_directional_jacobian() {
     use std::fmt::Write as _;
     const DIM: usize = 32;
     let mut body = String::new();
-    let x = std::array::from_fn::<_, DIM, _>(|i| (i as f64 - 16.) / 16.);
-    let direction = std::array::from_fn::<_, DIM, _>(|i| (i + 1) as f64 / 32.);
+    let x = std::array::from_fn::<_, DIM, _>(|i| {
+        (exact_real_from_unsigned(i).expect("fixture integer is exactly representable") - 16.) / 16.
+    });
+    let direction = std::array::from_fn::<_, DIM, _>(|i| {
+        exact_real_from_unsigned(i + 1).expect("fixture integer is exactly representable") / 32.
+    });
     for i in 0..DIM {
         writeln!(body, "v{i} n{i} 0 dc {} ac {}", x[i], direction[i]).unwrap();
     }
@@ -588,7 +593,8 @@ fn wide_polynomial_matches_independent_quadratic_and_directional_jacobian() {
     let mut expected = 2.;
     let mut slope = 0.;
     for i in 0..DIM {
-        let c = (i % 7) as f64 - 3.;
+        let c =
+            exact_real_from_unsigned(i % 7).expect("fixture integer is exactly representable") - 3.;
         coefficients.push(c.to_string());
         expected = c.mul_add(x[i], expected);
         slope = c.mul_add(direction[i], slope);
@@ -597,7 +603,9 @@ fn wide_polynomial_matches_independent_quadratic_and_directional_jacobian() {
     // sparse cursor. More than 256 nonzero terms as well as written ones.
     for i in 0..DIM {
         for j in i..DIM {
-            let c = ((i + j) % 7) as f64 - 3.;
+            let c = exact_real_from_unsigned((i + j) % 7)
+                .expect("fixture integer is exactly representable")
+                - 3.;
             coefficients.push(c.to_string());
             expected = (c * x[i]).mul_add(x[j], expected);
             slope = c.mul_add(direction[i] * x[j] + x[i] * direction[j], slope);

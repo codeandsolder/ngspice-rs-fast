@@ -1,6 +1,7 @@
 //! Stable symbolic matrix identities and representative construction workloads.
 
 use ngspice_rs::maths::{Pattern, SparseMatrix, Vector};
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::sync::Arc;
@@ -121,8 +122,16 @@ fn construction_samples(name: &str, n: usize, input: &[(usize, usize)], repeats:
             extension_seconds += start.elapsed().as_secs_f64();
             black_box((pattern, extended));
         }
-        setup.push(setup_seconds * 1e6 / repeats as f64);
-        extension.push(extension_seconds * 1e6 / repeats as f64);
+        setup.push(
+            setup_seconds * 1e6
+                / exact_real_from_unsigned(repeats)
+                    .expect("fixture integer is exactly representable"),
+        );
+        extension.push(
+            extension_seconds * 1e6
+                / exact_real_from_unsigned(repeats)
+                    .expect("fixture integer is exactly representable"),
+        );
     }
     setup.sort_by(f64::total_cmp);
     extension.sort_by(f64::total_cmp);

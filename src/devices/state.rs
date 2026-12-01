@@ -1436,7 +1436,13 @@ mod tests {
                 let mut device = history.device_of(&mut trial, ordinal).unwrap();
                 for slot in 0..device.len() {
                     device
-                        .set(slot, (step * 100 + ordinal * 10 + slot) as f64)
+                        .set(
+                            slot,
+                            crate::primitives::numeric::exact_real_from_unsigned(
+                                step * 100 + ordinal * 10 + slot,
+                            )
+                            .expect("fixture integer is exactly representable"),
+                        )
                         .unwrap();
                 }
             }
@@ -1447,7 +1453,13 @@ mod tests {
         for ordinal in 0..circuit.device_count() {
             let mut device = history.device_of(&mut previous, ordinal).unwrap();
             for slot in 0..device.len() {
-                device.set(slot, (ordinal * 10 + slot) as f64).unwrap();
+                device
+                    .set(
+                        slot,
+                        crate::primitives::numeric::exact_real_from_unsigned(ordinal * 10 + slot)
+                            .expect("fixture integer is exactly representable"),
+                    )
+                    .unwrap();
             }
         }
         let snapshot = previous.snapshot().unwrap();
@@ -1469,14 +1481,44 @@ mod tests {
                 device.report_nonconvergence().unwrap();
             }
             for slot in 0..device.len() {
-                assert_eq!(device.iterate(slot), Some((ordinal * 10 + slot) as f64));
+                assert_eq!(
+                    device.iterate(slot),
+                    Some(
+                        crate::primitives::numeric::exact_real_from_unsigned(ordinal * 10 + slot)
+                            .expect("fixture integer is exactly representable")
+                    )
+                );
                 assert_eq!(
                     device.accepted(ACCEPTED_DEPTH, slot),
-                    Some((ordinal * 10 + slot) as f64)
+                    Some(
+                        crate::primitives::numeric::exact_real_from_unsigned(ordinal * 10 + slot)
+                            .expect("fixture integer is exactly representable")
+                    )
                 );
-                device.patch_state1(slot, 2000. + slot as f64).unwrap();
-                assert_eq!(device.accepted(1, slot), Some(2000. + slot as f64));
-                device.set(slot, 3000. + slot as f64).unwrap();
+                device
+                    .patch_state1(
+                        slot,
+                        2000.
+                            + crate::primitives::numeric::exact_real_from_unsigned(slot)
+                                .expect("fixture integer is exactly representable"),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    device.accepted(1, slot),
+                    Some(
+                        2000.
+                            + crate::primitives::numeric::exact_real_from_unsigned(slot)
+                                .expect("fixture integer is exactly representable")
+                    )
+                );
+                device
+                    .set(
+                        slot,
+                        3000.
+                            + crate::primitives::numeric::exact_real_from_unsigned(slot)
+                                .expect("fixture integer is exactly representable"),
+                    )
+                    .unwrap();
             }
         };
         {

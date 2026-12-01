@@ -1,4 +1,5 @@
 //! Exercise the actual producer/solver analysis artifact boundary.
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::fs;
 
 use model_analysis_plan::sweep::SweepTarget;
@@ -468,7 +469,9 @@ fn hspice_parameter_dc_continuation_inside_independent_sweeps() -> anyhow::Resul
     let mut count = 0;
     plan.run(&work, |result| {
         assert_eq!(result.ordinal, count);
-        let resistance = 1000. * (1 + count % 2) as f64;
+        let resistance = 1000.
+            * exact_real_from_unsigned(1 + count % 2)
+                .expect("fixture integer is exactly representable");
         assert!((result.coordinates[0].value - resistance).abs() < 1e-12);
         assert!(
             (result.coordinates[1].value - 50.0f64.mul_add((count / 2) as f64, 25.)).abs() < 1e-12

@@ -2787,7 +2787,13 @@ mod tests {
         // against the separately rounded product on that platform.
         let scaled = 3. * sweep.stop.log10();
         let want = (scaled + 1.01).trunc();
-        assert_eq!(super::frequencies(&sweep).unwrap().len() as f64, want);
+        assert_eq!(
+            crate::primitives::numeric::exact_real_from_unsigned(
+                super::frequencies(&sweep).unwrap().len()
+            )
+            .expect("fixture integer is exactly representable"),
+            want
+        );
     }
 
     #[test]

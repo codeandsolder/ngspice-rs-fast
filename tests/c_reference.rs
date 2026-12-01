@@ -3,6 +3,7 @@
 
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, ProcessOutput, run};
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -333,7 +334,11 @@ fn waveform_expectations(netlist: &Netlist) -> (BTreeMap<String, f64>, String) {
         expected.insert(format!("@{}[function]", device.name), function);
         let count = format!("oracle_{}_count", device.name);
         commands.push_str(&format!("let {count} = length(@{}[coeffs])\n", device.name));
-        expected.insert(count, fields.len() as f64);
+        expected.insert(
+            count,
+            exact_real_from_unsigned(fields.len())
+                .expect("fixture integer is exactly representable"),
+        );
         for (index, field) in fields.iter().enumerate() {
             let name = format!("oracle_{}_{index}", device.name);
             commands.push_str(&format!("let {name} = @{}[coeffs][{index}]\n", device.name));

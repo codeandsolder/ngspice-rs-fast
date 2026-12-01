@@ -4896,7 +4896,14 @@ mod tests {
         // Translate all unknowns first, then insert a densely populated
         // column in deliberately unsorted internal row order.
         let mut entries: Vec<_> = (1..=8).map(|i| (i, i, 20.)).collect();
-        entries.extend([7, 3, 8, 2, 6, 4, 5].map(|r| (r, 1, r as f64)));
+        entries.extend([7, 3, 8, 2, 6, 4, 5].map(|r| {
+            (
+                r,
+                1,
+                crate::primitives::numeric::exact_real_from_unsigned(r)
+                    .expect("fixture integer is exactly representable"),
+            )
+        }));
         entries.extend([8, 6, 5, 4, 3, 1, 7].map(|r| (r, 2, -1.)));
         let a = Sparse::from_originals(8, entries.iter().copied()).unwrap();
         let b = build(8, &entries);
@@ -5326,7 +5333,13 @@ mod tests {
         complex.clear();
         for i in 1..=3 {
             let h = complex.get_element(i, i).unwrap();
-            complex.set(h, Complex::real(i as f64));
+            complex.set(
+                h,
+                Complex::real(
+                    crate::primitives::numeric::exact_real_from_unsigned(i)
+                        .expect("fixture integer is exactly representable"),
+                ),
+            );
         }
         complex.set(h, Complex::real(3.));
         assert_eq!(complex.order_and_factor(1e-3, 0.), Status::Okay);
@@ -5877,7 +5890,13 @@ mod tests {
         entries.push((n, 1, 0.25));
         let mut m = build(n, &entries);
         assert_eq!(m.order_and_factor(1e-3, 1e-13), Status::Okay);
-        let b: Vec<_> = (0..n).map(|i| (i as f64).sin()).collect();
+        let b: Vec<_> = (0..n)
+            .map(|i| {
+                crate::primitives::numeric::exact_real_from_unsigned(i)
+                    .expect("fixture integer is exactly representable")
+                    .sin()
+            })
+            .collect();
         let x = m.solve(&b);
         assert!(residual(&entries, &x, &b) < 1e-10);
     }

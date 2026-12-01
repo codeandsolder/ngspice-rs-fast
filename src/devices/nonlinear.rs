@@ -2553,7 +2553,9 @@ mod tests {
         let mut expected = scaled;
         for (k, coefficient) in law.slope.coefficients().iter().enumerate() {
             if k != 0 {
-                expected *= 0.25 / k as Real;
+                expected *= 0.25
+                    / crate::primitives::numeric::exact_real_from_unsigned(k)
+                        .expect("fixture integer is exactly representable");
             }
             assert!((coefficient / expected - 1.).abs() < 2e-13);
         }

@@ -19,6 +19,7 @@ use ngspice_conformance::process::{ProcessLimits, run};
 use ngspice_rs::analysis::{Plot, RawFile, RunConfig};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::fs;
 use std::path::Path;
 
@@ -94,7 +95,9 @@ fn compare(
     }
     assert!((times[times.len() - 1].re - stop).abs() <= 1e-9 * stop);
     let mut instants: Vec<f64> = (0..=((stop / grid).round() as usize))
-        .map(|i| i as f64 * grid)
+        .map(|i| {
+            exact_real_from_unsigned(i).expect("fixture integer is exactly representable") * grid
+        })
         .collect();
     instants.extend(breakpoints);
     let mut worst: f64 = 0.;

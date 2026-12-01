@@ -1462,7 +1462,12 @@ mod tests {
     ) -> Vec<(Real, Real)> {
         (0..=steps)
             .map(|step| {
-                let time = from + (to - from) * (step as Real) / (steps as Real);
+                let time = from
+                    + (to - from)
+                        * crate::primitives::numeric::exact_real_from_unsigned(step)
+                            .expect("fixture integer is exactly representable")
+                        / crate::primitives::numeric::exact_real_from_unsigned(steps)
+                            .expect("fixture integer is exactly representable");
                 (time, value(time))
             })
             .collect()

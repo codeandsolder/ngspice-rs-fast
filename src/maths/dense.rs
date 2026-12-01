@@ -912,7 +912,14 @@ mod tests {
         let mut matrix = Matrix::zeros(2, 3).unwrap();
         for row in 0..2 {
             for col in 0..3 {
-                matrix.set(row, col, (row * 3 + col) as f64).unwrap();
+                matrix
+                    .set(
+                        row,
+                        col,
+                        crate::primitives::numeric::exact_real_from_unsigned(row * 3 + col)
+                            .expect("fixture integer is exactly representable"),
+                    )
+                    .unwrap();
             }
         }
         let transposed = matrix.transpose().unwrap();

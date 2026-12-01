@@ -787,7 +787,16 @@ mod tests {
             .map(|i| a.value_at(Real::from(i) * 0.001, Limit::Right).unwrap())
             .collect();
         for (i, &value) in expected.iter().enumerate().rev() {
-            assert_eq!(a.value_at(i as Real * 0.001, Limit::Right).unwrap(), value);
+            assert_eq!(
+                a.value_at(
+                    crate::primitives::numeric::exact_real_from_unsigned(i)
+                        .expect("fixture integer is exactly representable")
+                        * 0.001,
+                    Limit::Right
+                )
+                .unwrap(),
+                value
+            );
         }
         assert_eq!(a.value_at(0., Limit::Right).unwrap(), 0.);
         let mut iter = a.events(0., 0.2).unwrap();

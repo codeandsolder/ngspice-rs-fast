@@ -2479,7 +2479,13 @@ mod tests {
                         part.zero * (1. - bias / part.potential).powf(-part.grading);
                     for (n, term) in expected.iter_mut().enumerate() {
                         *term += coefficient;
-                        coefficient *= (part.grading + n as Real) / (n as Real + 1.) * rate
+                        coefficient *= (part.grading
+                            + crate::primitives::numeric::exact_real_from_unsigned(n)
+                                .expect("fixture integer is exactly representable"))
+                            / (crate::primitives::numeric::exact_real_from_unsigned(n)
+                                .expect("fixture integer is exactly representable")
+                                + 1.)
+                            * rate
                             / (part.potential - bias);
                     }
                 } else {
@@ -2498,7 +2504,10 @@ mod tests {
                 if n < ORDER {
                     close(
                         charge.value.coefficients()[n + 1],
-                        rate * analytic / (n as Real + 1.),
+                        rate * analytic
+                            / (crate::primitives::numeric::exact_real_from_unsigned(n)
+                                .expect("fixture integer is exactly representable")
+                                + 1.),
                         2e-28,
                     );
                 }

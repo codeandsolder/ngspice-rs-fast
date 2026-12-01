@@ -762,7 +762,12 @@ mod tests {
             assert!((c - 1e-15).abs() < 1e-27, "{lumps}: {c}");
             let (i1, rd) = s.diode.unwrap();
             assert!((i1 / s.capacitance - 1e-15 / 1e-12).abs() < 1e-12);
-            assert_eq!(rd, 1e-3 * lumps as Real * 10.);
+            assert_eq!(
+                rd,
+                1e-3 * crate::primitives::numeric::exact_real_from_signed(lumps)
+                    .expect("fixture integer is exactly representable")
+                    * 10.
+            );
         }
     }
 

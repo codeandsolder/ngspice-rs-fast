@@ -57,6 +57,32 @@ pub fn exact_signed_integer<T: TryFrom<i128>>(value: Real) -> Option<T> {
     T::try_from(value as i128).ok()
 }
 
+/// Convert an unsigned integer to binary64 only when the complete integer
+/// is representable. Values above 2^53 may still be exact when their low
+/// bits are zero; round-trip the result rather than impose an arbitrary cap.
+#[must_use = "the result rejects integer values not exactly representable in binary64"]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the candidate conversion is accepted only after an exact full-width round trip"
+)]
+pub fn exact_real_from_unsigned<T: TryInto<u128>>(value: T) -> Option<Real> {
+    let value = value.try_into().ok()?;
+    let real = value as Real;
+    (exact_nonnegative_integer::<u128>(real) == Some(value)).then_some(real)
+}
+
+/// Convert a signed integer to binary64 without losing any integer bits.
+#[must_use = "the result rejects integer values not exactly representable in binary64"]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the candidate conversion is accepted only after an exact full-width round trip"
+)]
+pub fn exact_real_from_signed<T: TryInto<i128>>(value: T) -> Option<Real> {
+    let value = value.try_into().ok()?;
+    let real = value as Real;
+    (exact_signed_integer::<i128>(real) == Some(value)).then_some(real)
+}
+
 /// Truncate toward zero before checking the full signed target range (C casts
 /// on representable values, not the `IF_INTEGER` parser's half-up rounding).
 #[must_use = "the result carries the truncated value or rejects an invalid signed conversion"]
@@ -319,6 +345,33 @@ mod tests {
         for value in [0., -0., f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
             assert_eq!(binary_exponent(value), None);
         }
+    }
+
+    #[test]
+    fn exact_real_conversion_accepts_full_width_representable_integers() {
+        for shift in 0..128 {
+            let value = 1_u128 << shift;
+            let real = exact_real_from_unsigned(value).unwrap();
+            assert_eq!(exact_nonnegative_integer::<u128>(real), Some(value));
+            if shift > 53 {
+                assert!(exact_real_from_unsigned(value + 1).is_none());
+            }
+        }
+        assert!(exact_real_from_unsigned(u128::MAX).is_none());
+        assert_eq!(exact_real_from_unsigned(usize::MIN), Some(0.));
+        assert_eq!(exact_real_from_unsigned(1_u64 << 53), Some(2_f64.powi(53)));
+        assert!(exact_real_from_unsigned((1_u64 << 53) + 1).is_none());
+        for shift in 0..127 {
+            let value = 1_i128 << shift;
+            for signed in [value, -value] {
+                let real = exact_real_from_signed(signed).unwrap();
+                assert_eq!(exact_signed_integer::<i128>(real), Some(signed));
+            }
+        }
+        assert_eq!(exact_real_from_signed(i128::MIN), Some(-2_f64.powi(127)));
+        assert!(exact_real_from_signed(i128::MAX).is_none());
+        assert!(exact_real_from_signed(-(1_i128 << 53) - 1).is_none());
+        assert_eq!(exact_real_from_signed(-42_i64), Some(-42.));
     }
 
     #[test]

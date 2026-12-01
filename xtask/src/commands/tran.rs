@@ -559,7 +559,11 @@ mod tests {
     }
     fn times(step: f64) -> Vec<f64> {
         (0..=(STOP / step).round() as usize)
-            .map(|i| i as f64 * step)
+            .map(|i| {
+                ngspice_rs::primitives::numeric::exact_real_from_unsigned(i)
+                    .expect("fixture integer is exactly representable")
+                    * step
+            })
             .collect()
     }
     fn grid() -> Grid {
@@ -1303,7 +1307,11 @@ mod tests {
             let mut times = vec![0.4];
             times.extend(
                 (1..=(STOP / step).round() as usize)
-                    .map(|i| i as f64 * step)
+                    .map(|i| {
+                        ngspice_rs::primitives::numeric::exact_real_from_unsigned(i)
+                            .expect("fixture integer is exactly representable")
+                            * step
+                    })
                     .filter(|&t| t > 0.4),
             );
             times

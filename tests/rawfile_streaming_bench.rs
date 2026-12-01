@@ -1,6 +1,7 @@
 //! Opt-in #142 benchmark and C interoperability checks for direct atomic
 //! rawfile streaming. The in-memory row buffer is independent of row count.
 
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -219,7 +220,11 @@ fn c_reads_backpatched_counts_in_both_formats() {
 }
 
 fn rows_payload() -> (usize, usize, [Complex; 16]) {
-    let row = std::array::from_fn(|index| Complex::real(index as f64 + 1.));
+    let row = std::array::from_fn(|index| {
+        Complex::real(
+            exact_real_from_unsigned(index).expect("fixture integer is exactly representable") + 1.,
+        )
+    });
     (131_072, row.len(), row)
 }
 

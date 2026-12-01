@@ -2,6 +2,7 @@
 //! The analytic polynomial is a source-compiler stand-in; the physical
 //! equations live outside the engine and are only called through Kernel.
 
+use ngspice_rs::primitives::numeric::exact_real_from_unsigned;
 use std::sync::Arc;
 
 use model_kernel_api::batch::{BatchOutput, PreparedTile};
@@ -690,8 +691,10 @@ b1 out 0 i=0.001*v(out)+0.0002*v(out)^3
     close(a_digest, b_digest);
     println!(
         "prepared_model_loads=10000 native_ns_per_load={:.1} behavioural_ns_per_load={:.1} digest={a_digest:.14e}",
-        a_time.as_nanos() as f64 / REPEATS as f64,
-        b_time.as_nanos() as f64 / REPEATS as f64,
+        (a_time.as_secs_f64() * 1e9)
+            / exact_real_from_unsigned(REPEATS).expect("fixture integer is exactly representable"),
+        (b_time.as_secs_f64() * 1e9)
+            / exact_real_from_unsigned(REPEATS).expect("fixture integer is exactly representable"),
     );
 }
 
@@ -1214,7 +1217,8 @@ fn vdmos_circuit_with(
             &instance_model,
             &format!("m{lane}"),
             &[drain, gate, NodeId::GROUND],
-            &[1. + lane as f64],
+            &[1. + exact_real_from_unsigned(lane)
+                .expect("fixture integer is exactly representable")],
             InstanceTemperature::circuit(27.),
         )
         .unwrap();
@@ -1272,7 +1276,13 @@ fn actual_vdmos_artifact_binds_hidden_rows_solves_and_reprepares_candidates() {
                     .unwrap_or(0.)
             })
             .collect();
-        let prepared = model.prepare(&[1. + lane as f64], 300.15).unwrap();
+        let prepared = model
+            .prepare(
+                &[1. + exact_real_from_unsigned(lane)
+                    .expect("fixture integer is exactly representable")],
+                300.15,
+            )
+            .unwrap();
         let mut buffer = model_kernel_api::PointBuffer::new(coordinates.len()).unwrap();
         model
             .evaluate(&prepared, &coordinates, &mut buffer.point())
@@ -1544,7 +1554,7 @@ fn vdmos_tile_engine_benchmark() {
                 .unwrap();
             black_box((&matrix, &rhs));
         }
-        let elapsed = start.elapsed().as_nanos() as f64 / 300.;
+        let elapsed = (start.elapsed().as_secs_f64() * 1e9) / 300.;
         let snapshot: Vec<_> = matrix
             .bound_values()
             .unwrap()
