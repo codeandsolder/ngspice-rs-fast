@@ -17,6 +17,7 @@
 //! that define it are named in each doc comment.
 
 pub mod ascii;
+mod clock;
 mod disjoint;
 pub(crate) use disjoint::DenseSets;
 pub mod error;
@@ -38,6 +39,21 @@ pub use value::{
     parse_numparam_number, parse_numparam_number_prefix, parse_spice_number,
     parse_spice_number_prefix,
 };
+
+/// Canonical binary64 projection of an integer physical-clock lattice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ClockGrid {
+    frequency: Real,
+}
+
+pub(crate) fn checked_deadline(at: Real, duration: Real, deadline: Real) -> SpiceResult<Real> {
+    if !deadline.is_finite() || (duration > 0. && deadline <= at) {
+        return Err(SpiceError::circuit(
+            "propagation deadline outside representable time range",
+        ));
+    }
+    Ok(deadline)
+}
 
 /// Portable two-word real arithmetic for cancellation-sensitive calculations.
 /// Both words remain binary64, extending precision rather than exponent range.
