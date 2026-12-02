@@ -466,7 +466,7 @@ fn simetrix_graph_unbound_active_measurement_is_atomic() -> anyhow::Result<()> {
     let deck = "Divider\nV1 in 0 2 AC 1\nR1 in out 1k\nR2 out 0 1k\n.ac lin 3 100 300\n";
     for graph in [
         r#".GRAPH "real(:absent)" analysis=ac measure[0]="Mean1(cv(%curve%))""#,
-        r#".GRAPH "phase(:out)" analysis=ac measure[0]="Mean1(cv(%curve%))""#,
+        r#".GRAPH "GroupDelay(:out)" analysis=ac measure[0]="Mean1(cv(%curve%))""#,
         r#".GRAPH "real(:out)" analysis=ac measure[0]="unknown(cv(%curve%))""#,
     ] {
         let (_dir, _, directory) =
@@ -501,5 +501,51 @@ R2 out 0 1k
     for (measurement, expected) in values.iter().zip([0., 2., 1., 2.]) {
         close(measurement.value, expected, 1e-10);
     }
+    Ok(())
+}
+
+#[test]
+fn simetrix_graph_phase_tracks_multiple_turns_and_units() -> anyhow::Result<()> {
+    // Four isolated RC stages, each has H = 1/(1+j*f/1000).
+    // A decade sweep crosses the principal -180 degree boundary while
+    // retaining a continuous phase approaching -360 degrees.
+    let (_dir, _, directory) = produced(
+        InputFormat::SimetrixDeck,
+        r#"Four pole phase witness
+V1 in 0 0 AC 1
+R1 in p1 1k
+C1 p1 0 159.15494309189535n
+E1 a 0 p1 0 1
+R2 a p2 1k
+C2 p2 0 159.15494309189535n
+E2 b 0 p2 0 1
+R3 b p3 1k
+C3 p3 0 159.15494309189535n
+E3 c 0 p3 0 1
+R4 c out 1k
+C4 out 0 159.15494309189535n
+.ac dec 12 11 110k
+.GRAPH "phase(:out)" analysis=ac measure[0]="Minimum(cv(%curve%))"
+.GRAPH "phase_rad(:out)" analysis=ac measure[0]="Minimum(cv(%curve%))"
+.GRAPH "arg(:out)" analysis=ac measure[0]="Maximum(cv(%curve%))"
+.GRAPH "ph(:out)-phase_rad(:out)*57.29577951308232" analysis=ac measure[0]="Maximum(cv(%curve%))" measure[1]="Minimum(cv(%curve%))"
+.end
+"#,
+    )?;
+    let (report, raw) = run(&directory)?;
+    let result = &report.plots[0].measurements;
+    assert_eq!(result.len(), 5);
+    let frequency = raw.plots[0].plot.column("frequency").unwrap();
+    let phase = |f: f64| -4. * (f / 1000.).atan();
+    let minimum = phase(frequency[frequency.len() - 1].re);
+    close(result[0].value, minimum.to_degrees(), 1e-8);
+    close(result[1].value, minimum, 1e-10);
+    let wrapped = frequency
+        .into_iter()
+        .map(|f| (phase(f.re).to_degrees() + 180.).rem_euclid(360.) - 180.)
+        .fold(f64::NEG_INFINITY, f64::max);
+    close(result[2].value, wrapped, 1e-8);
+    close(result[3].value, 0., 1e-8);
+    close(result[4].value, 0., 1e-8);
     Ok(())
 }

@@ -4,7 +4,7 @@
 //! Spectra share reusable exact-length Fourier and window plans.
 
 use crate::analysis::fourier_resample::PolynomialPlan;
-use crate::analysis::ordered_samples::OrderedAxis;
+use crate::analysis::ordered_samples::{OrderedAxis, PhaseUnwrapper};
 use crate::analysis::spectrum::{
     SpectrumLayout, SpectrumLength, SpectrumNormalization, SpectrumPlan, SpectrumSettings,
 };
@@ -368,6 +368,7 @@ enum Unary {
     Magnitude,
     Decibels,
     Phase,
+    PhaseDegrees,
     RealPart,
     ImaginaryPart,
     RealFunction(Function),
@@ -380,6 +381,7 @@ impl Unary {
             Self::Magnitude => value.magnitude(),
             Self::Decibels => 20. * value.magnitude().log10(),
             Self::Phase => value.phase(),
+            Self::PhaseDegrees => value.phase().to_degrees(),
             Self::RealPart => value.re,
             Self::ImaginaryPart => value.im,
             Self::RealFunction(function) if value.is_real() => match function {
@@ -415,6 +417,10 @@ enum VectorOp {
     Constant(Complex),
     Column(usize),
     Unary(Unary),
+    ContinuousPhase {
+        unwrap: PhaseUnwrapper,
+        degrees: bool,
+    },
     Binary(BinaryOp),
 }
 
@@ -423,6 +429,7 @@ struct VectorCompiler<'a, F, C> {
     root: &'a ParameterExpression,
     scalar: F,
     column: C,
+    semantics: VectorSemantics,
     code: Vec<VectorOp>,
     uses_vector: bool,
 }
@@ -483,25 +490,46 @@ impl<F: Fn(&str) -> Option<Real>, C: Fn(&str) -> Option<usize>> VectorCompiler<'
             }
             ("i", [device]) => self.probe(device, false),
             (_, [argument]) => {
-                let operation =
-                    match name {
-                        "mag" | "abs" => Unary::Magnitude,
-                        "db" => Unary::Decibels,
-                        "ph" | "phase" => Unary::Phase,
-                        "real" => Unary::RealPart,
-                        "imag" => Unary::ImaginaryPart,
-                        _ => Unary::RealFunction(Function::from_name(name).ok_or_else(|| {
-                            failure(format!("unsupported vector function {name}"))
-                        })?),
-                    };
+                let operation = self.unary_operation(name)?;
                 self.compile(argument)?;
-                self.code.push(VectorOp::Unary(operation));
+                self.code.push(operation);
                 Ok(true)
             }
             _ => Err(failure(format!(
                 "unsupported vector call {name} or argument count"
             ))),
         }
+    }
+
+    fn unary_operation(&self, name: &str) -> SpiceResult<VectorOp> {
+        if self.semantics == VectorSemantics::Simetrix {
+            match name {
+                "ph" | "phase" | "phase_rad" => {
+                    return Ok(VectorOp::ContinuousPhase {
+                        unwrap: PhaseUnwrapper::new(),
+                        degrees: name != "phase_rad",
+                    });
+                }
+                "arg" => return Ok(VectorOp::Unary(Unary::PhaseDegrees)),
+                "arg_rad" => return Ok(VectorOp::Unary(Unary::Phase)),
+                "magnitude" => return Ok(VectorOp::Unary(Unary::Magnitude)),
+                "re" => return Ok(VectorOp::Unary(Unary::RealPart)),
+                "im" => return Ok(VectorOp::Unary(Unary::ImaginaryPart)),
+                _ => {}
+            }
+        }
+        let unary = match name {
+            "mag" | "abs" => Unary::Magnitude,
+            "db" => Unary::Decibels,
+            "ph" | "phase" => Unary::Phase,
+            "real" => Unary::RealPart,
+            "imag" => Unary::ImaginaryPart,
+            _ => Unary::RealFunction(
+                Function::from_name(name)
+                    .ok_or_else(|| failure(format!("unsupported vector function {name}")))?,
+            ),
+        };
+        Ok(VectorOp::Unary(unary))
     }
 
     fn compile(&mut self, node: &Expr) -> SpiceResult<bool> {
@@ -600,22 +628,31 @@ fn stack_pop(stack: &mut Vec<Complex>) -> SpiceResult<Complex> {
 }
 
 fn evaluate_row(
-    code: &[VectorOp],
+    code: &mut [VectorOp],
     row: &[Complex],
     stack: &mut Vec<Complex>,
 ) -> SpiceResult<Complex> {
     stack.clear();
     for instruction in code {
-        let value = match *instruction {
-            VectorOp::Constant(value) => value,
+        let value = match instruction {
+            VectorOp::Constant(value) => *value,
             VectorOp::Column(index) => *row
-                .get(index)
+                .get(*index)
                 .ok_or_else(|| failure("stale vector column binding"))?,
             VectorOp::Unary(operation) => operation.evaluate(stack_pop(stack)?)?,
+            VectorOp::ContinuousPhase { unwrap, degrees } => {
+                let raw = stack_pop(stack)?.phase();
+                let value = if *degrees {
+                    unwrap.observe(raw.to_degrees(), 180.)
+                } else {
+                    unwrap.observe(raw, std::f64::consts::PI)
+                };
+                Complex::real(value)
+            }
             VectorOp::Binary(operation) => {
                 let right = stack_pop(stack)?;
                 let left = stack_pop(stack)?;
-                binary(operation, left, right)?
+                binary(*operation, left, right)?
             }
         };
         if !value.is_finite() {
@@ -652,6 +689,7 @@ pub fn evaluate_vector(
         expression,
         scalar,
         |name| plot.schema().named(name),
+        VectorSemantics::Native,
         budget,
     )
     .map(|trace| trace.map(|trace| trace.values))
@@ -664,6 +702,14 @@ pub(crate) struct VectorTrace {
     pub(crate) is_real: bool,
 }
 
+/// Function semantics are chosen by the actual source language, never
+/// inferred from a vector's values or the name of its plot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VectorSemantics {
+    Native,
+    Simetrix,
+}
+
 /// Evaluate using the caller's exact identifier namespace. Explicit voltage
 /// and current probes retain their existing typed native binding.
 pub(crate) fn evaluate_vector_in_namespace(
@@ -671,6 +717,7 @@ pub(crate) fn evaluate_vector_in_namespace(
     expression: &ParameterExpression,
     scalar: impl Fn(&str) -> Option<Real>,
     column: impl Fn(&str) -> Option<usize>,
+    semantics: VectorSemantics,
     budget: &mut TransformBudget,
 ) -> SpiceResult<Option<VectorTrace>> {
     let mut compiler = VectorCompiler {
@@ -678,6 +725,7 @@ pub(crate) fn evaluate_vector_in_namespace(
         root: expression,
         scalar,
         column,
+        semantics,
         code: Vec::new(),
         uses_vector: false,
     };
@@ -688,14 +736,14 @@ pub(crate) fn evaluate_vector_in_namespace(
     if !compiler.uses_vector {
         return Err(failure("vector expression lost its column binding"));
     }
-    let code = compiler.code;
+    let mut code = compiler.code;
     let length = plot.point_count();
     budget.check_cells(length, 1)?;
     budget.charge(length.saturating_mul(code.len()))?;
     let mut values = allocate::<Complex>(length)?;
     let mut stack = Vec::with_capacity(code.len());
     for (destination, row) in values.iter_mut().zip(plot.rows()) {
-        *destination = evaluate_row(&code, row, &mut stack)?;
+        *destination = evaluate_row(&mut code, row, &mut stack)?;
     }
     Ok(Some(VectorTrace { values, is_real }))
 }

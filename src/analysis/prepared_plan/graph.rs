@@ -15,7 +15,7 @@ use model_preprocess_command::{Resource, WorkBudget};
 use super::{at, location};
 use crate::analysis::{
     Plot, PlotFlags, Variable,
-    control::vectors::{TransformBudget, evaluate_vector_in_namespace},
+    control::vectors::{TransformBudget, VectorSemantics, evaluate_vector_in_namespace},
     measure::{self, Measurement},
 };
 use crate::netlist::{
@@ -103,15 +103,30 @@ fn parse_curve(
     work.charge(Resource::EmittedBytes, text.len())
         .map_err(|error| at(entry, error.to_string()))?;
     let expression = parse_control_expression(&text, &location(entry))?;
-    // Native phase() is wrapped radians; SIMetrix phase() is an unwrapped
-    // degree trace. Admit only operations whose vector semantics agree.
+    // The shared evaluator selects explicit source-language phase semantics.
+    // Admit the documented vector operations with implemented numerical behavior.
     for node in expression.root.preorder() {
         let name = match &node.kind {
             ExprKind::Call { function, .. } => function.name(),
             ExprKind::UserCall { name, .. } => name,
             _ => continue,
         };
-        if !matches!(name, "v" | "abs" | "mag" | "db" | "real" | "imag") {
+        if !matches!(
+            name,
+            "v" | "abs"
+                | "mag"
+                | "magnitude"
+                | "db"
+                | "real"
+                | "re"
+                | "imag"
+                | "im"
+                | "phase"
+                | "ph"
+                | "phase_rad"
+                | "arg"
+                | "arg_rad"
+        ) {
             return Err(at(
                 entry,
                 format!("unqualified source graph function {name}"),
@@ -325,6 +340,7 @@ impl Curve {
             &self.expression,
             |_| None,
             |name| plot.schema().voltage(name),
+            VectorSemantics::Simetrix,
             &mut budget,
         )
         .map_err(|error| SpiceError::parse(self.measures[0].location.clone(), error.to_string()))?
