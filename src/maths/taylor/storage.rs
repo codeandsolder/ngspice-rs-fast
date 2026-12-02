@@ -18,7 +18,7 @@ const INLINE_LEN: usize = 4;
 const RETAINED_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Default)]
-pub(super) struct Pool {
+struct Pool {
     free: Vec<Vec<Real>>,
     retained: usize,
 }
@@ -282,6 +282,40 @@ mod tests {
         assert_eq!(&coefficients[1..], &[2., 0., 0.]);
         coefficients.resize(MAX_ORDER + 1);
         assert!(coefficients[2..].iter().all(|&x| x == 0.));
+    }
+
+    #[test]
+    fn nested_scopes_share_the_owner_without_leaking_into_other_evaluations() {
+        let workspace = CoefficientWorkspace::default();
+        let other = CoefficientWorkspace::default();
+        workspace.evaluate(|| {
+            let buffer = Coefficients::zeroed(33);
+            let pointer = buffer.as_ptr();
+            drop(buffer);
+            other.evaluate(|| {
+                workspace.evaluate(|| {
+                    let inner = Coefficients::zeroed(33);
+                    assert_eq!(inner.as_ptr(), pointer);
+                });
+                let distinct = Coefficients::zeroed(33);
+                assert_ne!(distinct.as_ptr(), pointer);
+            });
+            assert_eq!(Coefficients::zeroed(33).as_ptr(), pointer);
+        });
+    }
+
+    #[test]
+    fn escaped_buffer_can_be_recycled_after_transfer_to_another_thread() {
+        let workspace = CoefficientWorkspace::default();
+        let mut escaped = workspace.evaluate(|| Coefficients::zeroed(65));
+        escaped.fill(42.);
+        let pointer = escaped.as_ptr();
+        std::thread::spawn(move || drop(escaped)).join().unwrap();
+        workspace.evaluate(|| {
+            let buffer = Coefficients::zeroed(65);
+            assert_eq!(buffer.as_ptr(), pointer);
+            assert!(buffer.iter().all(|&x| x == 0.));
+        });
     }
 
     #[test]
