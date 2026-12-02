@@ -1317,7 +1317,12 @@ mod tests {
             assert_eq!(nodes.get("z1#source"), None);
             let device = nodes
                 .transaction(|nodes| {
-                    instantiate(instance, nodes, &resolved, &ModelContext::new(27., 27.))
+                    instantiate(
+                        instance,
+                        nodes,
+                        &selected_model,
+                        &ModelContext::new(27., 27.),
+                    )
                 })
                 .unwrap();
             assert_eq!(device.terminals().len(), 5);
