@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Exercise every release layout and the version guard without uploading.
 set -euo pipefail
+# This metadata-only fixture spans every release architecture. The campaign
+# inherits host-native codegen flags, which cannot describe foreign targets.
+# Keep target-specific Cargo configuration and the managed compiler wrapper.
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
