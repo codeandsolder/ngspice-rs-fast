@@ -127,10 +127,7 @@ impl<const N: usize> Constitutive for Differential<N> {
     }
 
     fn midpoint(self, rhs: &Self) -> Self {
-        let constant = self.primal().midpoint(rhs.primal());
-        let mut result = self.scale(0.5).add(&rhs.clone().scale(0.5));
-        result.value = result.value.with_value(constant);
-        result
+        Self::midpoint(self, rhs)
     }
 
     fn multiply(self, rhs: &Self) -> Self {
@@ -150,10 +147,7 @@ impl<const N: usize> Constitutive for Differential<N> {
     }
 
     fn mul_add(self, rhs: &Self, add: &Self) -> Self {
-        let constant = self.primal().mul_add(rhs.primal(), add.primal());
-        let mut result = self.multiply(rhs).add(add);
-        result.value = result.value.with_value(constant);
-        result
+        Self::mul_add(self, rhs, add)
     }
 
     fn sqrt(self) -> SpiceResult<Self> {
@@ -175,9 +169,17 @@ impl<const N: usize> Constitutive for Differential<N> {
     }
 
     fn with_partials<const M: usize>(self, inputs: [&Self; M], partials: [&Self; M]) -> Self {
-        let mut result = Self::constant(self.value.order(), self.primal());
+        let order = inputs
+            .iter()
+            .chain(&partials)
+            .fold(self.value.order(), |order, term| {
+                order.max(term.value.order())
+            });
+        let mut result = Self::constant(order, self.primal());
         for (input, partial) in inputs.into_iter().zip(partials) {
-            let contribution = input.value.compose_derivative(0., &partial.value);
+            let contribution = input
+                .value
+                .compose_derivative_at_order(0., &partial.value, order);
             result = result.add(&input.clone().lift(contribution, &partial.value));
         }
         result

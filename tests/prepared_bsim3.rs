@@ -553,8 +553,7 @@ fn source_berkeley_dc_ac_match_independent_ngspice47() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[path = "support/bsim_physical.rs"]
-mod bsim_physical;
+include!("support/bsim_physical.rs");
 
 #[test]
 fn prepared_source_occurrence_retains_physical_taylor_histories() -> anyhow::Result<()> {
@@ -570,7 +569,7 @@ fn prepared_source_occurrence_retains_physical_taylor_histories() -> anyhow::Res
             let config = RunConfig::from_netlist(&netlist)?;
             let mut circuit = config.prepared_circuit(&netlist, declarations(&bundle))?;
             circuit.finalize()?;
-            bsim_physical::verify_germ(&circuit, &config.context().model_context(), polarity)?;
+            verify_bsim_germ(&circuit, &config.context().model_context(), polarity)?;
         }
     }
     Ok(())

@@ -21,7 +21,7 @@ pub struct TimingSegment {
 pub enum OutputSampling {
     /// Save a solved state at each requested grid point, anchored at START.
     Land,
-    /// Save internal accepted timepoints after START, without a sampling grid.
+    /// Save internal accepted timepoints from START, including the save boundary, without a sampling grid.
     Accepted,
     /// Interpolate accepted output rows on the segment-origin grid after START.
     Interpolate,
@@ -63,6 +63,25 @@ fn validate(segments: &[TimingSegment]) -> SpiceResult<Real> {
 }
 
 impl TransientSchedule {
+    /// Adaptive native integration from zero with accepted-point output over
+    /// the specified save window. Use the existing native full-duration
+    /// startup and ceiling policy, independent of when output is saved.
+    /// No source simulator sampling interval is inferred.
+    pub(in crate::analysis) fn adaptive_window(start: Real, stop: Real) -> SpiceResult<Self> {
+        let interval = super::native_default_transient_step(stop);
+        let segment = TimingSegment {
+            until: stop,
+            step: interval,
+        };
+        Self::new(
+            start,
+            vec![segment],
+            vec![segment],
+            interval,
+            OutputSampling::Accepted,
+        )
+    }
+
     /// Build independent output and integration schedules. Both must cover
     /// the same complete simulation duration starting from zero. The startup
     /// and implicit forcing hint is independent of the output sampling mode.

@@ -60,3 +60,5 @@ pole and thermal-noise results without relying on a native transformer.
 
 Scalar sensitivity replay retains the fixed transformer equations in both
 DC and AC. The turns vector is not exposed as a scalar sensitivity setter.
+
+For finite magnetic storage and resolved parasitic networks, see [physical transformer composition](PHYSICAL_TRANSFORMER.md).
