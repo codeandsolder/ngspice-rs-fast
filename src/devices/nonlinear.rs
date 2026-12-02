@@ -1747,8 +1747,12 @@ pub(super) fn reverse_depletion(v: Real, cz: Real, pot: Real, m: Real) -> (Real,
     if cz == 0. {
         return (cz * v, cz);
     }
-    // Only this exact exponent admits the square-root law.
-    if let 0.5 = m {
+    #[expect(
+        clippy::float_cmp,
+        reason = "only the exact grading exponent 0.5 admits the square-root law"
+    )]
+    let square_root_grade = m == 0.5;
+    if square_root_grade {
         let root = (1. - v / pot).sqrt();
         (cz * (v / 1_f64.midpoint(root)), cz / root)
     } else {
