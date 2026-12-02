@@ -110,89 +110,100 @@ pub(super) fn instantiate_with_models(
     let Some(model) = models.resolve(instance)? else {
         return instantiate(instance, nodes, context);
     };
+    instantiate_resolved(instance, nodes, models, context, preparation, &model)
+}
+
+fn instantiate_resolved(
+    instance: &DeviceInstance,
+    nodes: &mut NodeAppend<'_>,
+    models: &crate::devices::models::ModelResolver<'_>,
+    context: &crate::devices::models::ModelContext,
+    preparation: &mut Preparation<'_>,
+    model: &crate::devices::models::ResolvedModel<'_>,
+) -> SpiceResult<Box<dyn Device>> {
     // The resolver has already selected a concrete backend. Exhaustive
     // dispatch means a new catalog backend cannot silently choose another.
     match model.levels().backend {
         ModelBackend::Resistor | ModelBackend::Capacitor | ModelBackend::Inductor => {
-            crate::devices::passive::instantiate(instance, nodes, &model, context)
+            crate::devices::passive::instantiate(instance, nodes, model, context)
         }
         ModelBackend::PolynomialCapacitor | ModelBackend::PolynomialInductor => {
-            crate::devices::polynomial_storage::instantiate(instance, nodes, &model, context)
+            crate::devices::polynomial_storage::instantiate(instance, nodes, model, context)
         }
         ModelBackend::Diode => {
-            crate::devices::nonlinear::Diode::instantiate(instance, nodes, &model, context)
+            crate::devices::nonlinear::Diode::instantiate(instance, nodes, model, context)
         }
         ModelBackend::SimetrixDiodeLevel1 => {
-            crate::devices::simetrix_diode::instantiate(instance, nodes, &model, context)
+            crate::devices::simetrix_diode::instantiate(instance, nodes, model, context)
         }
         ModelBackend::LtspiceIdealDiode => {
-            crate::devices::ideal_diode::instantiate(instance, nodes, &model, context)
+            crate::devices::ideal_diode::instantiate(instance, nodes, model, context)
         }
         ModelBackend::LtspiceFowlerNordheim => {
-            crate::devices::ltspice_diode::instantiate_fn(instance, nodes, &model, context)
+            crate::devices::ltspice_diode::instantiate_fn(instance, nodes, model, context)
         }
         ModelBackend::LtspiceSemiconductorDiode => {
             crate::devices::ltspice_diode::instantiate_semiconductor(
-                instance, nodes, &model, context,
+                instance, nodes, model, context,
             )
         }
-        ModelBackend::Bjt => {
-            crate::devices::bjt::Bjt::instantiate(instance, nodes, &model, context)
-        }
+        ModelBackend::Bjt => crate::devices::bjt::Bjt::instantiate(instance, nodes, model, context),
         ModelBackend::Mextram50412p1 => {
-            crate::devices::mextram::instantiate(instance, nodes, &model, context)
+            crate::devices::mextram::instantiate(instance, nodes, model, context)
         }
         ModelBackend::Mos1 => {
-            crate::devices::mos1::Mos1::instantiate(instance, nodes, &model, context)
+            crate::devices::mos1::Mos1::instantiate(instance, nodes, model, context)
         }
         ModelBackend::Mos2 => {
-            crate::devices::mos2::Mos2::instantiate(instance, nodes, &model, context)
+            crate::devices::mos2::Mos2::instantiate(instance, nodes, model, context)
         }
         ModelBackend::Mos3 => {
-            crate::devices::mos3::Mos3::instantiate(instance, nodes, &model, context)
+            crate::devices::mos3::Mos3::instantiate(instance, nodes, model, context)
         }
         ModelBackend::Mos6 => {
-            crate::devices::mos6::Mos6::instantiate(instance, nodes, &model, context)
+            crate::devices::mos6::Mos6::instantiate(instance, nodes, model, context)
         }
         ModelBackend::Mos9 => {
-            crate::devices::mos9::Mos9::instantiate(instance, nodes, &model, context)
+            crate::devices::mos9::Mos9::instantiate(instance, nodes, model, context)
         }
         ModelBackend::Bsim1 | ModelBackend::Bsim2 => {
-            crate::devices::legacy_bsim::instantiate(instance, nodes, &model, context)
+            crate::devices::legacy_bsim::instantiate(instance, nodes, model, context)
         }
-        ModelBackend::Bsim3 => preparation.instantiate_bsim3(instance, nodes, &model, context),
-        ModelBackend::Bsim4 => crate::devices::bsim4::instantiate(instance, nodes, &model, context),
-        ModelBackend::Ekv26 => crate::devices::ekv::instantiate(instance, nodes, &model, context),
+        ModelBackend::Bsim3 => preparation.instantiate_bsim3(instance, nodes, model, context),
+        ModelBackend::Bsim4 => crate::devices::bsim4::instantiate(instance, nodes, model, context),
+        ModelBackend::Ekv26 => crate::devices::ekv::instantiate(instance, nodes, model, context),
         ModelBackend::Jfet => {
-            crate::devices::jfet::Jfet::instantiate(instance, nodes, &model, context)
+            crate::devices::jfet::Jfet::instantiate(instance, nodes, model, context)
         }
         ModelBackend::Jfet2 => {
-            crate::devices::jfet2::Jfet2::instantiate(instance, nodes, &model, context)
+            crate::devices::jfet2::Jfet2::instantiate(instance, nodes, model, context)
         }
         ModelBackend::Mesfet => {
-            crate::devices::mesfet::Mesfet::instantiate(instance, nodes, &model, context)
+            crate::devices::mesfet::Mesfet::instantiate(instance, nodes, model, context)
         }
         ModelBackend::Mesa => {
-            crate::devices::hfet::mesa::Mesa::instantiate(instance, nodes, &model, context)
+            crate::devices::hfet::mesa::Mesa::instantiate(instance, nodes, model, context)
         }
         ModelBackend::Hfet1 => {
-            crate::devices::hfet::hfet1::Hfet1::instantiate(instance, nodes, &model, context)
+            crate::devices::hfet::hfet1::Hfet1::instantiate(instance, nodes, model, context)
         }
         ModelBackend::Hfet2 => {
-            crate::devices::hfet::hfet2::Hfet2::instantiate(instance, nodes, &model, context)
+            crate::devices::hfet::hfet2::Hfet2::instantiate(instance, nodes, model, context)
         }
         ModelBackend::Switch | ModelBackend::LtspiceSwitch | ModelBackend::CurrentSwitch => {
-            crate::devices::switch::Switch::instantiate(instance, nodes, &model, context)
+            crate::devices::switch::Switch::instantiate(instance, nodes, model, context)
         }
         ModelBackend::RationalTransfer
         | ModelBackend::FrequencyTransfer
         | ModelBackend::LogicEvent
         | ModelBackend::LogicVoltage
         | ModelBackend::TimedSwitch
+        | ModelBackend::ResistorLadder
+        | ModelBackend::ComplementaryDriver
         | ModelBackend::PSwitch
         | ModelBackend::ASwitch
-        | ModelBackend::Transformer => instantiate_code_model(instance, nodes, &model),
-        ModelBackend::Cpl => crate::devices::cpl::CoupledLine::instantiate(instance, nodes, &model)
+        | ModelBackend::Transformer => instantiate_code_model(instance, nodes, model),
+        ModelBackend::Cpl => crate::devices::cpl::CoupledLine::instantiate(instance, nodes, model)
             .map(|line| Box::new(line) as Box<dyn Device>),
         ModelBackend::Txl => Err(SpiceError::circuit(format!(
             "TXL {} is prepared by Circuit::add_instances",
