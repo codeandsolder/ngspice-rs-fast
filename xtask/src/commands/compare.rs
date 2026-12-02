@@ -130,6 +130,31 @@ pub(super) struct RootTolerance {
     scale_relative: f64,
 }
 
+/// A root budget with the plot-wide scale product already rounded.
+#[derive(Clone, Copy)]
+struct ScaledRootTolerance {
+    relative: f64,
+    floor: f64,
+}
+
+impl RootTolerance {
+    const fn for_scale(self, scale: f64) -> ScaledRootTolerance {
+        ScaledRootTolerance {
+            relative: self.relative,
+            floor: self.scale_relative * scale,
+        }
+    }
+}
+
+impl ScaledRootTolerance {
+    const fn bound(self, magnitude: f64) -> f64 {
+        // Both components are rounded independently before addition.
+        // Fusing either product changes acceptance at a one-ULP boundary.
+        let relative_bound = self.relative * magnitude;
+        relative_bound + self.floor
+    }
+}
+
 pub(super) const POLE_ZERO: RootTolerance = RootTolerance {
     relative: 1e-6,
     scale_relative: 1e-9,
@@ -199,10 +224,6 @@ fn perfect_root_matching(edges: &[Vec<(usize, f64)>]) -> Result<f64, usize> {
 /// (poles, zeros) under [`RootTolerance`]. The plot structure (name, flags,
 /// variable names, units and real flags) must match exactly, so the root
 /// counts must too. Returns a one-line summary.
-#[expect(
-    clippy::suboptimal_flops,
-    reason = "retain the existing separately rounded pole-zero acceptance bounds; changing rounding can change golden classifications at the boundary"
-)]
 pub(super) fn roots(got: &Plot, want: &Plot, tolerance: RootTolerance) -> Result<String, String> {
     let got_columns = validate(got, "Rust")?;
     let want_columns = validate(want, "C")?;
@@ -223,6 +244,7 @@ pub(super) fn roots(got: &Plot, want: &Plot, tolerance: RootTolerance) -> Result
         .row(0)
         .ok_or_else(|| "C pole-zero plot has no row".to_owned())?;
     let scale = want_row.iter().fold(0.0_f64, |m, z| m.max(z.magnitude()));
+    let bound = tolerance.for_scale(scale);
     for kind in ["pole", "zero"] {
         let (rust, c) = (root_set(got, got_row, kind), root_set(want, want_row, kind));
         if rust.len() != c.len() {
@@ -232,12 +254,9 @@ pub(super) fn roots(got: &Plot, want: &Plot, tolerance: RootTolerance) -> Result
                 c.len()
             ));
         }
-        let bound = |c: ngspice_rs::primitives::Complex| {
-            tolerance.relative * c.magnitude() + tolerance.scale_relative * scale
-        };
         let mut edges = Vec::with_capacity(c.len());
         for (_, w) in &c {
-            let limit = bound(*w);
+            let limit = bound.bound(w.magnitude());
             if !limit.is_finite() {
                 return Err(format!("{kind}: nonfinite reference bound"));
             }
@@ -988,6 +1007,18 @@ mod tests {
         plot.build()
             .with_rows(vec![poles.iter().chain(zeros).copied().collect::<Vec<_>>()])
             .unwrap()
+    }
+
+    #[test]
+    fn root_bound_retains_separately_rounded_components() {
+        let scale = 27_783.866_659_556_345;
+        let magnitude = 405.419_586_237_542_7;
+        let bound = POLE_ZERO.for_scale(scale);
+        assert_eq!(bound.bound(magnitude).to_bits(), 0x3f3c_63f2_a9a7_2fcc);
+        assert_eq!(
+            POLE_ZERO.relative.mul_add(magnitude, bound.floor).to_bits(),
+            0x3f3c_63f2_a9a7_2fcd
+        );
     }
 
     #[test]
