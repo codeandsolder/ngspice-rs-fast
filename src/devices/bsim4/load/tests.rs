@@ -957,6 +957,19 @@ fn check_stamp_conservation(trace: &Trace, label: &str, q: usize) {
     }
 }
 
+fn configure_dc_trace(trace: &mut Trace, kind: u32, polarity: f64, nqs: i32, q: usize) {
+    if kind == mode::MODEDCOP {
+        trace.physical = Some(([0.; node::COUNT], [0.; node::COUNT]));
+        let drain_shift = polarity * 0.01;
+        let source_shift = polarity * 0.005;
+        trace.voltage[node::DP as usize] -= drain_shift;
+        trace.voltage[node::SP as usize] += source_shift;
+        if nqs != 0 {
+            trace.voltage[q] = polarity * 1e-4;
+        }
+    }
+}
+
 #[test]
 fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
     let q = usize::try_from(node::Q).unwrap();
@@ -1031,16 +1044,7 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
                     ]
                     .map(|x| p * x);
                     let mut trace = junction_trace(kind, voltage);
-                    if kind == mode::MODEDCOP {
-                        trace.physical = Some(([0.; node::COUNT], [0.; node::COUNT]));
-                        let drain_shift = p * 0.01;
-                        let source_shift = p * 0.005;
-                        trace.voltage[node::DP as usize] -= drain_shift;
-                        trace.voltage[node::SP as usize] += source_shift;
-                        if nqs != 0 {
-                            trace.voltage[q] = p * 1e-4;
-                        }
-                    }
+                    configure_dc_trace(&mut trace, kind, p, nqs, q);
                     let mut instance = instance.clone();
                     super::load(&model, &mut instance, &size, &parameters, &mut trace).unwrap();
                     let label = format!(
@@ -1512,7 +1516,7 @@ fn physical_taylor_selects_one_sided_channel_orientation() -> SpiceResult<()> {
                         time.mul_add(state[1].get(row).unwrap(), state[0].get(row).unwrap()),
                     )?;
                 }
-                let mut recentered = state.clone();
+                let mut recentered = state;
                 recentered[0] = sample.clone();
                 let observed =
                     dae.evaluate_taylor_with_guards(&recentered, time * scale, scale, limit)?;
