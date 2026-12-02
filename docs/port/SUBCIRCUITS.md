@@ -1,6 +1,6 @@
 # Subcircuit instantiation: port binding, scoped parameters and models (#18)
 
-**Implemented: top-level `.subckt` definitions, `X` instances, formal defaults,
+**Implemented: lexically nested `.subckt` definitions, `X` instances, formal defaults,
 instance overrides, `.global` nodes and body-local models.** `X` elaboration
 runs inside the production entry points — `Circuit::from_netlist`,
 `Circuit::from_netlist_with_context` and `analysis::RunConfig::circuit` —
@@ -23,10 +23,11 @@ model resolver in `src/devices/models.rs`.
 | Formal default `p=v` or `p={expr}` | one `.param` definition, ordered before the body's `.param` cards |
 | Instance override `p=v` / `p={expr}` | bound value in the instance scope, evaluated at the call site |
 | Body `.param` | body scope, with the caller's scope as parent |
-| Body-local `.model` | renamed per instance, visible only inside that instance and its descendants |
-| Root `.model` referenced from a body | inherited through the parent scope, name unchanged |
-| `.global n …` (root card) | `n` is never prefixed; ground `0` always is |
-| Nested `X` inside a body | expanded recursively, path extended |
+| Body-local `.model` | renamed per instance, visible in its definition and lexically nested definitions |
+| Root `.model` referenced from a body | resolved through lexical definition scopes, name unchanged |
+| `.global n …` (retained source card) | `n` is never prefixed; ground `0` always is |
+| Nested `X` inside a body | expanded recursively using lexical definition lookup |
+| Nested `.subckt` inside a body | a definition in the containing lexical scope |
 
 Connection order is binding order: `Xname a b sub` binds `sub`'s first terminal
 to `a` and its second to `b`. Instance parameters are **named only**; the parser
@@ -35,8 +36,8 @@ fails the arity check rather than silently binding positionally.
 
 ## Hierarchical naming
 
-Ground and `.global` nodes keep their name. Everything else inside an instance
-is renamed by prefixing the dotted instance path:
+Ground and `.global` nodes keep their name. Other nodes use the full dotted invocation path. Device and model names are
+qualified at each lexical expansion stage:
 
 | Declaration | Expanded name |
 | --- | --- |
@@ -46,12 +47,20 @@ is renamed by prefixing the dotted instance path:
 | source `v1` inside `xin` | `v.xin.v1` |
 | `X` instance `xi` inside `xout` | `xout.xi` (no repeated designator) |
 
-This is exactly C's rule, re-probed against the C binary with an internal node
-and a nested call: node names `xout.mid`/`xout.x1.c`, device names
-`r.xout.r2`/`r.xout.x1.r1`. Two instances of one definition therefore never share
-a node, a device or a branch current, whatever their internal values are.
-Because every device name is unique, `Circuit::finalize`'s duplicate-name and
-dangling-terminal checks keep working unchanged on the expanded deck.
+An invocation of an independently declared top-level definition extends the
+current dotted stage. Invoking a lexically nested definition ends the stage
+at its owner's occurrence and begins another. For example, if `inner` is
+declared inside `outer`, the device above is `r.xout.r.xi.r1` and its model
+`dm` is `xout:xi:dm`. If both definitions are top-level, the device is
+`r.xout.xi.r1` and the model is `xout.xi:dm`. Internal node names are
+`xout.xi.c` in either case. F/H controls and B-source branch references use
+the same device identity. A call to an independently declared definition
+does not inherit the caller's model or function namespace.
+
+The definition index records lexical owners separately from invocation
+frames. This preserves the C expansion-stage structure without repeatedly
+flattening and parsing text. Device identities remain subject to normal
+duplicate-name and dangling-terminal validation.
 
 ## Parameter precedence
 
@@ -84,8 +93,10 @@ level, not by card position (probed: a default `{base}` resolves against a body
 ## `.global`, ground and the caller's names
 
 - Ground `0` is global: a body node named `0` stays ground.
-- A root `.global n` card makes `n` global for every body. `.global` inside a
-  subcircuit body is rejected by the parser (see `parser/scopes.rs`).
+- A `.global n` card in retained source syntax makes `n` global for every
+  body, including a declaration inside an uninstantiated nested definition
+  of a retained top-level body. A pruned independent definition contributes
+  no globals.
 - The exemption is decided from the canonical name, so with automatic gnd
   aliasing `.global gnd` is ground, while under `no_auto_gnd` `gnd` is an
   ordinary global node.
@@ -95,37 +106,31 @@ level, not by card position (probed: a default `{base}` resolves against a body
 
 ## Models
 
-Lookup walks the frame chain, innermost first, so a body-local `.model` shadows
-a root declaration of the same name inside that instance only; the root
-declaration is unaffected elsewhere. Each instance's local declarations are
-renamed to `<path>.<name>` (`x1.am`, `x1.xi.am`) and appear in the flattened
-model list in first-reference order, after the root cards. Unused local
-declarations are not emitted; an unresolved reference keeps its written name and
-is reported by `ModelResolver` with the instance location. Root declarations remain visible in the catalog, but only declarations
-retained by references from instantiated devices are numerically evaluated.
-Ordinary expressions in all retained duplicate names and matching bin families
-are evaluated in their defining scope, even when only one card is physically
-selected. Dormant declarations remain in the source catalog. Prepared
-statistical expressions require a physical occurrence and are not sampled
-for nonselected duplicate cards.
+Model retention, name rewriting and physical selection are distinct.
+The source pruner keeps used top-level definitions and their nested source
+syntax. A reference in retained syntax retains the nearest lexical matching
+declaration family, including exact names, duplicates and numeric-suffix
+bins. Ordinary expressions in retained declarations are evaluated in the
+defining occurrence's numerical parameter scope; never-instantiated local
+declarations are not evaluated. The full original catalog remains in the AST.
 
-An `M` reference also matches a frame's binning set, as `subckt.c` compares
-with `model_name_match`: when a frame has no `<name>` but declares
-`<name>.<digits>` models, that frame captures the reference, emits the whole set
-(declaration order) and rewrites the reference to `<path>.<name>`; the resolver
-then picks the bin by L/W. The innermost frame with an exact or binned match
-wins even if none of its bins fits, exactly as in C. Rules, C evidence and the
-per-family gate are in [MODEL_SCHEMAS.md](MODEL_SCHEMAS.md#model-binning-109).
-A root declaration that would join or shadow a body's set (`.model x1.nch.7`,
-`.model x1.nch`) is rejected for the same reason as the rename collision below.
+The expander rewrites exact model names in the lexical definition chain and
+qualifies local names with the colon-separated expansion stages. An `M`
+reference also captures a local bin family even when no member fits the
+geometry. Other device kinds do not physically select bins; a retained
+outer exact declaration can still resolve their unqualified name.
+Independently declared definitions do not capture invocation-local models,
+but their numerical parameter expressions still inherit the caller's
+parameter scope.
 
-A rename may not collide with another flattened model. `<path>.<name>` is a
-legal deck spelling (`.model x1.am r(...)` is a usable name), and the resolver
-keeps the first declaration for a name, so a collision would silently solve the
-device against the wrong card; `expand_subcircuits` therefore reports
-`duplicate flattened model name '<name>'` instead. Root-to-root duplicates keep
-their pre-existing first-declaration behaviour, because only the generated
-rename is rejected.
+Retained ordinary declarations are emitted in expanded source card order.
+The first exact declaration wins; the last eligible distinct bin wins when
+no exact declaration exists. Thus a root declaration named `x1.am` and a
+local `x1:am` are distinct, while a retained root `x1:am` competes with the
+generated local name in the same declaration sequence. Dormant declarations
+are not inserted into that physical sequence. Prepared statistical material
+remains bound to individual physical occurrences. Rules and per-family
+support are in [MODEL_SCHEMAS.md](MODEL_SCHEMAS.md#model-binning-109).
 
 Resolved declarations go through the same device-owned schemas as a flat deck
 (`docs/port/MODEL_SCHEMAS.md`); expansion never picks a backend or validates a

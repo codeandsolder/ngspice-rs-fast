@@ -275,18 +275,18 @@ The port's resolver selects exactly that card. Differences are explicit:
 - C's failure cases are `SpiceError::Parse` at the instance, naming every
   candidate with its location and the reason (no binnable family, missing
   `l`/`w`, or the effective L/W outside every bin).
-- No binnable family is simulated yet. A selected BSIM/HiSIM bin reaches the
-  ordinary level selector and fails with `NotYetPorted`
-  (`m1 binned to model 'nch.2': ... selector 8 ...`), so deck-visible binning
-  is gated per family by `levels()`; nothing is silently dropped.
+- Selected bins reach the ordinary level and version selector. Supported
+  BSIM3/BSIM4 models are instantiated; unsupported selectors remain explicit
+  `NotYetPorted` failures.
 - `.options scale` is passed to the resolver and the supported native
   geometry setters. `wnflag` remains unsupported as a deck option.
   The resolver API carries both inputs.
-- Subcircuit-local models are flattened to `<path>.<name>` (C: `<path>:<name>`).
-  A body's bin set is emitted whole, in declaration order, and the `M`
-  reference becomes `<path>.<name>`. A root declaration that would join or
-  shadow such a set (`.model x1.nch.7` or `.model x1.nch`) is a parse error
-  instead of silently changing the selection.
+- Subcircuit-local models retain C's colon-separated expansion-stage
+  identity. All retained declarations enter the resolver in expanded source
+  order, so an active root declaration with the same colon-qualified name
+  competes by ordinary exact-name or bin precedence. A dotted name is
+  distinct; dormant root declarations do not enter the physical catalog.
+  See [SUBCIRCUITS.md](SUBCIRCUITS.md#models).
 - All exact-name duplicates and matching numeric-suffix bin cards of a
   retained model family undergo ordinary expression evaluation before
   physical selection (C's `inp_rem_unused_models::mark_all_binned`), even
