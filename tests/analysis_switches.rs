@@ -40,7 +40,7 @@ fn column(plot: &Plot, name: &str) -> Vec<Real> {
 
 fn close(got: Real, want: Real, relative: Real) {
     assert!(
-        (got - want).abs() <= relative * want.abs() + 1e-15,
+        (got - want).abs() <= relative.mul_add(want.abs(), 1e-15),
         "{got} != {want}"
     );
 }
@@ -358,8 +358,8 @@ fn accumulated_grids_visit_cs_dctrcurv_values() {
         value += 0.1;
     }
     assert_eq!(up, want);
-    assert_eq!(up[10], 0.9999999999999999);
-    assert_eq!(up[20], 2.0000000000000004);
+    assert_eq!(up[10], 0.999_999_999_999_999_9);
+    assert_eq!(up[20], 2.000_000_000_000_000_4);
     // The exact grid differs there; continuous devices keep using it.
     assert_eq!(spec(v(), 0., 2., 0.1).grid().unwrap()[10], 1.);
     let down = spec(v(), 3., 0., -0.1).accumulated_grid().unwrap();
@@ -374,10 +374,12 @@ fn accumulated_grids_visit_cs_dctrcurv_values() {
         .unwrap();
     let mut kelvin: f64 = 27. + 273.15;
     let mut want = vec![];
-    while (kelvin - 273.15) - 28. <= 1e3 * f64::EPSILON {
+    for _ in 0..10 {
+        assert!((kelvin - 273.15) - 28. <= 1e3 * f64::EPSILON);
         want.push(kelvin - 273.15);
         kelvin += 0.1;
     }
+    assert!((kelvin - 273.15) - 28. > 1e3 * f64::EPSILON);
     assert_eq!(t, want);
     // C's absolute stop test: the kelvin rounding leaves 28 C just out of
     // reach, so C (and the port) stop at the tenth step.
@@ -394,7 +396,7 @@ fn accumulated_grids_visit_cs_dctrcurv_values() {
 
 #[test]
 fn decimal_sweeps_decide_thresholds_at_cs_accumulated_values() {
-    // C's tenth value of `0 2 0.1` is 0.9999999999999999: a VT = 1 switch
+    // C's tenth value of `0 2 0.1` is 0.999_999_999_999_999_9: a VT = 1 switch
     // (no band) is still open there and closes at 1.1 V.
     let plot = run(
         "vc c 0 0\nvin in 0 1\nr1 in a 1k\ns1 a 0 c 0 sm\n\
@@ -404,7 +406,7 @@ fn decimal_sweeps_decide_thresholds_at_cs_accumulated_values() {
     )
     .unwrap();
     let sweep = column(&plot, "v(v-sweep)");
-    assert_eq!(sweep[10], 0.9999999999999999);
+    assert_eq!(sweep[10], 0.999_999_999_999_999_9);
     let a = column(&plot, "v(a)");
     close(a[10], OPEN, 1e-12);
     close(a[11], CLOSED, 1e-12);
