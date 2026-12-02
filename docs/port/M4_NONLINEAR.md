@@ -109,8 +109,8 @@ q + VP*TT(T)*dq/dt = TT(T)*I(v), with terminal displacement current
 use the same relaxation equation. VP defaults to zero; if VP or TT is zero,
 the original junction charge and topology are retained. QPSCALE controls
 only the numerical coordinate (default 1e6), not the physical charge or
-relaxation time. The ngspice 47 reference does not recognize QPSCALE;
-coordinate scaling is independently qualified. Sensitivity replays retain the original recovery coordinate and equation
+relaxation time. The pinned ngspice reference exposes QPSCALE;
+coordinate scaling is also independently qualified. Sensitivity replays retain the original recovery coordinate and equation
 normalization. Active recovery distortion is explicitly unsupported.
 
 Native diode LEVEL=3 shares the junction law with LEVEL=1 but selects
