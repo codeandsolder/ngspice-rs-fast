@@ -44,3 +44,70 @@ transitions. The producer's positive-inertial-delay clocked models currently
 lose captured events (ngspice-rs-preprocess #78); native positive-inertial
 clocked timing is tested independently against the specified edge and
 propagation time, not against that known defective oracle.
+
+### Explicit pulse qualification
+
+`pulse-qualification.cir` is a synthetic PSpice 9.1 input deck using
+a digital STIM source and UGATE/ UIO declarations. `pulse-qualification.csv`
+contains all 221 half-nanosecond observations extracted from the completed
+vendor transient listing (0–110 ns). Columns preserve 0/1/R/F/X without
+projecting the directional pulse symbols to X. The deck exercises a 2 ns
+rejection threshold and a 4 ns propagation deadline, threshold and
+deadline equality, zero rejection threshold, inversion, and a 1 ns
+asymmetric return delay. The native regression uses the same timing
+units and checks all four output columns against the guarded executor.
+
+### Independent positive/negative edge enables
+
+The synthetic PSpice 9.1 decks `dual_edge_enables.cir` and
+`dual_edge_disabled.cir` exercise DFFDE with independent POSENA/NEGENA.
+The CSV files record all 111 and 71 integer-nanosecond observations
+respectively (preset/clear columns follow the explicit STIM declarations).
+Each compares Q against a second device with timing checks disabled.
+The diagnostic CSV files transcribe the vendor warning time, relevant
+zero-based native input index, required interval and observed interval:
+16 warnings in the enabled case and five setup-only warnings in the
+disabled case. The latter also tests asynchronous-clear suppression.
+
+### Gated SR conflict storage
+
+The two synthetic PSpice 9.1 SRFF decks, `gated_sr.cir` and
+`gated_sr_conflicts.cir`, use independent rising/falling data (2/3 ns),
+gate (4/5 ns) and asynchronous (6/7 ns) paths. Their CSV files preserve
+all 101 and 161 integer-nanosecond observations. Both Q and Qbar are
+measured: simultaneous S/R can force both high, gate closure or
+simultaneous release then makes both unknown. Both asserted preset/clear
+similarly force both high; the state retained on simultaneous release
+is unknown. Release of a single control with the other asserted
+selects the valid set/reset state. Independent physical outputs have
+their own directional delays.
+
+`dual_jk_conflicts.cir` adds 171 samples of JKFFDE with independently
+enabled positive/negative captures, hold/set/reset/toggle behavior,
+independent complementary output paths, and simultaneous asynchronous
+preset/clear conflict and release. It uses clock paths of 2/3 ns and
+asynchronous paths of 4/5 ns.
+
+### Clocked physical analog/digital interface
+
+The synthetic PSpice 9.1 decks `explicit-interface-clock-1.cir` and
+`explicit-interface-clock-3.cir` use explicit DOUTPUT, UGATE and DINPUT
+declarations, a 1 GHz base digital clock, unit and three-tick receiver
+sampling periods, and separate destination-specific resistance slews.
+The second case exercises fractional continuous durations (2.25, 3.125,
+0.75, 1.25, 1.5 and 1 ns) without quantizing them to the digital lattice.
+Each includes a 30 kohm / 2 pF independent input load, two output
+resistance branches with 1 pF / 2 pF storage and a 1 kohm output load.
+
+The CSVs preserve the original eight-digit PSpice transient observations:
+501 requested points on the 0.1 ns grid plus the additional vendor
+terminal point at 50.000001 ns. Both use a 0.05 ps reference maximum step.
+The native source-neutral circuit is constructed directly from the
+physical parameters. A 1 ps native maximum step is sufficient: the unit
+stride native 1/0.1 ps refinement changed the output by at most 6.2 uV;
+the independent vendor 0.1/0.05 ps refinement changed it by 0.689 mV.
+The new test checks all requested output samples, prohibits spurious
+sub-femtosecond steps in these particular decks, and independently checks
+analytic input RC current on all open PWL segments. At the four ideal
+PWL slope discontinuities, it retains both one-sided current bounds and
+the actual reference observations rather than assuming a unique derivative.

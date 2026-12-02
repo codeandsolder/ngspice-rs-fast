@@ -124,6 +124,9 @@ model-kernel-ekv = { git = "https://github.com/codeandsolder/ngspice-rs-preproce
 model-prepare-mos = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4c59a9855dacd0fa625be167605c6bf894b15d14" }
 model-prepare-osdi = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4c59a9855dacd0fa625be167605c6bf894b15d14" }
 object = { version = "0.41.0", default-features = false, features = ["read_core"] }
+# Exact integer coefficients for guarded affine timing feasibility.
+num-bigint = "0.5.1"
+num-integer = "0.1.46"
 sha2 = "0.11"
 anyhow = "1"
 
