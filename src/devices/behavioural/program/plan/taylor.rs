@@ -893,6 +893,79 @@ mod tests {
     }
 
     #[test]
+    fn shared_workspace_discards_failed_and_inactive_germs() -> SpiceResult<()> {
+        let expression = Parser::new()
+            .parse_behavioural_expression(
+                "v(a)>0 ? sqrt(v(b)) : sqrt(-v(b))",
+                &SourceLoc::new(std::path::PathBuf::from("workspace.cir"), 1, 1),
+                true,
+            )?
+            .root;
+        let program = Program::compile(&expression)?;
+        let mut workspace = TaylorWorkspace::default();
+        let bits = |jet: &Jet| {
+            jet.coefficients()
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>()
+        };
+        for (order, a, b, collect) in [
+            (2, 1., 4., true),
+            (16, 1., -4., true),
+            (64, -1., -4., true),
+            (1, 1., 4., false),
+            (16, -1., -4., true),
+            (2, -1., 4., false),
+            (2, 1., 4., true),
+        ] {
+            let variables = [Jet::constant(order, a), Jet::affine(order, b, 0.25)];
+            let values = [a, b];
+            let environment = Environment {
+                values: &values,
+                time: 0.,
+                temperature: 27.,
+                gmin: 1e-12,
+                frequency: 0.,
+            };
+            let time = Jet::affine(order, 0., 1.);
+            let reused =
+                program.evaluate_taylor(&environment, &variables, &time, collect, &mut workspace);
+            let fresh = program.evaluate_taylor(
+                &environment,
+                &variables,
+                &time,
+                collect,
+                &mut TaylorWorkspace::default(),
+            );
+            match (reused, fresh) {
+                (Ok(reused), Ok(fresh)) => {
+                    assert_eq!(bits(&reused.value), bits(&fresh.value));
+                    assert_eq!(
+                        reused.gradient.iter().map(bits).collect::<Vec<_>>(),
+                        fresh.gradient.iter().map(bits).collect::<Vec<_>>()
+                    );
+                    assert_eq!(reused.guards.len(), fresh.guards.len());
+                    for (left, right) in reused.guards.iter().zip(&fresh.guards) {
+                        assert_eq!(
+                            (&left.site, left.operand, left.region),
+                            (&right.site, right.operand, right.region)
+                        );
+                        assert_eq!(
+                            left.boundaries.map(|value| value.map(Real::to_bits)),
+                            right.boundaries.map(|value| value.map(Real::to_bits))
+                        );
+                        assert_eq!(bits(&left.argument), bits(&right.argument));
+                    }
+                    workspace.recycle(reused.gradient, reused.guards);
+                }
+                (Err(_), Err(_)) => {}
+                _ => panic!("reused Taylor workspace changed evaluation success"),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn physical_jacobian_is_zero_on_clipped_exponential_branch() {
         let result = evaluate("exp(v(a))", &[Jet::affine(3, 230., 1.)]);
         close(&result.value, &[1e99, 0., 0., 0.]);

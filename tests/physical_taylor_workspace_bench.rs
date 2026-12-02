@@ -128,3 +128,37 @@ fn high_order_physical_taylor_workload() -> SpiceResult<()> {
     workload(8, 16, 16)?;
     workload(8, 64, 4)
 }
+
+/// Holding another evaluated point must never alias the idle workspace.
+/// Shrinking and regrowing the order must not resurrect stale coefficients.
+#[test]
+fn physical_points_are_independent_across_reuse_and_order_changes() -> SpiceResult<()> {
+    let deck = parse_deck_text(Path::new("workspace-reuse.cir"), &deck_text(2)?);
+    let netlist = Parser::new().parse_deck(&deck)?;
+    let config = RunConfig::from_netlist(&netlist)?;
+    let mut circuit = config.circuit(&netlist)?;
+    circuit.finalize()?;
+    let run = circuit.prepare_run();
+    let model = ModelContext::default();
+    let timing = TransientTiming::new(1e-6, 1e-3, 1e-6)?;
+    let dae = run.prepare_physical_dae(&model, timing)?;
+    let first = dae.evaluate_taylor(&state(dae.unknown_count(), 2), 0., 1e-6, Limit::Right)?;
+    let first_hash = fingerprint(&first);
+    for (order, limit) in [
+        (64, Limit::Left),
+        (1, Limit::Right),
+        (16, Limit::Left),
+        (3, Limit::Right),
+        (64, Limit::Right),
+    ] {
+        let germ = state(dae.unknown_count(), order);
+        let reference = circuit.prepare_run();
+        let fresh = reference.prepare_physical_dae(&model, timing)?;
+        let expected = fresh.evaluate_taylor(&germ, 0., 1e-6, limit)?;
+        let actual = dae.evaluate_taylor(&germ, 0., 1e-6, limit)?;
+        assert_eq!(fingerprint(&actual), fingerprint(&expected));
+        assert_eq!(fingerprint(&first), first_hash);
+        assert!(dae.evaluate_taylor(&germ, 0., -1e-6, limit).is_err());
+    }
+    Ok(())
+}

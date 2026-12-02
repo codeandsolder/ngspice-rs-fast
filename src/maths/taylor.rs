@@ -9,7 +9,11 @@ pub mod differential;
 pub(crate) mod implicit;
 mod local;
 mod storage;
-pub(crate) use storage::CoefficientWorkspace;
+/// Scratch retention belongs to an evaluator, not a process-wide cache.
+#[derive(Default)]
+pub(crate) struct CoefficientWorkspace {
+    owner: storage::Owner,
+}
 use storage::Coefficients;
 #[cfg(test)]
 mod tests;

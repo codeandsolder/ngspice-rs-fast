@@ -1,6 +1,6 @@
 //! Ordered elimination of fixed storage coordinates and compact instantaneous MNA.
 mod derivative_array;
-pub(crate) use derivative_array::DerivativeArrayWorkspace;
+pub(in crate::analysis) use derivative_array::Array;
 mod rank;
 use super::constraints::{AbsoluteRow, VoltageVertex};
 use super::{CapacitorInitial, ImpulseStorage, Tolerances, failure};

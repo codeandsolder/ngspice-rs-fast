@@ -4,7 +4,7 @@
 //! selects that pool for constructors used deep in constitutive kernels.
 //! Buffers retain their owner even if a guard escapes the evaluation.
 
-use super::MAX_ORDER;
+use super::{CoefficientWorkspace, MAX_ORDER};
 use crate::primitives::Real;
 use std::{
     cell::RefCell,
@@ -18,7 +18,7 @@ const INLINE_LEN: usize = 4;
 const RETAINED_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Default)]
-struct Pool {
+pub(super) struct Pool {
     free: Vec<Vec<Real>>,
     retained: usize,
 }
@@ -48,16 +48,10 @@ impl Pool {
     }
 }
 
-type Owner = Arc<Mutex<Pool>>;
+pub(super) type Owner = Arc<Mutex<Pool>>;
 
 thread_local! {
     static ACTIVE: RefCell<Option<Owner>> = const { RefCell::new(None) };
-}
-
-/// Scratch retention belongs to an evaluator, not a process-wide cache.
-#[derive(Default)]
-pub struct CoefficientWorkspace {
-    owner: Owner,
 }
 
 struct Scope(Option<Owner>);

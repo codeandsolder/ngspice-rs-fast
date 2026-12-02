@@ -45,7 +45,15 @@ pub mod fourier;
 mod frequency;
 pub mod harmonic_balance;
 mod initial;
-pub(crate) use initial::DerivativeArrayWorkspace;
+/// Trial assembly capacity retained by an analysis's prepared circuit.
+#[derive(Default)]
+pub(crate) struct DerivativeArrayWorkspace(std::cell::RefCell<initial::Array>);
+
+impl DerivativeArrayWorkspace {
+    fn borrow_mut(&self) -> std::cell::RefMut<'_, initial::Array> {
+        self.0.borrow_mut()
+    }
+}
 mod linear;
 pub mod measure;
 pub mod newton;

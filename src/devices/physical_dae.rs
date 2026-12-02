@@ -302,9 +302,7 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             .evaluate(|| self.evaluate_taylor_inner(state, time, scale, limit, false))
     }
 
-    pub(crate) const fn derivative_workspace(
-        &self,
-    ) -> &std::cell::RefCell<crate::analysis::DerivativeArrayWorkspace> {
+    pub(crate) const fn derivative_workspace(&self) -> &crate::analysis::DerivativeArrayWorkspace {
         &self.run.physical_taylor.derivative
     }
 
@@ -367,6 +365,11 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         };
         let mut output = workspace.checkout();
         output.reset_linear(&self.linear, state, forcing)?;
+        output.storage.retain(|slot, _| {
+            self.storage_bindings
+                .binary_search_by_key(slot, |(key, _)| *key)
+                .is_ok()
+        });
         if collect_guards {
             output.guards = Some(std::mem::take(&mut output.guard_spare));
         }
@@ -410,6 +413,10 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             .keys()
             .copied()
             .eq(self.storage_bindings.iter().map(|(slot, _)| *slot))
+            || output
+                .storage
+                .values()
+                .any(|charge| charge.values.len() != state.len())
         {
             return Err(SpiceError::circuit(
                 "physical Taylor storage does not match declared history bindings",
@@ -534,6 +541,7 @@ fn negate_odd_matrices(matrices: &mut [SparseMatrix]) -> SpiceResult<()> {
 
 /// A device-local stored charge, in its history units rather than the
 /// signed sum of all device contributions to a global MNA equation.
+#[derive(Default)]
 pub(crate) struct LocalChargeTaylor {
     pub(crate) values: Vec<Real>,
     pub(crate) gradients: Vec<(usize, Vec<Real>)>,
@@ -582,7 +590,9 @@ impl PhysicalDaeTaylor {
         }
         self.candidate_states.clear();
         self.terminal_currents.clear();
-        self.storage.clear();
+        for charge in self.storage.values_mut() {
+            charge.values.clear();
+        }
         self.rate_history.clear();
         self.storage_coefficients = 0;
     }
@@ -933,13 +943,8 @@ impl TaylorContext<'_> {
             return Err(SpiceError::circuit("invalid physical Taylor charge slot"));
         }
         let degree = self.state.len();
-        let mut charge = LocalChargeTaylor {
-            values: value.coefficients().to_vec(),
-            gradients: Vec::new(),
-        };
-        let account = |output: &mut PhysicalDaeTaylor| -> SpiceResult<()> {
-            output.storage_coefficients = output
-                .storage_coefficients
+        let account = |count: &mut usize| -> SpiceResult<()> {
+            *count = count
                 .checked_add(degree)
                 .filter(|&count| count <= 8_388_608)
                 .ok_or_else(|| {
@@ -948,10 +953,20 @@ impl TaylorContext<'_> {
             Ok(())
         };
         value.check()?;
-        if charge.values.len() != degree {
+        if value.coefficients().len() != degree {
             return Err(SpiceError::circuit("invalid physical Taylor charge order"));
         }
-        account(self.output)?;
+        let output = &mut *self.output;
+        let charge = output
+            .storage
+            .entry(self.state_rows.start + slot)
+            .or_default();
+        if !charge.values.is_empty() {
+            return Err(SpiceError::circuit("duplicate physical Taylor charge slot"));
+        }
+        account(&mut output.storage_coefficients)?;
+        charge.values.extend_from_slice(value.coefficients());
+        let mut count = 0;
         for (column, gradient) in gradients {
             gradient.check()?;
             if column >= self.state[0].len() || gradient.coefficients().len() != degree {
@@ -959,19 +974,19 @@ impl TaylorContext<'_> {
                     "invalid physical Taylor charge gradient",
                 ));
             }
-            account(self.output)?;
-            charge
-                .gradients
-                .push((column, gradient.coefficients().to_vec()));
+            account(&mut output.storage_coefficients)?;
+            if let Some((old_column, coefficients)) = charge.gradients.get_mut(count) {
+                *old_column = column;
+                coefficients.clear();
+                coefficients.extend_from_slice(gradient.coefficients());
+            } else {
+                charge
+                    .gradients
+                    .push((column, gradient.coefficients().to_vec()));
+            }
+            count += 1;
         }
-        if self
-            .output
-            .storage
-            .insert(self.state_rows.start + slot, charge)
-            .is_some()
-        {
-            return Err(SpiceError::circuit("duplicate physical Taylor charge slot"));
-        }
+        charge.gradients.truncate(count);
         Ok(())
     }
 

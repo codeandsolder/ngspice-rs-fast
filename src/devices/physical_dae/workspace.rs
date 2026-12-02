@@ -16,7 +16,7 @@ pub(super) type PointPool = Mutex<Option<PhysicalDaeTaylor>>;
 pub(in crate::devices) struct PhysicalTaylorWorkspace {
     pub(super) coefficients: CoefficientWorkspace,
     pub(super) linear: RefCell<LinearScratch>,
-    pub(super) derivative: RefCell<crate::analysis::DerivativeArrayWorkspace>,
+    pub(super) derivative: crate::analysis::DerivativeArrayWorkspace,
     points: Arc<PointPool>,
 }
 

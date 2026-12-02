@@ -505,7 +505,7 @@ fn companions<'a>(
     Ok(result)
 }
 
-pub struct DerivativeArrayWorkspace {
+pub(in crate::analysis) struct Array {
     matrix: SparseMatrix,
     tangent: SparseMatrix,
     selected: SparseMatrix,
@@ -517,7 +517,7 @@ pub struct DerivativeArrayWorkspace {
     optional: Vec<usize>,
 }
 
-impl Default for DerivativeArrayWorkspace {
+impl Default for Array {
     fn default() -> Self {
         Self {
             matrix: SparseMatrix::new(0, 0),
@@ -550,7 +550,7 @@ fn reset_buffer<T: Clone>(
     Ok(())
 }
 
-impl DerivativeArrayWorkspace {
+impl Array {
     fn assemble(
         &mut self,
         point: &PhysicalDaeTaylor,
@@ -886,7 +886,7 @@ fn newton(
         let mut array = dae.derivative_workspace().borrow_mut();
         array.assemble(&point, state, local.scale, initial)?;
         let step = {
-            let DerivativeArrayWorkspace {
+            let Array {
                 matrix,
                 residual,
                 rhs,
@@ -1355,7 +1355,7 @@ mod assembly_tests {
                 coefficients: &coefficients,
             })
         });
-        let mut array = DerivativeArrayWorkspace::default();
+        let mut array = Array::default();
         array.assemble(&point, &state, 1., &constraints).unwrap();
         assert!(!folded_row(&array.matrix, 2).is_empty());
         assert!(folded_row(&array.matrix, 3).is_empty());
