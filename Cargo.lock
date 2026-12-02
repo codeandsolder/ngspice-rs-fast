@@ -201,6 +201,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-kernel-mixed-signal"
+version = "0.1.0"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=bd98cf567cdc4fcf07607348dc48c662351e1b22#bd98cf567cdc4fcf07607348dc48c662351e1b22"
+dependencies = [
+ "model-kernel-api",
+]
+
+[[package]]
 name = "model-kernel-vdmos"
 version = "0.1.0"
 source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=bd98cf567cdc4fcf07607348dc48c662351e1b22#bd98cf567cdc4fcf07607348dc48c662351e1b22"
@@ -324,6 +332,7 @@ dependencies = [
  "model-kernel-diode",
  "model-kernel-ekv",
  "model-kernel-mextram",
+ "model-kernel-mixed-signal",
  "model-kernel-vdmos",
  "model-normalize-ngspice",
  "model-prepare-mos",
