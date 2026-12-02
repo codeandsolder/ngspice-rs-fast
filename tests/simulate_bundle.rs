@@ -151,7 +151,7 @@ fn independent_ltspice_candidates_follow_source_plan_order() -> anyhow::Result<(
                 AnalysisKind::OperatingPoint
             }
         );
-        let expected = 2. / ((index % 3 + 1) as f64 + 1.);
+        let expected = [1., 2. / 3., 0.5][index % 3];
         close(plot.plot.value("v(out)", 0).unwrap().re, expected, 1e-10);
     }
     Ok(())
@@ -191,6 +191,114 @@ fn repeat_waveform_and_hspice_initial_state_use_typed_declarations() -> anyhow::
         2. * (-times[last].re / 0.001).exp(),
         2e-3,
     );
+    Ok(())
+}
+
+#[test]
+fn simplis_transient_save_window_preserves_hard_and_omitted_initial_state() -> anyhow::Result<()> {
+    for (save, expected_start) in [("0", 0.0), ("1.37u", 1.37e-6)] {
+        let deck = format!(
+            "* Authored SIMPLIS RC and RL\nV1 in 0 1\nR1 in rc 1k\nC1 rc 0 1n IC=0\nR2 in free 1k\nC2 free 0 1n\nR3 in rl 1k\nL1 rl 0 1m IC=0\nR4 in short 1k\nL2 short 0 1m\n.TRAN 5u {save}\n.END\n"
+        );
+        let (_dir, bundle, directory) = produced(InputFormat::SimplisDeck, &deck)?;
+        assert_eq!(
+            bundle.initial_conditions.as_ref().unwrap().mode.as_deref(),
+            Some("1")
+        );
+        assert!(!bundle.origin.exists());
+        let (report, raw) = run(&directory)?;
+        assert_eq!(report.plots[0].analysis, AnalysisKind::Transient);
+        assert_eq!(raw.plots.len(), 1);
+        let plot = &raw.plots[0].plot;
+        let times = plot.column("time").unwrap();
+        assert!(times.len() > 2);
+        close(times[0].re, expected_start, 1e-19);
+        close(times.last().unwrap().re, 5e-6, 1e-19);
+        assert!(
+            times
+                .iter()
+                .zip(times.iter().skip(1))
+                .all(|(a, b)| a.re < b.re)
+        );
+        for (index, time) in times.iter().enumerate() {
+            let rising = -(-time.re / 1e-6).exp_m1();
+            close(plot.value("v(rc)", index).unwrap().re, rising, 3e-4);
+            close(plot.value("i(l1)", index).unwrap().re, rising * 1e-3, 3e-7);
+            close(plot.value("v(free)", index).unwrap().re, 1., 1e-9);
+            close(plot.value("i(l2)", index).unwrap().re, 1e-3, 1e-12);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn simplis_transient_parameterized_times_and_init_override_execute_cli() -> anyhow::Result<()> {
+    let (_dir, _, directory) = produced(
+        InputFormat::SimplisDeck,
+        "* Authored initial-condition override\n.VAR stop=5u\n.VAR save=1u\nV1 in 0 1\nR1 in rc 1k\nC1 rc 0 1n IC=0\n.INIT V(C1)=0.25\n.TRAN {stop} {save}\n.END\n",
+    )?;
+    let output = directory.with_extension("raw");
+    let binary = std::env::var_os("CARGO_BIN_EXE_spice-rs")
+        .ok_or_else(|| anyhow::anyhow!("missing Cargo CLI executable"))?;
+    let command = Command::new(binary)
+        .arg("simulate-bundle")
+        .arg("--format")
+        .arg("ascii")
+        .arg("--output")
+        .arg(&output)
+        .arg(&directory)
+        .output()?;
+    anyhow::ensure!(
+        command.status.success(),
+        "{}",
+        String::from_utf8_lossy(&command.stderr)
+    );
+    let raw = RawFile::load(&output)?;
+    let plot = &raw.plots[0].plot;
+    let times = plot.column("time").unwrap();
+    close(times[0].re, 1e-6, 1e-19);
+    close(times.last().unwrap().re, 5e-6, 1e-19);
+    for (index, time) in times.iter().enumerate() {
+        let expected = 0.75_f64.mul_add(-(-time.re / 1e-6).exp(), 1.);
+        close(plot.value("v(rc)", index).unwrap().re, expected, 3e-4);
+    }
+    Ok(())
+}
+
+#[test]
+fn simplis_transient_requires_initialization_sidecar() -> anyhow::Result<()> {
+    let (_dir, _, directory) = produced(
+        InputFormat::SimplisDeck,
+        "* Explicit IC\nV1 in 0 1\nR1 in rc 1k\nC1 rc 0 1n IC=0\n.TRAN 5u 0\n.END\n",
+    )?;
+    let manifest = directory.join("manifest.json");
+    let mut value: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    value["initial_conditions"] = Value::Null;
+    fs::write(manifest, serde_json::to_vec(&value)?)?;
+    let output = directory.with_extension("raw");
+    fs::write(&output, "existing output")?;
+    let error = run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None).unwrap_err();
+    assert!(
+        error.to_string().contains("initialization sidecar"),
+        "{error}"
+    );
+    assert_eq!(fs::read(output)?, b"existing output");
+    Ok(())
+}
+
+#[test]
+fn simplis_transient_invalid_save_window_cannot_replace_output() -> anyhow::Result<()> {
+    for arguments in ["0 0", "1u -1n", "1u 1u", "1u 2u"] {
+        let deck = format!("* Invalid transient\nV1 in 0 1\nR1 in 0 1k\n.TRAN {arguments}\n.END\n");
+        let (_dir, _, directory) = produced(InputFormat::SimplisDeck, &deck)?;
+        let output = directory.with_extension("raw");
+        fs::write(&output, "existing output")?;
+        assert!(
+            run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None).is_err(),
+            "{arguments}"
+        );
+        assert_eq!(fs::read(output)?, b"existing output");
+    }
     Ok(())
 }
 
@@ -255,13 +363,16 @@ fn malformed_and_incomplete_bundles_never_replace_existing_output() -> anyhow::R
 fn source_frontend_resolves_measurements_per_candidate_before_selection() -> anyhow::Result<()> {
     let (_dir, bundle, directory) = produced(
         InputFormat::LtspiceDeck,
-        "Stepped output\n.param drive=2\nV1 in 0 {drive}\nR1 in out 1k\nR2 out 0 1k\n.step param drive list 2 4\n.tran 0 .002 0 .0001\n.save v(out)\n.meas peak MAX v(in)\n.meas tran twice PARAM='peak*2'\n.end\n",
+        concat!(
+            "Stepped output\n.param drive=2\nV1 in 0 {",
+            "drive}\nR1 in out 1k\nR2 out 0 1k\n.step param drive list 2 4\n.tran 0 .002 0 .0001\n.save v(out)\n.meas peak MAX v(in)\n.meas tran twice PARAM='peak*2'\n.end\n"
+        ),
     )?;
     assert!(bundle.analysis_plan.is_some());
     let (report, raw) = run(&directory)?;
     assert_eq!(report.plots.len(), 2);
     for (index, plot) in raw.plots.iter().enumerate() {
-        let drive = 2. * (index + 1) as f64;
+        let drive = [2., 4.][index];
         assert!(plot.plot.variable_index("v(in)").is_none());
         close(plot.plot.value("v(out)", 0).unwrap().re, drive / 2., 1e-10);
         let measurements = &report.plots[index].measurements;
