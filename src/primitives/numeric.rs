@@ -17,44 +17,58 @@ pub fn c_integer(value: Real) -> Option<i64> {
     exact_signed_integer::<i32>((0.5 + value).floor()).map(i64::from)
 }
 
-/// Convert an already integral, nonnegative `f64` to a checked integer
-/// type without silently saturating an out-of-range value.
-///
-/// Rust's float-to-integer `as` conversion saturates on overflow. First
-/// enforce the **exclusive** `2^128` bound, then use `TryFrom<u128>` for the
-/// actual target integer type. This works for both `usize` and the full
-/// `u32` range, even on targets whose `usize` is narrower than 32 bits.
-/// It validates the supplied `f64`, not digits already lost during parsing.
-#[must_use = "the result validates integrality and the destination unsigned range"]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the value is checked for integrality and bounded below 2^128 before conversion"
-)]
-#[expect(
-    clippy::cast_sign_loss,
-    reason = "the range check rejects every negative value except signed zero"
-)]
-pub fn exact_nonnegative_integer<T: TryFrom<u128>>(value: Real) -> Option<T> {
-    let exclusive_upper_bound = Real::from(128).exp2();
-    if !value.is_finite() || value < 0. || value.fract() != 0. || value >= exclusive_upper_bound {
+/// Decode the magnitude of an integral finite binary64 without a saturating
+/// conversion. The exponent bounds also exclude infinities and NaNs; a
+/// nonzero subnormal or a normal value with discarded fractional bits is
+/// not integral.
+fn integral_magnitude(value: Real) -> Option<u128> {
+    let bits = value.abs().to_bits();
+    if bits == 0 {
+        return Some(0);
+    }
+    let exponent = biased_exponent(bits) - 1023;
+    if !(0..128).contains(&exponent) {
         return None;
     }
-    T::try_from(value as u128).ok()
+    let significand = (bits & ((1_u64 << 52) - 1)) | (1_u64 << 52);
+    if exponent >= 52 {
+        return Some(u128::from(significand) << (exponent - 52));
+    }
+    let fractional_bits = (52 - exponent).cast_unsigned();
+    if significand.trailing_zeros() < fractional_bits {
+        return None;
+    }
+    Some(u128::from(significand >> fractional_bits))
+}
+
+/// Convert an already integral, nonnegative binary64 to a checked integer
+/// type. The magnitude must fit in u128 before checking the actual target
+/// range, including targets whose usize is narrower than u32.
+/// This validates the supplied binary64, not digits lost during parsing.
+#[must_use = "the result validates integrality and the destination unsigned range"]
+pub fn exact_nonnegative_integer<T: TryFrom<u128>>(value: Real) -> Option<T> {
+    if value < 0. {
+        return None;
+    }
+    T::try_from(integral_magnitude(value)?).ok()
 }
 
 /// Convert an integral finite value through the full signed i128 domain.
 /// The lower bound is inclusive, but 2^127 is not representable as i128.
 #[must_use = "the result validates integrality and the destination signed range"]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the value is integral and within the asymmetric i128 range"
-)]
 pub fn exact_signed_integer<T: TryFrom<i128>>(value: Real) -> Option<T> {
-    let bound = 2_f64.powi(127);
-    if !value.is_finite() || value.fract() != 0. || value < -bound || value >= bound {
-        return None;
-    }
-    T::try_from(value as i128).ok()
+    let magnitude = integral_magnitude(value)?;
+    let signed = if value.is_sign_negative() && magnitude == 1_u128 << 127 {
+        i128::MIN
+    } else {
+        let magnitude = i128::try_from(magnitude).ok()?;
+        if value.is_sign_negative() {
+            -magnitude
+        } else {
+            magnitude
+        }
+    };
+    T::try_from(signed).ok()
 }
 
 /// Truncate toward zero before checking the full signed target range (C casts
@@ -87,10 +101,14 @@ const EXACT_DECIMAL_POWERS: [Real; 23] = [
     1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
 ];
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "the integer coefficient is checked to be at most 2^53 before conversion"
-)]
+/// Round an unsigned integer once to binary64 through two exact 32-bit
+/// limbs. The fused operation rounds their exact sum, even above 2^53.
+pub(crate) fn real_u64(value: u64) -> Real {
+    let hi = u32::try_from(value >> 32).unwrap_or_default();
+    let lo = u32::try_from(value & u64::from(u32::MAX)).unwrap_or_default();
+    4_294_967_296_f64.mul_add(Real::from(hi), Real::from(lo))
+}
+
 fn short_decimal(coefficient: u64, exponent: i128, multiplier: DecimalMultiplier) -> Option<Real> {
     use std::io::Write as _;
 
@@ -103,7 +121,7 @@ fn short_decimal(coefficient: u64, exponent: i128, multiplier: DecimalMultiplier
             .ok()
             .and_then(|index| EXACT_DECIMAL_POWERS.get(index))
     {
-        let coefficient = coefficient as Real;
+        let coefficient = real_u64(coefficient);
         return Some(if exponent < 0 {
             coefficient / power
         } else {
@@ -412,6 +430,58 @@ mod tests {
             truncating_signed_integer::<i32>(f64::from(i32::MAX) + 0.75),
             Some(i32::MAX)
         );
+    }
+
+    #[test]
+    fn integer_decode_covers_every_binary64_integral_binade() {
+        for exponent in 0_u32..128 {
+            let power = 1_u128 << exponent;
+            let value = Real::from(2).powi(exponent.cast_signed());
+            assert_eq!(exact_nonnegative_integer::<u128>(value), Some(power));
+            assert_eq!(exact_nonnegative_integer::<u128>(-value), None);
+            assert_eq!(
+                exact_signed_integer::<i128>(value),
+                i128::try_from(power).ok()
+            );
+            assert_eq!(
+                exact_signed_integer::<i128>(-value),
+                if exponent == 127 {
+                    Some(i128::MIN)
+                } else {
+                    Some(-i128::try_from(power).unwrap())
+                }
+            );
+            let next = Real::from_bits(value.to_bits() + 1);
+            let expected = if exponent < 52 {
+                None
+            } else {
+                Some(power + (1_u128 << (exponent - 52)))
+            };
+            assert_eq!(exact_nonnegative_integer::<u128>(next), expected);
+        }
+        for bits in [
+            1,
+            (1_u64 << 52) - 1,
+            Real::MIN_POSITIVE.to_bits(),
+            0.5_f64.to_bits(),
+        ] {
+            let value = Real::from_bits(bits);
+            assert_eq!(exact_nonnegative_integer::<u128>(value), None);
+            assert_eq!(exact_signed_integer::<i128>(value), None);
+            assert_eq!(exact_signed_integer::<i128>(-value), None);
+        }
+    }
+
+    #[test]
+    fn unsigned_real_rounding_preserves_ties_and_carry() {
+        let boundary = 1_u64 << 53;
+        let exact = Real::from(2).powi(53);
+        assert_eq!(real_u64(boundary - 1), exact - 1.);
+        assert_eq!(real_u64(boundary), exact);
+        assert_eq!(real_u64(boundary + 1), exact);
+        assert_eq!(real_u64(boundary + 2), exact + 2.);
+        assert_eq!(real_u64(boundary + 3), exact + 4.);
+        assert_eq!(real_u64(u64::MAX), Real::from(2).powi(64));
     }
 
     #[test]
