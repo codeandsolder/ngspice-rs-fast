@@ -134,11 +134,11 @@ pub(super) fn sym2(
 }
 
 /// `NIpzMuller`.
-pub(super) fn muller(t: [&Trial; 3]) -> SpiceResult<Cx> {
+pub(super) fn muller(trials: [&Trial; 3]) -> SpiceResult<Cx> {
     let mut min = -999_999;
     let mut count = 0;
     let mut total = 0;
-    for trial in t {
+    for trial in trials {
         if !trial.f_def.is_zero() {
             if min < trial.mag_def - 50 {
                 min = trial.mag_def - 50;
@@ -152,7 +152,7 @@ pub(super) fn muller(t: [&Trial; 3]) -> SpiceResult<Cx> {
         magx = min;
     }
     let mut scale = [1.0; 3];
-    for (i, trial) in t.iter().enumerate() {
+    for (i, trial) in trials.iter().enumerate() {
         let mag = trial.mag_def - magx;
         scale[i] = if mag < -90 {
             0.0
@@ -160,37 +160,43 @@ pub(super) fn muller(t: [&Trial; 3]) -> SpiceResult<Cx> {
             materialize_power(1.0, mag)
         };
     }
-    let f: [Cx; 3] = std::array::from_fn(|i| t[i].f_def.scale(scale[i]));
-    let h0 = t[0].s().sub(t[1].s());
-    let h1 = t[1].s().sub(t[2].s());
+    let scaled_values: [Cx; 3] = std::array::from_fn(|i| trials[i].f_def.scale(scale[i]));
+    let h0 = trials[0].s().sub(trials[1].s());
+    let h1 = trials[1].s().sub(trials[2].s());
     let lambda = h0.div(h1);
     let mut delta = lambda;
     delta.re += 1.0;
 
-    let mut a = f[2].mul(lambda);
-    let mut c = f[1].mul(delta);
-    a = a.sub(c);
-    a = a.add(f[0]);
-    a = a.mul(lambda);
+    let mut quadratic = scaled_values[2].mul(lambda);
+    let mut constant = scaled_values[1].mul(delta);
+    quadratic = quadratic.sub(constant);
+    quadratic = quadratic.add(scaled_values[0]);
+    quadratic = quadratic.mul(lambda);
 
-    let mut b = lambda.mul(lambda);
-    b = b.mul(f[2]);
-    c = delta.mul(delta);
-    c = c.mul(f[1]);
-    b = b.sub(c);
-    c = lambda.add(delta);
-    c = c.mul(f[0]);
-    b = b.add(c);
+    let mut linear = lambda.mul(lambda);
+    linear = linear.mul(scaled_values[2]);
+    constant = delta.mul(delta);
+    constant = constant.mul(scaled_values[1]);
+    linear = linear.sub(constant);
+    constant = lambda.add(delta);
+    constant = constant.mul(scaled_values[0]);
+    linear = linear.add(constant);
 
-    c = delta.mul(f[0]);
+    constant = delta.mul(scaled_values[0]);
 
-    normalize_muller(&mut a, &mut b, &mut c)?;
-    let mut d = b.mul(b);
-    let e = a.scale(4.0).mul(c);
-    d = d.sub(e);
-    d = d.sqrt();
-    let q = b.re.mul_add(d.re, b.im * d.im);
-    b = if q > 0.0 { b.add(d) } else { b.sub(d) };
-    c = c.div(b.scale(-0.5));
-    Ok(h0.mul(c).add(t[0].s()))
+    normalize_muller(&mut quadratic, &mut linear, &mut constant)?;
+    let mut discriminant = linear.mul(linear);
+    let four_ac = quadratic.scale(4.0).mul(constant);
+    discriminant = discriminant.sub(four_ac);
+    discriminant = discriminant.sqrt();
+    let alignment = linear
+        .re
+        .mul_add(discriminant.re, linear.im * discriminant.im);
+    linear = if alignment > 0.0 {
+        linear.add(discriminant)
+    } else {
+        linear.sub(discriminant)
+    };
+    constant = constant.div(linear.scale(-0.5));
+    Ok(h0.mul(constant).add(trials[0].s()))
 }

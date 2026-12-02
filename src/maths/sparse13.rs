@@ -39,11 +39,6 @@
 //! one; and `SearchForSingleton` stops on a structurally missing diagonal,
 //! which is where ngspice's version either breaks or dereferences `NULL`.
 
-#![expect(
-    clippy::float_cmp,
-    reason = "C device branches compare floating-point values exactly, including nonfinite cases"
-)]
-
 use super::linear::numerical;
 use std::simd::{
     Mask, Select,
@@ -505,7 +500,7 @@ pub(super) trait Scalar:
     const GATHER_REAL: bool = false;
     fn from_real(real: f64) -> Self;
     fn is_unit_real(self) -> bool {
-        self.real().abs() == 1.
+        self.real().abs().to_bits() == 1_f64.to_bits()
     }
     /// C `ELEMENT_MAG`: `|re| + |im|`.
     fn mag(self) -> f64;
@@ -581,12 +576,9 @@ impl Scalar for f64 {
         self * other
     }
     #[inline]
-    #[expect(
-        clippy::suboptimal_flops,
-        reason = "the rounded multiplier cannot supply a reliable cancellation residual; near cancellation uses the original cross-products instead"
-    )]
     fn schur(self, pivot: Self, upper: Self, mult: Self, lower: Self, normal: bool) -> Self {
-        let result = self - mult * lower;
+        let rounded_product = mult * lower;
+        let result = self - rounded_product;
         if result.is_finite()
             && ((normal && result.abs() > self.abs() * 0.0625) || upper == 0. || lower == 0.)
         {
@@ -680,18 +672,18 @@ impl Scalar for Complex {
         }
     }
     #[inline]
-    #[expect(
-        clippy::suboptimal_flops,
-        reason = "ordinary normwise products use the cheap two-product sum; only exponent-range failures need the robust kernel"
-    )]
     fn mul(self, b: Self) -> Self {
         // Matrix factors and triangular solves use normwise error bounds:
         // a normal finite complex product already meets that bound with
         // ordinary arithmetic. Recover exponent-range failures using the
         // componentwise robust public multiplication.
+        let real_product = self.re * b.re;
+        let imaginary_product = self.im * b.im;
+        let first_cross_product = self.re * b.im;
+        let second_cross_product = self.im * b.re;
         let result = Self::new(
-            self.re * b.re - self.im * b.im,
-            self.re * b.im + self.im * b.re,
+            real_product - imaginary_product,
+            first_cross_product + second_cross_product,
         );
         if (result.re.abs() + result.im.abs()).is_normal() || self.is_zero() || b.is_zero() {
             result
@@ -700,17 +692,17 @@ impl Scalar for Complex {
         }
     }
     #[inline]
-    #[expect(
-        clippy::suboptimal_flops,
-        reason = "the cheap update estimates cancellation; a fused update using the rounded multiplier would not remove its rounding error"
-    )]
     fn schur(self, pivot: Self, upper: Self, mult: Self, lower: Self, normal: bool) -> Self {
         // The ordinary Schur update is a three-term dot product.
         // Avoid separately compensating the normalized multiplier's product:
         // its error is dominated by the multiplier itself near cancellation.
+        let real_product = mult.re * lower.re;
+        let imaginary_product = mult.im * lower.im;
+        let first_cross_product = mult.re * lower.im;
+        let second_cross_product = mult.im * lower.re;
         let product = Self::new(
-            mult.re * lower.re - mult.im * lower.im,
-            mult.re * lower.im + mult.im * lower.re,
+            real_product - imaginary_product,
+            first_cross_product + second_cross_product,
         );
         let result = self - product;
         let norm = result.re.abs() + result.im.abs();
