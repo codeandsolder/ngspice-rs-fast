@@ -121,6 +121,50 @@ fn numeric_names_remain_scalars_and_ambiguous_model_references_fail() {
 }
 
 #[test]
+fn numeric_slot_precedence_and_legacy_flags_survive_deferred_model_lookup() {
+    // Native scalar support has not expanded to numeric-prefix-only/RKM
+    // spellings. They cannot silently become model references in value slots.
+    for card in [
+        "r1 a 0 4k7",
+        "r1 a 0 2M2",
+        "c1 a 0 2n2",
+        "l1 a 0 4u7",
+        "r1 a 0 2N2222\n.model 2N2222 r(r=2k)",
+        "r1 a 0 rm 4k7\n.model rm r",
+    ] {
+        let error = parse(card).unwrap_err();
+        assert!(error.is_not_yet_ported(), "{card}: {error}");
+        assert!(
+            error.to_string().contains("numeric-looking passive value"),
+            "{error}"
+        );
+    }
+    // A numeric-looking name in the *model* slot following a value is
+    // distinct, provided that its spelling is not itself a complete scalar.
+    let netlist = parse("r1 a 0 1k 4k7\n.model 4k7 r(r=2k)").unwrap();
+    let resistor = netlist.device("r1").unwrap();
+    assert_eq!(resistor.model.as_deref(), Some("4k7"));
+    assert_eq!(resistor.parameters[0].value, "1k");
+
+    for (device, flag, value) in [
+        ('r', "sens_resist", "1k"),
+        ('c', "sens_cap", "1n"),
+        ('l', "sens_ind", "1m"),
+    ] {
+        // A known unported parameter must retain its explicit diagnostic.
+        let error = parse(&format!("{device}1 a 0 {value} {flag}")).unwrap_err();
+        assert!(error.is_not_yet_ported(), "{device}: {error}");
+        // An exact bare declaration still wins over keyword interpretation.
+        let deck = format!("{device}1 a 0 {value} {flag}\n.model {flag} {device}");
+        let netlist = parse(&deck).unwrap();
+        assert_eq!(netlist.devices[0].model.as_deref(), Some(flag));
+        assert_eq!(netlist.devices[0].parameters[0].value, value);
+        let deck = format!("{device}1 a 0 {value} {flag}=1\n.model {flag} {device}");
+        assert!(parse(&deck).unwrap_err().is_not_yet_ported());
+    }
+}
+
+#[test]
 fn bare_model_references_are_resolved_against_the_expanded_deck() {
     use ngspice_rs::devices::Circuit;
     for body in [

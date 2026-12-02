@@ -146,11 +146,6 @@ fn sibling_and_child_declarations_do_not_leak_into_ancestor_or_other_body() {
             "sibling",
             3,
         ),
-        (
-            "title\n.subckt parent a b\nm1 a b 0 0 hidden w=1u l=1u\n.subckt child a b\n.model hidden.1 NMOS\n.ends\n.ends\nx1 a b parent\n",
-            "hidden",
-            3,
-        ),
     ] {
         let netlist = Parser::new()
             .parse_deck(&parse_deck_text(Path::new("isolated.cir"), deck))
@@ -162,6 +157,15 @@ fn sibling_and_child_declarations_do_not_leak_into_ancestor_or_other_body() {
             "{deck}: {error}"
         );
     }
+    // MOS model selection still requires a visible declaration at parsing.
+    let deck = "title\n.subckt parent a b\nm1 a b 0 0 hidden w=1u l=1u\n.subckt child a b\n.model hidden.1 NMOS\n.ends\n.ends\nx1 a b parent\n";
+    let error = Parser::new()
+        .parse_deck(&parse_deck_text(Path::new("isolated.cir"), deck))
+        .unwrap_err();
+    assert!(
+        matches!(&error, ngspice_rs::primitives::SpiceError::Parse { location, message }
+        if location.line == 3 && message.contains("expected a model declared before .end"))
+    );
 }
 
 #[test]
@@ -188,11 +192,11 @@ fn repeated_include_occurrences_bind_to_their_own_lexical_ancestors() {
     // even though the resolver reuses the very same raw card snapshot.
     let circuit = Circuit::from_netlist(&n).unwrap();
     assert_eq!(
-        circuit.device("r.x1.xi.r1").unwrap().model_name(),
+        circuit.device("r.x1.r.xi.r1").unwrap().model_name(),
         Some("x1:local")
     );
     assert_eq!(
-        circuit.device("r.x2.xi.r1").unwrap().model_name(),
+        circuit.device("r.x2.r.xi.r1").unwrap().model_name(),
         Some("x2:local")
     );
     let second = second.replace(".model local r(r=2k)\n", "");
