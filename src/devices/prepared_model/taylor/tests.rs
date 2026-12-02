@@ -522,7 +522,7 @@ fn germ_only_artifact() -> TestResult<GermFixture<impl Kernel<Prepared = Real>>>
             out.current.fill(0.);
             out.conductance.fill(0.);
             let (coefficients, remainder) = input.coefficients.as_chunks::<2>();
-            assert_eq!(remainder, &[]);
+            assert_eq!(remainder, &[] as &[Real]);
             for (degree, coefficients) in coefficients.iter().enumerate() {
                 let charge = c * (coefficients[0] - coefficients[1]);
                 out.charge[2 * degree..2 * degree + 2].copy_from_slice(&[charge, -charge]);
