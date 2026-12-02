@@ -5515,6 +5515,34 @@ impl Instance {
             _ => return None,
         })
     }
+    /// The `i32` member named `c_name` in C, if there is one.
+    pub(in crate::devices) fn int_mut(&mut self, c_name: &str) -> Option<&mut i32> {
+        Some(match c_name {
+            "BSIM4dNode" => &mut self.dNode,
+            "BSIM4gNodeExt" => &mut self.gNodeExt,
+            "BSIM4sNode" => &mut self.sNode,
+            "BSIM4bNode" => &mut self.bNode,
+            "BSIM4dNodePrime" => &mut self.dNodePrime,
+            "BSIM4gNodePrime" => &mut self.gNodePrime,
+            "BSIM4gNodeMid" => &mut self.gNodeMid,
+            "BSIM4sNodePrime" => &mut self.sNodePrime,
+            "BSIM4bNodePrime" => &mut self.bNodePrime,
+            "BSIM4dbNode" => &mut self.dbNode,
+            "BSIM4sbNode" => &mut self.sbNode,
+            "BSIM4qNode" => &mut self.qNode,
+            "BSIM4wnflag" => &mut self.wnflag,
+            "BSIM4off" => &mut self.off,
+            "BSIM4mode" => &mut self.mode,
+            "BSIM4trnqsMod" => &mut self.trnqsMod,
+            "BSIM4acnqsMod" => &mut self.acnqsMod,
+            "BSIM4rbodyMod" => &mut self.rbodyMod,
+            "BSIM4rgateMod" => &mut self.rgateMod,
+            "BSIM4geoMod" => &mut self.geoMod,
+            "BSIM4rgeoMod" => &mut self.rgeoMod,
+            "BSIM4min" => &mut self.min,
+            _ => return None,
+        })
+    }
     /// The `bool` member named `c_name` in C, if there is one.
     pub(in crate::devices) fn flag_mut(&mut self, c_name: &str) -> Option<&mut bool> {
         Some(match c_name {
