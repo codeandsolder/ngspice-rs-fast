@@ -1572,12 +1572,10 @@ impl<'a> PreparedRun<'a> {
         context: &ModelContext,
         timing: crate::devices::TransientTiming,
     ) -> SpiceResult<crate::devices::physical_dae::PhysicalDae<'_, 'a>> {
-        self.validate_physical_dae(context, true)?;
-        let linear = self.transient_forcing_system(context)?;
-        crate::devices::physical_dae::PhysicalDae::new(self, *context, timing, linear)
+        crate::devices::physical_dae::PhysicalDae::new(self, *context, timing)
     }
 
-    fn validate_physical_dae(
+    pub(super) fn validate_physical_dae(
         &self,
         context: &ModelContext,
         time_dependent: bool,

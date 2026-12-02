@@ -2,7 +2,7 @@
 //! Live returned points remain independent; dropping a point returns its
 //! capacity to the originating run when the idle slot is vacant.
 
-use super::PhysicalDaeTaylor;
+use super::{PhysicalDaeTaylor, PreparedPhysical};
 use crate::maths::{SparseMatrix, Vector, taylor::CoefficientWorkspace};
 use crate::primitives::SpiceResult;
 use std::{
@@ -15,6 +15,7 @@ pub(super) type PointPool = Mutex<Option<PhysicalDaeTaylor>>;
 #[derive(Default)]
 pub(in crate::devices) struct PhysicalTaylorWorkspace {
     pub(super) coefficients: CoefficientWorkspace,
+    pub(super) prepared: RefCell<Option<Arc<PreparedPhysical>>>,
     pub(super) linear: RefCell<LinearScratch>,
     pub(super) derivative: crate::analysis::DerivativeArrayWorkspace,
     points: Arc<PointPool>,
