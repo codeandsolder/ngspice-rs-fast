@@ -1,8 +1,8 @@
 //! Reusable complementary output stage, with independent rail currents and
 //! analysis-specific tangents. The shared kernel owns the electrical law.
-use super::rail_output::{RailDevice, RailLaw};
 use super::receiver_bank::{ReceiverBank, Word};
 use super::source::{SourceModel, analog_pair, numeric_scalar};
+use super::two_current_receiver::{RailDevice, RailLaw};
 use crate::devices::models::{PreparationKey, ResolvedModel};
 use crate::devices::noise::{DeviceNoise, NoiseContext, NoiseCoordinate, NoiseFamily, NoiseSource};
 use crate::devices::traits::ConvergenceContext;

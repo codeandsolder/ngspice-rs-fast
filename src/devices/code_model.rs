@@ -8,7 +8,6 @@ mod continuous_switch;
 mod continuous_switch_device;
 mod frequency;
 pub mod rational;
-mod rail_output;
 mod receiver_bank;
 mod resistor_ladder;
 pub mod source;
@@ -16,6 +15,7 @@ mod source_logic;
 mod switch_control;
 mod timed_switch;
 mod timed_switch_device;
+mod two_current_receiver;
 
 /// Three-valued digital logic.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

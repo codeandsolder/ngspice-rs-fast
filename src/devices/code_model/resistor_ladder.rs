@@ -21,8 +21,8 @@ fn material_error(error: impl std::fmt::Display) -> SpiceError {
     SpiceError::circuit(format!("resistor ladder material: {error}"))
 }
 
-use super::rail_output::{RailDevice, RailLaw};
 use super::receiver_bank::{ReceiverBank, Word};
+use super::two_current_receiver::{RailDevice, RailLaw};
 
 #[derive(Debug)]
 struct Material {
