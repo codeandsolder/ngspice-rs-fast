@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use model_analysis_plan::sweep::{SweepExecution, SweepTarget};
 use model_analysis_plan::timing::{IntegrationCeiling, SavedOutput, StepControl};
 use model_analysis_plan::{
-    AnalysisKind as SourceKind, AnalysisPlan as SourcePlan, BoundCoordinate,
+    AnalysisDialect, AnalysisKind as SourceKind, AnalysisPlan as SourcePlan, BoundCoordinate,
     BoundIndependentSweeps, Directive, DirectiveOrigin, Disposition, PlanEntry, PlanKind,
 };
 use model_normalize_ngspice::ltspice::transient::TransientModifier;
@@ -292,7 +292,9 @@ fn selection(entry: &PlanEntry) -> SpiceResult<(AnalysisKind, bool)> {
 
 fn validate_initialization(source: &Netlist, plan: &SourcePlan) -> SpiceResult<()> {
     for entry in &plan.entries {
-        let requires_initialization = entry.disposition == Disposition::Initialization
+        let requires_initialization = (entry.is_analysis()
+            && entry.dialect == AnalysisDialect::Simplis)
+            || entry.disposition == Disposition::Initialization
             || matches!(&entry.directive, Directive::Options { settings } if settings.iter().any(|setting| setting.disposition == Disposition::Initialization));
         if requires_initialization && source.prepared_initialization.is_none() {
             return Err(at(
@@ -973,6 +975,32 @@ fn scheduled_input(
     Ok(input)
 }
 
+fn simplis_transient_input(
+    entry: &PlanEntry,
+    arguments: &[String],
+    uic: bool,
+    scalar: &mut impl FnMut(&str) -> SpiceResult<Real>,
+) -> SpiceResult<AnalysisInput> {
+    let [stop, save] = arguments else {
+        return Err(at(entry, "SIMPLIS .TRAN requires stop and save times"));
+    };
+    if entry.command != ".TRAN" || entry.disposition != Disposition::RequiresBinding || uic {
+        return Err(at(entry, "invalid SIMPLIS transient source intent"));
+    }
+    let stop = scalar(stop)?;
+    let start = scalar(save)?;
+    let mut input = AnalysisInput::new(AnalysisKind::Transient);
+    // SIMPLIS .TRAN tstop tsave starts physically at zero. Explicit
+    // initial conditions have already been translated to the producer's
+    // hard bias constraints. Do not select SPICE UIC: omitted ICs must
+    // still acquire their physical startup state from the bias solution.
+    input.transient_schedule = Some(
+        TransientSchedule::adaptive_window(start, stop)
+            .map_err(|error| at(entry, error.to_string()))?,
+    );
+    Ok(input)
+}
+
 fn bind_request(
     job: &Job<'_>,
     config: &RunConfig,
@@ -996,6 +1024,13 @@ fn bind_request(
             );
             input.uic = bound.modes.contains(TransientModifier::Uic);
             input
+        }
+        Directive::Analysis {
+            analysis: SourceKind::Transient,
+            arguments,
+            uic,
+        } if entry.dialect == AnalysisDialect::Simplis => {
+            simplis_transient_input(entry, arguments, *uic, &mut scalar)?
         }
         Directive::Analysis {
             analysis,

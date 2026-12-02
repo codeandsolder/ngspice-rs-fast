@@ -22,6 +22,24 @@ pub enum Limit {
     Right,
 }
 
+impl Limit {
+    /// Whether the selected one-sided sample has reached an event.
+    pub(super) const fn reached(self, time: Real, event: Real) -> bool {
+        match self {
+            Self::Left => time > event,
+            Self::Right => time >= event,
+        }
+    }
+
+    /// Whether the selected one-sided sample precedes an event.
+    pub(super) const fn pending(self, time: Real, event: Real) -> bool {
+        match self {
+            Self::Left => time <= event,
+            Self::Right => time < event,
+        }
+    }
+}
+
 /// How a companion transient load evaluates independent-source forcing.
 ///
 /// A load at `AnalysisMode::Transient { time, .. }` evaluates every source at
@@ -1122,6 +1140,24 @@ pub(crate) fn branch_stamp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_sided_event_order_preserves_exact_boundaries() {
+        for event in [-1_f64, -0., 0., 1.] {
+            for side in [Limit::Left, Limit::Right] {
+                assert!(side.pending(event.next_down(), event));
+                assert!(!side.reached(event.next_down(), event));
+                assert!(side.reached(event.next_up(), event));
+                assert!(!side.pending(event.next_up(), event));
+                assert_eq!(side.reached(event, event), side == Limit::Right);
+                assert_eq!(side.pending(event, event), side == Limit::Left);
+                assert!(!side.reached(Real::NAN, event));
+                assert!(!side.pending(Real::NAN, event));
+            }
+        }
+        assert!(Limit::Right.reached(-0., 0.));
+        assert!(Limit::Left.pending(0., -0.));
+    }
 
     #[test]
     fn port_series_inherits_prepared_startup_and_exact_events() {
