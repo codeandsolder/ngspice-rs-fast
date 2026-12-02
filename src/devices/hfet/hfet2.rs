@@ -36,11 +36,6 @@
 //!   the card gave both; `hfet2ask.c` has no `HFET2_M` case, so C reports no
 //!   multiplier column.
 
-#![expect(
-    clippy::similar_names,
-    reason = "C-translated equation symbols keep their original distinct names for source-level audit"
-)]
-
 use super::channel::{ChannelModel, ChannelTemperature};
 use super::lifecycle::{ChargeInput, Linearization, Start, accepted, charge_step};
 use super::{CELSIUS_TO_KELVIN, HfetInstance as Instance};
@@ -526,7 +521,7 @@ impl Hfet2 {
         }
         // C's argument is `vds > 0 ? vgs : vgd` after the normalization.
         let channel = self.hfeta2(derived, if vds > 0. { vgs } else { vgd }, vds)?;
-        let (cdrain, capgs, capgd) = if inverse {
+        let (cdrain, source_cap, drain_cap) = if inverse {
             (-channel.cdrain, channel.capgd, channel.capgs)
         } else {
             (channel.cdrain, channel.capgs, channel.capgd)
@@ -542,8 +537,8 @@ impl Hfet2 {
             gds: channel.gds,
             ggs,
             ggd,
-            capgs,
-            capgd,
+            capgs: source_cap,
+            capgd: drain_cap,
         })
     }
 }
@@ -562,34 +557,34 @@ impl Hfet2 {
         let n = self.nodes;
         let (ggs, ggd) = (point.ggs, point.ggd);
         let (gm, gds, cgd, cg) = (point.gm, point.gds, point.cgd, point.cg);
-        let [gdpr, gspr] = n.series(derived);
-        let ceqgd = pol * f64::mul_add(ggd, -point.vgd, cgd);
-        let ceqgs = pol * f64::mul_add(ggs, -point.vgs, cg - cgd);
+        let [drain_series, source_series] = n.series(derived);
+        let drain_equivalent = pol * f64::mul_add(ggd, -point.vgd, cgd);
+        let source_equivalent = pol * f64::mul_add(ggs, -point.vgs, cg - cgd);
         let cdreq = pol
             * f64::mul_add(
                 gm,
                 -point.vgs,
                 f64::mul_add(gds, -point.vds, point.cd + cgd),
             );
-        context.stamp_rhs(n.g, m * (-ceqgs - ceqgd))?;
-        context.stamp_rhs(n.dp, m * (-cdreq + ceqgd))?;
-        context.stamp_rhs(n.sp, m * (cdreq + ceqgs))?;
+        context.stamp_rhs(n.g, m * (-source_equivalent - drain_equivalent))?;
+        context.stamp_rhs(n.dp, m * (-cdreq + drain_equivalent))?;
+        context.stamp_rhs(n.sp, m * (cdreq + source_equivalent))?;
         for (row, col, value) in [
-            (n.d, n.dp, -m * gdpr),
+            (n.d, n.dp, -m * drain_series),
             (n.g, n.dp, -m * ggd),
             (n.g, n.sp, -m * ggs),
-            (n.s, n.sp, -m * gspr),
-            (n.dp, n.d, -m * gdpr),
+            (n.s, n.sp, -m * source_series),
+            (n.dp, n.d, -m * drain_series),
             (n.dp, n.g, m * (gm - ggd)),
             (n.dp, n.sp, m * (-gds - gm)),
             (n.sp, n.g, m * (-ggs - gm)),
-            (n.sp, n.s, -m * gspr),
+            (n.sp, n.s, -m * source_series),
             (n.sp, n.dp, -m * gds),
-            (n.d, n.d, m * gdpr),
+            (n.d, n.d, m * drain_series),
             (n.g, n.g, m * (ggd + ggs)),
-            (n.s, n.s, m * gspr),
-            (n.dp, n.dp, m * (gdpr + gds + ggd)),
-            (n.sp, n.sp, m * (gspr + gds + gm + ggs)),
+            (n.s, n.s, m * source_series),
+            (n.dp, n.dp, m * (drain_series + gds + ggd)),
+            (n.sp, n.sp, m * (source_series + gds + gm + ggs)),
         ] {
             context.stamp(row, col, value)?;
         }
@@ -726,7 +721,7 @@ impl Device for Hfet2 {
         let (mut cg, mut cd, mut ggs, mut ggd) = (point.cg, point.cd, point.ggs, point.ggd);
         let gds = point.gds;
         let mut cgd = point.cgd;
-        let (mut cgspp, mut cgdpp) = (0., 0.);
+        let (mut source_rate, mut drain_rate) = (0., 0.);
         let step = charge_step(
             &mut context.states,
             context.mode,
@@ -747,10 +742,10 @@ impl Device for Hfet2 {
         let [qgs, qgd] = step.charges;
         if let Some([gs, gd]) = step.companions {
             ggs += gs.conductance;
-            cgspp = gs.derivative;
+            source_rate = gs.derivative;
             cg += gs.derivative;
             ggd += gd.conductance;
-            cgdpp = gd.derivative;
+            drain_rate = gd.derivative;
             cg += gd.derivative;
             cd -= gd.derivative;
             cgd += gd.derivative;
@@ -787,9 +782,9 @@ impl Device for Hfet2 {
             (slot::GGS, point.ggs),
             (slot::GGD, point.ggd),
             (slot::QGS, qgs),
-            (slot::CQGS, cgspp),
+            (slot::CQGS, source_rate),
             (slot::QGD, qgd),
-            (slot::CQGD, cgdpp),
+            (slot::CQGD, drain_rate),
         ] {
             context.states.set(index, value)?;
         }
@@ -840,22 +835,22 @@ impl Device for Hfet2 {
         let point = self.point(&derived, vgs, vgd)?;
         let (gm, gds, ggs, ggd) = (point.gm, point.gds, point.ggs, point.ggd);
         let n = self.nodes;
-        let [gdpr, gspr] = n.series(&derived);
+        let [drain_series, source_series] = n.series(&derived);
         for (a, b, value) in [
-            (n.d, n.d, m * gdpr),
+            (n.d, n.d, m * drain_series),
             (n.g, n.g, m * (ggd + ggs)),
-            (n.s, n.s, m * gspr),
-            (n.dp, n.dp, m * (gdpr + gds + ggd)),
-            (n.sp, n.sp, m * (gspr + gds + gm + ggs)),
-            (n.d, n.dp, -m * gdpr),
+            (n.s, n.s, m * source_series),
+            (n.dp, n.dp, m * (drain_series + gds + ggd)),
+            (n.sp, n.sp, m * (source_series + gds + gm + ggs)),
+            (n.d, n.dp, -m * drain_series),
             (n.g, n.dp, -m * ggd),
             (n.g, n.sp, -m * ggs),
-            (n.s, n.sp, -m * gspr),
-            (n.dp, n.d, -m * gdpr),
+            (n.s, n.sp, -m * source_series),
+            (n.dp, n.d, -m * drain_series),
             (n.dp, n.g, m * (gm - ggd)),
             (n.dp, n.sp, m * (-gds - gm)),
             (n.sp, n.g, m * (-ggs - gm)),
-            (n.sp, n.s, -m * gspr),
+            (n.sp, n.s, -m * source_series),
             (n.sp, n.dp, -m * gds),
         ] {
             if let (Some(r), Some(c)) = (row(a), row(b)) {
@@ -1178,22 +1173,22 @@ impl ResetAcDevice for Hfet2 {
         let (gm, gds, ggs, ggd) = (point.gm, point.gds, point.ggs, point.ggd);
         let m = current.instance.m;
         let n = current.nodes;
-        let [gdpr, gspr] = n.series(&derived);
+        let [drain_series, source_series] = n.series(&derived);
         let stamps = [
-            (n.d, n.d, m * gdpr),
+            (n.d, n.d, m * drain_series),
             (n.g, n.g, m * (ggd + ggs)),
-            (n.s, n.s, m * gspr),
-            (n.dp, n.dp, m * (gdpr + gds + ggd)),
-            (n.sp, n.sp, m * (gspr + gds + gm + ggs)),
-            (n.d, n.dp, -(m * gdpr)),
+            (n.s, n.s, m * source_series),
+            (n.dp, n.dp, m * (drain_series + gds + ggd)),
+            (n.sp, n.sp, m * (source_series + gds + gm + ggs)),
+            (n.d, n.dp, -(m * drain_series)),
             (n.g, n.dp, -(m * ggd)),
             (n.g, n.sp, -(m * ggs)),
-            (n.s, n.sp, -(m * gspr)),
-            (n.dp, n.d, -(m * gdpr)),
+            (n.s, n.sp, -(m * source_series)),
+            (n.dp, n.d, -(m * drain_series)),
             (n.dp, n.g, m * (-ggd + gm)),
             (n.dp, n.sp, m * (-gds - gm)),
             (n.sp, n.g, m * (-ggs - gm)),
-            (n.sp, n.s, -(m * gspr)),
+            (n.sp, n.s, -(m * source_series)),
             (n.sp, n.dp, -(m * gds)),
         ];
         stamp_reset(

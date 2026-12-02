@@ -64,19 +64,6 @@
 //! and thermal memory remain part of the Parker model, not the shared
 //! gate lifecycle.
 
-#![expect(
-    clippy::similar_names,
-    reason = "C-translated equation symbols keep their original distinct names for source-level audit"
-)]
-#![expect(
-    clippy::float_cmp,
-    reason = "C device branches compare floating-point values exactly, including nonfinite cases"
-)]
-#![expect(
-    clippy::too_many_lines,
-    reason = "a complete translated C numerical routine remains contiguous for equation parity review"
-)]
-
 mod channel;
 mod charge;
 mod taylor;
@@ -671,8 +658,8 @@ impl Jfet2 {
         let ratio1 = temp / tnom - 1.;
         let saturation = model.is * (ratio1 * EG / vt).exp();
         let pb = junction.pb;
-        let tcgs = model.cgs * junction.cjfact * junction.cjfact1;
-        let tcgd = model.cgd * junction.cjfact * junction.cjfact1;
+        let source_thermal_cap = model.cgs * junction.cjfact * junction.cjfact1;
+        let drain_thermal_cap = model.cgd * junction.cjfact * junction.cjfact1;
         // PSinstanceinit.
         let woo = pb - model.vto;
         let xi_woo = model.xi * woo;
@@ -686,8 +673,8 @@ impl Jfet2 {
             beta: model.beta * area,
             delta: model.delta / area,
             pb,
-            czgs: tcgs * area,
-            czgd: tcgd * area,
+            czgs: source_thermal_cap * area,
+            czgd: drain_thermal_cap * area,
             capds: model.cds * area,
             vmax: model.fc * pb,
             xi_woo,
@@ -1074,7 +1061,7 @@ impl Device for Jfet2 {
         // transient only. Elsewhere the slots keep their previous values, as
         // C's CKTstate0 does.
         if phase.updates_statz() {
-            let capds = op.capds;
+            let channel_cap = op.capds;
             let gates = if phase.step().is_some() {
                 lifecycle::incremental_statz(
                     &context.states,
@@ -1085,10 +1072,10 @@ impl Device for Jfet2 {
                 )?
             } else {
                 // PScharge outside transient: total charge in both slots.
-                let (q, capgs, capgd) = self.model.qgg(&op, vgs, vgd);
-                lifecycle::gate_charges(q, q, capgs, capgd)
+                let (q, source_cap, drain_cap) = self.model.qgg(&op, vgs, vgd);
+                lifecycle::gate_charges(q, q, source_cap, drain_cap)
             };
-            let drain = ChargeBranch::new(slot::QDS, capds * vds, capds);
+            let drain = ChargeBranch::new(slot::QDS, channel_cap * vds, channel_cap);
             if gates
                 .iter()
                 .any(|branch| !branch.charge.is_finite() || !branch.capacitance.is_finite())
@@ -1151,10 +1138,10 @@ impl Device for Jfet2 {
         let voltage = |n: NodeId| unknowns.node_row(n).and_then(|r| bias.get(r)).unwrap_or(0.);
         let [vgs, vgd] = self.normalized(self.inner.map(voltage));
         let point = self.point(&op, vgs, vgd, context.model_context.gmin, None)?;
-        let (_, capgs, capgd) = self.model.qgg(&op, vgs, vgd);
+        let (_, source_cap, drain_cap) = self.model.qgg(&op, vgs, vgd);
         let omega = 2.0 * std::f64::consts::PI * context.model_context.frequency;
         let (gm, xgm, gds, xgds) = self.model.acload(&op, [vgs, vgd], &point, omega);
-        if [capgs, capgd, gm, xgm, gds, xgds]
+        if [source_cap, drain_cap, gm, xgm, gds, xgds]
             .iter()
             .any(|v| !v.is_finite())
         {
@@ -1182,7 +1169,7 @@ impl Device for Jfet2 {
                 context.scaled_dynamic_sum(row, col, &[op.capds], scale)?;
             }
         }
-        jfet::linear::ac_gate_capacitances(context, self.inner, m, capgs, capgd)?;
+        jfet::linear::ac_gate_capacitances(context, self.inner, m, source_cap, drain_cap)?;
         jfet::linear::ac_conductances(
             context,
             &self.terminals,
@@ -1372,6 +1359,10 @@ impl SensitivityKernel for Jfet2Sensitivity<'_> {
             // is exactly "the card gave it a different value" (`jfet2parm.h`:
             // `PARAM("hfgam", ..., model->JFET2lfgam, ...)`); a card that gives
             // the same value behaves identically either way.
+            #[expect(
+                clippy::float_cmp,
+                reason = "exact equality with the reference default determines whether the parameter is given"
+            )]
             let given = match *keyword {
                 "tnom" => m.tnom.is_some(),
                 "hfgam" => m.hfgam != m.lfgam,

@@ -37,19 +37,6 @@
 //!   port's scalar schema: use the `nhfet`/`phfet` flag or the card base, which
 //!   C resolves the same way.
 
-#![expect(
-    clippy::similar_names,
-    reason = "C-translated equation symbols keep their original distinct names for source-level audit"
-)]
-#![expect(
-    clippy::too_many_lines,
-    reason = "a complete translated C numerical routine remains contiguous for equation parity review"
-)]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "physical-model equation symbols are kept consistent with the ngspice C reference"
-)]
-
 mod leak;
 mod taylor;
 
@@ -686,8 +673,9 @@ impl Hfet1 {
             let delvdsevmax =
                 vdse.point() * drain_power.point() / ((1. + drain_power.point()) * vmax.point());
             let delvdsevds = 1. / ((1. + drain_power.point()) * drain_scale.point());
-            let dvdsevgs = delvdsevmax * model.cm3 * sat.delvsatevgt * sat.delvgtvgs;
-            let dvdsevds =
+            let effective_drain_gate_slope =
+                delvdsevmax * model.cm3 * sat.delvsatevgt * sat.delvgtvgs;
+            let effective_drain_bias_slope =
                 (delvdsevmax * model.cm3 * sat.delvsatevgt).mul_add(sat.sigma, delvdsevds);
             let gate_multiplier = sat
                 .vgte
@@ -700,14 +688,16 @@ impl Hfet1 {
                 .scaled_add(model.a1, &cdrain);
             gds = model.a1.mul_add(
                 drain_current_scale.mul_add(
-                    effective_gate_slope.mul_add(sat.sigma, sat.vgte.point() * dvdsevds),
+                    effective_gate_slope
+                        .mul_add(sat.sigma, sat.vgte.point() * effective_drain_bias_slope),
                     gate_multiplier.point() * terms.gmd,
                 ),
                 gds,
             );
             gm = model.a1.mul_add(
                 drain_current_scale.mul_add(
-                    effective_gate_slope.mul_add(sat.delvgtvgs, sat.vgte.point() * dvdsevgs),
+                    effective_gate_slope
+                        .mul_add(sat.delvgtvgs, sat.vgte.point() * effective_drain_gate_slope),
                     gate_multiplier.point() * terms.gmg,
                 ) - terms.ggs,
                 gm,
@@ -748,17 +738,20 @@ impl Hfet1 {
                 gmd: 0.,
             });
         }
-        let zero;
-        let (vsate, delvsatevgt, delvgtvgs) = if let Some(sat) = saturation {
-            (&sat.vsate, sat.delvsatevgt, sat.delvgtvgs)
-        } else {
-            zero = vgs.constant(0.);
-            (&zero, 0., 0.)
+        let scales = |vsate: &T, saturation_slope, gate_slope| {
+            (
+                vsate.scaled_add(model.ck1, &vgs.constant(model.ck2)),
+                vsate.scaled_add(model.cm1, &vgs.constant(model.cm2)),
+                saturation_slope,
+                gate_slope,
+            )
         };
+        let (vkneet, vmax, delvsatevgt, delvgtvgs) = saturation.map_or_else(
+            || scales(&vgs.constant(0.), 0., 0.),
+            |sat| scales(&sat.vsate, sat.delvsatevgt, sat.delvgtvgs),
+        );
         let vt = derived.channel.vt;
         let temp = derived.temp;
-        let vkneet = vsate.scaled_add(model.ck1, &vgs.constant(model.ck2));
-        let vmax = vsate.scaled_add(model.cm1, &vgs.constant(model.cm2));
         // Preserve the established zero-channel limit; the C expressions
         // otherwise divide by zero when both saturation scales vanish.
         if vkneet.point() == 0. || vmax.point() == 0. {
@@ -802,16 +795,18 @@ impl Hfet1 {
             vdse.point() * drain_power.point() / ((1. + drain_power.point()) * vmax.point());
         let delvdsevds = 1. / ((1. + drain_power.point()) * drain_scale.point());
         let temp2 = delvsatevgt * delvgtvgs;
-        let dvdsevgs = delvdsevmax * model.cm1 * temp2;
-        let dtdvgs = (deltdvkneet * model.ck1).mul_add(temp2, deltdvdse * dvdsevgs);
-        let gmg = delcgdtd.mul_add(dtdvgs, delcgdvgs);
+        let effective_drain_gate_slope = delvdsevmax * model.cm1 * temp2;
+        let thermal_gate_slope =
+            (deltdvkneet * model.ck1).mul_add(temp2, deltdvdse * effective_drain_gate_slope);
+        let gmg = delcgdtd.mul_add(thermal_gate_slope, delcgdvgs);
         let vgt0 = vgs.point() - derived.channel.tvto;
         let sigma = model.channel.sigma0
             / (1. + ((vgt0 - model.channel.vsigmat) / model.channel.vsigma).exp());
         let temp2 = delvsatevgt * sigma;
-        let dvdsevds = (delvdsevmax * model.cm1).mul_add(temp2, delvdsevds);
-        let dtdvds = (deltdvkneet * model.ck1).mul_add(temp2, deltdvdse * dvdsevds);
-        let gmd = delcgdtd.mul_add(dtdvds, -delcgdvgs * dvdsevds);
+        let effective_drain_bias_slope = (delvdsevmax * model.cm1).mul_add(temp2, delvdsevds);
+        let thermal_drain_slope =
+            (deltdvkneet * model.ck1).mul_add(temp2, deltdvdse * effective_drain_bias_slope);
+        let gmd = delcgdtd.mul_add(thermal_drain_slope, -delcgdvgs * effective_drain_bias_slope);
         let vtn = vt * model.m2s;
         let (cgs, ggs) = if guard(4, vgs, -5. * vt, Ordering::Greater)? {
             let (current, slope) = vgs.divided_by(vtn).exponential_current(csat);
@@ -850,6 +845,66 @@ struct Point {
     gmd: Real,
 }
 
+impl Point {
+    /// Publish this model's evaluated bias and charge state in reference order.
+    fn store_trial(
+        &self,
+        context: &mut StampContext<'_>,
+        start: Start,
+        gate: PrimePrimeLoad,
+        [qgs, qgd, qds]: [Real; 3],
+        cqds: Real,
+    ) -> SpiceResult<()> {
+        let point = self;
+        start.report(
+            &mut context.states,
+            Linearization {
+                voltage: [point.vgs, point.vgd],
+                gate_current: point.cg,
+                drain_current: point.cd,
+                transconductance: point.gm,
+                output_conductance: point.gds,
+                source_conductance: point.ggs,
+                drain_conductance: point.ggd,
+            },
+        )?;
+        for (index, value) in [
+            (slot::VGS, point.vgs),
+            (slot::VGSPP, gate.voltage[0]),
+            (slot::VGD, point.vgd),
+            (slot::VGDPP, gate.voltage[1]),
+            (slot::CG, point.cg),
+            (slot::CD, point.cd),
+            (slot::CGD, point.cgd),
+            (slot::CGS, point.cgs),
+            (slot::GM, point.gm),
+            (slot::GDS, point.gds),
+            (slot::GGS, point.ggs),
+            (slot::GGD, point.ggd),
+            (slot::GGSPP, gate.conductance[0]),
+            (slot::GGDPP, gate.conductance[1]),
+            (slot::GMG, point.gmg),
+            (slot::GMD, point.gmd),
+            (slot::QGS, qgs),
+            (slot::CQGS, gate.derivative[0]),
+            (slot::QGD, qgd),
+            (slot::CQGD, gate.derivative[1]),
+            (slot::QDS, qds),
+            (slot::CQDS, cqds),
+        ] {
+            context.states.set(index, value)?;
+        }
+        crate::devices::nonlinear::charge::store_drive_histories(
+            &mut context.states,
+            context.integration,
+            slot::DRIVE
+                .into_iter()
+                .zip([gate.voltage[0], gate.voltage[1]]),
+        )?;
+        Ok(())
+    }
+}
+
 impl Hfet1 {
     /// `HFETAload`'s initialization and limiting. `raw` and `ic` are already
     /// type-normalized (`HFETAload` multiplies every node difference by the
@@ -882,33 +937,37 @@ impl Hfet1 {
             |[vgs, vgd],
              [vgs0, vgd0],
              [cg0, cd0, gm0, gds0, ggs0, ggd0, gmg0, gmd0, ggspp0, ggdpp0]| {
-                let delvgs = vgs - vgs0;
-                let delvgd = vgd - vgd0;
-                let delvds = delvgs - delvgd;
-                let delvgspp = raw[0] - vgs0;
-                let delvgdpp = raw[1] - vgd0;
-                let cghat = f64::mul_add(
+                let source_delta = vgs - vgs0;
+                let drain_delta = vgd - vgd0;
+                let channel_delta = source_delta - drain_delta;
+                let source_storage_delta = raw[0] - vgs0;
+                let drain_storage_delta = raw[1] - vgd0;
+                let gate_prediction = f64::mul_add(
                     ggspp0,
-                    delvgspp,
+                    source_storage_delta,
                     f64::mul_add(
                         ggdpp0,
-                        delvgdpp,
+                        drain_storage_delta,
                         f64::mul_add(
                             ggs0,
-                            delvgs,
+                            source_delta,
                             f64::mul_add(
                                 ggd0,
-                                delvgd,
-                                f64::mul_add(gmd0, -delvds, f64::mul_add(gmg0, delvgs, cg0)),
+                                drain_delta,
+                                f64::mul_add(
+                                    gmd0,
+                                    -channel_delta,
+                                    f64::mul_add(gmg0, source_delta, cg0),
+                                ),
                             ),
                         ),
                     ),
                 );
-                let cdhat = f64::mul_add(
+                let drain_prediction = f64::mul_add(
                     ggd0,
-                    -delvgd,
-                    f64::mul_add(gds0, delvds, f64::mul_add(gm0, delvgs, cd0)),
-                ) - f64::mul_add(gmd0, -delvds, gmg0 * delvgs);
+                    -drain_delta,
+                    f64::mul_add(gds0, channel_delta, f64::mul_add(gm0, source_delta, cd0)),
+                ) - f64::mul_add(gmd0, -channel_delta, gmg0 * source_delta);
                 // `HFETAload` limits only through `DEVfetlim`.
                 let vgs = limiting::fetlim(vgs, vgs0, derived.channel.tvto);
                 let vgd = limiting::fetlim(vgd, vgd0, derived.channel.tvto);
@@ -916,7 +975,7 @@ impl Hfet1 {
                     [vgs, vgd],
                     Start::Limited {
                         junction_limited: false,
-                        currents: [cghat, cdhat],
+                        currents: [gate_prediction, drain_prediction],
                     },
                 )
             },
@@ -953,7 +1012,7 @@ impl Hfet1 {
         cgs = channel.cgs;
         ggs = channel.ggs;
         let cg = cgs + cgd;
-        let (cdrain, capgs, capgd) = if inverse {
+        let (cdrain, source_cap, drain_cap) = if inverse {
             (-channel.cdrain, channel.capgd, channel.capgs)
         } else {
             (channel.cdrain, channel.capgs, channel.capgd)
@@ -970,8 +1029,8 @@ impl Hfet1 {
             cg,
             gm: channel.gm,
             gds: channel.gds,
-            capgs,
-            capgd,
+            capgs: source_cap,
+            capgd: drain_cap,
             gmg: channel.gmg,
             gmd: channel.gmd,
         })
@@ -991,41 +1050,41 @@ impl Hfet1 {
         let pol = self.model.pol;
         let m = self.instance.m;
         let PrimePrimeLoad {
-            voltage: [vgspp, vgdpp],
-            conductance: [ggspp, ggdpp],
-            derivative: [cgspp, cgdpp],
+            voltage: [source_charge_bias, drain_charge_bias],
+            conductance: [source_companion, drain_companion],
+            derivative: [source_rate, drain_rate],
         } = gate;
         let n = self.nodes;
         let (ggs, ggd, gmg, gmd) = (point.ggs, point.ggd, point.gmg, point.gmd);
         let (gm, gds) = (point.gm, point.gds);
-        let [gdpr, gspr, ggate, tgi, tgf] = n.series(derived);
-        let ceqgd = pol
+        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(derived);
+        let drain_equivalent = pol
             * f64::mul_add(
-                ggdpp,
-                -vgdpp,
+                drain_companion,
+                -drain_charge_bias,
                 f64::mul_add(
                     gmd,
                     -point.vds,
                     f64::mul_add(
                         gmg,
                         -point.vgs,
-                        f64::mul_add(ggd, -point.vgd, point.cgd + cgdpp),
+                        f64::mul_add(ggd, -point.vgd, point.cgd + drain_rate),
                     ),
                 ),
             );
-        let ceqgs = pol
+        let source_equivalent = pol
             * f64::mul_add(
-                ggspp,
-                -vgspp,
-                f64::mul_add(ggs, -point.vgs, point.cgs + cgspp),
+                source_companion,
+                -source_charge_bias,
+                f64::mul_add(ggs, -point.vgs, point.cgs + source_rate),
             );
         let cdreq = pol
             * f64::mul_add(
                 gm,
                 -point.vgs,
-                f64::mul_add(gds, -point.vds, point.cd + point.cgd + cgdpp),
+                f64::mul_add(gds, -point.vds, point.cd + point.cgd + drain_rate),
             );
-        context.stamp_rhs(n.gp, m * (-ceqgs - ceqgd))?;
+        context.stamp_rhs(n.gp, m * (-source_equivalent - drain_equivalent))?;
         context.stamp_rhs(
             n.dp,
             m * pol.mul_add(
@@ -1037,24 +1096,34 @@ impl Hfet1 {
                 -cdreq,
             ),
         )?;
-        context.stamp_rhs(n.dpp, m * pol * f64::mul_add(ggdpp, -vgdpp, cgdpp))?;
+        context.stamp_rhs(
+            n.dpp,
+            m * pol * f64::mul_add(drain_companion, -drain_charge_bias, drain_rate),
+        )?;
         context.stamp_rhs(
             n.sp,
             m * pol.mul_add(f64::mul_add(ggs, -point.vgs, point.cgs), cdreq),
         )?;
-        context.stamp_rhs(n.spp, m * pol * f64::mul_add(ggspp, -vgspp, cgspp))?;
+        context.stamp_rhs(
+            n.spp,
+            m * pol * f64::mul_add(source_companion, -source_charge_bias, source_rate),
+        )?;
         for (row, col, value) in [
-            (n.d, n.d, m * gdpr),
-            (n.s, n.s, m * gspr),
-            (n.gp, n.gp, m * (ggd + ggs + ggspp + ggdpp + gmg + ggate)),
-            (n.dp, n.dp, m * (gds + ggd - gmd + gdpr + tgf)),
-            (n.sp, n.sp, m * (gds + gm + ggs + gspr + tgi)),
-            (n.spp, n.spp, m * (tgi + ggspp)),
-            (n.dpp, n.dpp, m * (tgf + ggdpp)),
-            (n.d, n.dp, -m * gdpr),
-            (n.dp, n.d, -m * gdpr),
-            (n.s, n.sp, -m * gspr),
-            (n.sp, n.s, -m * gspr),
+            (n.d, n.d, m * drain_series),
+            (n.s, n.s, m * source_series),
+            (
+                n.gp,
+                n.gp,
+                m * (ggd + ggs + source_companion + drain_companion + gmg + gate_series),
+            ),
+            (n.dp, n.dp, m * (gds + ggd - gmd + drain_series + tgf)),
+            (n.sp, n.sp, m * (gds + gm + ggs + source_series + tgi)),
+            (n.spp, n.spp, m * (tgi + source_companion)),
+            (n.dpp, n.dpp, m * (tgf + drain_companion)),
+            (n.d, n.dp, -m * drain_series),
+            (n.dp, n.d, -m * drain_series),
+            (n.s, n.sp, -m * source_series),
+            (n.sp, n.s, -m * source_series),
             (n.gp, n.dp, m * (-ggd + gmd)),
             (n.dp, n.gp, m * (gm - ggd - gmg)),
             (n.gp, n.sp, -m * (ggs + gmg + gmd)),
@@ -1063,15 +1132,15 @@ impl Hfet1 {
             (n.sp, n.dp, -m * gds),
             (n.sp, n.spp, -m * tgi),
             (n.spp, n.sp, -m * tgi),
-            (n.gp, n.spp, -m * ggspp),
-            (n.spp, n.gp, -m * ggspp),
+            (n.gp, n.spp, -m * source_companion),
+            (n.spp, n.gp, -m * source_companion),
             (n.dp, n.dpp, -m * tgf),
             (n.dpp, n.dp, -m * tgf),
-            (n.gp, n.dpp, -m * ggdpp),
-            (n.dpp, n.gp, -m * ggdpp),
-            (n.g, n.g, m * ggate),
-            (n.g, n.gp, -m * ggate),
-            (n.gp, n.g, -m * ggate),
+            (n.gp, n.dpp, -m * drain_companion),
+            (n.dpp, n.gp, -m * drain_companion),
+            (n.g, n.g, m * gate_series),
+            (n.g, n.gp, -m * gate_series),
+            (n.gp, n.g, -m * gate_series),
         ] {
             context.stamp(row, col, value)?;
         }
@@ -1238,14 +1307,14 @@ impl Device for Hfet1 {
         let ([vgs, vgd], start) = self.select_junctions(&derived, &context.states, raw, ic);
         // `HFETAload` reads the prime-prime pair from the solution like the
         // prime pair (MESA's rule, with HFET1's predictor slots).
-        let vgspp = prime_prime(
+        let source_charge_bias = prime_prime(
             &context.states,
             self.nodes.spp == self.nodes.sp,
             vgs,
             slot::VGSPP,
             || pol * (voltage(self.nodes.gp) - voltage(self.nodes.spp)),
         );
-        let vgdpp = prime_prime(
+        let drain_charge_bias = prime_prime(
             &context.states,
             self.nodes.dpp == self.nodes.dp,
             vgd,
@@ -1259,7 +1328,8 @@ impl Device for Hfet1 {
         let mut cg = point.cg;
         let mut cd = point.cd;
         let mut gds = point.gds;
-        let (mut ggspp, mut ggdpp, mut cgspp, mut cgdpp) = (0., 0., 0., 0.);
+        let (mut source_companion, mut drain_companion, mut source_rate, mut drain_rate) =
+            (0., 0., 0., 0.);
         // `HFETAcqds`: stored beside its charge because trapezoidal order 2
         // reads the accepted derivative (`state1[ccap]` in `NIintegrate`).
         let mut cqds = 0.;
@@ -1270,25 +1340,25 @@ impl Device for Hfet1 {
             context.forcing.is_some(),
             "HFET1",
             [
-                ChargeInput::new(slot::QGS, vgspp, point.capgs),
-                ChargeInput::new(slot::QGD, vgdpp, point.capgd),
+                ChargeInput::new(slot::QGS, source_charge_bias, point.capgs),
+                ChargeInput::new(slot::QGD, drain_charge_bias, point.capgd),
                 ChargeInput::new(slot::QDS, point.vds, self.model.cds),
             ],
             |states| {
                 [
-                    accepted(states, slot::VGSPP, vgspp),
-                    accepted(states, slot::VGDPP, vgdpp),
+                    accepted(states, slot::VGSPP, source_charge_bias),
+                    accepted(states, slot::VGDPP, drain_charge_bias),
                     accepted(states, slot::VGS, vgs) - accepted(states, slot::VGD, vgd),
                 ]
             },
         )?;
         let [qgs, qgd, qds] = step.charges;
         if let Some([gs, gd, ds]) = step.companions {
-            ggspp = gs.conductance;
-            cgspp = gs.derivative;
+            source_companion = gs.conductance;
+            source_rate = gs.derivative;
             cg += gs.derivative;
-            ggdpp = gd.conductance;
-            cgdpp = gd.derivative;
+            drain_companion = gd.conductance;
+            drain_rate = gd.derivative;
             cg += gd.derivative;
             cd -= gd.derivative;
             gds += ds.conductance;
@@ -1301,59 +1371,13 @@ impl Device for Hfet1 {
             gds,
             ..point
         };
-        start.report(
-            &mut context.states,
-            Linearization {
-                voltage: [point.vgs, point.vgd],
-                gate_current: point.cg,
-                drain_current: point.cd,
-                transconductance: point.gm,
-                output_conductance: point.gds,
-                source_conductance: point.ggs,
-                drain_conductance: point.ggd,
-            },
-        )?;
-        for (index, value) in [
-            (slot::VGS, point.vgs),
-            (slot::VGSPP, vgspp),
-            (slot::VGD, point.vgd),
-            (slot::VGDPP, vgdpp),
-            (slot::CG, point.cg),
-            (slot::CD, point.cd),
-            (slot::CGD, point.cgd),
-            (slot::CGS, point.cgs),
-            (slot::GM, point.gm),
-            (slot::GDS, point.gds),
-            (slot::GGS, point.ggs),
-            (slot::GGD, point.ggd),
-            (slot::GGSPP, ggspp),
-            (slot::GGDPP, ggdpp),
-            (slot::GMG, point.gmg),
-            (slot::GMD, point.gmd),
-            (slot::QGS, qgs),
-            (slot::CQGS, cgspp),
-            (slot::QGD, qgd),
-            (slot::CQGD, cgdpp),
-            (slot::QDS, qds),
-            (slot::CQDS, cqds),
-        ] {
-            context.states.set(index, value)?;
-        }
-        crate::devices::nonlinear::charge::store_drive_histories(
-            &mut context.states,
-            context.integration,
-            slot::DRIVE.into_iter().zip([vgspp, vgdpp]),
-        )?;
-        self.stamp_mna(
-            context,
-            &derived,
-            &point,
-            PrimePrimeLoad {
-                voltage: [vgspp, vgdpp],
-                conductance: [ggspp, ggdpp],
-                derivative: [cgspp, cgdpp],
-            },
-        )
+        let gate = PrimePrimeLoad {
+            voltage: [source_charge_bias, drain_charge_bias],
+            conductance: [source_companion, drain_companion],
+            derivative: [source_rate, drain_rate],
+        };
+        point.store_trial(context, start, gate, [qgs, qgd, qds], cqds)?;
+        self.stamp_mna(context, &derived, &point, gate)
     }
 
     fn sensitivity(
@@ -1383,7 +1407,8 @@ impl Device for Hfet1 {
         let vgd = pol * (voltage(self.nodes.gp) - voltage(self.nodes.dp));
         let m = self.instance.m;
         let point = self.point(&derived, vgs, vgd, context.model_context.gmin)?;
-        let (gm, ggs, ggd, ggspp, ggdpp) = (point.gm, point.ggs, point.ggd, 0., 0.);
+        let (gm, ggs, ggd, source_companion, drain_companion) =
+            (point.gm, point.ggs, point.ggd, 0., 0.);
         let mut gds = point.gds;
         if self.model.kappa != 0. && derived.delf != 0. {
             let f = context.model_context.frequency;
@@ -1391,19 +1416,23 @@ impl Device for Hfet1 {
                 .mul_add(1. + ((f - derived.fgds) / derived.delf).tanh(), 1.);
         }
         let n = self.nodes;
-        let [gdpr, gspr, ggate, tgi, tgf] = n.series(&derived);
+        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(&derived);
         for (a, b, value) in [
-            (n.d, n.d, m * gdpr),
-            (n.s, n.s, m * gspr),
-            (n.gp, n.gp, m * (ggd + ggs + ggspp + ggdpp + ggate)),
-            (n.dp, n.dp, m * (gds + ggd + gdpr + tgf)),
-            (n.sp, n.sp, m * (gds + gm + ggs + gspr + tgi)),
-            (n.spp, n.spp, m * (tgi + ggspp)),
-            (n.dpp, n.dpp, m * (tgf + ggdpp)),
-            (n.d, n.dp, -m * gdpr),
-            (n.dp, n.d, -m * gdpr),
-            (n.s, n.sp, -m * gspr),
-            (n.sp, n.s, -m * gspr),
+            (n.d, n.d, m * drain_series),
+            (n.s, n.s, m * source_series),
+            (
+                n.gp,
+                n.gp,
+                m * (ggd + ggs + source_companion + drain_companion + gate_series),
+            ),
+            (n.dp, n.dp, m * (gds + ggd + drain_series + tgf)),
+            (n.sp, n.sp, m * (gds + gm + ggs + source_series + tgi)),
+            (n.spp, n.spp, m * (tgi + source_companion)),
+            (n.dpp, n.dpp, m * (tgf + drain_companion)),
+            (n.d, n.dp, -m * drain_series),
+            (n.dp, n.d, -m * drain_series),
+            (n.s, n.sp, -m * source_series),
+            (n.sp, n.s, -m * source_series),
             (n.gp, n.dp, m * -ggd),
             (n.dp, n.gp, m * (gm - ggd)),
             (n.gp, n.sp, m * -ggs),
@@ -1412,15 +1441,15 @@ impl Device for Hfet1 {
             (n.sp, n.dp, m * -gds),
             (n.sp, n.spp, -m * tgi),
             (n.spp, n.sp, -m * tgi),
-            (n.gp, n.spp, -m * ggspp),
-            (n.spp, n.gp, -m * ggspp),
+            (n.gp, n.spp, -m * source_companion),
+            (n.spp, n.gp, -m * source_companion),
             (n.dp, n.dpp, -m * tgf),
             (n.dpp, n.dp, -m * tgf),
-            (n.gp, n.dpp, -m * ggdpp),
-            (n.dpp, n.gp, -m * ggdpp),
-            (n.g, n.g, m * ggate),
-            (n.g, n.gp, -m * ggate),
-            (n.gp, n.g, -m * ggate),
+            (n.gp, n.dpp, -m * drain_companion),
+            (n.dpp, n.gp, -m * drain_companion),
+            (n.g, n.g, m * gate_series),
+            (n.g, n.gp, -m * gate_series),
+            (n.gp, n.g, -m * gate_series),
         ] {
             if let (Some(r), Some(c)) = (row(a), row(b)) {
                 context.system.a.add(r, c, value)?;
@@ -1877,7 +1906,7 @@ impl ResetAcDevice for Hfet1 {
         )?;
         let (gm, ggs, ggd) = (point.gm, point.ggs, point.ggd);
         // Only the transient companion writes `ggspp`/`ggdpp`.
-        let (ggspp, ggdpp) = (0., 0.);
+        let (source_companion, drain_companion) = (0., 0.);
         let derived = current.derived(temperature)?;
         let xds = current.model.cds * omega;
         let (xgs, xgd) = (0. * omega, 0. * omega);
@@ -1889,19 +1918,23 @@ impl ResetAcDevice for Hfet1 {
         }
         let m = current.instance.m;
         let n = current.nodes;
-        let [gdpr, gspr, ggate, tgi, tgf] = n.series(&derived);
+        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(&derived);
         let real = [
-            (n.d, n.d, m * gdpr),
-            (n.s, n.s, m * gspr),
-            (n.gp, n.gp, m * (ggd + ggs + ggspp + ggdpp + ggate)),
-            (n.dp, n.dp, m * (gds + ggd + gdpr + tgf)),
-            (n.sp, n.sp, m * (gds + gm + ggs + gspr + tgi)),
-            (n.spp, n.spp, m * (tgi + ggspp)),
-            (n.dpp, n.dpp, m * (tgf + ggdpp)),
-            (n.d, n.dp, -(m * gdpr)),
-            (n.dp, n.d, -(m * gdpr)),
-            (n.s, n.sp, -(m * gspr)),
-            (n.sp, n.s, -(m * gspr)),
+            (n.d, n.d, m * drain_series),
+            (n.s, n.s, m * source_series),
+            (
+                n.gp,
+                n.gp,
+                m * (ggd + ggs + source_companion + drain_companion + gate_series),
+            ),
+            (n.dp, n.dp, m * (gds + ggd + drain_series + tgf)),
+            (n.sp, n.sp, m * (gds + gm + ggs + source_series + tgi)),
+            (n.spp, n.spp, m * (tgi + source_companion)),
+            (n.dpp, n.dpp, m * (tgf + drain_companion)),
+            (n.d, n.dp, -(m * drain_series)),
+            (n.dp, n.d, -(m * drain_series)),
+            (n.s, n.sp, -(m * source_series)),
+            (n.sp, n.s, -(m * source_series)),
             (n.gp, n.dp, -(m * ggd)),
             (n.dp, n.gp, m * (gm - ggd)),
             (n.gp, n.sp, -(m * ggs)),
@@ -1910,15 +1943,15 @@ impl ResetAcDevice for Hfet1 {
             (n.sp, n.dp, -(m * gds)),
             (n.sp, n.spp, -(m * tgi)),
             (n.spp, n.sp, -(m * tgi)),
-            (n.gp, n.spp, -(m * ggspp)),
-            (n.spp, n.gp, -(m * ggspp)),
+            (n.gp, n.spp, -(m * source_companion)),
+            (n.spp, n.gp, -(m * source_companion)),
             (n.dp, n.dpp, -(m * tgf)),
             (n.dpp, n.dp, -(m * tgf)),
-            (n.gp, n.dpp, -(m * ggdpp)),
-            (n.dpp, n.gp, -(m * ggdpp)),
-            (n.g, n.g, m * ggate),
-            (n.g, n.gp, -(m * ggate)),
-            (n.gp, n.g, -(m * ggate)),
+            (n.gp, n.dpp, -(m * drain_companion)),
+            (n.dpp, n.gp, -(m * drain_companion)),
+            (n.g, n.g, m * gate_series),
+            (n.g, n.gp, -(m * gate_series)),
+            (n.gp, n.g, -(m * gate_series)),
         ];
         let imaginary = [
             (n.gp, n.gp, m * (xgd + xgs)),

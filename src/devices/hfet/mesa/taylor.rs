@@ -96,24 +96,17 @@ impl Mesa {
         ] {
             context.candidate_state(slot, value)?;
         }
-        for (nodes, conductance) in [
-            (n.d, n.dp),
-            (n.s, n.sp),
-            (n.g, n.gp),
-            (n.sp, n.spp),
-            (n.dp, n.dpp),
-        ]
-        .into_iter()
-        .zip(n.series(&derived))
-        {
-            let [outer, inner] = <[_; 2]>::from(nodes).map(|node| context.unknowns.node_row(node));
-            if outer != inner {
-                for (row, sign) in [(outer, 1.), (inner, -1.)] {
-                    context.linear_static(row, outer, sign * m * conductance)?;
-                    context.linear_static(row, inner, -sign * m * conductance)?;
-                }
-            }
-        }
-        Ok(())
+        super::super::lifecycle::stamp_taylor_series(
+            context,
+            [
+                [n.d, n.dp],
+                [n.s, n.sp],
+                [n.g, n.gp],
+                [n.sp, n.spp],
+                [n.dp, n.dpp],
+            ],
+            n.series(&derived),
+            m,
+        )
     }
 }

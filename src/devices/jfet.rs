@@ -43,11 +43,6 @@
 //! error naming `jfetnoi.c`/`jfetdist.c` rather than contributing nothing.
 //! `.sens` is ported (#164) through [`JfetSensitivity`].
 
-#![expect(
-    clippy::similar_names,
-    reason = "C-translated equation symbols keep their original distinct names for source-level audit"
-)]
-
 pub(super) mod identity;
 pub(super) mod lifecycle;
 pub(super) mod linear;
@@ -489,10 +484,10 @@ impl Jfet {
             cjfact,
             cjfact1,
         } = junction;
-        let mut tcgs = model.cgs * cjfact;
-        let mut tcgd = model.cgd * cjfact;
-        tcgs *= cjfact1;
-        tcgd *= cjfact1;
+        let mut source_thermal_cap = model.cgs * cjfact;
+        let mut drain_thermal_cap = model.cgd * cjfact;
+        source_thermal_cap *= cjfact1;
+        drain_thermal_cap *= cjfact1;
         let vto = model.vtotc.map_or_else(
             || (-model.tcv).mul_add(temp - tnom, model.vto),
             |vtotc| vtotc.mul_add(temp - tnom, model.vto),
@@ -502,7 +497,7 @@ impl Jfet {
             |betatce| model.beta * 1.01_f64.powf(betatce * (temp - tnom)),
         );
         let area = instance.area;
-        let [gdpr, gspr] = series_conductances(area, model.rd, model.rs);
+        let [drain_series, source_series] = series_conductances(area, model.rd, model.rs);
         let operating = Operating {
             vt,
             vt_n: vtn,
@@ -510,10 +505,10 @@ impl Jfet {
             vto,
             beta: beta * area,
             csat: saturation * area,
-            gdpr,
-            gspr,
-            czgs: tcgs * area,
-            czgd: tcgd * area,
+            gdpr: drain_series,
+            gspr: source_series,
+            czgs: source_thermal_cap * area,
+            czgd: drain_thermal_cap * area,
             gate_law: DepletionLaw::new(pb, 0.5, model.fc),
             bfac,
         };
@@ -555,8 +550,8 @@ impl Jfet {
         let gs = gate_diode(vgs, op.vt_n, op.csat, gmin);
         let gd = gate_diode(vgd, op.vt_n, op.csat, gmin);
         let channel = self.model.channel(op, vgs, vgd);
-        let (qgs, capgs) = op.charge(vgs, op.czgs);
-        let (qgd, capgd) = op.charge(vgd, op.czgd);
+        let (qgs, source_cap) = op.charge(vgs, op.czgs);
+        let (qgd, drain_cap) = op.charge(vgd, op.czgd);
         let load = Loaded::from_currents(
             [vgs, vgd],
             (channel.current, channel.gm, channel.gds),
@@ -565,7 +560,7 @@ impl Jfet {
         );
         let e = Eval {
             load,
-            gates: gate_charges(qgs, qgd, capgs, capgd),
+            gates: gate_charges(qgs, qgd, source_cap, drain_cap),
         };
         let values = [
             load.cg,
@@ -576,9 +571,9 @@ impl Jfet {
             load.gm,
             load.gds,
             qgs,
-            capgs,
+            source_cap,
             qgd,
-            capgd,
+            drain_cap,
         ];
         if values.iter().any(|v| !v.is_finite()) {
             return Err(SpiceError::Numerical {

@@ -1,13 +1,5 @@
 //! The MESA scalar and differential channel value laws. The scalar Newton
 //! and frequency-domain partials retain the reference conventions.
-#![expect(
-    clippy::similar_names,
-    reason = "reference equation symbols distinguish close physical quantities"
-)]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "reference transport equation symbols retained for audit"
-)]
 use super::{ChannelLevel, Derived, EPSILON_GAAS, Mesa, N_MIN, SpectralLambda};
 use crate::devices::{
     hfet::{
@@ -212,38 +204,48 @@ fn classic_transport<T: Value>(
 ) -> Result<Transport<T>, T::Error> {
     let TransportInput {
         effective: vgte,
-        saturation: a,
+        saturation: saturation_prefactor,
         conductance: gchi,
-        exponential: isatb,
-        exponent: m,
+        exponential: exponential_saturation,
+        exponent: transport_exponent,
     } = input;
     let model = &device.model;
     let one = vds.constant(1.);
     let gch = gchi.ratio(&gchi.scaled_add(derived.trsi + derived.trdi, &one))?;
-    let f = a.scaled(2.).scaled_add(derived.trsi, &one).root()?;
-    let d = a.scaled_add(derived.trsi, &one).plus(&f);
-    let e = vgte.scaled_add(model.tc, &one);
-    let isata = a.times(vgte).ratio(&d)?.ratio(&e)?;
-    let isat = harmonic(&isata, &isatb)?;
+    let resistance_root = saturation_prefactor
+        .scaled(2.)
+        .scaled_add(derived.trsi, &one)
+        .root()?;
+    let resistance_factor = saturation_prefactor
+        .scaled_add(derived.trsi, &one)
+        .plus(&resistance_root);
+    let mobility_factor = vgte.scaled_add(model.tc, &one);
+    let drift_saturation = saturation_prefactor
+        .times(vgte)
+        .ratio(&resistance_factor)?
+        .ratio(&mobility_factor)?;
+    let isat = harmonic(&drift_saturation, &exponential_saturation)?;
     let vsate = isat.ratio(&gch)?;
     let drain_ratio = vds.ratio(&vsate)?;
-    let g = drain_ratio.variable_power(m)?;
-    let h = g.offset(1.).variable_power(&one.ratio(m)?)?;
-    let delidgch0 = vds.ratio(&h)?;
+    let drain_power = drain_ratio.variable_power(transport_exponent)?;
+    let drain_scale = drain_power
+        .offset(1.)
+        .variable_power(&one.ratio(transport_exponent)?)?;
+    let delidgch0 = vds.ratio(&drain_scale)?;
     let delidgch = delidgch0.times(&vds.scaled_add(derived.tlambda, &one));
     let cdrain = gch.times(&delidgch);
     Ok(Transport {
         gchi,
         gch,
-        f,
-        d,
-        e,
-        isata,
-        isatb,
+        f: resistance_root,
+        d: resistance_factor,
+        e: mobility_factor,
+        isata: drift_saturation,
+        isatb: exponential_saturation,
         vsate,
         drain_ratio,
-        g,
-        h,
+        g: drain_power,
+        h: drain_scale,
         delidgch0,
         delidgch,
         cdrain,
@@ -430,7 +432,7 @@ impl Mesa {
                     .offset(1.)
                     .power(1. + model.gamma.recip())?,
             )?;
-        let [capgs, capgd] = partition(
+        let [source_cap, drain_cap] = partition(
             self,
             derived,
             vds,
@@ -438,7 +440,13 @@ impl Mesa {
             &transport.drain_ratio,
             &cgc,
         )?;
-        Ok((transport.cdrain, transport.gm, transport.gds, capgs, capgd))
+        Ok((
+            transport.cdrain,
+            transport.gm,
+            transport.gds,
+            source_cap,
+            drain_cap,
+        ))
     }
 
     fn mesa2_law<T: Value>(
@@ -487,7 +495,7 @@ impl Mesa {
         )?;
         let (cgc, _) = harmonic_exponential(&ca, &argument, EPSILON_GAAS / (model.du + model.th))?;
         let cgc = cgc.scaled(self.instance.w * self.instance.l);
-        let [capgs, capgd] = partition(
+        let [source_cap, drain_cap] = partition(
             self,
             derived,
             vds,
@@ -497,7 +505,7 @@ impl Mesa {
         )?;
         let delvgtevgt = effective_slope.point();
         let delvgtvgs = gate_slope.point();
-        let delnsbvgt = nsb.point() / etavth;
+        let second_density_slope = nsb.point() / etavth;
         let (nsa, nsb, vgte, vds, sigma) = (
             nsa.point(),
             nsb.point(),
@@ -522,9 +530,13 @@ impl Mesa {
         let delgchins = derived.gchi0;
         let r = nsa + nsb;
         let r = r * r;
-        let delnsvgt = f64::mul_add(nsa * nsa, delnsbvgt, nsb * nsb * delvgtevgt * delnsavgte) / r;
+        let density_gate_slope = f64::mul_add(
+            nsa * nsa,
+            second_density_slope,
+            nsb * nsb * delvgtevgt * delnsavgte,
+        ) / r;
         let delisatbvgt = scalar.isatb / etavth;
-        let p = delgchgchi * delgchins * delnsvgt;
+        let p = delgchgchi * delgchins * density_gate_slope;
         let delvsatevgt = delvsategch.mul_add(
             p,
             delvsateisat
@@ -542,9 +554,13 @@ impl Mesa {
                 (ac_gch.mul_add(p, gm1) * delvgtvgs, ac_vds + gds0)
             },
         );
-        Ok((transport.cdrain, gm, gds, capgs, capgd))
+        Ok((transport.cdrain, gm, gds, source_cap, drain_cap))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep coupled reference channel current and its analytic derivatives in one law"
+    )]
     fn mesa1_law<T: Value>(
         &self,
         derived: &Derived,
@@ -584,29 +600,29 @@ impl Mesa {
         let beta = vds
             .constant(derived.beta)
             .ratio(&vl.scaled_add(3., &vds.constant(derived.vpo)))?;
-        let a = beta.scaled(2.).times(&vgte);
-        let b = argument.scaled(-1.).exponential();
+        let saturation_prefactor = beta.scaled(2.).times(&vgte);
+        let weak_inversion_factor = argument.scaled(-1.).exponential();
         let gchi = mu.times(&ns).scaled(derived.gchi0);
         let isatb = argument.scaled_exponential(derived.isatb0).times(&mu);
-        let m = vgte.scaled_add(model.alpha, &vds.constant(model.m));
+        let transport_exponent = vgte.scaled_add(model.alpha, &vds.constant(model.m));
         let transport = classic_transport(
             self,
             derived,
             vds,
             TransportInput {
                 effective: &vgte,
-                saturation: &a,
+                saturation: &saturation_prefactor,
                 conductance: gchi,
                 exponential: isatb,
-                exponent: &m,
+                exponent: &transport_exponent,
             },
         )?;
         let temp = depletion_root(&vgt, derived.vpo, 5, guard)?;
         let cgc = vds
             .constant(self.instance.w * self.instance.l * EPSILON_GAAS)
-            .ratio(&temp.plus(&b))?
+            .ratio(&temp.plus(&weak_inversion_factor))?
             .divided_by(model.d);
-        let [capgs, capgd] = partition(
+        let [source_cap, drain_cap] = partition(
             self,
             derived,
             vds,
@@ -616,17 +632,17 @@ impl Mesa {
         )?;
         let delvgtevgt = effective_slope.point();
         let dvgtvgs = gate_slope.point();
-        let (mu, vl, beta, b, sqrt1, ns, vgte, vds, sigma, m) = (
+        let (mu, vl, beta, weak_inversion_factor, sqrt1, ns, vgte, vds, sigma, transport_exponent) = (
             mu.point(),
             vl.point(),
             beta.point(),
-            b.point(),
+            weak_inversion_factor.point(),
             sqrt1.point(),
             ns.point(),
             vgte.point(),
             vds.point(),
             sigma.point(),
-            m.point(),
+            transport_exponent.point(),
         );
         let scalar = transport.scalar();
         let DirectPartials {
@@ -639,16 +655,22 @@ impl Mesa {
             delisatisata,
             delisatisatb,
             delvsategch,
-        } = scalar.direct_partials(vds, m, lambda, rt);
+        } = scalar.direct_partials(vds, transport_exponent, lambda, rt);
         let (delisatavgte, delisatabeta) =
             scalar.saturation_partials(beta, vgte, derived.trsi, model.tc);
         let delgchins = derived.gchi0 * mu;
-        let delnsvgt = ns * ns / derived.n0 / etavth * b;
-        let q = 1. - sqrt1;
+        let delnsvgt = ns * ns / derived.n0 / etavth * weak_inversion_factor;
+        let depletion_fraction = 1. - sqrt1;
         let delnsvgte = if sqrt1 == 0. {
             0.
         } else {
-            0.5 * ns * ns / (derived.vpo * model.nd * model.d * sqrt1 * q * q)
+            0.5 * ns * ns
+                / (derived.vpo
+                    * model.nd
+                    * model.d
+                    * sqrt1
+                    * depletion_fraction
+                    * depletion_fraction)
         };
         let temp = derived.gchi0 * ns * model.theta;
         let dgchivgt = delgchins.mul_add(f64::mul_add(delnsvgte, delvgtevgt, delnsvgt), temp);
@@ -659,18 +681,25 @@ impl Mesa {
         );
         let temp2 =
             delisatabeta * 3. * beta * vl * model.theta / (mu * 3.0f64.mul_add(vl, derived.vpo));
-        let disatavgt = delisatavgte.mul_add(delvgtevgt, temp2);
-        let disatavds = temp2.mul_add(sigma, delisatavgte * dvgtevds);
-        let disatbvgt = (scalar.isatb / mu).mul_add(model.theta, scalar.isatb / etavth);
-        let p = delgchgchi * dgchivgt;
-        let w = delgchgchi * dgchivds;
+        let drift_current_slope = delisatavgte.mul_add(delvgtevgt, temp2);
+        let drift_drain_slope = temp2.mul_add(sigma, delisatavgte * dvgtevds);
+        let exponential_current_slope =
+            (scalar.isatb / mu).mul_add(model.theta, scalar.isatb / etavth);
+        let conductance_gate_slope = delgchgchi * dgchivgt;
+        let conductance_drain_slope = delgchgchi * dgchivds;
         let dvsatevgt = delvsategch.mul_add(
-            p,
-            delvsateisat * delisatisatb.mul_add(disatbvgt, delisatisata * disatavgt),
+            conductance_gate_slope,
+            delvsateisat
+                * delisatisatb.mul_add(
+                    exponential_current_slope,
+                    delisatisata * drift_current_slope,
+                ),
         );
         let dvsatevds = delvsategch.mul_add(
-            w,
-            delvsateisat * (delisatisatb * disatbvgt).mul_add(sigma, delisatisata * disatavds),
+            conductance_drain_slope,
+            delvsateisat
+                * (delisatisatb * exponential_current_slope)
+                    .mul_add(sigma, delisatisata * drift_drain_slope),
         );
         let (gmmadd, gdsmadd) = if model.alpha == 0. {
             (0., 0.)
@@ -679,36 +708,42 @@ impl Mesa {
                 0.
             } else {
                 scalar.cdrain
-                    * (scalar.g.ln_1p() / (m * m)
-                        - scalar.g * scalar.drain_ratio.ln() / (m * (1. + scalar.g)))
+                    * (scalar.g.ln_1p() / (transport_exponent * transport_exponent)
+                        - scalar.g * scalar.drain_ratio.ln()
+                            / (transport_exponent * (1. + scalar.g)))
                     * model.alpha
                     * delvgtevgt
             };
             (gmmadd, gmmadd * sigma)
         };
         let gm1 = delidvsate * dvsatevgt;
-        let g = delidvsate.mul_add(dvsatevgt, scalar.delidgch * p);
+        let current_gate_slope =
+            delidvsate.mul_add(dvsatevgt, scalar.delidgch * conductance_gate_slope);
         let (gm, gds) = spectral.map_or_else(
             || {
                 (
-                    (g + gmmadd) * dvgtvgs,
-                    scalar
-                        .delidgch
-                        .mul_add(w, delidvsate.mul_add(dvsatevds, delidvds))
-                        + gdsmadd,
+                    (current_gate_slope + gmmadd) * dvgtvgs,
+                    scalar.delidgch.mul_add(
+                        conductance_drain_slope,
+                        delidvsate.mul_add(dvsatevds, delidvds),
+                    ) + gdsmadd,
                 )
             },
             |ac| {
                 // The DC load records these terms before the lambda blend. The
                 // AC load only substitutes the two direct lambda factors and
                 // does not add the DC-only exponent derivative to gm.
-                let gds0 = delidvsate.mul_add(dvsatevds, scalar.delidgch * w) + gdsmadd;
+                let gds0 = delidvsate.mul_add(dvsatevds, scalar.delidgch * conductance_drain_slope)
+                    + gdsmadd;
                 let ac_gch = scalar.delidgch0 * ac.lambda.mul_add(ac.vds, 1.);
                 let ac_vds = delidvds0.mul_add((2. * ac.lambda).mul_add(ac.vds, 1.), -delidvds1);
-                (ac_gch.mul_add(p, gm1) * dvgtvgs, ac_vds + gds0)
+                (
+                    ac_gch.mul_add(conductance_gate_slope, gm1) * dvgtvgs,
+                    ac_vds + gds0,
+                )
             },
         );
-        Ok((transport.cdrain, gm, gds, capgs, capgd))
+        Ok((transport.cdrain, gm, gds, source_cap, drain_cap))
     }
 
     pub(super) fn scalar_channel(

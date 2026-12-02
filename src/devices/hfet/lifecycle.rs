@@ -3,9 +3,10 @@
 
 use crate::devices::limiting;
 use crate::devices::nonlinear::charge::ChargeBranch;
+use crate::devices::physical_dae::TaylorContext;
 use crate::devices::{AnalysisMode, DeviceState, IterationPhase};
 use crate::maths::integrator::{Coefficients, Companion};
-use crate::primitives::{Real, SpiceError, SpiceResult};
+use crate::primitives::{NodeId, Real, SpiceError, SpiceResult};
 
 /// Gate/drain voltage and current linearization used by the C convergence test.
 #[derive(Clone, Copy)]
@@ -593,4 +594,20 @@ mod tests {
         }
         assert_eq!(history.accepted(1), Some(&[2., 1., 4., 2., 8., 3.][..]));
     }
+}
+
+/// Assemble the ordered physical series-conductance branches.
+pub(super) fn stamp_taylor_series<const N: usize>(
+    context: &mut TaylorContext<'_>,
+    nodes: [[NodeId; 2]; N],
+    conductances: [Real; N],
+    multiplicity: Real,
+) -> SpiceResult<()> {
+    for (branch, conductance) in nodes.into_iter().zip(conductances) {
+        context.linear_resistor(
+            branch.map(|node| context.unknowns.node_row(node)),
+            multiplicity * conductance,
+        )?;
+    }
+    Ok(())
 }

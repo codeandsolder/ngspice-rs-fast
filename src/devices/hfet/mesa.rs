@@ -21,15 +21,6 @@
 //! - `mesaload.c` reads the prime-prime pair straight from the solution, so it
 //!   is never limited; the port does the same.
 
-#![expect(
-    clippy::similar_names,
-    reason = "C-translated equation symbols keep their original distinct names for source-level audit"
-)]
-#![expect(
-    clippy::too_many_lines,
-    reason = "a complete translated C numerical routine remains contiguous for equation parity review"
-)]
-
 mod channel;
 mod taylor;
 
@@ -272,6 +263,54 @@ pub(in crate::devices) struct Mesa {
     temperature_cache: TemperatureCache<Derived, 2>,
 }
 
+impl Point {
+    /// Publish this model's evaluated bias and charge state in reference order.
+    fn store_trial(
+        &self,
+        context: &mut StampContext<'_>,
+        start: Start,
+        gate: PrimePrimeLoad,
+        [qgs, qgd]: [Real; 2],
+    ) -> SpiceResult<()> {
+        let point = self;
+        start.report(
+            &mut context.states,
+            Linearization {
+                voltage: [point.vgs, point.vgd],
+                gate_current: point.cg,
+                drain_current: point.cd,
+                transconductance: point.gm,
+                output_conductance: point.gds,
+                source_conductance: point.ggs,
+                drain_conductance: point.ggd,
+            },
+        )?;
+        for (index, value) in [
+            (slot::VGS, point.vgs),
+            (slot::VGSPP, gate.voltage[0]),
+            (slot::VGD, point.vgd),
+            (slot::VGDPP, gate.voltage[1]),
+            (slot::CG, point.cg),
+            (slot::CD, point.cd),
+            (slot::CGD, point.cgd),
+            (slot::CGS, point.cgs),
+            (slot::GM, point.gm),
+            (slot::GDS, point.gds),
+            (slot::GGS, point.ggs),
+            (slot::GGD, point.ggd),
+            (slot::GGSPP, gate.conductance[0]),
+            (slot::CQGS, gate.derivative[0]),
+            (slot::GGDPP, gate.conductance[1]),
+            (slot::CQGD, gate.derivative[1]),
+            (slot::QGS, qgs),
+            (slot::QGD, qgd),
+        ] {
+            context.states.set(index, value)?;
+        }
+        Ok(())
+    }
+}
+
 impl Mesa {
     pub(crate) fn instantiate(
         i: &DeviceInstance,
@@ -343,6 +382,10 @@ impl Mesa {
             })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single reference temperature law constructs and validates one derived parameter set"
+    )]
     fn compute_derived(&self, temperature: Real, nominal: Real) -> SpiceResult<Derived> {
         let level = ChannelLevel::from_raw(self.level);
         let model = &self.model;
@@ -384,14 +427,14 @@ impl Mesa {
         let tvto = model.tvto.mul_add(-(ts - nominal_kelvin), model.threshold);
         // `mesatemp.c`: level 2 has one depth term, levels 3-4 split it into
         // the two-population `vpou`/`vpod`, which `mesa2` selects between.
-        let vpou = CHARGE * model.ndu * model.du * model.du / 2. / EPSILON_GAAS;
-        let vpod = CHARGE * model.ndelta * model.th * 2.0f64.mul_add(model.du, model.th)
+        let upper_depletion = CHARGE * model.ndu * model.du * model.du / 2. / EPSILON_GAAS;
+        let delta_depletion = CHARGE * model.ndelta * model.th * 2.0f64.mul_add(model.du, model.th)
             / 2.
             / EPSILON_GAAS;
         let vpo = if level == Some(ChannelLevel::One) {
             CHARGE * model.nd * model.d * model.d / 2. / EPSILON_GAAS
         } else {
-            vpou + vpod
+            upper_depletion + delta_depletion
         };
         // Levels 3 and 4 scale the channel prefactor by the mobility, and
         // level 3 replaces the depth by `du` while level 4 switches the
@@ -422,14 +465,14 @@ impl Mesa {
         let nsb0 = EPSILON_GAAS * teta * vts / CHARGE / (model.du + model.th);
         let isatb0 = CHARGE * n0 * vts * instance.w / instance.l;
         let cf = 0.5 * permittivity * instance.w;
-        let csatfs = 0.5
+        let source_saturation = 0.5
             * model.astar
             * ts
             * ts
             * (-tphib / (BOLTZMANN * ts)).exp()
             * instance.l
             * instance.w;
-        let csatfd = 0.5
+        let drain_saturation = 0.5
             * model.astar
             * td
             * td
@@ -448,12 +491,12 @@ impl Mesa {
         let trd = scalar(model.rd, td);
         let trs = scalar(model.rs, ts);
         let trg = scalar(model.rg, ts);
-        let tri = scalar(model.ri, ts);
+        let source_feedback_resistance = scalar(model.ri, ts);
         let trf = scalar(model.rf, td);
         // `mesatemp.c`: RD, RDI and RF are scaled at `td`, RS, RSI, RG and RI
         // at `ts`.
-        let trdi = scalar(model.rdi, td);
-        let trsi = scalar(model.rsi, ts);
+        let channel_drain_resistance = scalar(model.rdi, td);
+        let channel_source_resistance = scalar(model.rsi, ts);
         let conductance = |resistance: Real| {
             if resistance == 0. {
                 0.
@@ -481,21 +524,21 @@ impl Mesa {
             isatb0,
             cf,
             imax: CHARGE * model.nmax * model.vs * instance.w,
-            csatfs,
-            csatfd,
+            csatfs: source_saturation,
+            csatfd: drain_saturation,
             ggrwl,
-            vcrits: vcrit(vts, csatfs),
-            vcritd: vcrit(vtd, csatfd),
+            vcrits: vcrit(vts, source_saturation),
+            vcritd: vcrit(vtd, drain_saturation),
             gdpr: conductance(trd),
             gspr: conductance(trs),
             ggate: conductance(trg),
-            tgi: conductance(tri),
+            tgi: conductance(source_feedback_resistance),
             tgf: conductance(trf),
-            trdi,
-            trsi,
+            trdi: channel_drain_resistance,
+            trsi: channel_source_resistance,
             vpo,
-            vpou,
-            vpod,
+            vpou: upper_depletion,
+            vpod: delta_depletion,
             delta_sqr: model.delta * model.delta,
         };
         if [
@@ -650,15 +693,15 @@ impl Mesa {
         );
         let vds = vgs - vgd;
         let (inverse, vds) = if vds < 0. { (true, -vds) } else { (false, vds) };
-        let (cdrain, gm, gds, capgs, capgd) =
+        let (cdrain, gm, gds, source_cap, drain_cap) =
             self.channel(derived, spectral, if inverse { vgd } else { vgs }, vds, von)?;
         // `mesaload.c` negates the drain current and swaps the gate
         // capacitances in inverse mode (`mesaacl.c` reads them back from the
         // state as they are stored here).
-        let (cdrain, capgs, capgd) = if inverse {
-            (-cdrain, capgd, capgs)
+        let (cdrain, source_cap, drain_cap) = if inverse {
+            (-cdrain, drain_cap, source_cap)
         } else {
-            (cdrain, capgs, capgd)
+            (cdrain, source_cap, drain_cap)
         };
         let _ = inverse;
         let values = [cgs, ggs, cgd, ggd, cdrain];
@@ -677,8 +720,8 @@ impl Mesa {
             cg: cgs + cgd,
             gm,
             gds,
-            capgs,
-            capgd,
+            capgs: source_cap,
+            capgd: drain_cap,
         })
     }
 
@@ -774,57 +817,69 @@ impl Mesa {
     ) -> SpiceResult<()> {
         let m = self.instance.m;
         let PrimePrimeLoad {
-            voltage: [vgspp, vgdpp],
-            conductance: [ggspp, ggdpp],
-            derivative: [cgspp, cgdpp],
+            voltage: [source_charge_bias, drain_charge_bias],
+            conductance: [source_companion, drain_companion],
+            derivative: [source_rate, drain_rate],
         } = gate;
         let ccorr = self.model.ag * (point.cgs - point.cgd);
-        let ceqgd = f64::mul_add(
-            ggdpp,
-            -vgdpp,
-            point.ggd.mul_add(-point.vgd, point.cgd + cgdpp),
+        let drain_equivalent = f64::mul_add(
+            drain_companion,
+            -drain_charge_bias,
+            point.ggd.mul_add(-point.vgd, point.cgd + drain_rate),
         );
-        let ceqgs = f64::mul_add(
-            ggspp,
-            -vgspp,
-            point.ggs.mul_add(-point.vgs, point.cgs + cgspp),
+        let source_equivalent = f64::mul_add(
+            source_companion,
+            -source_charge_bias,
+            point.ggs.mul_add(-point.vgs, point.cgs + source_rate),
         );
         let cdreq = point.gm.mul_add(
             -point.vgs,
-            point.gds.mul_add(-point.vds, point.cd + point.cgd + cgdpp),
+            point
+                .gds
+                .mul_add(-point.vds, point.cd + point.cgd + drain_rate),
         );
         // C's order, with the prime-prime terms added to the same rows while
         // those nodes alias the prime nodes.
-        context.stamp_rhs(self.nodes.gp, m * (-ceqgs - ceqgd))?;
+        context.stamp_rhs(self.nodes.gp, m * (-source_equivalent - drain_equivalent))?;
         context.stamp_rhs(
             self.nodes.dp,
             m * (-cdreq + point.ggd.mul_add(-point.vgd, point.cgd) + ccorr),
         )?;
-        context.stamp_rhs(self.nodes.dpp, f64::mul_add(ggdpp, -vgdpp, cgdpp))?;
+        context.stamp_rhs(
+            self.nodes.dpp,
+            f64::mul_add(drain_companion, -drain_charge_bias, drain_rate),
+        )?;
         context.stamp_rhs(
             self.nodes.sp,
             m * (cdreq + point.ggs.mul_add(-point.vgs, point.cgs) - ccorr),
         )?;
-        context.stamp_rhs(self.nodes.spp, f64::mul_add(ggspp, -vgspp, cgspp))?;
+        context.stamp_rhs(
+            self.nodes.spp,
+            f64::mul_add(source_companion, -source_charge_bias, source_rate),
+        )?;
         let (gds, gm) = (point.gds, point.gm);
         let (ggs, ggd) = (point.ggs, point.ggd);
         let n = self.nodes;
-        let [gdpr, gspr, ggate, tgi, tgf] = n.series(derived);
+        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(derived);
         for (row, col, value) in [
-            (n.d, n.d, m * gdpr),
-            (n.s, n.s, m * gspr),
-            (n.g, n.g, m * ggate),
-            (n.spp, n.spp, m * (tgi + ggspp)),
-            (n.dpp, n.dpp, m * (tgf + ggdpp)),
-            (n.gp, n.gp, m * (ggd + ggs + ggate + ggspp + ggdpp)),
-            (n.dp, n.dp, m * (gds + ggd + gdpr + tgf)),
-            (n.sp, n.sp, m * (gds + gm + ggs + gspr + tgi)),
-            (n.d, n.dp, -m * gdpr),
-            (n.dp, n.d, -m * gdpr),
-            (n.s, n.sp, -m * gspr),
-            (n.sp, n.s, -m * gspr),
-            (n.g, n.gp, -m * ggate),
-            (n.gp, n.g, -m * ggate),
+            (n.d, n.d, m * drain_series),
+            (n.s, n.s, m * source_series),
+            (n.g, n.g, m * gate_series),
+            (n.spp, n.spp, m * (tgi + source_companion)),
+            (n.dpp, n.dpp, m * (tgf + drain_companion)),
+            (
+                n.gp,
+                n.gp,
+                m * (ggd + ggs + gate_series + source_companion + drain_companion),
+            ),
+            (n.dp, n.dp, m * (gds + ggd + drain_series + tgf)),
+            (n.sp, n.sp, m * (gds + gm + ggs + source_series + tgi)),
+            (n.d, n.dp, -m * drain_series),
+            (n.dp, n.d, -m * drain_series),
+            (n.s, n.sp, -m * source_series),
+            (n.sp, n.s, -m * source_series),
+            (n.g, n.gp, -m * gate_series),
+            (n.gp, n.g, -m * gate_series),
             (n.gp, n.dp, -m * ggd),
             (n.gp, n.sp, -m * ggs),
             (n.dp, n.gp, m * (gm - ggd)),
@@ -833,12 +888,12 @@ impl Mesa {
             (n.sp, n.dp, -m * gds),
             (n.sp, n.spp, -m * tgi),
             (n.spp, n.sp, -m * tgi),
-            (n.gp, n.spp, -m * ggspp),
-            (n.spp, n.gp, -m * ggspp),
+            (n.gp, n.spp, -m * source_companion),
+            (n.spp, n.gp, -m * source_companion),
             (n.dp, n.dpp, -m * tgf),
             (n.dpp, n.dp, -m * tgf),
-            (n.gp, n.dpp, -m * ggdpp),
-            (n.dpp, n.gp, -m * ggdpp),
+            (n.gp, n.dpp, -m * drain_companion),
+            (n.dpp, n.gp, -m * drain_companion),
         ] {
             context.stamp(row, col, value)?;
         }
@@ -1068,14 +1123,14 @@ impl Device for Mesa {
         // node between the two. The `MODEINITJCT` branches set a fresh 0
         // instead; that differs on the first iteration only, and the port's
         // DC goldens pin the converged result either way.
-        let vgspp = prime_prime(
+        let source_charge_bias = prime_prime(
             &context.states,
             self.nodes.spp == self.nodes.sp,
             vgs,
             slot::VGSPP,
             || voltage(self.nodes.gp) - voltage(self.nodes.spp),
         );
-        let vgdpp = prime_prime(
+        let drain_charge_bias = prime_prime(
             &context.states,
             self.nodes.dpp == self.nodes.dp,
             vgd,
@@ -1096,7 +1151,8 @@ impl Device for Mesa {
         // `@z1[qgs]` reports it mid-sweep without changing a stamp.
         let mut cg = point.cg;
         let mut cd = point.cd;
-        let (mut ggspp, mut ggdpp, mut cgspp, mut cgdpp) = (0., 0., 0., 0.);
+        let (mut source_companion, mut drain_companion, mut source_rate, mut drain_rate) =
+            (0., 0., 0., 0.);
         let step = charge_step(
             &mut context.states,
             context.mode,
@@ -1104,78 +1160,43 @@ impl Device for Mesa {
             context.forcing.is_some(),
             "MESA",
             [
-                ChargeInput::new(slot::QGS, vgspp, point.capgs),
-                ChargeInput::new(slot::QGD, vgdpp, point.capgd),
+                ChargeInput::new(slot::QGS, source_charge_bias, point.capgs),
+                ChargeInput::new(slot::QGD, drain_charge_bias, point.capgd),
             ],
             |states| {
                 [
-                    accepted(states, slot::VGSPP, vgspp),
-                    accepted(states, slot::VGDPP, vgdpp),
+                    accepted(states, slot::VGSPP, source_charge_bias),
+                    accepted(states, slot::VGDPP, drain_charge_bias),
                 ]
             },
         )?;
         let [qgs, qgd] = step.charges;
         if let Some([gs, gd]) = step.companions {
-            ggspp = gs.conductance;
-            cgspp = gs.derivative;
+            source_companion = gs.conductance;
+            source_rate = gs.derivative;
             cg += gs.derivative;
-            ggdpp = gd.conductance;
-            cgdpp = gd.derivative;
+            drain_companion = gd.conductance;
+            drain_rate = gd.derivative;
             cg += gd.derivative;
             cd -= gd.derivative;
         }
         crate::devices::nonlinear::charge::store_drive_histories(
             &mut context.states,
             context.integration,
-            DRIVE.into_iter().zip([vgspp, vgdpp]),
+            DRIVE
+                .into_iter()
+                .zip([source_charge_bias, drain_charge_bias]),
         )?;
         // The convergence test compares the predicted currents with the
         // integrated ones (C's `cg`/`cd` after the charge block).
         let point = Point { cd, cg, ..point };
-        start.report(
-            &mut context.states,
-            Linearization {
-                voltage: [point.vgs, point.vgd],
-                gate_current: point.cg,
-                drain_current: point.cd,
-                transconductance: point.gm,
-                output_conductance: point.gds,
-                source_conductance: point.ggs,
-                drain_conductance: point.ggd,
-            },
-        )?;
-        for (index, value) in [
-            (slot::VGS, vgs),
-            (slot::VGSPP, vgspp),
-            (slot::VGD, vgd),
-            (slot::VGDPP, vgdpp),
-            (slot::CG, point.cg),
-            (slot::CD, point.cd),
-            (slot::CGD, point.cgd),
-            (slot::CGS, point.cgs),
-            (slot::GM, point.gm),
-            (slot::GDS, point.gds),
-            (slot::GGS, point.ggs),
-            (slot::GGD, point.ggd),
-            (slot::GGSPP, ggspp),
-            (slot::CQGS, cgspp),
-            (slot::GGDPP, ggdpp),
-            (slot::CQGD, cgdpp),
-            (slot::QGS, qgs),
-            (slot::QGD, qgd),
-        ] {
-            context.states.set(index, value)?;
-        }
-        self.stamp_mna(
-            context,
-            &derived,
-            &point,
-            PrimePrimeLoad {
-                voltage: [vgspp, vgdpp],
-                conductance: [ggspp, ggdpp],
-                derivative: [cgspp, cgdpp],
-            },
-        )
+        let gate = PrimePrimeLoad {
+            voltage: [source_charge_bias, drain_charge_bias],
+            conductance: [source_companion, drain_companion],
+            derivative: [source_rate, drain_rate],
+        };
+        point.store_trial(context, start, gate, [qgs, qgd])?;
+        self.stamp_mna(context, &derived, &point, gate)
     }
     /// `mesaacl.c`: the bias conductances plus `j omega` times the gate
     /// capacitances (each a two-terminal element, as in C), every term scaled
@@ -1243,8 +1264,8 @@ impl Device for Mesa {
             capgd,
             ggs,
             ggd,
-            ggspp,
-            ggdpp,
+            source_companion,
+            drain_companion,
         } = self.ac_point(
             &derived,
             vgs,
@@ -1257,36 +1278,40 @@ impl Device for Mesa {
                 .then_some(context.model_context.frequency),
         )?;
         let n = self.nodes;
-        let [gdpr, gspr, ggate, tgi, tgf] = n.series(&derived);
+        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(&derived);
         for (a, b, value) in [
-            (n.d, n.d, m * gdpr),
-            (n.s, n.s, m * gspr),
-            (n.g, n.g, m * ggate),
-            (n.spp, n.spp, m * (tgi + ggspp)),
-            (n.dpp, n.dpp, m * (tgf + ggdpp)),
-            (n.d, n.dp, -m * gdpr),
-            (n.dp, n.d, -m * gdpr),
-            (n.s, n.sp, -m * gspr),
-            (n.sp, n.s, -m * gspr),
-            (n.g, n.gp, -m * ggate),
-            (n.gp, n.g, -m * ggate),
+            (n.d, n.d, m * drain_series),
+            (n.s, n.s, m * source_series),
+            (n.g, n.g, m * gate_series),
+            (n.spp, n.spp, m * (tgi + source_companion)),
+            (n.dpp, n.dpp, m * (tgf + drain_companion)),
+            (n.d, n.dp, -m * drain_series),
+            (n.dp, n.d, -m * drain_series),
+            (n.s, n.sp, -m * source_series),
+            (n.sp, n.s, -m * source_series),
+            (n.g, n.gp, -m * gate_series),
+            (n.gp, n.g, -m * gate_series),
             (n.gp, n.dp, m * -ggd),
             (n.gp, n.sp, m * -ggs),
             (n.dp, n.gp, m * (gm - ggd)),
             (n.dp, n.sp, m * (-gds - gm)),
             (n.sp, n.gp, m * (-ggs - gm)),
             (n.sp, n.dp, m * -gds),
-            (n.gp, n.gp, m * (ggd + ggs + ggate + ggspp + ggdpp)),
-            (n.dp, n.dp, m * (gds + ggd + gdpr + tgf)),
-            (n.sp, n.sp, m * (gds + gm + ggs + gspr + tgi)),
+            (
+                n.gp,
+                n.gp,
+                m * (ggd + ggs + gate_series + source_companion + drain_companion),
+            ),
+            (n.dp, n.dp, m * (gds + ggd + drain_series + tgf)),
+            (n.sp, n.sp, m * (gds + gm + ggs + source_series + tgi)),
             (n.sp, n.spp, -m * tgi),
             (n.spp, n.sp, -m * tgi),
-            (n.gp, n.spp, -m * ggspp),
-            (n.spp, n.gp, -m * ggspp),
+            (n.gp, n.spp, -m * source_companion),
+            (n.spp, n.gp, -m * source_companion),
             (n.dp, n.dpp, -m * tgf),
             (n.dpp, n.dp, -m * tgf),
-            (n.gp, n.dpp, -m * ggdpp),
-            (n.dpp, n.gp, -m * ggdpp),
+            (n.gp, n.dpp, -m * drain_companion),
+            (n.dpp, n.gp, -m * drain_companion),
         ] {
             if let (Some(r), Some(c)) = (row(a), row(b)) {
                 context.system.a.add(r, c, value)?;
@@ -1762,40 +1787,44 @@ impl ResetAcDevice for Mesa {
         } else {
             (point.gm, point.gds)
         };
-        let (ggs, ggd, ggspp, ggdpp) = (point.ggs, point.ggd, 0., 0.);
+        let (ggs, ggd, source_companion, drain_companion) = (point.ggs, point.ggd, 0., 0.);
         let c = current.derived(temperature, nominal)?;
         let m = current.instance.m;
         let n = current.nodes;
-        let [gdpr, gspr, ggate, tgi, tgf] = n.series(&c);
+        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(&c);
         let stamps = [
-            (n.d, n.d, m * gdpr),
-            (n.s, n.s, m * gspr),
-            (n.g, n.g, m * ggate),
-            (n.spp, n.spp, m * (tgi + ggspp)),
-            (n.dpp, n.dpp, m * (tgf + ggdpp)),
-            (n.d, n.dp, -(m * gdpr)),
-            (n.dp, n.d, -(m * gdpr)),
-            (n.s, n.sp, -(m * gspr)),
-            (n.sp, n.s, -(m * gspr)),
-            (n.g, n.gp, -(m * ggate)),
-            (n.gp, n.g, -(m * ggate)),
+            (n.d, n.d, m * drain_series),
+            (n.s, n.s, m * source_series),
+            (n.g, n.g, m * gate_series),
+            (n.spp, n.spp, m * (tgi + source_companion)),
+            (n.dpp, n.dpp, m * (tgf + drain_companion)),
+            (n.d, n.dp, -(m * drain_series)),
+            (n.dp, n.d, -(m * drain_series)),
+            (n.s, n.sp, -(m * source_series)),
+            (n.sp, n.s, -(m * source_series)),
+            (n.g, n.gp, -(m * gate_series)),
+            (n.gp, n.g, -(m * gate_series)),
             (n.gp, n.dp, m * (-ggd)),
             (n.gp, n.sp, m * (-ggs)),
             (n.dp, n.gp, m * (gm - ggd)),
             (n.dp, n.sp, m * (-gds - gm)),
             (n.sp, n.gp, m * (-ggs - gm)),
             (n.sp, n.dp, m * (-gds)),
-            (n.gp, n.gp, m * (ggd + ggs + ggate + ggspp + ggdpp)),
-            (n.dp, n.dp, m * (gds + ggd + gdpr + tgf)),
-            (n.sp, n.sp, m * (gds + gm + ggs + gspr + tgi)),
+            (
+                n.gp,
+                n.gp,
+                m * (ggd + ggs + gate_series + source_companion + drain_companion),
+            ),
+            (n.dp, n.dp, m * (gds + ggd + drain_series + tgf)),
+            (n.sp, n.sp, m * (gds + gm + ggs + source_series + tgi)),
             (n.sp, n.spp, -(m * tgi)),
             (n.spp, n.sp, -(m * tgi)),
-            (n.gp, n.spp, -(m * ggspp)),
-            (n.spp, n.gp, -(m * ggspp)),
+            (n.gp, n.spp, -(m * source_companion)),
+            (n.spp, n.gp, -(m * source_companion)),
             (n.dp, n.dpp, -(m * tgf)),
             (n.dpp, n.dp, -(m * tgf)),
-            (n.gp, n.dpp, -(m * ggdpp)),
-            (n.dpp, n.gp, -(m * ggdpp)),
+            (n.gp, n.dpp, -(m * drain_companion)),
+            (n.dpp, n.gp, -(m * drain_companion)),
         ];
         stamp_reset(
             &current.name,

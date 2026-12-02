@@ -63,11 +63,6 @@
 //!
 //! `.disto` and `.sens` use the separate model-specific reference paths.
 
-#![expect(
-    clippy::similar_names,
-    reason = "C-translated equation symbols keep their original distinct names for source-level audit"
-)]
-
 mod physics;
 mod taylor;
 
@@ -415,11 +410,11 @@ impl Mesfet {
         let op = self.operating()?;
         let [vgs, vgd] = self.bias(context.unknowns, bias);
         let point = self.point(&op, vgs, vgd, context.model_context.gmin)?;
-        let (_, capgs, capgd) = self.charge(&op, vgs, vgd)?;
+        let (_, source_cap, drain_cap) = self.charge(&op, vgs, vgd)?;
         Ok(jfet::linear::GateLinearization {
             series: jfet::series_conductances(self.instance.area, self.model.rd, self.model.rs),
             intrinsic: [point.channel.gm, point.channel.gds, point.gs.1, point.gd.1],
-            capacitances: [capgs, capgd],
+            capacitances: [source_cap, drain_cap],
         })
     }
 
@@ -751,7 +746,7 @@ impl Device for Mesfet {
         let point = self.point(&op, vgs, vgd, context.model_context.gmin)?;
         let m = self.instance.m;
         let temperature = context.circuit_kelvin();
-        let [gdpr, gspr] =
+        let [drain_series, source_series] =
             jfet::series_conductances(self.instance.area, self.model.rd, self.model.rs);
         let cd = point.channel.current - point.gd.0;
         let flicker = m * self.model.kf * (self.model.af * cd.abs().max(N_MINLOG).ln()).exp();
@@ -761,8 +756,8 @@ impl Device for Mesfet {
             temperature,
         };
         sources.extend([
-            NoiseSource::new("_rd", [d, self.terminals[0]], thermal(gdpr * m)),
-            NoiseSource::new("_rs", [s, self.terminals[2]], thermal(gspr * m)),
+            NoiseSource::new("_rd", [d, self.terminals[0]], thermal(drain_series * m)),
+            NoiseSource::new("_rs", [s, self.terminals[2]], thermal(source_series * m)),
             NoiseSource::new(
                 "_id",
                 [d, s],

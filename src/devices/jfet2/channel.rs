@@ -28,33 +28,33 @@ impl Model {
         &self,
         gs: &T,
         gd: &T,
-        trap_gs: &T,
-        trap_gd: &T,
+        source_trap: &T,
+        drain_trap: &T,
     ) -> Modulation<T> {
         let overdrive = gs.offset(-self.vto);
-        let low = trap_gd.scaled_add(
+        let low = drain_trap.scaled_add(
             self.lfg2,
-            &trap_gs.scaled_add(-self.lfg1, &gs.constant(self.lfgam)),
+            &source_trap.scaled_add(-self.lfg1, &gs.constant(self.lfgam)),
         );
-        let overdrive = low.product_add(&trap_gd.scaled(-1.), &overdrive);
-        let eta = trap_gs.scaled_add(
+        let overdrive = low.product_add(&drain_trap.scaled(-1.), &overdrive);
+        let eta = source_trap.scaled_add(
             self.hfe2,
-            &trap_gd.scaled_add(-self.hfe1, &gs.constant(self.hfeta)),
+            &drain_trap.scaled_add(-self.hfe1, &gs.constant(self.hfeta)),
         );
-        let delta_gs = trap_gs.minus(gs);
-        let overdrive = eta.product_add(&delta_gs, &overdrive);
-        let gamma = trap_gd.scaled_add(
+        let source_trap_delta = source_trap.minus(gs);
+        let overdrive = eta.product_add(&source_trap_delta, &overdrive);
+        let gamma = drain_trap.scaled_add(
             self.hfg2,
-            &trap_gs.scaled_add(-self.hfg1, &gs.constant(self.hfgam)),
+            &source_trap.scaled_add(-self.hfg1, &gs.constant(self.hfgam)),
         );
-        let delta_gd = trap_gd.minus(gd);
-        let overdrive = gamma.product_add(&delta_gd, &overdrive);
+        let drain_trap_delta = drain_trap.minus(gd);
+        let overdrive = gamma.product_add(&drain_trap_delta, &overdrive);
         Modulation {
             overdrive,
             eta,
             gamma,
-            delta_gs,
-            delta_gd,
+            delta_gs: source_trap_delta,
+            delta_gd: drain_trap_delta,
         }
     }
 
@@ -68,17 +68,22 @@ impl Model {
         drain: &T,
         mut guard: impl FnMut(usize, &T, Real, Ordering) -> Result<bool, T::Error>,
     ) -> Result<Intrinsic<T>, T::Error> {
-        let vst = drain
+        let transition_voltage = drain
             .scaled_add(self.mvst, &drain.constant(1.))
             .scaled(self.vst);
-        if !guard(3, &overdrive.minus(&vst.scaled(FX)), 0., Greater)? {
+        if !guard(
+            3,
+            &overdrive.minus(&transition_voltage.scaled(FX)),
+            0.,
+            Greater,
+        )? {
             return Ok(Intrinsic {
                 current: drain.constant(0.),
                 gm: 0.,
                 gds: 0.,
             });
         }
-        let large = vst.scaled(MX);
+        let large = transition_voltage.scaled(MX);
         let (vgt, derivative) = if guard(4, &overdrive.minus(&large), 0., Greater)? {
             let derivative = EMX / (EMX + 1.);
             (
@@ -86,22 +91,25 @@ impl Model {
                 derivative,
             )
         } else {
-            let exp = overdrive.ratio(&vst)?.exponential();
+            let exp = overdrive.ratio(&transition_voltage)?.exponential();
             let derivative = exp.point() / (1. + exp.point());
-            (vst.times(&exp.logarithm_one_plus()?), derivative)
+            (
+                transition_voltage.times(&exp.logarithm_one_plus()?),
+                derivative,
+            )
         };
         let p_m_q = self.p - self.q;
         let drain_scale = vgt.power(p_m_q)?.scaled(op.d3);
         let vdp = drain.times(&drain_scale);
         let vsat_fac = vgt.ratio(&vgt.scaled_add(self.mxi, &drain.constant(op.xi_woo)))?;
-        let vsat = vgt.ratio(&vsat_fac.offset(1.))?;
-        let half = vsat.scaled(0.5);
+        let saturation_voltage = vgt.ratio(&vsat_fac.offset(1.))?;
+        let half = saturation_voltage.scaled(0.5);
         let aa = vdp.scaled_add(op.za, &half);
         let a_aa = vdp.scaled_add(op.za, &half.scaled(-1.));
         let knee = half.scaled(self.z.sqrt());
         let rpt = saturation_norm(&aa, &knee, self.z == 0., 5, &mut guard)?;
         let a_rpt = saturation_norm(&a_aa, &knee, self.z == 0., 6, &mut guard)?;
-        let vdt = vsat.times(&vdp.scaled(op.za).ratio(&rpt.midpoint(&a_rpt))?);
+        let vdt = saturation_voltage.times(&vdp.scaled(op.za).ratio(&rpt.midpoint(&a_rpt))?);
         let exponent = self.q - 1.;
         let full = vgt.power(exponent)?;
         let ratio = vdt.ratio(&vgt)?;
@@ -135,9 +143,9 @@ impl Model {
         gds *= dvdt_dvdp;
         gm += gds * p_m_q * vdp.point() / vgt.point();
         gds *= drain_scale.point();
-        if vst.point() != 0. {
+        if transition_voltage.point() != 0. {
             gds += gm * self.vst * self.mvst * overdrive.point().mul_add(-derivative, vgt.point())
-                / vst.point();
+                / transition_voltage.point();
         }
         gm *= derivative;
         Ok(Intrinsic { current, gm, gds })

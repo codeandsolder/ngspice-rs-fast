@@ -32,8 +32,8 @@ impl Hfet1 {
         });
         let gs = controls[0].input(0, context)?;
         let gd = controls[1].input(1, context)?;
-        let gspp: Law = controls[2].input(2, context)?;
-        let gdpp: Law = controls[3].input(3, context)?;
+        let source_charge_bias: Law = controls[2].input(2, context)?;
+        let drain_charge_bias: Law = controls[3].input(3, context)?;
         let signed_drain = gs.minus(&gd);
         let inverse = context.guard_compare(0, &signed_drain.value, 0., Less)?;
         let orientation = if inverse { -1. } else { 1. };
@@ -88,8 +88,8 @@ impl Hfet1 {
         for (slot, value) in [
             (slot::VGS, gs.point()),
             (slot::VGD, gd.point()),
-            (slot::VGSPP, gspp.point()),
-            (slot::VGDPP, gdpp.point()),
+            (slot::VGSPP, source_charge_bias.point()),
+            (slot::VGDPP, drain_charge_bias.point()),
             (slot::CG, point.cgs.point() + point.cgd.point()),
             (slot::CD, channel.point() - point.cgd.point()),
             (slot::CGS, point.cgs.point()),
@@ -105,21 +105,17 @@ impl Hfet1 {
         ] {
             context.candidate_state(slot, value)?;
         }
-        for (nodes, conductance) in [
-            [n.d, n.dp],
-            [n.s, n.sp],
-            [n.g, n.gp],
-            [n.sp, n.spp],
-            [n.dp, n.dpp],
-        ]
-        .into_iter()
-        .zip(n.series(&derived))
-        {
-            context.linear_resistor(
-                nodes.map(|node| context.unknowns.node_row(node)),
-                m * conductance,
-            )?;
-        }
-        Ok(())
+        super::super::lifecycle::stamp_taylor_series(
+            context,
+            [
+                [n.d, n.dp],
+                [n.s, n.sp],
+                [n.g, n.gp],
+                [n.sp, n.spp],
+                [n.dp, n.dpp],
+            ],
+            n.series(&derived),
+            m,
+        )
     }
 }

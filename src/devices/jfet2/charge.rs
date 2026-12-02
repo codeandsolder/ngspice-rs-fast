@@ -52,21 +52,21 @@ impl Model {
         gd: &T,
         mut guard: impl FnMut(usize, &T, Real, Ordering) -> Result<bool, T::Error>,
     ) -> Result<(T, [T; 2]), T::Error> {
-        let [cgso, cgdo] = [op.czgs, op.czgd];
+        let [source_zero_cap, drain_zero_cap] = [op.czgs, op.czgd];
         let gamma = self.acgam;
-        if cgso == 0. && cgdo == 0. {
+        if source_zero_cap == 0. && drain_zero_cap == 0. {
             let zero = gs.constant(0.);
             return Ok((zero.clone(), [zero.clone(), zero]));
         }
         let vds = gs.minus(gd);
         let gate = gate_extrema(gs, gd, op.alpha.sqrt(), &mut guard)?;
         let [cplus, cminus] = gate.high_weights;
-        let low_charge = vds.scaled_add(gamma, &gate.low).scaled(cgdo);
+        let low_charge = vds.scaled_add(gamma, &gate.low).scaled(drain_zero_cap);
         let low_caps = [
-            cminus.offset(gamma).scaled(cgdo),
-            cplus.offset(-gamma).scaled(cgdo),
+            cminus.offset(gamma).scaled(drain_zero_cap),
+            cplus.offset(-gamma).scaled(drain_zero_cap),
         ];
-        if cgso == 0. {
+        if source_zero_cap == 0. {
             return Ok((low_charge, low_caps));
         }
         let d1_xc = 1. - self.xc;
@@ -89,7 +89,7 @@ impl Model {
             gs.constant(op.vmax)
         };
         let root = gs.constant(1.).minus(&voltage.divided_by(op.pb)).root()?;
-        let cap = derivative.scaled(cgso).ratio(&root)?;
+        let cap = derivative.scaled(source_zero_cap).ratio(&root)?;
         let (extension, cap) = if below {
             (gs.constant(0.), cap)
         } else {
@@ -100,7 +100,7 @@ impl Model {
         let charge = voltage
             .ratio(&gs.constant(1.).midpoint(&root))?
             .plus(&extension)
-            .scaled_add(cgso, &low_charge);
+            .scaled_add(source_zero_cap, &low_charge);
         let caps = [
             cap.product_add(&cplus.offset(gamma), &low_caps[0]),
             cap.product_add(&cminus.offset(-gamma), &low_caps[1]),

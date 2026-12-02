@@ -55,6 +55,10 @@ impl Jfet2 {
             .plus(&voltage.scaled(context.model.gmin)))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "coupled Parker relaxation and gate-charge laws share the same ordered Taylor candidate state"
+    )]
     pub(super) fn stamp_taylor(&self, context: &mut TaylorContext<'_>) -> SpiceResult<()> {
         let op = self.operating(context.model)?;
         let model = &self.model;
@@ -77,7 +81,7 @@ impl Jfet2 {
         } else {
             None
         };
-        let [gs_control, gd_control] = [
+        let [source_control, drain_control] = [
             TaylorControl {
                 rows: [gate, source],
                 polarity: model.pol,
@@ -88,8 +92,8 @@ impl Jfet2 {
             },
         ];
         let controls = [
-            gs_control,
-            gd_control,
+            source_control,
+            drain_control,
             TaylorControl {
                 rows: [gate_rows[0], None],
                 polarity: 1.,
@@ -169,7 +173,7 @@ impl Jfet2 {
             self.gate_current(context, &op, &gs, 8)?,
             self.gate_current(context, &op, &gd, 12)?,
         ];
-        for (current, control) in gates.iter().zip([gs_control, gd_control]) {
+        for (current, control) in gates.iter().zip([source_control, drain_control]) {
             context.local_law(control.rows, current, &controls, scale, None)?;
         }
         if model.has_statz_storage() {
@@ -178,7 +182,7 @@ impl Jfet2 {
             })?;
             for ((cap, control), slot) in caps
                 .iter()
-                .zip([gs_control, gd_control])
+                .zip([source_control, drain_control])
                 .zip([slot::QGS, slot::QGD])
             {
                 context.rate_branch(control.rows, cap, &controls, control, scale, slot)?;

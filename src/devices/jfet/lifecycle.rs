@@ -2,15 +2,6 @@
 //! Physical current equations, thermal memory and Statz laws stay in their
 //! respective device modules.
 
-#![expect(
-    clippy::similar_names,
-    reason = "C equation symbols preserve the reference operations"
-)]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "C stamp and equation symbols"
-)]
-
 use super::slot;
 use crate::devices::limiting;
 use crate::devices::nonlinear::charge::ChargeBranch;
@@ -168,9 +159,13 @@ fn select_junctions(
             return ([v, v], Start::Fixed);
         }
         Linearization::InitialTransient => {
-            let state1 = |slot: usize, fallback: Real| states.accepted(1, slot).unwrap_or(fallback);
+            let previous_value =
+                |slot: usize, fallback: Real| states.accepted(1, slot).unwrap_or(fallback);
             return (
-                [state1(slot::VGS, raw[0]), state1(slot::VGD, raw[1])],
+                [
+                    previous_value(slot::VGS, raw[0]),
+                    previous_value(slot::VGD, raw[1]),
+                ],
                 Start::Fixed,
             );
         }
@@ -187,7 +182,18 @@ fn select_junctions(
         }
         _ => raw,
     };
-    let Some([vgs0, vgd0, cg0, cd0, gm0, gds0, ggs0, ggd0]) = limiting::previous_values(
+    let Some(
+        [
+            previous_source_bias,
+            previous_drain_bias,
+            cg0,
+            cd0,
+            previous_transconductance,
+            previous_output_slope,
+            previous_source_slope,
+            previous_drain_slope,
+        ],
+    ) = limiting::previous_values(
         states,
         [
             slot::VGS,
@@ -199,25 +205,31 @@ fn select_junctions(
             slot::GGS,
             slot::GGD,
         ],
-    ) else {
+    )
+    else {
         return ([vgs, vgd], Start::Exact);
     };
-    let [cghat, cdhat] = predict_currents(
+    let [gate_prediction, drain_prediction] = predict_currents(
         [vgs, vgd],
-        [vgs0, vgd0],
+        [previous_source_bias, previous_drain_bias],
         [cg0, cd0],
-        [gm0, gds0, ggs0, ggd0],
+        [
+            previous_transconductance,
+            previous_output_slope,
+            previous_source_slope,
+            previous_drain_slope,
+        ],
     );
-    let gs = limiting::pnjlim(vgs, vgs0, j.vt, j.vcrit);
-    let gd = limiting::pnjlim(vgd, vgd0, j.vt, j.vcrit);
-    let vgs = limiting::fetlim(gs.value, vgs0, j.vto);
-    let vgd = limiting::fetlim(gd.value, vgd0, j.vto);
+    let gs = limiting::pnjlim(vgs, previous_source_bias, j.vt, j.vcrit);
+    let gd = limiting::pnjlim(vgd, previous_drain_bias, j.vt, j.vcrit);
+    let vgs = limiting::fetlim(gs.value, previous_source_bias, j.vto);
+    let vgd = limiting::fetlim(gd.value, previous_drain_bias, j.vto);
     (
         [vgs, vgd],
         Start::Limited {
             icheck: gs.limited || gd.limited,
-            cghat,
-            cdhat,
+            cghat: gate_prediction,
+            cdhat: drain_prediction,
         },
     )
 }
@@ -226,19 +238,32 @@ fn select_junctions(
 /// rule. Preserve the left-associated C arithmetic.
 fn predict_currents(
     [vgs, vgd]: [Real; 2],
-    [vgs0, vgd0]: [Real; 2],
+    [previous_source_bias, previous_drain_bias]: [Real; 2],
     [cg0, cd0]: [Real; 2],
-    [gm0, gds0, ggs0, ggd0]: [Real; 4],
-) -> [Real; 2] {
-    let delvgs = vgs - vgs0;
-    let delvgd = vgd - vgd0;
-    let delvds = delvgs - delvgd;
     [
-        f64::mul_add(ggs0, delvgs, f64::mul_add(ggd0, delvgd, cg0)),
+        previous_transconductance,
+        previous_output_slope,
+        previous_source_slope,
+        previous_drain_slope,
+    ]: [Real; 4],
+) -> [Real; 2] {
+    let source_delta = vgs - previous_source_bias;
+    let drain_delta = vgd - previous_drain_bias;
+    let channel_delta = source_delta - drain_delta;
+    [
         f64::mul_add(
-            ggd0,
-            -delvgd,
-            f64::mul_add(gds0, delvds, f64::mul_add(gm0, delvgs, cd0)),
+            previous_source_slope,
+            source_delta,
+            f64::mul_add(previous_drain_slope, drain_delta, cg0),
+        ),
+        f64::mul_add(
+            previous_drain_slope,
+            -drain_delta,
+            f64::mul_add(
+                previous_output_slope,
+                channel_delta,
+                f64::mul_add(previous_transconductance, source_delta, cd0),
+            ),
         ),
     ]
 }
@@ -411,37 +436,37 @@ pub(in crate::devices) fn incremental_statz(
     mut evaluate: impl FnMut(Real, Real) -> SpiceResult<(Real, Real, Real)>,
 ) -> SpiceResult<[ChargeBranch; 2]> {
     let accepted = |slot, name| states.accepted(1, slot).ok_or_else(|| missing(name));
-    let vgs1 = accepted(slot::VGS, "vgs")?;
-    let vgd1 = accepted(slot::VGD, "vgd")?;
-    let qgs1 = accepted(slot::QGS, "qgs")?;
-    let qgd1 = accepted(slot::QGD, "qgd")?;
-    let (qa, cgsna, cgdna) = evaluate(vgs, vgd)?;
-    let (qb, _, cgdnb) = evaluate(vgs1, vgd)?;
-    let (qc, cgsnc, _) = evaluate(vgs, vgd1)?;
-    let (qd, _, _) = evaluate(vgs1, vgd1)?;
-    let qgs = 0.5f64.mul_add(qa - qb + qc - qd, qgs1);
-    let qgd = 0.5f64.mul_add(qa - qc + qb - qd, qgd1);
-    let (capgs, capgd) = match rule {
+    let previous_source_bias = accepted(slot::VGS, "vgs")?;
+    let previous_drain_bias = accepted(slot::VGD, "vgd")?;
+    let previous_source_charge = accepted(slot::QGS, "qgs")?;
+    let previous_drain_charge = accepted(slot::QGD, "qgd")?;
+    let (qa, source_present, drain_present) = evaluate(vgs, vgd)?;
+    let (qb, _, drain_cross) = evaluate(previous_source_bias, vgd)?;
+    let (qc, source_cross, _) = evaluate(vgs, previous_drain_bias)?;
+    let (qd, _, _) = evaluate(previous_source_bias, previous_drain_bias)?;
+    let qgs = 0.5f64.mul_add(qa - qb + qc - qd, previous_source_charge);
+    let qgd = 0.5f64.mul_add(qa - qc + qb - qd, previous_drain_charge);
+    let (source_cap, drain_cap) = match rule {
         StatzCapacitance::Averaged => {
             // Preserve the reference sum-then-scale order, including overflow.
-            let gate_source_sum = cgsna + cgsnc;
-            let gate_drain_sum = cgdna + cgdnb;
+            let gate_source_sum = source_present + source_cross;
+            let gate_drain_sum = drain_present + drain_cross;
             (0.5 * gate_source_sum, 0.5 * gate_drain_sum)
         }
-        StatzCapacitance::Present => (cgsna, cgdna),
+        StatzCapacitance::Present => (source_present, drain_present),
     };
-    Ok(gate_charges(qgs, qgd, capgs, capgd))
+    Ok(gate_charges(qgs, qgd, source_cap, drain_cap))
 }
 
 pub(in crate::devices) const fn gate_charges(
     qgs: Real,
     qgd: Real,
-    capgs: Real,
-    capgd: Real,
+    source_cap: Real,
+    drain_cap: Real,
 ) -> [ChargeBranch; 2] {
     [
-        ChargeBranch::new(slot::QGS, qgs, capgs),
-        ChargeBranch::new(slot::QGD, qgd, capgd),
+        ChargeBranch::new(slot::QGS, qgs, source_cap),
+        ChargeBranch::new(slot::QGD, qgd, drain_cap),
     ]
 }
 
@@ -517,19 +542,21 @@ impl Start {
 /// The limited gate comparison is inclusive; held-off and drain comparisons
 /// are strict. This distinction is observable at the convergence boundary.
 fn exceeds(
-    [cghat, cdhat]: [Real; 2],
+    [gate_prediction, drain_prediction]: [Real; 2],
     l: &Loaded,
     (reltol, abstol): (Real, Real),
     inclusive: bool,
 ) -> bool {
-    let gate_error = (cghat - l.cg).abs();
-    let gate_limit = f64::mul_add(reltol, cghat.abs().max(l.cg.abs()), abstol);
+    let gate_error = (gate_prediction - l.cg).abs();
+    let gate_limit = f64::mul_add(reltol, gate_prediction.abs().max(l.cg.abs()), abstol);
     let gate_failed = if inclusive {
         gate_error >= gate_limit
     } else {
         gate_error > gate_limit
     };
-    gate_failed || (cdhat - l.cd).abs() > f64::mul_add(reltol, cdhat.abs().max(l.cd.abs()), abstol)
+    gate_failed
+        || (drain_prediction - l.cd).abs()
+            > f64::mul_add(reltol, drain_prediction.abs().max(l.cd.abs()), abstol)
 }
 
 /// The end of `jfetload.c`/`jfet2load.c`: the convergence check (`icheck`,
@@ -550,30 +577,30 @@ impl GateStamp<'_> {
         self,
         context: &mut StampContext<'_>,
         start: Start,
-        l: &Loaded,
+        loaded: &Loaded,
     ) -> SpiceResult<()> {
         let Self {
             terminals,
             inner,
             polarity: pol,
-            multiplicity: m,
-            series: [gdpr, gspr],
+            multiplicity: multiplicity,
+            series: [drain_series, source_series],
         } = self;
-        start.report(&mut context.states, l)?;
+        start.report(&mut context.states, loaded)?;
         for (slot, value) in [
-            (slot::VGS, l.vgs),
-            (slot::VGD, l.vgd),
-            (slot::CG, l.cg),
-            (slot::CD, l.cd),
-            (slot::CGD, l.cgd),
-            (slot::GM, l.gm),
-            (slot::GDS, l.gds),
-            (slot::GGS, l.ggs),
-            (slot::GGD, l.ggd),
+            (slot::VGS, loaded.vgs),
+            (slot::VGD, loaded.vgd),
+            (slot::CG, loaded.cg),
+            (slot::CD, loaded.cd),
+            (slot::CGD, loaded.cgd),
+            (slot::GM, loaded.gm),
+            (slot::GDS, loaded.gds),
+            (slot::GGS, loaded.ggs),
+            (slot::GGD, loaded.ggd),
         ] {
             context.states.set(slot, value)?;
         }
-        let t = pol;
+        let type_scale = pol;
         let Loaded {
             vgs,
             vgd,
@@ -585,52 +612,67 @@ impl GateStamp<'_> {
             gds,
             ggs,
             ggd,
-        } = *l;
-        let ceqgd = t * f64::mul_add(ggd, -vgd, cgd);
-        let ceqgs = t * f64::mul_add(ggs, -vgs, cg - cgd);
-        let cdreq = t * f64::mul_add(gm, -vgs, f64::mul_add(gds, -vds, cd + cgd));
-        let [d, g, s] = [0, 1, 2].map(|k| terminals[k]);
-        let [dp, _, sp] = inner;
+        } = *loaded;
+        let drain_equivalent = type_scale * f64::mul_add(ggd, -vgd, cgd);
+        let source_equivalent = type_scale * f64::mul_add(ggs, -vgs, cg - cgd);
+        let cdreq = type_scale * f64::mul_add(gm, -vgs, f64::mul_add(gds, -vds, cd + cgd));
+        let [drain, gate, source] = [0, 1, 2].map(|k| terminals[k]);
+        let [inner_drain, _, inner_source] = inner;
         // A perturbation cannot create an edge between prepared aliases:
         // remove its conductance before summing an intrinsic diagonal.
-        let gdpr = if d == dp { 0. } else { gdpr };
-        let gspr = if s == sp { 0. } else { gspr };
+        let drain_series = if drain == inner_drain {
+            0.
+        } else {
+            drain_series
+        };
+        let source_series = if source == inner_source {
+            0.
+        } else {
+            source_series
+        };
         if context.matrix.capturing_bias_residual() {
             let raw = [
-                t * (context.node_voltage(g) - context.node_voltage(sp)),
-                t * (context.node_voltage(g) - context.node_voltage(dp)),
+                type_scale * (context.node_voltage(gate) - context.node_voltage(inner_source)),
+                type_scale * (context.node_voltage(gate) - context.node_voltage(inner_drain)),
             ];
             if raw[0].to_bits() != vgs.to_bits() || raw[1].to_bits() != vgd.to_bits() {
                 context.states.report_nonconvergence()?;
             }
-            context.bias_current_branch([g, sp], m * t * (cg - cgd))?;
-            context.bias_current_branch([g, dp], m * t * cgd)?;
-            context.bias_current_branch([dp, sp], m * t * (cd + cgd))?;
-            context.bias_conductance_branch([d, dp], m * gdpr)?;
-            context.bias_conductance_branch([s, sp], m * gspr)?;
+            context.bias_current_branch(
+                [gate, inner_source],
+                multiplicity * type_scale * (cg - cgd),
+            )?;
+            context.bias_current_branch([gate, inner_drain], multiplicity * type_scale * cgd)?;
+            context.bias_current_branch(
+                [inner_drain, inner_source],
+                multiplicity * type_scale * (cd + cgd),
+            )?;
+            context.bias_conductance_branch([drain, inner_drain], multiplicity * drain_series)?;
+            context
+                .bias_conductance_branch([source, inner_source], multiplicity * source_series)?;
         }
-        context.stamp_rhs(g, m * (-ceqgs - ceqgd))?;
-        context.stamp_rhs(dp, m * (-cdreq + ceqgd))?;
-        context.stamp_rhs(sp, m * (cdreq + ceqgs))?;
+        context.stamp_rhs(gate, multiplicity * (-source_equivalent - drain_equivalent))?;
+        context.stamp_rhs(inner_drain, multiplicity * (-cdreq + drain_equivalent))?;
+        context.stamp_rhs(inner_source, multiplicity * (cdreq + source_equivalent))?;
         context.stamp_fixed(
             [
-                (d, dp, -gdpr),
-                (g, dp, -ggd),
-                (g, sp, -ggs),
-                (s, sp, -gspr),
-                (dp, d, -gdpr),
-                (dp, g, gm - ggd),
-                (dp, sp, -gds - gm),
-                (sp, g, -ggs - gm),
-                (sp, s, -gspr),
-                (sp, dp, -gds),
-                (d, d, gdpr),
-                (g, g, ggd + ggs),
-                (s, s, gspr),
-                (dp, dp, gdpr + gds + ggd),
-                (sp, sp, gspr + gds + gm + ggs),
+                (drain, inner_drain, -drain_series),
+                (gate, inner_drain, -ggd),
+                (gate, inner_source, -ggs),
+                (source, inner_source, -source_series),
+                (inner_drain, drain, -drain_series),
+                (inner_drain, gate, gm - ggd),
+                (inner_drain, inner_source, -gds - gm),
+                (inner_source, gate, -ggs - gm),
+                (inner_source, source, -source_series),
+                (inner_source, inner_drain, -gds),
+                (drain, drain, drain_series),
+                (gate, gate, ggd + ggs),
+                (source, source, source_series),
+                (inner_drain, inner_drain, drain_series + gds + ggd),
+                (inner_source, inner_source, source_series + gds + gm + ggs),
             ]
-            .map(|(r, c, value)| (r, c, m * value)),
+            .map(|(r, c, value)| (r, c, multiplicity * value)),
         )?;
         Ok(())
     }

@@ -24,14 +24,14 @@ enum GateCapacitance {
 }
 
 impl GateCapacitance {
-    fn pencil(self, m: Real, [capgs, capgd]: [Real; 2]) -> Option<Real> {
+    fn pencil(self, m: Real, [source_cap, drain_cap]: [Real; 2]) -> Option<Real> {
         match self {
             Self::None => None,
-            Self::Both => Some(m * (capgd + capgs)),
-            Self::Drain => Some(m * capgd),
-            Self::Source => Some(m * capgs),
-            Self::NegativeDrain => Some(-(m * capgd)),
-            Self::NegativeSource => Some(-(m * capgs)),
+            Self::Both => Some(m * (drain_cap + source_cap)),
+            Self::Drain => Some(m * drain_cap),
+            Self::Source => Some(m * source_cap),
+            Self::NegativeDrain => Some(-(m * drain_cap)),
+            Self::NegativeSource => Some(-(m * source_cap)),
         }
     }
 }
@@ -51,7 +51,7 @@ fn gate_entries(
     terminals: &[NodeId],
     inner: [NodeId; 3],
     m: Real,
-    [gdpr, gspr]: [Real; 2],
+    [drain_series, source_series]: [Real; 2],
     [gm, gds, ggs, ggd]: [Real; 4],
     mes_pencil: bool,
 ) -> [GateEntry; 15] {
@@ -59,38 +59,38 @@ fn gate_entries(
     let [d, g, s] = [0, 1, 2].map(|k| terminals[k]);
     let [dp, _, sp] = inner;
     // Apply the DC topology rule before grouping AC and PZ diagonals.
-    let gdpr = if d == dp { 0. } else { gdpr };
-    let gspr = if s == sp { 0. } else { gspr };
+    let drain_series = if d == dp { 0. } else { drain_series };
+    let source_series = if s == sp { 0. } else { source_series };
     let [gg, dd, ss] = if mes_pencil {
         // mespzld.c's actual left-associated expressions. Do not correct
         // C's precedence mistake by scaling the whole diagonal.
         [
             m.mul_add(ggd, ggs),
-            m.mul_add(gdpr, gds) + ggd,
-            m.mul_add(gspr, gds) + gm + ggs,
+            m.mul_add(drain_series, gds) + ggd,
+            m.mul_add(source_series, gds) + gm + ggs,
         ]
     } else {
         [
             m * (ggd + ggs),
-            m * (gdpr + gds + ggd),
-            m * (gspr + gds + gm + ggs),
+            m * (drain_series + gds + ggd),
+            m * (source_series + gds + gm + ggs),
         ]
     };
     [
-        (d, d, m * gdpr, Cap::None),
+        (d, d, m * drain_series, Cap::None),
         (g, g, gg, Cap::Both),
-        (s, s, m * gspr, Cap::None),
+        (s, s, m * source_series, Cap::None),
         (dp, dp, dd, Cap::Drain),
         (sp, sp, ss, Cap::Source),
-        (d, dp, -(m * gdpr), Cap::None),
+        (d, dp, -(m * drain_series), Cap::None),
         (g, dp, -(m * ggd), Cap::NegativeDrain),
         (g, sp, -(m * ggs), Cap::NegativeSource),
-        (s, sp, -(m * gspr), Cap::None),
-        (dp, d, -(m * gdpr), Cap::None),
+        (s, sp, -(m * source_series), Cap::None),
+        (dp, d, -(m * drain_series), Cap::None),
         (dp, g, m * (-ggd + gm), Cap::NegativeDrain),
         (dp, sp, m * (-gds - gm), Cap::None),
         (sp, g, m * (-ggs - gm), Cap::NegativeSource),
-        (sp, s, -(m * gspr), Cap::None),
+        (sp, s, -(m * source_series), Cap::None),
         (sp, dp, -(m * gds), Cap::None),
     ]
     .map(|(row, col, conductance, capacitance)| GateEntry {
@@ -137,8 +137,8 @@ impl GateLinearization {
         inner: [NodeId; 3],
         m: Real,
     ) -> SpiceResult<()> {
-        let [capgs, capgd] = self.capacitances;
-        ac_gate_capacitances(context, inner, m, capgs, capgd)?;
+        let [source_cap, drain_cap] = self.capacitances;
+        ac_gate_capacitances(context, inner, m, source_cap, drain_cap)?;
         ac_conductances(context, terminals, inner, m, self.series, self.intrinsic)
     }
 
@@ -217,18 +217,18 @@ pub(in crate::devices) fn ac_gate_capacitances(
     context: &mut LinearContext<'_>,
     inner: [NodeId; 3],
     m: Real,
-    capgs: Real,
-    capgd: Real,
+    source_cap: Real,
+    drain_cap: Real,
 ) -> SpiceResult<()> {
     let [dp, g, sp] = inner;
     for (row, col, terms, scale) in [
-        (g, g, &[capgd, capgs][..], m),
-        (dp, dp, &[capgd][..], m),
-        (sp, sp, &[capgs][..], m),
-        (g, dp, &[capgd][..], -m),
-        (g, sp, &[capgs][..], -m),
-        (dp, g, &[capgd][..], -m),
-        (sp, g, &[capgs][..], -m),
+        (g, g, &[drain_cap, source_cap][..], m),
+        (dp, dp, &[drain_cap][..], m),
+        (sp, sp, &[source_cap][..], m),
+        (g, dp, &[drain_cap][..], -m),
+        (g, sp, &[source_cap][..], -m),
+        (dp, g, &[drain_cap][..], -m),
+        (sp, g, &[source_cap][..], -m),
     ] {
         context.scaled_dynamic_sum(row, col, terms, scale)?;
     }
