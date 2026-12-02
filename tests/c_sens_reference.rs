@@ -490,26 +490,17 @@ fn diode_breakdown_replay_uses_circuit_reltol() {
 #[ignore = "requires absolute NGSPICE_BIN; runs C batch mode out of process"]
 fn level3_diode_geometry_sensitivity_matches_c() {
     for analysis in ["dc", "ac dec 1 1k 10k"] {
-        // The pinned C parser allocates seven filter entries plus its terminator,
-        // but increments its capacity unconditionally. An eighth filter can
-        // corrupt memory. Compare two defined walks; test Rust's combined
-        // selection independently.
-        for (group, filters) in [
-            ("instance", "d1_area d1_pj d1_m d1_w d1_l d1_wm d1_lm"),
-            ("model", "d1:xw d1:xm d1:xom"),
-        ] {
-            let deck = format!(
-                "level3 sensitivity\n.options reltol=1e-9 scale=.1\n\
+        // The C parser initially allocates seven pointers (including the
+        // terminating null), then advances its capacity without reallocating.
+        // Six patterns select all ten original coordinates in the same order,
+        // preserving the reference perturbation sequence without its overflow.
+        let deck = format!(
+            "level3 sensitivity\n.options reltol=1e-9 scale=.1\n\
              v1 in 0 dc 2 ac 1\nr1 in a 500\n\
              d1 a 0 dm w=2 l=3 m=2 wm=2 lm=3\n\
              .model dm d(level=3 is=1e-14 n=1.3 rs=7.3 cjo=1p xom=10000 xw=.5 xm=.2)\n\
-             .sens v(a) {filters} {analysis}\n.end\n"
-            );
-            compare_with_c(
-                &format!("level3-geometry-{group}-{analysis}"),
-                &DeckInputs::same(&deck),
-                NONLINEAR,
-            );
-        }
+             .sens v(a) d1_area d1_pj d1_? d1_?m d1:xw d1:x*m {analysis}\n.end\n"
+        );
+        compare_with_c("level3-geometry", &DeckInputs::same(&deck), NONLINEAR);
     }
 }

@@ -242,7 +242,7 @@ fn filters_select_parameter_names() {
     );
 }
 
-/// Unlike the pinned C parser, the filter list has no seven-entry limit.
+/// Unlike the pinned C parser, the filter list grows without a fixed capacity.
 /// Model grading and instance multiplier are distinct coordinates.
 #[test]
 fn long_filter_lists_preserve_all_diode_coordinates() {
