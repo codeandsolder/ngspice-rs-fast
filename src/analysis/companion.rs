@@ -3199,9 +3199,13 @@ impl Driver<'_> {
                 })
             }
             Err(crate::analysis::newton::NewtonFailure {
-                last_iterate: Some(last),
+                resume: Some(resume),
                 ..
-            }) => Ok(Trial::NotConverged { last }),
+            }) if resume.reason == crate::analysis::newton::NewtonResumeReason::IterationLimit => {
+                Ok(Trial::NotConverged {
+                    last: resume.values,
+                })
+            }
             Err(failure) => Err(failure.error),
         }
     }
