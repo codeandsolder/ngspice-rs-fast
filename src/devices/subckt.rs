@@ -274,6 +274,11 @@ pub(crate) fn expand_with_prepared_output(
     }
     if netlist.cards.is_empty() {
         hoisted_fourier.extend_from_slice(fourier);
+        for (index, definition) in netlist.subcircuits.iter().enumerate() {
+            if dependencies.root_retained(index) {
+                hoist_definition_fourier(definition, &mut hoisted_fourier);
+            }
+        }
     }
     let mut budget = EvalBudget::default();
     let binder = crate::netlist::prepared_initialization::Binder::new(netlist, root, &mut budget)?;
@@ -391,14 +396,7 @@ impl<'a> PreparedIndex<'a> {
             return Ok(Self(index));
         }
         let mut identities = BTreeMap::<WaveformKey, usize>::new();
-        for (definition, devices) in std::iter::once((&[][..], netlist.devices.as_slice())).chain(
-            (0..dependencies.len()).map(|id| {
-                (
-                    dependencies.names(id),
-                    dependencies.definition(netlist, id).devices.as_slice(),
-                )
-            }),
-        ) {
+        for (definition, devices) in dependencies.device_scopes(netlist) {
             for device in devices
                 .iter()
                 .filter(|device| matches!(device.designator, 'v' | 'i'))
@@ -497,10 +495,12 @@ impl ModelDemandPlan {
         for (scope, devices) in
             model_reference_scopes(netlist, dependencies, dependencies.retained())
         {
-            for device in devices {
-                let Some(name) = model_reference(device) else {
-                    continue;
-                };
+            let mut seen = BTreeSet::new();
+            for name in devices
+                .iter()
+                .filter_map(model_reference)
+                .filter(|name| seen.insert(*name))
+            {
                 for id in lexical_model_frames(dependencies, scope) {
                     if frames[id].retain(name) {
                         break;
@@ -512,12 +512,16 @@ impl ModelDemandPlan {
         // resurrect declarations removed by source retention.
         for (scope, devices) in model_reference_scopes(netlist, dependencies, dependencies.active())
         {
-            for device in devices {
-                let Some(name) = model_reference(device) else {
-                    continue;
-                };
+            let mut seen = BTreeSet::new();
+            for (name, mos) in devices
+                .iter()
+                .filter_map(|device| {
+                    model_reference(device).map(|name| (name, device.designator == 'm'))
+                })
+                .filter(|reference| seen.insert(*reference))
+            {
                 for id in lexical_model_frames(dependencies, scope) {
-                    if frames[id].bind(name, device.designator == 'm') {
+                    if frames[id].bind(name, mos) {
                         break;
                     }
                 }

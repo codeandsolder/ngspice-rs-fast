@@ -430,6 +430,20 @@ impl SubcircuitDependencies {
         &self.definitions[id].names
     }
 
+    pub(crate) fn device_scopes<'a>(
+        &'a self,
+        netlist: &'a super::ast::Netlist,
+    ) -> impl Iterator<Item = (&'a [String], &'a [super::ast::DeviceInstance])> + 'a {
+        std::iter::once((&[][..], netlist.devices.as_slice())).chain((0..self.len()).map(
+            move |id| {
+                (
+                    self.names(id),
+                    self.definition(netlist, id).devices.as_slice(),
+                )
+            },
+        ))
+    }
+
     pub(crate) fn owner(&self, id: usize) -> Option<usize> {
         self.definitions[id].owner
     }

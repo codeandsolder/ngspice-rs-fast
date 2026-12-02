@@ -161,14 +161,7 @@ impl Index {
             return Ok(Self::default());
         }
         let mut cards = BTreeMap::new();
-        for (definition, devices) in std::iter::once((&[][..], netlist.devices.as_slice())).chain(
-            (0..dependencies.len()).map(|id| {
-                (
-                    dependencies.names(id),
-                    dependencies.definition(netlist, id).devices.as_slice(),
-                )
-            }),
-        ) {
+        for (definition, devices) in dependencies.device_scopes(netlist) {
             for card in devices {
                 if let Some(key) = identity(card, definition) {
                     cards
