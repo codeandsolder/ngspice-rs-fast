@@ -12,7 +12,11 @@ covers 153 fixtures.
 
 `parser/linear.rs` uses a scope-local declaration index, including ancestor and
 forward declarations before `.end`, excluding child/sibling/control scopes.
-It does not check model family or evaluate geometry/defaults. Examples:
+This index disambiguates bare keyword names from setters; it does not
+require a bare non-keyword reference to have a source declaration. Model
+resolution takes place against the expanded physical catalog, so generated
+colon-qualified names can be referenced and dead bodies do not force
+lookup. It does not check model family or evaluate geometry/defaults. Examples:
 
 ```spice
 r1 a 0 1k                  ; ordinary literal (unchanged)
@@ -28,8 +32,8 @@ be model references; `keyword=value` stays an assignment. An initial numeric
 literal stays a scalar even if a model has that name. Numeric-looking passive
 model references **after a scalar** remain explicit gaps: live C probing of
 `r1 a 0 1k 123` did not prove model semantics (C reported resistance 123).
-Unknown passive names, expressions/flags, malformed/trailing tokens and overflowing
-scalars never result in a partial successful AST. Model-less R/C/L still require
+Unknown bare model names remain references until elaboration; malformed
+assignments, trailing tokens and overflowing scalars remain parse errors. Model-less R/C/L still require
 an explicit scalar. No AST parameter/default is synthesized for omitted values.
 
 References: `inp2r.c`, `inp2c.c`, `inp2l.c` and ordered `INPdevSet` calls.
@@ -43,7 +47,7 @@ Public interfaces live in `devices`, not the parser or maths crates:
   state. Names are case-insensitive; the **first declaration wins**, as in
   `inpmkmod.c::INPmakeMod`. Shadowed cards stay visible in the AST.
 - `resolve(&instance)` returns `Option<ResolvedModel>` (literal devices need no
-  model), reports missing D/Q/M references and wrong families, and validates
+  model), reports missing model references and wrong families, and validates
   selectors. Model and node namespaces remain separate: `gnd`, `0` and numeric
   model names are not rewritten by lookup. C's broad ground-name preprocessing
   is a deliberate, unproven collision divergence, not a parity claim.

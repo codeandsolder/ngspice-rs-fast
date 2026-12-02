@@ -118,19 +118,23 @@ fn numeric_names_remain_scalars_and_ambiguous_model_references_fail() {
 }
 
 #[test]
-fn lookup_is_deck_local_stops_at_end_and_excludes_scopes() {
+fn bare_model_references_are_resolved_against_the_expanded_deck() {
+    use ngspice_rs::devices::Circuit;
     for body in [
         "r1 a 0 missing",
         "r1 a 0 mdl\n.end\n.model mdl r",
         "r1 a 0 mdl\n.subckt sub a b\n.model mdl r\n.ends sub",
         "r1 a 0 mdl\n.control\n.model mdl r\n.endc",
+        "r1 a 0 unresolved r=1k",
     ] {
-        let error = parse(body).unwrap_err();
-        assert!(error.is_not_yet_ported(), "{body}: {error}");
+        let n = parse(body).unwrap();
+        assert!(n.devices[0].model.is_some(), "{body}");
+        let error = Circuit::from_netlist(&n).unwrap_err();
+        assert!(error.to_string().contains("not defined"), "{error}");
         assert!(error.to_string().contains("passives.cir:2:"), "{error}");
     }
-    parse("r1 a 0 mdl\n.model mdl r").unwrap();
-    assert!(parse("r1 a 0 mdl").is_err());
+    let n = parse("r1 a 0 mdl\n.model mdl r(r=1k)").unwrap();
+    assert!(Circuit::from_netlist(&n).is_ok());
 }
 
 #[test]
@@ -179,7 +183,6 @@ fn malformed_extended_and_overflow_forms_commit_errors() {
         "mdl extra",
         "mdl \"expr\"",
         "\"expr\" mdl",
-        "unresolved r=1k",
         "mdl w=\"expr\"",
         "mdl r=1k mdl",
     ] {

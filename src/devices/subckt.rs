@@ -584,11 +584,12 @@ impl ModelDemandFrame {
     }
 
     fn retain(&mut self, name: &str) -> bool {
-        let mut found = false;
-        if let Some(declarations) = self.declarations.get(name) {
+        let mut found = if let Some(declarations) = self.declarations.get(name) {
             self.demand.retain(declarations);
-            found = true;
-        }
+            true
+        } else {
+            false
+        };
         for declarations in self.declarations.bins(name) {
             self.demand.retain(declarations);
             found = true;
@@ -1694,7 +1695,7 @@ impl<'a> Expander<'a> {
     fn emit_card(&mut self, card: ModelCard) -> SpiceResult<()> {
         if self.models.len() >= self.limits.max_devices {
             return Err(SpiceError::parse(
-                card.location.clone(),
+                card.location,
                 "subcircuit expansion exceeds model declaration budget",
             ));
         }

@@ -451,14 +451,18 @@ fn local_models_are_renamed_per_instance_and_do_not_leak_to_siblings() {
         ["rm", "-", "x1:am", "x2:am", "rm"],
         "a body reaches the root declaration through the parent link"
     );
-    // A sibling body cannot name it at all: the parser only inherits ancestor
-    // declarations, so a sideways reference is rejected before elaboration.
-    let leaky = Parser::new().parse_deck(&parse_deck_text(
-        Path::new("subckts.cir"),
-        "subcircuits\n.subckt a x y\n.model am r(r=1k)\nr1 x y am\n.ends a\n\
-         .subckt b x y\nr1 x y am\n.ends b\n.end\n",
-    ));
-    assert!(leaky.is_err(), "a sibling must not see 'am'");
+    // An unresolved name in an inactive body is harmless. When instantiated,
+    // a sibling still cannot capture the declaration from another body.
+    let siblings =
+        ".subckt a x y\n.model am r(r=1k)\nr1 x y am\n.ends a\n.subckt b x y\nr1 x y am\n.ends b\n";
+    assert!(circuit(&format!("{siblings}v1 in 0 1\nr1 in 0 1k")).is_ok());
+    let error = circuit(&format!("{siblings}v1 in 0 1\nx1 in 0 a\nx2 in 0 b")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("model 'am' referenced by r.x2.r1 is not defined"),
+        "{error}"
+    );
 }
 
 #[test]

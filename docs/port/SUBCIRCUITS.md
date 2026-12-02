@@ -18,7 +18,7 @@ model resolver in `src/devices/models.rs`.
 
 | Input | Behaviour |
 | --- | --- |
-| `.subckt name t1 t2 … [p=v …]` … `.ends [name]` | definition, name case-insensitive |
+| `.subckt name t1 t2 … [p=v …]` … `.ends [name]` | definition, name case-insensitive; first declaration in each scope wins |
 | `Xname n1 n2 … subckt [p=v …]` | instance; the last connection is the target |
 | Formal default `p=v` or `p={expr}` | one `.param` definition, ordered before the body's `.param` cards |
 | Instance override `p=v` / `p={expr}` | bound value in the instance scope, evaluated at the call site |
