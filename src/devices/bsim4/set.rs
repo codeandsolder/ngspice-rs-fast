@@ -6,7 +6,7 @@
 //! its quirk that any VERSION beginning `4.8` selects the 4.8.3 equations.
 
 use super::fields::{Instance, Model};
-use super::geo::rdseff_geo;
+use super::geo::{DiffusionLayout, DiffusionTerminal};
 use super::host::node;
 use super::{InputType, ModelParameters, parameters};
 use crate::devices::schema::temperature_kelvin;
@@ -877,18 +877,12 @@ struct TopologyPlan {
     charge: bool,
 }
 
-#[derive(Clone, Copy)]
-enum SeriesTerminal {
-    Drain,
-    Source,
-}
-
 /// C's series-resistance decision is made for drain and then source.
 /// Keeping the call order also preserves geometry diagnostic order.
 fn needs_prime(
     m: &Model,
     h: &Instance,
-    terminal: SeriesTerminal,
+    terminal: DiffusionTerminal,
     noise_analysis: bool,
     warnings: &mut Vec<String>,
 ) -> bool {
@@ -898,9 +892,9 @@ fn needs_prime(
     if m.sheetResistance <= 0.0 || m.sheetResistance.is_nan() {
         return false;
     }
-    let (given, squares, side) = match terminal {
-        SeriesTerminal::Drain => (h.drainSquaresGiven, h.drainSquares, 0),
-        SeriesTerminal::Source => (h.sourceSquaresGiven, h.sourceSquares, 1),
+    let (given, squares) = match terminal {
+        DiffusionTerminal::Drain => (h.drainSquaresGiven, h.drainSquares),
+        DiffusionTerminal::Source => (h.sourceSquaresGiven, h.sourceSquares),
     };
     if given {
         return squares > 0.0;
@@ -908,19 +902,17 @@ fn needs_prime(
     if h.rgeoMod == 0 {
         return false;
     }
-    rdseff_geo(
-        h.nf,
-        h.geoMod,
-        h.rgeoMod,
-        h.min,
-        h.w,
-        m.sheetResistance,
-        m.dmcg - m.dmcgt,
-        m.dmci,
-        m.dmdg - m.dmcgt,
-        side,
-        warnings,
-    ) > 0.0
+    DiffusionLayout {
+        fingers: h.nf,
+        geometry: h.geoMod,
+        min_sd: h.min,
+        width: h.w,
+        gate_distance: m.dmcg - m.dmcgt,
+        isolation_distance: m.dmci,
+        merged_distance: m.dmdg - m.dmcgt,
+    }
+    .resistance(h.rgeoMod, m.sheetResistance, terminal, warnings)
+        > 0.0
 }
 
 fn decide_topology(
@@ -929,8 +921,8 @@ fn decide_topology(
     noise_analysis: bool,
     warnings: &mut Vec<String>,
 ) -> TopologyPlan {
-    let drain = needs_prime(m, h, SeriesTerminal::Drain, noise_analysis, warnings);
-    let source = needs_prime(m, h, SeriesTerminal::Source, noise_analysis, warnings);
+    let drain = needs_prime(m, h, DiffusionTerminal::Drain, noise_analysis, warnings);
+    let source = needs_prime(m, h, DiffusionTerminal::Source, noise_analysis, warnings);
     let gate = match h.rgateMod {
         3 => GateNodes::PrimeAndMid,
         value if value > 0 => GateNodes::Prime,

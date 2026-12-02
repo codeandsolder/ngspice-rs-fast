@@ -34,7 +34,7 @@
 
 use super::check::check_model;
 use super::fields::{Instance, Model, SizeParam};
-use super::geo::{pa_eff_geo, parallel_resistance, rdseff_geo};
+use super::geo::{DiffusionLayout, DiffusionTerminal, parallel_resistance};
 use crate::devices::bsim_physics::poly_depletion;
 use crate::primitives::numeric::{scale_power, split_power};
 use crate::primitives::{SpiceError, SpiceResult};
@@ -711,7 +711,6 @@ pub(super) fn temperature_model(
     );
     let (mut dumPs, mut dumPd, mut dumAs, mut dumAd, mut PowWeffWr) =
         (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut DMCGeff, mut DMCIeff, mut DMDGeff) = (0.0_f64, 0.0_f64, 0.0_f64);
     let (mut Nvtms, mut Nvtmd, mut SourceSatCurrent, mut DrainSatCurrent) =
         (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     let (mut T10, mut T11) = (0.0_f64, 0.0_f64);
@@ -1154,7 +1153,6 @@ pub(super) fn temperature_instance(
     );
     let (mut dumPs, mut dumPd, mut dumAs, mut dumAd, mut PowWeffWr) =
         (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut DMCGeff, mut DMCIeff, mut DMDGeff) = (0.0_f64, 0.0_f64, 0.0_f64);
     let (mut T10, mut T11) = (0.0_f64, 0.0_f64);
     let (mut Inv_saref, mut Inv_sbref, mut Inv_sa, mut Inv_sb, mut rho, mut Ldrn, mut dvth0_lod) = (
         0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
@@ -1996,9 +1994,15 @@ pub(super) fn temperature_instance(
                 warnings.push("Warning: The gate conductance reset to 1.0e3 mho.".to_string());
             }
         }
-        DMCGeff = m.dmcg - m.dmcgt;
-        DMCIeff = m.dmci;
-        DMDGeff = m.dmdg - m.dmcgt;
+        let diffusion = DiffusionLayout {
+            fingers: h.nf,
+            geometry: h.geoMod,
+            min_sd: h.min,
+            width: p.weffCJ,
+            gate_distance: m.dmcg - m.dmcgt,
+            isolation_distance: m.dmci,
+            merged_distance: m.dmdg - m.dmcgt,
+        };
         if h.sourcePerimeterGiven {
             if h.sourcePerimeter == 0.0 {
                 h.Pseff = 0.0;
@@ -2016,17 +2020,8 @@ pub(super) fn temperature_instance(
                 }
             }
         } else {
-            (h.Pseff, dumPd, dumAs, dumAd) = pa_eff_geo(
-                h.nf,
-                h.geoMod,
-                h.min,
-                p.weffCJ,
-                DMCGeff,
-                DMCIeff,
-                DMDGeff,
-                (h.Pseff, dumPd, dumAs, dumAd),
-                warnings,
-            );
+            (h.Pseff, dumPd, dumAs, dumAd) =
+                diffusion.area_perimeter((h.Pseff, dumPd, dumAs, dumAd), warnings);
         }
         if h.Pseff < 0.0 {
             h.Pseff = 0.0;
@@ -2049,17 +2044,8 @@ pub(super) fn temperature_instance(
                 }
             }
         } else {
-            (dumPs, h.Pdeff, dumAs, dumAd) = pa_eff_geo(
-                h.nf,
-                h.geoMod,
-                h.min,
-                p.weffCJ,
-                DMCGeff,
-                DMCIeff,
-                DMDGeff,
-                (dumPs, h.Pdeff, dumAs, dumAd),
-                warnings,
-            );
+            (dumPs, h.Pdeff, dumAs, dumAd) =
+                diffusion.area_perimeter((dumPs, h.Pdeff, dumAs, dumAd), warnings);
         }
         if h.Pdeff < 0.0 {
             h.Pdeff = 0.0;
@@ -2068,17 +2054,8 @@ pub(super) fn temperature_instance(
         if h.sourceAreaGiven {
             h.Aseff = h.sourceArea;
         } else {
-            (dumPs, dumPd, h.Aseff, dumAd) = pa_eff_geo(
-                h.nf,
-                h.geoMod,
-                h.min,
-                p.weffCJ,
-                DMCGeff,
-                DMCIeff,
-                DMDGeff,
-                (dumPs, dumPd, h.Aseff, dumAd),
-                warnings,
-            );
+            (dumPs, dumPd, h.Aseff, dumAd) =
+                diffusion.area_perimeter((dumPs, dumPd, h.Aseff, dumAd), warnings);
         }
         if h.Aseff < 0.0 {
             h.Aseff = 0.0;
@@ -2087,17 +2064,8 @@ pub(super) fn temperature_instance(
         if h.drainAreaGiven {
             h.Adeff = h.drainArea;
         } else {
-            (dumPs, dumPd, dumAs, h.Adeff) = pa_eff_geo(
-                h.nf,
-                h.geoMod,
-                h.min,
-                p.weffCJ,
-                DMCGeff,
-                DMCIeff,
-                DMDGeff,
-                (dumPs, dumPd, dumAs, h.Adeff),
-                warnings,
-            );
+            (dumPs, dumPd, dumAs, h.Adeff) =
+                diffusion.area_perimeter((dumPs, dumPd, dumAs, h.Adeff), warnings);
         }
         if h.Adeff < 0.0 {
             h.Adeff = 0.0;
@@ -2110,17 +2078,10 @@ pub(super) fn temperature_instance(
             if h.sourceSquaresGiven {
                 h.sourceConductance = m.sheetResistance * h.sourceSquares;
             } else if h.rgeoMod > 0 {
-                h.sourceConductance = rdseff_geo(
-                    h.nf,
-                    h.geoMod,
+                h.sourceConductance = diffusion.resistance(
                     h.rgeoMod,
-                    h.min,
-                    p.weffCJ,
                     m.sheetResistance,
-                    DMCGeff,
-                    DMCIeff,
-                    DMDGeff,
-                    1,
+                    DiffusionTerminal::Source,
                     warnings,
                 );
             } else {
@@ -2140,17 +2101,10 @@ pub(super) fn temperature_instance(
             if h.drainSquaresGiven {
                 h.drainConductance = m.sheetResistance * h.drainSquares;
             } else if h.rgeoMod > 0 {
-                h.drainConductance = rdseff_geo(
-                    h.nf,
-                    h.geoMod,
+                h.drainConductance = diffusion.resistance(
                     h.rgeoMod,
-                    h.min,
-                    p.weffCJ,
                     m.sheetResistance,
-                    DMCGeff,
-                    DMCIeff,
-                    DMDGeff,
-                    0,
+                    DiffusionTerminal::Drain,
                     warnings,
                 );
             } else {
