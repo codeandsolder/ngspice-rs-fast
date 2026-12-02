@@ -600,10 +600,6 @@ impl Exponential {
         affine_value(self.initial, self.pulsed, weight)
     }
 
-    #[expect(
-        clippy::float_cmp,
-        reason = "select the exact one-sided transition derivative"
-    )]
     pub(super) fn independent_jet(
         self,
         t: Real,
@@ -613,7 +609,7 @@ impl Exponential {
     ) -> crate::maths::taylor::Jet {
         use crate::maths::taylor::Jet;
         let transition = |delay, tau| {
-            if t > delay || (t == delay && limit == Limit::Right) {
+            if limit.reached(t, delay) {
                 Jet::affine(order, -(t - delay) / tau, -scale / tau).exp()
             } else {
                 Jet::constant(order, 1.)
@@ -638,7 +634,7 @@ impl Sffm {
     )]
     fn value_at(self, t: Real, limit: Limit) -> Real {
         let time = t - self.delay;
-        if time < 0. || (time == 0. && limit == Limit::Left) {
+        if limit.pending(time, 0.) {
             return 0.;
         }
         let carrier_angle = modulation_angle(self.carrier, time, phase_radians(self.carrier_phase));
@@ -655,7 +651,7 @@ impl Am {
     )]
     fn value_at(self, t: Real, limit: Limit) -> Real {
         let time = t - self.delay;
-        if time < 0. || (time == 0. && limit == Limit::Left) {
+        if limit.pending(time, 0.) {
             return 0.;
         }
         let carrier_angle = modulation_angle(
@@ -777,10 +773,6 @@ impl SourceFunction {
     }
 
     /// Analytic Taylor coefficients on the chosen side of a delay edge.
-    #[expect(
-        clippy::float_cmp,
-        reason = "waveform derivatives choose an exact one-sided delay branch"
-    )]
     pub(super) fn jet(
         self,
         t: Real,
@@ -789,7 +781,7 @@ impl SourceFunction {
         limit: Limit,
     ) -> SpiceResult<crate::maths::taylor::Jet> {
         use crate::maths::taylor::Jet;
-        let active = |delay| t > delay || (t == delay && limit == Limit::Right);
+        let active = |delay| limit.reached(t, delay);
         let angle = |frequency, elapsed, phase| {
             Jet::affine(
                 order,
