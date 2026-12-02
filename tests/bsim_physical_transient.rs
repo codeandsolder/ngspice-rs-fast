@@ -341,8 +341,7 @@ reversal_cases!(reversal_l54_pmos_cap1, 54, 1, "pmos", -1.);
 reversal_cases!(reversal_l54_nmos_cap2, 54, 2, "nmos", 1.);
 reversal_cases!(reversal_l54_pmos_cap2, 54, 2, "pmos", -1.);
 
-#[path = "support/bsim_physical.rs"]
-pub(crate) mod bsim_physical;
+include!("support/bsim_physical.rs");
 
 fn native_bsim3_germ(family: &str, polarity: f64, cap: i32) -> anyhow::Result<()> {
     use ngspice_rs::devices::{Circuit, ModelContext};
@@ -354,7 +353,7 @@ fn native_bsim3_germ(family: &str, polarity: f64, cap: i32) -> anyhow::Result<()
             Parser::new().parse_deck(&parse_deck_text(Path::new("bsim3-physical.cir"), &text))?;
         let mut circuit = Circuit::from_netlist(&deck)?;
         circuit.finalize()?;
-        bsim_physical::verify_germ(&circuit, &ModelContext::default(), polarity)?;
+        verify_bsim_germ(&circuit, &ModelContext::default(), polarity)?;
     }
     Ok(())
 }

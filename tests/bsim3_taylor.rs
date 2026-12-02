@@ -261,8 +261,8 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
             let mut point = buffer.point();
             artifact.evaluate(&prepared, &voltage, &mut point)?;
             Ok(reference_deficit_rate(
-                &point.current,
-                &point.capacitance,
+                point.current,
+                point.capacitance,
                 if active { slope } else { [0.; 4] },
             ))
         };
@@ -272,41 +272,19 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
     };
     let (time, z) =
         compare_trajectory_samples(&plot, &ramp, step, &label, &mut evaluate, &mut record)?;
-    let states = circuit
-        .final_transient_state()
-        .context("missing accepted state")?;
-    let ordinal = circuit
-        .devices()
-        .iter()
-        .position(|device| device.name() == "m1")
-        .context("missing device")?;
-    let slots = circuit.state_rows(ordinal).context("missing history")?;
-    record(
-        states[slots.start + 28],
-        z,
-        1e-3,
-        2e-9,
-        time,
-        "final deficit",
-    );
+    let [final_z, final_charge, final_current] = accepted_deficit_history(&circuit)?;
+    record(final_z, z, 1e-3, 2e-9, time, "final deficit");
     let (rate, _) = evaluate(time, z, false, None)?;
     let mut point = buffer.point();
-    let final_z = states[slots.start + 28];
     artifact.evaluate(
         &prepared,
         &[end[0], end[1], end[2], end[3], final_z],
         &mut point,
     )?;
     let scale = 2. * polarity;
+    close(final_charge, point.charge[4] / scale, 3e-8, 1e-25, &label);
     close(
-        states[slots.start + 29],
-        point.charge[4] / scale,
-        3e-8,
-        1e-25,
-        &label,
-    );
-    close(
-        states[slots.start + 30],
+        final_current,
         -point.current[4] / scale,
         2e-3,
         2e-10,
@@ -318,6 +296,23 @@ fn independent_trajectory(case: TrajectoryCase, step: f64) -> Result<f64> {
         errors.ratio, errors.worst
     );
     Ok(errors.ratio)
+}
+
+fn accepted_deficit_history(circuit: &ngspice_rs::devices::Circuit) -> Result<[f64; 3]> {
+    let states = circuit
+        .final_transient_state()
+        .context("missing accepted state")?;
+    let ordinal = circuit
+        .devices()
+        .iter()
+        .position(|device| device.name() == "m1")
+        .context("missing device")?;
+    let slots = circuit.state_rows(ordinal).context("missing history")?;
+    Ok([
+        states[slots.start + 28],
+        states[slots.start + 29],
+        states[slots.start + 30],
+    ])
 }
 
 fn verify_bound_germ(

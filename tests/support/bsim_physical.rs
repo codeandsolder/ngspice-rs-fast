@@ -1,17 +1,17 @@
-//! Common physical germ witness for native and source-bound BSIM devices.
-use ngspice_rs::devices::{Circuit, Limit, ModelContext, TransientTiming};
-use ngspice_rs::maths::Vector;
-use ngspice_rs::primitives::SpiceResult;
+// Common physical germ witness for native and source-bound BSIM devices.
+// Included at each integration-test crate root; no exported test-only API.
 
 #[track_caller]
-fn close(actual: f64, expected: f64, absolute: f64, label: &str) {
+fn germ_close(actual: f64, expected: f64, absolute: f64, label: &str) {
     assert!(
         (actual - expected).abs() <= 3e-7f64.mul_add(actual.abs().max(expected.abs()), absolute),
         "{label}: actual {actual:e}, expected {expected:e}"
     );
 }
 
-pub(crate) fn verify_germ(c: &Circuit, model: &ModelContext, polarity: f64) -> SpiceResult<()> {
+fn verify_bsim_germ(c: &ngspice_rs::devices::Circuit, model: &ngspice_rs::devices::ModelContext, polarity: f64) -> ngspice_rs::primitives::SpiceResult<()> {
+    use ngspice_rs::devices::{Limit, TransientTiming};
+    use ngspice_rs::maths::Vector;
     let prepared = c.prepare_run();
     let mut dae = prepared.prepare_physical_dae(model, TransientTiming::new(1e-6, 1e-3, 1e-6)?)?;
     let nodes = c.device("m1").unwrap().terminals();
@@ -64,15 +64,15 @@ pub(crate) fn verify_germ(c: &Circuit, model: &ModelContext, polarity: f64) -> S
             let label = format!(
                 "p={polarity} source_bias={source_bias} gate={gate} drain={drain} body={body}"
             );
-            verify_samples(&mut dae, &taylor, &state, &rows, &label)?;
+            verify_bsim_samples(&mut dae, &taylor, &state, &rows, &label)?;
             for (f, q) in taylor.residual.iter().zip(&taylor.charge) {
-                close(
+                germ_close(
                     rows.iter().map(|&row| f.get(row).unwrap()).sum(),
                     0.,
                     1e-10,
                     "coefficient KCL",
                 );
-                close(
+                germ_close(
                     rows.iter().map(|&row| q.get(row).unwrap()).sum(),
                     0.,
                     1e-21,
@@ -84,13 +84,14 @@ pub(crate) fn verify_germ(c: &Circuit, model: &ModelContext, polarity: f64) -> S
     Ok(())
 }
 
-fn verify_samples(
+fn verify_bsim_samples(
     dae: &mut ngspice_rs::devices::physical_dae::PhysicalDae<'_, '_>,
     taylor: &ngspice_rs::devices::physical_dae::PhysicalDaeTaylor,
-    state: &[Vector],
+    state: &[ngspice_rs::maths::Vector],
     rows: &[usize],
     bias_label: &str,
-) -> SpiceResult<()> {
+) -> ngspice_rs::primitives::SpiceResult<()> {
+    use ngspice_rs::{devices::Limit, maths::Vector};
     for t in [0., 0.125, 0.5] {
         let label = format!("{bias_label} t={t}");
         let mut sample = Vector::zeros(dae.unknown_count());
@@ -114,13 +115,13 @@ fn verify_samples(
                 .iter()
                 .rev()
                 .fold(0., |v: f64, a| v.mul_add(t, a.get(row).unwrap()));
-            close(
+            germ_close(
                 f,
                 scalar.residual.get(row).unwrap(),
                 1e-12,
                 &format!("{label} F[{row}]"),
             );
-            close(
+            germ_close(
                 q,
                 scalar.charge.get(row).unwrap(),
                 1e-21,
@@ -137,13 +138,13 @@ fn verify_samples(
                     .iter()
                     .rev()
                     .fold(0., |v: f64, a| v.mul_add(t, a.get(row, col)));
-                close(
+                germ_close(
                     g,
                     scalar.conductance.get(row, col),
                     1e-11,
                     &format!("{label} G[{row},{col}]"),
                 );
-                close(
+                germ_close(
                     cap,
                     scalar.capacitance.get(row, col),
                     1e-20,
