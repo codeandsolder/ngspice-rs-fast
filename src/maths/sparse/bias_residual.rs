@@ -610,7 +610,7 @@ mod tests {
             value: 1e9,
         }];
         check.component(0, 0.001, true)?;
-        check.component(0, -0.0010005, true)?;
+        check.component(0, -0.001_000_5, true)?;
         check.capture(&matrix, &[], &x)?;
         let tol = BiasResidualTolerance {
             default_row: |_| BiasDefaultRow::Kcl,
