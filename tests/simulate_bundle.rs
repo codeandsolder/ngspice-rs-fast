@@ -511,26 +511,7 @@ fn simetrix_graph_phase_tracks_multiple_turns_and_units() -> anyhow::Result<()> 
     // retaining a continuous phase approaching -360 degrees.
     let (_dir, _, directory) = produced(
         InputFormat::SimetrixDeck,
-        r#"Four pole phase witness
-V1 in 0 0 AC 1
-R1 in p1 1k
-C1 p1 0 159.15494309189535n
-E1 a 0 p1 0 1
-R2 a p2 1k
-C2 p2 0 159.15494309189535n
-E2 b 0 p2 0 1
-R3 b p3 1k
-C3 p3 0 159.15494309189535n
-E3 c 0 p3 0 1
-R4 c out 1k
-C4 out 0 159.15494309189535n
-.ac dec 12 11 110k
-.GRAPH "phase(:out)" analysis=ac measure[0]="Minimum(cv(%curve%))"
-.GRAPH "phase_rad(:out)" analysis=ac measure[0]="Minimum(cv(%curve%))"
-.GRAPH "arg(:out)" analysis=ac measure[0]="Maximum(cv(%curve%))"
-.GRAPH "ph(:out)-phase_rad(:out)*57.29577951308232" analysis=ac measure[0]="Maximum(cv(%curve%))" measure[1]="Minimum(cv(%curve%))"
-.end
-"#,
+        include_str!("fixtures/simetrix_graph/phase.net"),
     )?;
     let (report, raw) = run(&directory)?;
     let result = &report.plots[0].measurements;
@@ -545,6 +526,13 @@ C4 out 0 159.15494309189535n
         .map(|f| (phase(f.re).to_degrees() + 180.).rem_euclid(360.) - 180.)
         .fold(f64::NEG_INFINITY, f64::max);
     close(result[2].value, wrapped, 1e-8);
+    let references = include_str!("fixtures/simetrix_graph/phase.tsv");
+    assert_eq!(references.lines().count(), 3);
+    for (measurement, row) in result.iter().zip(references.lines()) {
+        let (_, reference) = row.split_once('\t').unwrap();
+        let (expected, tolerance) = reference.split_once('\t').unwrap();
+        close(measurement.value, expected.parse()?, tolerance.parse()?);
+    }
     close(result[3].value, 0., 1e-8);
     close(result[4].value, 0., 1e-8);
     Ok(())
