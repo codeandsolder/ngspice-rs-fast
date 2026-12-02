@@ -163,14 +163,15 @@ impl ReceiverBank<'_> {
         }
     }
 
-    pub(super) fn converged_word(&self, context: &ConvergenceContext<'_>) -> SpiceResult<Word> {
+    pub(super) fn convergence(
+        &self,
+        context: &ConvergenceContext<'_>,
+    ) -> SpiceResult<(Word, bool)> {
         let mut storage = [0.; 66];
         let actual = self.samples(&mut storage, context.time, |node| context.voltage(node))?;
-        self.step_word(Self::old(context)?, actual)
-    }
-
-    pub(super) fn convergence_test(&self, context: &ConvergenceContext<'_>) -> SpiceResult<bool> {
-        Ok(self.converged_word(context)? != self.step_word(Self::old(context)?, context.states)?)
+        let old = Self::old(context)?;
+        let word = self.step_word(old, actual)?;
+        Ok((word, word != self.step_word(old, context.states)?))
     }
 
     pub(super) fn refine_trial(

@@ -14,6 +14,7 @@ mod pulse;
 mod range_receiver;
 pub mod rational;
 pub use range_receiver::{GapPolicy, RangeReceiver, RangeSample, RangeState, VoltageRange};
+mod rail_output;
 mod receiver_bank;
 mod resistor_ladder;
 mod sequential_timing;
