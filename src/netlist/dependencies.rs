@@ -308,90 +308,178 @@ impl Reachability {
     }
 }
 
-/// The first declaration of each subcircuit name, with lexical-name indexed
-/// dependencies. Reachability is computed once for recursion checking,
-/// hoisting declarations, and global-node collection.
+/// A definition's stable source identity. The same index can be reused
+/// against a numerically literalized clone of the immutable source tree.
+#[derive(Debug)]
+struct Definition {
+    path: Vec<usize>,
+    names: Vec<String>,
+    owner: Option<usize>,
+    children: std::collections::BTreeMap<String, usize>,
+}
+
+/// One lexical definition index, shared by reachability, model demand,
+/// occurrence expansion and prepared declarations.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "crate-scoped re-export is necessary while unreachable_pub prohibits public visibility"
 )]
 pub(crate) struct SubcircuitDependencies {
-    definitions: std::collections::BTreeMap<String, usize>,
+    definitions: Vec<Definition>,
+    roots: std::collections::BTreeMap<String, usize>,
+    root_ordinals: Vec<usize>,
     active: Vec<bool>,
+    retained: Vec<bool>,
     cycle: Option<Vec<usize>>,
 }
 
 impl SubcircuitDependencies {
     pub(crate) fn new(netlist: &super::ast::Netlist) -> Self {
-        let mut definitions = std::collections::BTreeMap::new();
-        for (index, sub) in netlist.subcircuits.iter().enumerate() {
-            definitions
-                .entry(sub.name.to_ascii_lowercase())
-                .or_insert(index);
-        }
-        if definitions.is_empty() {
-            return Self {
-                definitions,
-                active: Vec::new(),
-                cycle: None,
-            };
-        }
-        let declarations: Vec<_> = definitions.values().copied().collect();
-        let mut dense = vec![0; netlist.subcircuits.len()];
-        for (node, &declaration) in declarations.iter().enumerate() {
-            dense[declaration] = node;
-        }
+        let mut index = Self {
+            definitions: Vec::new(),
+            roots: std::collections::BTreeMap::new(),
+            root_ordinals: Vec::new(),
+            active: Vec::new(),
+            retained: Vec::new(),
+            cycle: None,
+        };
+        index.roots = index.index_scope(&netlist.subcircuits, None, &[], &[]);
         let mut edges = Vec::new();
-        for (node, &declaration) in declarations.iter().enumerate() {
-            edges.extend(
-                subcircuit_targets(
-                    &netlist.subcircuits[declaration].devices,
-                    &definitions,
-                    &dense,
-                )
-                .map(|target| (node, target)),
-            );
+        let mut source_edges = Vec::new();
+        for id in 0..index.len() {
+            let source = index.definition(netlist, id);
+            let top = index.top_level(id);
+            for target in index.targets(Some(id), &source.devices) {
+                edges.push((id, target));
+                source_edges.push((top, index.top_level(target)));
+            }
         }
-        let graph = Dependencies::new(declarations.len(), edges);
-        let reachable = graph.reachable(subcircuit_targets(&netlist.devices, &definitions, &dense));
-        let mut active = vec![false; netlist.subcircuits.len()];
-        for (&declaration, &reached) in declarations.iter().zip(&reachable) {
-            active[declaration] = reached;
-        }
-        let cycle = graph
-            .cycle(&reachable)
-            .map(|path| path.into_iter().map(|node| declarations[node]).collect());
-        Self {
-            definitions,
-            active,
-            cycle,
-        }
+        let roots: Vec<_> = index.targets(None, &netlist.devices).collect();
+        let graph = Dependencies::new(index.len(), edges);
+        index.active = graph.reachable(roots.iter().copied());
+        index.cycle = graph.cycle(&index.active);
+        // The source pruner removes only unused top-level definitions.
+        // Nested syntax within a retained definition participates in model
+        // retention even when that nested body is never instantiated.
+        let source = Dependencies::new(index.len(), source_edges);
+        let retained_roots = source.reachable(roots);
+        index.retained = (0..index.len())
+            .map(|id| retained_roots[index.top_level(id)])
+            .collect();
+        index
     }
 
-    pub(crate) fn active(&self) -> &[bool] {
-        &self.active
+    fn index_scope(
+        &mut self,
+        definitions: &[super::ast::Subcircuit],
+        owner: Option<usize>,
+        path: &[usize],
+        names: &[String],
+    ) -> std::collections::BTreeMap<String, usize> {
+        let mut children = std::collections::BTreeMap::new();
+        for (ordinal, definition) in definitions.iter().enumerate() {
+            let name = definition.name.to_ascii_lowercase();
+            // The first declaration in each lexical scope wins. Retain
+            // structural indices, never re-identify a body by a bare name.
+            let id = self.definitions.len();
+            if owner.is_none() {
+                self.root_ordinals.push(id);
+            }
+            let mut path = path.to_vec();
+            path.push(ordinal);
+            let mut names = names.to_vec();
+            names.push(name.clone());
+            self.definitions.push(Definition {
+                path: path.clone(),
+                names: names.clone(),
+                owner,
+                children: std::collections::BTreeMap::new(),
+            });
+            children.entry(name).or_insert(id);
+            let nested = self.index_scope(&definition.subcircuits, Some(id), &path, &names);
+            self.definitions[id].children = nested;
+        }
+        children
+    }
+
+    fn top_level(&self, mut id: usize) -> usize {
+        while let Some(owner) = self.owner(id) {
+            id = owner;
+        }
+        id
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.definitions.len()
+    }
+
+    pub(crate) fn definition<'a>(
+        &self,
+        netlist: &'a super::ast::Netlist,
+        id: usize,
+    ) -> &'a super::ast::Subcircuit {
+        let mut scope = &netlist.subcircuits;
+        let path = &self.definitions[id].path;
+        for &ordinal in &path[..path.len() - 1] {
+            scope = &scope[ordinal].subcircuits;
+        }
+        &scope[path[path.len() - 1]]
+    }
+
+    pub(crate) fn names(&self, id: usize) -> &[String] {
+        &self.definitions[id].names
+    }
+
+    pub(crate) fn owner(&self, id: usize) -> Option<usize> {
+        self.definitions[id].owner
+    }
+
+    pub(crate) fn resolve(&self, mut scope: Option<usize>, name: &str) -> Option<usize> {
+        let name = crate::primitives::ascii::folded(name);
+        while let Some(id) = scope {
+            if let Some(&target) = self.definitions[id].children.get(name.as_ref()) {
+                return Some(target);
+            }
+            scope = self.owner(id);
+        }
+        self.roots.get(name.as_ref()).copied()
+    }
+
+    fn targets<'a>(
+        &'a self,
+        scope: Option<usize>,
+        devices: &'a [super::ast::DeviceInstance],
+    ) -> impl Iterator<Item = usize> + 'a {
+        devices
+            .iter()
+            .filter(|device| device.designator == 'x')
+            .filter_map(|device| device.model.as_deref())
+            .filter_map(move |name| self.resolve(scope, name))
+    }
+
+    pub(crate) fn active(&self) -> impl Iterator<Item = usize> + '_ {
+        self.active
+            .iter()
+            .enumerate()
+            .filter_map(|(id, active)| active.then_some(id))
+    }
+
+    pub(crate) fn retained(&self) -> impl Iterator<Item = usize> + '_ {
+        self.retained
+            .iter()
+            .enumerate()
+            .filter_map(|(id, retained)| retained.then_some(id))
+    }
+
+    pub(crate) fn root_retained(&self, ordinal: usize) -> bool {
+        self.root_ordinals
+            .get(ordinal)
+            .is_some_and(|&id| self.retained[id])
     }
 
     pub(crate) fn cycle(&self) -> Option<&[usize]> {
         self.cycle.as_deref()
     }
-
-    pub(crate) const fn definitions(&self) -> &std::collections::BTreeMap<String, usize> {
-        &self.definitions
-    }
-}
-
-fn subcircuit_targets<'a>(
-    devices: &'a [super::ast::DeviceInstance],
-    definitions: &'a std::collections::BTreeMap<String, usize>,
-    dense: &'a [usize],
-) -> impl Iterator<Item = usize> + 'a {
-    devices
-        .iter()
-        .filter(|device| device.designator == 'x')
-        .filter_map(|device| device.model.as_ref())
-        .filter_map(|name| definitions.get(crate::primitives::ascii::folded(name).as_ref()))
-        .map(|&declaration| dense[declaration])
 }
 
 #[cfg(test)]
