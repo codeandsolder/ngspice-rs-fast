@@ -1433,6 +1433,18 @@ mod tests {
         assert_eq!(evaluate(GateKind::Or, Rising, Falling), Falling);
         assert_eq!(evaluate(GateKind::And, Rising, Unknown), Unknown);
         assert_eq!(evaluate(GateKind::Xor, Rising, Falling), Falling);
+        assert_eq!(evaluate(GateKind::ExactlyOne, Rising, Zero), Rising);
+        assert_eq!(evaluate(GateKind::ExactlyOne, Rising, One), Falling);
+        assert_eq!(evaluate(GateKind::ExactlyOne, Rising, Falling), Falling);
+        assert_eq!(evaluate(GateKind::ExactlyOne, Rising, Unknown), Unknown);
+        assert_eq!(
+            GateKind::ExactlyOne.evaluate(&[
+                Drive::strong(One),
+                Drive::strong(One),
+                Drive::strong(Rising)
+            ]),
+            Zero
+        );
     }
 
     fn setup_violation_fixture(warning: bool) -> SpiceResult<(Engine, SourceId, NetId)> {
