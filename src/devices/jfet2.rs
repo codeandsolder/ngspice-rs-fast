@@ -1936,7 +1936,7 @@ mod tests {
 
         let mut m = model();
         m.cgs = 0.;
-        let (device, mut op) = device(&m);
+        let (device, mut op) = device(&m)?;
         op.alpha = 0.;
         let gamma = device.model.acgam;
         let base = -1.;
