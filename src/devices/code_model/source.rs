@@ -253,7 +253,7 @@ impl SourceModel {
     /// model binding, after source expressions have been evaluated.
     #[must_use = "the shape determines how the static setter must be interpreted"]
     pub fn parameter(self, name: &str) -> Option<ParameterShape> {
-        use ParameterShape::{Boolean, Integer, IntegerVector, Real, RealVector};
+        use ParameterShape::{Boolean, BooleanVector, Integer, IntegerVector, Real, RealVector};
         match self {
             Self::IdealTransformer => (name == "turns").then_some(RealVector),
             Self::RegularizedTransformer => match name {
