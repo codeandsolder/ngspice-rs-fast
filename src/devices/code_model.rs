@@ -745,11 +745,11 @@ impl GateKind {
             Self::ExactlyOne => {
                 let mut asserted = false;
                 let mut unknown = false;
-                for drive in inputs {
-                    match drive.logic {
+                for logic in inputs.clone() {
+                    match logic {
                         Logic::One if asserted => return Logic::Zero,
                         Logic::One => asserted = true,
-                        Logic::Unknown => unknown = true,
+                        Logic::Unknown | Logic::Rising | Logic::Falling => unknown = true,
                         Logic::Zero => {}
                     }
                 }

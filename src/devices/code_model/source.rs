@@ -98,6 +98,87 @@ const TRANSFER: &[CodePortKind] = &[Voltage, VoltageDifferential, Current, Curre
 const EVENT: &[CodePortKind] = &[Digital];
 const LOGIC_INPUT: &[CodePortKind] = &[Voltage, VoltageDifferential, Digital];
 const BRANCH: &[CodePortKind] = &[ConductanceDifferential];
+const TRANSFER_PORTS: &[PortSpec] = &[
+    PortSpec::new(Voltage, TRANSFER, false, false),
+    PortSpec::new(Voltage, TRANSFER, false, false),
+];
+const LOGIC_PORTS: &[PortSpec] = &[
+    PortSpec::new(Voltage, LOGIC_INPUT, true, true),
+    PortSpec::new(Digital, EVENT, false, false),
+];
+const CONSTANT_PORTS: &[PortSpec] = &[PortSpec::new(Digital, EVENT, false, false)];
+const RANGE_PORTS: &[PortSpec] = &[
+    PortSpec::new(Voltage, ANALOG, false, false),
+    PortSpec::new(Digital, EVENT, false, false),
+];
+const VOLTAGE_PORTS: &[PortSpec] = &[
+    PortSpec::new(Digital, EVENT, false, true),
+    PortSpec::new(Voltage, ANALOG, false, false),
+];
+const CONDUCTANCE_PORTS: &[PortSpec] = &[
+    PortSpec::new(Digital, EVENT, false, true),
+    PortSpec::new(ConductanceDifferential, BRANCH, false, false),
+];
+const RAIL_GATE_PORTS: &[PortSpec] = &[
+    PortSpec::new(VoltageDifferential, &[VoltageDifferential], false, false),
+    PortSpec::new(Voltage, &[Voltage], true, false),
+    PortSpec::new(Voltage, &[Voltage], true, false),
+];
+const SWITCH_PORTS: &[PortSpec] = &[
+    PortSpec::new(
+        VoltageDifferential,
+        &[
+            Voltage,
+            VoltageDifferential,
+            Current,
+            CurrentDifferential,
+            BranchCurrent,
+        ],
+        false,
+        false,
+    ),
+    PortSpec::new(ConductanceDifferential, BRANCH, false, false),
+];
+const PSWITCH_PORTS: &[PortSpec] = &[
+    PortSpec::new(
+        ConductanceDifferential,
+        &[Conductance, ConductanceDifferential],
+        false,
+        false,
+    ),
+    PortSpec::new(ConductanceDifferential, BRANCH, false, false),
+];
+const ASWITCH_PORTS: &[PortSpec] = &[
+    PortSpec::new(
+        Voltage,
+        &[
+            Voltage,
+            VoltageDifferential,
+            Current,
+            CurrentDifferential,
+            BranchCurrent,
+        ],
+        false,
+        false,
+    ),
+    PortSpec::new(ConductanceDifferential, BRANCH, false, false),
+];
+const DRIVER_PORTS: &[PortSpec] = &[
+    PortSpec::new(VoltageDifferential, ANALOG, false, false),
+    PortSpec::new(Voltage, &[Voltage], false, false),
+    PortSpec::new(Voltage, &[Voltage], false, false),
+    PortSpec::new(Voltage, &[Voltage], false, false),
+    PortSpec::new(Voltage, &[Voltage], false, false),
+];
+const LADDER_PORTS: &[PortSpec] = &[
+    PortSpec::new(VoltageDifferential, ANALOG, true, false),
+    PortSpec::new(VoltageDifferential, ANALOG, false, false),
+    PortSpec::new(Voltage, &[Voltage], false, false),
+    PortSpec::new(Voltage, &[Voltage], false, false),
+    PortSpec::new(Voltage, &[Voltage], false, false),
+];
+const TRANSFORMER_PORTS: &[PortSpec] =
+    &[PortSpec::new(ConductanceDifferential, BRANCH, true, false)];
 
 impl PortSpec {
     const fn new(
@@ -159,87 +240,6 @@ impl SourceModel {
     /// Ordered terminal groups and their default domains.
     #[must_use = "the port specifications are required to bind terminal groups in source order"]
     pub const fn ports(self) -> &'static [PortSpec] {
-        const TRANSFER_PORTS: &[PortSpec] = &[
-            PortSpec::new(Voltage, TRANSFER, false, false),
-            PortSpec::new(Voltage, TRANSFER, false, false),
-        ];
-        const LOGIC_PORTS: &[PortSpec] = &[
-            PortSpec::new(Voltage, LOGIC_INPUT, true, true),
-            PortSpec::new(Digital, EVENT, false, false),
-        ];
-        const CONSTANT_PORTS: &[PortSpec] = &[PortSpec::new(Digital, EVENT, false, false)];
-        const RANGE_PORTS: &[PortSpec] = &[
-            PortSpec::new(Voltage, ANALOG, false, false),
-            PortSpec::new(Digital, EVENT, false, false),
-        ];
-        const VOLTAGE_PORTS: &[PortSpec] = &[
-            PortSpec::new(Digital, EVENT, false, true),
-            PortSpec::new(Voltage, ANALOG, false, false),
-        ];
-        const CONDUCTANCE_PORTS: &[PortSpec] = &[
-            PortSpec::new(Digital, EVENT, false, true),
-            PortSpec::new(ConductanceDifferential, BRANCH, false, false),
-        ];
-        const RAIL_GATE_PORTS: &[PortSpec] = &[
-            PortSpec::new(VoltageDifferential, &[VoltageDifferential], false, false),
-            PortSpec::new(Voltage, &[Voltage], true, false),
-            PortSpec::new(Voltage, &[Voltage], true, false),
-        ];
-        const SWITCH_PORTS: &[PortSpec] = &[
-            PortSpec::new(
-                VoltageDifferential,
-                &[
-                    Voltage,
-                    VoltageDifferential,
-                    Current,
-                    CurrentDifferential,
-                    BranchCurrent,
-                ],
-                false,
-                false,
-            ),
-            PortSpec::new(ConductanceDifferential, BRANCH, false, false),
-        ];
-        const PSWITCH_PORTS: &[PortSpec] = &[
-            PortSpec::new(
-                ConductanceDifferential,
-                &[Conductance, ConductanceDifferential],
-                false,
-                false,
-            ),
-            PortSpec::new(ConductanceDifferential, BRANCH, false, false),
-        ];
-        const ASWITCH_PORTS: &[PortSpec] = &[
-            PortSpec::new(
-                Voltage,
-                &[
-                    Voltage,
-                    VoltageDifferential,
-                    Current,
-                    CurrentDifferential,
-                    BranchCurrent,
-                ],
-                false,
-                false,
-            ),
-            PortSpec::new(ConductanceDifferential, BRANCH, false, false),
-        ];
-        const DRIVER_PORTS: &[PortSpec] = &[
-            PortSpec::new(VoltageDifferential, ANALOG, false, false),
-            PortSpec::new(Voltage, &[Voltage], false, false),
-            PortSpec::new(Voltage, &[Voltage], false, false),
-            PortSpec::new(Voltage, &[Voltage], false, false),
-            PortSpec::new(Voltage, &[Voltage], false, false),
-        ];
-        const LADDER_PORTS: &[PortSpec] = &[
-            PortSpec::new(VoltageDifferential, ANALOG, true, false),
-            PortSpec::new(VoltageDifferential, ANALOG, false, false),
-            PortSpec::new(Voltage, &[Voltage], false, false),
-            PortSpec::new(Voltage, &[Voltage], false, false),
-            PortSpec::new(Voltage, &[Voltage], false, false),
-        ];
-        const TRANSFORMER_PORTS: &[PortSpec] =
-            &[PortSpec::new(ConductanceDifferential, BRANCH, true, false)];
         match self {
             Self::IdealTransformer | Self::RegularizedTransformer => TRANSFORMER_PORTS,
             Self::PSwitch => PSWITCH_PORTS,
@@ -263,7 +263,7 @@ impl SourceModel {
     /// model binding, after source expressions have been evaluated.
     #[must_use = "the shape determines how the static setter must be interpreted"]
     pub fn parameter(self, name: &str) -> Option<ParameterShape> {
-        use ParameterShape::{Boolean, BooleanVector, Integer, IntegerVector, Real, RealVector};
+        use ParameterShape::{Boolean, Integer, IntegerVector, Real, RealVector};
         match self {
             Self::IdealTransformer => (name == "turns").then_some(RealVector),
             Self::RegularizedTransformer => match name {
@@ -329,6 +329,23 @@ impl SourceModel {
                 "initial_state" => Some(Integer),
                 _ => None,
             },
+            Self::ComplementaryDriver | Self::ResistorLadder | Self::RailPoweredGate => {
+                self.rail_parameter(name)
+            }
+            Self::TimedSwitch => match name {
+                "ron" | "roff" | "vt" | "vh" | "ton" | "toff" | "td_on" | "td_off" | "timetol" => {
+                    Some(Real)
+                }
+                "ic" | "delay_policy" | "threshold_policy" => Some(Integer),
+                "instantaneous" | "inclusive_rise" => Some(Boolean),
+                _ => None,
+            },
+        }
+    }
+
+    fn rail_parameter(self, name: &str) -> Option<ParameterShape> {
+        use ParameterShape::{Boolean, BooleanVector, Integer, Real};
+        match self {
             Self::ComplementaryDriver => match name {
                 "resistance"
                 | "crossover"
@@ -369,14 +386,7 @@ impl SourceModel {
                 | "timetol" => Some(Real),
                 _ => None,
             },
-            Self::TimedSwitch => match name {
-                "ron" | "roff" | "vt" | "vh" | "ton" | "toff" | "td_on" | "td_off" | "timetol" => {
-                    Some(Real)
-                }
-                "ic" | "delay_policy" | "threshold_policy" => Some(Integer),
-                "instantaneous" | "inclusive_rise" => Some(Boolean),
-                _ => None,
-            },
+            _ => None,
         }
     }
 
