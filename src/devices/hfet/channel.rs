@@ -301,10 +301,6 @@ pub(super) struct GammaResult<T> {
     pub(super) channel_slope: T,
     pub(super) normalized_density: T,
 }
-#[expect(
-    clippy::many_single_char_names,
-    reason = "reference saturation equation symbols"
-)]
 pub(super) fn gamma_transport<T: Value>(
     parameters: &GammaParameters,
     vds: &T,
@@ -321,60 +317,69 @@ pub(super) fn gamma_transport<T: Value>(
     let vl = parameters.velocity_length;
     let rt = parameters.rsi + parameters.rdi;
     let one = vds.constant(1.);
-    let c = nsm.divided_by(parameters.nmax).power(parameters.gamma)?;
-    let q = c.offset(1.).power(parameters.gamma.recip())?;
-    let ns = nsm.ratio(&q)?;
+    let density_power = nsm.divided_by(parameters.nmax).power(parameters.gamma)?;
+    let density_scale = density_power.offset(1.).power(parameters.gamma.recip())?;
+    let ns = nsm.ratio(&density_scale)?;
     let gchi = ns.scaled(parameters.gchi0);
-    let a = gchi.scaled_add(rt, &one);
-    let gch = gchi.ratio(&a)?;
+    let resistive_scale = gchi.scaled_add(rt, &one);
+    let gch = gchi.ratio(&resistive_scale)?;
     let gchim = nsm.scaled(parameters.gchi0);
-    let h = gchim
+    let saturation_root = gchim
         .scaled(2.)
         .scaled_add(parameters.root_rsi, &one)
         .plus(&vgte.times(&vgte).divided_by(vl * vl))
         .root()?;
-    let p = gchim.scaled_add(parameters.rsi, &one).plus(&h);
-    let isatm = gchim.times(&vgte).ratio(&p)?;
-    let g = isatm.divided_by(parameters.imax).power(parameters.gamma)?;
-    let isat = isatm.ratio(&g.offset(1.).power(parameters.gamma.recip())?)?;
+    let saturation_denominator = gchim
+        .scaled_add(parameters.rsi, &one)
+        .plus(&saturation_root);
+    let isatm = gchim.times(&vgte).ratio(&saturation_denominator)?;
+    let current_power = isatm.divided_by(parameters.imax).power(parameters.gamma)?;
+    let isat = isatm.ratio(&current_power.offset(1.).power(parameters.gamma.recip())?)?;
     let vsate = isat.ratio(&gch)?;
     let drain_ratio = vds.ratio(&vsate)?;
-    let d = drain_ratio.power(parameters.m)?;
-    let e = d.offset(1.).power(parameters.m.recip())?;
+    let drain_power = drain_ratio.power(parameters.m)?;
+    let drain_scale = drain_power.offset(1.).power(parameters.m.recip())?;
     let delidgch = vds
         .times(&vds.scaled_add(parameters.lambda, &one))
-        .ratio(&e)?;
+        .ratio(&drain_scale)?;
     let cdrain = gch.times(&delidgch);
     // These scalar partials are the original C load convention, independent
     // of the exact multivariate derivatives propagated by T.
-    let delidvsate = cdrain.point() * d.point() / vsate.point() / (1. + d.point());
-    let delidvds = gch.point() / e.point()
+    let delidvsate =
+        cdrain.point() * drain_power.point() / vsate.point() / (1. + drain_power.point());
+    let delidvds = gch.point() / drain_scale.point()
         * parameters.lambda.mul_add(
             vds.point(),
-            parameters.lambda.mul_add(vds.point(), 1.) / (1. + d.point()),
+            parameters.lambda.mul_add(vds.point(), 1.) / (1. + drain_power.point()),
         );
-    let delgchgchi = 1. / (a.point() * a.point());
-    let delnsnsm = ns.ratio(&nsm)?.ratio(&c.offset(1.))?;
+    let delgchgchi = 1. / (resistive_scale.point() * resistive_scale.point());
+    let delnsnsm = ns.ratio(&nsm)?.ratio(&density_power.offset(1.))?;
     let delvsateisat = 1. / gch.point();
-    let delisatisatm = isat.point() / isatm.point() / (1. + g.point());
+    let delisatisatm = isat.point() / isatm.point() / (1. + current_power.point());
     let delisatmvgte = gchim.point()
-        * (p.point() - vgte.point() * vgte.point() / (vl * vl * h.point()))
-        / (p.point() * p.point());
+        * (saturation_denominator.point()
+            - vgte.point() * vgte.point() / (vl * vl * saturation_root.point()))
+        / (saturation_denominator.point() * saturation_denominator.point());
     let delvsategch = -vsate.point() / gch.point();
     let delisatmgchim = vgte.point()
-        * (gchim.point() * parameters.rsi).mul_add(-(1. + 1. / h.point()), p.point())
-        / (p.point() * p.point());
-    let p = delgchgchi * parameters.gchi0 * delnsnsm.point() * delnsmvgt.point();
+        * (gchim.point() * parameters.rsi).mul_add(
+            -(1. + 1. / saturation_root.point()),
+            saturation_denominator.point(),
+        )
+        / (saturation_denominator.point() * saturation_denominator.point());
+    let conductance_gate_slope =
+        delgchgchi * parameters.gchi0 * delnsnsm.point() * delnsmvgt.point();
     let delvsatevgt = delvsategch.mul_add(
-        p,
+        conductance_gate_slope,
         delvsateisat
             * delisatisatm
             * (delisatmgchim * parameters.gchi0)
                 .mul_add(delnsmvgt.point(), delisatmvgte * delvgtevgt.point()),
     );
-    let g = delidvsate.mul_add(delvsatevgt, delidgch.point() * p);
-    let gm = g * delvgtvgs.point();
-    let gds = g.mul_add(sigma.point(), delidvds);
+    let current_gate_slope =
+        delidvsate.mul_add(delvsatevgt, delidgch.point() * conductance_gate_slope);
+    let gm = current_gate_slope * delvgtvgs.point();
+    let gds = current_gate_slope.mul_add(sigma.point(), delidvds);
     let channel_slope = delnsnsm.times(&delnsmvgt).times(&delvgtvgs);
     Ok(GammaResult {
         cdrain,
@@ -391,7 +396,7 @@ pub(super) fn gamma_transport<T: Value>(
         vsate,
         drain_ratio,
         channel_slope,
-        normalized_density: c,
+        normalized_density: density_power,
     })
 }
 

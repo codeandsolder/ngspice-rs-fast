@@ -26,10 +26,6 @@
     reason = "C-translated equation symbols keep their original distinct names for source-level audit"
 )]
 #![expect(
-    clippy::float_cmp,
-    reason = "C device branches compare floating-point values exactly, including nonfinite cases"
-)]
-#![expect(
     clippy::too_many_lines,
     reason = "a complete translated C numerical routine remains contiguous for equation parity review"
 )]
@@ -40,7 +36,9 @@ mod taylor;
 const DRIVE: [usize; 2] = [slot::COUNT, slot::COUNT + 2];
 const STATE_COUNT: usize = slot::COUNT + 4;
 
-use super::lifecycle::{ChargeInput, Linearization, Start, accepted, charge_step, prime_prime};
+use super::lifecycle::{
+    ChargeInput, Linearization, PrimePrimeLoad, Start, accepted, charge_step, prime_prime,
+};
 use super::{NodeSetup, TemperatureCache, given_celsius, physical_temperature};
 use crate::devices::hfet::{Instance, Model};
 use crate::devices::initial::InstanceInitial;
@@ -54,7 +52,7 @@ use crate::devices::sensitivity::{
 };
 use crate::devices::sweep::check_swept;
 use crate::devices::{
-    AnalysisMode, Device, DeviceState, LinearContext, ModelContext, ResolvedModel, StampContext,
+    Device, DeviceState, LinearContext, ModelContext, ResolvedModel, StampContext,
 };
 use crate::maths::Vector;
 use crate::netlist::ast::DeviceInstance;
@@ -225,6 +223,33 @@ impl Nodes {
     }
 }
 
+/// A decoded channel selector. The raw floating-point level remains in
+/// the model record so fractional sensitivity perturbations stay invalid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChannelLevel {
+    One,
+    Two,
+    Three,
+}
+
+impl ChannelLevel {
+    #[expect(
+        clippy::float_cmp,
+        reason = "reference level selectors are exact; a fractional or NaN perturbation matches no branch"
+    )]
+    fn from_raw(level: Real) -> Option<Self> {
+        if level == 2. {
+            Some(Self::One)
+        } else if level == 3. {
+            Some(Self::Two)
+        } else if level == 4. {
+            Some(Self::Three)
+        } else {
+            None
+        }
+    }
+}
+
 /// MESA level 2.
 #[derive(Debug, Clone)]
 pub(in crate::devices) struct Mesa {
@@ -319,6 +344,7 @@ impl Mesa {
     }
 
     fn compute_derived(&self, temperature: Real, nominal: Real) -> SpiceResult<Derived> {
+        let level = ChannelLevel::from_raw(self.level);
         let model = &self.model;
         let instance = &self.instance;
         // C's `CKTtemp`/`CKTnomTemp` are kelvin; the port's `ModelContext`
@@ -362,7 +388,7 @@ impl Mesa {
         let vpod = CHARGE * model.ndelta * model.th * 2.0f64.mul_add(model.du, model.th)
             / 2.
             / EPSILON_GAAS;
-        let vpo = if self.level == 2. {
+        let vpo = if level == Some(ChannelLevel::One) {
             CHARGE * model.nd * model.d * model.d / 2. / EPSILON_GAAS
         } else {
             vpou + vpod
@@ -370,21 +396,25 @@ impl Mesa {
         // Levels 3 and 4 scale the channel prefactor by the mobility, and
         // level 3 replaces the depth by `du` while level 4 switches the
         // permittivity to the model's `epsi`.
-        let gchi0 = if self.level == 2. {
+        let gchi0 = if level == Some(ChannelLevel::One) {
             CHARGE * instance.w / instance.l
         } else {
             CHARGE * instance.w / instance.l * tmu
         };
         let beta = 2. * EPSILON_GAAS * model.vs * model.zeta * instance.w / model.d;
-        let depth = if self.level == 3. { model.du } else { model.d };
-        let permittivity = if self.level == 4. {
+        let depth = if level == Some(ChannelLevel::Two) {
+            model.du
+        } else {
+            model.d
+        };
+        let permittivity = if level == Some(ChannelLevel::Three) {
             model.epsi
         } else {
             EPSILON_GAAS
         };
         // `mesatemp.c:78-81`: only level 4 halves the channel charge term;
         // levels 1-3 use the same expression without the 2.
-        let n0 = if self.level == 4. {
+        let n0 = if level == Some(ChannelLevel::Three) {
             permittivity * teta * vts / 2. / CHARGE / depth
         } else {
             permittivity * teta * vts / CHARGE / depth
@@ -732,6 +762,90 @@ impl Mesa {
     }
 }
 
+impl Mesa {
+    /// Assemble the ordered reference residual and Jacobian only after the
+    /// charge companions and trial-state writes are complete.
+    fn stamp_mna(
+        &self,
+        context: &mut StampContext<'_>,
+        derived: &Derived,
+        point: &Point,
+        gate: PrimePrimeLoad,
+    ) -> SpiceResult<()> {
+        let m = self.instance.m;
+        let PrimePrimeLoad {
+            voltage: [vgspp, vgdpp],
+            conductance: [ggspp, ggdpp],
+            derivative: [cgspp, cgdpp],
+        } = gate;
+        let ccorr = self.model.ag * (point.cgs - point.cgd);
+        let ceqgd = f64::mul_add(
+            ggdpp,
+            -vgdpp,
+            point.ggd.mul_add(-point.vgd, point.cgd + cgdpp),
+        );
+        let ceqgs = f64::mul_add(
+            ggspp,
+            -vgspp,
+            point.ggs.mul_add(-point.vgs, point.cgs + cgspp),
+        );
+        let cdreq = point.gm.mul_add(
+            -point.vgs,
+            point.gds.mul_add(-point.vds, point.cd + point.cgd + cgdpp),
+        );
+        // C's order, with the prime-prime terms added to the same rows while
+        // those nodes alias the prime nodes.
+        context.stamp_rhs(self.nodes.gp, m * (-ceqgs - ceqgd))?;
+        context.stamp_rhs(
+            self.nodes.dp,
+            m * (-cdreq + point.ggd.mul_add(-point.vgd, point.cgd) + ccorr),
+        )?;
+        context.stamp_rhs(self.nodes.dpp, f64::mul_add(ggdpp, -vgdpp, cgdpp))?;
+        context.stamp_rhs(
+            self.nodes.sp,
+            m * (cdreq + point.ggs.mul_add(-point.vgs, point.cgs) - ccorr),
+        )?;
+        context.stamp_rhs(self.nodes.spp, f64::mul_add(ggspp, -vgspp, cgspp))?;
+        let (gds, gm) = (point.gds, point.gm);
+        let (ggs, ggd) = (point.ggs, point.ggd);
+        let n = self.nodes;
+        let [gdpr, gspr, ggate, tgi, tgf] = n.series(derived);
+        for (row, col, value) in [
+            (n.d, n.d, m * gdpr),
+            (n.s, n.s, m * gspr),
+            (n.g, n.g, m * ggate),
+            (n.spp, n.spp, m * (tgi + ggspp)),
+            (n.dpp, n.dpp, m * (tgf + ggdpp)),
+            (n.gp, n.gp, m * (ggd + ggs + ggate + ggspp + ggdpp)),
+            (n.dp, n.dp, m * (gds + ggd + gdpr + tgf)),
+            (n.sp, n.sp, m * (gds + gm + ggs + gspr + tgi)),
+            (n.d, n.dp, -m * gdpr),
+            (n.dp, n.d, -m * gdpr),
+            (n.s, n.sp, -m * gspr),
+            (n.sp, n.s, -m * gspr),
+            (n.g, n.gp, -m * ggate),
+            (n.gp, n.g, -m * ggate),
+            (n.gp, n.dp, -m * ggd),
+            (n.gp, n.sp, -m * ggs),
+            (n.dp, n.gp, m * (gm - ggd)),
+            (n.dp, n.sp, m * (-gds - gm)),
+            (n.sp, n.gp, m * (-ggs - gm)),
+            (n.sp, n.dp, -m * gds),
+            (n.sp, n.spp, -m * tgi),
+            (n.spp, n.sp, -m * tgi),
+            (n.gp, n.spp, -m * ggspp),
+            (n.spp, n.gp, -m * ggspp),
+            (n.dp, n.dpp, -m * tgf),
+            (n.dpp, n.dp, -m * tgf),
+            (n.gp, n.dpp, -m * ggdpp),
+            (n.dpp, n.gp, -m * ggdpp),
+        ] {
+            context.stamp(row, col, value)?;
+        }
+        Ok(())
+    }
+}
+
 impl Device for Mesa {
     fn preparation_dependencies(&self) -> crate::devices::models::PreparationDependencies {
         use crate::devices::models::PreparationDependencies;
@@ -865,7 +979,7 @@ impl Device for Mesa {
         &self,
         context: &ModelContext,
     ) -> SpiceResult<Box<dyn crate::devices::sensitivity::DeviceSensitivity + '_>> {
-        if !matches!(self.level, l if l == 2. || l == 3. || l == 4.) {
+        if ChannelLevel::from_raw(self.level).is_none() {
             return Err(SpiceError::not_yet_ported(
                 format!("{}: MESA level {} sensitivity", self.name, self.level),
                 "src/spicelib/devices/mesa/mesatemp.c, mesaload.c (mesa2/mesa3)",
@@ -935,7 +1049,6 @@ impl Device for Mesa {
         }
         let derived = self.derived(context.temperature, context.nominal_temperature)?;
         let gmin = context.gmin;
-        let m = self.instance.m;
         let voltage = |n: NodeId| context.node_voltage(n);
         let raw = [
             voltage(self.nodes.gp) - voltage(self.nodes.sp),
@@ -984,41 +1097,32 @@ impl Device for Mesa {
         let mut cg = point.cg;
         let mut cd = point.cd;
         let (mut ggspp, mut ggdpp, mut cgspp, mut cgdpp) = (0., 0., 0., 0.);
-        let (mut qgs, mut qgd) = (0., 0.);
-        if matches!(
+        let step = charge_step(
+            &mut context.states,
             context.mode,
-            AnalysisMode::Transient { .. } | AnalysisMode::DcSweep
-        ) {
-            let previous = [
-                accepted(&context.states, slot::VGSPP, vgspp),
-                accepted(&context.states, slot::VGDPP, vgdpp),
-            ];
-            let step = charge_step(
-                &mut context.states,
-                context.mode,
-                context.integration,
-                "MESA",
+            context.integration,
+            context.forcing.is_some(),
+            "MESA",
+            [
+                ChargeInput::new(slot::QGS, vgspp, point.capgs),
+                ChargeInput::new(slot::QGD, vgdpp, point.capgd),
+            ],
+            |states| {
                 [
-                    ChargeInput::new(slot::QGS, vgspp, previous[0], point.capgs),
-                    ChargeInput::new(slot::QGD, vgdpp, previous[1], point.capgd),
-                ],
-            )?;
-            [qgs, qgd] = step.charges;
-            if let Some([gs, gd]) = step.companions {
-                ggspp = gs.conductance;
-                cgspp = gs.derivative;
-                cg += gs.derivative;
-                ggdpp = gd.conductance;
-                cgdpp = gd.derivative;
-                cg += gd.derivative;
-                cd -= gd.derivative;
-            }
-        } else if context.mode == AnalysisMode::OperatingPoint
-            && (context.forcing.is_some() || context.states.initial_conditions())
-        {
-            // Same initial constants as the ordinary MODEINITTRAN path.
-            qgs = point.capgs * vgspp;
-            qgd = point.capgd * vgdpp;
+                    accepted(states, slot::VGSPP, vgspp),
+                    accepted(states, slot::VGDPP, vgdpp),
+                ]
+            },
+        )?;
+        let [qgs, qgd] = step.charges;
+        if let Some([gs, gd]) = step.companions {
+            ggspp = gs.conductance;
+            cgspp = gs.derivative;
+            cg += gs.derivative;
+            ggdpp = gd.conductance;
+            cgdpp = gd.derivative;
+            cg += gd.derivative;
+            cd -= gd.derivative;
         }
         crate::devices::nonlinear::charge::store_drive_histories(
             &mut context.states,
@@ -1062,75 +1166,24 @@ impl Device for Mesa {
         ] {
             context.states.set(index, value)?;
         }
-        let ccorr = self.model.ag * (point.cgs - point.cgd);
-        let ceqgd = f64::mul_add(
-            ggdpp,
-            -vgdpp,
-            point.ggd.mul_add(-point.vgd, point.cgd + cgdpp),
-        );
-        let ceqgs = f64::mul_add(
-            ggspp,
-            -vgspp,
-            point.ggs.mul_add(-point.vgs, point.cgs + cgspp),
-        );
-        let cdreq = point.gm.mul_add(
-            -point.vgs,
-            point.gds.mul_add(-point.vds, point.cd + point.cgd + cgdpp),
-        );
-        // C's order, with the prime-prime terms added to the same rows while
-        // those nodes alias the prime nodes.
-        context.stamp_rhs(self.nodes.gp, m * (-ceqgs - ceqgd))?;
-        context.stamp_rhs(
-            self.nodes.dp,
-            m * (-cdreq + point.ggd.mul_add(-point.vgd, point.cgd) + ccorr),
-        )?;
-        context.stamp_rhs(self.nodes.dpp, f64::mul_add(ggdpp, -vgdpp, cgdpp))?;
-        context.stamp_rhs(
-            self.nodes.sp,
-            m * (cdreq + point.ggs.mul_add(-point.vgs, point.cgs) - ccorr),
-        )?;
-        context.stamp_rhs(self.nodes.spp, f64::mul_add(ggspp, -vgspp, cgspp))?;
-        let (gds, gm) = (point.gds, point.gm);
-        let (ggs, ggd) = (point.ggs, point.ggd);
-        let n = self.nodes;
-        let [gdpr, gspr, ggate, tgi, tgf] = n.series(&derived);
-        for (row, col, value) in [
-            (n.d, n.d, m * gdpr),
-            (n.s, n.s, m * gspr),
-            (n.g, n.g, m * ggate),
-            (n.spp, n.spp, m * (tgi + ggspp)),
-            (n.dpp, n.dpp, m * (tgf + ggdpp)),
-            (n.gp, n.gp, m * (ggd + ggs + ggate + ggspp + ggdpp)),
-            (n.dp, n.dp, m * (gds + ggd + gdpr + tgf)),
-            (n.sp, n.sp, m * (gds + gm + ggs + gspr + tgi)),
-            (n.d, n.dp, -m * gdpr),
-            (n.dp, n.d, -m * gdpr),
-            (n.s, n.sp, -m * gspr),
-            (n.sp, n.s, -m * gspr),
-            (n.g, n.gp, -m * ggate),
-            (n.gp, n.g, -m * ggate),
-            (n.gp, n.dp, -m * ggd),
-            (n.gp, n.sp, -m * ggs),
-            (n.dp, n.gp, m * (gm - ggd)),
-            (n.dp, n.sp, m * (-gds - gm)),
-            (n.sp, n.gp, m * (-ggs - gm)),
-            (n.sp, n.dp, -m * gds),
-            (n.sp, n.spp, -m * tgi),
-            (n.spp, n.sp, -m * tgi),
-            (n.gp, n.spp, -m * ggspp),
-            (n.spp, n.gp, -m * ggspp),
-            (n.dp, n.dpp, -m * tgf),
-            (n.dpp, n.dp, -m * tgf),
-            (n.gp, n.dpp, -m * ggdpp),
-            (n.dpp, n.gp, -m * ggdpp),
-        ] {
-            context.stamp(row, col, value)?;
-        }
-        Ok(())
+        self.stamp_mna(
+            context,
+            &derived,
+            &point,
+            PrimePrimeLoad {
+                voltage: [vgspp, vgdpp],
+                conductance: [ggspp, ggdpp],
+                derivative: [cgspp, cgdpp],
+            },
+        )
     }
     /// `mesaacl.c`: the bias conductances plus `j omega` times the gate
     /// capacitances (each a two-terminal element, as in C), every term scaled
     /// by `m`.
+    #[expect(
+        clippy::float_cmp,
+        reason = "equal low- and high-frequency lambda coefficients eliminate the spectral correction exactly"
+    )]
     fn small_signal_depends_on_frequency(&self) -> bool {
         self.model.delfo != 0.
             && self
@@ -1160,7 +1213,9 @@ impl Device for Mesa {
         // `CKTacLoad`). Those two probes need the *correct* linearisation,
         // which the port computes below; only the swept path would have to
         // reproduce C's zeroed fields, and that is refused.
-        if self.level == 4. && context.states.is_some() {
+        if ChannelLevel::from_raw(self.level) == Some(ChannelLevel::Three)
+            && context.states.is_some()
+        {
             return Err(SpiceError::not_yet_ported(
                 format!("{}: MESA level 4 AC/SP/pole-zero", self.name),
                 "src/spicelib/devices/mesa/mesaacl.c reads the `gm0`/`gds0`/`delidgch0` \
@@ -1702,7 +1757,7 @@ impl ResetAcDevice for Mesa {
         // `von` with a zero `CKTrhsOld` source-prime voltage.
         let von = state.model.ks.mul_add(0. - state.model.vsg, derived.tvto);
         let point = state.point(&derived, 0., 0., von, model_context.gmin)?;
-        let (gm, gds) = if state.level == 4. {
+        let (gm, gds) = if ChannelLevel::from_raw(state.level) == Some(ChannelLevel::Three) {
             (0., 0.)
         } else {
             (point.gm, point.gds)
@@ -1747,5 +1802,27 @@ impl ResetAcDevice for Mesa {
             node_stamps(&stamps, StampPart::Real),
             context,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ChannelLevel;
+
+    #[test]
+    fn only_exact_reference_channel_selectors_are_recognized() {
+        for (raw, expected) in [
+            (2_f64, ChannelLevel::One),
+            (3., ChannelLevel::Two),
+            (4., ChannelLevel::Three),
+        ] {
+            assert_eq!(ChannelLevel::from_raw(raw), Some(expected));
+            for adjacent in [raw.next_down(), raw.next_up()] {
+                assert_eq!(ChannelLevel::from_raw(adjacent), None);
+            }
+        }
+        for raw in [0., -0., 1., 5., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(ChannelLevel::from_raw(raw), None);
+        }
     }
 }

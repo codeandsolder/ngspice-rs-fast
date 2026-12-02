@@ -8,11 +8,7 @@
     clippy::many_single_char_names,
     reason = "reference transport equation symbols retained for audit"
 )]
-#![expect(
-    clippy::float_cmp,
-    reason = "reference channel selectors and boundary values are exact"
-)]
-use super::{Derived, EPSILON_GAAS, Mesa, N_MIN, SpectralLambda};
+use super::{ChannelLevel, Derived, EPSILON_GAAS, Mesa, N_MIN, SpectralLambda};
 use crate::devices::{
     hfet::{
         self,
@@ -38,6 +34,7 @@ struct Bias<T> {
 fn bias<T: Value>(
     device: &Mesa,
     derived: &Derived,
+    level: ChannelLevel,
     gate: &T,
     drain: &T,
     threshold: &T,
@@ -49,7 +46,7 @@ fn bias<T: Value>(
         hfet::rolloff_law(&overdrive.offset(-model.vsigmat).divided_by(model.vsigma))?;
     let sigma = rolloff.scaled(model.sigma0);
     let vgt = sigma.product_add(drain, &overdrive);
-    let thermal = derived.vts * if device.level == 4. { 2. } else { 1. };
+    let thermal = derived.vts * if level == ChannelLevel::Three { 2. } else { 1. };
     let u = vgt.divided_by(thermal).offset(-1.);
     let (effective, effective_slope) =
         channel::effective_overdrive(&u, derived.delta_sqr.sqrt(), guard)?;
@@ -364,18 +361,14 @@ impl Mesa {
         von: &T,
         mut guard: impl FnMut(usize, &T, Real, Ordering) -> Result<bool, T::Error>,
     ) -> Result<Channel<T>, T::Error> {
-        if !matches!(self.level, level if level==2. || level==3. || level==4.) {
+        let Some(level) = ChannelLevel::from_raw(self.level) else {
             return Ok(cutoff(vgs, 0.));
-        }
-        let bias = bias(self, derived, vgs, vds, von, &mut guard)?;
-        if self.level == 2. {
-            self.mesa1_law(derived, spectral, vds, bias, &mut guard)
-        } else if self.level == 3. {
-            self.mesa2_law(derived, spectral, vds, bias, &mut guard)
-        } else if self.level == 4. {
-            self.mesa3_law(derived, vds, bias, &mut guard)
-        } else {
-            Ok(cutoff(vgs, 0.))
+        };
+        let bias = bias(self, derived, level, vgs, vds, von, &mut guard)?;
+        match level {
+            ChannelLevel::One => self.mesa1_law(derived, spectral, vds, bias, &mut guard),
+            ChannelLevel::Two => self.mesa2_law(derived, spectral, vds, bias, &mut guard),
+            ChannelLevel::Three => self.mesa3_law(derived, vds, bias, &mut guard),
         }
     }
 

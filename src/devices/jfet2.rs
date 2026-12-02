@@ -108,11 +108,8 @@ const FX: Real = -10.0;
 /// `psmodel.c` `MX`: the largest exponential argument.
 const MX: Real = 40.0;
 /// `psmodel.c` `EMX = exp(MX)`.
-#[expect(
-    clippy::excessive_precision,
-    reason = "reference C literal spelling is preserved for numerical parity"
-)]
-const EMX: Real = 2.353_852_668_370_199_842e17;
+// Binary64 rounding of the reference literal 2.353852668370199842e17.
+const EMX: Real = 2.353_852_668_370_2e17;
 /// `psmodel.h` `FOURTH`: the relaxation filters use a quarter step.
 const FOURTH: Real = 0.25;
 /// `jfet2temp.c` uses a fixed 1.11 eV band gap for IS.
@@ -492,23 +489,19 @@ impl Model {
     /// the operating point's `gm`, `gds` and drain current `ids` (C's stored
     /// `JFET2cd`).
     #[expect(
-        clippy::too_many_arguments,
-        reason = "keeps the positional interface explicit at the reference solver or device boundary"
-    )]
-    #[expect(
         clippy::similar_names,
         reason = "related reference equation variables retain their distinct C names"
     )]
     fn acload(
         &self,
         op: &Operating,
-        vgs: Real,
-        vgd: Real,
-        ids: Real,
+        [vgs, vgd]: [Real; 2],
+        point: &Point,
         omega: Real,
-        gm: Real,
-        gds: Real,
     ) -> (Real, Real, Real, Real) {
+        let (cdrain, gm, gds) = point.channel;
+        // C supplies its stored drain current, excluding the gate-drain diode.
+        let ids = cdrain - point.gd.0;
         let vds = vgs - vgd;
         let lfgam = self.lfgam;
         let lfg1 = self.lfg1;
@@ -1160,10 +1153,7 @@ impl Device for Jfet2 {
         let point = self.point(&op, vgs, vgd, context.model_context.gmin, None)?;
         let (_, capgs, capgd) = self.model.qgg(&op, vgs, vgd);
         let omega = 2.0 * std::f64::consts::PI * context.model_context.frequency;
-        // C passes the stored `JFET2cd` (channel minus gate-drain diode).
-        let (cdrain, gm, gds) = point.channel;
-        let cd = cdrain - point.gd.0;
-        let (gm, xgm, gds, xgds) = self.model.acload(&op, vgs, vgd, cd, omega, gm, gds);
+        let (gm, xgm, gds, xgds) = self.model.acload(&op, [vgs, vgd], &point, omega);
         if [capgs, capgd, gm, xgm, gds, xgds]
             .iter()
             .any(|v| !v.is_finite())
@@ -1579,10 +1569,8 @@ impl ResetAcDevice for Jfet2 {
         let state_op = state.operating(context.model_context)?;
         let [vgs, vgd] = state.normalized([0.; 3]);
         let point = state.point(&state_op, vgs, vgd, gmin, None)?;
-        let (cdrain, gm, gds) = point.channel;
-        let cd = cdrain - point.gd.0;
         let op = current.operating(context.model_context)?;
-        let (gm, xgm, gds, xgds) = current.model.acload(&op, vgs, vgd, cd, omega, gm, gds);
+        let (gm, xgm, gds, xgds) = current.model.acload(&op, [vgs, vgd], &point, omega);
         // `xgds += qds * CKTomega` with the reset's zero charge.
         let xgds = 0.0f64.mul_add(omega, xgds);
         let m = current.instance.m;
@@ -1970,15 +1958,7 @@ mod tests {
         m.taud = 0.;
         let (device, op) = device(m);
         let p = device.point(&op, -0.8, -3., 1e-12, None).unwrap();
-        let (gm, xgm, gds, xgds) = device.model.acload(
-            &op,
-            -0.8,
-            -3.,
-            p.channel.0 - p.gd.0,
-            1e7,
-            p.channel.1,
-            p.channel.2,
-        );
+        let (gm, xgm, gds, xgds) = device.model.acload(&op, [-0.8, -3.], &p, 1e7);
         assert!(
             (gm - p.channel.1).abs() <= 1e-12 * gm.abs(),
             "{gm} {:?}",

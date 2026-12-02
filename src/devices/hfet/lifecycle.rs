@@ -237,25 +237,32 @@ pub(super) fn prime_prime(
     solved()
 }
 
-/// An incremental junction or drain-source charge and its state slot.
-/// Previous voltage is resolved before any initial-transient history writes.
+/// A junction or drain-source storage branch at the trial voltage.
+/// Previous drive voltages are read only for incremental loads.
 #[derive(Clone, Copy)]
 pub(super) struct ChargeInput {
     slot: usize,
     voltage: Real,
-    previous: Real,
     capacitance: Real,
 }
 
 impl ChargeInput {
-    pub(super) const fn new(slot: usize, voltage: Real, previous: Real, capacitance: Real) -> Self {
+    pub(super) const fn new(slot: usize, voltage: Real, capacitance: Real) -> Self {
         Self {
             slot,
             voltage,
-            previous,
             capacitance,
         }
     }
+}
+
+/// The two independently integrated gate branches between the gate-prime
+/// and prime-prime nodes, in source then drain order.
+#[derive(Clone, Copy)]
+pub(super) struct PrimePrimeLoad {
+    pub(super) voltage: [Real; 2],
+    pub(super) conductance: [Real; 2],
+    pub(super) derivative: [Real; 2],
 }
 
 /// Charge and optional integration results in the caller's reference order.
@@ -265,16 +272,32 @@ pub(super) struct ChargeStep<const N: usize> {
 }
 
 /// Incremental charge storage shared by the three families. HFET1 supplies
-/// an additional drain-source branch. Seed all accepted charges before
-/// accumulation, integrate in the supplied order, then seed all derivatives.
-#[expect(clippy::float_cmp, reason = "C companion timestep identity is exact")]
+/// an additional drain-source branch. Outside incremental loads, return the
+/// initial operating-point integration constants or zero. Read previous
+/// voltages before seeding accepted charges; integrate in the supplied order,
+/// then seed all derivatives.
 pub(super) fn charge_step<const N: usize>(
     states: &mut DeviceState<'_>,
     mode: AnalysisMode,
     integration: Option<&Coefficients>,
+    forcing: bool,
     family: &str,
     inputs: [ChargeInput; N],
+    previous: impl FnOnce(&DeviceState<'_>) -> [Real; N],
 ) -> SpiceResult<ChargeStep<N>> {
+    if !matches!(mode, AnalysisMode::Transient { .. } | AnalysisMode::DcSweep) {
+        let charges =
+            if mode == AnalysisMode::OperatingPoint && (forcing || states.initial_conditions()) {
+                inputs.map(|input| input.capacitance * input.voltage)
+            } else {
+                [0.; N]
+            };
+        return Ok(ChargeStep {
+            charges,
+            companions: None,
+        });
+    }
+    let previous = previous(states);
     let seed = states.initial_transient() && states.phase() == IterationPhase::Predict;
     if seed {
         for input in inputs {
@@ -286,9 +309,10 @@ pub(super) fn charge_step<const N: usize>(
             .seed(states)?;
         }
     }
-    let branches = inputs.map(|input| {
+    let branches = std::array::from_fn(|index| {
+        let input = inputs[index];
         let charge = input.capacitance.mul_add(
-            input.voltage - input.previous,
+            input.voltage - previous[index],
             accepted(states, input.slot, 0.),
         );
         ChargeBranch::new(input.slot, charge, input.capacitance)
@@ -308,7 +332,12 @@ pub(super) fn charge_step<const N: usize>(
                 "{family} charge companion outside transient"
             )));
         };
-        if dt != coefficients.dt() {
+        #[expect(
+            clippy::float_cmp,
+            reason = "companion and trial timesteps must agree exactly; retain IEEE equality"
+        )]
+        let timestep_matches = dt == coefficients.dt();
+        if !timestep_matches {
             return Err(SpiceError::circuit(format!(
                 "{family} charge timestep mismatch"
             )));
@@ -472,6 +501,31 @@ mod tests {
     }
 
     #[test]
+    fn charge_step_seeds_only_the_requested_operating_point_constants() {
+        let history = StateHistory::new(2);
+        let inputs = [ChargeInput::new(0, -3., 2.)];
+        for (forcing, conditions, expected) in
+            [(false, false, 0.), (true, false, -6.), (false, true, -6.)]
+        {
+            let mut trial = history.trial().with_initial_conditions(conditions);
+            let mut states = history.device(&mut trial, 0..2).unwrap();
+            let step = charge_step(
+                &mut states,
+                AnalysisMode::OperatingPoint,
+                None,
+                forcing,
+                "HFET",
+                inputs,
+                |_| unreachable!("operating point does not read incremental history"),
+            )
+            .unwrap();
+            assert_eq!(step.charges, [expected]);
+            assert!(step.companions.is_none());
+            assert_eq!(states.accepted(1, 0), None);
+        }
+    }
+
+    #[test]
     fn incremental_charges_seed_and_integrate_without_accepting_trial() {
         use crate::maths::integrator::{IntegrationMethod, StepHistory};
 
@@ -485,15 +539,23 @@ mod tests {
         }
         history.commit(initial).unwrap();
         let inputs = [
-            ChargeInput::new(0, 3., 1., 2.),
-            ChargeInput::new(2, 4., 2., 3.),
-            ChargeInput::new(4, 5., 3., 4.),
+            ChargeInput::new(0, 3., 2.),
+            ChargeInput::new(2, 4., 3.),
+            ChargeInput::new(4, 5., 4.),
         ];
         {
             let mut trial = history.trial();
             let mut states = history.device(&mut trial, 0..6).unwrap();
-            let step =
-                charge_step(&mut states, AnalysisMode::DcSweep, None, "HFET1", inputs).unwrap();
+            let step = charge_step(
+                &mut states,
+                AnalysisMode::DcSweep,
+                None,
+                false,
+                "HFET1",
+                inputs,
+                |_| [1., 2., 3.],
+            )
+            .unwrap();
             assert_eq!(step.charges, [6., 10., 16.]);
             assert!(step.companions.is_none());
             assert_eq!(states.accepted(1, 0), Some(2.));
@@ -514,8 +576,10 @@ mod tests {
                     dt: 0.25,
                 },
                 Some(&coefficients),
+                false,
                 "HFET1",
                 inputs,
+                |_| [1., 2., 3.],
             )
             .unwrap();
             assert_eq!(step.charges, [10., 18., 28.]);

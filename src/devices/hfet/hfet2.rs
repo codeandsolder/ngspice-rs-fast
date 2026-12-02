@@ -40,10 +40,6 @@
     clippy::similar_names,
     reason = "C-translated equation symbols keep their original distinct names for source-level audit"
 )]
-#![expect(
-    clippy::too_many_lines,
-    reason = "a complete translated C numerical routine remains contiguous for equation parity review"
-)]
 
 use super::channel::{ChannelModel, ChannelTemperature};
 use super::lifecycle::{ChargeInput, Linearization, Start, accepted, charge_step};
@@ -60,7 +56,7 @@ use crate::devices::sensitivity::{
     stamp_reset,
 };
 use crate::devices::{
-    AnalysisMode, Device, DeviceState, LinearContext, ModelContext, ResolvedModel, StampContext,
+    Device, DeviceState, LinearContext, ModelContext, ResolvedModel, StampContext,
 };
 use crate::maths::Vector;
 use crate::netlist::ast::DeviceInstance;
@@ -552,6 +548,55 @@ impl Hfet2 {
     }
 }
 
+impl Hfet2 {
+    /// Assemble the ordered reference residual and Jacobian only after the
+    /// charge companions and trial-state writes are complete.
+    fn stamp_mna(
+        &self,
+        context: &mut StampContext<'_>,
+        derived: &Derived,
+        point: &Point,
+    ) -> SpiceResult<()> {
+        let pol = self.model.pol;
+        let m = self.instance.m;
+        let n = self.nodes;
+        let (ggs, ggd) = (point.ggs, point.ggd);
+        let (gm, gds, cgd, cg) = (point.gm, point.gds, point.cgd, point.cg);
+        let [gdpr, gspr] = n.series(derived);
+        let ceqgd = pol * f64::mul_add(ggd, -point.vgd, cgd);
+        let ceqgs = pol * f64::mul_add(ggs, -point.vgs, cg - cgd);
+        let cdreq = pol
+            * f64::mul_add(
+                gm,
+                -point.vgs,
+                f64::mul_add(gds, -point.vds, point.cd + cgd),
+            );
+        context.stamp_rhs(n.g, m * (-ceqgs - ceqgd))?;
+        context.stamp_rhs(n.dp, m * (-cdreq + ceqgd))?;
+        context.stamp_rhs(n.sp, m * (cdreq + ceqgs))?;
+        for (row, col, value) in [
+            (n.d, n.dp, -m * gdpr),
+            (n.g, n.dp, -m * ggd),
+            (n.g, n.sp, -m * ggs),
+            (n.s, n.sp, -m * gspr),
+            (n.dp, n.d, -m * gdpr),
+            (n.dp, n.g, m * (gm - ggd)),
+            (n.dp, n.sp, m * (-gds - gm)),
+            (n.sp, n.g, m * (-ggs - gm)),
+            (n.sp, n.s, -m * gspr),
+            (n.sp, n.dp, -m * gds),
+            (n.d, n.d, m * gdpr),
+            (n.g, n.g, m * (ggd + ggs)),
+            (n.s, n.s, m * gspr),
+            (n.dp, n.dp, m * (gdpr + gds + ggd)),
+            (n.sp, n.sp, m * (gspr + gds + gm + ggs)),
+        ] {
+            context.stamp(row, col, value)?;
+        }
+        Ok(())
+    }
+}
+
 impl Device for Hfet2 {
     super::identity::heterostructure_identity!(hfet, STATE_COUNT, [slot::QGS, slot::QGD]);
     /// `hfet2ask.c`'s bias quantities, `m`-scaled as C stores them.
@@ -666,7 +711,6 @@ impl Device for Hfet2 {
             )));
         }
         let derived = self.derived(context.temperature)?;
-        let m = self.instance.m;
         let pol = self.model.pol;
         let voltage = |n: NodeId| context.node_voltage(n);
         let raw = [
@@ -683,44 +727,33 @@ impl Device for Hfet2 {
         let gds = point.gds;
         let mut cgd = point.cgd;
         let (mut cgspp, mut cgdpp) = (0., 0.);
-        let (mut qgs, mut qgd) = (0., 0.);
-        if matches!(
+        let step = charge_step(
+            &mut context.states,
             context.mode,
-            AnalysisMode::Transient { .. } | AnalysisMode::DcSweep
-        ) {
-            let previous = [
-                accepted(&context.states, slot::VGS, vgs),
-                accepted(&context.states, slot::VGD, vgd),
-            ];
-            let step = charge_step(
-                &mut context.states,
-                context.mode,
-                context.integration,
-                "HFET2",
+            context.integration,
+            context.forcing.is_some(),
+            "HFET2",
+            [
+                ChargeInput::new(slot::QGS, vgs, point.capgs),
+                ChargeInput::new(slot::QGD, vgd, point.capgd),
+            ],
+            |states| {
                 [
-                    ChargeInput::new(slot::QGS, vgs, previous[0], point.capgs),
-                    ChargeInput::new(slot::QGD, vgd, previous[1], point.capgd),
-                ],
-            )?;
-            [qgs, qgd] = step.charges;
-            if let Some([gs, gd]) = step.companions {
-                ggs += gs.conductance;
-                cgspp = gs.derivative;
-                cg += gs.derivative;
-                ggd += gd.conductance;
-                cgdpp = gd.derivative;
-                cg += gd.derivative;
-                cd -= gd.derivative;
-                cgd += gd.derivative;
-            }
-        } else if context.mode == AnalysisMode::OperatingPoint
-            && (context.forcing.is_some() || context.states.initial_conditions())
-        {
-            // MODEINITTRAN seeds C(v)*v. Retain the same integration
-            // constants when the explicit physical solver starts from
-            // this bias instead of entering the ordinary predictor.
-            qgs = point.capgs * vgs;
-            qgd = point.capgd * vgd;
+                    accepted(states, slot::VGS, vgs),
+                    accepted(states, slot::VGD, vgd),
+                ]
+            },
+        )?;
+        let [qgs, qgd] = step.charges;
+        if let Some([gs, gd]) = step.companions {
+            ggs += gs.conductance;
+            cgspp = gs.derivative;
+            cg += gs.derivative;
+            ggd += gd.conductance;
+            cgdpp = gd.derivative;
+            cg += gd.derivative;
+            cd -= gd.derivative;
+            cgd += gd.derivative;
         }
         point = Point {
             cg,
@@ -765,41 +798,7 @@ impl Device for Hfet2 {
             context.integration,
             DRIVE.into_iter().zip([vgs, vgd]),
         )?;
-        let n = self.nodes;
-        let (ggs, ggd) = (point.ggs, point.ggd);
-        let (gm, gds, cgd, cg) = (point.gm, point.gds, point.cgd, point.cg);
-        let [gdpr, gspr] = n.series(&derived);
-        let ceqgd = pol * f64::mul_add(ggd, -point.vgd, cgd);
-        let ceqgs = pol * f64::mul_add(ggs, -point.vgs, cg - cgd);
-        let cdreq = pol
-            * f64::mul_add(
-                gm,
-                -point.vgs,
-                f64::mul_add(gds, -point.vds, point.cd + cgd),
-            );
-        context.stamp_rhs(n.g, m * (-ceqgs - ceqgd))?;
-        context.stamp_rhs(n.dp, m * (-cdreq + ceqgd))?;
-        context.stamp_rhs(n.sp, m * (cdreq + ceqgs))?;
-        for (row, col, value) in [
-            (n.d, n.dp, -m * gdpr),
-            (n.g, n.dp, -m * ggd),
-            (n.g, n.sp, -m * ggs),
-            (n.s, n.sp, -m * gspr),
-            (n.dp, n.d, -m * gdpr),
-            (n.dp, n.g, m * (gm - ggd)),
-            (n.dp, n.sp, m * (-gds - gm)),
-            (n.sp, n.g, m * (-ggs - gm)),
-            (n.sp, n.s, -m * gspr),
-            (n.sp, n.dp, -m * gds),
-            (n.d, n.d, m * gdpr),
-            (n.g, n.g, m * (ggd + ggs)),
-            (n.s, n.s, m * gspr),
-            (n.dp, n.dp, m * (gdpr + gds + ggd)),
-            (n.sp, n.sp, m * (gspr + gds + gm + ggs)),
-        ] {
-            context.stamp(row, col, value)?;
-        }
-        Ok(())
+        self.stamp_mna(context, &derived, &point)
     }
 
     /// `hfet2.c`'s `IFparm` tables under C's `sgen` walk (#164): the record
