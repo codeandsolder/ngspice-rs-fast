@@ -468,6 +468,7 @@ mod indexed_tests {
         for device in [
             &crate::devices::bsim3::DEVICE,
             &crate::devices::bsim3::DEVICE_V32,
+            &crate::devices::bsim3::DEVICE_V0,
             &crate::devices::bsim4::DEVICE,
         ] {
             for table in [&device.model, &device.instance] {

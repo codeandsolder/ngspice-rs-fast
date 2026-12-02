@@ -702,6 +702,13 @@ fn stamp_storage(
         false
     };
     if !constrained {
+        if rows.kind == Kind::Capacitor {
+            context.matrix.bias_equation(
+                rows.branch,
+                crate::maths::sparse::BiasEquationUnits::CURRENT,
+                None,
+            )?;
+        }
         rows.static_stamp(context.matrix)?;
     }
     if let AnalysisMode::Transient { dt, .. } = context.mode {

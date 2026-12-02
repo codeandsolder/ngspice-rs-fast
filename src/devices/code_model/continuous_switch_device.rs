@@ -20,7 +20,8 @@ struct ContinuousSwitch {
     model: String,
     material: Material,
     control: SwitchControl,
-    // Output and control pairs; a named branch has no control nodes.
+    // Native continuous models store output first; signed threshold models
+    // retain the original prepared schema's control-first port order.
     terminals: [NodeId; 4],
 }
 
@@ -87,7 +88,19 @@ impl Coordinates {
 
 impl ContinuousSwitch {
     const fn input(&self) -> [NodeId; 2] {
-        [self.terminals[2], self.terminals[3]]
+        if self.material.is_signed_threshold() {
+            [self.terminals[0], self.terminals[1]]
+        } else {
+            [self.terminals[2], self.terminals[3]]
+        }
+    }
+
+    const fn output(&self) -> [NodeId; 2] {
+        if self.material.is_signed_threshold() {
+            [self.terminals[2], self.terminals[3]]
+        } else {
+            [self.terminals[0], self.terminals[1]]
+        }
     }
 
     fn coordinates(
@@ -96,7 +109,7 @@ impl ContinuousSwitch {
         branch: Option<usize>,
         controls: &[usize],
     ) -> SpiceResult<Coordinates> {
-        let output = [node(self.terminals[0]), node(self.terminals[1])];
+        let output = self.output().map(&node);
         let input = self.input().map(node);
         let bound = self.control.rows(input, branch, controls)?;
         Ok(Coordinates {
@@ -285,11 +298,31 @@ impl Device for ContinuousSwitch {
 
     fn noise(
         &self,
-        _context: &crate::devices::noise::NoiseContext<'_>,
-        _sources: &mut Vec<crate::devices::noise::NoiseSource>,
+        context: &crate::devices::noise::NoiseContext<'_>,
+        sources: &mut Vec<crate::devices::noise::NoiseSource>,
     ) -> SpiceResult<crate::devices::noise::DeviceNoise<'_>> {
-        // XSPICE switch models declare no noise generator.
-        Ok(crate::devices::noise::DeviceNoise::Noiseless)
+        use crate::devices::noise::{DeviceNoise, NoiseFamily, NoiseKind, NoiseSource};
+        if !self.material.is_signed_threshold() {
+            // XSPICE switch models declare no noise generator.
+            return Ok(DeviceNoise::Noiseless);
+        }
+        // The signed-threshold variant retains the prepared switch's thermal
+        // resistor noise law, evaluated at the memoryless operating point.
+        let coordinates = self.mna_coordinates(context.unknowns, None, context.controls)?;
+        let (_, control) = coordinates.sample(context.bias)?;
+        sources.push(NoiseSource::new(
+            "",
+            self.output(),
+            NoiseKind::Thermal {
+                conductance: self.material.point(control)?.g,
+                temperature: context.circuit_kelvin(),
+            },
+        ));
+        Ok(DeviceNoise::Sources {
+            family: NoiseFamily::VoltageSwitch,
+            model: Some(&self.model),
+            total: false,
+        })
     }
 }
 
@@ -313,6 +346,36 @@ impl crate::devices::DeviceConvergence for ContinuousSwitch {
     }
 }
 
+pub(super) fn from_bound_ports(
+    instance: &DeviceInstance,
+    model: &ResolvedModel<'_>,
+    material: Material,
+    control: SwitchControl,
+    input: [NodeId; 2],
+    output: [NodeId; 2],
+) -> SpiceResult<Box<dyn Device>> {
+    let [cp, cn] = input;
+    let [p, n] = output;
+    let terminals = if material.is_signed_threshold() {
+        if control.is_current() {
+            return Err(SpiceError::parse(
+                instance.location.clone(),
+                "negative current-switch hysteresis",
+            ));
+        }
+        [cp, cn, p, n]
+    } else {
+        [p, n, cp, cn]
+    };
+    Ok(Box::new(ContinuousSwitch {
+        name: instance.name.clone(),
+        model: model.card().name.clone(),
+        material,
+        control,
+        terminals,
+    }))
+}
+
 pub(super) fn instantiate(
     schema: SourceModel,
     instance: &DeviceInstance,
@@ -328,14 +391,8 @@ pub(super) fn instantiate(
     let input = &input.terminals[0];
     let control = SwitchControl::parse(input, &instance.location)?;
     nodes.transaction(|nodes| {
-        let [p, n] = analog_pair(&output.terminals[0], nodes)?;
-        let [cp, cn] = control.bind_nodes(input, nodes, &instance.location)?;
-        Ok(Box::new(ContinuousSwitch {
-            name: instance.name.clone(),
-            model: model.card().name.clone(),
-            material: *material,
-            control,
-            terminals: [p, n, cp, cn],
-        }) as Box<dyn Device>)
+        let output = analog_pair(&output.terminals[0], nodes)?;
+        let input = control.bind_nodes(input, nodes, &instance.location)?;
+        from_bound_ports(instance, model, *material, control, input, output)
     })
 }

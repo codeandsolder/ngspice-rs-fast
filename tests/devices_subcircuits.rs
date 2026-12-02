@@ -5,6 +5,7 @@
 //! resistive instance is solved by one LU factorization. The committed
 //! `subckt_divider` golden is compared through the production `.op` path by
 //! `cargo xtask golden verify` and by `analysis`'s `golden_rawfiles` test.
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -507,12 +508,10 @@ fn an_uninstantiated_cyclic_definition_is_dead_text_like_any_unused_definition()
 }
 
 #[test]
-fn a_root_model_used_only_inside_a_body_survives_the_unused_model_policy() {
-    // The production path (`Circuit::from_netlist`), not `expand_subcircuits`:
-    // a root model referenced only from a subcircuit body must count as
-    // referenced when the unused-model policy runs.
+fn a_root_model_used_only_inside_a_body_is_evaluated() {
+    // A reference inherited from an instantiated body demands the root value.
     let mut circuit = circuit(
-        ".model dm r(r=2k)\n\
+        ".param root_r=2k\n.model dm r(r={root_r})\n\
          .subckt div a b\nr1 a b dm\n.ends div\n\
          v1 in 0 dc 10\nx1 in out div\nr2 out 0 1k\n.op",
     )
@@ -520,6 +519,46 @@ fn a_root_model_used_only_inside_a_body_survives_the_unused_model_policy() {
     assert_eq!(supplied(&circuit, "r.x1.r1"), 2e3);
     // 10 V across the body's 2k in series with the 1k load.
     assert!((node_voltage(&mut circuit, "out") - 10.0 / 3.0).abs() < 1e-12);
+}
+
+#[test]
+fn inactive_models_respect_shadowing_and_defining_scope() {
+    let mut c = circuit(
+        ".model dm r(r={missing})\n\
+         .subckt div a b\n.param local_r=1k\n.model dm r(r={local_r})\n\
+         .model unused d(is={missing_local})\nr1 a b dm\n.ends div\n\
+         v1 in 0 10\nx1 in out div\nr2 out 0 1k\n.op",
+    )
+    .unwrap();
+    assert_eq!(node_voltage(&mut c, "out"), 5.0);
+    let active = circuit(
+        ".subckt div a b\n.model dm r(r={missing})\nr1 a b dm\n.ends div\n\
+         v1 in 0 10\nx1 in out div\nr2 out 0 1k\n.op",
+    );
+    assert!(active.unwrap_err().to_string().contains("missing"));
+    let duplicate = ".subckt div a b\n.model dm r(r=1k)\n.model dm r(r={missing})\nr1 a b dm\n.ends div\nv1 in 0 10\nx1 in out div\nr2 out 0 1k\n.op";
+    assert!(
+        circuit(duplicate)
+            .unwrap_err()
+            .to_string()
+            .contains("missing")
+    );
+    let valid_duplicate = duplicate.replace("{missing}", "2k");
+    let mut c = circuit(&valid_duplicate).unwrap();
+    assert_eq!(node_voltage(&mut c, "out"), 5.0);
+}
+
+#[test]
+fn shared_definition_demands_each_callers_visible_model() {
+    let mut c = circuit(
+        ".param root_r=2k\n.model dm r(r={root_r})\n\
+         .subckt leaf a b\nr1 a b dm\n.ends leaf\n\
+         .subckt left a b\n.param local_r=1k\n.model dm r(r={local_r})\nxleaf a b leaf\n.ends left\n\
+         .subckt right a b\nxleaf a b leaf\n.ends right\n\
+         v1 in 0 10\nx1 in o1 left\nx2 in o2 right\nr1 o1 0 1k\nr2 o2 0 1k\n.op",
+    ).unwrap();
+    assert_eq!(node_voltage(&mut c, "o1"), 5.0);
+    assert!((node_voltage(&mut c, "o2") - 10.0 / 3.0).abs() < 1e-12);
 }
 
 #[test]
@@ -551,9 +590,10 @@ fn default_limits_stop_an_exponential_hierarchy() {
     let mut body = String::from(".subckt s0 a b\nr1 a b 1k\n.ends s0\n");
     for level in 1..=10 {
         let below = level - 1;
-        body.push_str(&format!(
-            ".subckt s{level} a b\nx1 a b s{below}\nx2 a b s{below}\nx3 a b s{below}\nx4 a b s{below}\n.ends s{level}\n"
-        ));
+        writeln!(
+            body,
+            ".subckt s{level} a b\nx1 a b s{below}\nx2 a b s{below}\nx3 a b s{below}\nx4 a b s{below}\n.ends s{level}"
+        ).unwrap();
     }
     body.push_str("v1 in 0 dc 1\nx1 in 0 s10\n");
     let netlist = deck(&body);

@@ -352,8 +352,7 @@ fn zero_delay_narrow_pulse_and_analytic_branch_jacobian() -> SpiceResult<()> {
     Ok(())
 }
 
-#[test]
-fn instantaneous_inertial_pulses_match_independent_scheduler() -> SpiceResult<()> {
+fn instantaneous_inertial_deck() -> String {
     use std::fmt::Write as _;
     // Each analog ramp has a threshold root at the exact binary timestamp
     // of an independently scheduled digital event. Keep the nonzero common
@@ -378,7 +377,7 @@ fn instantaneous_inertial_pulses_match_independent_scheduler() -> SpiceResult<()
         old = next;
     }
     wave.push_str(" 20u -1)");
-    let source = format!(
+    format!(
         "instantaneous inertial pulse matrix\n\
         vref rtn 0 .75\n\
         vdrive control rtn {wave}\n\
@@ -395,7 +394,12 @@ fn instantaneous_inertial_pulses_match_independent_scheduler() -> SpiceResult<()
         .end\n",
         2_f64.powi(-20),
         2_f64.powi(-21)
-    );
+    )
+}
+
+#[test]
+fn instantaneous_inertial_pulses_match_independent_scheduler() -> SpiceResult<()> {
+    let source = instantaneous_inertial_deck();
     let reference: Vec<(f64, bool)> =
         include_str!("fixtures/native-timed-switch/instant-inertial.csv")
             .lines()
@@ -603,9 +607,11 @@ fn timed_switch_dc_sweeps_retain_accepted_hysteresis() -> SpiceResult<()> {
                     .model m preprocess_timed_switch(ron=10 roff=1Meg vt=-1 vh=.5 instantaneous={instantaneous} inclusive_rise={inclusive} td_on=500n td_off=1u ic=0)\n\
                     .end\n"
                 );
-                for (start, stop, step) in
-                    [("-2", "0", ".25"), ("0", "-2", "-.25"), ("-1", "0", ".25")]
-                {
+                for (start, stop, step, points) in [
+                    ("-2", "0", ".25", 9),
+                    ("0", "-2", "-.25", 9),
+                    ("-1", "0", ".25", 5),
+                ] {
                     let (mut c, config) = deck(&source)?;
                     let result = plan(
                         &config,
@@ -614,14 +620,13 @@ fn timed_switch_dc_sweeps_retain_accepted_hysteresis() -> SpiceResult<()> {
                     )?
                     .run(&mut c, &config.context())?;
                     let start: f64 = start.parse().unwrap();
-                    let stop: f64 = stop.parse().unwrap();
-                    let step: f64 = step.parse().unwrap();
-                    let points = 1 + ((stop - start) / step).round() as usize;
+                    let increment: f64 = step.parse().unwrap();
                     assert_eq!(result.point_count(), 2 * points);
                     for outer in 0..2 {
                         let mut on = false;
                         for index in 0..points {
-                            let input = start + index as f64 * step;
+                            let input =
+                                f64::from(u32::try_from(index).unwrap()).mul_add(increment, start);
                             if on {
                                 on = input >= -1.5;
                             } else {
@@ -671,7 +676,7 @@ fn instantaneous_stiff_switch_rc_converges_to_piecewise_physical_solution() -> S
     let rise = 1.101e-6;
     let fall = 4.101e-6;
     // Exact convolution of the initial 1 ns linear source ramp with RC.
-    let initial = steady0 * (1. + tau0 / 1e-9 * (-1e-9_f64 / tau0).exp_m1());
+    let initial = steady0 * f64::mul_add(tau0 / 1e-9, (-1e-9_f64 / tau0).exp_m1(), 1.);
     let evolve = |initial: f64, steady: f64, dt: f64, tau: f64| {
         (initial - steady).mul_add((-dt / tau).exp(), steady)
     };
@@ -679,7 +684,7 @@ fn instantaneous_stiff_switch_rc_converges_to_piecewise_physical_solution() -> S
     let before_fall = evolve(before_rise, steady1, fall - rise, tau1);
     let expected = |time: f64| {
         if time < 1e-9 {
-            steady0 * (time / 1e-9 + tau0 / 1e-9 * (-time / tau0).exp_m1())
+            steady0 * f64::mul_add(tau0 / 1e-9, (-time / tau0).exp_m1(), time / 1e-9)
         } else if time < rise {
             evolve(initial, steady0, time - 1e-9, tau0)
         } else if time < fall {
@@ -723,9 +728,10 @@ fn instantaneous_stiff_switch_rc_converges_to_piecewise_physical_solution() -> S
             } else if index == t.len() {
                 expected(t[index - 1])
             } else {
-                let a = expected(t[index - 1]);
-                let b = expected(t[index]);
-                a + (b - a) * (at - t[index - 1]) / (t[index] - t[index - 1])
+                let left_value = expected(t[index - 1]);
+                let right_value = expected(t[index]);
+                ((at - t[index - 1]) / (t[index] - t[index - 1]))
+                    .mul_add(right_value - left_value, left_value)
             };
             close(
                 &format!("RC sampled at {at:e}, step {step}"),
@@ -842,9 +848,9 @@ impl<'a> TransportCase<'a> {
             .split_whitespace()
             .map(|value| value.parse::<f64>().unwrap())
             .collect::<Vec<_>>()
-            .chunks_exact(2)
-            .map(|pair| [pair[0], pair[1]])
-            .collect();
+            .as_chunks::<2>()
+            .0
+            .to_vec();
         let t = times(plot);
         let on = |index| value(plot, "v(out)", index) > 1.25;
         assert_eq!(on(0), self.initial, "{} {control} initial state", self.name);
@@ -954,15 +960,19 @@ fn transport_switch_bias_matches_refined_bidirectional_reference() -> SpiceResul
         .skip(1)
     {
         let fields: Vec<_> = row.split('\t').collect();
-        let [width, delay, start, stop, step, states] = fields.as_slice() else {
+        let [width, delay, start, stop, increment, states] = fields.as_slice() else {
             panic!("malformed transport DC fixture");
         };
         let source = format!(
             "transport DC reference\nvc c 0 0\nvd p 0 1\na1 %v(c) %gd(p out) m\nrload out 0 100\n.model m preprocess_timed_switch(ron=10 roff=1000 vt=.5 vh={width} instantaneous=1 threshold_policy=1 delay_policy=2 td_on={delay} td_off={delay})\n.end\n"
         );
         let (mut c, config) = deck(&source)?;
-        let plot = plan(&config, AnalysisKind::DcSweep, &["vc", start, stop, step])?
-            .run(&mut c, &config.context())?;
+        let plot = plan(
+            &config,
+            AnalysisKind::DcSweep,
+            &["vc", start, stop, increment],
+        )?
+        .run(&mut c, &config.context())?;
         assert_eq!(plot.point_count(), states.len());
         for (index, state) in states.bytes().enumerate() {
             let expected = if state == b'1' {
@@ -982,39 +992,221 @@ fn transport_switch_bias_matches_refined_bidirectional_reference() -> SpiceResul
     Ok(())
 }
 
+const SIGNED_POLICY: &str = "instantaneous=1 threshold_policy=1 delay_policy=2";
+
+fn signed_model(width: &str, delay: &str) -> String {
+    format!(
+        "preprocess_timed_switch(ron=10 roff=1000 vt=.5 vh={width} {SIGNED_POLICY} td_on={delay} td_off={delay})"
+    )
+}
+
+fn signed_dc_witness(row: &str, delay: &str) -> SpiceResult<()> {
+    let fields: Vec<_> = row.split('\t').collect();
+    let [width, start, stop, increment, voltages] = fields.as_slice() else {
+        panic!("malformed continuous threshold reference fixture");
+    };
+    let model = signed_model(width, delay);
+    let source = format!(
+        "negative voltage hysteresis reference\nvc c 0 0\nvd p 0 1\na1 %vd(c 0) %gd(p out) m\nrload out 0 100\nrctrl c 0 1e12\n.model m {model}\n.options reltol=1e-8 vntol=1e-10 abstol=1e-13\n.end\n"
+    );
+    let (mut c, config) = deck(&source)?;
+    let switch = c.device("a1").unwrap();
+    assert_eq!(switch.state_count(), 0);
+    assert!(!switch.has_discrete_state());
+    assert!(!switch.depends_on_time());
+    assert!(switch.transient_events().is_none());
+    let plot = plan(
+        &config,
+        AnalysisKind::DcSweep,
+        &["vc", start, stop, increment],
+    )?
+    .run(&mut c, &config.context())?;
+    let expected = voltages
+        .split(',')
+        .map(|value| value.parse::<f64>().unwrap());
+    assert_eq!(plot.point_count(), expected.clone().count());
+    for (index, expected) in expected.enumerate() {
+        close(
+            "negative VH continuous resistance",
+            value(&plot, "v(out)", index),
+            expected,
+            1e-6,
+            1e-6,
+        );
+        close(
+            "sole source control shunt",
+            value(&plot, "i(vc)", index),
+            -1e-12 * value(&plot, "v(c)", index),
+            1e-9,
+            1e-18,
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn negative_voltage_hysteresis_uses_existing_continuous_resistance_law() -> SpiceResult<()> {
     for row in include_str!("fixtures/native-timed-switch/continuous-negative-dc.tsv")
         .lines()
         .skip(1)
     {
-        let fields: Vec<_> = row.split('\t').collect();
-        let [width, start, stop, step, voltages] = fields.as_slice() else {
-            panic!("malformed continuous threshold reference fixture");
-        };
-        let width: f64 = width.parse().unwrap();
-        let off = 0.5 + width;
-        let on = 0.5 - width;
-        let source = format!(
-            "negative voltage hysteresis reference\nvc c 0 0\nvd p 0 1\na1 %g(c) %gd(p out) m\nrload out 0 100\n.model m pswitch(cntl_off={off} cntl_on={on} r_on=10 r_off=1000 log=1 r_cntl_in=1e12)\n.options reltol=1e-8 vntol=1e-10 abstol=1e-13\n.end\n"
-        );
-        let (mut c, config) = deck(&source)?;
-        let plot = plan(&config, AnalysisKind::DcSweep, &["vc", start, stop, step])?
-            .run(&mut c, &config.context())?;
-        let expected = voltages
-            .split(',')
-            .map(|value| value.parse::<f64>().unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(plot.point_count(), expected.len());
-        for (index, expected) in expected.into_iter().enumerate() {
-            close(
-                "negative VH continuous resistance",
-                value(&plot, "v(out)", index),
-                expected,
-                1e-6,
-                1e-6,
-            );
+        for delay in ["0", "1u"] {
+            signed_dc_witness(row, delay)?;
         }
     }
     Ok(())
+}
+
+fn signed_resistance(control: f64, center: f64, width: f64) -> f64 {
+    let t = ((control - center) / (2. * width.abs()) + 0.5).clamp(0., 1.);
+    1000. * 0.01_f64.powf(t * t * 2_f64.mul_add(-t, 3.))
+}
+
+fn signed_transient_witness(row: &str) -> SpiceResult<()> {
+    let fields: Vec<_> = row.split('\t').collect();
+    let [name, width, delay, waveform, samples] = fields.as_slice() else {
+        panic!("malformed continuous transient reference");
+    };
+    let model = signed_model(width, delay);
+    let source = format!(
+        "signed hysteresis {name}\nvref rtn 0 .75\nvg c rtn PWL({waveform})\nvd p rtn 1\nvneg n rtn -1\na1 %vd(c rtn) %gd(p out) m\na2 %vd(c rtn) %gd(n neg) m\nrload out rtn 100\nrnegative neg rtn 100\nrctrl c rtn 1e12\n.model m {model}\n.options reltol=1e-8 vntol=1e-10 abstol=1e-13\n.end\n"
+    );
+    let (mut c, config) = deck(&source)?;
+    let width: f64 = width.parse().unwrap();
+    let p = plan(
+        &config,
+        AnalysisKind::Transient,
+        &["2n", "6u", "0", "0.25n"],
+    )?;
+    let (plot, stats) = companion_transient(&mut c, &p, &config.context())?;
+    let t = times(&plot);
+    assert_eq!(stats.device_event_landings, 0, "{name}");
+    for i in 0..t.len() {
+        let control = value(&plot, "v(c)", i) - 0.75;
+        let expected = 100. / (100. + signed_resistance(control, 0.5, width));
+        close(
+            "instantaneous physical load",
+            value(&plot, "v(out)", i) - 0.75,
+            expected,
+            1e-8,
+            1e-10,
+        );
+        close(
+            "signed branch",
+            value(&plot, "v(neg)", i) - 0.75,
+            -expected,
+            1e-8,
+            1e-10,
+        );
+        close(
+            "sole source control shunt",
+            value(&plot, "i(vg)", i),
+            -1e-12 * control,
+            1e-9,
+            1e-18,
+        );
+    }
+    for sample in samples.split(';') {
+        let parts: Vec<_> = sample
+            .split(',')
+            .map(|f| f.parse::<f64>().unwrap())
+            .collect();
+        let [time, control, load, current] = parts.as_slice() else {
+            panic!("malformed continuous sample");
+        };
+        close(
+            name,
+            interpolate(&plot, &t, "v(c)", *time) - 0.75,
+            *control,
+            1e-6,
+            1e-6,
+        );
+        close(
+            name,
+            interpolate(&plot, &t, "v(out)", *time) - 0.75,
+            *load,
+            1e-6,
+            1e-6,
+        );
+        close(
+            name,
+            interpolate(&plot, &t, "i(vd)", *time),
+            *current,
+            1e-6,
+            1e-8,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn negative_voltage_hysteresis_transient_matches_independent_reference() -> SpiceResult<()> {
+    for row in include_str!("fixtures/native-timed-switch/continuous-negative-tran.tsv")
+        .lines()
+        .skip(1)
+    {
+        signed_transient_witness(row)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn signed_threshold_dispatch_rebinds_lexical_candidates_across_zero() -> SpiceResult<()> {
+    use ngspice_rs::analysis::optimization::parameters::CircuitParameterPlan;
+    use ngspice_rs::netlist::eval::EvalBudget;
+    let source = format!(
+        "signed threshold candidate\n.param h=-.125 center=-.5 td=1u\nvref rtn 0 .75\nvc c rtn -.5\nvd p rtn 1\nx1 c rtn p out1 cell width={{h}} center={{center}} delay={{td}}\nx2 c rtn p out2 cell width={{-h}} center={{center}} delay={{td}}\n.subckt cell cp cn p n params: width=0 center=.5 delay=0\na1 %vd(cp cn) %gd(p n) m\nrload n cn 100\nrctrl cp cn 1e12\n.model m preprocess_timed_switch(ron=10 roff=1000 vt={{center}} vh={{width}} {SIGNED_POLICY} td_on={{delay}} td_off={{delay}})\n.ends cell\n.end\n"
+    );
+    let netlist =
+        Parser::new().parse_deck(&parse_deck_text(Path::new("candidate.cir"), &source))?;
+    let parameter_plan = CircuitParameterPlan::new(netlist, &["h", "td"])?;
+    let mut candidate = parameter_plan.session()?;
+    for (h, delay) in [(-0.125, 1e-6), (0.25, 0.), (0., 0.), (-0.25, 1e-6)] {
+        candidate.update(&[h, delay], &mut EvalBudget::default())?;
+        let p = plan(candidate.config(), AnalysisKind::OperatingPoint, &[])?;
+        let context = candidate.analysis_context();
+        let plot = p.run(candidate.circuit_mut(), &context)?;
+        for (name, width) in [("v(out1)", h), ("v(out2)", -h)] {
+            let expected = if width < 0. {
+                0.5
+            } else if width > 0. {
+                100. / 1100.
+            } else {
+                100. / 110.
+            };
+            close(name, value(&plot, name, 0) - 0.75, expected, 1e-10, 1e-12);
+        }
+        let switches = candidate
+            .circuit()
+            .devices()
+            .iter()
+            .filter(|d| d.designator() == 'a');
+        assert_eq!(
+            switches.filter(|d| d.has_discrete_state()).count(),
+            if matches!(h, 0.) { 2 } else { 1 }
+        );
+        assert!(
+            candidate
+                .update(&[h, -1e-6], &mut EvalBudget::default())
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn signed_threshold_invalid_domains_are_rejected_after_binding() {
+    for (control, width, delay) in [
+        ("%vnam(vsense)", "-.125", "0"),
+        ("%id(c sense)", "-.125", "1u"),
+        ("%vd(c sense)", "-.125", "-1u"),
+        ("%vd(c sense)", ".125", "-1u"),
+        ("%vd(c sense)", "-1e-20", "0"),
+    ] {
+        let model = signed_model(width, delay);
+        let source = format!(
+            "invalid signed threshold\nvc c 0 .5\nvsense sense 0 0\nvd p 0 1\na1 {control} %gd(p 0) m\n.model m {model}\n.end\n"
+        );
+        assert!(deck(&source).is_err(), "{control} {width} {delay}");
+    }
 }

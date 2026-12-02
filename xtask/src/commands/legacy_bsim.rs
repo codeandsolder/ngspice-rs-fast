@@ -1,5 +1,5 @@
 //! Independent C reference capture for the legacy BSIM terminal witnesses.
-use super::reference_table::{Samples, printed, scalar};
+use ngspice_conformance::fixtures::reference_table::{Samples, printed, scalar};
 use std::fs;
 use std::path::{Path, PathBuf};
 

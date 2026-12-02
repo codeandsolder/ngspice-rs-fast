@@ -456,6 +456,18 @@ pub struct PreparedAnalysisPlan<'a> {
     recipe: Option<&'a dyn ModelCandidateRecipe>,
     frontend: PreparedOutput,
     kinds: BTreeSet<AnalysisKind>,
+    transient_work_budget: Option<super::TransientWorkBudget>,
+}
+
+fn validate_executable_deck(plan: &SourcePlan) -> SpiceResult<()> {
+    plan.validate_supported()
+        .map_err(|error| SpiceError::circuit(error.to_string()))?;
+    if plan.kind != PlanKind::Deck || plan.statistical_sample.is_some() {
+        return Err(SpiceError::circuit(
+            "prepared analysis requires an executable nonsampled deck",
+        ));
+    }
+    Ok(())
 }
 
 impl<'a> PreparedAnalysisPlan<'a> {
@@ -477,13 +489,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
         recipe: Option<&'a dyn ModelCandidateRecipe>,
         work: &WorkBudget,
     ) -> SpiceResult<Self> {
-        plan.validate_supported()
-            .map_err(|error| SpiceError::circuit(error.to_string()))?;
-        if plan.kind != PlanKind::Deck || plan.statistical_sample.is_some() {
-            return Err(SpiceError::circuit(
-                "prepared analysis requires an executable nonsampled deck",
-            ));
-        }
+        validate_executable_deck(plan)?;
         let (source, frontend) = PreparedOutput::split(parsed, plan, work)?;
         validate_initialization(&source, plan)?;
         let nominal = ParamScope::for_netlist(&source)?;
@@ -576,7 +582,17 @@ impl<'a> PreparedAnalysisPlan<'a> {
             recipe,
             frontend,
             kinds,
+            transient_work_budget: None,
         })
+    }
+
+    /// Apply a caller-owned finite transient ceiling to every independent
+    /// prepared analysis candidate. Physical timing and source fields remain
+    /// unchanged; PSS shares the ceiling across all of its shooting maps.
+    #[must_use = "the returned prepared plan carries the caller's execution budget"]
+    pub const fn with_transient_work_budget(mut self, budget: super::TransientWorkBudget) -> Self {
+        self.transient_work_budget = Some(budget);
+        self
     }
 
     fn external_deck(
@@ -653,6 +669,10 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 (circuit, config, output)
             };
         output.bind_observations(&mut circuit, kind)?;
+        let config = match self.transient_work_budget {
+            Some(limit) => config.with_transient_work_budget(limit),
+            None => config,
+        };
         Ok(CandidateExecution {
             circuit,
             config,

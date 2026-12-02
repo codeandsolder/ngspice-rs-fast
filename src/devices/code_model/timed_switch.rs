@@ -85,42 +85,57 @@ impl Default for Parameters {
     }
 }
 
-impl Material {
-    pub(super) fn compile(p: Parameters) -> SpiceResult<Self> {
-        if matches!(p.transition, Transition::InstantNoDelay)
-            && p.delay.into_iter().any(|delay| delay != 0.)
+impl Parameters {
+    pub(super) fn validate(self) -> SpiceResult<()> {
+        if matches!(self.transition, Transition::InstantNoDelay)
+            && self.delay.into_iter().any(|delay| delay != 0.)
         {
             return Err(invalid(
                 "nonzero instantaneous delay requires a qualified cancellation policy",
             ));
         }
-        if matches!(p.threshold_policy, ThresholdPolicy::UpperBiasCrossing)
-            && !matches!(p.transition, Transition::InstantTransport)
+        if matches!(self.threshold_policy, ThresholdPolicy::UpperBiasCrossing)
+            && !matches!(self.transition, Transition::InstantTransport)
         {
             return Err(invalid(
                 "armed threshold crossing requires instantaneous transport",
             ));
         }
-        let conductance = p.resistance.map(Real::recip);
-        let threshold = [p.center - p.hysteresis, p.center + p.hysteresis];
-        if p.resistance
+        let conductance = self.resistance.map(Real::recip);
+        let threshold = [self.center - self.hysteresis, self.center + self.hysteresis];
+        if self
+            .resistance
             .into_iter()
             .chain(conductance)
             .any(|value| !value.is_finite() || value <= 0.)
-            || matches!(p.transition, Transition::Smooth(duration) if duration.into_iter().any(|value| !value.is_finite() || value <= 0.))
-            || p.delay
+            || matches!(self.transition, Transition::Smooth(duration) if duration.into_iter().any(|value| !value.is_finite() || value <= 0.))
+            || self
+                .delay
                 .into_iter()
                 .any(|value| !value.is_finite() || value < 0.)
-            || !p.hysteresis.is_finite()
-            || p.hysteresis < 0.
+            || !self.hysteresis.is_finite()
             || threshold.into_iter().any(|value| !value.is_finite())
-            || !p.tolerance.is_finite()
-            || p.tolerance < 1e-15
+            || !self.tolerance.is_finite()
+            || self.tolerance < 1e-15
         {
             return Err(invalid(
                 "invalid resistance, threshold, delay, duration or crossing tolerance",
             ));
         }
+        Ok(())
+    }
+}
+
+impl Material {
+    pub(super) fn compile(p: Parameters) -> SpiceResult<Self> {
+        p.validate()?;
+        if p.hysteresis < 0. {
+            return Err(invalid(
+                "negative hysteresis requires the signed voltage threshold policy",
+            ));
+        }
+        let conductance = p.resistance.map(Real::recip);
+        let threshold = [p.center - p.hysteresis, p.center + p.hysteresis];
         Ok(Self {
             conductance,
             log_conductance: p.resistance.map(|resistance| -resistance.ln()),

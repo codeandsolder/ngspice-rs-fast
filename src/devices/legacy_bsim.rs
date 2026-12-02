@@ -30,11 +30,7 @@ use crate::{
 const GMIN: usize = INSTANCE_PARAMETERS.len() - 1;
 
 const fn source_parameter(slot: usize) -> SourceParameter {
-    SourceParameter {
-        name: INSTANCE_PARAMETERS[slot],
-        slot,
-        offset: 0.,
-    }
+    SourceParameter::numeric(INSTANCE_PARAMETERS[slot], slot, 0.)
 }
 
 const SOURCE_PARAMETERS: &[SourceParameter] = &[
@@ -295,7 +291,8 @@ pub(super) fn instantiate(
     let source = SourceBinding {
         model_name: model.card().name.clone(),
         designator: 'm',
-        parameters: SOURCE_PARAMETERS,
+        setup_type: super::setup::CDeviceType::CodeModel,
+        parameters: SOURCE_PARAMETERS.into(),
         gmin_slot: Some(GMIN),
         default_nominal_temperature: None,
         model_ambient: AmbientTemperature::Circuit,
@@ -314,6 +311,8 @@ pub(super) fn instantiate(
                 3,
             ],
             voltages: input.voltages,
+            junction_default: None,
+            equilibrium_coordinate: None,
             off: input.off,
         }),
     };
@@ -326,6 +325,7 @@ pub(super) fn instantiate(
             &terminals,
             &input.slots,
             InstanceTemperature::circuit(context.temperature),
+            None,
         )?
         .with_source(source);
         Ok(Box::new(device) as Box<dyn Device>)

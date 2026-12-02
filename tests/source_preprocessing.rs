@@ -115,6 +115,7 @@ esac
         true,
         Some(RawFormat::Ascii),
         Some(&admission),
+        None,
     )
     .unwrap();
     let raw = RawFile::load(output).unwrap();
@@ -206,6 +207,7 @@ esac
         true,
         Some(RawFormat::Ascii),
         Some(&admission),
+        None,
     )
     .unwrap_err()
     .to_string();
@@ -396,6 +398,7 @@ fn prepared_frequency_transfer_keeps_original_branch_through_command() {
         true,
         Some(RawFormat::Ascii),
         Some(&admission),
+        None,
     )
     .unwrap();
     let raw = RawFile::load(output).unwrap();

@@ -263,6 +263,13 @@ impl Device for FrequencyTransfer {
             _ => return Err(invalid("unsupported transfer analysis")),
         };
         let branch = context.branch(0)?;
+        if self.output == PortLaw::Current {
+            context.matrix.bias_equation(
+                branch,
+                crate::maths::sparse::BiasEquationUnits::CURRENT,
+                None,
+            )?;
+        }
         let nodes = self.terminals.map(|node| context.unknowns.node_row(node));
         self.entries(branch, nodes, Complex::real(gain), |row, col, value| {
             context.matrix.add(row, col, value.re)
