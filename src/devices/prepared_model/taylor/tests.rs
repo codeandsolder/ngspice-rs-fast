@@ -164,7 +164,7 @@ fn verify_lane_storage(
 }
 
 fn verify_taylor_side<K: Kernel>(
-    artifact: &Artifact<K>,
+    artifact: &Arc<Artifact<K>>,
     actual: &PhysicalDaeTaylor,
     state: &[Vector],
     lanes: &[OracleLane<'_>],
