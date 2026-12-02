@@ -127,7 +127,6 @@ fn bare_model_references_are_resolved_against_the_expanded_deck() {
         "r1 a 0 missing",
         "r1 a 0 mdl\n.end\n.model mdl r",
         "r1 a 0 mdl\n.subckt sub a b\n.model mdl r\n.ends sub",
-        "r1 a 0 mdl\n.control\n.model mdl r\n.endc",
         "r1 a 0 unresolved r=1k",
     ] {
         let n = parse(body).unwrap();
@@ -136,6 +135,11 @@ fn bare_model_references_are_resolved_against_the_expanded_deck() {
         assert!(error.to_string().contains("not defined"), "{error}");
         assert!(error.to_string().contains("passives.cir:2:"), "{error}");
     }
+    // A .model in a control script is not an electrical declaration. The
+    // unsupported command still fails at its own source location.
+    let error = parse("r1 a 0 mdl\n.control\n.model mdl r\n.endc").unwrap_err();
+    assert!(error.is_not_yet_ported(), "{error}");
+    assert!(error.to_string().contains("passives.cir:4:"), "{error}");
     let n = parse("r1 a 0 mdl\n.model mdl r(r=1k)").unwrap();
     assert!(Circuit::from_netlist(&n).is_ok());
 }

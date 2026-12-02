@@ -109,7 +109,7 @@ fn lexical_declarations_match_independent_expansion_and_operating_points() {
             _ => {}
         }
     }
-    assert_eq!(witnesses.len(), 255);
+    assert_eq!(witnesses.len(), 261);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
