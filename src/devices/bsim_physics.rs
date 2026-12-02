@@ -1777,8 +1777,11 @@ mod tests {
     type Law = Differential<1>;
 
     fn close(actual: Real, expected: Real, absolute: Real) {
+        // Preserve the independently rounded relative term in the error budget.
+        let relative = 4e-12 * expected.abs();
+        let budget = absolute + relative;
         assert!(
-            (actual - expected).abs() <= absolute + 4e-12 * expected.abs(),
+            (actual - expected).abs() <= budget,
             "{actual:.17e} != {expected:.17e}"
         );
     }
@@ -1884,6 +1887,18 @@ mod tests {
         }
     }
 
+    // Independent C continuation, with separate numerator and denominator
+    // products rounded before their offsets are added.
+    fn slope_factor_reference(value: Real) -> Real {
+        if value < -0.5 {
+            let numerator_increment = 3. * value;
+            let denominator_increment = 8. * value;
+            (1. + numerator_increment) / (3. + denominator_increment)
+        } else {
+            1. + value
+        }
+    }
+
     #[test]
     fn shared_threshold_and_slope_factors_match_reference_trajectories() -> SpiceResult<()> {
         for body in [-3.1, -0.3, 0.1] {
@@ -1895,14 +1910,12 @@ mod tests {
                 verify_local(&rolloff);
                 for t in [0., 0.01, 0.02] {
                     let x = 0.2 * 0.003_f64.mul_add(t, body);
-                    let factor = if x < -0.5 {
-                        (1. + 3. * x) / (3. + 8. * x)
-                    } else {
-                        1. + x
-                    };
+                    let factor = slope_factor_reference(x);
                     let arg = scale / (0.003 * 1e-10_f64.mul_add(t, depth).sqrt() * factor);
                     let e = arg.exp();
-                    let expected = e / ((e - 1.).powi(2) + 2. * e * MIN_EXP);
+                    let square = (e - 1.).powi(2);
+                    let regularizer = 2. * e * MIN_EXP;
+                    let expected = e / (square + regularizer);
                     close(value_at(&rolloff.value.value, t), expected, 1e-15);
                 }
             }
@@ -1930,12 +1943,18 @@ mod tests {
                     std::array::from_fn(|i| rates[i].mul_add(t, point[i]));
                 let x = 0.02_f64.mul_add(b, eta0);
                 let eta = if x < 1e-4 {
-                    (2e-4 - x) / (3. - 2e4 * x)
+                    let scaled_eta = 2e4 * x;
+                    (2e-4 - x) / (3. - scaled_eta)
                 } else {
                     x
                 };
+                let surface_shift = 0.2 * root;
+                let body_shift = 0.1 * b;
+                let short_shift = 0.3 * short;
+                let narrow_shift = 0.2 * narrow;
+                let dibl_shift = 0.5 * eta * drain;
                 let expected =
-                    0.4 + 0.2 * root - 0.1 * b - 0.3 * short - 0.2 * narrow - 0.5 * eta * drain;
+                    0.4 + surface_shift - body_shift - short_shift - narrow_shift - dibl_shift;
                 close(value_at(&law.value.value, t), expected, 1e-15);
             }
         }
@@ -1955,14 +1974,13 @@ mod tests {
             for t in [0., 0.01, 0.02] {
                 let [b, drain, depth, theta] =
                     std::array::from_fn(|i| rates[i].mul_add(t, point[i]));
-                let raw =
-                    (1e-10 / depth + (0.001 - 0.0002 * b + 0.0003 * drain) * theta + interface)
-                        / 0.01;
-                let expected = if raw < -0.5 {
-                    (1. + 3. * raw) / (3. + 8. * raw)
-                } else {
-                    1. + raw
-                };
+                let body_coupling = 0.0002 * b;
+                let drain_coupling = 0.0003 * drain;
+                let coupling = 0.001 - body_coupling + drain_coupling;
+                let coupled_charge = coupling * theta;
+                let depletion = 1e-10 / depth;
+                let raw = (depletion + coupled_charge + interface) / 0.01;
+                let expected = slope_factor_reference(raw);
                 close(value_at(&law.value.value, t), expected, 1e-15);
             }
         }
@@ -1975,7 +1993,7 @@ mod tests {
         for point in [
             [0.8, 1.2, 0.5, 0.2, 0.8, -0.5],
             [0.1, 0.8, 0.1, 0., 1., -1.1],
-            [1e-12, 1., 0.8, 1e-13, 0.999999999999, 0.1],
+            [1e-12, 1., 0.8, 1e-13, 0.999_999_999_999, 0.1],
         ] {
             let thermal = 0.026;
             let rates = [point[0] * 0.02, 0.003, 0.004, 0.001, -0.002, 0.003];
@@ -1986,7 +2004,7 @@ mod tests {
             let resistance = local(3)?;
             let shape = local(4)?;
             let body = local(5)?;
-            let drive = overdrive.clone().offset(2. * thermal);
+            let drive = overdrive.offset(2. * thermal);
             let saturation = saturation_voltage(&drive, &bulk, &field, &resistance, &shape)?;
             for (coordinate, partial) in saturation.partials.iter().enumerate() {
                 for (degree, &expected) in partial.value.coefficients().iter().enumerate() {
@@ -2002,16 +2020,16 @@ mod tests {
                 &local(0)?,
                 &local(1)?,
                 &independent_sat,
-                &Local::variable(3, field.value.clone())?,
-                &Local::variable(4, resistance.value.clone())?,
-                &Local::variable(5, shape.value.clone())?,
+                &Local::variable(3, field.value)?,
+                &Local::variable(4, resistance.value)?,
+                &Local::variable(5, shape.value)?,
                 thermal,
             )?;
             let dibl = dibl_early_voltage(
                 &drive,
                 &bulk,
                 &independent_sat,
-                &Local::variable(3, body.value.clone())?,
+                &Local::variable(3, body.value)?,
                 0.2,
                 1.,
             )?;
@@ -2029,24 +2047,40 @@ mod tests {
                 }
             }
             for time in [0., 0.001, 0.02] {
-                let [u, a, e, r, l, b]: [Real; 6] =
-                    std::array::from_fn(|i| rates[i].mul_add(time, point[i]));
-                let drive = u + 2. * thermal;
-                let quadratic = 2. * a * (a * r + (1. - l) / l);
-                let linear = drive.mul_add((3. * a).mul_add(r, 2. / l - 1.), a * e);
-                let constant = drive * (2. * drive).mul_add(r, e);
-                let y = value_at(&saturation.value.value, time);
+                let [
+                    gate_drive,
+                    bulk_factor,
+                    field_voltage,
+                    resistance,
+                    shape,
+                    body,
+                ]: [Real; 6] = std::array::from_fn(|i| rates[i].mul_add(time, point[i]));
+                let thermal_drive = 2. * thermal;
+                let drive = gate_drive + thermal_drive;
+                let resistive_bulk = bulk_factor * resistance;
+                let shape_term = (1. - shape) / shape;
+                let quadratic = 2. * bulk_factor * (resistive_bulk + shape_term);
+                let linear = drive.mul_add(
+                    (3. * bulk_factor).mul_add(resistance, 2. / shape - 1.),
+                    bulk_factor * field_voltage,
+                );
+                let constant = drive * (2. * drive).mul_add(resistance, field_voltage);
+                let saturated = value_at(&saturation.value.value, time);
                 // Check the polynomial rather than a second copy of the root.
-                let residual = (0.5 * quadratic * y).mul_add(y, (-linear).mul_add(y, constant));
+                let residual = (0.5 * quadratic * saturated)
+                    .mul_add(saturated, (-linear).mul_add(saturated, constant));
                 close(residual, 0., 3e-14 * constant.abs());
-                let expected_early = (2. * r * u).mul_add((-0.5 * a).mul_add(y / drive, 1.), e + y)
-                    / a.mul_add(r, 2. / l - 1.);
-                let body_factor = if b < -0.9 {
-                    20.0_f64.mul_add(b, 17.) / (0.8 + b)
+                let expected_early = (2. * resistance * gate_drive).mul_add(
+                    (-0.5 * bulk_factor).mul_add(saturated / drive, 1.),
+                    field_voltage + saturated,
+                ) / bulk_factor.mul_add(resistance, 2. / shape - 1.);
+                let body_factor = if body < -0.9 {
+                    20.0_f64.mul_add(body, 17.) / (0.8 + body)
                 } else {
-                    1. / (1. + b)
+                    1. / (1. + body)
                 };
-                let expected_dibl = drive * drive / a.mul_add(y, drive) / 0.2 * body_factor;
+                let expected_dibl =
+                    drive * drive / bulk_factor.mul_add(saturated, drive) / 0.2 * body_factor;
                 close(value_at(&early.value.value, time), expected_early, 1e-14);
                 close(value_at(&dibl.value.value, time), expected_dibl, 1e-14);
             }
@@ -2098,14 +2132,23 @@ mod tests {
                 }
             }
             for time in [0., 0.001, 0.02] {
-                let [u, a, d, e, b, r]: [Real; 6] =
-                    std::array::from_fn(|i| rates[i].mul_add(time, point[i]));
+                let [
+                    gate_drive,
+                    bulk_factor,
+                    drain,
+                    field_voltage,
+                    beta,
+                    resistance,
+                ]: [Real; 6] = std::array::from_fn(|i| rates[i].mul_add(time, point[i]));
+                let thermal_drive = 2. * thermal;
+                let drive = gate_drive + thermal_drive;
                 let reference =
-                    b * u * (-0.5_f64).mul_add(a * d / (u + 2. * thermal), 1.) / (1. + d / e);
+                    beta * gate_drive * (-0.5_f64).mul_add(bulk_factor * drain / drive, 1.)
+                        / (1. + drain / field_voltage);
                 close(value_at(&channel.value.value, time), reference, 1e-24);
                 close(
                     value_at(&series.value.value, time),
-                    reference / reference.mul_add(r, 1.),
+                    reference / reference.mul_add(resistance, 1.),
                     1e-24,
                 );
             }
@@ -2306,7 +2349,7 @@ mod tests {
         // nearly equal sampled voltages in the reference calculation.
         for time in [0., 0.01, 0.025] {
             let g = (-rate).mul_add(time, gap);
-            let width = 0.5 * (drive + g);
+            let width = drive.midpoint(g);
             let reference = -0.5 * area * g * g / width;
             close(value_at(&charge.value.value, time), reference, 0.);
         }
@@ -2471,13 +2514,16 @@ mod tests {
                 if reverse {
                     let mut coefficient =
                         part.zero * (1. - bias / part.potential).powf(-part.grading);
-                    for (n, term) in expected.iter_mut().enumerate() {
+                    for (degree, term) in (0_u32..).zip(&mut expected) {
                         *term += coefficient;
-                        coefficient *= (part.grading + n as Real) / (n as Real + 1.) * rate
+                        let degree = Real::from(degree);
+                        coefficient *= (part.grading + degree) / (degree + 1.) * rate
                             / (part.potential - bias);
                     }
                 } else {
-                    expected[0] += part.zero * (1. + bias * part.grading / part.potential);
+                    let scaled_bias = bias * part.grading / part.potential;
+                    let zero_degree = part.zero * (1. + scaled_bias);
+                    expected[0] += zero_degree;
                     expected[1] += rate * part.zero * part.grading / part.potential;
                 }
             }
@@ -2488,7 +2534,7 @@ mod tests {
                 if n < ORDER {
                     close(
                         charge.value.coefficients()[n + 1],
-                        rate * analytic / (n as Real + 1.),
+                        rate * analytic / Real::from(u32::try_from(n + 1).unwrap()),
                         2e-28,
                     );
                 }
@@ -2517,12 +2563,15 @@ mod tests {
             for sample in [-0.03, 0.03] {
                 let v = rate.mul_add(sample, bias);
                 let offset = v + 0.02;
-                let root = (offset * offset + 0.08).sqrt();
+                let square = offset * offset;
+                let root = (square + 0.08).sqrt();
                 let half = 0.5 * (offset - root);
                 let secondary = (1. - 4. * half / kappa).sqrt();
                 // Reference's original, unrationalized charge formula.
-                let reference =
-                    (base + extra) * v - extra * (half + 0.5 * kappa * (secondary - 1.));
+                let linear_charge = (base + extra) * v;
+                let barrier_drop = 0.5 * kappa * (secondary - 1.);
+                let overlap_correction = extra * (half + barrier_drop);
+                let reference = linear_charge - overlap_correction;
                 close(value_at(&charge.value, sample), reference, 2e-23);
             }
         }
@@ -2560,7 +2609,9 @@ mod tests {
                 let aa = rates[0].mul_add(time, a);
                 let bb = rates[1].mul_add(time, b);
                 let cc = rates[2].mul_add(time, c);
-                close(aa * x * x * 0.5 - bb * x + cc, 0., 3e-15);
+                let quadratic_term = aa * x * x * 0.5;
+                let linear_term = bb * x;
+                close(quadratic_term - linear_term + cc, 0., 3e-15);
             }
         }
         for k1 in [0., 0.4] {
@@ -2617,14 +2668,23 @@ mod tests {
                     let weighted = a * d;
                     let width = (-0.5_f64).mul_add(weighted, u) + 1e-20;
                     let denominator = 12. * width;
-                    let gate = c * (u - weighted * (0.5 - weighted / denominator));
-                    let bulk = c * (1. - a) * (d * 0.5 - weighted * d / denominator);
+                    let gate_drop = weighted * (0.5 - weighted / denominator);
+                    let gate = c * (u - gate_drop);
+                    let half_drain = d * 0.5;
+                    let bulk_drop = weighted * d / denominator;
+                    let bulk = c * (1. - a) * (half_drain - bulk_drop);
                     let source = if partition > 0.5 {
-                        -c * (u * 0.5 + weighted * 0.25 - weighted * weighted * 0.5 / denominator)
+                        let half_drive = u * 0.5;
+                        let quarter_weighted = weighted * 0.25;
+                        let correction = weighted * weighted * 0.5 / denominator;
+                        -c * (half_drive + quarter_weighted - correction)
                     } else if partition < 0.5 {
-                        -0.5 * c / (width * width)
-                            * (u * (2. * weighted * weighted / 3. + u * (u - 4. * weighted / 3.))
-                                - 2. * weighted * weighted * weighted / 15.)
+                        let quadratic = 2. * weighted * weighted / 3.;
+                        let scaled_weighted = 4. * weighted / 3.;
+                        let mixed = u * (u - scaled_weighted);
+                        let gate_cubic = u * (quadratic + mixed);
+                        let drain_cubic = 2. * weighted * weighted * weighted / 15.;
+                        -0.5 * c / (width * width) * (gate_cubic - drain_cubic)
                     } else {
                         -gate * 0.5
                     };
