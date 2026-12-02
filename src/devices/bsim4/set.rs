@@ -1064,11 +1064,10 @@ mod tests {
         for &(keyword, expected) in super::super::defaults_data::LITERALS {
             let p = super::super::DEVICE.model.get(keyword).unwrap();
             let field = p.c_field.unwrap();
-            let actual = if let Some(v) = m.real_mut(field) {
-                *v
-            } else {
-                Real::from(*m.int_mut(field).unwrap())
-            };
+            let actual = m
+                .real_mut(field)
+                .copied()
+                .unwrap_or_else(|| Real::from(*m.int_mut(field).unwrap()));
             assert_eq!(actual.to_bits(), expected.to_bits(), "{keyword}");
             checked += 1;
         }
@@ -1102,20 +1101,18 @@ mod tests {
             let p = super::super::DEVICE.model.get(keyword).unwrap();
             let field = p.c_field.unwrap();
             let given = p.c_given.unwrap();
-            let (actual, original) = if let Some(slot) = ungiven.real_mut(field) {
-                (*slot, sentinel)
-            } else {
-                (Real::from(*ungiven.int_mut(field).unwrap()), -123_456.)
-            };
+            let (actual, original) = ungiven.real_mut(field).copied().map_or_else(
+                || (Real::from(*ungiven.int_mut(field).unwrap()), -123_456.),
+                |v| (v, sentinel),
+            );
             if actual.to_bits() != original.to_bits() {
                 changed += 1;
                 assert_eq!(actual.to_bits(), expected.to_bits(), "{keyword}");
             }
-            let explicit = if let Some(slot) = given_model.real_mut(field) {
-                *slot
-            } else {
-                Real::from(*given_model.int_mut(field).unwrap())
-            };
+            let explicit = given_model
+                .real_mut(field)
+                .copied()
+                .unwrap_or_else(|| Real::from(*given_model.int_mut(field).unwrap()));
             assert_eq!(explicit.to_bits(), original.to_bits(), "{keyword}");
             assert!(!*ungiven.flag_mut(given).unwrap(), "{keyword}");
             assert!(*given_model.flag_mut(given).unwrap(), "{keyword}");
@@ -1445,7 +1442,7 @@ mod tests {
         for (((actual, own), alias), create) in actual.into_iter().zip(own).zip(alias).zip(flags) {
             assert_eq!(actual, if create { own } else { alias });
         }
-        assert!(result.warnings.is_empty());
+        assert_eq!(result.warnings, [] as [String; 0]);
     }
 
     #[test]
@@ -1454,7 +1451,7 @@ mod tests {
         let mut h = instance();
         let mut w = Vec::new();
         let created = setup_instance(&m, &mut h, false, &mut w);
-        assert!(created.is_empty());
+        assert_eq!(created, [] as [(i32, &str); 0]);
         assert_eq!((h.l, h.w, h.nf, h.m), (5.0e-6, 5.0e-6, 1.0, 1.0));
         assert_eq!(
             [h.dNodePrime, h.sNodePrime, h.gNodePrime, h.gNodeMid],
@@ -1485,7 +1482,7 @@ mod tests {
                 "drain", "source", "gate", "midgate", "dbody", "body", "sbody", "charge"
             ]
         );
-        assert!(w.is_empty());
+        assert_eq!(w, [] as [String; 0]);
     }
 
     #[test]
@@ -1514,7 +1511,10 @@ mod tests {
         let (mut m, _) = defaulted(1);
         m.tnoiMod = 1;
         let mut h = instance();
-        assert!(setup_instance(&m, &mut h, false, &mut w).is_empty());
+        assert_eq!(
+            setup_instance(&m, &mut h, false, &mut w),
+            [] as [(i32, &str); 0]
+        );
         let mut h = instance();
         assert_eq!(setup_instance(&m, &mut h, true, &mut w).len(), 2);
     }
