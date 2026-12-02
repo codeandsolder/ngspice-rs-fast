@@ -361,10 +361,12 @@ fn producer_guards_use_intrinsic_germ_and_exact_one_sided_selection() -> TestRes
                 let left = dae
                     .evaluate_taylor_with_guards(&state, 0., 1e-6, Limit::Left)?
                     .guards
+                    .take()
                     .unwrap();
                 let right = dae
                     .evaluate_taylor_with_guards(&state, 0., 1e-6, Limit::Right)?
                     .guards
+                    .take()
                     .unwrap();
                 assert!(!right.is_empty());
                 assert_eq!(left.same_regions(&right), slope == 0.);
@@ -378,6 +380,7 @@ fn producer_guards_use_intrinsic_germ_and_exact_one_sided_selection() -> TestRes
         let trace = dae
             .evaluate_taylor_with_guards(&state, 0., 1e-6, Limit::Right)?
             .guards
+            .take()
             .unwrap();
         close(trace.predicted_offset(1e-6, 1e-6)?.unwrap(), 0.5e-6);
     }

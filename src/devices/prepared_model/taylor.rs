@@ -276,7 +276,7 @@ fn record_guards(context: &mut TaylorContext<'_>, point: &TaylorPoint<'_>) -> Sp
     if let Some(trace) = &mut context.output.guards {
         for guard in point.guards.records() {
             let surface = Jet::from_coefficients(
-                (0..=guard.surface.order()).map(|degree| guard.surface.coefficient(degree)),
+                (0..guard.surface.order() + 1).map(|degree| guard.surface.coefficient(degree)),
             )?;
             trace.extend(
                 context.device,

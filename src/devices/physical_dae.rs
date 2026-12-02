@@ -9,6 +9,9 @@
 
 mod guards;
 mod rates;
+mod workspace;
+pub(super) use workspace::PhysicalTaylorWorkspace;
+use workspace::{PointDegrees, PointPool};
 
 /// Topology-bound path-dependent history, independent of the Taylor germ.
 #[derive(Clone, Debug)]
@@ -149,7 +152,6 @@ pub struct PhysicalDae<'run, 'circuit> {
     rate_bindings: Vec<RateHistoryBinding>,
     auxiliary_slots: Vec<usize>,
     auxiliary_rows: Vec<std::ops::Range<usize>>,
-    coefficients: crate::maths::taylor::CoefficientWorkspace,
 }
 
 impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
@@ -219,7 +221,6 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             rate_bindings: bindings.rates,
             auxiliary_slots,
             auxiliary_rows,
-            coefficients: Default::default(),
             point: PhysicalDaePoint {
                 residual: Vector::zeros(n),
                 charge: Vector::zeros(n),
@@ -295,7 +296,9 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         scale: Real,
         limit: Limit,
     ) -> SpiceResult<PhysicalDaeTaylor> {
-        self.coefficients
+        self.run
+            .physical_taylor
+            .coefficients
             .evaluate(|| self.evaluate_taylor_inner(state, time, scale, limit, false))
     }
 
@@ -306,7 +309,9 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         scale: Real,
         limit: Limit,
     ) -> SpiceResult<PhysicalDaeTaylor> {
-        self.coefficients
+        self.run
+            .physical_taylor
+            .coefficients
             .evaluate(|| self.evaluate_taylor_inner(state, time, scale, limit, true))
     }
 
@@ -332,17 +337,33 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             ));
         }
         let order = state.len() - 1;
-        let mut forcing = self.forcing_taylor_rhs(time, scale, order, limit)?;
-        let reversed;
+        let workspace = &self.run.physical_taylor;
+        let mut scratch = workspace.linear.borrow_mut();
+        let workspace::LinearScratch {
+            forcing,
+            reversed,
+            forcing_spare,
+            reversed_spare,
+        } = &mut *scratch;
+        forcing_spare.reset(forcing, state.len(), n)?;
+        self.linear
+            .transient_taylor_rhs_into(time, scale, limit, forcing)?;
         let (state, time) = if limit == Limit::Left {
-            reversed = reverse_odd_vectors(state);
-            negate_odd_vectors(&mut forcing);
+            reversed_spare.reset(reversed, state.len(), n)?;
+            for (target, source) in reversed.iter_mut().zip(state) {
+                target.copy_values_from(source);
+            }
+            negate_odd_vectors(reversed);
+            negate_odd_vectors(forcing);
             (reversed.as_slice(), Jet::affine(order, time, -scale))
         } else {
             (state, Jet::affine(order, time, scale))
         };
-        let mut output = PhysicalDaeTaylor::linear(&self.linear, state, forcing)?;
-        output.guards = collect_guards.then(BranchTrace::default);
+        let mut output = workspace.checkout();
+        output.reset_linear(&self.linear, state, forcing)?;
+        if collect_guards {
+            output.guards = Some(std::mem::take(&mut output.guard_spare));
+        }
         self.run.dae_nonlinear_taylor(
             &self.model,
             state,
@@ -500,19 +521,9 @@ fn negate_odd_vectors(vectors: &mut [Vector]) {
 
 fn negate_odd_matrices(matrices: &mut [SparseMatrix]) -> SpiceResult<()> {
     for matrix in matrices.iter_mut().skip(1).step_by(2) {
-        let (rows, cols) = (matrix.rows(), matrix.cols());
-        let old = std::mem::replace(matrix, SparseMatrix::new(rows, cols));
-        for term in old.triplets() {
-            matrix.add(term.row, term.col, -term.value)?;
-        }
+        matrix.negate_raw_stamps()?;
     }
     Ok(())
-}
-
-fn reverse_odd_vectors(vectors: &[Vector]) -> Vec<Vector> {
-    let mut reversed = vectors.to_vec();
-    negate_odd_vectors(&mut reversed);
-    reversed
 }
 
 /// A device-local stored charge, in its history units rather than the
@@ -526,6 +537,7 @@ pub(crate) struct LocalChargeTaylor {
 ///
 /// Index k denotes the coefficient of the k-th normalized time power.
 /// Jacobian coefficients act by convolution on corrections to state jets.
+#[derive(Default)]
 pub struct PhysicalDaeTaylor {
     /// Static residual coefficients.
     pub residual: Vec<Vector>,
@@ -543,51 +555,73 @@ pub struct PhysicalDaeTaylor {
     pub(crate) storage: BTreeMap<usize, LocalChargeTaylor>,
     pub(crate) rate_history: BTreeMap<usize, RateSample>,
     storage_coefficients: usize,
+    owner: Option<std::sync::Weak<PointPool>>,
+    spare: PointDegrees,
+    guard_spare: BranchTrace,
+    rate_spare: Option<RateTaylor>,
+    pub(super) expressions: crate::devices::behavioural::PhysicalExpressionWorkspace,
 }
 
 impl PhysicalDaeTaylor {
-    fn linear(
+    /// Remove trial data, retaining reusable buffer capacity. The next
+    /// evaluation must repopulate every active value and history binding.
+    fn clear_trial(&mut self) {
+        if let Some(mut trace) = self.guards.take() {
+            trace.guards.clear();
+            trace.coefficients = 0;
+            self.guard_spare = trace;
+        }
+        if let Some(rate) = self.rate.take() {
+            self.rate_spare = Some(rate);
+        }
+        self.candidate_states.clear();
+        self.terminal_currents.clear();
+        self.storage.clear();
+        self.rate_history.clear();
+        self.storage_coefficients = 0;
+    }
+
+    fn reset_linear(
+        &mut self,
         system: &crate::devices::linear::LinearSystem,
         state: &[Vector],
-        forcing: Vec<Vector>,
-    ) -> SpiceResult<Self> {
+        forcing: &[Vector],
+    ) -> SpiceResult<()> {
+        self.clear_trial();
         let n = system.a.rows();
-        let mut result = Self {
-            residual: forcing,
-            charge: Vec::with_capacity(state.len()),
-            conductance: Vec::with_capacity(state.len()),
-            capacitance: Vec::with_capacity(state.len()),
-            rate: None,
-            guards: None,
-            candidate_states: Vec::new(),
-            terminal_currents: BTreeMap::new(),
-            storage: BTreeMap::new(),
-            rate_history: BTreeMap::new(),
-            storage_coefficients: 0,
-        };
+        let count = state.len();
+        self.spare.residual.reset(&mut self.residual, count, n)?;
+        self.spare.charge.reset(&mut self.charge, count, n)?;
+        self.spare
+            .conductance
+            .reset(&mut self.conductance, count, n);
+        self.spare
+            .capacitance
+            .reset(&mut self.capacitance, count, n);
+        if count != 0 {
+            self.conductance[0].clone_from(&system.a);
+            self.capacitance[0].clone_from(&system.e);
+        }
         for (degree, x) in state.iter().enumerate() {
-            let mut f = system.a.mul_vector(x)?;
-            for (a, b) in f
-                .as_mut_slice()
-                .iter_mut()
-                .zip(result.residual[degree].as_slice())
-            {
+            let f = &mut self.residual[degree];
+            system.a.mul_vector_into(x, f)?;
+            for (a, b) in f.as_mut_slice().iter_mut().zip(forcing[degree].as_slice()) {
                 *a -= b;
             }
-            result.residual[degree] = f;
-            result.charge.push(system.e.mul_vector(x)?);
-            result.conductance.push(if degree == 0 {
-                system.a.clone()
-            } else {
-                SparseMatrix::new(n, n)
-            });
-            result.capacitance.push(if degree == 0 {
-                system.e.clone()
-            } else {
-                SparseMatrix::new(n, n)
-            });
+            system.e.mul_vector_into(x, &mut self.charge[degree])?;
         }
-        Ok(result)
+        Ok(())
+    }
+
+    fn rate_workspace(&mut self, width: usize, order: usize) -> SpiceResult<&mut RateTaylor> {
+        if self.rate.is_none() {
+            let mut rate = self.rate_spare.take().unwrap_or_default();
+            rate.reset(width, order)?;
+            self.rate = Some(rate);
+        }
+        self.rate
+            .as_mut()
+            .ok_or_else(|| SpiceError::circuit("missing Taylor rate workspace"))
     }
 
     fn validate(&mut self) -> SpiceResult<()> {
@@ -613,6 +647,14 @@ impl PhysicalDaeTaylor {
             return Err(SpiceError::circuit("nonfinite physical Taylor residual"));
         }
         Ok(())
+    }
+}
+
+impl Drop for PhysicalDaeTaylor {
+    fn drop(&mut self) {
+        if let Some(owner) = self.owner.take() {
+            workspace::return_point(self, owner);
+        }
     }
 }
 
@@ -706,11 +748,7 @@ pub(super) fn with_untraced_local_taylor_context<T>(
     time: &crate::maths::taylor::Jet,
     evaluate: impl FnOnce(&mut TaylorContext<'_>) -> SpiceResult<T>,
 ) -> SpiceResult<T> {
-    let mut output = PhysicalDaeTaylor::linear(
-        &crate::devices::linear::LinearSystem::new(0),
-        &[],
-        Vec::new(),
-    )?;
+    let mut output = PhysicalDaeTaylor::default();
     evaluate(&mut TaylorContext {
         device: 0,
         auxiliary: 0..0,

@@ -42,7 +42,8 @@ pub mod rlc;
 pub(super) mod sampled;
 pub mod xspice;
 
-use crate::maths::{SparseMatrix, Vector};
+use crate::devices::physical_dae::TaylorContext;
+use crate::maths::{SparseMatrix, Vector, taylor::Jet};
 use crate::netlist::ast::{DeviceInstance, ParameterKind};
 use crate::netlist::bexpr::BehaviouralExpression;
 use crate::primitives::{
@@ -53,7 +54,9 @@ use crate::devices::linear::LinearContext;
 use crate::devices::traits::{
     AnalysisMode, ControlReference, Device, MnaUnknowns, StampContext, StampRhs,
 };
-use program::{Environment, Evaluation, EvaluationView, Program, Quantity, Workspace};
+use program::{
+    Environment, Evaluation, EvaluationView, Program, Quantity, TaylorWorkspace, Workspace,
+};
 use std::cell::RefCell;
 
 /// C reference used in diagnostics.
@@ -167,6 +170,14 @@ impl Linearization<'_> {
     }
 }
 
+/// Borrowed physical control gradients and their columns, with the
+/// computed value owned by the stamping operation.
+struct TaylorLinearization<'a> {
+    value: Jet,
+    gradient: &'a [Jet],
+    columns: &'a [Option<usize>],
+}
+
 /// Per-instance mutable scratch, never shared when a device is cloned.
 /// The compiled plan and circuit bindings remain immutable and shareable.
 #[derive(Debug, Default)]
@@ -174,6 +185,15 @@ struct Scratch {
     program: Workspace,
     values: Vec<Real>,
     columns: Vec<Option<usize>>,
+}
+
+/// All physical behavioural expressions share this disposable workspace.
+#[derive(Debug, Default)]
+pub(super) struct PhysicalExpressionWorkspace {
+    columns: Vec<Option<usize>>,
+    values: Vec<Real>,
+    jets: Vec<Jet>,
+    taylor: TaylorWorkspace,
 }
 
 impl Clone for Scratch {
@@ -297,46 +317,92 @@ impl RuntimeExpression {
         })
     }
 
-    fn bound_taylor(
+    /// Reuse the compiled plan's physical forward/reverse slots and the
+    /// control binding buffers. All selected guards belong to this trial.
+    fn with_taylor<T>(
         &self,
-        context: &crate::devices::physical_dae::TaylorContext<'_>,
-    ) -> SpiceResult<(program::TaylorEvaluation, Vec<Option<usize>>)> {
-        let mut columns = Vec::with_capacity(self.variables.len());
-        for variable in &self.variables {
-            columns.push(match *variable {
-                Variable::Node(node) => context.unknowns.node_row(node),
-                Variable::Branch(index) => Some(*context.controls.get(index).ok_or_else(|| {
-                    SpiceError::circuit(format!("{}: unbound Taylor current control", self.name))
-                })?),
-            });
-        }
-        let variables = columns
-            .iter()
-            .map(|&column| context.variable(column))
-            .collect::<SpiceResult<Vec<_>>>()?;
-        let values = variables
-            .iter()
-            .map(crate::maths::taylor::Jet::value)
-            .collect::<Vec<_>>();
-        let model = context.model;
-        let result = self
-            .program
-            .evaluate_taylor(
-                &Environment {
-                    values: &values,
-                    time: context.time.value(),
-                    temperature: model.temperature,
-                    gmin: model.gmin,
-                    frequency: 2. * std::f64::consts::PI * model.frequency
-                        / 2.
-                        / std::f64::consts::PI,
+        context: &mut TaylorContext<'_>,
+        use_result: impl FnOnce(&mut TaylorContext<'_>, TaylorLinearization<'_>) -> SpiceResult<T>,
+    ) -> SpiceResult<T> {
+        let mut scratch = std::mem::take(&mut context.output.expressions);
+        let stamped = self.stamp_taylor(context, &mut scratch, use_result);
+        context.output.expressions = scratch;
+        stamped
+    }
+
+    fn stamp_taylor<T>(
+        &self,
+        context: &mut TaylorContext<'_>,
+        scratch: &mut PhysicalExpressionWorkspace,
+        use_result: impl FnOnce(&mut TaylorContext<'_>, TaylorLinearization<'_>) -> SpiceResult<T>,
+    ) -> SpiceResult<T> {
+        let PhysicalExpressionWorkspace {
+            columns,
+            values,
+            jets,
+            taylor,
+        } = scratch;
+        columns.clear();
+        jets.clear();
+        values.clear();
+        let result = (|| {
+            for variable in &self.variables {
+                let column = match *variable {
+                    Variable::Node(node) => context.unknowns.node_row(node),
+                    Variable::Branch(index) => {
+                        Some(*context.controls.get(index).ok_or_else(|| {
+                            SpiceError::circuit(format!(
+                                "{}: unbound Taylor current control",
+                                self.name
+                            ))
+                        })?)
+                    }
+                };
+                let jet = context.variable(column)?;
+                values.push(jet.value());
+                jets.push(jet);
+                columns.push(column);
+            }
+            let model = context.model;
+            self.program
+                .evaluate_taylor(
+                    &Environment {
+                        values,
+                        time: context.time.value(),
+                        temperature: model.temperature,
+                        gmin: model.gmin,
+                        frequency: 2. * std::f64::consts::PI * model.frequency
+                            / 2.
+                            / std::f64::consts::PI,
+                    },
+                    jets,
+                    context.time,
+                    context.output.guards.is_some(),
+                    taylor,
+                )
+                .map_err(|error| self.evaluation_error(error))
+        })();
+        jets.clear();
+        let program::TaylorEvaluation {
+            value,
+            gradient,
+            mut guards,
+        } = result?;
+        let stamped = (|| {
+            if let Some(trace) = &mut context.output.guards {
+                trace.extend(context.device, guards.drain(..))?;
+            }
+            use_result(
+                context,
+                TaylorLinearization {
+                    value,
+                    gradient: &gradient,
+                    columns,
                 },
-                &variables,
-                context.time,
-                context.output.guards.is_some(),
             )
-            .map_err(|error| self.evaluation_error(error))?;
-        Ok((result, columns))
+        })();
+        taylor.recycle(gradient, guards);
+        stamped
     }
 
     /// Evaluate the qualified one-sided Boolean control and retain the same
@@ -345,16 +411,14 @@ impl RuntimeExpression {
         &self,
         context: &mut crate::devices::physical_dae::TaylorContext<'_>,
     ) -> SpiceResult<bool> {
-        let (evaluation, _) = self.bound_taylor(context)?;
-        if let Some(trace) = &mut context.output.guards {
-            trace.extend(context.device, evaluation.guards)?;
-        }
-        context.guard_compare(
-            usize::MAX,
-            &evaluation.value,
-            model_normalize_ngspice::waveform::TriggerControl::THRESHOLD,
-            std::cmp::Ordering::Greater,
-        )
+        self.with_taylor(context, |context, evaluation| {
+            context.guard_compare(
+                usize::MAX,
+                &evaluation.value,
+                model_normalize_ngspice::waveform::TriggerControl::THRESHOLD,
+                std::cmp::Ordering::Greater,
+            )
+        })
     }
 
     fn evaluation_error(&self, error: SpiceError) -> SpiceError {
@@ -763,36 +827,34 @@ impl Device for Behavioural {
         &self,
         context: &mut crate::devices::physical_dae::TaylorContext<'_>,
     ) -> SpiceResult<()> {
-        let (evaluation, columns) = self.runtime.bound_taylor(context)?;
-        if let Some(trace) = &mut context.output.guards {
-            trace.extend(context.device, evaluation.guards)?;
-        }
-        let factor = self.checked_factor(context.model.temperature)?;
-        context.candidate_state(0, factor * evaluation.value.coefficients()[0])?;
-        let p = context.unknowns.node_row(self.terminals[0]);
-        let n = context.unknowns.node_row(self.terminals[1]);
-        let outputs = match self.output {
-            BehaviouralOutput::Voltage => {
-                let k = Some(
-                    context
-                        .branch
-                        .ok_or_else(|| SpiceError::circuit("missing Taylor voltage branch"))?,
-                );
-                context.linear_static(p, k, 1.)?;
-                context.linear_static(n, k, -1.)?;
-                context.linear_static(k, p, 1.)?;
-                context.linear_static(k, n, -1.)?;
-                [(k, -1.), (None, 0.)]
+        self.runtime.with_taylor(context, |context, evaluation| {
+            let factor = self.checked_factor(context.model.temperature)?;
+            context.candidate_state(0, factor * evaluation.value.coefficients()[0])?;
+            let p = context.unknowns.node_row(self.terminals[0]);
+            let n = context.unknowns.node_row(self.terminals[1]);
+            let outputs = match self.output {
+                BehaviouralOutput::Voltage => {
+                    let k = Some(
+                        context
+                            .branch
+                            .ok_or_else(|| SpiceError::circuit("missing Taylor voltage branch"))?,
+                    );
+                    context.linear_static(p, k, 1.)?;
+                    context.linear_static(n, k, -1.)?;
+                    context.linear_static(k, p, 1.)?;
+                    context.linear_static(k, n, -1.)?;
+                    [(k, -1.), (None, 0.)]
+                }
+                BehaviouralOutput::Current => [(p, 1.), (n, -1.)],
+            };
+            for (row, sign) in outputs {
+                context.static_value(row, &evaluation.value, sign * factor)?;
+                for (&column, gradient) in evaluation.columns.iter().zip(evaluation.gradient) {
+                    context.static_gradient(row, column, gradient, sign * factor)?;
+                }
             }
-            BehaviouralOutput::Current => [(p, 1.), (n, -1.)],
-        };
-        for (row, sign) in outputs {
-            context.static_value(row, &evaluation.value, sign * factor)?;
-            for (&column, gradient) in columns.iter().zip(&evaluation.gradient) {
-                context.static_gradient(row, column, gradient, sign * factor)?;
-            }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     // The retained physical output is an algebraic observation, not a charge.

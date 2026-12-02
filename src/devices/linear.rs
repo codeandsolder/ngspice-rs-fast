@@ -846,11 +846,7 @@ impl LinearSystem {
         order: usize,
         limit: Limit,
     ) -> SpiceResult<Vec<Vector>> {
-        if !t.is_finite()
-            || !scale.is_finite()
-            || scale <= 0.
-            || order > crate::maths::taylor::MAX_ORDER
-        {
+        if order > crate::maths::taylor::MAX_ORDER {
             return Err(SpiceError::circuit(
                 "invalid forcing Taylor expansion request",
             ));
@@ -862,6 +858,32 @@ impl LinearSystem {
                 0.,
                 "independent forcing Taylor coefficients",
             )?));
+        }
+        self.transient_taylor_rhs_into(t, scale, limit, &mut coefficients)?;
+        Ok(coefficients)
+    }
+
+    pub(crate) fn transient_taylor_rhs_into(
+        &self,
+        t: Real,
+        scale: Real,
+        limit: Limit,
+        coefficients: &mut [Vector],
+    ) -> SpiceResult<()> {
+        if !t.is_finite()
+            || !scale.is_finite()
+            || scale <= 0.
+            || coefficients.is_empty()
+            || coefficients.len() > crate::maths::taylor::MAX_ORDER + 1
+            || coefficients.iter().any(|rhs| rhs.len() != self.a.rows())
+        {
+            return Err(SpiceError::circuit(
+                "invalid forcing Taylor expansion request",
+            ));
+        }
+        let order = coefficients.len() - 1;
+        for rhs in &mut *coefficients {
+            rhs.clear();
         }
         for source in &self.sources {
             let jet = source.waveform.jet(t, scale, order, limit)?;
@@ -875,7 +897,7 @@ impl LinearSystem {
         if coefficients.iter().any(|rhs| !rhs.is_finite()) {
             return Err(SpiceError::circuit("nonfinite forcing Taylor expansion"));
         }
-        Ok(coefficients)
+        Ok(())
     }
 
     /// Replay an invariant block at its original place in device load order.

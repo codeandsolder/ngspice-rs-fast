@@ -1142,7 +1142,7 @@ fn candidate(
     if let Some(budget) = local.recovery {
         budget.charge(state)?;
     }
-    let point = dae.evaluate_taylor_with_guards(state, local.time, local.scale, local.limit)?;
+    let mut point = dae.evaluate_taylor_with_guards(state, local.time, local.scale, local.limit)?;
     let (mandatory_rank, uncertainty) = if local.recovery.is_some() {
         let array = Array::build(&point, state, local.scale, initial)?;
         let prefix = 2 * state[0].len();
@@ -1191,15 +1191,15 @@ fn candidate(
                 .collect(),
             rate_history: point
                 .rate_history
-                .into_iter()
-                .map(|(slot, sample)| (slot, sample.rate))
+                .iter()
+                .map(|(&slot, sample)| (slot, sample.rate))
                 .collect(),
             // The two extra orders were rank/affine lookahead checks;
             // retain a lower bound so the next trial still repeats them.
             order_hint: state.len().saturating_sub(3).max(2),
-            guards: point.guards.unwrap_or_default(),
-            candidate_states: point.candidate_states,
-            terminal_currents: point.terminal_currents,
+            guards: point.guards.take().unwrap_or_default(),
+            candidate_states: std::mem::take(&mut point.candidate_states),
+            terminal_currents: std::mem::take(&mut point.terminal_currents),
         },
         mandatory_rank,
         uncertainty,

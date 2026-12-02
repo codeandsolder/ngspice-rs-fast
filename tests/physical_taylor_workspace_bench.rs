@@ -37,7 +37,7 @@ fn state(width: usize, order: usize) -> Vec<Vector> {
         .zip(0_u32..)
         .map(|(_, degree)| {
             let mut vector = Vector::zeros(width);
-            for (index, value) in vector.as_mut_slice().iter_mut().zip(0_u32..) {
+            for (value, index) in vector.as_mut_slice().iter_mut().zip(0_u32..) {
                 let pattern = Real::from(index % 7);
                 *value = match degree {
                     0 => 0.03_f64.mul_add(pattern, 0.25),
