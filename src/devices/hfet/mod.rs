@@ -912,6 +912,10 @@ mod tests {
             let thermal = 0.026;
             let other_thermal = 0.04;
             let b = (voltage / thermal).exp();
+            #[expect(
+                clippy::imprecise_flops,
+                reason = "retain the historical non-log1p benchmark baseline"
+            )]
             let nsn = 2. * n0 * (1. + 0.5 * b).ln();
             let nsc = n0 * (voltage / other_thermal).exp();
             let slope = n0 / thermal / (1. / b + 0.5);
@@ -963,31 +967,13 @@ mod tests {
         assert!(value > 0. && value <= 1. && slope > 0.);
     }
 
-    #[test]
-    fn borrowed_reset_stamps_match_owned_assembly_and_validate_before_mutation() {
-        use crate::devices::linear::LinearSystem;
-        use crate::devices::sensitivity::{
-            AcSensitivityStamp, ResetStamp, ResetStamps, StampAt, StampPart, node_stamps,
-            stamp_reset,
-        };
-        use crate::devices::traits::MnaUnknowns;
-        use crate::devices::{LinearContext, ModelContext};
-
-        let mut nodes = NodeTable::new();
-        let a = nodes.intern("a").unwrap();
-        let b = nodes.intern("b").unwrap();
-        let ground = NodeId::GROUND;
-        let mut unknowns = MnaUnknowns::new();
-        unknowns.rebuild(&nodes);
-        let model_context = ModelContext::new(27., 27.);
-        let real = [
-            (a, a, 1e16),
-            (a, a, -1e16),
-            (a, a, 1.),
-            (a, b, -2.),
-            (ground, a, 5.),
-        ];
-        let imaginary = [(a, b, 3.), (a, b, -4.), (b, b, -0.), (a, ground, 6.)];
+    /// Hand-written reference stamp sequence, independent of node_stamps.
+    fn independent_reset_fixture(
+        a: NodeId,
+        b: NodeId,
+        ground: NodeId,
+    ) -> crate::devices::sensitivity::ResetStamps<9> {
+        use crate::devices::sensitivity::{ResetStamp, ResetStamps, StampAt, StampPart};
         let owned_stamps = [
             ResetStamp {
                 at: StampAt::Nodes(a, a),
@@ -1035,7 +1021,34 @@ mod tests {
                 part: StampPart::Imaginary,
             },
         ];
-        let owned = ResetStamps::new("z1", owned_stamps).unwrap();
+        ResetStamps::new("z1", owned_stamps).unwrap()
+    }
+
+    #[test]
+    fn borrowed_reset_stamps_match_owned_assembly_and_validate_before_mutation() {
+        use crate::devices::linear::LinearSystem;
+        use crate::devices::sensitivity::{
+            AcSensitivityStamp, StampPart, node_stamps, stamp_reset,
+        };
+        use crate::devices::traits::MnaUnknowns;
+        use crate::devices::{LinearContext, ModelContext};
+
+        let mut nodes = NodeTable::new();
+        let a = nodes.intern("a").unwrap();
+        let b = nodes.intern("b").unwrap();
+        let ground = NodeId::GROUND;
+        let mut unknowns = MnaUnknowns::new();
+        unknowns.rebuild(&nodes);
+        let model_context = ModelContext::new(27., 27.);
+        let real = [
+            (a, a, 1e16),
+            (a, a, -1e16),
+            (a, a, 1.),
+            (a, b, -2.),
+            (ground, a, 5.),
+        ];
+        let imaginary = [(a, b, 3.), (a, b, -4.), (b, b, -0.), (a, ground, 6.)];
+        let owned = independent_reset_fixture(a, b, ground);
         let mut reference = LinearSystem::new(unknowns.len());
         let mut actual = LinearSystem::new(unknowns.len());
         for (system, reference_path) in [(&mut reference, true), (&mut actual, false)] {
@@ -1064,8 +1077,8 @@ mod tests {
                     )
                     .is_err()
                 );
-                assert!(context.system.a.triplets().is_empty());
-                assert!(context.system.e.triplets().is_empty());
+                assert_eq!(context.system.a.triplets(), []);
+                assert_eq!(context.system.e.triplets(), []);
                 stamp_reset(
                     "z1",
                     node_stamps(&real, StampPart::Real)
@@ -1280,7 +1293,7 @@ mod tests {
             )).unwrap();
             let instance = &deck.devices[0];
             let resolver = ModelResolver::new(&deck.models).unwrap();
-            let resolved = resolver.resolve(instance).unwrap().unwrap();
+            let selected_model = resolver.resolve(instance).unwrap().unwrap();
             let mut nodes = NodeTable::new();
             let existing = nodes.intern("existing").unwrap();
             let count = nodes.len();
@@ -1288,7 +1301,7 @@ mod tests {
                 instantiate(
                     instance,
                     nodes,
-                    &resolved,
+                    &selected_model,
                     &ModelContext::new(-CELSIUS_TO_KELVIN, 27.),
                 )
             }) else {
