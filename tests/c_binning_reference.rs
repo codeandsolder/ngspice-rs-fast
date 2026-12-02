@@ -86,7 +86,7 @@ fn rust_selection(body: &str) -> Option<String> {
         .find(|device| device.designator == 'm')
         .unwrap();
     match resolver.resolve(device) {
-        Ok(resolved) => Some(resolved.unwrap().card().name.clone()),
+        Ok(selection) => Some(selection.unwrap().card().name.clone()),
         Err(error) => {
             let message = error.to_string();
             if let SpiceError::NotYetPorted { .. } = error {

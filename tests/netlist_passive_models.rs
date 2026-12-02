@@ -43,7 +43,10 @@ fn scalar_model_geometry_and_omitted_values_are_retained() {
             parameters(&netlist, &format!("{designator}1"))[0],
             (primary.into(), "2m".into())
         );
-        assert!(parameters(&netlist, &format!("{designator}2")).is_empty());
+        assert_eq!(
+            parameters(&netlist, &format!("{designator}2")),
+            [] as [(String, String); 0]
+        );
         assert!(
             !parameters(&netlist, &format!("{designator}3"))
                 .iter()
@@ -142,7 +145,10 @@ fn forward_lookup_does_not_validate_family_or_apply_defaults() {
     let n = parse("r1 a 0 mdl\n.model mdl d(is=1e-14)\n.model mdl r(rsh=100)").unwrap();
     assert_eq!(n.models.len(), 2);
     assert_eq!(n.device("r1").unwrap().model.as_deref(), Some("mdl"));
-    assert!(n.device("r1").unwrap().parameters.is_empty());
+    assert_eq!(
+        n.device("r1").unwrap().parameters,
+        [] as [ngspice_rs::netlist::ast::ParameterAssignment; 0]
+    );
 }
 
 #[test]
