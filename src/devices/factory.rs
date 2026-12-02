@@ -201,6 +201,8 @@ fn instantiate_backend(
         | ModelBackend::LogicVoltage
         | ModelBackend::LogicConductance
         | ModelBackend::TimedSwitch
+        | ModelBackend::ResistorLadder
+        | ModelBackend::ComplementaryDriver
         | ModelBackend::PSwitch
         | ModelBackend::ASwitch
         | ModelBackend::Transformer => instantiate_code_model(instance, nodes, model),

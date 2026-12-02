@@ -207,6 +207,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-kernel-mixed-signal"
+version = "0.1.0"
+source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=4c59a9855dacd0fa625be167605c6bf894b15d14#4c59a9855dacd0fa625be167605c6bf894b15d14"
+dependencies = [
+ "model-kernel-api",
+]
+
+[[package]]
 name = "model-kernel-vdmos"
 version = "0.1.0"
 source = "git+https://github.com/codeandsolder/ngspice-rs-preprocess.git?rev=4c59a9855dacd0fa625be167605c6bf894b15d14#4c59a9855dacd0fa625be167605c6bf894b15d14"
@@ -330,6 +338,7 @@ dependencies = [
  "model-kernel-diode",
  "model-kernel-ekv",
  "model-kernel-mextram",
+ "model-kernel-mixed-signal",
  "model-kernel-vdmos",
  "model-normalize-ngspice",
  "model-prepare-mos",
@@ -338,10 +347,10 @@ dependencies = [
  "model-statistics",
  "ngspice-conformance",
  "ngspice-rs-preprocess",
- "object",
- "serde_json",
  "num-bigint",
  "num-integer",
+ "object",
+ "serde_json",
  "sha2",
  "tempfile",
  "winnow",

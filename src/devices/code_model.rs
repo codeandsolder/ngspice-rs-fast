@@ -5,6 +5,7 @@ use crate::primitives::{ClockGrid, Real, SpiceError, SpiceResult, checked_deadli
 pub mod analog;
 mod conductance;
 use conductance::{DriveTable, ResistanceLaw, ResistanceSlew};
+mod complementary_driver;
 mod continuous_switch;
 mod continuous_switch_device;
 mod frequency;
@@ -13,6 +14,8 @@ mod pulse;
 mod range_receiver;
 pub mod rational;
 pub use range_receiver::{GapPolicy, RangeReceiver, RangeSample, RangeState, VoltageRange};
+mod receiver_bank;
+mod resistor_ladder;
 mod sequential_timing;
 pub mod source;
 mod source_logic;

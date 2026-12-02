@@ -24,6 +24,10 @@ pub enum SourceModel {
     LogicVoltage,
     /// Digital drive-selected passive conductance.
     LogicConductance,
+    /// Physical binary resistor ladder with differential receivers.
+    ResistorLadder,
+    /// Complementary current driver with explicit rail compliance.
+    ComplementaryDriver,
     /// Timed conductance switch.
     TimedSwitch,
     /// Cubic logarithmic or linear PSpice-style switch.
@@ -129,6 +133,10 @@ impl SourceModel {
             Some(Self::LogicVoltage)
         } else if base.eq_ignore_ascii_case("preprocess_logic_conductance") {
             Some(Self::LogicConductance)
+        } else if base.eq_ignore_ascii_case("resistor_ladder_dac") {
+            Some(Self::ResistorLadder)
+        } else if base.eq_ignore_ascii_case("complementary_driver") {
+            Some(Self::ComplementaryDriver)
         } else if base.eq_ignore_ascii_case("preprocess_timed_switch") {
             Some(Self::TimedSwitch)
         } else if base.eq_ignore_ascii_case("pswitch") {
@@ -207,6 +215,20 @@ impl SourceModel {
             ),
             PortSpec::new(ConductanceDifferential, BRANCH, false, false),
         ];
+        const DRIVER_PORTS: &[PortSpec] = &[
+            PortSpec::new(VoltageDifferential, ANALOG, false, false),
+            PortSpec::new(Voltage, &[Voltage], false, false),
+            PortSpec::new(Voltage, &[Voltage], false, false),
+            PortSpec::new(Voltage, &[Voltage], false, false),
+            PortSpec::new(Voltage, &[Voltage], false, false),
+        ];
+        const LADDER_PORTS: &[PortSpec] = &[
+            PortSpec::new(VoltageDifferential, ANALOG, true, false),
+            PortSpec::new(VoltageDifferential, ANALOG, false, false),
+            PortSpec::new(Voltage, &[Voltage], false, false),
+            PortSpec::new(Voltage, &[Voltage], false, false),
+            PortSpec::new(Voltage, &[Voltage], false, false),
+        ];
         const TRANSFORMER_PORTS: &[PortSpec] =
             &[PortSpec::new(ConductanceDifferential, BRANCH, true, false)];
         match self {
@@ -222,6 +244,8 @@ impl SourceModel {
             Self::LogicVoltage => VOLTAGE_PORTS,
             Self::LogicConductance => CONDUCTANCE_PORTS,
             Self::TimedSwitch => SWITCH_PORTS,
+            Self::ResistorLadder => LADDER_PORTS,
+            Self::ComplementaryDriver => DRIVER_PORTS,
         }
     }
 
@@ -293,6 +317,26 @@ impl SourceModel {
                 }
                 "resistance_geometric" => Some(Boolean),
                 "initial_state" => Some(Integer),
+                _ => None,
+            },
+            Self::ComplementaryDriver => match name {
+                "resistance"
+                | "crossover"
+                | "compliance"
+                | "leakage"
+                | "timetol"
+                | "ac_compliance_scale"
+                | "voltage_noise"
+                | "current_noise" => Some(Real),
+                "initial_power" | "ac_clamp" | "noise_clamp" => Some(Boolean),
+                _ => None,
+            },
+            Self::ResistorLadder => match name {
+                "resistance" | "off_conductance" | "isolation_conductance" | "timetol" => {
+                    Some(Real)
+                }
+                "high_termination" | "initial_power" | "thermal" => Some(Boolean),
+                "initial_bits" => Some(BooleanVector),
                 _ => None,
             },
             Self::TimedSwitch => match name {
@@ -1442,6 +1486,10 @@ pub(in crate::devices) fn instantiate(
         SourceModel::PSwitch | SourceModel::ASwitch => {
             super::continuous_switch_device::instantiate(schema, instance, nodes, model)
         }
+        SourceModel::ComplementaryDriver => {
+            super::complementary_driver::instantiate(instance, nodes, model)
+        }
+        SourceModel::ResistorLadder => super::resistor_ladder::instantiate(instance, nodes, model),
         SourceModel::TimedSwitch => {
             let material = model.prepare(PreparationKey::Inputs, || {
                 super::timed_switch_device::compile(model.card())
