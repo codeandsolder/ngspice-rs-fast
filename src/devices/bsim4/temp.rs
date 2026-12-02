@@ -27,10 +27,6 @@
     non_snake_case,
     reason = "preserves upstream C identifiers for equation-by-equation comparison"
 )]
-#![expect(
-    non_upper_case_globals,
-    reason = "constant names intentionally match the reference device equations"
-)]
 
 use super::check::check_model;
 use super::fields::{Instance, Model, SizeParam};
@@ -39,7 +35,7 @@ use crate::devices::bsim_physics::poly_depletion;
 use crate::primitives::numeric::{scale_power, split_power};
 use crate::primitives::{SpiceError, SpiceResult};
 
-const KboQ: f64 = 8.617_087e-5;
+const KBOQ: f64 = 8.617_087e-5;
 const EPS0: f64 = 8.85418e-12;
 const EPSSI: f64 = 1.03594e-10;
 // b4temp.c's own rounded PI, not the platform's.
@@ -47,18 +43,18 @@ const PI: f64 = f64::from_bits(0x4009_21fb_5452_4550);
 const MAX_EXP: f64 = 5.834_617_425e14;
 const MIN_EXP: f64 = 1.713_908_431e-15;
 const EXP_THRESHOLD: f64 = 34.0;
-const Charge_q: f64 = 1.60219e-19;
+const CHARGE_Q: f64 = 1.60219e-19;
 const DELTA: f64 = 1.0E-9;
 /// `const.h` `CHARGE`.
 const CHARGE: f64 = 1.602_176_620_8e-19;
 /// `main.c`: `CONSTroot2 = CONSTsqrt2`.
-const CONSTroot2: f64 = std::f64::consts::SQRT_2;
+const CONST_ROOT2: f64 = std::f64::consts::SQRT_2;
 /// `main.c`: `CONSTvt0 = CONSTboltz * REFTEMP / CHARGE`.
-const CONSTvt0: f64 = 1.380_648_52e-23 * (27.0 + 273.15) / CHARGE;
+const CONST_VT0: f64 = 1.380_648_52e-23 * (27.0 + 273.15) / CHARGE;
 /// `bsim4def.h` `NMOS`.
 const NMOS: i32 = 1;
 /// `bsim4def.h` `BSIM4v48V480`.
-const BSIM4v48V480: i32 = 480;
+const BSIM4_V48_V480: i32 = 480;
 
 // C's libm calls, under C's names so the port reads as the C does.
 fn exp(x: f64) -> f64 {
@@ -112,7 +108,7 @@ fn thermal_bandgap_difference(
     let delta = temperature - nominal;
     let inverse = delta / nominal.max(temperature) / nominal.min(temperature);
     let material = (beta / (temperature + beta)) * (delta / (nominal + beta));
-    e0.mul_add(inverse, alpha * material) / KboQ
+    e0.mul_add(inverse, alpha * material) / KBOQ
 }
 
 fn relative_temperature_change(temperature: f64, nominal: f64) -> f64 {
@@ -649,8 +645,6 @@ pub(super) struct ModelTemp {
     pub(crate) Vtm0: f64,
     /// C local `Eg0`.
     pub(crate) Eg0: f64,
-    /// C local `Eg`.
-    pub(crate) Eg: f64,
     /// C local `ni`.
     pub(crate) ni: f64,
     /// C local `epssub`.
@@ -663,32 +657,19 @@ pub(super) struct ModelTemp {
     pub(crate) delTemp: f64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyTopology {
+    One,
+    Three,
+    Five,
+}
+
 /// `BSIM4temp`'s model pass (everything before its instance loop) at
 /// `temperature` (`CKTtemp`, K): updates `m` as C does and returns the
 /// locals the instance loop reads. C runs it once per model per call.
 #[expect(
-    unused_assignments,
-    reason = "C state-machine locals retain the reference assignment sequence"
-)]
-#[expect(
-    unused_mut,
-    reason = "local mutability reflects the source C intermediate state declarations"
-)]
-#[expect(
-    unused_variables,
-    reason = "C-translated intermediate variables preserve the reference layout"
-)]
-#[expect(
     clippy::too_many_lines,
     reason = "keeps the reference numerical routine in the original statement and rounding order"
-)]
-#[expect(
-    clippy::if_same_then_else,
-    reason = "preserves the C branch evaluation and state-update sequence"
-)]
-#[expect(
-    clippy::assign_op_pattern,
-    reason = "retains the reference calculation grouping and floating-point operation order"
 )]
 #[expect(
     clippy::suboptimal_flops,
@@ -699,46 +680,10 @@ pub(super) fn temperature_model(
     temperature: f64,
     warnings: &mut Vec<String>,
 ) -> ModelTemp {
-    let (mut tmp, mut tmp1, mut tmp2, mut tmp3, mut Eg, mut Eg0, mut ni, mut epssub) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut T0, mut T1, mut T2, mut T3, mut T4, mut T5, mut T6, mut T7, mut T8, mut T9) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut Lnew, mut Wnew) = (0.0_f64, 0.0_f64);
-    let (mut delTemp, mut Temp, mut TRatio, mut Inv_L, mut Inv_W, mut Inv_LW, mut Vtm0, mut Tnom) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut dumPs, mut dumPd, mut dumAs, mut dumAd, mut PowWeffWr) =
-        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut DMCGeff, mut DMCIeff, mut DMDGeff) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut Nvtms, mut Nvtmd, mut SourceSatCurrent, mut DrainSatCurrent) =
-        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut T10, mut T11) = (0.0_f64, 0.0_f64);
-    let (mut Inv_saref, mut Inv_sbref, mut Inv_sa, mut Inv_sb, mut rho, mut Ldrn, mut dvth0_lod) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut W_tmp, mut Inv_ODeff, mut OD_offset, mut dk2_lod, mut deta0_lod) =
-        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut lnl, mut lnw, mut lnnf, mut rbpbx, mut rbpby, mut rbsbx, mut rbsby) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut rbdbx, mut rbdby, mut bodymode) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut kvsat, mut wlod, mut sceff, mut Wdrn) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut V0, mut lt1, mut ltw, mut Theta0, mut Delt_vth, mut Vth_NarrowW, mut Lpe_Vb, mut Vth) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut n, mut n0, mut Vgsteff, mut Vgs_eff, mut niter, mut toxpf, mut toxpi, mut Tcen) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut toxe, mut epsrox, mut vddeot) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut vtfbphi2eot, mut phieot, mut TempRatioeot, mut Vtm0eot, mut Vtmeot, mut vbieot) =
-        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let mut Size_Not_Found: i32 = 0;
-    let mut i: i32 = 0;
-    let mut Fatal_Flag: i32 = 0;
+    let Temp = temperature;
+    let mut T0: f64;
+    let (Tnom, TRatio, Vtm0, Eg0, Eg, ni, epssub, epsrox, toxe, delTemp);
     {
-        Temp = temperature;
         if m.SbulkJctPotential < 0.1 {
             m.SbulkJctPotential = 0.1;
             warnings.push("Given pbs is less than 0.1. Pbs is set to 0.1.".to_string());
@@ -771,7 +716,7 @@ pub(super) fn temperature_model(
             if fabs(m.dtox) > chktol {
                 chktol = fabs(m.dtox);
             }
-            chktol = chktol * 1e-14;
+            chktol *= 1e-14;
             if (m.toxeGiven)
                 && (m.toxpGiven)
                 && (m.dtoxGiven)
@@ -842,9 +787,9 @@ pub(super) fn temperature_model(
         // C resets the model's size-dependent parameter cache here.
         Tnom = m.tnom;
         TRatio = Temp / Tnom;
-        m.vcrit = CONSTvt0 * log(CONSTvt0 / (CONSTroot2 * 1.0e-14));
+        m.vcrit = CONST_VT0 * log(CONST_VT0 / (CONST_ROOT2 * 1.0e-14));
         m.factor1 = sqrt(epssub / (epsrox * EPS0) * toxe);
-        m.vtm0 = KboQ * Tnom;
+        m.vtm0 = KBOQ * Tnom;
         Vtm0 = m.vtm0;
         if m.mtrlMod == 0 {
             Eg0 = 1.16 - 7.02e-4 * Tnom * Tnom / (Tnom + 1108.0);
@@ -858,7 +803,7 @@ pub(super) fn temperature_model(
             ni = m.ni0sub * (Tnom / 300.15) * sqrt(Tnom / 300.15) * exp((T0 - Eg0) / (2.0 * Vtm0));
         }
         m.Eg0 = Eg0;
-        m.vtm = KboQ * Temp;
+        m.vtm = KBOQ * Temp;
         if m.mtrlMod == 0 {
             Eg = 1.16 - 7.02e-4 * Temp * Temp / (Temp + 1108.0);
         } else {
@@ -891,7 +836,7 @@ pub(super) fn temperature_model(
             } else {
                 Eg0 / Vtm0 - Eg / m.vtm
             };
-            T1 = log_temperature_ratio(Temp, Tnom);
+            let T1 = log_temperature_ratio(Temp, Tnom);
             let scale = ExpScale::new(m.SjctTempExponent.mul_add(T1, T0) / m.SjctEmissionCoeff);
             m.SjctTempSatCurDensity = scale.apply(m.SjctSatCurDensity);
             m.SjctSidewallTempSatCurDensity = scale.apply(m.SjctSidewallSatCurDensity);
@@ -1034,10 +979,7 @@ pub(super) fn temperature_model(
             m.ijthsrev = 0.0;
             warnings.push(format!("Ijthsrev reset to {}.", c_g(m.ijthsrev)));
         }
-        if (m.xjbvd <= 0.0) && (m.dioMod == 2) {
-            m.xjbvd = 0.0;
-            warnings.push(format!("Xjbvd reset to {}.", c_g(m.xjbvd)));
-        } else if (m.xjbvd < 0.0) && (m.dioMod == 0) {
+        if ((m.xjbvd <= 0.0) && (m.dioMod == 2)) || ((m.xjbvd < 0.0) && (m.dioMod == 0)) {
             m.xjbvd = 0.0;
             warnings.push(format!("Xjbvd reset to {}.", c_g(m.xjbvd)));
         }
@@ -1045,10 +987,7 @@ pub(super) fn temperature_model(
             m.bvd = 0.0;
             warnings.push(format!("BVD reset to {}.", c_g(m.bvd)));
         }
-        if (m.xjbvs <= 0.0) && (m.dioMod == 2) {
-            m.xjbvs = 0.0;
-            warnings.push(format!("Xjbvs reset to {}.", c_g(m.xjbvs)));
-        } else if (m.xjbvs < 0.0) && (m.dioMod == 0) {
+        if ((m.xjbvs <= 0.0) && (m.dioMod == 2)) || ((m.xjbvs < 0.0) && (m.dioMod == 0)) {
             m.xjbvs = 0.0;
             warnings.push(format!("Xjbvs reset to {}.", c_g(m.xjbvs)));
         }
@@ -1063,7 +1002,6 @@ pub(super) fn temperature_model(
         TRatio,
         Vtm0,
         Eg0,
-        Eg,
         ni,
         epssub,
         epsrox,
@@ -1097,28 +1035,8 @@ pub(super) fn temperature_model(
 /// C's fatal `BSIM4checkModel` result and nonpositive effective sizes
 /// (`E_BADPARM`), with C's messages.
 #[expect(
-    unused_assignments,
-    reason = "upstream C temperature routine assigns intermediates in original order"
-)]
-#[expect(
-    unused_parens,
-    reason = "preserves C parenthesization in temperature equations"
-)]
-#[expect(
-    unused_mut,
-    reason = "mutable locals retain the reference C state flow"
-)]
-#[expect(
-    unused_variables,
-    reason = "reference C temperature locals are kept for statement-level comparison"
-)]
-#[expect(
     clippy::too_many_lines,
     reason = "temperature model follows the upstream C routine statement by statement"
-)]
-#[expect(
-    clippy::assign_op_pattern,
-    reason = "C temperature arithmetic preserves its original evaluation order"
 )]
 #[expect(
     clippy::manual_clamp,
@@ -1142,49 +1060,24 @@ pub(super) fn temperature_instance(
     warnings: &mut Vec<String>,
 ) -> SpiceResult<SizeParam> {
     let mut p = SizeParam::default();
-    let (mut tmp, mut tmp1, mut tmp2, mut tmp3, mut Eg, mut Eg0, mut ni, mut epssub) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
+    let (mut tmp, mut tmp1, mut tmp2, mut tmp3): (f64, f64, f64, f64);
+    let (mut T0, mut T1, mut T2, mut T3, mut T4, mut T5, mut T9, mut T10): (
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
     );
-    let (mut T0, mut T1, mut T2, mut T3, mut T4, mut T5, mut T6, mut T7, mut T8, mut T9) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut Lnew, mut Wnew) = (0.0_f64, 0.0_f64);
-    let (mut delTemp, mut Temp, mut TRatio, mut Inv_L, mut Inv_W, mut Inv_LW, mut Vtm0, mut Tnom) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut dumPs, mut dumPd, mut dumAs, mut dumAd, mut PowWeffWr) =
-        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut DMCGeff, mut DMCIeff, mut DMDGeff) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut T10, mut T11) = (0.0_f64, 0.0_f64);
-    let (mut Inv_saref, mut Inv_sbref, mut Inv_sa, mut Inv_sb, mut rho, mut Ldrn, mut dvth0_lod) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut W_tmp, mut Inv_ODeff, mut OD_offset, mut dk2_lod, mut deta0_lod) =
-        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut lnl, mut lnw, mut lnnf, mut rbpbx, mut rbpby, mut rbsbx, mut rbsby) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut rbdbx, mut rbdby, mut bodymode) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut kvsat, mut wlod, mut sceff, mut Wdrn) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut V0, mut lt1, mut ltw, mut Theta0, mut Delt_vth, mut Vth_NarrowW, mut Lpe_Vb, mut Vth) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut n, mut n0, mut Vgsteff, mut Vgs_eff, mut niter, mut toxpf, mut toxpi, mut Tcen) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut toxe, mut epsrox, mut vddeot) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut vtfbphi2eot, mut phieot, mut TempRatioeot, mut Vtm0eot, mut Vtmeot, mut vbieot) =
-        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let mut Size_Not_Found: i32 = 0;
-    let mut i: i32 = 0;
-    let mut Fatal_Flag: i32 = 0;
+    let (Inv_L, Inv_W, Inv_LW);
     let ModelTemp {
         Temp,
         Tnom,
         TRatio,
         Vtm0,
         Eg0,
-        Eg,
         ni,
         epssub,
         epsrox,
@@ -1196,15 +1089,15 @@ pub(super) fn temperature_instance(
     // (l, w, nf) and shares its parameters; recomputing them per instance
     // gives the same values, so the search always "fails" here.
     {
-        Size_Not_Found = 1;
-        Ldrn = h.l;
-        Wdrn = h.w / h.nf;
-        if Size_Not_Found != 0 {
+        let Ldrn = h.l;
+        let Wdrn = h.w / h.nf;
+        let Lnew = h.l + m.xl;
+        {
+            // Each occurrence computes its own size-dependent parameters.
+            let Wnew = h.w / h.nf + m.xw;
             p.Length = h.l;
             p.Width = h.w;
             p.NFinger = h.nf;
-            Lnew = h.l + m.xl;
-            Wnew = h.w / h.nf + m.xw;
             T0 = pow(Lnew, m.Lln);
             T1 = pow(Wnew, m.Lwn);
             tmp1 = m.Ll / T0 + m.Lw / T1 + m.Lwl / (T0 * T1);
@@ -1419,19 +1312,19 @@ pub(super) fn temperature_instance(
             p.kvth0we = weights.interpolate([m.kvth0we, m.lkvth0we, m.wkvth0we, m.pkvth0we]);
             p.k2we = weights.interpolate([m.k2we, m.lk2we, m.wk2we, m.pk2we]);
             p.ku0we = weights.interpolate([m.ku0we, m.lku0we, m.wku0we, m.pku0we]);
-            p.abulkCVfactor = 1.0 + pow((p.clc / p.leffCV), p.cle);
-            T0 = (relative_temperature_change(Temp, Tnom));
-            PowWeffWr = pow(p.weffCJ * 1.0e6, p.wr) * h.nf;
+            p.abulkCVfactor = 1.0 + pow(p.clc / p.leffCV, p.cle);
+            T0 = relative_temperature_change(Temp, Tnom);
+            let PowWeffWr = pow(p.weffCJ * 1.0e6, p.wr) * h.nf;
             T4 = 0.0;
             T3 = T4;
             T2 = T4;
             T1 = T4;
-            p.ucs = p.ucs * pow(TRatio, p.ucste);
+            p.ucs *= pow(TRatio, p.ucste);
             if m.tempMod == 0 {
-                p.ua = p.ua + p.ua1 * T0;
-                p.ub = p.ub + p.ub1 * T0;
-                p.uc = p.uc + p.uc1 * T0;
-                p.ud = p.ud + p.ud1 * T0;
+                p.ua += p.ua1 * T0;
+                p.ub += p.ub1 * T0;
+                p.uc += p.uc1 * T0;
+                p.ud += p.ud1 * T0;
                 p.vsattemp = p.vsat - p.at * T0;
                 T10 = p.prt * T0;
                 if m.rdsMod != 0 {
@@ -1444,15 +1337,15 @@ pub(super) fn temperature_instance(
                 p.rdswmin = (m.rdswmin + T10) * h.nf / PowWeffWr;
             } else {
                 if m.tempMod == 3 {
-                    p.ua = p.ua * pow(TRatio, p.ua1);
-                    p.ub = p.ub * pow(TRatio, p.ub1);
-                    p.uc = p.uc * pow(TRatio, p.uc1);
-                    p.ud = p.ud * pow(TRatio, p.ud1);
+                    p.ua *= pow(TRatio, p.ua1);
+                    p.ub *= pow(TRatio, p.ub1);
+                    p.uc *= pow(TRatio, p.uc1);
+                    p.ud *= pow(TRatio, p.ud1);
                 } else {
-                    p.ua = p.ua * (1.0 + p.ua1 * delTemp);
-                    p.ub = p.ub * (1.0 + p.ub1 * delTemp);
-                    p.uc = p.uc * (1.0 + p.uc1 * delTemp);
-                    p.ud = p.ud * (1.0 + p.ud1 * delTemp);
+                    p.ua *= (1.0 + p.ua1 * delTemp);
+                    p.ub *= (1.0 + p.ub1 * delTemp);
+                    p.uc *= (1.0 + p.uc1 * delTemp);
+                    p.ud *= (1.0 + p.ud1 * delTemp);
                 }
                 p.vsattemp = p.vsat * (1.0 - p.at * delTemp);
                 T10 = 1.0 + p.prt * delTemp;
@@ -1492,7 +1385,7 @@ pub(super) fn temperature_instance(
             p.rs0 = T3 / PowWeffWr;
             p.rswmin = T4 / PowWeffWr;
             if p.u0 > 1.0 {
-                p.u0 = p.u0 / 1.0e4;
+                p.u0 /= 1.0e4;
             }
             let mobility_argument = -p.leff / p.lp;
             T5 = if mobility_argument.abs() < 0.5 {
@@ -1509,11 +1402,11 @@ pub(super) fn temperature_instance(
                 p.ucs = 0.0;
                 warnings.push("Warning: ucs has been negative; reset to 0.0.".to_string());
             }
-            p.vfbsdoff = p.vfbsdoff * (1.0 + p.tvfbsdoff * delTemp);
-            p.voff = p.voff * (1.0 + p.tvoff * delTemp);
-            p.nfactor = p.nfactor + p.tnfactor * delTemp / Tnom;
-            p.voffcv = p.voffcv * (1.0 + p.tvoffcv * delTemp);
-            p.eta0 = p.eta0 + p.teta0 * delTemp / Tnom;
+            p.vfbsdoff *= (1.0 + p.tvfbsdoff * delTemp);
+            p.voff *= (1.0 + p.tvoff * delTemp);
+            p.nfactor += p.tnfactor * delTemp / Tnom;
+            p.voffcv *= (1.0 + p.tvoffcv * delTemp);
+            p.eta0 += p.teta0 * delTemp / Tnom;
             if (m.vtlGiven) && (m.vtl > 0.0) {
                 if m.lc < 0.0 {
                     p.lc = 0.0;
@@ -1541,11 +1434,10 @@ pub(super) fn temperature_instance(
                     c_g(p.phin),
                     c_g(p.ndep)
                 ));
-                Fatal_Flag = 1;
             }
             p.sqrtPhi = sqrt(p.phi);
             p.phis3 = p.sqrtPhi * p.phi;
-            p.Xdep0 = sqrt(2.0 * epssub / (Charge_q * p.ndep * 1.0e6)) * p.sqrtPhi;
+            p.Xdep0 = sqrt(2.0 * epssub / (CHARGE_Q * p.ndep * 1.0e6)) * p.sqrtPhi;
             p.sqrtXdep0 = sqrt(p.Xdep0);
             if m.mtrlMod == 0 {
                 p.litl = sqrt(3.0 * 3.9 / epsrox * p.xj * toxe);
@@ -1568,7 +1460,7 @@ pub(super) fn temperature_instance(
                 T2 = m.easub + T1 - f64::from(m.r#type) * T0;
                 p.vfbsd = m.phig - T2;
             }
-            p.cdep0 = sqrt(Charge_q * epssub * p.ndep * 1.0e6 / 2.0 / p.phi);
+            p.cdep0 = sqrt(CHARGE_Q * epssub * p.ndep * 1.0e6 / 2.0 / p.phi);
             p.ToxRatio = exp(p.ntox * log(m.toxref / toxe)) / toxe / toxe;
             p.ToxRatioEdge = exp(p.ntox * log(m.toxref / (toxe * p.poxedge)))
                 / toxe
@@ -1585,7 +1477,7 @@ pub(super) fn temperature_instance(
             } else {
                 1.16645e12
             };
-            if m.v48intVersion <= BSIM4v48V480 {
+            if m.v48intVersion <= BSIM4_V48_V480 {
                 p.AechvbEdgeS = p.Aechvb * p.weff * m.dlcig * p.ToxRatioEdge;
             } else {
                 if m.dlcig < 0.0 {
@@ -1612,8 +1504,8 @@ pub(super) fn temperature_instance(
             p.mstarcv = 0.5 + atan(p.minvcv) / PI;
             p.voffcbn = p.voff + m.voffl / p.leff;
             p.voffcbncv = p.voffcv + m.voffcvl / p.leff;
-            p.ldeb = sqrt(epssub * Vtm0 / (Charge_q * p.ndep * 1.0e6)) / 3.0;
-            p.acde *= pow((p.ndep / 2.0e16), -0.25);
+            p.ldeb = sqrt(epssub * Vtm0 / (CHARGE_Q * p.ndep * 1.0e6)) / 3.0;
+            p.acde *= pow(p.ndep / 2.0e16, -0.25);
             if m.k1Given || m.k2Given {
                 if !m.k1Given {
                     warnings.push("Warning: k1 should be specified with k2.".to_string());
@@ -1692,7 +1584,7 @@ pub(super) fn temperature_instance(
             tmp1 = p.vbi - p.phi;
             tmp2 = m.factor1 * tmp;
             T0 = p.dvt1w * p.weff * p.leff / tmp2;
-            T8 = short_channel_factor(T0);
+            let mut T8 = short_channel_factor(T0);
             T0 = p.dvt0w * T8;
             T8 = T0 * tmp1;
             T0 = p.dvt1 * p.leff / tmp2;
@@ -1701,14 +1593,14 @@ pub(super) fn temperature_instance(
             T4 = toxe * p.phi / (p.weff + p.w0);
             T0 = sqrt_one_plus_difference(p.lpe0 / p.leff);
             if (m.tempMod == 1) || (m.tempMod == 0) {
-                T3 = (p.kt1 + p.kt1l / p.leff) * (relative_temperature_change(Temp, Tnom));
+                T3 = (p.kt1 + p.kt1l / p.leff) * relative_temperature_change(Temp, Tnom);
             }
             if (m.tempMod == 2) || (m.tempMod == 3) {
-                T3 = -p.kt1 * (relative_temperature_change(Temp, Tnom));
+                T3 = -p.kt1 * relative_temperature_change(Temp, Tnom);
             }
             T5 = p.k1ox * T0 * p.sqrtPhi + T3;
             p.vfbzbfactor = -T8 - T9 + p.k3 * T4 + T5 - p.phi - p.k1 * p.sqrtPhi;
-            wlod = m.wlod;
+            let mut wlod = m.wlod;
             if m.wlod < 0.0 {
                 warnings.push(format!(
                     "Warning: WLOD = {} is less than 0. 0.0 is used",
@@ -1717,7 +1609,7 @@ pub(super) fn temperature_instance(
                 wlod = 0.0;
             }
             T0 = pow(Lnew, m.llodku0);
-            W_tmp = Wnew + wlod;
+            let W_tmp = Wnew + wlod;
             T1 = pow(W_tmp, m.wlodku0);
             tmp1 = m.lku0 / T0 + m.wku0 / T1 + m.pku0 / (T0 * T1);
             p.ku0 = 1.0 + tmp1;
@@ -1726,25 +1618,25 @@ pub(super) fn temperature_instance(
             tmp1 = m.lkvth0 / T0 + m.wkvth0 / T1 + m.pkvth0 / (T0 * T1);
             p.kvth0 = 1.0 + tmp1;
             p.kvth0 = sqrt(p.kvth0 * p.kvth0 + DELTA);
-            T0 = (relative_temperature_change(Temp, Tnom));
+            T0 = relative_temperature_change(Temp, Tnom);
             p.ku0temp = p.ku0 * (1.0 + m.tku0 * T0) + DELTA;
-            Inv_saref = 1.0 / (m.saref + 0.5 * Ldrn);
-            Inv_sbref = 1.0 / (m.sbref + 0.5 * Ldrn);
+            let Inv_saref = 1.0 / (m.saref + 0.5 * Ldrn);
+            let Inv_sbref = 1.0 / (m.sbref + 0.5 * Ldrn);
             p.inv_od_ref = Inv_saref + Inv_sbref;
             p.rho_ref = m.ku0 / p.ku0temp * p.inv_od_ref;
             if m.mobMod == 3 {
-                lt1 = m.factor1 * p.sqrtXdep0;
+                let lt1 = m.factor1 * p.sqrtXdep0;
                 T0 = p.dvt1 * p.leff / lt1;
-                Theta0 = short_channel_factor(T0);
+                let Theta0 = short_channel_factor(T0);
                 tmp1 = epssub / p.Xdep0;
                 tmp2 = p.nfactor * tmp1;
                 tmp3 = (tmp2 + p.cdsc * Theta0 + p.cit) / m.coxe;
-                if tmp3 >= -0.5 {
-                    n0 = 1.0 + tmp3;
+                let n0 = if tmp3 >= -0.5 {
+                    1.0 + tmp3
                 } else {
                     T0 = 1.0 / (3.0 + 8.0 * tmp3);
-                    n0 = (1.0 + 3.0 * tmp3) * T0;
-                }
+                    (1.0 + 3.0 * tmp3) * T0
+                };
                 T0 = n0 * m.vtm;
                 T1 = p.voffcbn;
                 T2 = T1 / T0;
@@ -1763,9 +1655,9 @@ pub(super) fn temperature_instance(
             p.dvtp2factor = p.dvtp5 + p.dvtp2 * T1;
         }
         if (h.sa > 0.0) && (h.sb > 0.0) && ((h.nf == 1.0) || ((h.nf > 1.0) && (h.sd > 0.0))) {
-            Inv_sa = 0.0;
-            Inv_sb = 0.0;
-            kvsat = m.kvsat;
+            let mut Inv_sa = 0.0;
+            let mut Inv_sb = 0.0;
+            let mut kvsat = m.kvsat;
             if m.kvsat < -1.0 {
                 warnings.push(format!(
                     "Warning: KVSAT = {} is too small; -1.0 is used.",
@@ -1780,7 +1672,7 @@ pub(super) fn temperature_instance(
                 ));
                 kvsat = 1.0;
             }
-            i = 0;
+            let mut i = 0_i32;
             while f64::from(i) < h.nf {
                 T0 = 1.0 / h.nf / (h.sa + 0.5 * Ldrn + f64::from(i) * (h.sd + Ldrn));
                 T1 = 1.0 / h.nf / (h.sb + 0.5 * Ldrn + f64::from(i) * (h.sd + Ldrn));
@@ -1788,16 +1680,16 @@ pub(super) fn temperature_instance(
                 Inv_sb += T1;
                 i += 1;
             }
-            Inv_ODeff = Inv_sa + Inv_sb;
-            rho = m.ku0 / p.ku0temp * Inv_ODeff;
+            let Inv_ODeff = Inv_sa + Inv_sb;
+            let rho = m.ku0 / p.ku0temp * Inv_ODeff;
             T0 = (1.0 + rho) / (1.0 + p.rho_ref);
             h.u0temp = p.u0temp * T0;
             T1 = (1.0 + kvsat * rho) / (1.0 + kvsat * p.rho_ref);
             h.vsattemp = p.vsattemp * T1;
-            OD_offset = Inv_ODeff - p.inv_od_ref;
-            dvth0_lod = m.kvth0 / p.kvth0 * OD_offset;
-            dk2_lod = m.stk2 / pow(p.kvth0, m.lodk2) * OD_offset;
-            deta0_lod = m.steta0 / pow(p.kvth0, m.lodeta0) * OD_offset;
+            let OD_offset = Inv_ODeff - p.inv_od_ref;
+            let dvth0_lod = m.kvth0 / p.kvth0 * OD_offset;
+            let dk2_lod = m.stk2 / pow(p.kvth0, m.lodk2) * OD_offset;
+            let deta0_lod = m.steta0 / pow(p.kvth0, m.lodeta0) * OD_offset;
             h.vth0 = p.vth0 + dvth0_lod;
             h.eta0 = p.eta0 + deta0_lod;
             h.k2 = p.k2 + dk2_lod;
@@ -1846,7 +1738,7 @@ pub(super) fn temperature_instance(
                 ));
                 h.sc = 0.0;
             }
-            sceff = h.sca + m.web * h.scb + m.wec * h.scc;
+            let sceff = h.sca + m.web * h.scb + m.wec * h.scc;
             h.vth0 += p.kvth0we * sceff;
             h.k2 += p.k2we * sceff;
             T3 = 1.0 + p.ku0we * sceff;
@@ -1891,46 +1783,49 @@ pub(super) fn temperature_instance(
         h.vfbzb = p.vfbzbfactor + f64::from(m.r#type) * h.vth0;
         h.cgso = p.cgso;
         h.cgdo = p.cgdo;
-        lnl = log(p.leff * 1.0e6);
-        lnw = log(p.weff * 1.0e6);
-        lnnf = log(h.nf);
-        bodymode = 5.0;
-        if (!m.rbps0Given) || (!m.rbpd0Given) {
-            bodymode = 1.0;
+        let lnl = log(p.leff * 1.0e6);
+        let lnw = log(p.weff * 1.0e6);
+        let lnnf = log(h.nf);
+        let bodymode = if !m.rbps0Given || !m.rbpd0Given {
+            BodyTopology::One
         } else if (!m.rbsbx0Given && !m.rbsby0Given) || (!m.rbdbx0Given && !m.rbdby0Given) {
-            bodymode = 3.0;
-        }
+            BodyTopology::Three
+        } else {
+            BodyTopology::Five
+        };
         if h.rbodyMod == 2 {
             let body_weights = ModelWeights([1., lnl, lnw, lnnf]);
-            if bodymode == 5.0 {
-                rbsbx =
+            if bodymode == BodyTopology::Five {
+                let rbsbx =
                     ExpScale::new(body_weights.interpolate([0., m.rbsdbxl, m.rbsdbxw, m.rbsdbxnf]))
                         .apply(m.rbsbx0);
-                rbsby =
+                let rbsby =
                     ExpScale::new(body_weights.interpolate([0., m.rbsdbyl, m.rbsdbyw, m.rbsdbynf]))
                         .apply(m.rbsby0);
                 h.rbsb = parallel_resistance(rbsbx, rbsby);
-                rbdbx =
+                let rbdbx =
                     ExpScale::new(body_weights.interpolate([0., m.rbsdbxl, m.rbsdbxw, m.rbsdbxnf]))
                         .apply(m.rbdbx0);
-                rbdby =
+                let rbdby =
                     ExpScale::new(body_weights.interpolate([0., m.rbsdbyl, m.rbsdbyw, m.rbsdbynf]))
                         .apply(m.rbdby0);
                 h.rbdb = parallel_resistance(rbdbx, rbdby);
             }
-            if (bodymode == 3.0) || (bodymode == 5.0) {
+            if (bodymode == BodyTopology::Three) || (bodymode == BodyTopology::Five) {
                 h.rbps = ExpScale::new(body_weights.interpolate([0., m.rbpsl, m.rbpsw, m.rbpsnf]))
                     .apply(m.rbps0);
                 h.rbpd = ExpScale::new(body_weights.interpolate([0., m.rbpdl, m.rbpdw, m.rbpdnf]))
                     .apply(m.rbpd0);
             }
-            rbpbx = ExpScale::new(body_weights.interpolate([0., m.rbpbxl, m.rbpbxw, m.rbpbxnf]))
-                .apply(m.rbpbx0);
-            rbpby = ExpScale::new(body_weights.interpolate([0., m.rbpbyl, m.rbpbyw, m.rbpbynf]))
-                .apply(m.rbpby0);
+            let rbpbx =
+                ExpScale::new(body_weights.interpolate([0., m.rbpbxl, m.rbpbxw, m.rbpbxnf]))
+                    .apply(m.rbpbx0);
+            let rbpby =
+                ExpScale::new(body_weights.interpolate([0., m.rbpbyl, m.rbpbyw, m.rbpbynf]))
+                    .apply(m.rbpby0);
             h.rbpb = parallel_resistance(rbpbx, rbpby);
         }
-        if (h.rbodyMod == 1) || ((h.rbodyMod == 2) && (bodymode == 5.0)) {
+        if (h.rbodyMod == 1) || ((h.rbodyMod == 2) && (bodymode == BodyTopology::Five)) {
             if h.rbdb < 1.0e-3 {
                 h.grbdb = 1.0e3;
             } else {
@@ -1957,7 +1852,7 @@ pub(super) fn temperature_instance(
                 h.grbpd = m.gbmin + 1.0 / h.rbpd;
             }
         }
-        if (h.rbodyMod == 2) && (bodymode == 3.0) {
+        if (h.rbodyMod == 2) && (bodymode == BodyTopology::Three) {
             h.grbsb = m.gbmin;
             h.grbdb = h.grbsb;
             if h.rbpb < 1.0e-3 {
@@ -1976,7 +1871,7 @@ pub(super) fn temperature_instance(
                 h.grbpd = m.gbmin + 1.0 / h.rbpd;
             }
         }
-        if (h.rbodyMod == 2) && (bodymode == 1.0) {
+        if (h.rbodyMod == 2) && (bodymode == BodyTopology::One) {
             h.grbsb = m.gbmin;
             h.grbdb = h.grbsb;
             h.grbpd = 1.0e3;
@@ -1996,9 +1891,9 @@ pub(super) fn temperature_instance(
                 warnings.push("Warning: The gate conductance reset to 1.0e3 mho.".to_string());
             }
         }
-        DMCGeff = m.dmcg - m.dmcgt;
-        DMCIeff = m.dmci;
-        DMDGeff = m.dmdg - m.dmcgt;
+        let DMCGeff = m.dmcg - m.dmcgt;
+        let DMCIeff = m.dmci;
+        let DMDGeff = m.dmdg - m.dmcgt;
         if h.sourcePerimeterGiven {
             if h.sourcePerimeter == 0.0 {
                 h.Pseff = 0.0;
@@ -2016,7 +1911,7 @@ pub(super) fn temperature_instance(
                 }
             }
         } else {
-            (h.Pseff, dumPd, dumAs, dumAd) = pa_eff_geo(
+            h.Pseff = pa_eff_geo(
                 h.nf,
                 h.geoMod,
                 h.min,
@@ -2024,9 +1919,10 @@ pub(super) fn temperature_instance(
                 DMCGeff,
                 DMCIeff,
                 DMDGeff,
-                (h.Pseff, dumPd, dumAs, dumAd),
+                (h.Pseff, 0., 0., 0.),
                 warnings,
-            );
+            )
+            .0;
         }
         if h.Pseff < 0.0 {
             h.Pseff = 0.0;
@@ -2049,7 +1945,7 @@ pub(super) fn temperature_instance(
                 }
             }
         } else {
-            (dumPs, h.Pdeff, dumAs, dumAd) = pa_eff_geo(
+            h.Pdeff = pa_eff_geo(
                 h.nf,
                 h.geoMod,
                 h.min,
@@ -2057,9 +1953,10 @@ pub(super) fn temperature_instance(
                 DMCGeff,
                 DMCIeff,
                 DMDGeff,
-                (dumPs, h.Pdeff, dumAs, dumAd),
+                (0., h.Pdeff, 0., 0.),
                 warnings,
-            );
+            )
+            .1;
         }
         if h.Pdeff < 0.0 {
             h.Pdeff = 0.0;
@@ -2068,7 +1965,7 @@ pub(super) fn temperature_instance(
         if h.sourceAreaGiven {
             h.Aseff = h.sourceArea;
         } else {
-            (dumPs, dumPd, h.Aseff, dumAd) = pa_eff_geo(
+            h.Aseff = pa_eff_geo(
                 h.nf,
                 h.geoMod,
                 h.min,
@@ -2076,9 +1973,10 @@ pub(super) fn temperature_instance(
                 DMCGeff,
                 DMCIeff,
                 DMDGeff,
-                (dumPs, dumPd, h.Aseff, dumAd),
+                (0., 0., h.Aseff, 0.),
                 warnings,
-            );
+            )
+            .2;
         }
         if h.Aseff < 0.0 {
             h.Aseff = 0.0;
@@ -2087,7 +1985,7 @@ pub(super) fn temperature_instance(
         if h.drainAreaGiven {
             h.Adeff = h.drainArea;
         } else {
-            (dumPs, dumPd, dumAs, h.Adeff) = pa_eff_geo(
+            h.Adeff = pa_eff_geo(
                 h.nf,
                 h.geoMod,
                 h.min,
@@ -2095,9 +1993,10 @@ pub(super) fn temperature_instance(
                 DMCGeff,
                 DMCIeff,
                 DMDGeff,
-                (dumPs, dumPd, dumAs, h.Adeff),
+                (0., 0., 0., h.Adeff),
                 warnings,
-            );
+            )
+            .3;
         }
         if h.Adeff < 0.0 {
             h.Adeff = 0.0;
@@ -2245,14 +2144,14 @@ pub(super) fn temperature_instance(
             }
             None => {}
         }
-        T0 = (relative_temperature_change(Temp, Tnom));
+        T0 = relative_temperature_change(Temp, Tnom);
         m.njtsstemp = m.njts * (1.0 + m.tnjts * T0);
         m.njtsswstemp = m.njtssw * (1.0 + m.tnjtssw * T0);
         m.njtsswgstemp = m.njtsswg * (1.0 + m.tnjtsswg * T0);
         m.njtsdtemp = m.njtsd * (1.0 + m.tnjtsd * T0);
         m.njtsswdtemp = m.njtsswd * (1.0 + m.tnjtsswd * T0);
         m.njtsswgdtemp = m.njtsswgd * (1.0 + m.tnjtsswgd * T0);
-        T7 = Eg0 / m.vtm * T0;
+        let T7 = Eg0 / m.vtm * T0;
         T9 = m.xtss * T7;
         T1 = dexp(T9);
         T9 = m.xtsd * T7;
@@ -2264,14 +2163,14 @@ pub(super) fn temperature_instance(
         T9 = m.xtsswgs * T7;
         T5 = dexp(T9);
         T9 = m.xtsswgd * T7;
-        T6 = dexp(T9);
+        let T6 = dexp(T9);
         if m.jtweff < 0.0 {
             m.jtweff = 0.0;
             warnings.push(
                 "TAT width dependence effect is negative. Jtweff is clamped to zero.".to_string(),
             );
         }
-        T11 = sqrt(m.jtweff / p.weffCJ) + 1.0;
+        let T11 = sqrt(m.jtweff / p.weffCJ) + 1.0;
         T10 = p.weffCJ * h.nf;
         h.SjctTempRevSatCur = T1 * h.Aseff * m.jtss;
         h.DjctTempRevSatCur = T2 * h.Adeff * m.jtsd;
@@ -2280,38 +2179,36 @@ pub(super) fn temperature_instance(
         h.SswgTempRevSatCur = T5 * T10 * T11 * m.jtsswgs;
         h.DswgTempRevSatCur = T6 * T10 * T11 * m.jtsswgd;
         if m.mtrlMod != 0 && m.mtrlCompatMod == 0 {
-            Vtm0eot = KboQ * m.tempeot;
-            Vtmeot = Vtm0eot;
-            vbieot = Vtm0eot * log(p.nsd * p.ndep / (ni * ni));
-            phieot = Vtm0eot * log(p.ndep / ni) + p.phin + 0.4;
+            let Vtm0eot = KBOQ * m.tempeot;
+            let vbieot = Vtm0eot * log(p.nsd * p.ndep / (ni * ni));
+            let phieot = Vtm0eot * log(p.ndep / ni) + p.phin + 0.4;
             if phieot <= 0.0 {
                 warnings.push(format!(
                     "Fatal: phieot = {} is not positive. Please Check Phin and Ndep",
                     c_g(p.phi)
                 ));
                 warnings.push(format!("phieot = {} Ndep = {} ", c_g(p.phin), c_g(p.ndep)));
-                Fatal_Flag = 1;
             }
             tmp2 = h.vfb + phieot;
-            vddeot = f64::from(m.r#type) * m.vddeot;
+            let vddeot = f64::from(m.r#type) * m.vddeot;
             T0 = m.epsrgate * EPS0;
-            Vgs_eff = poly_depletion(vddeot, tmp2, p.ngate, T0, m.coxe, CHARGE)?.0;
-            V0 = vbieot - phieot;
-            lt1 = m.factor1 * p.sqrtXdep0;
-            ltw = lt1;
+            let Vgs_eff = poly_depletion(vddeot, tmp2, p.ngate, T0, m.coxe, CHARGE)?.0;
+            let V0 = vbieot - phieot;
+            let lt1 = m.factor1 * p.sqrtXdep0;
+            let ltw = lt1;
             T0 = p.dvt1 * m.leffeot / lt1;
-            Theta0 = short_channel_factor(T0);
-            Delt_vth = p.dvt0 * Theta0 * V0;
+            let Theta0 = short_channel_factor(T0);
+            let Delt_vth = p.dvt0 * Theta0 * V0;
             T0 = p.dvt1w * m.weffeot * m.leffeot / ltw;
             T5 = short_channel_factor(T0);
             T2 = p.dvt0w * T5 * V0;
-            TempRatioeot = relative_temperature_change(m.tempeot, m.tnom);
+            let TempRatioeot = relative_temperature_change(m.tempeot, m.tnom);
             T0 = sqrt_one_plus_difference(p.lpe0 / m.leffeot);
             T1 = p.k1ox * T0 * sqrt(phieot) + (p.kt1 + p.kt1l / m.leffeot) * TempRatioeot;
             let width_with_offset = m.weffeot + p.w0;
-            Vth_NarrowW = toxe * phieot / width_with_offset;
-            Lpe_Vb = sqrt(1.0 + p.lpeb / m.leffeot);
-            Vth = f64::from(m.r#type) * h.vth0 + (p.k1ox - p.k1) * sqrt(phieot) * Lpe_Vb
+            let Vth_NarrowW = toxe * phieot / width_with_offset;
+            let Lpe_Vb = sqrt(1.0 + p.lpeb / m.leffeot);
+            let mut Vth = f64::from(m.r#type) * h.vth0 + (p.k1ox - p.k1) * sqrt(phieot) * Lpe_Vb
                 - Delt_vth
                 - T2
                 + p.k3 * Vth_NarrowW
@@ -2319,40 +2216,33 @@ pub(super) fn temperature_instance(
             tmp1 = epssub / p.Xdep0;
             tmp2 = p.nfactor * tmp1;
             tmp3 = (tmp2 + p.cdsc * Theta0 + p.cit) / m.coxe;
-            if tmp3 >= -0.5 {
-                n = 1.0 + tmp3;
+            let n = if tmp3 >= -0.5 {
+                1.0 + tmp3
             } else {
                 T0 = 1.0 / (3.0 + 8.0 * tmp3);
-                n = (1.0 + 3.0 * tmp3) * T0;
-            }
+                (1.0 + 3.0 * tmp3) * T0
+            };
             if p.dvtp0 > 0.0 {
-                T3 = m.leffeot + p.dvtp0 * 2.0;
-                if m.tempMod < 2 {
-                    T4 = -Vtmeot * (p.dvtp0 * 2.0 / m.leffeot).ln_1p();
-                } else {
-                    T4 = -Vtm0eot * (p.dvtp0 * 2.0 / m.leffeot).ln_1p();
-                }
+                T4 = -Vtm0eot * (p.dvtp0 * 2.0 / m.leffeot).ln_1p();
                 Vth -= n * T4;
             }
-            Vgsteff = Vgs_eff - Vth;
+            let Vgsteff = Vgs_eff - Vth;
             T3 = f64::from(m.r#type) * h.vth0 - h.vfb - phieot;
-            T4 = T3 + T3;
-            T5 = 2.5 * T3;
-            vtfbphi2eot = 4.0 * T3;
+            let mut vtfbphi2eot = 4.0 * T3;
             if vtfbphi2eot < 0.0 {
                 vtfbphi2eot = 0.0;
             }
-            niter = 0.0;
-            toxpf = toxe;
+            let mut niter = 0_u32;
+            let mut toxpf = toxe;
             loop {
-                toxpi = toxpf;
+                let toxpi = toxpf;
                 tmp2 = 2.0e8 * toxpf;
                 T0 = (Vgsteff + vtfbphi2eot) / tmp2;
                 T1 = 1.0 + exp(m.bdos * 0.7 * log(T0));
-                Tcen = m.ados * 1.9e-9 / T1;
+                let Tcen = m.ados * 1.9e-9 / T1;
                 toxpf = toxe - epsrox / m.epsrsub * Tcen;
-                niter += 1.0;
-                if !((niter <= 4.0) && (ABS(toxpf - toxpi) > 1e-12)) {
+                niter += 1;
+                if !((niter <= 4) && (ABS(toxpf - toxpi) > 1e-12)) {
                     break;
                 }
             }
