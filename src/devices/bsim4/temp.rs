@@ -16,10 +16,6 @@
     reason = "C device branches compare floating-point values exactly, including nonfinite cases"
 )]
 #![expect(
-    clippy::many_single_char_names,
-    reason = "physical-model equation symbols are kept consistent with the ngspice C reference"
-)]
-#![expect(
     clippy::while_float,
     reason = "the C iterative floating-point loop must preserve its original termination and rounding order"
 )]
@@ -1342,10 +1338,10 @@ pub(super) fn temperature_instance(
                     p.uc *= pow(TRatio, p.uc1);
                     p.ud *= pow(TRatio, p.ud1);
                 } else {
-                    p.ua *= (1.0 + p.ua1 * delTemp);
-                    p.ub *= (1.0 + p.ub1 * delTemp);
-                    p.uc *= (1.0 + p.uc1 * delTemp);
-                    p.ud *= (1.0 + p.ud1 * delTemp);
+                    p.ua *= 1.0 + p.ua1 * delTemp;
+                    p.ub *= 1.0 + p.ub1 * delTemp;
+                    p.uc *= 1.0 + p.uc1 * delTemp;
+                    p.ud *= 1.0 + p.ud1 * delTemp;
                 }
                 p.vsattemp = p.vsat * (1.0 - p.at * delTemp);
                 T10 = 1.0 + p.prt * delTemp;
@@ -1402,10 +1398,10 @@ pub(super) fn temperature_instance(
                 p.ucs = 0.0;
                 warnings.push("Warning: ucs has been negative; reset to 0.0.".to_string());
             }
-            p.vfbsdoff *= (1.0 + p.tvfbsdoff * delTemp);
-            p.voff *= (1.0 + p.tvoff * delTemp);
+            p.vfbsdoff *= 1.0 + p.tvfbsdoff * delTemp;
+            p.voff *= 1.0 + p.tvoff * delTemp;
             p.nfactor += p.tnfactor * delTemp / Tnom;
-            p.voffcv *= (1.0 + p.tvoffcv * delTemp);
+            p.voffcv *= 1.0 + p.tvoffcv * delTemp;
             p.eta0 += p.teta0 * delTemp / Tnom;
             if (m.vtlGiven) && (m.vtl > 0.0) {
                 if m.lc < 0.0 {
@@ -1600,14 +1596,15 @@ pub(super) fn temperature_instance(
             }
             T5 = p.k1ox * T0 * p.sqrtPhi + T3;
             p.vfbzbfactor = -T8 - T9 + p.k3 * T4 + T5 - p.phi - p.k1 * p.sqrtPhi;
-            let mut wlod = m.wlod;
-            if m.wlod < 0.0 {
+            let wlod = if m.wlod < 0.0 {
                 warnings.push(format!(
                     "Warning: WLOD = {} is less than 0. 0.0 is used",
                     c_g(m.wlod)
                 ));
-                wlod = 0.0;
-            }
+                0.0
+            } else {
+                m.wlod
+            };
             T0 = pow(Lnew, m.llodku0);
             let W_tmp = Wnew + wlod;
             T1 = pow(W_tmp, m.wlodku0);
@@ -1657,21 +1654,21 @@ pub(super) fn temperature_instance(
         if (h.sa > 0.0) && (h.sb > 0.0) && ((h.nf == 1.0) || ((h.nf > 1.0) && (h.sd > 0.0))) {
             let mut Inv_sa = 0.0;
             let mut Inv_sb = 0.0;
-            let mut kvsat = m.kvsat;
-            if m.kvsat < -1.0 {
+            let kvsat = if m.kvsat < -1.0 {
                 warnings.push(format!(
                     "Warning: KVSAT = {} is too small; -1.0 is used.",
                     c_g(m.kvsat)
                 ));
-                kvsat = -1.0;
-            }
-            if m.kvsat > 1.0 {
+                -1.0
+            } else if m.kvsat > 1.0 {
                 warnings.push(format!(
                     "Warning: KVSAT = {} is too big; 1.0 is used.",
                     c_g(m.kvsat)
                 ));
-                kvsat = 1.0;
-            }
+                1.0
+            } else {
+                m.kvsat
+            };
             let mut i = 0_i32;
             while f64::from(i) < h.nf {
                 T0 = 1.0 / h.nf / (h.sa + 0.5 * Ldrn + f64::from(i) * (h.sd + Ldrn));
