@@ -292,7 +292,9 @@ fn selection(entry: &PlanEntry) -> SpiceResult<(AnalysisKind, bool)> {
 
 fn validate_initialization(source: &Netlist, plan: &SourcePlan) -> SpiceResult<()> {
     for entry in &plan.entries {
-        let requires_initialization = entry.disposition == Disposition::Initialization
+        let requires_initialization = (entry.is_analysis()
+            && entry.dialect == AnalysisDialect::Simplis)
+            || entry.disposition == Disposition::Initialization
             || matches!(&entry.directive, Directive::Options { settings } if settings.iter().any(|setting| setting.disposition == Disposition::Initialization));
         if requires_initialization && source.prepared_initialization.is_none() {
             return Err(at(

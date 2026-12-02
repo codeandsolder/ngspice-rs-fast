@@ -227,14 +227,65 @@ fn simplis_transient_save_window_preserves_hard_and_omitted_initial_state() -> a
 }
 
 #[test]
+fn simplis_transient_parameterized_times_and_init_override_execute_cli() -> anyhow::Result<()> {
+    let (_dir, _, directory) = produced(
+        InputFormat::SimplisDeck,
+        "* Authored initial-condition override\n.VAR stop=5u\n.VAR save=1u\nV1 in 0 1\nR1 in rc 1k\nC1 rc 0 1n IC=0\n.INIT V(C1)=0.25\n.TRAN {stop} {save}\n.END\n",
+    )?;
+    let output = directory.with_extension("raw");
+    let binary = std::env::var_os("CARGO_BIN_EXE_spice-rs")
+        .ok_or_else(|| anyhow::anyhow!("missing Cargo CLI executable"))?;
+    let command = Command::new(binary)
+        .arg("simulate-bundle")
+        .arg("--format")
+        .arg("ascii")
+        .arg("--output")
+        .arg(&output)
+        .arg(&directory)
+        .output()?;
+    anyhow::ensure!(
+        command.status.success(),
+        "{}",
+        String::from_utf8_lossy(&command.stderr)
+    );
+    let raw = RawFile::load(&output)?;
+    let plot = &raw.plots[0].plot;
+    let times = plot.column("time").unwrap();
+    close(times[0].re, 1e-6, 1e-19);
+    close(times.last().unwrap().re, 5e-6, 1e-19);
+    for (index, time) in times.iter().enumerate() {
+        let expected = 0.75_f64.mul_add(-(-time.re / 1e-6).exp(), 1.);
+        close(plot.value("v(rc)", index).unwrap().re, expected, 3e-4);
+    }
+    Ok(())
+}
+
+#[test]
+fn simplis_transient_requires_initialization_sidecar() -> anyhow::Result<()> {
+    let (_dir, _, directory) = produced(
+        InputFormat::SimplisDeck,
+        "* Explicit IC\nV1 in 0 1\nR1 in rc 1k\nC1 rc 0 1n IC=0\n.TRAN 5u 0\n.END\n",
+    )?;
+    let manifest = directory.join("manifest.json");
+    let mut value: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    value["initial_conditions"] = Value::Null;
+    fs::write(manifest, serde_json::to_vec(&value)?)?;
+    let output = directory.with_extension("raw");
+    fs::write(&output, "existing output")?;
+    let error = run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None).unwrap_err();
+    assert!(
+        error.to_string().contains("initialization sidecar"),
+        "{error}"
+    );
+    assert_eq!(fs::read(output)?, b"existing output");
+    Ok(())
+}
+
+#[test]
 fn simplis_transient_invalid_save_window_cannot_replace_output() -> anyhow::Result<()> {
-    for arguments in ["0 0", "1u -1n", "1u 1u", "1u 2u", "1u 0 UIC"] {
+    for arguments in ["0 0", "1u -1n", "1u 1u", "1u 2u"] {
         let deck = format!("* Invalid transient\nV1 in 0 1\nR1 in 0 1k\n.TRAN {arguments}\n.END\n");
-        // Source admission may reject malformed operands before creating a
-        // bundle; otherwise the native consumer must fail atomically.
-        let Ok((_dir, _, directory)) = produced(InputFormat::SimplisDeck, &deck) else {
-            continue;
-        };
+        let (_dir, _, directory) = produced(InputFormat::SimplisDeck, &deck)?;
         let output = directory.with_extension("raw");
         fs::write(&output, "existing output")?;
         assert!(
