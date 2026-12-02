@@ -550,9 +550,7 @@ fn unsupported_cases_fail_explicitly() {
 
 #[test]
 fn replay_rejects_foreign_and_swapped_records_without_mutating() {
-    use ngspice_rs::devices::sensitivity::{
-        AcReset, AcSensitivityLoad, DcSensitivityLoad, ParameterScope, RecordPair,
-    };
+    use ngspice_rs::devices::sensitivity::{ParameterScope, RecordPair};
     use ngspice_rs::devices::{Circuit, ModelContext};
     let netlist = Parser::new()
         .parse_deck(&parse_deck_text(
@@ -612,6 +610,25 @@ fn replay_rejects_foreign_and_swapped_records_without_mutating() {
     let swapped = RecordPair {
         model: &ri,
         instance: &rm,
+    };
+    assert_replay_loads(
+        resistor.as_ref(),
+        capacitor.as_ref(),
+        correct,
+        foreign,
+        swapped,
+    );
+}
+
+fn assert_replay_loads(
+    resistor: &dyn ngspice_rs::devices::sensitivity::DeviceSensitivity,
+    capacitor: &dyn ngspice_rs::devices::sensitivity::DeviceSensitivity,
+    correct: ngspice_rs::devices::sensitivity::RecordPair<'_>,
+    foreign: ngspice_rs::devices::sensitivity::RecordPair<'_>,
+    swapped: ngspice_rs::devices::sensitivity::RecordPair<'_>,
+) {
+    use ngspice_rs::devices::sensitivity::{
+        AcReset, AcSensitivityLoad, DcSensitivityLoad, ParameterScope,
     };
     assert!(
         resistor

@@ -162,6 +162,16 @@ fn compare_with_c_and_qpscale(
     assert_eq!(RawFormat::detect(&bytes).unwrap(), RawFormat::Binary);
     let want = RawFile::parse_bytes(&bytes).expect("the C batch rawfile parses");
     let got = RawFile::load(directory.join("rust.raw")).unwrap();
+    compare_sensitivity_plots(name, &got, &want, tolerance, qpscale_instances);
+}
+
+fn compare_sensitivity_plots(
+    name: &str,
+    got: &RawFile,
+    want: &RawFile,
+    tolerance: Tolerance,
+    qpscale_instances: &[&str],
+) {
     assert_eq!(got.len(), want.len(), "{name}: plot count");
     for (index, (got, want)) in got.plots.iter().zip(&want.plots).enumerate() {
         let (got, want) = (&got.plot, &want.plot);
@@ -373,7 +383,7 @@ rc c 0 10k
     );
 }
 
-/// DIOsetup's conductance and instance knees survive DIOparam/DIOtemp
+/// `DIOsetup`'s conductance and instance knees survive `DIOparam`/`DIOtemp`
 /// perturbations, including a zero perimeter and model defaults overridden
 /// by instance geometry. Do not reconstruct them by inverting or rescaling.
 #[test]

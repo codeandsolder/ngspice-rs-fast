@@ -10,11 +10,11 @@ use ngspice_rs::maths::{SparseMatrix, Vector};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
 use ngspice_rs::primitives::{AnalysisKind, NodeKind};
-use std::path::Path;
+use std::{fmt::Write as _, path::Path};
 
 use ngspice_conformance::fixtures;
 
-const VT: f64 = (1.38064852e-23 / 1.6021766208e-19) * 300.15;
+const VT: f64 = (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
 
 fn netlist(body: &str) -> ngspice_rs::netlist::ast::Netlist {
     Parser::new()
@@ -34,8 +34,9 @@ fn run(c: &mut Circuit, kind: AnalysisKind, args: &[&str]) -> Plot {
         .unwrap()
 }
 fn close(a: f64, b: f64, relative: f64, absolute: f64) {
+    let relative_budget = relative * b.abs();
     assert!(
-        (a - b).abs() <= relative * b.abs() + absolute,
+        (a - b).abs() <= relative_budget + absolute,
         "{a:e} != {b:e}"
     );
 }
@@ -51,7 +52,7 @@ fn entry(matrix: &SparseMatrix, row: usize, col: usize) -> f64 {
 #[test]
 fn operating_point_obeys_independent_gummel_poon_equations_and_kcl() {
     let model = "is=1e-15 bf=100 br=2 vaf=50 var=10 ikf=10m ikr=1m ise=1e-14 ne=1.5 isc=1e-14 nc=2 rb=100 rbm=10 re=2 rc=5";
-    let legacy_vt = (1.3806226e-23 / 1.6021918e-19) * 300.15;
+    let legacy_vt = (1.380_622_6e-23 / 1.602_191_8e-19) * 300.15;
     for (family, pol, vt) in [
         ("npn", 1., VT),
         ("pnp", -1., VT),
@@ -75,21 +76,25 @@ fn operating_point_obeys_independent_gummel_poon_equations_and_kcl() {
         let (vb, vc, ve) = (v("q1#base"), v("q1#collcx"), v("q1#emitter"));
         let (vbe, vbc) = (vb - ve, vb - vc);
         let gmin = 1e-12;
-        let junction = |v: f64, n: f64, is: f64| is * ((v / (n * vt)).exp() - 1.);
+        let junction = |v: f64, n: f64, is: f64| is * (v / (n * vt)).exp_m1();
         let cbe = junction(vbe, 1., 1e-15);
         let cbc = junction(vbc, 1., 1e-15);
-        let cben = junction(vbe, 1.5, 1e-14) + gmin * vbe;
-        let cbcn = junction(vbc, 2., 1e-14) + gmin * vbc;
+        let be_shunt = gmin * vbe;
+        let bc_shunt = gmin * vbc;
+        let forward_leakage = junction(vbe, 1.5, 1e-14) + be_shunt;
+        let reverse_leakage = junction(vbc, 2., 1e-14) + bc_shunt;
         let q1 = 1. / (1. - vbc / 50. - vbe / 10.);
-        let qb = q1 * (1. + (1. + 4. * (cbe / 10e-3 + cbc / 1e-3)).sqrt()) / 2.;
+        let injection = 4. * (cbe / 10e-3 + cbc / 1e-3);
+        let qb = q1 * (1. + (1. + injection).sqrt()) / 2.;
         // The vertical substrate junction is gmin from ground to the internal collector.
-        let ic = (cbe - cbc) / qb - cbc / 2. - cbcn + gmin * vc;
-        let ib = cbe / 100. + cben + cbc / 2. + cbcn;
+        let substrate_current = gmin * vc;
+        let ic = (cbe - cbc) / qb - cbc / 2. - reverse_leakage + substrate_current;
+        let ib = cbe / 100. + forward_leakage + cbc / 2. + reverse_leakage;
         close(-pol * p.value("i(vc)", 0).unwrap().re, ic, 1e-7, 1e-15);
         close(-pol * p.value("i(vb)", 0).unwrap().re, ib, 1e-7, 1e-15);
         // Series resistances: RC, RE and the qb-modulated base resistance.
         close(ic, (3. - vc) / 5., 1e-7, 1e-15);
-        close(ib + ic - gmin * vc, ve / 2., 1e-7, 1e-15);
+        close(ib + ic - substrate_current, ve / 2., 1e-7, 1e-15);
         close(ib, (0.78 - vb) / (10. + 90. / qb), 1e-7, 1e-15);
         assert!(qb > 1.05, "high injection and Early effect act: qb = {qb}");
     }
@@ -104,28 +109,27 @@ fn mixed_thermal_conventions_match_independent_saturation_currents() {
     for (temp, legacy_ic, native_ic, legacy_ib, native_ib) in [
         (
             -30.,
-            0.009273769520897595,
-            0.009268867219610736,
-            0.00010078238320271607,
-            0.00010071085939234458,
+            0.009_273_769_520_897_595,
+            0.009_268_867_219_610_736,
+            0.000_100_782_383_202_716_07,
+            0.000_100_710_859_392_344_58,
         ),
         (
             27.,
-            0.10677327952666454,
-            0.10672691389191268,
-            0.005358872646165118,
-            0.005354550361926742,
+            0.106_773_279_526_664_54,
+            0.106_726_913_891_912_68,
+            0.005_358_872_646_165_118,
+            0.005_354_550_361_926_742,
         ),
         (
             95.,
-            0.5772918837663642,
-            0.5770333602215145,
-            0.13844845897562896,
-            0.13832637287993252,
+            0.577_291_883_766_364_2,
+            0.577_033_360_221_514_5,
+            0.138_448_458_975_628_96,
+            0.138_326_372_879_932_52,
         ),
     ] {
         let mut deck = String::new();
-        use std::fmt::Write as _;
         let cases = [
             ("npn", 1., native_ic, native_ib),
             ("pnp", -1., native_ic, native_ib),
@@ -205,9 +209,15 @@ fn internal_nodes_follow_bjtsetup_and_stay_internal() {
 const FULL: &str = "vc c 0 2.5\nvb b 0 0.8\nve e 0 0.05\nvs s 0 -1\nq1 c b e s qm area=1.5 m=2\n.model qm npn(is=1e-15 bf=120 br=3 vaf=40 var=9 ikf=8m ikr=1m nkf=0.6 ise=1e-14 ne=1.6 isc=1e-14 nc=1.8 rb=200 rbm=20 irb=0.1m re=1.5 rc=12 cje=3p mje=0.4 cjc=2p mjc=0.45 xcjc=0.5 cjs=1.5p mjs=0.3 iss=1e-17 tf=0.3n xtf=5 vtf=2 itf=30m tr=20n fc=0.7)";
 
 fn solved(c: &Circuit, context: &ModelContext) -> (Vector, StateHistory) {
-    let solved =
-        ngspice_rs::analysis::bias::solve_dc(c, context, &Default::default(), &[], None, None)
-            .unwrap();
+    let solved = ngspice_rs::analysis::bias::solve_dc(
+        c,
+        context,
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
+        &[],
+        None,
+        None,
+    )
+    .unwrap();
     let mut history = c.state_history().unwrap();
     history.initialize(solved.trial).unwrap();
     (solved.values, history)
@@ -231,50 +241,57 @@ fn load(
 }
 
 fn load_on(
-    c: &Circuit,
-    x: &Vector,
+    circuit: &Circuit,
+    solution: &Vector,
     history: &StateHistory,
     context: &ModelContext,
     coefficients: Option<&Coefficients>,
-    mut a: SparseMatrix,
+    mut matrix: SparseMatrix,
 ) -> (SparseMatrix, Vector, Vec<f64>) {
-    let n = c.unknown_count();
-    let mut b = Vector::zeros(n);
+    let unknowns = circuit.unknown_count();
+    let mut rhs = Vector::zeros(unknowns);
     let mut trial = history.trial();
-    let (mode, forcing) = match coefficients {
-        Some(k) => (
-            AnalysisMode::Transient {
-                time: k.dt(),
-                dt: k.dt(),
+    let (mode, forcing) =
+        coefficients.map_or((AnalysisMode::OperatingPoint, None), |integration| {
+            (
+                AnalysisMode::Transient {
+                    time: integration.dt(),
+                    dt: integration.dt(),
+                },
+                Some(Forcing {
+                    limit: Limit::Right,
+                    timing: TransientTiming::new(
+                        integration.dt(),
+                        10. * integration.dt(),
+                        integration.dt(),
+                    )
+                    .unwrap(),
+                }),
+            )
+        });
+    circuit
+        .load(
+            &LoadRequest {
+                mode,
+                solution,
+                model_context: context,
+                integration: coefficients,
+                history,
+                forcing,
             },
-            Some(Forcing {
-                limit: Limit::Right,
-                timing: TransientTiming::new(k.dt(), 10. * k.dt(), k.dt()).unwrap(),
-            }),
-        ),
-        None => (AnalysisMode::OperatingPoint, None),
-    };
-    c.load(
-        &LoadRequest {
-            mode,
-            solution: x,
-            model_context: context,
-            integration: coefficients,
-            history,
-            forcing,
-        },
-        &mut a,
-        &mut b,
-        &mut trial,
-    )
-    .unwrap();
-    (a, b, trial.values().to_vec())
+            &mut matrix,
+            &mut rhs,
+            &mut trial,
+        )
+        .unwrap();
+    (matrix, rhs, trial.values().to_vec())
 }
 
 fn residual(a: &SparseMatrix, b: &Vector, x: &Vector) -> Vec<f64> {
     let mut r: Vec<f64> = b.as_slice().iter().map(|v| -v).collect();
     for t in a.triplets() {
-        r[t.row] += t.value * x.as_slice()[t.col];
+        let contribution = t.value * x.as_slice()[t.col];
+        r[t.row] += contribution;
     }
     r
 }
@@ -289,35 +306,39 @@ fn newton_and_companion_jacobians_are_exact() {
         let body = FULL
             .replace("rb=200 rbm=20 irb=0.1m", "rb=200")
             .replace(".model qm npn(", &format!(".model qm {family}("));
-        let c = circuit(&body);
+        let circuit_under_test = circuit(&body);
         for temperature in [27., 90.] {
             let context = ModelContext::new(temperature, 27.);
-            let (bias, history) = solved(&c, &context);
+            let (bias, history) = solved(&circuit_under_test, &context);
             // Move off the solution so every branch carries a nonzero residual.
-            let mut x = bias.clone();
-            for (i, value) in x.as_mut_slice().iter_mut().enumerate() {
-                *value += 0.003 * ((i % 5) as f64 - 2.);
+            let mut state = bias;
+            for (i, value) in state.as_mut_slice().iter_mut().enumerate() {
+                let offset = 0.003 * (f64::from(u8::try_from(i % 5).unwrap()) - 2.);
+                *value += offset;
             }
             let dt = 1e-9;
             let coefficients = StepHistory::new()
                 .trial(IntegrationMethod::Trapezoidal, 1, dt, DEFAULT_XMU)
                 .unwrap();
-            for k in [None, Some(&coefficients)] {
-                let (a, _, _) = load(&c, &x, &history, &context, k);
-                let n = c.unknown_count();
-                for col in 0..n {
-                    let h = 1e-6;
-                    let mut low = x.clone();
-                    let mut high = x.clone();
-                    low.as_mut_slice()[col] -= h;
-                    high.as_mut_slice()[col] += h;
-                    let (al, bl, _) = load(&c, &low, &history, &context, k);
-                    let (ah, bh, _) = load(&c, &high, &history, &context, k);
+            for integration in [None, Some(&coefficients)] {
+                let (jacobian, _, _) =
+                    load(&circuit_under_test, &state, &history, &context, integration);
+                let unknowns = circuit_under_test.unknown_count();
+                for col in 0..unknowns {
+                    let step = 1e-6;
+                    let mut low = state.clone();
+                    let mut high = state.clone();
+                    low.as_mut_slice()[col] -= step;
+                    high.as_mut_slice()[col] += step;
+                    let (al, bl, _) =
+                        load(&circuit_under_test, &low, &history, &context, integration);
+                    let (ah, bh, _) =
+                        load(&circuit_under_test, &high, &history, &context, integration);
                     let rl = residual(&al, &bl, &low);
                     let rh = residual(&ah, &bh, &high);
-                    for row in 0..n {
-                        let numerical = (rh[row] - rl[row]) / (2. * h);
-                        let analytic = entry(&a, row, col);
+                    for row in 0..unknowns {
+                        let numerical = (rh[row] - rl[row]) / (2. * step);
+                        let analytic = entry(&jacobian, row, col);
                         close(numerical, analytic, 2e-5, 1e-9);
                     }
                 }
@@ -395,7 +416,7 @@ fn charges_are_disposable_and_integrate_actual_nonlinear_q() {
         let q = first[base + slot];
         let old = history.accepted(1).unwrap()[base + slot];
         close(first[base + slot + 1], (q - old) / dt, 1e-12, 1e-15);
-        if q != old {
+        if q.partial_cmp(&old) != Some(std::cmp::Ordering::Equal) {
             moved += 1;
         }
     }
@@ -655,7 +676,8 @@ fn sensitivity_matches_the_reference_on_the_fixture_card() {
                 .map(|raw| column(&raw.plots[0].plot, &variable.name)),
         )
         .unwrap();
-        if (actual - reference).abs() > 1e-6 * reference.abs() + 1e-9 || !actual.is_finite() {
+        let relative_budget = 1e-6 * reference.abs();
+        if (actual - reference).abs() > relative_budget + 1e-9 || !actual.is_finite() {
             mismatches.push(format!("{}: {actual:e} != {reference:e}", variable.name));
         }
     }
@@ -703,7 +725,10 @@ fn bipolar_and_diode_fixed_stamps_replay_the_unbound_matrix() {
         for step in 0..6 {
             let mut x = bias.clone();
             for (k, element) in x.as_mut_slice().iter_mut().enumerate() {
-                *element += 0.0001 * (f64::from(step) + 1.) * ((k % 3) as f64 - 1.);
+                let perturbation = 0.0001
+                    * (f64::from(step) + 1.)
+                    * (f64::from(u8::try_from(k % 3).unwrap()) - 1.);
+                *element += perturbation;
             }
             let integration = (step % 2 != 0).then_some(&coeff);
             let (plain, rhs, state) = load(&c, &x, &history, &context, integration);
@@ -780,100 +805,113 @@ fn physical_taylor_reconstructs_multivariate_gummel_poon_equations()
                     state[0].set(rows[i], pol * bias)?;
                     state[1].set(rows[i], pol * slope)?;
                 }
-                let jet = dae.evaluate_taylor(&state, 0., 1e-6, Limit::Right)?;
-                for t in [0., 0.25, 0.5] {
-                    let mut sample = state[0].clone();
-                    for i in 0..sample.len() {
-                        sample.set(
-                            i,
-                            state[1]
-                                .get(i)
-                                .unwrap()
-                                .mul_add(t, state[0].get(i).unwrap()),
-                        )?;
-                    }
-                    let actual = dae.evaluate(&sample, 0., Limit::Right)?;
-                    let series = |values: &[Vector], row: usize| {
-                        values
-                            .iter()
-                            .rev()
-                            .fold(0_f64, |sum, v| sum.mul_add(t, v.get(row).unwrap()))
-                    };
-                    for row in 0..sample.len() {
-                        close(
-                            series(&jet.residual, row),
-                            actual.residual.get(row).unwrap(),
-                            1e-9,
-                            1e-12,
-                        );
-                        close(
-                            series(&jet.charge, row),
-                            actual.charge.get(row).unwrap(),
-                            1e-9,
-                            1e-21,
-                        );
-                    }
-                }
-                // Differentiate the independent scalar residual with a
-                // fourth-order centered stencil. The ordinary load forms
-                // F as G*x-rhs, so cancellation limits the accuracy of
-                // small derivatives in a row carrying large substrate
-                // current. Bound that roundoff separately from truncation.
-                let h = 1e-3;
-                for col in 0..c.unknown_count() {
-                    let mut samples = Vec::new();
-                    for step in [-2_f64, -1., 1., 2.] {
-                        let mut sample = state[0].clone();
-                        sample.set(col, step.mul_add(h, sample.get(col).unwrap()))?;
-                        let point = dae.evaluate(&sample, 0., Limit::Right)?;
-                        let scales = (0..sample.len())
-                            .map(|row| {
-                                point.residual.get(row).unwrap().abs()
-                                    + sample
-                                        .as_slice()
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, v)| (point.conductance.get(row, i) * v).abs())
-                                        .sum::<f64>()
-                            })
-                            .collect::<Vec<_>>();
-                        samples.push((point.residual.clone(), point.charge.clone(), scales));
-                    }
-                    let stencil = |component: usize, row: usize| {
-                        let value = |i: usize| {
-                            let sample = &samples[i];
-                            if component == 0 {
-                                sample.0.get(row).unwrap()
-                            } else {
-                                sample.1.get(row).unwrap()
-                            }
-                        };
-                        (8. * (value(2) - value(1)) - (value(3) - value(0))) / (12. * h)
-                    };
-                    for row in 0..c.unknown_count() {
-                        // 32 eps covers the sparse stamp accumulation,
-                        // matrix-vector product and subtraction; the stencil
-                        // amplifies point error by at most 1.5/h.
-                        let scale = samples
-                            .iter()
-                            .map(|sample| sample.2[row])
-                            .fold(0_f64, f64::max);
-                        let roundoff = 48. * f64::EPSILON * scale / h;
-                        let exact = jet.conductance[0].get(row, col);
-                        let numeric = stencil(0, row);
-                        assert!(
-                            (exact - numeric).abs() <= 2e-6 * numeric.abs() + 1e-10 + roundoff,
-                            "{family} {subs} {base} {collector} dF[{row},{col}]: {exact:e} != {numeric:e} (roundoff {roundoff:e})"
-                        );
-                        close(
-                            jet.capacitance[0].get(row, col),
-                            stencil(1, row),
-                            2e-6,
-                            1e-19,
-                        );
-                    }
-                }
+                verify_physical_taylor_at_bias(&mut dae, &state, family, subs, [base, collector])?;
             }
+        }
+    }
+    Ok(())
+}
+
+fn verify_physical_taylor_at_bias(
+    dae: &mut ngspice_rs::devices::physical_dae::PhysicalDae<'_, '_>,
+    state: &[Vector],
+    family: &str,
+    subs: i32,
+    [base, collector]: [f64; 2],
+) -> ngspice_rs::primitives::SpiceResult<()> {
+    let jet = dae.evaluate_taylor(state, 0., 1e-6, Limit::Right)?;
+    for t in [0., 0.25, 0.5] {
+        let mut sample = state[0].clone();
+        for i in 0..sample.len() {
+            sample.set(
+                i,
+                state[1]
+                    .get(i)
+                    .unwrap()
+                    .mul_add(t, state[0].get(i).unwrap()),
+            )?;
+        }
+        let actual = dae.evaluate(&sample, 0., Limit::Right)?;
+        let series = |values: &[Vector], row: usize| {
+            values
+                .iter()
+                .rev()
+                .fold(0_f64, |sum, v| sum.mul_add(t, v.get(row).unwrap()))
+        };
+        for row in 0..sample.len() {
+            close(
+                series(&jet.residual, row),
+                actual.residual.get(row).unwrap(),
+                1e-9,
+                1e-12,
+            );
+            close(
+                series(&jet.charge, row),
+                actual.charge.get(row).unwrap(),
+                1e-9,
+                1e-21,
+            );
+        }
+    }
+    // Differentiate the independent scalar residual with a
+    // fourth-order centered stencil. The ordinary load forms
+    // F as G*x-rhs, so cancellation limits the accuracy of
+    // small derivatives in a row carrying large substrate
+    // current. Bound that roundoff separately from truncation.
+    let h = 1e-3;
+    for col in 0..state[0].len() {
+        let mut samples = Vec::new();
+        for step in [-2_f64, -1., 1., 2.] {
+            let mut sample = state[0].clone();
+            sample.set(col, step.mul_add(h, sample.get(col).unwrap()))?;
+            let point = dae.evaluate(&sample, 0., Limit::Right)?;
+            let scales = (0..sample.len())
+                .map(|row| {
+                    point.residual.get(row).unwrap().abs()
+                        + sample
+                            .as_slice()
+                            .iter()
+                            .enumerate()
+                            .map(|(i, v)| (point.conductance.get(row, i) * v).abs())
+                            .sum::<f64>()
+                })
+                .collect::<Vec<_>>();
+            samples.push((point.residual.clone(), point.charge.clone(), scales));
+        }
+        let stencil = |component: usize, row: usize| {
+            let value = |i: usize| {
+                let sample = &samples[i];
+                if component == 0 {
+                    sample.0.get(row).unwrap()
+                } else {
+                    sample.1.get(row).unwrap()
+                }
+            };
+            let inner_difference = 8. * (value(2) - value(1));
+            (inner_difference - (value(3) - value(0))) / (12. * h)
+        };
+        for row in 0..state[0].len() {
+            // 32 eps covers the sparse stamp accumulation,
+            // matrix-vector product and subtraction; the stencil
+            // amplifies point error by at most 1.5/h.
+            let scale = samples
+                .iter()
+                .map(|sample| sample.2[row])
+                .fold(0_f64, f64::max);
+            let roundoff = 48. * f64::EPSILON * scale / h;
+            let exact = jet.conductance[0].get(row, col);
+            let numeric = stencil(0, row);
+            let relative_budget = 2e-6 * numeric.abs();
+            assert!(
+                (exact - numeric).abs() <= relative_budget + 1e-10 + roundoff,
+                "{family} {subs} {base} {collector} dF[{row},{col}]: {exact:e} != {numeric:e} (roundoff {roundoff:e})"
+            );
+            close(
+                jet.capacitance[0].get(row, col),
+                stencil(1, row),
+                2e-6,
+                1e-19,
+            );
         }
     }
     Ok(())
@@ -911,14 +949,18 @@ fn derivative_array_with_bjt_preserves_independent_base_and_collector_charge()
             };
             for i in 0..plot.point_count() {
                 let v = |name: &str| plot.value(name, i).unwrap().re;
-                let normalized_be = 100_f64.mul_add(v("time"), 0.6);
-                let normalized_bc = normalized_be - 0.9;
-                let (be, gbe) = junction(normalized_be);
-                let (bc, gbc) = junction(normalized_bc);
-                let base = be / 100. + bc / 2. + 1e-12 * (normalized_be + normalized_bc);
-                let collector = be - bc - bc / 2. - 1e-12 * normalized_bc + 0.9e-12;
-                let qbe_rate = 100. * (20e-12 + 5e-9 * gbe);
-                let qbc_rate = 100. * (30e-12 + 2e-9 * gbc);
+                let forward_voltage = 100_f64.mul_add(v("time"), 0.6);
+                let reverse_voltage = forward_voltage - 0.9;
+                let (be, forward_conductance) = junction(forward_voltage);
+                let (bc, reverse_conductance) = junction(reverse_voltage);
+                let base_shunt = 1e-12 * (forward_voltage + reverse_voltage);
+                let collector_shunt = 1e-12 * reverse_voltage;
+                let base = be / 100. + bc / 2. + base_shunt;
+                let collector = be - bc - bc / 2. - collector_shunt + 0.9e-12;
+                let forward_diffusion = 5e-9 * forward_conductance;
+                let reverse_diffusion = 2e-9 * reverse_conductance;
+                let qbe_rate = 100. * (20e-12 + forward_diffusion);
+                let qbc_rate = 100. * (30e-12 + reverse_diffusion);
                 close(v("v(first)"), pol * 0.1, 1e-9, 1e-10);
                 close(v("v(out)"), 0., 0., 1e-9);
                 close(
@@ -942,10 +984,11 @@ fn bipolar_reverse_diffusion_and_depletion_crossings_are_localized()
     let rate = 800_000.;
     let initial = -0.2;
     let collector = 0.1;
+    let reverse_boundary = 3. * VT;
     let expected_times = [
-        (-3. * VT - initial) / rate,
+        (-reverse_boundary - initial) / rate,
         -initial / rate,
-        (collector - 3. * VT - initial) / rate,
+        (collector - reverse_boundary - initial) / rate,
         (0.4 - initial) / rate,
         (collector + 0.4 - initial) / rate,
     ];
@@ -991,19 +1034,25 @@ fn bipolar_reverse_diffusion_and_depletion_crossings_are_localized()
                 }
                 let vbe = polarity * at("v(b)");
                 let vbc = vbe - collector;
-                let (be, gbe) = junction(vbe);
-                let (bc, gbc) = junction(vbc);
+                let (be, forward_conductance) = junction(vbe);
+                let (bc, reverse_conductance) = junction(vbc);
                 let inverse_qb = 1. - vbc / 10.;
-                let base_current = be / 100. + bc / 2. + 1e-12 * (vbe + vbc);
+                let base_shunt = 1e-12 * (vbe + vbc);
+                let collector_shunt = 1e-12 * vbc;
+                let substrate_shunt = 1e-12 * collector;
+                let transport_current = (be - bc) * inverse_qb;
+                let base_current = be / 100. + bc / 2. + base_shunt;
                 let collector_current =
-                    (be - bc) * inverse_qb - bc / 2. - 1e-12 * vbc + 1e-12 * collector;
+                    transport_current - bc / 2. - collector_shunt + substrate_shunt;
                 let diffusion = if vbe > 0. {
-                    5e-9 * (gbe * inverse_qb - be / 10.)
+                    let transport_slope = forward_conductance * inverse_qb;
+                    5e-9 * (transport_slope - be / 10.)
                 } else {
-                    5e-9 * gbe
+                    5e-9 * forward_conductance
                 };
                 let qbe_rate = rate * (depletion(vbe, 20e-12, 0.5) + diffusion);
-                let qbc_rate = rate * (depletion(vbc, 30e-12, 0.4) + 2e-9 * gbc);
+                let reverse_diffusion = 2e-9 * reverse_conductance;
+                let qbc_rate = rate * (depletion(vbc, 30e-12, 0.4) + reverse_diffusion);
                 close(at("@q1[i]"), -at("i(vc)"), 1e-8, 1e-13);
                 close(
                     at("i(vc)"),

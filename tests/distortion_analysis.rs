@@ -66,17 +66,21 @@ impl DiodeStage {
     /// The bias by bisection of the (monotonic) closed form.
     fn bias(&self) -> f64 {
         let vte = self.vte();
-        let f = |v: f64| self.is * ((v / vte).exp() - 1.) + v / self.r + GMIN * v - self.i0;
+        let f = |v: f64| {
+            let diode_current = self.is * (v / vte).exp_m1();
+            let shunt_current = GMIN * v;
+            diode_current + v / self.r + shunt_current - self.i0
+        };
         let (mut low, mut high) = (0., 2.);
         for _ in 0..200 {
-            let mid = 0.5 * (low + high);
+            let mid = f64::midpoint(low, high);
             if f(mid) > 0. {
                 high = mid;
             } else {
                 low = mid;
             }
         }
-        0.5 * (low + high)
+        f64::midpoint(low, high)
     }
 
     /// (total small-signal conductance, c2, c3) at the bias: the exponential's
@@ -114,7 +118,9 @@ fn diode_harmonics_follow_the_exponential_taylor_coefficients() {
     // stamp: `i1 0 a ... distof1 A` pulls 0.5 A out of `a`.
     let h1 = -0.5 * amplitude / g;
     let h2 = -c2 * h1 * h1 / g;
-    let h3 = -(c2 * 2. * h1 * h2 + c3 * h1 * h1 * h1) / g;
+    let quadratic_mixing = c2 * 2. * h1 * h2;
+    let cubic_mixing = c3 * h1 * h1 * h1;
+    let h3 = -(quadratic_mixing + cubic_mixing) / g;
     for plot in &plots {
         assert_eq!(column(plot, "frequency").len(), 5);
     }
@@ -137,9 +143,9 @@ fn diode_harmonics_follow_the_exponential_taylor_coefficients() {
 #[test]
 fn diode_intermodulation_follows_the_volterra_kernels() {
     let stage = DiodeStage::STAGE;
-    let (a, b) = (2e-6, 1e-6);
+    let (amplitude_one, amplitude_two) = (2e-6, 1e-6);
     let plots = run(&stage.deck(
-        &format!("distof1 {a} distof2 {b}"),
+        &format!("distof1 {amplitude_one} distof2 {amplitude_two}"),
         ".disto oct 1 1k 4k 0.9",
     ));
     let titles: Vec<&str> = plots.iter().map(|p| p.plotname.as_str()).collect();
@@ -152,11 +158,15 @@ fn diode_intermodulation_follows_the_volterra_kernels() {
         ]
     );
     let (g, c2, c3) = stage.coefficients();
-    let (x, y) = (-0.5 * a / g, -0.5 * b / g);
-    let sum = -c2 * x * y / g;
-    let h2 = -c2 * x * x / g;
+    let (tone_one, tone_two) = (-0.5 * amplitude_one / g, -0.5 * amplitude_two / g);
+    let sum = -c2 * tone_one * tone_two / g;
+    let h2 = -c2 * tone_one * tone_one / g;
     // dloadfns.c D1n2F12: (c2 (4 X M + 2 B X2) + 3 c3 X^2 B) / 3.
-    let third = -(c2 * (4. * x * sum + 2. * y * h2) + 3. * c3 * x * x * y) / 3. / g;
+    let sum_product = 4. * tone_one * sum;
+    let harmonic_product = 2. * tone_two * h2;
+    let quadratic = c2 * (sum_product + harmonic_product);
+    let cubic = 3. * c3 * tone_one * tone_one * tone_two;
+    let third = -(quadratic + cubic) / 3. / g;
     for value in column(&plots[0], "v(a)") {
         close(value, 4. * sum, 1e-9);
     }
@@ -226,14 +236,14 @@ mod binding {
     use ngspice_rs::primitives::{Complex, NodeId, NodeTable, SpiceResult};
 
     #[derive(Debug)]
-    struct Terms {
+    struct FixtureDevice {
         nodes: [NodeId; 2],
         terms: Vec<DistortionTerm>,
         probe: Option<NodeId>,
     }
 
-    impl Device for Terms {
-        fn name(&self) -> &str {
+    impl Device for FixtureDevice {
+        fn name(&self) -> &'static str {
             "x1"
         }
         fn designator(&self) -> char {
@@ -268,7 +278,7 @@ mod binding {
         circuit.add_node("b").unwrap();
         circuit.add_node("c").unwrap();
         circuit
-            .add_device(Box::new(Terms {
+            .add_device(Box::new(FixtureDevice {
                 nodes: [a, NodeId::GROUND],
                 terms,
                 probe,
