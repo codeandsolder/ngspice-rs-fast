@@ -160,7 +160,7 @@ from deck `gminsteps` (default 1), `srcsteps`/`itl6` (default 1), `gminfactor`
 
 | Setting | Strategy (C function) |
 | --- | --- |
-| `gminsteps=1` | `dynamic_gmin`: artificial diagonal gmin from `1e-2 / gminfactor` S, adapted after each stage (`iters <= itl2/4` grows the factor by `factor^1.5`, capped at `gminfactor`; `iters > 3 itl2/4` takes its square root, floor 1.00005; a failed stage retries from the last converged state with the fourth root, giving up below 1.00005) down to the junction gmin, then the original equations at `itl1`. If that fails, `new_gmin` ("true gmin stepping"): the same walk applied to the *junction* gmin of every device (slow-stage floor 3), then the original equations |
+| `gminsteps=1` | `dynamic_gmin`: artificial diagonal gmin from `1e-2 / gminfactor` S, adapted after each stage (`iters <= itl2/4` grows the factor by `factor^1.5`, capped at `gminfactor`; `iters > 3 itl2/4` takes its square root, floor 1.00005; a failed stage retries from the last converged state with the fourth root, ending the regularized walk below 1.00005) down to the junction gmin, then the original equations at `itl1`. If that fails, `new_gmin` ("true gmin stepping"): the same walk applied to the *junction* gmin of every device (slow-stage floor 3), then the original equations |
 | `gminsteps=n>1` | `spice3_gmin`: `n + 1` stages of artificial gmin `gmin * gminfactor^n ... gmin`, then the original equations at `itl1` |
 | `srcsteps=1` | `gillespie_src`: all sources off (if that fails, an eleven-stage artificial gmin ladder from `gmin * 1e10` at zero sources), then the source factor raised from 0 by 1e-3, times 1.5 after a quick stage, halved after a slow one, divided by 10 (capped at 0.01) after a failure that retries the last converged factor; gives up when the raise falls below 1e-7 |
 | `srcsteps=n>1` | `spice3_src`: `n + 1` equal source factors `i/n` with no artificial gmin |
@@ -172,7 +172,15 @@ Order: direct Newton, gmin stepping (`dynamic_gmin` then `new_gmin`, or
 `CKTrhsOld`/`CKTstate0`); each later stage continues the previous converged
 stage in `MODEINITFLOAT`. Stage solves are bounded by `itl2` (effective
 `max(itl2, 100)`), the gmin strategies' closing solve by `itl1`; the raw `itl2`
-steers the adaptation (`adaptiter`).
+steers the adaptation (`adaptiter`). Both adaptive gmin walks and `spice3_gmin` run the
+closing original-equation solve even when the regularized walk ends in a
+numerical failure. When a numerical failure follows a complete usable load, the closing solve
+resumes its coordinate vector, trial state and initialization phase; if no
+coherent retry is available, it uses the last safe seed. Fixed gmin also
+retains that state from the failed direct solve, with firstmode restored. A
+nonterminal adaptive retry restores the previous converged stage instead.
+The closing attempt is separately charged to the existing total budget.
+No failed or temporarily regularized load is accepted as a solution.
 
 ### `ladder`: the port's original fixed ladders
 
@@ -183,7 +191,8 @@ steers the adaptation (`adaptiter`).
 | per-stage iterations | `itl1` (default 100) unless `stagemaxiter`/`itl2` is set |
 
 Deterministic stage lists, kept for comparison; selecting `ladder` with
-`adaptiter` is an error.
+`adaptiter` is an error. A failed explicitly prescribed stage ends its
+strategy rather than skipping the remaining ladder.
 
 ## API
 
@@ -268,10 +277,9 @@ which `dynamic_gmin`/`new_gmin` approach and `spice3_gmin` starts from.
 - **FET limiting flags convergence.** C sets `CKTnoncon` only for `DEVpnjlim`
   steps and leaves FET limiting to `mos1conv.c`'s current test; the port flags
   every limited load so the returned point is an exact evaluation.
-- **After a failed final gmin step** C still runs the closing `NIiter` from the
-  failed iterate; the port does not retain failed iterates and ends the
-  strategy. `spice3_gmin` starts from the seed, not from the failed direct
-  attempt's last iterate.
+- **Failed loads**: when a failure does not yield a coherent Newton retry
+  state, closing gmin uses the last safe seed rather than retaining
+  potentially incomplete device state.
 - **Gshunt** is a finite nonnegative SPARSE diagonal conductance after a
   nodal gmin fallback, not a physical nodal resistor. The fixed ladder uses
   it as its seed when nonzero; adaptive recovery targets `max(gmin,gshunt)`.

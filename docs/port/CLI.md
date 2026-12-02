@@ -338,3 +338,21 @@ execution. If adaptive work subsequently exhausts the ceiling, the rawfile
 transaction is abandoned and any existing destination remains unchanged.
 Output sampling, row retention, artifact preparation and Newton iteration
 limits remain independent. See [TRANSIENT.md](TRANSIENT.md).
+
+
+### SIMPLIS transient source intent
+
+The complete prepared-bundle route binds SIMPLIS `.TRAN tstop tsave` as a
+continuous native transient from zero to the stop time, with saved accepted
+states beginning at the exact save boundary (zero is supported). The save
+boundary is an observation landing, not a source discontinuity or an output
+timestep. Native adaptive integration uses its ordinary full-duration
+startup and ceiling policy; this does not assert vendor timestep parity.
+The producer's typed hard-bias initialization distinguishes explicit ICs
+from omitted capacitor/open and inductor/short bias conditions. Neither
+SPICE UIC nor an unrelated operating-point analysis replaces that policy.
+
+Source reference:
+https://www.simplistechnologies.com/documentation/simetrix/simplis_reference/topics/controlstatements_controlstatementsassociatedwithanalyses.htm
+Zero-save examples:
+https://www.simplistechnologies.com/documentation/simplis/simplis_reference/topics/simplis_txexamples_example1_rectifierwithrcload.htm

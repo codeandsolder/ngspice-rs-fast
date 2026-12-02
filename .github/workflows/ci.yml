@@ -20,9 +20,11 @@ jobs:
     name: Nightly Rust build, tests, docs and goldens
     uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@887de5b94b31a202a3433e1034cd7b7eafac4dd2 # main
     with:
-      test-suites: |
-        [{"name":"solver","affected":true,"coverage-workspace-root":"/build","cargo":["--workspace","--locked"],"doctests":["--workspace","--locked"]}]
+      # Keep the complete ordinary regression gate until native compiler-host
+      # profiling isolation is deployed and an affected baseline is qualified.
+      # Tracking: codeandsolder/sccache-deduplicated#604.
       command: |
+        cargo test --workspace --locked --no-fail-fast
         cargo xtask golden verify
         cargo doc --workspace --no-deps --locked
         cargo build --workspace --locked --release
