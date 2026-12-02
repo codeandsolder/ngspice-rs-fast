@@ -767,7 +767,8 @@ mod tests {
             let quotient = a / b;
             // Exact real numerator is -epsilon^2 * scale^2, even though
             // the two rounded products cancel. It must not become zero.
-            let expected = -(epsilon * epsilon) / ((1. - epsilon) * (1. - epsilon) + 1.);
+            let denominator_product = (1. - epsilon) * (1. - epsilon);
+            let expected = -(epsilon * epsilon) / (denominator_product + 1.);
             assert!((quotient.re / expected - 1.).abs() < 1e-14);
             assert!((quotient.im + 1.).abs() < 1e-14);
         }
@@ -775,7 +776,7 @@ mod tests {
 
     #[test]
     fn complex_division_handles_normal_and_extreme_components() {
-        let a = Complex::new(1.23456789, -9.87654321);
+        let a = Complex::new(1.234_567_89, -9.876_543_21);
         let b = Complex::new(-0.371, 2.415);
         // Correct rounding of the exact rational quotient of the binary64
         // input values (not the original cancellation-prone calculation).
@@ -790,7 +791,8 @@ mod tests {
             assert_eq!(q, Complex::imaginary(-1.));
             let reciprocal = Complex::real(1.) / z;
             assert!(reciprocal.is_finite() && reciprocal.re > 0.);
-            assert!((reciprocal.re * scale - 0.5).abs() < 1e-14);
+            let normalized_reciprocal = reciprocal.re * scale;
+            assert!((normalized_reciprocal - 0.5).abs() < 1e-14);
         }
         // Scaling the entire numerator first would erase its small component.
         let q = Complex::new(1e300, 1e-300) / Complex::real(1e-10);
@@ -814,7 +816,8 @@ mod tests {
         let expected = -(epsilon * epsilon);
         assert_eq!((a * b).re, expected);
         let q = Complex::new(a.re, -a.im) / b;
-        assert_eq!(q.re, expected / ((1. - epsilon).powi(2) + 1.));
+        let denominator_square = (1. - epsilon).powi(2);
+        assert_eq!(q.re, expected / (denominator_square + 1.));
         assert_eq!((b * a).re, expected);
     }
 
@@ -867,7 +870,8 @@ mod tests {
         let a = Complex::new((1. + e) * scale, -scale);
         let b = Complex::new((1. - e) * scale, scale);
         let q = a / b;
-        let expected = -(e * e) / ((1. - e).powi(2) + 1.);
+        let denominator_square = (1. - e).powi(2);
+        let expected = -(e * e) / (denominator_square + 1.);
         assert!((q.re / expected - 1.).abs() < 1e-14);
         assert!((q.im + 1.).abs() < 1e-14);
     }

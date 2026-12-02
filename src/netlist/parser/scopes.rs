@@ -714,7 +714,7 @@ mod tests {
         let candidates = [
             "rm", "RM", "foo", "foo.12", "foo.a", "deep", "deep.2", "deep.2.3", "QM", "absent",
         ];
-        let mut rng = 0x7f4a7c159e3779b9_u64;
+        let mut rng = 0x7f4a_7c15_9e37_79b9_u64;
         for _ in 0..512 {
             let mut body = String::new();
             for _ in 0..96 {
@@ -752,9 +752,9 @@ mod tests {
 
     #[test]
     fn wide_and_deep_scopes_store_each_local_declaration_once() {
-        let mut body = String::new();
         const ROOTS: usize = 256;
         const SIBLINGS: usize = 256;
+        let mut body = String::new();
         for model in 0..ROOTS {
             writeln!(body, ".model root{model} r").unwrap();
         }
