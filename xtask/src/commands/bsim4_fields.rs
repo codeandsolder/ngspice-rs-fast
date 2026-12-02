@@ -296,52 +296,55 @@ fn emit_struct(
         }
         out.push_str("            _ => return None,\n        })\n    }\n");
     }
-    if name != "SizeParam" {
-        out.push_str("    /// The value of a real C member by name.\n    pub(in crate::devices) fn real(&self, c_name: &str) -> Option<f64> {\n        Some(match c_name {\n");
-        for field in fields.iter().filter(|f| f.kind == "f64") {
-            writeln!(
-                out,
-                "            \"{}\" => self.{},",
-                field.c_name,
-                rust_name(&field.c_name)
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        out.push_str("            _ => return None,\n        })\n    }\n");
+    out.push_str("    /// The value of a real C member by name.\n    pub(in crate::devices) fn real(&self, c_name: &str) -> Option<f64> {\n        Some(match c_name {\n");
+    for field in fields.iter().filter(|f| f.kind == "f64") {
+        writeln!(
+            out,
+            "            \"{}\" => self.{},",
+            field.c_name,
+            rust_name(&field.c_name)
+        )
+        .map_err(|e| e.to_string())?;
     }
+    out.push_str("            _ => return None,\n        })\n    }\n");
     if name == "Instance" {
-        // Positional access over the scalar (non-string) members, for records
-        // that hold the whole struct as numbers (`.sens`).
-        let scalars: Vec<&Field> = fields.iter().filter(|f| f.kind != "String").collect();
-        out.push_str("    /// C member names of the scalar members, in declaration order.\n    #[cfg(test)]\n    pub(in crate::devices) const MEMBERS: &[&str] = &[\n");
-        for field in &scalars {
-            writeln!(out, "        \"{}\",", field.c_name).map_err(|e| e.to_string())?;
-        }
-        out.push_str("    ];\n\n");
-        out.push_str("    /// The scalar members as numbers, in [`Self::MEMBERS`] order (`i32` exactly,\n    /// a given bit as 0 or 1).\n    #[cfg(test)]\n    pub(in crate::devices) fn to_values(&self) -> Vec<f64> {\n        vec![\n");
-        for field in &scalars {
-            let name = rust_name(&field.c_name);
-            let expression = match field.kind {
-                "f64" => format!("self.{name}"),
-                "i32" => format!("f64::from(self.{name})"),
-                _ => format!("f64::from(u8::from(self.{name}))"),
-            };
-            writeln!(out, "            {expression},").map_err(|e| e.to_string())?;
-        }
-        out.push_str("        ]\n    }\n\n");
-        out.push_str("    /// Nonzero typed members for exhaustive ownership tests.\n    #[cfg(test)]\n    pub(in crate::devices) const fn seed_test_members(&mut self) {\n");
-        for field in &scalars {
-            let name = rust_name(&field.c_name);
-            let value = match field.kind {
-                "f64" => "1.",
-                "i32" => "1",
-                _ => "true",
-            };
-            writeln!(out, "        self.{name} = {value};").map_err(|e| e.to_string())?;
-        }
-        out.push_str("    }\n");
+        emit_instance_test_members(out, fields)?;
     }
     out.push_str("}\n");
+    Ok(())
+}
+
+fn emit_instance_test_members(out: &mut String, fields: &[Field]) -> Result<(), String> {
+    // Positional access over the scalar (non-string) members, for records
+    // that hold the whole struct as numbers (`.sens`).
+    let scalars: Vec<&Field> = fields.iter().filter(|f| f.kind != "String").collect();
+    out.push_str("    /// C member names of the scalar members, in declaration order.\n    #[cfg(test)]\n    pub(in crate::devices) const MEMBERS: &[&str] = &[\n");
+    for field in &scalars {
+        writeln!(out, "        \"{}\",", field.c_name).map_err(|e| e.to_string())?;
+    }
+    out.push_str("    ];\n\n");
+    out.push_str("    /// The scalar members as numbers, in [`Self::MEMBERS`] order (`i32` exactly,\n    /// a given bit as 0 or 1).\n    #[cfg(test)]\n    pub(in crate::devices) fn to_values(&self) -> Vec<f64> {\n        vec![\n");
+    for field in &scalars {
+        let name = rust_name(&field.c_name);
+        let expression = match field.kind {
+            "f64" => format!("self.{name}"),
+            "i32" => format!("f64::from(self.{name})"),
+            _ => format!("f64::from(u8::from(self.{name}))"),
+        };
+        writeln!(out, "            {expression},").map_err(|e| e.to_string())?;
+    }
+    out.push_str("        ]\n    }\n\n");
+    out.push_str("    /// Nonzero typed members for exhaustive ownership tests.\n    #[cfg(test)]\n    pub(in crate::devices) const fn seed_test_members(&mut self) {\n");
+    for field in &scalars {
+        let name = rust_name(&field.c_name);
+        let value = match field.kind {
+            "f64" => "1.",
+            "i32" => "1",
+            _ => "true",
+        };
+        writeln!(out, "        self.{name} = {value};").map_err(|e| e.to_string())?;
+    }
+    out.push_str("    }\n");
     Ok(())
 }
 
@@ -419,38 +422,132 @@ pub(super) fn asks(mask: &str, ask: &str, revision: &str) -> Result<String, Stri
     Ok(out)
 }
 
-/// Direct scalar writes in the statement-by-statement translation.
+/// Direct scalar writes in the native translation.
 ///
-/// The routines use a named instance argument, with no mutable field aliases
-/// or writes hidden in macros. Setup, temperature, validation and load
-/// are visited separately, including their conditional branches.
-struct InstanceWrites<'a> {
-    owner: &'a str,
+/// Discover mutable instance arguments by their declared type. The production
+/// routines write fields directly, including destructuring assignments; they
+/// do not hide member writes behind untyped mutable aliases or macros.
+#[derive(Default)]
+struct InstanceWrites {
+    owners: BTreeSet<String>,
     fields: BTreeSet<String>,
 }
 
-impl InstanceWrites<'_> {
+fn instance_argument(argument: &syn::FnArg) -> Option<String> {
+    let syn::FnArg::Typed(argument) = argument else {
+        return None;
+    };
+    let syn::Pat::Ident(binding) = argument.pat.as_ref() else {
+        return None;
+    };
+    let ty = match argument.ty.as_ref() {
+        syn::Type::Reference(reference) if reference.mutability.is_some() => {
+            reference.elem.as_ref()
+        }
+        ty if binding.mutability.is_some() => ty,
+        _ => return None,
+    };
+    let syn::Type::Path(path) = ty else {
+        return None;
+    };
+    (path.qself.is_none()
+        && path
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "Instance"))
+    .then(|| binding.ident.to_string())
+}
+
+impl InstanceWrites {
+    fn is_instance(&self, expression: &Expr) -> bool {
+        match expression {
+            Expr::Path(base) => self.owners.iter().any(|owner| base.path.is_ident(owner)),
+            Expr::Paren(paren) => self.is_instance(&paren.expr),
+            Expr::Group(group) => self.is_instance(&group.expr),
+            Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Deref(_)) => {
+                self.is_instance(&unary.expr)
+            }
+            _ => false,
+        }
+    }
+
     fn record(&mut self, expression: &Expr) {
         match expression {
             Expr::Field(field) => {
-                if let (Expr::Path(base), Member::Named(member)) = (&*field.base, &field.member)
-                    && base.path.is_ident(self.owner)
+                if let Member::Named(member) = &field.member
+                    && self.is_instance(&field.base)
                 {
                     self.fields.insert(member.to_string());
                 }
             }
             Expr::Paren(paren) => self.record(&paren.expr),
+            Expr::Group(group) => self.record(&group.expr),
             Expr::Tuple(tuple) => {
                 for element in &tuple.elems {
                     self.record(element);
                 }
             }
+            Expr::Array(array) => {
+                for element in &array.elems {
+                    self.record(element);
+                }
+            }
+            Expr::Struct(structure) => {
+                for field in &structure.fields {
+                    self.record(&field.expr);
+                }
+            }
             _ => {}
         }
     }
+
+    fn visit_routine(&mut self, signature: &syn::Signature, block: &syn::Block) {
+        // A nested function cannot capture the enclosing function's locals.
+        let owners = signature
+            .inputs
+            .iter()
+            .filter_map(instance_argument)
+            .collect();
+        let previous = std::mem::replace(&mut self.owners, owners);
+        self.visit_block(block);
+        self.owners = previous;
+    }
 }
 
-impl<'ast> Visit<'ast> for InstanceWrites<'_> {
+impl<'ast> Visit<'ast> for InstanceWrites {
+    fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+        if !test_only(&function.attrs) {
+            self.visit_routine(&function.sig, &function.block);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
+        if !test_only(&method.attrs) {
+            self.visit_routine(&method.sig, &method.block);
+        }
+    }
+
+    fn visit_trait_item_fn(&mut self, method: &'ast syn::TraitItemFn) {
+        if !test_only(&method.attrs)
+            && let Some(block) = &method.default
+        {
+            self.visit_routine(&method.sig, block);
+        }
+    }
+
+    fn visit_item_impl(&mut self, implementation: &'ast syn::ItemImpl) {
+        if !test_only(&implementation.attrs) {
+            visit::visit_item_impl(self, implementation);
+        }
+    }
+
+    fn visit_item_trait(&mut self, declaration: &'ast syn::ItemTrait) {
+        if !test_only(&declaration.attrs) {
+            visit::visit_item_trait(self, declaration);
+        }
+    }
+
     fn visit_expr_assign(&mut self, expression: &'ast syn::ExprAssign) {
         self.record(&expression.left);
         visit::visit_expr_assign(self, expression);
@@ -495,7 +592,7 @@ fn test_only(attrs: &[syn::Attribute]) -> bool {
 
 /// Resolve the same module tree Rust compiles, excluding test-only branches.
 /// Reading at generator runtime also avoids embedding the build checkout path.
-fn source_writes(path: &std::path::Path, visitor: &mut InstanceWrites<'_>) -> Result<(), String> {
+fn source_writes(path: &std::path::Path, visitor: &mut InstanceWrites) -> Result<(), String> {
     let source =
         std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
     let syntax = syn::parse_file(&source).map_err(|err| format!("{}: {err}", path.display()))?;
@@ -515,13 +612,13 @@ fn item_writes(
     items: &[syn::Item],
     source_dir: &std::path::Path,
     module_dir: &std::path::Path,
-    visitor: &mut InstanceWrites<'_>,
+    visitor: &mut InstanceWrites,
 ) -> Result<(), String> {
     for item in items {
         match item {
-            syn::Item::Fn(function) if !test_only(&function.attrs) => {
-                visitor.visit_item_fn(function);
-            }
+            syn::Item::Fn(function) => visitor.visit_item_fn(function),
+            syn::Item::Impl(implementation) => visitor.visit_item_impl(implementation),
+            syn::Item::Trait(declaration) => visitor.visit_item_trait(declaration),
             syn::Item::Mod(module) if !test_only(&module.attrs) => {
                 let name = module.ident.to_string();
                 if let Some((_, children)) = &module.content {
@@ -567,11 +664,8 @@ fn item_writes(
     Ok(())
 }
 
-fn instance_writes(path: &std::path::Path, owner: &str) -> Result<BTreeSet<String>, String> {
-    let mut visitor = InstanceWrites {
-        owner,
-        fields: BTreeSet::new(),
-    };
+fn instance_writes(path: &std::path::Path) -> Result<BTreeSet<String>, String> {
+    let mut visitor = InstanceWrites::default();
     source_writes(path, &mut visitor)?;
     Ok(visitor.fields)
 }
@@ -583,22 +677,13 @@ fn emit_instance_ownership(
 ) -> Result<(), String> {
     let device = root.join("src/devices/bsim4");
     let phases = [
-        (
-            "SETUP_WRITES",
-            instance_writes(&device.join("set.rs"), "h")?,
-        ),
+        ("SETUP_WRITES", instance_writes(&device.join("set.rs"))?),
         (
             "TEMPERATURE_WRITES",
-            instance_writes(&device.join("temp.rs"), "h")?,
+            instance_writes(&device.join("temp.rs"))?,
         ),
-        (
-            "CHECK_WRITES",
-            instance_writes(&device.join("check.rs"), "h")?,
-        ),
-        (
-            "LOAD_WRITES",
-            instance_writes(&device.join("load.rs"), "here")?,
-        ),
+        ("CHECK_WRITES", instance_writes(&device.join("check.rs"))?),
+        ("LOAD_WRITES", instance_writes(&device.join("load.rs"))?),
     ];
     let known: BTreeSet<_> = fields
         .iter()
@@ -743,31 +828,108 @@ mod tests {
     }
 
     #[test]
-    fn ownership_includes_conditional_and_compound_writes_but_not_reads() {
-        let source = r#"fn f() { if h.read == 1 { h.a = 0; h.b += 1; f(&mut h.c); } /* h.fake = 0; */ let _ = "h.fake = 0"; (h.d, h.e) = (1, 2); } mod nested { fn f() { h.f = 1; } } #[cfg(test)] mod hidden { fn f() { h.test_only = 1; } } #[cfg(test)] mod missing_test_file;"#;
+    fn ownership_includes_methods_and_destructuring_without_reads_or_test_writes() {
+        let source = r#"
+            fn f(h: &mut Instance, other: &mut Other) {
+                if h.read == 1 { h.a = 0; h.b += 1; f(&mut h.c); }
+                /* h.fake = 0; */
+                let _ = "h.fake = 0";
+                (h.d, h.e) = (1, 2);
+                [h.g, (*h).i] = [3, 4];
+                Pair { left: h.j, right: h.k } = pair;
+                other.not_an_instance = 0;
+                fn nested(h: &mut Other) { h.shadowed = 0; }
+            }
+            mod nested { fn f(renamed: &mut super::Instance) { renamed.f = 1; } }
+            impl Material {
+                fn evaluate(&self, renamed: &mut Instance) {
+                    renamed.l = 2;
+                    [renamed.m, renamed.n] = [3, 4];
+                }
+                #[cfg(test)]
+                fn witness(&self, h: &mut Instance) { h.test_method = 1; }
+                fn diagnostics(&self) { let mut h = Instance::default(); h.local = 1; }
+            }
+            trait Physical {
+                fn evaluate(&self, state: &mut Instance) { state.o = 0; }
+            }
+            #[cfg(test)]
+            impl TestMaterial {
+                fn evaluate(&self, h: &mut Instance) { h.test_impl = 1; }
+            }
+            #[cfg(test)] mod hidden { fn f(h: &mut Instance) { h.test_only = 1; } }
+            #[cfg(test)] mod missing_test_file;
+        "#;
         let syntax = syn::parse_file(source).unwrap();
-        let mut visitor = InstanceWrites {
-            owner: "h",
-            fields: Default::default(),
-        };
+        let mut visitor = InstanceWrites::default();
         let path = std::path::Path::new(".");
         item_writes(&syntax.items, path, path, &mut visitor).unwrap();
         let writes = visitor.fields;
         assert_eq!(
             writes.into_iter().collect::<Vec<_>>(),
-            ["a", "b", "c", "d", "e", "f"]
+            [
+                "a", "b", "c", "d", "e", "f", "g", "i", "j", "k", "l", "m", "n", "o"
+            ]
         );
     }
 
     #[test]
-    fn nested_production_modules_do_not_lose_load_writes() {
-        // Exercise the real split module graph as well as inline test exclusion.
-        let root = super::super::workspace_root();
-        let load = root.join("src/devices/bsim4/load.rs");
-        let writes = instance_writes(&load, "here").unwrap();
-        assert!(writes.contains("cgdo"));
-        assert!(writes.contains("cgso"));
-        assert!(writes.contains("gm"));
+    fn generated_ownership_matches_every_production_write() {
+        use std::collections::{BTreeMap, BTreeSet};
+        let root = super::super::workspace_root().join("src/devices/bsim4");
+        let text = std::fs::read_to_string(root.join("fields.rs")).unwrap();
+        let syntax = syn::parse_file(&text).unwrap();
+        let phases = BTreeMap::from([
+            ("SETUP_WRITES", "set.rs"),
+            ("TEMPERATURE_WRITES", "temp.rs"),
+            ("CHECK_WRITES", "check.rs"),
+            ("LOAD_WRITES", "load.rs"),
+        ]);
+        let mut seen = BTreeSet::new();
+        for item in syntax.items {
+            let syn::Item::Impl(implementation) = item else {
+                continue;
+            };
+            for item in implementation.items {
+                let syn::ImplItem::Const(table) = item else {
+                    continue;
+                };
+                let name = table.ident.to_string();
+                let Some(file) = phases.get(name.as_str()) else {
+                    continue;
+                };
+                assert!(seen.insert(name.clone()), "duplicate table {name}");
+                let syn::Expr::Reference(reference) = table.expr else {
+                    panic!("{name} must be a reference to a member array");
+                };
+                let syn::Expr::Array(array) = *reference.expr else {
+                    panic!("{name} must contain a member array");
+                };
+                let count = array.elems.len();
+                let expected: BTreeSet<_> = array
+                    .elems
+                    .into_iter()
+                    .map(|expression| {
+                        let syn::Expr::Lit(syn::ExprLit {
+                            lit: syn::Lit::Str(member),
+                            ..
+                        }) = expression
+                        else {
+                            panic!("{name} must contain C member names");
+                        };
+                        super::rust_name(&member.value())
+                    })
+                    .collect();
+                assert_eq!(expected.len(), count, "duplicate member in {name}");
+                let actual = instance_writes(&root.join(file)).unwrap();
+                assert_eq!(actual, expected, "regenerate and review {name}");
+            }
+        }
+        assert_eq!(
+            seen.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+            phases.keys().copied().collect(),
+            "missing generated ownership table"
+        );
     }
 
     #[test]
