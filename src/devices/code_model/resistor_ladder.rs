@@ -3,12 +3,9 @@
 //! shared material kernel.
 use super::source::{SourceModel, analog_pair, numeric_scalar, numeric_vector};
 use crate::devices::models::{PreparationKey, ResolvedModel};
-use crate::devices::noise::{
-    BOLTZMANN, DeviceNoise, NoiseContext, NoiseCoordinate, NoiseFamily, NoiseSource,
-};
-use crate::devices::traits::{ConvergenceContext, DeviceTransientEvents, TransientEventContext};
-use crate::devices::{BranchQuantity, Device, LinearContext, MnaUnknowns, StampContext};
-use crate::maths::Vector;
+use crate::devices::noise::{BOLTZMANN, NoiseContext, NoiseCoordinate, NoiseFamily, NoiseSource};
+
+use crate::devices::{Device, LinearContext, MnaUnknowns, StampContext};
 use crate::netlist::ast::{DeviceInstance, ModelCard};
 use crate::primitives::{Complex, NodeAppend, NodeId, Real, SpiceError, SpiceResult};
 use model_kernel_mixed_signal::ladder::{R2rLadder, TerminalNoise};
@@ -21,7 +18,7 @@ fn material_error(error: impl std::fmt::Display) -> SpiceError {
     SpiceError::circuit(format!("resistor ladder material: {error}"))
 }
 
-use super::receiver_bank::Word;
+use super::receiver_bank::{ReceiverBank, ReceiverDevice, ReceiverLaw, Word};
 
 #[derive(Debug)]
 struct Material {
@@ -104,8 +101,6 @@ impl Material {
 /// difference per data receiver in least-significant-first order.
 #[derive(Debug)]
 struct Ladder {
-    name: String,
-    model_name: String,
     terminals: Vec<NodeId>,
     material: std::sync::Arc<Material>,
     width: u32,
@@ -172,15 +167,6 @@ impl Ladder {
         }
         Ok(())
     }
-
-    fn receivers(&self) -> super::receiver_bank::ReceiverBank<'_> {
-        super::receiver_bank::ReceiverBank {
-            inputs: self.terminals[3..].as_chunks::<2>().0,
-            initial_power: self.material.initial_power,
-            initial_bits: self.material.initial_bits.as_deref(),
-            tolerance: self.material.tolerance,
-        }
-    }
 }
 
 pub(super) fn instantiate(
@@ -212,61 +198,35 @@ pub(super) fn instantiate(
         for terminal in &data.terminals {
             terminals.extend(analog_pair(terminal, nodes)?);
         }
-        Ok(Box::new(Ladder {
-            name: instance.name.clone(),
-            model_name: model.card().name.clone(),
-            terminals,
-            material,
-            width,
-            disconnected,
-            disconnected_noise: std::sync::OnceLock::new(),
-        }) as Box<dyn Device>)
+        Ok(ReceiverDevice::bind(
+            instance,
+            model,
+            Ladder {
+                terminals,
+                material,
+                width,
+                disconnected,
+                disconnected_noise: std::sync::OnceLock::new(),
+            },
+        ))
     })
 }
 
-impl Device for Ladder {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn designator(&self) -> char {
-        'a'
-    }
-    fn model_name(&self) -> Option<&str> {
-        Some(&self.model_name)
-    }
+impl ReceiverLaw for Ladder {
+    const LIMITS_VOLTAGE_STEPS: bool = true;
+    const NOISE_FAMILY: NoiseFamily = NoiseFamily::ResistorLadder;
+
     fn terminals(&self) -> &[NodeId] {
         &self.terminals
     }
-    fn is_nonlinear(&self) -> bool {
-        true
-    }
-    fn has_discrete_state(&self) -> bool {
-        true
-    }
-    fn depends_on_time(&self) -> bool {
-        true
-    }
-    fn state_count(&self) -> usize {
-        self.receivers().state_count()
-    }
-    fn small_signal_uses_trial_state(&self) -> bool {
-        true
-    }
 
-    fn branch_currents(&self) -> usize {
-        2
-    }
-
-    fn branch_quantity(&self, branch: usize) -> BranchQuantity {
-        if branch == 0 {
-            BranchQuantity::Current
-        } else {
-            BranchQuantity::InputCurrent
+    fn receivers(&self) -> ReceiverBank<'_> {
+        ReceiverBank {
+            inputs: self.terminals[3..].as_chunks::<2>().0,
+            initial_power: self.material.initial_power,
+            initial_bits: self.material.initial_bits.as_deref(),
+            tolerance: self.material.tolerance,
         }
-    }
-
-    fn findable_branch(&self) -> Option<usize> {
-        Some(0)
     }
 
     fn setup_matrix(
@@ -281,8 +241,7 @@ impl Device for Ladder {
         Ok(true)
     }
 
-    fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
-        let word = self.receivers().stamp_word(context)?;
+    fn stamp(&self, word: Word, context: &mut StampContext<'_>) -> SpiceResult<()> {
         let first = context.branch(0)?;
         self.entries(
             self.reduction(word)?,
@@ -292,25 +251,12 @@ impl Device for Ladder {
         )
     }
 
-    fn convergence_hook(&self) -> Option<&dyn crate::devices::DeviceConvergence> {
-        Some(self)
-    }
-    fn transient_events(&self) -> Option<&dyn DeviceTransientEvents> {
-        Some(self)
-    }
-
-    fn assemble_small_signal(
+    fn small_signal(
         &self,
+        word: Word,
         context: &mut LinearContext<'_>,
-        bias: &Vector,
+        _voltage: impl Fn(NodeId) -> Real,
     ) -> SpiceResult<()> {
-        let word = self.receivers().frozen(context.states, |node| {
-            context
-                .unknowns
-                .node_row(node)
-                .and_then(|row| bias.get(row))
-                .unwrap_or(0.)
-        })?;
         let first = context
             .branch
             .ok_or_else(|| invalid("missing terminal current coordinates"))?;
@@ -322,17 +268,16 @@ impl Device for Ladder {
         )
     }
 
-    fn noise(
+    fn noise_enabled(&self) -> bool {
+        self.material.thermal
+    }
+
+    fn noise_sources(
         &self,
+        word: Word,
         context: &NoiseContext<'_>,
         sources: &mut Vec<NoiseSource>,
-    ) -> SpiceResult<DeviceNoise<'_>> {
-        if !self.material.thermal {
-            return Ok(DeviceNoise::Noiseless);
-        }
-        let word = self
-            .receivers()
-            .frozen(context.states, |node| context.voltage(node))?;
+    ) -> SpiceResult<()> {
         let covariance = self.thermal_covariance(word)?;
         let temperature = context.circuit_kelvin();
         if !temperature.is_finite() || temperature <= 0. {
@@ -348,17 +293,6 @@ impl Device for Ladder {
                 ],
             ));
         }
-        Ok(DeviceNoise::Sources {
-            family: NoiseFamily::ResistorLadder,
-            model: self.model_name(),
-            total: true,
-        })
-    }
-
-    fn assemble_nonlinear_charge(
-        &self,
-        _context: &mut crate::devices::traits::ChargeContext<'_>,
-    ) -> SpiceResult<()> {
         Ok(())
     }
 }
@@ -385,29 +319,4 @@ fn noise_columns(noise: TerminalNoise) -> SpiceResult<[[Real; 2]; 2]> {
     } else {
         [[root, correlated], [0., residual]]
     })
-}
-
-impl crate::devices::DeviceConvergence for Ladder {
-    fn convergence_test(&self, context: &ConvergenceContext<'_>) -> SpiceResult<bool> {
-        self.receivers().convergence_test(context)
-    }
-}
-
-impl DeviceTransientEvents for Ladder {
-    fn next_boundary(&self, _accepted: &[Real]) -> SpiceResult<Option<Real>> {
-        Ok(None)
-    }
-
-    fn discontinuity(&self, accepted: &[Real], candidate: &[Real]) -> SpiceResult<Option<Real>> {
-        self.receivers().crossing(accepted, candidate)
-    }
-
-    fn refine_trial(
-        &self,
-        context: &TransientEventContext<'_>,
-        trial: &mut [Real],
-        _events: &mut crate::devices::state::BinaryEventQueue,
-    ) -> SpiceResult<Option<Real>> {
-        self.receivers().refine_trial(context, trial)
-    }
 }
