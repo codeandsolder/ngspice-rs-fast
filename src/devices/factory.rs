@@ -128,7 +128,7 @@ fn instantiate_backend(
             crate::devices::passive::instantiate(instance, nodes, model, context)
         }
         ModelBackend::PolynomialCapacitor | ModelBackend::PolynomialInductor => {
-            crate::devices::polynomial_storage::instantiate(instance, nodes, model, context)
+            crate::devices::nonlinear_storage::instantiate(instance, nodes, model, context)
         }
         ModelBackend::Diode => {
             crate::devices::nonlinear::Diode::instantiate(instance, nodes, model, context)

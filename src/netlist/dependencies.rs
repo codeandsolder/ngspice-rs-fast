@@ -313,7 +313,7 @@ impl Reachability {
 /// hoisting declarations, and global-node collection.
 #[expect(
     clippy::redundant_pub_crate,
-    reason = "crate-scoped re-export is necessary while unreachable_pub prohibits public visibility"
+    reason = "CLI, analysis and device expansion share this internal graph through the crate-scoped re-export"
 )]
 pub(crate) struct SubcircuitDependencies {
     definitions: std::collections::BTreeMap<String, usize>,

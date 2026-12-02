@@ -172,6 +172,10 @@ pub struct TransientPlan {
     xmu: Real,
 }
 
+const fn native_default_transient_step(duration: Real) -> Real {
+    duration / 50.
+}
+
 impl TransientPlan {
     fn time_bounds(arguments: &[String]) -> SpiceResult<[Real; 4]> {
         let positional: Vec<_> = arguments.iter().map(String::as_str).collect();
@@ -194,7 +198,7 @@ impl TransientPlan {
         let max_step = if tmax > 0. {
             tmax
         } else {
-            step_size.min((end_time - start) / 50.)
+            step_size.min(native_default_transient_step(end_time - start))
         };
         Ok([step_size, end_time, start, max_step])
     }
@@ -619,7 +623,7 @@ impl AcceptedCursor {
                     delta: (settings.stop / 100.).min(settings.step) / 10.,
                     order: Order::One,
                 },
-                save_delta: settings.stop / 50.,
+                save_delta: native_default_transient_step(settings.stop),
                 phase: Phase::First,
             },
             boundary: Boundary::Retained,
@@ -1891,6 +1895,18 @@ impl Driver<'_> {
             let mut ready = cursor.prepare(&self.settings, &mut breaks, self.uic)?;
             if let Some(at) = next_sample {
                 ready.limit_to_sample(at);
+            }
+            // The save boundary is an observation landing, not a physical
+            // discontinuity. Keep integrating from zero and retain every
+            // accepted state at and after START without a periodic grid.
+            if time < start
+                && self
+                    .settings
+                    .schedule
+                    .as_ref()
+                    .is_some_and(|schedule| schedule.sampling() == OutputSampling::Accepted)
+            {
+                ready.limit_to_sample(start);
             }
             self.limit_source_step(&mut ready, &sources, time)?;
             if exact_stop {
@@ -3259,9 +3275,13 @@ impl Driver<'_> {
                 })
             }
             Err(crate::analysis::newton::NewtonFailure {
-                last_iterate: Some(last),
+                resume: Some(resume),
                 ..
-            }) => Ok(Trial::NotConverged { last }),
+            }) if resume.reason == crate::analysis::newton::NewtonResumeReason::IterationLimit => {
+                Ok(Trial::NotConverged {
+                    last: resume.values,
+                })
+            }
             Err(failure) => Err(failure.error),
         }
     }
