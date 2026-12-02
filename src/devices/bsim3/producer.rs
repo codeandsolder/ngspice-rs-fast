@@ -21,7 +21,7 @@ use crate::devices::schema::finite_literal;
 use crate::netlist::ast::DeviceInstance;
 use crate::primitives::{Real, SourceLoc, SpiceError, SpiceResult};
 
-fn parameter_value(value: &Value) -> ParameterValue {
+pub(super) fn parameter_value(value: &Value) -> ParameterValue {
     match value {
         Value::Real(value) => ParameterValue::Real(*value),
         Value::Integer(value) => ParameterValue::Integer(*value),
@@ -34,11 +34,11 @@ fn parameter_value(value: &Value) -> ParameterValue {
 /// Bind raw model-card input, after the solver's source validation but
 /// before producer-owned TNOM and concentration conversions. The validated
 /// setter sequence includes duplicates and aliases in source order.
-pub(super) fn model_inputs(
+pub(super) fn ordered_model_inputs(
     model: &ResolvedModel<'_>,
     validated: &Inputs,
     family: NativeFamily,
-) -> SpiceResult<BoundParameters> {
+) -> SpiceResult<Vec<(&'static str, ParameterValue)>> {
     let mut source = model.card().parameters.iter().filter(|assignment| {
         !assignment.name.eq_ignore_ascii_case("level")
             && family.device().model.get(&assignment.name).is_some()
@@ -66,8 +66,7 @@ pub(super) fn model_inputs(
             "unbound BSIM3 model setter",
         ));
     }
-    BoundParameters::bind(family.variant(), ParameterScope::Model, values)
-        .map_err(|error| SpiceError::parse(model.card().location.clone(), error.to_string()))
+    Ok(values)
 }
 
 /// Instance geometry and IC expansion were applied in source order by the

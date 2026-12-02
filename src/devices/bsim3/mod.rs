@@ -1,4 +1,4 @@
-//! Native BSIM3 v3.2.x and v3.3 device backend and validated parameter interface.
+//! Native BSIM3 v3.0, v3.2.x and v3.3 device backend and validated parameter interface.
 //!
 //! Generated `IFparm` facts describe model and instance setters. The input
 //! projection retains ordered setters and provenance; defaults, temperature
@@ -33,6 +33,16 @@ pub(in crate::devices) static DEVICE: Device = Device {
     model_real: bsim3_model_real,
 };
 
+/// Native v3.0 source table; VERSION is a directory selector, not a setter.
+pub(in crate::devices) static DEVICE_V0: Device = Device {
+    reference: "bsim3v0/b3v0.c",
+    model: ParameterTable::new(parameters_v0::MODEL),
+    instance: ParameterTable::new(parameters_v0::INSTANCE),
+    uninteresting: parameters_v0::UNINTERESTING,
+    ic_names: ["icvds", "icvgs", "icvbs"],
+    model_real: bsim3_v0_model_real,
+};
+
 /// Native v3.2 source table; IDs and access differ from v3.3.
 pub(in crate::devices) static DEVICE_V32: Device = Device {
     reference: "bsim3v32/b3v32.c",
@@ -45,6 +55,7 @@ pub(in crate::devices) static DEVICE_V32: Device = Device {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NativeFamily {
+    V0,
     V32,
     V33(SelectedVersion),
 }
@@ -52,6 +63,7 @@ enum NativeFamily {
 impl NativeFamily {
     const fn variant(self) -> ModelVariant {
         match self {
+            Self::V0 => ModelVariant::Bsim3V0,
             Self::V32 => ModelVariant::Bsim3V32,
             Self::V33(_) => ModelVariant::Bsim3V33,
         }
@@ -59,6 +71,7 @@ impl NativeFamily {
 
     const fn device(self) -> &'static Device {
         match self {
+            Self::V0 => &DEVICE_V0,
             Self::V32 => &DEVICE_V32,
             Self::V33(_) => &DEVICE,
         }
@@ -66,12 +79,12 @@ impl NativeFamily {
 
     fn from_card(card: &ModelCard) -> SpiceResult<Self> {
         let version = select_version(card)?;
-        if ModelVariant::from_level_version(8, Some(version)) == Ok(ModelVariant::Bsim3V32) {
-            Ok(Self::V32)
-        } else {
-            SelectedVersion::select(Some(version))
+        match ModelVariant::from_level_version(8, Some(version)) {
+            Ok(ModelVariant::Bsim3V0) => Ok(Self::V0),
+            Ok(ModelVariant::Bsim3V32) => Ok(Self::V32),
+            _ => SelectedVersion::select(Some(version))
                 .map(Self::V33)
-                .map_err(|error| producer::physical_error(&error, &card.location))
+                .map_err(|error| producer::physical_error(&error, &card.location)),
         }
     }
 }
@@ -102,10 +115,26 @@ fn bsim3_model_real(p: &Parameter, value: Real, location: &SourceLoc) -> SpiceRe
     }
 }
 
+// v3.0 has a different NGATE threshold from v3.3. Physical preparation
+// receives the original input, not these converted interface values.
+fn bsim3_v0_model_real(p: &Parameter, value: Real, location: &SourceLoc) -> SpiceResult<Real> {
+    if p.canonical == "ngate" {
+        Ok(if value > 1e23 { value * 1e-6 } else { value })
+    } else {
+        bsim3_model_real(p, value, location)
+    }
+}
+
+/// Exact native v3.0 input and ask schema.
+pub mod parameters_v0;
+/// Native v3.0 prepared-device adapter.
+pub(crate) mod v0;
+
 /// Candidate-scoped binding of externally prepared physical occurrences.
 pub(crate) mod binding;
 /// Native solver state and loading policy.
 pub mod device;
+mod fingerprint;
 /// Generated `IFparm` order, identifiers and setter/given-field mappings.
 pub mod parameters;
 /// Exact native v3.2 input and ask schema.
@@ -120,7 +149,7 @@ pub mod producer;
 /// Directory selection follows `inpdomod.c`/`INPfindVer`. The eventual
 /// string setter uses last-set precedence.
 ///
-/// The 3.2 and 3.3 families have distinct prepared physical laws.
+/// The 3.0, 3.2 and 3.3 families have distinct prepared physical laws.
 ///
 /// # Errors
 /// Unsupported versions, or nonliteral version input.
@@ -135,13 +164,11 @@ pub fn select_version(card: &ModelCard) -> SpiceResult<&str> {
     let text = version_text(p)?;
     if matches!(
         ModelVariant::from_level_version(8, Some(text)),
-        Ok(ModelVariant::Bsim3V32 | ModelVariant::Bsim3V33)
+        Ok(ModelVariant::Bsim3V0 | ModelVariant::Bsim3V32 | ModelVariant::Bsim3V33)
     ) {
         return Ok(text);
     }
-    let reference = if text.starts_with("3.0") {
-        "src/spicelib/devices/bsim3v0/"
-    } else if text.starts_with("3.1") {
+    let reference = if text.starts_with("3.1") {
         "src/spicelib/devices/bsim3v1/"
     } else {
         "src/spicelib/parser/inpdomod.c, inpfindv.c (no supported BSIM3 VERSION)"
@@ -152,6 +179,10 @@ pub fn select_version(card: &ModelCard) -> SpiceResult<&str> {
     ))
 }
 
+pub(in crate::devices) fn is_v0(card: &ModelCard) -> SpiceResult<bool> {
+    Ok(NativeFamily::from_card(card)? == NativeFamily::V0)
+}
+
 /// Validated explicit model inputs, distinct from a setup/defaulted model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelParameters {
@@ -160,9 +191,15 @@ pub struct ModelParameters {
     /// Last effective polarity flag, initially the model family (+1 NMOS/-1 PMOS).
     pub polarity: i8,
     instance_defaults: Arc<[ParameterAssignment]>,
-    producer_model: Arc<BoundParameters>,
+    producer_model: PhysicalInputs,
     selected: NativeFamily,
     location: SourceLoc,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum PhysicalInputs {
+    V0(Arc<[(&'static str, model_compact_intrinsic::ParameterValue)]>),
+    Later(Arc<BoundParameters>),
 }
 
 impl ModelParameters {
@@ -194,12 +231,18 @@ impl ModelParameters {
             MosPolarity::Pmos
         };
         let nominal = context.nominal_temperature + 273.15;
-        match self.selected {
-            NativeFamily::V32 => {
-                ModelDefaults::prepare_v32(&self.producer_model, polarity, nominal)
+        match (&self.producer_model, self.selected) {
+            (PhysicalInputs::Later(bound), NativeFamily::V32) => {
+                ModelDefaults::prepare_v32(bound, polarity, nominal)
             }
-            NativeFamily::V33(version) => {
-                ModelDefaults::prepare(&self.producer_model, polarity, nominal, version)
+            (PhysicalInputs::Later(bound), NativeFamily::V33(version)) => {
+                ModelDefaults::prepare(bound, polarity, nominal, version)
+            }
+            _ => {
+                return Err(SpiceError::parse(
+                    self.location.clone(),
+                    "BSIM3 v3.0 uses its distinct physical setup",
+                ));
             }
         }
         .map_err(|error| producer::physical_error(&error, &self.location))
@@ -285,7 +328,19 @@ fn parse_model_parameters(model: &ResolvedModel<'_>) -> SpiceResult<ModelParamet
         polarity,
         instance_defaults,
     } = bsim_model_inputs::dispatch(selected.device(), model)?;
-    let producer_model = Arc::new(producer::model_inputs(model, &inputs, selected)?);
+    let raw = producer::ordered_model_inputs(model, &inputs, selected)?;
+    let producer_model = if selected == NativeFamily::V0 {
+        PhysicalInputs::V0(raw.into())
+    } else {
+        PhysicalInputs::Later(Arc::new(
+            BoundParameters::bind(
+                selected.variant(),
+                model_compact_intrinsic::ParameterScope::Model,
+                raw,
+            )
+            .map_err(|error| SpiceError::parse(model.card().location.clone(), error.to_string()))?,
+        ))
+    };
     Ok(ModelParameters {
         producer_model,
         selected,
