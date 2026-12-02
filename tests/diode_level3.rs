@@ -269,6 +269,24 @@ fn written_geometry_defaults_and_omitted_oxide_match_c() -> anyhow::Result<()> {
 }
 
 #[test]
+fn degenerate_geometry_uses_single_instance_area_floor() -> anyhow::Result<()> {
+    // Measured with the pinned C reference. Zero width triggers the
+    // area fallback, but does not change perimeter or multiply geometry.
+    let deck = "v1 a 0 0\nv2 b 0 0\nv3 c 0 0\n\
+        d1 a 0 dm w=0 l=3 m=2\nd2 b 0 dm w=0 l=3 m=3\n\
+        d3 c 0 dm w=2 l=3 m=3\n.model dm d(level=3 is=1e-14)\n\
+        .option scale=.1\n.op";
+    let observations = (1..=3)
+        .flat_map(|d| ["area", "pj"].map(|p| format!("@d{d}[{p}]")))
+        .collect::<Vec<_>>();
+    let op = simulate(deck, &observations)?;
+    for (name, expected) in observations.iter().zip([1., 0.6, 1., 0.6, 0.06, 1.]) {
+        close(op.value(name, 0).unwrap().re, expected, 1e-14, 0.);
+    }
+    Ok(())
+}
+
+#[test]
 fn native_geometry_sweep_rebuilds_setup() -> anyhow::Result<()> {
     let deck = "V1 a 0 0.6\nD1 a 0 dm w=2 l=3 m=2\n.model dm d(level=3 is=1e-14 n=1 xw=.5)\n.option scale=.1 reltol=1e-10";
     let sweep = simulate(&format!("{deck}\n.dc @d1[w] 2 4 2"), &[])?;
