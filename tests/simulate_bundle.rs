@@ -214,7 +214,12 @@ fn simplis_transient_save_window_preserves_hard_and_omitted_initial_state() -> a
         assert!(times.len() > 2);
         close(times[0].re, expected_start, 1e-19);
         close(times.last().unwrap().re, 5e-6, 1e-19);
-        assert!(times.windows(2).all(|pair| pair[0].re < pair[1].re));
+        assert!(
+            times
+                .iter()
+                .zip(times.iter().skip(1))
+                .all(|(a, b)| a.re < b.re)
+        );
         for (index, time) in times.iter().enumerate() {
             let rising = -(-time.re / 1e-6).exp_m1();
             close(plot.value("v(rc)", index).unwrap().re, rising, 3e-4);
