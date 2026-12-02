@@ -891,9 +891,11 @@ impl OperatingPointStart {
             model,
             settings,
             &[],
-            Some(seed.unwrap_or(&self.seed)),
-            None,
-            &self.nodes,
+            ForcedStart {
+                initial: Some(seed.unwrap_or(&self.seed)),
+                forcing: None,
+                nodes: &self.nodes,
+            },
             workspace,
         )?
         .solution)
@@ -982,25 +984,28 @@ pub fn solve_dc_forced(
         context,
         settings,
         overrides,
-        initial,
-        forcing,
-        nodes,
+        ForcedStart {
+            initial,
+            forcing,
+            nodes,
+        },
         &mut CircuitNewtonWorkspace::default(),
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "keeps the positional interface explicit at the reference solver or device boundary"
-)]
+/// Initial coordinates and forcing for a fresh operating-point attempt.
+pub(super) struct ForcedStart<'a> {
+    pub initial: Option<&'a Vector>,
+    pub forcing: Option<Forcing>,
+    pub nodes: &'a NodeForcing,
+}
+
 pub(super) fn solve_dc_forced_prepared(
     prepared: &PreparedRun<'_>,
     context: &ModelContext,
     settings: &DcSettings,
     overrides: &[(&str, f64)],
-    initial: Option<&Vector>,
-    forcing: Option<Forcing>,
-    nodes: &NodeForcing,
+    start: ForcedStart<'_>,
     workspace: &mut CircuitNewtonWorkspace,
 ) -> Result<DcSolution, DcFailure> {
     let history = prepared
@@ -1016,11 +1021,11 @@ pub(super) fn solve_dc_forced_prepared(
         settings,
         overrides,
         &Start {
-            initial,
-            forcing,
+            initial: start.initial,
+            forcing: start.forcing,
             history: &history,
             policy: PhasePolicy::OperatingPoint,
-            nodes,
+            nodes: start.nodes,
         },
         workspace,
     )
@@ -1041,7 +1046,7 @@ pub(super) fn solve_dc_forced_prepared(
 /// As [`solve_dc_with`], or a history that does not match the circuit.
 #[expect(
     clippy::too_many_arguments,
-    reason = "keeps the positional interface explicit at the reference solver or device boundary"
+    reason = "public continuation entry point explicitly binds accepted history, phase policy, forcing, and reusable solver workspace"
 )]
 pub fn solve_dc_from(
     prepared: &PreparedRun<'_>,
