@@ -170,7 +170,8 @@ queried current verifies effective conductance instead.
   sensitivity replay. Recipes are immutable across hot/cold/repeated
   analyses; factors, node IDs, branch order/signs and accepted state are preserved.
 - Schema/geometry/constructor failures leave the caller's circuit/node table
-  unchanged. Unused model declarations still error rather than discarding physics;
+  unchanged. Inactive model declarations do not require numerical evaluation; active
+  declarations still undergo schema and physics validation;
   duplicate shadowed declarations follow the documented first-definition policy.
 
 Example through the analysis API:
@@ -354,8 +355,9 @@ conductance as a coefficient times max(effective signed primary storage, 0).
 `pn_gterminal_positive_nominal_inverse_{dc,ac,tran}` instead divides by
 positive aggregate nominal storage, returns zero for negative nominal
 storage, and diagnoses a zero nominal divisor when its coefficient is
-nonzero. These laws add to the explicit conductance, are noiseless,
-and do not receive another copy multiplier. The separate physical
+nonzero. These laws add to the explicit conductance, are noiseless by default,
+and do not receive another copy multiplier. An explicitly physical derived
+thermal generator may be enabled with `pn_gterminal_derived_noise=1`. The separate physical
 shunt is bound by ordinal to the primary's immutable recipe and
 rebound after direct parameter replacements, including candidate
 overlays and context changes. Its observation and sensitivity replay
@@ -384,12 +386,49 @@ positive-semidefinite requirement. Classical literal/model validation
 remains separate from the signed physical kernel.
 
 Thermal-generator law is independent of the electrical coefficient.
-`pn_rparallel_noise_abs=1` selects magnitude of the signed external
-parallel conductance in its thermal generator. Other explicit network
-losses require nonnegative thermal conductance; a negative generator is
+The following occurrence-bound Boolean selectors independently choose
+the magnitude of the signed conductance for a particular thermal generator:
+
+| Physical loss site | Magnitude selector |
+| --- | --- |
+| Series resistor | `pn_rseries_noise_abs` |
+| Auxiliary series-winding shunt resistor | `pn_rseries_shunt_noise_abs` |
+| Auxiliary series-winding damping | `pn_gseries_noise_abs` |
+| Primary storage shunt resistor | `pn_rstorage_shunt_noise_abs` |
+| Primary storage damping | `pn_gstorage_noise_abs` |
+| External parallel resistor | `pn_rparallel_noise_abs` |
+| Explicit terminal damping | `pn_gterminal_noise_abs` |
+| Storage-derived terminal damping | `pn_gterminal_derived_noise_abs` |
+
+The default is nonnegative thermal conductance; a negative generator is
 diagnosed when noise is requested, not when electrical analysis is performed.
+The magnitude selectors do not enable otherwise noiseless damping.
 `pn_noiseless=1` removes all network noise generators without removing
-any electrical stamps. Both are occurrence-bound Boolean selectors.
+any electrical stamps.
 The voltage-source output-impedance thermal generator continues to use
 conductance magnitude. Ordinary resistor noise retains its own reference
 signed-density arithmetic.
+
+### Aggregate winding bias resistance
+
+For an explicitly prepared winding with exactly zero resolved physical
+series resistance, `pn_bias_rseries` and `pn_bias_rseries_gmin` select the
+aggregate equilibrium branch equation
+
+`V(winding) = (pn_bias_rseries + pn_bias_rseries_gmin * configured_GMIN) * I(winding)`.
+
+The two coefficients are not divided by copy multiplicity. Configured GMIN
+is independent of temporary nonlinear continuation conductance. Explicit
+current constraints for a particular enclosing analysis take precedence;
+all unrelated physical shunts remain active. A subsequently bound prepared
+IC preserves the independent winding law for analyses without an overriding
+constraint. Exactly zero total bias resistance retains the ideal winding
+equation, including its singularity if the circuit contains an ideal
+voltage-source loop. A nonzero signed physical series resistance is used
+unmodified after ordinary copy scaling.
+
+The bias resistance is absent from AC/noise perturbations, positive-time
+transient flux, UIC, and all thermal generators. Non-UIC transient history
+is initialized from the actual bias current, including mutual flux.
+No additional branch, hidden resistor, source-dialect default or numerical
+regularization is introduced.

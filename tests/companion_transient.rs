@@ -821,3 +821,68 @@ fn benchmark_transient_lifecycle_workloads() {
         );
     }
 }
+
+#[test]
+fn typed_work_budget_admits_long_fine_steps_and_rejects_impossible_plans() -> SpiceResult<()> {
+    use ngspice_rs::analysis::TransientWorkBudget;
+    assert!(TransientWorkBudget::new(0).is_err());
+    assert_eq!(TransientWorkBudget::new(usize::MAX)?.get(), usize::MAX);
+    let input = || request(&["1u", "50m", "0", "2n"]);
+    let error = input().resolve().unwrap_err().to_string();
+    assert!(
+        error.contains("25000000") && error.contains("work limit of 1000000"),
+        "{error}"
+    );
+    let config =
+        RunConfig::default().with_transient_work_budget(TransientWorkBudget::new(30_000_000)?);
+    let plan = config.plan(input())?;
+    assert_eq!(plan.transient().unwrap().work_budget().get(), 30_000_000);
+    assert!(
+        config
+            .plan(request(&["1u", "50m", "0", "2n", "maxsteps=20000000"]))
+            .is_err()
+    );
+    let explicit = request(&["1u", "50m", "0", "2n", "maxsteps=30000000"]).resolve()?;
+    assert_eq!(
+        explicit.transient().unwrap().work_budget().get(),
+        30_000_000
+    );
+    for value in ["0", "-1", "1.5", "18446744073709551616"] {
+        assert!(
+            request(&["1u", "1m", &format!("maxsteps={value}")])
+                .resolve()
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn exact_work_budget_includes_initialization_and_restart_probes() -> SpiceResult<()> {
+    use ngspice_rs::analysis::TransientWorkBudget;
+    let body = "vd in 0 1\nvg gate 0 PWL(0 0 1u 0 1.01u 1 4u 1 4.01u 0 6u 0)\na1 %v(gate) %gd(in out) m\nrload out 0 100\nc1 out 0 1n\n.model m preprocess_timed_switch(ron=10 roff=1000 vt=.5 vh=0 instantaneous=1 td_on=500n td_off=500n)";
+    let run_at = |budget| -> SpiceResult<(Plot, TransientStats)> {
+        let config =
+            RunConfig::default().with_transient_work_budget(TransientWorkBudget::new(budget)?);
+        let plan = config.plan(request(&["10n", "6u", "0", "25n"]))?;
+        companion_transient(&mut circuit(body), &plan, &config.context())
+    };
+    let (reference, stats) = run_at(100_000)?;
+    assert!(stats.restart_error_probes > 0);
+    assert!(stats.work_units > stats.accepted + stats.restart_error_probes);
+    let (exact, charged) = run_at(stats.work_units)?;
+    assert_eq!(stats.work_units, charged.work_units);
+    assert_eq!(times(&reference), times(&exact));
+    for index in 0..exact.point_count() {
+        assert_eq!(
+            reference.value("v(out)", index),
+            exact.value("v(out)", index)
+        );
+    }
+    let error = error_text(run_at(stats.work_units - 1));
+    assert!(
+        error.contains(&format!("work limit of {}", stats.work_units - 1)),
+        "{error}"
+    );
+    Ok(())
+}

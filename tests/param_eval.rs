@@ -256,7 +256,10 @@ fn literalize_replaces_sites_but_keeps_original_text_and_terminals() {
         e.netlist.analyses[0].arguments,
         ["1.000000000000000e-03", "1m"]
     );
-    assert!(e.netlist.analyses[0].expressions.is_empty());
+    assert_eq!(
+        e.netlist.analyses[0].expressions,
+        [] as [ngspice_rs::netlist::ast::ArgumentExpression; 0]
+    );
     assert_eq!(e.netlist.analyses[1].arguments[2], "2.000000000000000e+03");
     assert_eq!(e.netlist.params, n.params);
     assert_eq!(e.sites.len(), 4);

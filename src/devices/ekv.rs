@@ -24,36 +24,12 @@ use crate::{
 const KELVIN_OFFSET: f64 = 273.15;
 
 const PARAMETERS: &[SourceParameter] = &[
-    SourceParameter {
-        name: "l",
-        slot: 0,
-        offset: 0.,
-    },
-    SourceParameter {
-        name: "w",
-        slot: 1,
-        offset: 0.,
-    },
-    SourceParameter {
-        name: "m",
-        slot: 2,
-        offset: 0.,
-    },
-    SourceParameter {
-        name: "np",
-        slot: 2,
-        offset: 0.,
-    },
-    SourceParameter {
-        name: "n",
-        slot: 3,
-        offset: 0.,
-    },
-    SourceParameter {
-        name: "ns",
-        slot: 3,
-        offset: 0.,
-    },
+    SourceParameter::numeric("l", 0, 0.),
+    SourceParameter::numeric("w", 1, 0.),
+    SourceParameter::numeric("m", 2, 0.),
+    SourceParameter::numeric("np", 2, 0.),
+    SourceParameter::numeric("n", 3, 0.),
+    SourceParameter::numeric("ns", 3, 0.),
 ];
 
 struct Compiled {
@@ -147,7 +123,8 @@ pub(super) fn instantiate(
     let source = SourceBinding {
         model_name: model.card().name.clone(),
         designator: 'm',
-        parameters: PARAMETERS,
+        setup_type: super::setup::CDeviceType::CodeModel,
+        parameters: PARAMETERS.into(),
         gmin_slot: None,
         default_nominal_temperature: (!model.card().parameters.iter().any(|field| {
             field.name.eq_ignore_ascii_case("tnom") || field.name.eq_ignore_ascii_case("t_measured")
@@ -167,6 +144,7 @@ pub(super) fn instantiate(
             &terminals,
             &bound.slots(),
             InstanceTemperature::circuit(context.temperature),
+            None,
         )?
         .with_source(source);
         Ok(Box::new(device) as Box<dyn Device>)

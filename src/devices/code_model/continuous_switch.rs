@@ -11,6 +11,7 @@ use std::cmp::Ordering;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Law {
     CubicLog,
+    SignedThreshold,
     LinearBounded,
     Exponential,
     Linear,
@@ -99,14 +100,41 @@ impl Material {
             delta,
             ron,
             roff,
-            log_ratio: if (ron - roff).abs() <= 0.5 * roff {
-                ((ron - roff) / roff).ln_1p()
-            } else {
-                ron.ln() - roff.ln()
-            },
+            log_ratio: log_ratio(ron, roff),
             limited: p || limited,
             control_g,
         })
+    }
+
+    /// The signed threshold law retains the resolved resistance endpoints
+    /// exactly. Its source has already supplied the voltage-control shunt.
+    pub(super) fn signed_threshold(
+        resistance: [Real; 2],
+        off: Real,
+        on: Real,
+    ) -> SpiceResult<Self> {
+        let [roff, ron] = resistance;
+        let delta = on - off;
+        if !delta.is_finite() || delta <= 0. || !delta.recip().is_finite() {
+            return Err(SpiceError::circuit(
+                "unrepresentable continuous signed threshold interval",
+            ));
+        }
+        Ok(Self {
+            law: Law::SignedThreshold,
+            on,
+            off,
+            delta,
+            ron,
+            roff,
+            log_ratio: log_ratio(ron, roff),
+            limited: true,
+            control_g: 0.,
+        })
+    }
+
+    pub(super) const fn is_signed_threshold(self) -> bool {
+        matches!(self.law, Law::SignedThreshold)
     }
 
     fn normalized(self, control: Real) -> Real {
@@ -138,11 +166,13 @@ impl Material {
         let below = compare(t, 0., direction) == Ordering::Less;
         let above = compare(t, 1., direction) == Ordering::Greater;
         match self.law {
-            Law::CubicLog => {
+            Law::CubicLog | Law::SignedThreshold => {
                 if below {
                     return Local::flat(self.roff);
                 }
-                if compare(t, 1., direction) != Ordering::Less || self.ron > self.roff {
+                if compare(t, 1., direction) != Ordering::Less
+                    || (self.law == Law::CubicLog && self.ron > self.roff)
+                {
                     return Local::flat(self.ron);
                 }
                 if (matches!(t, 0.) && direction == Ordering::Equal) || matches!(self.log_ratio, 0.)
@@ -256,6 +286,14 @@ impl Material {
         }
         let (g, slope) = local.law.taylor(&delta, self.delta)?;
         Ok(control.lift(g, &slope))
+    }
+}
+
+fn log_ratio(ron: Real, roff: Real) -> Real {
+    if (ron - roff).abs() <= 0.5 * roff {
+        ((ron - roff) / roff).ln_1p()
+    } else {
+        ron.ln() - roff.ln()
     }
 }
 

@@ -65,9 +65,13 @@ fn diode_area_follows_the_junction_law() {
     // The law is checked with tight Newton tolerances: under ngspice's
     // defaults (reltol 1e-3, vntol 1e-6) NIiter returns the iterate its last
     // load used (CKTrhsOld) and C's own sweep misses the law by up to
-    // 2.7e-4 relative (at AREA=2), see below.
+    // 6.62e-3 in current (at AREA=2), see below.
     let mut c = circuit(DIODE);
-    let plot = run(&mut c, "@d1[area] 1 8 0.5 rtol=1e-12 vntol=1e-15").unwrap();
+    let plot = run(
+        &mut c,
+        "@d1[area] 1 8 0.5 rtol=1e-12 vntol=1e-15 abstol=1e-15",
+    )
+    .unwrap();
     // dctrcurv.c names an instance-parameter scale param-sweep, which
     // guess_type (outitf.c) leaves a voltage.
     assert_eq!(plot.variables()[0].name, "v(param-sweep)");
@@ -82,21 +86,44 @@ fn diode_area_follows_the_junction_law() {
     assert_eq!(v.len(), 15);
     assert!(v.windows(2).all(|w| w[1] < w[0]));
 
-    // With the default tolerances the sweep is C's, point for point: every
-    // point after the first starts from MODEINITPRED, where dioload.c
-    // extrapolates the junction voltage (DEVpred, 2 state1 - state2 in a
-    // `.dc` sweep), so the third point onwards depends on the predictor.
-    // C ngspice (SPARSE) values of `.dc @d1[area] 1 8 0.5`:
-    let c_values = [
-        (0, 0.786_142_267_072_146_3),
-        (1, 0.773_635_545_570_295_7),
-        (2, 0.764_832_471_460_488_4),
-        (3, 0.757_747_607_618_252_8),
-        (14, 0.721_600_282_480_419_5),
+    // Independent ngspice-47 operating points (one deck per AREA, reltol
+    // 1e-12, vntol/abstol 1e-15). The older default-tolerance C sweep
+    // returned a loaded iterate that could violate the current tolerance.
+    let reference = [
+        0.786_141_474_761_068_3,
+        0.773_556_689_116_995_3,
+        0.764_627_641_603_332_6,
+        0.757_701_734_281_193_6,
+        0.752_042_855_959_414_7,
+        0.747_258_342_511_323_6,
+        0.743_113_808_445_907_4,
+        0.739_458_070_315_652,
+        0.736_187_901_123_923_4,
+        0.733_229_673_255_479_1,
+        0.730_529_022_802_299_8,
+        0.728_044_665_213_327_1,
+        0.725_744_509_354_364,
+        0.723_603_115_480_471_2,
+        0.721_599_975_289_102_8,
     ];
-    let v = column(&run(&mut c, "@d1[area] 1 8 0.5").unwrap(), "v(a)");
-    for (point, want) in c_values {
-        close(v[point], want, 1e-13, 0.);
+    for (&actual, want) in v.iter().zip(reference) {
+        close(actual, want, 1e-12, 0.);
+    }
+    let default = run(&mut c, "@d1[area] 1 8 0.5").unwrap();
+    let expected_areas: Vec<_> = (2..=16).map(|n| 0.5 * f64::from(n)).collect();
+    assert_eq!(column(&plot, "v(param-sweep)"), expected_areas);
+    assert_eq!(column(&default, "v(param-sweep)"), expected_areas);
+    assert!(column(&default, "v(a)").windows(2).all(|w| w[1] < w[0]));
+    let thermal = 1.2 * (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
+    for (area, voltage) in column(&default, "v(param-sweep)")
+        .into_iter()
+        .zip(column(&default, "v(a)"))
+    {
+        let junction = 1e-12_f64.mul_add(voltage, is * area * (voltage / thermal).exp_m1());
+        assert!(
+            (junction - current).abs() <= 1e-3_f64.mul_add(junction.abs().max(current), 1e-12),
+            "AREA={area}: junction {junction:e}, source {current:e}"
+        );
     }
 }
 

@@ -188,6 +188,12 @@ pub(super) trait LoadCkt {
     fn matrix(&mut self, row: i32, col: i32, value: f64);
     /// `*(ckt->CKTrhs + node) += value`.
     fn rhs(&mut self, node: i32, value: f64);
+    /// Whether this load retains physical static residual contributions.
+    fn capturing_bias_residual(&self) -> bool;
+    /// One oriented static electrical current, in amperes.
+    fn bias_current_branch(&mut self, positive: i32, negative: i32, current: f64);
+    /// One owned static equation with an ampere-valued residual.
+    fn bias_current_equation(&mut self, node: i32, current: f64);
 }
 
 /// What `b4acld.c` and `b4pzld.c` read and write. Both run after the

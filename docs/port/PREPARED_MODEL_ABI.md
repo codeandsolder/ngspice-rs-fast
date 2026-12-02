@@ -12,9 +12,10 @@ contract first; the current Git dependency is suitable for repository builds.
   circuit nodes, with transactional allocation and structural validation.
 - Numeric setters bind to typed descriptor ordinals; topology-changing
   parameters cannot be applied as numeric overrides.
-- Circuit temperature is a Celsius analysis context; kernel temperatures
-  are absolute Kelvin. Thermal MNA coordinates are rises above circuit
-  ambient, independently of the model's effective instance temperature.
+- Circuit temperature is a Celsius analysis context. ABI 8 supplies a
+  shared absolute Kelvin reference and a separate effective ambient rise.
+  Thermal MNA and kernel coordinates are rises above the same reference;
+  material laws use the effective absolute ambient.
 - The engine stamps analytic current Jacobians and integrates charge/flux
   using its existing accepted/trial history, retaining the affine AC pencil.
 - Noise generators carry arbitrary coherent complex row injections and
@@ -58,9 +59,9 @@ supply their own junction policy via the artifact; the engine does not
 duplicate model-specific junction equations or limiting scales.
 
 Scalar and tile evaluation receive the same local coordinates. The affine
-Newton source uses the actual evaluated coordinates, including the thermal
-rise obtained by subtracting circuit ambient from the returned absolute
-Kelvin coordinate. Integrated charge and its Jacobian use the same local
+Newton source uses the actual evaluated coordinates. Thermal rises are
+carried directly, including sub-ULP rises that cannot survive a round trip
+through absolute Kelvin. Integrated charge and its Jacobian use the same local
 point. Explicit initialization constraints, exact loads and small-signal
 assembly do not invoke limiting. An initialized or limited load marks the
 Newton pass nonconvergent; exact candidate evaluation and the declared
@@ -95,10 +96,13 @@ transactions, singleton preparations and row-offset updates must be
 validated before committing the new candidate; a rejected candidate
 does not alter the previous prepared lane data or accepted solver state.
 Exact artifact identity or topology changes rebuild membership and
-coordinate bindings. A temperature change with constant effective
-ambient updates thermal row offsets without repeating physical
-preparation. Frequency-only and source-only transitions preserve
-unchanged physical data.
+coordinate bindings. A nonthermal artifact has no observable thermal
+reference, so its physical preparation is keyed only by the effective
+absolute ambient. A thermal artifact instead retains both the circuit
+reference and the instance ambient rise: a reference change rebinds its
+prepared lanes even when the effective absolute ambient is fixed.
+Unchanged references and frequency-only or source-only transitions
+preserve physical data.
 
 Unchanged Newton loads reuse their prepared recipes, physical data,
 coordinate-to-row maps and output workspaces. Domain errors during

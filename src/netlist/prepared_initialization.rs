@@ -1,7 +1,7 @@
 //! Bind the producer's typed initialization sidecar to the parsed electrical
 //! artifacts. No source-specific syntax is interpreted in the solver.
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use model_normalize_ngspice::param_expression::{SpiceExpression, SpiceExpressionContext};
@@ -23,7 +23,7 @@ use crate::primitives::{AnalysisKind, Real, SourceLoc, SpiceError, SpiceResult};
 type Scope = Vec<String>;
 type Identity = (PathBuf, Scope, String);
 
-/// Source-prepared policy and canonical artifact identities. A native deck
+/// Source-prepared policy and parsed artifact identities. A native deck
 /// has no such policy; attaching one cannot change the meaning of native IC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedInitialConditions {
@@ -35,15 +35,15 @@ pub struct PreparedInitialConditions {
 impl PreparedInitialConditions {
     /// Associate the parsed electrical artifacts with the producer sidecar
     /// for the explicitly selected enclosing jobs, including UIC flags.
-    /// Artifact paths are relative to the emitted bundle directory. All
-    /// device declarations must match an exact parsed lexical identity.
+    /// Artifact names identify siblings of the parsed primary artifact. All
+    /// declarations must match an exact parsed lexical identity; no source
+    /// files are reopened or canonicalized during binding.
     ///
     /// # Errors
     /// Invalid artifact path, missing or duplicate declaration, wrong storage
     /// designator, or an empty or unsupported analysis selection.
     pub fn attach(
         netlist: &mut Netlist,
-        directory: &Path,
         source: InitialConditions,
         analyses: impl IntoIterator<Item = (AnalysisKind, bool)>,
     ) -> SpiceResult<()> {
@@ -59,9 +59,7 @@ impl PreparedInitialConditions {
             ));
         }
         let fail = |message| SpiceError::parse(netlist.location.clone(), message);
-        let root = directory
-            .canonicalize()
-            .map_err(|e| SpiceError::io(directory, &e))?;
+        let root = netlist.path.parent().unwrap_or_else(|| Path::new(""));
         let mut artifacts = BTreeMap::new();
         for name in source
             .devices
@@ -73,19 +71,13 @@ impl PreparedInitialConditions {
                 continue;
             }
             let relative = Path::new(name);
-            if relative.as_os_str().is_empty()
-                || !relative
-                    .components()
-                    .all(|c| matches!(c, Component::Normal(_)))
+            if name.is_empty()
+                || matches!(name.as_str(), "." | "..")
+                || name.contains(['/', '\\', ':', '\0'])
             {
                 return Err(fail(format!("invalid prepared artifact {name}")));
             }
-            let path = root.join(relative);
-            let canonical = path.canonicalize().map_err(|e| SpiceError::io(&path, &e))?;
-            if !canonical.starts_with(&root) {
-                return Err(fail(format!("prepared artifact escapes bundle: {name}")));
-            }
-            artifacts.insert(name.clone(), canonical);
+            artifacts.insert(name.clone(), root.join(relative));
         }
         let policy = Self {
             source: Arc::new(source),

@@ -61,12 +61,16 @@ use crate::analysis::rawfile::TextSpool;
 use crate::analysis::selection::RowProjection;
 use crate::analysis::{
     BinaryByteOrder, Plot, PointSink, RawFileTransaction, RawFormat, RawPlot, RunConfig,
+    TransientWorkBudget,
 };
 use crate::netlist::eval::ParamScope;
 use crate::netlist::{ParsedDeck, Parser, SourceAdmission, SourceLimits};
 use crate::primitives::{AnalysisKind, Complex, SpiceError, SpiceResult};
 
 use crate::cli::args::kind_name;
+
+mod prepared;
+pub use prepared::run_bundle;
 
 /// What one successful run produced, for the report printed afterwards.
 #[derive(Debug)]
@@ -179,7 +183,7 @@ pub fn run_with_format(
     auto_gnd: bool,
     format: Option<RawFormat>,
 ) -> SpiceResult<Report> {
-    run_with_admission(deck, output, auto_gnd, format, None)
+    run_with_admission(deck, output, auto_gnd, format, None, None)
 }
 
 /// Simulate a deck admitted through optional explicit source transformation.
@@ -192,8 +196,30 @@ pub fn run_with_admission(
     auto_gnd: bool,
     format: Option<RawFormat>,
     admission: Option<&SourceAdmission>,
+    transient_work_budget: Option<TransientWorkBudget>,
 ) -> SpiceResult<Report> {
     let (parsed, scope) = prepare_deck(deck, auto_gnd, admission)?;
+    run_native(
+        &parsed,
+        &scope,
+        output,
+        format,
+        transient_work_budget,
+        RunConfig::circuit,
+    )
+}
+
+fn run_native(
+    parsed: &ParsedDeck,
+    scope: &ParamScope,
+    output: &Path,
+    format: Option<RawFormat>,
+    transient_work_budget: Option<TransientWorkBudget>,
+    elaborate: impl Fn(
+        &RunConfig,
+        &crate::netlist::ast::Netlist,
+    ) -> SpiceResult<crate::devices::Circuit>,
+) -> SpiceResult<Report> {
     let netlist = &parsed.netlist;
     if netlist.analyses.is_empty() {
         return Err(SpiceError::parse(
@@ -210,14 +236,15 @@ pub fn run_with_admission(
     }
     // Options are validated before anything runs, exactly as `parse` does:
     // unknown or unsupported settings are errors, never ignored.
-    let config = RunConfig::from_netlist(netlist)?;
-    let format = format.or_else(|| config.raw_format()).unwrap_or_else(|| {
-        raw_format_from_env(&std::env::var("SPICE_ASCIIRAWFILE").unwrap_or_default())
-    });
+    let mut config = RunConfig::from_netlist(netlist)?;
+    if let Some(budget) = transient_work_budget {
+        config = config.with_transient_work_budget(budget);
+    }
+    let format = resolve_format(format, &config);
     // The scheduler and the execution loop share the same validated plans.
     let plans = config.plans_for(&netlist.analyses)?;
     let schedule = batch::schedule(&plans);
-    let mut first_circuit = Some(config.circuit(netlist)?);
+    let mut first_circuit = Some(elaborate(&config, netlist)?);
     let mut previous_circuit: Option<crate::devices::Circuit> = None;
     let routes = batch::OutputRoutes::new(
         &schedule,
@@ -245,13 +272,13 @@ pub fn run_with_admission(
         let mut circuit = if let Some(circuit) = first_circuit.take() {
             circuit
         } else {
-            let mut circuit = config.circuit(netlist)?;
+            let mut circuit = elaborate(&config, netlist)?;
             if let Some(previous) = &previous_circuit {
                 circuit.inherit_from(previous);
             }
             circuit
         };
-        prepare_observations(&mut circuit, entry.kind, &parsed)?;
+        prepare_observations(&mut circuit, entry.kind, parsed)?;
         let mut sink = BatchOutput {
             planned,
             next: 0,
@@ -262,7 +289,7 @@ pub fn run_with_admission(
             writer: &mut rawfile,
             spool: &mut spool,
             output,
-            scope: &scope,
+            scope,
             fourier_settings: config.fourier_settings(),
         };
         request.run_into(&mut circuit, &config.context(), &mut sink)?;
@@ -477,29 +504,13 @@ fn prepare_observations(
     kind: AnalysisKind,
     parsed: &ParsedDeck,
 ) -> SpiceResult<()> {
-    let observations = crate::analysis::observations::requests(
+    crate::analysis::observations::prepare(
+        circuit,
         kind,
         &parsed.output,
         &parsed.measurements,
         &parsed.fourier,
-    );
-    circuit.set_observations(&observations)?;
-    if !circuit.observations().is_empty()
-        && !matches!(
-            kind,
-            crate::primitives::AnalysisKind::OperatingPoint
-                | crate::primitives::AnalysisKind::DcSweep
-                | crate::primitives::AnalysisKind::Ac
-                | crate::primitives::AnalysisKind::Transient
-                | crate::primitives::AnalysisKind::PeriodicSteadyState
-        )
-    {
-        return Err(SpiceError::not_yet_ported(
-            "device observations for this analysis",
-            "src/frontend/outitf.c (OUTpData)",
-        ));
-    }
-    Ok(())
+    )
 }
 
 /// Prepare frontend requests and the top-level scope once. Expanding
@@ -510,22 +521,39 @@ fn prepare_deck(
     auto_gnd: bool,
     admission: Option<&SourceAdmission>,
 ) -> SpiceResult<(ParsedDeck, Arc<ParamScope>)> {
-    let mut parsed = Parser::with_auto_gnd(auto_gnd).parse_file_with_admission(
+    let parsed = Parser::with_auto_gnd(auto_gnd).parse_file_with_admission(
         deck,
         SourceLimits::default(),
         admission,
     )?;
-    let scope = if parsed.netlist.subcircuits.iter().any(|sub| {
-        !sub.output.is_empty() || !sub.measurements.is_empty() || !sub.fourier.is_empty()
-    }) {
+    prepare_parsed(
+        parsed,
+        crate::devices::subckt::PreparedDeclarations::default(),
+    )
+}
+
+fn prepare_parsed(
+    mut parsed: ParsedDeck,
+    declarations: crate::devices::subckt::PreparedDeclarations<'_>,
+) -> SpiceResult<(ParsedDeck, Arc<ParamScope>)> {
+    fn has_frontend(sub: &crate::netlist::ast::Subcircuit) -> bool {
+        !sub.output.is_empty()
+            || !sub.measurements.is_empty()
+            || !sub.fourier.is_empty()
+            || sub.subcircuits.iter().any(has_frontend)
+    }
+    let scope = if parsed.netlist.subcircuits.iter().any(has_frontend) {
         let literal = crate::netlist::elaborate::literalize(&parsed.netlist)?;
-        let expanded = crate::devices::subckt::expand_with_output(
-            &literal.netlist,
-            &literal.scope,
+        let expanded = crate::devices::subckt::expand_with_prepared_output(
+            (&literal).into(),
             crate::devices::subckt::SubcircuitLimits::default(),
             &parsed.output,
             &parsed.measurements,
             &parsed.fourier,
+            crate::devices::subckt::ExpansionBindings {
+                declarations,
+                dependencies: &crate::netlist::SubcircuitDependencies::new(&literal.netlist),
+            },
         )?;
         parsed.output = expanded.output;
         parsed.measurements = expanded.measurements;
@@ -536,6 +564,12 @@ fn prepare_deck(
     };
     parsed.fourier = fourier::resolve_cards(&parsed.fourier, &scope)?;
     Ok((parsed, scope))
+}
+
+fn resolve_format(format: Option<RawFormat>, config: &RunConfig) -> RawFormat {
+    format.or_else(|| config.raw_format()).unwrap_or_else(|| {
+        raw_format_from_env(&std::env::var("SPICE_ASCIIRAWFILE").unwrap_or_default())
+    })
 }
 
 /// C uses `atoi` on `SPICE_ASCIIRAWFILE`; preserve the existing signed prefix

@@ -117,36 +117,6 @@ fn kernel_error(error: model_kernel_api::Error) -> SpiceError {
     }
 }
 
-fn hash_inputs(hash: &mut Sha256, inputs: &Inputs) {
-    for input in inputs.applied() {
-        hash.update((input.parameter.name.len() as u64).to_le_bytes());
-        hash.update(input.parameter.name.as_bytes());
-        match &input.value {
-            Value::Real(v) => {
-                hash.update([0]);
-                hash.update(v.to_bits().to_le_bytes());
-            }
-            Value::Integer(v) => {
-                hash.update([1]);
-                hash.update(v.to_le_bytes());
-            }
-            Value::Flag(v) => hash.update([2, u8::from(*v)]),
-            Value::String(v) => {
-                hash.update([3]);
-                hash.update((v.len() as u64).to_le_bytes());
-                hash.update(v.as_bytes());
-            }
-            Value::InitialConditions(values) => {
-                hash.update([4]);
-                hash.update((values.len() as u64).to_le_bytes());
-                for value in values {
-                    hash.update(value.to_bits().to_le_bytes());
-                }
-            }
-        }
-    }
-}
-
 impl Cached {
     fn compile(
         params: &ModelParameters,
@@ -190,16 +160,7 @@ impl Cached {
         hash.update([u8::from(
             params.selected.variant() == model_compact_intrinsic::ModelVariant::Bsim3V32,
         )]);
-        hash.update(params.polarity.to_le_bytes());
-        hash_inputs(&mut hash, &params.inputs);
-        hash.update(b"occurrence");
-        hash_inputs(&mut hash, inputs);
-        hash.update(context.nominal_temperature.to_bits().to_le_bytes());
-        hash.update(context.temperature.to_bits().to_le_bytes());
-        hash.update(context.gmin.to_bits().to_le_bytes());
-        let digest = hash.finalize();
-        let mut fingerprint = [0; 16];
-        fingerprint.copy_from_slice(&digest[..16]);
+        let fingerprint = super::fingerprint::finish(hash, params, inputs, context);
         let (artifact, prepared) =
             physical.compile_staged(inputs, &instance.location, fingerprint, occurrence)?;
         let metadata = artifact.metadata(&prepared).map_err(kernel_error)?;
@@ -232,7 +193,10 @@ impl Cached {
             })
             .collect::<Vec<_>>();
         let prepared = artifact
-            .prepare(&values, temperature + 273.15)
+            .prepare(
+                &values,
+                model_kernel_api::TemperatureContext::uniform(temperature + 273.15),
+            )
             .map_err(kernel_error)?;
         let metadata = artifact.metadata(&prepared).map_err(kernel_error)?;
         Ok(Self {
@@ -288,6 +252,46 @@ pub(crate) struct BoundOccurrence {
     ic: [Option<Real>; 3],
 }
 
+/// Preserve the selected producer schema and component presence. Native
+/// setup defaults are not source initial conditions.
+fn prepared_start_settings(
+    inputs: &model_compact_intrinsic::BoundParameters,
+    revision: model_compact_intrinsic::Bsim3Revision,
+) -> SpiceResult<(bool, [Option<Real>; 3])> {
+    use model_compact_intrinsic::{Bsim3Revision, ParameterScope, ParameterValue};
+    let variant = revision.variant();
+    if inputs.variant() != variant || inputs.scope() != ParameterScope::Instance {
+        return Err(SpiceError::circuit(
+            "prepared BSIM3 startup schema mismatch",
+        ));
+    }
+    let get = |name| {
+        let spec = variant.parameter(ParameterScope::Instance, name)?;
+        inputs.get_slot(spec.slot)
+    };
+    let off = matches!(get("off"), Some(ParameterValue::Flag(true)));
+    let ic = match revision {
+        Bsim3Revision::V32(_) => {
+            let mut initial = [None; 3];
+            if let Some(ParameterValue::RealVector(values)) = get("ic") {
+                if !(1..=3).contains(&values.len()) {
+                    return Err(SpiceError::circuit("invalid prepared BSIM3 IC vector"));
+                }
+                // Source vector order is VDS, VGS, VBS; load order is reversed.
+                for (slot, &value) in initial.iter_mut().rev().zip(values) {
+                    *slot = Some(value);
+                }
+            }
+            initial
+        }
+        Bsim3Revision::V33 => ["icvbs", "icvgs", "icvds"].map(|name| match get(name) {
+            Some(ParameterValue::Real(value)) => Some(*value),
+            _ => None,
+        }),
+    };
+    Ok((off, ic))
+}
+
 impl BoundOccurrence {
     pub(crate) fn new(
         instance_name: String,
@@ -297,17 +301,8 @@ impl BoundOccurrence {
         inputs: &model_compact_intrinsic::BoundParameters,
         context: &ModelContext,
     ) -> SpiceResult<Self> {
-        use model_compact_intrinsic::{ModelVariant, ParameterScope, ParameterValue};
         let metadata = artifact.metadata(&prepared).map_err(kernel_error)?;
-        let get = |name| {
-            let spec = ModelVariant::Bsim3V33.parameter(ParameterScope::Instance, name)?;
-            inputs.get_slot(spec.slot)
-        };
-        let off = matches!(get("off"), Some(ParameterValue::Flag(true)));
-        let ic = ["icvbs", "icvgs", "icvds"].map(|name| match get(name) {
-            Some(ParameterValue::Real(value)) => Some(*value),
-            _ => None,
-        });
+        let (off, ic) = prepared_start_settings(inputs, metadata.revision)?;
         Ok(Self {
             instance_name,
             model_name,
@@ -488,8 +483,7 @@ impl Bsim3 {
         off: bool,
         ic: [Option<Real>; 3],
     ) -> SpiceResult<Self> {
-        let output =
-            PointBuffer::new(cached.artifact.descriptor().equations.len()).map_err(kernel_error)?;
+        let output = PointBuffer::new(cached.artifact.descriptor()).map_err(kernel_error)?;
         let [drain, _, source, _] = cached.metadata.intrinsic_rows;
         let (terminals, primes, deficit) = nodes.transaction(|staged| {
             let mut terminals: Vec<NodeId> = instance
@@ -996,14 +990,27 @@ fn limit(raw: [Real; 3], old: [Real; 3], von: Real, cached: &Cached) -> ([Real; 
     let (vgs, vds);
     if old_vds >= 0. {
         let limited_vgs = fetlim(vgs_in, old_vgs, von);
-        let limited_vds = limvds(limited_vgs - vgd_raw, old_vds);
+        let candidate = if limited_vgs.to_bits() == vgs_in.to_bits() {
+            vds_in
+        } else {
+            limited_vgs - vgd_raw
+        };
         vgs = limited_vgs;
-        vds = limited_vds;
+        vds = limvds(candidate, old_vds);
     } else {
         let limited_vgd = fetlim(vgd_raw, old_vgs - old_vds, von);
-        let limited_vds = -limvds(-(vgs_in - limited_vgd), -old_vds);
-        vds = limited_vds;
-        vgs = limited_vgd + limited_vds;
+        let same_gate = limited_vgd.to_bits() == vgd_raw.to_bits();
+        let candidate = if same_gate {
+            vds_in
+        } else {
+            vgs_in - limited_vgd
+        };
+        vds = -limvds(-candidate, -old_vds);
+        vgs = if same_gate && vds.to_bits() == vds_in.to_bits() {
+            vgs_in
+        } else {
+            limited_vgd + vds
+        };
     }
     let vbs = if vds >= 0. {
         let result = pnjlim(vbs_in, old_vbs, CONST_VT0, vcrit);
@@ -1013,7 +1020,11 @@ fn limit(raw: [Real; 3], old: [Real; 3], von: Real, cached: &Cached) -> ([Real; 
         let vbd_in = vbs_in - vds_in;
         let result = pnjlim(vbd_in, vbs_in - old_vds, CONST_VT0, vcrit);
         check |= result.limited;
-        result.value + vds
+        if !result.limited && vds.to_bits() == vds_in.to_bits() {
+            vbs_in
+        } else {
+            result.value + vds
+        }
     };
     ([vbs, vgs, vds], check)
 }
@@ -1165,10 +1176,45 @@ impl Device for Bsim3 {
             cached.require_charge(&self.location)?;
         }
         let observed = cached.evaluate(coordinates, &mut point)?;
+        if context.matrix.capturing_bias_residual() {
+            let width = self.terminals.len();
+            let series = [(0, rows[0]), (2, rows[2])].map(|(outer, inner)| {
+                let drop = context.node_voltage(self.terminals[outer])
+                    - context.node_voltage(self.terminals[inner]);
+                (
+                    (outer, inner),
+                    point.conductance[outer * width + outer] * drop,
+                )
+            });
+            crate::devices::prepared_model::capture_physical_bias(
+                context,
+                cached.artifact.descriptor(),
+                &self.terminals,
+                &point,
+                |incidence, value| {
+                    if let model_kernel_api::residual::Incidence::Branch { positive, negative } =
+                        incidence
+                    {
+                        for ((outer, inner), current) in series {
+                            let distinct = outer != inner;
+                            let same_branch = (positive, negative) == (outer, inner);
+                            if distinct && same_branch {
+                                return current;
+                            }
+                        }
+                    }
+                    value
+                },
+            )?;
+        }
         let e = observed.dc;
         let report = match start {
             Start::Junction => true,
-            Start::Limited => check,
+            Start::Limited => {
+                check
+                    || (context.matrix.capturing_bias_residual()
+                        && raw.map(Real::to_bits) != [vbs, vgs, vds].map(Real::to_bits))
+            }
             Start::Conditions | Start::Exact | Start::HeldOff => false,
         };
         if report {
@@ -1343,7 +1389,6 @@ impl Device for Bsim3 {
             &mut workspace,
             Origin {
                 electrical_reference: Some(cached.metadata.intrinsic_rows[2]),
-                ..Origin::default()
             },
             |input, point| {
                 cached
@@ -1822,6 +1867,61 @@ mod tests {
         }
         assert_eq!(fixture.before, fixture.circuit.state_history()?);
         Ok(())
+    }
+
+    #[test]
+    fn prepared_start_settings_preserve_exact_schema_and_given_components() {
+        use model_compact_intrinsic::{
+            BoundParameters, Bsim3Revision, ModelVariant, ParameterScope, ParameterValue,
+            bsim3v32::Revision,
+        };
+        let old = Bsim3Revision::V32(Revision::V324);
+        let new = Bsim3Revision::V33;
+        for (fields, expected) in [
+            (vec![], [None; 3]),
+            (vec![0.], [None, None, Some(0.)]),
+            (vec![0.1, 0.2], [None, Some(0.2), Some(0.1)]),
+            (vec![0.1, 0.2, -0.3], [Some(-0.3), Some(0.2), Some(0.1)]),
+        ] {
+            let mut assignments = vec![("off", ParameterValue::Flag(true))];
+            if !fields.is_empty() {
+                assignments.push(("ic", ParameterValue::RealVector(fields)));
+            }
+            let bound = BoundParameters::bind(
+                ModelVariant::Bsim3V32,
+                ParameterScope::Instance,
+                assignments,
+            )
+            .unwrap();
+            assert_eq!(
+                prepared_start_settings(&bound, old).unwrap(),
+                (true, expected)
+            );
+            assert!(prepared_start_settings(&bound, new).is_err());
+        }
+        let bound = BoundParameters::bind(
+            ModelVariant::Bsim3V33,
+            ParameterScope::Instance,
+            [
+                ("off", ParameterValue::Flag(false)),
+                ("icvgs", ParameterValue::Real(0.)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            prepared_start_settings(&bound, new).unwrap(),
+            (false, [None, Some(0.), None])
+        );
+        assert!(prepared_start_settings(&bound, old).is_err());
+        for len in [0, 4] {
+            let invalid = BoundParameters::bind(
+                ModelVariant::Bsim3V32,
+                ParameterScope::Instance,
+                [("ic", ParameterValue::RealVector(vec![0.; len]))],
+            )
+            .unwrap();
+            assert!(prepared_start_settings(&invalid, old).is_err());
+        }
     }
 
     #[test]

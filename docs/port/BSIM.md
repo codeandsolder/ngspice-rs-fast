@@ -33,6 +33,36 @@ scratch storage, and exact binary64 comparison. Explicit `--capture` writes
 new evidence for review; the default is read-only. The physical laws are
 shared, not separate solver-side copies of the native model.
 
+The mixed lifecycle fixture was reproduced byte-for-byte with the installed
+ngspice 47 reference (executable SHA-256
+`3e0f126c93dc66ac2b80ac3043eba5c57b0ee545aa323cdc06f59b3d86f6a70e`).
+The separate 47+ reference at revision `059066b5` differs for nominal
+temperature setup events in this matrix (138 of 448 rows, maximum relative
+capacitance difference 5.85%). Do not regenerate this fixture against the
+newer oracle without explicitly reconciling its setup semantics.
+
+## HSPICE source-selected BSIM3
+
+The prepared source binding accepts exact v3.2.4 and v3.3 artifacts from
+the source preprocessor's level 49/53 projection, including CAPMOD 0–3
+and qualified QS/NQS modes. It checks the artifact's physical release
+against the occurrence parameter schema and scope. The v3.2 IC vector
+is ordered VDS/VGS/VBS; v3.3 has separate scalar IC slots. Component
+presence and the source OFF flag survive binding, including explicit
+zero IC values. The trial/load policy consumes VBS/VGS/VDS in its
+existing order and fills only absent components during UIC.
+
+A prepared occurrence is already source-resolved: physical SI geometry
+and source junction/overlap laws belong to the immutable artifact. It
+never joins the native v3.2 accepted setup history and does not compound
+LMLT on repeated analyses. Ambient and gmin re-preparation reuses the
+artifact; candidate changes that alter source bin, release, charge layout
+or nominal model temperature require transactional elaboration. The
+solver allocates its existing physical prime and charge-deficit rows
+from the actual artifact metadata; there is no duplicate source-specific
+MOS equation implementation. Prepared source noise remains explicitly
+unavailable.
+
 **BSIM4 (4.8.3, `bsim4/`, levels 14/54) is ported and simulates every
 analysis C supports for it:** `.op`, `.dc` (sources, temperature, instance
 parameters), `.ac`, `.noise`, `.pz`, `.tf`, `.disto` (BSIM4 has no `DEVdisto`,
@@ -58,7 +88,7 @@ keeps its acceptance criteria and lands here.
    `bsim4v7/`.
 
 Explicit non-goals: BSIM-SOI (`bsim3soi_{fd,dd,pd}`, `bsimsoi`), HiSIM2/HiSIM-HV,
-and the older `bsim3v0`/`bsim3v1`
+and the older `bsim3v1`
 and `bsim4v5`/`bsim4v6`/`bsim4v7` variants. A `version=` string that selects one
 of those stays an explicit `NotYetPorted` naming its C directory - never a
 silently substituted model.
@@ -166,8 +196,9 @@ BSIM4 repeat the same shape.
   `scale^2` overflow), and IC expands in VBS/VGS/VDS fallthrough order.
 - The winnow parser/writer preserve bare dotted MOS VERSION strings. The first
   VERSION selects the directory (`inpdomod.c`/`INPfindVer`), while its setter
-  retains the last value. `3.0*`, `3.1*`, `3.2*` fail naming the correct older
-  directory rather than selecting 3.3. Quoted/expression versions remain refused;
+  retains the last value where the selected family has a VERSION setter.
+  The distinct v3.0 and v3.2 interfaces are supported; `3.1*` remains an
+  explicit unsupported family rather than silently selecting v3.3. Quoted/expression versions remain refused;
   the C probes reject those forms too. The M grammar additionally recognizes
   `nqsmod`, `acnqsmod`, `geo`, `delvto`, `mulu0`; this enables input validation,
   not a simulation backend for them.
@@ -177,6 +208,39 @@ BSIM4 repeat the same shape.
   rejection, alias/flag/default/IC precedence, overflow, version round-trips,
   real bin selection and atomic factory refusal. Opt-in
   `c_bsim3_schema_reference` checks explicit fields against C on levels 8/49.
+
+#### Native BSIM3 v3.0
+
+Levels 8 and 49 with a first VERSION selecting v3.0 bind the distinct
+`model_compact_intrinsic::bsim3v0` and `model_kernel_bsim::bsim3v0` artifact.
+VERSION is a directory selector, not a physical model setter in this
+release. The source interface is generated from the 354 model and 25
+instance table entries. Raw ordered model inputs enter producer setup before
+its setter conversions; SI instance geometry and ordered IC vectors enter
+the occurrence compiler. The model-local setup is cached by nominal
+temperature. The immutable artifact supplies the initial prepared
+candidate, and the shared prepared-device engine owns circuit assembly,
+companion storage histories, small-signal matrices, noise and physical
+Taylor evaluation. There is no v3.3 substitute or duplicated compact law.
+
+Series-prime rows and the optional signed charge-deficit equation come from
+the artifact descriptor. The latter is a non-voltage coordinate scaled by
+`NQS_STATE_SCALE`, initialized at equilibrium. The solver preserves explicit
+OFF/IC start coordinates and uses the native cold-junction defaults.
+Length/width edits can change bin selection; sheet-square edits and negative
+XPART can change topology. Such edits re-elaborate rather than mutating an
+existing layout. Explicit nonstructural numeric instance setters use their
+MOS geometry scales; omitted values remain producer defaults. Candidate
+geometry and temperature rebinding are checked against fresh elaboration.
+
+`native_bsim3v0` exercises independent ngspice-47 DC, AC and noise
+comparisons, transient trajectories, topology rebinding, initial
+conditions and rejected history, and physical Taylor conservation.
+The reference trajectory cases use diffusion-only NQS to avoid the
+documented native drift stamping defects. Conservative producer physics
+remains the authority outside those exact reference comparisons.
+The shared prepared-device interface does not yet expose all typed
+bias-dependent native instance asks.
 
 #### Physical producer and native solver ownership
 
@@ -518,3 +582,20 @@ Done; see [BSIM4](#bsim4).
 B3-0, because it is where the size is: if 429 schema entries plus the `(keyword,
 field, unit)` map cannot be generated and reviewed, the rest of the plan needs
 re-scoping before any load is written.
+
+### Shared BSIM4 edge leakage
+
+The drain and source edge adapters supply independent GIDL/GISL coefficients
+and side-local voltages to one scalar/Taylor constitutive law. Both material
+selectors and both GIDL modes share the oxide-field calculation. Mode zero
+uses the reverse-junction cubic body factor; mode one uses the exponential
+body factor with its configured clamp. The field exponential retains the
+reference cutoff and linear tail. At the body clamp, the mode-one C stamp
+retains its local body partial even though the physical voltage germ is flat
+on the clamped side. The two derivatives are intentionally not conflated.
+
+The edge-law tests independently evaluate the scalar formula and its local
+finite-difference partials, including directional clamp germs. The circuit
+reference matrix checks both polarities, terminal orientations, material and
+leakage selectors, with asymmetric coefficients and independent gate/body
+sweeps and AC terminal-current conservation.

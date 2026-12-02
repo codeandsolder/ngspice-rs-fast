@@ -87,7 +87,7 @@ pub use driver::{
 pub use fourier::{FourierAnalysis, FourierWindow, Harmonic};
 pub use measure::{MeasureEvents, MeasureSpan, Measurement};
 pub use periodic_orbit::PeriodicOrbit;
-pub use plan::{AnalysisPlan, IntegrationFamily};
+pub use plan::{AnalysisPlan, IntegrationFamily, TransientWorkBudget};
 pub use rawfile::{
     BinaryByteOrder, RawCollectPolicy, RawFile, RawFileReader, RawFileWriter, RawFormat, RawPlot,
     RawPlotRows, RawReadPolicy,

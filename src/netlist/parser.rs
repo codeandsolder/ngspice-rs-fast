@@ -99,6 +99,21 @@ pub struct ParsedDeck {
     pub fourier: Vec<FourierCard>,
 }
 
+impl ParsedDeck {
+    /// Explicit electrical-only input for programmatically constructed decks.
+    /// No root frontend side cards are supplied; callers with parsed source
+    /// should retain the full parser result instead.
+    #[must_use = "the returned deck is the electrical-only execution input"]
+    pub fn electrical_only(netlist: Netlist) -> Self {
+        Self {
+            netlist,
+            output: OutputCards::default(),
+            measurements: Vec::new(),
+            fourier: Vec::new(),
+        }
+    }
+}
+
 impl Parser {
     /// A parser with ngspice's default behaviour, where `gnd` means ground.
     #[must_use = "the returned parser establishes the default ground-alias policy"]
@@ -311,6 +326,22 @@ impl Parser {
         admission: Option<&SourceAdmission>,
     ) -> SpiceResult<ParsedDeck> {
         let (deck, cards) = resolution::resolve(path.as_ref(), limits, admission)?;
+        scopes::assemble(&deck, &cards, self.auto_gnd, false)
+    }
+
+    /// Parse only the electrical artifacts of an already admitted prepared
+    /// bundle, retaining their exact portable names as lexical identities.
+    /// Includes resolve exclusively from the supplied immutable snapshots.
+    /// Typed execution declarations must be bound by the caller before solving.
+    ///
+    /// # Errors
+    /// Invalid artifact reference, syntax, source graph or source-work limits.
+    pub fn parse_prepared_artifacts(
+        self,
+        bundle: &ngspice_rs_preprocess::PreparedBundle,
+        limits: SourceLimits,
+    ) -> SpiceResult<ParsedDeck> {
+        let (deck, cards) = resolution::resolve_prepared(bundle, limits)?;
         scopes::assemble(&deck, &cards, self.auto_gnd, false)
     }
 }
