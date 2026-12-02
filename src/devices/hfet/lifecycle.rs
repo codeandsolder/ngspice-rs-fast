@@ -11,6 +11,86 @@ use crate::primitives::{NodeId, Real, SpiceError, SpiceResult};
 /// One ordered real MNA contribution in physical node coordinates.
 pub(super) type RealStamp = (NodeId, NodeId, Real);
 
+/// External and intrinsic nodes shared by both prime-prime FET networks.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PrimePrimeNodes {
+    pub(super) d: NodeId,
+    pub(super) g: NodeId,
+    pub(super) s: NodeId,
+    pub(super) sp: NodeId,
+    pub(super) dp: NodeId,
+    pub(super) gp: NodeId,
+    pub(super) spp: NodeId,
+    pub(super) dpp: NodeId,
+}
+
+impl PrimePrimeNodes {
+    /// Physical series edges in source-code reference order.
+    pub(super) const fn series_branches(self) -> [[NodeId; 2]; 5] {
+        [
+            [self.d, self.dp],
+            [self.s, self.sp],
+            [self.g, self.gp],
+            [self.sp, self.spp],
+            [self.dp, self.dpp],
+        ]
+    }
+
+    /// Aliased nodes have no explicit series branch.
+    pub(super) fn series(self, conductances: [Real; 5]) -> [Real; 5] {
+        let branches = self.series_branches();
+        std::array::from_fn(|i| {
+            crate::devices::nonlinear::unaliased_conductance(
+                branches[i][0],
+                branches[i][1],
+                conductances[i],
+            )
+        })
+    }
+
+    /// Ordered symmetric off-diagonals of the prime-prime storage network.
+    /// Keep zero and aliased-node contributions until the actual assembler.
+    pub(super) fn storage_edges(
+        self,
+        m: Real,
+        [source_series, drain_series]: [Real; 2],
+        [source_companion, drain_companion]: [Real; 2],
+    ) -> [RealStamp; 8] {
+        let branches = [
+            ([self.sp, self.spp], source_series),
+            ([self.gp, self.spp], source_companion),
+            ([self.dp, self.dpp], drain_series),
+            ([self.gp, self.dpp], drain_companion),
+        ];
+        std::array::from_fn(|i| {
+            let ([a, b], conductance) = branches[i / 2];
+            let (row, col) = if i % 2 == 0 { (a, b) } else { (b, a) };
+            (row, col, -m * conductance)
+        })
+    }
+
+    pub(super) fn gate_entries(self, m: Real, conductance: Real) -> [RealStamp; 3] {
+        [
+            (self.g, self.g, m * conductance),
+            (self.g, self.gp, -m * conductance),
+            (self.gp, self.g, -m * conductance),
+        ]
+    }
+}
+
+/// Convert the ordered real entries to the sensitivity reset representation
+/// without assembling or allocating an intermediate matrix.
+pub(super) fn real_reset_stamps(
+    entries: impl Iterator<Item = RealStamp> + Clone,
+) -> impl Iterator<Item = crate::devices::sensitivity::ResetStamp> + Clone {
+    use crate::devices::sensitivity::{ResetStamp, StampAt, StampPart};
+    entries.map(|(a, b, value)| ResetStamp {
+        at: StampAt::Nodes(a, b),
+        value,
+        part: StampPart::Real,
+    })
+}
+
 /// Gate/drain voltage and current linearization used by the C convergence test.
 #[derive(Clone, Copy)]
 pub(super) struct Linearization {

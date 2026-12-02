@@ -27,17 +27,17 @@ mod taylor;
 const DRIVE: [usize; 2] = [slot::COUNT, slot::COUNT + 2];
 const STATE_COUNT: usize = slot::COUNT + 4;
 
-use super::lifecycle::{Linearization, PrimePrimeLoad, Start, gate_charge_step, prime_prime};
+use super::lifecycle::{
+    Linearization, PrimePrimeLoad, PrimePrimeNodes as Nodes, Start, gate_charge_step, prime_prime,
+};
 use super::{NodeSetup, TemperatureCache, given_celsius, physical_temperature};
 use crate::devices::hfet::{Instance, Model};
 use crate::devices::initial::InstanceInitial;
 use crate::devices::jfet::{BOLTZMANN, CHARGE};
 use crate::devices::mos::arithmetic::Value;
-use crate::devices::nonlinear::unaliased_conductance;
 use crate::devices::sensitivity::{
     ParameterScope, RecordPair, ResetAcDevice, SensitivityFamily, SensitivityKernel,
-    SensitivityParameter, SensitivityRecord, StampPart, node_stamps, reconstructed_loads,
-    stamp_reset,
+    SensitivityParameter, SensitivityRecord, reconstructed_loads, stamp_reset,
 };
 use crate::devices::sweep::check_swept;
 use crate::devices::{
@@ -171,36 +171,6 @@ struct Point {
     capgd: Real,
 }
 
-/// `mesasetup.c`'s internal nodes and the intrinsic terminals they lead to.
-#[derive(Debug, Clone, Copy)]
-struct Nodes {
-    /// External drain, gate and source.
-    d: NodeId,
-    g: NodeId,
-    s: NodeId,
-    /// `#source`, `#drain` and `#gate`, or the external node when its
-    /// resistance is zero.
-    sp: NodeId,
-    dp: NodeId,
-    gp: NodeId,
-    /// The prime-prime nodes (H1b; the prime node while `rdi`/`rsi` are zero).
-    spp: NodeId,
-    dpp: NodeId,
-}
-
-impl Nodes {
-    /// Series conductances restricted to distinct electrical nodes.
-    fn series(self, derived: &Derived) -> [Real; 5] {
-        [
-            unaliased_conductance(self.d, self.dp, derived.gdpr),
-            unaliased_conductance(self.s, self.sp, derived.gspr),
-            unaliased_conductance(self.g, self.gp, derived.ggate),
-            unaliased_conductance(self.sp, self.spp, derived.tgi),
-            unaliased_conductance(self.dp, self.dpp, derived.tgf),
-        ]
-    }
-}
-
 /// The real MESA matrix, split at the reference load-order boundaries.
 struct Jacobian {
     external: [super::lifecycle::RealStamp; 5],
@@ -221,14 +191,12 @@ impl Jacobian {
         [&self.external, middle[0], middle[1], &self.storage_edges]
     }
 
-    fn entries(&self, dc: bool) -> impl Iterator<Item = super::lifecycle::RealStamp> + '_ {
+    fn entries(&self, dc: bool) -> impl Iterator<Item = super::lifecycle::RealStamp> + Clone + '_ {
         self.sections(dc).into_iter().flatten().copied()
     }
 
     fn reset(&self) -> impl Iterator<Item = crate::devices::sensitivity::ResetStamp> + Clone + '_ {
-        self.sections(false)
-            .into_iter()
-            .flat_map(|section| node_stamps(section, StampPart::Real))
+        super::lifecycle::real_reset_stamps(self.entries(false))
     }
 }
 
@@ -243,7 +211,13 @@ impl Nodes {
         [source_companion, drain_companion]: [Real; 2],
     ) -> Jacobian {
         let n = self;
-        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(derived);
+        let [drain_series, source_series, gate_series, tgi, tgf] = n.series([
+            derived.gdpr,
+            derived.gspr,
+            derived.ggate,
+            derived.tgi,
+            derived.tgf,
+        ]);
         Jacobian {
             external: [
                 (n.d, n.d, m * drain_series),
@@ -275,16 +249,7 @@ impl Nodes {
                 (n.sp, n.gp, m * (-ggs - gm)),
                 (n.sp, n.dp, m * -gds),
             ],
-            storage_edges: [
-                (n.sp, n.spp, -m * tgi),
-                (n.spp, n.sp, -m * tgi),
-                (n.gp, n.spp, -m * source_companion),
-                (n.spp, n.gp, -m * source_companion),
-                (n.dp, n.dpp, -m * tgf),
-                (n.dpp, n.dp, -m * tgf),
-                (n.gp, n.dpp, -m * drain_companion),
-                (n.dpp, n.gp, -m * drain_companion),
-            ],
+            storage_edges: n.storage_edges(m, [tgi, tgf], [source_companion, drain_companion]),
         }
     }
 }

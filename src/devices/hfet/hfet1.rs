@@ -42,7 +42,8 @@ mod taylor;
 
 use super::channel::{ChannelModel, ChannelTemperature};
 use super::lifecycle::{
-    ChargeInput, Linearization, PrimePrimeLoad, Start, accepted, charge_step, prime_prime,
+    ChargeInput, Linearization, PrimePrimeLoad, PrimePrimeNodes as Nodes, Start, accepted,
+    charge_step, prime_prime,
 };
 use super::{CELSIUS_TO_KELVIN, HfetInstance as Instance};
 use super::{NodeSetup, TemperatureCache, ask_hfet, set_hfet};
@@ -389,33 +390,6 @@ struct GateTerms<T> {
     gmd: Real,
 }
 
-/// `hfetsetup.c`'s internal nodes and the intrinsic terminals they lead to.
-#[derive(Debug, Clone, Copy)]
-struct Nodes {
-    d: NodeId,
-    g: NodeId,
-    s: NodeId,
-    sp: NodeId,
-    dp: NodeId,
-    gp: NodeId,
-    spp: NodeId,
-    dpp: NodeId,
-}
-
-impl Nodes {
-    /// Conductances of physically distinct edges in the prepared topology.
-    fn series(self, derived: &Derived) -> [Real; 5] {
-        let edge = |a, b, g| if a == b { 0. } else { g };
-        [
-            edge(self.d, self.dp, derived.gdpr),
-            edge(self.s, self.sp, derived.gspr),
-            edge(self.g, self.gp, derived.ggate),
-            edge(self.sp, self.spp, derived.tgi),
-            edge(self.dp, self.dpp, derived.tgf),
-        ]
-    }
-}
-
 impl Nodes {
     /// HFET1's ordered AC and reset real Jacobian. Only a transient
     /// companion produces the prime-prime conductances, so both are zero here.
@@ -425,11 +399,17 @@ impl Nodes {
         m: Real,
         point: &Point,
         gds: Real,
-    ) -> [super::lifecycle::RealStamp; 28] {
+    ) -> impl Iterator<Item = super::lifecycle::RealStamp> + Clone {
         let n = self;
         let (gm, ggs, ggd) = (point.gm, point.ggs, point.ggd);
         let (source_companion, drain_companion) = (0., 0.);
-        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(derived);
+        let [drain_series, source_series, gate_series, tgi, tgf] = n.series([
+            derived.gdpr,
+            derived.gspr,
+            derived.ggate,
+            derived.tgi,
+            derived.tgf,
+        ]);
         [
             (n.d, n.d, m * drain_series),
             (n.s, n.s, m * source_series),
@@ -452,18 +432,10 @@ impl Nodes {
             (n.sp, n.gp, m * (-ggs - gm)),
             (n.dp, n.sp, m * (-gds - gm)),
             (n.sp, n.dp, m * -gds),
-            (n.sp, n.spp, -m * tgi),
-            (n.spp, n.sp, -m * tgi),
-            (n.gp, n.spp, -m * source_companion),
-            (n.spp, n.gp, -m * source_companion),
-            (n.dp, n.dpp, -m * tgf),
-            (n.dpp, n.dp, -m * tgf),
-            (n.gp, n.dpp, -m * drain_companion),
-            (n.dpp, n.gp, -m * drain_companion),
-            (n.g, n.g, m * gate_series),
-            (n.g, n.gp, -m * gate_series),
-            (n.gp, n.g, -m * gate_series),
         ]
+        .into_iter()
+        .chain(n.storage_edges(m, [tgi, tgf], [source_companion, drain_companion]))
+        .chain(n.gate_entries(m, gate_series))
     }
 }
 
@@ -1088,7 +1060,13 @@ impl Hfet1 {
         let n = self.nodes;
         let (ggs, ggd, gmg, gmd) = (point.ggs, point.ggd, point.gmg, point.gmd);
         let (gm, gds) = (point.gm, point.gds);
-        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(derived);
+        let [drain_series, source_series, gate_series, tgi, tgf] = n.series([
+            derived.gdpr,
+            derived.gspr,
+            derived.ggate,
+            derived.tgi,
+            derived.tgf,
+        ]);
         let drain_equivalent = pol
             * f64::mul_add(
                 drain_companion,
@@ -1161,18 +1139,11 @@ impl Hfet1 {
             (n.sp, n.gp, m * (-ggs - gm)),
             (n.dp, n.sp, m * (-gds - gm + gmg + gmd)),
             (n.sp, n.dp, -m * gds),
-            (n.sp, n.spp, -m * tgi),
-            (n.spp, n.sp, -m * tgi),
-            (n.gp, n.spp, -m * source_companion),
-            (n.spp, n.gp, -m * source_companion),
-            (n.dp, n.dpp, -m * tgf),
-            (n.dpp, n.dp, -m * tgf),
-            (n.gp, n.dpp, -m * drain_companion),
-            (n.dpp, n.gp, -m * drain_companion),
-            (n.g, n.g, m * gate_series),
-            (n.g, n.gp, -m * gate_series),
-            (n.gp, n.g, -m * gate_series),
-        ] {
+        ]
+        .into_iter()
+        .chain(n.storage_edges(m, [tgi, tgf], [source_companion, drain_companion]))
+        .chain(n.gate_entries(m, gate_series))
+        {
             context.stamp(row, col, value)?;
         }
         Ok(())
@@ -1926,7 +1897,7 @@ impl ResetAcDevice for Hfet1 {
         ];
         stamp_reset(
             &current.name,
-            node_stamps(&real, StampPart::Real)
+            super::lifecycle::real_reset_stamps(real)
                 .chain(node_stamps(&imaginary, StampPart::Imaginary)),
             context,
         )

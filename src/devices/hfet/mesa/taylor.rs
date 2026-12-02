@@ -98,14 +98,14 @@ impl Mesa {
         }
         super::super::lifecycle::stamp_taylor_series(
             context,
-            [
-                [n.d, n.dp],
-                [n.s, n.sp],
-                [n.g, n.gp],
-                [n.sp, n.spp],
-                [n.dp, n.dpp],
-            ],
-            n.series(&derived),
+            n.series_branches(),
+            n.series([
+                derived.gdpr,
+                derived.gspr,
+                derived.ggate,
+                derived.tgi,
+                derived.tgf,
+            ]),
             m,
         )
     }
