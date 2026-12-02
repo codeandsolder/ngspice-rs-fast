@@ -362,10 +362,7 @@ fn diode_setup_quantities_survive_perturbations() {
     ] {
         for (group, filters) in [
             ("knees", "d1:rs d1:ikf d1:ikr d1:ikp"),
-            (
-                "geometry",
-                "d1_area d1_pj d1_m d1:eg d1:nbv d1_temp d1_dtemp",
-            ),
+            ("geometry", "d1_area d1_pj d1_m d1:eg d1:nbv d1_*temp"),
         ] {
             let deck = format!(
                 "{name}\n.options reltol=1e-9 temp=79\n\
