@@ -2,9 +2,8 @@
 //! operation against an independent restatement of `mesload.c`, finite-
 //! difference Jacobians, Statz gate charge, observations, noise and explicit
 //! gaps. C-golden comparisons live in `xtask golden verify` (`m10_mesfet_*`).
-#[path = "support/mos_jfet.rs"]
-mod mos_jfet;
 use mos_jfet::{close, entry, residual, value};
+use ngspice_device_tests as mos_jfet;
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
 use ngspice_rs::devices::{AnalysisMode, Circuit, LoadRequest, ModelContext};
 use ngspice_rs::maths::{SparseMatrix, Vector};
@@ -217,7 +216,13 @@ fn regions_of_both_polarities_follow_the_statz_law() {
                 statz(beta, lambda, b, alpha, vto, vgs, vds) - reverse_leakage(is, vgs - vds);
             // i(vd) is the current into the source's + terminal: minus the
             // drain current.
-            close(-pol * value(&plot, "i(vd)", 0), expected, 1e-9, 1e-17);
+            close(
+                -pol * value(&plot, "i(vd)", 0).unwrap(),
+                expected,
+                1e-9,
+                1e-17,
+            )
+            .unwrap();
         }
     }
 }
@@ -230,12 +235,12 @@ fn inverse_mode_mirrors_the_normal_mode_current() {
     let forward = format!("vd d 0 0.6\nvg g 0 -0.5\nz1 d g 0 zm\n{model}");
     let reverse = format!("vd d 0 0.6\nvg g 0 -0.5\nz1 0 g d zm\n{model}");
     let mut c = circuit(&forward).unwrap();
-    let normal = -value(&run(&mut c, AnalysisKind::OperatingPoint, &[]), "i(vd)", 0);
+    let normal = -value(&run(&mut c, AnalysisKind::OperatingPoint, &[]), "i(vd)", 0).unwrap();
     let mut c = circuit(&reverse).unwrap();
-    let inverse = -value(&run(&mut c, AnalysisKind::OperatingPoint, &[]), "i(vd)", 0);
-    close(inverse, normal, 1e-12, 1e-18);
+    let inverse = -value(&run(&mut c, AnalysisKind::OperatingPoint, &[]), "i(vd)", 0).unwrap();
+    close(inverse, normal, 1e-12, 1e-18).unwrap();
     let expected = statz(1e-3, 0.05, 0.7, 3., -2., -0.5, 0.6) - reverse_leakage(1e-14, -1.1);
-    close(normal, expected, 1e-9, 1e-17);
+    close(normal, expected, 1e-9, 1e-17).unwrap();
 }
 
 #[test]
@@ -269,7 +274,7 @@ fn mes_setup_uses_the_c_device_type_and_exact_matrix_allocation_order() {
         ]
     );
     assert!(sp < dp);
-    assert!(dp < row("m1#source"));
+    assert!(dp < row("m1#source").unwrap());
     let source = c.devices().iter().position(|d| d.name() == "v1").unwrap();
     assert!(dp < c.branch_rows(source).unwrap().start);
 }
@@ -321,7 +326,8 @@ fn the_dc_jacobian_matches_finite_differences_over_a_bias_grid() {
             1e-10,
             mos_jfet::JacobianMatrices::SmallSignalAndNewton,
             |_| false,
-        );
+        )
+        .unwrap();
     }
 }
 
@@ -361,8 +367,8 @@ fn ac_capacitances_are_the_statz_charge_partials() {
     let h = 1e-6;
     let cgs = (q(vgs + h, vgd) - q(vgs - h, vgd)) / (2. * h);
     let cgd = (q(vgs, vgd + h) - q(vgs, vgd - h)) / (2. * h);
-    close(entry(&system.e, g, g), 2. * (cgs + cgd), 1e-7, 0.);
-    close(entry(&system.e, g, d), -2. * cgd, 1e-7, 0.);
+    close(entry(&system.e, g, g), 2. * (cgs + cgd), 1e-7, 0.).unwrap();
+    close(entry(&system.e, g, d), -2. * cgd, 1e-7, 0.).unwrap();
 }
 
 #[test]
@@ -408,35 +414,57 @@ fn bias_observations_follow_mesask() {
         let (beta, lambda, vgst, m, area) = (1e-3, 0.02, 1.5, 2., 3.);
         for (point, vds) in [(0, 4.), (1, 5.)] {
             close(
-                value(&plot, "@z1[gm]", point),
+                value(&plot, "@z1[gm]", point).unwrap(),
                 m * 2. * area * beta * (1. + lambda * vds) * vgst,
                 1e-9,
                 0.,
-            );
+            )
+            .unwrap();
             close(
-                value(&plot, "@z1[gds]", point),
+                value(&plot, "@z1[gds]", point).unwrap(),
                 m * lambda * area * beta * vgst * vgst,
                 1e-9,
                 1e-15,
-            );
-            let cd = value(&plot, "@z1[cd]", point);
-            close(cd, -pol * value(&plot, "i(vd)", point), 1e-9, 1e-18);
-            assert!(cd > 0., "{family}: normalized drain current {cd}");
+            )
+            .unwrap();
+            let cd = value(&plot, "@z1[cd]", point).unwrap();
             close(
-                value(&plot, "@z1[is]", point),
-                -(cd + value(&plot, "@z1[cg]", point)),
+                cd,
+                -pol * value(&plot, "i(vd)", point).unwrap(),
                 1e-9,
                 1e-18,
-            );
+            )
+            .unwrap();
+            assert!(cd > 0., "{family}: normalized drain current {cd}");
             close(
-                value(&plot, "@z1[cgd]", point),
+                value(&plot, "@z1[is]", point).unwrap(),
+                -(cd + value(&plot, "@z1[cg]", point).unwrap()),
+                1e-9,
+                1e-18,
+            )
+            .unwrap();
+            close(
+                value(&plot, "@z1[cgd]", point).unwrap(),
                 m * reverse_leakage(area * 1e-14, -0.5 - vds),
                 1e-9,
                 1e-20,
-            );
-            close(value(&plot, "@z1[vgs]", point), -0.5, 1e-12, 0.);
-            close(value(&plot, "@z1[vgd]", point), -0.5 - vds, 1e-12, 0.);
-            close(value(&plot, "@z1[area]", point), m * area, 1e-12, 0.);
+            )
+            .unwrap();
+            close(value(&plot, "@z1[vgs]", point).unwrap(), -0.5, 1e-12, 0.).unwrap();
+            close(
+                value(&plot, "@z1[vgd]", point).unwrap(),
+                -0.5 - vds,
+                1e-12,
+                0.,
+            )
+            .unwrap();
+            close(
+                value(&plot, "@z1[area]", point).unwrap(),
+                m * area,
+                1e-12,
+                0.,
+            )
+            .unwrap();
         }
     }
 }
@@ -509,11 +537,11 @@ fn transient_gate_charge_delays_the_common_source_stage() {
             .unwrap_or(plot.point_count() - 1)
     };
     // 2 ns after the edge the gate lags the 0 V source level (RG CGS ~ 10 ns).
-    let early = value(&plot, "v(g)", index(13e-9));
+    let early = value(&plot, "v(g)", index(13e-9)).unwrap();
     assert!(early < -1., "{early}");
     let last = plot.point_count() - 1;
-    close(value(&plot, "v(g)", last), 0., 0., 1e-3);
-    assert!(value(&plot, "v(d)", last) < value(&plot, "v(d)", 0));
+    close(value(&plot, "v(g)", last).unwrap(), 0., 0., 1e-3).unwrap();
+    assert!(value(&plot, "v(d)", last).unwrap() < value(&plot, "v(d)", 0).unwrap());
     // With PB below qggnew's 0.5 V vmax a forward-biased gate takes the
     // square root of a negative number (C: NaN): an explicit numerical error.
     let forward = "vdd vdd 0 3\nvg g 0 pulse(0 0.7 1n 1n 1n 10n 20n)\nrl vdd d 1k\nz1 d g 0 zm\n\
@@ -536,9 +564,15 @@ fn instance_parameter_sweeps_rederive_the_device() {
     let body = "vd d 0 3\nvg g 0 -0.5\nz1 d g 0 zm\n.model zm nmf(vto=-2 beta=1m b=0.3)";
     let mut c = circuit(body).unwrap();
     let plot = run(&mut c, AnalysisKind::DcSweep, &["@z1[area]", "1", "3", "1"]);
-    let one = -value(&plot, "i(vd)", 0);
+    let one = -value(&plot, "i(vd)", 0).unwrap();
     for (point, area) in [(1, 2.), (2, 3.)] {
-        close(-value(&plot, "i(vd)", point), area * one, 1e-6, 1e-16);
+        close(
+            -value(&plot, "i(vd)", point).unwrap(),
+            area * one,
+            1e-6,
+            1e-16,
+        )
+        .unwrap();
     }
 }
 
@@ -576,8 +610,14 @@ fn an_off_instance_starts_held_and_converges() {
     let mut off = circuit(&body.replace("{off}", " off")).unwrap();
     let on = run(&mut on, AnalysisKind::OperatingPoint, &[]);
     let off = run(&mut off, AnalysisKind::OperatingPoint, &[]);
-    close(value(&off, "v(d)", 0), value(&on, "v(d)", 0), 1e-2, 1e-9);
-    assert!(value(&on, "v(d)", 0) < 2., "conducting");
+    close(
+        value(&off, "v(d)", 0).unwrap(),
+        value(&on, "v(d)", 0).unwrap(),
+        1e-2,
+        1e-9,
+    )
+    .unwrap();
+    assert!(value(&on, "v(d)", 0).unwrap() < 2., "conducting");
 }
 
 #[test]
@@ -667,14 +707,17 @@ fn the_transient_jacobian_follows_mesloads_matrix() {
             low.as_mut_slice()[col] -= h;
             high.as_mut_slice()[col] += h;
             let ((al, bl), (ah, bh)) = (load(&low), load(&high));
-            let (rl, rh) = (residual(&al, &bl, &low), residual(&ah, &bh, &high));
+            let (rl, rh) = (
+                residual(&al, &bl, &low).unwrap(),
+                residual(&ah, &bh, &high).unwrap(),
+            );
             for r in 0..n {
                 let numerical = (rh[r] - rl[r]) / (2. * h);
                 // The entries coupling the gate to the internal d'/s' nodes
                 // (and those two to each other) carry C's approximation; every
                 // other entry is the exact derivative of the residual, and a
                 // structural stamping error is far larger than this bound.
-                close(numerical, entry(&a, r, col), 1e-2, 1e-4);
+                close(numerical, entry(&a, r, col), 1e-2, 1e-4).unwrap();
             }
         }
     }
@@ -772,14 +815,14 @@ fn ac_conductance_and_capacitance_stamps_preserve_c_grouping() {
                     ("z1#drain", vd),
                     ("z1#source", 0.),
                 ] {
-                    bias.as_mut_slice()[row(name)] = pol * voltage;
+                    bias.as_mut_slice()[row(name).unwrap()] = pol * voltage;
                 }
                 let system = c.small_signal_system(&context, &bias).unwrap();
                 // MESask does not expose M; use the same SPICE reader.
                 let m = ngspice_rs::primitives::parse_spice_number(&literal.to_string()).unwrap();
                 // C adds the two omega-scaled gate capacitances first, then
                 // multiplies by M. Preserve the group, not just its real E sum.
-                let gate = row("g");
+                let gate = row("g").unwrap();
                 let group = system
                     .e_groups
                     .iter()
@@ -830,12 +873,12 @@ fn gate_pencils_keep_reference_diagonal_scaling_and_statement_order() {
                 let dp = if rd == "0" {
                     d
                 } else {
-                    row(&format!("{instance}#drain"))
+                    row(&format!("{instance}#drain")).unwrap()
                 };
                 let sp = if rs == "0" {
                     s
                 } else {
-                    row(&format!("{instance}#source"))
+                    row(&format!("{instance}#source")).unwrap()
                 };
                 let n = c.unknown_count();
                 let mut bias = Vector::zeros(n);

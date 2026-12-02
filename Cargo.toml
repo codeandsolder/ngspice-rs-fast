@@ -74,7 +74,7 @@ generated-lint-boundaries = ["src/devices/bsim4/fields.rs"]
 
 [workspace]
 resolver = "3"
-members = ["xtask", "conformance/support", "experiments/fp64-gpu-solver"]
+members = ["xtask", "conformance/support", "conformance/device-tests", "experiments/fp64-gpu-solver"]
 
 [workspace.package]
 version = "0.4.0"
@@ -131,6 +131,7 @@ ngspice-rs-preprocess = { git = "https://github.com/codeandsolder/ngspice-rs-pre
 
 [dev-dependencies]
 ngspice-conformance = { path = "conformance/support" }
+ngspice-device-tests = { path = "conformance/device-tests" }
 model-kernel-vdmos = { git = "https://github.com/codeandsolder/ngspice-rs-preprocess.git", rev = "4c59a9855dacd0fa625be167605c6bf894b15d14" }
 tempfile = "3"
 serde_json = "1"

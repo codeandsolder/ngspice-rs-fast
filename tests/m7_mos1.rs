@@ -2,9 +2,8 @@
 //! geometry, process extraction and temperature, checked against independent
 //! restatements of `mos1temp.c`/`mos1load.c`/`DEVqmeyer` and finite
 //! differences. C-golden comparisons live in `xtask golden verify`.
-#[path = "support/mos_jfet.rs"]
-mod mos_jfet;
 use mos_jfet::{bias, close, entry, op, residual, row};
+use ngspice_device_tests as mos_jfet;
 use ngspice_rs::devices::{
     AnalysisMode, Circuit, Forcing, Limit, LoadRequest, ModelContext, StateHistory, TransientTiming,
 };
@@ -66,16 +65,16 @@ const SATURATED: &str = "vd d 0 3\nvg g 0 2\nvb b 0 -0.5\nm1 d g 0 b mm w=10u l=
 #[test]
 fn operating_point_meyer_charge_and_ac_capacitance_are_two_halves_plus_overlap() {
     let c = circuit(SATURATED);
-    let solved = bias(&c);
+    let solved = bias(&c).unwrap();
     let cox = 3.9 * EPS0 / 20e-9 * 1.8e-6 * 10e-6;
     let (ovs, ovd, ovb) = (0.4e-9 * 10e-6, 0.3e-9 * 10e-6, 0.2e-9 * 1.8e-6);
     let s = mos_states(&c, solved.trial.values());
     // mos1load.c (TRANOP): q = v * (2 half + overlap). Saturation: the
     // gate-source half is Cox/3, the others are zero.
-    close(s[4], 2. * (2. * cox / 3. + ovs), 1e-12, 0.);
+    close(s[4], 2. * (2. * cox / 3. + ovs), 1e-12, 0.).unwrap();
     // vgd = 2 - 3 = -1 V.
-    close(s[6], -ovd, 1e-12, 0.);
-    close(s[8], 2.5 * ovb, 1e-12, 0.);
+    close(s[6], -ovd, 1e-12, 0.).unwrap();
+    close(s[8], 2.5 * ovb, 1e-12, 0.).unwrap();
     for derivative in [5, 7, 9] {
         assert_eq!(s[derivative], 0.);
     }
@@ -83,16 +82,21 @@ fn operating_point_meyer_charge_and_ac_capacitance_are_two_halves_plus_overlap()
     let system = c
         .small_signal_system(&ModelContext::default(), &solved.values)
         .unwrap();
-    let (g, d, b) = (row(&c, "g"), row(&c, "d"), row(&c, "b"));
+    let (g, d, b) = (
+        row(&c, "g").unwrap(),
+        row(&c, "d").unwrap(),
+        row(&c, "b").unwrap(),
+    );
     close(
         entry(&system.e, g, g),
         2. * cox / 3. + ovs + ovd + ovb,
         1e-12,
         0.,
-    );
-    close(entry(&system.e, g, d), -ovd, 1e-12, 0.);
-    close(entry(&system.e, g, b), -ovb, 1e-12, 0.);
-    close(entry(&system.e, d, d), ovd, 1e-12, 0.);
+    )
+    .unwrap();
+    close(entry(&system.e, g, d), -ovd, 1e-12, 0.).unwrap();
+    close(entry(&system.e, g, b), -ovb, 1e-12, 0.).unwrap();
+    close(entry(&system.e, d, d), ovd, 1e-12, 0.).unwrap();
 }
 
 fn transient_load(
@@ -133,7 +137,7 @@ fn transient_meyer_charge_advances_with_the_averaged_half_capacitances() {
         "vd d 0 0.2\nvg g 0 2\nvb b 0 0\nm1 d g 0 b mm w=10u l=2u\n\
          .model mm nmos(vto=0.8 kp=50u tox=20n cgso=0.4n cgdo=0.3n)",
     );
-    let solved = bias(&c);
+    let solved = bias(&c).unwrap();
     let mut history = c.state_history().unwrap();
     history.initialize(solved.trial).unwrap();
     let cox = 3.9 * EPS0 / 20e-9 * 2e-6 * 10e-6;
@@ -142,15 +146,15 @@ fn transient_meyer_charge_advances_with_the_averaged_half_capacitances() {
     let old = mos_states(&c, history.accepted(1).unwrap()).to_vec();
     // State layout: charges (each followed by its current) at 4/6/8,
     // DEVqmeyer halves at 14/15/16 (mos1.rs `slot`).
-    close(old[14], gs1, 1e-12, 0.);
-    close(old[15], gd1, 1e-12, 0.);
-    close(old[4], 2. * (2. * gs1 + ovs), 1e-12, 0.);
-    close(old[6], 1.8 * (2. * gd1 + ovd), 1e-12, 0.);
+    close(old[14], gs1, 1e-12, 0.).unwrap();
+    close(old[15], gd1, 1e-12, 0.).unwrap();
+    close(old[4], 2. * (2. * gs1 + ovs), 1e-12, 0.).unwrap();
+    close(old[6], 1.8 * (2. * gd1 + ovd), 1e-12, 0.).unwrap();
     // Move the gate and drain: the new charge is the old one plus the voltage
     // step times (half(new) + half(old) + overlap).
     let mut x = solved.values.clone();
-    x.as_mut_slice()[row(&c, "g")] = 2.3;
-    x.as_mut_slice()[row(&c, "d")] = 0.35;
+    x.as_mut_slice()[row(&c, "g").unwrap()] = 2.3;
+    x.as_mut_slice()[row(&c, "d").unwrap()] = 0.35;
     let dt = 1e-9;
     let coefficients = StepHistory::new()
         .trial(IntegrationMethod::Trapezoidal, 1, dt, DEFAULT_XMU)
@@ -158,18 +162,18 @@ fn transient_meyer_charge_advances_with_the_averaged_half_capacitances() {
     let (a, _, trial) = transient_load(&c, &history, &coefficients, &x);
     let s = mos_states(&c, trial.values());
     let (gs, gd) = meyer_linear(2.3 - 0.8, 0.35, cox);
-    close(s[14], gs, 1e-12, 0.);
-    close(s[15], gd, 1e-12, 0.);
+    close(s[14], gs, 1e-12, 0.).unwrap();
+    close(s[15], gd, 1e-12, 0.).unwrap();
     let qgs = old[4] + (2.3 - 2.) * (gs + gs1 + ovs);
     let qgd = old[6] + ((2.3 - 0.35) - 1.8) * (gd + gd1 + ovd);
-    close(s[4], qgs, 1e-12, 0.);
-    close(s[6], qgd, 1e-12, 0.);
+    close(s[4], qgs, 1e-12, 0.).unwrap();
+    close(s[6], qgd, 1e-12, 0.).unwrap();
     // Backward Euler: the derivative is (q - q1) / dt and the companion
     // conductance is the averaged capacitance / dt (mos1load.c NIintegrate).
-    close(s[5], (qgs - old[4]) / dt, 1e-10, 0.);
-    close(s[7], (qgd - old[6]) / dt, 1e-10, 0.);
-    let (g, d) = (row(&c, "g"), row(&c, "d"));
-    close(entry(&a, g, d), -(gd + gd1 + ovd) / dt, 1e-12, 0.);
+    close(s[5], (qgs - old[4]) / dt, 1e-10, 0.).unwrap();
+    close(s[7], (qgd - old[6]) / dt, 1e-10, 0.).unwrap();
+    let (g, d) = (row(&c, "g").unwrap(), row(&c, "d").unwrap());
+    close(entry(&a, g, d), -(gd + gd1 + ovd) / dt, 1e-12, 0.).unwrap();
 }
 
 /// `r(x) = A(x) x - b(x)` of one load, for finite differences.
@@ -183,7 +187,7 @@ fn transient_companion_jacobian_is_exact_where_the_meyer_halves_are_constant() {
          .model mm nmos(vto=0.8 kp=50u gamma=0.5 phi=0.7 lambda=0.03 tox=20n rd=40 rs=30\n\
          + cj=0.5m cjsw=0.4n mjsw=0.33 cgso=0.4n cgdo=0.3n cgbo=0.2n)",
     );
-    let solved = bias(&c);
+    let solved = bias(&c).unwrap();
     let mut history = c.state_history().unwrap();
     history.initialize(solved.trial).unwrap();
     let dt = 1e-9;
@@ -196,8 +200,8 @@ fn transient_companion_jacobian_is_exact_where_the_meyer_halves_are_constant() {
         .trial(IntegrationMethod::Trapezoidal, 2, dt, DEFAULT_XMU)
         .unwrap();
     let mut x = solved.values.clone();
-    x.as_mut_slice()[row(&c, "g")] += 0.05;
-    x.as_mut_slice()[row(&c, "d")] -= 0.1;
+    x.as_mut_slice()[row(&c, "g").unwrap()] += 0.05;
+    x.as_mut_slice()[row(&c, "d").unwrap()] -= 0.1;
     let (a, _, _) = transient_load(&c, &history, &coefficients, &x);
     let n = c.unknown_count();
     for col in 0..n {
@@ -208,11 +212,11 @@ fn transient_companion_jacobian_is_exact_where_the_meyer_halves_are_constant() {
         high.as_mut_slice()[col] += h;
         let (al, bl, _) = transient_load(&c, &history, &coefficients, &low);
         let (ah, bh, _) = transient_load(&c, &history, &coefficients, &high);
-        let rl = residual(&al, &bl, &low);
-        let rh = residual(&ah, &bh, &high);
+        let rl = residual(&al, &bl, &low).unwrap();
+        let rh = residual(&ah, &bh, &high).unwrap();
         for r in 0..n {
             let numerical = (rh[r] - rl[r]) / (2. * h);
-            close(numerical, entry(&a, r, col), 1e-6, 1e-9);
+            close(numerical, entry(&a, r, col), 1e-6, 1e-9).unwrap();
         }
     }
 }
@@ -251,7 +255,8 @@ fn dc_jacobian_with_series_resistance_body_bias_geometry_and_temperature() {
             1e-10,
             mos_jfet::JacobianMatrices::SmallSignal,
             |node| c_gmbs && matches!(node, "bulk" | "m1#source"),
-        );
+        )
+        .unwrap();
     }
 }
 
@@ -269,13 +274,13 @@ fn series_resistance_creates_internal_nodes_carrying_the_drain_current() {
             NodeKind::Internal
         );
     }
-    let solved = bias(&c);
+    let solved = bias(&c).unwrap();
     let (d, drain, source) = (
-        solved.values.as_slice()[row(&c, "d")],
-        solved.values.as_slice()[row(&c, "m1#drain")],
-        solved.values.as_slice()[row(&c, "m1#source")],
+        solved.values.as_slice()[row(&c, "d").unwrap()],
+        solved.values.as_slice()[row(&c, "m1#drain").unwrap()],
+        solved.values.as_slice()[row(&c, "m1#source").unwrap()],
     );
-    let p = op(&mut c);
+    let p = op(&mut c).unwrap();
     let id = -p.value("i(vd)", 0).unwrap().re;
     // The channel sees the internal nodes: square law at vgs' and vds'.
     let (vgs, vds) = (2. - source, drain - source);
@@ -287,9 +292,9 @@ fn series_resistance_creates_internal_nodes_carrying_the_drain_current() {
     let bulk_to_source = 1e-14 * ((-source / vt).exp() - 1.) - GMIN * source;
     // RSH * NRD = 100 ohm drain carries the whole drain-terminal current;
     // the explicit RS = 60 ohm carries the channel plus the source junction.
-    close((d - drain) / 100., id, 1e-9, 1e-18);
-    close(id, channel + 1e-14 + GMIN * drain, 1e-9, 1e-18);
-    close(source / 60., channel + bulk_to_source, 1e-9, 1e-18);
+    close((d - drain) / 100., id, 1e-9, 1e-18).unwrap();
+    close(id, channel + 1e-14 + GMIN * drain, 1e-9, 1e-18).unwrap();
+    close(source / 60., channel + bulk_to_source, 1e-9, 1e-18).unwrap();
     // No RD/RS/RSH: no internal nodes.
     let plain = circuit("vd d 0 3\nvg g 0 2\nm1 d g 0 0 mm\n.model mm nmos(rd=0)");
     assert!(plain.nodes().get("m1#drain").is_none());
@@ -312,7 +317,7 @@ fn process_extraction_follows_mos1temp() {
     let wkfng = 3.25 + 0.5 * eg - 0.5 * eg;
     let vfb = wkfng - (3.25 + 0.5 * eg + 0.5 * phi);
     let vto = vfb + gamma * phi.sqrt() + phi;
-    let p = op(&mut c);
+    let p = op(&mut c).unwrap();
     let id = 0.5 * kp * 5. * (3. - vto).powi(2);
     // Reverse drain junction: IS plus gmin * 4 V.
     close(
@@ -320,7 +325,8 @@ fn process_extraction_follows_mos1temp() {
         id + 1e-14 + 4. * GMIN,
         1e-9,
         1e-15,
-    );
+    )
+    .unwrap();
     // TPG = -1 flips the gate work function by the band gap; NSS shifts
     // the flat band by -q NSS / Cox.
     let mut c = circuit(
@@ -330,13 +336,14 @@ fn process_extraction_follows_mos1temp() {
     let vfb =
         (3.25 + 0.5 * eg + 0.5 * eg) - (3.25 + 0.5 * eg + 0.5 * phi) - 1e11 * 1e4 * CHARGE / cox;
     let vto = vfb + gamma * phi.sqrt() + phi;
-    let p = op(&mut c);
+    let p = op(&mut c).unwrap();
     close(
         -p.value("i(vd)", 0).unwrap().re,
         0.5 * 40e-6 * 5. * (3. - vto).powi(2) + 1e-14 + 4. * GMIN,
         1e-9,
         1e-15,
-    );
+    )
+    .unwrap();
 }
 
 #[test]
@@ -351,24 +358,26 @@ fn temperature_scales_kp_threshold_and_saturation_current_per_mos1temp() {
     let tphi = t / REFTEMP * (0.65 - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);
     let vbi = 0.9 + 0.5 * (band_gap(tn) - band_gap(t)) + 0.5 * (tphi - 0.65);
     let is = 1e-13 * (-band_gap(t) / (K_OVER_Q * t) + band_gap(tn) / (K_OVER_Q * tn)).exp();
-    let p = op(&mut c);
+    let p = op(&mut c).unwrap();
     close(
         -p.value("i(vd)", 0).unwrap().re,
         0.5 * kp * 5. * (3. - vbi).powi(2) + is + 4. * GMIN,
         1e-9,
         1e-15,
-    );
+    )
+    .unwrap();
     // The same device at its nominal temperature is the plain square law.
     let mut nominal = circuit(
         "vd d 0 4\nvg g 0 3\nm1 d g 0 0 mm w=10u l=2u\n.model mm nmos(vto=0.9 kp=60u phi=0.65 is=1e-13)",
     );
-    let p = op(&mut nominal);
+    let p = op(&mut nominal).unwrap();
     close(
         -p.value("i(vd)", 0).unwrap().re,
         0.5 * 60e-6 * 5. * (3f64 - 0.9).powi(2) + 1e-13 + 4. * GMIN,
         1e-12,
         1e-15,
-    );
+    )
+    .unwrap();
 }
 
 #[test]
@@ -445,7 +454,7 @@ fn meyer_predictor_preserves_history_and_initial_transient_omits_gate_companions
     let point = |vg, vd, vb| {
         let mut x = Vector::zeros(n);
         for (terminal, value) in [("g", vg), ("d", vd), ("s", 0.), ("b", vb)] {
-            x.as_mut_slice()[row(&c, terminal)] = value;
+            x.as_mut_slice()[row(&c, terminal).unwrap()] = value;
         }
         x
     };
@@ -536,7 +545,7 @@ fn meyer_predictor_preserves_history_and_initial_transient_omits_gate_companions
                     conductance[k] = expected.conductance;
                 }
             }
-            let g = row(&c, "g");
+            let g = row(&c, "g").unwrap();
             let diagonal = conductance[1] + conductance[0] + conductance[2];
             if diagonal == 0. {
                 // SparseMatrix omits zero stamps; an empty f64 sum is -0.

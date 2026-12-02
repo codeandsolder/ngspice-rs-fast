@@ -313,6 +313,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ngspice-device-tests"
+version = "0.4.0"
+dependencies = [
+ "ngspice-rs",
+]
+
+[[package]]
 name = "ngspice-rs"
 version = "0.4.0"
 dependencies = [
@@ -331,6 +338,7 @@ dependencies = [
  "model-preprocess-command",
  "model-statistics",
  "ngspice-conformance",
+ "ngspice-device-tests",
  "ngspice-rs-preprocess",
  "object",
  "serde_json",
