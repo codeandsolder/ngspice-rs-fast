@@ -507,6 +507,7 @@ fn companions<'a>(
 
 pub(in crate::analysis) struct Array {
     matrix: SparseMatrix,
+    rank: rank::Workspace,
     tangent: SparseMatrix,
     selected: SparseMatrix,
     rhs: Vec<Real>,
@@ -521,6 +522,7 @@ impl Default for Array {
     fn default() -> Self {
         Self {
             matrix: SparseMatrix::new(0, 0),
+            rank: rank::Workspace::default(),
             tangent: SparseMatrix::new(0, 0),
             selected: SparseMatrix::new(0, 0),
             rhs: Vec::new(),
@@ -712,8 +714,13 @@ impl Array {
             0.,
             "derivative array companion RHS",
         )?;
-        let selection =
-            rank::projected_step(&self.tangent, &self.rhs, &self.late, &self.optional, prefix)?;
+        let selection = self.rank.projected_step(
+            &self.tangent,
+            &self.rhs,
+            &self.late,
+            &self.optional,
+            prefix,
+        )?;
         self.selected
             .reset_assembly(self.matrix.rows(), self.matrix.cols());
         for term in self.matrix.triplets() {
@@ -813,7 +820,8 @@ impl LocalPoint<'_> {
         let point = self.evaluate(dae, state)?;
         let mut array = dae.derivative_workspace().borrow_mut();
         array.assemble(&point, state, self.scale, &[])?;
-        rank::projected_rank(&array.matrix, 2 * state[0].len())
+        let Array { matrix, rank, .. } = &mut *array;
+        rank.projected_rank(matrix, 2 * state[0].len())
     }
 }
 
@@ -888,6 +896,7 @@ fn newton(
         let step = {
             let Array {
                 matrix,
+                rank,
                 residual,
                 rhs,
                 late,
@@ -898,7 +907,7 @@ fn newton(
             rhs.try_reserve_exact(residual.len())
                 .map_err(|error| failure(format!("derivative array RHS allocation: {error}")))?;
             rhs.extend(residual.iter().map(|value| -value));
-            rank::projected_step(matrix, rhs, late, optional, 2 * width)?
+            rank.projected_step(matrix, rhs, late, optional, 2 * width)?
         };
         if step.prefix_rank < 2 * width {
             // A nonlinear coefficient can vanish at a provisional seed,
@@ -1360,8 +1369,9 @@ mod assembly_tests {
         assert!(!folded_row(&array.matrix, 2).is_empty());
         assert!(folded_row(&array.matrix, 3).is_empty());
         assert!(!folded_row(&array.matrix, 4).is_empty());
-        let rank =
-            rank::projected_step(&array.matrix, &[0.; 5], &array.late, &array.optional, 4).unwrap();
+        let rank = rank::Workspace::default()
+            .projected_step(&array.matrix, &[0.; 5], &array.late, &array.optional, 4)
+            .unwrap();
         assert_eq!(rank.prefix_rank, 4);
         assert_eq!(&rank.independent[2..], &[true, false, true]);
     }

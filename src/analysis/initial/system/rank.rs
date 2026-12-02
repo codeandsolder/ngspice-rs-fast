@@ -38,6 +38,11 @@ mod storage {
             self.entries.clear();
         }
 
+        pub(super) fn reset(&mut self, columns: usize) {
+            self.clear();
+            self.slots.resize(columns, ABSENT);
+        }
+
         pub(super) fn entries(&self) -> &[Term] {
             &self.entries
         }
@@ -107,6 +112,11 @@ mod storage {
             for Reverse(index) in self.heap.drain() {
                 self.queued[index] = false;
             }
+        }
+
+        pub(super) fn reset(&mut self, columns: usize) {
+            self.clear();
+            self.queued.resize(columns, false);
         }
 
         pub(super) fn insert(&mut self, index: usize) {
@@ -218,6 +228,17 @@ impl Basis {
             required_prefix,
             remaining_work: 67_108_864,
         }
+    }
+
+    fn reset(&mut self, columns: usize, required_prefix: usize) {
+        self.pivots.clear();
+        self.terms.clear();
+        self.scratch.reset(columns);
+        self.pending.reset(columns);
+        self.by_column.clear();
+        self.by_column.resize(columns, None);
+        self.required_prefix = required_prefix;
+        self.remaining_work = 67_108_864;
     }
 
     fn charge(&mut self, work: usize) -> SpiceResult<()> {
@@ -442,56 +463,69 @@ pub(super) fn complete(
     optional_rows: &[usize],
     required_prefix: usize,
 ) -> SpiceResult<Completed> {
-    let reduction = reduce(
+    let mut workspace = Workspace::default();
+    workspace.reduce(ReductionProblem {
         matrix,
-        rhs,
+        rhs: Some(rhs),
         gauges,
         late_rows,
         optional_rows,
         required_prefix,
-        None,
-    )?;
+        row_bounds: None,
+    })?;
     Ok(Completed {
-        values: reduction.basis.solution(&reduction.column_exponents)?,
-        independent: reduction.independent,
-        prefix_rank: reduction.basis.prefix_rank(),
+        values: workspace.basis.solution(&workspace.column_exponents)?,
+        independent: workspace.independent,
+        prefix_rank: workspace.basis.prefix_rank(),
     })
 }
 
 /// A provisional Newton correction to a possibly rank-deficient array.
 /// Free coordinates retain their current iterate; the caller must recheck
 /// the projected rank and may not accept an incomplete correction.
-pub(super) fn projected_step(
-    matrix: &SparseMatrix,
-    rhs: &[Real],
-    late_rows: &[usize],
-    optional_rows: &[usize],
-    required_prefix: usize,
-) -> SpiceResult<Completed> {
-    let reduction = reduce(
-        matrix,
-        rhs,
-        &[],
-        late_rows,
-        optional_rows,
-        required_prefix,
-        None,
-    )?;
-    Ok(Completed {
-        values: reduction
-            .basis
-            .particular_solution(&reduction.column_exponents)?,
-        independent: reduction.independent,
-        prefix_rank: reduction.basis.prefix_rank(),
-    })
-}
+impl Workspace {
+    pub(super) fn projected_step(
+        &mut self,
+        matrix: &SparseMatrix,
+        rhs: &[Real],
+        late_rows: &[usize],
+        optional_rows: &[usize],
+        required_prefix: usize,
+    ) -> SpiceResult<Completed> {
+        self.reduce(ReductionProblem {
+            matrix,
+            rhs: Some(rhs),
+            gauges: &[],
+            late_rows,
+            optional_rows,
+            required_prefix,
+            row_bounds: None,
+        })?;
+        Ok(Completed {
+            values: self.basis.particular_solution(&self.column_exponents)?,
+            independent: self.independent.clone(),
+            prefix_rank: self.basis.prefix_rank(),
+        })
+    }
 
-/// The number of independent constraints on the initial-coordinate prefix
-/// after projecting away all higher derivative coefficients.
-pub(super) fn projected_rank(matrix: &SparseMatrix, required_prefix: usize) -> SpiceResult<usize> {
-    let rhs = crate::primitives::filled_vec(matrix.rows(), 0., "derivative array rank")?;
-    let reduction = reduce(matrix, &rhs, &[], &[], &[], required_prefix, None)?;
-    Ok(reduction.basis.prefix_rank())
+    /// The number of independent constraints on the initial-coordinate prefix
+    /// after projecting away all higher derivative coefficients.
+    pub(super) fn projected_rank(
+        &mut self,
+        matrix: &SparseMatrix,
+        required_prefix: usize,
+    ) -> SpiceResult<usize> {
+        self.reduce(ReductionProblem {
+            matrix,
+            rhs: None,
+            gauges: &[],
+            late_rows: &[],
+            optional_rows: &[],
+            required_prefix,
+            row_bounds: None,
+        })?;
+        Ok(self.basis.prefix_rank())
+    }
 }
 
 /// Projected physical rank and disposable nullspace directions, with
@@ -521,8 +555,16 @@ pub(super) fn probe_space(
         }
     }
     mandatory.fold_duplicates();
-    let rhs = vec![0.; matrix.rows()];
-    let reduction = reduce(&mandatory, &rhs, &[], late, &[], prefix, None)?;
+    let mut reduction = Workspace::default();
+    reduction.reduce(ReductionProblem {
+        matrix: &mandatory,
+        rhs: None,
+        gauges: &[],
+        late_rows: late,
+        optional_rows: &[],
+        required_prefix: prefix,
+        row_bounds: None,
+    })?;
     let rank = reduction.basis.prefix_rank();
     let count = prefix - rank;
     if count > max_directions && max_directions != 0 {
@@ -557,130 +599,224 @@ pub(super) fn projected_uncertainty(
     optional: &[usize],
     prefix: usize,
 ) -> SpiceResult<Vector> {
-    let rhs = crate::primitives::filled_vec(matrix.rows(), 0., "derivative uncertainty")?;
-    let reduction = reduce(matrix, &rhs, &[], late, optional, prefix, Some(bounds))?;
+    let mut reduction = Workspace::default();
+    reduction.reduce(ReductionProblem {
+        matrix,
+        rhs: None,
+        gauges: &[],
+        late_rows: late,
+        optional_rows: optional,
+        required_prefix: prefix,
+        row_bounds: Some(bounds),
+    })?;
     reduction
         .basis
         .prefix_uncertainty(&reduction.column_exponents)
 }
 
-struct Reduction {
+/// Rank reduction scratch; all contents are recomputed for each numerical
+/// input, retaining only allocation capacity between calls.
+pub(super) struct Workspace {
     basis: Basis,
     column_exponents: Vec<i32>,
     independent: Vec<bool>,
+    row_exponents: Vec<i32>,
+    ranges: Vec<Range<usize>>,
+    priority: Vec<u8>,
+    order: Vec<usize>,
 }
 
-fn reduce(
-    matrix: &SparseMatrix,
-    rhs: &[Real],
-    gauges: &[usize],
-    late_rows: &[usize],
-    optional_rows: &[usize],
+impl Default for Workspace {
+    fn default() -> Self {
+        Self {
+            basis: Basis::new(0, 0),
+            column_exponents: Vec::new(),
+            independent: Vec::new(),
+            row_exponents: Vec::new(),
+            ranges: Vec::new(),
+            priority: Vec::new(),
+            order: Vec::new(),
+        }
+    }
+}
+
+struct ReductionProblem<'a> {
+    matrix: &'a SparseMatrix,
+    rhs: Option<&'a [Real]>,
+    gauges: &'a [usize],
+    late_rows: &'a [usize],
+    optional_rows: &'a [usize],
     required_prefix: usize,
-    row_bounds: Option<&[Real]>,
-) -> SpiceResult<Reduction> {
-    if required_prefix > matrix.cols()
-        || rhs.len() != matrix.rows()
-        || row_bounds.is_some_and(|bounds| {
-            bounds.len() != matrix.rows() || bounds.iter().any(|v| !v.is_finite() || *v < 0.)
-        })
-        || late_rows
-            .iter()
-            .chain(optional_rows)
-            .any(|&row| row >= matrix.rows())
-        || gauges.iter().any(|&column| column >= matrix.cols())
-        || rhs.iter().any(|value| !value.is_finite())
-        || matrix
-            .triplets()
-            .iter()
-            .any(|entry| !entry.value.is_finite())
-    {
-        return Err(failure("invalid rank-reduction input"));
-    }
-    let mut row_exponents = vec![i32::MIN; matrix.rows()];
-    for entry in matrix.triplets() {
-        if let Some(exponent) = binary_exponent(entry.value) {
-            row_exponents[entry.row] = row_exponents[entry.row].max(exponent);
+    row_bounds: Option<&'a [Real]>,
+}
+
+impl ReductionProblem<'_> {
+    fn validate(&self) -> SpiceResult<()> {
+        let Self {
+            matrix,
+            rhs,
+            gauges,
+            late_rows,
+            optional_rows,
+            required_prefix,
+            row_bounds,
+        } = *self;
+        if required_prefix > matrix.cols()
+            || rhs.is_some_and(|rhs| rhs.len() != matrix.rows())
+            || row_bounds.is_some_and(|bounds| {
+                bounds.len() != matrix.rows() || bounds.iter().any(|v| !v.is_finite() || *v < 0.)
+            })
+            || late_rows
+                .iter()
+                .chain(optional_rows)
+                .any(|&row| row >= matrix.rows())
+            || gauges.iter().any(|&column| column >= matrix.cols())
+            || rhs.is_some_and(|rhs| rhs.iter().any(|value| !value.is_finite()))
+            || matrix
+                .triplets()
+                .iter()
+                .any(|entry| !entry.value.is_finite())
+        {
+            return Err(failure("invalid rank-reduction input"));
         }
+        Ok(())
     }
-    let mut column_exponents = vec![i32::MIN; matrix.cols()];
-    for entry in matrix.triplets() {
-        if let Some(exponent) = binary_exponent(entry.value) {
-            column_exponents[entry.col] =
-                column_exponents[entry.col].max(exponent - row_exponents[entry.row]);
+}
+
+impl Workspace {
+    fn reduce(&mut self, problem: ReductionProblem<'_>) -> SpiceResult<()> {
+        problem.validate()?;
+        let ReductionProblem {
+            matrix,
+            rhs,
+            gauges,
+            late_rows,
+            optional_rows,
+            required_prefix,
+            row_bounds,
+        } = problem;
+        let Self {
+            basis,
+            column_exponents,
+            independent,
+            row_exponents,
+            ranges,
+            priority,
+            order,
+        } = self;
+        row_exponents.clear();
+        row_exponents.resize(matrix.rows(), i32::MIN);
+        for entry in matrix.triplets() {
+            if let Some(exponent) = binary_exponent(entry.value) {
+                row_exponents[entry.row] = row_exponents[entry.row].max(exponent);
+            }
         }
-    }
-    // An empty column can only be determined by an explicit gauge.
-    for exponent in &mut column_exponents {
-        if *exponent == i32::MIN {
-            *exponent = 0;
+        column_exponents.clear();
+        column_exponents.resize(matrix.cols(), i32::MIN);
+        for entry in matrix.triplets() {
+            if let Some(exponent) = binary_exponent(entry.value) {
+                column_exponents[entry.col] =
+                    column_exponents[entry.col].max(exponent - row_exponents[entry.row]);
+            }
         }
-    }
-    let mut basis = Basis::new(matrix.cols(), required_prefix);
-    let entries = matrix.triplets();
-    let mut ranges = Vec::with_capacity(matrix.rows());
-    let mut cursor = 0;
-    for row in 0..matrix.rows() {
-        let start = cursor;
-        while entries.get(cursor).is_some_and(|entry| entry.row == row) {
-            cursor += 1;
+        // An empty column can only be determined by an explicit gauge.
+        for exponent in column_exponents.iter_mut() {
+            if *exponent == i32::MIN {
+                *exponent = 0;
+            }
         }
-        ranges.push(start..cursor);
-    }
-    let mut priority = vec![0_u8; matrix.rows()];
-    for &row in late_rows {
-        priority[row] = 1;
-    }
-    for &row in optional_rows {
-        priority[row] = 2;
-    }
-    let mut independent = vec![false; matrix.rows()];
-    // Process sparse physical rows before denser rows. In particular,
-    // direct source constraints must not be buried behind a long chain
-    // of equivalent normalized pivots with correlated rounding errors.
-    // Preserve the order of late and optional constraints: their priority
-    // is physical policy, not a matrix fill-reduction heuristic.
-    let mut order: Vec<_> = (0..matrix.rows()).collect();
-    order.sort_unstable_by_key(|&row| {
-        let level = priority[row];
-        (level, if level == 0 { ranges[row].len() } else { 0 }, row)
-    });
-    for row in order {
-        let exponent = row_exponents[row];
-        if exponent == i32::MIN {
-            continue;
+        basis.reset(matrix.cols(), required_prefix);
+        let entries = matrix.triplets();
+        ranges.clear();
+        let mut cursor = 0;
+        for row in 0..matrix.rows() {
+            let start = cursor;
+            while entries.get(cursor).is_some_and(|entry| entry.row == row) {
+                cursor += 1;
+            }
+            ranges.push(start..cursor);
         }
-        let terms = entries[ranges[row].clone()]
-            .iter()
-            .filter(|entry| entry.value != 0.)
-            .map(|entry| {
-                (
-                    entry.col,
-                    Coefficient::scaled(entry.value, -exponent - column_exponents[entry.col]),
-                )
-            });
-        independent[row] = basis.insert_bounded(
-            terms,
-            Wide::from_real(rhs[row]).shifted(-i64::from(exponent)),
-            row_bounds.map(|bounds| Wide::from_real(bounds[row]).shifted(-i64::from(exponent))),
-        )?;
-    }
-    for &column in gauges {
-        if basis.pivots.len() == matrix.cols() {
-            break;
+        priority.clear();
+        priority.resize(matrix.rows(), 0);
+        for &row in late_rows {
+            priority[row] = 1;
         }
-        basis.insert([(column, Coefficient::exact(1.))], Wide::ZERO)?;
+        for &row in optional_rows {
+            priority[row] = 2;
+        }
+        independent.clear();
+        independent.resize(matrix.rows(), false);
+        // Process sparse physical rows before denser rows. In particular,
+        // direct source constraints must not be buried behind a long chain
+        // of equivalent normalized pivots with correlated rounding errors.
+        // Preserve the order of late and optional constraints: their priority
+        // is physical policy, not a matrix fill-reduction heuristic.
+        order.clear();
+        order.extend(0..matrix.rows());
+        order.sort_unstable_by_key(|&row| {
+            let level = priority[row];
+            (level, if level == 0 { ranges[row].len() } else { 0 }, row)
+        });
+        for &row in order.iter() {
+            let exponent = row_exponents[row];
+            if exponent == i32::MIN {
+                continue;
+            }
+            let terms = entries[ranges[row].clone()]
+                .iter()
+                .filter(|entry| entry.value != 0.)
+                .map(|entry| {
+                    (
+                        entry.col,
+                        Coefficient::scaled(entry.value, -exponent - column_exponents[entry.col]),
+                    )
+                });
+            independent[row] = basis.insert_bounded(
+                terms,
+                Wide::from_real(rhs.map_or(0., |rhs| rhs[row])).shifted(-i64::from(exponent)),
+                row_bounds.map(|bounds| Wide::from_real(bounds[row]).shifted(-i64::from(exponent))),
+            )?;
+        }
+        for &column in gauges {
+            if basis.pivots.len() == matrix.cols() {
+                break;
+            }
+            basis.insert([(column, Coefficient::exact(1.))], Wide::ZERO)?;
+        }
+        Ok(())
     }
-    Ok(Reduction {
-        basis,
-        column_exponents,
-        independent,
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reduction_workspace_reinitializes_every_shape_and_input() {
+        let mut workspace = Workspace::default();
+        for columns in [8, 2, 11, 1, 8] {
+            let mut matrix = SparseMatrix::new(columns + 1, columns);
+            for column in 0..columns {
+                matrix.add(column, column, 2.).unwrap();
+                matrix.add(columns, column, -1.).unwrap();
+            }
+            matrix.fold_duplicates();
+            let rhs = vec![2.; columns + 1];
+            let fresh = complete(&matrix, &rhs, &[], &[], &[columns], columns).unwrap();
+            let reused = workspace
+                .projected_step(&matrix, &rhs, &[], &[columns], columns)
+                .unwrap();
+            assert_eq!(fresh.values.as_slice(), reused.values.as_slice());
+            assert_eq!(fresh.independent, reused.independent);
+            assert_eq!(fresh.prefix_rank, reused.prefix_rank);
+            assert!(
+                workspace
+                    .projected_step(&matrix, &[], &[], &[], columns)
+                    .is_err()
+            );
+            assert_eq!(workspace.projected_rank(&matrix, columns).unwrap(), columns);
+        }
+    }
 
     #[test]
     fn projected_uncertainty_tracks_coupled_conditioning() {
@@ -902,7 +1038,9 @@ mod projected_tests {
             for scale in [1e-12, 1e-6, 1., 1e6, 1e12] {
                 let (matrix, rhs) = derivative_chain(depth, depth + 2, scale);
                 assert_eq!(
-                    projected_rank(&matrix, 2 * width).unwrap(),
+                    Workspace::default()
+                        .projected_rank(&matrix, 2 * width)
+                        .unwrap(),
                     2 * width,
                     "depth={depth}, scale={scale:e}"
                 );
@@ -1091,6 +1229,7 @@ mod storage_tests {
             state
         };
         let mut digest = 0xcbf2_9ce4_8422_2325;
+        let mut reduction = Workspace::default();
         for columns in 2..=18 {
             for case in 0..32 {
                 let rows = columns * 2;
@@ -1111,22 +1250,23 @@ mod storage_tests {
                     }
                 }
                 matrix.fold_duplicates();
-                let reduction = reduce(
-                    &matrix,
-                    &rhs,
-                    &[],
-                    &[rows - 2],
-                    &[rows - 1],
-                    prefix,
-                    Some(&bounds),
-                )
-                .unwrap();
+                reduction
+                    .reduce(ReductionProblem {
+                        matrix: &matrix,
+                        rhs: Some(&rhs),
+                        gauges: &[],
+                        late_rows: &[rows - 2],
+                        optional_rows: &[rows - 1],
+                        required_prefix: prefix,
+                        row_bounds: Some(&bounds),
+                    })
+                    .unwrap();
                 mix(&mut digest, reduction.basis.remaining_work as u64);
                 mix(&mut digest, reduction.basis.prefix_rank() as u64);
                 for pivot in &reduction.basis.pivots {
                     mix(&mut digest, pivot.column as u64);
                 }
-                for independent in reduction.independent {
+                for &independent in &reduction.independent {
                     mix(&mut digest, u64::from(independent));
                 }
                 let solution = reduction
@@ -1176,17 +1316,19 @@ mod storage_tests {
         matrix.fold_duplicates();
         let start = Instant::now();
         let mut digest = 0xcbf2_9ce4_8422_2325;
+        let mut reduction = Workspace::default();
         for _ in 0..200 {
-            let reduction = reduce(
-                black_box(&matrix),
-                black_box(&rhs),
-                &[],
-                &[],
-                &[],
-                columns,
-                Some(&bounds),
-            )
-            .unwrap();
+            reduction
+                .reduce(ReductionProblem {
+                    matrix: black_box(&matrix),
+                    rhs: Some(black_box(&rhs)),
+                    gauges: &[],
+                    late_rows: &[],
+                    optional_rows: &[],
+                    required_prefix: columns,
+                    row_bounds: Some(&bounds),
+                })
+                .unwrap();
             let solution = reduction
                 .basis
                 .solution(&reduction.column_exponents)
