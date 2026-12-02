@@ -1275,8 +1275,12 @@ pub(super) fn consistent_derivative_start(
             // The conserved prehistory is the physical storage at the
             // solved bias, not the scalar companion's scratch slots.
             let seed = dae.extend_seed(request.solution, trial.values())?;
+            // Stationary prehistory still needs a first-order germ: devices
+            // with non-exact differential storage cannot evaluate a rate
+            // from a zeroth-order state alone.
+            let stationary = Vector::zeros(seed.len());
             let prehistory = dae.evaluate_taylor(
-                std::slice::from_ref(&seed),
+                &[seed, stationary],
                 0.,
                 forcing.timing.step(),
                 crate::devices::Limit::Left,
