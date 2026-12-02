@@ -10,8 +10,7 @@
 //! differ).
 use std::path::Path;
 
-#[path = "support/bsim_physical.rs"]
-mod bsim_physical;
+include!("support/bsim_physical.rs");
 
 use ngspice_rs::analysis::{Plot, RunConfig};
 use ngspice_rs::netlist::Parser;
@@ -919,7 +918,7 @@ fn physical_taylor_preserves_terminal_incidence_and_split_charge_histories()
                 .parse_deck(&parse_deck_text(Path::new("bsim4-physical.cir"), &text))?;
             let mut c = Circuit::from_netlist(&deck)?;
             c.finalize()?;
-            bsim_physical::verify_germ(&c, &ModelContext::default(), polarity)?;
+            verify_bsim_germ(&c, &ModelContext::default(), polarity)?;
         }
     }
     Ok(())

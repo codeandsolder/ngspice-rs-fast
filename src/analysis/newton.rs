@@ -152,18 +152,42 @@ pub fn solve<T>(
     solve_counted(initial, branch_rows, options, load).map_err(|failure| failure.error)
 }
 
+/// Why a fully loaded but unaccepted iterate was retained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewtonResumeReason {
+    /// `NIiter` exceeded the per-solve iteration limit.
+    IterationLimit,
+    /// The loaded system could not produce a usable Newton update.
+    NumericalFailure,
+}
+
+/// A coherent, disposable iterate after a numerical failure. Neither the
+/// values nor its load trial has passed the acceptance tests.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewtonResume<T> {
+    /// The finite iterate used by the last load.
+    pub values: Vector,
+    /// The device state produced by that load, not accepted history.
+    pub trial: T,
+    /// The phase of that load (`NIiter` returns before advancing it).
+    pub phase: IterationPhase,
+    /// Whether a timestep retry may use this coordinate seed.
+    pub reason: NewtonResumeReason,
+}
+
 /// A failed Newton solve and the number of iterations it consumed.
 #[derive(Debug, Clone, PartialEq)]
-pub struct NewtonFailure {
+pub struct NewtonFailure<T> {
     /// Why the solve failed (unchanged from [`solve`]).
     pub error: SpiceError,
     /// Load attempts, including a failed load. C checks the iteration limit
     /// after a solve, so an exhausted solve includes the over-limit pass.
     pub iterations: usize,
-    /// At the iteration limit: the iterate the last load used. `NIiter`
-    /// returns `E_ITERLIM` before swapping `CKTrhs` and `CKTrhsOld`, so this is
-    /// the `CKTrhsOld` the next solve (`dctran.c`'s retry) starts from.
-    pub last_iterate: Option<Vector>,
+    /// C's `CKTrhsOld`, `CKTstate0` and `MODEINITF` at a failed numerical solve.
+    /// A continuation closing solve can resume them, while a transient
+    /// retry uses only the coordinate seed of an iteration-limit failure.
+    /// Errors before a complete finite load need not have a coherent state.
+    pub resume: Option<Box<NewtonResume<T>>>,
 }
 
 /// [`solve`] that also reports the work a failed solve used, so a caller owning a
@@ -176,7 +200,7 @@ pub fn solve_counted<T>(
     branch_rows: &[bool],
     options: &NewtonOptions,
     load: impl FnMut(&Vector) -> SpiceResult<(SparseMatrix, Vector, T)>,
-) -> Result<NewtonSolution<T>, NewtonFailure> {
+) -> Result<NewtonSolution<T>, NewtonFailure<T>> {
     solve_counted_limited(initial, branch_rows, None, options, load)
 }
 
@@ -196,7 +220,7 @@ pub fn solve_counted_limited<T>(
     limited_rows: Option<&[bool]>,
     options: &NewtonOptions,
     mut load: impl FnMut(&Vector) -> SpiceResult<(SparseMatrix, Vector, T)>,
-) -> Result<NewtonSolution<T>, NewtonFailure> {
+) -> Result<NewtonSolution<T>, NewtonFailure<T>> {
     let mut storage = LoadStorage::default();
     iterate(
         IterationInput {
@@ -238,6 +262,9 @@ pub enum PhasePolicy {
     /// The first transient timepoint (`MODEINITTRAN`): loaded as
     /// [`Self::Predicted`], but `NIiter` reorders on its first two passes.
     InitialTransient,
+    /// Resume the initialization phase of a failed regularized Newton load.
+    /// The caller supplies its disposable trial as the predecessor.
+    Resume(IterationPhase),
 }
 
 /// [`solve_counted`] for device trials with C's Newton phases.
@@ -278,7 +305,7 @@ pub fn solve_phased(
         Option<&TrialState>,
     ) -> SpiceResult<(SparseMatrix, Vector, TrialState)>,
     device_test: impl FnMut(&Vector, &Vector, &TrialState) -> SpiceResult<bool>,
-) -> Result<NewtonSolution<TrialState>, NewtonFailure> {
+) -> Result<NewtonSolution<TrialState>, NewtonFailure<TrialState>> {
     let mut storage = LoadStorage::default();
     solve_phased_into(
         IterationInput {
@@ -315,9 +342,17 @@ fn solve_phased_into(
         &mut LoadStorage<TrialState>,
     ) -> SpiceResult<TrialState>,
     device_test: impl FnMut(&Vector, &Vector, &TrialState) -> SpiceResult<bool>,
-) -> Result<NewtonSolution<TrialState>, NewtonFailure> {
+) -> Result<NewtonSolution<TrialState>, NewtonFailure<TrialState>> {
     let options = input.options;
+    if matches!(policy, PhasePolicy::Resume(_)) && continued.is_none() {
+        return Err(NewtonFailure {
+            error: failure("resuming Newton requires its previous load trial"),
+            iterations: 0,
+            resume: None,
+        });
+    }
     let first = match (policy, &continued) {
+        (PhasePolicy::Resume(phase), _) => phase,
         (_, Some(_)) => IterationPhase::Float,
         (PhasePolicy::OperatingPoint, None) => IterationPhase::Junction,
         (PhasePolicy::Predicted | PhasePolicy::InitialTransient, None) => IterationPhase::Predict,
@@ -435,7 +470,7 @@ impl CircuitNewton<'_, '_> {
         policy: PhasePolicy,
         continued: Option<TrialState>,
         mut after_load: impl FnMut(IterationPhase, &mut SparseMatrix, &mut Vector) -> SpiceResult<()>,
-    ) -> Result<NewtonSolution<TrialState>, NewtonFailure> {
+    ) -> Result<NewtonSolution<TrialState>, NewtonFailure<TrialState>> {
         // Both stamping and convergence read the same attempt-bound model
         // and accepted history, with no second caller-supplied identity.
         let BoundCircuitLoad {
@@ -583,7 +618,7 @@ impl<T> LoadStorage<T> {
         self.retain_linearization = self.physical_bias && options.retain_linearization;
     }
 
-    const fn begin_iteration(&mut self, progress: &mut Progress) -> usize {
+    const fn begin_iteration(&mut self, progress: &mut Progress<T>) -> usize {
         progress.iterations += 1;
         let iteration = progress.iterations;
         // A prolonged absolute-coordinate bias solve may be unable to pass
@@ -727,6 +762,24 @@ struct Phases<T, F> {
 }
 
 impl<T, F> Phases<T, F> {
+    /// Float is the only mode in which the current load may be accepted.
+    /// The first floating pass after a nodeset-fixed phase is compulsory.
+    const fn float_converged(
+        nodesets: bool,
+        phase: IterationPhase,
+        noncon: bool,
+        ipass: &mut bool,
+    ) -> bool {
+        if !matches!(phase, IterationPhase::Float) {
+            return false;
+        }
+        let pending = nodesets && *ipass;
+        if nodesets {
+            *ipass = false;
+        }
+        !noncon && !pending
+    }
+
     /// C's MODEINITF transition after a nonconverged/initializing load.
     /// `MODEINITFLOAT` leaves the mode unchanged; its convergence decision
     /// and special nodeset `ipass` still belong to the main iteration loop.
@@ -761,16 +814,68 @@ impl<T, F> Phases<T, F> {
 }
 
 /// Counts load attempts and owns the retry iterate for all Newton entry points.
-#[derive(Default)]
-struct Progress {
+struct Progress<T> {
     iterations: usize,
-    last_iterate: Option<Vector>,
+    resume: Option<Box<NewtonResume<T>>>,
+}
+
+impl<T> Default for Progress<T> {
+    fn default() -> Self {
+        Self {
+            iterations: 0,
+            resume: None,
+        }
+    }
+}
+
+impl<T> Progress<T> {
+    fn retain_failure(
+        &mut self,
+        error: SpiceError,
+        guess: &mut Vector,
+        trial: T,
+        phase: IterationPhase,
+        reason: NewtonResumeReason,
+    ) -> SpiceError {
+        if matches!(error, SpiceError::Numerical { .. }) && guess.is_finite() {
+            self.resume = Some(Box::new(NewtonResume {
+                values: std::mem::take(guess),
+                trial,
+                phase,
+                reason,
+            }));
+        }
+        error
+    }
+
+    /// Validate the solved coordinate before consuming the loaded trial.
+    /// On failure transfer the state belonging to the current load, not
+    /// the unsuccessful Newton update.
+    fn checked_trial(
+        &mut self,
+        buffers: &mut IterateBuffers,
+        trial: T,
+        phase: IterationPhase,
+        options: &NewtonOptions,
+    ) -> SpiceResult<T> {
+        match check_iteration_result(self.iterations, &buffers.next, options) {
+            Ok(()) => Ok(trial),
+            Err(error) => {
+                let reason = if buffers.next.is_finite() {
+                    NewtonResumeReason::IterationLimit
+                } else {
+                    NewtonResumeReason::NumericalFailure
+                };
+                Err(self.retain_failure(error, &mut buffers.current, trial, phase, reason))
+            }
+        }
+    }
 }
 
 /// Per-attempt progress and disposable iterate buffers. The buffers are
 /// returned to the persistent load workspace on both success and failure.
-struct IterationScratch {
-    progress: Progress,
+struct IterationScratch<T> {
+    progress: Progress<T>,
     buffers: IterateBuffers,
 }
 
@@ -781,7 +886,7 @@ fn iterate<T, F: Fn(&T) -> bool>(
     load: impl FnMut(&Vector, IterationPhase, Option<&T>, &mut LoadStorage<T>) -> SpiceResult<T>,
     device_test: impl FnMut(&Vector, &Vector, &T) -> SpiceResult<bool>,
     release_previous: impl Fn(&mut T),
-) -> Result<NewtonSolution<T>, NewtonFailure> {
+) -> Result<NewtonSolution<T>, NewtonFailure<T>> {
     let mut scratch = IterationScratch {
         progress: Progress::default(),
         buffers: std::mem::take(&mut storage.buffers),
@@ -799,7 +904,7 @@ fn iterate<T, F: Fn(&T) -> bool>(
     result.map_err(|error| NewtonFailure {
         error,
         iterations: scratch.progress.iterations,
-        last_iterate: scratch.progress.last_iterate,
+        resume: scratch.progress.resume,
     })
 }
 
@@ -850,7 +955,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
     mut load: impl FnMut(&Vector, IterationPhase, Option<&T>, &mut LoadStorage<T>) -> SpiceResult<T>,
     mut device_test: impl FnMut(&Vector, &Vector, &T) -> SpiceResult<bool>,
     release_previous: impl Fn(&mut T),
-    scratch: &mut IterationScratch,
+    scratch: &mut IterationScratch<T>,
 ) -> SpiceResult<NewtonSolution<T>> {
     let IterationInput {
         initial,
@@ -888,9 +993,9 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         let probe_transient = storage.probe_transient;
         let (matrix, rhs) = storage.checked_system(n)?;
         reorder |= phase == IterationPhase::Junction;
-        match linearised_solve(matrix, rhs, buffers, reorder, options, linearization)? {
-            crate::maths::NiStep::Solved => reorder = false,
-            crate::maths::NiStep::ZeroPivot => {
+        match linearised_solve(matrix, rhs, buffers, reorder, options, linearization) {
+            Ok(crate::maths::NiStep::Solved) => reorder = false,
+            Ok(crate::maths::NiStep::ZeroPivot) => {
                 // E_SINGULAR from SMPluFac: NISHOULDREORDER and `continue`,
                 // reloading at the same iterate.
                 reorder = true;
@@ -898,19 +1003,37 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
                 storage.spare_trial = previous.replace(trial);
                 continue;
             }
-        }
-        let noncon = {
-            let (guess, next) = (&mut buffers.current, &mut buffers.next);
-            if phases.damped {
-                damp(next, guess, branch_rows, limited_rows, options.voltage_step);
+            Err(error) => {
+                return Err(progress.retain_failure(
+                    error,
+                    &mut buffers.current,
+                    trial,
+                    phase,
+                    NewtonResumeReason::NumericalFailure,
+                ));
             }
-            reconstruct_storage(matrix, rhs, next, private_storage)?;
-            check_iteration_result(progress, guess, next, options)?;
-            flagged
-                || iterno == 1
-                || !converged(next, guess, branch_rows, coordinate_kinds, options)
-                || device_test(next, guess, &trial)?
-        };
+        }
+        if phases.damped {
+            damp(
+                &mut buffers.next,
+                &buffers.current,
+                branch_rows,
+                limited_rows,
+                options.voltage_step,
+            );
+        }
+        reconstruct_storage(matrix, rhs, &mut buffers.next, private_storage)?;
+        trial = progress.checked_trial(buffers, trial, phase, options)?;
+        let noncon = flagged
+            || iterno == 1
+            || !converged(
+                &buffers.next,
+                &buffers.current,
+                branch_rows,
+                coordinate_kinds,
+                options,
+            )
+            || device_test(&buffers.next, &buffers.current, &trial)?;
         let decision = CorrectionCheck {
             noncon,
             phase,
@@ -921,7 +1044,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
         }
         .decide_loaded(linearization, matrix, rhs, buffers)?;
         storage.correction = decision.correction;
-        let mut noncon = decision.noncon;
+        let noncon = decision.noncon;
         if decision.replay {
             // Retain the same iterate, phase and predecessor for the probe.
             release_previous(&mut trial);
@@ -929,14 +1052,8 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             continue;
         }
         let (guess, next) = (&mut buffers.current, &mut buffers.next);
-        if phase == IterationPhase::Float {
-            if phases.nodesets {
-                noncon |= ipass;
-                ipass = false;
-            }
-            if !noncon {
-                return Ok(accept_loaded(storage, guess, next, trial, previous, iterno));
-            }
+        if Phases::<T, F>::float_converged(phases.nodesets, phase, noncon, &mut ipass) {
+            return Ok(accept_loaded(storage, guess, next, trial, previous, iterno));
         }
         Phases::<T, F>::advance(
             phases.initial_transient,
@@ -1183,16 +1300,14 @@ fn damp(
     }
 }
 fn check_iteration_result(
-    progress: &mut Progress,
-    guess: &mut Vector,
+    iterations: usize,
     next: &Vector,
     options: &NewtonOptions,
 ) -> SpiceResult<()> {
     if !next.is_finite() {
         return Err(failure("nonfinite Newton iterate"));
     }
-    if progress.iterations > options.max_iterations {
-        progress.last_iterate = Some(std::mem::take(guess));
+    if iterations > options.max_iterations {
         return Err(failure(format!(
             "Newton iteration limit ({}) reached",
             options.max_iterations
@@ -1475,13 +1590,116 @@ mod tests {
         storage.buffers.next = first.next;
         let failed = run(&initial, &mut storage, true).unwrap_err();
         assert_eq!(failed.iterations, options.max_iterations + 1);
-        let last = failed.last_iterate.unwrap();
+        let last = failed.resume.unwrap().values;
         assert_eq!(last.as_slice(), &[8., -8.]);
         assert!(expected.contains(&last.as_slice().as_ptr()));
         storage.buffers.current = last;
         let recovered = run(&initial, &mut storage, false).unwrap();
         assert_eq!(recovered.values.as_slice(), &[2., -2.]);
         assert!(addresses.iter().all(|address| expected.contains(address)));
+    }
+
+    #[test]
+    fn failed_load_retains_matching_trial_and_initialization_phase() {
+        let options = NewtonOptions {
+            max_iterations: 2,
+            voltage_step: 100.,
+            ..NewtonOptions::default()
+        };
+        // A nonconvergent scalar map never leaves MODEINITFIX.
+        // Return the loaded coordinate as the trial to prove ownership.
+        let failed = solve_counted(&Vector::zeros(1), &[false], &options, |x| {
+            let value = x.get(0).unwrap();
+            let mut matrix = SparseMatrix::new(1, 1);
+            matrix.add(0, 0, 1.)?;
+            let mut rhs = Vector::zeros(1);
+            rhs.set(0, value + 1.)?;
+            Ok((matrix, rhs, value))
+        })
+        .unwrap_err();
+        assert_eq!(failed.iterations, 3);
+        let resume = failed.resume.unwrap();
+        assert_eq!(resume.phase, IterationPhase::Fix);
+        assert_eq!(resume.reason, NewtonResumeReason::IterationLimit);
+        assert_eq!(resume.values.as_slice(), &[2.]);
+        assert_eq!(resume.trial.to_bits(), 2_f64.to_bits());
+    }
+
+    #[test]
+    fn singular_loaded_system_retains_the_loaded_state_without_claiming_an_iteration_limit() {
+        let options = NewtonOptions::default();
+        let initial = Vector::zeros(1);
+        let failed = solve_counted(&initial, &[false], &options, |_| {
+            Ok((SparseMatrix::new(1, 1), Vector::zeros(1), 42_u32))
+        })
+        .unwrap_err();
+        let resume = failed.resume.unwrap();
+        assert_eq!(resume.reason, NewtonResumeReason::NumericalFailure);
+        assert_eq!(resume.values, initial);
+        assert_eq!(resume.trial, 42);
+    }
+
+    #[test]
+    fn closing_resume_uses_the_retained_phase_and_device_state() {
+        let history = StateHistory::new(1);
+        let options = NewtonOptions {
+            max_iterations: 2,
+            ..NewtonOptions::default()
+        };
+        let build = |value: Real,
+                     next: Real,
+                     phase: IterationPhase,
+                     previous: Option<&TrialState>|
+         -> SpiceResult<_> {
+            let mut trial = history.trial_in(phase, previous)?;
+            history.device(&mut trial, 0..1)?.set(0, value)?;
+            let mut matrix = SparseMatrix::new(1, 1);
+            matrix.add(0, 0, 1.)?;
+            let mut rhs = Vector::zeros(1);
+            rhs.set(0, next)?;
+            Ok((matrix, rhs, trial))
+        };
+        let failure = solve_phased(
+            &Vector::zeros(1),
+            &[false],
+            None,
+            &options,
+            PhasePolicy::OperatingPoint,
+            None,
+            |x, phase, previous| {
+                let v = x.get(0).unwrap();
+                build(v, v + 1., phase, previous)
+            },
+            |_, _, _| Ok(false),
+        )
+        .unwrap_err();
+        let resume = failure.resume.unwrap();
+        assert_eq!(resume.phase, IterationPhase::Fix);
+        assert_eq!(resume.trial.phase(), resume.phase);
+        assert_eq!(resume.trial.values(), resume.values.as_slice());
+        let mut first = true;
+        let solved = solve_phased(
+            &resume.values,
+            &[false],
+            None,
+            &NewtonOptions::default(),
+            PhasePolicy::Resume(resume.phase),
+            Some(resume.trial),
+            |x, phase, previous| {
+                if first {
+                    assert_eq!(phase, IterationPhase::Fix);
+                    assert_eq!(previous.unwrap().values(), x.as_slice());
+                    first = false;
+                }
+                build(x.get(0).unwrap(), 3., phase, previous)
+            },
+            |_, _, _| Ok(false),
+        )
+        .unwrap();
+        assert!(!first);
+        assert_eq!(solved.values.as_slice(), &[3.]);
+        assert_eq!(solved.trial.values(), &[3.]);
+        assert_eq!(solved.trial.phase(), IterationPhase::Float);
     }
 
     /// Exercise the correction policy through the actual Newton driver, not
@@ -1640,7 +1858,7 @@ mod tests {
         assert_eq!(failed.error, error);
         assert_eq!(loads, 2);
         assert_eq!(failed.iterations, loads);
-        assert!(failed.last_iterate.is_none());
+        assert!(failed.resume.is_none());
     }
 
     #[test]

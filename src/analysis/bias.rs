@@ -9,7 +9,7 @@
 //! for the remaining differences from ngspice.
 use crate::analysis::newton::{
     self, CircuitLoad, CircuitNewton, CircuitNewtonWorkspace, NewtonFailure, NewtonOptions,
-    NewtonSolution, PhasePolicy,
+    NewtonResume, NewtonSolution, PhasePolicy,
 };
 use crate::devices::{
     Circuit, Forcing, IterationPhase, ModelContext, PreparedRun, StateHistory, TrialState,
@@ -1115,11 +1115,27 @@ fn solve(
 /// A stage failure, classified for the strategy driver.
 enum Halt {
     /// Numerical failure: the next strategy may still succeed.
-    Retry(String),
+    Retry(Retry),
     /// Anything else (structural, device, unsupported): never masked by retries.
     Fatal(SpiceError),
     /// The total iteration budget ended the attempt.
     Budget(String),
+}
+
+/// Numerical retry data is disposable. Adaptive backtracking discards it;
+/// a terminal gmin failure may use it for the original-equation solve.
+struct Retry {
+    detail: String,
+    resume: Option<Box<NewtonResume<TrialState>>>,
+}
+
+impl Halt {
+    fn retry(detail: impl Into<String>) -> Self {
+        Self::Retry(Retry {
+            detail: detail.into(),
+            resume: None,
+        })
+    }
 }
 
 /// How one continuation stage modifies the original equations.
@@ -1235,6 +1251,7 @@ enum Plan<'p> {
     FixedGmin {
         start: &'p Vector,
         ladder: Vec<Real>,
+        close_on_failure: bool,
     },
     FixedSource {
         start: &'p Vector,
@@ -1294,6 +1311,7 @@ impl ContinuationPolicy {
                     Plan::FixedGmin {
                         start: seed,
                         ladder: gmin.as_slice().to_vec(),
+                        close_on_failure: false,
                     }
                 });
                 plan.push(source.as_ref().map_or(
@@ -1320,6 +1338,7 @@ impl ContinuationPolicy {
                     Stepping::Fixed(steps) => plan.push(Plan::FixedGmin {
                         start: seed,
                         ladder: stepping.spice3_ladder(self.gmin_seed(gmin), steps)?,
+                        close_on_failure: true,
                     }),
                 }
                 plan.push(match stepping.source {
@@ -1362,13 +1381,28 @@ impl Engine<'_> {
         report: &mut DcReport,
         plan: &[Plan<'_>],
     ) -> SpiceResult<NewtonSolution<TrialState>> {
-        for planned in plan {
-            match self.attempt(report, planned) {
+        let mut direct_resume = None;
+        for (index, planned) in plan.iter().enumerate() {
+            match self.attempt(report, planned, direct_resume.take()) {
                 Ok(solved) => {
                     report.outcome = DcOutcome::Converged(planned.strategy());
                     return Ok(solved);
                 }
-                Err(Halt::Retry(_)) => {}
+                Err(Halt::Retry(retry)) => {
+                    if matches!(planned, Plan::Direct(_))
+                        && matches!(
+                            plan.get(index + 1),
+                            Some(Plan::FixedGmin {
+                                close_on_failure: true,
+                                ..
+                            })
+                        )
+                    {
+                        direct_resume = retry.resume;
+                    } else if let Some(resume) = retry.resume {
+                        self.workspace.recycle_current(resume.values);
+                    }
+                }
                 Err(Halt::Fatal(error)) => {
                     report.outcome = DcOutcome::NonRetryableFailure;
                     return Err(error);
@@ -1439,13 +1473,15 @@ impl Engine<'_> {
     }
 
     /// One disposable Newton solve of the typed stage; charges the budget.
-    /// `continued` is the preceding stage's converged trial, if any.
+    /// `continued` is the preceding converged stage or the disposable
+    /// loaded trial explicitly resumed by a closing solve.
     fn stage(
         &mut self,
         report: &mut DcReport,
         stage: Stage,
         guess: &Vector,
         continued: Option<TrialState>,
+        resume_phase: Option<IterationPhase>,
     ) -> Result<NewtonSolution<TrialState>, Halt> {
         let Point {
             scale,
@@ -1512,11 +1548,16 @@ impl Engine<'_> {
             guess,
             // Continuation strategies restart like CKTop; only the direct
             // attempt may continue a predicted point.
-            if strategy == DcStrategy::Direct {
-                self.policy
-            } else {
-                PhasePolicy::OperatingPoint
-            },
+            resume_phase.map_or_else(
+                || {
+                    if strategy == DcStrategy::Direct {
+                        self.policy
+                    } else {
+                        PhasePolicy::OperatingPoint
+                    }
+                },
+                PhasePolicy::Resume,
+            ),
             continued,
             |phase, matrix, rhs| {
                 // cktload.c: nodeset rows only in MODEINITJCT/MODEINITFIX;
@@ -1541,27 +1582,61 @@ impl Engine<'_> {
             iterations,
             error: error.map(ToString::to_string),
         });
+        Self::stage_result(
+            result,
+            reduced && iterations >= options.max_iterations,
+            describe,
+        )
+    }
+
+    fn stage_result(
+        result: Result<NewtonSolution<TrialState>, NewtonFailure<TrialState>>,
+        cut_short: bool,
+        describe: impl FnOnce() -> String,
+    ) -> Result<NewtonSolution<TrialState>, Halt> {
         // A failure that used the whole budget-reduced allowance may only have
         // been cut short by the budget, so it ends the attempt.
-        let cut_short = reduced && iterations >= options.max_iterations;
         match result {
             Ok(solved) => Ok(solved),
             Err(NewtonFailure {
                 error: error @ SpiceError::Numerical { .. },
-                last_iterate,
+                resume,
                 ..
             }) => {
-                if let Some(last) = last_iterate {
-                    self.workspace.recycle_current(last);
-                }
                 let detail = format!("{}: {error}", describe());
                 Err(if cut_short {
                     Halt::Budget(format!("{detail} (iteration limit reduced by the budget)"))
                 } else {
-                    Halt::Retry(detail)
+                    Halt::Retry(Retry { detail, resume })
                 })
             }
             Err(NewtonFailure { error, .. }) => Err(Halt::Fatal(error)),
+        }
+    }
+
+    fn close_after_failure(
+        &mut self,
+        report: &mut DcReport,
+        closing: Stage,
+        retry: Retry,
+        guess: &Vector,
+        continued: Option<TrialState>,
+        fallback_phase: Option<IterationPhase>,
+    ) -> Result<NewtonSolution<TrialState>, Halt> {
+        if let Some(resume) = retry.resume {
+            let NewtonResume {
+                values,
+                trial,
+                phase,
+                ..
+            } = *resume;
+            let result = self.stage(report, closing, &values, Some(trial), Some(phase));
+            self.workspace.recycle_current(values);
+            result
+        } else {
+            // An error before a coherent load
+            // cannot provide disposable Newton state. Use the last safe seed.
+            self.stage(report, closing, guess, continued, fallback_phase)
         }
     }
 
@@ -1572,17 +1647,41 @@ impl Engine<'_> {
         start: &Vector,
         stages: impl Iterator<Item = Stage>,
         closing: Stage,
+        close_on_failure: bool,
+        direct_resume: Option<Box<NewtonResume<TrialState>>>,
     ) -> Result<NewtonSolution<TrialState>, Halt> {
-        let mut guess = start.clone();
-        let mut continued = None;
+        let (mut guess, mut continued, mut resume_phase) = direct_resume.map_or_else(
+            || (start.clone(), None, None),
+            |resume| {
+                let NewtonResume { values, trial, .. } = *resume;
+                // spice3_gmin retains CKTrhsOld and CKTstate0, but CKTop
+                // deliberately resets CKTmode to firstmode.
+                (values, Some(trial), Some(IterationPhase::Junction))
+            },
+        );
         for stage in stages {
-            let solved = self.stage(report, stage, &guess, continued)?;
+            let phase = resume_phase.take();
+            let previous = if close_on_failure {
+                continued.clone()
+            } else {
+                continued.take()
+            };
+            let solved = match self.stage(report, stage, &guess, previous, phase) {
+                Ok(solved) => solved,
+                Err(Halt::Retry(retry)) if close_on_failure => {
+                    let result =
+                        self.close_after_failure(report, closing, retry, &guess, continued, phase);
+                    self.workspace.recycle_current(guess);
+                    return result;
+                }
+                Err(halt) => return Err(halt),
+            };
             self.workspace
                 .recycle_current(std::mem::replace(&mut guess, solved.values));
             self.workspace.recycle_next(solved.next);
             continued = Some(solved.trial);
         }
-        let result = self.stage(report, closing, &guess, continued);
+        let result = self.stage(report, closing, &guess, continued, None);
         self.workspace.recycle_current(guess);
         result
     }
@@ -1597,10 +1696,10 @@ impl Engine<'_> {
         stage: Stage,
     ) -> Result<NewtonSolution<TrialState>, Halt> {
         if let Some(from) = from {
-            self.stage(report, stage, &from.values, Some(from.trial.clone()))
+            self.stage(report, stage, &from.values, Some(from.trial.clone()), None)
         } else {
             let zero = Vector::zeros(self.prepared.circuit().unknown_count());
-            self.stage(report, stage, &zero, None)
+            self.stage(report, stage, &zero, None, None)
         }
     }
 
@@ -1628,7 +1727,7 @@ impl Engine<'_> {
         let mut previous = DYNAMIC_GMIN_START;
         let mut gmin = previous / factor;
         let mut saved: Option<NewtonSolution<TrialState>> = None;
-        for _ in 0..MAX_ADAPTIVE_STAGES {
+        for index in 0..MAX_ADAPTIVE_STAGES {
             match self.step(report, saved.as_ref(), Stage::Gmin(kind, gmin)) {
                 Ok(solved) => {
                     let iterations = solved.iterations;
@@ -1653,9 +1752,29 @@ impl Engine<'_> {
                         gmin /= factor;
                     }
                 }
-                Err(Halt::Retry(detail)) => {
-                    if factor < DYNAMIC_FACTOR_FLOOR {
-                        return Err(Halt::Retry(format!("last step failed ({detail})")));
+                Err(Halt::Retry(retry)) => {
+                    // The explicit stage bound is a terminal stop, not another
+                    // backtrack. Its closing solve owns this failed load too.
+                    if factor < DYNAMIC_FACTOR_FLOOR || index + 1 == MAX_ADAPTIVE_STAGES {
+                        let closing = Stage::CloseGmin(kind);
+                        return if let Some(from) = saved.as_ref() {
+                            self.close_after_failure(
+                                report,
+                                closing,
+                                retry,
+                                &from.values,
+                                Some(from.trial.clone()),
+                                None,
+                            )
+                        } else {
+                            let zero = Vector::zeros(self.prepared.circuit().unknown_count());
+                            self.close_after_failure(report, closing, retry, &zero, None, None)
+                        };
+                    }
+                    // Ordinary backtracking restores the previous converged
+                    // state, never the failed trial.
+                    if let Some(resume) = retry.resume {
+                        self.workspace.recycle_current(resume.values);
                     }
                     factor = factor.sqrt().sqrt();
                     gmin = previous / factor;
@@ -1663,10 +1782,7 @@ impl Engine<'_> {
                 Err(halt) => return Err(halt),
             }
         }
-        Err(Halt::Retry(format!(
-            "stopped after {MAX_ADAPTIVE_STAGES} adaptive stages at {} {gmin:e} S",
-            if junction { "junction gmin" } else { "gmin" }
-        )))
+        self.step(report, saved.as_ref(), Stage::CloseGmin(kind))
     }
 
     /// `gillespie_src`: the circuit with every source off (with a ten-decade
@@ -1686,7 +1802,10 @@ impl Engine<'_> {
             },
         ) {
             Ok(solved) => solved,
-            Err(Halt::Retry(_)) => {
+            Err(Halt::Retry(retry)) => {
+                if let Some(resume) = retry.resume {
+                    self.workspace.recycle_current(resume.values);
+                }
                 // diagGmin = (gshunt <= 0 ? gmin : gshunt) * 10^10, then / 10.
                 let mut gmin = if self.gshunt > 0. {
                     self.gshunt
@@ -1707,7 +1826,7 @@ impl Engine<'_> {
                     }
                     gmin /= 10.;
                 }
-                last.ok_or_else(|| Halt::Retry("empty zero-source gmin ladder".into()))?
+                last.ok_or_else(|| Halt::retry("empty zero-source gmin ladder"))?
             }
             Err(halt) => return Err(halt),
         };
@@ -1739,9 +1858,13 @@ impl Engine<'_> {
                         raise *= 0.5;
                     }
                 }
-                Err(Halt::Retry(detail)) => {
+                Err(Halt::Retry(retry)) => {
+                    if let Some(resume) = retry.resume {
+                        self.workspace.recycle_current(resume.values);
+                    }
+                    let detail = retry.detail;
                     if scale - converged < GILLESPIE_MIN_PROGRESS {
-                        return Err(Halt::Retry(format!(
+                        return Err(Halt::retry(format!(
                             "stalled at source scale {converged} ({detail})"
                         )));
                     }
@@ -1756,12 +1879,12 @@ impl Engine<'_> {
                 return Ok(saved);
             }
             if raise < GILLESPIE_MIN_RAISE {
-                return Err(Halt::Retry(format!(
+                return Err(Halt::retry(format!(
                     "source increment fell below {GILLESPIE_MIN_RAISE:e} at scale {converged}"
                 )));
             }
         }
-        Err(Halt::Retry(format!(
+        Err(Halt::retry(format!(
             "stopped after {MAX_ADAPTIVE_STAGES} adaptive stages at source scale {converged}"
         )))
     }
@@ -1771,18 +1894,25 @@ impl Engine<'_> {
         &mut self,
         report: &mut DcReport,
         plan: &Plan<'_>,
+        direct_resume: Option<Box<NewtonResume<TrialState>>>,
     ) -> Result<NewtonSolution<TrialState>, Halt> {
         let strategy = plan.strategy();
         let result = match plan {
-            Plan::Disabled(_) => Err(Halt::Retry(String::new())),
-            Plan::Direct(seed) => self.stage(report, Stage::Direct, seed, None),
-            Plan::FixedGmin { start, ladder } => self.walk(
+            Plan::Disabled(_) => Err(Halt::retry(String::new())),
+            Plan::Direct(seed) => self.stage(report, Stage::Direct, seed, None, None),
+            Plan::FixedGmin {
+                start,
+                ladder,
+                close_on_failure,
+            } => self.walk(
                 report,
                 start,
                 ladder
                     .iter()
                     .map(|gmin| Stage::Gmin(GminKind::Nodal, *gmin)),
                 Stage::CloseGmin(GminKind::Nodal),
+                *close_on_failure,
+                direct_resume,
             ),
             Plan::FixedSource {
                 start,
@@ -1796,6 +1926,8 @@ impl Engine<'_> {
                     gmin: *gmin,
                 }),
                 Stage::CloseSource,
+                false,
+                None,
             ),
             Plan::Dynamic {
                 kind,
@@ -1819,9 +1951,8 @@ impl Engine<'_> {
             Err(_) if matches!(plan, Plan::Disabled(_)) => {
                 (AttemptOutcome::Disabled, String::new())
             }
-            Err(Halt::Retry(detail) | Halt::Budget(detail)) => {
-                (AttemptOutcome::Failed, detail.clone())
-            }
+            Err(Halt::Retry(retry)) => (AttemptOutcome::Failed, retry.detail.clone()),
+            Err(Halt::Budget(detail)) => (AttemptOutcome::Failed, detail.clone()),
             Err(Halt::Fatal(error)) => (AttemptOutcome::Failed, error.to_string()),
         };
         report.attempts.push(DcAttempt {
