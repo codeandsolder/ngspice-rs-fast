@@ -1264,8 +1264,8 @@ impl Device for Mesa {
             capgd,
             ggs,
             ggd,
-            source_companion,
-            drain_companion,
+            ggspp: source_companion,
+            ggdpp: drain_companion,
         } = self.ac_point(
             &derived,
             vgs,
