@@ -583,7 +583,7 @@ impl GateStamp<'_> {
             terminals,
             inner,
             polarity: pol,
-            multiplicity: multiplicity,
+            multiplicity,
             series: [drain_series, source_series],
         } = self;
         start.report(&mut context.states, loaded)?;
