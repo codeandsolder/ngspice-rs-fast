@@ -2626,7 +2626,8 @@ mod tests {
                             let czf2 = cz / f2;
                             let edge_squared = fcp * fcp;
                             let linear_tail = f3 * (v - fcp);
-                            let quadratic_tail = (m / (p + p)) * (v * v - edge_squared);
+                            let voltage_squared = v * v;
+                            let quadratic_tail = (m / (p + p)) * (voltage_squared - edge_squared);
                             let tail = czf2 * (linear_tail + quadratic_tail);
                             let edge_charge = cz * f1;
                             let c = czf2 * (f3 + m * v / p);
