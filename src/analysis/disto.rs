@@ -280,11 +280,11 @@ mod tests {
             .values()
             .collect();
         assert_eq!(one, vec![1e3]);
-        let oct: Vec<_> = frequencies(&card(Stepping::Octave, 1, 1., 8.), 1e-3)
+        let oct = frequencies(&card(Stepping::Octave, 1, 1., 8.), 1e-3)
             .unwrap()
             .values()
-            .collect();
-        assert_eq!(oct.len(), 4);
+            .count();
+        assert_eq!(oct, 4);
     }
     #[test]
     fn distortion_source_rows_and_contributions_are_checked() {

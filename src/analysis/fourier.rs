@@ -326,15 +326,10 @@ mod tests {
     }
 
     /// An evenly spaced sweep of `steps` intervals.
-    fn sweep(
-        from: Real,
-        to: Real,
-        steps: usize,
-        value: impl Fn(Real) -> Real,
-    ) -> Vec<(Real, Real)> {
+    fn sweep(from: Real, to: Real, steps: u32, value: impl Fn(Real) -> Real) -> Vec<(Real, Real)> {
         (0..=steps)
             .map(|step| {
-                let time = from + (to - from) * (step as Real) / (steps as Real);
+                let time = from + (to - from) * Real::from(step) / Real::from(steps);
                 (time, value(time))
             })
             .collect()
@@ -343,17 +338,20 @@ mod tests {
     /// The samples the resampling grid itself lands on: an exact-grid trace, so
     /// the quadrature's own error is the only one left.
     fn on_grid(value: impl Fn(Real) -> Real) -> Vec<(Real, Real)> {
-        let step = PERIOD / DIVISIONS as Real;
+        let step = PERIOD / Real::from(u32::try_from(DIVISIONS).unwrap());
         (0..=DIVISIONS)
             .map(|i| {
-                let time = (i as Real) * step;
+                let time = Real::from(u32::try_from(i).unwrap()) * step;
                 (time, value(time))
             })
             .collect()
     }
 
     fn sine(amplitude: Real, harmonic: u32, phase: Real) -> impl Fn(Real) -> Real {
-        move |time: Real| amplitude * (TAU * (harmonic as Real) * FUNDAMENTAL * time + phase).sin()
+        move |time: Real| {
+            let angle = TAU * Real::from(harmonic) * FUNDAMENTAL * time;
+            amplitude * (angle + phase).sin()
+        }
     }
 
     fn out() -> VectorRequest {
@@ -474,11 +472,8 @@ mod tests {
     #[test]
     fn a_card_without_vectors_or_without_cards_has_no_result() {
         let plot = tran(&on_grid(sine(1.0, 1, 0.0)));
-        assert!(
-            resolve(&plot, AnalysisKind::Transient, &[])
-                .unwrap()
-                .is_empty()
-        );
+        let results = resolve(&plot, AnalysisKind::Transient, &[]).unwrap();
+        assert_eq!(results, [] as [FourierAnalysis; 0]);
     }
 
     #[test]
@@ -549,14 +544,20 @@ mod tests {
         let mut rows = Vec::new();
         let mut time = 0.0;
         let mut step = 1e-6;
-        let mut index = 0_u32;
-        while time <= PERIOD {
+        for index in 1_u32.. {
+            if time > PERIOD {
+                break;
+            }
             rows.push((time, sine(1.0, 1, 0.0)(time)));
-            index += 1;
             if index.is_multiple_of(40) {
                 step *= 1.35;
             }
-            time += step;
+            let next = time + step;
+            assert!(
+                next.is_finite() && next > time,
+                "non-advancing adaptive grid"
+            );
+            time = next;
         }
         let last = rows.last().expect("rows").0;
         rows.push((PERIOD, sine(1.0, 1, 0.0)(PERIOD)));
@@ -639,11 +640,11 @@ mod tests {
     fn a_jump_at_a_grid_point_is_refused_instead_of_choosing_a_limit() {
         // A duplicated time whose values differ is an unrepresented
         // discontinuity; the grid point at half a period lands exactly on it.
-        let half = 100.0 * (PERIOD / DIVISIONS as Real);
+        let half = 100.0 * (PERIOD / Real::from(u32::try_from(DIVISIONS).unwrap()));
         let mut rows = on_grid(sine(1.0, 1, 0.0));
         let at = rows
             .iter()
-            .position(|(time, _)| *time == half)
+            .position(|(time, _)| time.to_bits() == half.to_bits())
             .expect("the sweep lands on half a period");
         assert!(
             rows[at].1.abs() < 1e-15,
@@ -794,7 +795,10 @@ mod tests {
             // Exactly constant: the amplitude is pure rounding residue.
             |_time: Real| 2.0,
             // A fundamental below the quadrature's own resolution.
-            |time: Real| 2.0 + 1e-18 * (TAU * FUNDAMENTAL * time).sin(),
+            |time: Real| {
+                let below_resolution = 1e-18 * (TAU * FUNDAMENTAL * time).sin();
+                2.0 + below_resolution
+            },
         ] {
             let error = failed(&tran(&on_grid(value)), &[out()], 9);
             assert!(matches!(error, SpiceError::Numerical { .. }), "{error}");
@@ -865,7 +869,7 @@ mod tests {
         assert!(printed(&text, "thd").abs() < 1e-14, "{text}");
     }
     /// Comparing the metadata separately and the floats by their bits also
-    /// catches signed-zero drift, unlike PartialEq alone.
+    /// catches signed-zero drift, unlike `PartialEq` alone.
     fn assert_identical(actual: &[FourierAnalysis], expected: &[FourierAnalysis]) {
         assert_eq!(actual, expected);
         let bits = |result: &FourierAnalysis| {
@@ -925,18 +929,18 @@ mod tests {
     #[test]
     fn configured_projection_shares_every_harmonic_even_across_batch_boundaries() {
         use super::{FourierSettings, resolve_with_settings};
-        let plot = tran(&sweep(0., PERIOD, 801, sine(1., 1, 0.37)));
-        // At 100k output samples eight vectors cross the 4 MiB batch bound.
-        let vectors: Vec<_> = (0..8)
-            .map(|i| if i % 2 == 0 { out() } else { current() })
-            .collect();
-        let card = card(vectors, 3);
         type Resolve = fn(
             &Plot,
             AnalysisKind,
             &[FourierCard],
             FourierSettings,
         ) -> Result<Vec<FourierAnalysis>, SpiceError>;
+        let plot = tran(&sweep(0., PERIOD, 801, sine(1., 1, 0.37)));
+        // At 100k output samples eight vectors cross the 4 MiB batch bound.
+        let vectors: Vec<_> = (0..8)
+            .map(|i| if i % 2 == 0 { out() } else { current() })
+            .collect();
+        let card = card(vectors, 3);
         let cases: [(Resolve, FourierSettings); 3] = [
             (
                 resolve_with_settings,

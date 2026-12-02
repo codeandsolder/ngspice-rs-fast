@@ -923,7 +923,7 @@ mod tests {
                 let parsed_stop = crate::primitives::parse_spice_number(&arguments[8]).unwrap();
                 let equal = almost_equal_ulps(parsed_start, parsed_stop, 3);
                 let integrated = if mode == "lin" {
-                    equal && parsed_start != parsed_stop
+                    equal && parsed_start.to_bits() != parsed_stop.to_bits()
                 } else {
                     !equal
                 };
@@ -946,8 +946,9 @@ mod tests {
     #[test]
     fn ulps_comparison_matches_c() {
         assert!(almost_equal_ulps(1.0, 1.0, 3));
-        assert!(almost_equal_ulps(1.0, 1.0 + 2.0 * f64::EPSILON, 3));
-        assert!(!almost_equal_ulps(1.0, 1.0 + 8.0 * f64::EPSILON, 3));
+        let origin = 1.0_f64.to_bits();
+        assert!(almost_equal_ulps(1.0, f64::from_bits(origin + 2), 3));
+        assert!(!almost_equal_ulps(1.0, f64::from_bits(origin + 8), 3));
         assert!(!almost_equal_ulps(1.0, -1.0, 3));
     }
 

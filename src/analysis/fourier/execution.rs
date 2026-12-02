@@ -1124,7 +1124,10 @@ mod tests {
                             match (i + trace_index) % 7 {
                                 0 => -0.,
                                 1 => Real::from_bits(1),
-                                _ => (x * 0.37).sin() * (1. + x * 0.007),
+                                _ => {
+                                    let modulation = x * 0.007;
+                                    (x * 0.37).sin() * (1. + modulation)
+                                }
                             }
                         })
                         .collect();
@@ -1172,9 +1175,9 @@ mod tests {
                 let magnitude = prepared.values.iter().map(|v| v.abs()).sum::<Real>();
                 // Naive summation has O(n*epsilon) relative-to-L1 error.
                 // The unreduced phase also has O(k*periods*TAU*epsilon) error.
-                let bound = (geometry.samples() as Real + 8. * 3. * std::f64::consts::TAU)
-                    * Real::EPSILON
-                    * magnitude;
+                let samples = Real::from(u32::try_from(geometry.samples()).unwrap());
+                let phase_error = 8. * 3. * std::f64::consts::TAU;
+                let bound = (samples + phase_error) * Real::EPSILON * magnitude;
                 for (obtained, expected) in prepared.sums.iter().zip(wanted) {
                     for (&actual, reference) in obtained.iter().zip(expected) {
                         assert!((actual - reference).abs() <= bound);

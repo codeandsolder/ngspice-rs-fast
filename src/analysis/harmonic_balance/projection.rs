@@ -247,48 +247,59 @@ mod tests {
             let lattice =
                 HarmonicLattice::new(&axes[..dimension], 2, LatticeLimits::default()).unwrap();
             let mut projection = Projection::new(&lattice, 250_000_000, 8_000_000).unwrap();
-            let m = lattice.coordinates();
-            let n = Real::from(u32::try_from(lattice.samples()).unwrap());
-            let (g, c): (Vec<_>, Vec<_>) = lattice
+            let coordinates = lattice.coordinates();
+            let samples = Real::from(u32::try_from(lattice.samples()).unwrap());
+            let (conductance, capacitance): (Vec<_>, Vec<_>) = lattice
                 .rows()
                 .map(|row| {
-                    let x = row[1] + row[2] * 0.5 + row[m - 1] * 0.8;
-                    (0.3 + (2. * x).exp(), 1e-12 * (1. + x * x))
+                    let second = row[2] * 0.5;
+                    let last = row[coordinates - 1] * 0.8;
+                    let signal = row[1] + second + last;
+                    let square = signal * signal;
+                    (0.3 + (2. * signal).exp(), 1e-12 * (1. + square))
                 })
                 .unzip();
             let mut gs = vec![Complex::ZERO; projection.size()];
             let mut cs = gs.clone();
-            projection.transform(&g, &mut gs);
-            projection.transform(&c, &mut cs);
-            let mut actual = vec![0.; m * m];
+            projection.transform(&conductance, &mut gs);
+            projection.transform(&capacitance, &mut cs);
+            let mut actual = vec![0.; coordinates * coordinates];
             projection.block(&lattice, &gs, &cs, &mut actual);
-            let mut expected = vec![0.; m * m];
-            for ((basis, &g), &c) in lattice.rows().zip(&g).zip(&c) {
-                for (i, row) in expected.chunks_exact_mut(m).enumerate() {
-                    let weight = if i == 0 {
-                        g / n
+            let mut expected = vec![0.; coordinates * coordinates];
+            for ((basis, &conductance), &capacitance) in
+                lattice.rows().zip(&conductance).zip(&capacitance)
+            {
+                for (column, row) in expected.chunks_exact_mut(coordinates).enumerate() {
+                    let weight = if column == 0 {
+                        conductance / samples
                     } else {
-                        let k = (i - 1) / 2;
-                        let omega = TAU * lattice.harmonics()[k].frequency();
-                        let derivative = if i % 2 == 1 {
-                            omega * basis[i + 1]
+                        let harmonic = (column - 1) / 2;
+                        let omega = TAU * lattice.harmonics()[harmonic].frequency();
+                        let derivative = if column % 2 == 1 {
+                            omega * basis[column + 1]
                         } else {
-                            -omega * basis[i - 1]
+                            -omega * basis[column - 1]
                         };
-                        2. * (g * basis[i] + c * derivative) / n
+                        let conduction = conductance * basis[column];
+                        let displacement = capacitance * derivative;
+                        2. * (conduction + displacement) / samples
                     };
-                    for (v, &b) in row.iter_mut().zip(basis) {
-                        *v = weight.mul_add(b, *v);
+                    for (entry, &basis_value) in row.iter_mut().zip(basis) {
+                        *entry = weight.mul_add(basis_value, *entry);
                     }
                 }
             }
-            for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
+            for (entry, (actual_value, expected_value)) in actual.iter().zip(&expected).enumerate()
+            {
                 assert!(
-                    (a - b).abs() < 5e-12 * b.abs().max(1.),
-                    "axis count {dimension}, entry {i}: {a} vs {b}"
+                    (actual_value - expected_value).abs() < 5e-12 * expected_value.abs().max(1.),
+                    "axis count {dimension}, entry {entry}: {actual_value} vs {expected_value}"
                 );
             }
-            assert!(projection.cost() * 2 + m * m < lattice.samples() * m * m);
+            assert!(
+                projection.cost() * 2 + coordinates * coordinates
+                    < lattice.samples() * coordinates * coordinates
+            );
         }
     }
 }
