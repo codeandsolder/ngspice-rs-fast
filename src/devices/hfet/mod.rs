@@ -967,12 +967,12 @@ mod tests {
         assert!(value > 0. && value <= 1. && slope > 0.);
     }
 
-    /// Hand-written reference stamp sequence, independent of node_stamps.
+    /// Hand-written reference stamp sequence, independent of `node_stamps`.
     fn independent_reset_fixture(
         a: NodeId,
         b: NodeId,
         ground: NodeId,
-    ) -> crate::devices::sensitivity::ResetStamps<9> {
+    ) -> SpiceResult<crate::devices::sensitivity::ResetStamps<9>> {
         use crate::devices::sensitivity::{ResetStamp, ResetStamps, StampAt, StampPart};
         let owned_stamps = [
             ResetStamp {
@@ -1021,7 +1021,7 @@ mod tests {
                 part: StampPart::Imaginary,
             },
         ];
-        ResetStamps::new("z1", owned_stamps).unwrap()
+        ResetStamps::new("z1", owned_stamps)
     }
 
     #[test]
@@ -1048,7 +1048,7 @@ mod tests {
             (ground, a, 5.),
         ];
         let imaginary = [(a, b, 3.), (a, b, -4.), (b, b, -0.), (a, ground, 6.)];
-        let owned = independent_reset_fixture(a, b, ground);
+        let owned = independent_reset_fixture(a, b, ground).unwrap();
         let mut reference = LinearSystem::new(unknowns.len());
         let mut actual = LinearSystem::new(unknowns.len());
         for (system, reference_path) in [(&mut reference, true), (&mut actual, false)] {
