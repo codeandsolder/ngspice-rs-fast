@@ -70,3 +70,12 @@ selects the existing continuous cubic-log resistance law;
 than quantizing them to binary states. These references do not establish parity
 with solver-dependent near-miss switching of a ramp that never actually
 reaches a threshold.
+
+`continuous-negative-tran.tsv` is a compact transcription of the 12
+`signed-hyst` records in the public producer's independently measured
+`threshold-switch-witness.jsonl` at commit
+`f204af7036b41bcedd07c8912d82cc801dea0d8c`. It retains every recorded sample
+of time, differential control voltage, load voltage, and supply current;
+the 12 experiments cover VH=-0.125 and -0.25 V, TD=0 and 1 us, and rising,
+falling, and mid-band-start trajectories. The solver tests use the resolved
+native schema rather than replacing it with a preselected P-switch.

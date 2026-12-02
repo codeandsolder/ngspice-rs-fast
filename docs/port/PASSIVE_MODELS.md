@@ -170,7 +170,8 @@ queried current verifies effective conductance instead.
   sensitivity replay. Recipes are immutable across hot/cold/repeated
   analyses; factors, node IDs, branch order/signs and accepted state are preserved.
 - Schema/geometry/constructor failures leave the caller's circuit/node table
-  unchanged. Unused model declarations still error rather than discarding physics;
+  unchanged. Inactive model declarations do not require numerical evaluation; active
+  declarations still undergo schema and physics validation;
   duplicate shadowed declarations follow the documented first-definition policy.
 
 Example through the analysis API:

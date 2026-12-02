@@ -101,11 +101,13 @@ declaration is unaffected elsewhere. Each instance's local declarations are
 renamed to `<path>.<name>` (`x1.am`, `x1.xi.am`) and appear in the flattened
 model list in first-reference order, after the root cards. Unused local
 declarations are not emitted; an unresolved reference keeps its written name and
-is reported by `ModelResolver` with the instance location. This is deliberately
-asymmetric with the root scope, where an unused declaration is an explicit
-`Unsupported` error: an unused local declaration cannot reach any device, so no
-physics can be silently discarded, while a root declaration is visible to the
-whole deck.
+is reported by `ModelResolver` with the instance location. Root declarations remain visible in the catalog, but only declarations
+retained by references from instantiated devices are numerically evaluated.
+Ordinary expressions in all retained duplicate names and matching bin families
+are evaluated in their defining scope, even when only one card is physically
+selected. Dormant declarations remain in the source catalog. Prepared
+statistical expressions require a physical occurrence and are not sampled
+for nonselected duplicate cards.
 
 An `M` reference also matches a frame's binning set, as `subckt.c` compares
 with `model_name_match`: when a frame has no `<name>` but declares
@@ -170,9 +172,9 @@ flattened device name (`r.x2.r1`) appears in model-resolution messages.
 | `.subckt` ports given positionally | not SPICE syntax; the extra token is a connection and fails the arity check |
 | `no_auto_gnd` through the circuit entry points | pre-existing: `Circuit` builds its node table with `gnd` aliasing always on, so a deck parsed with `Parser::with_auto_gnd(false)` still folds `gnd` to ground once a circuit is built. Expansion itself honours the parser's canonical names (see `gnd_is_ground_with_aliasing_and_only_global_under_no_auto_gnd`). |
 
-A root `.model` that nothing references is still an error
-(`unused model declarations`), including when a body shadows it: the
-declaration is reported, never dropped silently.
+Inactive root and local declarations contribute no electrical state. First-name
+and bin-set shadowing is resolved before numerical evaluation, while references
+to unsupported active models still fail.
 
 ## Validation
 

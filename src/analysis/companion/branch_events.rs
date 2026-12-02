@@ -57,7 +57,7 @@ impl Driver<'_> {
         let seed = iterate.clone();
         let physical_event = self.next_physical_event(start.time)?;
         'advance: loop {
-            self.check_step_budget(start.time)?;
+            self.charge_work(start.time)?;
             if let Some(event) = physical_event {
                 ready.limit_to_event(event);
             }
@@ -83,7 +83,6 @@ impl Driver<'_> {
                 point,
             };
             loop {
-                self.check_step_budget(start.time)?;
                 let SolvedProbe {
                     ready: solved_ready,
                     attempt,
@@ -417,7 +416,7 @@ impl Driver<'_> {
     }
 
     fn probe_branch(
-        &self,
+        &mut self,
         start: StepClock,
         original: &AttemptedStep,
         time: Real,
@@ -431,6 +430,8 @@ impl Driver<'_> {
             ready.limit_to_event(time);
         }
         let attempt = ready.begin(&self.steps, &self.settings)?;
+        self.charge_work(start.time)?;
+        self.stats.rejected += 1;
         self.derivative_trial(&attempt, seed)
     }
 
@@ -453,7 +454,6 @@ impl Driver<'_> {
             .map_or("constitutive law", |device| device.name())
             .to_owned();
         // Confirm an exact one-sided root without relying on the predictor.
-        self.count_branch_probe()?;
         if original.event_start.is_none()
             && let PhysicalTrial::Converged(left) =
                 self.probe_branch(start, original, right_time, true, seed)?
@@ -478,7 +478,6 @@ impl Driver<'_> {
                 break;
             }
             let at = Real::midpoint(left_time, right_time);
-            self.count_branch_probe()?;
             match self.probe_branch(start, original, at, false, seed)? {
                 PhysicalTrial::Converged(point) => {
                     if self.accepted_guards.same_regions(&point.guards) {
@@ -520,14 +519,6 @@ impl Driver<'_> {
             right: right_point,
             right_limit,
         })))
-    }
-
-    fn count_branch_probe(&mut self) -> SpiceResult<()> {
-        if self.stats.accepted + self.stats.rejected >= self.settings.max_steps {
-            return Err(failure("work limit during constitutive branch isolation"));
-        }
-        self.stats.rejected += 1;
-        Ok(())
     }
 
     fn accepted_branch_point(&self, seed: &Vector) -> SpiceResult<TrialPoint> {

@@ -264,8 +264,9 @@ Celsius temperatures explicitly, without depending on `analysis`.
 `Circuit::add_instance` stages node/device changes and rejects missing models,
 bad schema inputs and unavailable factories without changing existing numbering.
 D/Q/M equations are still unavailable. Bounded model-backed R/C/L now delegate
-effective values to existing scalar stamps; unsupported or unused model cards
-cannot silently disappear from a successful simulation.
+effective values to existing scalar stamps; referenced unsupported model cards
+cannot silently disappear from a successful simulation. Inactive declarations
+remain in the source catalog without creating physical device state.
 [MODEL_SCHEMAS.md](MODEL_SCHEMAS.md) records API examples, selector policy, C
 references and deliberate bounded divergences. Diode APIs remain input validation,
 not completed nonlinear setup or scoped expansion.

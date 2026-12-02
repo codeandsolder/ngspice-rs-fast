@@ -31,26 +31,12 @@ const GMIN: usize = 2;
 const RELATIVE_TEMPERATURE: usize = 3;
 const ABSOLUTE_TEMPERATURE: usize = 4;
 
-const AREA_PARAMETER: SourceParameter = SourceParameter {
-    name: "area",
-    slot: AREA,
-    offset: 0.,
-};
-const MULTIPLIER_PARAMETER: SourceParameter = SourceParameter {
-    name: "m",
-    slot: MULTIPLIER,
-    offset: 0.,
-};
-const RELATIVE_PARAMETER: SourceParameter = SourceParameter {
-    name: "dtemp",
-    slot: RELATIVE_TEMPERATURE,
-    offset: 0.,
-};
-const ABSOLUTE_PARAMETER: SourceParameter = SourceParameter {
-    name: "temp",
-    slot: ABSOLUTE_TEMPERATURE,
-    offset: CELSIUS_TO_KELVIN,
-};
+const AREA_PARAMETER: SourceParameter = SourceParameter::numeric("area", AREA, 0.);
+const MULTIPLIER_PARAMETER: SourceParameter = SourceParameter::numeric("m", MULTIPLIER, 0.);
+const RELATIVE_PARAMETER: SourceParameter =
+    SourceParameter::numeric("dtemp", RELATIVE_TEMPERATURE, 0.);
+const ABSOLUTE_PARAMETER: SourceParameter =
+    SourceParameter::numeric("temp", ABSOLUTE_TEMPERATURE, CELSIUS_TO_KELVIN);
 const RELATIVE_PARAMETERS: &[SourceParameter] =
     &[AREA_PARAMETER, MULTIPLIER_PARAMETER, RELATIVE_PARAMETER];
 const ABSOLUTE_PARAMETERS: &[SourceParameter] = &[
@@ -182,11 +168,13 @@ pub(super) fn instantiate(
     let source = SourceBinding {
         model_name: model.card().name.clone(),
         designator: 'd',
+        setup_type: super::setup::CDeviceType::Dio,
         parameters: if absolute {
             ABSOLUTE_PARAMETERS
         } else {
             RELATIVE_PARAMETERS
-        },
+        }
+        .into(),
         gmin_slot: Some(GMIN),
         default_nominal_temperature: None,
         model_ambient,
@@ -203,6 +191,7 @@ pub(super) fn instantiate(
             &terminals,
             &values,
             InstanceTemperature::circuit(context.temperature),
+            None,
         )?
         .with_source(source);
         Ok(Box::new(device) as Box<dyn Device>)
