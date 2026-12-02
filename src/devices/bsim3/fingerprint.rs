@@ -76,8 +76,8 @@ mod tests {
         );
         let deck =
             Parser::new().parse_deck(&parse_deck_text(Path::new("identity.cir"), &source))?;
-        let resolver = ModelResolver::new(&deck.models)?;
-        let resolved = resolver.resolve(&deck.devices[0])?.unwrap();
+        let catalog = ModelResolver::new(&deck.models)?;
+        let resolved = catalog.resolve(&deck.devices[0])?.unwrap();
         let params = model_parameters(&resolved)?;
         let occurrence = params.instance_parameters(&deck.devices[0], context.geometry_scale)?;
         let mut hash = Sha256::new();
