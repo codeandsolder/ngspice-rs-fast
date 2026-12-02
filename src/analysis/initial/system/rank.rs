@@ -464,7 +464,7 @@ pub(super) fn complete(
     required_prefix: usize,
 ) -> SpiceResult<Completed> {
     let mut workspace = Workspace::default();
-    workspace.reduce(ReductionProblem {
+    workspace.reduce(&ReductionProblem {
         matrix,
         rhs: Some(rhs),
         gauges,
@@ -492,7 +492,7 @@ impl Workspace {
         optional_rows: &[usize],
         required_prefix: usize,
     ) -> SpiceResult<Completed> {
-        self.reduce(ReductionProblem {
+        self.reduce(&ReductionProblem {
             matrix,
             rhs: Some(rhs),
             gauges: &[],
@@ -515,7 +515,7 @@ impl Workspace {
         matrix: &SparseMatrix,
         required_prefix: usize,
     ) -> SpiceResult<usize> {
-        self.reduce(ReductionProblem {
+        self.reduce(&ReductionProblem {
             matrix,
             rhs: None,
             gauges: &[],
@@ -556,7 +556,7 @@ pub(super) fn probe_space(
     }
     mandatory.fold_duplicates();
     let mut reduction = Workspace::default();
-    reduction.reduce(ReductionProblem {
+    reduction.reduce(&ReductionProblem {
         matrix: &mandatory,
         rhs: None,
         gauges: &[],
@@ -600,7 +600,7 @@ pub(super) fn projected_uncertainty(
     prefix: usize,
 ) -> SpiceResult<Vector> {
     let mut reduction = Workspace::default();
-    reduction.reduce(ReductionProblem {
+    reduction.reduce(&ReductionProblem {
         matrix,
         rhs: None,
         gauges: &[],
@@ -684,7 +684,7 @@ impl ReductionProblem<'_> {
 }
 
 impl Workspace {
-    fn reduce(&mut self, problem: ReductionProblem<'_>) -> SpiceResult<()> {
+    fn reduce(&mut self, problem: &ReductionProblem<'_>) -> SpiceResult<()> {
         problem.validate()?;
         let ReductionProblem {
             matrix,
@@ -694,7 +694,7 @@ impl Workspace {
             optional_rows,
             required_prefix,
             row_bounds,
-        } = problem;
+        } = *problem;
         let Self {
             basis,
             column_exponents,
@@ -1251,7 +1251,7 @@ mod storage_tests {
                 }
                 matrix.fold_duplicates();
                 reduction
-                    .reduce(ReductionProblem {
+                    .reduce(&ReductionProblem {
                         matrix: &matrix,
                         rhs: Some(&rhs),
                         gauges: &[],
@@ -1319,7 +1319,7 @@ mod storage_tests {
         let mut reduction = Workspace::default();
         for _ in 0..200 {
             reduction
-                .reduce(ReductionProblem {
+                .reduce(&ReductionProblem {
                     matrix: black_box(&matrix),
                     rhs: Some(black_box(&rhs)),
                     gauges: &[],
