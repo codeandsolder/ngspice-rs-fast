@@ -4806,13 +4806,25 @@ pub(in crate::devices) struct SizeParam {
     pub(in crate::devices) rdwmin: f64,
     pub(in crate::devices) rswmin: f64,
     pub(in crate::devices) vfbsd: f64,
-    #[expect(dead_code, reason = "retained C size-parameter schema member with no native read")]
+    #[expect(
+        dead_code,
+        reason = "retained C size-parameter schema member with no native read"
+    )]
     pub(in crate::devices) cof1: f64,
-    #[expect(dead_code, reason = "retained C size-parameter schema member with no native read")]
+    #[expect(
+        dead_code,
+        reason = "retained C size-parameter schema member with no native read"
+    )]
     pub(in crate::devices) cof2: f64,
-    #[expect(dead_code, reason = "retained C size-parameter schema member with no native read")]
+    #[expect(
+        dead_code,
+        reason = "retained C size-parameter schema member with no native read"
+    )]
     pub(in crate::devices) cof3: f64,
-    #[expect(dead_code, reason = "retained C size-parameter schema member with no native read")]
+    #[expect(
+        dead_code,
+        reason = "retained C size-parameter schema member with no native read"
+    )]
     pub(in crate::devices) cof4: f64,
     pub(in crate::devices) cdep0: f64,
     pub(in crate::devices) ToxRatio: f64,
@@ -4824,7 +4836,10 @@ pub(in crate::devices) struct SizeParam {
     pub(in crate::devices) BechvbEdge: f64,
     pub(in crate::devices) ldeb: f64,
     pub(in crate::devices) k1ox: f64,
-    #[expect(dead_code, reason = "retained C size-parameter schema member with no native read")]
+    #[expect(
+        dead_code,
+        reason = "retained C size-parameter schema member with no native read"
+    )]
     pub(in crate::devices) k2ox: f64,
     pub(in crate::devices) vfbzbfactor: f64,
     pub(in crate::devices) dvtp2factor: f64,

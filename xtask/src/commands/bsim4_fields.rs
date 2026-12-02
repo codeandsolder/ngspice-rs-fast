@@ -266,7 +266,7 @@ fn emit_struct(
             )
         {
             out.push_str(
-                "    #[expect(dead_code, reason = \"retained C size-parameter schema member with no native read\")]\n",
+                "    #[expect(\n        dead_code,\n        reason = \"retained C size-parameter schema member with no native read\"\n    )]\n",
             );
         }
         writeln!(
