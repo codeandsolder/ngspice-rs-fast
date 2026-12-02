@@ -373,11 +373,12 @@ struct Expectation {
 /// value an independent reader of the deck would predict, so that a golden that
 /// changes shape is caught rather than merely re-recorded.
 ///
-/// The literals keep every digit ngspice printed, including trailing zeros, so a
-/// change in the last digit fails rather than being lost to precision.
+/// Preserve the C rawfile's decimal spellings for traceability, including
+/// trailing digits that round to the same binary64 value. Source changes can
+/// then be compared directly with the capture rather than a shortened literal.
 #[expect(
     clippy::excessive_precision,
-    reason = "reference C literal spelling is preserved for numerical parity"
+    reason = "retain the original C rawfile decimal spellings for capture traceability; Rust rounds them to binary64"
 )]
 const EXPECTATIONS: &[Expectation] = &[
     // BSIM3v3.3 (#90). No gate current flows, so i(vdd) is exactly the two
@@ -9017,7 +9018,7 @@ const EXPECTATIONS: &[Expectation] = &[
 /// the deck order.
 #[expect(
     clippy::excessive_precision,
-    reason = "reference C literal spelling is preserved for numerical parity"
+    reason = "retain the original C rawfile decimal spellings for capture traceability; Rust rounds them to binary64"
 )]
 const MULTI_EXPECTATIONS: &[&[Expectation]] = &[
     &[

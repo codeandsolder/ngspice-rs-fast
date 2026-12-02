@@ -4,9 +4,8 @@
 //! internal node names and the explicit refusals (C's level 6 has no AC,
 //! pole-zero, noise, distortion or sensitivity routines). C-golden
 //! comparisons (`m10_mos6_*`) live in `xtask golden verify`.
-#[path = "support/mos_jfet.rs"]
-mod mos_jfet;
 use mos_jfet::{bias, close, entry, op, residual, row};
+use ngspice_device_tests as mos_jfet;
 use ngspice_rs::analysis::Plot;
 use ngspice_rs::devices::{AnalysisMode, Circuit, LoadRequest, ModelContext};
 use ngspice_rs::maths::{SparseMatrix, Vector};
@@ -33,14 +32,18 @@ fn circuit(body: &str) -> Circuit {
     FIXTURE.circuit(body).unwrap()
 }
 fn drain_current(body: &str) -> f64 {
-    -op(&mut circuit(body)).value("i(vd)", 0).unwrap().re
+    -op(&mut circuit(body))
+        .unwrap()
+        .value("i(vd)", 0)
+        .unwrap()
+        .re
 }
 fn band_gap(t: f64) -> f64 {
     1.16 - 7.02e-4 * t * t / (t + 1108.)
 }
 /// Every analysis of `body`, through `RunConfig` as the CLI runs it.
 fn run(body: &str) -> SpiceResult<Vec<Plot>> {
-    FIXTURE.run_all(body)
+    FIXTURE.run_first_analysis(body)
 }
 /// `mos6load.c`'s drain current in the normalized frame for the
 /// temperature-scaled `betac` (with M), `vbi` and `phi`.
@@ -80,7 +83,7 @@ fn the_simplest_level_six_card_is_linear_in_the_gate_overdrive_with_c_defaults()
         let id = drain_current(&format!(
             "vd d 0 {vds}\nvg g 0 1\nm1 d g 0 0 mm w=10u l=2u\n.model mm nmos(level=6)"
         ));
-        close(id, betac * factor + 1e-14 + vds * GMIN, 1e-9, 1e-18);
+        close(id, betac * factor + 1e-14 + vds * GMIN, 1e-9, 1e-18).unwrap();
     }
 }
 
@@ -100,13 +103,13 @@ fn threshold_clm_and_body_terms_follow_mos6load() {
              .model mm nmos(level=6 vto=0.75 {card})"
         ));
         // The drain junction is reverse biased by vds + 0.8 V.
-        close(n, expected + 1e-14 + (vds + 0.8) * GMIN, 1e-9, 1e-18);
+        close(n, expected + 1e-14 + (vds + 0.8) * GMIN, 1e-9, 1e-18).unwrap();
         let p = drain_current(&format!(
             "vd d 0 {}\nvg g 0 {}\nvb b 0 0.8\nm1 d g 0 b mm w=8u l=1.5u\n\
              .model mm pmos(level=6 vto=-0.75 {card})",
             -vds, -vgs
         ));
-        close(p, -(expected + 1e-14 + (vds + 0.8) * GMIN), 1e-9, 1e-18);
+        close(p, -(expected + 1e-14 + (vds + 0.8) * GMIN), 1e-9, 1e-18).unwrap();
     }
     // LAMBDA sets LAMBDA0 when LAMBDA0 is not given; LAMBDA0 wins otherwise.
     let base = "vd d 0 3\nvg g 0 2\nm1 d g 0 0 mm w=10u l=2u\n.model mm nmos(level=6 vto=0.5";
@@ -125,15 +128,17 @@ fn threshold_clm_and_body_terms_follow_mos6load() {
         id(0.05) + 1e-14 + 3. * GMIN,
         1e-9,
         1e-18,
-    );
+    )
+    .unwrap();
     close(
         with("lambda=0.05 lambda0=0.02"),
         id(0.02) + 1e-14 + 3. * GMIN,
         1e-9,
         1e-18,
-    );
+    )
+    .unwrap();
     // NVTH and PS are settable in C and unused by mos6load.c.
-    close(with("nvth=3 ps=2"), id(0.) + 1e-14 + 3. * GMIN, 1e-9, 1e-18);
+    close(with("nvth=3 ps=2"), id(0.) + 1e-14 + 3. * GMIN, 1e-9, 1e-18).unwrap();
 }
 
 #[test]
@@ -175,7 +180,7 @@ fn process_extraction_and_temperature_follow_mos6temp() {
             [3., 4., 0.],
         );
         let is = 1e-14 * (-band_gap(t) / (K_OVER_Q * t) + eg1 / vtnom).exp();
-        close(drain_current(&body), expected + is + 4. * GMIN, 1e-9, 1e-18);
+        close(drain_current(&body), expected + is + 4. * GMIN, 1e-9, 1e-18).unwrap();
     }
 }
 
@@ -187,15 +192,15 @@ fn the_multiplier_scales_gmin_with_the_stamp_as_mos6load_does() {
     for m in [1., 3.] {
         let body =
             format!("vd d 0 4\nvg g 0 0\nm1 d g 0 0 mm m={m}\n.model mm nmos(level=6 vto=1)");
-        close(drain_current(&body), m * (1e-14 + 4. * GMIN), 1e-12, 0.);
+        close(drain_current(&body), m * (1e-14 + 4. * GMIN), 1e-12, 0.).unwrap();
         let level1 = body.replace("level=6", "level=1");
-        close(drain_current(&level1), m * 1e-14 + 4. * GMIN, 1e-12, 0.);
+        close(drain_current(&level1), m * 1e-14 + 4. * GMIN, 1e-12, 0.).unwrap();
     }
     // The channel and junction currents scale with M.
     let one = drain_current("vd d 0 3\nvg g 0 2\nm1 d g 0 0 mm\n.model mm nmos(level=6 vto=0.5)");
     let two =
         drain_current("vd d 0 3\nvg g 0 2\nm1 d g 0 0 mm m=2\n.model mm nmos(level=6 vto=0.5)");
-    close(two, 2. * one, 1e-12, 0.);
+    close(two, 2. * one, 1e-12, 0.).unwrap();
 }
 
 #[test]
@@ -209,13 +214,13 @@ fn series_resistance_follows_mos6set() {
         let node = c.nodes().get(name).unwrap_or_else(|| panic!("{name}"));
         assert_eq!(c.nodes().node(node).unwrap().kind, NodeKind::Internal);
     }
-    let solved = bias(&c);
-    let drain = solved.values.as_slice()[row(&c, "m1#drain")];
-    let source = solved.values.as_slice()[row(&c, "m1#source")];
+    let solved = bias(&c).unwrap();
+    let drain = solved.values.as_slice()[row(&c, "m1#drain").unwrap()];
+    let source = solved.values.as_slice()[row(&c, "m1#source").unwrap()];
     // RD = 50 ohm carries the drain-terminal current; RSH * NRS = 60 ohm the
     // source current.
     assert!(drain < 3. && source > 0.);
-    close((3. - drain) / 50., source / 60., 1e-6, 1e-12);
+    close((3. - drain) / 50., source / 60., 1e-6, 1e-12).unwrap();
     let plain = circuit("vd d 0 3\nvg g 0 2\nm1 d g 0 0 mm\n.model mm nmos(level=6)");
     assert!(plain.nodes().get("m1#drain").is_none());
     // mos6set.c gives NRD/NRS no default: C applies no sheet resistance to
@@ -252,22 +257,27 @@ fn meyer_and_overlap_capacitances_use_the_effective_length() {
          .model mm nmos(level=6 vto=0.7 kc=5e-5 kv=1 nv=0.5 tox=20n ld=0.1u\n\
          + cgso=0.4n cgdo=0.3n cgbo=0.2n)",
     );
-    let solved = bias(&c);
+    let solved = bias(&c).unwrap();
     let leff = 2e-6 - 0.2e-6;
     let cox = 3.9 * EPS0 / 20e-9 * leff * 10e-6 * 2.;
     let (ovs, ovd, ovb) = (0.4e-9 * 2. * 10e-6, 0.3e-9 * 2. * 10e-6, 0.2e-9 * 2. * leff);
     let system = c
         .small_signal_system(&ModelContext::default(), &solved.values)
         .unwrap();
-    let (g, d, b) = (row(&c, "g"), row(&c, "d"), row(&c, "b"));
+    let (g, d, b) = (
+        row(&c, "g").unwrap(),
+        row(&c, "d").unwrap(),
+        row(&c, "b").unwrap(),
+    );
     close(
         entry(&system.e, g, g),
         2. * cox / 3. + ovs + ovd + ovb,
         1e-12,
         0.,
-    );
-    close(entry(&system.e, g, d), -ovd, 1e-12, 0.);
-    close(entry(&system.e, g, b), -ovb, 1e-12, 0.);
+    )
+    .unwrap();
+    close(entry(&system.e, g, d), -ovd, 1e-12, 0.).unwrap();
+    close(entry(&system.e, g, b), -ovb, 1e-12, 0.).unwrap();
     // mos6trun.c: only the gate charges control the timestep.
     let mos = c.devices().iter().find(|d| d.designator() == 'm').unwrap();
     assert_eq!(mos.truncation_slots(), vec![4, 6, 8]);
@@ -298,7 +308,8 @@ fn dc_jacobian_matches_finite_differences() {
             1e-12,
             mos_jfet::JacobianMatrices::SmallSignal,
             |_| false,
-        );
+        )
+        .unwrap();
     }
 }
 
@@ -435,7 +446,7 @@ fn multiplicity_scales_completed_stamps_not_intrinsic_state() {
                     ("m1#drain", 2.91 - phase),
                     ("m1#source", 0.17),
                 ] {
-                    x.as_mut_slice()[row(c, name)] = voltage;
+                    x.as_mut_slice()[row(c, name).unwrap()] = voltage;
                 }
                 let history = &mut histories[i];
                 let mut trial = history.trial();
@@ -510,7 +521,7 @@ fn reference_jacobian_omits_gamma1_only_on_the_clamped_body_branch() {
                     ("g", 2.0 + source),
                     ("b", vb + source),
                 ] {
-                    x.as_mut_slice()[row(&c, terminal)] = pol * voltage;
+                    x.as_mut_slice()[row(&c, terminal).unwrap()] = pol * voltage;
                 }
                 let load = |reference| {
                     let mut a = SparseMatrix::new(n, n);
@@ -542,24 +553,25 @@ fn reference_jacobian_omits_gamma1_only_on_the_clamped_body_branch() {
                 if vb > 0.4 {
                     assert_eq!(r[3], 0.);
                     assert!(e[3] > 0.);
-                    let drain = row(&c, if vd > 0. { "d" } else { "s" });
-                    let bulk = row(&c, "b");
+                    let drain = row(&c, if vd > 0. { "d" } else { "s" }).unwrap();
+                    let bulk = row(&c, "b").unwrap();
                     close(
                         entry(&exact, drain, bulk) - entry(&reference, drain, bulk),
                         e[3],
                         1e-12,
                         1e-16,
-                    );
+                    )
+                    .unwrap();
                 } else {
                     assert_eq!(e, r);
                 }
                 // Matrix selection must not alter the load's fixed point.
-                for (a, b) in residual(&exact, &exact_rhs, &x).into_iter().zip(residual(
-                    &reference,
-                    &reference_rhs,
-                    &x,
-                )) {
-                    close(a, b, 1e-12, 1e-15);
+                for (a, b) in residual(&exact, &exact_rhs, &x)
+                    .unwrap()
+                    .into_iter()
+                    .zip(residual(&reference, &reference_rhs, &x).unwrap())
+                {
+                    close(a, b, 1e-12, 1e-15).unwrap();
                 }
             }
         }
