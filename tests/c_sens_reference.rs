@@ -8,9 +8,7 @@
 //! `1e-8 |C| + 1e-12` (`xtask::compare::SENSITIVITY`), nonlinear decks within
 //! `1e-3 |C| + 1e-9` (`SENSITIVITY_NONLINEAR`); frequency coordinates
 //! retain the linear comparison budget. C's NaN must be NaN. The pinned
-//! ngspice 47 reference has no QPSCALE parameter: the diode decks explicitly
-//! require the additional Rust coordinate columns in order and verify zero
-//! sensitivity independently.
+//! reference includes QPSCALE in the diode model parameter table.
 //!
 //! `#[ignore]`d because it needs a built C `ngspice`:
 //!
@@ -105,15 +103,6 @@ fn mos_ac_sensitivity_after_transient_matches_c() {
 }
 
 fn compare_with_c(name: &str, inputs: &DeckInputs<'_>, tolerance: Tolerance) {
-    compare_with_c_and_qpscale(name, inputs, tolerance, &[]);
-}
-
-fn compare_with_c_and_qpscale(
-    name: &str,
-    inputs: &DeckInputs<'_>,
-    tolerance: Tolerance,
-    qpscale_instances: &[&str],
-) {
     let binary = std::env::var_os("NGSPICE_BIN").expect("set absolute NGSPICE_BIN");
     assert!(Path::new(&binary).is_absolute());
     let scratch = Scratch::new("c-sens-reference").unwrap();
@@ -176,21 +165,11 @@ fn compare_with_c_and_qpscale(
                 .map(|variable| (variable.name.clone(), variable.unit.clone()))
                 .collect()
         };
-        let mut expected = names(want);
-        for instance in qpscale_instances {
-            let coordinate = format!("v({instance}:qpscale)");
-            let vp = format!("v({instance}:vp)");
-            assert!(want.variable_index(&coordinate).is_none());
-            let after = expected.iter().position(|(name, _)| name == &vp).unwrap() + 1;
-            expected.insert(after, (coordinate.clone(), "voltage".into()));
-            for (point, value) in got.column(&coordinate).unwrap().iter().enumerate() {
-                assert!(
-                    value.is_finite() && value.magnitude() <= 1e-12,
-                    "{name}: '{coordinate}' point {point}: numerical coordinate sensitivity {value}"
-                );
-            }
-        }
-        assert_eq!(names(got), expected, "{name}: plot {index} names in order");
+        assert_eq!(
+            names(got),
+            names(want),
+            "{name}: plot {index} names in order"
+        );
         assert_eq!(got.point_count(), want.point_count(), "{name}");
         let rust_columns: Vec<_> = want
             .variables()
@@ -330,7 +309,7 @@ rw w 0 1k
 #[test]
 #[ignore = "requires absolute NGSPICE_BIN; runs C batch mode out of process"]
 fn diode_decks_match_c() {
-    compare_with_c_and_qpscale(
+    compare_with_c(
         "diode",
         &DeckInputs::same(
             "\
@@ -346,9 +325,8 @@ d1 a 0 dmod
 ",
         ),
         NONLINEAR,
-        &["d1"],
     );
-    compare_with_c_and_qpscale(
+    compare_with_c(
         "diodes",
         &DeckInputs::same(
             "\
@@ -369,7 +347,6 @@ rc c 0 10k
 ",
         ),
         NONLINEAR,
-        &["d1", "d2", "d3"],
     );
 }
 
@@ -513,13 +490,26 @@ fn diode_breakdown_replay_uses_circuit_reltol() {
 #[ignore = "requires absolute NGSPICE_BIN; runs C batch mode out of process"]
 fn level3_diode_geometry_sensitivity_matches_c() {
     for analysis in ["dc", "ac dec 1 1k 10k"] {
-        let deck = format!(
-            "level3 sensitivity\n.options reltol=1e-9 scale=.1\n\
+        // The pinned C parser allocates seven filter entries plus its terminator,
+        // but increments its capacity unconditionally. An eighth filter can
+        // corrupt memory. Compare two defined walks; test Rust's combined
+        // selection independently.
+        for (group, filters) in [
+            ("instance", "d1_area d1_pj d1_m d1_w d1_l d1_wm d1_lm"),
+            ("model", "d1:xw d1:xm d1:xom"),
+        ] {
+            let deck = format!(
+                "level3 sensitivity\n.options reltol=1e-9 scale=.1\n\
              v1 in 0 dc 2 ac 1\nr1 in a 500\n\
              d1 a 0 dm w=2 l=3 m=2 wm=2 lm=3\n\
              .model dm d(level=3 is=1e-14 n=1.3 rs=7.3 cjo=1p xom=10000 xw=.5 xm=.2)\n\
-             .sens v(a) d1_area d1_pj d1_m d1_w d1_l d1_wm d1_lm d1:xw d1:xm d1:xom {analysis}\n.end\n"
-        );
-        compare_with_c("level3-geometry", &DeckInputs::same(&deck), NONLINEAR);
+             .sens v(a) {filters} {analysis}\n.end\n"
+            );
+            compare_with_c(
+                &format!("level3-geometry-{group}-{analysis}"),
+                &DeckInputs::same(&deck),
+                NONLINEAR,
+            );
+        }
     }
 }
