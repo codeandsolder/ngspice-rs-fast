@@ -41,8 +41,9 @@ fn integral_magnitude(value: Real) -> Option<u128> {
     Some(u128::from(significand >> fractional_bits))
 }
 
-/// Convert an already integral, nonnegative binary64 to a checked integer
-/// type. The magnitude must fit in u128 before checking the actual target
+/// Convert an integral, nonnegative binary64 to a checked integer type.
+///
+/// The magnitude must fit in u128 before checking the actual target
 /// range, including targets whose usize is narrower than u32.
 /// This validates the supplied binary64, not digits lost during parsing.
 #[must_use = "the result validates integrality and the destination unsigned range"]
