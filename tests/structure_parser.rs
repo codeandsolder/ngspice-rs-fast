@@ -191,14 +191,22 @@ fn repeated_include_occurrences_bind_to_their_own_lexical_ancestors() {
     // The second occurrence cannot borrow the first parent's declaration,
     // even though the resolver reuses the very same raw card snapshot.
     let circuit = Circuit::from_netlist(&n).unwrap();
-    assert_eq!(
-        circuit.device("r.x1.r.xi.r1").unwrap().model_name(),
-        Some("x1:local")
-    );
-    assert_eq!(
-        circuit.device("r.x2.r.xi.r1").unwrap().model_name(),
-        Some("x2:local")
-    );
+    let literal = ngspice_rs::netlist::elaborate::literalize(&n).unwrap();
+    let expanded = ngspice_rs::devices::subckt::expand_subcircuits(
+        &literal.netlist,
+        &literal.scope,
+        ngspice_rs::devices::subckt::SubcircuitLimits::default(),
+    )
+    .unwrap();
+    for (name, model, resistance) in [
+        ("r.x1.r.xi.r1", "x1:local", 1000_f64),
+        ("r.x2.r.xi.r1", "x2:local", 2000_f64),
+    ] {
+        let source = expanded.devices.iter().find(|d| d.name == name).unwrap();
+        assert_eq!(source.model.as_deref(), Some(model));
+        let physical = circuit.device(name).unwrap().resistor_metadata().unwrap();
+        assert_eq!(physical.supplied.to_bits(), resistance.to_bits());
+    }
     let second = second.replace(".model local r(r=2k)\n", "");
     std::fs::write(&root, format!("{first}{second}")).unwrap();
     let n = Parser::new().parse_file(&root).unwrap();
