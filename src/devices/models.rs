@@ -125,6 +125,8 @@ pub enum ModelFamily {
     ResistorLadder,
     /// Complementary current driver with explicit rail compliance.
     ComplementaryDriver,
+    /// Physical rail-powered gate.
+    RailPoweredGate,
     /// Timed conductance switch.
     TimedSwitch,
     /// XSPICE cubic logarithmic switch.
@@ -179,6 +181,7 @@ impl ModelFamily {
             "preprocess_logic_range" => Some(Self::LogicRange),
             "preprocess_logic_voltage" => Some(Self::LogicVoltage),
             "preprocess_logic_conductance" => Some(Self::LogicConductance),
+            "rail_powered_gate" => Some(Self::RailPoweredGate),
             "preprocess_timed_switch" => Some(Self::TimedSwitch),
             "resistor_ladder_dac" => Some(Self::ResistorLadder),
             "complementary_driver" => Some(Self::ComplementaryDriver),
@@ -223,6 +226,7 @@ impl ModelFamily {
             | Self::LogicRange
             | Self::LogicVoltage
             | Self::LogicConductance
+            | Self::RailPoweredGate
             | Self::TimedSwitch
             | Self::ResistorLadder
             | Self::ComplementaryDriver
@@ -326,6 +330,8 @@ pub enum ModelBackend {
     ResistorLadder,
     /// Complementary current driver with explicit rail compliance.
     ComplementaryDriver,
+    /// Physical rail-powered gate.
+    RailPoweredGate,
     /// Timed conductance switch.
     TimedSwitch,
     /// XSPICE cubic logarithmic switch.
@@ -501,6 +507,8 @@ impl ModelBackend {
                     .for_family(ModelFamily::ResistorLadder),
                 BackendSpec::new(Self::ComplementaryDriver, "Complementary driver", &[1])
                     .for_family(ModelFamily::ComplementaryDriver),
+                BackendSpec::new(Self::RailPoweredGate, "Rail-powered logic gate", &[1])
+                    .for_family(ModelFamily::RailPoweredGate),
                 BackendSpec::new(Self::TimedSwitch, "Timed conductance", &[1])
                     .for_family(ModelFamily::TimedSwitch),
                 BackendSpec::new(Self::PSwitch, "Continuous cubic switch", &[1])

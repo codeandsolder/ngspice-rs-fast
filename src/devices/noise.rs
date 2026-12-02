@@ -95,6 +95,8 @@ pub enum NoiseFamily {
     ResistorLadder,
     /// Complementary driver command and independent current noise.
     ComplementaryDriver,
+    /// Independent thermal branches of a rail-powered output.
+    RailPoweredGate,
 }
 
 /// A generalized source injects into native MNA equation coordinates.

@@ -28,6 +28,8 @@ pub enum SourceModel {
     ResistorLadder,
     /// Complementary current driver with explicit rail compliance.
     ComplementaryDriver,
+    /// Complementary rail-powered logic gate.
+    RailPoweredGate,
     /// Timed conductance switch.
     TimedSwitch,
     /// Cubic logarithmic or linear PSpice-style switch.
@@ -137,6 +139,8 @@ impl SourceModel {
             Some(Self::ResistorLadder)
         } else if base.eq_ignore_ascii_case("complementary_driver") {
             Some(Self::ComplementaryDriver)
+        } else if base.eq_ignore_ascii_case("rail_powered_gate") {
+            Some(Self::RailPoweredGate)
         } else if base.eq_ignore_ascii_case("preprocess_timed_switch") {
             Some(Self::TimedSwitch)
         } else if base.eq_ignore_ascii_case("pswitch") {
@@ -175,6 +179,11 @@ impl SourceModel {
         const CONDUCTANCE_PORTS: &[PortSpec] = &[
             PortSpec::new(Digital, EVENT, false, true),
             PortSpec::new(ConductanceDifferential, BRANCH, false, false),
+        ];
+        const RAIL_GATE_PORTS: &[PortSpec] = &[
+            PortSpec::new(VoltageDifferential, &[VoltageDifferential], false, false),
+            PortSpec::new(Voltage, &[Voltage], true, false),
+            PortSpec::new(Voltage, &[Voltage], true, false),
         ];
         const SWITCH_PORTS: &[PortSpec] = &[
             PortSpec::new(
@@ -246,6 +255,7 @@ impl SourceModel {
             Self::TimedSwitch => SWITCH_PORTS,
             Self::ResistorLadder => LADDER_PORTS,
             Self::ComplementaryDriver => DRIVER_PORTS,
+            Self::RailPoweredGate => RAIL_GATE_PORTS,
         }
     }
 
@@ -339,6 +349,26 @@ impl SourceModel {
                 "initial_bits" => Some(BooleanVector),
                 _ => None,
             },
+            Self::RailPoweredGate => match name {
+                "operation" => Some(Integer),
+                "ic" => Some(Boolean),
+                "source_resistance"
+                | "sink_resistance"
+                | "impedance_multiplier"
+                | "cap_upper"
+                | "cap_lower"
+                | "off_upper_scale"
+                | "off_lower_scale"
+                | "damping_scale"
+                | "minimum_supply"
+                | "threshold_offset"
+                | "rise_time"
+                | "fall_time"
+                | "rise_delay"
+                | "fall_delay"
+                | "timetol" => Some(Real),
+                _ => None,
+            },
             Self::TimedSwitch => match name {
                 "ron" | "roff" | "vt" | "vh" | "ton" | "toff" | "td_on" | "td_off" | "timetol" => {
                     Some(Real)
@@ -401,7 +431,7 @@ impl SourceModel {
                 "invalid A-instance port count or instance parameters",
             ));
         }
-        for (port, spec) in instance.code_ports.iter().zip(schema_ports) {
+        for (index, (port, spec)) in instance.code_ports.iter().zip(schema_ports).enumerate() {
             if port.vector != spec.vector
                 || port.terminals.is_empty()
                 || (!spec.vector && port.terminals.len() != 1)
@@ -413,7 +443,8 @@ impl SourceModel {
                 if !spec.allowed.contains(&kind)
                     || terminal.negative.is_some() != kind.differential()
                     || (terminal.inverted && (!spec.inversion || kind != Digital))
-                    || terminal.positive.eq_ignore_ascii_case("null")
+                    || (terminal.positive.eq_ignore_ascii_case("null")
+                        && !(self == Self::RailPoweredGate && index > 0))
                     || terminal
                         .negative
                         .as_ref()
@@ -1490,6 +1521,7 @@ pub(in crate::devices) fn instantiate(
             super::complementary_driver::instantiate(instance, nodes, model)
         }
         SourceModel::ResistorLadder => super::resistor_ladder::instantiate(instance, nodes, model),
+        SourceModel::RailPoweredGate => super::powered_gate::instantiate(instance, nodes, model),
         SourceModel::TimedSwitch => {
             let material = model.prepare(PreparationKey::Inputs, || {
                 super::timed_switch_device::compile(model.card())

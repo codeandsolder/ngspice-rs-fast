@@ -200,6 +200,7 @@ fn instantiate_backend(
         | ModelBackend::LogicRange
         | ModelBackend::LogicVoltage
         | ModelBackend::LogicConductance
+        | ModelBackend::RailPoweredGate
         | ModelBackend::TimedSwitch
         | ModelBackend::ResistorLadder
         | ModelBackend::ComplementaryDriver

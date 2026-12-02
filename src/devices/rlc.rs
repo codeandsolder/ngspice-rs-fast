@@ -73,10 +73,11 @@ fn integrate(
     quantity: Real,
     capacitance: Real,
     name: &str,
+    slot: usize,
 ) -> SpiceResult<Companion> {
     // Composed devices may own additional non-reactive slots after this
-    // pair. The shared scalar load reads/writes only its first two slots.
-    if context.states.len() < REACTIVE_STATE_COUNT {
+    // pair. The shared scalar load reads/writes only its specified pair.
+    if context.states.len().saturating_sub(slot) < REACTIVE_STATE_COUNT {
         return Err(SpiceError::circuit(format!(
             "{name}: companion load without its two state slots"
         )));
@@ -84,7 +85,7 @@ fn integrate(
     let needed = coefficients.charge_history_len();
     let mut history = crate::maths::integrator::ChargeHistory::new(quantity);
     for age in 1..=needed {
-        history.push(context.states.accepted(age, QUANTITY).ok_or_else(|| {
+        history.push(context.states.accepted(age, slot).ok_or_else(|| {
             SpiceError::circuit(format!(
                 "{name}: order {} needs {needed} accepted point(s), have {}",
                 coefficients.order(),
@@ -96,7 +97,7 @@ fn integrate(
         Some(
             context
                 .states
-                .accepted(1, DERIVATIVE)
+                .accepted(1, slot + DERIVATIVE)
                 .ok_or_else(|| SpiceError::circuit(format!("{name}: no accepted derivative")))?,
         )
     } else {
@@ -107,15 +108,15 @@ fn integrate(
 
 /// Records a DC point's charge/flux with zero derivative, when the load
 /// tracks state (the transient operating point, C `MODETRANOP`).
-fn record_dc_state(context: &mut StampContext<'_>, quantity: Real) -> SpiceResult<()> {
+fn record_dc_state(context: &mut StampContext<'_>, quantity: Real, slot: usize) -> SpiceResult<()> {
     if context.states.is_empty() {
         return Ok(());
     }
     if !quantity.is_finite() {
         return Err(SpiceError::circuit("nonfinite charge/flux at DC"));
     }
-    context.states.set(QUANTITY, quantity)?;
-    context.states.set(DERIVATIVE, 0.0)
+    context.states.set(slot, quantity)?;
+    context.states.set(slot + DERIVATIVE, 0.0)
 }
 
 /// Thermal source law independent of the electrical conductance stamp.
@@ -528,6 +529,7 @@ pub(super) struct ReactiveLoad<'a> {
     pub(super) terminals: [NodeId; 2],
     pub(super) value: Real,
     pub(super) initial: Option<Real>,
+    pub(super) slot: usize,
 }
 
 impl ReactiveLoad<'_> {
@@ -542,7 +544,7 @@ impl ReactiveLoad<'_> {
     }
 
     fn retained_quantity(&self, context: &StampContext<'_>) -> SpiceResult<Real> {
-        context.states.accepted(1, QUANTITY).ok_or_else(|| {
+        context.states.accepted(1, self.slot).ok_or_else(|| {
             SpiceError::circuit(format!("{}: no accepted startup storage", self.name))
         })
     }
@@ -558,16 +560,25 @@ impl ReactiveLoad<'_> {
         initial: bool,
     ) -> SpiceResult<Companion> {
         if initial {
-            context.states.patch_state1(QUANTITY, quantity)?;
+            context.states.patch_state1(self.slot, quantity)?;
         }
-        let companion = integrate(context, coefficients, quantity, self.value, self.name)?;
+        let companion = integrate(
+            context,
+            coefficients,
+            quantity,
+            self.value,
+            self.name,
+            self.slot,
+        )?;
         if initial {
             context
                 .states
-                .patch_state1(DERIVATIVE, companion.derivative)?;
+                .patch_state1(self.slot + DERIVATIVE, companion.derivative)?;
         }
-        context.states.set(QUANTITY, quantity)?;
-        context.states.set(DERIVATIVE, companion.derivative)?;
+        context.states.set(self.slot, quantity)?;
+        context
+            .states
+            .set(self.slot + DERIVATIVE, companion.derivative)?;
         Ok(companion)
     }
 
@@ -585,7 +596,7 @@ impl ReactiveLoad<'_> {
             } else {
                 charge
             };
-            return record_dc_state(context, charge);
+            return record_dc_state(context, charge, self.slot);
         }
         if context.mode.is_ac() {
             return Err(SpiceError::circuit("use complex equation assembly for AC"));
@@ -597,7 +608,7 @@ impl ReactiveLoad<'_> {
         let charge = if predicting {
             context
                 .states
-                .accepted(1, QUANTITY)
+                .accepted(1, self.slot)
                 .ok_or_else(|| SpiceError::circuit(format!("{}: no accepted charge", self.name)))?
         } else if initial && !context.states.uic() && self.exact_initial().is_some() {
             self.retained_quantity(context)?
@@ -646,7 +657,7 @@ impl ReactiveLoad<'_> {
             flux += mutual_flux;
         }
         if context.mode.is_dc() {
-            record_dc_state(context, flux)?;
+            record_dc_state(context, flux, self.slot)?;
             if let Some(bias) = self.bias
                 && bias.stamp_owned_branch(self.terminals, row, context)?
             {
@@ -670,7 +681,7 @@ impl ReactiveLoad<'_> {
         let flux = if predicting {
             context
                 .states
-                .accepted(1, QUANTITY)
+                .accepted(1, self.slot)
                 .ok_or_else(|| SpiceError::circuit(format!("{}: no accepted flux", self.name)))?
         } else if initial
             && !context.states.uic()
@@ -798,6 +809,7 @@ impl Capacitor {
 
     fn load(&self) -> ReactiveLoad<'_> {
         ReactiveLoad {
+            slot: 0,
             name: &self.name,
             terminals: self.terminals,
             value: self.capacitance,
@@ -1061,6 +1073,7 @@ impl Inductor {
 
     fn load(&self) -> ReactiveLoad<'_> {
         ReactiveLoad {
+            slot: 0,
             name: &self.name,
             terminals: self.terminals,
             value: self.inductance,
