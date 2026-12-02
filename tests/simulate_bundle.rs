@@ -195,6 +195,58 @@ fn repeat_waveform_and_hspice_initial_state_use_typed_declarations() -> anyhow::
 }
 
 #[test]
+fn simplis_transient_save_window_preserves_hard_and_omitted_initial_state() -> anyhow::Result<()> {
+    for (save, expected_start) in [("0", 0.0), ("1.37u", 1.37e-6)] {
+        let deck = format!(
+            "* Authored SIMPLIS RC and RL\nV1 in 0 1\nR1 in rc 1k\nC1 rc 0 1n IC=0\nR2 in free 1k\nC2 free 0 1n\nR3 in rl 1k\nL1 rl 0 1m IC=0\nR4 in short 1k\nL2 short 0 1m\n.TRAN 5u {save}\n.END\n"
+        );
+        let (_dir, bundle, directory) = produced(InputFormat::SimplisDeck, &deck)?;
+        assert_eq!(
+            bundle.initial_conditions.as_ref().unwrap().mode.as_deref(),
+            Some("1")
+        );
+        assert!(!bundle.origin.exists());
+        let (report, raw) = run(&directory)?;
+        assert_eq!(report.plots[0].analysis, AnalysisKind::Transient);
+        assert_eq!(raw.plots.len(), 1);
+        let plot = &raw.plots[0].plot;
+        let times = plot.column("time").unwrap();
+        assert!(times.len() > 2);
+        close(times[0].re, expected_start, 1e-19);
+        close(times.last().unwrap().re, 5e-6, 1e-19);
+        assert!(times.windows(2).all(|pair| pair[0].re < pair[1].re));
+        for (index, time) in times.iter().enumerate() {
+            let rising = -(-time.re / 1e-6).exp_m1();
+            close(plot.value("v(rc)", index).unwrap().re, rising, 3e-4);
+            close(plot.value("i(l1)", index).unwrap().re, rising * 1e-3, 3e-7);
+            close(plot.value("v(free)", index).unwrap().re, 1., 1e-9);
+            close(plot.value("i(l2)", index).unwrap().re, 1e-3, 1e-12);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn simplis_transient_invalid_save_window_cannot_replace_output() -> anyhow::Result<()> {
+    for arguments in ["0 0", "1u -1n", "1u 1u", "1u 2u", "1u 0 UIC"] {
+        let deck = format!("* Invalid transient\nV1 in 0 1\nR1 in 0 1k\n.TRAN {arguments}\n.END\n");
+        // Source admission may reject malformed operands before creating a
+        // bundle; otherwise the native consumer must fail atomically.
+        let Ok((_dir, _, directory)) = produced(InputFormat::SimplisDeck, &deck) else {
+            continue;
+        };
+        let output = directory.with_extension("raw");
+        fs::write(&output, "existing output")?;
+        assert!(
+            run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None).is_err(),
+            "{arguments}"
+        );
+        assert_eq!(fs::read(output)?, b"existing output");
+    }
+    Ok(())
+}
+
+#[test]
 fn prepared_bsim3_occurrence_executes_and_missing_recipe_is_atomic() -> anyhow::Result<()> {
     let (_dir, bundle, directory) = produced_with_options(
         InputFormat::HspiceDeck,
