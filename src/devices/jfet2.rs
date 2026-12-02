@@ -1882,7 +1882,7 @@ mod tests {
                     let difference = gs - gd;
                     let span = difference.hypot(op.alpha.sqrt());
                     let high = (gs + gd).midpoint(span);
-                    let weight = 0.5 * (1. + difference / span);
+                    let weight = 1_f64.midpoint(difference / span);
                     let curvature = 0.5 * op.alpha / span.powi(3);
                     let effective = gamma.mul_add(difference, high);
                     let xc = device.model.xc;
@@ -1890,7 +1890,7 @@ mod tests {
                     let width = threshold.hypot(0.2);
                     let voltage = xc.mul_add(effective, (1. - xc) * device.model.vto)
                         + threshold.midpoint(width);
-                    let first = (1. - xc).mul_add(0.5 * (1. + threshold / width), xc);
+                    let first = (1. - xc).mul_add(1_f64.midpoint(threshold / width), xc);
                     let second = (1. - xc).powi(2) * 0.02 / width.powi(3);
                     let root = (1. - voltage.min(op.vmax) / op.pb).sqrt();
                     let extension = (voltage - op.vmax).max(0.);
