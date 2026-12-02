@@ -48,9 +48,9 @@ impl PhaseUnwrapper {
         if let Some(previous) = self.previous {
             let delta = principal - previous;
             if delta > half_turn {
-                self.offset -= 2. * half_turn;
+                self.offset = 2.0_f64.mul_add(-half_turn, self.offset);
             } else if delta < -half_turn {
-                self.offset += 2. * half_turn;
+                self.offset = 2.0_f64.mul_add(half_turn, self.offset);
             }
         }
         self.previous = Some(principal);
