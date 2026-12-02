@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::analysis::{AnalysisSupport, DRIVERS};
 use crate::devices::Registry;
 use crate::netlist::parser::load_classified_with_admission;
-use crate::netlist::{Deck, RawCard, SourceLimits};
+use crate::netlist::{Deck, RawCard, SourceAdmission, SourceLimits};
 
 mod preprocessing;
 use crate::primitives::{AnalysisKind as Kind, SpiceError, SpiceResult};
@@ -41,6 +41,8 @@ pub enum Command {
     Parse,
     /// Run every analysis of the deck and write one rawfile.
     Simulate,
+    /// Execute an admitted prepared bundle and its mandatory declarations.
+    SimulateBundle,
     /// Execute a deck's native .control script.
     Control,
     /// List the device designators the registry knows.
@@ -63,6 +65,7 @@ impl Command {
             Self::Tokens => "tokens",
             Self::Parse => "parse",
             Self::Simulate => "simulate",
+            Self::SimulateBundle => "simulate-bundle",
             Self::Control => "control",
             Self::Devices => "devices",
             Self::Analyses => "analyses",
@@ -80,6 +83,7 @@ impl Command {
             Self::Tokens,
             Self::Parse,
             Self::Simulate,
+            Self::SimulateBundle,
             Self::Control,
             Self::Devices,
             Self::Analyses,
@@ -100,6 +104,7 @@ impl Command {
                 | Self::Tokens
                 | Self::Parse
                 | Self::Simulate
+                | Self::SimulateBundle
                 | Self::Control
         )
     }
@@ -107,7 +112,7 @@ impl Command {
     /// Whether the command writes a rawfile and therefore needs `--output`.
     #[must_use = "the result determines whether a rawfile output path is required"]
     const fn needs_output(self) -> bool {
-        matches!(self, Self::Simulate)
+        matches!(self, Self::Simulate | Self::SimulateBundle)
     }
 }
 
@@ -124,6 +129,8 @@ pub struct Args {
     pub auto_gnd: bool,
     /// Explicit rawfile encoding; otherwise deck/environment settings apply.
     pub format: Option<crate::analysis::RawFormat>,
+    /// Per-analysis transient execution ceiling, independent of source timing.
+    pub transient_work_budget: Option<crate::analysis::TransientWorkBudget>,
     /// Explicit source transformation, shared by every file-based command.
     pub preprocess: PreprocessArgs,
 }
@@ -136,6 +143,7 @@ impl Default for Args {
             output: None,
             auto_gnd: true,
             format: None,
+            transient_work_budget: None,
             preprocess: PreprocessArgs::default(),
         }
     }
@@ -190,6 +198,15 @@ impl Args {
                         _ => return Err("--format needs ascii or binary".into()),
                     });
                 }
+                "--transient-work-budget" => {
+                    let value = arguments
+                        .next()
+                        .ok_or("--transient-work-budget needs a positive integer")?;
+                    args.set_transient_work_budget(&value)?;
+                }
+                other if other.starts_with("--transient-work-budget=") => {
+                    args.set_transient_work_budget(&other["--transient-work-budget=".len()..])?;
+                }
                 "--output" => {
                     let path = arguments
                         .next()
@@ -243,18 +260,39 @@ impl Args {
             ));
         }
         if self.command.needs_output() && self.output.is_none() {
-            return Err("'simulate' needs an output path: --output <path> <netlist>".to_owned());
-        }
-        if !self.command.needs_output() && self.format.is_some() {
-            return Err("--format is only supported by simulate".into());
-        }
-        if !self.command.needs_output() && self.output.is_some() {
             return Err(format!(
-                "'{}' does not take --output (only 'simulate' writes a rawfile)",
+                "'{}' needs an output path: --output <path>",
                 self.command.name()
             ));
         }
-        self.preprocess.validate(self.command.needs_netlist())?;
+        if !self.command.needs_output() && self.transient_work_budget.is_some() {
+            return Err(
+                "--transient-work-budget is only supported by simulate and simulate-bundle".into(),
+            );
+        }
+        if !self.command.needs_output() && self.format.is_some() {
+            return Err("--format is only supported by simulate and simulate-bundle".into());
+        }
+        if !self.command.needs_output() && self.output.is_some() {
+            return Err(format!(
+                "'{}' does not take --output (only simulation commands write a rawfile)",
+                self.command.name()
+            ));
+        }
+        self.preprocess
+            .validate(self.command.needs_netlist() && self.command != Command::SimulateBundle)?;
+        Ok(())
+    }
+
+    fn set_transient_work_budget(&mut self, value: &str) -> Result<(), String> {
+        if self.transient_work_budget.is_some() {
+            return Err("--transient-work-budget is given more than once".into());
+        }
+        self.transient_work_budget = Some(
+            value
+                .parse::<crate::analysis::TransientWorkBudget>()
+                .map_err(|error| error.to_string())?,
+        );
         Ok(())
     }
 
@@ -281,6 +319,8 @@ USAGE:
     spice-rs parse [OPTIONS] <netlist>    parse the deck into the netlist model
     spice-rs simulate (--output <path>) [OPTIONS] <netlist>
                                           run every analysis and write one rawfile
+    spice-rs simulate-bundle --output <path> [OPTIONS] <bundle-directory>
+                                          execute a complete prepared bundle
     spice-rs control [OPTIONS] <netlist>   execute native .control commands
     spice-rs devices                      list the device designators known to the port
     spice-rs analyses                     list the analyses and their driver status
@@ -292,6 +332,9 @@ OPTIONS:
     --output <path>  where 'simulate' writes the rawfile; also --output=<path>.
                      An existing destination is replaced only after a successful
                      run; a failed run leaves it untouched
+    --transient-work-budget <positive integer>
+                     per-analysis initialization/step/probe work ceiling
+                     (default 1000000; simulate and simulate-bundle only)
     --preprocess-command <absolute-path>
                      optional executable for each original source, once per
                      unique path; raw stdin, replacement UTF-8 stdout
@@ -323,7 +366,7 @@ EXIT STATUS:
 pub fn run(args: &Args) -> SpiceResult<()> {
     if !matches!(args.command, Command::Help | Command::Version) {
         args.preprocess
-            .validate(args.command.needs_netlist())
+            .validate(args.command.needs_netlist() && args.command != Command::SimulateBundle)
             .map_err(|feature| SpiceError::Unsupported {
                 feature,
                 location: None,
@@ -353,17 +396,8 @@ pub fn run(args: &Args) -> SpiceResult<()> {
                 &mut std::io::stdout().lock(),
             )?;
         }
-        Command::Simulate => {
-            let deck = required_path(args, args.netlist.as_deref(), "netlist")?;
-            let output = required_path(args, args.output.as_deref(), "--output")?;
-            let mut report = crate::cli::simulate::run_with_admission(
-                deck,
-                output,
-                args.auto_gnd,
-                args.format,
-                admission.as_ref(),
-            )?;
-            crate::cli::simulate::write_report(&mut report, &mut std::io::stdout().lock())?;
+        Command::Simulate | Command::SimulateBundle => {
+            run_simulation(args, admission.as_ref())?;
         }
         Command::Summary | Command::Cards | Command::Tokens => {
             let path = required_path(args, args.netlist.as_deref(), "netlist")?;
@@ -426,6 +460,31 @@ pub fn run(args: &Args) -> SpiceResult<()> {
         }
     }
     Ok(())
+}
+
+fn run_simulation(args: &Args, admission: Option<&SourceAdmission>) -> SpiceResult<()> {
+    let output = required_path(args, args.output.as_deref(), "--output")?;
+    let mut report = if args.command == Command::SimulateBundle {
+        let directory = required_path(args, args.netlist.as_deref(), "bundle directory")?;
+        crate::cli::simulate::run_bundle(
+            directory,
+            output,
+            args.auto_gnd,
+            args.format,
+            args.transient_work_budget,
+        )?
+    } else {
+        let deck = required_path(args, args.netlist.as_deref(), "netlist")?;
+        crate::cli::simulate::run_with_admission(
+            deck,
+            output,
+            args.auto_gnd,
+            args.format,
+            admission,
+            args.transient_work_budget,
+        )?
+    };
+    crate::cli::simulate::write_report(&mut report, &mut std::io::stdout().lock())
 }
 
 fn required_path<'a>(args: &Args, path: Option<&'a Path>, name: &str) -> SpiceResult<&'a Path> {

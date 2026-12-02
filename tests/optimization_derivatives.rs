@@ -449,3 +449,33 @@ fn compiled_law_dependency_does_not_report_a_false_zero_gradient() {
     assert!(matches!(result[0].status, DerivativeStatus::Unsupported(_)));
     assert_eq!(result[1].status, DerivativeStatus::Defined(Complex::ZERO));
 }
+
+#[test]
+fn retained_duplicate_model_expressions_do_not_create_physical_gradients() {
+    let plan = CircuitParameterPlan::new(
+        deck(".param shadow=2\nv1 in 0 dc 0.8\nr1 in out 1k\nd1 out 0 dm\n.model dm d(is=1e-14)\n.model dm d(is={1e-14/(shadow-1)})"),
+        &["shadow"],
+    ).unwrap();
+    let mut candidate = plan.session().unwrap();
+    let request = requests(AnalysisKind::OperatingPoint, None);
+    let baseline = full_candidate_voltage(&plan, &[2.], AnalysisKind::OperatingPoint, None);
+    for shadow in [2., 4., 2.] {
+        candidate
+            .update(&[shadow], &mut EvalBudget::default())
+            .unwrap();
+        assert_eq!(candidate.topology(), CandidateTopology::Reused);
+        assert_eq!(
+            evaluate(&candidate, &request, EvalLimits::default()).unwrap()[0].status,
+            DerivativeStatus::Defined(Complex::ZERO)
+        );
+        assert_eq!(
+            full_candidate_voltage(&plan, &[shadow], AnalysisKind::OperatingPoint, None),
+            baseline
+        );
+    }
+    assert!(candidate.update(&[1.], &mut EvalBudget::default()).is_err());
+    assert_eq!(
+        evaluate(&candidate, &request, EvalLimits::default()).unwrap()[0].status,
+        DerivativeStatus::Defined(Complex::ZERO)
+    );
+}

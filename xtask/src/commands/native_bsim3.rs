@@ -1,11 +1,11 @@
 //! Independent ngspice 47 witnesses for the four native BSIM3 v3.2 revisions.
 
-use super::reference_table::{Samples, numeric_rows, printed, scalar};
-use ngspice_conformance::ngspice::{self, Ngspice, OracleLimits, Scratch};
-use std::fmt::Write as _;
+use ngspice_conformance::fixtures::reference_table::{
+    Capture, Samples, check_table, ngspice47_klu, numeric_rows, printed, row, scalar,
+};
+use ngspice_conformance::ngspice::Ngspice;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const DIRECTORY: &str = "tests/fixtures/native_bsim3v32";
 const USAGE: &str =
@@ -81,42 +81,6 @@ impl Model {
     }
 }
 
-struct Capture {
-    scratch: Scratch,
-    stdout: String,
-}
-
-impl Capture {
-    fn run(oracle: &Ngspice, deck: &str) -> Result<Self, String> {
-        let scratch = Scratch::new("native-bsim3v32")?;
-        fs::write(scratch.path().join("reference.cir"), deck).map_err(|error| error.to_string())?;
-        let result = oracle.run(scratch.path(), &["-b", "-n", "reference.cir"])?;
-        result.require_success("native BSIM3 v3.2 oracle")?;
-        if String::from_utf8_lossy(&result.stderr).contains("Error") {
-            return Err(result.transcript());
-        }
-        let stdout = String::from_utf8(result.stdout).map_err(|error| error.to_string())?;
-        Ok(Self { scratch, stdout })
-    }
-
-    fn read(&self, file: &str) -> Result<String, String> {
-        let path = self.scratch.path().join(file);
-        fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
-    }
-}
-
-fn row(table: &mut String, key: &str, values: impl IntoIterator<Item = f64>) -> Result<(), String> {
-    table.push_str(key);
-    for value in values {
-        if !value.is_finite() {
-            return Err(format!("{key}: nonfinite reference output"));
-        }
-        write!(table, " {value:.17e}").map_err(|error| error.to_string())?;
-    }
-    table.push('\n');
-    Ok(())
-}
-
 fn circuit(oracle: &Ngspice, model: Model, noimod: i8, table: &mut String) -> Result<(), String> {
     let deck = format!(
         "Native BSIM3 v3.2 circuit reference\n{}.control\n\
@@ -125,10 +89,10 @@ fn circuit(oracle: &Ngspice, model: Model, noimod: i8, table: &mut String) -> Re
          wrdata ac.tsv a0 a1\nnoise v(d) vg dec 1 1meg 100meg\nsetplot noise1\nwrdata noise.tsv onoise_spectrum\nquit\n.endc\n.end\n",
         model.deck(noimod, None)
     );
-    let capture = Capture::run(oracle, &deck)?;
+    let capture = Capture::run(oracle, &deck, "native-bsim3v32")?;
     let mut values = Vec::new();
     for index in 0..5 {
-        let printed = printed(&capture.stdout, &format!("p{index}"), 1)?;
+        let printed = printed(capture.stdout(), &format!("p{index}"), 1)?;
         values.push(scalar(printed[0])?);
     }
     let ac = numeric_rows(&capture.read("ac.tsv")?, 4)?;
@@ -171,7 +135,7 @@ fn transient(
          tran 0.5p 2.1n 0 0.5p\nwrdata transient.tsv {variables}\nquit\n.endc\n.end\n",
         model.deck(1, Some(direction))
     );
-    let capture = Capture::run(oracle, &deck)?;
+    let capture = Capture::run(oracle, &deck, "native-bsim3v32")?;
     let data = Samples::parse(&capture.read("transient.tsv")?, 8 + usize::from(model.nqs))?;
     let key = model.key(direction);
     for time in TIMES {
@@ -263,11 +227,11 @@ fn lifecycle(
     mixed: Option<Density>,
     table: &mut String,
 ) -> Result<(), String> {
-    let capture = Capture::run(oracle, &lifecycle_deck(revision, mixed))?;
+    let capture = Capture::run(oracle, &lifecycle_deck(revision, mixed), "native-bsim3v32")?;
     let columns = KEYS
         .into_iter()
         .map(|name| {
-            printed(&capture.stdout, name, 7)?
+            printed(capture.stdout(), name, 7)?
                 .into_iter()
                 .map(scalar)
                 .collect::<Result<Vec<_>, _>>()
@@ -323,52 +287,6 @@ fn capture(oracle: &Ngspice) -> Result<[(&'static str, String); 4], String> {
     ])
 }
 
-/// Compare the complete ordered rows as binary64 values, not the original
-/// Python decimal spelling. The revision is a textual selector, not a number.
-fn check_table(expected: &str, actual: &str) -> Result<(), String> {
-    let mut expected = expected.lines();
-    let mut actual = actual.lines();
-    for _ in 0..2 {
-        let header = expected.next().ok_or("missing committed header")?;
-        if !header.starts_with('#') || actual.next() != Some(header) {
-            return Err("reference header differs".to_owned());
-        }
-    }
-    let mut expected = expected.peekable();
-    if expected.peek().is_none() {
-        return Err("empty committed reference table".to_owned());
-    }
-    for (index, want) in expected.enumerate() {
-        let got = actual
-            .next()
-            .ok_or_else(|| format!("missing generated row {}", index + 1))?;
-        let mut want = want.split_whitespace();
-        let mut got = got.split_whitespace();
-        let revision = want.next().ok_or("missing committed revision")?;
-        if !REVISIONS.contains(&revision) || got.next() != Some(revision) {
-            return Err(format!("revision differs at row {}", index + 1));
-        }
-        let want = want.map(scalar).collect::<Result<Vec<_>, _>>()?;
-        let got = got.map(scalar).collect::<Result<Vec<_>, _>>()?;
-        if want.len() != got.len() || want.is_empty() {
-            return Err(format!("column count differs at row {}", index + 1));
-        }
-        for (col, (&want, got)) in want.iter().zip(got).enumerate() {
-            if want.to_bits() != got.to_bits() {
-                return Err(format!(
-                    "row {}, column {}: {want:.17e} != {got:.17e}",
-                    index + 1,
-                    col + 2
-                ));
-            }
-        }
-    }
-    if actual.next().is_some() {
-        return Err("extra generated rows".to_owned());
-    }
-    Ok(())
-}
-
 pub(super) fn main(root: &Path, args: &[String]) -> Result<(), String> {
     let mut arguments = args.iter();
     let mut path = None;
@@ -383,19 +301,7 @@ pub(super) fn main(root: &Path, args: &[String]) -> Result<(), String> {
             _ => return Err(USAGE.to_owned()),
         }
     }
-    let mut limits = OracleLimits::default();
-    limits.simulation.timeout = Duration::from_secs(30);
-    let oracle = ngspice::locate(path.as_deref(), root, limits)?;
-    let scratch = Scratch::new("native-bsim3-version")?;
-    let version = oracle.run(scratch.path(), &["--version"])?;
-    version.require_success("ngspice version")?;
-    if oracle.version != "ngspice-47" || !version.transcript().contains("KLU Direct Linear Solver")
-    {
-        return Err(format!(
-            "native BSIM3 witnesses require ngspice 47 with KLU, got {}",
-            oracle.version
-        ));
-    }
+    let oracle = ngspice47_klu(root, path.as_deref())?;
     for (file, table) in capture(&oracle)? {
         let relative = format!("{DIRECTORY}/{file}");
         if capture_mode == Some(true) {
@@ -403,7 +309,8 @@ pub(super) fn main(root: &Path, args: &[String]) -> Result<(), String> {
         } else {
             let committed =
                 fs::read_to_string(root.join(&relative)).map_err(|error| error.to_string())?;
-            check_table(&committed, &table).map_err(|error| format!("{relative}: {error}"))?;
+            check_table(&committed, &table, 2, 1)
+                .map_err(|error| format!("{relative}: {error}"))?;
             println!(
                 "{relative}: reproduces {} rows exactly",
                 table.lines().count() - 2
@@ -416,23 +323,6 @@ pub(super) fn main(root: &Path, args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn exact_comparison_checks_shape_keys_and_finiteness() {
-        let expected = "# a\n# b\n3.2 1 2.0\n";
-        assert!(check_table(expected, "# a\n# b\n3.2 1 2e0\n").is_ok());
-        assert!(check_table("# a\n# b\n", "# a\n# b\n").is_err());
-        for malformed in [
-            "# a\n# b\n3.2.2 1 2\n",
-            "# a\n# b\n3.2 1\n",
-            "# a\n# b\n3.2 1 NaN\n",
-            "# a\n# b\n",
-            "# a\n# b\n3.2 1 2\n3.2 1 2\n",
-            "# a\n# b\n3.2 1 2.0000000000000004\n",
-        ] {
-            assert!(check_table(expected, malformed).is_err(), "{malformed}");
-        }
-    }
 
     #[test]
     fn model_and_lifecycle_matrix_is_complete() {

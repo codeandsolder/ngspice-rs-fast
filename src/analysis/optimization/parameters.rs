@@ -41,13 +41,19 @@ pub enum CandidateTopology {
 enum NumericRoute {
     Resistor(InstanceTarget),
     Instance(InstanceTarget),
+    ValidationOnly,
     Rebuild,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum RouteSpec {
     Resistor(usize),
-    Instance { device: usize, parameter: usize },
+    Instance {
+        device: usize,
+        parameter: usize,
+    },
+    /// A retained source expression that cannot supply physical material.
+    ValidationOnly,
     Rebuild,
 }
 
@@ -150,6 +156,13 @@ impl CandidateDeckPlan {
         }
     }
 
+    pub(crate) fn bindings(&self) -> crate::devices::subckt::ExpansionBindings<'_> {
+        crate::devices::subckt::ExpansionBindings {
+            declarations: self.declarations(),
+            dependencies: &self.dependencies,
+        }
+    }
+
     fn elaborate(
         &self,
         context: &ModelContext,
@@ -162,10 +175,7 @@ impl CandidateDeckPlan {
             crate::devices::MutualLimits::default(),
             crate::devices::ElaborationLimits::default(),
             Some(scope),
-            crate::devices::subckt::ExpansionBindings {
-                declarations: self.declarations(),
-                dependencies: &self.dependencies,
-            },
+            self.bindings(),
             edits,
         )
     }
@@ -252,10 +262,17 @@ impl CircuitParameterPlan {
             if inputs.inputs().is_empty() {
                 continue;
             }
-            let route = if let SiteKind::DeviceParameter { device, parameter } = site.kind {
-                bind_numeric_site(source, &baseline, device, parameter)
-            } else {
-                RouteSpec::Rebuild
+            let route = match site.kind {
+                SiteKind::DeviceParameter { device, parameter } => {
+                    bind_numeric_site(source, &baseline, device, parameter)
+                }
+                SiteKind::ModelParameter { model, .. }
+                | SiteKind::ModelVectorEntry { model, .. }
+                    if !elaborated.model_demand.root.bound[model] =>
+                {
+                    RouteSpec::ValidationOnly
+                }
+                _ => RouteSpec::Rebuild,
             };
             sites.push(CandidateSite {
                 kind: site.kind,
@@ -289,7 +306,9 @@ impl CircuitParameterPlan {
             source
                 .models
                 .iter()
-                .filter(|card| elaborate::model_uses_statistics(card, &scope))
+                .zip(&elaborated.model_demand.root.bound)
+                .filter(|(card, active)| **active && elaborate::model_uses_statistics(card, &scope))
+                .map(|(card, _)| card)
                 .flat_map(elaborate::model_expressions),
             &mut budget,
         )?;
@@ -432,6 +451,7 @@ impl RouteSpec {
                 };
                 target.map_or(NumericRoute::Rebuild, NumericRoute::Instance)
             }
+            Self::ValidationOnly => NumericRoute::ValidationOnly,
             Self::Rebuild => NumericRoute::Rebuild,
         }
     }
@@ -685,6 +705,9 @@ impl CircuitCandidate<'_> {
         limits: EvalLimits,
     ) -> Result<Option<GradientSite>, GradientSiteFailure> {
         let site = &self.plan.sites[site_index];
+        if matches!(site.route, RouteSpec::ValidationOnly) {
+            return Ok(None);
+        }
         let Some(physical_parameter) = (match (site.kind, site.route) {
             (
                 SiteKind::DeviceParameter { device, parameter },
@@ -919,6 +942,7 @@ impl CircuitCandidate<'_> {
                 NumericRoute::Instance(target) => target
                     .at_source(value, baseline_context.geometry_scale)
                     .map(CandidateNumericOverride::Instance),
+                NumericRoute::ValidationOnly => continue,
                 NumericRoute::Rebuild => {
                     structural = true;
                     continue;

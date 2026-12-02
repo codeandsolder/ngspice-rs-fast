@@ -1239,7 +1239,7 @@ fn deferred_ltspice_exp_uses_analysis_cap_for_rc_startup_and_direct_loads() {
                 .unwrap();
             let work = WorkBudget::default();
             let plan = PreparedAnalysisPlan::bind(
-                netlist,
+                ngspice_rs::netlist::ParsedDeck::electrical_only(netlist),
                 bundle.analysis_plan.as_ref().unwrap(),
                 PreparedDeclarations {
                     waveforms: &bundle.waveforms,
@@ -1437,7 +1437,7 @@ fn nested_prepared_repeat_uses_exact_events_and_physical_slopes() {
     }
     let work = model_preprocess_command::WorkBudget::default();
     let plan = ngspice_rs::analysis::prepared_plan::PreparedAnalysisPlan::bind(
-        netlist,
+        ngspice_rs::netlist::ParsedDeck::electrical_only(netlist),
         bundle.analysis_plan.as_ref().unwrap(),
         ngspice_rs::devices::subckt::PreparedDeclarations {
             waveforms: &bundle.waveforms,
@@ -1537,9 +1537,7 @@ fn clocked_pwl(knots: Vec<Knot>) -> PreparedForcing {
     PreparedForcing::new(ResolvedWaveform {
         dc: 7.,
         forcing: Forcing::Triggered {
-            control: TriggerControl {
-                expression: "v(gate)".into(),
-            },
+            control: TriggerControl::new("v(gate)".into(), Vec::new()),
             waveform: Box::new(Forcing::PiecewiseLinear {
                 knots,
                 repeat: None,
@@ -1572,7 +1570,14 @@ fn trigger_clock_restarts_without_mutating_the_accepted_waveform() {
     ]);
     let disabled = TriggerClock::Disabled;
     assert_eq!(forcing.dc(), 7.);
-    assert_eq!(forcing.trigger_control().unwrap().expression, "v(gate)");
+    assert_eq!(
+        forcing
+            .trigger_control()
+            .unwrap()
+            .expressions()
+            .collect::<Vec<_>>(),
+        ["v(gate)"]
+    );
     assert!(forcing.value_at(1., Limit::Right).is_err());
     assert!(forcing.breakpoints_in(0., 1.).is_err());
     for origin in [1., 5., 1000.] {
@@ -1984,9 +1989,7 @@ fn typed_current_source_clocks_share_voltage_source_event_semantics() {
             time_scale: "1".into(),
             value_scale: "1".into(),
         }),
-        control: TriggerControl {
-            expression: "V(ctl)*V(ctl)+.25".into(),
-        },
+        control: TriggerControl::new("V(ctl)*V(ctl)+.25".into(), Vec::new()),
     });
     declaration.source = "i1".into();
     for step in ["1.7m", "83u"] {
@@ -2058,9 +2061,7 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
             time_scale: "1".into(),
             value_scale: "1".into(),
         }),
-        control: TriggerControl {
-            expression: "V(ctl)*V(ctl)+.25".into(),
-        },
+        control: TriggerControl::new("V(ctl)*V(ctl)+.25".into(), Vec::new()),
     });
     declaration.source = "vg".into();
     declaration.dc_override = Some("-1".into());
@@ -2168,6 +2169,117 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
             );
             close(state, expected, tolerance);
             close(tau.mul_add(rate, state), input, 2e-8 * input.abs() + 1e-12);
+        }
+    }
+}
+
+fn ordered_trigger_declaration(
+    first: &str,
+    following: &[&str],
+) -> model_normalize_ngspice::waveform::PreparedWaveform {
+    use model_normalize_ngspice::waveform::{
+        LtspicePoint, LtspicePwl, LtspicePwlSection, LtspiceWaveform, TriggerControl, WaveformSpec,
+    };
+    derivative_declaration(WaveformSpec::LtspiceTriggered {
+        waveform: LtspiceWaveform::Pwl(LtspicePwl {
+            sections: vec![LtspicePwlSection::Points(
+                [("0", "2"), ("1m", "4")]
+                    .map(|(time, value)| LtspicePoint {
+                        time: time.into(),
+                        relative: false,
+                        value: value.into(),
+                    })
+                    .to_vec(),
+            )],
+            time_scale: "1".into(),
+            value_scale: "1".into(),
+        }),
+        control: TriggerControl::new(
+            first.into(),
+            following.iter().map(|value| (*value).to_owned()).collect(),
+        ),
+    })
+}
+
+#[test]
+fn superseded_trigger_clauses_validate_without_creating_runtime_topology() {
+    let (netlist, config) = derivative_deck("V1 out 0 0\nVctl ctl 0 1\nR1 ctl 0 1k\nR2 out 0 1k");
+    let build = |first: &str, following: &[&str]| {
+        let declaration = ordered_trigger_declaration(first, following);
+        config.prepared_circuit(
+            &netlist,
+            ngspice_rs::devices::subckt::PreparedDeclarations {
+                waveforms: std::slice::from_ref(&declaration),
+                ..Default::default()
+            },
+        )
+    };
+    let baseline = build("v(ctl)", &[]).unwrap();
+    let declaration = ordered_trigger_declaration("ddt(ddt(ddt(ddt(ddt(v(ctl))))))", &["v(ctl)"]);
+    let bounded = ngspice_rs::devices::Circuit::from_prepared_netlist_with_limits(
+        &netlist,
+        &config.context().model_context(),
+        ngspice_rs::devices::MutualLimits::default(),
+        ngspice_rs::devices::ElaborationLimits {
+            devices: baseline.devices().len(),
+            ..Default::default()
+        },
+        None,
+        ngspice_rs::devices::subckt::PreparedDeclarations {
+            waveforms: std::slice::from_ref(&declaration),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(baseline.unknown_count(), bounded.unknown_count());
+    assert_eq!(baseline.state_len(), bounded.state_len());
+    assert_eq!(baseline.devices().len(), bounded.devices().len());
+    // Every discarded clause is valid syntax, but would create a sense
+    // branch/derivative state or fail evaluation if incorrectly executed.
+    let mut repeated = build("ddt(v(ctl)) + i(R1)", &["sqrt(v(ctl)-2)", "v(ctl)"]).unwrap();
+    assert_eq!(baseline.unknown_count(), repeated.unknown_count());
+    assert_eq!(baseline.state_len(), repeated.state_len());
+    assert_eq!(
+        baseline
+            .devices()
+            .iter()
+            .map(|device| device.name())
+            .collect::<Vec<_>>(),
+        repeated
+            .devices()
+            .iter()
+            .map(|device| device.name())
+            .collect::<Vec<_>>(),
+    );
+    let plot =
+        AnalysisInput::with_arguments(AnalysisKind::OperatingPoint, std::iter::empty::<&str>())
+            .resolve()
+            .unwrap()
+            .run(&mut repeated, &config.context())
+            .unwrap();
+    close(plot.value("v(out)", 0).unwrap().re, 2., 1e-10);
+}
+
+#[test]
+fn all_ordered_trigger_references_and_expression_operators_must_bind() {
+    let (netlist, config) = derivative_deck("V1 out 0 0\nVctl ctl 0 1\nR1 out 0 1k");
+    for invalid in [
+        "v(missing)",
+        "i(Vmissing)",
+        "ddt(v(ctl),1)",
+        "missing_function(v(ctl))",
+        "missing_parameter",
+    ] {
+        for (first, last) in [(invalid, "v(ctl)"), ("v(ctl)", invalid)] {
+            let declaration = ordered_trigger_declaration(first, &[last]);
+            let result = config.prepared_circuit(
+                &netlist,
+                ngspice_rs::devices::subckt::PreparedDeclarations {
+                    waveforms: std::slice::from_ref(&declaration),
+                    ..Default::default()
+                },
+            );
+            assert!(result.is_err(), "{first}; {last}");
         }
     }
 }
