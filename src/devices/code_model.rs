@@ -14,7 +14,6 @@ mod pulse;
 mod range_receiver;
 pub mod rational;
 pub use range_receiver::{GapPolicy, RangeReceiver, RangeSample, RangeState, VoltageRange};
-mod rail_output;
 mod receiver_bank;
 mod resistor_ladder;
 mod sequential_timing;
@@ -23,6 +22,7 @@ mod source_logic;
 mod switch_control;
 mod timed_switch;
 mod timed_switch_device;
+mod two_current_receiver;
 mod window_delays;
 pub use window_delays::WindowDelays;
 
