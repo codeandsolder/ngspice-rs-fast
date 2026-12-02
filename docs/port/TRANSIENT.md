@@ -26,7 +26,26 @@ C references (read-only behaviour): `dctran.c`, `ckttrunc.c`, `cktterr.c`,
 `trtol=` are forwarded by `RunConfig::request_for` as the request arguments
 `method=`, `maxord=`, `rtol=`, `vntol=`, `abstol=`, `chgtol=`, `trtol=` unless
 the request already states them (explicit request > deck > defaults).
-`maxsteps=` bounds accepted + rejected steps.
+The caller's typed `TransientWorkBudget` is independent of the source
+analysis, solver tolerances and sampling. A `RunConfig` or `PreparedAnalysisPlan`
+accepts it with `with_transient_work_budget`; `simulate` and `simulate-bundle`
+accept `--transient-work-budget N`. The native literal request option
+`maxsteps=N` is also an execution ceiling; when both are specified the
+smaller wins. With neither, the ceiling is 1,000,000. Positive machine-sized
+integers are accepted without a separate arbitrary upper limit. It does not
+allocate storage proportional to the ceiling.
+
+Each initial candidate, derivative initialization, integration attempt,
+restart midpoint, branch-localization probe and independent right-limit
+solve charges a work unit before execution; Newton iteration limits remain
+independent. `TransientStats::work_units` reports the exact charged count.
+PSS uses the same ceiling for its complete sequence of transient maps,
+including stabilization, probes and final emission, rather than resetting it
+for each map. A prepared bundle applies the ceiling separately to every
+independent analysis candidate. A conservative nominal lower bound on work
+from time zero (using the largest integration ceiling and representable
+clock slack) rejects provably impossible requests before solving. It is not
+a prediction of adaptive cost; the runtime counter remains authoritative.
 `.option itl4` bounds the Newton iterations of each nonlinear trial: C's
 nominal `CKTtranMaxIter` default is 10, but `NIiter()` (`niiter.c`) raises any
 limit below 100 to 100, so the effective default is 100 and the deck value is
@@ -37,7 +56,7 @@ weighting of `nicomcof.c`, and `itl1`/`itl2`/`srcsteps`/`gminsteps`/`gminfactor`
 (requests `maxiter=`, `stagemaxiter=` etc.) configure the nonlinear initial bias (#110).
 
 Defaults are ngspice's: `reltol` 1e-3, `vntol` 1e-6 V, `abstol` 1e-12 A,
-`chgtol` 1e-14 C, `trtol` 7, `maxsteps` 1,000,000 (range 1 to 10,000,000).
+`chgtol` 1e-14 C and `trtol` 7. The independent work ceiling is described above.
 
 ## Algorithm
 
@@ -191,8 +210,8 @@ the run with an error; no partial plot is returned.
   (`IndependentSource::stamp` with `Forcing { limit, timing }`).
 * **Minimum step and limits.** At or below `delmin` after a rejection the step is
   retried once at `delmin`, then the run fails with "timestep too small"
-  (`dctran.c`). Accepted + rejected steps are bounded by `maxsteps` (C has no
-  such bound).
+  (`dctran.c`). All initialization, integration and localization work is bounded by the
+  finite execution budget (C has no such bound).
 * **Newton structure.** `load -> solve -> converged?` per trial. Linear circuits
   take one solve and then a matrix-free reload at the solution for the trial
   state (one factorization per trial). Nonlinear devices iterate up to 10 times

@@ -98,6 +98,7 @@ impl Driver<'_> {
         midpoint.event_landing = None;
         midpoint.probe_landing = Some(at);
         let attempt = midpoint.begin(&self.steps, &self.settings)?;
+        self.charge_work(at)?;
         self.stats.restart_error_probes += 1;
         Ok(Some((dt, attempt)))
     }

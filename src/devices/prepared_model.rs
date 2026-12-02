@@ -1,7 +1,7 @@
 //! Circuit-side binding for the shared native compact-model contract.
 //! The engine owns numerical rows, integration and accepted/trial history.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, rc::Rc, sync::Arc};
 
 use model_kernel_api::noise::{Sink, Source};
 use model_kernel_api::{
@@ -208,11 +208,24 @@ impl InstanceTemperature {
 }
 
 /// Source-side scalar name and unit conversion for one prepared slot.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(super) struct SourceParameter {
     pub name: &'static str,
     pub slot: usize,
     pub offset: Real,
+    /// None means a source edit must rebuild the structural recipe.
+    pub route: Option<crate::devices::sweep::GeometryScale>,
+}
+
+impl SourceParameter {
+    pub(super) const fn numeric(name: &'static str, slot: usize, offset: Real) -> Self {
+        Self {
+            name,
+            slot,
+            offset,
+            route: Some(crate::devices::sweep::GeometryScale::Identity),
+        }
+    }
 }
 
 /// Reusable numerical workspace, allocated only for a kernel that declares
@@ -270,7 +283,8 @@ fn charge_state_count(descriptor: &Descriptor) -> usize {
 pub(super) struct SourceBinding {
     pub model_name: String,
     pub designator: char,
-    pub parameters: &'static [SourceParameter],
+    pub parameters: Cow<'static, [SourceParameter]>,
+    pub setup_type: crate::devices::setup::CDeviceType,
     pub gmin_slot: Option<usize>,
     pub default_nominal_temperature: Option<Real>,
     pub model_ambient: AmbientTemperature,
@@ -288,6 +302,10 @@ pub(super) struct SourceStart {
     pub intrinsic: [usize; 4],
     /// Source-supplied VDS, VGS, VBS; unset components retain source defaults.
     pub voltages: [Option<Real>; 3],
+    /// Cold junction coordinates when every supplied IC component is zero.
+    pub junction_default: Option<[Real; 3]>,
+    /// Hidden dynamic coordinate initialized at equilibrium, when present.
+    pub equilibrium_coordinate: Option<usize>,
     pub off: bool,
 }
 
@@ -315,8 +333,13 @@ impl SourceStart {
             SourceStartOutcome::InitialHistory
         } else if states.device_limiting() {
             match states.phase() {
-                IterationPhase::Junction if self.has_settings() => {
-                    if !self.off && self.voltages.iter().all(|value| value.unwrap_or(0.) == 0.) {
+                IterationPhase::Junction
+                    if self.has_settings() || self.junction_default.is_some() =>
+                {
+                    if !self.off
+                        && self.junction_default.is_none()
+                        && self.voltages.iter().all(|value| value.unwrap_or(0.) == 0.)
+                    {
                         return None;
                     }
                     SourceStartOutcome::Junction
@@ -330,6 +353,11 @@ impl SourceStart {
         let [d, g, s, b] = self.external.map(|row| coordinates[row]);
         let supplied = if self.off {
             [0.; 3]
+        } else if outcome == SourceStartOutcome::Junction
+            && self.voltages.iter().all(|value| value.unwrap_or(0.) == 0.)
+            && let Some(default) = self.junction_default
+        {
+            default
         } else {
             let defaults = if outcome == SourceStartOutcome::InitialHistory {
                 [d - s, g - s, b - s]
@@ -342,6 +370,9 @@ impl SourceStart {
         let reference = coordinates[source];
         for (row, voltage) in [drain, gate, bulk].into_iter().zip(supplied) {
             coordinates[row] = reference + voltage;
+        }
+        if let Some(row) = self.equilibrium_coordinate {
+            coordinates[row] = 0.;
         }
         Some(outcome)
     }
@@ -508,6 +539,7 @@ impl<K: Kernel> PreparedDevice<K> {
                 terminals,
                 values,
                 temperature,
+                None,
             )?)])
         })
     }
@@ -521,6 +553,7 @@ impl<K: Kernel> PreparedDevice<K> {
         terminals: &[NodeId],
         values: &[Real],
         temperature: InstanceTemperature,
+        seed: Option<Prepared<K>>,
     ) -> SpiceResult<Self> {
         let descriptor = artifact.descriptor();
         let public_count = descriptor
@@ -555,7 +588,13 @@ impl<K: Kernel> PreparedDevice<K> {
                 };
                 rows.push(node);
             }
-            Self::from_rows(artifact, name.to_owned(), rows, values, temperature)
+            let mut device =
+                Self::from_recipe(artifact, name.to_owned(), rows, values, temperature)?;
+            *device.physical.get_mut() = Physical::Seed(Some(match seed {
+                Some(prepared) => prepared,
+                None => device.prepare_physical()?,
+            }));
+            Ok(device)
         })
     }
 
@@ -931,6 +970,13 @@ impl<K: Kernel> Device for PreparedDevice<K> {
     fn designator(&self) -> char {
         self.source.as_ref().map_or('x', |source| source.designator)
     }
+    fn c_device_type(&self) -> crate::devices::setup::CDeviceType {
+        self.source
+            .as_ref()
+            .map_or(crate::devices::setup::CDeviceType::CodeModel, |source| {
+                source.setup_type
+            })
+    }
     fn model_name(&self) -> Option<&str> {
         self.source
             .as_ref()
@@ -1136,7 +1182,8 @@ impl<K: Kernel> Device for PreparedDevice<K> {
             return self
                 .source_parameter(name)
                 .filter(|parameter| {
-                    !self.artifact.descriptor().parameters[parameter.slot].changes_topology
+                    parameter.route.is_some()
+                        && !self.artifact.descriptor().parameters[parameter.slot].changes_topology
                 })
                 .map(|parameter| crate::devices::sweep::ParameterKey::Native(parameter.name));
         }
@@ -1146,6 +1193,21 @@ impl<K: Kernel> Device for PreparedDevice<K> {
             .iter()
             .position(|p| !p.changes_topology && p.name.eq_ignore_ascii_case(name))
             .map(crate::devices::sweep::ParameterKey::Prepared)
+    }
+
+    fn parameter_geometry_scale(
+        &self,
+        key: crate::devices::sweep::ParameterKey,
+    ) -> crate::devices::sweep::GeometryScale {
+        match key {
+            crate::devices::sweep::ParameterKey::Native(name) => self
+                .source_parameter(name)
+                .and_then(|parameter| parameter.route)
+                .unwrap_or(crate::devices::sweep::GeometryScale::Identity),
+            crate::devices::sweep::ParameterKey::Prepared(_) => {
+                crate::devices::sweep::GeometryScale::Identity
+            }
+        }
     }
 
     fn numeric_parameter_name(&self, key: crate::devices::sweep::ParameterKey) -> Option<&str> {
@@ -1220,7 +1282,10 @@ impl<K: Kernel> Device for PreparedDevice<K> {
             crate::devices::sweep::ParameterKey::Native(name) => {
                 let parameter = self
                     .source_parameter(name)
-                    .ok_or_else(|| SpiceError::circuit("foreign source prepared setter"))?;
+                    .filter(|parameter| parameter.route.is_some())
+                    .ok_or_else(|| {
+                        SpiceError::circuit("foreign or structural source prepared setter")
+                    })?;
                 (parameter.slot, value + parameter.offset)
             }
             crate::devices::sweep::ParameterKey::Prepared(slot) if self.source.is_none() => {

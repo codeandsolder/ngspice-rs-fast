@@ -61,6 +61,7 @@ use crate::analysis::rawfile::TextSpool;
 use crate::analysis::selection::RowProjection;
 use crate::analysis::{
     BinaryByteOrder, Plot, PointSink, RawFileTransaction, RawFormat, RawPlot, RunConfig,
+    TransientWorkBudget,
 };
 use crate::netlist::eval::ParamScope;
 use crate::netlist::{ParsedDeck, Parser, SourceAdmission, SourceLimits};
@@ -182,7 +183,7 @@ pub fn run_with_format(
     auto_gnd: bool,
     format: Option<RawFormat>,
 ) -> SpiceResult<Report> {
-    run_with_admission(deck, output, auto_gnd, format, None)
+    run_with_admission(deck, output, auto_gnd, format, None, None)
 }
 
 /// Simulate a deck admitted through optional explicit source transformation.
@@ -195,9 +196,17 @@ pub fn run_with_admission(
     auto_gnd: bool,
     format: Option<RawFormat>,
     admission: Option<&SourceAdmission>,
+    transient_work_budget: Option<TransientWorkBudget>,
 ) -> SpiceResult<Report> {
     let (parsed, scope) = prepare_deck(deck, auto_gnd, admission)?;
-    run_native(&parsed, &scope, output, format, RunConfig::circuit)
+    run_native(
+        &parsed,
+        &scope,
+        output,
+        format,
+        transient_work_budget,
+        RunConfig::circuit,
+    )
 }
 
 fn run_native(
@@ -205,6 +214,7 @@ fn run_native(
     scope: &ParamScope,
     output: &Path,
     format: Option<RawFormat>,
+    transient_work_budget: Option<TransientWorkBudget>,
     elaborate: impl Fn(
         &RunConfig,
         &crate::netlist::ast::Netlist,
@@ -226,7 +236,10 @@ fn run_native(
     }
     // Options are validated before anything runs, exactly as `parse` does:
     // unknown or unsupported settings are errors, never ignored.
-    let config = RunConfig::from_netlist(netlist)?;
+    let mut config = RunConfig::from_netlist(netlist)?;
+    if let Some(budget) = transient_work_budget {
+        config = config.with_transient_work_budget(budget);
+    }
     let format = resolve_format(format, &config);
     // The scheduler and the execution loop share the same validated plans.
     let plans = config.plans_for(&netlist.analyses)?;
@@ -535,8 +548,7 @@ fn prepare_parsed(
     let scope = if parsed.netlist.subcircuits.iter().any(has_frontend) {
         let literal = crate::netlist::elaborate::literalize(&parsed.netlist)?;
         let expanded = crate::devices::subckt::expand_with_prepared_output(
-            &literal.netlist,
-            &literal.scope,
+            (&literal).into(),
             crate::devices::subckt::SubcircuitLimits::default(),
             &parsed.output,
             &parsed.measurements,

@@ -698,7 +698,7 @@ impl<'a> ModelResolver<'a> {
             if card.name.is_empty() {
                 return Err(SpiceError::parse(card.location.clone(), "empty model name"));
             }
-            declarations.insert_first(&card.name, || Declaration::new(card));
+            declarations.get_or_insert_with(&card.name, || Declaration::new(card));
         }
         Ok(Self {
             declarations,
@@ -725,8 +725,8 @@ impl<'a> ModelResolver<'a> {
     }
 
     /// Declarations a reference can bind: the exact card when one exists,
-    /// otherwise every binning candidate. C's `inp_rem_unused_models`
-    /// (`mark_all_binned`) treats all of them as used.
+    /// otherwise every unique binning candidate. Unlike source-declaration
+    /// retention, this exposes only cards that can supply physical material.
     pub fn declarations_for<'b>(
         &'b self,
         name: &str,

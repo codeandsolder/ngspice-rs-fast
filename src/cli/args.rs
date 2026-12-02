@@ -129,6 +129,8 @@ pub struct Args {
     pub auto_gnd: bool,
     /// Explicit rawfile encoding; otherwise deck/environment settings apply.
     pub format: Option<crate::analysis::RawFormat>,
+    /// Per-analysis transient execution ceiling, independent of source timing.
+    pub transient_work_budget: Option<crate::analysis::TransientWorkBudget>,
     /// Explicit source transformation, shared by every file-based command.
     pub preprocess: PreprocessArgs,
 }
@@ -141,6 +143,7 @@ impl Default for Args {
             output: None,
             auto_gnd: true,
             format: None,
+            transient_work_budget: None,
             preprocess: PreprocessArgs::default(),
         }
     }
@@ -194,6 +197,15 @@ impl Args {
                         "binary" => crate::analysis::RawFormat::Binary,
                         _ => return Err("--format needs ascii or binary".into()),
                     });
+                }
+                "--transient-work-budget" => {
+                    let value = arguments
+                        .next()
+                        .ok_or("--transient-work-budget needs a positive integer")?;
+                    args.set_transient_work_budget(&value)?;
+                }
+                other if other.starts_with("--transient-work-budget=") => {
+                    args.set_transient_work_budget(&other["--transient-work-budget=".len()..])?;
                 }
                 "--output" => {
                     let path = arguments
@@ -253,6 +265,11 @@ impl Args {
                 self.command.name()
             ));
         }
+        if !self.command.needs_output() && self.transient_work_budget.is_some() {
+            return Err(
+                "--transient-work-budget is only supported by simulate and simulate-bundle".into(),
+            );
+        }
         if !self.command.needs_output() && self.format.is_some() {
             return Err("--format is only supported by simulate and simulate-bundle".into());
         }
@@ -264,6 +281,18 @@ impl Args {
         }
         self.preprocess
             .validate(self.command.needs_netlist() && self.command != Command::SimulateBundle)?;
+        Ok(())
+    }
+
+    fn set_transient_work_budget(&mut self, value: &str) -> Result<(), String> {
+        if self.transient_work_budget.is_some() {
+            return Err("--transient-work-budget is given more than once".into());
+        }
+        self.transient_work_budget = Some(
+            value
+                .parse::<crate::analysis::TransientWorkBudget>()
+                .map_err(|error| error.to_string())?,
+        );
         Ok(())
     }
 
@@ -303,6 +332,9 @@ OPTIONS:
     --output <path>  where 'simulate' writes the rawfile; also --output=<path>.
                      An existing destination is replaced only after a successful
                      run; a failed run leaves it untouched
+    --transient-work-budget <positive integer>
+                     per-analysis initialization/step/probe work ceiling
+                     (default 1000000; simulate and simulate-bundle only)
     --preprocess-command <absolute-path>
                      optional executable for each original source, once per
                      unique path; raw stdin, replacement UTF-8 stdout
@@ -434,7 +466,13 @@ fn run_simulation(args: &Args, admission: Option<&SourceAdmission>) -> SpiceResu
     let output = required_path(args, args.output.as_deref(), "--output")?;
     let mut report = if args.command == Command::SimulateBundle {
         let directory = required_path(args, args.netlist.as_deref(), "bundle directory")?;
-        crate::cli::simulate::run_bundle(directory, output, args.auto_gnd, args.format)?
+        crate::cli::simulate::run_bundle(
+            directory,
+            output,
+            args.auto_gnd,
+            args.format,
+            args.transient_work_budget,
+        )?
     } else {
         let deck = required_path(args, args.netlist.as_deref(), "netlist")?;
         crate::cli::simulate::run_with_admission(
@@ -443,6 +481,7 @@ fn run_simulation(args: &Args, admission: Option<&SourceAdmission>) -> SpiceResu
             args.auto_gnd,
             args.format,
             admission,
+            args.transient_work_budget,
         )?
     };
     crate::cli::simulate::write_report(&mut report, &mut std::io::stdout().lock())

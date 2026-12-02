@@ -168,12 +168,13 @@ undefined.
 - `eval::{EvalLimits, EvalBudget}` bound definitions (100 000), evaluated
   nodes (4 000 000) and tree depth (1 024); exceeding them is an error.
 - `elaborate::literalize(&Netlist) -> ElaboratedNetlist { netlist, scope,
-  sites }` returns a copy where each top-level device/model `Expression`
+  sites, .. }` returns a copy where each top-level device and active ordinary model `Expression`
   parameter and braced analysis argument is replaced by its finite value
   (`ParameterKind::Scalar`; integral values as plain integers, otherwise
   `{:e}`), keeping `.param` cards and locations; `sites` records each site's
   original text, location and value. Subcircuit bodies are not touched here —
-  the #18 expansion resolves body values separately; bare
+  the #18 expansion resolves body values separately, including local model
+  values only when bound; bare
   names, terminals and model names are never substituted.
 - Consumers: `Circuit::from_netlist[_with_context]` literalizes first;
   `RunConfig::from_netlist` resolves and keeps the scope, and

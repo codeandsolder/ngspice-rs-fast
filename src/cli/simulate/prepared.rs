@@ -11,7 +11,7 @@ use ngspice_rs_preprocess::{
 
 use crate::{
     analysis::{
-        BinaryByteOrder, PointSink, RawFileTransaction, RawFormat,
+        BinaryByteOrder, PointSink, RawFileTransaction, RawFormat, TransientWorkBudget,
         batch::{OutputRoutes, PlotNames},
         prepared_plan::{
             ModelCandidateRecipe, NativeTarget, PreparedAnalysisPlan, PreparedElectricalCandidate,
@@ -283,6 +283,7 @@ pub fn run_bundle(
     output: &Path,
     auto_gnd: bool,
     format: Option<RawFormat>,
+    transient_work_budget: Option<TransientWorkBudget>,
 ) -> SpiceResult<Report> {
     let work = WorkBudget::default();
     let bundle = read_bundle(directory, &work).map_err(|error| artifact_error(&error))?;
@@ -295,9 +296,14 @@ pub fn run_bundle(
         }
         let declarations = declarations(&bundle);
         let (parsed, scope) = prepare_parsed(parsed, declarations)?;
-        let mut report = run_native(&parsed, &scope, output, format, |config, netlist| {
-            config.prepared_circuit(netlist, declarations)
-        })?;
+        let mut report = run_native(
+            &parsed,
+            &scope,
+            output,
+            format,
+            transient_work_budget,
+            |config, netlist| config.prepared_circuit(netlist, declarations),
+        )?;
         report.deck = directory.to_path_buf();
         return Ok(report);
     };
@@ -309,7 +315,7 @@ pub fn run_bundle(
     });
     let title = parsed.netlist.title.clone();
     let identity = parsed.netlist.clone();
-    let plan = PreparedAnalysisPlan::bind(
+    let mut plan = PreparedAnalysisPlan::bind(
         parsed,
         source,
         declarations(&bundle),
@@ -319,6 +325,9 @@ pub fn run_bundle(
             .map(|recipe| recipe as &dyn ModelCandidateRecipe),
         &work,
     )?;
+    if let Some(budget) = transient_work_budget {
+        plan = plan.with_transient_work_budget(budget);
+    }
     execute(&plan, directory, output, &title, format, &work)
 }
 
