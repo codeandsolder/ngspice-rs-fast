@@ -102,21 +102,32 @@ fn version_and_mode_warnings(m: &Model, h: &Instance, messages: &mut Vec<String>
     }
 }
 
-/// Always-on validity checks and mandatory parameter corrections.
-#[expect(
-    clippy::too_many_lines,
-    reason = "keeps the reference numerical routine in the original statement and rounding order"
-)]
-#[expect(
-    clippy::float_cmp,
-    reason = "C checks exact singular denominators and discrete real-valued NF, NGCON and WPEMOD selectors; epsilon comparisons would change model resets and diagnostics"
-)]
+/// Always-on validity checks and mandatory parameter corrections. All phases
+/// run in reference order, including after an earlier fatal diagnostic.
 fn check_required(
     m: &Model,
     h: &mut Instance,
     p: &mut SizeParam,
     messages: &mut Vec<String>,
 ) -> bool {
+    let oxide = required_oxide(m, h, messages);
+    let geometry = required_geometry(m, p, messages);
+    let channel = required_channel(h, p, messages);
+    let occurrence = required_occurrence(m, h, p, messages);
+    let leakage = required_gate_and_capacitance(m, p, messages);
+    let junction = required_junction(m, messages);
+    oxide || geometry || channel || occurrence || leakage || junction
+}
+
+#[expect(
+    clippy::float_cmp,
+    reason = "the reference rejects exact opposite width terms, including infinities; adding the operands or using an epsilon changes IEEE behavior"
+)]
+fn singular_width(term: f64, width: f64) -> bool {
+    term == -width
+}
+
+fn required_oxide(m: &Model, h: &Instance, messages: &mut Vec<String>) -> bool {
     let mut fatal = m.toxe <= 0.0;
     if fatal {
         messages.push(format!("Fatal: Toxe = {} is not positive.", c_g(m.toxe)));
@@ -169,6 +180,11 @@ fn check_required(
         ));
         fatal = true;
     }
+    fatal
+}
+
+fn required_geometry(m: &Model, p: &SizeParam, messages: &mut Vec<String>) -> bool {
+    let mut fatal = false;
     if p.lpe0 < -p.leff {
         messages.push(format!("Fatal: Lpe0 = {} is less than -Leff.", c_g(p.lpe0)));
         fatal = true;
@@ -227,7 +243,12 @@ fn check_required(
         messages.push(format!("Fatal: Dvt1w = {} is negative.", c_g(p.dvt1w)));
         fatal = true;
     }
-    if p.w0 == -p.weff {
+    fatal
+}
+
+fn required_channel(h: &Instance, p: &SizeParam, messages: &mut Vec<String>) -> bool {
+    let mut fatal = false;
+    if singular_width(p.w0, p.weff) {
         messages.push("Fatal: (W0 + Weff) = 0 causing divided-by-zero.".to_string());
         fatal = true;
     }
@@ -235,7 +256,7 @@ fn check_required(
         messages.push(format!("Fatal: Dsub = {} is negative.", c_g(p.dsub)));
         fatal = true;
     }
-    if p.b1 == -p.weff {
+    if singular_width(p.b1, p.weff) {
         messages.push("Fatal: (B1 + Weff) = 0 causing divided-by-zero.".to_string());
         fatal = true;
     }
@@ -268,6 +289,16 @@ fn check_required(
         messages.push(format!("Fatal: Drout = {} is negative.", c_g(p.drout)));
         fatal = true;
     }
+    fatal
+}
+
+fn required_occurrence(
+    m: &Model,
+    h: &mut Instance,
+    p: &SizeParam,
+    messages: &mut Vec<String>,
+) -> bool {
+    let mut fatal = false;
     if h.m <= 0.0 {
         messages.push(format!("Fatal: multiplier = {} is not positive.", c_g(h.m)));
         fatal = true;
@@ -279,7 +310,7 @@ fn check_required(
         ));
         fatal = true;
     }
-    if (h.sa > 0.0) && (h.sb > 0.0) && ((h.nf == 1.0) || ((h.nf > 1.0) && (h.sd > 0.0))) {
+    if (h.sa > 0.0) && (h.sb > 0.0) && (matches!(h.nf, 1.0) || ((h.nf > 1.0) && (h.sd > 0.0))) {
         if m.saref <= 0.0 {
             messages.push(format!("Fatal: SAref = {} is not positive.", c_g(m.saref)));
             fatal = true;
@@ -297,7 +328,7 @@ fn check_required(
         messages.push("Fatal: The parameter ngcon cannot be smaller than one.".to_string());
         fatal = true;
     }
-    if (h.ngcon != 1.0) && (h.ngcon != 2.0) {
+    if !matches!(h.ngcon, 1.0 | 2.0) {
         h.ngcon = 1.0;
         messages.push("Warning: Ngcon must be equal to one or two; reset to 1.0.".to_string());
     }
@@ -316,6 +347,11 @@ fn check_required(
         messages.push(format!("Fatal: pditsl = {} is negative.", c_g(m.pditsl)));
         fatal = true;
     }
+    fatal
+}
+
+fn required_gate_and_capacitance(m: &Model, p: &mut SizeParam, messages: &mut Vec<String>) -> bool {
+    let mut fatal = false;
     if m.igbMod != 0 {
         if p.nigbinv <= 0.0 {
             messages.push(format!(
@@ -367,6 +403,11 @@ fn check_required(
         ));
         p.ckappad = 0.02;
     }
+    fatal
+}
+
+fn required_junction(m: &Model, messages: &mut Vec<String>) -> bool {
+    let mut fatal = false;
     if m.vtss < 0.0 {
         messages.push(format!("Fatal: Vtss = {} is negative.", c_g(m.vtss)));
         fatal = true;
@@ -395,22 +436,6 @@ fn check_required(
 }
 
 /// Optional recommended-range checks and resets, gated by C's `paramChk`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "keeps the reference numerical routine in the original statement and rounding order"
-)]
-#[expect(
-    clippy::collapsible_if,
-    reason = "preserves the reference conditional order and side-effect boundaries"
-)]
-#[expect(
-    clippy::collapsible_else_if,
-    reason = "keeps the reference branches identifiable by their original conditions"
-)]
-#[expect(
-    clippy::float_cmp,
-    reason = "C checks exact singular denominators and discrete real-valued NF, NGCON and WPEMOD selectors; epsilon comparisons would change model resets and diagnostics"
-)]
 fn check_recommended(
     m: &mut Model,
     h: &Instance,
@@ -418,7 +443,19 @@ fn check_recommended(
     temperature: f64,
     messages: &mut Vec<String>,
 ) -> bool {
-    let mut fatal = false;
+    recommended_geometry(m, h, p, messages);
+    recommended_channel(m, h, p, messages);
+    recommended_gate_resistance(m, h, p, messages);
+    let fatal = recommended_body_resistance(m, messages);
+    recommended_capacitance(m, p, messages);
+    recommended_noise(m, messages);
+    recommended_emission(m, temperature, messages);
+    recommended_grading(m, messages);
+    recommended_proximity(m, messages);
+    fatal
+}
+
+fn recommended_geometry(m: &Model, h: &Instance, p: &SizeParam, messages: &mut Vec<String>) {
     if p.leff <= 1.0e-9 {
         messages.push(format!(
             "Warning: Leff = {} <= 1.0e-9. Recommended Leff >= 1e-8 ",
@@ -507,6 +544,9 @@ fn check_recommended(
     if fabs(1.0e-8 / (p.b1 + p.weff)) > 10.0 {
         messages.push("Warning: (B1 + Weff) may be too small.".to_string());
     }
+}
+
+fn recommended_channel(m: &Model, h: &Instance, p: &mut SizeParam, messages: &mut Vec<String>) {
     if p.a2 < 0.01 {
         messages.push(format!(
             "Warning: A2 = {} is too small. Set to 0.01.",
@@ -562,13 +602,11 @@ fn check_recommended(
             c_g(p.vsattemp)
         ));
     }
-    if (m.lambdaGiven) && (p.lambda > 0.0) {
-        if p.lambda > 1.0e-9 {
-            messages.push(format!(
-                "Warning: Lambda = {} may be too large.",
-                c_g(p.lambda)
-            ));
-        }
+    if m.lambdaGiven && p.lambda > 1.0e-9 {
+        messages.push(format!(
+            "Warning: Lambda = {} may be too large.",
+            c_g(p.lambda)
+        ));
     }
     if (m.vtlGiven) && (p.vtl > 0.0) {
         if p.vtl < 6.0e4 {
@@ -598,7 +636,7 @@ fn check_recommended(
     if p.pdibl2 < 0.0 {
         messages.push(format!("Warning: Pdibl2 = {} is negative.", c_g(p.pdibl2)));
     }
-    if (h.sa > 0.0) && (h.sb > 0.0) && ((h.nf == 1.0) || ((h.nf > 1.0) && (h.sd > 0.0))) {
+    if (h.sa > 0.0) && (h.sb > 0.0) && (matches!(h.nf, 1.0) || ((h.nf > 1.0) && (h.sd > 0.0))) {
         if m.lodk2 <= 0.0 {
             messages.push(format!(
                 "Warning: LODK2 = {} is not positive.",
@@ -612,24 +650,29 @@ fn check_recommended(
             ));
         }
     }
-    if h.rgateMod == 1 {
-        if m.rshg <= 0.0 {
-            messages.push("Warning: rshg should be positive for rgateMod = 1.".to_string());
+}
+
+fn recommended_gate_resistance(m: &Model, h: &Instance, p: &SizeParam, messages: &mut Vec<String>) {
+    match h.rgateMod {
+        1 if m.rshg <= 0.0 => {
+            messages.push("Warning: rshg should be positive for rgateMod = 1.".to_string())
         }
-    } else if h.rgateMod == 2 {
-        if m.rshg <= 0.0 {
-            messages.push("Warning: rshg <= 0.0 for rgateMod = 2.".to_string());
-        } else if p.xrcrg1 <= 0.0 {
-            messages.push("Warning: xrcrg1 <= 0.0 for rgateMod = 2.".to_string());
+        2 if m.rshg <= 0.0 => messages.push("Warning: rshg <= 0.0 for rgateMod = 2.".to_string()),
+        2 if p.xrcrg1 <= 0.0 => {
+            messages.push("Warning: xrcrg1 <= 0.0 for rgateMod = 2.".to_string())
         }
+        3 if m.rshg <= 0.0 => {
+            messages.push("Warning: rshg should be positive for rgateMod = 3.".to_string())
+        }
+        3 if p.xrcrg1 <= 0.0 => {
+            messages.push("Warning: xrcrg1 should be positive for rgateMod = 3.".to_string())
+        }
+        _ => {}
     }
-    if h.rgateMod == 3 {
-        if m.rshg <= 0.0 {
-            messages.push("Warning: rshg should be positive for rgateMod = 3.".to_string());
-        } else if p.xrcrg1 <= 0.0 {
-            messages.push("Warning: xrcrg1 should be positive for rgateMod = 3.".to_string());
-        }
-    }
+}
+
+fn recommended_body_resistance(m: &Model, messages: &mut Vec<String>) -> bool {
+    let mut fatal = false;
     if m.rbps0 <= 0.0 {
         messages.push(format!("Fatal: RBPS0 = {} is not positive.", c_g(m.rbps0)));
         fatal = true;
@@ -680,6 +723,10 @@ fn check_recommended(
         ));
         fatal = true;
     }
+    fatal
+}
+
+fn recommended_capacitance(m: &mut Model, p: &SizeParam, messages: &mut Vec<String>) {
     if p.noff < 0.1 {
         messages.push(format!("Warning: Noff = {} is too small.", c_g(p.noff)));
     }
@@ -721,6 +768,9 @@ fn check_recommended(
         ));
         m.cgbo = 0.0;
     }
+}
+
+fn recommended_noise(m: &mut Model, messages: &mut Vec<String>) {
     if m.tnoiMod == 1 {
         messages.push(format!(
             "Warning: TNOIMOD={} is not supported and may be removed from future version.",
@@ -733,92 +783,62 @@ fn check_recommended(
             c_g(m.idovvdsc)
         ));
     }
-    if (strcmp(&m.version, "4.8.1"))
+    let extended = (strcmp(&m.version, "4.8.1"))
         && (strncmp(&m.version, "4.81", 4))
         && (strncmp(&m.version, "4.8", 3))
         && (strcmp(&m.version, "4.8.2"))
         && (strncmp(&m.version, "4.82", 4))
         && (strcmp(&m.version, "4.8.3"))
-        && (strncmp(&m.version, "4.83", 4))
-    {
-        if m.tnoiMod == 1 || m.tnoiMod == 2 {
-            if m.tnoia < 0.0 {
-                messages.push(format!(
-                    "Warning: tnoia = {} is negative. Set to zero.",
-                    c_g(m.tnoia)
-                ));
-                m.tnoia = 0.0;
-            }
-            if m.tnoib < 0.0 {
-                messages.push(format!(
-                    "Warning: tnoib = {} is negative. Set to zero.",
-                    c_g(m.tnoib)
-                ));
-                m.tnoib = 0.0;
-            }
-            if m.rnoia < 0.0 {
-                messages.push(format!(
-                    "Warning: rnoia = {} is negative. Set to zero.",
-                    c_g(m.rnoia)
-                ));
-                m.rnoia = 0.0;
-            }
-            if m.rnoib < 0.0 {
-                messages.push(format!(
-                    "Warning: rnoib = {} is negative. Set to zero.",
-                    c_g(m.rnoib)
-                ));
-                m.rnoib = 0.0;
-            }
+        && (strncmp(&m.version, "4.83", 4));
+    if m.tnoiMod == 1 || (extended && m.tnoiMod == 2) {
+        if m.tnoia < 0.0 {
+            messages.push(format!(
+                "Warning: tnoia = {} is negative. Set to zero.",
+                c_g(m.tnoia)
+            ));
+            m.tnoia = 0.0;
         }
-        if m.tnoiMod == 2 {
-            if m.tnoic < 0.0 {
-                messages.push(format!(
-                    "Warning: tnoic = {} is negative. Set to zero.",
-                    c_g(m.tnoic)
-                ));
-                m.tnoic = 0.0;
-            }
-            if m.rnoic < 0.0 {
-                messages.push(format!(
-                    "Warning: rnoic = {} is negative. Set to zero.",
-                    c_g(m.rnoic)
-                ));
-                m.rnoic = 0.0;
-            }
+        if m.tnoib < 0.0 {
+            messages.push(format!(
+                "Warning: tnoib = {} is negative. Set to zero.",
+                c_g(m.tnoib)
+            ));
+            m.tnoib = 0.0;
         }
-    } else {
-        if m.tnoiMod == 1 {
-            if m.tnoia < 0.0 {
-                messages.push(format!(
-                    "Warning: tnoia = {} is negative. Set to zero.",
-                    c_g(m.tnoia)
-                ));
-                m.tnoia = 0.0;
-            }
-            if m.tnoib < 0.0 {
-                messages.push(format!(
-                    "Warning: tnoib = {} is negative. Set to zero.",
-                    c_g(m.tnoib)
-                ));
-                m.tnoib = 0.0;
-            }
-            if m.rnoia < 0.0 {
-                messages.push(format!(
-                    "Warning: rnoia = {} is negative. Set to zero.",
-                    c_g(m.rnoia)
-                ));
-                m.rnoia = 0.0;
-            }
-            if m.rnoib < 0.0 {
-                messages.push(format!(
-                    "Warning: rnoib = {} is negative. Set to zero.",
-                    c_g(m.rnoib)
-                ));
-                m.rnoib = 0.0;
-            }
+        if m.rnoia < 0.0 {
+            messages.push(format!(
+                "Warning: rnoia = {} is negative. Set to zero.",
+                c_g(m.rnoia)
+            ));
+            m.rnoia = 0.0;
+        }
+        if m.rnoib < 0.0 {
+            messages.push(format!(
+                "Warning: rnoib = {} is negative. Set to zero.",
+                c_g(m.rnoib)
+            ));
+            m.rnoib = 0.0;
         }
     }
+    if extended && m.tnoiMod == 2 {
+        if m.tnoic < 0.0 {
+            messages.push(format!(
+                "Warning: tnoic = {} is negative. Set to zero.",
+                c_g(m.tnoic)
+            ));
+            m.tnoic = 0.0;
+        }
+        if m.rnoic < 0.0 {
+            messages.push(format!(
+                "Warning: rnoic = {} is negative. Set to zero.",
+                c_g(m.rnoic)
+            ));
+            m.rnoic = 0.0;
+        }
+    }
+}
+
+fn recommended_emission(m: &mut Model, temperature: f64, messages: &mut Vec<String>) {
     if m.SjctEmissionCoeff < 0.1 {
         messages.push(format!(
             "Warning: Njs = {} is less than 0.1. Setting Njs to 0.1.",
@@ -885,6 +905,9 @@ fn check_recommended(
             c_g(temperature)
         ));
     }
+}
+
+fn recommended_grading(m: &mut Model, messages: &mut Vec<String>) {
     if m.ntnoi < 0.0 {
         messages.push(format!(
             "Warning: ntnoi = {} is negative. Set to zero.",
@@ -934,16 +957,16 @@ fn check_recommended(
         ));
         m.DbulkJctGateSideGradingCoeff = 0.99;
     }
-    if m.wpemod == 1.0 {
-        if m.scref <= 0.0 {
-            messages.push(format!(
-                "Warning: SCREF = {} is not positive. Set to 1e-6.",
-                c_g(m.scref)
-            ));
-            m.scref = 1e-6;
-        }
+}
+
+fn recommended_proximity(m: &mut Model, messages: &mut Vec<String>) {
+    if matches!(m.wpemod, 1.0) && m.scref <= 0.0 {
+        messages.push(format!(
+            "Warning: SCREF = {} is not positive. Set to 1e-6.",
+            c_g(m.scref)
+        ));
+        m.scref = 1e-6;
     }
-    fatal
 }
 
 #[cfg(test)]

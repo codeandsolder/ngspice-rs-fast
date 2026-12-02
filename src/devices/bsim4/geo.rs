@@ -2,387 +2,311 @@
 //! resistance, a port of `bsim4/b4geo.c`.
 //!
 //! C prints its warnings to stdout; the port appends the same text to a
-//! caller-supplied list instead, which the setup stages turn into
-//! diagnostics.
+//! caller-supplied list instead, which the setup stages turn into diagnostics.
 
-// C-compatible numerical expressions are kept in their reference order:
-// Clippy's fused multiply-add suggestions change IEEE-754 rounding.
-#![expect(
-    clippy::similar_names,
-    reason = "C-translated equation symbols keep their original distinct names for source-level audit"
-)]
-#![expect(
-    clippy::float_cmp,
-    reason = "C device branches compare floating-point values exactly, including nonfinite cases"
-)]
-#![expect(
-    clippy::too_many_lines,
-    reason = "a complete translated C numerical routine remains contiguous for equation parity review"
-)]
+/// Geometry inputs common to the area/perimeter and resistance laws. The
+/// width is drawn width during topology setup and effective junction width
+/// during the temperature pass; the caller explicitly selects it.
+#[derive(Clone, Copy)]
+pub(super) struct DiffusionLayout {
+    pub(super) fingers: f64,
+    pub(super) geometry: i32,
+    pub(super) min_sd: i32,
+    pub(super) width: f64,
+    pub(super) gate_distance: f64,
+    pub(super) isolation_distance: f64,
+    pub(super) merged_distance: f64,
+}
 
-/// `BSIM4NumFingerDiff`: the numbers of interior and end source/drain
-/// diffusions `(nuIntD, nuEndD, nuIntS, nuEndS)` for `nf` fingers.
-fn num_finger_diff(nf: f64, min_sd: i32) -> (f64, f64, f64, f64) {
-    // C truncates with `(int)nf` solely to determine parity. Compute that
-    // parity directly, retaining the previous Rust saturation outside C's
-    // defined range (NaN is even, as its previous integer conversion was 0).
-    let nf_int = nf.trunc().clamp(f64::from(i32::MIN), f64::from(i32::MAX));
-    if (nf_int % 2.0).abs() == 1.0 {
-        let int = 2.0 * f64::max((nf - 1.0) / 2.0, 0.0);
-        (int, 1.0, int, 1.0)
-    } else if min_sd == 1 {
-        // Minimise the number of sources.
-        (2.0 * f64::max(nf / 2.0 - 1.0, 0.0), 2.0, nf, 0.0)
-    } else {
-        (nf, 0.0, 2.0 * f64::max(nf / 2.0 - 1.0, 0.0), 2.0)
+#[derive(Clone, Copy)]
+pub(super) enum DiffusionTerminal {
+    Drain,
+    Source,
+}
+
+#[derive(Clone, Copy)]
+struct FingerCounts {
+    internal: f64,
+    end: f64,
+}
+
+impl FingerCounts {
+    const fn new(internal: f64, end: f64) -> Self {
+        Self { internal, end }
     }
 }
 
-/// `BSIM4PAeffGeo`: effective source/drain perimeters and areas
-/// `(Ps, Pd, As, Ad)`. An unmatched `geo` leaves them at `initial`, as C
-/// leaves its output arguments untouched.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "keeps the positional interface explicit at the reference solver or device boundary"
-)] // C's own argument list.
-pub(super) fn pa_eff_geo(
-    nf: f64,
-    geo: i32,
-    min_sd: i32,
-    weffcj: f64,
-    dmcg: f64,
-    dmci: f64,
-    dmdg: f64,
-    initial: (f64, f64, f64, f64),
-    warnings: &mut Vec<String>,
-) -> (f64, f64, f64, f64) {
-    // For geo = 9 and 10 the numbers of diffusions are already known.
-    let (nu_int_d, nu_end_d, nu_int_s, nu_end_s) = if geo < 9 {
-        num_finger_diff(nf, min_sd)
+/// `BSIM4NumFingerDiff`: the numbers of interior and end diffusions for
+/// `(drain, source)`. Only the parity selector truncates the finger count.
+fn num_finger_diff(nf: f64, min_sd: i32) -> (FingerCounts, FingerCounts) {
+    // Retain saturation outside C's defined conversion range and treat NaN
+    // as even, as the earlier Rust integer conversion did.
+    let nf_int = nf.trunc().clamp(f64::from(i32::MIN), f64::from(i32::MAX));
+    if matches!((nf_int % 2.0).abs(), 1.0) {
+        let count = FingerCounts::new(2.0 * f64::max((nf - 1.0) / 2.0, 0.0), 1.0);
+        (count, count)
     } else {
-        (0.0, 0.0, 0.0, 0.0)
-    };
-    let t0 = dmcg + dmci;
-    let t1 = dmcg + dmcg;
-    let t2 = dmdg + dmdg;
+        let minimized = FingerCounts::new(2.0 * f64::max(nf / 2.0 - 1.0, 0.0), 2.0);
+        let maximized = FingerCounts::new(nf, 0.0);
+        if min_sd == 1 {
+            (minimized, maximized)
+        } else {
+            (maximized, minimized)
+        }
+    }
+}
 
-    let ps_iso = t0 + t0 + weffcj;
-    let pd_iso = ps_iso;
-    let (ps_sha, pd_sha) = (t1, t1);
-    let (ps_mer, pd_mer) = (t2, t2);
+/// Ordinary GEO=0..8 end-contact types. Merged contacts in GEO=5/7 have
+/// a separate count-dependent resistance, even though their area law is
+/// the same as other merged contacts.
+#[derive(Clone, Copy)]
+enum EndContact {
+    Isolated,
+    Shared,
+    Merged,
+    MergedByCount,
+}
 
-    let as_iso = t0 * weffcj;
-    let ad_iso = as_iso;
-    let as_sha = dmcg * weffcj;
-    let ad_sha = as_sha;
-    let as_mer = dmdg * weffcj;
-    let ad_mer = as_mer;
+impl EndContact {
+    const fn layout(geometry: i32) -> Option<(Self, Self)> {
+        use Self::{Isolated, Merged, MergedByCount, Shared};
+        Some(match geometry {
+            0 => (Isolated, Isolated),
+            1 => (Isolated, Shared),
+            2 => (Shared, Isolated),
+            3 => (Shared, Shared),
+            4 => (Isolated, Merged),
+            5 => (Shared, MergedByCount),
+            6 => (Merged, Isolated),
+            7 => (MergedByCount, Shared),
+            8 => (Merged, Merged),
+            _ => return None,
+        })
+    }
 
-    match geo {
-        0 => (
-            f64::mul_add(nu_int_s, ps_sha, nu_end_s * ps_iso),
-            f64::mul_add(nu_int_d, pd_sha, nu_end_d * pd_iso),
-            f64::mul_add(nu_int_s, as_sha, nu_end_s * as_iso),
-            f64::mul_add(nu_int_d, ad_sha, nu_end_d * ad_iso),
-        ),
-        1 => (
-            f64::mul_add(nu_int_s, ps_sha, nu_end_s * ps_iso),
-            (nu_end_d + nu_int_d) * pd_sha,
-            f64::mul_add(nu_int_s, as_sha, nu_end_s * as_iso),
-            (nu_end_d + nu_int_d) * ad_sha,
-        ),
-        2 => (
-            (nu_end_s + nu_int_s) * ps_sha,
-            f64::mul_add(nu_int_d, pd_sha, nu_end_d * pd_iso),
-            (nu_end_s + nu_int_s) * as_sha,
-            f64::mul_add(nu_int_d, ad_sha, nu_end_d * ad_iso),
-        ),
-        3 => (
-            (nu_end_s + nu_int_s) * ps_sha,
-            (nu_end_d + nu_int_d) * pd_sha,
-            (nu_end_s + nu_int_s) * as_sha,
-            (nu_end_d + nu_int_d) * ad_sha,
-        ),
-        4 => (
-            f64::mul_add(nu_int_s, ps_sha, nu_end_s * ps_iso),
-            f64::mul_add(nu_int_d, pd_sha, nu_end_d * pd_mer),
-            f64::mul_add(nu_int_s, as_sha, nu_end_s * as_iso),
-            f64::mul_add(nu_int_d, ad_sha, nu_end_d * ad_mer),
-        ),
-        5 => (
-            (nu_end_s + nu_int_s) * ps_sha,
-            f64::mul_add(nu_int_d, pd_sha, nu_end_d * pd_mer),
-            (nu_end_s + nu_int_s) * as_sha,
-            f64::mul_add(nu_int_d, ad_sha, nu_end_d * ad_mer),
-        ),
-        6 => (
-            f64::mul_add(nu_int_s, ps_sha, nu_end_s * ps_mer),
-            f64::mul_add(nu_int_d, pd_sha, nu_end_d * pd_iso),
-            f64::mul_add(nu_int_s, as_sha, nu_end_s * as_mer),
-            f64::mul_add(nu_int_d, ad_sha, nu_end_d * ad_iso),
-        ),
-        7 => (
-            f64::mul_add(nu_int_s, ps_sha, nu_end_s * ps_mer),
-            (nu_end_d + nu_int_d) * pd_sha,
-            f64::mul_add(nu_int_s, as_sha, nu_end_s * as_mer),
-            (nu_end_d + nu_int_d) * ad_sha,
-        ),
-        8 => (
-            f64::mul_add(nu_int_s, ps_sha, nu_end_s * ps_mer),
-            f64::mul_add(nu_int_d, pd_sha, nu_end_d * pd_mer),
-            f64::mul_add(nu_int_s, as_sha, nu_end_s * as_mer),
-            f64::mul_add(nu_int_d, ad_sha, nu_end_d * ad_mer),
-        ),
-        // geo = 9 and 10 happen only when nf is even.
-        9 => (
-            (nf - 1.0).mul_add(ps_sha, ps_iso),
-            nf * pd_sha,
-            (nf - 1.0).mul_add(as_sha, as_iso),
-            nf * ad_sha,
-        ),
-        10 => (
-            nf * ps_sha,
-            (nf - 1.0).mul_add(pd_sha, pd_iso),
-            nf * as_sha,
-            (nf - 1.0).mul_add(ad_sha, ad_iso),
-        ),
-        _ => {
-            warnings.push(format!("Warning: Specified GEO = {geo} not matched"));
+    fn area_perimeter(self, counts: FingerCounts, shared: f64, isolated: f64, merged: f64) -> f64 {
+        match self {
+            Self::Shared => (counts.end + counts.internal) * shared,
+            Self::Isolated => counts.internal.mul_add(shared, counts.end * isolated),
+            Self::Merged | Self::MergedByCount => {
+                counts.internal.mul_add(shared, counts.end * merged)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ContactValues {
+    shared: f64,
+    isolated: f64,
+    merged: f64,
+}
+
+impl ContactValues {
+    fn total(self, contact: EndContact, counts: FingerCounts) -> f64 {
+        contact.area_perimeter(counts, self.shared, self.isolated, self.merged)
+    }
+
+    fn even_fingers(self, nf: f64, isolated_end: bool) -> f64 {
+        if isolated_end {
+            (nf - 1.0).mul_add(self.shared, self.isolated)
+        } else {
+            nf * self.shared
+        }
+    }
+}
+
+impl DiffusionLayout {
+    /// `BSIM4PAeffGeo`: `(Ps, Pd, As, Ad)`. Invalid GEO retains all caller
+    /// outputs and appends the reference warning.
+    pub(super) fn area_perimeter(
+        self,
+        initial: (f64, f64, f64, f64),
+        warnings: &mut Vec<String>,
+    ) -> (f64, f64, f64, f64) {
+        let combined = self.gate_distance + self.isolation_distance;
+        let perimeter = ContactValues {
+            isolated: combined + combined + self.width,
+            shared: self.gate_distance + self.gate_distance,
+            merged: self.merged_distance + self.merged_distance,
+        };
+        let area = ContactValues {
+            isolated: combined * self.width,
+            shared: self.gate_distance * self.width,
+            merged: self.merged_distance * self.width,
+        };
+        if let Some((source, drain)) = EndContact::layout(self.geometry) {
+            let (drain_counts, source_counts) = num_finger_diff(self.fingers, self.min_sd);
+            (
+                perimeter.total(source, source_counts),
+                perimeter.total(drain, drain_counts),
+                area.total(source, source_counts),
+                area.total(drain, drain_counts),
+            )
+        } else if matches!(self.geometry, 9 | 10) {
+            // GEO=9 has the isolated source end, GEO=10 the isolated drain.
+            let source_isolated = self.geometry == 9;
+            (
+                perimeter.even_fingers(self.fingers, source_isolated),
+                perimeter.even_fingers(self.fingers, !source_isolated),
+                area.even_fingers(self.fingers, source_isolated),
+                area.even_fingers(self.fingers, !source_isolated),
+            )
+        } else {
+            warnings.push(format!(
+                "Warning: Specified GEO = {} not matched",
+                self.geometry
+            ));
             initial
         }
     }
+
+    /// `BSIM4RdseffGeo`: total source/drain diffusion resistance.
+    pub(super) fn resistance(
+        self,
+        rgeo: i32,
+        sheet_resistance: f64,
+        terminal: DiffusionTerminal,
+        warnings: &mut Vec<String>,
+    ) -> f64 {
+        let sheet = SheetResistance {
+            layout: self,
+            sheet_resistance,
+            rgeo,
+            terminal,
+        };
+        let (internal, end) = if matches!(self.geometry, 9 | 10) {
+            sheet.even_fingers()
+        } else {
+            let (drain, source) = num_finger_diff(self.fingers, self.min_sd);
+            let counts = match terminal {
+                DiffusionTerminal::Source => source,
+                DiffusionTerminal::Drain => drain,
+            };
+            let internal = if self.geometry < 9 {
+                sheet.longitudinal(counts.internal)
+            } else {
+                0.0
+            };
+            let end =
+                if let Some((source_contact, drain_contact)) = EndContact::layout(self.geometry) {
+                    let contact = match terminal {
+                        DiffusionTerminal::Source => source_contact,
+                        DiffusionTerminal::Drain => drain_contact,
+                    };
+                    sheet.end_resistance(contact, counts.end, warnings)
+                } else {
+                    warnings.push(format!(
+                        "Warning: Specified GEO = {} not matched",
+                        self.geometry
+                    ));
+                    0.0
+                };
+            (internal, end)
+        };
+        let total = if internal <= 0.0 {
+            end
+        } else if end <= 0.0 {
+            internal
+        } else {
+            parallel_resistance(internal, end)
+        };
+        if total == 0.0 {
+            warnings.push("Warning: Zero resistance returned from RdseffGeo".into());
+        }
+        total
+    }
 }
 
-/// `BSIM4RdseffGeo`: the total source (`ty == 1`) or drain diffusion
-/// resistance. An unmatched `geo` leaves `Rend` at zero, as C does.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "keeps the positional interface explicit at the reference solver or device boundary"
-)] // C's own argument list.
-pub(super) fn rdseff_geo(
-    nf: f64,
-    geo: i32,
+/// A sheet-resistance law for a selected terminal and RGEO contact mode.
+struct SheetResistance {
+    layout: DiffusionLayout,
+    sheet_resistance: f64,
     rgeo: i32,
-    min_sd: i32,
-    weffcj: f64,
-    rsh: f64,
-    dmcg: f64,
-    dmci: f64,
-    dmdg: f64,
-    ty: i32,
-    warnings: &mut Vec<String>,
-) -> f64 {
-    let mut rint = 0.0;
-    let mut rend = 0.0;
-    // geo = 9 and 10 only happen when nf is even.
-    let (nu_int_d, nu_end_d, nu_int_s, nu_end_s) = if geo < 9 {
-        num_finger_diff(nf, min_sd)
-    } else {
-        (0.0, 0.0, 0.0, 0.0)
-    };
-    if geo < 9 {
-        // Internal S/D resistance: assume shared S or D and all wide contacts.
-        if ty == 1 {
-            rint = if nu_int_s == 0.0 {
+    terminal: DiffusionTerminal,
+}
+
+impl SheetResistance {
+    fn longitudinal(&self, count: f64) -> f64 {
+        if count == 0.0 {
+            0.0
+        } else {
+            self.sheet_resistance * self.layout.gate_distance / (self.layout.width * count)
+        }
+    }
+
+    fn even_fingers(&self) -> (f64, f64) {
+        let nf = self.layout.fingers;
+        let isolated =
+            (self.layout.geometry == 9) == matches!(self.terminal, DiffusionTerminal::Source);
+        if isolated {
+            let end = 0.5 * self.sheet_resistance * self.layout.gate_distance / self.layout.width;
+            let internal = if matches!(nf, 2.0) {
                 0.0
             } else {
-                rsh * dmcg / (weffcj * nu_int_s)
+                self.sheet_resistance * self.layout.gate_distance / (self.layout.width * (nf - 2.0))
             };
+            (internal, end)
         } else {
-            rint = if nu_int_d == 0.0 {
-                0.0
-            } else {
-                rsh * dmcg / (weffcj * nu_int_d)
-            };
+            (
+                self.sheet_resistance * self.layout.gate_distance / (self.layout.width * nf),
+                0.0,
+            )
         }
     }
-    let iso = |nu_end: f64, ty: i32, rend: &mut f64, w: &mut Vec<String>| {
-        rds_end_iso(weffcj, rsh, dmcg, dmci, nu_end, rgeo, ty, rend, w);
-    };
-    let sha = |nu_end: f64, ty: i32, rend: &mut f64, w: &mut Vec<String>| {
-        rds_end_sha(weffcj, rsh, dmcg, nu_end, rgeo, ty, rend, w);
-    };
-    // End S/D resistance, geo dependent.
-    match geo {
-        0 => {
-            if ty == 1 {
-                iso(nu_end_s, 1, &mut rend, warnings);
-            } else {
-                iso(nu_end_d, 0, &mut rend, warnings);
+
+    fn end_resistance(&self, contact: EndContact, count: f64, warnings: &mut Vec<String>) -> f64 {
+        match contact {
+            EndContact::Merged => {
+                self.sheet_resistance * self.layout.merged_distance / self.layout.width
+            }
+            EndContact::MergedByCount => {
+                self.sheet_resistance * self.layout.merged_distance / (self.layout.width * count)
+            }
+            EndContact::Isolated | EndContact::Shared => {
+                self.contacted_end(contact, count, warnings)
             }
         }
-        1 => {
-            if ty == 1 {
-                iso(nu_end_s, 1, &mut rend, warnings);
-            } else {
-                sha(nu_end_d, 0, &mut rend, warnings);
-            }
-        }
-        2 => {
-            if ty == 1 {
-                sha(nu_end_s, 1, &mut rend, warnings);
-            } else {
-                iso(nu_end_d, 0, &mut rend, warnings);
-            }
-        }
-        3 => {
-            if ty == 1 {
-                sha(nu_end_s, 1, &mut rend, warnings);
-            } else {
-                sha(nu_end_d, 0, &mut rend, warnings);
-            }
-        }
-        4 => {
-            if ty == 1 {
-                iso(nu_end_s, 1, &mut rend, warnings);
-            } else {
-                rend = rsh * dmdg / weffcj;
-            }
-        }
-        5 => {
-            if ty == 1 {
-                sha(nu_end_s, 1, &mut rend, warnings);
-            } else {
-                rend = rsh * dmdg / (weffcj * nu_end_d);
-            }
-        }
-        6 => {
-            if ty == 1 {
-                rend = rsh * dmdg / weffcj;
-            } else {
-                iso(nu_end_d, 0, &mut rend, warnings);
-            }
-        }
-        7 => {
-            if ty == 1 {
-                rend = rsh * dmdg / (weffcj * nu_end_s);
-            } else {
-                sha(nu_end_d, 0, &mut rend, warnings);
-            }
-        }
-        8 => rend = rsh * dmdg / weffcj,
-        // All wide contacts assumed for geo = 9 and 10.
-        9 => {
-            if ty == 1 {
-                rend = 0.5 * rsh * dmcg / weffcj;
-                rint = if nf == 2.0 {
+    }
+
+    /// The two C end routines share the RGEO selector and narrow-contact
+    /// law, but intentionally differ in their zero-distance behavior.
+    fn contacted_end(&self, contact: EndContact, count: f64, warnings: &mut Vec<String>) -> f64 {
+        let (narrow, wide): (&[i32], &[i32]) = match self.terminal {
+            DiffusionTerminal::Source => (&[1, 2, 5], &[3, 4, 6]),
+            DiffusionTerminal::Drain => (&[1, 3, 7], &[2, 4, 8]),
+        };
+        if narrow.contains(&self.rgeo) {
+            self.longitudinal(count)
+        } else if wide.contains(&self.rgeo) {
+            if matches!(contact, EndContact::Isolated) {
+                let distance = self.layout.gate_distance + self.layout.isolation_distance;
+                if distance == 0.0 {
+                    warnings.push("(DMCG + DMCI) can not be equal to zero".into());
+                }
+                if count == 0.0 || distance == 0.0 {
                     0.0
                 } else {
-                    rsh * dmcg / (weffcj * (nf - 2.0))
-                };
+                    self.sheet_resistance * self.layout.width / (3.0 * count * distance)
+                }
             } else {
-                rend = 0.0;
-                rint = rsh * dmcg / (weffcj * nf);
-            }
-        }
-        10 => {
-            if ty == 1 {
-                rend = 0.0;
-                rint = rsh * dmcg / (weffcj * nf);
-            } else {
-                rend = 0.5 * rsh * dmcg / weffcj;
-                rint = if nf == 2.0 {
+                if self.layout.gate_distance == 0.0 {
+                    warnings.push("DMCG can not be equal to zero".into());
+                }
+                if count == 0.0 {
                     0.0
                 } else {
-                    rsh * dmcg / (weffcj * (nf - 2.0))
-                };
+                    self.sheet_resistance * self.layout.width
+                        / (6.0 * count * self.layout.gate_distance)
+                }
             }
+        } else {
+            warnings.push(format!(
+                "Warning: Specified RGEO = {} not matched",
+                self.rgeo
+            ));
+            0.0
         }
-        _ => warnings.push(format!("Warning: Specified GEO = {geo} not matched")),
-    }
-    let rtot = if rint <= 0.0 {
-        rend
-    } else if rend <= 0.0 {
-        rint
-    } else {
-        parallel_resistance(rint, rend)
-    };
-    if rtot == 0.0 {
-        warnings.push("Warning: Zero resistance returned from RdseffGeo".into());
-    }
-    rtot
-}
-
-/// `BSIM4RdsEndIso`: end resistance of an isolated diffusion. An unmatched
-/// `rgeo` leaves `rend` unchanged.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "keeps the positional interface explicit at the reference solver or device boundary"
-)] // C's own argument list.
-fn rds_end_iso(
-    weffcj: f64,
-    rsh: f64,
-    dmcg: f64,
-    dmci: f64,
-    nu_end: f64,
-    rgeo: i32,
-    ty: i32,
-    rend: &mut f64,
-    warnings: &mut Vec<String>,
-) {
-    let (narrow, wide): (&[i32], &[i32]) = if ty == 1 {
-        (&[1, 2, 5], &[3, 4, 6])
-    } else {
-        (&[1, 3, 7], &[2, 4, 8])
-    };
-    if narrow.contains(&rgeo) {
-        *rend = if nu_end == 0.0 {
-            0.0
-        } else {
-            rsh * dmcg / (weffcj * nu_end)
-        };
-    } else if wide.contains(&rgeo) {
-        if (dmcg + dmci) == 0.0 {
-            warnings.push("(DMCG + DMCI) can not be equal to zero".into());
-        }
-        *rend = if nu_end == 0.0 || (dmcg + dmci) == 0.0 {
-            0.0
-        } else {
-            rsh * weffcj / (3.0 * nu_end * (dmcg + dmci))
-        };
-    } else {
-        warnings.push(format!("Warning: Specified RGEO = {rgeo} not matched"));
-    }
-}
-
-/// `BSIM4RdsEndSha`: end resistance of a shared diffusion. An unmatched
-/// `rgeo` leaves `rend` unchanged.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "keeps the positional interface explicit at the reference solver or device boundary"
-)] // C's own argument list.
-fn rds_end_sha(
-    weffcj: f64,
-    rsh: f64,
-    dmcg: f64,
-    nu_end: f64,
-    rgeo: i32,
-    ty: i32,
-    rend: &mut f64,
-    warnings: &mut Vec<String>,
-) {
-    let (narrow, wide): (&[i32], &[i32]) = if ty == 1 {
-        (&[1, 2, 5], &[3, 4, 6])
-    } else {
-        (&[1, 3, 7], &[2, 4, 8])
-    };
-    if narrow.contains(&rgeo) {
-        *rend = if nu_end == 0.0 {
-            0.0
-        } else {
-            rsh * dmcg / (weffcj * nu_end)
-        };
-    } else if wide.contains(&rgeo) {
-        if dmcg == 0.0 {
-            warnings.push("DMCG can not be equal to zero".into());
-        }
-        *rend = if nu_end == 0.0 {
-            0.0
-        } else {
-            rsh * weffcj / (6.0 * nu_end * dmcg)
-        };
-    } else {
-        warnings.push(format!("Warning: Specified RGEO = {rgeo} not matched"));
     }
 }
 
@@ -403,18 +327,46 @@ pub(super) fn parallel_resistance(first: f64, second: f64) -> f64 {
 mod tests {
     use super::*;
 
+    fn counts(nf: f64, min_sd: i32) -> (f64, f64, f64, f64) {
+        let (drain, source) = num_finger_diff(nf, min_sd);
+        (drain.internal, drain.end, source.internal, source.end)
+    }
+
+    const fn layout(
+        fingers: f64,
+        geometry: i32,
+        width: f64,
+        gate_distance: f64,
+    ) -> DiffusionLayout {
+        DiffusionLayout {
+            fingers,
+            geometry,
+            min_sd: 0,
+            width,
+            gate_distance,
+            isolation_distance: 0.,
+            merged_distance: 0.,
+        }
+    }
+
     #[test]
     fn finger_split_follows_c_parity_rules() {
-        assert_eq!(num_finger_diff(3.0, 0), (2.0, 1.0, 2.0, 1.0));
-        assert_eq!(num_finger_diff(4.0, 1), (2.0, 2.0, 4.0, 0.0));
-        assert_eq!(num_finger_diff(4.0, 0), (4.0, 0.0, 2.0, 2.0));
-        assert_eq!(num_finger_diff(1.0, 0), (0.0, 1.0, 0.0, 1.0));
+        assert_eq!(counts(3.0, 0), (2.0, 1.0, 2.0, 1.0));
+        assert_eq!(counts(4.0, 1), (2.0, 2.0, 4.0, 0.0));
+        assert_eq!(counts(4.0, 0), (4.0, 0.0, 2.0, 2.0));
+        assert_eq!(counts(1.0, 0), (0.0, 1.0, 0.0, 1.0));
         // The parity truncates nf, but the diffusion equations use the
         // original fractional value.
-        assert_eq!(num_finger_diff(3.5, 0), (2.5, 1.0, 2.5, 1.0));
-        assert_eq!(num_finger_diff(4.5, 0), (4.5, 0.0, 2.5, 2.0));
-        assert_eq!(num_finger_diff(f64::from(i32::MAX), 0).1, 1.0);
-        assert_eq!(num_finger_diff(f64::from(i32::MAX) + 1.0, 0).1, 1.0);
+        assert_eq!(counts(3.5, 0), (2.5, 1.0, 2.5, 1.0));
+        assert_eq!(counts(4.5, 0), (4.5, 0.0, 2.5, 2.0));
+        assert_eq!(
+            counts(f64::from(i32::MAX), 0).1.to_bits(),
+            1.0_f64.to_bits()
+        );
+        assert_eq!(
+            counts(f64::from(i32::MAX) + 1.0, 0).1.to_bits(),
+            1.0_f64.to_bits()
+        );
     }
 
     #[test]
@@ -424,7 +376,8 @@ mod tests {
         // The original product Rint*Rend loses the result at both extremes.
         for rsh in [1e-200, 1., 1e200, f64::MAX / 2.] {
             let mut warnings = Vec::new();
-            let actual = rdseff_geo(3., 0, 1, 0, 1., rsh, 1., 0., 0., 1, &mut warnings);
+            let actual =
+                layout(3., 0, 1., 1.).resistance(1, rsh, DiffusionTerminal::Source, &mut warnings);
             let expected = rsh / 3.;
             assert!(
                 actual.is_finite() && (actual - expected).abs() <= expected * 8e-16,
@@ -435,13 +388,17 @@ mod tests {
         // Invalid nonfinite geometric inputs are still propagated, not
         // interpreted as an ideal open circuit or a finite resistance.
         let mut warnings = Vec::new();
-        assert!(rdseff_geo(3., 0, 1, 0, 1., f64::INFINITY, 1., 0., 0., 1, &mut warnings).is_nan());
+        assert!(
+            layout(3., 0, 1., 1.)
+                .resistance(1, f64::INFINITY, DiffusionTerminal::Source, &mut warnings)
+                .is_nan()
+        );
     }
 
     #[test]
     fn unmatched_geo_keeps_outputs_and_warns() {
         let mut w = Vec::new();
-        let out = pa_eff_geo(1.0, 11, 0, 1e-6, 0., 0., 0., (1., 2., 3., 4.), &mut w);
+        let out = layout(1., 11, 1e-6, 0.).area_perimeter((1., 2., 3., 4.), &mut w);
         assert_eq!(out, (1., 2., 3., 4.));
         assert_eq!(w, ["Warning: Specified GEO = 11 not matched"]);
     }
@@ -450,8 +407,8 @@ mod tests {
     fn single_finger_isolated_resistance() {
         let mut w = Vec::new();
         // geo 0, rgeo 1, one finger: no interior diffusion, end Rsh*DMCG/W.
-        let r = rdseff_geo(1.0, 0, 1, 0, 2e-6, 10.0, 1e-7, 0., 0., 1, &mut w);
-        assert_eq!(r, 10.0 * 1e-7 / (2e-6 * 1.0));
+        let r = layout(1., 0, 2e-6, 1e-7).resistance(1, 10., DiffusionTerminal::Source, &mut w);
+        assert_eq!(r.to_bits(), (10.0_f64 * 1e-7 / (2e-6 * 1.0)).to_bits());
         assert!(w.is_empty());
     }
 }
