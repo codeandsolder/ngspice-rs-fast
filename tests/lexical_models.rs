@@ -256,7 +256,7 @@ fn nested_prepared_resistors_bind_only_the_matching_source_definition() {
 #[test]
 fn candidate_rebinding_preserves_active_colon_collision_order() {
     use ngspice_rs::{
-        analysis::{AnalysisInput, optimization::CircuitParameterPlan},
+        analysis::{AnalysisInput, optimization::parameters::CircuitParameterPlan},
         netlist::eval::EvalBudget,
         primitives::AnalysisKind,
     };
