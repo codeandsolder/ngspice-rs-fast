@@ -251,29 +251,37 @@ fn emit_struct(
     writeln!(
         out,
         "\n/// `{c_struct}`'s scalar members ({} of them), in declaration order.\n\
-         #[derive(Clone, Default)]\npub(crate) struct {name} {{",
+         #[derive(Clone, Default)]\npub(in crate::devices) struct {name} {{",
         fields.len()
     )
     .map_err(|e| e.to_string())?;
     for field in fields {
         writeln!(
             out,
-            "    pub(crate) {}: {},",
+            "    pub(in crate::devices) {}: {},",
             rust_name(&field.c_name),
             field.kind
         )
         .map_err(|e| e.to_string())?;
     }
     out.push_str("}\n");
+    // Emit only the named mutation interfaces used by native device paths.
+    // Size-dependent parameters are accessed directly through typed members.
+    let accessors: &[(&str, &str)] = match name {
+        "Model" => &[("f64", "real"), ("i32", "int"), ("bool", "flag")],
+        "Instance" => &[("f64", "real"), ("bool", "flag")],
+        "SizeParam" => return Ok(()),
+        _ => return Err(format!("unreviewed BSIM4 schema role {name}")),
+    };
     writeln!(out, "\n#[rustfmt::skip]\nimpl {name} {{").map_err(|e| e.to_string())?;
-    for (kind, accessor) in [("f64", "real"), ("i32", "int"), ("bool", "flag")] {
+    for &(kind, accessor) in accessors {
         if !fields.iter().any(|f| f.kind == kind) {
-            continue;
+            return Err(format!("{c_struct}: missing {kind} accessor members"));
         }
         writeln!(
             out,
             "    /// The `{kind}` member named `c_name` in C, if there is one.\n    \
-             #[allow(dead_code, reason = \"uniform generated schema accessors may be unused by a particular device path\")]\n    pub(crate) fn {accessor}_mut(&mut self, c_name: &str) -> Option<&mut {kind}> {{\n        \
+             pub(in crate::devices) fn {accessor}_mut(&mut self, c_name: &str) -> Option<&mut {kind}> {{\n        \
              Some(match c_name {{"
         )
         .map_err(|e| e.to_string())?;
@@ -289,7 +297,7 @@ fn emit_struct(
         out.push_str("            _ => return None,\n        })\n    }\n");
     }
     if name != "SizeParam" {
-        out.push_str("    /// The value of a real C member by name.\n    pub(crate) fn real(&self, c_name: &str) -> Option<f64> {\n        Some(match c_name {\n");
+        out.push_str("    /// The value of a real C member by name.\n    pub(in crate::devices) fn real(&self, c_name: &str) -> Option<f64> {\n        Some(match c_name {\n");
         for field in fields.iter().filter(|f| f.kind == "f64") {
             writeln!(
                 out,
@@ -305,12 +313,12 @@ fn emit_struct(
         // Positional access over the scalar (non-string) members, for records
         // that hold the whole struct as numbers (`.sens`).
         let scalars: Vec<&Field> = fields.iter().filter(|f| f.kind != "String").collect();
-        out.push_str("    /// C member names of the scalar members, in declaration order.\n    #[cfg(test)]\n    pub(crate) const MEMBERS: &[&str] = &[\n");
+        out.push_str("    /// C member names of the scalar members, in declaration order.\n    #[cfg(test)]\n    pub(in crate::devices) const MEMBERS: &[&str] = &[\n");
         for field in &scalars {
             writeln!(out, "        \"{}\",", field.c_name).map_err(|e| e.to_string())?;
         }
         out.push_str("    ];\n\n");
-        out.push_str("    /// The scalar members as numbers, in [`Self::MEMBERS`] order (`i32` exactly,\n    /// a given bit as 0 or 1).\n    #[cfg(test)]\n    pub(crate) fn to_values(&self) -> Vec<f64> {\n        vec![\n");
+        out.push_str("    /// The scalar members as numbers, in [`Self::MEMBERS`] order (`i32` exactly,\n    /// a given bit as 0 or 1).\n    #[cfg(test)]\n    pub(in crate::devices) fn to_values(&self) -> Vec<f64> {\n        vec![\n");
         for field in &scalars {
             let name = rust_name(&field.c_name);
             let expression = match field.kind {
@@ -321,7 +329,7 @@ fn emit_struct(
             writeln!(out, "            {expression},").map_err(|e| e.to_string())?;
         }
         out.push_str("        ]\n    }\n\n");
-        out.push_str("    /// Nonzero typed members for exhaustive ownership tests.\n    #[cfg(test)]\n    pub(crate) const fn seed_test_members(&mut self) {\n");
+        out.push_str("    /// Nonzero typed members for exhaustive ownership tests.\n    #[cfg(test)]\n    pub(in crate::devices) const fn seed_test_members(&mut self) {\n");
         for field in &scalars {
             let name = rust_name(&field.c_name);
             let value = match field.kind {
@@ -623,7 +631,7 @@ fn emit_instance_ownership(
         .collect();
     out.push_str("\n#[rustfmt::skip]\nimpl Instance {\n");
     for (stage, writes) in &phases {
-        writeln!(out, "    /// Scalar write set derived from the translated routine.\n    #[cfg(test)]\n    pub(crate) const {stage}: &[&str] = &[").map_err(|e| e.to_string())?;
+        writeln!(out, "    /// Scalar write set derived from the translated routine.\n    #[cfg(test)]\n    pub(in crate::devices) const {stage}: &[&str] = &[").map_err(|e| e.to_string())?;
         for field in fields
             .iter()
             .filter(|field| writes.contains(&rust_name(&field.c_name)))
@@ -632,7 +640,7 @@ fn emit_instance_ownership(
         }
         out.push_str("    ];\n");
     }
-    out.push_str("    /// Rebase persistent load state onto a fresh setup/temperature snapshot.\n    ///\n    /// Fields also written by preparation belong to that fresh snapshot.\n    pub(crate) const fn with_previous_load_state(&self, previous: &Self) -> Self {\n        Self {\n");
+    out.push_str("    /// Rebase persistent load state onto a fresh setup/temperature snapshot.\n    ///\n    /// Fields also written by preparation belong to that fresh snapshot.\n    pub(in crate::devices) const fn with_previous_load_state(&self, previous: &Self) -> Self {\n        Self {\n");
     for field in fields {
         let name = rust_name(&field.c_name);
         if field.kind == "String" {
@@ -688,7 +696,7 @@ pub(super) fn fields(
     // Only the generated schema may retain these C-field spelling and
     // monolithic accessor patterns. The source policy verifies provenance.
     out.push_str(
-        "#![allow(\n    non_snake_case,\n    clippy::struct_excessive_bools,\n    clippy::used_underscore_binding,\n    clippy::too_many_lines,\n    clippy::large_stack_arrays,\n    clippy::redundant_pub_crate,\n    reason = \"generated C schema preserves member spelling, layout and uniform typed accessors\"\n)]\n",
+        "#![allow(\n    non_snake_case,\n    clippy::struct_excessive_bools,\n    clippy::used_underscore_binding,\n    clippy::too_many_lines,\n    reason = \"generated C member spelling (including numeric underscore names), scalar given bits and exhaustive typed matches are preserved\"\n)]\n",
     );
     emit_struct(&mut out, "Model", "struct sBSIM4model", &model)?;
     emit_struct(&mut out, "SizeParam", "struct bsim4SizeDependParam", &size)?;
@@ -699,7 +707,40 @@ pub(super) fn fields(
 
 #[cfg(test)]
 mod tests {
-    use super::{InstanceWrites, instance_writes, item_writes, real_asks};
+    use super::{Field, InstanceWrites, emit_struct, instance_writes, item_writes, real_asks};
+
+    #[test]
+    fn schema_accessors_follow_native_roles_without_dropping_fields() {
+        let fields = [
+            Field {
+                c_name: "BSIM4sample".into(),
+                kind: "f64",
+            },
+            Field {
+                c_name: "BSIM4selector".into(),
+                kind: "i32",
+            },
+            Field {
+                c_name: "BSIM4sampleGiven".into(),
+                kind: "bool",
+            },
+        ];
+        for (name, integer_access, named_access) in [
+            ("Model", true, true),
+            ("Instance", false, true),
+            ("SizeParam", false, false),
+        ] {
+            let mut output = String::new();
+            emit_struct(&mut output, name, name, &fields).unwrap();
+            assert!(output.contains("pub(in crate::devices) sample: f64,"));
+            assert!(output.contains("pub(in crate::devices) selector: i32,"));
+            assert!(output.contains("pub(in crate::devices) sampleGiven: bool,"));
+            assert_eq!(output.contains("fn real_mut("), named_access);
+            assert_eq!(output.contains("fn flag_mut("), named_access);
+            assert_eq!(output.contains("fn int_mut("), integer_access);
+            assert!(!output.contains("allow(dead_code"));
+        }
+    }
 
     #[test]
     fn ownership_includes_conditional_and_compound_writes_but_not_reads() {
