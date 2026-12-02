@@ -174,10 +174,6 @@ fn round_integer(sum: i128, exponent: i32) -> Real {
     )
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "round the exact integer sum once to binary64"
-)]
 fn scaled_integer(sum: i128, exponent: i32) -> ScaledNumber {
     if sum == 0 {
         return ScaledNumber {
@@ -185,7 +181,9 @@ fn scaled_integer(sum: i128, exponent: i32) -> ScaledNumber {
             exponent: 0,
         };
     }
-    let (mantissa, shift) = split_power(sum as Real);
+    // Round at unit exponent first: an i128 always lies in the finite
+    // normal binary64 range, so normalization cannot introduce another rounding.
+    let (mantissa, shift) = split_power(round_integer(sum, 0));
     ScaledNumber {
         mantissa,
         exponent: exponent + shift,
@@ -806,6 +804,35 @@ mod tests {
         assert_eq!(tie.rounded_sum(), 1.);
         tie.add_product(2_f64.powi(-53), 1.);
         assert_eq!(tie.rounded_sum(), 1. + f64::EPSILON);
+    }
+
+    #[test]
+    fn compact_scaled_integer_rounds_ties_and_carry_once() {
+        use super::scaled_integer;
+        let binade = 1_i128 << 100;
+        let halfway = 1_i128 << 47;
+        let ulp = halfway << 1;
+        for (sum, expected_bits) in [
+            (binade + halfway - 1, 0),
+            (binade + halfway, 0),
+            (binade + halfway + 1, 1),
+            (binade + ulp + halfway, 2),
+        ] {
+            for sign in [1, -1] {
+                let scaled = scaled_integer(sign * sum, -200);
+                assert_eq!(
+                    scaled.mantissa.to_bits(),
+                    1_f64.to_bits() | expected_bits | (u64::from(sign < 0) << 63)
+                );
+                assert_eq!(scaled.exponent, -100);
+            }
+        }
+        let max = scaled_integer(i128::MAX, 0);
+        assert_eq!((max.mantissa, max.exponent), (1., 127));
+        let min = scaled_integer(i128::MIN, 0);
+        assert_eq!((min.mantissa, min.exponent), (-1., 127));
+        let zero = scaled_integer(0, 1000);
+        assert_eq!((zero.mantissa, zero.exponent), (0., 0));
     }
 
     #[test]

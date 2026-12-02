@@ -5,9 +5,8 @@
 //! (`m10_mos2_*`) live in `xtask golden verify`;
 //! `tests/c_noise_reference.rs` and `tests/c_pole_zero.rs` compare MOS2
 //! `.noise` and `.pz` with live C.
-#[path = "support/mos_jfet.rs"]
-mod mos_jfet;
 use mos_jfet::{bias, close, entry, op, row};
+use ngspice_device_tests as mos_jfet;
 use ngspice_rs::analysis::Plot;
 use ngspice_rs::devices::{Circuit, ModelContext};
 use ngspice_rs::netlist::Parser;
@@ -37,7 +36,7 @@ fn band_gap(t: f64) -> f64 {
 }
 /// Every analysis of `body`, through `RunConfig` as the CLI runs it.
 fn run(body: &str) -> SpiceResult<Vec<Plot>> {
-    FIXTURE.run_all(body)
+    FIXTURE.run_first_analysis(body)
 }
 /// The Grove-Frohman saturation current of `mos2load.c` at `vbs = 0`
 /// without DELTA, XJ, VMAX or mobility degradation: `vdsat` from the body
@@ -69,13 +68,14 @@ fn the_simplest_level_two_card_is_the_square_law_with_c_defaults() {
         let mut c = circuit(&format!(
             "vd d 0 4\nvg g 0 3\nm1 d g 0 0 mm w=10u l=2u\n.model mm nmos(level=2 {card})"
         ));
-        let p = op(&mut c);
+        let p = op(&mut c).unwrap();
         close(
             -p.value("i(vd)", 0).unwrap().re,
             0.5 * kp * 5. * (3f64 - 0.8).powi(2) + 1e-14 + 4. * GMIN,
             1e-9,
             1e-18,
-        );
+        )
+        .unwrap();
     }
 }
 
@@ -110,13 +110,14 @@ fn process_extraction_uses_the_fixed_intrinsic_density_of_mos2temp() {
         let tphi = t / REFTEMP * (phi - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);
         let vbi = vto - gamma * phi.sqrt() + 0.5 * (eg - band_gap(t)) + 0.5 * (tphi - phi);
         let is = 1e-14 * (-band_gap(t) / (K_OVER_Q * t) + eg / vtnom).exp();
-        let p = op(&mut c);
+        let p = op(&mut c).unwrap();
         close(
             -p.value("i(vd)", 0).unwrap().re,
             grove_frohman(kp * 5., 3., vbi, gamma, tphi, 1. - 0.01 * 4.) + is + 4. * GMIN,
             1e-9,
             1e-18,
-        );
+        )
+        .unwrap();
     }
 }
 
@@ -131,13 +132,13 @@ fn series_resistance_creates_c_named_internal_nodes() {
         let node = c.nodes().get(name).unwrap_or_else(|| panic!("{name}"));
         assert_eq!(c.nodes().node(node).unwrap().kind, NodeKind::Internal);
     }
-    let solved = bias(&c);
-    let drain = solved.values.as_slice()[row(&c, "m1#internal#drain")];
-    let source = solved.values.as_slice()[row(&c, "m1#internal#source")];
+    let solved = bias(&c).unwrap();
+    let drain = solved.values.as_slice()[row(&c, "m1#internal#drain").unwrap()];
+    let source = solved.values.as_slice()[row(&c, "m1#internal#source").unwrap()];
     // RD = 50 ohm carries the drain-terminal current; RSH * NRS = 60 ohm the
     // source current.
     assert!(drain < 3. && source > 0.);
-    close((3. - drain) / 50., source / 60., 1e-6, 1e-12);
+    close((3. - drain) / 50., source / 60., 1e-6, 1e-12).unwrap();
     let plain = circuit("vd d 0 3\nvg g 0 2\nm1 d g 0 0 mm\n.model mm nmos(level=2)");
     assert!(plain.nodes().get("m1#internal#drain").is_none());
 }
@@ -151,22 +152,27 @@ fn meyer_and_overlap_capacitances_use_the_effective_length_and_drawn_width() {
          .model mm nmos(level=2 vto=0.7 kp=50u tox=20n ld=0.1u\n\
          + cgso=0.4n cgdo=0.3n cgbo=0.2n)",
     );
-    let solved = bias(&c);
+    let solved = bias(&c).unwrap();
     let (leff, w) = (2e-6 - 0.2e-6, 10e-6);
     let cox = 3.9 * EPS0 / 20e-9 * leff * w * 2.;
     let (ovs, ovd, ovb) = (0.4e-9 * 2. * w, 0.3e-9 * 2. * w, 0.2e-9 * 2. * leff);
     let system = c
         .small_signal_system(&ModelContext::default(), &solved.values)
         .unwrap();
-    let (g, d, b) = (row(&c, "g"), row(&c, "d"), row(&c, "b"));
+    let (g, d, b) = (
+        row(&c, "g").unwrap(),
+        row(&c, "d").unwrap(),
+        row(&c, "b").unwrap(),
+    );
     close(
         entry(&system.e, g, g),
         2. * cox / 3. + ovs + ovd + ovb,
         1e-12,
         0.,
-    );
-    close(entry(&system.e, g, d), -ovd, 1e-12, 0.);
-    close(entry(&system.e, g, b), -ovb, 1e-12, 0.);
+    )
+    .unwrap();
+    close(entry(&system.e, g, d), -ovd, 1e-12, 0.).unwrap();
+    close(entry(&system.e, g, b), -ovb, 1e-12, 0.).unwrap();
     // mos2trun.c: only the gate charges control the timestep.
     let mos = c.devices().iter().find(|d| d.designator() == 'm').unwrap();
     assert_eq!(mos.truncation_slots(), vec![4, 6, 8]);
@@ -203,7 +209,8 @@ fn dc_jacobian_matches_finite_differences_where_c_is_exact() {
             1e-12,
             mos_jfet::JacobianMatrices::SmallSignal,
             |_| false,
-        );
+        )
+        .unwrap();
     }
 }
 
@@ -305,10 +312,11 @@ fn m10_mos2_fixtures_parse_write_parse_with_a_fixed_point() {
 /// (8.333e-5 A at vgs = 2 V), not three times it.
 fn model_card_current(body: &str) -> f64 {
     let mut c = circuit(&format!("vd d 0 3\nvg g 0 2\nvsense s 0 0\n{body}"));
-    op(&mut c);
+    op(&mut c).unwrap();
     let plot = op(&mut circuit(&format!(
         "vd d 0 3\nvg g 0 2\nvsense s 0 0\n{body}"
-    )));
+    )))
+    .unwrap();
     plot.row(0).unwrap()[plot.variable_index("i(vsense)").unwrap()].re
 }
 
@@ -316,12 +324,12 @@ fn model_card_current(body: &str) -> f64 {
 fn a_model_card_multiplier_is_discarded_like_inpgmod() {
     let defaults = model_card_current("m1 d g s 0 mm\n.model mm nmos level=1 m=3 w=25u l=12u");
     let no_multiplier = model_card_current("m1 d g s 0 mm\n.model mm nmos level=1 w=25u l=12u");
-    close(defaults, no_multiplier, 1e-12, 1e-18);
+    close(defaults, no_multiplier, 1e-12, 1e-18).unwrap();
     // The 25/12 geometry default is applied, so this is not a "nothing set" pass.
     let geometry = model_card_current("m1 d g s 0 mm\n.model mm nmos level=1 w=25u l=12u");
     let drawn = model_card_current("m1 d g s 0 mm w=25u l=12u\n.model mm nmos level=1");
-    close(geometry, drawn, 1e-12, 1e-18);
+    close(geometry, drawn, 1e-12, 1e-18).unwrap();
     // An instance multiplier still scales the current by three.
     let instance = model_card_current("m1 d g s 0 mm m=3\n.model mm nmos level=1 w=25u l=12u");
-    close(instance, 3. * no_multiplier, 1e-12, 1e-18);
+    close(instance, 3. * no_multiplier, 1e-12, 1e-18).unwrap();
 }
