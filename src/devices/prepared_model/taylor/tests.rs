@@ -2,12 +2,15 @@ use std::sync::Arc;
 
 use model_kernel_api::{
     Artifact, Binding, Capability, EquationKind, Kernel,
-    taylor::{TaylorBuffer, TaylorInput},
+    taylor::{TaylorBuffer, TaylorInput, TaylorPoint},
 };
 
 use super::PreparedDevice;
 use crate::{
-    devices::{Circuit, Limit, ModelContext, TransientTiming, prepared_model::InstanceTemperature},
+    devices::{
+        Circuit, Limit, ModelContext, TransientTiming, physical_dae::PhysicalDaeTaylor,
+        prepared_model::InstanceTemperature,
+    },
     maths::Vector,
     primitives::{NodeId, Real, SpiceResult},
 };
@@ -39,21 +42,17 @@ fn coefficients(name: &str, sign: Real) -> [Real; 3] {
     }
 }
 
-fn verify<K: Kernel>(
+struct VerificationCircuit {
+    circuit: Circuit,
+    rows: Vec<Vec<Option<usize>>>,
+    history_ranges: Vec<std::ops::Range<usize>>,
+}
+
+fn verification_circuit<K: Kernel>(
     artifact: &Arc<Artifact<K>>,
-    edited_parameter: &str,
-    sign: Real,
-) -> TestResult {
+    nominal: &[Real],
+) -> Result<VerificationCircuit, Box<dyn std::error::Error>> {
     let descriptor = artifact.descriptor();
-    let width = descriptor.equations.len();
-    let nominal: Vec<_> = descriptor.parameters.iter().map(|p| p.default).collect();
-    let changed_slot = descriptor
-        .parameters
-        .iter()
-        .position(|p| p.name == edited_parameter)
-        .unwrap();
-    let mut changed_values = nominal.clone();
-    changed_values[changed_slot] *= 1.7;
     let mut circuit = Circuit::new();
     let mut bindings = Vec::new();
     for lane in 0..3 {
@@ -78,14 +77,13 @@ fn verify<K: Kernel>(
             artifact,
             &name,
             &terminals,
-            &nominal,
+            nominal,
             InstanceTemperature::circuit(27.),
         )?;
         let nodes = circuit.device(&name).unwrap().terminals().to_vec();
         bindings.push(nodes);
     }
     circuit.finalize()?;
-    let n = circuit.unknown_count();
     let rows: Vec<Vec<Option<usize>>> = bindings
         .iter()
         .map(|nodes| {
@@ -98,6 +96,161 @@ fn verify<K: Kernel>(
     let history_ranges: Vec<_> = (0..3)
         .map(|lane| circuit.state_rows(lane).unwrap())
         .collect();
+    Ok(VerificationCircuit {
+        circuit,
+        rows,
+        history_ranges,
+    })
+}
+
+fn orientation(side: Limit, degree: usize) -> Real {
+    if side == Limit::Left && degree % 2 == 1 {
+        -1.
+    } else {
+        1.
+    }
+}
+
+struct LaneOracle<'a> {
+    rows: &'a [Option<usize>],
+    history_start: usize,
+    charge: Capability,
+    side: Limit,
+}
+
+struct ExpectedTaylor {
+    residual: Vec<Vec<Real>>,
+    charge: Vec<Vec<Real>>,
+    conductance: Vec<Vec<Vec<Real>>>,
+    capacitance: Vec<Vec<Vec<Real>>>,
+}
+
+impl ExpectedTaylor {
+    fn new(n: usize, order: usize) -> Self {
+        let residual = vec![vec![0.; n]; order + 1];
+        let conductance = vec![vec![vec![0.; n]; n]; order + 1];
+        Self {
+            charge: residual.clone(),
+            residual,
+            capacitance: conductance.clone(),
+            conductance,
+        }
+    }
+
+    fn accumulate(
+        &mut self,
+        actual: &PhysicalDaeTaylor,
+        point: &TaylorPoint<'_>,
+        lane: LaneOracle<'_>,
+    ) {
+        let LaneOracle {
+            rows: lane_rows,
+            history_start,
+            charge,
+            side,
+        } = lane;
+        let width = lane_rows.len();
+        let order = self.residual.len() - 1;
+        let n = self.residual[0].len();
+        let orientation = |degree| orientation(side, degree);
+        for (i, &row) in lane_rows.iter().enumerate() {
+            let slot = history_start + 2 * i;
+            if charge == Capability::Computed {
+                let local = actual.storage.get(&slot).unwrap();
+                assert_eq!(local.values.len(), order + 1);
+                for degree in 0..=order {
+                    close(
+                        local.values[degree],
+                        point.charge[degree * width + i] * orientation(degree),
+                    );
+                    for column in 0..n {
+                        let expected = lane_rows
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, r)| **r == Some(column))
+                            .map(|(j, _)| point.capacitance[(degree * width + i) * width + j])
+                            .sum::<Real>()
+                            * orientation(degree);
+                        let value = local
+                            .gradients
+                            .iter()
+                            .find(|(col, _)| *col == column)
+                            .map_or(0., |(_, values)| values[degree]);
+                        close(value, expected);
+                    }
+                }
+            }
+            if let Some(row) = row {
+                for degree in 0..=order {
+                    // Orientation is exactly +1 or -1: multiplication is exact for every finite coefficient.
+                    let o = orientation(degree);
+                    self.residual[degree][row] =
+                        point.current[degree * width + i].mul_add(o, self.residual[degree][row]);
+                    self.charge[degree][row] =
+                        point.charge[degree * width + i].mul_add(o, self.charge[degree][row]);
+                    for (j, &column) in lane_rows.iter().enumerate() {
+                        if let Some(column) = column {
+                            let k = (degree * width + i) * width + j;
+                            self.conductance[degree][row][column] = point.conductance[k]
+                                .mul_add(o, self.conductance[degree][row][column]);
+                            self.capacitance[degree][row][column] = point.capacitance[k]
+                                .mul_add(o, self.capacitance[degree][row][column]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn compare(&self, actual: &PhysicalDaeTaylor) {
+        let order = self.residual.len() - 1;
+        let n = self.residual[0].len();
+        for degree in 0..=order {
+            for row in 0..n {
+                close(
+                    actual.residual[degree].as_slice()[row],
+                    self.residual[degree][row],
+                );
+                close(
+                    actual.charge[degree].as_slice()[row],
+                    self.charge[degree][row],
+                );
+                for column in 0..n {
+                    close(
+                        actual.conductance[degree].get(row, column),
+                        self.conductance[degree][row][column],
+                    );
+                    close(
+                        actual.capacitance[degree].get(row, column),
+                        self.capacitance[degree][row][column],
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn verify<K: Kernel>(
+    artifact: &Arc<Artifact<K>>,
+    edited_parameter: &str,
+    sign: Real,
+) -> TestResult {
+    let descriptor = artifact.descriptor();
+    let width = descriptor.equations.len();
+    let nominal: Vec<_> = descriptor.parameters.iter().map(|p| p.default).collect();
+    let changed_slot = descriptor
+        .parameters
+        .iter()
+        .position(|p| p.name == edited_parameter)
+        .unwrap();
+    let mut changed_values = nominal.clone();
+    changed_values[changed_slot] *= 1.7;
+    let VerificationCircuit {
+        circuit,
+        rows,
+        history_ranges,
+    } = verification_circuit(artifact, &nominal)?;
+    let n = circuit.unknown_count();
     let nominal_context = ModelContext::default();
     let changed = nominal_context.with_instance_override(
         circuit
@@ -125,10 +278,7 @@ fn verify<K: Kernel>(
             }
             for side in [Limit::Right, Limit::Left] {
                 let actual = dae.evaluate_taylor_with_guards(&state, 0., 1e-6, side)?;
-                let mut expected_f = vec![vec![0.; n]; order + 1];
-                let mut expected_q = expected_f.clone();
-                let mut expected_g = vec![vec![vec![0.; n]; n]; order + 1];
-                let mut expected_c = expected_g.clone();
+                let mut expected = ExpectedTaylor::new(n, order);
                 for (lane, lane_rows) in rows.iter().enumerate() {
                     let values = if override_lane && lane == 1 {
                         &changed_values
@@ -140,13 +290,7 @@ fn verify<K: Kernel>(
                         model_kernel_api::TemperatureContext::uniform(300.15),
                     )?;
                     let mut input = vec![0.; width * (order + 1)];
-                    let orientation = |degree: usize| {
-                        if side == Limit::Left && degree % 2 == 1 {
-                            -1.
-                        } else {
-                            1.
-                        }
-                    };
+                    let orientation = |degree: usize| orientation(side, degree);
                     for (degree, vector) in state.iter().enumerate() {
                         for (i, _) in descriptor.equations.iter().enumerate() {
                             input[degree * width + i] = lane_rows[i]
@@ -165,50 +309,16 @@ fn verify<K: Kernel>(
                     )?;
                     let point = buffer.point();
                     let range = &history_ranges[lane];
-                    for (i, &row) in lane_rows.iter().enumerate() {
-                        let slot = range.start + 2 * i;
-                        if descriptor.charge == Capability::Computed {
-                            let local = actual.storage.get(&slot).unwrap();
-                            assert_eq!(local.values.len(), order + 1);
-                            for degree in 0..=order {
-                                close(
-                                    local.values[degree],
-                                    point.charge[degree * width + i] * orientation(degree),
-                                );
-                                for column in 0..n {
-                                    let expected = lane_rows
-                                        .iter()
-                                        .enumerate()
-                                        .filter(|(_, r)| **r == Some(column))
-                                        .map(|(j, _)| {
-                                            point.capacitance[(degree * width + i) * width + j]
-                                        })
-                                        .sum::<Real>()
-                                        * orientation(degree);
-                                    let value = local
-                                        .gradients
-                                        .iter()
-                                        .find(|(col, _)| *col == column)
-                                        .map_or(0., |(_, values)| values[degree]);
-                                    close(value, expected);
-                                }
-                            }
-                        }
-                        if let Some(row) = row {
-                            for degree in 0..=order {
-                                let o = orientation(degree);
-                                expected_f[degree][row] += point.current[degree * width + i] * o;
-                                expected_q[degree][row] += point.charge[degree * width + i] * o;
-                                for (j, &column) in lane_rows.iter().enumerate() {
-                                    if let Some(column) = column {
-                                        let k = (degree * width + i) * width + j;
-                                        expected_g[degree][row][column] += point.conductance[k] * o;
-                                        expected_c[degree][row][column] += point.capacitance[k] * o;
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    expected.accumulate(
+                        &actual,
+                        &point,
+                        LaneOracle {
+                            rows: lane_rows,
+                            history_start: range.start,
+                            charge: descriptor.charge,
+                            side,
+                        },
+                    );
                     if descriptor.trial != model_kernel_api::trial::TrialCapabilities::ENGINE {
                         let offset = range.start + 2 * width;
                         for (i, &value) in input[..width].iter().enumerate() {
@@ -217,28 +327,7 @@ fn verify<K: Kernel>(
                         assert!(actual.candidate_states.contains(&(offset + width, 1.)));
                     }
                 }
-                for degree in 0..=order {
-                    for row in 0..n {
-                        close(
-                            actual.residual[degree].as_slice()[row],
-                            expected_f[degree][row],
-                        );
-                        close(
-                            actual.charge[degree].as_slice()[row],
-                            expected_q[degree][row],
-                        );
-                        for column in 0..n {
-                            close(
-                                actual.conductance[degree].get(row, column),
-                                expected_g[degree][row][column],
-                            );
-                            close(
-                                actual.capacitance[degree].get(row, column),
-                                expected_c[degree][row][column],
-                            );
-                        }
-                    }
-                }
+                expected.compare(&actual);
                 assert_eq!(actual.storage.len(), 3 * width);
             }
         }
@@ -344,7 +433,7 @@ fn producer_guards_use_intrinsic_germ_and_exact_one_sided_selection() -> TestRes
             .unknowns()
             .node_row(*local.last().unwrap())
             .filter(|_| resistance != 0.)
-            .unwrap_or(circuit.unknowns().node_row(anode).unwrap());
+            .unwrap_or_else(|| circuit.unknowns().node_row(anode).unwrap());
         let outer = circuit.unknowns().node_row(anode).unwrap();
         let run = circuit.prepare_run();
         let dae = run.prepare_physical_dae(
@@ -384,9 +473,13 @@ fn producer_guards_use_intrinsic_germ_and_exact_one_sided_selection() -> TestRes
     Ok(())
 }
 
-#[test]
-fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestResult {
-    use crate::devices::{AnalysisMode, Forcing, LoadRequest};
+fn germ_only_artifact() -> Result<
+    (
+        Arc<Artifact<impl Kernel<Prepared = Real>>>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ),
+    Box<dyn std::error::Error>,
+> {
     use model_kernel_api::{
         ABI_VERSION, Descriptor, Equation, Error, Parameter, Point,
         taylor::{TaylorCapability, TaylorPoint},
@@ -432,7 +525,9 @@ fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestRe
         ) -> model_kernel_api::Result<()> {
             out.current.fill(0.);
             out.conductance.fill(0.);
-            for (degree, coefficients) in input.coefficients.chunks_exact(2).enumerate() {
+            let (coefficients, remainder) = input.coefficients.as_chunks::<2>();
+            assert_eq!(remainder, &[]);
+            for (degree, coefficients) in coefficients.iter().enumerate() {
                 let charge = c * (coefficients[0] - coefficients[1]);
                 out.charge[2 * degree..2 * degree + 2].copy_from_slice(&[charge, -charge]);
                 out.capacitance[4 * degree..4 * degree + 4].copy_from_slice(&if degree == 0 {
@@ -477,6 +572,14 @@ fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestRe
         },
         GermOnly(Arc::clone(&count)),
     )?;
+    Ok((artifact, count))
+}
+
+#[test]
+fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestResult {
+    use crate::devices::{AnalysisMode, Forcing, LoadRequest};
+    use std::sync::atomic::Ordering;
+    let (artifact, count) = germ_only_artifact()?;
     let mut circuit = Circuit::new();
     for index in 0..2 {
         let p = circuit.add_node(&format!("p{index}"))?;
@@ -626,10 +729,8 @@ fn verify_sub_ulp_thermal_germ<K: Kernel>(
         rows.push([j, c]);
     }
     let reference = context.temperature + 273.15;
-    assert_eq!(
-        (reference + 3. * THERMAL_STEP).to_bits(),
-        reference.to_bits()
-    );
+    let thermal_rise = 3. * THERMAL_STEP;
+    assert_eq!((reference + thermal_rise).to_bits(), reference.to_bits());
     let run = circuit.prepare_run();
     let dae = run.prepare_physical_dae(context, TransientTiming::new(1e-6, 1e-3, 1e-6)?)?;
     for side in [Limit::Right, Limit::Left] {
