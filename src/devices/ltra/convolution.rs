@@ -1088,7 +1088,7 @@ impl RlcRecurrence {
         }
     }
 
-    fn enabled(&self, coupled: bool) -> [bool; 3] {
+    const fn enabled(&self, coupled: bool) -> [bool; 3] {
         [
             self.active[0],
             self.active[1] && coupled,
