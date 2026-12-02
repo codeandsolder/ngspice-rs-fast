@@ -211,7 +211,10 @@ mod tests {
         assert_eq!(location, card.tokens[0].location);
         assert_eq!(stream.input.first(), Some(&card.tokens[0]));
         let (token, designator) = named_device("d").parse_next(&mut stream).unwrap();
-        assert!(std::ptr::eq(token, &card.tokens[0]));
+        assert!(std::ptr::eq(
+            std::ptr::from_ref(token),
+            std::ptr::from_ref(&card.tokens[0])
+        ));
         assert_eq!(designator, 'd');
         assert_eq!(stream.input.first(), Some(&card.tokens[1]));
     }

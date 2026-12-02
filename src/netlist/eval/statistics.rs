@@ -478,9 +478,11 @@ mod tests {
             for index in 0..n {
                 let value = sampler.sample(name, &args, &location).unwrap() - 10.;
                 sum += value;
-                square += value * value;
+                let square_sample = value * value;
+                square += square_sample;
                 if index > 0 {
-                    cross += value * previous;
+                    let cross_sample = value * previous;
+                    cross += cross_sample;
                 }
                 previous = value;
             }
