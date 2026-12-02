@@ -1659,13 +1659,13 @@ mod tests {
         }
     }
 
-    fn device(model: Model) -> (Jfet2, Operating) {
+    fn device(model: &Model) -> (Jfet2, Operating) {
         let device = Jfet2 {
             name: "j1".into(),
             model_name: "jm".into(),
             terminals: vec![],
             inner: [NodeId::GROUND; 3],
-            model,
+            model: *model,
             instance: Instance {
                 area: 1.5,
                 m: 1.,
@@ -1684,7 +1684,7 @@ mod tests {
     /// without the transient filters.
     #[test]
     fn ids_partials_are_the_current_derivatives() {
-        let (device, op) = device(model());
+        let (device, op) = device(&model());
         let memory = Memory {
             step: 3e-8,
             vgstrap: -0.7,
@@ -1726,7 +1726,7 @@ mod tests {
                             .0)
                         / (2. * h);
                     assert!(
-                        (ggs - c.gs.1).abs() <= 1e-5 * c.gs.1.abs() + 1e-15,
+                        (ggs - c.gs.1).abs() <= 1e-5_f64.mul_add(c.gs.1.abs(), 1e-15),
                         "{tag}: ggs"
                     );
                 }
@@ -1749,7 +1749,7 @@ mod tests {
             let mut m = model();
             m.taug = taug;
             m.taud = taud;
-            let (device, op) = device(m);
+            let (device, op) = device(&m);
             let m = &device.model;
             let hg = relaxation(taug, memory.step);
             let hd = relaxation(taud, memory.step);
@@ -1787,15 +1787,16 @@ mod tests {
                     // Reconstruct the reference companion Jacobian from
                     // independent voltage, trap and thermal partials.
                     let derivative = |index: usize| {
-                        let dpave = (1. - hd)
-                            * (gradient(&power, index) + (1. - hg) * gradient(&power, index + 2));
-                        gradient(&current, index)
-                            + (1. - hg) * gradient(&current, index + 2)
-                            + dpave * gradient(&current, 4)
+                        let power_gradient =
+                            (1. - hg).mul_add(gradient(&power, index + 2), gradient(&power, index));
+                        let dpave = (1. - hd) * power_gradient;
+                        let electrical = (1. - hg)
+                            .mul_add(gradient(&current, index + 2), gradient(&current, index));
+                        dpave.mul_add(gradient(&current, 4), electrical)
                     };
                     let close = |actual: Real, expected: Real| {
                         assert!(
-                            (actual - expected).abs() <= 2e-11 * expected.abs() + 1e-14,
+                            (actual - expected).abs() <= 2e-11_f64.mul_add(expected.abs(), 1e-14),
                             "gs={gs} vds={vds} taug={taug} taud={taud}: {actual:e} != {expected:e}"
                         );
                     };
@@ -1810,7 +1811,7 @@ mod tests {
 
     #[test]
     fn the_channel_is_antisymmetric_without_filters() {
-        let (device, op) = device(model());
+        let (device, op) = device(&model());
         for (vgs, vgd) in [(-1., -1.5), (0.2, -2.), (-1.9, -1.95)] {
             let forward = device.point(&op, vgs, vgd, 0., None).unwrap().channel.0;
             let reverse = device.point(&op, vgd, vgs, 0., None).unwrap().channel.0;
@@ -1820,7 +1821,7 @@ mod tests {
 
     #[test]
     fn statz_charge_partials_are_its_derivatives() {
-        let (device, op) = device(model());
+        let (device, op) = device(&model());
         for vgs in [-4., -2.1, -1., 0., 0.3, 0.6, 0.85] {
             for vgd in [-5., -2., -0.5, 0.2, 0.7] {
                 let (_, cgs, cgd) = device.model.qgg(&op, vgs, vgd);
@@ -1850,7 +1851,7 @@ mod tests {
                 let mut m = model();
                 m.acgam = gamma;
                 [m.cgs, m.cgd] = caps;
-                let (device, op) = device(m);
+                let (device, op) = device(&m);
                 for bias in [[-4., -3.], [-1., -2.], [-2., -1.], [0.85, 0.2], [0.2, 0.85]] {
                     let [gs, gd] = bias;
                     let slopes = [0.31, -0.17];
@@ -1871,7 +1872,7 @@ mod tests {
                     let (scalar_q, scalar_gs, scalar_gd) = device.model.qgg(&op, gs, gd);
                     let close = |actual: Real, expected: Real| {
                         assert!(
-                            (actual - expected).abs() <= 2e-13 * expected.abs() + 1e-24,
+                            (actual - expected).abs() <= 2e-13_f64.mul_add(expected.abs(), 1e-24),
                             "gamma={gamma} bias={bias:?} caps={caps:?}: {actual:e} != {expected:e}"
                         );
                     };
@@ -1880,16 +1881,16 @@ mod tests {
                     // total charge rather than the incremental companion.
                     let difference = gs - gd;
                     let span = difference.hypot(op.alpha.sqrt());
-                    let high = 0.5 * (gs + gd + span);
+                    let high = (gs + gd).midpoint(span);
                     let weight = 0.5 * (1. + difference / span);
                     let curvature = 0.5 * op.alpha / span.powi(3);
-                    let effective = high + gamma * difference;
+                    let effective = gamma.mul_add(difference, high);
                     let xc = device.model.xc;
                     let threshold = (1. - xc) * (effective - device.model.vto);
                     let width = threshold.hypot(0.2);
-                    let voltage =
-                        xc * effective + (1. - xc) * device.model.vto + 0.5 * (threshold + width);
-                    let first = xc + (1. - xc) * 0.5 * (1. + threshold / width);
+                    let voltage = xc.mul_add(effective, (1. - xc) * device.model.vto)
+                        + threshold.midpoint(width);
+                    let first = (1. - xc).mul_add(0.5 * (1. + threshold / width), xc);
                     let second = (1. - xc).powi(2) * 0.02 / width.powi(3);
                     let root = (1. - voltage.min(op.vmax) / op.pb).sqrt();
                     let extension = (voltage - op.vmax).max(0.);
@@ -1898,16 +1899,17 @@ mod tests {
                     let effective_gradient = [weight + gamma, 1. - weight - gamma];
                     let low_gradient = [1. - weight + gamma, weight - gamma];
                     for i in 0..2 {
-                        let expected =
-                            slope_q * first * effective_gradient[i] + op.czgd * low_gradient[i];
+                        let expected = (slope_q * first)
+                            .mul_add(effective_gradient[i], op.czgd * low_gradient[i]);
                         close(cap[i].value.value(), expected);
                         close(cap[i].value.value(), [scalar_gs, scalar_gd][i]);
                         for j in 0..2 {
                             let sign = if i == j { 1. } else { -1. };
-                            let hessian = (curvature_q * first * first + slope_q * second)
-                                * effective_gradient[i]
-                                * effective_gradient[j]
-                                + (slope_q * first - op.czgd) * curvature * sign;
+                            let effective_curvature =
+                                (curvature_q * first).mul_add(first, slope_q * second);
+                            let charge_slope = slope_q.mul_add(first, -op.czgd);
+                            let hessian = (effective_curvature * effective_gradient[i])
+                                .mul_add(effective_gradient[j], charge_slope * curvature * sign);
                             let actual = cap[i].gradient[j].as_ref().map_or(0., Jet::value);
                             close(actual, hessian);
                         }
@@ -1934,7 +1936,7 @@ mod tests {
 
         let mut m = model();
         m.cgs = 0.;
-        let (device, mut op) = device(m);
+        let (device, mut op) = device(&m);
         op.alpha = 0.;
         let gamma = device.model.acgam;
         let base = -1.;
@@ -1968,7 +1970,7 @@ mod tests {
         let mut m = model();
         m.taug = 0.;
         m.taud = 0.;
-        let (device, op) = device(m);
+        let (device, op) = device(&m);
         let p = device.point(&op, -0.8, -3., 1e-12, None).unwrap();
         let (gm, xgm, gds, xgds) = device.model.acload(
             &op,
