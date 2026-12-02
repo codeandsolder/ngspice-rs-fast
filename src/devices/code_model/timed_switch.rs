@@ -562,10 +562,6 @@ impl State {
         ]
     }
 
-    #[expect(
-        clippy::float_cmp,
-        reason = "serialized deadline sentinel and Boolean slots are exact discrete encodings"
-    )]
     pub(super) fn from_values(values: &[Real]) -> SpiceResult<Self> {
         let &[
             time,
@@ -586,24 +582,31 @@ impl State {
             || anchor_time < 0.
             || anchor_time > time
             || !(0. ..=1.).contains(&anchor_phase)
-            || !matches!(target, 0. | 1.)
-            || !matches!(request, 0. | 1.)
-            || !matches!(bias_reference, 0. | 1.)
-            || !matches!(falling_contact, 0. | 1.)
-            || (deadline != -1. && deadline <= time)
         {
             return Err(invalid("invalid accepted switch state"));
         }
+        // The serialized rails and absent-deadline sentinel are discrete
+        // encodings, not approximate voltage or time comparisons.
+        let bit = |value| match value {
+            0. => Ok(false),
+            1. => Ok(true),
+            _ => Err(invalid("invalid accepted switch state")),
+        };
+        let deadline = match deadline {
+            -1. => None,
+            d if d > time => Some(d),
+            _ => return Err(invalid("invalid accepted switch state")),
+        };
         Ok(Self {
             time,
             control,
             anchor_time,
             anchor_phase,
-            target: target == 1.,
-            requested: request == 1.,
-            deadline: (deadline >= 0.).then_some(deadline),
-            bias_reference: bias_reference == 1.,
-            contact: ThresholdContact::from_falling(falling_contact == 1.),
+            target: bit(target)?,
+            requested: bit(request)?,
+            deadline,
+            bias_reference: bit(bias_reference)?,
+            contact: ThresholdContact::from_falling(bit(falling_contact)?),
         })
     }
 
@@ -639,6 +642,43 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serialized_switch_state_requires_exact_discrete_encodings() -> SpiceResult<()> {
+        let baseline = [2., 0., 1., 0.5, 1., -0., -1., 0., 1.];
+        let state = State::from_values(&baseline)?;
+        assert!(state.target);
+        assert!(!state.requested);
+        assert!(state.deadline.is_none());
+        for slot in [4, 5, 7, 8] {
+            for invalid in [
+                0_f64.next_up(),
+                1_f64.next_down(),
+                1_f64.next_up(),
+                -1.,
+                Real::NAN,
+            ] {
+                let mut values = baseline;
+                values[slot] = invalid;
+                assert!(State::from_values(&values).is_err());
+            }
+        }
+        for invalid in [
+            (-1_f64).next_down(),
+            (-1_f64).next_up(),
+            0.,
+            2.,
+            Real::INFINITY,
+        ] {
+            let mut values = baseline;
+            values[6] = invalid;
+            assert!(State::from_values(&values).is_err());
+        }
+        let mut values = baseline;
+        values[6] = 2_f64.next_up();
+        assert_eq!(State::from_values(&values)?.deadline, Some(values[6]));
+        Ok(())
+    }
 
     fn model() -> SpiceResult<Material> {
         Material::compile(Parameters {

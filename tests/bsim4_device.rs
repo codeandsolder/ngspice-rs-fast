@@ -10,8 +10,7 @@
 //! differ).
 use std::path::Path;
 
-#[path = "support/bsim_physical.rs"]
-mod bsim_physical;
+include!("support/bsim_physical.rs");
 
 use ngspice_rs::analysis::{Plot, RunConfig};
 use ngspice_rs::netlist::Parser;
@@ -912,17 +911,23 @@ fn physical_taylor_preserves_terminal_incidence_and_split_charge_histories()
             (2, 2, 0, 1, 0),
             (2, 3, 2, 1, 1),
         ] {
-            for (trnqs, xpart, acnqs) in [(0, 0.0, 0), (1, 0.0, 0), (1, 0.5, 1), (1, 1.0, 0)] {
+            for (trnqs, xpart, acnqs, mult_i, mult_q) in [
+                (0, 0.0, 0, 1, 1), // Original unscaled QS witness.
+                (0, 0.0, 0, 2, 4),
+                (1, 0.0, 0, 2, 4),
+                (1, 0.5, 1, 2, 4),
+                (1, 1.0, 0, 2, 4),
+            ] {
                 let text = format!(
-                    "BSIM4 physical terminal incidence\nm1 d g s b nch l=1u w=10u nf=2 m=3 mult_i=2 mult_q=4 nrd=2 nrs=3 ad=10p as=12p pd=12u ps=14u\n.model nch {family} level=54 capmod={cap} trnqsmod={trnqs} acnqsmod={acnqs} xpart={xpart} rgatemod={rgate} rbodymod={rbody} rdsmod={rds} gidlmod={gidl} igcmod=1 igbmod=1 rsh=10 rshg=2 rsw=100 rdw=100 rbpb=5 rbpd=15 rbps=15 rbdb=15 rbsb=15 cjs=1m cjd=2m cjsws=1n cjswd=1n cgdo=1n cgso=2n cgbo=1n agidl=2e-4 bgidl=2e8 cgidl=2e-4 egidl=0.1 agisl=2e-4 bgisl=2e8 cgisl=2e-4 egisl=0.1 alpha0=1e-8 beta0=0.1\n.end"
+                    "BSIM4 physical terminal incidence\nm1 d g s b nch l=1u w=10u nf=2 m=3 mult_i={mult_i} mult_q={mult_q} nrd=2 nrs=3 ad=10p as=12p pd=12u ps=14u\n.model nch {family} level=54 capmod={cap} trnqsmod={trnqs} acnqsmod={acnqs} xpart={xpart} rgatemod={rgate} rbodymod={rbody} rdsmod={rds} gidlmod={gidl} igcmod=1 igbmod=1 rsh=10 rshg=2 rsw=100 rdw=100 rbpb=5 rbpd=15 rbps=15 rbdb=15 rbsb=15 cjs=1m cjd=2m cjsws=1n cjswd=1n cgdo=1n cgso=2n cgbo=1n agidl=2e-4 bgidl=2e8 cgidl=2e-4 egidl=0.1 agisl=2e-4 bgisl=2e8 cgisl=2e-4 egisl=0.1 alpha0=1e-8 beta0=0.1\n.end"
                 );
                 let deck = Parser::new()
                     .parse_deck(&parse_deck_text(Path::new("bsim4-physical.cir"), &text))?;
                 let mut c = Circuit::from_netlist(&deck)?;
                 c.finalize()?;
-                bsim_physical::verify_germ(&c, &ModelContext::default(), polarity)?;
+                verify_bsim_germ(&c, &ModelContext::default(), polarity)?;
                 if trnqs != 0 {
-                    bsim_physical::verify_germ(
+                    verify_bsim_germ(
                         &c,
                         &ModelContext {
                             temperature: 75.,
