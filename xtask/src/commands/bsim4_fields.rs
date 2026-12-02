@@ -256,6 +256,19 @@ fn emit_struct(
     )
     .map_err(|e| e.to_string())?;
     for field in fields {
+        // Preserve the scalar schema even where the pinned C implementation
+        // does not use a size-dependent member. Expectation expiry forces
+        // review if a native device path starts reading one of these fields.
+        if name == "SizeParam"
+            && matches!(
+                field.c_name.as_str(),
+                "BSIM4cof1" | "BSIM4cof2" | "BSIM4cof3" | "BSIM4cof4" | "BSIM4k2ox"
+            )
+        {
+            out.push_str(
+                "    #[expect(dead_code, reason = \"retained C size-parameter schema member with no native read\")]\n",
+            );
+        }
         writeln!(
             out,
             "    pub(in crate::devices) {}: {},",
