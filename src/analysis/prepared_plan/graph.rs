@@ -306,13 +306,19 @@ impl GraphJob {
             .map_err(|error| at(analysis, error.to_string()))?
             .into_iter()
             .peekable();
-        let graph_indices: BTreeMap<_, _> = plan
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| matches!(entry.directive, Directive::Graph { .. }))
-            .map(|(index, entry)| (std::ptr::from_ref(entry), index))
-            .collect();
+        work.charge(
+            Resource::EvaluationSteps,
+            plan.entries.len().saturating_mul(2),
+        )
+        .map_err(|error| at(analysis, error.to_string()))?;
+        let mut graph_indices = BTreeMap::new();
+        for (index, entry) in plan.entries.iter().enumerate() {
+            if matches!(entry.directive, Directive::Graph { .. }) {
+                work.charge(Resource::GeneratedNodes, 1)
+                    .map_err(|error| at(entry, error.to_string()))?;
+                graph_indices.insert(std::ptr::from_ref(entry), index);
+            }
+        }
         let mut grouped = BTreeMap::<usize, Vec<IndexedMeasure>>::new();
         let mut count = 0;
         for (index, entry) in plan.entries.iter().enumerate() {
@@ -326,6 +332,8 @@ impl GraphJob {
                 let graph = *graph_indices
                     .get(&std::ptr::from_ref(binding.graph))
                     .ok_or_else(|| at(entry, "fixed probe does not reference a graph"))?;
+                work.charge(Resource::GeneratedNodes, 1)
+                    .map_err(|error| at(entry, error.to_string()))?;
                 (graph, vec![fixed_measure(entry, kind)?])
             } else if let Directive::Graph { intent } = &entry.directive
                 && entry.disposition == Disposition::RequiresBinding
@@ -373,6 +381,8 @@ impl GraphJob {
         let plot = plots
             .last()
             .ok_or_else(|| SpiceError::circuit("graph measurement has no analysis plot"))?;
+        work.charge(Resource::GeneratedNodes, self.count)
+            .map_err(|error| SpiceError::circuit(error.to_string()))?;
         let mut results = vec![None; self.count];
         for curve in &self.curves {
             curve.evaluate(plot, kind, work, &mut results)?;
