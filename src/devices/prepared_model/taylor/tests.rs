@@ -505,9 +505,9 @@ fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestRe
         Vector::from_slice(&[0.2, 0.3]),
     ];
     for _ in 0..3 {
-        let point = dae.evaluate_taylor_with_guards(&state, 0., 1e-6, Limit::Right)?;
-        let mut canonical = point.candidate_states;
-        for (slot, charge) in point.storage {
+        let mut point = dae.evaluate_taylor_with_guards(&state, 0., 1e-6, Limit::Right)?;
+        let mut canonical = std::mem::take(&mut point.candidate_states);
+        for (&slot, charge) in &point.storage {
             canonical.extend([
                 (slot, charge.values[0]),
                 (slot + 1, charge.values[1] / 1e-6),
@@ -527,7 +527,7 @@ fn fully_covered_germ_never_reprepares_or_scalar_loads_the_candidate() -> TestRe
                 }),
             },
             &canonical,
-            point.terminal_currents,
+            std::mem::take(&mut point.terminal_currents),
         )?;
         for (slot, value) in canonical {
             assert_eq!(trial.values()[slot], value);
