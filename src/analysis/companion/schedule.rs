@@ -68,13 +68,16 @@ impl TransientSchedule {
     /// startup and ceiling policy, independent of when output is saved.
     /// No source simulator sampling interval is inferred.
     pub(in crate::analysis) fn adaptive_window(start: Real, stop: Real) -> SpiceResult<Self> {
-        let step = super::native_default_transient_step(stop);
-        let segment = TimingSegment { until: stop, step };
+        let interval = super::native_default_transient_step(stop);
+        let segment = TimingSegment {
+            until: stop,
+            step: interval,
+        };
         Self::new(
             start,
             vec![segment],
             vec![segment],
-            step,
+            interval,
             OutputSampling::Accepted,
         )
     }
