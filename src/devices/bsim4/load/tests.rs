@@ -82,9 +82,11 @@ impl LoadCkt for Trace {
     }
     fn integrate(&mut self, cap: f64, slot: usize) -> SpiceResult<(f64, f64)> {
         self.event(2, slot as u64, 0, cap);
-        let derivative = self.ag(0) * self.s0[slot] + self.ag(1) * self.s1[slot];
+        let present = self.ag(0) * self.s0[slot];
+        let history = self.ag(1) * self.s1[slot];
+        let derivative = present + history;
         self.s0[slot + 1] = derivative;
-        Ok((self.ag(0) * cap, derivative - self.ag(0) * self.s0[slot]))
+        Ok((self.ag(0) * cap, derivative - present))
     }
     fn noncon(&mut self) {
         self.event(3, 0, 0, 0.);
@@ -124,6 +126,68 @@ impl LoadCkt for Trace {
             magnitude[row] += current.abs();
         }
     }
+}
+
+fn trace_load_event_modes(
+    model: &Model,
+    instance: &mut Instance,
+    size: &super::SizeParam,
+    parameters: &super::LoadParameters,
+    version: &str,
+) -> Trace {
+    let seed = 0xcbf2_9ce4_8422_2325;
+    let mut trace = Trace {
+        mode: mode::MODEDCOP | mode::MODEINITFLOAT,
+        limiting: false,
+        voltage: [
+            0.6, 0.9, 0., -0.1, 0.55, 0.88, 0.89, 0.01, -0.08, -0.07, -0.09, 0.,
+        ],
+        s0: [0.; state::COUNT],
+        s1: [0.; state::COUNT],
+        s2: [0.; state::COUNT],
+        order: seed,
+        values: seed,
+        events: 0,
+        matrix_positions: Vec::new(),
+        matrix: [[0.; node::COUNT]; node::COUNT],
+        rhs: [0.; node::COUNT],
+        physical: None,
+    };
+    for (kind, limiting, reverse) in [
+        (mode::MODEDCOP | mode::MODEINITJCT, true, false),
+        (mode::MODEDCTRANCURVE | mode::MODEINITFLOAT, false, false),
+        (mode::MODEDCOP | mode::MODEINITSMSIG, false, false),
+        (mode::MODETRAN | mode::MODEINITTRAN, true, false),
+        (mode::MODETRAN | mode::MODEINITPRED, true, false),
+        (mode::MODETRAN | mode::MODEINITFLOAT, true, true),
+    ] {
+        trace.mode = kind;
+        trace.limiting = limiting;
+        if reverse {
+            trace.voltage[node::DP as usize] = -0.25;
+            trace.voltage[node::D as usize] = -0.3;
+        }
+        trace.s2 = trace.s1;
+        trace.s1 = trace.s0;
+        let prior = instance.to_values();
+        super::load(model, instance, size, parameters, &mut trace).unwrap();
+        for ((name, value), before) in Instance::MEMBERS
+            .iter()
+            .zip(instance.to_values())
+            .zip(prior)
+        {
+            if Instance::LOAD_WRITES.contains(name) {
+                trace.values = (trace.values ^ value.to_bits()).wrapping_mul(0x100_0000_01b3);
+            } else {
+                assert_eq!(
+                    value.to_bits(),
+                    before.to_bits(),
+                    "{version}: unexpected write to {name}"
+                );
+            }
+        }
+    }
+    trace
 }
 
 #[test]
@@ -182,58 +246,7 @@ fn load_event_sequence_and_field_values() {
         )
         .unwrap();
         let parameters = super::LoadParameters::new(&model, &instance, &size, 300.15);
-        let seed = 0xcbf2_9ce4_8422_2325;
-        let mut trace = Trace {
-            mode: mode::MODEDCOP | mode::MODEINITFLOAT,
-            limiting: false,
-            voltage: [
-                0.6, 0.9, 0., -0.1, 0.55, 0.88, 0.89, 0.01, -0.08, -0.07, -0.09, 0.,
-            ],
-            s0: [0.; state::COUNT],
-            s1: [0.; state::COUNT],
-            s2: [0.; state::COUNT],
-            order: seed,
-            values: seed,
-            events: 0,
-            matrix_positions: Vec::new(),
-            matrix: [[0.; node::COUNT]; node::COUNT],
-            rhs: [0.; node::COUNT],
-            physical: None,
-        };
-        for (kind, limiting, reverse) in [
-            (mode::MODEDCOP | mode::MODEINITJCT, true, false),
-            (mode::MODEDCTRANCURVE | mode::MODEINITFLOAT, false, false),
-            (mode::MODEDCOP | mode::MODEINITSMSIG, false, false),
-            (mode::MODETRAN | mode::MODEINITTRAN, true, false),
-            (mode::MODETRAN | mode::MODEINITPRED, true, false),
-            (mode::MODETRAN | mode::MODEINITFLOAT, true, true),
-        ] {
-            trace.mode = kind;
-            trace.limiting = limiting;
-            if reverse {
-                trace.voltage[node::DP as usize] = -0.25;
-                trace.voltage[node::D as usize] = -0.3;
-            }
-            trace.s2 = trace.s1;
-            trace.s1 = trace.s0;
-            let prior = instance.to_values();
-            super::load(&model, &mut instance, &size, &parameters, &mut trace).unwrap();
-            for ((name, value), before) in Instance::MEMBERS
-                .iter()
-                .zip(instance.to_values())
-                .zip(prior)
-            {
-                if Instance::LOAD_WRITES.contains(name) {
-                    trace.values = (trace.values ^ value.to_bits()).wrapping_mul(0x100_0000_01b3);
-                } else {
-                    assert_eq!(
-                        value.to_bits(),
-                        before.to_bits(),
-                        "{version}: unexpected write to {name}"
-                    );
-                }
-            }
-        }
+        let trace = trace_load_event_modes(&model, &mut instance, &size, &parameters, version);
         assert_eq!(trace.events, events, "{version}: event count");
         assert_eq!(trace.order, order, "{version}: event sequence");
         if nqs == 0 {
@@ -318,12 +331,14 @@ impl PhysicalFixture {
     }
 
     /// Physical terminal order: G, D, S, B.
-    fn evaluate(&self, [g, d, s, b]: [f64; 4]) -> PhysicalPoint {
+    fn evaluate(&self, [gate, drain, source, bulk]: [f64; 4]) -> PhysicalPoint {
         let mut instance = self.instance.clone();
         let mut trace = Trace {
             mode: mode::MODEDCTRANCURVE | mode::MODEINITFLOAT,
             limiting: false,
-            voltage: [d, g, s, b, d, g, g, s, b, b, b, 0.],
+            voltage: [
+                drain, gate, source, bulk, drain, gate, gate, source, bulk, bulk, bulk, 0.,
+            ],
             s0: [0.; state::COUNT],
             s1: [0.; state::COUNT],
             s2: [0.; state::COUNT],
@@ -396,7 +411,21 @@ impl PhysicalFixture {
 fn richardson([minus, plus, minus_half, plus_half]: [f64; 4], h: f64) -> (f64, f64) {
     let coarse = (plus - minus) / (2. * h);
     let fine = (plus_half - minus_half) / h;
-    ((4. * fine - coarse) / 3., (fine - coarse).abs())
+    let weighted_fine = 4. * fine;
+    ((weighted_fine - coarse) / 3., (fine - coarse).abs())
+}
+
+/// Keep the relative and absolute reference budgets separately rounded.
+fn relative_bound(relative: f64, magnitude: f64, absolute: f64) -> f64 {
+    let relative_term = relative * magnitude;
+    relative_term + absolute
+}
+
+/// Richardson comparisons additionally account for a separately rounded truncation estimate.
+fn richardson_bound(relative: f64, magnitude: f64, error: f64, weight: f64, absolute: f64) -> f64 {
+    let relative_term = relative * magnitude;
+    let truncation_term = error * weight;
+    relative_term + truncation_term + absolute
 }
 
 fn record_error(
@@ -462,7 +491,7 @@ fn check_physical_point(
             errors,
             p.current_gradient[col],
             reference,
-            3e-5 * reference.abs() + error * 0.1 + 1e-13,
+            richardson_bound(3e-5, reference.abs(), error, 0.1, 1e-13),
             || format!("{context}: current col {col}"),
         );
         for row in 0..4 {
@@ -472,7 +501,7 @@ fn check_physical_point(
                 errors,
                 p.capacitance[row][col],
                 reference,
-                3e-5 * reference.abs() + error * 0.1 + 1e-21,
+                richardson_bound(3e-5, reference.abs(), error, 0.1, 1e-21),
                 || format!("{context}: charge row {row} col {col}"),
             );
         }
@@ -523,7 +552,7 @@ fn smoothed_drain_preserves_small_signal_and_saturation_limits() {
         (1e-6, 9.803_921_191_697_806e-7),
         (1e-9, 9.803_921_568_250_522e-10),
         (1e-12, 9.803_921_568_627_074e-13),
-        (1e-15, 9.803_921_568_627_451e-16),
+        (1e-15, 9.803_921_568_627_45e-16),
         (1e-18, 9.803_921_568_627_452e-19),
     ] {
         let p = super::smooth_drain(sat, drain, delta)
@@ -574,8 +603,10 @@ fn smoothed_drain_preserves_small_signal_and_saturation_limits() {
             }),
             h,
         );
-        assert!((p.saturation_partial - ds).abs() < 2e-8 * ds.abs() + es * 0.1 + 2e-10);
-        assert!((p.drain_partial - dd).abs() < 2e-8 * dd.abs() + ed * 0.1 + 2e-10);
+        assert!(
+            (p.saturation_partial - ds).abs() < richardson_bound(2e-8, ds.abs(), es, 0.1, 2e-10)
+        );
+        assert!((p.drain_partial - dd).abs() < richardson_bound(2e-8, dd.abs(), ed, 0.1, 2e-10));
     }
 }
 
@@ -591,21 +622,29 @@ fn intrinsic_physics_preserves_orientation_common_mode_and_low_drain_limit() {
             reversed.swap(1, 2);
             let b = fixture.evaluate(reversed);
             let common = fixture.evaluate(forward.map(|v| v + 0.125));
-            assert!((a.current + b.current).abs() < 1e-13 * a.current.abs() + 1e-18);
-            assert!((a.current - common.current).abs() < 1e-13 * a.current.abs() + 1e-18);
+            assert!((a.current + b.current).abs() < relative_bound(1e-13, a.current.abs(), 1e-18));
+            assert!(
+                (a.current - common.current).abs() < relative_bound(1e-13, a.current.abs(), 1e-18)
+            );
             let swap = [0, 2, 1, 3];
             for i in 0..4 {
                 let q = a.charge[i];
-                assert!((q - b.charge[swap[i]]).abs() < 1e-13 * q.abs() + 1e-28);
-                assert!((q - common.charge[i]).abs() < 1e-13 * q.abs() + 1e-28);
+                assert!((q - b.charge[swap[i]]).abs() < relative_bound(1e-13, q.abs(), 1e-28));
+                assert!((q - common.charge[i]).abs() < relative_bound(1e-13, q.abs(), 1e-28));
                 assert!(
                     (a.current_gradient[i] + b.current_gradient[swap[i]]).abs()
-                        < 1e-12 * a.current_gradient[i].abs() + 1e-18
+                        < relative_bound(1e-12, a.current_gradient[i].abs(), 1e-18)
                 );
                 for j in 0..4 {
                     let c = a.capacitance[i][j];
-                    assert!((c - b.capacitance[swap[i]][swap[j]]).abs() < 1e-12 * c.abs() + 1e-28);
-                    assert!((c - common.capacitance[i][j]).abs() < 1e-12 * c.abs() + 1e-28);
+                    assert!(
+                        (c - b.capacitance[swap[i]][swap[j]]).abs()
+                            < relative_bound(1e-12, c.abs(), 1e-28)
+                    );
+                    assert!(
+                        (c - common.capacitance[i][j]).abs()
+                            < relative_bound(1e-12, c.abs(), 1e-28)
+                    );
                 }
             }
             assert!(a.capacitance[0][0] > 0.);
@@ -635,7 +674,9 @@ fn saturation_quadratic_has_regular_linear_limit() {
         let c = 0.125_f64;
         let root = super::SaturationRoot::new(&a, b, c).unwrap();
         let y = root.value;
-        assert!((0.5 * a * y * y - b * y + c).abs() < 4. * f64::EPSILON);
+        let quadratic = 0.5 * a * y * y;
+        let linear = b * y;
+        assert!((quadratic - linear + c).abs() < 4. * f64::EPSILON);
         if a.abs() < 1e-15 {
             assert!((y - c / b).abs() < 4. * f64::EPSILON);
         }
@@ -655,7 +696,10 @@ fn saturation_quadratic_has_regular_linear_limit() {
                 h,
             );
             let derivative = root.derivative(&da, &db, &dc).unwrap();
-            assert!((derivative - expected).abs() < 1e-9 * expected.abs() + error * 0.1 + 1e-12);
+            assert!(
+                (derivative - expected).abs()
+                    < richardson_bound(1e-9, expected.abs(), error, 0.1, 1e-12)
+            );
         }
     }
 }
@@ -667,7 +711,8 @@ fn depletion_charge_preserves_tiny_positive_charge_and_continuation() {
         let (charge, slope) = super::depletion_charge(k1, increment).unwrap();
         assert!(charge > 0.);
         let difference = charge / k1;
-        assert!((difference * (k1 + difference) - increment).abs() < 8. * f64::EPSILON * increment);
+        let reconstructed = difference * (k1 + difference);
+        assert!((reconstructed - increment).abs() < 8. * f64::EPSILON * increment);
         assert!(slope > 0. && slope <= 1.);
     }
     assert_eq!(super::depletion_charge(k1, 0.).unwrap(), (0., 1.));
@@ -708,11 +753,13 @@ fn channel_quadratic_is_regular_as_series_resistance_vanishes() {
                 let a = baseline.evaluate(v);
                 let b = fixture.evaluate(v);
                 assert!(
-                    (a.current - b.current).abs() < 1e-8 * a.current.abs() + 1e-25,
+                    (a.current - b.current).abs() < relative_bound(1e-8, a.current.abs(), 1e-25),
                     "polarity {polarity}, resistance {r:e}, bias {bias:?}"
                 );
                 for (expected, actual) in a.current_gradient.into_iter().zip(b.current_gradient) {
-                    assert!((expected - actual).abs() < 1e-8 * expected.abs() + 1e-22);
+                    assert!(
+                        (expected - actual).abs() < relative_bound(1e-8, expected.abs(), 1e-22)
+                    );
                 }
             }
         }
@@ -750,7 +797,7 @@ fn subthreshold_and_mobility_modes_have_independent_channel_derivatives() {
                             &mut errors,
                             p.current_gradient[col],
                             expected,
-                            1e-4 * expected.abs() + 0.2 * error + 1e-27,
+                            richardson_bound(1e-4, expected.abs(), error, 0.2, 1e-27),
                             || {
                                 format!(
                                     "polarity {polarity}, mobility {mobility}, temperature {temperature}, gate {gate}, col {col}"
@@ -786,7 +833,8 @@ fn smooth_positive_retains_small_tail_and_slope() {
             .map(|delta| super::smooth_positive(x + delta, 0.0025).unwrap().0);
         let (expected, error) = richardson(samples, h);
         assert!(value > 0.);
-        assert!((slope - expected).abs() < 1e-8 * expected.abs() + error + 1e-12);
+        let relative = 1e-8 * expected.abs();
+        assert!((slope - expected).abs() < relative + error + 1e-12);
     }
 }
 
@@ -875,9 +923,38 @@ fn assert_conserved(values: &[f64], label: &str) {
     let total: f64 = values.iter().sum();
     let magnitude: f64 = values.iter().map(|x| x.abs()).sum();
     assert!(
-        total.abs() <= 256. * f64::EPSILON * magnitude + 1e-26,
+        total.abs() <= relative_bound(256. * f64::EPSILON, magnitude, 1e-26),
         "{label}: residual={total:e}, magnitude={magnitude:e}, values={values:?}"
     );
+}
+
+fn check_affine_residual(trace: &Trace, label: &str) {
+    if let Some((physical, magnitude)) = trace.physical {
+        for row in 0..node::COUNT {
+            let products = trace.matrix[row]
+                .iter()
+                .zip(trace.voltage)
+                .map(|(g, v)| g * v);
+            let affine = products.clone().sum::<f64>() - trace.rhs[row];
+            let scale = products.map(f64::abs).sum::<f64>() + trace.rhs[row].abs() + magnitude[row];
+            assert!(
+                (physical[row] - affine).abs() <= relative_bound(256. * f64::EPSILON, scale, 1e-26),
+                "{label} row {row}: physical={:e} affine={affine:e}, scale={scale:e}",
+                physical[row]
+            );
+        }
+    }
+}
+
+fn check_stamp_conservation(trace: &Trace, label: &str, q: usize) {
+    assert_conserved(&trace.rhs[..q], &format!("{label} RHS KCL"));
+    for col in 0..node::COUNT {
+        let column: Vec<_> = trace.matrix[..q].iter().map(|r| r[col]).collect();
+        assert_conserved(&column, &format!("{label} column {col}"));
+    }
+    for (row, values) in trace.matrix.iter().enumerate() {
+        assert_conserved(&values[..q], &format!("{label} common mode row {row}"));
+    }
 }
 
 #[test]
@@ -956,8 +1033,10 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
                     let mut trace = junction_trace(kind, voltage);
                     if kind == mode::MODEDCOP {
                         trace.physical = Some(([0.; node::COUNT], [0.; node::COUNT]));
-                        trace.voltage[node::DP as usize] -= p * 0.01;
-                        trace.voltage[node::SP as usize] += p * 0.005;
+                        let drain_shift = p * 0.01;
+                        let source_shift = p * 0.005;
+                        trace.voltage[node::DP as usize] -= drain_shift;
+                        trace.voltage[node::SP as usize] += source_shift;
                         if nqs != 0 {
                             trace.voltage[q] = p * 1e-4;
                         }
@@ -967,24 +1046,7 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
                     let label = format!(
                         "p={polarity} gate={gate} body={body} nqs={nqs} drain={drain} kind={kind}"
                     );
-                    if let Some((physical, magnitude)) = trace.physical {
-                        for row in 0..node::COUNT {
-                            let products = trace.matrix[row]
-                                .iter()
-                                .zip(trace.voltage)
-                                .map(|(g, v)| g * v);
-                            let affine = products.clone().sum::<f64>() - trace.rhs[row];
-                            let scale = products.map(f64::abs).sum::<f64>()
-                                + trace.rhs[row].abs()
-                                + magnitude[row];
-                            assert!(
-                                (physical[row] - affine).abs()
-                                    <= 256. * f64::EPSILON * scale + 1e-26,
-                                "{label} row {row}: physical={:e} affine={affine:e}, scale={scale:e}",
-                                physical[row]
-                            );
-                        }
-                    }
+                    check_affine_residual(&trace, &label);
                     if let Some(expected) = &fixed_positions {
                         assert_eq!(
                             &trace.matrix_positions, expected,
@@ -993,40 +1055,138 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
                     } else {
                         fixed_positions = Some(trace.matrix_positions.clone());
                     }
-                    assert_conserved(&trace.rhs[..q], &format!("{label} RHS KCL"));
-                    for col in 0..node::COUNT {
-                        let column: Vec<_> = trace.matrix[..q].iter().map(|r| r[col]).collect();
-                        assert_conserved(&column, &format!("{label} column {col}"));
-                    }
-                    for (row, values) in trace.matrix.iter().enumerate() {
-                        assert_conserved(&values[..q], &format!("{label} common mode row {row}"));
-                    }
+                    check_stamp_conservation(&trace, &label, q);
                 }
             }
         }
     }
 }
 
+fn sample_jet(jet: &crate::maths::taylor::Jet, t: f64) -> f64 {
+    jet.coefficients()
+        .iter()
+        .rev()
+        .fold(0., |sum: f64, coefficient| sum.mul_add(t, *coefficient))
+}
+
+fn assert_trajectory_close(actual: f64, expected: f64, absolute: f64, context: &str) {
+    assert!(
+        actual.is_finite()
+            && expected.is_finite()
+            && (actual - expected).abs()
+                <= relative_bound(2e-6, actual.abs().max(expected.abs()), absolute),
+        "{context}: {actual:e} vs {expected:e}"
+    );
+}
+
+fn scalar_intrinsic_values(
+    fixture: &PhysicalFixture,
+    [vg, vd, vb]: [f64; 3],
+) -> SpiceResult<[f64; 4]> {
+    let mut instance = fixture.instance.clone();
+    let e = super::channel::electrostatics_constitutive(
+        &fixture.model,
+        &mut instance,
+        &fixture.size,
+        &fixture.parameters.electrostatics,
+        vb,
+        vg,
+        vd,
+    )?;
+    let tr = super::channel::transport_constitutive(
+        &fixture.model,
+        &mut instance,
+        &fixture.size,
+        &fixture.parameters.transport,
+        [vb, vg, vd, vd, 0.],
+        &e,
+    )?;
+    let q = super::charge::intrinsic_constitutive(
+        &fixture.model,
+        &mut instance,
+        &fixture.size,
+        true,
+        &e,
+        &tr,
+    )?;
+    Ok([tr.unscaled_drain_current, q.qgate, q.qbulk, q.qdrn])
+}
+
+fn check_constitutive_trajectory(
+    fixture: &PhysicalFixture,
+    initial: [f64; 3],
+    context: &str,
+) -> SpiceResult<()> {
+    use crate::maths::taylor::{Jet, differential::Differential};
+    let rates = [0.002, -0.001, 0.0007];
+    let variables = [0, 1, 2]
+        .map(|i| Differential::<3>::variable(i, Jet::affine(8, initial[i], rates[i])).unwrap());
+    let [vg, vd, vb] = variables;
+    let mut instance = fixture.instance.clone();
+    let e = super::channel::electrostatics_constitutive(
+        &fixture.model,
+        &mut instance,
+        &fixture.size,
+        &fixture.parameters.electrostatics,
+        vb.clone(),
+        vg.clone(),
+        vd.clone(),
+    )?;
+    let transport = super::channel::transport_constitutive(
+        &fixture.model,
+        &mut instance,
+        &fixture.size,
+        &fixture.parameters.transport,
+        [vb, vg, vd.clone(), vd, Differential::constant(8, 0.)],
+        &e,
+    )?;
+    let charge = super::charge::intrinsic_constitutive(
+        &fixture.model,
+        &mut instance,
+        &fixture.size,
+        true,
+        &e,
+        &transport,
+    )?;
+    let laws = [
+        transport.unscaled_drain_current,
+        charge.qgate,
+        charge.qbulk,
+        charge.qdrn,
+    ];
+    for t in [0., 0.25, 0.5] {
+        let sample = std::array::from_fn(|i| rates[i].mul_add(t, initial[i]));
+        let values = scalar_intrinsic_values(fixture, sample)?;
+        for (row, law) in laws.iter().enumerate() {
+            let context = format!("{context} bias={sample:?} row={row}");
+            let absolute = if row == 0 { 1e-14 } else { 1e-23 };
+            assert_trajectory_close(sample_jet(&law.value, t), values[row], absolute, &context);
+            for column in 0..3 {
+                let h = 1e-4;
+                let samples = [-h, h, -0.5 * h, 0.5 * h].map(|delta| {
+                    let mut point = sample;
+                    point[column] += delta;
+                    scalar_intrinsic_values(fixture, point).unwrap()[row]
+                });
+                let (reference, error) = richardson(samples, h);
+                let actual = law.gradient[column]
+                    .as_ref()
+                    .map_or(0., |jet| sample_jet(jet, t));
+                let truncation = 0.1 * error;
+                assert_trajectory_close(
+                    actual,
+                    reference,
+                    absolute + truncation,
+                    &format!("{context} col={column}"),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -> SpiceResult<()> {
-    use crate::maths::taylor::{Jet, differential::Differential};
-
-    fn at(jet: &Jet, t: f64) -> f64 {
-        jet.coefficients()
-            .iter()
-            .rev()
-            .fold(0., |sum: f64, coefficient| sum.mul_add(t, *coefficient))
-    }
-
-    fn assert_close(actual: f64, expected: f64, absolute: f64, context: &str) {
-        assert!(
-            actual.is_finite()
-                && expected.is_finite()
-                && (actual - expected).abs() <= absolute + 2e-6 * actual.abs().max(expected.abs()),
-            "{context}: {actual:e} vs {expected:e}"
-        );
-    }
-
     for polarity in [-1, 1] {
         for mobility in 0..=6 {
             for cap in 0..=2 {
@@ -1040,7 +1200,7 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
                         capModGiven: true,
                         cvchargeMod: mobility % 2,
                         cvchargeModGiven: true,
-                        xpart: [0., 0.5, 1.][mobility as usize % 3],
+                        xpart: [0., 0.5, 1.][usize::try_from(mobility).unwrap() % 3],
                         xpartGiven: true,
                         ..Model::default()
                     },
@@ -1052,105 +1212,202 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
                     [1.4, 1.1, -0.3],
                     [1.2, -0.3, -0.7],
                 ] {
-                    let rates = [0.002, -0.001, 0.0007];
-                    let variables = [0, 1, 2].map(|i| {
-                        Differential::<3>::variable(i, Jet::affine(8, initial[i], rates[i]))
-                            .unwrap()
-                    });
-                    let [vg, vd, vb] = variables;
-                    let mut instance = fixture.instance.clone();
-                    let e = super::channel::electrostatics_constitutive(
-                        &fixture.model,
-                        &mut instance,
-                        &fixture.size,
-                        &fixture.parameters.electrostatics,
-                        vb.clone(),
-                        vg.clone(),
-                        vd.clone(),
+                    check_constitutive_trajectory(
+                        &fixture,
+                        initial,
+                        &format!("pol={polarity} mob={mobility} cap={cap}"),
                     )?;
-                    let transport = super::channel::transport_constitutive(
-                        &fixture.model,
-                        &mut instance,
-                        &fixture.size,
-                        &fixture.parameters.transport,
-                        [vb, vg, vd.clone(), vd, Differential::constant(8, 0.)],
-                        &e,
-                    )?;
-                    let charge = super::charge::intrinsic_constitutive(
-                        &fixture.model,
-                        &mut instance,
-                        &fixture.size,
-                        true,
-                        &e,
-                        &transport,
-                    )?;
-                    let laws = [
-                        transport.unscaled_drain_current,
-                        charge.qgate,
-                        charge.qbulk,
-                        charge.qdrn,
-                    ];
-                    let scalar = |[vg, vd, vb]: [f64; 3]| -> SpiceResult<[f64; 4]> {
-                        let mut instance = fixture.instance.clone();
-                        let e = super::channel::electrostatics_constitutive(
-                            &fixture.model,
-                            &mut instance,
-                            &fixture.size,
-                            &fixture.parameters.electrostatics,
-                            vb,
-                            vg,
-                            vd,
-                        )?;
-                        let tr = super::channel::transport_constitutive(
-                            &fixture.model,
-                            &mut instance,
-                            &fixture.size,
-                            &fixture.parameters.transport,
-                            [vb, vg, vd, vd, 0.],
-                            &e,
-                        )?;
-                        let q = super::charge::intrinsic_constitutive(
-                            &fixture.model,
-                            &mut instance,
-                            &fixture.size,
-                            true,
-                            &e,
-                            &tr,
-                        )?;
-                        Ok([tr.unscaled_drain_current, q.qgate, q.qbulk, q.qdrn])
-                    };
-                    for t in [0., 0.25, 0.5] {
-                        let sample = std::array::from_fn(|i| rates[i].mul_add(t, initial[i]));
-                        let values = scalar(sample)?;
-                        for (row, law) in laws.iter().enumerate() {
-                            let context = format!(
-                                "pol={polarity} mob={mobility} cap={cap} bias={sample:?} row={row}"
-                            );
-                            let absolute = if row == 0 { 1e-14 } else { 1e-23 };
-                            assert_close(at(&law.value, t), values[row], absolute, &context);
-                            for column in 0..3 {
-                                let h = 1e-4;
-                                let samples = [-h, h, -0.5 * h, 0.5 * h].map(|delta| {
-                                    let mut point = sample;
-                                    point[column] += delta;
-                                    scalar(point).unwrap()[row]
-                                });
-                                let (reference, error) = richardson(samples, h);
-                                let actual =
-                                    law.gradient[column].as_ref().map_or(0., |jet| at(jet, t));
-                                assert_close(
-                                    actual,
-                                    reference,
-                                    absolute + 0.1 * error,
-                                    &format!("{context} col={column}"),
-                                );
-                            }
-                        }
-                    }
                 }
             }
         }
     }
+    Ok(())
+}
+
+fn incidence_fixture(
+    polarity: i32,
+    cap: i32,
+    gate: i32,
+    body: i32,
+    rds: i32,
+) -> SpiceResult<PhysicalFixture> {
+    let model = Model {
+        r#type: polarity,
+        typeGiven: true,
+        capMod: cap,
+        capModGiven: true,
+        dioMod: cap,
+        dioModGiven: true,
+        igcMod: 1,
+        igcModGiven: true,
+        igbMod: 1,
+        igbModGiven: true,
+        rgateMod: gate,
+        rgateModGiven: true,
+        rbodyMod: body,
+        rbodyModGiven: true,
+        rdsMod: rds,
+        rdsModGiven: true,
+        agidl: 1e-8,
+        agidlGiven: true,
+        bgidl: 1e9,
+        bgidlGiven: true,
+        agisl: 2e-8,
+        agislGiven: true,
+        bgisl: 1e9,
+        bgislGiven: true,
+        ..Model::default()
+    };
+    let instance = Instance {
+        l: 0.5e-6,
+        lGiven: true,
+        w: 2e-6,
+        wGiven: true,
+        nf: 2.,
+        nfGiven: true,
+        m: 3.,
+        mGiven: true,
+        mult_i: 1.2,
+        mult_iGiven: true,
+        mult_q: 0.8,
+        mult_qGiven: true,
+        sourceArea: 1e-12,
+        sourceAreaGiven: true,
+        drainArea: 2e-12,
+        drainAreaGiven: true,
+        sourcePerimeter: 2e-6,
+        sourcePerimeterGiven: true,
+        drainPerimeter: 3e-6,
+        drainPerimeterGiven: true,
+        ..super::super::acld::tests::shaped(gate, body, 0)
+    };
+    let set::PreparedSetup {
+        mut model,
+        mut instance,
+        mut warnings,
+        ..
+    } = set::prepare_model(model, 300.15).prepare_instance(instance, false);
+    let size = temp::temperature(
+        &mut model,
+        &mut instance,
+        300.15,
+        "nch",
+        "m1",
+        &mut warnings,
+    )?;
+    let parameters = super::LoadParameters::new(&model, &instance, &size, 300.15);
+    Ok(PhysicalFixture {
+        model,
+        instance,
+        size,
+        parameters,
+    })
+}
+
+/// The same mode/topology matrix must have unique structural comparison identities in a traced germ.
+fn check_traced_incidence(
+    fixture: &PhysicalFixture,
+    voltage: [f64; node::COUNT],
+    p: f64,
+    gmin: f64,
+    expected_counts: (usize, usize),
+) -> SpiceResult<()> {
+    use crate::maths::taylor::{BranchCapture, ObservedDifferential, differential::Differential};
+    let PhysicalFixture {
+        model,
+        instance,
+        size,
+        parameters,
+    } = fixture;
+    let capture = std::cell::RefCell::new(BranchCapture::default());
+    let mut traced_instance = instance.clone();
+    let traced =
+        super::physical::evaluate(model, &mut traced_instance, size, parameters, gmin, |n| {
+            ObservedDifferential::new(
+                Differential::<1>::constant(
+                    0,
+                    p * (voltage[n.cast_unsigned() as usize]
+                        - voltage[instance.sNodePrime.cast_unsigned() as usize]),
+                ),
+                Some(&capture),
+            )
+        })?;
+    assert_eq!(traced.currents.len(), expected_counts.0);
+    assert_eq!(traced.charges.len(), expected_counts.1);
+    drop(traced);
+    assert!(!capture.into_inner().finish()?.is_empty());
+    Ok(())
+}
+
+fn check_physical_incidence(
+    fixture: &PhysicalFixture,
+    voltage: [f64; node::COUNT],
+    p: f64,
+    label: &str,
+) -> SpiceResult<()> {
+    let PhysicalFixture {
+        model,
+        instance,
+        size,
+        parameters,
+    } = fixture;
+    let mut scalar = instance.clone();
+    let mut dc = junction_trace(mode::MODEDCOP, voltage);
+    super::load(model, &mut scalar, size, parameters, &mut dc)?;
+    let mut scalar = instance.clone();
+    let mut transient = junction_trace(mode::MODETRAN, voltage);
+    super::load(model, &mut scalar, size, parameters, &mut transient)?;
+
+    let mut physical = instance.clone();
+    let point =
+        super::physical::evaluate(model, &mut physical, size, parameters, dc.gmin(), |n| {
+            p * (voltage[n.cast_unsigned() as usize]
+                - voltage[instance.sNodePrime.cast_unsigned() as usize])
+        })?;
+    check_traced_incidence(
+        fixture,
+        voltage,
+        p,
+        dc.gmin(),
+        (point.currents.len(), point.charges.len()),
+    )?;
+    let mut residual = [0.; node::COUNT];
+    for ([from, to], current) in point.currents {
+        let current = current * p * instance.m * instance.mult_i;
+        residual[from.cast_unsigned() as usize] += current;
+        residual[to.cast_unsigned() as usize] -= current;
+    }
+    for (row, value) in residual.into_iter().enumerate() {
+        let expected = dc.matrix[row]
+            .iter()
+            .zip(voltage)
+            .fold(-dc.rhs[row], |sum, (g, v)| g.mul_add(v, sum));
+        assert!(
+            (value - expected).abs()
+                <= relative_bound(1e-7, value.abs().max(expected.abs()), 1e-12),
+            "{label} F[{row}]: {value:e} vs {expected:e}"
+        );
+    }
+    for (slot, _, value) in point.charges {
+        let expected = transient.s0[slot];
+        assert!(
+            (value - expected).abs()
+                <= relative_bound(1e-9, value.abs().max(expected.abs()), 1e-24),
+            "{label} Q[{slot}]: {value:e} vs {expected:e}"
+        );
+    }
+    let source_charge = point
+        .auxiliary
+        .iter()
+        .find(|(slot, _)| *slot == state::QS)
+        .unwrap()
+        .1;
+    let expected = transient.s0[state::QS];
+    assert!(
+        (source_charge - expected).abs()
+            <= relative_bound(1e-9, source_charge.abs().max(expected.abs()), 1e-24),
+        "{label} QS: {source_charge:e} vs {expected:e}"
+    );
     Ok(())
 }
 
@@ -1161,71 +1418,7 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
     for polarity in [-1, 1] {
         for cap in 0..=2 {
             for (gate, body, rds) in [(0, 0, 0), (1, 1, 0), (2, 0, 1), (3, 2, 1)] {
-                let model = Model {
-                    r#type: polarity,
-                    typeGiven: true,
-                    capMod: cap,
-                    capModGiven: true,
-                    dioMod: cap,
-                    dioModGiven: true,
-                    igcMod: 1,
-                    igcModGiven: true,
-                    igbMod: 1,
-                    igbModGiven: true,
-                    rgateMod: gate,
-                    rgateModGiven: true,
-                    rbodyMod: body,
-                    rbodyModGiven: true,
-                    rdsMod: rds,
-                    rdsModGiven: true,
-                    agidl: 1e-8,
-                    agidlGiven: true,
-                    bgidl: 1e9,
-                    bgidlGiven: true,
-                    agisl: 2e-8,
-                    agislGiven: true,
-                    bgisl: 1e9,
-                    bgislGiven: true,
-                    ..Model::default()
-                };
-                let instance = Instance {
-                    l: 0.5e-6,
-                    lGiven: true,
-                    w: 2e-6,
-                    wGiven: true,
-                    nf: 2.,
-                    nfGiven: true,
-                    m: 3.,
-                    mGiven: true,
-                    mult_i: 1.2,
-                    mult_iGiven: true,
-                    mult_q: 0.8,
-                    mult_qGiven: true,
-                    sourceArea: 1e-12,
-                    sourceAreaGiven: true,
-                    drainArea: 2e-12,
-                    drainAreaGiven: true,
-                    sourcePerimeter: 2e-6,
-                    sourcePerimeterGiven: true,
-                    drainPerimeter: 3e-6,
-                    drainPerimeterGiven: true,
-                    ..super::super::acld::tests::shaped(gate, body, 0)
-                };
-                let set::PreparedSetup {
-                    mut model,
-                    mut instance,
-                    mut warnings,
-                    ..
-                } = set::prepare_model(model, 300.15).prepare_instance(instance, false);
-                let size = temp::temperature(
-                    &mut model,
-                    &mut instance,
-                    300.15,
-                    "nch",
-                    "m1",
-                    &mut warnings,
-                )?;
-                let parameters = super::LoadParameters::new(&model, &instance, &size, 300.15);
+                let fixture = incidence_fixture(polarity, cap, gate, body, rds)?;
                 for (drain, gate_voltage) in [(0.8, 1.2), (-0.25, 0.9), (0.8, -0.5)] {
                     let p = f64::from(polarity);
                     let voltage = [
@@ -1243,93 +1436,10 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                         0.,
                     ]
                     .map(|x| p * x);
-                    let mut scalar = instance.clone();
-                    let mut dc = junction_trace(mode::MODEDCOP, voltage);
-                    super::load(&model, &mut scalar, &size, &parameters, &mut dc)?;
-                    let mut scalar = instance.clone();
-                    let mut transient = junction_trace(mode::MODETRAN, voltage);
-                    super::load(&model, &mut scalar, &size, &parameters, &mut transient)?;
-
-                    let mut physical = instance.clone();
-                    let point = super::physical::evaluate(
-                        &model,
-                        &mut physical,
-                        &size,
-                        &parameters,
-                        dc.gmin(),
-                        |n| {
-                            p * (voltage[n.cast_unsigned() as usize]
-                                - voltage[instance.sNodePrime.cast_unsigned() as usize])
-                        },
-                    )?;
-                    // The same mode/topology matrix must also have unique
-                    // structural comparison identities in a traced germ.
-                    use crate::maths::taylor::{
-                        BranchCapture, ObservedDifferential, differential::Differential,
-                    };
-                    let capture = std::cell::RefCell::new(BranchCapture::default());
-                    let mut traced_instance = instance.clone();
-                    let traced = super::physical::evaluate(
-                        &model,
-                        &mut traced_instance,
-                        &size,
-                        &parameters,
-                        dc.gmin(),
-                        |n| {
-                            ObservedDifferential::new(
-                                Differential::<1>::constant(
-                                    0,
-                                    p * (voltage[n.cast_unsigned() as usize]
-                                        - voltage[instance.sNodePrime.cast_unsigned() as usize]),
-                                ),
-                                Some(&capture),
-                            )
-                        },
-                    )?;
-                    assert_eq!(traced.currents.len(), point.currents.len());
-                    assert_eq!(traced.charges.len(), point.charges.len());
-                    drop(traced);
-                    assert!(!capture.into_inner().finish()?.is_empty());
-                    let mut residual = [0.; node::COUNT];
-                    for ([from, to], current) in point.currents {
-                        let current = current * p * instance.m * instance.mult_i;
-                        residual[from.cast_unsigned() as usize] += current;
-                        residual[to.cast_unsigned() as usize] -= current;
-                    }
                     let label = format!(
                         "polarity={polarity} cap={cap} gate={gate} body={body} rds={rds} drain={drain} vg={gate_voltage}"
                     );
-                    for (row, value) in residual.into_iter().enumerate() {
-                        let expected = dc.matrix[row]
-                            .iter()
-                            .zip(voltage)
-                            .fold(-dc.rhs[row], |sum, (g, v)| g.mul_add(v, sum));
-                        assert!(
-                            (value - expected).abs()
-                                <= 1e-12 + 1e-7 * value.abs().max(expected.abs()),
-                            "{label} F[{row}]: {value:e} vs {expected:e}"
-                        );
-                    }
-                    for (slot, _, value) in point.charges {
-                        let expected = transient.s0[slot];
-                        assert!(
-                            (value - expected).abs()
-                                <= 1e-24 + 1e-9 * value.abs().max(expected.abs()),
-                            "{label} Q[{slot}]: {value:e} vs {expected:e}"
-                        );
-                    }
-                    let source_charge = point
-                        .auxiliary
-                        .iter()
-                        .find(|(slot, _)| *slot == state::QS)
-                        .unwrap()
-                        .1;
-                    let expected = transient.s0[state::QS];
-                    assert!(
-                        (source_charge - expected).abs()
-                            <= 1e-24 + 1e-9 * source_charge.abs().max(expected.abs()),
-                        "{label} QS: {source_charge:e} vs {expected:e}"
-                    );
+                    check_physical_incidence(&fixture, voltage, p, &label)?;
                 }
             }
         }
@@ -1337,24 +1447,43 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
     Ok(())
 }
 
+fn reversal_circuit(family: &str, cap: i32) -> SpiceResult<crate::devices::Circuit> {
+    use crate::devices::Circuit;
+    use crate::netlist::{Parser, source::parse_deck_text};
+    use std::path::Path;
+    let text = format!(
+        "MOS channel reversal\nm1 d g s b nch l=1u w=10u m=2 ad=10p as=12p pd=12u ps=14u\n.model nch {family} level=54 capmod={cap} cgdo=1n cgso=2n cgbo=1n\n.end"
+    );
+    let deck = Parser::new().parse_deck(&parse_deck_text(Path::new("mos-reversal.cir"), &text))?;
+    let mut c = Circuit::from_netlist(&deck)?;
+    c.finalize()?;
+    Ok(c)
+}
+
+fn reversal_state(
+    unknown_count: usize,
+    rows: [usize; 4],
+    polarity: f64,
+) -> SpiceResult<Vec<crate::maths::Vector>> {
+    use crate::maths::Vector;
+    let mut state = vec![Vector::zeros(unknown_count); 9];
+    for (row, value) in rows.into_iter().zip([0., 1.4, 0., -0.5]) {
+        state[0].set(row, polarity * value)?;
+    }
+    state[1].set(rows[0], polarity * 1e-3)?;
+    state[1].set(rows[1], polarity * 2e-3)?;
+    Ok(state)
+}
+
 /// At exact drain/source equality the physical jet must select its channel
 /// orientation from the one-sided trajectory, not the scalar tie-breaker.
 #[test]
 fn physical_taylor_selects_one_sided_channel_orientation() -> SpiceResult<()> {
-    use crate::devices::{Circuit, Limit, ModelContext, TransientTiming};
-    use crate::maths::Vector;
-    use crate::netlist::{Parser, source::parse_deck_text};
-    use std::path::Path;
+    use crate::devices::{Limit, ModelContext, TransientTiming};
 
     for cap in [0, 1, 2] {
         for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
-            let text = format!(
-                "MOS channel reversal\nm1 d g s b nch l=1u w=10u m=2 ad=10p as=12p pd=12u ps=14u\n.model nch {family} level=54 capmod={cap} cgdo=1n cgso=2n cgbo=1n\n.end"
-            );
-            let deck =
-                Parser::new().parse_deck(&parse_deck_text(Path::new("mos-reversal.cir"), &text))?;
-            let mut c = Circuit::from_netlist(&deck)?;
-            c.finalize()?;
+            let c = reversal_circuit(family, cap)?;
             let prepared = c.prepare_run();
             let mut dae = prepared.prepare_physical_dae(
                 &ModelContext::default(),
@@ -1363,12 +1492,7 @@ fn physical_taylor_selects_one_sided_channel_orientation() -> SpiceResult<()> {
             let rows = ["d", "g", "s", "b"]
                 .map(|name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap());
             for limit in [Limit::Left, Limit::Right] {
-                let mut state = vec![Vector::zeros(c.unknown_count()); 9];
-                for (row, value) in rows.into_iter().zip([0., 1.4, 0., -0.5]) {
-                    state[0].set(row, polarity * value)?;
-                }
-                state[1].set(rows[0], polarity * 1e-3)?;
-                state[1].set(rows[1], polarity * 2e-3)?;
+                let state = reversal_state(c.unknown_count(), rows, polarity)?;
                 let scale = 1e-6;
                 let horizon = 0.25 * scale;
                 let jet = dae.evaluate_taylor_with_guards(&state, 0., scale, limit)?;
@@ -1399,7 +1523,7 @@ fn physical_taylor_selects_one_sided_channel_orientation() -> SpiceResult<()> {
                 let point = dae.evaluate(&sample, time * scale, limit)?;
                 let close = |a: f64, b: f64, absolute: f64, label: &str| {
                     assert!(
-                        (a - b).abs() <= absolute + 3e-7 * a.abs().max(b.abs()),
+                        (a - b).abs() <= relative_bound(3e-7, a.abs().max(b.abs()), absolute),
                         "level=54 capmod={cap} polarity={polarity} side={limit:?} {label}: {a:e} vs {b:e}"
                     );
                 };
