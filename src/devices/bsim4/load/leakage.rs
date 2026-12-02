@@ -725,20 +725,26 @@ mod tests {
         // Exact (1+epsilon)*(1-epsilon) = 1-epsilon². The
         // expanded quadratic rounds away the residual at either root.
         let residual_factor = epsilon * epsilon;
+        let weighted_voltage = 1.5 * voltage;
+        let first_factor = 1. + weighted_voltage;
+        let weighted_residual = 1.5 * residual_factor;
+        let first_slope_term = (1. + epsilon) * first_factor;
+        let second_factor = 2. - voltage;
+        let second_slope_term = -(1. + epsilon) * second_factor;
         for (a, b, c, other_factor, polynomial_slope) in [
             (
                 1.,
                 1. + epsilon,
                 1.5,
-                1. + 1.5 * voltage,
-                1.5 * residual_factor - (1. + epsilon) * (1. + 1.5 * voltage),
+                first_factor,
+                weighted_residual - first_slope_term,
             ),
             (
                 2.,
                 1.,
                 -(1. + epsilon),
-                2. - voltage,
-                -(1. + epsilon) * (2. - voltage) - residual_factor,
+                second_factor,
+                second_slope_term - residual_factor,
             ),
         ] {
             let expected = (scale * residual_factor * other_factor).exp();
@@ -773,7 +779,8 @@ mod tests {
             let field = edge_field(&drain, &gate, factor, offset, material, 2.);
             let coefficients = field.value.coefficients();
             assert_eq!(coefficients[0], expected);
-            assert_eq!(coefficients[1], 0.0625 + factor * 0.125);
+            let gate_term = factor * 0.125;
+            assert_eq!(coefficients[1], 0.0625 + gate_term);
             assert!(coefficients[2..].iter().all(|&value| value == 0.));
             for (gradient, expected) in field.gradient.iter().zip([0.5, -factor * 0.5]) {
                 let coefficients = gradient.as_ref().unwrap().coefficients();
@@ -811,8 +818,9 @@ mod tests {
                 let difference = (4. * (hi_half[index] - lo_half[index]) / h
                     - (hi[index] - lo[index]) / (2. * h))
                     / 3.;
+                let relative = 1e-6 * slope.abs();
                 assert!(
-                    (slope - difference).abs() < 1e-6 * slope.abs() + 1e-8,
+                    (slope - difference).abs() < relative + 1e-8,
                     "{argument}: {slope:e}, {difference:e}"
                 );
             }
