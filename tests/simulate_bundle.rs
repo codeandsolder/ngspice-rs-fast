@@ -151,7 +151,7 @@ fn independent_ltspice_candidates_follow_source_plan_order() -> anyhow::Result<(
                 AnalysisKind::OperatingPoint
             }
         );
-        let expected = 2. / ((index % 3 + 1) as f64 + 1.);
+        let expected = [1., 2. / 3., 0.5][index % 3];
         close(plot.plot.value("v(out)", 0).unwrap().re, expected, 1e-10);
     }
     Ok(())
@@ -363,13 +363,16 @@ fn malformed_and_incomplete_bundles_never_replace_existing_output() -> anyhow::R
 fn source_frontend_resolves_measurements_per_candidate_before_selection() -> anyhow::Result<()> {
     let (_dir, bundle, directory) = produced(
         InputFormat::LtspiceDeck,
-        "Stepped output\n.param drive=2\nV1 in 0 {drive}\nR1 in out 1k\nR2 out 0 1k\n.step param drive list 2 4\n.tran 0 .002 0 .0001\n.save v(out)\n.meas peak MAX v(in)\n.meas tran twice PARAM='peak*2'\n.end\n",
+        concat!(
+            "Stepped output\n.param drive=2\nV1 in 0 {",
+            "drive}\nR1 in out 1k\nR2 out 0 1k\n.step param drive list 2 4\n.tran 0 .002 0 .0001\n.save v(out)\n.meas peak MAX v(in)\n.meas tran twice PARAM='peak*2'\n.end\n"
+        ),
     )?;
     assert!(bundle.analysis_plan.is_some());
     let (report, raw) = run(&directory)?;
     assert_eq!(report.plots.len(), 2);
     for (index, plot) in raw.plots.iter().enumerate() {
-        let drive = 2. * (index + 1) as f64;
+        let drive = [2., 4.][index];
         assert!(plot.plot.variable_index("v(in)").is_none());
         close(plot.plot.value("v(out)", 0).unwrap().re, drive / 2., 1e-10);
         let measurements = &report.plots[index].measurements;
