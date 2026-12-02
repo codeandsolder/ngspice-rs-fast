@@ -118,7 +118,7 @@ fn prepared_companions_preserve_scope_and_transitive_identity() -> anyhow::Resul
             .parse_prepared_artifacts(&invalid, SourceLimits::default())
             .is_err()
     );
-    let mut invalid = bundle.clone();
+    let mut invalid = bundle;
     invalid.companions.pop();
     assert!(
         Parser::new()
@@ -169,5 +169,40 @@ fn prepared_repeated_visits_spend_shared_source_budget() -> anyhow::Result<()> {
             .is_err()
     );
     Parser::new().parse_prepared_artifacts(&bundle, SourceLimits::default())?;
+    Ok(())
+}
+
+#[test]
+fn complete_model_library_is_inert_until_an_occurrence_binds_it() -> anyhow::Result<()> {
+    use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, config::RunConfig};
+    use ngspice_rs::primitives::AnalysisKind;
+
+    let mut bundle = bundle()?;
+    bundle.primary.bytes =
+        b"Model library divider\n.include parts.lib\nV1 in 0 2\nX1 in out cell\nR2 out 0 1k\n.op\n.end\n".to_vec();
+    bundle.primary.dependencies = vec!["parts.lib".into()];
+    bundle.companions = vec![companion(
+        "parts.lib",
+        ".model shared r(r={missing_outer})\n.model dormant d(is={missing})\n.model other npn(bf=100)\n.subckt cell p n\n.model shared r(r=1k)\nR1 p n shared\n.ends cell\n",
+        &[],
+    )];
+    let parser = Parser::new();
+    let parsed = parser.parse_prepared_artifacts(&bundle, SourceLimits::default())?;
+    assert_eq!(parsed.netlist.models.len(), 3);
+    let mut circuit = RunConfig::from_netlist(&parsed.netlist)?.circuit(&parsed.netlist)?;
+    let plot = AnalysisInput::new(AnalysisKind::OperatingPoint)
+        .resolve()?
+        .run(&mut circuit, &AnalysisContext::default())?;
+    assert_eq!(plot.value("v(out)", 0).unwrap().re, 1.);
+    assert_eq!(plot.value("i(v1)", 0).unwrap().re, -0.001);
+
+    bundle.primary.bytes =
+        b"Active invalid model\n.include parts.lib\nV1 in 0 2\nR1 in 0 shared\n.op\n.end\n"
+            .to_vec();
+    let parsed = parser.parse_prepared_artifacts(&bundle, SourceLimits::default())?;
+    let error = RunConfig::from_netlist(&parsed.netlist)
+        .and_then(|config| config.circuit(&parsed.netlist))
+        .unwrap_err();
+    assert!(error.to_string().contains("missing_outer"), "{error}");
     Ok(())
 }

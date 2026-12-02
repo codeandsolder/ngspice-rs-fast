@@ -31,7 +31,11 @@ pub(super) fn dispatch(
     };
     let mut defaults = Vec::new();
     for p in &model.card().parameters {
-        if p.name.eq_ignore_ascii_case("level") {
+        if p.name.eq_ignore_ascii_case("level")
+            || (p.name.eq_ignore_ascii_case("version") && device.model.get("version").is_none())
+        {
+            // VERSION has already selected the family. Some native
+            // releases have no VERSION entry in their setter table.
             continue;
         }
         if device.model.get(&p.name).is_some() {

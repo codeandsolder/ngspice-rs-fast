@@ -836,7 +836,9 @@ impl NodeForcing {
             // conductance (`= 1e10` for a nodeset, `+= 1e10` onto the zeroed
             // diagonal for an `.ic`: the same value).
             let currents = a.zero_row(row, |col| branch.get(col).copied().unwrap_or(false));
-            a.set(row, row, if currents { 1e10 } else { 1. })?;
+            let weight = if currents { 1e10 } else { 1. };
+            a.set(row, row, weight)?;
+            a.forced_bias_row(row, weight)?;
             b.set(
                 row,
                 if currents {

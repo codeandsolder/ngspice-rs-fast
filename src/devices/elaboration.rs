@@ -4,7 +4,7 @@ use super::{
     txl::TxlPlan,
     urc::UrcPlan,
 };
-use crate::netlist::ast::{CodePortKind, DeviceInstance};
+use crate::netlist::ast::DeviceInstance;
 use crate::primitives::{NodeId, NodeTable, Real, SourceLoc, SpiceError, SpiceResult};
 use std::collections::BTreeSet;
 
@@ -254,27 +254,7 @@ impl<'a> PlannedBatch<'a> {
             })?;
             expansions.push(plan);
         }
-        let deck_nodes = instances
-            .iter()
-            .filter(|instance| super::behavioural::dynamic::generated_operator(instance).is_none())
-            .flat_map(|i| {
-                i.nodes.iter().chain(
-                    i.code_ports
-                        .iter()
-                        .flat_map(|port| &port.terminals)
-                        .filter(|terminal| {
-                            !matches!(
-                                terminal.kind,
-                                CodePortKind::Digital | CodePortKind::BranchCurrent
-                            )
-                        })
-                        .flat_map(|terminal| {
-                            std::iter::once(&terminal.positive).chain(terminal.negative.iter())
-                        }),
-                )
-            })
-            .map(|name| NodeTable::canonical_name(name, nodes.auto_gnd()))
-            .collect();
+        let deck_nodes = super::behavioural::dynamic::declared_nodes(instances, nodes);
         Ok(Self {
             instances,
             expansions,

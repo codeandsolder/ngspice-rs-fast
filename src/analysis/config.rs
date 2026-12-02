@@ -443,6 +443,7 @@ pub struct RunConfig {
     keep_op_info: bool,
     context: AnalysisContext,
     transient: TransientSettings,
+    transient_work_budget: Option<super::TransientWorkBudget>,
     dc: DcOptions,
     method: Option<IntegrationFamily>,
     maxord: Option<(u8, SourceLoc)>,
@@ -456,6 +457,18 @@ pub struct RunConfig {
 }
 
 impl RunConfig {
+    /// Set a caller-owned transient work ceiling, independent of deck options.
+    /// An explicit lower native `maxsteps` remains a tighter ceiling.
+    #[must_use = "the returned configuration carries the caller's execution budget"]
+    pub const fn with_transient_work_budget(mut self, budget: super::TransientWorkBudget) -> Self {
+        self.transient_work_budget = Some(budget);
+        self
+    }
+
+    pub(super) const fn transient_work_budget(&self) -> Option<super::TransientWorkBudget> {
+        self.transient_work_budget
+    }
+
     /// Resolve all `.option` cards of a deck with no explicit overrides,
     /// evaluating `{expr}`/`'expr'` option values against top-level `.param`.
     ///
@@ -484,8 +497,7 @@ impl RunConfig {
             )?;
             let expand = |dependencies: &crate::netlist::SubcircuitDependencies| {
                 crate::devices::subckt::expand_prepared(
-                    &literal.netlist,
-                    &literal.scope,
+                    (&literal).into(),
                     crate::devices::subckt::SubcircuitLimits::default(),
                     crate::devices::subckt::ExpansionBindings {
                         declarations: crate::devices::subckt::PreparedDeclarations::default(),
