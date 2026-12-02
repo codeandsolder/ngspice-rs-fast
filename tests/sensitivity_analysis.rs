@@ -242,6 +242,39 @@ fn filters_select_parameter_names() {
     );
 }
 
+/// Unlike the pinned C parser, the filter list has no seven-entry limit.
+/// Model grading and instance multiplier are distinct coordinates.
+#[test]
+fn long_filter_lists_preserve_all_diode_coordinates() {
+    for analysis in ["dc", "ac dec 1 1k 10k"] {
+        let plot = sens(&format!(
+            ".options reltol=1e-9 scale=.1\n\
+             v1 in 0 dc 2 ac 1\nr1 in a 500\n\
+             d1 a 0 dm w=2 l=3 m=2 wm=2 lm=3\n\
+             .model dm d(level=3 is=1e-14 n=1.3 rs=7.3 cjo=1p xom=10000 xw=.5 xm=.2)\n\
+             .sens v(a) d1_area d1_pj d1_m d1_w d1_l d1_wm d1_lm d1:xw d1:xm d1:xom d1:m d1:qpscale {analysis}"
+        )).unwrap();
+        let mut expected = vec![
+            "v(d1:m)",
+            "v(d1:qpscale)",
+            "v(d1:xom)",
+            "v(d1:xm)",
+            "v(d1:xw)",
+            "v(d1_area)",
+            "v(d1_pj)",
+            "v(d1_w)",
+            "v(d1_l)",
+            "v(d1_m)",
+            "v(d1_lm)",
+            "v(d1_wm)",
+        ];
+        if analysis.starts_with("ac") {
+            expected.insert(0, "frequency");
+        }
+        assert_eq!(names(&plot), expected);
+    }
+}
+
 /// A current output read through a voltage source's branch, and a
 /// differential voltage output.
 #[test]
