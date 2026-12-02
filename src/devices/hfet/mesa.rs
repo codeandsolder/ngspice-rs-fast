@@ -201,7 +201,7 @@ impl Jacobian {
 }
 
 impl Nodes {
-    /// MESAload, MESAacLoad and sensitivity reset have identical real
+    /// `MESAload`, `MESAacLoad` and sensitivity reset have identical real
     /// coefficients but distinct accumulation order at aliased nodes.
     fn jacobian(
         self,

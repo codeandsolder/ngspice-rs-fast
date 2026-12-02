@@ -280,7 +280,7 @@ impl Nodes {
 
 impl Nodes {
     /// Real Jacobian in independent diagonal and edge sections.
-    /// HFET2load traverses edges before diagonals; HFET2acl reverses the sections.
+    /// `HFET2load` traverses edges before diagonals; `HFET2acl` reverses the sections.
     fn jacobian(
         self,
         derived: &Derived,
