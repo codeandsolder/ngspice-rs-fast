@@ -702,6 +702,7 @@ impl LoadStorage<TrialState> {
 
 /// Immutable numerical inputs and coordinate layout shared by every load
 /// in a Newton attempt.
+#[derive(Clone, Copy)]
 struct IterationInput<'a> {
     initial: &'a Vector,
     branch_rows: &'a [bool],

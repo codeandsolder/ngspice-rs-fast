@@ -994,6 +994,7 @@ pub fn solve_dc_forced(
 }
 
 /// Initial coordinates and forcing for a fresh operating-point attempt.
+#[derive(Clone, Copy)]
 pub(super) struct ForcedStart<'a> {
     pub initial: Option<&'a Vector>,
     pub forcing: Option<Forcing>,

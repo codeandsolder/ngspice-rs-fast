@@ -537,10 +537,14 @@ fn frequencies(sweep: &Sweep) -> SpiceResult<FrequencyPlan> {
             if high <= low {
                 high = 2. * low;
             }
-            (
-                (steps * (high / low).ln() / LOG2E + 1.01).trunc(),
-                2f64.powf(1. / steps),
-            )
+            // Preserve the reference libm power operation instead of
+            // changing the rounded frequency grid to exp2.
+            #[expect(
+                clippy::suboptimal_flops,
+                reason = "reference octave sweep uses pow(2, 1/steps); keep the original frequency rounding"
+            )]
+            let factor = 2f64.powf(1. / steps);
+            ((steps * (high / low).ln() / LOG2E + 1.01).trunc(), factor)
         }
     };
     if !count.is_finite() || count > Real::from(MAX_POINTS) {
