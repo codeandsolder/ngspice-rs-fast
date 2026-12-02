@@ -171,7 +171,7 @@ impl DiffusionLayout {
     ) -> f64 {
         let sheet = SheetResistance {
             layout: self,
-            sheet_resistance,
+            ohms_per_square: sheet_resistance,
             rgeo,
             terminal,
         };
@@ -221,7 +221,7 @@ impl DiffusionLayout {
 /// A sheet-resistance law for a selected terminal and RGEO contact mode.
 struct SheetResistance {
     layout: DiffusionLayout,
-    sheet_resistance: f64,
+    ohms_per_square: f64,
     rgeo: i32,
     terminal: DiffusionTerminal,
 }
@@ -231,7 +231,7 @@ impl SheetResistance {
         if count == 0.0 {
             0.0
         } else {
-            self.sheet_resistance * self.layout.gate_distance / (self.layout.width * count)
+            self.ohms_per_square * self.layout.gate_distance / (self.layout.width * count)
         }
     }
 
@@ -240,16 +240,16 @@ impl SheetResistance {
         let isolated =
             (self.layout.geometry == 9) == matches!(self.terminal, DiffusionTerminal::Source);
         if isolated {
-            let end = 0.5 * self.sheet_resistance * self.layout.gate_distance / self.layout.width;
+            let end = 0.5 * self.ohms_per_square * self.layout.gate_distance / self.layout.width;
             let internal = if matches!(nf, 2.0) {
                 0.0
             } else {
-                self.sheet_resistance * self.layout.gate_distance / (self.layout.width * (nf - 2.0))
+                self.ohms_per_square * self.layout.gate_distance / (self.layout.width * (nf - 2.0))
             };
             (internal, end)
         } else {
             (
-                self.sheet_resistance * self.layout.gate_distance / (self.layout.width * nf),
+                self.ohms_per_square * self.layout.gate_distance / (self.layout.width * nf),
                 0.0,
             )
         }
@@ -258,10 +258,10 @@ impl SheetResistance {
     fn end_resistance(&self, contact: EndContact, count: f64, warnings: &mut Vec<String>) -> f64 {
         match contact {
             EndContact::Merged => {
-                self.sheet_resistance * self.layout.merged_distance / self.layout.width
+                self.ohms_per_square * self.layout.merged_distance / self.layout.width
             }
             EndContact::MergedByCount => {
-                self.sheet_resistance * self.layout.merged_distance / (self.layout.width * count)
+                self.ohms_per_square * self.layout.merged_distance / (self.layout.width * count)
             }
             EndContact::Isolated | EndContact::Shared => {
                 self.contacted_end(contact, count, warnings)
@@ -287,7 +287,7 @@ impl SheetResistance {
                 if count == 0.0 || distance == 0.0 {
                     0.0
                 } else {
-                    self.sheet_resistance * self.layout.width / (3.0 * count * distance)
+                    self.ohms_per_square * self.layout.width / (3.0 * count * distance)
                 }
             } else {
                 if self.layout.gate_distance == 0.0 {
@@ -296,7 +296,7 @@ impl SheetResistance {
                 if count == 0.0 {
                     0.0
                 } else {
-                    self.sheet_resistance * self.layout.width
+                    self.ohms_per_square * self.layout.width
                         / (6.0 * count * self.layout.gate_distance)
                 }
             }

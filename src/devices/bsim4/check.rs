@@ -184,10 +184,9 @@ fn required_oxide(m: &Model, h: &Instance, messages: &mut Vec<String>) -> bool {
 }
 
 fn required_geometry(m: &Model, p: &SizeParam, messages: &mut Vec<String>) -> bool {
-    let mut fatal = false;
-    if p.lpe0 < -p.leff {
+    let mut fatal = p.lpe0 < -p.leff;
+    if fatal {
         messages.push(format!("Fatal: Lpe0 = {} is less than -Leff.", c_g(p.lpe0)));
-        fatal = true;
     }
     if m.lintnoi > p.leff / 2.0 {
         messages.push(format!(
@@ -247,10 +246,9 @@ fn required_geometry(m: &Model, p: &SizeParam, messages: &mut Vec<String>) -> bo
 }
 
 fn required_channel(h: &Instance, p: &SizeParam, messages: &mut Vec<String>) -> bool {
-    let mut fatal = false;
-    if singular_width(p.w0, p.weff) {
+    let mut fatal = singular_width(p.w0, p.weff);
+    if fatal {
         messages.push("Fatal: (W0 + Weff) = 0 causing divided-by-zero.".to_string());
-        fatal = true;
     }
     if p.dsub < 0.0 {
         messages.push(format!("Fatal: Dsub = {} is negative.", c_g(p.dsub)));
@@ -298,10 +296,9 @@ fn required_occurrence(
     p: &SizeParam,
     messages: &mut Vec<String>,
 ) -> bool {
-    let mut fatal = false;
-    if h.m <= 0.0 {
+    let mut fatal = h.m <= 0.0;
+    if fatal {
         messages.push(format!("Fatal: multiplier = {} is not positive.", c_g(h.m)));
-        fatal = true;
     }
     if h.nf < 1.0 {
         messages.push(format!(
@@ -407,10 +404,9 @@ fn required_gate_and_capacitance(m: &Model, p: &mut SizeParam, messages: &mut Ve
 }
 
 fn required_junction(m: &Model, messages: &mut Vec<String>) -> bool {
-    let mut fatal = false;
-    if m.vtss < 0.0 {
+    let mut fatal = m.vtss < 0.0;
+    if fatal {
         messages.push(format!("Fatal: Vtss = {} is negative.", c_g(m.vtss)));
-        fatal = true;
     }
     if m.vtsd < 0.0 {
         messages.push(format!("Fatal: Vtsd = {} is negative.", c_g(m.vtsd)));
@@ -608,6 +604,11 @@ fn recommended_channel(m: &Model, h: &Instance, p: &mut SizeParam, messages: &mu
             c_g(p.lambda)
         ));
     }
+    recommended_backscattering(m, p, messages);
+    recommended_short_channel(m, h, p, messages);
+}
+
+fn recommended_backscattering(m: &Model, p: &mut SizeParam, messages: &mut Vec<String>) {
     if (m.vtlGiven) && (p.vtl > 0.0) {
         if p.vtl < 6.0e4 {
             messages.push(format!(
@@ -630,6 +631,9 @@ fn recommended_channel(m: &Model, h: &Instance, p: &mut SizeParam, messages: &mu
             p.lc = 0.0;
         }
     }
+}
+
+fn recommended_short_channel(m: &Model, h: &Instance, p: &SizeParam, messages: &mut Vec<String>) {
     if p.pdibl1 < 0.0 {
         messages.push(format!("Warning: Pdibl1 = {} is negative.", c_g(p.pdibl1)));
     }
@@ -655,27 +659,26 @@ fn recommended_channel(m: &Model, h: &Instance, p: &mut SizeParam, messages: &mu
 fn recommended_gate_resistance(m: &Model, h: &Instance, p: &SizeParam, messages: &mut Vec<String>) {
     match h.rgateMod {
         1 if m.rshg <= 0.0 => {
-            messages.push("Warning: rshg should be positive for rgateMod = 1.".to_string())
+            messages.push("Warning: rshg should be positive for rgateMod = 1.".to_string());
         }
         2 if m.rshg <= 0.0 => messages.push("Warning: rshg <= 0.0 for rgateMod = 2.".to_string()),
         2 if p.xrcrg1 <= 0.0 => {
-            messages.push("Warning: xrcrg1 <= 0.0 for rgateMod = 2.".to_string())
+            messages.push("Warning: xrcrg1 <= 0.0 for rgateMod = 2.".to_string());
         }
         3 if m.rshg <= 0.0 => {
-            messages.push("Warning: rshg should be positive for rgateMod = 3.".to_string())
+            messages.push("Warning: rshg should be positive for rgateMod = 3.".to_string());
         }
         3 if p.xrcrg1 <= 0.0 => {
-            messages.push("Warning: xrcrg1 should be positive for rgateMod = 3.".to_string())
+            messages.push("Warning: xrcrg1 should be positive for rgateMod = 3.".to_string());
         }
         _ => {}
     }
 }
 
 fn recommended_body_resistance(m: &Model, messages: &mut Vec<String>) -> bool {
-    let mut fatal = false;
-    if m.rbps0 <= 0.0 {
+    let mut fatal = m.rbps0 <= 0.0;
+    if fatal {
         messages.push(format!("Fatal: RBPS0 = {} is not positive.", c_g(m.rbps0)));
-        fatal = true;
     }
     if m.rbpd0 <= 0.0 {
         messages.push(format!("Fatal: RBPD0 = {} is not positive.", c_g(m.rbpd0)));
