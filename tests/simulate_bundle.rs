@@ -537,3 +537,76 @@ fn simetrix_graph_phase_tracks_multiple_turns_and_units() -> anyhow::Result<()> 
     close(result[4].value, 0., 1e-8);
     Ok(())
 }
+
+#[test]
+fn simetrix_fixed_probe_reductions_match_vendor_and_source_order() -> anyhow::Result<()> {
+    let (_dir, _, directory) = produced(
+        InputFormat::SimetrixDeck,
+        include_str!("fixtures/simetrix_graph/fixed-nonlinear.net"),
+    )?;
+    let (report, _) = run(&directory)?;
+    let measurements = &report.plots[0].measurements;
+    // Independently measured in SIMetrix 9.40d; the squared divider has
+    // [0, .25, 1, 2.25, 4], so trapezoids give 1.375, not 1.5 or 4/3.
+    let expected = [
+        ("Mean", 1.375, None),
+        ("Maximum", 4., Some(4.)),
+        ("Peak To Peak", 4., None),
+        ("Minimum", 0., Some(0.)),
+    ];
+    assert_eq!(measurements.len(), expected.len());
+    for (measurement, (name, value, at)) in measurements.iter().zip(expected) {
+        assert_eq!(measurement.name, name);
+        close(measurement.value, value, 1e-10);
+        match (measurement.at, at) {
+            (Some(actual), Some(expected)) => close(actual, expected, 1e-10),
+            (None, None) => {}
+            _ => panic!("unexpected extremum position for {name}"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_fixed_and_inline_measurements_share_graph_identity() -> anyhow::Result<()> {
+    let deck = r#"Shared graph witness
+V1 in 0 0
+R1 in out 1k
+R2 out 0 1k
+.dc V1 0 4 1
+.GRAPH ":out*:out" analysis=dc userid=Curve. measure[0]="Minimum(cv(%curve%))" measurelabel[0]="Inline minimum"
+.post_process probe_measure Curve. Maximum|0|0|0|0
+.GRAPH ":out" analysis=dc measure[0]="Maximum(cv(%curve%))" measurelabel[0]="Other curve"
+.post_process probe_measure Curve. Mean|0|0|0|0
+.end
+"#;
+    let (_dir, _, directory) = produced(InputFormat::SimetrixDeck, deck)?;
+    let (report, _) = run(&directory)?;
+    let measurements = &report.plots[0].measurements;
+    assert_eq!(measurements.len(), 4);
+    for (measurement, (name, value)) in measurements.iter().zip([
+        ("Inline minimum", 0.),
+        ("Maximum", 4.),
+        ("Other curve", 2.),
+        ("Mean", 1.375),
+    ]) {
+        assert_eq!(measurement.name, name);
+        close(measurement.value, value, 1e-10);
+    }
+    // Unsupported options must not be reduced with guessed preprocessing.
+    let (_dir, _, directory) = produced(
+        InputFormat::SimetrixDeck,
+        &deck.replace("Mean|0|0|0|0", "Mean|1|0|0|0"),
+    )?;
+    let output = directory.with_extension("raw");
+    fs::write(&output, b"existing rawfile")?;
+    let error = run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("unqualified fixed-probe measurement"),
+        "{error}"
+    );
+    assert_eq!(fs::read(output)?, b"existing rawfile");
+    Ok(())
+}

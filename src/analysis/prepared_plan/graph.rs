@@ -31,11 +31,17 @@ use crate::primitives::{AnalysisKind, Complex, SpiceError, SpiceResult};
 #[derive(Default)]
 pub(super) struct GraphJob {
     curves: Vec<Curve>,
+    count: usize,
 }
 
 struct Curve {
     expression: ParameterExpression,
-    measures: Vec<MeasureCard>,
+    measures: Vec<IndexedMeasure>,
+}
+
+struct IndexedMeasure {
+    order: usize,
+    card: MeasureCard,
 }
 
 /// These operations have their own producer-validated applicability contract;
@@ -181,6 +187,68 @@ fn statistic(expression: &str, entry: &PlanEntry) -> SpiceResult<MeasureStatisti
     }
 }
 
+fn measure_card(
+    name: String,
+    statistic: MeasureStatistic,
+    entry: &PlanEntry,
+    kind: AnalysisKind,
+) -> MeasureCard {
+    let loc = location(entry);
+    MeasureCard {
+        analysis: kind,
+        analysis_location: loc.clone(),
+        name,
+        name_location: loc.clone(),
+        request: MeasureRequest::Statistic {
+            statistic,
+            operand: VectorRequest {
+                vector: RequestedVector::Named {
+                    name: "__graph_curve".to_owned(),
+                    component: None,
+                },
+                location: loc.clone(),
+            },
+            window: MeasureWindow::default(),
+        },
+        location: loc,
+    }
+}
+
+/// The vendor's legacy predefined measurement encoding includes four
+/// preprocessing fields. Only the independently qualified no-preprocessing
+/// form is admitted; other settings cannot be silently discarded.
+fn fixed_measure(entry: &PlanEntry, kind: AnalysisKind) -> SpiceResult<MeasureCard> {
+    let Directive::PostProcess {
+        intent:
+            PostProcessIntent::ProbeMeasure {
+                user_id,
+                specification,
+            },
+    } = &entry.directive
+    else {
+        return Err(at(entry, "invalid bound probe measurement"));
+    };
+    let unsupported = || {
+        at(
+            entry,
+            format!("unqualified fixed-probe measurement {user_id:?}: {specification}"),
+        )
+    };
+    let (encoded, settings) = specification.split_once('|').ok_or_else(unsupported)?;
+    if settings != "0|0|0|0" {
+        return Err(unsupported());
+    }
+    let name = encoded.replace("\\s", " ");
+    let statistic = match name.as_str() {
+        "Maximum" => MeasureStatistic::Max,
+        "Minimum" => MeasureStatistic::Min,
+        "Mean" => MeasureStatistic::Avg,
+        "Peak To Peak" => MeasureStatistic::PeakToPeak,
+        _ => return Err(unsupported()),
+    };
+    Ok(measure_card(name, statistic, entry, kind))
+}
+
 fn measures(
     intent: &GraphIntent,
     entry: &PlanEntry,
@@ -200,7 +268,6 @@ fn measures(
             _ => {}
         }
     }
-    let loc = location(entry);
     indexed
         .into_iter()
         .map(|(index, expression)| {
@@ -210,24 +277,12 @@ fn measures(
                 .get(&index)
                 .map_or(expression.as_str(), |label| label.as_str())
                 .to_owned();
-            Ok(MeasureCard {
-                analysis: kind,
-                analysis_location: loc.clone(),
+            Ok(measure_card(
                 name,
-                name_location: loc.clone(),
-                request: MeasureRequest::Statistic {
-                    statistic: statistic(expression, entry)?,
-                    operand: VectorRequest {
-                        vector: RequestedVector::Named {
-                            name: "__graph_curve".to_owned(),
-                            component: None,
-                        },
-                        location: loc.clone(),
-                    },
-                    window: MeasureWindow::default(),
-                },
-                location: loc.clone(),
-            })
+                statistic(expression, entry)?,
+                entry,
+                kind,
+            ))
         })
         .collect()
 }
@@ -245,58 +300,65 @@ impl GraphJob {
         let analysis = &plan.entries[index];
         let source = source_kind(analysis)?;
         // Producer binding returns applicable, unambiguous fixed-probe
-        // commands in source order. Never skip an active unsupported script.
-        if let Some(binding) = bind_probe_measurements(plan, index, work)
+        // commands in source order. Merge them with inline graph declarations
+        // in a single traversal; a reference is never resolved by label.
+        let mut fixed = bind_probe_measurements(plan, index, work)
             .map_err(|error| at(analysis, error.to_string()))?
             .into_iter()
-            .next()
-        {
-            if let Directive::PostProcess {
-                intent:
-                    PostProcessIntent::ProbeMeasure {
-                        user_id,
-                        specification,
-                    },
-            } = &binding.measurement.directive
+            .peekable();
+        let graph_indices: BTreeMap<_, _> = plan
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| matches!(entry.directive, Directive::Graph { .. }))
+            .map(|(index, entry)| (std::ptr::from_ref(entry), index))
+            .collect();
+        let mut grouped = BTreeMap::<usize, Vec<IndexedMeasure>>::new();
+        let mut count = 0;
+        for (index, entry) in plan.entries.iter().enumerate() {
+            let (graph, cards) = if fixed
+                .peek()
+                .is_some_and(|binding| std::ptr::eq(binding.measurement, entry))
             {
-                return Err(at(
-                    binding.measurement,
-                    format!("unqualified fixed-probe measurement {user_id:?}: {specification}"),
-                ));
-            }
-            return Err(at(binding.measurement, "invalid bound probe measurement"));
-        }
-        let mut curves = Vec::new();
-        for entry in &plan.entries {
-            let Directive::Graph { intent } = &entry.directive else {
-                continue;
-            };
-            if entry.disposition != Disposition::RequiresBinding
-                || !intent.applies_to(source)
-                || !intent
+                let binding = fixed
+                    .next()
+                    .ok_or_else(|| at(entry, "missing fixed probe binding"))?;
+                let graph = *graph_indices
+                    .get(&std::ptr::from_ref(binding.graph))
+                    .ok_or_else(|| at(entry, "fixed probe does not reference a graph"))?;
+                (graph, vec![fixed_measure(entry, kind)?])
+            } else if let Directive::Graph { intent } = &entry.directive
+                && entry.disposition == Disposition::RequiresBinding
+                && intent.applies_to(source)
+                && intent
                     .settings
                     .iter()
                     .any(|setting| matches!(setting, GraphSetting::Measure { .. }))
             {
+                (index, measures(intent, entry, kind, work)?)
+            } else {
                 continue;
+            };
+            let group = grouped.entry(graph).or_default();
+            for card in cards {
+                group.push(IndexedMeasure { order: count, card });
+                count += 1;
             }
-            if !entry.scope.is_empty()
-                || !matches!(
-                    kind,
-                    AnalysisKind::Ac | AnalysisKind::DcSweep | AnalysisKind::Transient
-                )
-            {
-                return Err(at(
-                    entry,
-                    "graph measurement has no qualified occurrence or analysis binding",
-                ));
-            }
-            curves.push(Curve {
-                expression: parse_curve(intent, entry, work)?,
-                measures: measures(intent, entry, kind, work)?,
-            });
         }
-        Ok(Self { curves })
+        if fixed.next().is_some() {
+            return Err(at(analysis, "unconsumed fixed probe binding"));
+        }
+        let curves = grouped
+            .into_iter()
+            .map(|(index, measures)| {
+                let entry = &plan.entries[index];
+                let Directive::Graph { intent } = &entry.directive else {
+                    return Err(at(entry, "invalid bound graph"));
+                };
+                Curve::bind(intent, entry, measures, kind, work)
+            })
+            .collect::<SpiceResult<Vec<_>>>()?;
+        Ok(Self { curves, count })
     }
 
     pub(super) fn evaluate(
@@ -311,21 +373,51 @@ impl GraphJob {
         let plot = plots
             .last()
             .ok_or_else(|| SpiceError::circuit("graph measurement has no analysis plot"))?;
-        let mut results = Vec::new();
+        let mut results = vec![None; self.count];
         for curve in &self.curves {
-            results.extend(curve.evaluate(plot, kind, work)?);
+            curve.evaluate(plot, kind, work, &mut results)?;
         }
-        Ok(results)
+        results
+            .into_iter()
+            .map(|result| {
+                result.ok_or_else(|| SpiceError::circuit("missing graph measurement result"))
+            })
+            .collect()
     }
 }
 
 impl Curve {
+    fn bind(
+        intent: &GraphIntent,
+        entry: &PlanEntry,
+        measures: Vec<IndexedMeasure>,
+        kind: AnalysisKind,
+        work: &WorkBudget,
+    ) -> SpiceResult<Self> {
+        if !entry.scope.is_empty()
+            || !matches!(
+                kind,
+                AnalysisKind::Ac | AnalysisKind::DcSweep | AnalysisKind::Transient
+            )
+        {
+            return Err(at(
+                entry,
+                "graph measurement has no qualified occurrence or analysis binding",
+            ));
+        }
+        Ok(Self {
+            expression: parse_curve(intent, entry, work)?,
+            measures,
+        })
+    }
+
     fn evaluate(
         &self,
         plot: &Plot,
         kind: AnalysisKind,
         work: &WorkBudget,
-    ) -> SpiceResult<Vec<Measurement>> {
+        results: &mut [Option<Measurement>],
+    ) -> SpiceResult<()> {
         let mut budget = TransformBudget {
             cells: work
                 .remaining(Resource::GeneratedNodes)
@@ -343,10 +435,12 @@ impl Curve {
             VectorSemantics::Simetrix,
             &mut budget,
         )
-        .map_err(|error| SpiceError::parse(self.measures[0].location.clone(), error.to_string()))?
+        .map_err(|error| {
+            SpiceError::parse(self.measures[0].card.location.clone(), error.to_string())
+        })?
         .ok_or_else(|| {
             SpiceError::parse(
-                self.measures[0].location.clone(),
+                self.measures[0].card.location.clone(),
                 "graph expression has no bound source signal",
             )
         })?;
@@ -364,7 +458,9 @@ impl Curve {
                 .len()
                 .saturating_mul(self.measures.len().saturating_add(1)),
         )
-        .map_err(|error| SpiceError::parse(self.measures[0].location.clone(), error.to_string()))?;
+        .map_err(|error| {
+            SpiceError::parse(self.measures[0].card.location.clone(), error.to_string())
+        })?;
         let scale = measure::axis_name(plot, kind)?;
         let axis = plot
             .column(scale)
@@ -374,7 +470,7 @@ impl Curve {
         if !trace.is_real
             && self.measures.iter().any(|card| {
                 !matches!(
-                    card.request,
+                    card.card.request,
                     MeasureRequest::Statistic {
                         statistic: MeasureStatistic::Max | MeasureStatistic::Min,
                         ..
@@ -383,7 +479,7 @@ impl Curve {
             })
         {
             return Err(SpiceError::parse(
-                self.measures[0].location.clone(),
+                self.measures[0].card.location.clone(),
                 "graph reduction requires a real curve",
             ));
         }
@@ -409,9 +505,9 @@ impl Curve {
         // names. Evaluate each directly through the shared reducer so labels
         // may repeat or contain spaces without altering the scalar namespace.
         let axis = measure::Axis::of(&derived, kind)?;
-        self.measures
-            .iter()
-            .map(|card| measure::evaluate(&derived, &axis, card))
-            .collect()
+        for indexed in &self.measures {
+            results[indexed.order] = Some(measure::evaluate(&derived, &axis, &indexed.card)?);
+        }
+        Ok(())
     }
 }
