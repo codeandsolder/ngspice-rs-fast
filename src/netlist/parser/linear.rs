@@ -62,7 +62,9 @@ const fn primary_name(designator: char) -> &'static str {
 
 /// INP2R/C/L set a pre-model scalar before named setters. A scalar immediately
 /// after the model is `INPdevParse`'s leading value, applied *after* named setters.
-/// No scalar is injected for a model-only/geometry instance. Declared numeric
+/// A bare non-keyword name can be a model reference before expansion has
+/// produced its declaration. No scalar is injected for a model-only/geometry
+/// instance. Declared numeric
 /// names cannot steal the first numeric slot; model semantics stay in devices.
 fn passive_parameters(
     input: &mut Input<'_>,
@@ -93,7 +95,7 @@ fn passive_parameters(
     {
         return Err(ErrMode::Cut(Failure(SpiceError::parse(
             location(input),
-            format!("expected {primary} or a declared passive model"),
+            format!("expected {primary} or a passive model reference"),
         ))));
     }
     Ok((
@@ -134,10 +136,11 @@ fn passive_model<'a>(input: &mut Input<'a>) -> Result<&'a Token> {
         ));
     }
     any.verify(|token: &Token| {
-        token.is_name_like()
+        matches!(token.kind, TokenKind::Word)
             && !assignment
             && !token.text.eq_ignore_ascii_case(&designator.to_string())
-            && declared.contains(&token.text, false)
+            && (declared.contains(&token.text, false)
+                || scalar_name(designator, &token.text).is_none())
     })
     .parse_next(input)
 }
@@ -326,7 +329,7 @@ fn invalid_passive(input: &mut Input<'_>) -> Result<ParameterAssignment> {
     peek(any).parse_next(input)?;
     Err(gap(
         input,
-        "undeclared passive model names, expressions or non-scalar parameters",
+        "unexpected passive expression, parameter or trailing token",
     ))
 }
 

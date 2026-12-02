@@ -43,7 +43,10 @@ fn scalar_model_geometry_and_omitted_values_are_retained() {
             parameters(&netlist, &format!("{designator}1"))[0],
             (primary.into(), "2m".into())
         );
-        assert!(parameters(&netlist, &format!("{designator}2")).is_empty());
+        assert_eq!(
+            parameters(&netlist, &format!("{designator}2")),
+            [] as [(String, String); 0]
+        );
         assert!(
             !parameters(&netlist, &format!("{designator}3"))
                 .iter()
@@ -118,19 +121,27 @@ fn numeric_names_remain_scalars_and_ambiguous_model_references_fail() {
 }
 
 #[test]
-fn lookup_is_deck_local_stops_at_end_and_excludes_scopes() {
+fn bare_model_references_are_resolved_against_the_expanded_deck() {
+    use ngspice_rs::devices::Circuit;
     for body in [
         "r1 a 0 missing",
         "r1 a 0 mdl\n.end\n.model mdl r",
         "r1 a 0 mdl\n.subckt sub a b\n.model mdl r\n.ends sub",
-        "r1 a 0 mdl\n.control\n.model mdl r\n.endc",
+        "r1 a 0 unresolved r=1k",
     ] {
-        let error = parse(body).unwrap_err();
-        assert!(error.is_not_yet_ported(), "{body}: {error}");
+        let n = parse(body).unwrap();
+        assert!(n.devices[0].model.is_some(), "{body}");
+        let error = Circuit::from_netlist(&n).unwrap_err();
+        assert!(error.to_string().contains("not defined"), "{error}");
         assert!(error.to_string().contains("passives.cir:2:"), "{error}");
     }
-    parse("r1 a 0 mdl\n.model mdl r").unwrap();
-    assert!(parse("r1 a 0 mdl").is_err());
+    // A .model in a control script is not an electrical declaration. The
+    // unsupported command still fails at its own source location.
+    let error = parse("r1 a 0 mdl\n.control\n.model mdl r\n.endc").unwrap_err();
+    assert!(error.is_not_yet_ported(), "{error}");
+    assert!(error.to_string().contains("passives.cir:4:"), "{error}");
+    let n = parse("r1 a 0 mdl\n.model mdl r(r=1k)").unwrap();
+    assert!(Circuit::from_netlist(&n).is_ok());
 }
 
 #[test]
@@ -138,7 +149,10 @@ fn forward_lookup_does_not_validate_family_or_apply_defaults() {
     let n = parse("r1 a 0 mdl\n.model mdl d(is=1e-14)\n.model mdl r(rsh=100)").unwrap();
     assert_eq!(n.models.len(), 2);
     assert_eq!(n.device("r1").unwrap().model.as_deref(), Some("mdl"));
-    assert!(n.device("r1").unwrap().parameters.is_empty());
+    assert_eq!(
+        n.device("r1").unwrap().parameters,
+        [] as [ngspice_rs::netlist::ast::ParameterAssignment; 0]
+    );
 }
 
 #[test]
@@ -179,7 +193,6 @@ fn malformed_extended_and_overflow_forms_commit_errors() {
         "mdl extra",
         "mdl \"expr\"",
         "\"expr\" mdl",
-        "unresolved r=1k",
         "mdl w=\"expr\"",
         "mdl r=1k mdl",
     ] {
