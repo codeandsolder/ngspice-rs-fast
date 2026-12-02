@@ -25,6 +25,10 @@ pub(super) fn verify_germ(c: &Circuit, model: &ModelContext, polarity: f64) -> S
             bound_nodes.push(node);
         }
     }
+    let hidden = c
+        .nodes()
+        .get("m1#charge")
+        .and_then(|node| c.unknowns().node_row(node));
     // A tied external body/source does not imply zero intrinsic body bias
     // when the source has series resistance. Exercise each side of the
     // junction, keeping the complete smooth sampling interval on that
@@ -49,13 +53,18 @@ pub(super) fn verify_germ(c: &Circuit, model: &ModelContext, polarity: f64) -> S
                     "g" => gate + 0.001,
                     "s" => source_bias,
                     "b" => body + 0.001,
+                    "m1#charge" => 2e-6,
                     _ if name.contains("drain") => drain,
                     _ if name.contains("gate") => gate,
                     _ if name.contains("source") => 0.,
                     _ if name.contains("body") => body,
                     _ => panic!("unexpected BSIM internal node {name}"),
                 };
-                let slope = [0.002, -0.003, 0.004, -0.001][i % 4];
+                let slope = if Some(row) == hidden {
+                    1e-7
+                } else {
+                    [0.002, -0.003, 0.004, -0.001][i % 4]
+                };
                 state[0].set(row, polarity * nominal)?;
                 state[1].set(row, polarity * slope)?;
                 state[2].set(row, polarity * slope * 0.01)?;
@@ -126,13 +135,19 @@ pub(super) fn verify_germ(c: &Circuit, model: &ModelContext, polarity: f64) -> S
             }
             for (f, q) in taylor.residual.iter().zip(&taylor.charge) {
                 close(
-                    rows.iter().map(|&row| f.get(row).unwrap()).sum(),
+                    rows.iter()
+                        .filter(|&&row| Some(row) != hidden)
+                        .map(|&row| f.get(row).unwrap())
+                        .sum(),
                     0.,
                     1e-10,
                     "coefficient KCL",
                 );
                 close(
-                    rows.iter().map(|&row| q.get(row).unwrap()).sum(),
+                    rows.iter()
+                        .filter(|&&row| Some(row) != hidden)
+                        .map(|&row| q.get(row).unwrap())
+                        .sum(),
                     0.,
                     1e-21,
                     "coefficient charge conservation",

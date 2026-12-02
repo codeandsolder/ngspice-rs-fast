@@ -912,26 +912,39 @@ fn physical_taylor_preserves_terminal_incidence_and_split_charge_histories()
             (2, 2, 0, 1, 0),
             (2, 3, 2, 1, 1),
         ] {
-            let text = format!(
-                "BSIM4 physical terminal incidence\nm1 d g s b nch l=1u w=10u nf=2 m=3 nrd=2 nrs=3 ad=10p as=12p pd=12u ps=14u\n.model nch {family} level=54 capmod={cap} rgatemod={rgate} rbodymod={rbody} rdsmod={rds} gidlmod={gidl} igcmod=1 igbmod=1 rsh=10 rshg=2 rsw=100 rdw=100 rbpb=5 rbpd=15 rbps=15 rbdb=15 rbsb=15 cjs=1m cjd=2m cjsws=1n cjswd=1n cgdo=1n cgso=2n cgbo=1n agidl=2e-4 bgidl=2e8 cgidl=2e-4 egidl=0.1 agisl=2e-4 bgisl=2e8 cgisl=2e-4 egisl=0.1 alpha0=1e-8 beta0=0.1\n.end"
-            );
-            let deck = Parser::new()
-                .parse_deck(&parse_deck_text(Path::new("bsim4-physical.cir"), &text))?;
-            let mut c = Circuit::from_netlist(&deck)?;
-            c.finalize()?;
-            bsim_physical::verify_germ(&c, &ModelContext::default(), polarity)?;
+            for (trnqs, xpart, acnqs) in [(0, 0.0, 0), (1, 0.0, 0), (1, 0.5, 1), (1, 1.0, 0)] {
+                let text = format!(
+                    "BSIM4 physical terminal incidence\nm1 d g s b nch l=1u w=10u nf=2 m=3 mult_i=2 mult_q=4 nrd=2 nrs=3 ad=10p as=12p pd=12u ps=14u\n.model nch {family} level=54 capmod={cap} trnqsmod={trnqs} acnqsmod={acnqs} xpart={xpart} rgatemod={rgate} rbodymod={rbody} rdsmod={rds} gidlmod={gidl} igcmod=1 igbmod=1 rsh=10 rshg=2 rsw=100 rdw=100 rbpb=5 rbpd=15 rbps=15 rbdb=15 rbsb=15 cjs=1m cjd=2m cjsws=1n cjswd=1n cgdo=1n cgso=2n cgbo=1n agidl=2e-4 bgidl=2e8 cgidl=2e-4 egidl=0.1 agisl=2e-4 bgisl=2e8 cgisl=2e-4 egisl=0.1 alpha0=1e-8 beta0=0.1\n.end"
+                );
+                let deck = Parser::new()
+                    .parse_deck(&parse_deck_text(Path::new("bsim4-physical.cir"), &text))?;
+                let mut c = Circuit::from_netlist(&deck)?;
+                c.finalize()?;
+                bsim_physical::verify_germ(&c, &ModelContext::default(), polarity)?;
+                if trnqs != 0 {
+                    bsim_physical::verify_germ(
+                        &c,
+                        &ModelContext {
+                            temperature: 75.,
+                            ..ModelContext::default()
+                        },
+                        polarity,
+                    )?;
+                }
+            }
         }
     }
     Ok(())
 }
 
-/// Frequency-specific AC reassembly is not evidence of transient memory.
-/// Only the charge-deficit state needs a separate time-domain law.
+/// The augmented charge-deficit state is independent of the AC selector.
+/// Each admitted time law must also assemble the instantaneous equations.
 #[test]
 fn physical_dae_admission_distinguishes_ac_and_transient_nqs()
 -> Result<(), ngspice_rs::primitives::SpiceError> {
+    use ngspice_rs::devices::Limit;
     use ngspice_rs::devices::{Circuit, ModelContext, TransientTiming};
-    use ngspice_rs::primitives::SpiceError;
+    use ngspice_rs::maths::Vector;
 
     for transient_nqs in [0, 1] {
         for ac_nqs in [0, 1] {
@@ -943,20 +956,30 @@ fn physical_dae_admission_distinguishes_ac_and_transient_nqs()
             let mut circuit = Circuit::from_netlist(&deck)?;
             circuit.finalize()?;
             let run = circuit.prepare_run();
-            let physical = run.prepare_physical_dae(
+            let mut physical = run.prepare_physical_dae(
                 &ModelContext::default(),
                 TransientTiming::new(1e-6, 1e-3, 1e-6)?,
-            );
-            if transient_nqs == 0 {
-                assert!(
-                    physical.is_ok(),
-                    "AC NQS {ac_nqs} should not block the quasi-static time law"
-                );
+            )?;
+            let mut state = Vector::zeros(circuit.unknown_count());
+            for (name, value) in [("d", 0.5), ("g", 1.2)] {
+                state.set(
+                    circuit
+                        .unknowns()
+                        .node_row(circuit.nodes().get(name).unwrap())
+                        .unwrap(),
+                    value,
+                )?;
+            }
+            let point = physical.evaluate(&state, 0., Limit::Right)?;
+            if transient_nqs == 1 {
+                let row = circuit
+                    .unknowns()
+                    .node_row(circuit.nodes().get("m1#charge").unwrap())
+                    .unwrap();
+                assert!(point.conductance.get(row, row) > 0.);
+                assert!((point.capacitance.get(row, row) - 1e-9).abs() < 1e-23);
             } else {
-                assert!(
-                    matches!(physical, Err(SpiceError::Unsupported { feature, .. }) if feature.contains("m1")),
-                    "charge-deficit state must not be admitted as memoryless"
-                );
+                assert!(circuit.nodes().get("m1#charge").is_none());
             }
         }
     }
