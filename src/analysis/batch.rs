@@ -783,7 +783,7 @@ mod tests {
             names(&[card(AnalysisKind::OperatingPoint, 2)]),
             [(0, "op1".to_owned(), true)]
         );
-        assert!(schedule(&[]).is_empty());
+        assert_eq!(schedule(&[]), []);
     }
 
     #[test]
