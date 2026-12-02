@@ -26,33 +26,44 @@ fn port(positive: NodeId, negative: NodeId) -> PortTerminals {
 
 #[test]
 fn signed_three_winding_ratios_and_power_balance() {
-    let mut c = circuit("vin p 0 3\nr1 s 0 1k\nr2 t 0 2k");
-    let p = c.add_node("p").unwrap();
-    let s = c.add_node("s").unwrap();
-    let t = c.add_node("t").unwrap();
-    let g = NodeId::GROUND;
+    let mut circuit = circuit("vin p 0 3\nr1 s 0 1k\nr2 t 0 2k");
+    let primary = circuit.add_node("p").unwrap();
+    let secondary = circuit.add_node("s").unwrap();
+    let tertiary = circuit.add_node("t").unwrap();
+    let ground = NodeId::GROUND;
     let transformer = Transformer::new(
         "atr",
-        &[(port(p, g), 2.), (port(s, g), 4.), (port(t, g), -1.)],
+        &[
+            (port(primary, ground), 2.),
+            (port(secondary, ground), 4.),
+            (port(tertiary, ground), -1.),
+        ],
     )
     .unwrap();
     assert_eq!(transformer.ratios(), &[1., 2., -0.5]);
     assert_eq!(transformer.state_count(), 0);
-    c.add_device(Box::new(transformer)).unwrap();
-    let system = c.linear_system().unwrap();
+    circuit.add_device(Box::new(transformer)).unwrap();
+    let system = circuit.linear_system().unwrap();
     let solution = system.a.solve(&system.dc_rhs(None).unwrap()).unwrap();
-    let v = |node| solution.as_slice()[c.unknowns().node_row(node).unwrap()];
-    let index = c.devices().iter().position(|d| d.name() == "atr").unwrap();
-    let rows = c.branch_rows(index).unwrap();
+    let voltage = |node| solution.as_slice()[circuit.unknowns().node_row(node).unwrap()];
+    let index = circuit
+        .devices()
+        .iter()
+        .position(|d| d.name() == "atr")
+        .unwrap();
+    let rows = circuit.branch_rows(index).unwrap();
     let currents = &solution.as_slice()[rows];
-    close(v(p), 3.);
-    close(v(s), 6.);
-    close(v(t), -1.5);
+    close(voltage(primary), 3.);
+    close(voltage(secondary), 6.);
+    close(voltage(tertiary), -1.5);
     for (&actual, expected) in currents.iter().zip([0.012_375, -0.006, 0.000_75]) {
         close(actual, expected);
     }
     close(
-        v(p) * currents[0] + v(s) * currents[1] + v(t) * currents[2],
+        voltage(tertiary).mul_add(
+            currents[2],
+            voltage(secondary).mul_add(currents[1], voltage(primary) * currents[0]),
+        ),
         0.,
     );
     assert_eq!(system.e.nnz(), 0);
@@ -392,8 +403,12 @@ Cqua q 0 3n
         let mut real_power = 0.;
         let mut reactive_power = 0.;
         for (voltage, current) in voltages.iter().zip(currents) {
-            real_power += voltage.re * current.re + voltage.im * current.im;
-            reactive_power += voltage.im * current.re - voltage.re * current.im;
+            real_power = voltage
+                .im
+                .mul_add(current.im, voltage.re.mul_add(current.re, real_power));
+            reactive_power = voltage
+                .re
+                .mul_add(-current.im, voltage.im.mul_add(current.re, reactive_power));
         }
         close(real_power, 0.);
         close(reactive_power, 0.);
@@ -434,7 +449,7 @@ Csec s 0 1u ic=2
         let time = value("time");
         let primary = value("v(p)");
         let secondary = value("v(s)");
-        assert!((secondary - 2. * (-time / 0.004).exp()).abs() <= 2e-6);
+        assert!(2.0_f64.mul_add(-(-time / 0.004).exp(), secondary).abs() <= 2e-6);
         close(secondary, 2. * primary);
         close(value("i(atra)"), -primary / 1e3);
         close(value("i(atra:winding1)"), secondary / 4e3);
@@ -488,7 +503,7 @@ Csec s 0 1u
         let input = spectrum.value("inoise_spectrum", index).unwrap().re;
         let output = spectrum.value("onoise_spectrum", index).unwrap().re;
         assert!((input - expected_input).abs() <= expected_input * 1e-10);
-        assert!((output - expected_input * gain).abs() <= expected_input * gain * 1e-10);
+        assert!(expected_input.mul_add(-gain, output).abs() <= expected_input * gain * 1e-10);
     }
 }
 

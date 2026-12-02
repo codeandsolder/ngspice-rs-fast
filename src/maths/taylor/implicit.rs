@@ -82,11 +82,12 @@ pub(crate) fn simple_root<const N: usize>(
     // This avoids repeatedly evaluating the final-order polynomial.
     while root.order() < order {
         let next = (2 * root.order() + 1).min(order);
-        root.coefficients.resize(next + 1, 0.);
+        root.resize_order(next);
         let local: Vec<_> = values
             .iter()
             .map(|value| Jet {
                 coefficients: value.coefficients[..=next].to_vec(),
+                active_len: value.active_len.min(next + 1),
             })
             .collect();
         let (residual, slope) = evaluate(&root, &local);
@@ -143,7 +144,7 @@ mod tests {
                     actual.coefficients().iter().zip(expected.coefficients())
                 {
                     assert!(
-                        (actual - expected).abs() <= 2e-15 * expected.abs() + 1e-30,
+                        (actual - expected).abs() <= 2e-15f64.mul_add(expected.abs(), 1e-30),
                         "{actual:e} != {expected:e}"
                     );
                 }

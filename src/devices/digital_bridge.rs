@@ -100,15 +100,16 @@ impl TimeScale {
     ///
     /// # Errors
     /// Tick index outside the supported range.
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "tick is bounded below 2^52 before conversion"
-    )]
     pub fn physical(self, tick: u64) -> SpiceResult<Real> {
         if tick > Self::MAX_TICK {
             return Err(SpiceError::circuit("HDL tick exceeds exact integer range"));
         }
-        Ok(tick as Real * self.seconds)
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "tick is bounded below 2^52 before conversion"
+        )]
+        let seconds = tick as Real * self.seconds;
+        Ok(seconds)
     }
 
     /// Find the latest tick not after this physical time. Correct floating
@@ -116,18 +117,18 @@ impl TimeScale {
     ///
     /// # Errors
     /// Negative, nonfinite or out-of-range time.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "finite quotient is explicitly bounded before truncation"
-    )]
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "physical time and quotient are nonnegative"
-    )]
     pub fn tick(self, physical: Real) -> SpiceResult<u64> {
         if !physical.is_finite() || physical < 0. || physical > self.physical(Self::MAX_TICK)? {
             return Err(SpiceError::circuit("physical time outside HDL tick range"));
         }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "finite quotient is explicitly bounded before truncation"
+        )]
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "physical time and quotient are nonnegative"
+        )]
         let mut tick = (physical / self.seconds) as u64;
         tick = tick.min(Self::MAX_TICK);
         if self.physical(tick)? > physical {
