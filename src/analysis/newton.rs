@@ -908,26 +908,25 @@ fn iterate<T, F: Fn(&T) -> bool>(
     })
 }
 
-/// Validate dimensions and numerical options before any disposable load.
-fn validate_iteration_input(
-    initial: &Vector,
-    branch_rows: &[bool],
-    limited_rows: Option<&[bool]>,
-    coordinate_kinds: Option<&[crate::devices::ConvergenceKind]>,
-    options: &NewtonOptions,
-) -> SpiceResult<()> {
-    options.validate()?;
-    let n = initial.len();
-    if n != branch_rows.len()
-        || limited_rows.is_some_and(|rows| rows.len() != n)
-        || coordinate_kinds.is_some_and(|rows| rows.len() != n)
-        || !initial.is_finite()
-    {
-        return Err(failure(
-            "Newton requires a square system, finite solution and matching row kinds",
-        ));
+impl IterationInput<'_> {
+    /// Validate dimensions and numerical options, then initialize the
+    /// disposable iterate workspace before the first load.
+    fn prepare(self, buffers: &mut IterateBuffers) -> SpiceResult<usize> {
+        self.options.validate()?;
+        let n = self.initial.len();
+        if n != self.branch_rows.len()
+            || self.limited_rows.is_some_and(|rows| rows.len() != n)
+            || self.coordinate_kinds.is_some_and(|rows| rows.len() != n)
+            || !self.initial.is_finite()
+        {
+            return Err(failure(
+                "Newton requires a square system, finite solution and matching row kinds",
+            ));
+        }
+        buffers.current.copy_values_from(self.initial);
+        buffers.linear.begin_solve();
+        Ok(n)
     }
-    Ok(())
 }
 
 /// C `NIiter` (`niiter.c`, the SPARSE path) over disposable loads.
@@ -957,25 +956,16 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
     release_previous: impl Fn(&mut T),
     scratch: &mut IterationScratch<T>,
 ) -> SpiceResult<NewtonSolution<T>> {
+    let IterationScratch { progress, buffers } = scratch;
+    let n = input.prepare(buffers)?;
     let IterationInput {
-        initial,
         branch_rows,
         limited_rows,
         coordinate_kinds,
         private_storage,
         options,
+        ..
     } = input;
-    let IterationScratch { progress, buffers } = scratch;
-    validate_iteration_input(
-        initial,
-        branch_rows,
-        limited_rows,
-        coordinate_kinds,
-        options,
-    )?;
-    let n = initial.len();
-    buffers.current.copy_values_from(initial);
-    buffers.linear.begin_solve();
     let mut phase = phases.first;
     let mut previous = phases.previous;
     let mut reorder = phases.initial_transient;
