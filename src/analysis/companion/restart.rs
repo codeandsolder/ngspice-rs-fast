@@ -253,7 +253,7 @@ mod tests {
         // Test a deliberately unequal subdivision as well as a midpoint.
         for half in [0.25, 0.5, 0.75] {
             assert_eq!(
-                restart_error(3., (2. * half).mul_add(half, 3.), 5., 1., half),
+                restart_error(3., (2.0_f64 * half).mul_add(half, 3.), 5., 1., half),
                 1.
             );
         }
