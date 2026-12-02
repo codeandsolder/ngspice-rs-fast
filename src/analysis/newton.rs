@@ -1429,7 +1429,7 @@ mod tests {
                 private_storage: &[],
                 first: IterationPhase::Junction,
                 previous: None,
-                nonconvergent: |&()| false,
+                nonconvergent: |&(): &()| false,
                 damped: false,
                 initial_transient: false,
                 nodesets: false,
