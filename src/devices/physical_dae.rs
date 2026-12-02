@@ -216,7 +216,7 @@ impl PreparedPhysical {
 
     fn matches(&self, model: &ModelContext, timing: TransientTiming, regularization: Real) -> bool {
         self.model
-            .same_preparation(model, crate::devices::PreparationDependencies::ALL)
+            .same_preparation(model, crate::devices::models::PreparationDependencies::ALL)
             && self.timing == timing
             && self.regularization.to_bits() == regularization.to_bits()
     }
