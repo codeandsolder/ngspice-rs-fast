@@ -69,7 +69,7 @@ enum EndContact {
 
 impl EndContact {
     const fn layout(geometry: i32) -> Option<(Self, Self)> {
-        use Self::{Isolated, Merged, MergedByCount, Shared};
+        use EndContact::{Isolated, Merged, MergedByCount, Shared};
         Some(match geometry {
             0 => (Isolated, Isolated),
             1 => (Isolated, Shared),
