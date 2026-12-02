@@ -1313,8 +1313,7 @@ mod tests {
         assert!((c1 * f(0.) + c2 * f(1.) + c3 * f(3.) - f(1.5)).abs() < 1e-12);
         assert_eq!(quad_interp(1., 0., 1., 3.), Some([0., 1., 0.]));
         assert_eq!(quad_interp(2., 0., 1., 1.), None);
-        let [l1, l2] = lin_interp(0.25, 0., 1.).unwrap();
-        assert_eq!((l1, l2), (0.75, 0.25));
+        assert_eq!(lin_interp(0.25, 0., 1.), Some([0.75, 0.25]));
         assert_eq!(lin_interp(1., 1., 1.), None);
     }
 

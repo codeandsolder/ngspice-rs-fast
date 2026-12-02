@@ -782,9 +782,9 @@ mod tests {
             product_integral(a, height, a, height),
             (1. - peak) * product_integral(height, b, height, b),
         );
-        let formula = product_integral(a, b, a, b)
-            + 2. * chord_tent(a, b, peak) * correction[0]
-            + correction[0] * correction[0] / 3.;
+        let cross_term = 2. * chord_tent(a, b, peak) * correction[0];
+        let tent_energy = correction[0] * correction[0] / 3.;
+        let formula = product_integral(a, b, a, b) + cross_term + tent_energy;
         assert!((integrated - formula).abs() < 1e-14);
     }
 
@@ -807,7 +807,9 @@ mod tests {
             let knots: Vec<_> = (0..count)
                 .map(|index| {
                     let x = Real::from(index) / Real::from(count - 1);
-                    let time = x * x + 1e-8 * x;
+                    let quadratic = x * x;
+                    let linear = 1e-8 * x;
+                    let time = quadratic + linear;
                     let mut wave = super::super::Affine::scalar((x * 13.).sin());
                     wave.set(1, (x * 7.).cos(), 4);
                     wave.set(3, x * x, 4);
@@ -847,7 +849,8 @@ mod tests {
                 let knots: Vec<_> = (0..=64)
                     .map(|i| {
                         let time = Real::from(i) / 64.;
-                        let wave = sign * amplitude * (0.2 + time + 0.001 * time * (1. - time));
+                        let curvature = 0.001 * time * (1. - time);
+                        let wave = sign * amplitude * (0.2 + time + curvature);
                         Knot { time, wave }
                     })
                     .collect();
@@ -882,9 +885,12 @@ mod tests {
             .map(|i| {
                 let time = Real::from(i) / 64.;
                 let shape = time * (1. - time);
-                let mut wave = Affine::scalar(time + 0.002 * shape);
-                wave.set(1, time + 0.001 * shape, 3);
-                wave.set(2, 1. - time + 0.003 * shape, 3);
+                let known_offset = 0.002 * shape;
+                let first_offset = 0.001 * shape;
+                let second_offset = 0.003 * shape;
+                let mut wave = Affine::scalar(time + known_offset);
+                wave.set(1, time + first_offset, 3);
+                wave.set(2, 1. - time + second_offset, 3);
                 Knot { time, wave }
             })
             .collect();
@@ -921,15 +927,22 @@ mod tests {
             let mut exact_energy = 0.;
             let mut reduced_energy = 0.;
             for times in times.windows(2) {
-                let [a, b] = [times[0], times[1]];
-                let x = sample(knots, a, 0.).unwrap().evaluate(&delta);
-                let y = sample(knots, b, 0.).unwrap().evaluate(&delta);
-                let u = sample(&reduced, a, 0.).unwrap().evaluate(&delta);
-                let v = sample(&reduced, b, 0.).unwrap().evaluate(&delta);
-                exact_energy += (b - a) * product_integral(x, y, x, y);
-                reduced_energy += (b - a) * product_integral(u, v, u, v);
+                let [start, end] = [times[0], times[1]];
+                let original_start = sample(knots, start, 0.).unwrap().evaluate(&delta);
+                let original_end = sample(knots, end, 0.).unwrap().evaluate(&delta);
+                let reduced_start = sample(&reduced, start, 0.).unwrap().evaluate(&delta);
+                let reduced_end = sample(&reduced, end, 0.).unwrap().evaluate(&delta);
+                let original_term = (end - start)
+                    * product_integral(original_start, original_end, original_start, original_end);
+                let reduced_term = (end - start)
+                    * product_integral(reduced_start, reduced_end, reduced_start, reduced_end);
+                exact_energy += original_term;
+                reduced_energy += reduced_term;
                 assert!(energy_factor * reduced_energy <= exact_energy + 1e-12);
-                assert!((u - x).abs() <= 1e-3 * (1. + delta[0].abs() + delta[1].abs()));
+                assert!(
+                    (reduced_start - original_start).abs()
+                        <= 1e-3 * (1. + delta[0].abs() + delta[1].abs())
+                );
             }
         }
     }
