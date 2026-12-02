@@ -28,14 +28,11 @@ impl Pool {
         buffer.capacity() * size_of::<Real>() + size_of::<Vec<Real>>()
     }
 
-    fn take(&mut self, len: usize) -> Vec<Real> {
-        let mut buffer = self.free.pop().map_or_else(Vec::new, |buffer| {
+    fn take(&mut self) -> Vec<Real> {
+        self.free.pop().map_or_else(Vec::new, |buffer| {
             self.retained -= Self::bytes(&buffer);
             buffer
-        });
-        buffer.resize(len, 0.);
-        buffer.fill(0.);
-        buffer
+        })
     }
 
     fn put(&mut self, mut buffer: Vec<Real>) {
@@ -48,27 +45,72 @@ impl Pool {
     }
 }
 
-pub(super) type Owner = Arc<Mutex<Pool>>;
+/// There is exactly one free list per owner, either checked out by a scope
+/// or parked here. A buffer escaping to another thread can return to a
+/// parked list, but must not contend with an evaluation that owns the list.
+pub(super) struct PoolSlot(Option<Pool>);
 
-thread_local! {
-    static ACTIVE: RefCell<Option<Owner>> = const { RefCell::new(None) };
+impl Default for PoolSlot {
+    fn default() -> Self {
+        Self(Some(Pool::default()))
+    }
 }
 
-struct Scope(Option<Owner>);
+pub(super) type Owner = Arc<Mutex<PoolSlot>>;
+
+struct Frame {
+    owner: Owner,
+    pool: Option<Pool>,
+}
+
+thread_local! {
+    static ACTIVE: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
+}
+
+struct Scope;
 
 impl Drop for Scope {
     fn drop(&mut self) {
-        ACTIVE.with(|active| {
-            active.replace(self.0.take());
-        });
+        let frame = ACTIVE.with_borrow_mut(Vec::pop);
+        if let Some(Frame {
+            owner,
+            pool: Some(pool),
+        }) = frame
+        {
+            owner.lock().unwrap_or_else(PoisonError::into_inner).0 = Some(pool);
+        }
     }
 }
 
 impl CoefficientWorkspace {
     pub(crate) fn evaluate<T>(&self, f: impl FnOnce() -> T) -> T {
-        let _scope = Scope(ACTIVE.with(|active| active.replace(Some(self.owner.clone()))));
+        let pool = self
+            .owner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .take();
+        ACTIVE.with_borrow_mut(|active| {
+            active.push(Frame {
+                owner: self.owner.clone(),
+                pool,
+            });
+        });
+        let _scope = Scope;
         f()
     }
+}
+
+/// Nested evaluation scopes for the same owner use the original free list.
+/// An ordinary single scope needs only one pointer comparison.
+fn active_pool<'a>(frames: &'a mut [Frame], owner: &Owner) -> Option<&'a mut Pool> {
+    frames.iter_mut().rev().find_map(|frame| {
+        if Arc::ptr_eq(&frame.owner, owner) {
+            frame.pool.as_mut()
+        } else {
+            None
+        }
+    })
 }
 
 pub(super) struct Wide {
@@ -77,27 +119,53 @@ pub(super) struct Wide {
 }
 
 impl Wide {
+    fn empty() -> Self {
+        ACTIVE.with_borrow_mut(|active| {
+            let owner = active.last().map(|frame| frame.owner.clone());
+            let values = owner
+                .as_ref()
+                .and_then(|owner| active_pool(active, owner))
+                .map_or_else(Vec::new, Pool::take);
+            Self { values, owner }
+        })
+    }
+
     fn zeroed(len: usize) -> Self {
-        let owner = ACTIVE.with(|active| active.borrow().clone());
-        let values = owner.as_ref().map_or_else(
-            || vec![0.; len],
-            |pool| {
-                pool.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take(len)
-            },
-        );
-        Self { values, owner }
+        let mut wide = Self::empty();
+        wide.values.resize(len, 0.);
+        wide
+    }
+
+    fn from_slice(values: &[Real]) -> Self {
+        let mut wide = Self::empty();
+        wide.values.extend_from_slice(values);
+        wide
     }
 }
 
 impl Drop for Wide {
     fn drop(&mut self) {
         if let Some(owner) = &self.owner {
-            owner
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .put(std::mem::take(&mut self.values));
+            let returned = ACTIVE
+                .try_with(|active| {
+                    let mut active = active.borrow_mut();
+                    if let Some(pool) = active_pool(&mut active, owner) {
+                        pool.put(std::mem::take(&mut self.values));
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if !returned
+                && let Some(pool) = owner
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
+                    .as_mut()
+            {
+                pool.put(std::mem::take(&mut self.values));
+            }
         }
     }
 }
@@ -161,9 +229,13 @@ impl Coefficients {
 
 impl Clone for Coefficients {
     fn clone(&self) -> Self {
-        let mut result = Self::zeroed(self.len());
-        result.copy_from_slice(self);
-        result
+        match self {
+            Self::Inline { values, len } => Self::Inline {
+                values: *values,
+                len: *len,
+            },
+            Self::Wide(wide) => Self::Wide(Wide::from_slice(&wide.values)),
+        }
     }
 }
 

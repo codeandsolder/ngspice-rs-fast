@@ -280,7 +280,7 @@ impl ScalarWorkspace {
 /// and disposable trial storage. Evaluating a point never publishes history.
 pub struct PhysicalDae<'run, 'circuit> {
     run: &'run PreparedRun<'circuit>,
-    prepared: std::sync::Arc<PreparedPhysical>,
+    prepared: std::rc::Rc<PreparedPhysical>,
     accepted_clocks: Option<&'run [Real]>,
     history: StateHistory,
     scalar: Option<ScalarWorkspace>,
@@ -296,10 +296,10 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         let prepared = if let Some(prepared) = cached.as_ref().filter(|prepared| {
             prepared.matches(&model, timing, run.circuit().continuation_diagonal())
         }) {
-            std::sync::Arc::clone(prepared)
+            std::rc::Rc::clone(prepared)
         } else {
-            let prepared = std::sync::Arc::new(PreparedPhysical::new(run, model, timing)?);
-            *cached = Some(std::sync::Arc::clone(&prepared));
+            let prepared = std::rc::Rc::new(PreparedPhysical::new(run, model, timing)?);
+            *cached = Some(std::rc::Rc::clone(&prepared));
             prepared
         };
         Ok(Self {
@@ -1252,7 +1252,7 @@ mod workspace_tests {
     use super::*;
     use crate::analysis::RunConfig;
     use crate::netlist::{Parser, source::parse_deck_text};
-    use std::{path::Path, sync::Arc};
+    use std::{path::Path, rc::Rc};
 
     #[test]
     fn immutable_preparation_is_reused_and_invalidated_by_all_inputs() -> SpiceResult<()> {
@@ -1268,21 +1268,21 @@ mod workspace_tests {
         let timing = TransientTiming::new(1e-6, 1e-3, 1e-6)?;
         let first = run.prepare_physical_dae(&model, timing)?;
         let reused = run.prepare_physical_dae(&model, timing)?;
-        assert!(Arc::ptr_eq(&first.prepared, &reused.prepared));
+        assert!(Rc::ptr_eq(&first.prepared, &reused.prepared));
         assert!(first.scalar.is_none());
         let another_timing = TransientTiming::new(2e-6, 1e-3, 2e-6)?;
         let changed = run.prepare_physical_dae(&model, another_timing)?;
-        assert!(!Arc::ptr_eq(&first.prepared, &changed.prepared));
+        assert!(!Rc::ptr_eq(&first.prepared, &changed.prepared));
         assert_eq!(first.prepared.timing, timing);
         let another_model = ModelContext {
             temperature: 54.,
             ..model
         };
         let changed_model = run.prepare_physical_dae(&another_model, another_timing)?;
-        assert!(!Arc::ptr_eq(&changed.prepared, &changed_model.prepared));
+        assert!(!Rc::ptr_eq(&changed.prepared, &changed_model.prepared));
         circuit.set_continuation_diagonal(1e-8);
         let regularized = run.prepare_physical_dae(&another_model, another_timing)?;
-        assert!(!Arc::ptr_eq(&changed_model.prepared, &regularized.prepared));
+        assert!(!Rc::ptr_eq(&changed_model.prepared, &regularized.prepared));
         assert_eq!(
             regularized.prepared.regularization.to_bits(),
             1e-8_f64.to_bits()

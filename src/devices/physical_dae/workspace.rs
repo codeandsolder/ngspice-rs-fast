@@ -7,6 +7,7 @@ use crate::maths::{SparseMatrix, Vector, taylor::CoefficientWorkspace};
 use crate::primitives::SpiceResult;
 use std::{
     cell::RefCell,
+    rc::Rc,
     sync::{Arc, Mutex, PoisonError, Weak},
 };
 
@@ -15,7 +16,7 @@ pub(super) type PointPool = Mutex<Option<PhysicalDaeTaylor>>;
 #[derive(Default)]
 pub(in crate::devices) struct PhysicalTaylorWorkspace {
     pub(super) coefficients: CoefficientWorkspace,
-    pub(super) prepared: RefCell<Option<Arc<PreparedPhysical>>>,
+    pub(super) prepared: RefCell<Option<Rc<PreparedPhysical>>>,
     pub(super) linear: RefCell<LinearScratch>,
     pub(super) derivative: crate::analysis::DerivativeArrayWorkspace,
     points: Arc<PointPool>,
