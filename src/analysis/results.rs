@@ -1117,8 +1117,8 @@ mod tests {
             [3., 2., 1., 0.].map(Complex::real)
         );
         assert_eq!(
-            column.get(2).unwrap() as *const Complex,
-            &plot.cells()[4] as *const Complex
+            std::ptr::from_ref(column.get(2).unwrap()),
+            &raw const plot.cells()[4]
         );
         let copy = plot.clone();
         assert_eq!(copy, plot);
@@ -1148,7 +1148,7 @@ mod tests {
         assert_eq!(plot.point_count(), 2);
         plot.clear_points();
         assert_eq!(plot.rows().len(), 0);
-        assert!(plot.cells().is_empty());
+        assert_eq!(plot.cells(), []);
         assert!(Arc::ptr_eq(copy.schema(), plot.schema()));
     }
 
@@ -1193,11 +1193,11 @@ mod tests {
         rootless.reserve_points(1).unwrap();
         rootless.push_point(&[]).unwrap();
         assert_eq!(rootless.point_count(), 1);
-        assert!(rootless.cells().is_empty());
+        assert_eq!(rootless.cells(), []);
         assert_eq!(rootless.row(0), Some([].as_slice()));
         assert_eq!(rootless.rows().count(), 1);
         assert_eq!(rootless.rows_mut().count(), 1);
-        assert!(rootless.point_mut(0).unwrap().is_empty());
+        assert_eq!(rootless.point_mut(0).unwrap(), []);
         assert!(rootless.push_point(&[]).is_err());
         assert!(rootless.clone().with_cells(2, vec![]).is_err());
         assert!(rootless.remove_point(0));

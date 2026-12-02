@@ -1429,7 +1429,7 @@ mod tests {
                 private_storage: &[],
                 first: IterationPhase::Junction,
                 previous: None,
-                nonconvergent: |_: &()| false,
+                nonconvergent: |&()| false,
                 damped: false,
                 initial_transient: false,
                 nodesets: false,
@@ -1454,8 +1454,8 @@ mod tests {
                     storage.loaded(matrix.clone(), rhs);
                     Ok(())
                 },
-                |_, _, _| Ok(false),
-                |_: &mut ()| {},
+                |_, _, &()| Ok(false),
+                |&mut ()| {},
             )
         };
         let first = run(&initial, &mut storage, false).unwrap();
@@ -1567,7 +1567,8 @@ mod tests {
             let mut a = SparseMatrix::new(1, 1);
             a.add(0, 0, v.exp())?;
             let mut b = Vector::zeros(1);
-            b.add_to(0, 2. - v.exp() + v.exp() * v)?;
+            let exp = v.exp();
+            b.add_to(0, exp.mul_add(v, 2. - exp))?;
             Ok((a, b, v))
         })
         .unwrap();

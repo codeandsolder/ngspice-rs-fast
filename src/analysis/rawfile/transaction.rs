@@ -376,7 +376,7 @@ mod tests {
         assert!(spool.copy_range(start..end, &mut FailedWriter).is_err());
         drop(spool);
         assert!(!path.exists());
-        assert!(entries(dir.path()).is_empty());
+        assert_eq!(entries(dir.path()), Vec::<String>::new());
     }
 
     #[test]

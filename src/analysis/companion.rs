@@ -3253,7 +3253,7 @@ impl Driver<'_> {
         {
             #[cfg(test)]
             crate::devices::circuit::preparation_metrics::record(|counts| {
-                counts.truncation_visits += 1
+                counts.truncation_visits += 1;
             });
             for &crate::devices::circuit::TruncationSlot {
                 base,
@@ -3376,6 +3376,50 @@ mod step_control_tests {
         }
     }
 
+    /// The independent deque oracle does not use the ring's indexing or
+    /// history traversal, and retains the original predictor arithmetic.
+    fn reference_voltage_limit(
+        c: &Coefficients,
+        reference: &std::collections::VecDeque<Vector>,
+        values: &Vector,
+        options: crate::analysis::plan::VoltageLte,
+    ) -> Real {
+        let method = c.method();
+        let order = c.order();
+        let mut expected = Real::INFINITY;
+        let k = usize::from(order);
+        if reference.len() > k {
+            let (multiplier, exponent) = match method {
+                IntegrationMethod::Trapezoidal => (2., 1. / Real::from(order)),
+                IntegrationMethod::Gear { .. } => {
+                    let mut ratio = 0.;
+                    for age in 0..=k {
+                        ratio += c.delta_old(age).unwrap() / c.dt();
+                    }
+                    (ratio, 1. / (Real::from(order) + 1.))
+                }
+            };
+            for row in [0, 3] {
+                let past: Vec<_> = reference
+                    .iter()
+                    .take(k + 1)
+                    .map(|vector| vector.as_slice()[row])
+                    .collect();
+                let predicted = c.predict(&past).unwrap();
+                let corrected = values.as_slice()[row];
+                let error = (corrected - predicted).abs();
+                if error > 0. {
+                    let tolerance = options
+                        .relative
+                        .mul_add(corrected.abs().max(predicted.abs()), options.absolute);
+                    let ratio = (tolerance / error) * options.factor * multiplier;
+                    expected = expected.min(c.dt() * ratio.powf(exponent));
+                }
+            }
+        }
+        expected
+    }
+
     #[test]
     fn voltage_history_retains_only_selected_rows_and_reuses_ring_after_breaks() {
         let options = crate::analysis::plan::VoltageLte {
@@ -3448,38 +3492,7 @@ mod step_control_tests {
             ] {
                 for order in 1..=steps.available_order(method) {
                     let c = steps.trial(method, order, 0.2, 0.5).unwrap();
-                    let mut expected = Real::INFINITY;
-                    let k = usize::from(order);
-                    if reference.len() > k {
-                        let (multiplier, exponent) = match method {
-                            IntegrationMethod::Trapezoidal => (2., 1. / Real::from(order)),
-                            IntegrationMethod::Gear { .. } => {
-                                let mut ratio = 0.;
-                                for age in 0..=k {
-                                    ratio += c.delta_old(age).unwrap() / c.dt();
-                                }
-                                (ratio, 1. / (Real::from(order) + 1.))
-                            }
-                        };
-                        for row in [0, 3] {
-                            let past: Vec<_> = reference
-                                .iter()
-                                .take(k + 1)
-                                .map(|vector| vector.as_slice()[row])
-                                .collect();
-                            let predicted = c.predict(&past).unwrap();
-                            let corrected = values.as_slice()[row];
-                            let error = (corrected - predicted).abs();
-                            if error > 0. {
-                                let tolerance = options.relative.mul_add(
-                                    corrected.abs().max(predicted.abs()),
-                                    options.absolute,
-                                );
-                                let ratio = (tolerance / error) * options.factor * multiplier;
-                                expected = expected.min(c.dt() * ratio.powf(exponent));
-                            }
-                        }
-                    }
+                    let expected = reference_voltage_limit(&c, &reference, &values, options);
                     assert_eq!(
                         history.limit(&c, &values).unwrap().to_bits(),
                         expected.to_bits()
@@ -3644,6 +3657,6 @@ mod step_control_tests {
         );
         let accepted = attempt.accept(proposal(0.125));
         assert_eq!(accepted.clock.phase, Phase::Continuing);
-        assert!(steps.accepted().is_empty());
+        assert_eq!(steps.accepted(), []);
     }
 }

@@ -1454,15 +1454,10 @@ mod tests {
     }
 
     /// `(time, value)` rows of an evenly spaced sweep.
-    fn sweep(
-        from: Real,
-        to: Real,
-        steps: usize,
-        value: impl Fn(Real) -> Real,
-    ) -> Vec<(Real, Real)> {
+    fn sweep(from: Real, to: Real, steps: u32, value: impl Fn(Real) -> Real) -> Vec<(Real, Real)> {
         (0..=steps)
             .map(|step| {
-                let time = from + (to - from) * (step as Real) / (steps as Real);
+                let time = from + (to - from) * Real::from(step) / Real::from(steps);
                 (time, value(time))
             })
             .collect()
@@ -1584,19 +1579,11 @@ mod tests {
         ];
         let card = card("m", request(MeasureStatistic::Integ, None, None));
         for square in [false, true] {
-            let y = |i: usize| {
-                if square {
-                    points[i].1 * points[i].1
-                } else {
-                    points[i].1
-                }
-            };
-            let h = |i: usize| points[i + 1].0 - points[i].0;
-            let mut expected = 3. * h(0) * (y(0) + 3. * (y(1) + y(2)) + y(3)) / 8.;
-            expected += h(3) * (y(3) + 4. * y(4) + y(5)) / 3.;
-            for i in 5..8 {
-                expected += h(i) * (y(i) + y(i + 1)) / 2.;
-            }
+            // Exact rational oracle for the decimal fixture: a 3/8 panel,
+            // then a 1/3 panel, then trapezoids of widths 2, 0 and 1.
+            // Their integrals are 57/40 + 3/5 + 43/20, or for squared
+            // ordinates 201/100 + 38/75 + 67/8.
+            let expected = if square { 1307. / 120. } else { 167. / 40. };
             let got = if square {
                 let rms = super::integrate(
                     points.into_iter().map(Ok),
@@ -2362,7 +2349,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(results.len(), limit);
-        assert!(results.iter().all(|result| result.value == 1.));
+        for result in &results {
+            assert_eq!(result.value, 1.);
+        }
         assert!(scope.get("same").is_none());
     }
 
