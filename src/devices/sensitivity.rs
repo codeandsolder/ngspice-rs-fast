@@ -1589,6 +1589,11 @@ mod tests {
         assert!(h.instance.lGiven && h.unset);
         assert_eq!(h.size.Length.to_bits(), (-0_f64).to_bits());
         assert_eq!(h.created, 0x80);
+        // Observe the original as well: this is a clone-preservation test.
+        let source = instance.bsim4_instance().unwrap();
+        assert_eq!(h.instance.l.to_bits(), source.instance.l.to_bits());
+        assert_eq!(h.size.Length.to_bits(), source.size.Length.to_bits());
+        assert_eq!(h.created, source.created);
         assert!(cloned.bsim4_model().is_err());
         assert!(model.bsim4_instance().is_err());
         assert!(model.value("BSIM4vth0").is_err());

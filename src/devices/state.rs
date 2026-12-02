@@ -1464,6 +1464,7 @@ mod tests {
     fn bound_load_windows_preserve_history_phase_and_rollback_on_revisits() {
         use crate::devices::{Capacitor, Circuit, Resistor};
         use crate::primitives::NodeId;
+        let exact_index = |index: usize| f64::from(u32::try_from(index).unwrap());
         let mut circuit = Circuit::new();
         let node = circuit.add_node("n").unwrap();
         for (index, count) in [1, 0, 1, 0, 1].into_iter().enumerate() {
@@ -1490,7 +1491,7 @@ mod tests {
                 let mut device = history.device_of(&mut trial, ordinal).unwrap();
                 for slot in 0..device.len() {
                     device
-                        .set(slot, (step * 100 + ordinal * 10 + slot) as f64)
+                        .set(slot, exact_index(step * 100 + ordinal * 10 + slot))
                         .unwrap();
                 }
             }
@@ -1501,7 +1502,7 @@ mod tests {
         for ordinal in 0..circuit.device_count() {
             let mut device = history.device_of(&mut previous, ordinal).unwrap();
             for slot in 0..device.len() {
-                device.set(slot, (ordinal * 10 + slot) as f64).unwrap();
+                device.set(slot, exact_index(ordinal * 10 + slot)).unwrap();
             }
         }
         let snapshot = previous.snapshot().unwrap();
@@ -1523,14 +1524,16 @@ mod tests {
                 device.report_nonconvergence().unwrap();
             }
             for slot in 0..device.len() {
-                assert_eq!(device.iterate(slot), Some((ordinal * 10 + slot) as f64));
+                assert_eq!(device.iterate(slot), Some(exact_index(ordinal * 10 + slot)));
                 assert_eq!(
                     device.accepted(ACCEPTED_DEPTH, slot),
-                    Some((ordinal * 10 + slot) as f64)
+                    Some(exact_index(ordinal * 10 + slot))
                 );
-                device.patch_state1(slot, 2000. + slot as f64).unwrap();
-                assert_eq!(device.accepted(1, slot), Some(2000. + slot as f64));
-                device.set(slot, 3000. + slot as f64).unwrap();
+                device
+                    .patch_state1(slot, 2000. + exact_index(slot))
+                    .unwrap();
+                assert_eq!(device.accepted(1, slot), Some(2000. + exact_index(slot)));
+                device.set(slot, 3000. + exact_index(slot)).unwrap();
             }
         };
         {

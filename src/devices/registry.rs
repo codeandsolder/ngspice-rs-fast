@@ -529,7 +529,7 @@ mod tests {
         #[derive(Debug)]
         struct Nothing;
         impl Device for Nothing {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "nothing"
             }
             fn designator(&self) -> char {
@@ -545,12 +545,6 @@ mod tests {
                 Ok(())
             }
         }
-        fn factory(
-            _card: &RawCard,
-            _nodes: &mut crate::primitives::NodeTable,
-        ) -> crate::primitives::SpiceResult<Box<dyn Device>> {
-            Ok(Box::new(Nothing))
-        }
 
         let mut registry = Registry::with_builtins();
         let replaced = registry.register(DeviceEntry {
@@ -558,7 +552,7 @@ mod tests {
             description: "resistor",
             c_reference: "src/spicelib/parser/inp2r.c",
             support: DeviceSupport::Ported,
-            factory,
+            factory: |_, _| Ok(Box::new(Nothing)),
         });
         assert!(replaced.is_some_and(|entry| entry.support == DeviceSupport::Ported));
         assert_eq!(registry.ported_count(), 12);

@@ -563,9 +563,17 @@ mod tests {
         let angle = 0.37_f64;
         let in_phase = 3. * angle.cos();
         let quadrature = 3. * angle.sin();
-        let real = 2. * first.re + in_phase * second.re - quadrature * second.im;
-        let imag = 2. * first.im + in_phase * second.im + quadrature * second.re;
-        let reference = real * real + imag * imag;
+        let first_real = 2. * first.re;
+        let second_real = in_phase * second.re;
+        let cross_real = quadrature * second.im;
+        let real = first_real + second_real - cross_real;
+        let first_imag = 2. * first.im;
+        let second_imag = in_phase * second.im;
+        let cross_imag = quadrature * second.re;
+        let imag = first_imag + second_imag + cross_imag;
+        let real_squared = real * real;
+        let imag_squared = imag * imag;
+        let reference = real_squared + imag_squared;
         assert_eq!(
             correlated_gain(first, second, 4., 9., angle).to_bits(),
             reference.to_bits()

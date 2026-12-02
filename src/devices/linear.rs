@@ -1241,9 +1241,9 @@ mod tests {
             Waveform::Constant(0.),
         ];
         for i in 0..128 {
-            let i = Real::from(i);
+            let start = Real::from(i) * 0.125;
             waveforms.push(Waveform::Pwl(
-                PwlSource::plain(vec![(i * 0.125, 0.), (i * 0.125 + 0.1, 1.)]).unwrap(),
+                PwlSource::plain(vec![(start, 0.), (start + 0.1, 1.)]).unwrap(),
             ));
         }
         for (start, end) in [
