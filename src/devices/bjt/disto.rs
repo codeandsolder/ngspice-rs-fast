@@ -35,10 +35,6 @@
     clippy::similar_names,
     reason = "C-translated equation symbols keep their original distinct names for source-level audit"
 )]
-#![expect(
-    clippy::float_cmp,
-    reason = "C device branches compare floating-point values exactly, including nonfinite cases"
-)]
 
 use crate::devices::distortion::deriv::Dderivs;
 use crate::devices::distortion::{
@@ -597,7 +593,7 @@ impl Bjt {
         let junctions = distortion_junctions(&t, bias, m, gmin);
         let d_qb = distortion_base_charge(&t, bias, m, &junctions);
         let d_ic = distortion_collector_current(&t, &junctions, &d_qb);
-        let has_base_resistance = !(self.model.rbm == 0. && self.model.rb == self.model.rbm);
+        let has_base_resistance = !(self.model.rbm == 0. && self.model.rb == 0.);
         let d_ibb = distortion_base_resistance(&t, bias.vbb, m, &junctions, &d_qb, &self.name)?;
         let d_ib = distortion_base_current(&t, &junctions);
         let diffusion = distortion_forward_diffusion(&t, bias, m, &junctions, &d_qb);
