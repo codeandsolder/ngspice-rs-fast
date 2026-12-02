@@ -748,7 +748,8 @@ mod tests {
     fn multiple_periods_fold_as_vsrcload_does() {
         let p = pulse(0., 0., 3., 10.);
         for k in 0..4 {
-            let base = 2. + 10. * f64::from(k);
+            let offset = 10. * f64::from(k);
+            let base = 2. + offset;
             assert_eq!((v(&p, base, L), v(&p, base, R)), (1., 1.), "k={k}");
             assert_eq!(v(&p, base + 1.5, R), 5., "k={k}");
             assert_eq!(v(&p, base + 3., R), 1., "k={k}");
@@ -769,7 +770,8 @@ mod tests {
         assert!(p.value_at(f64::INFINITY, L).is_err());
         let tiny = Pulse::new(0., 1., 0., 0., 0., 0., 1e-300).unwrap();
         assert!(tiny.value_at(1., R).is_err());
-        assert!(p.value_at(MAX_CYCLE * p.period() + p.delay(), R).is_err());
+        let cycle_time = MAX_CYCLE * p.period();
+        assert!(p.value_at(cycle_time + p.delay(), R).is_err());
         let finite = p.with_count(2.).unwrap();
         assert_eq!(finite.value_at(Real::MAX, R).unwrap(), p.initial());
     }
@@ -995,13 +997,13 @@ mod tests {
     }
     #[test]
     fn finite_train_event_kinds_and_long_inactive_window() {
+        use WaveformEventKind::{PulseCountCut, PulseEdge, PulsePeriodStart, PulseTrailingRequest};
         let finite = pulse(1., 2., 3., 10.).with_count(1.25).unwrap();
         let mut iterator = finite.breakpoints_in(0., 1e30).unwrap();
         let mut events = Vec::new();
         while let Some(event) = iterator.next_event() {
             events.push((event.time, event.kind));
         }
-        use WaveformEventKind::{PulseCountCut, PulseEdge, PulsePeriodStart, PulseTrailingRequest};
         assert_eq!(
             events,
             [

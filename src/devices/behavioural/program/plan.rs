@@ -565,7 +565,7 @@ mod tests {
                             }),
                             bits(&expected),
                             "{text} at {point:?}"
-                        )
+                        );
                     }
                     (Err(actual), Err(expected)) => assert_eq!(
                         actual.to_string(),
@@ -597,7 +597,7 @@ mod tests {
                     match (old.evaluate(&env), new.evaluate(&env)) {
                         (Ok(old), Ok(new)) => assert_eq!(bits(&old), bits(&new), "{text}"),
                         (Err(old), Err(new)) => {
-                            assert_eq!(old.to_string(), new.to_string(), "{text}")
+                            assert_eq!(old.to_string(), new.to_string(), "{text}");
                         }
                         (old, new) => panic!("{text}: {old:?} != {new:?}"),
                     }
@@ -649,7 +649,8 @@ mod tests {
                     bits(&actual)
                 );
                 if name == "sparse" {
-                    assert!((actual.value - 192. * 0.125_f64.sin()).abs() < 1e-11);
+                    let expected = 192. * 0.125_f64.sin();
+                    assert!((actual.value - expected).abs() < 1e-11);
                     for derivative in &actual.gradient {
                         assert!((derivative - 0.125_f64.cos()).abs() < 1e-12);
                     }
@@ -702,10 +703,10 @@ mod tests {
                             gradient: actual.gradient.to_vec()
                         }),
                         bits(&expected)
-                    )
+                    );
                 }
                 (Err(actual), Err(expected)) => {
-                    assert_eq!(actual.to_string(), expected.to_string())
+                    assert_eq!(actual.to_string(), expected.to_string());
                 }
                 (actual, expected) => panic!("{actual:?} != {expected:?}"),
             }

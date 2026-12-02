@@ -1273,7 +1273,8 @@ mod tests {
     #[test]
     fn ulps_comparison_matches_dawson() {
         assert!(almost_equal_ulps(2.0, 2.0, 10));
-        assert!(almost_equal_ulps(2.0, 2.0 + 4. * f64::EPSILON, 10));
+        let offset = 4. * f64::EPSILON;
+        assert!(almost_equal_ulps(2.0, 2.0 + offset, 10));
         assert!(!almost_equal_ulps(2.0, 2.0001, 10));
         assert!(almost_equal_ulps(-0.0, 0.0, 10));
     }
