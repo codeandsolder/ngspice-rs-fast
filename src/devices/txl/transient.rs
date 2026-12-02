@@ -2,9 +2,10 @@
 //! Only the newest accepted point needs the recurrence accumulators. The
 //! waveform ring stores integer picosecond coordinates and terminal values;
 //! preparing or rejecting a trial never mutates either accepted state.
+
 #![expect(
     clippy::suboptimal_flops,
-    reason = "SPICE numerical reference parity requires the original non-fused C operation order"
+    reason = "TXL recurrence updates, delayed waveform corrections and matrix coefficients preserve txlload.c's separate rounded terms across acceptance and trial paths"
 )]
 
 use std::collections::VecDeque;

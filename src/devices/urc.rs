@@ -70,18 +70,6 @@
 
 // C-compatible numerical expressions are kept in their reference order:
 // Clippy's fused multiply-add suggestions change IEEE-754 rounding.
-#![expect(
-    clippy::similar_names,
-    reason = "C-translated equation symbols keep their original distinct names for source-level audit"
-)]
-#![expect(
-    clippy::float_cmp,
-    reason = "C device branches compare floating-point values exactly, including nonfinite cases"
-)]
-#![expect(
-    clippy::suboptimal_flops,
-    reason = "SPICE numerical reference parity requires the original non-fused C operation order"
-)]
 
 use std::collections::BTreeSet;
 
@@ -98,7 +86,7 @@ use crate::primitives::{NodeAppend, NodeTable, Real, SourceLoc, SpiceError, Spic
 /// The most sections one instance may expand into. C has no limit; the bound
 /// keeps a mistyped `n=` or an extreme `FMAX` from building an unbounded
 /// ladder.
-pub const MAX_LUMPS: usize = 10_000;
+pub const MAX_LUMPS: u16 = 10_000;
 
 /// `urc.c` `URCmPTable` with `urcsetup.c`'s defaults. `ISPERL` has no default:
 /// whether it is given selects the diode ladder.
@@ -157,13 +145,30 @@ const fn scalar(
     }
 }
 
+/// Distributed physical parameters used to construct one URC ladder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UrcMaterial {
+    /// Geometric section ratio.
+    pub ratio: Real,
+    /// Maximum frequency used for automatic section count.
+    pub fmax: Real,
+    /// Resistance per metre.
+    pub rperl: Real,
+    /// Capacitance per metre.
+    pub cperl: Real,
+    /// Saturation current per metre, if the diode ladder is selected.
+    pub isperl: Option<Real>,
+    /// Diode series resistance per metre.
+    pub rsperl: Real,
+}
+
 /// The validated, expanded geometry of one URC instance (`urcsetup.c`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UrcSections {
     /// Line length `l` in metres.
     pub length: Real,
     /// Number of lumped sections.
-    pub lumps: usize,
+    pub lumps: u16,
     /// Geometric ratio `K` between neighbouring sections.
     pub ratio: Real,
     /// First-section resistance `r1` in ohms.
@@ -184,27 +189,22 @@ impl UrcSections {
     ///
     /// # Errors
     /// The degenerate inputs listed in the module documentation.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "keeps the positional interface explicit at the reference solver or device boundary"
-    )]
-    pub fn new(
-        length: Real,
-        lumps: Option<i64>,
-        k: Real,
-        fmax: Real,
-        rperl: Real,
-        cperl: Real,
-        isperl: Option<Real>,
-        rsperl: Real,
-    ) -> SpiceResult<Self> {
+    pub fn new(length: Real, lumps: Option<i64>, material: UrcMaterial) -> SpiceResult<Self> {
+        let UrcMaterial {
+            ratio: p,
+            fmax,
+            rperl,
+            cperl,
+            isperl,
+            rsperl,
+        } = material;
         let invalid = |message: String| SpiceError::circuit(format!("URC: {message}"));
-        if !(k.is_finite() && k > 0.) || k == 1. {
+        let ratio_delta = p - 1.;
+        if !(p.is_finite() && p > 0.) || ratio_delta == 0. {
             return Err(invalid(format!(
-                "K must be positive and different from 1, got {k} (urcsetup.c divides by K-1)"
+                "K must be positive and different from 1, got {p} (urcsetup.c divides by K-1)"
             )));
         }
-        let p = k;
         let r0 = length * rperl;
         let c0 = length * cperl;
         let i0 = isperl.map(|isperl| length * isperl);
@@ -214,7 +214,7 @@ impl UrcSections {
                     "n={given} builds no sections (C leaves the terminals unconnected)"
                 )));
             }
-            usize::try_from(given)
+            u16::try_from(given)
                 .ok()
                 .filter(|&n| n <= MAX_LUMPS)
                 .ok_or_else(|| {
@@ -227,42 +227,20 @@ impl UrcSections {
             if wnorm < 35. {
                 3
             } else {
-                let ratio = (p - 1.) / p;
-                let count = 3.0_f64.max((wnorm * (ratio * ratio)).ln() / p.ln());
-                if !count.is_finite()
-                    || count
-                        > Real::from(
-                            u16::try_from(MAX_LUMPS)
-                                .map_err(|_| invalid("section bound exceeds u16".into()))?,
-                        )
-                {
+                let ratio = ratio_delta / p;
+                let count = 3.0_f64.max((wnorm * (ratio * ratio)).log(p));
+                // C truncates toward zero after computing the real section
+                // count. Reject counts above the bound before truncating.
+                if !count.is_finite() || count > Real::from(MAX_LUMPS) {
                     return Err(invalid(format!(
                         "FMAX={fmax} needs {count} sections, more than {MAX_LUMPS}"
                     )));
                 }
-                // C `(int)` truncation of a value of at least 3.
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "finite positive section count has been bounded by MAX_LUMPS immediately above"
-                )]
-                #[expect(
-                    clippy::cast_sign_loss,
-                    reason = "section count is clamped to a minimum of three before conversion"
-                )]
-                let count = count as usize;
-                count
+                crate::primitives::truncating_signed_integer::<u16>(count)
+                    .ok_or_else(|| invalid(format!("invalid section count {count}")))?
             }
         };
-        if lumps > MAX_LUMPS {
-            return Err(invalid(format!(
-                "{lumps} sections exceed the port's bound of {MAX_LUMPS}"
-            )));
-        }
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "the number of URC sections is bounded by MAX_LUMPS and represented in the C real-valued formula"
-        )]
-        let n = lumps as Real;
+        let n = Real::from(lumps);
         // Scale by the largest emitted weight, then sum the positive
         // weights. C/IS has one central section; R has two.
         let largest = if p > 1. {
@@ -286,7 +264,9 @@ impl UrcSections {
         }
         let center = prop / largest;
         let rden = 2. * (sum + center);
-        let cden = 2. * sum + center;
+        // Scaling the bounded nonnegative sum by two is exact in binary64.
+        // Fusing that multiplication cannot change the rounded denominator.
+        let cden = 2.0_f64.mul_add(sum, center);
         let r1 = (r0 / largest) / rden;
         let c1 = (c0 / largest) / cden;
         let diode = i0.map(|i0| ((i0 / largest) / cden, length * n * rsperl));
@@ -434,12 +414,14 @@ impl UrcPlan {
         let sections = UrcSections::new(
             length,
             lumps,
-            required("k")?,
-            required("fmax")?,
-            required("rperl")?,
-            required("cperl")?,
-            value("isperl"),
-            required("rsperl")?,
+            UrcMaterial {
+                ratio: required("k")?,
+                fmax: required("fmax")?,
+                rperl: required("rperl")?,
+                cperl: required("cperl")?,
+                isperl: value("isperl"),
+                rsperl: required("rsperl")?,
+            },
         )
         .map_err(|error| match error {
             SpiceError::Circuit { message } => SpiceError::parse(
@@ -459,7 +441,7 @@ impl UrcPlan {
             a.checked_mul(b)
                 .ok_or_else(|| resource_error(Some(location), "URC expansion size overflows"))
         };
-        let lumps = self.sections.lumps;
+        let lumps = usize::from(self.sections.lumps);
         // The final section shares its high/low node and has one shunt.
         // Marker + 2L resistors + (2L - 1) shunts = 4L records.
         let shunts = multiply(2, lumps)?
@@ -536,7 +518,7 @@ fn build(
         .transpose()?;
     nodes.transaction(|nodes| {
         // The terminals exist before setup in C (INP2U binds them at parse time).
-        let [mut lowl, mut hir, reference] = nodes.intern_array(&instance.nodes)?;
+        let [mut left_end, mut right_end, reference] = nodes.intern_array(&instance.nodes)?;
         let fresh = |staged: &mut NodeAppend<'_>, suffix: String| {
             let node = format!("{name}#{suffix}");
             // C's CKTmkVolt fails (E_EXISTS) on a name the deck already uses,
@@ -562,29 +544,29 @@ fn build(
         let mut prop: Real = 1.;
 
         for section in 1..=sections.lumps {
-            let hil = fresh(nodes, format!("hi{section}"))?;
-            let lowr = if section == sections.lumps {
-                hil
+            let high_node = fresh(nodes, format!("hi{section}"))?;
+            let low_node = if section == sections.lumps {
+                high_node
             } else {
                 fresh(nodes, format!("lo{section}"))?
             };
             let r = prop * sections.resistance;
             let c = prop * sections.capacitance;
-            let terminals = [lowl, lowr];
+            let terminals = [left_end, low_node];
             devices.push(Box::new(Resistor::new(
                 format!("{name}#rlo{section}"),
                 terminals,
                 r,
             )?));
-            let terminals = [hil, hir];
+            let terminals = [high_node, right_end];
             devices.push(Box::new(Resistor::new(
                 format!("{name}#rhi{section}"),
                 terminals,
                 r,
             )?));
             let shunts = [
-                Some(("lo", lowr)),
-                (section != sections.lumps).then_some(("hi", hil)),
+                Some(("lo", low_node)),
+                (section != sections.lumps).then_some(("hi", high_node)),
             ];
             for (side, node) in shunts.into_iter().flatten() {
                 let terminals = [node, reference];
@@ -607,8 +589,8 @@ fn build(
                 }
             }
             prop *= sections.ratio;
-            lowl = lowr;
-            hir = hil;
+            left_end = low_node;
+            right_end = high_node;
         }
         Ok(devices)
     })
@@ -625,7 +607,7 @@ fn build(
 pub struct UrcLine {
     name: String,
     length: Real,
-    lumps: usize,
+    lumps: u16,
 }
 
 impl UrcLine {
@@ -637,7 +619,7 @@ impl UrcLine {
 
     /// The number of sections the line was expanded into.
     #[must_use = "the returned count identifies the number of sections in the expanded circuit"]
-    pub const fn lumps(&self) -> usize {
+    pub const fn lumps(&self) -> u16 {
         self.lumps
     }
 }
@@ -710,13 +692,9 @@ impl Device for UrcLine {
         keyword: &str,
         _context: &ModelContext,
     ) -> SpiceResult<Option<Real>> {
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "URC section count fits the bounded C real-valued parameter representation"
-        )]
         Ok(match keyword {
             "l" => Some(self.length),
-            "n" => Some(self.lumps as Real),
+            "n" => Some(Real::from(self.lumps)),
             _ => None,
         })
     }
@@ -727,7 +705,19 @@ mod tests {
     use super::*;
 
     fn sections(length: Real, lumps: Option<i64>, isperl: Option<Real>) -> UrcSections {
-        UrcSections::new(length, lumps, 1.5, 1e9, 1000., 1e-12, isperl, 10.).unwrap()
+        UrcSections::new(
+            length,
+            lumps,
+            UrcMaterial {
+                ratio: 1.5,
+                fmax: 1e9,
+                rperl: 1000.,
+                cperl: 1e-12,
+                isperl,
+                rsperl: 10.,
+            },
+        )
+        .unwrap()
     }
 
     #[test]
@@ -762,7 +752,7 @@ mod tests {
             assert!((c - 1e-15).abs() < 1e-27, "{lumps}: {c}");
             let (i1, rd) = s.diode.unwrap();
             assert!((i1 / s.capacitance - 1e-15 / 1e-12).abs() < 1e-12);
-            assert_eq!(rd, 1e-3 * lumps as Real * 10.);
+            assert_eq!(rd, 1e-3 * Real::from(u16::try_from(lumps).unwrap()) * 10.);
         }
     }
 
@@ -777,8 +767,19 @@ mod tests {
             1.5,
         ] {
             for lumps in [1, 2, 3, 17, 128] {
-                let s =
-                    UrcSections::new(1., Some(lumps), ratio, 1e9, 1., 1., Some(1.), 0.).unwrap();
+                let s = UrcSections::new(
+                    1.,
+                    Some(lumps),
+                    UrcMaterial {
+                        ratio,
+                        fmax: 1e9,
+                        rperl: 1.,
+                        cperl: 1.,
+                        isperl: Some(1.),
+                        rsperl: 0.,
+                    },
+                )
+                .unwrap();
                 let mut prop = 1.;
                 let (mut resistance, mut capacitance, mut saturation) = (0., 0., 0.);
                 let (i1, _) = s.diode.unwrap();
@@ -799,7 +800,19 @@ mod tests {
 
     #[test]
     fn normalization_does_not_overflow_on_a_finite_large_section_weight() {
-        let s = UrcSections::new(1., Some(2), 1e308, 1e9, 1., 1., None, 0.).unwrap();
+        let s = UrcSections::new(
+            1.,
+            Some(2),
+            UrcMaterial {
+                ratio: 1e308,
+                fmax: 1e9,
+                rperl: 1.,
+                cperl: 1.,
+                isperl: None,
+                rsperl: 0.,
+            },
+        )
+        .unwrap();
         assert!((2. * (s.resistance + 1e308 * s.resistance) - 1.).abs() <= 4. * Real::EPSILON);
         assert!((2. * s.capacitance + 1e308 * s.capacitance - 1.).abs() <= 4. * Real::EPSILON);
     }
@@ -807,20 +820,43 @@ mod tests {
     #[test]
     fn long_lines_follow_the_fmax_rule() {
         // wnorm = 1e9 * 1e3 * 1e-9 * 2 pi = 6283; ln(6283 / 9) / ln 1.5 = 16.15.
-        let s = UrcSections::new(1., None, 1.5, 1e9, 1e3, 1e-9, None, 0.).unwrap();
+        let s = UrcSections::new(
+            1.,
+            None,
+            UrcMaterial {
+                ratio: 1.5,
+                fmax: 1e9,
+                rperl: 1e3,
+                cperl: 1e-9,
+                isperl: None,
+                rsperl: 0.,
+            },
+        )
+        .unwrap();
         assert_eq!(s.lumps, 16);
     }
 
     #[test]
     fn degenerate_inputs_are_refused() {
         let base = |k: Real, lumps: Option<i64>, cperl: Real| {
-            UrcSections::new(1e-3, lumps, k, 1e9, 1e3, cperl, None, 0.)
+            UrcSections::new(
+                1e-3,
+                lumps,
+                UrcMaterial {
+                    ratio: k,
+                    fmax: 1e9,
+                    rperl: 1e3,
+                    cperl,
+                    isperl: None,
+                    rsperl: 0.,
+                },
+            )
         };
         assert!(base(1., None, 1e-12).is_err());
         assert!(base(0., None, 1e-12).is_err());
         assert!(base(1.5, Some(0), 1e-12).is_err());
         assert!(base(1.5, Some(-2), 1e-12).is_err());
-        assert!(base(1.5, Some(MAX_LUMPS as i64 + 1), 1e-12).is_err());
+        assert!(base(1.5, Some(i64::from(MAX_LUMPS) + 1), 1e-12).is_err());
         assert!(base(1.5, Some(i64::MAX), 1e-12).is_err());
         assert!(base(1.5, None, 0.).is_err());
         // A huge ratio overflows p^n: refused, never a zero resistor.
@@ -828,6 +864,21 @@ mod tests {
         // K below one is legal in C: sections shrink toward the middle.
         let s = base(0.5, Some(4), 1e-12).unwrap();
         assert!(s.resistance > 0. && s.capacitance > 0.);
+    }
+
+    #[test]
+    fn exact_section_count_bound_is_preserved() {
+        let material = UrcMaterial {
+            ratio: 1_f64.next_up(),
+            fmax: 1e9,
+            rperl: 1.,
+            cperl: 1e-12,
+            isperl: None,
+            rsperl: 0.,
+        };
+        let sections = UrcSections::new(1., Some(i64::from(MAX_LUMPS)), material).unwrap();
+        assert_eq!(sections.lumps, MAX_LUMPS);
+        assert!(UrcSections::new(1., Some(i64::from(MAX_LUMPS) + 1), material).is_err());
     }
 
     #[test]

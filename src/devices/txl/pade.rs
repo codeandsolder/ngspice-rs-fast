@@ -2,27 +2,9 @@
 //! `y_pade`, `exp_pade`, `get_h3` and `update_h1C_c`.
 //! Local arrays replace C's file-global scratch variables. Setup failures
 //! return contextual errors instead of terminating the process.
-// C-compatible numerical expressions are kept in their reference order:
-// Clippy's fused multiply-add suggestions change IEEE-754 rounding.
-#![expect(
-    clippy::manual_midpoint,
-    reason = "C source midpoint arithmetic retains its original evaluation and rounding order"
-)]
-#![expect(
-    clippy::too_many_lines,
-    reason = "a complete translated C numerical routine remains contiguous for equation parity review"
-)]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "physical-model equation symbols are kept consistent with the ngspice C reference"
-)]
-#![expect(
-    clippy::imprecise_flops,
-    reason = "the original C floating-point algorithm and libm operation sequence must remain intact"
-)]
 #![expect(
     clippy::suboptimal_flops,
-    reason = "SPICE numerical reference parity requires the original non-fused C operation order"
+    reason = "the Padé elimination, series, Cardano refinement and residue product preserve the reference's independently rounded terms and pivot/root decisions"
 )]
 
 use crate::primitives::{Complex, Real, SpiceError, SpiceResult};
@@ -154,235 +136,252 @@ fn solve_series(b: [Real; 5], dc: Real, threshold: Real) -> SpiceResult<([Real; 
 /// `find_roots`/`exp_find_roots`: Cardano seed, at most 31 Newton updates,
 /// and stable quadratic deflation. For complex propagation roots the last
 /// two entries hold the real and imaginary part of the conjugate pair.
-fn roots([a, b, c]: [Real; 3], propagation: bool) -> SpiceResult<([Real; 3], bool)> {
-    let q = (a * a - 3. * b) / 9.;
-    let p = (2. * a * a * a - 9. * a * b + 27. * c) / 54.;
-    let d = q * q * q - p * p;
-    let mut x = if d >= 0. {
-        -2. * q.sqrt() * ((p / (q * q.sqrt())).acos() / 3.).cos() - a / 3.
-    } else if p > 0. {
-        let t = ((-d).sqrt() + p).powf(1. / 3.);
-        -(t + q / t) - a / 3.
-    } else if p == 0. {
-        -a / 3.
+#[expect(
+    clippy::imprecise_flops,
+    reason = "Cardano's seed uses txlsetup.c's powf(1/3) before the bounded Newton refinement; cbrt changes the seed and stopping branch"
+)]
+fn roots(
+    [quadratic, linear, constant]: [Real; 3],
+    propagation: bool,
+) -> SpiceResult<([Real; 3], bool)> {
+    let cardano_q = (quadratic * quadratic - 3. * linear) / 9.;
+    let cardano_p =
+        (2. * quadratic * quadratic * quadratic - 9. * quadratic * linear + 27. * constant) / 54.;
+    let discriminant = cardano_q * cardano_q * cardano_q - cardano_p * cardano_p;
+    let mut root = if discriminant >= 0. {
+        -2. * cardano_q.sqrt() * ((cardano_p / (cardano_q * cardano_q.sqrt())).acos() / 3.).cos()
+            - quadratic / 3.
+    } else if cardano_p > 0. {
+        let candidate = ((-discriminant).sqrt() + cardano_p).powf(1. / 3.);
+        -(candidate + cardano_q / candidate) - quadratic / 3.
+    } else if cardano_p == 0. {
+        -quadratic / 3.
     } else {
-        let t = ((-d).sqrt() - p).powf(1. / 3.);
-        t + q / t - a / 3.
+        let candidate = ((-discriminant).sqrt() - cardano_p).powf(1. / 3.);
+        candidate + cardano_q / candidate - quadratic / 3.
     };
-    let backup = x;
-    for i in 1..=32 {
-        let t = x - (x * x * x + a * x * x + b * x + c) / (3. * x * x + 2. * a * x + b);
-        if (t - x).abs() <= 5e-4 || !t.is_finite() {
+    let backup = root;
+    for iteration in 1..=32 {
+        let candidate = root
+            - (root * root * root + quadratic * root * root + linear * root + constant)
+                / (3. * root * root + 2. * quadratic * root + linear);
+        if (candidate - root).abs() <= 5e-4 || !candidate.is_finite() {
             break;
         }
-        if i == 32 {
-            x = backup;
+        if iteration == 32 {
+            root = backup;
             break;
         }
-        x = t;
+        root = candidate;
     }
-    let a = a + x;
-    let b = -c / x;
-    let d = a * a - 4. * b;
-    let pair = d < 0.;
-    let (y, z) = if pair {
+    let quadratic = quadratic + root;
+    let linear = -constant / root;
+    let discriminant = quadratic * quadratic - 4. * linear;
+    let pair = discriminant < 0.;
+    let (second, third) = if pair {
         if !propagation {
             return Err(error(
                 "two imaginary characteristic-admittance roots (C rejects this model)",
             ));
         }
-        (-0.5 * a, 0.5 * (-d).sqrt())
+        (-0.5 * quadratic, 0.5 * (-discriminant).sqrt())
     } else {
         let scale: Real = if propagation { 1e-16 } else { 1e-18 };
-        let d = (d * scale).sqrt() / scale.sqrt();
-        let y = if a >= 0. {
-            -0.5 * (a + d)
+        let discriminant = (discriminant * scale).sqrt() / scale.sqrt();
+        let second = if quadratic >= 0. {
+            -0.5 * (quadratic + discriminant)
         } else {
-            -0.5 * (a - d)
+            -0.5 * (quadratic - discriminant)
         };
-        (y, b / y)
+        (second, linear / second)
     };
-    if [x, y, z].iter().any(|x| !x.is_finite()) {
+    if [root, second, third].iter().any(|root| !root.is_finite()) {
         return Err(error("nonfinite cubic roots"));
     }
-    Ok(([x, y, z], pair))
+    Ok(([root, second, third], pair))
 }
-fn residues(p: [Real; 3], q: [Real; 3], x: [Real; 3], pair: bool) -> [Real; 3] {
-    let [p1, p2, p3] = p;
-    let [a, b, c] = [q[0] - p1, q[1] - p2, q[2] - p3];
-    let mut r = x.map(|x| eval(a, b, c, x) / eval(3., 2. * p1, p2, x));
+fn residues(
+    denominator: [Real; 3],
+    numerator: [Real; 3],
+    poles: [Real; 3],
+    pair: bool,
+) -> [Real; 3] {
+    let [p1, p2, p3] = denominator;
+    let [quadratic, linear, constant] = [numerator[0] - p1, numerator[1] - p2, numerator[2] - p3];
+    let mut result =
+        poles.map(|poles| eval(quadratic, linear, constant, poles) / eval(3., 2. * p1, p2, poles));
     if pair {
-        let z = Complex::new(x[1], x[2]);
-        let num = Complex::real(a) * z * z + Complex::real(b) * z + Complex::real(c);
-        let den = Complex::real(3.) * z * z + Complex::real(2. * p1) * z + Complex::real(p2);
-        let v = num / den;
-        r[1] = v.re;
-        r[2] = v.im;
+        let pole = Complex::new(poles[1], poles[2]);
+        let num = Complex::real(quadratic) * pole * pole
+            + Complex::real(linear) * pole
+            + Complex::real(constant);
+        let den =
+            Complex::real(3.) * pole * pole + Complex::real(2. * p1) * pole + Complex::real(p2);
+        let value = num / den;
+        result[1] = value.re;
+        result[2] = value.im;
     }
-    r
+    result
 }
-impl Pade {
-    pub(super) fn new(r: Real, l: Real, g: Real, c: Real, length: Real) -> SpiceResult<Self> {
-        let l = l.max(1e-12);
-        // Calculate the geometric quantities without allowing an intermediate
-        // quotient or product to lose an exponent that the final square root
-        // would recover. Keep the ordinary C evaluation when its intermediate
-        // is normal: this also avoids needless extra rounding in that range.
-        let ratio = c / l;
-        let admit = if ratio.is_normal() {
-            ratio.sqrt()
+/// Maclaurin derivatives and Padé poles of the characteristic admittance.
+fn characteristic_admittance(shunt_decay: Real, series_decay: Real) -> SpiceResult<[Term; 3]> {
+    // mac(): derivatives of sqrt((1+shunt_decay z)/(1+series_decay z)), before factorials.
+    let delta = shunt_decay - series_decay;
+    let second_factor = 3. * series_decay * series_decay
+        - 2. * shunt_decay * series_decay
+        - shunt_decay * shunt_decay;
+    let y1 = 0.5 * delta;
+    let y2 = 0.5 * second_factor * y1 / delta;
+    let y3 = ((3. * series_decay * series_decay + shunt_decay * shunt_decay) * y1 * y1
+        + 0.5 * second_factor * y2)
+        / delta;
+    let y4 = ((3. * series_decay * series_decay - 3. * shunt_decay * shunt_decay) * y1 * y1 * y1
+        + (9. * series_decay * series_decay + 3. * shunt_decay * shunt_decay) * y1 * y2
+        + 0.5 * second_factor * y3)
+        / delta;
+    let y2_squared = y2 * y2;
+    let y5 = (12. * shunt_decay * shunt_decay * y1 * y1 * y1 * y1
+        + y1 * y1 * y2 * (18. * series_decay * series_decay - 18. * shunt_decay * shunt_decay)
+        + (9. * series_decay * series_decay + 3. * shunt_decay * shunt_decay)
+            * (y2_squared + y1 * y3)
+        + (3. * series_decay * series_decay + shunt_decay * shunt_decay) * y1 * y3
+        + 0.5 * second_factor * y4)
+        / delta;
+    let (denominator, numerator) = solve_series(
+        [y1, y2 / 2., y3 / 6., y4 / 24., y5 / 120.],
+        (shunt_decay / series_decay).sqrt(),
+        1e-16,
+    )?;
+    let (poles, _) = roots(denominator, false)?;
+    let cs = residues(denominator, numerator, poles, false);
+    Ok(std::array::from_fn(|i| Term {
+        c: cs[i],
+        x: poles[i],
+    }))
+}
+
+/// Exponential propagation Padé poles, plus the high-frequency attenuation.
+#[expect(
+    clippy::manual_midpoint,
+    reason = "exp_pade uses half the sum of the two loss rates before the reference series construction"
+)]
+fn propagation(
+    shunt_decay: Real,
+    series_decay: Real,
+    tau: Real,
+    length: Real,
+    resistance: Real,
+    conductance: Real,
+) -> SpiceResult<([Term; 3], bool, Real)> {
+    // exp_pade(): expansion of exp(-length*sqrt((sL+R)(sC+G))).
+    let y1 = 0.5 * (shunt_decay + series_decay);
+    let ab = shunt_decay * series_decay;
+    let y1_squared = y1 * y1;
+    let y2 = ab - y1_squared;
+    let y3 = -3. * y1 * y2;
+    let y4 = -3. * y2 * y2 - 4. * y1 * y3;
+    let y5 = -5. * y1 * y4 - 10. * y2 * y3;
+    let y6 = -10. * y3 * y3 - 15. * y2 * y4 - 6. * y1 * y5;
+    let a0 = y1 * tau * length;
+    let mut aa = [0.; 6];
+    let mut power = tau * tau;
+    for (i, (v, factor)) in [(y2, 2.), (y3, 6.), (y4, 24.), (y5, 120.), (y6, 720.)]
+        .into_iter()
+        .enumerate()
+    {
+        aa[i + 1] = -v * power / factor * length;
+        power *= tau;
+    }
+    let mut bb = [0.; 6];
+    bb[0] = 1.;
+    bb[1] = aa[1];
+    for i in 2_u16..6 {
+        let row = usize::from(i);
+        for j in 1..=i {
+            let col = usize::from(j);
+            bb[row] += Real::from(j) * aa[col] * bb[row - col];
+        }
+        bb[row] /= Real::from(i);
+    }
+    let dc = (a0 - length * (resistance * conductance).sqrt()).exp();
+    let (mut denominator, mut numerator) =
+        solve_series([bb[1], bb[2], bb[3], bb[4], bb[5]], dc, 1e-28)?;
+    for (i, divisor) in [tau, tau * tau, tau * tau * tau].into_iter().enumerate() {
+        denominator[i] /= divisor;
+        numerator[i] /= divisor;
+    }
+    let (poles, pair) = roots(denominator, true)?;
+    let cs = residues(denominator, numerator, poles, pair);
+    Ok((
+        std::array::from_fn(|i| Term {
+            c: cs[i],
+            x: poles[i],
+        }),
+        pair,
+        (-a0).exp(),
+    ))
+}
+
+/// Residues of H1*H2, computed before either factor is scaled.
+fn product_residues(h1: [Term; 3], h2: [Term; 3], pair: bool) -> [Term; 6] {
+    let mut h3 = [Term::default(); 6];
+    for i in 0..3 {
+        let t = h1[i];
+        let mut sum = 0.;
+        if pair {
+            let [u, v, w] = h2;
+            let single_pole = u.c / (t.x - u.x);
+            let v_residue = v.c * t.x;
+            let w_residue = w.x * w.c;
+            let v_shifted_residue = v.x * v.c;
+            let pair_numerator = v_residue - w_residue - v_shifted_residue;
+            sum += single_pole
+                + 2. * pair_numerator / (t.x * t.x - 2. * v.x * t.x + v.x * v.x + w.x * w.x);
         } else {
-            c.sqrt() / l.sqrt()
-        };
-        let product = l * c;
-        let tau = if product.is_normal() {
-            product.sqrt()
-        } else {
-            l.sqrt() * c.sqrt()
-        };
-        // Scaling seconds to picoseconds last can lose an otherwise finite
-        // subnormal delay when tau*length underflows. Multiply the length by
-        // the unit conversion first only when that intermediate is subnormal
-        // or zero. If tau*length overflows, the final delay must overflow too.
-        let transit = tau * length;
-        let delay_ps = if transit.is_normal() {
-            transit * 1e12
-        } else {
-            tau * (length * 1e12)
-        };
-        if !admit.is_finite() || admit <= 0. || !delay_ps.is_finite() || delay_ps <= 0. {
-            return Err(error("nonfinite or degenerate line admittance/delay"));
-        }
-        if r / l < 5e5 && g < 1e-2 {
-            return Ok(Self {
-                admit,
-                delay_ps,
-                lossy: None,
-                atten2: 1.,
-                atten3: admit,
-            });
-        }
-        // C-shaped temporary arrays are only used during coefficient construction.
-        let mut h1 = [Term::default(); 3];
-        let mut h2 = [Term::default(); 3];
-        let mut h3 = [Term::default(); 6];
-        let mut h1c = 0.;
-        // mac(): derivatives of sqrt((1+a z)/(1+b z)), before factorials.
-        let a = g / c;
-        let b = r / l;
-        let delta = a - b;
-        let t = 3. * b * b - 2. * a * b - a * a;
-        let y1 = 0.5 * delta;
-        let y2 = 0.5 * t * y1 / delta;
-        let y3 = ((3. * b * b + a * a) * y1 * y1 + 0.5 * t * y2) / delta;
-        let y4 = ((3. * b * b - 3. * a * a) * y1 * y1 * y1
-            + (9. * b * b + 3. * a * a) * y1 * y2
-            + 0.5 * t * y3)
-            / delta;
-        let y2_squared = y2 * y2;
-        let y5 = (12. * a * a * y1 * y1 * y1 * y1
-            + y1 * y1 * y2 * (18. * b * b - 18. * a * a)
-            + (9. * b * b + 3. * a * a) * (y2_squared + y1 * y3)
-            + (3. * b * b + a * a) * y1 * y3
-            + 0.5 * t * y4)
-            / delta;
-        let (p, q) = solve_series(
-            [y1, y2 / 2., y3 / 6., y4 / 24., y5 / 120.],
-            (a / b).sqrt(),
-            1e-16,
-        )?;
-        let (x, _) = roots(p, false)?;
-        let cs = residues(p, q, x, false);
-        for i in 0..3 {
-            h1[i] = Term { c: cs[i], x: x[i] };
-        }
-        // exp_pade(): expansion of exp(-length*sqrt((sL+R)(sC+G))).
-        let y1 = 0.5 * (a + b);
-        let ab = a * b;
-        let y1_squared = y1 * y1;
-        let y2 = ab - y1_squared;
-        let y3 = -3. * y1 * y2;
-        let y4 = -3. * y2 * y2 - 4. * y1 * y3;
-        let y5 = -5. * y1 * y4 - 10. * y2 * y3;
-        let y6 = -10. * y3 * y3 - 15. * y2 * y4 - 6. * y1 * y5;
-        let a0 = y1 * tau * length;
-        let mut aa = [0.; 6];
-        let mut power = tau * tau;
-        for (i, (v, factor)) in [(y2, 2.), (y3, 6.), (y4, 24.), (y5, 120.), (y6, 720.)]
-            .into_iter()
-            .enumerate()
-        {
-            aa[i + 1] = -v * power / factor * length;
-            power *= tau;
-        }
-        let mut bb = [0.; 6];
-        bb[0] = 1.;
-        bb[1] = aa[1];
-        for i in 2_u16..6 {
-            let row = usize::from(i);
-            for j in 1..=i {
-                let col = usize::from(j);
-                bb[row] += Real::from(j) * aa[col] * bb[row - col];
-            }
-            bb[row] /= Real::from(i);
-        }
-        let dc = (a0 - length * (r * g).sqrt()).exp();
-        let (mut p, mut q) = solve_series([bb[1], bb[2], bb[3], bb[4], bb[5]], dc, 1e-28)?;
-        for (i, divisor) in [tau, tau * tau, tau * tau * tau].into_iter().enumerate() {
-            p[i] /= divisor;
-            q[i] /= divisor;
-        }
-        let (x, pair) = roots(p, true)?;
-        let cs = residues(p, q, x, pair);
-        for i in 0..3 {
-            h2[i] = Term { c: cs[i], x: x[i] };
-        }
-        let atten2 = (-a0).exp();
-        let atten3 = atten2 * admit;
-        // get_h3(): residues of the product H1*H2, before attenuation.
-        for i in 0..3 {
-            let t = h1[i];
-            let mut sum = 0.;
-            if pair {
-                let [u, v, w] = h2;
-                let single_pole = u.c / (t.x - u.x);
-                let v_residue = v.c * t.x;
-                let w_residue = w.x * w.c;
-                let v_shifted_residue = v.x * v.c;
-                let pair_numerator = v_residue - w_residue - v_shifted_residue;
-                sum += single_pole
-                    + 2. * pair_numerator / (t.x * t.x - 2. * v.x * t.x + v.x * v.x + w.x * w.x);
-            } else {
-                for u in h2 {
-                    sum += u.c / (t.x - u.x);
-                }
-            }
-            h3[i] = Term {
-                x: t.x,
-                c: t.c + t.c * sum,
-            };
-        }
-        for i in 0..3 {
-            let t = h2[i];
-            let mut sum = 0.;
-            for u in h1 {
+            for u in h2 {
                 sum += u.c / (t.x - u.x);
             }
-            h3[i + 3] = Term {
-                x: t.x,
-                c: t.c + t.c * sum,
-            };
         }
-        if pair {
-            let c = Complex::new(h2[1].c, h2[2].c);
-            let x = Complex::new(h2[1].x, h2[2].x);
-            let mut res = c;
-            for u in h1 {
-                res = res + (c / (x - Complex::real(u.x))) * Complex::real(u.c);
-            }
-            h3[4].c = res.re;
-            h3[5].c = res.im;
+        h3[i] = Term {
+            x: t.x,
+            c: t.c + t.c * sum,
+        };
+    }
+    for i in 0..3 {
+        let t = h2[i];
+        let mut sum = 0.;
+        for u in h1 {
+            sum += u.c / (t.x - u.x);
         }
+        h3[i + 3] = Term {
+            x: t.x,
+            c: t.c + t.c * sum,
+        };
+    }
+    if pair {
+        let c = Complex::new(h2[1].c, h2[2].c);
+        let x = Complex::new(h2[1].x, h2[2].x);
+        let mut res = c;
+        for u in h1 {
+            res = res + (c / (x - Complex::real(u.x))) * Complex::real(u.c);
+        }
+        h3[4].c = res.re;
+        h3[5].c = res.im;
+    }
+    h3
+}
+
+impl LossyPade {
+    fn scaled(
+        mut h1: [Term; 3],
+        mut h2: [Term; 3],
+        mut h3: [Term; 6],
+        pair: bool,
+        admit: Real,
+        atten2: Real,
+        atten3: Real,
+    ) -> SpiceResult<Self> {
+        let mut h1c = 0.;
         for t in &mut h1 {
             t.c *= admit;
             h1c += t.c;
@@ -403,14 +402,79 @@ impl Pade {
             return Err(error("nonfinite or degenerate Padé coefficients"));
         }
         Ok(Self {
+            h1,
+            h2: Propagation::from_c(h2, pair),
+            h3: Propagation::from_c(h3, pair),
+            h1c,
+        })
+    }
+}
+
+impl Pade {
+    pub(super) fn new(
+        resistance: Real,
+        inductance: Real,
+        conductance: Real,
+        capacitance: Real,
+        length: Real,
+    ) -> SpiceResult<Self> {
+        let inductance = inductance.max(1e-12);
+        // Calculate the geometric quantities without allowing an intermediate
+        // quotient or product to lose an exponent that the final square root
+        // would recover. Keep the ordinary C evaluation when its intermediate
+        // is normal: this also avoids needless extra rounding in that range.
+        let ratio = capacitance / inductance;
+        let admit = if ratio.is_normal() {
+            ratio.sqrt()
+        } else {
+            capacitance.sqrt() / inductance.sqrt()
+        };
+        let product = inductance * capacitance;
+        let tau = if product.is_normal() {
+            product.sqrt()
+        } else {
+            inductance.sqrt() * capacitance.sqrt()
+        };
+        // Scaling seconds to picoseconds last can lose an otherwise finite
+        // subnormal delay when tau*length underflows. Multiply the length by
+        // the unit conversion first only when that intermediate is subnormal
+        // or zero. If tau*length overflows, the final delay must overflow too.
+        let transit = tau * length;
+        let delay_ps = if transit.is_normal() {
+            transit * 1e12
+        } else {
+            tau * (length * 1e12)
+        };
+        if !admit.is_finite() || admit <= 0. || !delay_ps.is_finite() || delay_ps <= 0. {
+            return Err(error("nonfinite or degenerate line admittance/delay"));
+        }
+        if resistance / inductance < 5e5 && conductance < 1e-2 {
+            return Ok(Self {
+                admit,
+                delay_ps,
+                lossy: None,
+                atten2: 1.,
+                atten3: admit,
+            });
+        }
+        let shunt_decay = conductance / capacitance;
+        let series_decay = resistance / inductance;
+        let h1 = characteristic_admittance(shunt_decay, series_decay)?;
+        let (h2, pair, atten2) = propagation(
+            shunt_decay,
+            series_decay,
+            tau,
+            length,
+            resistance,
+            conductance,
+        )?;
+        let atten3 = atten2 * admit;
+        let h3 = product_residues(h1, h2, pair);
+        let lossy = LossyPade::scaled(h1, h2, h3, pair, admit, atten2, atten3)?;
+        Ok(Self {
             admit,
             delay_ps,
-            lossy: Some(LossyPade {
-                h1,
-                h2: Propagation::from_c(h2, pair),
-                h3: Propagation::from_c(h3, pair),
-                h1c,
-            }),
+            lossy: Some(lossy),
             atten2,
             atten3,
         })

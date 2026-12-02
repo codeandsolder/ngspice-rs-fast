@@ -93,23 +93,9 @@
 //!   as the operating point it copied into them (`ltraload.c`
 //!   `MODEINITTRAN`); the port offers no instance observations.
 
-// C-compatible numerical expressions are kept in their reference order:
-// Clippy's fused multiply-add suggestions change IEEE-754 rounding.
-#![expect(
-    clippy::manual_midpoint,
-    reason = "C source midpoint arithmetic retains its original evaluation and rounding order"
-)]
-#![expect(
-    clippy::too_many_lines,
-    reason = "a complete translated C numerical routine remains contiguous for equation parity review"
-)]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "physical-model equation symbols are kept consistent with the ngspice C reference"
-)]
 #![expect(
     clippy::suboptimal_flops,
-    reason = "SPICE numerical reference parity requires the original non-fused C operation order"
+    reason = "LTRA reference stamps, interpolation and history reductions use separate rounded operations; changing them can alter cancellation, zero-weight behavior and timestep decisions"
 )]
 
 pub mod convolution;
@@ -188,53 +174,24 @@ pub enum Interpolation {
     Mixed,
 }
 
-/// The validated `ltra` model with `ltratemp.c`'s derived quantities.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LtraModel {
-    name: String,
-    case: LtraCase,
-    resist: Real,
-    induct: Real,
-    conduct: Real,
-    capac: Real,
-    length: Real,
-    reltol: Real,
-    abstol: Real,
-    st_line_reltol: Real,
-    st_line_abstol: Real,
+/// Ordered non-scalar model setters, validated alongside scalar material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LtraControls {
     step_limit: bool,
     interpolation: Interpolation,
     trunc_dont_cut: bool,
-    // ltratemp.c
-    td: Real,
-    imped: Real,
-    admit: Real,
-    alpha: Real,
-    beta: Real,
-    attenuation: Real,
-    cbyr: Real,
-    rclsqr: Real,
-    int_h1dash: Real,
-    int_h2: Real,
-    int_h3dash: Real,
-    // ltraload.c, MODEDC, RG case
-    cosh_root_gr: Real,
-    r_rs_lrgr_or_g: Real,
-    r_gs_lrgr_or_r: Real,
 }
 
-impl LtraModel {
-    /// Reads, validates and classifies an `ltra` model card (`LTRAmParam`,
-    /// `ltraset.c`, `ltratemp.c`).
-    ///
-    /// # Errors
-    /// Unknown setters, `level`, invalid values, a missing `len` and C's
-    /// unsupported cases.
-    pub fn from_card(card: &crate::netlist::ast::ModelCard) -> SpiceResult<Self> {
+impl LtraControls {
+    fn read(
+        card: &crate::netlist::ast::ModelCard,
+    ) -> SpiceResult<(crate::devices::schema::ScalarValues, Self)> {
         let mut setters = Vec::with_capacity(card.parameters.len());
-        let mut step_limit = true;
-        let mut interpolation = Interpolation::Quadratic;
-        let mut trunc_dont_cut = false;
+        let mut controls = Self {
+            step_limit: true,
+            interpolation: Interpolation::Quadratic,
+            trunc_dont_cut: false,
+        };
         for parameter in &card.parameters {
             if parameter.kind == ParameterKind::Flag {
                 match parameter.name.as_str() {
@@ -242,12 +199,12 @@ impl LtraModel {
                     // LTRA_MOD_TRUNCNR (read only by the unreachable
                     // truncation-error control) change nothing.
                     "ltra" | "nocontrol" | "truncnr" => {}
-                    "steplimit" => step_limit = true,
-                    "nosteplimit" => step_limit = false,
-                    "lininterp" => interpolation = Interpolation::Linear,
-                    "quadinterp" => interpolation = Interpolation::Quadratic,
-                    "mixedinterp" => interpolation = Interpolation::Mixed,
-                    "truncdontcut" => trunc_dont_cut = true,
+                    "steplimit" => controls.step_limit = true,
+                    "nosteplimit" => controls.step_limit = false,
+                    "lininterp" => controls.interpolation = Interpolation::Linear,
+                    "quadinterp" => controls.interpolation = Interpolation::Quadratic,
+                    "mixedinterp" => controls.interpolation = Interpolation::Mixed,
+                    "truncdontcut" => controls.trunc_dont_cut = true,
                     other => {
                         return Err(SpiceError::parse(
                             parameter.location.clone(),
@@ -276,6 +233,52 @@ impl LtraModel {
             setters.push(parameter);
         }
         let values = MODEL.validate(setters, &card.location)?;
+        Ok((values, controls))
+    }
+}
+
+/// The validated `ltra` model with `ltratemp.c`'s derived quantities.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LtraModel {
+    name: String,
+    case: LtraCase,
+    resist: Real,
+    induct: Real,
+    conduct: Real,
+    capac: Real,
+    length: Real,
+    reltol: Real,
+    abstol: Real,
+    st_line_reltol: Real,
+    st_line_abstol: Real,
+    controls: LtraControls,
+    // ltratemp.c
+    td: Real,
+    imped: Real,
+    admit: Real,
+    alpha: Real,
+    beta: Real,
+    attenuation: Real,
+    cbyr: Real,
+    rclsqr: Real,
+    int_h1dash: Real,
+    int_h2: Real,
+    int_h3dash: Real,
+    // ltraload.c, MODEDC, RG case
+    cosh_root_gr: Real,
+    r_rs_lrgr_or_g: Real,
+    r_gs_lrgr_or_r: Real,
+}
+
+impl LtraModel {
+    /// Reads, validates and classifies an `ltra` model card (`LTRAmParam`,
+    /// `ltraset.c`, `ltratemp.c`).
+    ///
+    /// # Errors
+    /// Unknown setters, `level`, invalid values, a missing `len` and C's
+    /// unsupported cases.
+    pub fn from_card(card: &crate::netlist::ast::ModelCard) -> SpiceResult<Self> {
+        let (values, controls) = LtraControls::read(card)?;
         let get = |name: &str| values.get(name).map_or(0., |v| v.value);
         let Some(length) = values.get("len").map(|v| v.value) else {
             return Err(SpiceError::parse(
@@ -326,9 +329,7 @@ impl LtraModel {
             abstol: get("abs"),
             st_line_reltol: get("compactrel"),
             st_line_abstol: get("compactabs"),
-            step_limit,
-            interpolation,
-            trunc_dont_cut,
+            controls,
             td: 0.,
             imped: 0.,
             admit: 0.,
@@ -363,6 +364,10 @@ impl LtraModel {
     }
 
     /// `ltratemp.c` (and the RG constants of `ltraload.c`'s DC branch).
+    #[expect(
+        clippy::manual_midpoint,
+        reason = "RG cosh uses the two exponential terms in ltraload.c's original summation and scaling order"
+    )]
     fn temperature(&mut self) {
         match self.case {
             LtraCase::Lc => {
@@ -925,41 +930,41 @@ impl LossyLine {
     /// Evaluate the delayed waveform using C's strict lower bracket and
     /// last-two extrapolation, independent of coefficient preparation.
     fn delayed_values(&self, history: DelaySamples<'_, 4>, time: Real) -> SpiceResult<[Real; 4]> {
-        let m = &self.model;
+        let model = &self.model;
         let times = history.times();
         let index = times.len() - 1;
         let mut delayed = [0.; 4];
-        let target = time - m.td;
-        let mut i = times
+        let target = time - model.td;
+        let mut bracket = times
             .partition_point(|&t| t < target)
             .checked_sub(1)
             .ok_or_else(|| {
                 self.internal("cannot find the delayed time point (ltraload.c E_INTERN)")
             })?;
-        if i == index {
+        if bracket == index {
             // Step larger than the delay: extrapolate from the last two.
-            i = i.checked_sub(1).ok_or_else(|| {
+            bracket = bracket.checked_sub(1).ok_or_else(|| {
                 self.internal("the first time step exceeds the line delay (ltraload.c E_INTERN)")
             })?;
         }
-        let (t2, t3) = (times[i], times[i + 1]);
-        let middle = history.sample(i);
-        let right = history.sample(i + 1);
+        let (t2, t3) = (times[bracket], times[bracket + 1]);
+        let middle = history.sample(bracket);
+        let right = history.sample(bracket + 1);
         let quadratic = matches!(
-            m.interpolation,
+            model.controls.interpolation,
             Interpolation::Quadratic | Interpolation::Mixed
         );
-        let qf = if i != 0 && quadratic {
+        let qf = if bracket != 0 && quadratic {
             Some(
-                convolution::quad_interp(target, times[i - 1], t2, t3)
+                convolution::quad_interp(target, times[bracket - 1], t2, t3)
                     .ok_or_else(|| self.internal("coincident history times"))?,
             )
         } else {
             None
         };
-        let lf = if i == 0
+        let lf = if bracket == 0
             || matches!(
-                m.interpolation,
+                model.controls.interpolation,
                 Interpolation::Mixed | Interpolation::Linear
             ) {
             Some(
@@ -970,27 +975,34 @@ impl LossyLine {
             None
         };
         let left = if qf.is_some() {
-            history.sample(i - 1)
+            history.sample(bracket - 1)
         } else {
             middle
         };
         for (k, value) in delayed.iter_mut().enumerate() {
-            let (mut d, out_of_range) = if let Some([q1, q2, q3]) = qf {
-                let (a, b, c) = (left[k], middle[k], right[k]);
-                let d = a * q1 + b * q2 + c * q3;
-                (d, d > a.max(b).max(c) || d < a.min(b).min(c))
+            let (mut value_at_delay, out_of_range) = if let Some([q1, q2, q3]) = qf {
+                let (left_value, middle_value, right_value) = (left[k], middle[k], right[k]);
+                let value_at_delay = left_value * q1 + middle_value * q2 + right_value * q3;
+                (
+                    value_at_delay,
+                    value_at_delay > left_value.max(middle_value).max(right_value)
+                        || value_at_delay < left_value.min(middle_value).min(right_value),
+                )
             } else {
                 (0., false)
             };
             // C falls back to linear for lininterp, at the first sample,
             // and for mixedinterp when the quadratic leaves the samples'
             // range (quadinterp keeps the out-of-range value).
-            let linear = m.interpolation == Interpolation::Linear || i == 0 || out_of_range;
-            if linear && !(i != 0 && m.interpolation == Interpolation::Quadratic) {
+            let linear = model.controls.interpolation == Interpolation::Linear
+                || bracket == 0
+                || out_of_range;
+            if linear && !(bracket != 0 && model.controls.interpolation == Interpolation::Quadratic)
+            {
                 let [l2, l3] = lf.ok_or_else(|| self.internal("missing linear interpolation"))?;
-                d = middle[k] * l2 + right[k] * l3;
+                value_at_delay = middle[k] * l2 + right[k] * l3;
             }
-            *value = d;
+            *value = value_at_delay;
         }
         Ok(delayed)
     }
@@ -1483,7 +1495,7 @@ impl DelayLine for LossyLine {
         if !matches!(m.case, LtraCase::Lc | LtraCase::Rlc) {
             return Ok(None);
         }
-        let mut bound = if m.step_limit {
+        let mut bound = if m.controls.step_limit {
             Some(m.td)
         } else {
             let history = history.samples::<4>()?;
@@ -1509,7 +1521,7 @@ impl DelayLine for LossyLine {
             let (d3, d4) = ((i4 - i5) / h, (i5 - i6) / h_old);
             (self.slope_changed(d1, d2) || self.slope_changed(d3, d4)).then_some(m.td)
         };
-        if m.case == LtraCase::Rlc && !m.trunc_dont_cut {
+        if m.case == LtraCase::Rlc && !m.controls.trunc_dont_cut {
             // ltraset.c: compactrel/compactabs default to reltol/abstol.
             let reltol = if m.st_line_reltol == 0. {
                 context.reltol
@@ -1771,7 +1783,7 @@ mod tests {
             [2.25, 1.5, 1., -1.5]
         );
         // Extrapolation uses the last two accepted samples in linear mode.
-        line.model.interpolation = Interpolation::Linear;
+        line.model.controls.interpolation = Interpolation::Linear;
         assert_eq!(line.delayed_values(view, 4.).unwrap(), [7., 3., 1., -3.]);
         assert!(line.delayed_values(view, 1.).is_err());
     }

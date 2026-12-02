@@ -16,23 +16,9 @@
 //! (`bessI0`, `bessI1`, `bessI1xOverX`); `erfc` is a separate implementation
 //! (see [`erfc`]).
 
-// C-compatible numerical expressions are kept in their reference order:
-// Clippy's fused multiply-add suggestions change IEEE-754 rounding.
-#![expect(
-    clippy::float_cmp,
-    reason = "C device branches compare floating-point values exactly, including nonfinite cases"
-)]
-#![expect(
-    clippy::manual_midpoint,
-    reason = "C source midpoint arithmetic retains its original evaluation and rounding order"
-)]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "physical-model equation symbols are kept consistent with the ngspice C reference"
-)]
 #![expect(
     clippy::suboptimal_flops,
-    reason = "SPICE numerical reference parity requires the original non-fused C operation order"
+    reason = "scalar and SIMD convolution endpoints, divided differences and chopping tests must use the same unfused operation order, including cancellation and nonfinite guards"
 )]
 
 use std::{collections::VecDeque, f64::consts::PI};
@@ -46,6 +32,10 @@ use crate::primitives::{
 /// `(t1, t2, t3)` evaluated at `t`, or `None` for coincident times (C returns
 /// 1 and leaves the coefficients unset).
 #[must_use = "the returned coefficients or failure determine whether quadratic history interpolation is defined"]
+#[expect(
+    clippy::float_cmp,
+    reason = "exact knot equality selects unit weights before divisions, including C signed-zero and nonfinite behavior"
+)]
 pub fn quad_interp(t: Real, t1: Real, t2: Real, t3: Real) -> Option<[Real; 3]> {
     if t == t1 {
         return Some([1., 0., 0.]);
@@ -75,6 +65,10 @@ pub fn quad_interp(t: Real, t1: Real, t2: Real, t3: Real) -> Option<[Real; 3]> {
 /// `LTRAlinInterp`: coefficients `(c1, c2)` of the line through `(t1, t2)` at
 /// `t`, or `None` for `t1 == t2`.
 #[must_use = "the returned coefficients or failure determine whether linear history interpolation is defined"]
+#[expect(
+    clippy::float_cmp,
+    reason = "exact coincident endpoints and knot equality select the C interpolation branch"
+)]
 pub fn lin_interp(t: Real, t1: Real, t2: Real) -> Option<[Real; 2]> {
     if t1 == t2 {
         return None;
@@ -392,16 +386,11 @@ pub fn rlc_h2(time: Real, t: Real, alpha: Real, beta: Real) -> Real {
 /// under them (`area * reltol + abstol > triangle`).
 #[must_use = "the result determines whether three history points meet the interpolation tolerance"]
 #[expect(
-    clippy::too_many_arguments,
-    reason = "keeps the positional interface explicit at the reference solver or device boundary"
+    clippy::manual_midpoint,
+    reason = "the trapezoid area comparison uses the reference half-sums, including overflow behavior"
 )]
 pub fn straight_line_check(
-    x1: Real,
-    y1: Real,
-    x2: Real,
-    y2: Real,
-    x3: Real,
-    y3: Real,
+    [[x1, y1], [x2, y2], [x3, y3]]: [[Real; 2]; 3],
     reltol: Real,
     abstol: Real,
 ) -> bool {
@@ -421,6 +410,10 @@ pub fn straight_line_check(
 /// intended `h3'` test repeats the `h2` arguments), so only `h2` decides; the
 /// port keeps that.
 #[must_use = "the returned step bound limits interpolation error in RLC transient propagation"]
+#[expect(
+    clippy::manual_midpoint,
+    reason = "the safe-step bisection uses the reference half-sum at each iteration and preserves its termination decision"
+)]
 pub fn rlc_max_safe_step(td: Real, alpha: Real, beta: Real, reltol: Real, abstol: Real) -> Real {
     let mut xbig = td + 9. * td;
     let xsmall = td;
@@ -431,7 +424,11 @@ pub fn rlc_max_safe_step(td: Real, alpha: Real, beta: Real, reltol: Real, abstol
         iters += 1;
         let y1big = rlc_h2(xbig, td, alpha, beta);
         let y1mid = rlc_h2(xmid, td, alpha, beta);
-        let done = straight_line_check(xbig, y1big, xmid, y1mid, xsmall, y1small, reltol, abstol);
+        let done = straight_line_check(
+            [[xbig, y1big], [xmid, y1mid], [xsmall, y1small]],
+            reltol,
+            abstol,
+        );
         if done || iters > 50 {
             break;
         }
@@ -451,18 +448,18 @@ pub fn rlc_max_safe_step(td: Real, alpha: Real, beta: Real, reltol: Real, abstol
 /// range the line uses (`0 <= x < 10`, tested against reference values), far
 /// inside the simulation tolerances, but it is not bit-identical to `libm`.
 #[must_use = "the returned complementary error function supplies the diffusion-kernel term"]
-pub fn erfc(x: Real) -> Real {
-    if x.is_nan() {
-        return x;
+pub fn erfc(argument: Real) -> Real {
+    if argument.is_nan() {
+        return argument;
     }
-    if x < 0. {
-        return 2. - erfc(-x);
+    if argument < 0. {
+        return 2. - erfc(-argument);
     }
-    if x < 2. {
-        // erf(x) = 2/sqrt(pi) sum (-1)^n x^(2n+1) / (n! (2n+1)).
-        let x2 = x * x;
-        let mut term = x;
-        let mut sum = x;
+    if argument < 2. {
+        // erf(argument) = 2/sqrt(pi) sum (-1)^n argument^(2n+1) / (n! (2n+1)).
+        let x2 = argument * argument;
+        let mut term = argument;
+        let mut sum = argument;
         let mut n = 0.;
         loop {
             n += 1.;
@@ -475,32 +472,32 @@ pub fn erfc(x: Real) -> Real {
         }
         return 1. - 2. / PI.sqrt() * sum;
     }
-    if x > 27. {
+    if argument > 27. {
         return 0.;
     }
-    // Lentz: f = x + a1/(x + a2/(x + ...)), a_n = n/2.
+    // Lentz: fraction = argument + a1/(argument + a2/(argument + ...)), a_n = n/2.
     let tiny = 1e-300;
-    let mut f = x;
-    let mut c = f;
-    let mut d = 0.;
+    let mut fraction = argument;
+    let mut forward = fraction;
+    let mut inverse_tail = 0.;
     for n in 1..=500 {
-        let a = Real::from(n) / 2.;
-        d = x + a * d;
-        if d == 0. {
-            d = tiny;
+        let coefficient = Real::from(n) / 2.;
+        inverse_tail = argument + coefficient * inverse_tail;
+        if inverse_tail == 0. {
+            inverse_tail = tiny;
         }
-        c = x + a / c;
-        if c == 0. {
-            c = tiny;
+        forward = argument + coefficient / forward;
+        if forward == 0. {
+            forward = tiny;
         }
-        d = 1. / d;
-        let delta = c * d;
-        f *= delta;
+        inverse_tail = 1. / inverse_tail;
+        let delta = forward * inverse_tail;
+        fraction *= delta;
         if (delta - 1.).abs() < 1e-16 {
             break;
         }
     }
-    (-x * x).exp() / (PI.sqrt() * f)
+    (-argument * argument).exp() / (PI.sqrt() * fraction)
 }
 
 /// Sum h1', h2 and h3' over the accepted waveform in one reverse pass.
@@ -670,27 +667,33 @@ fn rc_erfc_batch(temp: std::simd::f64x4) -> std::simd::f64x4 {
     let cutoff = temp.simd_ge(f64x4::splat(100.));
     let valid = temp.simd_ge(zero);
     if !valid.all() {
-        return f64x4::from_array(
-            temp.to_array()
-                .map(|x| if x >= 100. { 0. } else { erfc(x.sqrt()) }),
-        );
+        return f64x4::from_array(temp.to_array().map(|argument| {
+            if argument >= 100. {
+                0.
+            } else {
+                erfc(argument.sqrt())
+            }
+        }));
     }
     if cutoff.all() {
         return zero;
     }
-    let x = temp.sqrt();
-    let series = x.simd_lt(two) & !cutoff;
+    let argument = temp.sqrt();
+    let series = argument.simd_lt(two) & !cutoff;
     let continued = !series & !cutoff;
     let result = if series.any() && continued.any() {
-        return f64x4::from_array(
-            temp.to_array()
-                .map(|x| if x >= 100. { 0. } else { erfc(x.sqrt()) }),
-        );
+        return f64x4::from_array(temp.to_array().map(|argument| {
+            if argument >= 100. {
+                0.
+            } else {
+                erfc(argument.sqrt())
+            }
+        }));
     } else if series.any() {
-        let x = cutoff.select(zero, x);
-        let x2 = x * x;
-        let mut term = x;
-        let mut sum = x;
+        let argument = cutoff.select(zero, argument);
+        let x2 = argument * argument;
+        let mut term = argument;
+        let mut sum = argument;
         let mut active = series;
         for n in 1..=201 {
             let n = Real::from(n);
@@ -704,28 +707,28 @@ fn rc_erfc_batch(temp: std::simd::f64x4) -> std::simd::f64x4 {
         }
         one - f64x4::splat(2. / PI.sqrt()) * sum
     } else {
-        let x = cutoff.select(two, x);
+        let argument = cutoff.select(two, argument);
         let tiny = f64x4::splat(1e-300);
-        let mut f = x;
-        let mut c = f;
-        let mut d = zero;
+        let mut fraction = argument;
+        let mut forward = fraction;
+        let mut inverse_tail = zero;
         let mut active = continued;
         for n in 1..=500 {
-            let a = f64x4::splat(Real::from(n) / 2.);
-            d = x + a * d;
-            d = d.simd_eq(zero).select(tiny, d);
-            c = x + a / c;
-            c = c.simd_eq(zero).select(tiny, c);
-            d = one / d;
-            let delta = c * d;
-            f = active.select(f * delta, f);
+            let coefficient = f64x4::splat(Real::from(n) / 2.);
+            inverse_tail = argument + coefficient * inverse_tail;
+            inverse_tail = inverse_tail.simd_eq(zero).select(tiny, inverse_tail);
+            forward = argument + coefficient / forward;
+            forward = forward.simd_eq(zero).select(tiny, forward);
+            inverse_tail = one / inverse_tail;
+            let delta = forward * inverse_tail;
+            fraction = active.select(fraction * delta, fraction);
             active &= (delta - one).abs().simd_ge(f64x4::splat(1e-16));
             if !active.any() {
                 break;
             }
         }
-        let numerator = f64x4::from_array((-x * x).to_array().map(Real::exp));
-        numerator / (f64x4::splat(PI.sqrt()) * f)
+        let numerator = f64x4::from_array((-argument * argument).to_array().map(Real::exp));
+        numerator / (f64x4::splat(PI.sqrt()) * fraction)
     };
     cutoff.select(zero, result)
 }
@@ -796,6 +799,10 @@ pub fn rc_coefficients(
 
 /// Locate the newest accepted sample at least one delay back. Preserve C's
 /// subtraction and equality branches, including rounded equal-time plateaus.
+#[expect(
+    clippy::float_cmp,
+    reason = "an exactly rounded propagation-delay boundary excludes the equal-time sample"
+)]
 fn rlc_aux_index(t: Real, curtime: Real, times: &VecDeque<Real>) -> usize {
     if t == 0.0 {
         return times.len() - 1;
@@ -980,17 +987,122 @@ impl RlcKernels {
     }
 }
 
+/// The rolling divided differences and previous integration window of the
+/// three RLC kernels. H2 additionally retains the previous lower endpoint
+/// for the double-integral correction, including the reference's first
+/// coupled interval convention.
+struct RlcRecurrence {
+    active: [bool; 3],
+    previous: [Real; 3],
+    slopes: [Real; 3],
+    thresholds: [Real; 3],
+    h2_low: Real,
+    interval: [Real; 2],
+}
+
+impl RlcRecurrence {
+    fn new(
+        kernels: RlcKernels,
+        curtime: Real,
+        times: &VecDeque<Real>,
+        aux: usize,
+        reltol: Real,
+    ) -> Self {
+        let delay = kernels.delay;
+        let [h2_low, h2_high, h2_first, h3_high, h3_first] = if aux != 0 {
+            let high = curtime - times[aux];
+            let delta = high - delay;
+            let h2_low = rlc_h2(delay, delay, kernels.alpha, kernels.beta);
+            let [_, h2_high, h3_high] = kernels.at(high, [false, true, true]);
+            let h2_first =
+                twiceintlinfunc(delay, high, delay, h2_low, h2_high, delay, high) / delta;
+            // E3dash is zero at TD (C).
+            let h3_first = intlinfunc(delay, high, 0., h3_high, delay, high) / delta;
+            [h2_low, h2_high, h2_first, h3_high, h3_first]
+        } else {
+            [0.; 5]
+        };
+        let low = 0.0;
+        let high = curtime - times[times.len() - 1];
+        let h1_high = kernels.at(high, [true, false, false])[0];
+        let h1_first = h1_high / (high - low);
+        Self {
+            active: [true; 3],
+            previous: [h1_high, h2_high, h3_high],
+            slopes: [h1_first, h2_first, h3_first],
+            thresholds: [
+                (h1_first * reltol).abs(),
+                (reltol * h2_first).abs(),
+                (h3_first * reltol).abs(),
+            ],
+            h2_low,
+            interval: [low, high],
+        }
+    }
+
+    fn advance(
+        &mut self,
+        high: Real,
+        delta: Real,
+        coupled: bool,
+        endpoint: [Real; 3],
+        weight: &mut [Real; 3],
+    ) {
+        let [old_low, low] = self.interval;
+        self.interval = [low, high];
+        if self.active[0] {
+            let slope = (endpoint[0] - self.previous[0]) / delta;
+            weight[0] = slope - self.slopes[0];
+            self.previous[0] = endpoint[0];
+            self.slopes[0] = slope;
+            if weight[0].abs() <= self.thresholds[0] {
+                self.active[0] = false;
+            }
+        }
+        if !coupled {
+            return;
+        }
+        if self.active[1] {
+            let old_h2_low = self.h2_low;
+            let old_h2_high = self.previous[1];
+            self.h2_low = old_h2_high;
+            self.previous[1] = endpoint[1];
+            let slope =
+                twiceintlinfunc(low, high, low, self.h2_low, self.previous[1], low, high) / delta;
+            // C uses the previous window even at the auxiliary index.
+            weight[1] = slope - self.slopes[1]
+                + intlinfunc(old_low, low, old_h2_low, old_h2_high, old_low, low);
+            self.slopes[1] = slope;
+            if weight[1].abs() <= self.thresholds[1] {
+                self.active[1] = false;
+            }
+        }
+        if self.active[2] {
+            let slope = intlinfunc(low, high, self.previous[2], endpoint[2], low, high) / delta;
+            weight[2] = slope - self.slopes[2];
+            self.previous[2] = endpoint[2];
+            self.slopes[2] = slope;
+            if weight[2].abs() <= self.thresholds[2] {
+                self.active[2] = false;
+            }
+        }
+    }
+
+    fn enabled(&self, coupled: bool) -> [bool; 3] {
+        [
+            self.active[0],
+            self.active[1] && coupled,
+            self.active[2] && coupled,
+        ]
+    }
+}
+
 /// `LTRArlcCoeffsSetup` (the `G = 0` RLC line): coefficients at `curtime`
 /// over the accepted times `times[0..=index]`, with delay `t`, `alpha`,
 /// `beta` and C's chopping tolerance `reltol` (always 0 from a deck).
 ///
 /// C quirk kept: at the auxiliary index the `h2` correction term integrates
-/// the previous window `[lolimit2, hilimit2]` with the values at `TD` and at
-/// the auxiliary time (C's commented-out `lolimit2 = T` fix is not applied).
-#[expect(
-    clippy::too_many_lines,
-    reason = "keeps the reference numerical routine in the original statement and rounding order"
-)]
+/// the previous window with the values at `TD` and at the auxiliary time.
 pub fn rlc_coefficients(
     t: Real,
     alpha: Real,
@@ -1002,8 +1114,6 @@ pub fn rlc_coefficients(
 ) {
     let index = times.len() - 1;
     out.reset(times.len());
-    let (mut doh1, mut doh2, mut doh3) = (true, true, true);
-
     let aux = rlc_aux_index(t, curtime, times);
     if aux == 0 && index < 32 {
         short_self_coefficients(beta, curtime, times, reltol, out);
@@ -1017,36 +1127,8 @@ pub fn rlc_coefficients(
         alpha_squared_delay: alpha * alpha * t,
         delay_decay: (-beta * t).exp(),
     };
-    let [
-        mut h2lovalue1,
-        mut h2hivalue1,
-        mut h2dummy1,
-        mut h3hivalue1,
-        mut h3dummy1,
-    ] = if aux != 0 {
-        let hilimit = curtime - times[aux];
-        let delta = hilimit - t;
-        let h2low = rlc_h2(t, t, alpha, beta);
-        let [_, h2high, h3high] = kernels.at(hilimit, [false, true, true]);
-        let h2first = twiceintlinfunc(t, hilimit, t, h2low, h2high, t, hilimit) / delta;
-        // E3dash is zero at TD (C).
-        let h3first = intlinfunc(t, hilimit, 0., h3high, t, hilimit) / delta;
-        [h2low, h2high, h2first, h3high, h3first]
-    } else {
-        [0.; 5]
-    };
-    out.first[1] = h2dummy1;
-    out.first[2] = h3dummy1;
-    let h2relval = (reltol * h2dummy1).abs();
-    let h3relval = (h3dummy1 * reltol).abs();
-
-    let mut lolimit1 = 0.0;
-    let mut hilimit1 = curtime - times[index];
-    let mut delta1 = hilimit1 - lolimit1;
-    let mut h1hivalue1 = kernels.at(hilimit1, [true, false, false])[0];
-    let mut h1dummy1 = h1hivalue1 / delta1;
-    out.first[0] = h1dummy1;
-    let h1relval = (h1dummy1 * reltol).abs();
+    let mut recurrence = RlcRecurrence::new(kernels, curtime, times, aux, reltol);
+    out.first = recurrence.slopes;
 
     'chunks: for (chunk_index, chunk) in out.weights[1..].rchunks_mut(4).enumerate() {
         let newest = index - chunk_index * 4;
@@ -1054,67 +1136,24 @@ pub fn rlc_coefficients(
             let coupled = newest - (chunk.len() - 1) <= aux;
             Some(kernels.batch(
                 std::array::from_fn(|lane| curtime - times[newest - lane - 1]),
-                [doh1, doh2 && coupled, doh3 && coupled],
+                recurrence.enabled(coupled),
             ))
         } else {
             None
         };
         for (lane, weight) in chunk.iter_mut().rev().enumerate() {
-            if !(doh1 || doh2 || doh3) {
+            if !recurrence.active.iter().any(|&active| active) {
                 break 'chunks;
             }
             let i = newest - lane;
-            let lolimit2 = lolimit1;
-            let hilimit2 = hilimit1;
-            lolimit1 = hilimit2;
-            hilimit1 = curtime - times[i - 1];
-            delta1 = times[i] - times[i - 1];
-
+            let high = curtime - times[i - 1];
+            let delta = times[i] - times[i - 1];
+            let coupled = i <= aux;
             let endpoint = batch.as_ref().map_or_else(
-                || kernels.at(hilimit1, [doh1, doh2 && i <= aux, doh3 && i <= aux]),
+                || kernels.at(high, recurrence.enabled(coupled)),
                 |values| values[lane],
             );
-            if doh1 {
-                let h1lovalue1 = h1hivalue1;
-                let h1dummy2 = h1dummy1;
-                h1hivalue1 = endpoint[0];
-                h1dummy1 = (h1hivalue1 - h1lovalue1) / delta1;
-                weight[0] = h1dummy1 - h1dummy2;
-                if weight[0].abs() <= h1relval {
-                    doh1 = false;
-                }
-            }
-            if i <= aux {
-                if doh2 {
-                    let h2lovalue2 = h2lovalue1;
-                    let h2hivalue2 = h2hivalue1;
-                    let h2dummy2 = h2dummy1;
-                    h2lovalue1 = h2hivalue2;
-                    h2hivalue1 = endpoint[1];
-                    h2dummy1 = twiceintlinfunc(
-                        lolimit1, hilimit1, lolimit1, h2lovalue1, h2hivalue1, lolimit1, hilimit1,
-                    ) / delta1;
-                    weight[1] = h2dummy1 - h2dummy2
-                        + intlinfunc(
-                            lolimit2, hilimit2, h2lovalue2, h2hivalue2, lolimit2, hilimit2,
-                        );
-                    if weight[1].abs() <= h2relval {
-                        doh2 = false;
-                    }
-                }
-                if doh3 {
-                    let h3lovalue1 = h3hivalue1;
-                    let h3dummy2 = h3dummy1;
-                    h3hivalue1 = endpoint[2];
-                    h3dummy1 = intlinfunc(
-                        lolimit1, hilimit1, h3lovalue1, h3hivalue1, lolimit1, hilimit1,
-                    ) / delta1;
-                    weight[2] = h3dummy1 - h3dummy2;
-                    if weight[2].abs() <= h3relval {
-                        doh3 = false;
-                    }
-                }
-            }
+            recurrence.advance(high, delta, coupled, endpoint, weight);
         }
     }
     out.aux_index = aux;
