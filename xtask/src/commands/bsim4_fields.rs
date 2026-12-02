@@ -268,8 +268,7 @@ fn emit_struct(
     // Emit only the named mutation interfaces used by native device paths.
     // Size-dependent parameters are accessed directly through typed members.
     let accessors: &[(&str, &str)] = match name {
-        "Model" => &[("f64", "real"), ("i32", "int"), ("bool", "flag")],
-        "Instance" => &[("f64", "real"), ("bool", "flag")],
+        "Model" | "Instance" => &[("f64", "real"), ("i32", "int"), ("bool", "flag")],
         "SizeParam" => return Ok(()),
         _ => return Err(format!("unreviewed BSIM4 schema role {name}")),
     };
@@ -812,7 +811,7 @@ mod tests {
         ];
         for (name, integer_access, named_access) in [
             ("Model", true, true),
-            ("Instance", false, true),
+            ("Instance", true, true),
             ("SizeParam", false, false),
         ] {
             let mut output = String::new();
