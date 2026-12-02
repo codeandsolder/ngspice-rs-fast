@@ -64,7 +64,7 @@ impl PrimePrimeNodes {
         ];
         std::array::from_fn(|i| {
             let ([a, b], conductance) = branches[i / 2];
-            let (row, col) = if i % 2 == 0 { (a, b) } else { (b, a) };
+            let (row, col) = if i.is_multiple_of(2) { (a, b) } else { (b, a) };
             (row, col, -m * conductance)
         })
     }
@@ -342,20 +342,20 @@ impl ChargeInput {
 
 /// State layout common to HFET1 and MESA, before family-specific charges.
 pub(super) mod prime_slots {
-    pub const VGS: usize = 0;
-    pub const VGSPP: usize = 1;
-    pub const VGD: usize = 2;
-    pub const VGDPP: usize = 3;
-    pub const CG: usize = 4;
-    pub const CD: usize = 5;
-    pub const CGD: usize = 6;
-    pub const CGS: usize = 7;
-    pub const GM: usize = 8;
-    pub const GDS: usize = 9;
-    pub const GGS: usize = 10;
-    pub const GGD: usize = 11;
-    pub const GGSPP: usize = 12;
-    pub const GGDPP: usize = 13;
+    pub(in crate::devices::hfet) const VGS: usize = 0;
+    pub(in crate::devices::hfet) const VGSPP: usize = 1;
+    pub(in crate::devices::hfet) const VGD: usize = 2;
+    pub(in crate::devices::hfet) const VGDPP: usize = 3;
+    pub(in crate::devices::hfet) const CG: usize = 4;
+    pub(in crate::devices::hfet) const CD: usize = 5;
+    pub(in crate::devices::hfet) const CGD: usize = 6;
+    pub(in crate::devices::hfet) const CGS: usize = 7;
+    pub(in crate::devices::hfet) const GM: usize = 8;
+    pub(in crate::devices::hfet) const GDS: usize = 9;
+    pub(in crate::devices::hfet) const GGS: usize = 10;
+    pub(in crate::devices::hfet) const GGD: usize = 11;
+    pub(in crate::devices::hfet) const GGSPP: usize = 12;
+    pub(in crate::devices::hfet) const GGDPP: usize = 13;
 }
 
 /// Report convergence and publish the common state prefix before model-specific
@@ -535,6 +535,37 @@ mod tests {
     use crate::devices::StateHistory;
 
     const SLOTS: [usize; 2] = [0, 1];
+
+    #[test]
+    fn prime_prime_storage_keeps_order_and_zero_signs_with_aliased_nodes() {
+        let n = PrimePrimeNodes {
+            d: NodeId::new(1),
+            g: NodeId::new(2),
+            s: NodeId::new(3),
+            sp: NodeId::new(4),
+            dp: NodeId::new(5),
+            gp: NodeId::new(6),
+            spp: NodeId::new(4),
+            dpp: NodeId::new(7),
+        };
+        // The source series branch aliases. Its finite raw conductance
+        // becomes +0, and the ordered off-diagonal keeps -0.
+        let series = n.series([1., 2., 3., 4., 5.]);
+        assert_eq!(series, [1., 2., 3., 0., 5.]);
+        let actual = n.storage_edges(2., [series[3], series[4]], [3., -0.]);
+        let expected = [
+            (n.sp, n.spp, -0_f64),
+            (n.spp, n.sp, -0.),
+            (n.gp, n.spp, -6.),
+            (n.spp, n.gp, -6.),
+            (n.dp, n.dpp, -10.),
+            (n.dpp, n.dp, -10.),
+            (n.gp, n.dpp, 0.),
+            (n.dpp, n.gp, 0.),
+        ];
+        let bits = |(row, col, value): RealStamp| (row, col, value.to_bits());
+        assert_eq!(actual.map(bits), expected.map(bits));
+    }
 
     #[test]
     fn initialization_precedes_limiting_and_missing_history_is_exact() {
