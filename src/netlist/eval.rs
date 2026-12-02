@@ -901,7 +901,7 @@ impl ParamScope {
         })
     }
 
-    pub(crate) fn sampler<'a>(
+    pub(in crate::netlist) fn sampler<'a>(
         &'a self,
         location: &'a SourceLoc,
         site: Option<PreparedSite>,
@@ -912,7 +912,7 @@ impl ParamScope {
             .with_cache(self.prepared_cache.as_deref())
     }
 
-    pub(crate) fn evaluate_sampled(
+    pub(in crate::netlist) fn evaluate_sampled(
         &self,
         expression: &ParameterExpression,
         budget: &mut EvalBudget,
@@ -1899,8 +1899,8 @@ fn builtin_call(
             depth + 1,
         );
     }
-    if let Some((def, scope)) = definition {
-        return call(node, root, env, budget, depth, def, scope, arguments);
+    if let Some(definition) = definition {
+        return call(node, root, env, budget, depth, definition, arguments);
     }
     let mut args = Vec::with_capacity(arguments.len());
     for a in arguments {
@@ -1953,7 +1953,7 @@ fn user_call(
             )
             .map_err(|error| fail(node, root, error));
     }
-    let Some((def, scope)) = env.function(name) else {
+    let Some(definition) = env.function(name) else {
         if crate::netlist::bexpr::STATISTICAL_FUNCTIONS.contains(&name) {
             let mut args = Vec::with_capacity(arguments.len());
             for argument in arguments {
@@ -1998,22 +1998,17 @@ fn user_call(
             format_args!("undefined function '{name}' (no .func definition is in scope)"),
         ));
     };
-    call(node, root, env, budget, depth, def, scope, arguments)
+    call(node, root, env, budget, depth, definition, arguments)
 }
 
 /// Evaluates one `.func` call with lazily memoized argument values.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "keeps the positional interface explicit at the reference solver or device boundary"
-)]
 fn call(
     node: &Expr,
     root: ExprSource<'_>,
     env: Env<'_>,
     budget: &mut EvalBudget,
     depth: usize,
-    def: &FunctionDef,
-    scope: &FunctionScope,
+    (def, scope): (&FunctionDef, &FunctionScope),
     args: &[Expr],
 ) -> Result<Real, Failure> {
     if args.len() != def.parameters.len() {
