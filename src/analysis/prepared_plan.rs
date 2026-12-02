@@ -28,6 +28,7 @@ use crate::netlist::{ParsedDeck, ast::Netlist};
 use crate::primitives::{AnalysisKind, Real, SourceLoc, SpiceError, SpiceResult};
 
 mod frontend;
+mod graph;
 mod retention;
 pub use frontend::PreparedOutput;
 
@@ -395,6 +396,7 @@ struct Job<'a> {
     sweeps: BoundIndependentSweeps<'a>,
     targets: Vec<NativeTarget>,
     dc_targets: Vec<NativeTarget>,
+    graph: graph::GraphJob,
 }
 
 impl Job<'_> {
@@ -445,6 +447,8 @@ pub struct PreparedResult<'a> {
     pub output: PreparedOutput,
     /// Every plot produced by this one independent run, in driver order.
     pub plots: Vec<Plot>,
+    /// Graph-linked scalar measurements for the actual requested analysis.
+    pub graph_measurements: Vec<super::measure::Measurement>,
 }
 
 /// A validated source-coordinate plan. Only the current candidate circuit and
@@ -504,6 +508,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 if entry.disposition == Disposition::RequiresBinding
                     && !matches!(&entry.directive, Directive::Sweep { axis } if axis.execution == SweepExecution::Independent)
                     && !frontend::source_frontend(entry)
+                    && !graph::is_graph_operation(entry)
                 {
                     return Err(at(
                         entry,
@@ -565,6 +570,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
                 sweeps,
                 targets,
                 dc_targets,
+                graph: graph::GraphJob::bind(plan, index, selection(entry)?.0, work)?,
             };
             job.validate_recipe_axes()?;
             jobs.push(job);
@@ -740,6 +746,8 @@ impl<'a> PreparedAnalysisPlan<'a> {
                     &mut budget,
                     &mut total_points,
                 )?;
+                let graph_measurements =
+                    job.graph.evaluate(&completed.plots, completed.kind, work)?;
                 result(PreparedResult {
                     entry_index: job.entry_index,
                     entry: job.entry,
@@ -751,6 +759,7 @@ impl<'a> PreparedAnalysisPlan<'a> {
                     config: completed.config,
                     output: completed.output,
                     plots: completed.plots,
+                    graph_measurements,
                 })?;
             }
         }
