@@ -114,20 +114,20 @@ impl OneForm {
         physical_scale: Real,
     ) -> SpiceResult<Self> {
         let order = drive_value.order();
-        let mut slope = vec![0.; order];
+        let mut slope = [0.; crate::maths::taylor::MAX_ORDER];
         let mut degree = 1.;
         for (rate, &value) in slope.iter_mut().zip(&drive_value.coefficients()[1..]) {
             *rate = (degree / scale) * value;
             degree += 1.;
         }
-        let slope = Jet::from_coefficients(slope)?;
+        let slope = Jet::from_coefficients(slope[..order].iter().copied())?;
         let coefficient_value =
-            Jet::from_coefficients(coefficient.value.coefficients()[..order].to_vec())?;
+            Jet::from_coefficients(coefficient.value.coefficients()[..order].iter().copied())?;
         let value = coefficient_value.multiply(&slope).scale(physical_scale);
         value.check()?;
         let mut state = absolute_gradients(coefficient, controls);
         for (_, gradient) in &mut state {
-            *gradient = Jet::from_coefficients(gradient.coefficients()[..order].to_vec())?
+            *gradient = Jet::from_coefficients(gradient.coefficients()[..order].iter().copied())?
                 .multiply(&slope)
                 .scale(physical_scale);
             gradient.check()?;

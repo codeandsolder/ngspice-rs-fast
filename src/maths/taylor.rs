@@ -8,6 +8,9 @@ mod arithmetic;
 pub mod differential;
 pub(crate) mod implicit;
 mod local;
+mod storage;
+pub(crate) use storage::CoefficientWorkspace;
+use storage::Coefficients;
 #[cfg(test)]
 mod tests;
 
@@ -161,13 +164,13 @@ pub(crate) struct Jet {
     // The full requested order remains visible to MNA scatter and history.
     // Only the active prefix participates in arithmetic. Padding created by
     // a known constant/affine law is absent, not a series of IEEE operands.
-    coefficients: Vec<Real>,
+    coefficients: Coefficients,
     active_len: usize,
 }
 
 impl Jet {
     pub(crate) fn constant(order: usize, value: Real) -> Self {
-        let mut coefficients = vec![0.; order + 1];
+        let mut coefficients = Coefficients::zeroed(order + 1);
         coefficients[0] = value;
         Self {
             coefficients,
@@ -184,13 +187,21 @@ impl Jet {
         jet
     }
 
-    pub(crate) fn from_coefficients(coefficients: Vec<Real>) -> SpiceResult<Self> {
-        if coefficients.is_empty() || coefficients.len() > MAX_ORDER + 1 {
+    pub(crate) fn from_coefficients(
+        coefficients: impl IntoIterator<Item = Real, IntoIter: ExactSizeIterator>,
+    ) -> SpiceResult<Self> {
+        let coefficients = coefficients.into_iter();
+        let len = coefficients.len();
+        if len == 0 || len > MAX_ORDER + 1 {
             return Err(SpiceError::circuit("invalid local Taylor order"));
         }
+        let mut storage = Coefficients::zeroed(len);
+        for (slot, value) in storage.iter_mut().zip(coefficients) {
+            *slot = value;
+        }
         let jet = Self {
-            active_len: coefficients.len(),
-            coefficients,
+            active_len: len,
+            coefficients: storage,
         };
         jet.check()?;
         Ok(jet)
@@ -205,7 +216,7 @@ impl Jet {
     }
 
     fn resize_order(&mut self, order: usize) {
-        self.coefficients.resize(order + 1, 0.);
+        self.coefficients.resize(order + 1);
         self.active_len = self.active_len.min(order + 1);
     }
 
@@ -491,9 +502,9 @@ impl Jet {
     /// even when the rounded primal is exactly one or minus one.
     pub(crate) fn tanh(&self) -> Self {
         let active_len = self.nonlinear_len();
-        let mut slope = vec![0.; active_len - 1];
+        let mut slope = [0.; MAX_ORDER];
         Self::computed(self.order(), active_len, |output| {
-            coefficients::tanh(self.active(), output, &mut slope)
+            coefficients::tanh(self.active(), output, &mut slope[..active_len - 1])
         })
     }
 
@@ -515,6 +526,6 @@ impl Jet {
 
     pub(crate) fn finish(self) -> SpiceResult<Vec<Real>> {
         self.check()?;
-        Ok(self.coefficients)
+        Ok(self.coefficients.into_vec())
     }
 }

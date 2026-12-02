@@ -864,8 +864,9 @@ impl LinearSystem {
             )?));
         }
         for source in &self.sources {
-            let jet = source.waveform.taylor_at(t, scale, order, limit)?;
-            for (rhs, value) in coefficients.iter_mut().zip(jet) {
+            let jet = source.waveform.jet(t, scale, order, limit)?;
+            jet.check()?;
+            for (rhs, &value) in coefficients.iter_mut().zip(jet.coefficients()) {
                 for &(row, sign) in &source.rows {
                     rhs.add_to(row, sign * value)?;
                 }

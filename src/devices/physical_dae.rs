@@ -149,6 +149,7 @@ pub struct PhysicalDae<'run, 'circuit> {
     rate_bindings: Vec<RateHistoryBinding>,
     auxiliary_slots: Vec<usize>,
     auxiliary_rows: Vec<std::ops::Range<usize>>,
+    coefficients: crate::maths::taylor::CoefficientWorkspace,
 }
 
 impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
@@ -218,6 +219,7 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             rate_bindings: bindings.rates,
             auxiliary_slots,
             auxiliary_rows,
+            coefficients: Default::default(),
             point: PhysicalDaePoint {
                 residual: Vector::zeros(n),
                 charge: Vector::zeros(n),
@@ -293,7 +295,8 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         scale: Real,
         limit: Limit,
     ) -> SpiceResult<PhysicalDaeTaylor> {
-        self.evaluate_taylor_inner(state, time, scale, limit, false)
+        self.coefficients
+            .evaluate(|| self.evaluate_taylor_inner(state, time, scale, limit, false))
     }
 
     pub(crate) fn evaluate_taylor_with_guards(
@@ -303,7 +306,8 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         scale: Real,
         limit: Limit,
     ) -> SpiceResult<PhysicalDaeTaylor> {
-        self.evaluate_taylor_inner(state, time, scale, limit, true)
+        self.coefficients
+            .evaluate(|| self.evaluate_taylor_inner(state, time, scale, limit, true))
     }
 
     fn evaluate_taylor_inner(
@@ -787,8 +791,7 @@ impl TaylorContext<'_> {
                 Jet::from_coefficients(
                     self.state
                         .iter()
-                        .map(|x| x.get(column).unwrap_or(Real::NAN))
-                        .collect(),
+                        .map(|x| x.get(column).unwrap_or(Real::NAN)),
                 )
             },
         )
