@@ -1747,19 +1747,16 @@ pub(super) fn reverse_depletion(v: Real, cz: Real, pot: Real, m: Real) -> (Real,
     if cz == 0. {
         return (cz * v, cz);
     }
-    match m {
-        // Only this exact exponent admits the square-root law.
-        0.5 => {
-            let root = (1. - v / pot).sqrt();
-            (cz * (v / 1_f64.midpoint(root)), cz / root)
-        }
-        _ => {
-            let logarithm = (-v / pot).ln_1p();
-            (
-                pot * cz * depletion_integral(logarithm, m),
-                cz * (-m * logarithm).exp(),
-            )
-        }
+    // Only this exact exponent admits the square-root law.
+    if let 0.5 = m {
+        let root = (1. - v / pot).sqrt();
+        (cz * (v / 1_f64.midpoint(root)), cz / root)
+    } else {
+        let logarithm = (-v / pot).ln_1p();
+        (
+            pot * cz * depletion_integral(logarithm, m),
+            cz * (-m * logarithm).exp(),
+        )
     }
 }
 
