@@ -15,7 +15,7 @@ use crate::{
     primitives::{NodeId, Real, SpiceResult},
 };
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn close(actual: Real, expected: Real) {
     assert!(
@@ -51,7 +51,7 @@ struct VerificationCircuit {
 fn verification_circuit<K: Kernel>(
     artifact: &Arc<Artifact<K>>,
     nominal: &[Real],
-) -> Result<VerificationCircuit, Box<dyn std::error::Error>> {
+) -> TestResult<VerificationCircuit> {
     let descriptor = artifact.descriptor();
     let mut circuit = Circuit::new();
     let mut bindings = Vec::new();
@@ -473,13 +473,9 @@ fn producer_guards_use_intrinsic_germ_and_exact_one_sided_selection() -> TestRes
     Ok(())
 }
 
-fn germ_only_artifact() -> Result<
-    (
-        Arc<Artifact<impl Kernel<Prepared = Real>>>,
-        Arc<std::sync::atomic::AtomicUsize>,
-    ),
-    Box<dyn std::error::Error>,
-> {
+type GermFixture<K> = (Arc<Artifact<K>>, Arc<std::sync::atomic::AtomicUsize>);
+
+fn germ_only_artifact() -> TestResult<GermFixture<impl Kernel<Prepared = Real>>> {
     use model_kernel_api::{
         ABI_VERSION, Descriptor, Equation, Error, Parameter, Point,
         taylor::{TaylorCapability, TaylorPoint},

@@ -528,7 +528,7 @@ fn unrelated_candidate_retains_context_only_storage_preparation() {
 
 type NativeRuntimeOwner = std::rc::Rc<std::cell::RefCell<crate::devices::osdi::NativeRuntime>>;
 
-fn native_osdi_fixture() -> anyhow::Result<(Circuit, NativeRuntimeOwner)> {
+fn native_osdi_fixture() -> anyhow::Result<(NativeRuntimeOwner, Circuit)> {
     use crate::devices::osdi::{AdmittedModule, NativeDevice, NativeRuntime, SimulationParameters};
     use model_prepare_osdi::binding::Scope;
     use sha2::{Digest, Sha256};
@@ -580,13 +580,13 @@ fn native_osdi_fixture() -> anyhow::Result<(Circuit, NativeRuntimeOwner)> {
         1000.,
     )?))?;
     circuit.finalize()?;
-    Ok((circuit, runtime))
+    Ok((runtime, circuit))
 }
 
 #[test]
 #[ignore = "requires explicitly compiled native host and stateful ABI fixture"]
 fn native_osdi_sessions_follow_exact_setup_dependencies() -> anyhow::Result<()> {
-    let (circuit, _runtime) = native_osdi_fixture()?;
+    let (_runtime, circuit) = native_osdi_fixture()?;
     let ordinal = circuit
         .devices()
         .iter()
