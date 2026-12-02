@@ -74,20 +74,9 @@ const K_OVER_Q: Real = BOLTZMANN / CHARGE;
 /// The state slots of `HFETAload`'s `CKTstate0`, in the port's own order. Each
 /// charge is followed by its derivative, as `CKTterr`/`NIintegrate` require.
 mod slot {
-    pub(super) const VGS: usize = 0;
-    pub(super) const VGSPP: usize = 1;
-    pub(super) const VGD: usize = 2;
-    pub(super) const VGDPP: usize = 3;
-    pub(super) const CG: usize = 4;
-    pub(super) const CD: usize = 5;
-    pub(super) const CGD: usize = 6;
-    pub(super) const CGS: usize = 7;
-    pub(super) const GM: usize = 8;
-    pub(super) const GDS: usize = 9;
-    pub(super) const GGS: usize = 10;
-    pub(super) const GGD: usize = 11;
-    pub(super) const GGSPP: usize = 12;
-    pub(super) const GGDPP: usize = 13;
+    pub(super) use super::super::lifecycle::prime_slots::{
+        CD, CG, CGD, CGS, GDS, GGD, GGDPP, GGS, GGSPP, GM, VGD, VGDPP, VGS, VGSPP,
+    };
     pub(super) const GMG: usize = 14;
     pub(super) const GMD: usize = 15;
     pub(super) const QGS: usize = 16;
@@ -423,6 +412,57 @@ impl Nodes {
             edge(self.g, self.gp, derived.ggate),
             edge(self.sp, self.spp, derived.tgi),
             edge(self.dp, self.dpp, derived.tgf),
+        ]
+    }
+}
+
+impl Nodes {
+    /// HFET1's ordered AC and reset real Jacobian. Only a transient
+    /// companion produces the prime-prime conductances, so both are zero here.
+    fn ac_jacobian(
+        self,
+        derived: &Derived,
+        m: Real,
+        point: &Point,
+        gds: Real,
+    ) -> [super::lifecycle::RealStamp; 28] {
+        let n = self;
+        let (gm, ggs, ggd) = (point.gm, point.ggs, point.ggd);
+        let (source_companion, drain_companion) = (0., 0.);
+        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(derived);
+        [
+            (n.d, n.d, m * drain_series),
+            (n.s, n.s, m * source_series),
+            (
+                n.gp,
+                n.gp,
+                m * (ggd + ggs + source_companion + drain_companion + gate_series),
+            ),
+            (n.dp, n.dp, m * (gds + ggd + drain_series + tgf)),
+            (n.sp, n.sp, m * (gds + gm + ggs + source_series + tgi)),
+            (n.spp, n.spp, m * (tgi + source_companion)),
+            (n.dpp, n.dpp, m * (tgf + drain_companion)),
+            (n.d, n.dp, -m * drain_series),
+            (n.dp, n.d, -m * drain_series),
+            (n.s, n.sp, -m * source_series),
+            (n.sp, n.s, -m * source_series),
+            (n.gp, n.dp, m * -ggd),
+            (n.dp, n.gp, m * (gm - ggd)),
+            (n.gp, n.sp, m * -ggs),
+            (n.sp, n.gp, m * (-ggs - gm)),
+            (n.dp, n.sp, m * (-gds - gm)),
+            (n.sp, n.dp, m * -gds),
+            (n.sp, n.spp, -m * tgi),
+            (n.spp, n.sp, -m * tgi),
+            (n.gp, n.spp, -m * source_companion),
+            (n.spp, n.gp, -m * source_companion),
+            (n.dp, n.dpp, -m * tgf),
+            (n.dpp, n.dp, -m * tgf),
+            (n.gp, n.dpp, -m * drain_companion),
+            (n.dpp, n.gp, -m * drain_companion),
+            (n.g, n.g, m * gate_series),
+            (n.g, n.gp, -m * gate_series),
+            (n.gp, n.g, -m * gate_series),
         ]
     }
 }
@@ -856,8 +896,9 @@ impl Point {
         cqds: Real,
     ) -> SpiceResult<()> {
         let point = self;
-        start.report(
+        super::lifecycle::store_prime_prefix(
             &mut context.states,
+            start,
             Linearization {
                 voltage: [point.vgs, point.vgd],
                 gate_current: point.cg,
@@ -867,20 +908,10 @@ impl Point {
                 source_conductance: point.ggs,
                 drain_conductance: point.ggd,
             },
+            gate.voltage,
+            [point.cgs, point.cgd],
         )?;
         for (index, value) in [
-            (slot::VGS, point.vgs),
-            (slot::VGSPP, gate.voltage[0]),
-            (slot::VGD, point.vgd),
-            (slot::VGDPP, gate.voltage[1]),
-            (slot::CG, point.cg),
-            (slot::CD, point.cd),
-            (slot::CGD, point.cgd),
-            (slot::CGS, point.cgs),
-            (slot::GM, point.gm),
-            (slot::GDS, point.gds),
-            (slot::GGS, point.ggs),
-            (slot::GGD, point.ggd),
             (slot::GGSPP, gate.conductance[0]),
             (slot::GGDPP, gate.conductance[1]),
             (slot::GMG, point.gmg),
@@ -1407,8 +1438,6 @@ impl Device for Hfet1 {
         let vgd = pol * (voltage(self.nodes.gp) - voltage(self.nodes.dp));
         let m = self.instance.m;
         let point = self.point(&derived, vgs, vgd, context.model_context.gmin)?;
-        let (gm, ggs, ggd, source_companion, drain_companion) =
-            (point.gm, point.ggs, point.ggd, 0., 0.);
         let mut gds = point.gds;
         if self.model.kappa != 0. && derived.delf != 0. {
             let f = context.model_context.frequency;
@@ -1416,41 +1445,7 @@ impl Device for Hfet1 {
                 .mul_add(1. + ((f - derived.fgds) / derived.delf).tanh(), 1.);
         }
         let n = self.nodes;
-        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(&derived);
-        for (a, b, value) in [
-            (n.d, n.d, m * drain_series),
-            (n.s, n.s, m * source_series),
-            (
-                n.gp,
-                n.gp,
-                m * (ggd + ggs + source_companion + drain_companion + gate_series),
-            ),
-            (n.dp, n.dp, m * (gds + ggd + drain_series + tgf)),
-            (n.sp, n.sp, m * (gds + gm + ggs + source_series + tgi)),
-            (n.spp, n.spp, m * (tgi + source_companion)),
-            (n.dpp, n.dpp, m * (tgf + drain_companion)),
-            (n.d, n.dp, -m * drain_series),
-            (n.dp, n.d, -m * drain_series),
-            (n.s, n.sp, -m * source_series),
-            (n.sp, n.s, -m * source_series),
-            (n.gp, n.dp, m * -ggd),
-            (n.dp, n.gp, m * (gm - ggd)),
-            (n.gp, n.sp, m * -ggs),
-            (n.sp, n.gp, m * (-ggs - gm)),
-            (n.dp, n.sp, m * (-gds - gm)),
-            (n.sp, n.dp, m * -gds),
-            (n.sp, n.spp, -m * tgi),
-            (n.spp, n.sp, -m * tgi),
-            (n.gp, n.spp, -m * source_companion),
-            (n.spp, n.gp, -m * source_companion),
-            (n.dp, n.dpp, -m * tgf),
-            (n.dpp, n.dp, -m * tgf),
-            (n.gp, n.dpp, -m * drain_companion),
-            (n.dpp, n.gp, -m * drain_companion),
-            (n.g, n.g, m * gate_series),
-            (n.g, n.gp, -m * gate_series),
-            (n.gp, n.g, -m * gate_series),
-        ] {
+        for (a, b, value) in n.ac_jacobian(&derived, m, &point, gds) {
             if let (Some(r), Some(c)) = (row(a), row(b)) {
                 context.system.a.add(r, c, value)?;
             }
@@ -1904,9 +1899,6 @@ impl ResetAcDevice for Hfet1 {
             zero,
             context.model_context.gmin,
         )?;
-        let (gm, ggs, ggd) = (point.gm, point.ggs, point.ggd);
-        // Only the transient companion writes `ggspp`/`ggdpp`.
-        let (source_companion, drain_companion) = (0., 0.);
         let derived = current.derived(temperature)?;
         let xds = current.model.cds * omega;
         let (xgs, xgd) = (0. * omega, 0. * omega);
@@ -1918,41 +1910,7 @@ impl ResetAcDevice for Hfet1 {
         }
         let m = current.instance.m;
         let n = current.nodes;
-        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(&derived);
-        let real = [
-            (n.d, n.d, m * drain_series),
-            (n.s, n.s, m * source_series),
-            (
-                n.gp,
-                n.gp,
-                m * (ggd + ggs + source_companion + drain_companion + gate_series),
-            ),
-            (n.dp, n.dp, m * (gds + ggd + drain_series + tgf)),
-            (n.sp, n.sp, m * (gds + gm + ggs + source_series + tgi)),
-            (n.spp, n.spp, m * (tgi + source_companion)),
-            (n.dpp, n.dpp, m * (tgf + drain_companion)),
-            (n.d, n.dp, -(m * drain_series)),
-            (n.dp, n.d, -(m * drain_series)),
-            (n.s, n.sp, -(m * source_series)),
-            (n.sp, n.s, -(m * source_series)),
-            (n.gp, n.dp, -(m * ggd)),
-            (n.dp, n.gp, m * (gm - ggd)),
-            (n.gp, n.sp, -(m * ggs)),
-            (n.sp, n.gp, m * (-ggs - gm)),
-            (n.dp, n.sp, m * (-gds - gm)),
-            (n.sp, n.dp, -(m * gds)),
-            (n.sp, n.spp, -(m * tgi)),
-            (n.spp, n.sp, -(m * tgi)),
-            (n.gp, n.spp, -(m * source_companion)),
-            (n.spp, n.gp, -(m * source_companion)),
-            (n.dp, n.dpp, -(m * tgf)),
-            (n.dpp, n.dp, -(m * tgf)),
-            (n.gp, n.dpp, -(m * drain_companion)),
-            (n.dpp, n.gp, -(m * drain_companion)),
-            (n.g, n.g, m * gate_series),
-            (n.g, n.gp, -(m * gate_series)),
-            (n.gp, n.g, -(m * gate_series)),
-        ];
+        let real = n.ac_jacobian(&derived, m, &point, gds);
         let imaginary = [
             (n.gp, n.gp, m * (xgd + xgs)),
             (n.dpp, n.dpp, m * xgd),

@@ -27,9 +27,7 @@ mod taylor;
 const DRIVE: [usize; 2] = [slot::COUNT, slot::COUNT + 2];
 const STATE_COUNT: usize = slot::COUNT + 4;
 
-use super::lifecycle::{
-    ChargeInput, Linearization, PrimePrimeLoad, Start, accepted, charge_step, prime_prime,
-};
+use super::lifecycle::{Linearization, PrimePrimeLoad, Start, gate_charge_step, prime_prime};
 use super::{NodeSetup, TemperatureCache, given_celsius, physical_temperature};
 use crate::devices::hfet::{Instance, Model};
 use crate::devices::initial::InstanceInitial;
@@ -69,20 +67,9 @@ const SWEEPABLE: [&str; 8] = ["l", "w", "m", "icvds", "icvgs", "td", "ts", "dtem
 /// `MESAnumStates` has a different one, which nothing here needs). Each charge
 /// is followed by its derivative, as `CKTterr` and `NIintegrate` require.
 mod slot {
-    pub(super) const VGS: usize = 0;
-    pub(super) const VGSPP: usize = 1;
-    pub(super) const VGD: usize = 2;
-    pub(super) const VGDPP: usize = 3;
-    pub(super) const CG: usize = 4;
-    pub(super) const CD: usize = 5;
-    pub(super) const CGD: usize = 6;
-    pub(super) const CGS: usize = 7;
-    pub(super) const GM: usize = 8;
-    pub(super) const GDS: usize = 9;
-    pub(super) const GGS: usize = 10;
-    pub(super) const GGD: usize = 11;
-    pub(super) const GGSPP: usize = 12;
-    pub(super) const GGDPP: usize = 13;
+    pub(super) use super::super::lifecycle::prime_slots::{
+        CD, CG, CGD, CGS, GDS, GGD, GGDPP, GGS, GGSPP, GM, VGD, VGDPP, VGS, VGSPP,
+    };
     /// C `MESAqgs`/`MESAcqgs` and `MESAqgd`/`MESAcqgd`: the accumulated gate
     /// charges and their integrated derivatives.
     pub(super) const QGS: usize = 14;
@@ -214,6 +201,94 @@ impl Nodes {
     }
 }
 
+/// The real MESA matrix, split at the reference load-order boundaries.
+struct Jacobian {
+    external: [super::lifecycle::RealStamp; 5],
+    channel_diagonal: [super::lifecycle::RealStamp; 3],
+    edges: [super::lifecycle::RealStamp; 12],
+    storage_edges: [super::lifecycle::RealStamp; 8],
+}
+
+impl Jacobian {
+    /// DC visits the channel diagonals before the edges; the small-signal
+    /// order is shared by ordinary AC and sensitivity reconstruction.
+    fn sections(&self, dc: bool) -> [&[super::lifecycle::RealStamp]; 4] {
+        let middle = if dc {
+            [&self.channel_diagonal[..], &self.edges[..]]
+        } else {
+            [&self.edges[..], &self.channel_diagonal[..]]
+        };
+        [&self.external, middle[0], middle[1], &self.storage_edges]
+    }
+
+    fn entries(&self, dc: bool) -> impl Iterator<Item = super::lifecycle::RealStamp> + '_ {
+        self.sections(dc).into_iter().flatten().copied()
+    }
+
+    fn reset(&self) -> impl Iterator<Item = crate::devices::sensitivity::ResetStamp> + Clone + '_ {
+        self.sections(false)
+            .into_iter()
+            .flat_map(|section| node_stamps(section, StampPart::Real))
+    }
+}
+
+impl Nodes {
+    /// MESAload, MESAacLoad and sensitivity reset have identical real
+    /// coefficients but distinct accumulation order at aliased nodes.
+    fn jacobian(
+        self,
+        derived: &Derived,
+        m: Real,
+        [gm, gds, ggs, ggd]: [Real; 4],
+        [source_companion, drain_companion]: [Real; 2],
+    ) -> Jacobian {
+        let n = self;
+        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(derived);
+        Jacobian {
+            external: [
+                (n.d, n.d, m * drain_series),
+                (n.s, n.s, m * source_series),
+                (n.g, n.g, m * gate_series),
+                (n.spp, n.spp, m * (tgi + source_companion)),
+                (n.dpp, n.dpp, m * (tgf + drain_companion)),
+            ],
+            channel_diagonal: [
+                (
+                    n.gp,
+                    n.gp,
+                    m * (ggd + ggs + gate_series + source_companion + drain_companion),
+                ),
+                (n.dp, n.dp, m * (gds + ggd + drain_series + tgf)),
+                (n.sp, n.sp, m * (gds + gm + ggs + source_series + tgi)),
+            ],
+            edges: [
+                (n.d, n.dp, -m * drain_series),
+                (n.dp, n.d, -m * drain_series),
+                (n.s, n.sp, -m * source_series),
+                (n.sp, n.s, -m * source_series),
+                (n.g, n.gp, -m * gate_series),
+                (n.gp, n.g, -m * gate_series),
+                (n.gp, n.dp, m * -ggd),
+                (n.gp, n.sp, m * -ggs),
+                (n.dp, n.gp, m * (gm - ggd)),
+                (n.dp, n.sp, m * (-gds - gm)),
+                (n.sp, n.gp, m * (-ggs - gm)),
+                (n.sp, n.dp, m * -gds),
+            ],
+            storage_edges: [
+                (n.sp, n.spp, -m * tgi),
+                (n.spp, n.sp, -m * tgi),
+                (n.gp, n.spp, -m * source_companion),
+                (n.spp, n.gp, -m * source_companion),
+                (n.dp, n.dpp, -m * tgf),
+                (n.dpp, n.dp, -m * tgf),
+                (n.gp, n.dpp, -m * drain_companion),
+                (n.dpp, n.gp, -m * drain_companion),
+            ],
+        }
+    }
+}
+
 /// A decoded channel selector. The raw floating-point level remains in
 /// the model record so fractional sensitivity perturbations stay invalid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,8 +348,9 @@ impl Point {
         [qgs, qgd]: [Real; 2],
     ) -> SpiceResult<()> {
         let point = self;
-        start.report(
+        super::lifecycle::store_prime_prefix(
             &mut context.states,
+            start,
             Linearization {
                 voltage: [point.vgs, point.vgd],
                 gate_current: point.cg,
@@ -284,20 +360,10 @@ impl Point {
                 source_conductance: point.ggs,
                 drain_conductance: point.ggd,
             },
+            gate.voltage,
+            [point.cgs, point.cgd],
         )?;
         for (index, value) in [
-            (slot::VGS, point.vgs),
-            (slot::VGSPP, gate.voltage[0]),
-            (slot::VGD, point.vgd),
-            (slot::VGDPP, gate.voltage[1]),
-            (slot::CG, point.cg),
-            (slot::CD, point.cd),
-            (slot::CGD, point.cgd),
-            (slot::CGS, point.cgs),
-            (slot::GM, point.gm),
-            (slot::GDS, point.gds),
-            (slot::GGS, point.ggs),
-            (slot::GGD, point.ggd),
             (slot::GGSPP, gate.conductance[0]),
             (slot::CQGS, gate.derivative[0]),
             (slot::GGDPP, gate.conductance[1]),
@@ -857,44 +923,13 @@ impl Mesa {
             self.nodes.spp,
             f64::mul_add(source_companion, -source_charge_bias, source_rate),
         )?;
-        let (gds, gm) = (point.gds, point.gm);
-        let (ggs, ggd) = (point.ggs, point.ggd);
-        let n = self.nodes;
-        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(derived);
-        for (row, col, value) in [
-            (n.d, n.d, m * drain_series),
-            (n.s, n.s, m * source_series),
-            (n.g, n.g, m * gate_series),
-            (n.spp, n.spp, m * (tgi + source_companion)),
-            (n.dpp, n.dpp, m * (tgf + drain_companion)),
-            (
-                n.gp,
-                n.gp,
-                m * (ggd + ggs + gate_series + source_companion + drain_companion),
-            ),
-            (n.dp, n.dp, m * (gds + ggd + drain_series + tgf)),
-            (n.sp, n.sp, m * (gds + gm + ggs + source_series + tgi)),
-            (n.d, n.dp, -m * drain_series),
-            (n.dp, n.d, -m * drain_series),
-            (n.s, n.sp, -m * source_series),
-            (n.sp, n.s, -m * source_series),
-            (n.g, n.gp, -m * gate_series),
-            (n.gp, n.g, -m * gate_series),
-            (n.gp, n.dp, -m * ggd),
-            (n.gp, n.sp, -m * ggs),
-            (n.dp, n.gp, m * (gm - ggd)),
-            (n.dp, n.sp, m * (-gds - gm)),
-            (n.sp, n.gp, m * (-ggs - gm)),
-            (n.sp, n.dp, -m * gds),
-            (n.sp, n.spp, -m * tgi),
-            (n.spp, n.sp, -m * tgi),
-            (n.gp, n.spp, -m * source_companion),
-            (n.spp, n.gp, -m * source_companion),
-            (n.dp, n.dpp, -m * tgf),
-            (n.dpp, n.dp, -m * tgf),
-            (n.gp, n.dpp, -m * drain_companion),
-            (n.dpp, n.gp, -m * drain_companion),
-        ] {
+        let jacobian = self.nodes.jacobian(
+            derived,
+            m,
+            [point.gm, point.gds, point.ggs, point.ggd],
+            gate.conductance,
+        );
+        for (row, col, value) in jacobian.entries(true) {
             context.stamp(row, col, value)?;
         }
         Ok(())
@@ -1153,22 +1188,13 @@ impl Device for Mesa {
         let mut cd = point.cd;
         let (mut source_companion, mut drain_companion, mut source_rate, mut drain_rate) =
             (0., 0., 0., 0.);
-        let step = charge_step(
-            &mut context.states,
-            context.mode,
-            context.integration,
-            context.forcing.is_some(),
+        let step = gate_charge_step(
+            context,
             "MESA",
-            [
-                ChargeInput::new(slot::QGS, source_charge_bias, point.capgs),
-                ChargeInput::new(slot::QGD, drain_charge_bias, point.capgd),
-            ],
-            |states| {
-                [
-                    accepted(states, slot::VGSPP, source_charge_bias),
-                    accepted(states, slot::VGDPP, drain_charge_bias),
-                ]
-            },
+            [slot::QGS, slot::QGD],
+            [slot::VGSPP, slot::VGDPP],
+            [source_charge_bias, drain_charge_bias],
+            [point.capgs, point.capgd],
         )?;
         let [qgs, qgd] = step.charges;
         if let Some([gs, gd]) = step.companions {
@@ -1278,41 +1304,13 @@ impl Device for Mesa {
                 .then_some(context.model_context.frequency),
         )?;
         let n = self.nodes;
-        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(&derived);
-        for (a, b, value) in [
-            (n.d, n.d, m * drain_series),
-            (n.s, n.s, m * source_series),
-            (n.g, n.g, m * gate_series),
-            (n.spp, n.spp, m * (tgi + source_companion)),
-            (n.dpp, n.dpp, m * (tgf + drain_companion)),
-            (n.d, n.dp, -m * drain_series),
-            (n.dp, n.d, -m * drain_series),
-            (n.s, n.sp, -m * source_series),
-            (n.sp, n.s, -m * source_series),
-            (n.g, n.gp, -m * gate_series),
-            (n.gp, n.g, -m * gate_series),
-            (n.gp, n.dp, m * -ggd),
-            (n.gp, n.sp, m * -ggs),
-            (n.dp, n.gp, m * (gm - ggd)),
-            (n.dp, n.sp, m * (-gds - gm)),
-            (n.sp, n.gp, m * (-ggs - gm)),
-            (n.sp, n.dp, m * -gds),
-            (
-                n.gp,
-                n.gp,
-                m * (ggd + ggs + gate_series + source_companion + drain_companion),
-            ),
-            (n.dp, n.dp, m * (gds + ggd + drain_series + tgf)),
-            (n.sp, n.sp, m * (gds + gm + ggs + source_series + tgi)),
-            (n.sp, n.spp, -m * tgi),
-            (n.spp, n.sp, -m * tgi),
-            (n.gp, n.spp, -m * source_companion),
-            (n.spp, n.gp, -m * source_companion),
-            (n.dp, n.dpp, -m * tgf),
-            (n.dpp, n.dp, -m * tgf),
-            (n.gp, n.dpp, -m * drain_companion),
-            (n.dpp, n.gp, -m * drain_companion),
-        ] {
+        let jacobian = n.jacobian(
+            &derived,
+            m,
+            [gm, gds, ggs, ggd],
+            [source_companion, drain_companion],
+        );
+        for (a, b, value) in jacobian.entries(false) {
             if let (Some(r), Some(c)) = (row(a), row(b)) {
                 context.system.a.add(r, c, value)?;
             }
@@ -1787,50 +1785,14 @@ impl ResetAcDevice for Mesa {
         } else {
             (point.gm, point.gds)
         };
-        let (ggs, ggd, source_companion, drain_companion) = (point.ggs, point.ggd, 0., 0.);
         let c = current.derived(temperature, nominal)?;
-        let m = current.instance.m;
-        let n = current.nodes;
-        let [drain_series, source_series, gate_series, tgi, tgf] = n.series(&c);
-        let stamps = [
-            (n.d, n.d, m * drain_series),
-            (n.s, n.s, m * source_series),
-            (n.g, n.g, m * gate_series),
-            (n.spp, n.spp, m * (tgi + source_companion)),
-            (n.dpp, n.dpp, m * (tgf + drain_companion)),
-            (n.d, n.dp, -(m * drain_series)),
-            (n.dp, n.d, -(m * drain_series)),
-            (n.s, n.sp, -(m * source_series)),
-            (n.sp, n.s, -(m * source_series)),
-            (n.g, n.gp, -(m * gate_series)),
-            (n.gp, n.g, -(m * gate_series)),
-            (n.gp, n.dp, m * (-ggd)),
-            (n.gp, n.sp, m * (-ggs)),
-            (n.dp, n.gp, m * (gm - ggd)),
-            (n.dp, n.sp, m * (-gds - gm)),
-            (n.sp, n.gp, m * (-ggs - gm)),
-            (n.sp, n.dp, m * (-gds)),
-            (
-                n.gp,
-                n.gp,
-                m * (ggd + ggs + gate_series + source_companion + drain_companion),
-            ),
-            (n.dp, n.dp, m * (gds + ggd + drain_series + tgf)),
-            (n.sp, n.sp, m * (gds + gm + ggs + source_series + tgi)),
-            (n.sp, n.spp, -(m * tgi)),
-            (n.spp, n.sp, -(m * tgi)),
-            (n.gp, n.spp, -(m * source_companion)),
-            (n.spp, n.gp, -(m * source_companion)),
-            (n.dp, n.dpp, -(m * tgf)),
-            (n.dpp, n.dp, -(m * tgf)),
-            (n.gp, n.dpp, -(m * drain_companion)),
-            (n.dpp, n.gp, -(m * drain_companion)),
-        ];
-        stamp_reset(
-            &current.name,
-            node_stamps(&stamps, StampPart::Real),
-            context,
-        )
+        let jacobian = current.nodes.jacobian(
+            &c,
+            current.instance.m,
+            [gm, gds, point.ggs, point.ggd],
+            [0.; 2],
+        );
+        stamp_reset(&current.name, jacobian.reset(), context)
     }
 }
 

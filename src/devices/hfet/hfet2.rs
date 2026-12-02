@@ -37,7 +37,7 @@
 //!   multiplier column.
 
 use super::channel::{ChannelModel, ChannelTemperature};
-use super::lifecycle::{ChargeInput, Linearization, Start, accepted, charge_step};
+use super::lifecycle::{Linearization, Start, gate_charge_step};
 use super::{CELSIUS_TO_KELVIN, HfetInstance as Instance};
 use super::{NodeSetup, TemperatureCache, ask_hfet, set_hfet};
 use crate::devices::initial::InstanceInitial;
@@ -275,6 +275,45 @@ impl Nodes {
             if self.d == self.dp { 0. } else { derived.gdpr },
             if self.s == self.sp { 0. } else { derived.gspr },
         ]
+    }
+}
+
+impl Nodes {
+    /// Real Jacobian in independent diagonal and edge sections.
+    /// HFET2load traverses edges before diagonals; HFET2acl reverses the sections.
+    fn jacobian(
+        self,
+        derived: &Derived,
+        m: Real,
+        point: &Point,
+    ) -> (
+        [super::lifecycle::RealStamp; 5],
+        [super::lifecycle::RealStamp; 10],
+    ) {
+        let n = self;
+        let [drain_series, source_series] = n.series(derived);
+        let (gm, gds, ggs, ggd) = (point.gm, point.gds, point.ggs, point.ggd);
+        (
+            [
+                (n.d, n.d, m * drain_series),
+                (n.g, n.g, m * (ggd + ggs)),
+                (n.s, n.s, m * source_series),
+                (n.dp, n.dp, m * (drain_series + gds + ggd)),
+                (n.sp, n.sp, m * (source_series + gds + gm + ggs)),
+            ],
+            [
+                (n.d, n.dp, -m * drain_series),
+                (n.g, n.dp, -m * ggd),
+                (n.g, n.sp, -m * ggs),
+                (n.s, n.sp, -m * source_series),
+                (n.dp, n.d, -m * drain_series),
+                (n.dp, n.g, m * (gm - ggd)),
+                (n.dp, n.sp, m * (-gds - gm)),
+                (n.sp, n.g, m * (-ggs - gm)),
+                (n.sp, n.s, -m * source_series),
+                (n.sp, n.dp, -m * gds),
+            ],
+        )
     }
 }
 
@@ -557,7 +596,6 @@ impl Hfet2 {
         let n = self.nodes;
         let (ggs, ggd) = (point.ggs, point.ggd);
         let (gm, gds, cgd, cg) = (point.gm, point.gds, point.cgd, point.cg);
-        let [drain_series, source_series] = n.series(derived);
         let drain_equivalent = pol * f64::mul_add(ggd, -point.vgd, cgd);
         let source_equivalent = pol * f64::mul_add(ggs, -point.vgs, cg - cgd);
         let cdreq = pol
@@ -569,23 +607,8 @@ impl Hfet2 {
         context.stamp_rhs(n.g, m * (-source_equivalent - drain_equivalent))?;
         context.stamp_rhs(n.dp, m * (-cdreq + drain_equivalent))?;
         context.stamp_rhs(n.sp, m * (cdreq + source_equivalent))?;
-        for (row, col, value) in [
-            (n.d, n.dp, -m * drain_series),
-            (n.g, n.dp, -m * ggd),
-            (n.g, n.sp, -m * ggs),
-            (n.s, n.sp, -m * source_series),
-            (n.dp, n.d, -m * drain_series),
-            (n.dp, n.g, m * (gm - ggd)),
-            (n.dp, n.sp, m * (-gds - gm)),
-            (n.sp, n.g, m * (-ggs - gm)),
-            (n.sp, n.s, -m * source_series),
-            (n.sp, n.dp, -m * gds),
-            (n.d, n.d, m * drain_series),
-            (n.g, n.g, m * (ggd + ggs)),
-            (n.s, n.s, m * source_series),
-            (n.dp, n.dp, m * (drain_series + gds + ggd)),
-            (n.sp, n.sp, m * (source_series + gds + gm + ggs)),
-        ] {
+        let (diagonal, edges) = n.jacobian(derived, m, point);
+        for (row, col, value) in edges.into_iter().chain(diagonal) {
             context.stamp(row, col, value)?;
         }
         Ok(())
@@ -722,22 +745,13 @@ impl Device for Hfet2 {
         let gds = point.gds;
         let mut cgd = point.cgd;
         let (mut source_rate, mut drain_rate) = (0., 0.);
-        let step = charge_step(
-            &mut context.states,
-            context.mode,
-            context.integration,
-            context.forcing.is_some(),
+        let step = gate_charge_step(
+            context,
             "HFET2",
-            [
-                ChargeInput::new(slot::QGS, vgs, point.capgs),
-                ChargeInput::new(slot::QGD, vgd, point.capgd),
-            ],
-            |states| {
-                [
-                    accepted(states, slot::VGS, vgs),
-                    accepted(states, slot::VGD, vgd),
-                ]
-            },
+            [slot::QGS, slot::QGD],
+            [slot::VGS, slot::VGD],
+            [vgs, vgd],
+            [point.capgs, point.capgd],
         )?;
         let [qgs, qgd] = step.charges;
         if let Some([gs, gd]) = step.companions {
@@ -833,26 +847,9 @@ impl Device for Hfet2 {
         let vgd = pol * (voltage(self.nodes.g) - voltage(self.nodes.dp));
         let m = self.instance.m;
         let point = self.point(&derived, vgs, vgd)?;
-        let (gm, gds, ggs, ggd) = (point.gm, point.gds, point.ggs, point.ggd);
         let n = self.nodes;
-        let [drain_series, source_series] = n.series(&derived);
-        for (a, b, value) in [
-            (n.d, n.d, m * drain_series),
-            (n.g, n.g, m * (ggd + ggs)),
-            (n.s, n.s, m * source_series),
-            (n.dp, n.dp, m * (drain_series + gds + ggd)),
-            (n.sp, n.sp, m * (source_series + gds + gm + ggs)),
-            (n.d, n.dp, -m * drain_series),
-            (n.g, n.dp, -m * ggd),
-            (n.g, n.sp, -m * ggs),
-            (n.s, n.sp, -m * source_series),
-            (n.dp, n.d, -m * drain_series),
-            (n.dp, n.g, m * (gm - ggd)),
-            (n.dp, n.sp, m * (-gds - gm)),
-            (n.sp, n.g, m * (-ggs - gm)),
-            (n.sp, n.s, -m * source_series),
-            (n.sp, n.dp, -m * gds),
-        ] {
+        let (diagonal, edges) = n.jacobian(&derived, m, &point);
+        for (a, b, value) in diagonal.into_iter().chain(edges) {
             if let (Some(r), Some(c)) = (row(a), row(b)) {
                 context.system.a.add(r, c, value)?;
             }
@@ -1170,30 +1167,10 @@ impl ResetAcDevice for Hfet2 {
         let zero = state.model.pol * 0.;
         let point = state.point(&state.derived(temperature)?, zero, zero)?;
         let derived = current.derived(temperature)?;
-        let (gm, gds, ggs, ggd) = (point.gm, point.gds, point.ggs, point.ggd);
-        let m = current.instance.m;
-        let n = current.nodes;
-        let [drain_series, source_series] = n.series(&derived);
-        let stamps = [
-            (n.d, n.d, m * drain_series),
-            (n.g, n.g, m * (ggd + ggs)),
-            (n.s, n.s, m * source_series),
-            (n.dp, n.dp, m * (drain_series + gds + ggd)),
-            (n.sp, n.sp, m * (source_series + gds + gm + ggs)),
-            (n.d, n.dp, -(m * drain_series)),
-            (n.g, n.dp, -(m * ggd)),
-            (n.g, n.sp, -(m * ggs)),
-            (n.s, n.sp, -(m * source_series)),
-            (n.dp, n.d, -(m * drain_series)),
-            (n.dp, n.g, m * (-ggd + gm)),
-            (n.dp, n.sp, m * (-gds - gm)),
-            (n.sp, n.g, m * (-ggs - gm)),
-            (n.sp, n.s, -(m * source_series)),
-            (n.sp, n.dp, -(m * gds)),
-        ];
+        let (diagonal, edges) = current.nodes.jacobian(&derived, current.instance.m, &point);
         stamp_reset(
             &current.name,
-            node_stamps(&stamps, StampPart::Real),
+            node_stamps(&diagonal, StampPart::Real).chain(node_stamps(&edges, StampPart::Real)),
             context,
         )
     }

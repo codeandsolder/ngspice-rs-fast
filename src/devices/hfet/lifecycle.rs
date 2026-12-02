@@ -4,9 +4,12 @@
 use crate::devices::limiting;
 use crate::devices::nonlinear::charge::ChargeBranch;
 use crate::devices::physical_dae::TaylorContext;
-use crate::devices::{AnalysisMode, DeviceState, IterationPhase};
+use crate::devices::{AnalysisMode, DeviceState, IterationPhase, StampContext};
 use crate::maths::integrator::{Coefficients, Companion};
 use crate::primitives::{NodeId, Real, SpiceError, SpiceResult};
+
+/// One ordered real MNA contribution in physical node coordinates.
+pub(super) type RealStamp = (NodeId, NodeId, Real);
 
 /// Gate/drain voltage and current linearization used by the C convergence test.
 #[derive(Clone, Copy)]
@@ -257,6 +260,54 @@ impl ChargeInput {
     }
 }
 
+/// State layout common to HFET1 and MESA, before family-specific charges.
+pub(super) mod prime_slots {
+    pub const VGS: usize = 0;
+    pub const VGSPP: usize = 1;
+    pub const VGD: usize = 2;
+    pub const VGDPP: usize = 3;
+    pub const CG: usize = 4;
+    pub const CD: usize = 5;
+    pub const CGD: usize = 6;
+    pub const CGS: usize = 7;
+    pub const GM: usize = 8;
+    pub const GDS: usize = 9;
+    pub const GGS: usize = 10;
+    pub const GGD: usize = 11;
+    pub const GGSPP: usize = 12;
+    pub const GGDPP: usize = 13;
+}
+
+/// Report convergence and publish the common state prefix before model-specific
+/// charge and cross-conductance writes.
+pub(super) fn store_prime_prefix(
+    states: &mut DeviceState<'_>,
+    start: Start,
+    point: Linearization,
+    voltage: [Real; 2],
+    junction_current: [Real; 2],
+) -> SpiceResult<()> {
+    use prime_slots as slot;
+    start.report(states, point)?;
+    for (index, value) in [
+        (slot::VGS, point.voltage[0]),
+        (slot::VGSPP, voltage[0]),
+        (slot::VGD, point.voltage[1]),
+        (slot::VGDPP, voltage[1]),
+        (slot::CG, point.gate_current),
+        (slot::CD, point.drain_current),
+        (slot::CGD, junction_current[1]),
+        (slot::CGS, junction_current[0]),
+        (slot::GM, point.transconductance),
+        (slot::GDS, point.output_conductance),
+        (slot::GGS, point.source_conductance),
+        (slot::GGD, point.drain_conductance),
+    ] {
+        states.set(index, value)?;
+    }
+    Ok(())
+}
+
 /// The two independently integrated gate branches between the gate-prime
 /// and prime-prime nodes, in source then drain order.
 #[derive(Clone, Copy)]
@@ -359,6 +410,27 @@ pub(super) fn charge_step<const N: usize>(
         result.companions = Some(companions);
     }
     Ok(result)
+}
+
+/// The two gate-charge branches with their accepted-voltage history slots.
+/// Both the ordinary gate junction and prime-prime storage use this rule.
+pub(super) fn gate_charge_step(
+    context: &mut StampContext<'_>,
+    family: &str,
+    charge_slots: [usize; 2],
+    voltage_slots: [usize; 2],
+    voltage: [Real; 2],
+    capacitance: [Real; 2],
+) -> SpiceResult<ChargeStep<2>> {
+    charge_step(
+        &mut context.states,
+        context.mode,
+        context.integration,
+        context.forcing.is_some(),
+        family,
+        std::array::from_fn(|i| ChargeInput::new(charge_slots[i], voltage[i], capacitance[i])),
+        |states| std::array::from_fn(|i| accepted(states, voltage_slots[i], voltage[i])),
+    )
 }
 
 /// Assemble the ordered physical series-conductance branches.
