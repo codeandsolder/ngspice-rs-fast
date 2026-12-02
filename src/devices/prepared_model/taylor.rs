@@ -275,9 +275,9 @@ fn stamp_output(
 fn record_guards(context: &mut TaylorContext<'_>, point: &TaylorPoint<'_>) -> SpiceResult<()> {
     if let Some(trace) = &mut context.output.guards {
         for guard in point.guards.records() {
-            let surface = Jet::from_coefficients(
-                (0..guard.surface.order() + 1).map(|degree| guard.surface.coefficient(degree)),
-            )?;
+            let count = guard.surface.order() + 1;
+            let surface =
+                Jet::from_coefficients((0..count).map(|degree| guard.surface.coefficient(degree)))?;
             trace.extend(
                 context.device,
                 [LocalGuard::comparison(

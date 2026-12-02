@@ -24,7 +24,7 @@ struct Pool {
 }
 
 impl Pool {
-    fn bytes(buffer: &Vec<Real>) -> usize {
+    const fn bytes(buffer: &Vec<Real>) -> usize {
         buffer.capacity() * size_of::<Real>() + size_of::<Vec<Real>>()
     }
 
@@ -56,7 +56,7 @@ thread_local! {
 
 /// Scratch retention belongs to an evaluator, not a process-wide cache.
 #[derive(Default)]
-pub(crate) struct CoefficientWorkspace {
+pub struct CoefficientWorkspace {
     owner: Owner,
 }
 

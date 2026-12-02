@@ -302,6 +302,12 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             .evaluate(|| self.evaluate_taylor_inner(state, time, scale, limit, false))
     }
 
+    pub(crate) const fn derivative_workspace(
+        &self,
+    ) -> &std::cell::RefCell<crate::analysis::DerivativeArrayWorkspace> {
+        &self.run.physical_taylor.derivative
+    }
+
     pub(crate) fn evaluate_taylor_with_guards(
         &self,
         state: &[Vector],
@@ -653,7 +659,7 @@ impl PhysicalDaeTaylor {
 impl Drop for PhysicalDaeTaylor {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.take() {
-            workspace::return_point(self, owner);
+            workspace::return_point(self, &owner);
         }
     }
 }

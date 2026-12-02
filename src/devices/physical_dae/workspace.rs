@@ -16,6 +16,7 @@ pub(super) type PointPool = Mutex<Option<PhysicalDaeTaylor>>;
 pub(in crate::devices) struct PhysicalTaylorWorkspace {
     pub(super) coefficients: CoefficientWorkspace,
     pub(super) linear: RefCell<LinearScratch>,
+    pub(super) derivative: RefCell<crate::analysis::DerivativeArrayWorkspace>,
     points: Arc<PointPool>,
 }
 
@@ -32,7 +33,7 @@ impl PhysicalTaylorWorkspace {
     }
 }
 
-pub(super) fn return_point(point: &mut PhysicalDaeTaylor, owner: Weak<PointPool>) {
+pub(super) fn return_point(point: &mut PhysicalDaeTaylor, owner: &Weak<PointPool>) {
     if let Some(pool) = owner.upgrade() {
         let mut idle = pool.lock().unwrap_or_else(PoisonError::into_inner);
         if idle.is_none() {

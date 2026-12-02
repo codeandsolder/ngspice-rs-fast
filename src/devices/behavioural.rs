@@ -390,6 +390,9 @@ impl RuntimeExpression {
         } = result?;
         let stamped = (|| {
             if let Some(trace) = &mut context.output.guards {
+                // Draining transfers guard ownership while preserving the shared
+                // expression workspace allocation for the next device.
+                #[expect(clippy::iter_with_drain, reason = "retain guard vector capacity")]
                 trace.extend(context.device, guards.drain(..))?;
             }
             use_result(

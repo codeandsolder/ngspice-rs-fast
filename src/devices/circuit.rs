@@ -2245,7 +2245,7 @@ impl Circuit {
             circuit: self,
             point: std::cell::RefCell::new(self.runtime.prepared_idle.take()),
             ltra: std::cell::RefCell::new(LtraWorkspace::new()),
-            physical_taylor: Default::default(),
+            physical_taylor: crate::devices::physical_dae::PhysicalTaylorWorkspace::default(),
             observation_work: std::cell::RefCell::new(None),
         }
     }

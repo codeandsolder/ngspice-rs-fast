@@ -45,6 +45,7 @@ pub mod fourier;
 mod frequency;
 pub mod harmonic_balance;
 mod initial;
+pub(crate) use initial::DerivativeArrayWorkspace;
 mod linear;
 pub mod measure;
 pub mod newton;
