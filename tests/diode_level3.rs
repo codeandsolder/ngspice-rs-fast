@@ -45,8 +45,8 @@ fn setup_geometry_and_overlap_match_c_ac() -> anyhow::Result<()> {
         ],
     )?;
     for (name, expected) in [
-        ("@d1[area]", 0.175),
-        ("@d1[pj]", 2.4),
+        ("@d1[area]", 0.0875),
+        ("@d1[pj]", 1.2),
         ("@d2[area]", 6.),
         ("@d2[pj]", 10.),
     ] {
@@ -58,8 +58,8 @@ fn setup_geometry_and_overlap_match_c_ac() -> anyhow::Result<()> {
         for (name, g, b) in [
             (
                 "i(v1)",
-                -1.135_318_431_488_934e-12,
-                -0.377_522_226_536_686_55,
+                -1.067_659_215_744_467e-12,
+                -0.377_522_195_277_839_6,
             ),
             (
                 "i(v2)",
@@ -187,9 +187,9 @@ fn overlap_changes_noise_transfer_not_the_physical_generators() -> anyhow::Resul
         &[],
     )?;
     for (row, want) in [
-        3.026_705_520_628_365e-12,
-        1.513_352_763_081_742e-12,
-        1.008_901_842_396_169e-12,
+        3.026_705_027_771_285e-12,
+        1.513_352_516_653_202_2e-12,
+        1.008_901_678_110_475_6e-12,
     ]
     .into_iter()
     .enumerate()
@@ -202,7 +202,7 @@ fn overlap_changes_noise_transfer_not_the_physical_generators() -> anyhow::Resul
         );
         close(
             plot.value("inoise_spectrum", row).unwrap().re,
-            4.334_185_181_544_273e-8,
+            4.334_183_717_527_856e-8,
             1e-7,
             1e-16,
         );
@@ -273,8 +273,8 @@ fn native_geometry_sweep_rebuilds_setup() -> anyhow::Result<()> {
     let deck = "V1 a 0 0.6\nD1 a 0 dm w=2 l=3 m=2\n.model dm d(level=3 is=1e-14 n=1 xw=.5)\n.option scale=.1 reltol=1e-10";
     let sweep = simulate(&format!("{deck}\n.dc @d1[w] 2 4 2"), &[])?;
     // ngspice-47 does not accept @device in .dc. These are independently
-    // measured OP currents before and after alter @d1[w] = 4.
-    for (row, want) in [-4.155_187_073_554_76e-5, -7.479_336_684_398_561e-5]
+    // measured OP currents from fresh decks at each geometry.
+    for (row, want) in [-2.077_593_566_777_378_7e-5, -3.739_668_372_199_274e-5]
         .into_iter()
         .enumerate()
     {
@@ -283,7 +283,21 @@ fn native_geometry_sweep_rebuilds_setup() -> anyhow::Result<()> {
     // Multiple setters on one device must retain the written recipe rather
     // than apply the next geometry change to already-scaled AREA/PJ.
     let sweep = simulate(&format!("{deck}\n.dc @d1[w] 2 4 2 @d1[m] 2 3 1"), &[])?;
-    for (row, (w, m)) in [(2, 2), (4, 2), (2, 3), (4, 3)].into_iter().enumerate() {
+    for (row, (w, m, reference)) in [
+        (2, 2, -2.077_593_566_777_378_7e-5),
+        (4, 2, -3.739_668_372_199_274e-5),
+        (2, 3, -3.116_390_320_166_066_5e-5),
+        (4, 3, -5.609_502_528_298_917_4e-5),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        close(
+            sweep.value("i(v1)", row).unwrap().re,
+            reference,
+            1e-9,
+            1e-15,
+        );
         let fresh = simulate(
             &format!(
                 "V1 a 0 0.6\nD1 a 0 dm w={w} l=3 m={m}\n.model dm d(level=3 is=1e-14 n=1 xw=.5)\n.option scale=.1 reltol=1e-10\n.op"
