@@ -986,10 +986,6 @@ impl MarginScan {
         }
     }
 
-    #[expect(
-        clippy::float_cmp,
-        reason = "exact interpolation endpoints retain the original coordinate"
-    )]
     fn observe(
         &mut self,
         frequency: Real,
@@ -1019,6 +1015,10 @@ impl MarginScan {
             };
             if (a >= target && b < target) || (a < target && b >= target) {
                 let fraction = (target - a) / (b - a);
+                #[expect(
+                    clippy::float_cmp,
+                    reason = "exact interpolation endpoints retain the original coordinate"
+                )]
                 let at = if f0 > 0. && frequency > 0. {
                     if fraction == 0. {
                         f0
