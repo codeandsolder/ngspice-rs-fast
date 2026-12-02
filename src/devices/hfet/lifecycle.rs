@@ -361,6 +361,22 @@ pub(super) fn charge_step<const N: usize>(
     Ok(result)
 }
 
+/// Assemble the ordered physical series-conductance branches.
+pub(super) fn stamp_taylor_series<const N: usize>(
+    context: &mut TaylorContext<'_>,
+    nodes: [[NodeId; 2]; N],
+    conductances: [Real; N],
+    multiplicity: Real,
+) -> SpiceResult<()> {
+    for (branch, conductance) in nodes.into_iter().zip(conductances) {
+        context.linear_resistor(
+            branch.map(|node| context.unknowns.node_row(node)),
+            multiplicity * conductance,
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -594,20 +610,4 @@ mod tests {
         }
         assert_eq!(history.accepted(1), Some(&[2., 1., 4., 2., 8., 3.][..]));
     }
-}
-
-/// Assemble the ordered physical series-conductance branches.
-pub(super) fn stamp_taylor_series<const N: usize>(
-    context: &mut TaylorContext<'_>,
-    nodes: [[NodeId; 2]; N],
-    conductances: [Real; N],
-    multiplicity: Real,
-) -> SpiceResult<()> {
-    for (branch, conductance) in nodes.into_iter().zip(conductances) {
-        context.linear_resistor(
-            branch.map(|node| context.unknowns.node_row(node)),
-            multiplicity * conductance,
-        )?;
-    }
-    Ok(())
 }
