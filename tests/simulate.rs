@@ -2187,3 +2187,56 @@ fn projected_ac_and_dc_streaming_matches_retained_outputs() {
     assert!(stdout(&run).contains("hidden"), "{}", stdout(&run));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn cli_transient_work_budget_preserves_destination_on_preflight_and_runtime_exhaustion() {
+    let dir = scratch("work-budget");
+    let deck = write_deck(
+        &dir,
+        "work budget\nv1 in 0 1\nr1 in out 1k\nr2 out 0 1k\n.op\n.tran 1n 100n 0 1n\n.end\n",
+    );
+    let output = dir.join("keep.raw");
+    fs::write(&output, b"previous output").unwrap();
+    for budget in ["20", "101"] {
+        let run = cli(&[
+            "simulate",
+            "--format",
+            "ascii",
+            "--transient-work-budget",
+            budget,
+            "--output",
+            output.to_str().unwrap(),
+            deck.to_str().unwrap(),
+        ]);
+        assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
+        assert!(
+            stderr(&run).contains(&format!("work limit of {budget}")),
+            "{}",
+            stderr(&run)
+        );
+        assert_eq!(fs::read(&output).unwrap(), b"previous output");
+        assert_eq!(entries(&dir), ["deck.cir", "keep.raw"]);
+    }
+    for budget in ["0", "-1", "1.5", "18446744073709551616"] {
+        let run = cli(&[
+            "simulate",
+            "--transient-work-budget",
+            budget,
+            "--output",
+            output.to_str().unwrap(),
+            deck.to_str().unwrap(),
+        ]);
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    }
+    let run = cli(&[
+        "simulate",
+        "--transient-work-budget=30000000",
+        "--format",
+        "ascii",
+        "--output",
+        output.to_str().unwrap(),
+        deck.to_str().unwrap(),
+    ]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    fs::remove_dir_all(&dir).unwrap();
+}

@@ -342,10 +342,10 @@ fn diode_fixture_and_context_defaults_are_typed_without_simulation() {
     let n = Parser::new().parse_file(fixture).unwrap();
     let model_catalog = ModelResolver::new(&n.models).unwrap();
     let instance = n.device("d1").unwrap();
-    let resolved = model_catalog.resolve(instance).unwrap().unwrap();
+    let selection = model_catalog.resolve(instance).unwrap().unwrap();
     let context = ModelContext::default();
-    let model = resolved.diode_parameters(&context).unwrap();
-    let device = resolved
+    let model = selection.diode_parameters(&context).unwrap();
+    let device = selection
         .diode_instance_parameters(instance, &context)
         .unwrap();
     assert_eq!(model.saturation_current, 1e-14);
@@ -356,14 +356,14 @@ fn diode_fixture_and_context_defaults_are_typed_without_simulation() {
     assert_eq!(device.area, 1.0);
     let context = ModelContext::new(50.0, 20.0);
     assert_eq!(
-        resolved
+        selection
             .diode_parameters(&context)
             .unwrap()
             .nominal_temperature_kelvin,
         293.15
     );
     assert_eq!(
-        resolved
+        selection
             .diode_instance_parameters(instance, &context)
             .unwrap()
             .temperature_kelvin,
@@ -706,13 +706,34 @@ fn unavailable_factories_and_failures_leave_existing_circuit_state_unchanged() {
 }
 
 #[test]
-fn unused_models_still_fail_instead_of_disappearing_from_successful_simulation() {
-    let n = deck("v1 a 0 1\nr1 a 0 1k\n.model unused d(is=1e-14)");
+fn unused_models_do_not_require_evaluation_or_physics() {
+    let n = deck("v1 a 0 1\nr1 a 0 1k\n.model unused d(is={missing})\n.model other npn(bf=100)");
+    let circuit = Circuit::from_netlist(&n).unwrap();
+    assert_eq!(circuit.devices().len(), 2);
+    let active = deck("v1 a 0 1\nd1 a 0 dm\n.model dm d(is={missing})");
     assert!(
-        Circuit::from_netlist(&n)
+        Circuit::from_netlist(&active)
             .unwrap_err()
             .to_string()
-            .contains("unused model declarations")
+            .contains("missing")
+    );
+    let duplicate_invalid =
+        deck("v1 a 0 1\nr1 a 0 dm\n.model dm r(r=1k)\n.model dm r(r={missing})");
+    assert!(
+        Circuit::from_netlist(&duplicate_invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("missing")
+    );
+    let first = deck("v1 a 0 1\nr1 a 0 dm\n.model dm r(r=1k)\n.model dm r(r=2k not_a_setter=1)");
+    assert_eq!(
+        Circuit::from_netlist(&first)
+            .unwrap()
+            .resistor("r1")
+            .unwrap()
+            .1
+            .supplied,
+        1e3
     );
 }
 

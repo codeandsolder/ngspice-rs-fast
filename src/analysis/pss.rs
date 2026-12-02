@@ -27,7 +27,7 @@ pub(super) struct PssPlan {
     iterations: usize,
     tolerance: Real,
     transient: TransientPlan,
-    max_steps: usize,
+    work_budget: super::TransientWorkBudget,
 }
 
 impl PssPlan {
@@ -73,7 +73,7 @@ impl PssPlan {
             iterations,
             tolerance,
             transient: TransientPlan::from_bounds([step, period, 0., step], options, newton),
-            max_steps: options.max_steps,
+            work_budget: options.work_budget,
         })
     }
 
@@ -206,6 +206,7 @@ struct Runner<'a> {
     plan: &'a PssPlan,
     accepted: usize,
     rejected: usize,
+    work_units: usize,
     resolution: Real,
 }
 
@@ -216,10 +217,7 @@ impl Runner<'_> {
         purpose: TransientRun<'_>,
         sink: &mut dyn PointSink,
     ) -> SpiceResult<TransientEnd> {
-        let remaining = self
-            .plan
-            .max_steps
-            .saturating_sub(self.accepted + self.rejected);
+        let remaining = self.plan.work_budget.get().saturating_sub(self.work_units);
         if remaining == 0 {
             return Err(failure("aggregate PSS transient step budget exhausted"));
         }
@@ -227,12 +225,13 @@ impl Runner<'_> {
             self.circuit,
             self.request,
             self.context,
-            settings.with_max_steps(remaining),
+            settings.with_work_budget(super::TransientWorkBudget::new(remaining)?),
             purpose,
             sink,
         )?;
         self.accepted += result.stats.accepted;
         self.rejected += result.stats.rejected;
+        self.work_units += result.stats.work_units;
         Ok(result)
     }
 
@@ -447,6 +446,7 @@ pub(super) fn run(
         plan,
         accepted: 0,
         rejected: 0,
+        work_units: 0,
         resolution: Real::from(plan.points.max(MIN_RESOLUTION)),
     };
     let (seed, shooting) = seed_orbit(&mut runner, topology, phase_row, &absolute, warm)?;
@@ -459,6 +459,7 @@ pub(super) fn run(
         charge_residual: verified.charge_error,
         accepted_steps: runner.accepted,
         rejected_steps: runner.rejected,
+        work_units: runner.work_units,
     })
 }
 

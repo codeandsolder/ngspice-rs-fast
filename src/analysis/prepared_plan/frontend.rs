@@ -253,8 +253,7 @@ impl PreparedOutput {
         let mut output = if source.subcircuits.iter().any(has_frontend) {
             let literal = literalize_with(source, Arc::new(scope.clone()), budget)?;
             let expanded = expand_with_prepared_output(
-                &literal.netlist,
-                &literal.scope,
+                (&literal).into(),
                 SubcircuitLimits::default(),
                 &self.output,
                 &self.measurements,

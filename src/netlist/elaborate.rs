@@ -2,7 +2,7 @@
 //!
 //! [`literalize`] resolves the top-level `.param` cards ([`ParamScope`]) and
 //! produces a *copy* of the [`Netlist`] in which every top-level
-//! [`ParameterKind::Expression`] device/model parameter and every braced
+//! [`ParameterKind::Expression`] device parameter, active ordinary model parameter and every braced
 //! analysis argument is replaced by its finite value, spelled as numparam
 //! spells it (`"% 23.15e"`, see [`format_literal`]), so reading it back gives
 //! ngspice's value. The input AST is
@@ -148,6 +148,8 @@ pub struct ElaboratedNetlist {
     pub scope: Arc<ParamScope>,
     /// Every replaced site in deck order.
     pub sites: Vec<ResolvedSite>,
+    /// Source-declaration retention and physical occurrence demand.
+    pub(crate) model_demand: crate::devices::subckt::ModelDemandPlan,
 }
 
 /// One `.ic`/`.nodeset` entry with a finite value (see
@@ -233,7 +235,7 @@ pub(crate) fn read_back_evaluated(
     }
 }
 
-/// Resolve `.param` cards and literalize all top-level sites with default limits.
+/// Resolve `.param` cards and literalize active top-level sites with default limits.
 ///
 /// # Errors
 /// Any parameter or site evaluation failure (undefined, cyclic, domain,
@@ -262,9 +264,11 @@ pub fn literalize_with(
 ) -> SpiceResult<ElaboratedNetlist> {
     let mut out = netlist.clone();
     let mut sites = Vec::new();
-    literalize_device_models(
-        &mut out.devices,
+    literalize_devices(&mut out.devices, &scope, budget, Some(&mut sites))?;
+    let model_demand = crate::devices::subckt::ModelDemandPlan::new(&out);
+    literalize_models(
         &mut out.models,
+        &model_demand.root.retained,
         &scope,
         budget,
         Some(&mut sites),
@@ -290,6 +294,7 @@ pub fn literalize_with(
         netlist: out,
         scope,
         sites,
+        model_demand,
     })
 }
 
@@ -318,9 +323,8 @@ impl ParameterOwner {
     }
 }
 
-fn literalize_device_models(
+fn literalize_devices(
     devices: &mut [DeviceInstance],
-    models: &mut [ModelCard],
     scope: &ParamScope,
     budget: &mut EvalBudget,
     mut sites: Option<&mut Vec<ResolvedSite>>,
@@ -351,10 +355,21 @@ fn literalize_device_models(
             (ParameterOwner::Device(di), device_site),
         )?;
     }
-    for (mi, model) in models.iter_mut().enumerate() {
-        // These fields require the physical device occurrence as well as
-        // the scope owning the model declaration. Bind at model selection.
-        if model_uses_statistics(model, scope) {
+    Ok(())
+}
+
+/// Resolve all retained ordinary declarations in their defining parameter
+/// scope, including duplicates and nonselected bins. Prepared statistical
+/// models still need an actual occurrence to realize their draws.
+fn literalize_models(
+    models: &mut [ModelCard],
+    retained: &[bool],
+    scope: &ParamScope,
+    budget: &mut EvalBudget,
+    mut sites: Option<&mut Vec<ResolvedSite>>,
+) -> SpiceResult<()> {
+    for (index, (model, active)) in models.iter_mut().zip(retained).enumerate() {
+        if !*active || model_uses_statistics(model, scope) {
             continue;
         }
         literalize_parameters(
@@ -362,7 +377,7 @@ fn literalize_device_models(
             scope,
             budget,
             sites.as_deref_mut(),
-            (ParameterOwner::Model(mi), None),
+            (ParameterOwner::Model(index), None),
         )?;
         refresh_source_level(model)?;
     }
@@ -446,6 +461,7 @@ pub(crate) struct LiteralizedBody {
 pub(crate) fn literalize_body(
     body: &Subcircuit,
     scope: &ParamScope,
+    retained_models: &[bool],
     budget: &mut EvalBudget,
 ) -> SpiceResult<LiteralizedBody> {
     let mut values = LiteralizedBody {
@@ -454,7 +470,8 @@ pub(crate) fn literalize_body(
         initial_conditions: body.initial_conditions.clone(),
         nodesets: body.nodesets.clone(),
     };
-    literalize_device_models(&mut values.devices, &mut values.models, scope, budget, None)?;
+    literalize_devices(&mut values.devices, scope, budget, None)?;
+    literalize_models(&mut values.models, retained_models, scope, budget, None)?;
     literalize_hints(
         &mut values.initial_conditions,
         scope,

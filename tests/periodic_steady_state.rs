@@ -313,3 +313,30 @@ fn phase_zero_observations_replay_the_verified_transient_boundary() {
         assert!((actual - time.value("@c1[i]", index).unwrap().re).abs() < 1e-10);
     }
 }
+
+#[test]
+fn periodic_work_budget_is_shared_across_every_map() {
+    let (mut circuit, plans, context) = prepared(RADIAL, ".pss 140 2m x 128 4 30 1m uic");
+    let mut capture = Capture::default();
+    let orbit = plans[0]
+        .run_periodic(&mut circuit, &context, None, &mut capture)
+        .unwrap();
+    let work = orbit.work_units();
+    assert!(work > orbit.accepted_steps() + orbit.rejected_steps());
+    let exact = format!(".pss 140 2m x 128 4 30 1m uic maxsteps={work}");
+    let (mut circuit, plans, context) = prepared(RADIAL, &exact);
+    let same = plans[0]
+        .run_periodic(&mut circuit, &context, None, &mut Capture::default())
+        .unwrap();
+    assert_eq!(same.work_units(), work);
+    let exhausted = format!(".pss 140 2m x 128 4 30 1m uic maxsteps={}", work - 1);
+    let (mut circuit, plans, context) = prepared(RADIAL, &exhausted);
+    let error = plans[0]
+        .run_periodic(&mut circuit, &context, None, &mut Capture::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("work limit") || error.contains("step budget exhausted"),
+        "{error}"
+    );
+}

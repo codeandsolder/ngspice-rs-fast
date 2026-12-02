@@ -85,9 +85,9 @@ fn continuous_dc_sweep_all_laws_threshold_directions_and_terminal_loading() -> S
             (8, 1. - t, -2.),
         ] {
             let g = match port {
-                1 | 2 => 100_f64.powf(fraction.powi(2) * 2.0f64.mul_add(-fraction, 3.)) / 1000.,
+                1 | 2 => 100_f64.powf(fraction.powi(2) * 2_f64.mul_add(-fraction, 3.)) / 1000.,
                 5 | 6 => 100_f64.powf(fraction) / 1000.,
-                _ => 10.0f64.mul_add(fraction, 1000. * (1. - fraction)).recip(),
+                _ => 10_f64.mul_add(fraction, 1000. * (1. - fraction)).recip(),
             };
             let name = format!("i(vb{port})");
             close(
@@ -136,6 +136,7 @@ fn ac_is_the_signed_derivative_of_dc_current_including_clamped_regions() -> Spic
         "aswitch(cntl_off=4 cntl_on=2 r_on=10 r_off=1k log=false limit=true)",
         "aswitch(cntl_off=2 cntl_on=4 r_on=10 r_off=1k log=true limit=false)",
         "aswitch(cntl_off=2 cntl_on=4 r_on=10 r_off=1k log=false limit=false)",
+        "preprocess_timed_switch(ron=10 roff=1k vt=3 vh=-1 instantaneous=1 threshold_policy=1 delay_policy=2 td_on=1u td_off=1u)",
     ];
     let h = 1e-5;
     for model in models {
@@ -271,8 +272,8 @@ A1 %gd(c 0) %gd(out 0) m
     for index in 0..plot.point_count() {
         let control = value(&plot, "v(c)", index);
         let t = ((control - 2.) / 2.).clamp(0., 1.);
-        let g = 100_f64.powf(t.powi(2) * 2.0f64.mul_add(-t, 3.)) / 1000.;
-        let expected = 100.0f64.mul_add(g, 1.).recip();
+        let g = 100_f64.powf(t.powi(2) * 2_f64.mul_add(-t, 3.)) / 1000.;
+        let expected = 100_f64.mul_add(g, 1.).recip();
         close(
             "loaded resistance",
             value(&plot, "v(out)", index),
@@ -456,7 +457,7 @@ W1 p2 0 Vsen mi
         let c = value(&plot, "v(c)", index);
         let t = ((c - 2.) / 2.).clamp(0., 1.);
         for (name, fraction, voltage) in [("i(vb1)", t, 1.), ("i(vb2)", 1. - t, -2.)] {
-            let g = 100_f64.powf(fraction.powi(2) * 2.0f64.mul_add(-fraction, 3.)) / 1000.;
+            let g = 100_f64.powf(fraction.powi(2) * 2_f64.mul_add(-fraction, 3.)) / 1000.;
             close(name, value(&plot, name, index), -voltage * g, 1e-9, 1e-12);
         }
         close(
@@ -477,27 +478,41 @@ W1 p2 0 Vsen mi
     Ok(())
 }
 
-fn reference_switch_conductance(
-    normalized_control: f64,
-    width: f64,
+fn taylor_deck(model: &str, logarithmic: bool, bounded: bool, off: Real, on: Real) -> String {
+    if model == "preprocess_timed_switch" {
+        let (control, center) = if off < on { ("c z", 3.) } else { ("z c", -3.) };
+        return format!(
+            "A1 %vd({control}) %gd(p n) m\n.model m {model}(ron=10 roff=1k vt={center} vh=-1 instantaneous=1 threshold_policy=1 delay_policy=2 td_on=1u td_off=1u)"
+        );
+    }
+    let (input, parameters) = if model == "pswitch" {
+        ("gd", "r_cntl_in=200".to_owned())
+    } else {
+        ("vd", format!("limit={bounded}"))
+    };
+    format!(
+        "A1 %{input}(c z) %gd(p n) m\n.model m {model}(cntl_off={off} cntl_on={on} r_on=10 r_off=1k log={logarithmic} {parameters})"
+    )
+}
+
+fn reference_taylor_law(
+    fraction: Real,
+    width: Real,
     logarithmic: bool,
     cubic: bool,
     bounded: bool,
-) -> (f64, f64) {
-    let law_coordinate = if bounded {
-        normalized_control.clamp(0., 1.)
+) -> (Real, Real) {
+    let x = if bounded {
+        fraction.clamp(0., 1.)
     } else {
-        normalized_control
+        fraction
     };
-    let flat = bounded && (normalized_control < 0. || normalized_control > 1.);
+    let flat = bounded && !(0. ..=1.).contains(&fraction);
     if logarithmic {
         let (exponent, slope) = if cubic {
-            (
-                law_coordinate * law_coordinate * 2.0f64.mul_add(-law_coordinate, 3.),
-                6. * law_coordinate * (1. - law_coordinate),
-            )
+            (x * x * 2_f64.mul_add(-x, 3.), 6. * x * (1. - x))
         } else {
-            (law_coordinate, 1.)
+            (x, 1.)
         };
         let resistance = 1000. * 0.01_f64.powf(exponent);
         if !bounded && resistance <= 1e-9 {
@@ -513,7 +528,7 @@ fn reference_switch_conductance(
             )
         }
     } else {
-        let resistance = (-990_f64).mul_add(law_coordinate, 1000.);
+        let resistance = (-990_f64).mul_add(x, 1000.);
         if !bounded && resistance <= 1e-9 {
             (1e9, 0.)
         } else {
@@ -529,12 +544,67 @@ fn reference_switch_conductance(
     }
 }
 
+fn check_taylor_rows(
+    rows: [usize; 4],
+    series: impl Fn(usize) -> Real,
+    gradient: impl Fn(usize, usize) -> Real,
+    reference: [Real; 5],
+) {
+    let [cp, cn, positive, negative] = rows;
+    let [conductance, slope, voltage, input_g, control] = reference;
+    let expected = voltage * conductance;
+
+    for (label, actual, reference, relative, absolute) in [
+        ("output current", series(positive), expected, 1e-9, 1e-11),
+        ("negative current", series(negative), -expected, 1e-9, 1e-11),
+        (
+            "output derivative",
+            gradient(positive, positive),
+            conductance,
+            1e-9,
+            1e-11,
+        ),
+        (
+            "output reverse derivative",
+            gradient(positive, negative),
+            -conductance,
+            1e-9,
+            1e-11,
+        ),
+        (
+            "control derivative",
+            gradient(positive, cp),
+            voltage * slope,
+            1e-8,
+            1e-11,
+        ),
+        (
+            "control reverse derivative",
+            gradient(positive, cn),
+            -voltage * slope,
+            1e-8,
+            1e-11,
+        ),
+        ("input loading", series(cp), input_g * control, 1e-10, 1e-13),
+        (
+            "input loading derivative",
+            gradient(cp, cn),
+            -input_g,
+            1e-10,
+            1e-13,
+        ),
+    ] {
+        close(label, actual, reference, relative, absolute);
+    }
+}
+
 #[test]
 fn continuous_physical_taylor_preserves_all_laws_and_one_sided_joins() -> SpiceResult<()> {
     use ngspice_rs::devices::{Limit, TransientTiming};
     use ngspice_rs::maths::Vector;
     for (model, logarithmic, cubic, bounded) in [
         ("pswitch", true, true, true),
+        ("preprocess_timed_switch", true, true, true),
         ("pswitch", false, false, true),
         ("aswitch", true, false, true),
         ("aswitch", false, false, true),
@@ -542,26 +612,18 @@ fn continuous_physical_taylor_preserves_all_laws_and_one_sided_joins() -> SpiceR
         ("aswitch", false, false, false),
     ] {
         for (off, on) in [(2., 4.), (4., 2.)] {
-            let input = if model == "pswitch" { "gd" } else { "vd" };
-            let parameters = if model == "pswitch" {
-                "r_cntl_in=200".to_owned()
-            } else {
-                format!("limit={bounded}")
-            };
-            let cards = format!(
-                "A1 %{input}(c z) %gd(p n) m\n.model m {model}(cntl_off={off} cntl_on={on} r_on=10 r_off=1k log={logarithmic} {parameters})"
-            );
+            let cards = taylor_deck(model, logarithmic, bounded, off, on);
             let netlist = parse(&cards)?;
             let config = RunConfig::from_netlist(&netlist)?;
-            let device_circuit = config.circuit(&netlist)?;
+            let circuit = config.circuit(&netlist)?;
             let rows = ["c", "z", "p", "n"].map(|name| {
-                device_circuit
+                circuit
                     .unknowns()
-                    .node_row(device_circuit.nodes().get(name).unwrap())
+                    .node_row(circuit.nodes().get(name).unwrap())
                     .unwrap()
             });
-            let [cp, cn, positive_row, negative_row] = rows;
-            let prepared = device_circuit.prepare_run();
+            let [cp, cn, positive, negative] = rows;
+            let prepared = circuit.prepare_run();
             let dae = prepared.prepare_physical_dae(
                 &config.context().model_context(),
                 TransientTiming::new(1e-6, 1e-3, 1e-6)?,
@@ -570,7 +632,7 @@ fn continuous_physical_taylor_preserves_all_laws_and_one_sided_joins() -> SpiceR
             // Include the bounded joins and the unbounded floor. The
             // reference below is independent of the engine's local germs.
             let floor = if logarithmic {
-                (1e-12_f64).log(0.01_f64)
+                1e-12_f64.log(0.01)
             } else {
                 (1e-9 - 1000.) / (10. - 1000.)
             };
@@ -579,11 +641,11 @@ fn continuous_physical_taylor_preserves_all_laws_and_one_sided_joins() -> SpiceR
                 fractions.extend([floor - 0.01, floor + 0.01]);
             }
             for fraction in fractions {
-                let mut state = vec![Vector::zeros(device_circuit.unknown_count()); 9];
+                let mut state = vec![Vector::zeros(circuit.unknown_count()); 9];
                 state[0].set(cp, fraction.mul_add(width, off) + 0.25)?;
                 state[0].set(cn, 0.25)?;
-                state[0].set(positive_row, -1.5)?;
-                state[0].set(negative_row, 0.5)?;
+                state[0].set(positive, -1.5)?;
+                state[0].set(negative, 0.5)?;
                 // Slow normalized control variation avoids crossing a join
                 // inside either tested Taylor germ.
                 let rate = if !bounded && !logarithmic && (fraction - floor).abs() < 0.02 {
@@ -593,8 +655,8 @@ fn continuous_physical_taylor_preserves_all_laws_and_one_sided_joins() -> SpiceR
                 };
                 state[1].set(cp, f64::mul_add(rate, width, 0.04))?;
                 state[1].set(cn, 0.04)?;
-                state[1].set(positive_row, 0.03)?;
-                state[1].set(negative_row, -0.01)?;
+                state[1].set(positive, 0.03)?;
+                state[1].set(negative, -0.01)?;
                 for (limit, tau) in [(Limit::Left, -0.1_f64), (Limit::Right, 0.1_f64)] {
                     let result = dae.evaluate_taylor(&state, 0., 1e-6, limit)?;
                     let series = |values: &[Vector], row| {
@@ -609,73 +671,17 @@ fn continuous_physical_taylor_preserves_all_laws_and_one_sided_joins() -> SpiceR
                             .rev()
                             .fold(0_f64, |sum, matrix| sum.mul_add(tau, matrix.get(row, col)))
                     };
-                    let normalized_control = rate.mul_add(tau, fraction);
-                    let (conductance, dg) = reference_switch_conductance(
-                        normalized_control,
-                        width,
-                        logarithmic,
-                        cubic,
-                        bounded,
-                    );
-                    let output_voltage = 0.04_f64.mul_add(tau, -2.);
-                    let expected = output_voltage * conductance;
-                    close(
-                        "output current",
-                        series(&result.residual, positive_row),
-                        expected,
-                        1e-9,
-                        1e-11,
-                    );
-                    close(
-                        "negative current",
-                        series(&result.residual, negative_row),
-                        -expected,
-                        1e-9,
-                        1e-11,
-                    );
-                    close(
-                        "output derivative",
-                        gradient(positive_row, positive_row),
-                        conductance,
-                        1e-9,
-                        1e-11,
-                    );
-                    close(
-                        "output reverse derivative",
-                        gradient(positive_row, negative_row),
-                        -conductance,
-                        1e-9,
-                        1e-11,
-                    );
-                    close(
-                        "control derivative",
-                        gradient(positive_row, cp),
-                        output_voltage * dg,
-                        1e-8,
-                        1e-11,
-                    );
-                    close(
-                        "control reverse derivative",
-                        gradient(positive_row, cn),
-                        -output_voltage * dg,
-                        1e-8,
-                        1e-11,
-                    );
+                    let fraction_at_time = rate.mul_add(tau, fraction);
+                    let (conductance, slope) =
+                        reference_taylor_law(fraction_at_time, width, logarithmic, cubic, bounded);
+                    let voltage = 0.04_f64.mul_add(tau, -2.);
                     let input_g = if model == "pswitch" { 0.005 } else { 0. };
-                    let control = width.mul_add(normalized_control, off);
-                    close(
-                        "input loading",
-                        series(&result.residual, cp),
-                        input_g * control,
-                        1e-10,
-                        1e-13,
-                    );
-                    close(
-                        "input loading derivative",
-                        gradient(cp, cn),
-                        -input_g,
-                        1e-10,
-                        1e-13,
+                    let control = width.mul_add(fraction_at_time, off);
+                    check_taylor_rows(
+                        rows,
+                        |row| series(&result.residual, row),
+                        gradient,
+                        [conductance, slope, voltage, input_g, control],
                     );
                 }
             }

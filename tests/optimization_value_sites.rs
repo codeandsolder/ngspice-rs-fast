@@ -220,20 +220,19 @@ fn independent_sessions_keep_separate_site_caches() {
     });
 }
 
-fn workload(sites: usize) -> Netlist {
+fn workload(sites: usize) -> Result<String, std::fmt::Error> {
     let mut input = String::from(".param x=1 y=2\nv1 in 0 1\n");
     for i in 0..sites {
         let variable = if i == 0 { "x" } else { "y" };
-        writeln!(input, "r{} in 0 {{{}+{variable}}}", i + 1, 1000 + i)
-            .expect("formatting into String cannot fail");
+        writeln!(input, "r{} in 0 {{{}+{variable}}}", i + 1, 1000 + i)?;
     }
-    deck(&input)
+    Ok(input)
 }
 
 #[test]
 #[ignore = "run manually; use Valgrind DHAT externally for allocation counts"]
 fn benchmark_ten_thousand_candidates_and_one_hundred_twenty_eight_sites() {
-    let plan = CircuitParameterPlan::new(workload(128), &["x", "y"]).unwrap();
+    let plan = CircuitParameterPlan::new(deck(&workload(128).unwrap()), &["x", "y"]).unwrap();
     let mut session = plan.session().unwrap();
     assert_eq!(plan.sites().len(), 128);
     let start = Instant::now();
@@ -279,7 +278,7 @@ fn candidate_values_keep_numparam_decimal_rounding() {
 #[test]
 #[ignore = "manual changed-site throughput and allocation benchmark"]
 fn benchmark_changed_numeric_sites() {
-    let plan = CircuitParameterPlan::new(workload(32), &["x", "y"]).unwrap();
+    let plan = CircuitParameterPlan::new(deck(&workload(32).unwrap()), &["x", "y"]).unwrap();
     let mut session = plan.session().unwrap();
     for count in [1_000_u32, 10_000, 100_000] {
         let start = Instant::now();
@@ -426,4 +425,47 @@ fn candidate_prepared_law_depends_on_selected_phase_and_lexical_values() {
             );
         }
     }
+}
+
+#[test]
+fn inactive_model_expressions_do_not_participate_in_candidate_rebuilds() {
+    let source = deck(
+        ".param x=2 y=3\nv1 in 0 1\nr1 in 0 mdl\n.model mdl r(r={1000*x})\n.model unused d(is={1/(y-3)})",
+    );
+    let plan = CircuitParameterPlan::new(source, &["x", "y"]).unwrap();
+    assert_eq!(plan.sites().len(), 1);
+    let mut session = plan.session().unwrap();
+    session
+        .update(&[2., 4.], &mut EvalBudget::default())
+        .unwrap();
+    assert_eq!(session.last_site_evaluations(), 0);
+    assert_eq!(session.topology(), CandidateTopology::Reused);
+    session
+        .update(&[4., 4.], &mut EvalBudget::default())
+        .unwrap();
+    assert_eq!(session.site_value(0), Some(4000.));
+}
+
+#[test]
+fn retained_duplicate_expressions_are_candidate_validation_sites() {
+    use ngspice_rs::analysis::AnalysisInput;
+    use ngspice_rs::primitives::AnalysisKind;
+    let source =
+        deck(".param y=4\nv1 in 0 1\nr1 in 0 dm\n.model dm r(r=1k)\n.model dm r(r={1000/(y-3)})");
+    let plan = CircuitParameterPlan::new(source, &["y"]).unwrap();
+    assert_eq!(plan.sites().len(), 1);
+    let mut session = plan.session().unwrap();
+    assert!(session.update(&[3.], &mut EvalBudget::default()).is_err());
+    assert_eq!(session.site_value(0), Some(1000.));
+    session.update(&[5.], &mut EvalBudget::default()).unwrap();
+    assert_eq!(session.site_value(0), Some(500.));
+    assert_eq!(session.topology(), CandidateTopology::Reused);
+    assert_eq!(session.last_site_evaluations(), 1);
+    let context = session.analysis_context();
+    let plot = AnalysisInput::new(AnalysisKind::OperatingPoint)
+        .resolve()
+        .unwrap()
+        .run(session.circuit_mut(), &context)
+        .unwrap();
+    assert_eq!(plot.value("i(v1)", 0).unwrap().re, -0.001);
 }

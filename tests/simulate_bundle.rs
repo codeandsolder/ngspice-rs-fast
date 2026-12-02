@@ -62,7 +62,7 @@ fn produced_with_options(
 
 fn run(directory: &Path) -> anyhow::Result<(Report, RawFile)> {
     let output = directory.with_extension("raw");
-    let report = run_bundle(directory, &output, true, Some(RawFormat::Ascii))?;
+    let report = run_bundle(directory, &output, true, Some(RawFormat::Ascii), None)?;
     let raw = RawFile::load(&output)?;
     Ok((report, raw))
 }
@@ -215,7 +215,7 @@ fn prepared_bsim3_occurrence_executes_and_missing_recipe_is_atomic() -> anyhow::
     fs::write(manifest, serde_json::to_vec(&value)?)?;
     let output = directory.with_extension("raw");
     let previous = fs::read(&output)?;
-    assert!(run_bundle(&directory, &output, true, Some(RawFormat::Ascii)).is_err());
+    assert!(run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None).is_err());
     assert_eq!(fs::read(output)?, previous);
     Ok(())
 }
@@ -239,7 +239,7 @@ fn malformed_and_incomplete_bundles_never_replace_existing_output() -> anyhow::R
         malformed[key] = value;
         fs::write(&path, serde_json::to_vec(&malformed)?)?;
         assert!(
-            run_bundle(&directory, &output, true, Some(RawFormat::Ascii)).is_err(),
+            run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None).is_err(),
             "{key}"
         );
         assert_eq!(fs::read(&output)?, b"existing output");
@@ -247,7 +247,7 @@ fn malformed_and_incomplete_bundles_never_replace_existing_output() -> anyhow::R
     fs::write(&path, original)?;
     let bundle = ngspice_rs_preprocess::bundle::read_bundle(&directory, &WorkBudget::default())?;
     fs::remove_file(directory.join(bundle.primary.filename))?;
-    assert!(run_bundle(&directory, &output, true, Some(RawFormat::Ascii)).is_err());
+    assert!(run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None).is_err());
     assert_eq!(fs::read(output)?, b"existing output");
     Ok(())
 }
@@ -285,8 +285,64 @@ fn ambiguous_source_frontend_is_rejected_without_publishing() -> anyhow::Result<
     )?;
     let output = directory.with_extension("raw");
     fs::write(&output, "existing output")?;
-    let result = run_bundle(&directory, &output, true, Some(RawFormat::Ascii));
+    let result = run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None);
     assert!(result.is_err());
     assert_eq!(fs::read(output)?, b"existing output");
+    Ok(())
+}
+
+#[test]
+fn caller_work_budget_reaches_native_and_source_bound_bundles_atomically() -> anyhow::Result<()> {
+    use ngspice_rs::analysis::TransientWorkBudget;
+    for format in [InputFormat::NativeDeck, InputFormat::HspiceDeck] {
+        let (_dir, _, directory) = produced(
+            format,
+            "Budget divider\nV1 in 0 1\nR1 in out 1k\nR2 out 0 1k\n.tran 1n 100n 0 1n\n.end\n",
+        )?;
+        let output = directory.with_extension("raw");
+        fs::write(&output, b"existing rawfile")?;
+        let error = run_bundle(
+            &directory,
+            &output,
+            true,
+            Some(RawFormat::Ascii),
+            Some(TransientWorkBudget::new(20)?),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("work limit of 20"), "{format:?}: {error}");
+        assert_eq!(fs::read(&output)?, b"existing rawfile");
+        let binary = std::env::var_os("CARGO_BIN_EXE_spice-rs")
+            .ok_or_else(|| anyhow::anyhow!("missing Cargo CLI executable"))?;
+        let run = Command::new(binary)
+            .args([
+                "simulate-bundle",
+                "--format",
+                "ascii",
+                "--transient-work-budget=30000000",
+                "--output",
+            ])
+            .arg(&output)
+            .arg(&directory)
+            .output()?;
+        assert!(
+            run.status.success(),
+            "{format:?}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let raw = RawFile::load(&output)?;
+        let plot = &raw.plots[0].plot;
+        close(
+            plot.value("time", plot.point_count() - 1).unwrap().re,
+            100e-9,
+            1e-18,
+        );
+        assert!(
+            plot.column("v(out)")
+                .unwrap()
+                .iter()
+                .all(|value| (value.re - 0.5).abs() < 1e-10)
+        );
+    }
     Ok(())
 }

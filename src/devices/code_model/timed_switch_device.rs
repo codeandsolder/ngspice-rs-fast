@@ -14,7 +14,13 @@ use crate::maths::Vector;
 use crate::netlist::ast::ModelCard;
 use crate::primitives::{NodeId, Real, SpiceError, SpiceResult};
 
-pub(super) fn compile(card: &ModelCard) -> SpiceResult<Material> {
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Binding {
+    Timed(Material),
+    Continuous(super::continuous_switch::Material),
+}
+
+pub(super) fn compile(card: &ModelCard) -> SpiceResult<Binding> {
     SourceModel::TimedSwitch.validate_parameters(card)?;
     let mut p = Parameters::default();
     let Transition::Smooth(mut duration) = p.transition else {
@@ -95,7 +101,16 @@ pub(super) fn compile(card: &ModelCard) -> SpiceResult<Material> {
             "armed threshold policy defines its own comparison boundaries",
         ));
     }
-    Material::compile(p)
+    if p.hysteresis < 0. && matches!(p.threshold_policy, ThresholdPolicy::UpperBiasCrossing) {
+        p.validate()?;
+        return super::continuous_switch::Material::signed_threshold(
+            p.resistance,
+            p.center + p.hysteresis,
+            p.center - p.hysteresis,
+        )
+        .map(Binding::Continuous);
+    }
+    Material::compile(p).map(Binding::Timed)
 }
 
 #[derive(Debug)]

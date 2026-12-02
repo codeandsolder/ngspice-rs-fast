@@ -656,13 +656,27 @@ pub(in crate::devices) fn instantiate(
             nodes.transaction(|nodes| {
                 let [cp, cn] = control.bind_nodes(input, nodes, &instance.location)?;
                 let [p, n] = analog_pair(&branch.terminals[0], nodes)?;
-                Ok(Box::new(super::timed_switch_device::TimedSwitch {
-                    name: instance.name.clone(),
-                    model_name: model.card().name.clone(),
-                    terminals: [cp, cn, p, n],
-                    control,
-                    material: *material,
-                }) as Box<dyn Device>)
+                match *material {
+                    super::timed_switch_device::Binding::Timed(material) => {
+                        Ok(Box::new(super::timed_switch_device::TimedSwitch {
+                            name: instance.name.clone(),
+                            model_name: model.card().name.clone(),
+                            terminals: [cp, cn, p, n],
+                            control,
+                            material,
+                        }) as Box<dyn Device>)
+                    }
+                    super::timed_switch_device::Binding::Continuous(material) => {
+                        super::continuous_switch_device::from_bound_ports(
+                            instance,
+                            model,
+                            material,
+                            control,
+                            [cp, cn],
+                            [p, n],
+                        )
+                    }
+                }
             })
         }
     }
