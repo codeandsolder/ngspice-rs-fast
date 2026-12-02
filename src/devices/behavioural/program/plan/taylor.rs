@@ -404,7 +404,7 @@ fn unary_partial(op: Unary, x: &Jet, value: &Jet) -> SpiceResult<Jet> {
         Unary::Tan => value.multiply(value).offset(1.),
         Unary::Sinh => x.sinh_cosh().1,
         Unary::Cosh => x.sinh_cosh().0,
-        Unary::Tanh => value.multiply(value).scale(-1.).offset(1.),
+        Unary::Tanh => x.tanh_slope(value)?,
         Unary::Acos | Unary::Asin | Unary::Acosh | Unary::Asinh | Unary::Atan | Unary::Atanh => {
             inverse_slope(op, x)?
         }
@@ -906,7 +906,7 @@ mod tests {
         close(&result.value, &[4., 4. * log, 2. * second]);
         close(
             &result.gradient[0],
-            &[-4., -2. - 4. * log, -2. * (second + log)],
+            &[-4., 4.0f64.mul_add(-log, -2.), -2. * (second + log)],
         );
         close(
             &result.gradient[1],
