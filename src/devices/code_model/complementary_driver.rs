@@ -1,11 +1,12 @@
 //! Reusable complementary output stage, with independent rail currents and
 //! analysis-specific tangents. The shared kernel owns the electrical law.
+use super::rail_output::{RailDevice, RailLaw};
 use super::receiver_bank::{ReceiverBank, Word};
 use super::source::{SourceModel, analog_pair, numeric_scalar};
 use crate::devices::models::{PreparationKey, ResolvedModel};
 use crate::devices::noise::{DeviceNoise, NoiseContext, NoiseCoordinate, NoiseFamily, NoiseSource};
-use crate::devices::traits::{ConvergenceContext, DeviceTransientEvents, TransientEventContext};
-use crate::devices::{BranchQuantity, Device, LinearContext, MnaUnknowns, StampContext};
+use crate::devices::traits::ConvergenceContext;
+use crate::devices::{Device, LinearContext, MnaUnknowns, StampContext};
 use crate::maths::Vector;
 use crate::netlist::ast::{DeviceInstance, ModelCard};
 use crate::primitives::{Complex, NodeAppend, NodeId, Real, SpiceError, SpiceResult};
@@ -148,15 +149,6 @@ struct Driver {
 }
 
 impl Driver {
-    fn receivers(&self) -> ReceiverBank<'_> {
-        ReceiverBank {
-            inputs: self.terminals[4..].as_chunks::<2>().0,
-            initial_power: self.material.initial_power,
-            initial_bits: None,
-            tolerance: self.material.tolerance,
-        }
-    }
-
     fn point(&self, powered: Word, voltage: impl Fn(NodeId) -> Real) -> Point {
         let [target, positive, negative, output, ..] = self.terminals;
         let output = voltage(output);
@@ -215,7 +207,7 @@ pub(super) fn instantiate(
     };
     nodes.transaction(|nodes| {
         let [pp, pn] = analog_pair(&power.terminals[0], nodes)?;
-        Ok(Box::new(Driver {
+        Ok(Box::new(RailDevice(Driver {
             name: instance.name.clone(),
             model_name: model.card().name.clone(),
             terminals: [
@@ -227,53 +219,26 @@ pub(super) fn instantiate(
                 pn,
             ],
             material,
-        }) as Box<dyn Device>)
+        })) as Box<dyn Device>)
     })
 }
 
-impl Device for Driver {
-    fn name(&self) -> &str {
-        &self.name
+impl RailLaw for Driver {
+    fn identity(&self) -> (&str, &str, &[NodeId]) {
+        (&self.name, &self.model_name, &self.terminals)
     }
-    fn designator(&self) -> char {
-        'a'
-    }
-    fn model_name(&self) -> Option<&str> {
-        Some(&self.model_name)
-    }
-    fn terminals(&self) -> &[NodeId] {
-        &self.terminals
-    }
-    fn is_nonlinear(&self) -> bool {
-        true
-    }
-    fn limits_voltage_steps(&self) -> bool {
-        false
-    }
-    fn has_discrete_state(&self) -> bool {
-        true
-    }
-    fn depends_on_time(&self) -> bool {
-        true
-    }
-    fn state_count(&self) -> usize {
-        self.receivers().state_count()
-    }
-    fn small_signal_uses_trial_state(&self) -> bool {
-        true
-    }
-    fn branch_currents(&self) -> usize {
-        2
-    }
-    fn branch_quantity(&self, branch: usize) -> BranchQuantity {
-        if branch == 0 {
-            BranchQuantity::Current
-        } else {
-            BranchQuantity::InputCurrent
+
+    fn receivers(&self) -> ReceiverBank<'_> {
+        ReceiverBank {
+            inputs: self.terminals[4..].as_chunks::<2>().0,
+            initial_power: self.material.initial_power,
+            initial_bits: None,
+            tolerance: self.material.tolerance,
         }
     }
-    fn findable_branch(&self) -> Option<usize> {
-        Some(0)
+
+    fn limits_voltage_steps(&self) -> bool {
+        false
     }
 
     fn setup_matrix(
@@ -318,13 +283,6 @@ impl Device for Driver {
             context.rhs.add_to(first + index, residual)?;
         }
         Ok(())
-    }
-
-    fn convergence_hook(&self) -> Option<&dyn crate::devices::DeviceConvergence> {
-        Some(self)
-    }
-    fn transient_events(&self) -> Option<&dyn DeviceTransientEvents> {
-        Some(self)
     }
 
     fn assemble_small_signal(
@@ -387,25 +345,12 @@ impl Device for Driver {
         ));
         Ok(DeviceNoise::Sources {
             family: NoiseFamily::ComplementaryDriver,
-            model: self.model_name(),
+            model: Some(&self.model_name),
             total: true,
         })
     }
 
-    fn assemble_nonlinear_charge(
-        &self,
-        _context: &mut crate::devices::traits::ChargeContext<'_>,
-    ) -> SpiceResult<()> {
-        Ok(())
-    }
-}
-
-impl crate::devices::DeviceConvergence for Driver {
-    fn convergence_test(&self, context: &ConvergenceContext<'_>) -> SpiceResult<bool> {
-        if self.receivers().convergence_test(context)? {
-            return Ok(true);
-        }
-        let powered = self.receivers().converged_word(context)?;
+    fn check_currents(&self, context: &ConvergenceContext<'_>, powered: Word) -> SpiceResult<bool> {
         let point = self.point(powered, |node| context.voltage(node));
         let first = context
             .branch
@@ -426,22 +371,5 @@ impl crate::devices::DeviceConvergence for Driver {
             }
         }
         Ok(false)
-    }
-}
-
-impl DeviceTransientEvents for Driver {
-    fn next_boundary(&self, _accepted: &[Real]) -> SpiceResult<Option<Real>> {
-        Ok(None)
-    }
-    fn discontinuity(&self, accepted: &[Real], candidate: &[Real]) -> SpiceResult<Option<Real>> {
-        self.receivers().crossing(accepted, candidate)
-    }
-    fn refine_trial(
-        &self,
-        context: &TransientEventContext<'_>,
-        trial: &mut [Real],
-        _events: &mut crate::devices::state::BinaryEventQueue,
-    ) -> SpiceResult<Option<Real>> {
-        self.receivers().refine_trial(context, trial)
     }
 }
