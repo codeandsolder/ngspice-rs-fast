@@ -1,6 +1,9 @@
 //! Constitutive laws shared by the conservative BSIM charge models.
 //! Numerical rationalizations select by the constant term; physical
 //! continuations select by the entire one-sided germ.
+#[cfg(test)]
+pub(super) mod nqs_test;
+
 use std::cmp::Ordering;
 
 use crate::maths::taylor::{Constitutive, Local, branch_call, reference_product};
