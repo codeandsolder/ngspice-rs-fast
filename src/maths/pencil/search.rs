@@ -764,15 +764,20 @@ impl Search<'_> {
             if far.0.is_zero() {
                 return Ok(false);
             }
-            let ratio = materialize_power(
-                near.0.re.hypot(near.0.im) / far.0.re.hypot(far.0.im),
-                near.1 - far.1,
-            );
+            let ratio = Self::residual_ratio(near, far);
             if ratio > 0.75 {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// Ratio of two determinant residual magnitudes in their original scales.
+    fn residual_ratio(value: (Cx, i64), reference: (Cx, i64)) -> Real {
+        materialize_power(
+            value.0.re.hypot(value.0.im) / reference.0.re.hypot(reference.0.im),
+            value.1 - reference.1,
+        )
     }
 
     /// Local quadratic correction for a real root without a sign change.
@@ -906,34 +911,25 @@ impl Search<'_> {
             Some(value)
         };
         let refined = self.deflated_at(Cx::new(root_x, 0.))?;
-        if repeated && let Some(complex) = complex {
-            let residual_ratio = if refined.0.is_zero() {
-                0.
-            } else {
-                materialize_power(
-                    refined.0.re.hypot(refined.0.im) / complex.0.re.hypot(complex.0.im),
-                    refined.1 - complex.1,
-                )
-            };
-            if residual_ratio > 0.125 {
-                return Ok(None);
-            }
+        if repeated
+            && let Some(complex) = complex
+            && !refined.0.is_zero()
+            && Self::residual_ratio(refined, complex) > 0.125
+        {
+            return Ok(None);
         }
-        if root_x.partial_cmp(&s.re) != Some(std::cmp::Ordering::Equal) && !refined.0.is_zero() {
-            let residual_ratio = materialize_power(
-                refined.0.re.hypot(refined.0.im) / center.0.re.hypot(center.0.im),
-                refined.1 - center.1,
-            );
-            if residual_ratio > 0.5 {
-                // Around an exact real crossing the LU determinant can
-                // already be at its rounding floor. A correction of only
-                // a few representable coordinates need not monotonically
-                // reduce that cancellation-limited residual.
-                if correction.abs() <= 16. * ulp {
-                    return Ok(Some(Cx::new(s.re, 0.)));
-                }
-                return Ok(None);
+        if root_x.partial_cmp(&s.re) != Some(std::cmp::Ordering::Equal)
+            && !refined.0.is_zero()
+            && Self::residual_ratio(refined, center) > 0.5
+        {
+            // Around an exact real crossing the LU determinant can
+            // already be at its rounding floor. A correction of only
+            // a few representable coordinates need not monotonically
+            // reduce that cancellation-limited residual.
+            if correction.abs() <= 16. * ulp {
+                return Ok(Some(Cx::new(s.re, 0.)));
             }
+            return Ok(None);
         }
         Ok(Some(Cx::new(root_x, 0.)))
     }
