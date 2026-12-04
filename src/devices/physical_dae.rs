@@ -9,6 +9,9 @@
 
 mod guards;
 mod rates;
+mod workspace;
+pub(super) use workspace::PhysicalTaylorWorkspace;
+use workspace::{PointDegrees, PointPool};
 
 /// Topology-bound path-dependent history, independent of the Taylor germ.
 #[derive(Clone, Debug)]
@@ -132,31 +135,24 @@ pub struct PhysicalDaePoint {
     pub capacitance: SparseMatrix,
 }
 
-/// A topology-bound evaluator reusing the static matrix, charge operator,
-/// and disposable trial storage. Evaluating a point never publishes history.
-pub struct PhysicalDae<'run, 'circuit> {
-    run: &'run PreparedRun<'circuit>,
+/// Fixed physical operators and bindings for one validated model/timing key.
+/// Evaluators may outlive a cache replacement without observing its changes.
+pub(super) struct PreparedPhysical {
     model: ModelContext,
     timing: TransientTiming,
-    accepted_clocks: Option<&'run [Real]>,
     linear: crate::devices::linear::LinearSystem,
     regularization: Real,
-    history: StateHistory,
-    trial: Option<TrialState>,
-    rhs: Vector,
-    point: PhysicalDaePoint,
     storage_bindings: Vec<(usize, String)>,
     rate_bindings: Vec<RateHistoryBinding>,
     auxiliary_slots: Vec<usize>,
     auxiliary_rows: Vec<std::ops::Range<usize>>,
 }
 
-impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
-    pub(super) fn new(
-        run: &'run PreparedRun<'circuit>,
+impl PreparedPhysical {
+    fn new(
+        run: &PreparedRun<'_>,
         model: ModelContext,
         timing: TransientTiming,
-        mut linear: crate::devices::linear::LinearSystem,
     ) -> SpiceResult<Self> {
         let circuit = run.circuit();
         let n = circuit.unknown_count();
@@ -165,6 +161,8 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
                 "physical DAE requires an unscaled source context",
             ));
         }
+        run.validate_physical_dae(&model, true)?;
+        let mut linear = run.transient_forcing_system(&model)?;
         linear.bind_transient_timing(&timing)?;
         let regularization = circuit.continuation_diagonal();
         circuit.stamp_nodal_regularization(&mut linear.a, regularization)?;
@@ -205,25 +203,111 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         }
 
         Ok(Self {
-            run,
             model,
             timing,
-            accepted_clocks: None,
             linear,
             regularization,
-            history: circuit.independent_state_history()?,
-            trial: None,
-            rhs: Vector::zeros(n),
             storage_bindings: bindings.exact,
             rate_bindings: bindings.rates,
             auxiliary_slots,
             auxiliary_rows,
+        })
+    }
+
+    fn matches(&self, model: &ModelContext, timing: TransientTiming, regularization: Real) -> bool {
+        self.model
+            .same_preparation(model, crate::devices::models::PreparationDependencies::ALL)
+            && self.timing == timing
+            && self.regularization.to_bits() == regularization.to_bits()
+    }
+
+    fn validate_history(&self, output: &PhysicalDaeTaylor, coefficients: usize) -> SpiceResult<()> {
+        if !output
+            .storage
+            .keys()
+            .copied()
+            .eq(self.storage_bindings.iter().map(|(slot, _)| *slot))
+            || output
+                .storage
+                .values()
+                .any(|charge| charge.values.len() != coefficients)
+        {
+            return Err(SpiceError::circuit(
+                "physical Taylor storage does not match declared history bindings",
+            ));
+        }
+        if output.rate_history.len() != self.rate_bindings.len()
+            || self.rate_bindings.iter().any(|binding| {
+                output.rate_history.get(&binding.slot).is_none_or(|sample| {
+                    sample.drive.rows != binding.drive.rows
+                        || sample.drive.polarity.to_bits() != binding.drive.polarity.to_bits()
+                })
+            })
+        {
+            return Err(SpiceError::circuit(
+                "physical Taylor rate history does not match declared bindings",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The scalar load is a separate path. A Taylor-only evaluator must not
+/// allocate an unused numerical matrix, trial history or residual vectors.
+struct ScalarWorkspace {
+    trial: Option<TrialState>,
+    rhs: Vector,
+    point: PhysicalDaePoint,
+}
+
+impl ScalarWorkspace {
+    fn new(circuit: &crate::devices::Circuit) -> SpiceResult<Self> {
+        let n = circuit.unknown_count();
+        Ok(Self {
+            trial: None,
+            rhs: Vector::zeros(n),
             point: PhysicalDaePoint {
                 residual: Vector::zeros(n),
                 charge: Vector::zeros(n),
                 conductance: circuit.new_matrix()?,
                 capacitance: SparseMatrix::new(n, n),
             },
+        })
+    }
+}
+
+/// A topology-bound evaluator reusing the static matrix, charge operator,
+/// and disposable trial storage. Evaluating a point never publishes history.
+pub struct PhysicalDae<'run, 'circuit> {
+    run: &'run PreparedRun<'circuit>,
+    prepared: std::rc::Rc<PreparedPhysical>,
+    accepted_clocks: Option<&'run [Real]>,
+    history: StateHistory,
+    scalar: Option<ScalarWorkspace>,
+}
+
+impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
+    pub(super) fn new(
+        run: &'run PreparedRun<'circuit>,
+        model: ModelContext,
+        timing: TransientTiming,
+    ) -> SpiceResult<Self> {
+        let mut cached = run.physical_taylor.prepared.borrow_mut();
+        let prepared = if let Some(prepared) = cached.as_ref().filter(|prepared| {
+            prepared.matches(&model, timing, run.circuit().continuation_diagonal())
+        }) {
+            std::rc::Rc::clone(prepared)
+        } else {
+            let prepared = std::rc::Rc::new(PreparedPhysical::new(run, model, timing)?);
+            *cached = Some(std::rc::Rc::clone(&prepared));
+            prepared
+        };
+        Ok(Self {
+            run,
+            prepared,
+            accepted_clocks: None,
+            history: run.circuit().independent_state_history()?,
+            scalar: None,
         })
     }
 
@@ -236,8 +320,8 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
 
     /// Number of electrical and independent physical-only unknowns.
     #[must_use = "physical Taylor state vectors must match the augmented equation width"]
-    pub const fn unknown_count(&self) -> usize {
-        self.linear.a.rows()
+    pub fn unknown_count(&self) -> usize {
+        self.prepared.linear.a.rows()
     }
 
     /// Extend a conventional MNA seed with accepted physical state values.
@@ -246,7 +330,7 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             return Err(SpiceError::circuit("invalid physical MNA seed"));
         }
         let mut values = seed.as_slice().to_vec();
-        for &slot in &self.auxiliary_slots {
+        for &slot in &self.prepared.auxiliary_slots {
             values.push(
                 *history
                     .get(slot)
@@ -258,11 +342,11 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
     }
 
     pub(crate) fn storage_bindings(&self) -> &[(usize, String)] {
-        &self.storage_bindings
+        &self.prepared.storage_bindings
     }
 
     pub(crate) fn rate_bindings(&self) -> &[RateHistoryBinding] {
-        &self.rate_bindings
+        &self.prepared.rate_bindings
     }
 
     /// Analytic coefficients of the independent forcing in the same
@@ -277,7 +361,9 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         order: usize,
         limit: Limit,
     ) -> SpiceResult<Vec<Vector>> {
-        self.linear.transient_taylor_rhs(time, scale, order, limit)
+        self.prepared
+            .linear
+            .transient_taylor_rhs(time, scale, order, limit)
     }
 
     /// Assemble exact one-sided physical Taylor coefficients from the same prepared
@@ -293,7 +379,14 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         scale: Real,
         limit: Limit,
     ) -> SpiceResult<PhysicalDaeTaylor> {
-        self.evaluate_taylor_inner(state, time, scale, limit, false)
+        self.run
+            .physical_taylor
+            .coefficients
+            .evaluate(|| self.evaluate_taylor_inner(state, time, scale, limit, false))
+    }
+
+    pub(crate) const fn derivative_workspace(&self) -> &crate::analysis::DerivativeArrayWorkspace {
+        &self.run.physical_taylor.derivative
     }
 
     pub(crate) fn evaluate_taylor_with_guards(
@@ -303,7 +396,10 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         scale: Real,
         limit: Limit,
     ) -> SpiceResult<PhysicalDaeTaylor> {
-        self.evaluate_taylor_inner(state, time, scale, limit, true)
+        self.run
+            .physical_taylor
+            .coefficients
+            .evaluate(|| self.evaluate_taylor_inner(state, time, scale, limit, true))
     }
 
     fn evaluate_taylor_inner(
@@ -328,29 +424,52 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             ));
         }
         let order = state.len() - 1;
-        let mut forcing = self.forcing_taylor_rhs(time, scale, order, limit)?;
-        let reversed;
+        let workspace = &self.run.physical_taylor;
+        let mut scratch = workspace.linear.borrow_mut();
+        let workspace::LinearScratch {
+            forcing,
+            reversed,
+            forcing_spare,
+            reversed_spare,
+        } = &mut *scratch;
+        forcing_spare.reset(forcing, state.len(), n)?;
+        self.prepared
+            .linear
+            .transient_taylor_rhs_into(time, scale, limit, forcing)?;
         let (state, time) = if limit == Limit::Left {
-            reversed = reverse_odd_vectors(state);
-            negate_odd_vectors(&mut forcing);
+            reversed_spare.reset(reversed, state.len(), n)?;
+            for (target, source) in reversed.iter_mut().zip(state) {
+                target.copy_values_from(source);
+            }
+            negate_odd_vectors(reversed);
+            negate_odd_vectors(forcing);
             (reversed.as_slice(), Jet::affine(order, time, -scale))
         } else {
             (state, Jet::affine(order, time, scale))
         };
-        let mut output = PhysicalDaeTaylor::linear(&self.linear, state, forcing)?;
-        output.guards = collect_guards.then(BranchTrace::default);
+        let mut output = workspace.checkout();
+        output.reset_linear(&self.prepared.linear, state, forcing)?;
+        output.storage.retain(|slot, _| {
+            self.prepared
+                .storage_bindings
+                .binary_search_by_key(slot, |(key, _)| *key)
+                .is_ok()
+        });
+        if collect_guards {
+            output.guards = Some(std::mem::take(&mut output.guard_spare));
+        }
         self.run.dae_nonlinear_taylor(
-            &self.model,
+            &self.prepared.model,
             state,
             &time,
             ClockTaylor {
-                timing: self.timing,
+                timing: self.prepared.timing,
                 accepted: self.accepted_clocks,
                 scale,
                 limit,
             },
             &mut output,
-            &self.auxiliary_rows,
+            &self.prepared.auxiliary_rows,
         )?;
         if limit == Limit::Left {
             negate_odd_vectors(&mut output.residual);
@@ -374,28 +493,7 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             }
         }
         output.validate()?;
-        if !output
-            .storage
-            .keys()
-            .copied()
-            .eq(self.storage_bindings.iter().map(|(slot, _)| *slot))
-        {
-            return Err(SpiceError::circuit(
-                "physical Taylor storage does not match declared history bindings",
-            ));
-        }
-        if output.rate_history.len() != self.rate_bindings.len()
-            || self.rate_bindings.iter().any(|binding| {
-                output.rate_history.get(&binding.slot).is_none_or(|sample| {
-                    sample.drive.rows != binding.drive.rows
-                        || sample.drive.polarity.to_bits() != binding.drive.polarity.to_bits()
-                })
-            })
-        {
-            return Err(SpiceError::circuit(
-                "physical Taylor rate history does not match declared bindings",
-            ));
-        }
+        self.prepared.validate_history(&output, state.len())?;
         Ok(output)
     }
 
@@ -421,7 +519,7 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
                 location: None,
             });
         }
-        if !self.rate_bindings.is_empty() || !self.auxiliary_slots.is_empty() {
+        if !self.prepared.rate_bindings.is_empty() || !self.prepared.auxiliary_slots.is_empty() {
             return Err(SpiceError::Unsupported {
                 feature: "memoryless physical DAE for non-exact storage rate laws".to_owned(),
                 location: None,
@@ -430,32 +528,39 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
         if !time.is_finite() {
             return Err(SpiceError::circuit("nonfinite physical DAE time"));
         }
-        let point = &mut self.point;
+        if self.scalar.is_none() {
+            self.scalar = Some(ScalarWorkspace::new(self.run.circuit())?);
+        }
+        let scalar = self
+            .scalar
+            .as_mut()
+            .ok_or_else(|| SpiceError::circuit("missing scalar physical workspace"))?;
+        let point = &mut scalar.point;
         point.conductance.clear();
         point.capacitance.clear();
-        self.rhs.clear();
-        let mut trial = self.history.trial_reusing(self.trial.take());
+        scalar.rhs.clear();
+        let mut trial = self.history.trial_reusing(scalar.trial.take());
         let loaded = self.run.load(
             &LoadRequest {
                 mode: AnalysisMode::Instantaneous { time },
                 solution: state,
-                model_context: &self.model,
+                model_context: &self.prepared.model,
                 integration: None,
                 history: &self.history,
                 forcing: Some(Forcing {
                     limit,
-                    timing: self.timing,
+                    timing: self.prepared.timing,
                 }),
             },
             &mut point.conductance,
-            &mut self.rhs,
+            &mut scalar.rhs,
             &mut trial,
         );
-        self.trial = Some(trial);
+        scalar.trial = Some(trial);
         loaded?;
         self.run
             .circuit()
-            .stamp_nodal_regularization(&mut point.conductance, self.regularization)?;
+            .stamp_nodal_regularization(&mut point.conductance, self.prepared.regularization)?;
         point
             .conductance
             .mul_vector_into(state, &mut point.residual)?;
@@ -463,16 +568,19 @@ impl<'run, 'circuit> PhysicalDae<'run, 'circuit> {
             .residual
             .as_mut_slice()
             .iter_mut()
-            .zip(self.rhs.as_slice())
+            .zip(scalar.rhs.as_slice())
         {
             *residual -= rhs;
         }
-        self.linear.e.mul_vector_into(state, &mut point.charge)?;
-        for term in self.linear.e.triplets() {
+        self.prepared
+            .linear
+            .e
+            .mul_vector_into(state, &mut point.charge)?;
+        for term in self.prepared.linear.e.triplets() {
             point.capacitance.add(term.row, term.col, term.value)?;
         }
         self.run.dae_nonlinear_charge(
-            &self.model,
+            &self.prepared.model,
             state,
             time,
             &mut point.charge,
@@ -496,23 +604,14 @@ fn negate_odd_vectors(vectors: &mut [Vector]) {
 
 fn negate_odd_matrices(matrices: &mut [SparseMatrix]) -> SpiceResult<()> {
     for matrix in matrices.iter_mut().skip(1).step_by(2) {
-        let (rows, cols) = (matrix.rows(), matrix.cols());
-        let old = std::mem::replace(matrix, SparseMatrix::new(rows, cols));
-        for term in old.triplets() {
-            matrix.add(term.row, term.col, -term.value)?;
-        }
+        matrix.negate_raw_stamps()?;
     }
     Ok(())
 }
 
-fn reverse_odd_vectors(vectors: &[Vector]) -> Vec<Vector> {
-    let mut reversed = vectors.to_vec();
-    negate_odd_vectors(&mut reversed);
-    reversed
-}
-
 /// A device-local stored charge, in its history units rather than the
 /// signed sum of all device contributions to a global MNA equation.
+#[derive(Default)]
 pub(crate) struct LocalChargeTaylor {
     pub(crate) values: Vec<Real>,
     pub(crate) gradients: Vec<(usize, Vec<Real>)>,
@@ -522,6 +621,7 @@ pub(crate) struct LocalChargeTaylor {
 ///
 /// Index k denotes the coefficient of the k-th normalized time power.
 /// Jacobian coefficients act by convolution on corrections to state jets.
+#[derive(Default)]
 pub struct PhysicalDaeTaylor {
     /// Static residual coefficients.
     pub residual: Vec<Vector>,
@@ -539,51 +639,75 @@ pub struct PhysicalDaeTaylor {
     pub(crate) storage: BTreeMap<usize, LocalChargeTaylor>,
     pub(crate) rate_history: BTreeMap<usize, RateSample>,
     storage_coefficients: usize,
+    owner: Option<std::sync::Weak<PointPool>>,
+    spare: PointDegrees,
+    guard_spare: BranchTrace,
+    rate_spare: Option<RateTaylor>,
+    pub(super) expressions: crate::devices::behavioural::PhysicalExpressionWorkspace,
 }
 
 impl PhysicalDaeTaylor {
-    fn linear(
+    /// Remove trial data, retaining reusable buffer capacity. The next
+    /// evaluation must repopulate every active value and history binding.
+    fn clear_trial(&mut self) {
+        if let Some(mut trace) = self.guards.take() {
+            trace.guards.clear();
+            trace.coefficients = 0;
+            self.guard_spare = trace;
+        }
+        if let Some(rate) = self.rate.take() {
+            self.rate_spare = Some(rate);
+        }
+        self.candidate_states.clear();
+        self.terminal_currents.clear();
+        for charge in self.storage.values_mut() {
+            charge.values.clear();
+        }
+        self.rate_history.clear();
+        self.storage_coefficients = 0;
+    }
+
+    fn reset_linear(
+        &mut self,
         system: &crate::devices::linear::LinearSystem,
         state: &[Vector],
-        forcing: Vec<Vector>,
-    ) -> SpiceResult<Self> {
+        forcing: &[Vector],
+    ) -> SpiceResult<()> {
+        self.clear_trial();
         let n = system.a.rows();
-        let mut result = Self {
-            residual: forcing,
-            charge: Vec::with_capacity(state.len()),
-            conductance: Vec::with_capacity(state.len()),
-            capacitance: Vec::with_capacity(state.len()),
-            rate: None,
-            guards: None,
-            candidate_states: Vec::new(),
-            terminal_currents: BTreeMap::new(),
-            storage: BTreeMap::new(),
-            rate_history: BTreeMap::new(),
-            storage_coefficients: 0,
-        };
+        let count = state.len();
+        self.spare.residual.reset(&mut self.residual, count, n)?;
+        self.spare.charge.reset(&mut self.charge, count, n)?;
+        self.spare
+            .conductance
+            .reset(&mut self.conductance, count, n);
+        self.spare
+            .capacitance
+            .reset(&mut self.capacitance, count, n);
+        if count != 0 {
+            self.conductance[0].clone_from(&system.a);
+            self.capacitance[0].clone_from(&system.e);
+        }
         for (degree, x) in state.iter().enumerate() {
-            let mut f = system.a.mul_vector(x)?;
-            for (a, b) in f
-                .as_mut_slice()
-                .iter_mut()
-                .zip(result.residual[degree].as_slice())
-            {
+            let f = &mut self.residual[degree];
+            system.a.mul_vector_into(x, f)?;
+            for (a, b) in f.as_mut_slice().iter_mut().zip(forcing[degree].as_slice()) {
                 *a -= b;
             }
-            result.residual[degree] = f;
-            result.charge.push(system.e.mul_vector(x)?);
-            result.conductance.push(if degree == 0 {
-                system.a.clone()
-            } else {
-                SparseMatrix::new(n, n)
-            });
-            result.capacitance.push(if degree == 0 {
-                system.e.clone()
-            } else {
-                SparseMatrix::new(n, n)
-            });
+            system.e.mul_vector_into(x, &mut self.charge[degree])?;
         }
-        Ok(result)
+        Ok(())
+    }
+
+    fn rate_workspace(&mut self, width: usize, order: usize) -> SpiceResult<&mut RateTaylor> {
+        if self.rate.is_none() {
+            let mut rate = self.rate_spare.take().unwrap_or_default();
+            rate.reset(width, order)?;
+            self.rate = Some(rate);
+        }
+        self.rate
+            .as_mut()
+            .ok_or_else(|| SpiceError::circuit("missing Taylor rate workspace"))
     }
 
     fn validate(&mut self) -> SpiceResult<()> {
@@ -609,6 +733,14 @@ impl PhysicalDaeTaylor {
             return Err(SpiceError::circuit("nonfinite physical Taylor residual"));
         }
         Ok(())
+    }
+}
+
+impl Drop for PhysicalDaeTaylor {
+    fn drop(&mut self) {
+        if let Some(owner) = self.owner.take() {
+            workspace::return_point(self, &owner);
+        }
     }
 }
 
@@ -702,11 +834,7 @@ pub(super) fn with_untraced_local_taylor_context<T>(
     time: &crate::maths::taylor::Jet,
     evaluate: impl FnOnce(&mut TaylorContext<'_>) -> SpiceResult<T>,
 ) -> SpiceResult<T> {
-    let mut output = PhysicalDaeTaylor::linear(
-        &crate::devices::linear::LinearSystem::new(0),
-        &[],
-        Vec::new(),
-    )?;
+    let mut output = PhysicalDaeTaylor::default();
     evaluate(&mut TaylorContext {
         device: 0,
         auxiliary: 0..0,
@@ -787,8 +915,7 @@ impl TaylorContext<'_> {
                 Jet::from_coefficients(
                     self.state
                         .iter()
-                        .map(|x| x.get(column).unwrap_or(Real::NAN))
-                        .collect(),
+                        .map(|x| x.get(column).unwrap_or(Real::NAN)),
                 )
             },
         )
@@ -886,13 +1013,8 @@ impl TaylorContext<'_> {
             return Err(SpiceError::circuit("invalid physical Taylor charge slot"));
         }
         let degree = self.state.len();
-        let mut charge = LocalChargeTaylor {
-            values: value.coefficients().to_vec(),
-            gradients: Vec::new(),
-        };
-        let account = |output: &mut PhysicalDaeTaylor| -> SpiceResult<()> {
-            output.storage_coefficients = output
-                .storage_coefficients
+        let account = |count: &mut usize| -> SpiceResult<()> {
+            *count = count
                 .checked_add(degree)
                 .filter(|&count| count <= 8_388_608)
                 .ok_or_else(|| {
@@ -901,10 +1023,20 @@ impl TaylorContext<'_> {
             Ok(())
         };
         value.check()?;
-        if charge.values.len() != degree {
+        if value.coefficients().len() != degree {
             return Err(SpiceError::circuit("invalid physical Taylor charge order"));
         }
-        account(self.output)?;
+        let output = &mut *self.output;
+        let charge = output
+            .storage
+            .entry(self.state_rows.start + slot)
+            .or_default();
+        if !charge.values.is_empty() {
+            return Err(SpiceError::circuit("duplicate physical Taylor charge slot"));
+        }
+        account(&mut output.storage_coefficients)?;
+        charge.values.extend_from_slice(value.coefficients());
+        let mut count = 0;
         for (column, gradient) in gradients {
             gradient.check()?;
             if column >= self.state[0].len() || gradient.coefficients().len() != degree {
@@ -912,19 +1044,19 @@ impl TaylorContext<'_> {
                     "invalid physical Taylor charge gradient",
                 ));
             }
-            account(self.output)?;
-            charge
-                .gradients
-                .push((column, gradient.coefficients().to_vec()));
+            account(&mut output.storage_coefficients)?;
+            if let Some((old_column, coefficients)) = charge.gradients.get_mut(count) {
+                *old_column = column;
+                coefficients.clear();
+                coefficients.extend_from_slice(gradient.coefficients());
+            } else {
+                charge
+                    .gradients
+                    .push((column, gradient.coefficients().to_vec()));
+            }
+            count += 1;
         }
-        if self
-            .output
-            .storage
-            .insert(self.state_rows.start + slot, charge)
-            .is_some()
-        {
-            return Err(SpiceError::circuit("duplicate physical Taylor charge slot"));
-        }
+        charge.gradients.truncate(count);
         Ok(())
     }
 
@@ -1111,6 +1243,51 @@ impl TaylorContext<'_> {
                 vector.add_to(row, coefficient * x.as_slice()[column])?;
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+    use crate::analysis::RunConfig;
+    use crate::netlist::{Parser, source::parse_deck_text};
+    use std::{path::Path, rc::Rc};
+
+    #[test]
+    fn immutable_preparation_is_reused_and_invalidated_by_all_inputs() -> SpiceResult<()> {
+        let deck = parse_deck_text(
+            Path::new("physical-cache.cir"),
+            "physical cache\nv1 in 0 PULSE(0 1 0)\nr1 in a 1k\nc1 a 0 1u\n.end\n",
+        );
+        let netlist = Parser::new().parse_deck(&deck)?;
+        let mut circuit = RunConfig::from_netlist(&netlist)?.circuit(&netlist)?;
+        circuit.finalize()?;
+        let run = circuit.prepare_run();
+        let model = ModelContext::default();
+        let timing = TransientTiming::new(1e-6, 1e-3, 1e-6)?;
+        let first = run.prepare_physical_dae(&model, timing)?;
+        let reused = run.prepare_physical_dae(&model, timing)?;
+        assert!(Rc::ptr_eq(&first.prepared, &reused.prepared));
+        assert!(first.scalar.is_none());
+        let another_timing = TransientTiming::new(2e-6, 1e-3, 2e-6)?;
+        let changed = run.prepare_physical_dae(&model, another_timing)?;
+        assert!(!Rc::ptr_eq(&first.prepared, &changed.prepared));
+        assert_eq!(first.prepared.timing, timing);
+        let another_model = ModelContext {
+            temperature: 54.,
+            ..model
+        };
+        let changed_model = run.prepare_physical_dae(&another_model, another_timing)?;
+        assert!(!Rc::ptr_eq(&changed.prepared, &changed_model.prepared));
+        circuit.set_continuation_diagonal(1e-8);
+        let regularized = run.prepare_physical_dae(&another_model, another_timing)?;
+        assert!(!Rc::ptr_eq(&changed_model.prepared, &regularized.prepared));
+        assert_eq!(
+            regularized.prepared.regularization.to_bits(),
+            1e-8_f64.to_bits()
+        );
+        assert_eq!(first.prepared.regularization.to_bits(), 0_f64.to_bits());
         Ok(())
     }
 }

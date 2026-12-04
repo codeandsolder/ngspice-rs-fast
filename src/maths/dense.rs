@@ -704,6 +704,18 @@ impl Vector {
         data.extend_from_slice(source.as_slice());
     }
 
+    /// Replace the shape and zero all numerical entries, retaining capacity.
+    pub(crate) fn reset_size(&mut self, len: usize) -> SpiceResult<()> {
+        let data = self.overwrite_storage();
+        data.try_reserve(len.saturating_sub(data.len()))
+            .map_err(|error| {
+                SpiceError::circuit(format!("vector workspace allocation: {error}"))
+            })?;
+        data.resize(len, 0.);
+        data.fill(0.);
+        Ok(())
+    }
+
     /// Sets every element to zero.
     pub fn clear(&mut self) {
         self.data.fill(0.0);

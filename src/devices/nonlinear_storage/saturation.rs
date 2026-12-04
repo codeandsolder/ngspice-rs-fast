@@ -77,13 +77,8 @@ impl SaturatingFlux {
         let center = current.value();
         let point = self.at(center)?;
         let scale = self.knee.max(center.abs());
-        let normalized = Jet::from_coefficients(
-            current
-                .coefficients()
-                .iter()
-                .map(|value| *value / scale)
-                .collect(),
-        )?;
+        let normalized =
+            Jet::from_coefficients(current.coefficients().iter().map(|value| *value / scale))?;
         let ratio = self.knee / scale;
         let numerator = ((self.low_field - self.saturated) * ratio) * ratio;
         let denominator = normalized.multiply(&normalized).offset(ratio * ratio);

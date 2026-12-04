@@ -689,7 +689,7 @@ fn fold_triplets(triplets: &mut Vec<Triplet>) {
 /// [`SparseMatrix::fold_duplicates`]. Devices rely on this: a resistor between
 /// two non-ground nodes stamps four positions, and several devices may stamp the
 /// same position.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct SparseMatrix {
     rows: usize,
     cols: usize,
@@ -717,6 +717,28 @@ pub struct SparseMatrix {
 fn observe_column(peaks: &mut [super::StampPeak], col: usize, value: Real) {
     if let Some(peak) = peaks.get_mut(col) {
         peak.observe(value);
+    }
+}
+
+impl Clone for SparseMatrix {
+    fn clone(&self) -> Self {
+        let mut result = Self::new(self.rows, self.cols);
+        result.clone_from(self);
+        result
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.rows = source.rows;
+        self.cols = source.cols;
+        self.triplets.clone_from(&source.triplets);
+        self.folded = source.folded;
+        self.bound.clone_from(&source.bound);
+        self.pivot = source.pivot;
+        self.names.clone_from(&source.names);
+        self.dynamic_owner = source.dynamic_owner;
+        self.original.clone_from(&source.original);
+        self.bias_residual.clone_from(&source.bias_residual);
+        self.column_peaks.clone_from(&source.column_peaks);
     }
 }
 
@@ -1346,6 +1368,40 @@ impl SparseMatrix {
             bound.view.take();
             bound.reset_trace();
         }
+    }
+
+    /// Reinitialize an owned assembly without releasing its triplet capacity.
+    /// No coordinate binding, numerical provenance, or solver metadata from
+    /// the previous shape survives.
+    pub(crate) fn reset_assembly(&mut self, rows: usize, cols: usize) {
+        self.rows = rows;
+        self.cols = cols;
+        self.bound = None;
+        self.pivot = crate::maths::PivotTolerances::DEFAULT;
+        self.names = None;
+        self.original = None;
+        self.bias_residual = None;
+        self.clear();
+        self.folded = false;
+    }
+
+    /// Reverse each contribution of an unbound Taylor operator before
+    /// duplicate folding. Preserve stamp order and the ordinary zero policy.
+    pub(crate) fn negate_raw_stamps(&mut self) -> SpiceResult<()> {
+        if self.bound.is_some()
+            || self.original.is_some()
+            || self.bias_residual.is_some()
+            || !self.column_peaks.is_empty()
+        {
+            return Err(SpiceError::circuit("invalid bound Taylor sign reversal"));
+        }
+        self.dynamic_owner = 0;
+        self.triplets.retain_mut(|term| {
+            term.value = -term.value;
+            term.value != 0.
+        });
+        self.folded = false;
+        Ok(())
     }
 
     #[cold]

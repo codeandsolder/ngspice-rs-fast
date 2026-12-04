@@ -41,7 +41,7 @@ use super::xspice::XspicePwl;
 
 mod plan;
 use plan::{Plan, PlanBuilder, Slot};
-pub(super) use plan::{TaylorEvaluation, Workspace};
+pub(super) use plan::{TaylorEvaluation, TaylorWorkspace, Workspace};
 
 /// A circuit quantity an expression reads, in first-use order (C
 /// `mkvnode`/`mkinode` deduplicate them the same way).
@@ -441,14 +441,21 @@ impl Program {
         variables: &[crate::maths::taylor::Jet],
         time: &crate::maths::taylor::Jet,
         collect_guards: bool,
+        workspace: &mut TaylorWorkspace,
     ) -> SpiceResult<TaylorEvaluation> {
         if variables.len() != self.quantities.len() {
             return Err(SpiceError::circuit(
                 "wrong number of behavioural Taylor variables",
             ));
         }
-        self.plan
-            .evaluate_taylor(self.root, environment, variables, time, collect_guards)
+        self.plan.evaluate_taylor(
+            self.root,
+            environment,
+            variables,
+            time,
+            collect_guards,
+            workspace,
+        )
     }
 
     pub(super) fn evaluate_with_workspace<'w>(

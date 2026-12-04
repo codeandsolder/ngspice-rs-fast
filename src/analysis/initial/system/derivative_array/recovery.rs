@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 
-use super::{Array, Candidate, Constraint, CoreOutcome, LocalPoint, RightLimit, solve_core};
+use super::{Candidate, Constraint, CoreOutcome, LocalPoint, RightLimit, solve_core};
 use crate::analysis::initial::{Tolerances, failure};
 use crate::devices::physical_dae::PhysicalDae;
 use crate::maths::Vector;
@@ -281,7 +281,8 @@ pub(super) fn recover(
         ..local
     };
     let point = local.evaluate(dae, &seed)?;
-    let array = Array::build(&point, &seed, local.scale, initial)?;
+    let mut array = dae.derivative_workspace().borrow_mut();
+    array.assemble(&point, &seed, local.scale, initial)?;
     let space = super::rank::probe_space(
         &array.matrix,
         &array.late,
@@ -308,6 +309,8 @@ pub(super) fn recover(
             .collect(),
         found: None,
     };
+    drop(array);
+    drop(point);
     let mut directions = space.directions;
     for direction in &mut directions {
         normalize(direction, 2 * width);

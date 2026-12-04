@@ -720,45 +720,45 @@ impl Device for Passive {
             context.linear_static(columns[0], Some(branch), 1.)?;
             context.linear_static(columns[1], Some(branch), -1.)?;
         }
-        let (evaluation, controls) = self.expression.runtime.bound_taylor(context)?;
-        if let Some(trace) = &mut context.output.guards {
-            trace.extend(context.device, evaluation.guards)?;
-        }
-        let factor = self.expression.checked_factor(context.model.temperature)?;
-        let (linear, multiplier) = self.law.constitutive();
-        for (&column, coefficient) in columns.iter().zip(linear) {
-            context.linear_static(Some(rows[0]), column, coefficient)?;
-        }
-        let coefficient = evaluation.value.scale(factor);
-        let multiplier = if let Some(index) = multiplier {
-            let column = columns[index];
-            context.static_gradient(Some(rows[0]), column, &coefficient, -1.)?;
-            context.variable(column)?
-        } else {
-            Jet::constant(context.time.order(), 1.)
-        };
-        context.static_value(Some(rows[0]), &coefficient.multiply(&multiplier), -1.)?;
-        for (&column, gradient) in controls.iter().zip(&evaluation.gradient) {
-            context.static_gradient(
-                Some(rows[0]),
-                column,
-                &gradient.multiply(&multiplier),
-                -factor,
-            )?;
-        }
-        // The evolution equation is linear in the retained storage
-        // coordinates, exactly as in the ordinary physical load.
-        if let Some(evolution) = self.law.equations([0.; 4], 0.)[1] {
-            for (&column, coefficient) in columns.iter().zip(evolution.static_part.direct) {
-                context.linear_static(Some(rows[1]), column, coefficient)?;
-            }
-            if let Some(storage) = evolution.storage {
-                for (&column, coefficient) in columns.iter().zip(storage.direct) {
-                    context.linear_charge(Some(rows[1]), column, coefficient)?;
+        self.expression
+            .runtime
+            .with_taylor(context, |context, evaluation| {
+                let factor = self.expression.checked_factor(context.model.temperature)?;
+                let (linear, multiplier) = self.law.constitutive();
+                for (&column, coefficient) in columns.iter().zip(linear) {
+                    context.linear_static(Some(rows[0]), column, coefficient)?;
                 }
-            }
-        }
-        Ok(())
+                let coefficient = evaluation.value.scale(factor);
+                let multiplier = if let Some(index) = multiplier {
+                    let column = columns[index];
+                    context.static_gradient(Some(rows[0]), column, &coefficient, -1.)?;
+                    context.variable(column)?
+                } else {
+                    Jet::constant(context.time.order(), 1.)
+                };
+                context.static_value(Some(rows[0]), &coefficient.multiply(&multiplier), -1.)?;
+                for (&column, gradient) in evaluation.columns.iter().zip(evaluation.gradient) {
+                    context.static_gradient(
+                        Some(rows[0]),
+                        column,
+                        &gradient.multiply(&multiplier),
+                        -factor,
+                    )?;
+                }
+                // The evolution equation is linear in the retained storage
+                // coordinates, exactly as in the ordinary physical load.
+                if let Some(evolution) = self.law.equations([0.; 4], 0.)[1] {
+                    for (&column, coefficient) in columns.iter().zip(evolution.static_part.direct) {
+                        context.linear_static(Some(rows[1]), column, coefficient)?;
+                    }
+                    if let Some(storage) = evolution.storage {
+                        for (&column, coefficient) in columns.iter().zip(storage.direct) {
+                            context.linear_charge(Some(rows[1]), column, coefficient)?;
+                        }
+                    }
+                }
+                Ok(())
+            })
     }
 
     fn assemble_nonlinear_charge(&self, context: &mut ChargeContext<'_>) -> SpiceResult<()> {

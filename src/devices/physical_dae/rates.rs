@@ -10,6 +10,7 @@ use crate::primitives::{Real, SpiceError, SpiceResult};
 
 /// The coefficients of R(x, dx/dt, t), and its independent partials.
 /// A state germ of order n determines only rate coefficients 0..n-1.
+#[derive(Default)]
 pub struct RateTaylor {
     /// Rate residual in physical units, not normalized-time units.
     pub residual: Vec<Vector>,
@@ -18,20 +19,21 @@ pub struct RateTaylor {
     /// Partial R / partial (dx/dt), holding x fixed.
     pub velocity_jacobian: Vec<SparseMatrix>,
     coefficients: usize,
+    residual_spare: super::workspace::VectorDegrees,
+    state_spare: super::workspace::MatrixDegrees,
+    velocity_spare: super::workspace::MatrixDegrees,
 }
 
 impl RateTaylor {
-    fn new(width: usize, order: usize) -> Self {
-        Self {
-            residual: (0..order).map(|_| Vector::zeros(width)).collect(),
-            state_jacobian: (0..order)
-                .map(|_| SparseMatrix::new(width, width))
-                .collect(),
-            velocity_jacobian: (0..order)
-                .map(|_| SparseMatrix::new(width, width))
-                .collect(),
-            coefficients: 0,
-        }
+    pub(super) fn reset(&mut self, width: usize, order: usize) -> SpiceResult<()> {
+        self.residual_spare
+            .reset(&mut self.residual, order, width)?;
+        self.state_spare
+            .reset(&mut self.state_jacobian, order, width);
+        self.velocity_spare
+            .reset(&mut self.velocity_jacobian, order, width);
+        self.coefficients = 0;
+        Ok(())
     }
 
     fn account(&mut self, count: usize) -> SpiceResult<()> {
@@ -114,20 +116,20 @@ impl OneForm {
         physical_scale: Real,
     ) -> SpiceResult<Self> {
         let order = drive_value.order();
-        let mut slope = vec![0.; order];
+        let mut slope = [0.; crate::maths::taylor::MAX_ORDER];
         let mut degree = 1.;
         for (rate, &value) in slope.iter_mut().zip(&drive_value.coefficients()[1..]) {
             *rate = (degree / scale) * value;
             degree += 1.;
         }
-        let slope = Jet::from_coefficients(slope)?;
+        let slope = Jet::from_coefficients(slope[..order].iter().copied())?;
         let coefficient_value =
-            Jet::from_coefficients(coefficient.value.coefficients()[..order].to_vec())?;
+            Jet::from_coefficients(coefficient.value.coefficients()[..order].iter().copied())?;
         let value = coefficient_value.multiply(&slope).scale(physical_scale);
         value.check()?;
         let mut state = absolute_gradients(coefficient, controls);
         for (_, gradient) in &mut state {
-            *gradient = Jet::from_coefficients(gradient.coefficients()[..order].to_vec())?
+            *gradient = Jet::from_coefficients(gradient.coefficients()[..order].iter().copied())?
                 .multiply(&slope)
                 .scale(physical_scale);
             gradient.check()?;
@@ -206,10 +208,7 @@ impl TaylorContext<'_> {
         }
         if rows[0] != rows[1] {
             self.observe_branch(rows, &law.value, false);
-            let rate = self
-                .output
-                .rate
-                .get_or_insert_with(|| RateTaylor::new(self.state[0].len(), order));
+            let rate = self.output.rate_workspace(self.state[0].len(), order)?;
             for (row, sign) in rows.into_iter().zip([1., -1.]) {
                 if let Some(row) = row {
                     rate.add_row(row, sign, &law)?;
