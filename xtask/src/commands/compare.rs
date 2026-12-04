@@ -878,13 +878,15 @@ mod tests {
                     &mut got.point_mut(point).unwrap()[1].im
                 };
                 let bound = tolerance.bound(*value);
-                *value += 0.5 * bound;
+                let within = 0.5 * bound;
+                *value += within;
                 plots(&got, &want, &[], tolerance, None, None).unwrap();
+                let outside = 2.0 * bound;
                 *if component == "re" {
                     &mut got.point_mut(point).unwrap()[1].re
                 } else {
                     &mut got.point_mut(point).unwrap()[1].im
-                } += 2.0 * bound;
+                } += outside;
                 let error = plots(&got, &want, &[], tolerance, None, None).unwrap_err();
                 assert!(error.contains(&format!("v(out).{component}")), "{error}");
                 assert!(error.contains("first:") && error.contains("worst"));
@@ -1091,7 +1093,7 @@ mod tests {
         let got = pole_zero(&[Complex::real(-0.0); 3], &[Complex::ZERO; 2]);
         let report = roots(&got, &want, POLE_ZERO).unwrap();
         assert!(report.contains("worst error 0.000e0"), "{report}");
-        let mut bad = got.clone();
+        let mut bad = got;
         bad.point_mut(0).unwrap()[0] = Complex::real(f64::from_bits(1));
         assert!(
             roots(&bad, &want, POLE_ZERO)

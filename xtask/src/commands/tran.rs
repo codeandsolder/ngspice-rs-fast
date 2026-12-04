@@ -558,9 +558,11 @@ mod tests {
         plot(&times.iter().map(|&t| (t, f(t))).collect::<Vec<_>>())
     }
     fn times(step: f64) -> Vec<f64> {
-        (0..=(STOP / step).round() as usize)
-            .map(|i| i as f64 * step)
-            .collect()
+        let count = ngspice_rs::primitives::numeric::exact_nonnegative_integer::<u32>(
+            (STOP / step).round(),
+        )
+        .expect("fixture sample count fits u32");
+        (0..=count).map(|i| f64::from(i) * step).collect()
     }
     fn grid() -> Grid {
         Grid {
@@ -574,7 +576,7 @@ mod tests {
     }
     /// 0 for t<5, 3 + t after: a true jump of 3 V plus a ramp, at t = 5.
     fn jump(t: f64, right: bool) -> f64 {
-        if t < 5.0 || (t == 5.0 && !right) {
+        if t < 5.0 || (t.to_bits() == 5.0_f64.to_bits() && !right) {
             0.0
         } else {
             3.0 + t
@@ -583,12 +585,10 @@ mod tests {
     fn jump_plot(step: f64) -> Plot {
         let mut rows = Vec::new();
         for t in times(step) {
-            if t == 5.0 {
+            if t.to_bits() == 5.0_f64.to_bits() {
                 rows.push((t, jump(t, false)));
-                rows.push((t, jump(t, true)));
-            } else {
-                rows.push((t, jump(t, true)));
             }
+            rows.push((t, jump(t, true)));
         }
         plot(&rows)
     }
@@ -739,6 +739,9 @@ mod tests {
     fn planned_samples_preserve_legacy_results_including_reversed_limits() {
         let eps = TIME_EPS_REL * STOP;
         let b = 5.0;
+        let quarter = eps * 0.25;
+        let three_quarters = eps * 0.75;
+        let one_and_half = eps * 1.5;
         let cases = [
             (
                 vec![b],
@@ -756,18 +759,18 @@ mod tests {
                 vec![
                     (-0.0, -0.0),
                     (3.0, 1.0),
-                    (b + eps * 0.25, 2.0),
-                    (b - eps * 0.25, 3.0),
+                    (b + quarter, 2.0),
+                    (b - quarter, 3.0),
                     (7.0, 4.0),
                     (STOP, 5.0),
                 ],
             ),
             (
-                vec![b, b + eps * 1.5],
+                vec![b, b + one_and_half],
                 vec![
                     (-0.0, -0.0),
                     (3.0, 1.0),
-                    (b + eps * 0.75, 2.0),
+                    (b + three_quarters, 2.0),
                     (7.0, 4.0),
                     (STOP, 5.0),
                 ],
@@ -926,9 +929,14 @@ mod tests {
     fn different_timesteps_agree_on_the_common_grid() {
         // Linear data is reproduced exactly by linear interpolation, so two
         // unrelated, non-nested sample sequences must pass.
-        let line = |t: f64| 2.0 * t + 1.0;
+        let line = |t: f64| {
+            let ramp = 2.0 * t;
+            ramp + 1.0
+        };
         let got = sampled(&times(0.25), line);
-        let mut odd: Vec<f64> = (0..=40).map(|i| (i as f64 * 0.2437).min(STOP)).collect();
+        let mut odd: Vec<f64> = (0..=40)
+            .map(|i| (f64::from(i) * 0.2437).min(STOP))
+            .collect();
         odd.dedup();
         odd.push(STOP);
         odd.dedup();
@@ -945,7 +953,7 @@ mod tests {
         let got = plot(&[(0.0, 1.0), (1.0, 1.2), (10.0, 3.0)]);
         let want = plot(&[(0.0, 1.0), (10.0, 3.0)]);
         run(&got, &want, &[]).unwrap();
-        let mut wrong = want.clone();
+        let mut wrong = want;
         wrong.point_mut(1).unwrap()[1] = Complex::real(3.1);
         let error = run(&got, &wrong, &[]).unwrap_err();
         assert!(
@@ -966,7 +974,14 @@ mod tests {
         }
         // A plot with the bracket split by a sample at 5 but no jump pair is a
         // single-sample (continuous) limit, so it is usable for kinks.
-        let kink = |t: f64| if t < 5.0 { t } else { 5.0 + 2.0 * (t - 5.0) };
+        let kink = |t: f64| {
+            if t < 5.0 {
+                t
+            } else {
+                let ramp = 2.0 * (t - 5.0);
+                5.0 + ramp
+            }
+        };
         let rows = |step| sampled(&times(step), kink);
         assert_eq!(run(&rows(0.5), &rows(0.25), &[5.0]).unwrap().limits, 2);
         // Without a sample at the event no limit exists.
@@ -996,12 +1011,18 @@ mod tests {
         // Interpolating across the jump would pass 4.5..5.5 values wrongly; the
         // plots above only agree because each side is handled on its own.
         let mut bad_right = jump_plot(0.5);
-        let last_at_five = bad_right.rows().rposition(|row| row[0].re == 5.0).unwrap();
+        let last_at_five = bad_right
+            .rows()
+            .rposition(|row| row[0].re.to_bits() == 5.0_f64.to_bits())
+            .unwrap();
         bad_right.point_mut(last_at_five).unwrap()[1] = Complex::real(8.5);
         let error = run(&bad_right, &want, &[5.0]).unwrap_err();
         assert!(error.contains("(Right)"), "{error}");
         let mut bad_left = jump_plot(0.5);
-        let first_at_five = bad_left.rows().position(|row| row[0].re == 5.0).unwrap();
+        let first_at_five = bad_left
+            .rows()
+            .position(|row| row[0].re.to_bits() == 5.0_f64.to_bits())
+            .unwrap();
         bad_left.point_mut(first_at_five).unwrap()[1] = Complex::real(0.5);
         let error = run(&bad_left, &want, &[5.0]).unwrap_err();
         assert!(error.contains("(Left)"), "{error}");
@@ -1013,7 +1034,10 @@ mod tests {
         // sample at 5 is both limits, so the C jump (0 vs 8) must be caught.
         let want = jump_plot(0.5);
         let mut smeared = jump_plot(0.5);
-        let first = smeared.rows().position(|r| r[0].re == 5.0).unwrap();
+        let first = smeared
+            .rows()
+            .position(|r| r[0].re.to_bits() == 5.0_f64.to_bits())
+            .unwrap();
         assert!(smeared.remove_point(first));
         let error = run(&smeared, &want, &[5.0]).unwrap_err();
         assert!(error.contains("(Left)"), "{error}");
@@ -1089,7 +1113,7 @@ mod tests {
     #[test]
     fn current_uses_its_own_absolute_floor_and_relative_scales_with_value() {
         let want = edit(&sampled(&times(1.0), |_| 0.0), |_, v| {
-            v[1] = Variable::new("i(v1)", "current")
+            v[1] = Variable::new("i(v1)", "current");
         });
         let mut got = want.clone();
         for row in got.rows_mut() {
@@ -1153,13 +1177,13 @@ mod tests {
 
     use ngspice_rs::netlist::ast::Netlist;
 
-    fn deck_breakpoints(netlist: &Netlist, step: f64, stop: f64) -> Result<Vec<f64>, String> {
+    fn deck_breakpoints(netlist: &Netlist, step: f64, end: f64) -> Result<Vec<f64>, String> {
         let config =
             ngspice_rs::analysis::RunConfig::from_netlist(netlist).map_err(|e| e.to_string())?;
         let circuit = config.circuit(netlist).map_err(|e| e.to_string())?;
         super::breakpoints(
             &circuit,
-            &TransientTiming::new(step, stop, step).map_err(|e| e.to_string())?,
+            &TransientTiming::new(step, end, step).map_err(|e| e.to_string())?,
         )
     }
 
@@ -1267,9 +1291,15 @@ mod tests {
     #[test]
     fn non_source_devices_and_out_of_range_corners_are_ignored() {
         let netlist = deck("v1 in 0 dc 1");
-        assert!(deck_breakpoints(&netlist, 1.0, 5.0).unwrap().is_empty());
+        assert_eq!(
+            deck_breakpoints(&netlist, 1.0, 5.0).unwrap(),
+            [] as [f64; 0]
+        );
         let netlist = deck("v1 in 0 pwl(0 0 9 1)");
-        assert!(deck_breakpoints(&netlist, 1.0, 5.0).unwrap().is_empty());
+        assert_eq!(
+            deck_breakpoints(&netlist, 1.0, 5.0).unwrap(),
+            [] as [f64; 0]
+        );
     }
 
     #[test]
@@ -1284,15 +1314,14 @@ mod tests {
     fn a_uic_style_start_after_zero_is_compared_from_that_instant_only() {
         // C with `uic` has no t = 0 row: both plots begin at the first accepted
         // step (here 0.4). The grid starts there and nothing earlier exists.
-        let line = |t: f64| 2.0 * t + 1.0;
+        let line = |t: f64| {
+            let ramp = 2.0 * t;
+            ramp + 1.0
+        };
         let times_from = |step: f64| -> Vec<f64> {
-            let mut times = vec![0.4];
-            times.extend(
-                (1..=(STOP / step).round() as usize)
-                    .map(|i| i as f64 * step)
-                    .filter(|&t| t > 0.4),
-            );
-            times
+            let mut samples = vec![0.4];
+            samples.extend(times(step).into_iter().filter(|&t| t > 0.4));
+            samples
         };
         let grid = Grid {
             start: 0.4,
@@ -1321,7 +1350,10 @@ mod tests {
         // C data: a 1 V ramp (peak 1). Rust is offset by 3e-4 V at mid-scale and
         // by the same amount near zero.
         let want = sampled(&times(0.5), |t| t / STOP);
-        let near_zero = sampled(&times(0.5), |t| t / STOP + 3e-4 * (-t).exp());
+        let near_zero = sampled(&times(0.5), |t| {
+            let offset = 3e-4 * (-t).exp();
+            t / STOP + offset
+        });
         // Pointwise bound at t = 0 is only 1e-6 V: TRAN rejects, the peak-scaled
         // bound (1e-3 * 1 V) accepts.
         assert!(run(&near_zero, &want, &[]).is_err());

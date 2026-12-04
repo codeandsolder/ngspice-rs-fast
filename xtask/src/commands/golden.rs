@@ -306,7 +306,7 @@ mod tests {
     #[test]
     fn fixtures_are_discovered_and_filtered() {
         let paths = netlist_paths_at(&workspace_root(), None).expect("fixtures exist");
-        assert!(!paths.is_empty());
+        assert_ne!(paths, [] as [PathBuf; 0]);
         let first = paths[0]
             .file_stem()
             .and_then(|stem| stem.to_str())

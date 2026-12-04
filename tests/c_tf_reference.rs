@@ -113,8 +113,9 @@ fn compare_with_c(name: &str, deck_text: &str, relative: f64) {
                 }
                 let reference = Complex::new(re, im);
                 let difference = (*a - reference).magnitude();
+                let scaled = relative * reference.magnitude();
                 assert!(
-                    difference <= relative * reference.magnitude() + 1e-12,
+                    difference <= scaled + 1e-12,
                     "{name}: plot {index} '{}' point {point}: Rust {a} != C {b}",
                     variable.name
                 );
