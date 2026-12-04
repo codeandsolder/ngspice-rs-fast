@@ -6,10 +6,6 @@
     clippy::similar_names,
     reason = "C-translated equation symbols keep their original distinct names for source-level audit"
 )]
-#![expect(
-    non_snake_case,
-    reason = "preserves upstream C identifiers for equation-by-equation comparison"
-)]
 use super::fields::{Instance, Model};
 use super::host::{mode, state};
 
@@ -153,11 +149,19 @@ fn drain_and_gate(h: &Instance, d: BiasDelta) -> [Prediction; 4] {
         delvbd_jct,
         ..
     } = d;
-    let (Idtot, cdhat, Igstot, cgshat, Igdtot, cgdhat, cgbhat);
+    let (
+        drain_current,
+        predicted_drain,
+        gate_source_current,
+        predicted_gate_source,
+        gate_drain_current,
+        predicted_gate_drain,
+        predicted_gate_bulk,
+    );
     if h.mode >= 0 {
-        Idtot = h.cd + h.csub - h.cbd + h.Igidl;
-        cdhat = predictor(
-            Idtot,
+        drain_current = h.cd + h.csub - h.cbd + h.Igidl;
+        predicted_drain = predictor(
+            drain_current,
             [
                 (h.gbd, -delvbd_jct),
                 (h.gmbs + h.gbbs + h.ggidlb, delvbs),
@@ -165,18 +169,18 @@ fn drain_and_gate(h: &Instance, d: BiasDelta) -> [Prediction; 4] {
                 (h.gds + h.gbds + h.ggidld, delvds),
             ],
         );
-        Igstot = h.Igs + h.Igcs;
-        cgshat = predictor(
-            Igstot,
+        gate_source_current = h.Igs + h.Igcs;
+        predicted_gate_source = predictor(
+            gate_source_current,
             [
                 (h.gIgsg + h.gIgcsg, delvgs),
                 (h.gIgcsd, delvds),
                 (h.gIgcsb, delvbs),
             ],
         );
-        Igdtot = h.Igd + h.Igcd;
-        cgdhat = predictor(
-            Igdtot,
+        gate_drain_current = h.Igd + h.Igcd;
+        predicted_gate_drain = predictor(
+            gate_drain_current,
             [
                 (h.gIgdg, delvgd),
                 (h.gIgcdg, delvgs),
@@ -184,15 +188,15 @@ fn drain_and_gate(h: &Instance, d: BiasDelta) -> [Prediction; 4] {
                 (h.gIgcdb, delvbs),
             ],
         );
-        cgbhat = predictor(
+        predicted_gate_bulk = predictor(
             h.Igb,
             [(h.gIgbg, delvgs), (h.gIgbd, delvds), (h.gIgbb, delvbs)],
         );
     } else {
         // C's own "bugfix" spelling of the reverse-mode drain current.
-        Idtot = h.cd + h.cbd - h.Igidl;
-        cdhat = predictor(
-            Idtot,
+        drain_current = h.cd + h.cbd - h.Igidl;
+        predicted_drain = predictor(
+            drain_current,
             [
                 (h.gbd, delvbd_jct),
                 (h.gmbs, delvbd),
@@ -202,9 +206,9 @@ fn drain_and_gate(h: &Instance, d: BiasDelta) -> [Prediction; 4] {
                 (h.ggidlb, -delvbs),
             ],
         );
-        Igstot = h.Igs + h.Igcd;
-        cgshat = predictor(
-            Igstot,
+        gate_source_current = h.Igs + h.Igcd;
+        predicted_gate_source = predictor(
+            gate_source_current,
             [
                 (h.gIgsg, delvgs),
                 (h.gIgcdg, delvgd),
@@ -212,26 +216,26 @@ fn drain_and_gate(h: &Instance, d: BiasDelta) -> [Prediction; 4] {
                 (h.gIgcdb, delvbd),
             ],
         );
-        Igdtot = h.Igd + h.Igcs;
-        cgdhat = predictor(
-            Igdtot,
+        gate_drain_current = h.Igd + h.Igcs;
+        predicted_gate_drain = predictor(
+            gate_drain_current,
             [
                 (h.gIgdg + h.gIgcsg, delvgd),
                 (h.gIgcsd, -delvds),
                 (h.gIgcsb, delvbd),
             ],
         );
-        cgbhat = predictor(
+        predicted_gate_bulk = predictor(
             h.Igb,
             [(h.gIgbg, delvgd), (h.gIgbd, -delvds), (h.gIgbb, delvbd)],
         );
     }
 
     [
-        Prediction::new(Idtot, cdhat),
-        Prediction::new(Igstot, cgshat),
-        Prediction::new(Igdtot, cgdhat),
-        Prediction::new(h.Igb, cgbhat),
+        Prediction::new(drain_current, predicted_drain),
+        Prediction::new(gate_source_current, predicted_gate_source),
+        Prediction::new(gate_drain_current, predicted_gate_drain),
+        Prediction::new(h.Igb, predicted_gate_bulk),
     ]
 }
 
@@ -245,9 +249,9 @@ fn resistance(h: &Instance, d: BiasDelta, state0: &dyn Fn(usize) -> f64) -> [Pre
         vdedo,
         ..
     } = d;
-    let Isestot = h.gstot * (state0(state::VSES));
-    let cseshat = predictor(
-        Isestot,
+    let source_series_current = h.gstot * (state0(state::VSES));
+    let predicted_source_series = predictor(
+        source_series_current,
         [
             (h.gstot, delvses),
             (h.gstotd, delvds),
@@ -255,9 +259,9 @@ fn resistance(h: &Instance, d: BiasDelta, state0: &dyn Fn(usize) -> f64) -> [Pre
             (h.gstotb, delvbs),
         ],
     );
-    let Idedtot = h.gdtot * vdedo;
-    let cdedhat = predictor(
-        Idedtot,
+    let drain_series_current = h.gdtot * vdedo;
+    let predicted_drain_series = predictor(
+        drain_series_current,
         [
             (h.gdtot, delvded),
             (h.gdtotd, delvds),
@@ -267,8 +271,8 @@ fn resistance(h: &Instance, d: BiasDelta, state0: &dyn Fn(usize) -> f64) -> [Pre
     );
 
     [
-        Prediction::new(Isestot, cseshat),
-        Prediction::new(Idedtot, cdedhat),
+        Prediction::new(source_series_current, predicted_source_series),
+        Prediction::new(drain_series_current, predicted_drain_series),
     ]
 }
 
@@ -283,10 +287,10 @@ fn bulk(h: &Instance, d: BiasDelta) -> Prediction {
         delvbd_jct,
         ..
     } = d;
-    let Ibtot = h.cbs + h.cbd - h.Igidl - h.Igisl - h.csub;
-    let cbhat = if h.mode >= 0 {
+    let bulk_current = h.cbs + h.cbd - h.Igidl - h.Igisl - h.csub;
+    let predicted_bulk = if h.mode >= 0 {
         predictor(
-            Ibtot,
+            bulk_current,
             [
                 (h.gbd, delvbd_jct),
                 (h.gbs, delvbs_jct),
@@ -300,7 +304,7 @@ fn bulk(h: &Instance, d: BiasDelta) -> Prediction {
         )
     } else {
         predictor(
-            Ibtot,
+            bulk_current,
             [
                 (h.gbs, delvbs_jct),
                 (h.gbd, delvbd_jct),
@@ -312,7 +316,7 @@ fn bulk(h: &Instance, d: BiasDelta) -> Prediction {
             ],
         )
     };
-    Prediction::new(Ibtot, cbhat)
+    Prediction::new(bulk_current, predicted_bulk)
 }
 
 /// `BSIM4convTest` for one instance: `true` when C would increment
