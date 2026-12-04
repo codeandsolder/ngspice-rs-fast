@@ -2278,7 +2278,6 @@ fn kernel_trial_policy_preserves_reference_provenance_and_exact_acceptance() {
         assert!(
             !circuit
                 .convergence_test(&ConvergenceRequest {
-                    regularization: None,
                     solution: &previous,
                     ..request
                 })

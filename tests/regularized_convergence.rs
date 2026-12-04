@@ -65,6 +65,8 @@ fn stationary_regularized_solution_passes_only_the_loaded_equations() {
     let mut solution = Vector::zeros(size);
     let mut workspace = NiWorkspace::default();
     for _ in 0..3 {
+        matrix.clear();
+        rhs.clear();
         circuit
             .load(
                 &LoadRequest {
