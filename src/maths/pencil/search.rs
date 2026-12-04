@@ -775,6 +775,39 @@ impl Search<'_> {
         Ok(true)
     }
 
+    /// Local quadratic correction for a real root without a sign change.
+    fn repeated_real_correction(
+        left: (Cx, i64),
+        center: (Cx, i64),
+        right: (Cx, i64),
+        difference: (Real, i64),
+        step: Real,
+        ulp: Real,
+    ) -> SpiceResult<Option<Real>> {
+        // A repeated real zero has no sign change. Fit a *local*
+        // quadratic using the symmetric divided differences. Its
+        // discriminant vanishes up to uncertainty in the representable
+        // real coordinate. In contrast, conjugate pairs and two distinct
+        // neighboring real roots have respectively positive/negative
+        // nonzero vertex residuals.
+        let (ends, ends_exponent) = zaddeq(left.0.re, left.1, right.0.re, right.1)?;
+        let (curvature, curvature_exponent) =
+            zaddeq(ends, ends_exponent, -center.0.re, center.1 + 1)?;
+        if curvature == 0. {
+            return Ok(None);
+        }
+        let slope = materialize_power(difference.0 / curvature, difference.1 - curvature_exponent);
+        let offset = materialize_power(center.0.re / curvature, center.1 - curvature_exponent);
+        let normalized_vertex = offset - slope * slope / 8.;
+        if !slope.is_finite()
+            || !normalized_vertex.is_finite()
+            || normalized_vertex.abs() > 16. * (ulp / step).powi(2)
+        {
+            return Ok(None);
+        }
+        Ok(Some(-0.5 * step * slope))
+    }
+
     /// The search's convergence radius is not a license to count a tiny
     /// imaginary perturbation as a second pole. Resolve an accepted candidate
     /// against the real determinant: a simple real root has a sign bracket and
@@ -816,31 +849,18 @@ impl Search<'_> {
         let (difference, difference_exponent) = zaddeq(right.0.re, right.1, -left.0.re, left.1)?;
         let repeated = sgn(left.0.re) == sgn(right.0.re);
         let correction = if repeated {
-            // A repeated real zero has no sign change. Fit a *local*
-            // quadratic using the symmetric divided differences. Its
-            // discriminant vanishes up to uncertainty in the representable
-            // real coordinate. In contrast, conjugate pairs and two distinct
-            // neighboring real roots have respectively positive/negative
-            // nonzero vertex residuals.
-            let (ends, ends_exponent) = zaddeq(left.0.re, left.1, right.0.re, right.1)?;
-            let (curvature, curvature_exponent) =
-                zaddeq(ends, ends_exponent, -center.0.re, center.1 + 1)?;
-            if curvature == 0. {
+            let Some(correction) = Self::repeated_real_correction(
+                left,
+                center,
+                right,
+                (difference, difference_exponent),
+                step,
+                ulp,
+            )?
+            else {
                 return Ok(None);
-            }
-            let slope = materialize_power(
-                difference / curvature,
-                difference_exponent - curvature_exponent,
-            );
-            let offset = materialize_power(center.0.re / curvature, center.1 - curvature_exponent);
-            let normalized_vertex = offset - slope * slope / 8.;
-            if !slope.is_finite()
-                || !normalized_vertex.is_finite()
-                || normalized_vertex.abs() > 16. * (ulp / step).powi(2)
-            {
-                return Ok(None);
-            }
-            -0.5 * step * slope
+            };
+            correction
         } else {
             if difference == 0. {
                 return Ok(None);

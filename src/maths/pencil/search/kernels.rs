@@ -109,28 +109,40 @@ pub(super) fn sym2(
     (c, c_mag) = zaddeq(t1.s().re, 0, -c, c_mag)?;
     b = materialize_power(b, b_mag);
     c = materialize_power(c, c_mag);
+    Ok(bracketed_root(t0, t1, t2, region, a, b, c))
+}
+
+fn bracketed_root(
+    t0: &Trial,
+    t1: &Trial,
+    t2: &Trial,
+    region: Region,
+    linear: Real,
+    first: Real,
+    second: Real,
+) -> Real {
     let outside = |x: Real| x < t0.s().re || x > t2.s().re;
-    Ok(if outside(b) {
-        if outside(c) {
+    if outside(first) {
+        if outside(second) {
             match region {
                 Region::LeftCrossing => t0.s().re.midpoint(t1.s().re),
                 Region::RightCrossing => t1.s().re.midpoint(t2.s().re),
                 Region::Minimum => {
-                    if (t1.s().re - c).abs() < (t1.s().re - b).abs() {
-                        t1.s().re.midpoint(c)
+                    if (t1.s().re - second).abs() < (t1.s().re - first).abs() {
+                        t1.s().re.midpoint(second)
                     } else {
-                        t1.s().re.midpoint(b)
+                        t1.s().re.midpoint(first)
                     }
                 }
             }
         } else {
-            c
+            second
         }
-    } else if outside(c) || a > 0.0 {
-        b
+    } else if outside(second) || linear > 0.0 {
+        first
     } else {
-        c
-    })
+        second
+    }
 }
 
 /// `NIpzMuller`.

@@ -105,37 +105,43 @@ impl PencilLoad {
     ///
     /// # Errors
     /// Non-square or mismatched matrices.
-    pub fn from_dense(a: &Matrix, e: &Matrix) -> SpiceResult<Self> {
-        let n = a.rows();
-        if a.cols() != n || e.rows() != n || e.cols() != n {
+    pub fn from_dense(
+        conductance_matrix: &Matrix,
+        capacitance_matrix: &Matrix,
+    ) -> SpiceResult<Self> {
+        let order = conductance_matrix.rows();
+        if conductance_matrix.cols() != order
+            || capacitance_matrix.rows() != order
+            || capacitance_matrix.cols() != order
+        {
             return Err(numerical(
                 "pole-zero search",
                 format!(
                     "needs square matrices of one size, got {}x{} and {}x{}",
-                    a.rows(),
-                    a.cols(),
-                    e.rows(),
-                    e.cols()
+                    conductance_matrix.rows(),
+                    conductance_matrix.cols(),
+                    capacitance_matrix.rows(),
+                    capacitance_matrix.cols()
                 ),
             ));
         }
         let mut terms = Vec::new();
-        for row in 0..n {
-            for col in 0..n {
-                let g = a.get(row, col).unwrap_or(0.0);
-                let c = e.get(row, col).unwrap_or(0.0);
-                if g != 0.0 || c != 0.0 {
+        for row in 0..order {
+            for col in 0..order {
+                let conductance = conductance_matrix.get(row, col).unwrap_or(0.0);
+                let capacitance = capacitance_matrix.get(row, col).unwrap_or(0.0);
+                if conductance != 0.0 || capacitance != 0.0 {
                     terms.push(PencilTerm {
                         row,
                         col,
-                        conductance: Some(g),
-                        capacitance: (c != 0.0).then_some(c),
+                        conductance: Some(conductance),
+                        capacitance: (capacitance != 0.0).then_some(capacitance),
                     });
                 }
             }
         }
         Ok(Self {
-            order: n,
+            order,
             elements: terms.iter().map(|t| (t.row, t.col)).collect(),
             terms,
             ..Self::default()
