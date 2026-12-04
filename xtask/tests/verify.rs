@@ -1,20 +1,19 @@
 //! Process-level success/failure contract; deliberately unavailable C binary.
 use std::process::{Command, Output};
 
-fn verify(args: &[&str]) -> Output {
-    Command::new(
-        std::env::var_os("CARGO_BIN_EXE_xtask").expect("Cargo supplies the test executable"),
-    )
-    .args(["golden", "verify"])
-    .args(args)
-    .env("NGSPICE_BIN", "/definitely/unavailable/ngspice")
-    .output()
-    .expect("run xtask")
+fn verify(args: &[&str]) -> std::io::Result<Output> {
+    let binary = std::env::var_os("CARGO_BIN_EXE_xtask")
+        .ok_or_else(|| std::io::Error::other("Cargo supplies the test executable"))?;
+    Command::new(binary)
+        .args(["golden", "verify"])
+        .args(args)
+        .env("NGSPICE_BIN", "/definitely/unavailable/ngspice")
+        .output()
 }
 
 #[test]
 fn default_and_selected_verification_need_no_c_binary() {
-    let output = verify(&[]);
+    let output = verify(&[]).unwrap();
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     // The registered corpus grows during porting: verify that every
@@ -50,7 +49,7 @@ fn default_and_selected_verification_need_no_c_binary() {
         "multi_analysis_rc",
         "m7_ic_latch_nodeset_op",
     ] {
-        let output = verify(&["--netlist", name]);
+        let output = verify(&["--netlist", name]).unwrap();
         assert!(output.status.success(), "{output:?}");
         assert!(
             String::from_utf8(output.stdout)
@@ -70,9 +69,9 @@ fn explicit_bad_requests_and_usage_errors_exit_nonzero() {
         vec!["--ngspice", "ignored"],
         vec!["--netlist", "rc_divider", "--netlist", "rlc_series"],
     ] {
-        assert!(!verify(&args).status.success(), "{args:?}");
+        assert!(!verify(&args).unwrap().status.success(), "{args:?}");
     }
-    let output = verify(&["--netlist", "unknown"]);
+    let output = verify(&["--netlist", "unknown"]).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("no fixture named 'unknown'"), "{stderr}");
 }
