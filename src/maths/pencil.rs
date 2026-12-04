@@ -18,19 +18,6 @@
 //! The reference's aberration flag has no producer and its flatness counter is
 //! debug-only. A determinant that vanishes at every trial is C's `E_SHORT`.
 
-#![expect(
-    clippy::float_cmp,
-    reason = "C device branches compare floating-point values exactly, including nonfinite cases"
-)]
-#![expect(
-    clippy::too_many_lines,
-    reason = "a complete translated C numerical routine remains contiguous for equation parity review"
-)]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "physical-model equation symbols are kept consistent with the ngspice C reference"
-)]
-
 use crate::maths::Matrix;
 use crate::maths::linear::numerical;
 use crate::maths::sparse13::{Sparse, Status};

@@ -763,12 +763,8 @@ pub struct BackwardError {
 }
 
 /// The opt-in LU residual policy uses the dimension as a floating-point scale.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "the error budget is a floating-point scale rather than an integer index"
-)]
 fn residual_tolerance(n: usize) -> f64 {
-    128.0 * f64::EPSILON * n as f64
+    128.0 * f64::EPSILON * crate::primitives::numeric::real_u64(n as u64)
 }
 
 fn check_residual<T: ScaleValue>(

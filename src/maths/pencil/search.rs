@@ -562,12 +562,9 @@ impl Search<'_> {
                         }
                     }
                     Region::Minimum => {
-                        if trial.re <= s0.re
-                            || (trial.re == s1.re && trial.im == s1.im)
-                            || trial.re >= s2.re
-                        {
+                        if trial.re <= s0.re || trial == s1 || trial.re >= s2.re {
                             trial.re = s0.re.midpoint(s2.re);
-                            if trial.re == s1.re {
+                            if trial.re.partial_cmp(&s1.re) == Some(std::cmp::Ordering::Equal) {
                                 trial.re = if matches!(
                                     self.last_move,
                                     Move::Mid(Side::Left) | Move::Near(Side::Right)
@@ -795,7 +792,11 @@ impl Search<'_> {
             return Ok(None);
         }
         let (left_x, right_x) = (s.re - step, s.re + step);
-        if !left_x.is_finite() || !right_x.is_finite() || left_x == s.re || right_x == s.re {
+        if !left_x.is_finite()
+            || !right_x.is_finite()
+            || left_x.partial_cmp(&s.re) == Some(std::cmp::Ordering::Equal)
+            || right_x.partial_cmp(&s.re) == Some(std::cmp::Ordering::Equal)
+        {
             return Ok(None);
         }
         let center = self.deflated_at(Cx::new(s.re, 0.))?;
@@ -898,7 +899,7 @@ impl Search<'_> {
                 return Ok(None);
             }
         }
-        if root_x != s.re && !refined.0.is_zero() {
+        if root_x.partial_cmp(&s.re) != Some(std::cmp::Ordering::Equal) && !refined.0.is_zero() {
             let residual_ratio = materialize_power(
                 refined.0.re.hypot(refined.0.im) / center.0.re.hypot(center.0.im),
                 refined.1 - center.1,
