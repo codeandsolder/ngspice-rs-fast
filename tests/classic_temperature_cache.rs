@@ -1,6 +1,6 @@
 //! Temperature changes must invalidate only derived immutable model data.
 //! Compare loads of one reused elaboration against fresh elaborations.
-use ngspice_rs::analysis::bias::solve_dc;
+use ngspice_rs::analysis::{bias::solve_dc, newton::NewtonOptions};
 use ngspice_rs::devices::{Circuit, ModelContext};
 use ngspice_rs::maths::SparseMatrix;
 use ngspice_rs::netlist::{Parser, source::parse_deck_text};
@@ -38,8 +38,9 @@ fn check(body: &str, small_signal: bool) {
     ] {
         let context = ModelContext::new(temperature, nominal);
         let fresh = Circuit::from_netlist_with_context(&n, &context).unwrap();
-        let run =
-            |c: &Circuit| solve_dc(c, &context, &Default::default(), &[], None, None).unwrap();
+        let run = |c: &Circuit| {
+            solve_dc(c, &context, &NewtonOptions::default(), &[], None, None).unwrap()
+        };
         let a = run(&reused);
         let b = run(&fresh);
         let label = format!("{body} at {temperature}/{nominal} C");
