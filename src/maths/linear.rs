@@ -319,6 +319,54 @@ enum Key {
     Pattern(std::sync::Weak<Pattern>),
 }
 
+/// Actual changes to the loaded coefficients caused by SPARSE `LoadGmin`.
+/// Each original equation has at most one affected coefficient, because
+/// the internal row and column permutations are bijective.
+#[derive(Debug)]
+pub struct Regularization {
+    rows: Vec<Option<(usize, f64)>>,
+}
+
+impl Regularization {
+    pub(super) fn new(order: usize) -> SpiceResult<Self> {
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(order).map_err(|error| {
+            numerical(
+                "SPARSE regularization",
+                format!("cannot reserve equation map: {error}"),
+            )
+        })?;
+        rows.resize(order, None);
+        Ok(Self { rows })
+    }
+
+    pub(super) fn record(&mut self, row: usize, column: usize, delta: f64) {
+        self.rows[row] = Some((column, delta));
+    }
+
+    /// The represented perturbation in an original equation at this iterate.
+    ///
+    /// # Errors
+    /// The supplied row or solution does not match the recorded system.
+    pub fn contribution(&self, row: usize, solution: &Vector) -> SpiceResult<f64> {
+        if solution.len() != self.rows.len() {
+            return Err(numerical(
+                "SPARSE regularization",
+                "solution dimension mismatch",
+            ));
+        }
+        let entry = self
+            .rows
+            .get(row)
+            .ok_or_else(|| numerical("SPARSE regularization", "equation row out of range"))?;
+        Ok(entry.map_or(0., |(column, delta)| delta * solution.as_slice()[column]))
+    }
+
+    pub(crate) const fn matches_dimension(&self, order: usize) -> bool {
+        self.rows.len() == order
+    }
+}
+
 /// Reusable pivot order and fill-in structure for one exact assembled
 /// pattern (SPARSE's ordered matrix).
 #[derive(Debug, Clone)]
@@ -334,6 +382,7 @@ pub struct SparseSymbolic {
     /// Original coefficient contributions of the actual retained numeric
     /// load. Even identical rounded inputs may have different contributions.
     original: Option<RetainedOriginal>,
+    regularization: Option<Arc<Regularization>>,
 }
 
 /// The circuit cache retains the scalar type actually factored. Repeated
@@ -364,6 +413,7 @@ impl CachedFrame {
                     sparse: Arc::new(Sparse::retype_shared(sparse)),
                     factored: None,
                     original: None,
+                    regularization: None,
                 }
             }
         }
@@ -615,6 +665,7 @@ impl LoadedFrame {
             sparse: self.sparse,
             factored,
             original: None,
+            regularization: None,
         }
     }
 }
@@ -652,6 +703,7 @@ pub struct NiWorkspace {
     ordering: Option<SparseSymbolic>,
     solve: Vec<f64>,
     work: PatternWork,
+    regularization: Option<Arc<Regularization>>,
 }
 
 impl NiWorkspace {
@@ -659,6 +711,13 @@ impl NiWorkspace {
     /// The caller-owned gather and factor scratch remains reusable.
     pub(crate) fn begin_solve(&mut self) {
         self.ordering = None;
+        self.regularization = None;
+    }
+
+    /// Perturbations belonging to the most recent successfully solved load.
+    #[must_use = "the map identifies the actual regularized equations"]
+    pub fn regularization(&self) -> Option<&Regularization> {
+        self.regularization.as_deref()
     }
 }
 
@@ -733,6 +792,7 @@ fn solve_ni_impl(
     diag_gmin: f64,
     original: Option<&mut Vec<crate::maths::Triplet>>,
 ) -> SpiceResult<NiStep> {
+    workspace.regularization = None;
     let policy = NiPolicy { reorder, diag_gmin };
     if let Some((pattern, _)) = matrix.bound_values() {
         return pattern.with_ordering(|state| {
@@ -762,11 +822,16 @@ fn solve_ni_impl(
                     .and_then(|original| Arc::try_unwrap(original.stamps).ok())
                     .unwrap_or_default();
             }
+            if matches!(&step, Ok(NiStep::Solved)) {
+                workspace.regularization = cached
+                    .as_ref()
+                    .and_then(|frame| frame.regularization.clone());
+            }
             state.frame = cached.map(CachedFrame::Real);
             step
         });
     }
-    ni_step(
+    let step = ni_step(
         matrix,
         rhs,
         &mut workspace.ordering,
@@ -774,7 +839,14 @@ fn solve_ni_impl(
         policy,
         &mut workspace.solve,
         &mut workspace.work,
-    )
+    );
+    if matches!(&step, Ok(NiStep::Solved)) {
+        workspace.regularization = workspace
+            .ordering
+            .as_ref()
+            .and_then(|frame| frame.regularization.clone());
+    }
+    step
 }
 
 fn ni_step(
@@ -826,7 +898,7 @@ fn ni_step(
         (frame, true)
     };
     let sparse = Arc::make_mut(&mut frame.sparse);
-    sparse.load_gmin(diag_gmin);
+    let regularization = sparse.load_gmin(diag_gmin)?.map(Arc::new);
     let clean_refactor = !fresh && !reorder && sparse.can_refactor();
     let status = if fresh || reorder {
         sparse.order_and_factor(pivot.relative, pivot.absolute)
@@ -850,7 +922,8 @@ fn ni_step(
         }
         _ => None,
     };
-    let factored = frame.into_symbolic(matrix.rows(), inputs);
+    let mut factored = frame.into_symbolic(matrix.rows(), inputs);
+    factored.regularization = regularization;
     let result = checked.and_then(|()| {
         if zero_pivot {
             return Ok(NiStep::ZeroPivot);
@@ -1354,6 +1427,71 @@ mod tests {
         assert_eq!(workspace.as_ptr(), storage);
         assert_eq!(x.as_slice().as_ptr(), output);
         assert!(dense.solve_transposed(&Vector::zeros(1)).is_err());
+    }
+
+    #[test]
+    fn regularization_tracks_external_rows_across_refactors_and_reuse() {
+        let pattern = Arc::new(Pattern::new(2, [(0, 1), (1, 0)]).unwrap());
+        let mut matrix = SparseMatrix::bound(Arc::clone(&pattern)).unwrap();
+        matrix.set(0, 1, 1.).unwrap();
+        matrix.set(1, 0, 1.).unwrap();
+        let rhs = Vector::from_slice(&[2., 3.]);
+        let mut workspace = NiWorkspace::default();
+        let mut out = Vector::default();
+        let gmin = 0.1_f64;
+        let delta = (1. + gmin) - 1.;
+        assert_ne!(delta.to_bits(), gmin.to_bits());
+        for _ in 0..3 {
+            assert!(matches!(
+                solve_ni(&matrix, &rhs, &mut workspace, &mut out, false, gmin).unwrap(),
+                NiStep::Solved
+            ));
+            let map = workspace.regularization().unwrap();
+            assert_eq!(
+                map.contribution(0, &rhs).unwrap().to_bits(),
+                (delta * 3.).to_bits()
+            );
+            assert_eq!(
+                map.contribution(1, &rhs).unwrap().to_bits(),
+                (delta * 2.).to_bits()
+            );
+            assert!((out.as_slice()[1] * (1. + gmin) - 2.).abs() < 1e-14);
+            assert!((out.as_slice()[0] * (1. + gmin) - 3.).abs() < 1e-14);
+        }
+        assert_eq!(pattern.factor_telemetry().work.exact_input_hits, 1);
+        assert!(
+            solve_ni(
+                &matrix,
+                &Vector::zeros(1),
+                &mut workspace,
+                &mut out,
+                false,
+                gmin
+            )
+            .is_err()
+        );
+        assert!(workspace.regularization().is_none());
+        solve_ni(&matrix, &rhs, &mut workspace, &mut out, false, 0.).unwrap();
+        assert!(workspace.regularization().is_none());
+    }
+
+    #[test]
+    fn rounded_away_regularization_is_not_a_constitutive_change() {
+        let mut matrix = SparseMatrix::new(1, 1);
+        matrix.set(0, 0, 2_f64.powi(54)).unwrap();
+        let mut workspace = NiWorkspace::default();
+        let mut out = Vector::default();
+        solve_ni(
+            &matrix,
+            &Vector::from_slice(&[1.]),
+            &mut workspace,
+            &mut out,
+            false,
+            0.5,
+        )
+        .unwrap();
+        assert!(workspace.regularization().is_none());
+        assert_eq!(out.as_slice()[0].to_bits(), 2_f64.powi(-54).to_bits());
     }
 
     #[test]

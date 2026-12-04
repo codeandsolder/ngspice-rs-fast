@@ -310,3 +310,15 @@ which `dynamic_gmin`/`new_gmin` approach and `spice3_gmin` starts from.
   `m7_conv_latch_spice3_gmin_op`, `m7_conv_latch_spice3_src_op`,
   `m7_conv_latch_tran`, `m7_conv_bjt_schmitt` and `m7_conv_cmos_schmitt`
   (see [VERIFICATION.md](VERIFICATION.md#m7-convergence-parity-106)).
+
+### Constitutive convergence during diagonal continuation
+
+SPARSE's artificial diagonal is in the preordered internal coordinates, not
+necessarily the physical nodal diagonal. A real factor records each nonzero
+represented coefficient change in the original equation and unknown coordinates
+before further pivot exchanges. Newton receives that map from the successful
+factor/solve transaction, including exact-input reuse. Explicit device equation
+checks include the corresponding perturbation at the tested iterate; ordinary
+output-change and tangent checks remain independent. A zero or rounded-away
+perturbation carries no map. The final unregularized solve still tests the
+original equations.

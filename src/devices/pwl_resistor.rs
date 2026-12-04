@@ -478,6 +478,7 @@ impl crate::devices::DeviceConvergence for PwlResistor {
             .get(branch)
             .ok_or_else(|| SpiceError::circuit("missing prepared PWL resistor current"))?;
         let (x, y) = self.curve.coordinates(voltage, current);
+        let y = y + context.regularization_at(branch, context.solution)?;
         let segment = self.curve.segment(x);
         let target = segment.slope.mul_add(x, segment.intercept);
         let absolute = match self.curve.axis {

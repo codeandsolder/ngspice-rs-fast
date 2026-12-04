@@ -243,7 +243,7 @@ pub fn solve_counted_limited<T>(
             storage.loaded(matrix, rhs);
             Ok(trial)
         },
-        |_: &Vector, _: &Vector, _: &T| Ok(false),
+        |_: &Vector, _: &Vector, _: &T, _| Ok(false),
         |_: &mut T| {},
     )
 }
@@ -271,7 +271,7 @@ pub enum PhasePolicy {
 /// [`StateHistory::trial_in(phase, previous)`](crate::devices::StateHistory::trial_in). A load whose
 /// trial [`TrialState::is_nonconvergent`] never ends the solve (C: `CKTnoncon`
 /// set by a device). Otherwise `NIconvTest` compares successive iterates and
-/// then calls `device_test(new, old, trial)`, the devices' convergence tests
+/// then calls `device_test(new, old, trial, regularization)`, the devices' convergence tests
 /// (C `CKTconvTest`, see [`crate::devices::Circuit::convergence_test`]),
 /// which returns `true` when a device has not converged. The mode sequence
 /// and reordering are `NIiter`'s; see `iterate`. A `continued` trial (the converged trial
@@ -302,7 +302,12 @@ pub fn solve_phased(
         IterationPhase,
         Option<&TrialState>,
     ) -> SpiceResult<(SparseMatrix, Vector, TrialState)>,
-    device_test: impl FnMut(&Vector, &Vector, &TrialState) -> SpiceResult<bool>,
+    device_test: impl FnMut(
+        &Vector,
+        &Vector,
+        &TrialState,
+        Option<&crate::maths::linear::Regularization>,
+    ) -> SpiceResult<bool>,
 ) -> Result<NewtonSolution<TrialState>, NewtonFailure<TrialState>> {
     let mut storage = LoadStorage::default();
     solve_phased_into(
@@ -346,7 +351,12 @@ fn solve_phased_into(
         Option<&TrialState>,
         &mut LoadStorage<TrialState>,
     ) -> SpiceResult<TrialState>,
-    device_test: impl FnMut(&Vector, &Vector, &TrialState) -> SpiceResult<bool>,
+    device_test: impl FnMut(
+        &Vector,
+        &Vector,
+        &TrialState,
+        Option<&crate::maths::linear::Regularization>,
+    ) -> SpiceResult<bool>,
 ) -> Result<NewtonSolution<TrialState>, NewtonFailure<TrialState>> {
     if matches!(policy, PhasePolicy::Resume(_)) && continued.is_none() {
         return Err(NewtonFailure {
@@ -560,8 +570,9 @@ impl CircuitNewton<'_, '_> {
                 after_load(phase, matrix, rhs)?;
                 Ok(trial)
             },
-            |new, old, trial| {
+            |new, old, trial, regularization| {
                 prepared.convergence_test(&ConvergenceRequest {
+                    regularization,
                     solution: new,
                     previous: old,
                     trial,
@@ -881,7 +892,12 @@ fn iterate<T, F: Fn(&T) -> bool>(
     phases: Phases<'_, T, F>,
     storage: &mut LoadStorage<T>,
     load: impl FnMut(&Vector, IterationPhase, Option<&T>, &mut LoadStorage<T>) -> SpiceResult<T>,
-    device_test: impl FnMut(&Vector, &Vector, &T) -> SpiceResult<bool>,
+    device_test: impl FnMut(
+        &Vector,
+        &Vector,
+        &T,
+        Option<&crate::maths::linear::Regularization>,
+    ) -> SpiceResult<bool>,
     release_previous: impl Fn(&mut T),
 ) -> Result<NewtonSolution<T>, NewtonFailure<T>> {
     let mut progress = Progress::default();
@@ -940,7 +956,7 @@ fn validate_iteration_input(
 /// marked nonconvergent) and the first pass never converge; otherwise
 /// `NIconvTest` compares the new iterate with the previous one (`reltol`
 /// with `vntol` for node rows and `abstol` for branch rows) and then runs the
-/// devices' convergence tests (`device_test(new, old, trial)`, C
+/// devices' convergence tests (`device_test(new, old, trial, regularization)`, C
 /// `CKTconvTest`). Mode changes follow `NIiter`: `MODEINITJCT` to
 /// `MODEINITFIX`, which ends at the first converged pass, `MODEINITPRED`
 /// (and `MODEINITTRAN`) to `MODEINITFLOAT`, where a converged pass returns
@@ -959,7 +975,12 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
     phases: Phases<'_, T, F>,
     storage: &mut LoadStorage<T>,
     mut load: impl FnMut(&Vector, IterationPhase, Option<&T>, &mut LoadStorage<T>) -> SpiceResult<T>,
-    mut device_test: impl FnMut(&Vector, &Vector, &T) -> SpiceResult<bool>,
+    mut device_test: impl FnMut(
+        &Vector,
+        &Vector,
+        &T,
+        Option<&crate::maths::linear::Regularization>,
+    ) -> SpiceResult<bool>,
     release_previous: impl Fn(&mut T),
     progress: &mut Progress<T>,
     buffers: &mut IterateBuffers,
@@ -1031,7 +1052,12 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
                 phases.coordinate_kinds,
                 options,
             )
-            || device_test(&buffers.next, &buffers.current, &trial)?;
+            || device_test(
+                &buffers.next,
+                &buffers.current,
+                &trial,
+                buffers.linear.regularization(),
+            )?;
         let decision = CorrectionCheck {
             noncon,
             phase,
@@ -1569,7 +1595,7 @@ mod tests {
                     storage.loaded(matrix.clone(), rhs);
                     Ok(())
                 },
-                |_, _, _| Ok(false),
+                |_, _, _, _| Ok(false),
                 |_: &mut ()| {},
             )
         };
@@ -1666,7 +1692,7 @@ mod tests {
                 let v = x.get(0).unwrap();
                 build(v, v + 1., phase, previous)
             },
-            |_, _, _| Ok(false),
+            |_, _, _, _| Ok(false),
         )
         .unwrap_err();
         let resume = failure.resume.unwrap();
@@ -1689,7 +1715,7 @@ mod tests {
                 }
                 build(x.get(0).unwrap(), 3., phase, previous)
             },
-            |_, _, _| Ok(false),
+            |_, _, _, _| Ok(false),
         )
         .unwrap();
         assert!(!first);
@@ -1751,7 +1777,7 @@ mod tests {
                     storage.loaded(a, b);
                     Ok(loads.len())
                 },
-                |_, _, _| Ok(false),
+                |_, _, _, _| Ok(false),
                 |_: &mut usize| {},
             )
             .unwrap();

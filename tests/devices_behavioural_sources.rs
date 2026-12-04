@@ -647,6 +647,7 @@ fn behavioural_convergence_uses_physical_output_and_newton_defect() {
         .unwrap();
         let result = c
             .convergence_test(&ConvergenceRequest {
+                regularization: None,
                 solution: &solution,
                 previous: &previous,
                 history: &history,

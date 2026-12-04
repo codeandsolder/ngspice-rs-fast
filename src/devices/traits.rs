@@ -704,6 +704,8 @@ impl Default for MnaUnknowns {
 /// What a device's convergence test ([`DeviceConvergence::convergence_test`]) sees.
 #[derive(Debug)]
 pub struct ConvergenceContext<'a> {
+    /// Actual changes to the last load's original equations.
+    pub regularization: Option<&'a crate::maths::linear::Regularization>,
     /// Where the unknowns live.
     pub unknowns: &'a MnaUnknowns,
     /// The new iterate (C `CKTrhs`).
@@ -739,6 +741,15 @@ pub struct ConvergenceContext<'a> {
 }
 
 impl ConvergenceContext<'_> {
+    /// Evaluate an actual additive equation term at either Newton iterate.
+    ///
+    /// # Errors
+    /// The solution or equation row does not match the loaded system.
+    pub fn regularization_at(&self, row: usize, solution: &Vector) -> SpiceResult<Real> {
+        self.regularization
+            .map_or(Ok(0.), |map| map.contribution(row, solution))
+    }
+
     /// A device-local accepted state value, age one being the latest.
     #[must_use = "the returned value is the accepted state used for device convergence checks"]
     pub fn accepted(&self, age: usize, slot: usize) -> Option<Real> {

@@ -925,8 +925,14 @@ impl crate::devices::DeviceConvergence for Behavioural {
             };
             // The returned Newton point is the loaded iterate, not just
             // the newly calculated one. Both must satisfy the source law.
-            if differs(previous, terminal_voltage(context.previous))
-                || differs(output, terminal_voltage(context.solution))
+            let row = context
+                .branch
+                .ok_or_else(|| SpiceError::circuit("missing behavioural voltage branch"))?;
+            let loaded_voltage = |solution: &Vector| -> SpiceResult<Real> {
+                Ok(terminal_voltage(solution) + context.regularization_at(row, solution)?)
+            };
+            if differs(previous, loaded_voltage(context.previous)?)
+                || differs(output, loaded_voltage(context.solution)?)
             {
                 return Ok(true);
             }

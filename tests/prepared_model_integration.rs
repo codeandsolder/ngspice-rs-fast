@@ -2262,6 +2262,7 @@ fn kernel_trial_policy_preserves_reference_provenance_and_exact_acceptance() {
         let changed = Vector::from_slice(&vec![2.2; count]);
         let context = ModelContext::default();
         let request = ConvergenceRequest {
+            regularization: None,
             solution: &changed,
             previous: &previous,
             trial: &last_exact,
@@ -2277,6 +2278,7 @@ fn kernel_trial_policy_preserves_reference_provenance_and_exact_acceptance() {
         assert!(
             !circuit
                 .convergence_test(&ConvergenceRequest {
+                    regularization: None,
                     solution: &previous,
                     ..request
                 })

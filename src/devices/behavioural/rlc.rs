@@ -908,8 +908,16 @@ impl crate::devices::DeviceConvergence for Passive {
                         .ok_or_else(|| SpiceError::circuit("missing constitutive storage"))?;
                     derivative(storage.value)
                 };
+                let primary = context.regularization_at(rows[0], context.solution)?;
+                let evolution = if self.law == Law::Resistance {
+                    0.
+                } else {
+                    context.regularization_at(rows[1], context.solution)?
+                };
                 Ok(match self.law {
-                    Law::Resistance => disagree(voltage, coefficient * current, context.vntol),
+                    Law::Resistance => {
+                        disagree(voltage + primary, coefficient * current, context.vntol)
+                    }
                     Law::Charge | Law::Derivative => {
                         let mut scale = coefficient.abs().max(rate.abs());
                         for (_, value, derivative) in bound.derivatives(
@@ -928,16 +936,24 @@ impl crate::devices::DeviceConvergence for Passive {
                             (voltage, context.vntol)
                         };
                         let (expected, rate_rounding) = dynamic()?;
-                        disagree(rate, coefficient, rounding)
-                            || disagree(actual, -expected, absolute + rate_rounding)
+                        disagree(rate + primary, coefficient, rounding)
+                            || disagree(actual + evolution, -expected, absolute + rate_rounding)
                     }
                     Law::Capacitance => {
-                        disagree(current, coefficient * rate, context.abstol)
-                            || disagree(current, -coefficient * dynamic()?.0, context.abstol)
+                        disagree(current + primary, coefficient * rate, context.abstol)
+                            || disagree(
+                                current + primary,
+                                -coefficient * (dynamic()?.0 + evolution),
+                                context.abstol,
+                            )
                     }
                     Law::Inductance => {
-                        disagree(voltage, coefficient * rate, context.vntol)
-                            || disagree(voltage, -coefficient * dynamic()?.0, context.vntol)
+                        disagree(voltage + primary, coefficient * rate, context.vntol)
+                            || disagree(
+                                voltage + primary,
+                                -coefficient * (dynamic()?.0 + evolution),
+                                context.vntol,
+                            )
                     }
                 })
             },

@@ -757,6 +757,7 @@ fn storage_converges(
     };
     let storage = ChargeBranch::new(0, point.stored, 1.);
     let companion = storage.companion(integration, |age, slot| context.accepted(age, slot))?;
+    let actual = actual + context.regularization_at(rows.branch, context.solution)?;
     let expected = companion.derivative;
     let rounding = (8. * Real::EPSILON * companion.conductance.abs()).mul_add(
         point.stored.abs(),

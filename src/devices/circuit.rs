@@ -2096,6 +2096,8 @@ impl MutualBinding {
 /// One device convergence test pass ([`Circuit::convergence_test`]).
 #[derive(Debug, Clone, Copy)]
 pub struct ConvergenceRequest<'a> {
+    /// Actual internal-diagonal changes in original equation coordinates.
+    pub regularization: Option<&'a crate::maths::linear::Regularization>,
     /// The new iterate (C `CKTrhs`).
     pub solution: &'a Vector,
     /// The iterate the last load used (C `CKTrhsOld`).
@@ -3720,7 +3722,10 @@ impl Circuit {
         self.validate_history(request.history)?;
         request.history.check_trial(request.trial)?;
         let n = self.unknown_count();
-        if request.solution.len() != n
+        if request
+            .regularization
+            .is_some_and(|map| !map.matches_dimension(n))
+            || request.solution.len() != n
             || request.previous.len() != n
             || request.trial.values().len() != self.bindings.state_len
         {
@@ -3737,6 +3742,7 @@ impl Circuit {
             #[cfg(test)]
             preparation_metrics::record(|counts| counts.convergence_visits += 1);
             let context = crate::devices::traits::ConvergenceContext {
+                regularization: request.regularization,
                 unknowns: &self.bindings.unknowns,
                 solution: request.solution,
                 previous: request.previous,

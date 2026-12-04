@@ -2386,17 +2386,34 @@ impl<T: Scalar> Sparse<T> {
     /// `LoadGmin` (`spsmp.c`): adds `gmin` to the real part of every
     /// internal diagonal element (after the MNA preorder's column swaps, so a
     /// voltage source's twin can be one), from the last row to the first.
-    pub(crate) fn load_gmin(&mut self, gmin: f64) {
+    pub(super) fn load_gmin(
+        &mut self,
+        gmin: f64,
+    ) -> SpiceResult<Option<super::linear::Regularization>> {
         if gmin == 0.0 {
-            return;
+            return Ok(None);
         }
+        let mut regularization = super::linear::Regularization::new(self.ext_size)?;
+        let mut changed = false;
         self.note_numeric_write();
         for i in (1..=self.size).rev() {
             let diag = self.topology.diag[i];
             if diag != NONE {
-                self.values[diag] = self.values[diag].add_real(gmin);
+                let previous = self.values[diag];
+                let updated = previous.add_real(gmin);
+                self.values[diag] = updated;
+                let delta = updated.real() - previous.real();
+                if delta != 0. {
+                    regularization.record(
+                        self.topology.int_to_ext_row[i] - 1,
+                        self.topology.int_to_ext_col[i] - 1,
+                        delta,
+                    );
+                    changed = true;
+                }
             }
         }
+        Ok(changed.then_some(regularization))
     }
 
     pub(super) fn values_are_finite(&self) -> bool {
@@ -4248,7 +4265,9 @@ mod tests {
         let edits: [fn(&mut Sparse<f64>, SolverElement); 6] = [
             |frame: &mut Sparse<f64>, h| frame.set(h, 1.),
             |frame: &mut Sparse<f64>, h| frame.add(h, 1.),
-            |frame: &mut Sparse<f64>, _| frame.load_gmin(1.),
+            |frame: &mut Sparse<f64>, _| {
+                let _ = frame.load_gmin(1.).unwrap();
+            },
             |frame: &mut Sparse<f64>, _| frame.zero_col(1).unwrap(),
             |frame: &mut Sparse<f64>, _| frame.add_col(1, 2).unwrap(),
             |frame: &mut Sparse<f64>, _| frame.clear(),

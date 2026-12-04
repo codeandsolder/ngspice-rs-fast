@@ -521,6 +521,7 @@ fn prepared_point_reuses_ordered_setters_for_load_convergence_and_observation() 
             assert_eq!(trial.values()[0], value);
             assert!(
                 !run.convergence_test(&ConvergenceRequest {
+                    regularization: None,
                     solution: &zero,
                     previous: &zero,
                     history: &history,
@@ -792,6 +793,7 @@ fn replacement_can_add_and_remove_convergence_capability() {
         ] {
             assert_eq!(
                 run.convergence_test(&ConvergenceRequest {
+                    regularization: None,
                     solution: &zero,
                     previous: &zero,
                     history: &history,
