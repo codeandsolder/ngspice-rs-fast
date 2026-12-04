@@ -37,7 +37,8 @@ use crate::netlist::ast::{
 use crate::primitives::{AnalysisKind, Complex, Real, SpiceError, SpiceResult};
 
 use super::ordered_samples::{
-    AxisError, OrderedAxis, SampleError, SampleWindow, column_names, same_coordinate,
+    AxisError, OrderedAxis, PhaseUnwrapper, SampleError, SampleWindow, column_names,
+    same_coordinate,
 };
 use super::reduction::ScaledSquares;
 use crate::analysis::results::Plot;
@@ -970,8 +971,7 @@ fn margin(
 struct MarginScan {
     phase_margin: bool,
     previous: Option<(Real, Real, Real)>,
-    raw_previous: Real,
-    offset: Real,
+    phase: PhaseUnwrapper,
     selected: Option<(Real, Real)>,
 }
 
@@ -980,8 +980,7 @@ impl MarginScan {
         Self {
             phase_margin,
             previous: None,
-            raw_previous: 0.,
-            offset: 0.,
+            phase: PhaseUnwrapper::new(),
             selected: None,
         }
     }
@@ -998,16 +997,7 @@ impl MarginScan {
         card: &MeasureCard,
     ) -> SpiceResult<()> {
         let db = 20. * value.re.hypot(value.im).log10();
-        let raw = value.im.atan2(value.re).to_degrees();
-        if self.previous.is_some() {
-            if raw - self.raw_previous > 180. {
-                self.offset -= 360.;
-            } else if raw - self.raw_previous < -180. {
-                self.offset += 360.;
-            }
-        }
-        self.raw_previous = raw;
-        let phase = raw + self.offset;
+        let phase = self.phase.observe(value.phase().to_degrees(), 180.);
         if !db.is_finite() {
             return Err(nonfinite(card, "margin", "zero or nonfinite gain".into()));
         }

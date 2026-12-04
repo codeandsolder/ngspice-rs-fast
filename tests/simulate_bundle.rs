@@ -452,3 +452,272 @@ fn caller_work_budget_reaches_native_and_source_bound_bundles_atomically() -> an
     }
     Ok(())
 }
+
+#[test]
+fn simetrix_keep_is_additive_and_resolves_named_voltage_identity() -> anyhow::Result<()> {
+    let deck = "Divider\nV1 in 0 2\nR1 in 17 1k\nR2 17 0 1k\n.op\n";
+    let (_base_dir, _, baseline) = produced(InputFormat::SimetrixDeck, &format!("{deck}.end\n"))?;
+    let (_, expected) = run(&baseline)?;
+    for keep in [".KEEP 17", ".keep IN 17", ".KEEP 17 17\n.keep in"] {
+        let (_dir, _, directory) =
+            produced(InputFormat::SimetrixDeck, &format!("{deck}{keep}\n.end\n"))?;
+        let (_, actual) = run(&directory)?;
+        let actual = &actual.plots[0].plot;
+        let expected = &expected.plots[0].plot;
+        assert_eq!(actual.variables(), expected.variables());
+        close(actual.value("v(17)", 0).unwrap().re, 1., 1e-10);
+        close(actual.value("v(in)", 0).unwrap().re, 2., 1e-10);
+        close(actual.value("i(v1)", 0).unwrap().re, -0.001, 1e-12);
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_keep_rejects_unbound_and_unqualified_signals() -> anyhow::Result<()> {
+    let deck = "Divider\nV1 in 0 2\nR1 in out 1k\nR2 out 0 1k\n.op\n";
+    for keep in [
+        ".KEEP absent",
+        ".KEEP /INTERNAL",
+        ".KEEP ^out*",
+        ".KEEP R1#P",
+    ] {
+        let (_dir, _, directory) =
+            produced(InputFormat::SimetrixDeck, &format!("{deck}{keep}\n.end\n"))?;
+        let output = directory.with_extension("raw");
+        assert!(
+            run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None).is_err(),
+            "{keep}"
+        );
+        assert!(!output.exists(), "{keep}");
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_keep_binds_expanded_voltage_occurrences() -> anyhow::Result<()> {
+    let (_dir, _, directory) = produced(
+        InputFormat::SimetrixDeck,
+        "Two dividers\nV1 a 0 2\nV2 b 0 4\nX1 a 0 divider\nX2 b 0 divider\n.subckt divider p n\nR1 p mid 1k\nR2 mid n 1k\n.ends\n.KEEP X1.mid X2.mid\n.op\n.end\n",
+    )?;
+    let (_, raw) = run(&directory)?;
+    let plot = &raw.plots[0].plot;
+    close(plot.value("v(x1.mid)", 0).unwrap().re, 1., 1e-10);
+    close(plot.value("v(x2.mid)", 0).unwrap().re, 2., 1e-10);
+    close(plot.value("i(v2)", 0).unwrap().re, -0.002, 1e-12);
+    Ok(())
+}
+
+#[test]
+fn simetrix_graph_measurements_follow_analysis_and_index_order() -> anyhow::Result<()> {
+    let deck = "Divider\nV1 in 0 2 AC 1\nR1 in 17 1k\nR2 17 0 1k\n.op\n.ac lin 3 100 300\n";
+    let (_baseline, _, baseline) = produced(InputFormat::SimetrixDeck, &format!("{deck}.end\n"))?;
+    let (_, expected) = run(&baseline)?;
+    let graph = r#".GRAPH "real(:17/:in)" analysis="ac" measure[1]="Maximum(cv(%curve%))" measureLabel[1]="Maximum ratio" measure[0]="Mean1(cv(%curve%))" measureLabel[0]="Mean ratio"
+.GRAPH "-:17" analysis="ac" measure[0]="Minimum(cv(%curve%))" measureLabel[0]="Complex magnitude"
+.GRAPH "real(:17)" analysis="tran" measure[0]="unknown(cv(%curve%))"
+.GRAPH "real(:17)" analysis="ac" disabled=true measure[0]="unknown(cv(%curve%))"
+"#;
+    let (_dir, _, directory) =
+        produced(InputFormat::SimetrixDeck, &format!("{deck}{graph}.end\n"))?;
+    let (report, actual) = run(&directory)?;
+    assert_eq!(report.plots.len(), 2);
+    assert!(report.plots[0].measurements.is_empty());
+    let results = &report.plots[1].measurements;
+    assert_eq!(
+        results
+            .iter()
+            .map(|result| result.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Mean ratio", "Maximum ratio", "Complex magnitude"]
+    );
+    for result in results {
+        close(result.value, 0.5, 1e-10);
+    }
+    assert_eq!(actual.plots.len(), expected.plots.len());
+    for (actual, expected) in actual.plots.iter().zip(&expected.plots) {
+        assert_eq!(actual.plot.variables(), expected.plot.variables());
+        assert_eq!(actual.plot.cells(), expected.plot.cells());
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_graph_fixed_probe_is_inactive_only_for_inapplicable_analysis() -> anyhow::Result<()> {
+    let graph = r#".GRAPH "db(:out/:in)" Curvelabel="Gain" analysis="ac" userid=Probe1$GAIN. MeasureSpec="Gain\sMargin\s(dB\sPlot)|0|0|0|0"
+.post_process probe_measure Probe1$GAIN. Gain\sMargin\s(dB\sPlot)|0|0|0|0
+"#;
+    let deck = "Divider\nV1 in 0 2 AC 1\nR1 in out 1k\nR2 out 0 1k\n";
+    let (_dir, _, directory) = produced(
+        InputFormat::SimetrixDeck,
+        &format!("{deck}{graph}.op\n.end\n"),
+    )?;
+    let (report, raw) = run(&directory)?;
+    assert!(report.plots[0].measurements.is_empty());
+    close(raw.plots[0].plot.value("v(out)", 0).unwrap().re, 1., 1e-10);
+    let (_dir, _, directory) = produced(
+        InputFormat::SimetrixDeck,
+        &format!("{deck}{graph}.op\n.ac lin 3 100 300\n.end\n"),
+    )?;
+    let output = directory.with_extension("raw");
+    fs::write(&output, b"existing rawfile")?;
+    let error = run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("unqualified fixed-probe measurement"),
+        "{error}"
+    );
+    assert!(error.contains("Probe1$GAIN."), "{error}");
+    assert_eq!(fs::read(output)?, b"existing rawfile");
+    Ok(())
+}
+
+#[test]
+fn simetrix_graph_unbound_active_measurement_is_atomic() -> anyhow::Result<()> {
+    let deck = "Divider\nV1 in 0 2 AC 1\nR1 in out 1k\nR2 out 0 1k\n.ac lin 3 100 300\n";
+    for graph in [
+        r#".GRAPH "real(:absent)" analysis=ac measure[0]="Mean1(cv(%curve%))""#,
+        r#".GRAPH "GroupDelay(:out)" analysis=ac measure[0]="Mean1(cv(%curve%))""#,
+        r#".GRAPH "real(:out)" analysis=ac measure[0]="unknown(cv(%curve%))""#,
+    ] {
+        let (_dir, _, directory) =
+            produced(InputFormat::SimetrixDeck, &format!("{deck}{graph}\n.end\n"))?;
+        let output = directory.with_extension("raw");
+        fs::write(&output, b"existing rawfile")?;
+        assert!(
+            run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None).is_err(),
+            "{graph}"
+        );
+        assert_eq!(fs::read(output)?, b"existing rawfile");
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_graph_reduces_nonconstant_dc_curve() -> anyhow::Result<()> {
+    let (_dir, _, directory) = produced(
+        InputFormat::SimetrixDeck,
+        r#"Swept divider
+V1 in 0 0
+R1 in out 1k
+R2 out 0 1k
+.dc V1 0 4 1
+.GRAPH ":out" analysis="dc" measure[0]="Minimum(cv(%curve%))" measure[1]="Maximum(cv(%curve%))" measure[2]="Mean1(cv(%curve%))" measure[3]="PeakToPeak(cv(%curve%))"
+.end
+"#,
+    )?;
+    let (report, _) = run(&directory)?;
+    let values = &report.plots[0].measurements;
+    assert_eq!(values.len(), 4);
+    for (measurement, expected) in values.iter().zip([0., 2., 1., 2.]) {
+        close(measurement.value, expected, 1e-10);
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_graph_phase_tracks_multiple_turns_and_units() -> anyhow::Result<()> {
+    // Four isolated RC stages, each has H = 1/(1+j*f/1000).
+    // A decade sweep crosses the principal -180 degree boundary while
+    // retaining a continuous phase approaching -360 degrees.
+    let (_dir, _, directory) = produced(
+        InputFormat::SimetrixDeck,
+        include_str!("fixtures/simetrix_graph/phase.net"),
+    )?;
+    let (report, raw) = run(&directory)?;
+    let result = &report.plots[0].measurements;
+    assert_eq!(result.len(), 5);
+    let frequency = raw.plots[0].plot.column("frequency").unwrap();
+    let phase = |f: f64| -4. * (f / 1000.).atan();
+    let minimum = phase(frequency[frequency.len() - 1].re);
+    close(result[0].value, minimum.to_degrees(), 1e-8);
+    close(result[1].value, minimum, 1e-10);
+    let wrapped = frequency
+        .into_iter()
+        .map(|f| (phase(f.re).to_degrees() + 180.).rem_euclid(360.) - 180.)
+        .fold(f64::NEG_INFINITY, f64::max);
+    close(result[2].value, wrapped, 1e-8);
+    let references = include_str!("fixtures/simetrix_graph/phase.tsv");
+    assert_eq!(references.lines().count(), 3);
+    for (measurement, row) in result.iter().zip(references.lines()) {
+        let (_, reference) = row.split_once('\t').unwrap();
+        let (expected, tolerance) = reference.split_once('\t').unwrap();
+        close(measurement.value, expected.parse()?, tolerance.parse()?);
+    }
+    close(result[3].value, 0., 1e-8);
+    close(result[4].value, 0., 1e-8);
+    Ok(())
+}
+
+#[test]
+fn simetrix_fixed_probe_reductions_match_vendor_and_source_order() -> anyhow::Result<()> {
+    let (_dir, _, directory) = produced(
+        InputFormat::SimetrixDeck,
+        include_str!("fixtures/simetrix_graph/fixed-nonlinear.net"),
+    )?;
+    let (report, _) = run(&directory)?;
+    let measurements = &report.plots[0].measurements;
+    // Independently measured in SIMetrix 9.40d; the squared divider has
+    // [0, .25, 1, 2.25, 4], so trapezoids give 1.375, not 1.5 or 4/3.
+    let expected = [
+        ("Mean", 1.375, None),
+        ("Maximum", 4., Some(4.)),
+        ("Peak To Peak", 4., None),
+        ("Minimum", 0., Some(0.)),
+    ];
+    assert_eq!(measurements.len(), expected.len());
+    for (measurement, (name, value, at)) in measurements.iter().zip(expected) {
+        assert_eq!(measurement.name, name);
+        close(measurement.value, value, 1e-10);
+        match (measurement.at, at) {
+            (Some(actual), Some(expected)) => close(actual, expected, 1e-10),
+            (None, None) => {}
+            _ => panic!("unexpected extremum position for {name}"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_fixed_and_inline_measurements_share_graph_identity() -> anyhow::Result<()> {
+    let deck = r#"Shared graph witness
+V1 in 0 0
+R1 in out 1k
+R2 out 0 1k
+.dc V1 0 4 1
+.GRAPH ":out*:out" analysis=dc userid=Curve. measure[0]="Minimum(cv(%curve%))" measurelabel[0]="Inline minimum"
+.post_process probe_measure Curve. Maximum|0|0|0|0
+.GRAPH ":out" analysis=dc measure[0]="Maximum(cv(%curve%))" measurelabel[0]="Other curve"
+.post_process probe_measure Curve. Mean|0|0|0|0
+.end
+"#;
+    let (_dir, _, directory) = produced(InputFormat::SimetrixDeck, deck)?;
+    let (report, _) = run(&directory)?;
+    let measurements = &report.plots[0].measurements;
+    assert_eq!(measurements.len(), 4);
+    for (measurement, (name, value)) in measurements.iter().zip([
+        ("Inline minimum", 0.),
+        ("Maximum", 4.),
+        ("Other curve", 2.),
+        ("Mean", 1.375),
+    ]) {
+        assert_eq!(measurement.name, name);
+        close(measurement.value, value, 1e-10);
+    }
+    // Unsupported options must not be reduced with guessed preprocessing.
+    let (_dir, _, directory) = produced(
+        InputFormat::SimetrixDeck,
+        &deck.replace("Mean|0|0|0|0", "Mean|1|0|0|0"),
+    )?;
+    let output = directory.with_extension("raw");
+    fs::write(&output, b"existing rawfile")?;
+    let error = run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("unqualified fixed-probe measurement"),
+        "{error}"
+    );
+    assert_eq!(fs::read(output)?, b"existing rawfile");
+    Ok(())
+}

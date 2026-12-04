@@ -29,6 +29,35 @@ pub(super) fn column_names(plot: &Plot) -> String {
         .join(" ")
 }
 
+/// Continuous angular coordinates reconstructed from principal values in
+/// sample order. The caller supplies half a revolution in its chosen unit.
+pub(super) struct PhaseUnwrapper {
+    previous: Option<Real>,
+    offset: Real,
+}
+
+impl PhaseUnwrapper {
+    pub(super) const fn new() -> Self {
+        Self {
+            previous: None,
+            offset: 0.,
+        }
+    }
+
+    pub(super) fn observe(&mut self, principal: Real, half_turn: Real) -> Real {
+        if let Some(previous) = self.previous {
+            let delta = principal - previous;
+            if delta > half_turn {
+                self.offset = 2.0_f64.mul_add(-half_turn, self.offset);
+            } else if delta < -half_turn {
+                self.offset = 2.0_f64.mul_add(half_turn, self.offset);
+            }
+        }
+        self.previous = Some(principal);
+        principal + self.offset
+    }
+}
+
 /// A finite, nondecreasing axis. Borrowed axes need no copy; extracting a
 /// column from a plot owns just that column. Empty and singleton axes are
 /// valid coordinates; each consumer decides whether it has enough samples.
