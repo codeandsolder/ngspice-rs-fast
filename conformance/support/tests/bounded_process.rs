@@ -49,16 +49,15 @@ fn fixture_child() {
     }
 }
 
-fn fixture(mode: &str) -> Result<Scratch, String> {
+fn fixture(mode: &str) -> Result<Scratch, Box<dyn std::error::Error>> {
     let scratch = Scratch::new("bounded-process")?;
-    fs::write(scratch.path().join("fixture-mode"), mode)
-        .map_err(|error| format!("write fixture mode {mode}: {error}"))?;
+    fs::write(scratch.path().join("fixture-mode"), mode)?;
     Ok(scratch)
 }
 
 #[test]
-fn exact_budget_and_nonzero_status_preserve_raw_bytes() {
-    let scratch = fixture("nonzero").unwrap();
+fn exact_budget_and_nonzero_status_preserve_raw_bytes() -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = fixture("nonzero")?;
     let exe = std::env::current_exe().unwrap();
     let output = run(&exe, scratch.path(), CHILD_ARGS, ProcessLimits::VERSION).unwrap();
     assert_eq!(output.status.code(), Some(7));
@@ -90,11 +89,13 @@ fn exact_budget_and_nonzero_status_preserve_raw_bytes() {
             .unwrap_err()
             .contains("stderr")
     );
+    Ok(())
 }
 
 #[test]
-fn interleaved_unbounded_output_is_stopped_at_combined_limit() {
-    let scratch = fixture("flood").unwrap();
+fn interleaved_unbounded_output_is_stopped_at_combined_limit()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scratch = fixture("flood")?;
     let limits = ProcessLimits {
         timeout: Duration::from_secs(10),
         output_bytes: 128 * 1024,
@@ -110,11 +111,12 @@ fn interleaved_unbounded_output_is_stopped_at_combined_limit() {
     assert_eq!(error.stdout.len() + error.stderr.len(), limits.output_bytes);
     assert!(error.stdout.contains(&b'o') && error.stderr.contains(&b'e'));
     assert!(error.cleanup_error.is_none(), "{error}");
+    Ok(())
 }
 
 #[test]
-fn timeout_retains_partial_evidence_and_reaps_child() {
-    let scratch = fixture("sleep").unwrap();
+fn timeout_retains_partial_evidence_and_reaps_child() -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = fixture("sleep")?;
     let started = Instant::now();
     let error = run(
         std::env::current_exe().unwrap(),
@@ -135,11 +137,12 @@ fn timeout_retains_partial_evidence_and_reaps_child() {
         b"partial rawfile"
     );
     assert!(!scratch.path().join("finished").exists());
+    Ok(())
 }
 
 #[test]
-fn missing_executable_is_launch_failure() {
-    let scratch = fixture("nonzero").unwrap();
+fn missing_executable_is_launch_failure() -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = fixture("nonzero")?;
     let error = run(
         scratch.path().join("nonexistent"),
         scratch.path(),
@@ -150,12 +153,13 @@ fn missing_executable_is_launch_failure() {
     assert_eq!(error.failure, Failure::Launch);
     assert!(error.cleanup_error.is_none());
     assert!(error.stdout.is_empty() && error.stderr.is_empty());
+    Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn deadline_covers_exit_after_both_streams_close() {
-    let scratch = fixture("nonzero").unwrap();
+fn deadline_covers_exit_after_both_streams_close() -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = fixture("nonzero")?;
     let error = run(
         "/bin/sh",
         scratch.path(),
@@ -168,4 +172,5 @@ fn deadline_covers_exit_after_both_streams_close() {
     .unwrap_err();
     assert_eq!(error.failure, Failure::Timeout);
     assert!(error.cleanup_error.is_none(), "{error}");
+    Ok(())
 }

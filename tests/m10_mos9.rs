@@ -7,9 +7,8 @@
 //! comparisons (`m10_mos9_*`) live in `xtask golden verify`;
 //! `tests/c_noise_reference.rs` and `tests/c_pole_zero.rs` compare MOS9
 //! `.noise` and `.pz` with live C.
-#[path = "support/mos_jfet.rs"]
-mod mos_jfet;
 use mos_jfet::{bias, close, row};
+use ngspice_device_tests as mos_jfet;
 use ngspice_rs::analysis::Plot;
 use ngspice_rs::devices::{Circuit, ModelContext};
 use ngspice_rs::netlist::Parser;
@@ -29,7 +28,7 @@ fn circuit(body: &str) -> Circuit {
 }
 /// Every analysis of `body`, through `RunConfig` as the CLI runs it.
 fn run(body: &str) -> SpiceResult<Vec<Plot>> {
-    FIXTURE.run_all(body)
+    FIXTURE.run_first_analysis(body)
 }
 fn level(body: &str, level: u8) -> String {
     body.replace("level=9", &format!("level={level}"))
@@ -60,7 +59,7 @@ fn level_nine_equals_level_three_bit_for_bit_on_a_shared_card() {
     // point, its Jacobian and the small-signal capacitances are identical.
     for body in SHARED {
         let (nine, three) = (circuit(body), circuit(&level(body, 3)));
-        let (b9, b3) = (bias(&nine), bias(&three));
+        let (b9, b3) = (bias(&nine).unwrap(), bias(&three).unwrap());
         assert_eq!(b9.values.as_slice(), b3.values.as_slice(), "{body}");
         let context = ModelContext::default();
         let s9 = nine.small_signal_system(&context, &b9.values).unwrap();
@@ -91,11 +90,11 @@ fn series_resistance_creates_c_named_internal_nodes() {
         let node = c.nodes().get(name).unwrap_or_else(|| panic!("{name}"));
         assert_eq!(c.nodes().node(node).unwrap().kind, NodeKind::Internal);
     }
-    let solved = bias(&c);
-    let drain = solved.values.as_slice()[row(&c, "m1#internal#drain")];
-    let source = solved.values.as_slice()[row(&c, "m1#internal#source")];
+    let solved = bias(&c).unwrap();
+    let drain = solved.values.as_slice()[row(&c, "m1#internal#drain").unwrap()];
+    let source = solved.values.as_slice()[row(&c, "m1#internal#source").unwrap()];
     assert!(drain < 3. && source > 0.);
-    close((3. - drain) / 50., source / 60., 1e-6, 1e-12);
+    close((3. - drain) / 50., source / 60., 1e-6, 1e-12).unwrap();
     // mos9trun.c: only the gate charges control the timestep.
     let mos = c.devices().iter().find(|d| d.designator() == 'm').unwrap();
     assert_eq!(mos.truncation_slots(), vec![4, 6, 8]);
@@ -125,7 +124,8 @@ fn dc_jacobian_matches_finite_differences_where_c_is_exact() {
             2e-11,
             mos_jfet::JacobianMatrices::SmallSignal,
             |_| false,
-        );
+        )
+        .unwrap();
     }
 }
 

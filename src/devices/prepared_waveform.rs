@@ -109,10 +109,6 @@ impl PreparedForcing {
     /// invariants at the engine boundary before any source is stamped.
     /// # Errors
     /// Invalid ordinates, geometry, period, or sine coefficients.
-    #[expect(
-        clippy::float_cmp,
-        reason = "reject a cutoff that rounds to the exact delay"
-    )]
     pub fn new(resolved: ResolvedWaveform) -> SpiceResult<Self> {
         if !resolved.dc.is_finite() {
             return Err(invalid("nonfinite DC bias"));
@@ -165,10 +161,12 @@ impl PreparedForcing {
                 let stop = stop_after
                     .map(|elapsed| {
                         let time = delay + elapsed;
-                        if !elapsed.is_finite()
-                            || !time.is_finite()
-                            || (elapsed != 0. && time == delay)
-                        {
+                        #[expect(
+                            clippy::float_cmp,
+                            reason = "reject a nonzero cutoff interval rounding to the exact delay"
+                        )]
+                        let collapsed = elapsed != 0. && time == delay;
+                        if !elapsed.is_finite() || !time.is_finite() || collapsed {
                             return Err(invalid("unrepresentable sine cutoff"));
                         }
                         Ok((time, elapsed))
@@ -522,11 +520,11 @@ impl SignedSine {
         reason = "exact external limits select the event segment"
     )]
     fn elapsed_at(self, time: Real, limit: Limit) -> (Real, bool) {
-        if self.hold && (time < self.delay || (time == self.delay && limit == Limit::Left)) {
+        if self.hold && limit.pending(time, self.delay) {
             return (0., false);
         }
         if let Some((stop, elapsed)) = self.stop {
-            if time > stop || (time == stop && limit == Limit::Right) {
+            if limit.reached(time, stop) {
                 return (elapsed, false);
             }
             if time == stop {
@@ -684,19 +682,15 @@ impl SidedPwl {
         self.min_spacing > 2. * (scale.next_up() - scale)
     }
 
-    #[expect(
-        clippy::float_cmp,
-        reason = "hold ends at the exact generated repeat origin"
-    )]
     fn cycle_or_hold(&self, time: Real, limit: Limit) -> SpiceResult<CycleOrHold> {
         Ok(match self.repeat {
             Some(r) => {
                 if let Some(stop) = r.limit
-                    && (time > stop.time || (time == stop.time && limit == Limit::Right))
+                    && limit.reached(time, stop.time)
                 {
                     CycleOrHold::Hold(stop.value)
                 } else if let Some(hold) = r.hold
-                    && (time < r.origin || (time == r.origin && limit == Limit::Left))
+                    && limit.pending(time, r.origin)
                 {
                     CycleOrHold::Hold(hold)
                 } else {

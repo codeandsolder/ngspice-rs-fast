@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use super::device::BoundOccurrence;
 use crate::devices::{ModelContext, subckt::ExpandedNetlist};
 use crate::netlist::eval::{EvalBudget, ParamScope, ParamState};
-use crate::primitives::{SourceLoc, SpiceError, SpiceResult};
+use crate::primitives::{SpiceError, SpiceResult};
 
 pub(in crate::devices) type BoundOccurrences = BTreeMap<String, BoundOccurrence>;
 
@@ -57,14 +57,32 @@ impl<'a> OccurrenceIndex<'a> {
 fn validated_declarations<'a>(
     declarations: Option<&'a HspiceMosDeck>,
     expanded: &ExpandedNetlist,
-    location: &SourceLoc,
+    source: &crate::netlist::ast::Netlist,
 ) -> SpiceResult<Option<&'a HspiceMosDeck>> {
+    let location = &source.location;
     let markers: BTreeMap<_, _> = expanded
         .models
         .iter()
         .filter(|model| model.base == "prepared_bsim3_v1")
         .map(|model| (model.name.as_str(), model))
         .collect();
+    // A prepared marker is a manifest declaration, not dormant electrical
+    // material. Physical model pruning must not hide an orphaned marker.
+    for model in source
+        .models
+        .iter()
+        .filter(|model| model.base == "prepared_bsim3_v1")
+    {
+        if markers
+            .get(model.name.as_str())
+            .is_none_or(|expanded| expanded.location != model.location)
+        {
+            return Err(SpiceError::parse(
+                model.location.clone(),
+                "unused prepared BSIM3 marker",
+            ));
+        }
+    }
     let mut names = BTreeSet::new();
     for model in &expanded.models {
         if markers.contains_key(model.name.as_str()) && !names.insert(model.name.as_str()) {
@@ -196,9 +214,10 @@ pub(in crate::devices) fn compile(
     expanded: &ExpandedNetlist,
     scope: &ParamScope,
     context: &ModelContext,
-    location: &SourceLoc,
+    source: &crate::netlist::ast::Netlist,
 ) -> SpiceResult<BoundOccurrences> {
-    let Some(deck) = validated_declarations(declarations, expanded, location)? else {
+    let location = &source.location;
+    let Some(deck) = validated_declarations(declarations, expanded, source)? else {
         return Ok(BTreeMap::new());
     };
     let fingerprint = fingerprint(deck, scope, context);

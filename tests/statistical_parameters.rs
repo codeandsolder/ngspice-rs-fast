@@ -286,7 +286,7 @@ fn prepared_scalar_macro_paths_preserve_independence_and_caller_capture() -> Spi
 #[test]
 fn prepared_nested_models_preserve_the_actual_ancestor_owner() -> SpiceResult<()> {
     let source = deck(
-        ".param t=.1\n        .func draw(t) {simetrix_stat_unifl(9,1,7,1,0,0,t)}\n        .model global d(is={1e-14*draw(t)})\n        .subckt inner a b\n.param t=.9\nd1 a 0 global\nd2 b 0 local\n.ends\n        .subckt outer a b c d\n.param t=.3\n.model local d(is={1e-14*draw(t)})\n        x1 a b inner\nx2 c d inner\n.ends\n        x1 a1 b1 c1 d1 outer\nx2 a2 b2 c2 d2 outer",
+        ".param t=.1\n        .func draw(t) {simetrix_stat_unifl(9,1,7,1,0,0,t)}\n        .model global d(is={1e-14*draw(t)})\n        .subckt outer a b c d\n.param t=.3\n.model local d(is={1e-14*draw(t)})\n.subckt inner a b\n.param t=.9\nd1 a 0 global\nd2 b 0 local\n.ends\n        x1 a b inner\nx2 c d inner\n.ends\n        x1 a1 b1 c1 d1 outer\nx2 a2 b2 c2 d2 outer",
     );
     let literal = ngspice_rs::netlist::elaborate::literalize(&source)?;
     let expanded = ngspice_rs::devices::subckt::expand_subcircuits(
@@ -310,16 +310,16 @@ fn prepared_nested_models_preserve_the_actual_ancestor_owner() -> SpiceResult<()
             .parse::<f64>()
             .unwrap()
     };
-    let global = value("d.x1.x1.d1");
+    let global = value("d.x1.d.x1.d1");
     assert!((0.9e-14..=1.1e-14).contains(&global));
-    assert_eq!(global, value("d.x1.x2.d1"));
-    assert_eq!(global, value("d.x2.x1.d1"));
-    assert_eq!(global, value("d.x2.x2.d1"));
-    let local = value("d.x1.x1.d2");
+    assert_eq!(global, value("d.x1.d.x2.d1"));
+    assert_eq!(global, value("d.x2.d.x1.d1"));
+    assert_eq!(global, value("d.x2.d.x2.d1"));
+    let local = value("d.x1.d.x1.d2");
     assert!((0.7e-14..=1.3e-14).contains(&local));
-    assert_eq!(local, value("d.x1.x2.d2"));
-    assert_ne!(local, value("d.x2.x1.d2"));
-    assert_eq!(value("d.x2.x1.d2"), value("d.x2.x2.d2"));
+    assert_eq!(local, value("d.x1.d.x2.d2"));
+    assert_ne!(local, value("d.x2.d.x1.d2"));
+    assert_eq!(value("d.x2.d.x1.d2"), value("d.x2.d.x2.d2"));
     Ok(())
 }
 

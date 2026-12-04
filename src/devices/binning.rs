@@ -120,12 +120,6 @@ impl<T> DeclarationIndex<T> {
             .map(|&id| &self.entries[id])
     }
 
-    pub(super) fn get_mut(&mut self, name: &str) -> Option<&mut T> {
-        self.names
-            .get(folded(name).as_ref())
-            .map(|&id| &mut self.entries[id])
-    }
-
     pub(super) fn bins<'b>(
         &'b self,
         name: &str,
@@ -135,15 +129,6 @@ impl<T> DeclarationIndex<T> {
             .map_or(&[][..], Vec::as_slice)
             .iter()
             .map(|&id| &self.entries[id])
-    }
-
-    /// Borrow disjoint index and entry storage for ordered scoped emission.
-    pub(super) fn bin_slots_mut(&mut self, name: &str) -> (&[usize], &mut [T]) {
-        let ids = self
-            .bins
-            .get(folded(name).as_ref())
-            .map_or(&[][..], Vec::as_slice);
-        (ids, &mut self.entries)
     }
 }
 

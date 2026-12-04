@@ -7,6 +7,7 @@
 //! Finite mode couples adjacent turns-normalized voltages through an
 //! explicit resistance, with independent differential shunts.
 
+pub mod composite;
 use std::sync::Arc;
 
 use crate::devices::{
