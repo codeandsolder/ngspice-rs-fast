@@ -32,8 +32,8 @@ degrees are zero, while explicit zero coefficients participate in IEEE
 arithmetic. Output length selects the truncation order. Multiplication,
 formal division, fused multiply-add, chain-rule integration, exponential,
 square root, hyperbolic tangent and right-hand comparison share these
-recurrences. Native jets retain requested-order heap storage and sparse local
-partial ownership; a separate active prefix identifies absent padding from
+recurrences. Native jets retain requested-order inline or pooled coefficient storage
+and sparse local partial ownership; a separate active prefix identifies absent padding from
 known constants and finite polynomials, without trimming explicit input
 zeros. MNA scatter and history still see the full requested order. The
 prepared kernel retains bounded stack storage.
@@ -49,6 +49,53 @@ evaluation boundary. Saturated tangent derivatives are anchored from the
 shared stable slope rather than from the rounded tangent. This also applies
 to the coefficient-zero behavioral Jacobian. Device-specific composition,
 implicit roots, guard recording and MNA history remain solver concerns.
+
+## Physical evaluation workspaces
+
+The prepared analysis owns the reusable physical workspace. Jets of
+order zero through three store coefficients inline; wider jets lease
+order-sized buffers from its coefficient pool. The pool retains at most
+64 MiB of coefficient payload and free-list entry budget, independently of
+the existing active-order and live-coefficient ceilings. The free list is
+checked out for an evaluation scope, so temporary coefficients do not take a
+mutex for every operation. Nested scopes restore the original owner, and
+guards that escape a scope can return their storage when the list is idle.
+There is no shared process-wide coefficient cache. Nonphysical standalone
+jet operations do not require a physical workspace.
+
+Behavioral forward values, reverse adjoints, active slots and gradient
+storage are scratch shared across device programs. Slot identity remains
+that of the compiled plan. Evaluation initializes the current program's
+active slots and follows only executed branches, including after a failed
+evaluation or an order change.
+
+The workspace caches immutable physical preparation by exact model-context
+dependencies, transient timing and continuation conductance; an evaluator
+retains its own immutable preparation if the key changes. Scalar loading
+allocates its numerical scratch only when requested, while preserving the
+state-history revision captured at construction. Disposable Taylor points
+are independently owned. Returning a point makes its residual, charge,
+Jacobian, forcing, rate and local-history capacity available for later
+trials. A live returned point is never reused by a subsequent evaluation.
+Decreasing the requested order parks surplus degree buffers; growing it
+reuses them. Left-sided assembly reverses odd-degree sparse contributions
+in place and preserves their ordering.
+
+The derivative-array solver likewise retains the main, tangent and selected
+sparse matrix arenas, row residuals and classifications, Newton RHS and
+rank-reduction scratch. Every reduction recomputes scales, row ordering,
+pivots and rounding bounds; no numerical rank or factorization is assumed
+unchanged merely because the sparsity pattern is unchanged.
+
+Opt-in release benchmarks are
+`physical_taylor_workspace_bench` (orders 2, 16 and 64, mixed nonlinear
+and behavioral devices, both directions) and
+`physical_derivative_array_workspace_bench` (coupled nonlinear storage
+and derivative constraints). Run the ignored tests with
+`--ignored --nocapture --test-threads=1`; compare the printed numerical
+fingerprints and measure the same executable under DHAT for total blocks,
+allocated bytes and peak live bytes. Changing-order, held-point and
+failed-branch regression tests are ordinary tests rather than benchmarks.
 
 ## Local storage versus global MNA charge
 

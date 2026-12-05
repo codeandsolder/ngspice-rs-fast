@@ -6,16 +6,15 @@ use crate::maths::taylor::Jet;
 use crate::primitives::{Real, SpiceResult};
 use std::cmp::Ordering;
 
-impl Evaluator<'_> {
-    pub(super) fn guards(&self) -> SpiceResult<Vec<LocalGuard>> {
-        let mut result = Vec::new();
+impl Evaluator<'_, '_> {
+    pub(super) fn guards(&self, result: &mut Vec<LocalGuard>) -> SpiceResult<()> {
         for (slot, value) in self.values.iter().enumerate() {
             if value.is_none() {
                 continue;
             }
-            self.collect_guard(slot, self.plan.instructions[slot], &mut result)?;
+            self.collect_guard(slot, self.plan.instructions[slot], result)?;
         }
-        Ok(result)
+        Ok(())
     }
 
     fn collect_guard(

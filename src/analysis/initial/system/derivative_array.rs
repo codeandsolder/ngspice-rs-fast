@@ -505,8 +505,12 @@ fn companions<'a>(
     Ok(result)
 }
 
-struct Array {
+pub(in crate::analysis) struct Array {
     matrix: SparseMatrix,
+    rank: rank::Workspace,
+    tangent: SparseMatrix,
+    selected: SparseMatrix,
+    rhs: Vec<Real>,
     residual: Vec<Real>,
     scale: Vec<ResidualScale>,
     physical_rows: usize,
@@ -514,13 +518,48 @@ struct Array {
     optional: Vec<usize>,
 }
 
+impl Default for Array {
+    fn default() -> Self {
+        Self {
+            matrix: SparseMatrix::new(0, 0),
+            rank: rank::Workspace::default(),
+            tangent: SparseMatrix::new(0, 0),
+            selected: SparseMatrix::new(0, 0),
+            rhs: Vec::new(),
+            residual: Vec::new(),
+            scale: Vec::new(),
+            physical_rows: 0,
+            late: Vec::new(),
+            optional: Vec::new(),
+        }
+    }
+}
+
+fn reset_buffer<T: Clone>(
+    buffer: &mut Vec<T>,
+    len: usize,
+    value: T,
+    context: &str,
+) -> SpiceResult<()> {
+    buffer.clear();
+    buffer
+        .try_reserve_exact(len)
+        .map_err(|error| crate::primitives::SpiceError::Numerical {
+            context: context.to_owned(),
+            message: format!("cannot allocate {len} entries: {error}"),
+        })?;
+    buffer.resize(len, value);
+    Ok(())
+}
+
 impl Array {
-    fn build(
+    fn assemble(
+        &mut self,
         point: &PhysicalDaeTaylor,
         state: &[Vector],
         scale: Real,
         initial: &[Constraint<'_>],
-    ) -> SpiceResult<Self> {
+    ) -> SpiceResult<()> {
         let width = state[0].len();
         let order = state.len() - 1;
         let variables = width
@@ -532,21 +571,20 @@ impl Array {
             .checked_add(initial.len())
             .filter(|&n| n <= MAX_ARRAY_ROWS)
             .ok_or_else(|| failure("derivative array exceeds its row budget"))?;
-        let mut array = Self {
-            matrix: SparseMatrix::new(rows, variables),
-            residual: crate::primitives::filled_vec(rows, 0., "derivative array residual")?,
-            scale: crate::primitives::filled_vec(
-                rows,
-                ResidualScale::default(),
-                "derivative array residual scale",
-            )?,
-            physical_rows,
-            late: Vec::new(),
-            optional: Vec::new(),
-        };
+        self.matrix.reset_assembly(rows, variables);
+        self.physical_rows = physical_rows;
+        reset_buffer(&mut self.residual, rows, 0., "derivative array residual")?;
+        reset_buffer(
+            &mut self.scale,
+            rows,
+            ResidualScale::default(),
+            "derivative array residual scale",
+        )?;
+        self.late.clear();
+        self.optional.clear();
         let mut degree = 1.;
         let mut stamps = Stamps {
-            matrix: &mut array.matrix,
+            matrix: &mut self.matrix,
             remaining: MAX_ARRAY_ENTRIES,
         };
         for k in 0..order {
@@ -558,15 +596,14 @@ impl Array {
                 .zip(point.charge[k + 1].as_slice())
                 .enumerate()
             {
-                array.residual[offset + r] = multiplier.mul_add(q, f);
-                array.scale[offset + r] =
-                    ResidualScale::equal(multiplier.mul_add(q.abs(), f.abs()));
+                self.residual[offset + r] = multiplier.mul_add(q, f);
+                self.scale[offset + r] = ResidualScale::equal(multiplier.mul_add(q.abs(), f.abs()));
             }
             if let Some(rate) = &point.rate {
                 for (r, &value) in rate.residual[k].as_slice().iter().enumerate() {
-                    array.residual[offset + r] += value;
-                    array.scale[offset + r] =
-                        ResidualScale::equal(array.scale[offset + r].physical + value.abs());
+                    self.residual[offset + r] += value;
+                    self.scale[offset + r] =
+                        ResidualScale::equal(self.scale[offset + r].physical + value.abs());
                 }
             }
             let mut j_degree = 0.;
@@ -590,9 +627,9 @@ impl Array {
                         let row = offset + term.row;
                         let coefficient = factor * term.value;
                         stamps.add(row, j * width + term.col, coefficient)?;
-                        array.scale[row] = ResidualScale::equal(coefficient.abs().mul_add(
+                        self.scale[row] = ResidualScale::equal(coefficient.abs().mul_add(
                             coefficient_state.as_slice()[term.col].abs(),
-                            array.scale[row].backward,
+                            self.scale[row].backward,
                         ));
                     }
                 }
@@ -603,23 +640,23 @@ impl Array {
         for (index, constraint) in initial.iter().copied().enumerate() {
             let row = physical_rows + index;
             let (residual, scale) = constraint.stamp(row, state, scale, point, &mut stamps)?;
-            array.residual[row] = residual;
-            array.scale[row] = scale;
+            self.residual[row] = residual;
+            self.scale[row] = scale;
             if constraint.optional() {
-                array.optional.push(row);
+                self.optional.push(row);
             } else {
-                array.late.push(row);
+                self.late.push(row);
             }
         }
-        array.finish(point, initial, 2 * width)
+        self.finish(point, initial, 2 * width)
     }
 
     fn finish(
-        mut self,
+        &mut self,
         point: &PhysicalDaeTaylor,
         initial: &[Constraint<'_>],
         prefix: usize,
-    ) -> SpiceResult<Self> {
+    ) -> SpiceResult<()> {
         self.matrix.fold_duplicates();
         if self.residual.iter().any(|v| !v.is_finite())
             || self.scale.iter().any(|scale| !scale.finite())
@@ -638,7 +675,7 @@ impl Array {
         {
             self.select_companions(point, initial, prefix)?;
         }
-        Ok(self)
+        Ok(())
     }
 
     fn select_companions(
@@ -647,9 +684,10 @@ impl Array {
         initial: &[Constraint<'_>],
         prefix: usize,
     ) -> SpiceResult<()> {
-        let mut tangent = SparseMatrix::new(self.matrix.rows(), self.matrix.cols());
+        self.tangent
+            .reset_assembly(self.matrix.rows(), self.matrix.cols());
         let mut stamps = Stamps {
-            matrix: &mut tangent,
+            matrix: &mut self.tangent,
             remaining: MAX_ARRAY_ENTRIES,
         };
         for term in self.matrix.triplets() {
@@ -669,15 +707,22 @@ impl Array {
                 }
             }
         }
-        tangent.fold_duplicates();
-        let selection = rank::projected_step(
-            &tangent,
-            &vec![0.; tangent.rows()],
+        self.tangent.fold_duplicates();
+        reset_buffer(
+            &mut self.rhs,
+            self.tangent.rows(),
+            0.,
+            "derivative array companion RHS",
+        )?;
+        let selection = self.rank.projected_step(
+            &self.tangent,
+            &self.rhs,
             &self.late,
             &self.optional,
             prefix,
         )?;
-        let mut selected = SparseMatrix::new(self.matrix.rows(), self.matrix.cols());
+        self.selected
+            .reset_assembly(self.matrix.rows(), self.matrix.cols());
         for term in self.matrix.triplets() {
             if term.row < self.physical_rows
                 || !matches!(
@@ -686,11 +731,11 @@ impl Array {
                 )
                 || selection.independent[term.row]
             {
-                selected.add(term.row, term.col, term.value)?;
+                self.selected.add(term.row, term.col, term.value)?;
             }
         }
-        selected.fold_duplicates();
-        self.matrix = selected;
+        self.selected.fold_duplicates();
+        std::mem::swap(&mut self.matrix, &mut self.selected);
         Ok(())
     }
 
@@ -773,8 +818,10 @@ impl LocalPoint<'_> {
 
     fn prefix_rank(self, dae: &PhysicalDae<'_, '_>, state: &[Vector]) -> SpiceResult<usize> {
         let point = self.evaluate(dae, state)?;
-        let array = Array::build(&point, state, self.scale, &[])?;
-        rank::projected_rank(&array.matrix, 2 * state[0].len())
+        let mut array = dae.derivative_workspace().borrow_mut();
+        array.assemble(&point, state, self.scale, &[])?;
+        let Array { matrix, rank, .. } = &mut *array;
+        rank.projected_rank(matrix, 2 * state[0].len())
     }
 }
 
@@ -844,14 +891,24 @@ fn newton(
     let mut violation = None;
     for _ in 0..iterations {
         let point = local.evaluate(dae, state)?;
-        let array = Array::build(&point, state, local.scale, initial)?;
-        let rhs = array
-            .residual
-            .iter()
-            .map(|value| -value)
-            .collect::<Vec<_>>();
-        let step =
-            rank::projected_step(&array.matrix, &rhs, &array.late, &array.optional, 2 * width)?;
+        let mut array = dae.derivative_workspace().borrow_mut();
+        array.assemble(&point, state, local.scale, initial)?;
+        let step = {
+            let Array {
+                matrix,
+                rank,
+                residual,
+                rhs,
+                late,
+                optional,
+                ..
+            } = &mut *array;
+            rhs.clear();
+            rhs.try_reserve_exact(residual.len())
+                .map_err(|error| failure(format!("derivative array RHS allocation: {error}")))?;
+            rhs.extend(residual.iter().map(|value| -value));
+            rank.projected_step(matrix, rhs, late, optional, 2 * width)?
+        };
         if step.prefix_rank < 2 * width {
             // A nonlinear coefficient can vanish at a provisional seed,
             // then recover after the determined coordinates are corrected.
@@ -1142,9 +1199,10 @@ fn candidate(
     if let Some(budget) = local.recovery {
         budget.charge(state)?;
     }
-    let point = dae.evaluate_taylor_with_guards(state, local.time, local.scale, local.limit)?;
+    let mut point = dae.evaluate_taylor_with_guards(state, local.time, local.scale, local.limit)?;
     let (mandatory_rank, uncertainty) = if local.recovery.is_some() {
-        let array = Array::build(&point, state, local.scale, initial)?;
+        let mut array = dae.derivative_workspace().borrow_mut();
+        array.assemble(&point, state, local.scale, initial)?;
         let prefix = 2 * state[0].len();
         let physical_rank =
             rank::probe_space(&array.matrix, &array.late, &array.optional, prefix, 0)?.rank;
@@ -1191,15 +1249,15 @@ fn candidate(
                 .collect(),
             rate_history: point
                 .rate_history
-                .into_iter()
-                .map(|(slot, sample)| (slot, sample.rate))
+                .iter()
+                .map(|(&slot, sample)| (slot, sample.rate))
                 .collect(),
             // The two extra orders were rank/affine lookahead checks;
             // retain a lower bound so the next trial still repeats them.
             order_hint: state.len().saturating_sub(3).max(2),
-            guards: point.guards.unwrap_or_default(),
-            candidate_states: point.candidate_states,
-            terminal_currents: point.terminal_currents,
+            guards: point.guards.take().unwrap_or_default(),
+            candidate_states: std::mem::take(&mut point.candidate_states),
+            terminal_currents: std::mem::take(&mut point.terminal_currents),
         },
         mandatory_rank,
         uncertainty,
@@ -1306,12 +1364,14 @@ mod assembly_tests {
                 coefficients: &coefficients,
             })
         });
-        let array = Array::build(&point, &state, 1., &constraints).unwrap();
+        let mut array = Array::default();
+        array.assemble(&point, &state, 1., &constraints).unwrap();
         assert!(!folded_row(&array.matrix, 2).is_empty());
         assert!(folded_row(&array.matrix, 3).is_empty());
         assert!(!folded_row(&array.matrix, 4).is_empty());
-        let rank =
-            rank::projected_step(&array.matrix, &[0.; 5], &array.late, &array.optional, 4).unwrap();
+        let rank = rank::Workspace::default()
+            .projected_step(&array.matrix, &[0.; 5], &array.late, &array.optional, 4)
+            .unwrap();
         assert_eq!(rank.prefix_rank, 4);
         assert_eq!(&rank.independent[2..], &[true, false, true]);
     }

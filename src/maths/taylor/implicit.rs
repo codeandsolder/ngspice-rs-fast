@@ -85,9 +85,13 @@ pub(crate) fn simple_root<const N: usize>(
         root.resize_order(next);
         let local: Vec<_> = values
             .iter()
-            .map(|value| Jet {
-                coefficients: value.coefficients[..=next].to_vec(),
-                active_len: value.active_len.min(next + 1),
+            .map(|value| {
+                let mut local = Jet::constant(next, 0.);
+                local
+                    .coefficients
+                    .copy_from_slice(&value.coefficients[..=next]);
+                local.active_len = value.active_len.min(next + 1);
+                local
             })
             .collect();
         let (residual, slope) = evaluate(&root, &local);

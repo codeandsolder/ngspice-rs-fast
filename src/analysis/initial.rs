@@ -54,6 +54,7 @@ use crate::analysis::{AnalysisPlan, NodeCondition};
 mod constraints;
 mod system;
 use constraints::{AbsoluteRow, ConstraintGraph, Join, Origin, VoltageVertex};
+pub(in crate::analysis) use system::Array;
 use system::{InstantaneousSolution, InstantaneousSystem};
 
 fn failure(message: impl Into<String>) -> SpiceError {

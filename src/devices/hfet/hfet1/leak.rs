@@ -109,7 +109,7 @@ impl<const N: usize> LeakValue for Differential<N> {
         voltage.value = Jet::affine(order + 1, self.point(), 1.);
         let [a, b] = evaluate(&voltage)?;
         let factor =
-            |value: &Self| Jet::from_coefficients(value.value.coefficients()[1..].to_vec());
+            |value: &Self| Jet::from_coefficients(value.value.coefficients()[1..].iter().copied());
         let a = factor(&a)?;
         let b = factor(&b)?;
         let scale = a.value().abs().max(b.value().abs());

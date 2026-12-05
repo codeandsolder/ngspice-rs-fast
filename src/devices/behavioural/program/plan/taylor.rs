@@ -22,13 +22,65 @@ pub(in crate::devices::behavioural) struct TaylorEvaluation {
     pub guards: Vec<LocalGuard>,
 }
 
-struct Evaluator<'a> {
+/// Forward and reverse slots have stable sizes for a compiled plan. Their
+/// allocations survive evaluations, but no jet or branch decision does.
+#[derive(Debug, Default)]
+pub(in crate::devices::behavioural) struct TaylorWorkspace {
+    values: Vec<Option<Jet>>,
+    pending: Vec<Slot>,
+    reverse: ReverseWorkspace,
+    guards: Vec<LocalGuard>,
+}
+
+#[derive(Debug, Default)]
+struct ReverseWorkspace {
+    gradient: Vec<Jet>,
+    active: Vec<[Option<Slot>; 2]>,
+    depends: Vec<bool>,
+    adjoints: Vec<Option<Jet>>,
+}
+
+impl TaylorWorkspace {
+    /// Recover owned output capacity once the caller finishes stamping.
+    pub(in crate::devices::behavioural) fn recycle(
+        &mut self,
+        mut gradient: Vec<Jet>,
+        mut guards: Vec<LocalGuard>,
+    ) {
+        gradient.clear();
+        guards.clear();
+        self.reverse.gradient = gradient;
+        self.guards = guards;
+    }
+
+    fn reset(&mut self, slots: usize) {
+        self.values.clear();
+        self.values.resize_with(slots, || None);
+        self.pending.clear();
+        self.reverse.gradient.clear();
+        self.reverse.active.clear();
+        self.reverse.active.resize(slots, [None; 2]);
+        self.reverse.depends.clear();
+        self.reverse.depends.resize(slots, false);
+        self.reverse.adjoints.clear();
+        self.reverse.adjoints.resize_with(slots, || None);
+        self.guards.clear();
+    }
+
+    fn clear_jets(&mut self) {
+        self.values.clear();
+        self.pending.clear();
+        self.reverse.adjoints.clear();
+    }
+}
+
+struct Evaluator<'a, 'w> {
     plan: &'a Plan,
     environment: &'a Environment<'a>,
     variables: &'a [Jet],
     time: &'a Jet,
-    values: Vec<Option<Jet>>,
-    pending: Vec<Slot>,
+    values: &'w mut [Option<Jet>],
+    pending: &'w mut Vec<Slot>,
 }
 
 impl Plan {
@@ -39,6 +91,7 @@ impl Plan {
         variables: &[Jet],
         time: &Jet,
         collect_guards: bool,
+        workspace: &mut TaylorWorkspace,
     ) -> SpiceResult<TaylorEvaluation> {
         if variables.iter().any(|jet| jet.order() != time.order())
             || (root + 1)
@@ -50,26 +103,33 @@ impl Plan {
                 "behavioural Taylor evaluation resource limit or inconsistent order",
             ));
         }
-        let mut evaluator = Evaluator {
-            plan: self,
-            environment,
-            variables,
-            time,
-            values: vec![None; root + 1],
-            pending: Vec::new(),
-        };
-        let value = evaluator.eval(root)?.clone();
-        let gradient = evaluator.gradient(root)?;
-        let guards = if collect_guards {
-            evaluator.guards()?
-        } else {
-            Vec::new()
-        };
-        Ok(TaylorEvaluation {
-            value,
-            gradient,
-            guards,
-        })
+        workspace.reset(root + 1);
+        let result = (|| {
+            let mut evaluator = Evaluator {
+                plan: self,
+                environment,
+                variables,
+                time,
+                values: &mut workspace.values,
+                pending: &mut workspace.pending,
+            };
+            let value = evaluator.eval(root)?.clone();
+            evaluator.gradient(root, &mut workspace.reverse)?;
+            if collect_guards {
+                evaluator.guards(&mut workspace.guards)?;
+            }
+            Ok(TaylorEvaluation {
+                value,
+                gradient: std::mem::take(&mut workspace.reverse.gradient),
+                guards: std::mem::take(&mut workspace.guards),
+            })
+        })();
+        workspace.clear_jets();
+        if result.is_err() {
+            workspace.reverse.gradient.clear();
+            workspace.guards.clear();
+        }
+        result
     }
 }
 
@@ -93,13 +153,13 @@ fn missing(node: Instruction, values: &[Option<Jet>]) -> Option<Slot> {
     }
 }
 
-impl Evaluator<'_> {
+impl Evaluator<'_, '_> {
     fn eval(&mut self, root: Slot) -> SpiceResult<&Jet> {
         self.pending.push(root);
         while let Some(&slot) = self.pending.last() {
             if self.values[slot].is_none() {
                 let instruction = self.plan.instructions[slot];
-                if let Some(input) = missing(instruction, &self.values) {
+                if let Some(input) = missing(instruction, self.values) {
                     self.pending.push(input);
                     continue;
                 }
@@ -208,11 +268,15 @@ impl Evaluator<'_> {
     /// The ordinary scalar solver retains its legacy symbolic Newton
     /// slopes; those are not exact derivatives of clipped or regularized
     /// functions and must not be used to establish physical DAE rank.
-    fn gradient(&self, root: Slot) -> SpiceResult<Vec<Jet>> {
+    fn gradient(&self, root: Slot, workspace: &mut ReverseWorkspace) -> SpiceResult<()> {
         let constant = |value| Jet::constant(self.time.order(), value);
-        let mut gradient = vec![constant(0.); self.variables.len()];
-        let mut active = vec![[None; 2]; root + 1];
-        let mut depends = vec![false; root + 1];
+        let ReverseWorkspace {
+            gradient,
+            active,
+            depends,
+            adjoints,
+        } = workspace;
+        gradient.resize_with(self.variables.len(), || constant(0.));
         for slot in 0..=root {
             if self.values[slot].is_some() {
                 let node = self.plan.instructions[slot];
@@ -221,7 +285,6 @@ impl Evaluator<'_> {
                     || active[slot].iter().flatten().any(|&child| depends[child]);
             }
         }
-        let mut adjoints = vec![None; root + 1];
         adjoints[root] = Some(constant(1.));
         for slot in (0..=root).rev() {
             let Some(adjoint) = adjoints[slot].take() else {
@@ -251,7 +314,7 @@ impl Evaluator<'_> {
                 adjoints[child] = Some(sum);
             }
         }
-        Ok(gradient)
+        Ok(())
     }
 
     fn partial(&self, slot: Slot, node: Instruction, side: usize) -> SpiceResult<Jet> {
@@ -815,6 +878,7 @@ mod tests {
             variables,
             &Jet::affine(variables[0].order(), 0., 1.),
             true,
+            &mut TaylorWorkspace::default(),
         )
     }
 
@@ -826,6 +890,79 @@ mod tests {
                 "{a:e} != {b:e}"
             );
         }
+    }
+
+    #[test]
+    fn shared_workspace_discards_failed_and_inactive_germs() -> SpiceResult<()> {
+        let expression = Parser::new()
+            .parse_behavioural_expression(
+                "v(a)>0 ? sqrt(v(b)) : sqrt(-v(b))",
+                &SourceLoc::new(std::path::PathBuf::from("workspace.cir"), 1, 1),
+                true,
+            )?
+            .root;
+        let program = Program::compile(&expression)?;
+        let mut workspace = TaylorWorkspace::default();
+        let bits = |jet: &Jet| {
+            jet.coefficients()
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>()
+        };
+        for (order, a, b, collect) in [
+            (2, 1., 4., true),
+            (16, 1., -4., true),
+            (64, -1., -4., true),
+            (1, 1., 4., false),
+            (16, -1., -4., true),
+            (2, -1., 4., false),
+            (2, 1., 4., true),
+        ] {
+            let variables = [Jet::constant(order, a), Jet::affine(order, b, 0.25)];
+            let values = [a, b];
+            let environment = Environment {
+                values: &values,
+                time: 0.,
+                temperature: 27.,
+                gmin: 1e-12,
+                frequency: 0.,
+            };
+            let time = Jet::affine(order, 0., 1.);
+            let reused =
+                program.evaluate_taylor(&environment, &variables, &time, collect, &mut workspace);
+            let fresh = program.evaluate_taylor(
+                &environment,
+                &variables,
+                &time,
+                collect,
+                &mut TaylorWorkspace::default(),
+            );
+            match (reused, fresh) {
+                (Ok(reused), Ok(fresh)) => {
+                    assert_eq!(bits(&reused.value), bits(&fresh.value));
+                    assert_eq!(
+                        reused.gradient.iter().map(bits).collect::<Vec<_>>(),
+                        fresh.gradient.iter().map(bits).collect::<Vec<_>>()
+                    );
+                    assert_eq!(reused.guards.len(), fresh.guards.len());
+                    for (left, right) in reused.guards.iter().zip(&fresh.guards) {
+                        assert_eq!(
+                            (&left.site, left.operand, left.region),
+                            (&right.site, right.operand, right.region)
+                        );
+                        assert_eq!(
+                            left.boundaries.map(|value| value.map(Real::to_bits)),
+                            right.boundaries.map(|value| value.map(Real::to_bits))
+                        );
+                        assert_eq!(bits(&left.argument), bits(&right.argument));
+                    }
+                    workspace.recycle(reused.gradient, reused.guards);
+                }
+                (Err(_), Err(_)) => {}
+                _ => panic!("reused Taylor workspace changed evaluation success"),
+            }
+        }
+        Ok(())
     }
 
     #[test]

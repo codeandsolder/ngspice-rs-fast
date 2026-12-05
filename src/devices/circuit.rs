@@ -551,6 +551,7 @@ pub struct PreparedRun<'a> {
     circuit: &'a Circuit,
     point: std::cell::RefCell<Option<PreparedPoint>>,
     ltra: std::cell::RefCell<LtraWorkspace>,
+    pub(super) physical_taylor: crate::devices::physical_dae::PhysicalTaylorWorkspace,
     pub(super) observation_work:
         std::cell::RefCell<Option<crate::devices::observe::ObservationWorkspace>>,
 }
@@ -1571,12 +1572,10 @@ impl<'a> PreparedRun<'a> {
         context: &ModelContext,
         timing: crate::devices::TransientTiming,
     ) -> SpiceResult<crate::devices::physical_dae::PhysicalDae<'_, 'a>> {
-        self.validate_physical_dae(context, true)?;
-        let linear = self.transient_forcing_system(context)?;
-        crate::devices::physical_dae::PhysicalDae::new(self, *context, timing, linear)
+        crate::devices::physical_dae::PhysicalDae::new(self, *context, timing)
     }
 
-    fn validate_physical_dae(
+    pub(super) fn validate_physical_dae(
         &self,
         context: &ModelContext,
         time_dependent: bool,
@@ -2244,6 +2243,7 @@ impl Circuit {
             circuit: self,
             point: std::cell::RefCell::new(self.runtime.prepared_idle.take()),
             ltra: std::cell::RefCell::new(LtraWorkspace::new()),
+            physical_taylor: crate::devices::physical_dae::PhysicalTaylorWorkspace::default(),
             observation_work: std::cell::RefCell::new(None),
         }
     }
