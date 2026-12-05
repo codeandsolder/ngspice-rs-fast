@@ -688,13 +688,21 @@ fn expression_terms_do_not_confuse_terminals_or_model_names() {
     assert_eq!(n.device("r1").unwrap().nodes, ["1", "2"]);
     assert_eq!(n.device("c1").unwrap().model.as_deref(), Some("cm"));
     assert_eq!(n.device("c1").unwrap().parameters.len(), 1);
-    // A bare undeclared name is still not a parameter reference in a device
-    // card (C only substitutes braces/quotes there): it stays an explicit gap.
-    for card in [
-        "R1 a 0 rval",
-        "V1 a 0 dc vdd",
-        "D1 a 0 dm area=asize\n.model dm d",
-    ] {
+    // A bare passive name is a model reference, never an implicit parameter
+    // expression. The final model catalog is available only after expansion.
+    let n = parse("R1 a 0 rval").unwrap();
+    let resistor = n.device("r1").unwrap();
+    assert_eq!(resistor.model.as_deref(), Some("rval"));
+    assert!(
+        resistor.parameters.is_empty(),
+        "unexpected parameters: {:?}",
+        resistor.parameters
+    );
+    let error = ngspice_rs::devices::Circuit::from_netlist(&n).unwrap_err();
+    assert!(matches!(error, SpiceError::Parse { location, message }
+        if location.line == 2 && message.contains("model 'rval'") && message.contains("not defined")));
+    // Bare identifiers in numeric-only slots remain explicit gaps.
+    for card in ["V1 a 0 dc vdd", "D1 a 0 dm area=asize\n.model dm d"] {
         let error = parse(card).unwrap_err();
         assert!(error.is_not_yet_ported(), "{card}: {error}");
     }

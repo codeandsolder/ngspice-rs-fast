@@ -35,7 +35,7 @@
     unused_variables,
     reason = "reference intermediate symbols retain their calculation context"
 )]
-use super::super::nqs_partition::{NqsPartition, Orientation, oxide_area};
+use super::super::nqs_partition::{NQS_SCALE, NqsPartition, Orientation, oxide_area};
 use super::{
     DELTA_3, DELTA_4, EXP_THRESHOLD, Instance, LoadCkt, MAX_EXP, MIN_EXP, Model, SizeParam,
     depletion_charge, mode, smooth_local_drain, smooth_positive, state,
@@ -90,7 +90,7 @@ pub(super) fn intrinsic(
         here.cqbb = -(here.cqgb + here.cqdb + here.cqsb);
         let coxwl = oxide_area(model, pParam, here);
         let rate = here.gcrg / coxwl;
-        here.gtau = rate * 1e-9;
+        here.gtau = rate * NQS_SCALE;
         if here.acnqsMod != 0 {
             here.taunet = rate.recip();
         }
@@ -398,8 +398,6 @@ pub(super) struct Companion {
     pub(super) capacitance: CapacitanceStamp,
     pub(super) nqs: NqsStamp,
 }
-
-const NQS_SCALE: f64 = 1e-9;
 
 impl Companion {
     /// C line850: no time-dependent companion contributions. DC sweep
