@@ -139,6 +139,10 @@ pub(super) mod state {
     pub(in super::super) const QS: usize = 28;
     /// `BSIM4numStates`.
     pub(in super::super) const COUNT: usize = 29;
+    /// Net independent channel storage, appended only for transient NQS.
+    /// The reference companion's QCHEQ/QCDUMP pairs retain their own units.
+    pub(in super::super) const QSTATE: usize = COUNT;
+    pub(in super::super) const NQS_COUNT: usize = COUNT + 2;
 }
 
 /// What `b4ld.c` reads from and writes to `CKTcircuit`.

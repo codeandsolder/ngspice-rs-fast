@@ -311,14 +311,14 @@ fn missing_definitions_arity_mismatches_and_cycles_are_explicit() {
 }
 
 #[test]
-fn unsupported_bodies_are_rejected_rather_than_ignored() {
-    let nested = circuit(
-        ".subckt outer a b\n.subckt inner x y\nr1 x y 1k\n.ends inner\nr2 a b 1k\n.ends outer\n\
-         v1 in 0 dc 10\nx1 in out outer\n",
+fn nested_definitions_are_expanded_and_body_analyses_rejected() {
+    let mut nested = circuit(
+        ".subckt outer a b\n.subckt inner x y\nr1 x y 1k\n.ends inner\nxchild a b inner\n.ends outer\n\
+         v1 in 0 dc 10\nx1 in out outer\nrload out 0 1k\n",
     )
-    .unwrap_err();
-    assert!(nested.is_not_yet_ported(), "{nested}");
-    assert!(nested.to_string().contains("nested subcircuit"), "{nested}");
+    .unwrap();
+    assert_eq!(supplied(&nested, "r.x1.r.xchild.r1"), 1e3);
+    assert_eq!(node_voltage(&mut nested, "out"), 5.0);
     let analysis = circuit(
         ".subckt outer a b\nr2 a b 1k\n.op\n.ends outer\nv1 in 0 dc 10\nx1 in out outer\n.op\n",
     )
@@ -439,7 +439,7 @@ fn local_models_are_renamed_per_instance_and_do_not_leak_to_siblings() {
             .iter()
             .map(|model| model.name.as_str())
             .collect::<Vec<_>>(),
-        ["rm", "x1.am", "x2.am"],
+        ["rm", "x1:am", "x2:am"],
         "root declaration unrenamed, one local copy per instance"
     );
     assert_eq!(
@@ -448,17 +448,21 @@ fn local_models_are_renamed_per_instance_and_do_not_leak_to_siblings() {
             .iter()
             .map(|device| device.model.as_deref().unwrap_or("-"))
             .collect::<Vec<_>>(),
-        ["rm", "-", "x1.am", "x2.am", "rm"],
+        ["rm", "-", "x1:am", "x2:am", "rm"],
         "a body reaches the root declaration through the parent link"
     );
-    // A sibling body cannot name it at all: the parser only inherits ancestor
-    // declarations, so a sideways reference is rejected before elaboration.
-    let leaky = Parser::new().parse_deck(&parse_deck_text(
-        Path::new("subckts.cir"),
-        "subcircuits\n.subckt a x y\n.model am r(r=1k)\nr1 x y am\n.ends a\n\
-         .subckt b x y\nr1 x y am\n.ends b\n.end\n",
-    ));
-    assert!(leaky.is_err(), "a sibling must not see 'am'");
+    // An unresolved name in an inactive body is harmless. When instantiated,
+    // a sibling still cannot capture the declaration from another body.
+    let siblings =
+        ".subckt a x y\n.model am r(r=1k)\nr1 x y am\n.ends a\n.subckt b x y\nr1 x y am\n.ends b\n";
+    assert!(circuit(&format!("{siblings}v1 in 0 1\nr1 in 0 1k")).is_ok());
+    let error = circuit(&format!("{siblings}v1 in 0 1\nx1 in 0 a\nx2 in 0 b")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("model 'am' referenced by r.x2.r1 is not defined"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -549,7 +553,7 @@ fn inactive_models_respect_shadowing_and_defining_scope() {
 }
 
 #[test]
-fn shared_definition_demands_each_callers_visible_model() {
+fn independent_definition_uses_lexical_model_scope() {
     let mut c = circuit(
         ".param root_r=2k\n.model dm r(r={root_r})\n\
          .subckt leaf a b\nr1 a b dm\n.ends leaf\n\
@@ -557,28 +561,51 @@ fn shared_definition_demands_each_callers_visible_model() {
          .subckt right a b\nxleaf a b leaf\n.ends right\n\
          v1 in 0 10\nx1 in o1 left\nx2 in o2 right\nr1 o1 0 1k\nr2 o2 0 1k\n.op",
     ).unwrap();
-    assert_eq!(node_voltage(&mut c, "o1"), 5.0);
-    assert!((node_voltage(&mut c, "o2") - 10.0 / 3.0).abs() < 1e-12);
+    for node in ["o1", "o2"] {
+        assert!((node_voltage(&mut c, node) - 10.0 / 3.0).abs() < 1e-12);
+    }
 }
 
 #[test]
-fn a_renamed_local_model_may_not_collide_with_a_declared_dotted_model() {
-    // `.model x1.am` is a legal deck name and is exactly the name a body model
-    // inside instance `x1` is renamed to. The resolver keeps the first
-    // declaration, so accepting this silently would solve `r.x1.r1` against the
-    // wrong card.
-    let error = circuit(
-        ".model x1.am r(r=2k)\n\
-         .subckt div a b\n.model am r(r=1k)\nr1 a b am\n.ends div\n\
-         v1 in 0 dc 10\nx1 in out div\nr2 out 0 1k\n.op",
-    )
-    .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("duplicate flattened model name 'x1.am'"),
-        "{error}"
-    );
+fn dotted_and_colon_model_names_resolve_in_expanded_declaration_order() {
+    let local = ".subckt div a b\n.model am r(r=1k)\nr1 a b am\n.ends div\n";
+    for separator in [".", ":"] {
+        let name = format!("x1{separator}am");
+        let root = format!(".model {name} r(r=2k)\n");
+        let instances =
+            format!("v1 in 0 10\nx1 in out div\nr2 out 0 1k\nr3 in other {name}\nr4 other 0 1k\n");
+        for early in [true, false] {
+            let body = if early {
+                format!("{root}{local}{instances}")
+            } else {
+                format!("{local}{instances}{root}")
+            };
+            let mut c = circuit(&body).unwrap();
+            let local_expected = if separator == ":" && early {
+                10.0 / 3.0
+            } else {
+                5.0
+            };
+            let root_expected = if separator == ":" && !early {
+                5.0
+            } else {
+                10.0 / 3.0
+            };
+            assert!(
+                (node_voltage(&mut c, "out") - local_expected).abs() < 1e-12,
+                "{body}"
+            );
+            assert!(
+                (node_voltage(&mut c, "other") - root_expected).abs() < 1e-12,
+                "{body}"
+            );
+        }
+        let mut c = circuit(&format!(
+            "{root}{local}v1 in 0 10\nx1 in out div\nr2 out 0 1k\n"
+        ))
+        .unwrap();
+        assert_eq!(node_voltage(&mut c, "out"), 5.0);
+    }
 }
 
 /// A legal but exploding hierarchy (ten levels of four instances, 4^10 =

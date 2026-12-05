@@ -2654,8 +2654,9 @@ mod tests {
         ];
         let close = |what: &str, analytic: Real, numeric: Real, value: Real| {
             let scale = analytic.abs().max(numeric.abs()).max(value.abs() * 1e-3);
+            let relative = 2e-5 * scale;
             assert!(
-                (analytic - numeric).abs() <= 2e-5 * scale + 1e-14,
+                (analytic - numeric).abs() <= relative + 1e-14,
                 "{what}: {analytic:e} vs {numeric:e}"
             );
         };
@@ -2888,7 +2889,9 @@ q1 c b e s qm area=1.3 m=2 temp=85
         let hot = thermal("is=1e-15 bf=100 xtb=1.5 cje=1p", 127., true);
         let (t, tnom) = (400.15, 300.15);
         let vt = (BOLTZMANN / CHARGE) * t;
-        let factlog = (t / tnom - 1.) * 1.11 / vt + 3. * (t / tnom).ln();
+        let activation = (t / tnom - 1.) * 1.11 / vt;
+        let temperature_power = 3. * (t / tnom).ln();
+        let factlog = activation + temperature_power;
         let expected = 1.3e-15 * factlog.exp();
         assert!((hot.is_be - expected).abs() < 1e-12 * expected);
         let bf = 100. * ((t / tnom).ln() * 1.5).exp();
@@ -2901,8 +2904,11 @@ q1 c b e s qm area=1.3 m=2 temp=85
             127.,
             true,
         );
-        assert!((linear.bf - 100. * (1. + 0.01 * 100.)).abs() < 1e-9);
-        assert!((linear.cje - 1.3e-12 * 1.1).abs() < 1e-24);
+        let beta_increment = 0.01 * 100.;
+        let expected_beta = 100. * (1. + beta_increment);
+        let expected_capacitance = 1.3e-12 * 1.1;
+        assert!((linear.bf - expected_beta).abs() < 1e-9);
+        assert!((linear.cje - expected_capacitance).abs() < 1e-24);
         assert!((linear.be.potential - 0.6).abs() < 1e-12);
         // Polynomial resistance and Early-voltage coefficients.
         let poly = thermal("rb=100 trb1=1m rc=10 trc2=1e-5 vaf=50 tvaf1=-1m", 77., true);
@@ -2914,7 +2920,8 @@ q1 c b e s qm area=1.3 m=2 temp=85
     #[test]
     fn leakage_above_1e_minus_4_is_a_multiple_of_is() {
         let t = thermal("is=2e-15 ise=100 isc=1e-14", 27., true);
-        assert!((t.ise - 1.3 * 2e-13).abs() < 1e-27);
+        let scaled_leakage = 1.3 * 2e-13;
+        assert!((t.ise - scaled_leakage).abs() < 1e-27);
         assert!((t.isc - 1.3e-14).abs() < 1e-27);
     }
 }
