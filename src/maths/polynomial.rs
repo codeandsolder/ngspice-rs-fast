@@ -158,7 +158,12 @@ mod tests {
     #[test]
     fn fits_polynomials_and_rejects_degenerate_samples() {
         let x = [-2., -0.5, 1., 3.];
-        let y = x.map(|x| 2. - 3. * x + 4. * x * x - x * x * x);
+        let y = x.map(|x| {
+            let linear = 3. * x;
+            let quadratic = 4. * x * x;
+            let cubic = x * x * x;
+            2. - linear + quadratic - cubic
+        });
         let c = fit_power_basis(&x, &y).unwrap();
         for (a, b) in c.iter().zip([2., -3., 4., -1.]) {
             assert!((a - b).abs() < 1e-12);

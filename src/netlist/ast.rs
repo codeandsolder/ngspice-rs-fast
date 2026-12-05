@@ -1596,17 +1596,18 @@ impl Netlist {
     #[must_use = "the list determines which declared nodes remain global during flattening"]
     pub fn global_node_names(&self) -> Vec<&str> {
         let dependencies = super::dependencies::SubcircuitDependencies::new(self);
-        self.global_node_names_for(dependencies.active())
+        self.global_node_names_for(&dependencies)
     }
 
-    pub(crate) fn global_node_names_for(&self, active: &[bool]) -> Vec<&str> {
+    pub(crate) fn global_node_names_for(
+        &self,
+        dependencies: &super::dependencies::SubcircuitDependencies,
+    ) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
         let cards = self.globals.iter().chain(
-            self.subcircuits
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| active[*index])
-                .flat_map(|(_, sub)| &sub.globals),
+            dependencies
+                .retained()
+                .flat_map(|id| &dependencies.definition(self, id).globals),
         );
         for node in cards.flat_map(|card| &card.nodes) {
             if !names.contains(&node.name.as_str()) {

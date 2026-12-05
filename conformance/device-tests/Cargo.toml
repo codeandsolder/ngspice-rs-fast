@@ -1,0 +1,13 @@
+[package]
+name = "ngspice-device-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+ngspice-rs = { path = "../.." }
+
+[lints]
+workspace = true

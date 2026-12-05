@@ -41,15 +41,17 @@ pub(super) fn prepare(
         if let (Some(w), Some(l)) = (width, length) {
             let offset = model("xw")?;
             let (w, l) = (w + offset, l + offset);
-            // Preserve C's intentional setup-time multiplier followed by
-            // the separate per-instance multiplier in temperature preparation.
-            geometry.area = w * l * geometry.multiplier * scale * scale;
+            // DIOsetup derives single-instance geometry. The pinned C
+            // reference applies the multiplier only to physical quantities
+            // downstream, not to the area or perimeter themselves.
+            let area = w * l * scale * scale;
+            geometry.area = if area > 0. { area } else { 1. };
             #[expect(
                 clippy::suboptimal_flops,
                 reason = "preserve native diosetup rounding order"
             )]
             {
-                geometry.perimeter = (2. * w + 2. * l) * geometry.multiplier * scale;
+                geometry.perimeter = (2. * w + 2. * l) * scale;
             }
         }
         let dimension =
