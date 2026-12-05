@@ -192,7 +192,7 @@ fn setter_conversions_follow_c_thresholds_and_integer_rounding() {
     .unwrap();
     close(real(&model.inputs, "tnom"), 323.15);
     close(real(&model.inputs, "nch"), 1e15);
-    close(real(&model.inputs, "ngate"), 1.000002e18);
+    close(real(&model.inputs, "ngate"), 1.000_002e18);
     close(real(&model.inputs, "lnch"), 1e15);
     close(real(&model.inputs, "lngate"), 1.1e17);
     assert_eq!(model.inputs.get("capmod").unwrap().value, Value::Integer(3));

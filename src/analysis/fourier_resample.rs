@@ -308,18 +308,18 @@ mod tests {
     #[test]
     fn local_cubic_matches_high_precision_interpolant_on_c_saved_samples() {
         let times = [
-            0.003993280000000206,
-            0.003994280000000206,
-            0.003995280000000206,
-            0.003996280000000206,
+            0.003_993_280_000_000_206,
+            0.003_994_280_000_000_206,
+            0.003_995_280_000_000_206,
+            0.003_996_280_000_000_206,
         ];
         let values = [
-            0.4577895393556249,
-            0.4640679166130364,
-            0.47034771240757456,
-            0.4766286788236575,
+            0.457_789_539_355_624_9,
+            0.464_067_916_613_036_4,
+            0.470_347_712_407_574_56,
+            0.476_628_678_823_657_5,
         ];
-        let grid = [0.0039949, 0.003995];
+        let grid = [0.003_994_9, 0.003_995];
         let axis = OrderedAxis::borrowed(&times).unwrap();
         let plan = PolynomialPlan::new(&axis, &grid, 3).unwrap();
         let result = plan.sample(&values).unwrap();
@@ -327,7 +327,7 @@ mod tests {
         // C's absolute-power fit differs from these by about 3e-13 and 8e-13.
         for (got, want) in result
             .into_iter()
-            .zip([0.46796123867108974, 0.4685892409228076])
+            .zip([0.467_961_238_671_089_74, 0.468_589_240_922_807_6])
         {
             assert!((got - want).abs() <= 8. * f64::EPSILON * want);
         }

@@ -775,7 +775,7 @@ mod tests {
 
     #[test]
     fn complex_division_handles_normal_and_extreme_components() {
-        let a = Complex::new(1.23456789, -9.87654321);
+        let a = Complex::new(1.234_567_89, -9.876_543_21);
         let b = Complex::new(-0.371, 2.415);
         // Correct rounding of the exact rational quotient of the binary64
         // input values (not the original cancellation-prone calculation).

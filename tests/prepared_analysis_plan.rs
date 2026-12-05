@@ -314,7 +314,7 @@ fn source_initialization_cannot_be_omitted_or_bound_for_the_wrong_analysis() -> 
     let mut count = 0;
     plan.run(&work, |result| {
         let plot = &result.plots[0];
-        for (name, expected) in [("v(cp)", 7.8125), ("v(cn)", 4.375), ("v(lp)", -19.9999998)] {
+        for (name, expected) in [("v(cp)", 7.8125), ("v(cn)", 4.375), ("v(lp)", -19.999_999_8)] {
             assert!((plot.value(name, 0).unwrap().re - expected).abs() < 1e-5);
         }
         count += 1;
@@ -394,7 +394,7 @@ fn structural_parameter_continuation_retains_switch_hysteresis() -> anyhow::Resu
     let mut count = 0;
     bound.run(&work, |result| {
         let plot = &result.plots[0];
-        let open = 1e6 / 1001000.;
+        let open = 1e6 / 1_001_000.;
         let closed = 10. / 1010.;
         assert_eq!(plot.point_count(), 8);
         assert_eq!(result.continuation_axes.len(), 1);

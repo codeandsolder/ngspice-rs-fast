@@ -46,18 +46,18 @@ fn capacitor_terminal_bias_is_aggregate_and_replaces_parasitic_network() -> Spic
          .op\n.dc v1 2 2.1 .1\n.ac lin 1 10000 10000\n.op",
     )?;
     for (node, want) in [
-        ("v(a)", 0.7501249875012499),
-        ("v(b)", 0.7501249875012499),
-        ("v(c)", 1.166666666666667),
-        ("v(d)", 1.166666666666667),
-        ("v(e)", 0.6666666666666666),
+        ("v(a)", 0.750_124_987_501_249_9),
+        ("v(b)", 0.750_124_987_501_249_9),
+        ("v(c)", 1.166_666_666_666_667),
+        ("v(d)", 1.166_666_666_666_667),
+        ("v(e)", 0.666_666_666_666_666_6),
     ] {
         close(at(&plots[0], node, 0), Complex::real(want), 1e-9);
         close(at(&plots[3], node, 0), Complex::real(want), 1e-9);
     }
     close(
         at(&plots[0], "i(c1)", 0),
-        Complex::real((2. - 0.7501249875012499) / 10.),
+        Complex::real((2. - 0.750_124_987_501_249_9) / 10.),
         1e-9,
     );
     for (node, want) in [
@@ -93,17 +93,17 @@ fn inductor_terminal_bias_keeps_winding_current_and_replaces_shunts() -> SpiceRe
          .op\n.dc v1 2 2.1 .1\n.ac lin 1 10000 10000",
     )?;
     for (node, want) in [
-        ("v(a)", 0.9999000066663334),
-        ("v(b)", 0.9999000000009999),
-        ("v(c)", 0.6666666666666666),
+        ("v(a)", 0.999_900_006_666_333_4),
+        ("v(b)", 0.999_900_000_000_999_9),
+        ("v(c)", 0.666_666_666_666_666_6),
         ("v(d)", 0.4),
-        ("v(e)", 1.333333333333333),
+        ("v(e)", 1.333_333_333_333_333),
     ] {
         close(at(&plots[0], node, 0), Complex::real(want), 1e-9);
     }
     close(
         at(&plots[0], "i(l1)", 0),
-        Complex::real((2. - 0.9999000066663334) / 10.),
+        Complex::real((2. - 0.999_900_006_666_333_4) / 10.),
         1e-9,
     );
     close(
@@ -134,10 +134,10 @@ fn exact_history_is_distinct_from_soft_bias_and_native_ic() -> SpiceResult<()> {
     )?;
     let tran = &plots[0];
     for (node, want) in [
-        ("v(a)", 0.7501249875012499),
-        ("v(b)", 0.7501249875012499),
-        ("v(c)", 0.9999000066663334),
-        ("v(d)", 0.9999000000009999),
+        ("v(a)", 0.750_124_987_501_249_9),
+        ("v(b)", 0.750_124_987_501_249_9),
+        ("v(c)", 0.999_900_006_666_333_4),
+        ("v(d)", 0.999_900_000_000_999_9),
         ("v(e)", 2.),
     ] {
         close(at(tran, node, 0), Complex::real(want), 1e-9);
@@ -212,10 +212,10 @@ fn derivative_startup_keeps_the_reported_bias_distinct_from_exact_storage() -> S
          .tran 1n 10n 0 1n",
     )?;
     let plot = &plots[0];
-    close(at(plot, "v(a)", 0), Complex::real(0.7501249875012499), 1e-9);
+    close(at(plot, "v(a)", 0), Complex::real(0.750_124_987_501_249_9), 1e-9);
     close(
         at(plot, "i(c1)", 0),
-        Complex::real((2. - 0.7501249875012499) / 10.),
+        Complex::real((2. - 0.750_124_987_501_249_9) / 10.),
         1e-9,
     );
     for index in 1..plot.point_count() {

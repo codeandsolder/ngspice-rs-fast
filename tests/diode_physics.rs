@@ -6,7 +6,7 @@ use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
 use std::path::Path;
 
-const K_OVER_Q: f64 = 1.38064852e-23 / 1.6021766208e-19;
+const K_OVER_Q: f64 = 1.380_648_52e-23 / 1.602_176_620_8e-19;
 const GMIN: f64 = 1e-12;
 
 fn simulate(body: &str) -> Plot {

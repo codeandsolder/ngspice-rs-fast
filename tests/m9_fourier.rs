@@ -59,7 +59,7 @@ fn configured_fourier_recovers_multiple_periods_and_polynomial_interpolation() {
         assert!((result.thd - 0.25).abs() < 4e-6);
     }
     let invalid = FourierSettings {
-        gridsize: 100000,
+        gridsize: 100_000,
         nperiods: 100,
         ..Default::default()
     };

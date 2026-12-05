@@ -44,7 +44,7 @@ fn statz(beta: f64, lambda: f64, b: f64, alpha: f64, vto: f64, vgs: f64, vds: f6
 
 /// The C reverse-bias gate diode below `-3 Vt` (`mesload.c`), with `gmin`.
 fn reverse_leakage(is: f64, v: f64) -> f64 {
-    let vt = 1.38064852e-23 * 300.15 / 1.6021766208e-19;
+    let vt = 1.380_648_52e-23 * 300.15 / 1.602_176_620_8e-19;
     let arg = (3. * vt / (v * std::f64::consts::E)).powi(3);
     -is * (1. + arg) + GMIN * v
 }

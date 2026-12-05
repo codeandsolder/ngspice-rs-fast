@@ -420,7 +420,7 @@ fn expression_coefficients_match_literal_physics_for_every_waveform_family() {
                 "{expression}"
             );
             assert_eq!(actual.dc_rhs(None).unwrap(), expected.dc_rhs(None).unwrap());
-            let binding = timing(0.015625, 1.);
+            let binding = timing(0.015_625, 1.);
             actual.bind_transient_timing(&binding).unwrap();
             expected.bind_transient_timing(&binding).unwrap();
             for sample in [0., 0.0625, 0.125, 0.1875, 0.5, 0.75] {
@@ -439,7 +439,7 @@ fn waveform_coefficients_bind_to_nested_occurrences_not_definition_defaults() {
     let mut s = system(
         ".subckt inner x y params: height=1 period=1\nv1 x 0 pwl(0 0 {period/2} {height} {period} 0) r=0\ni1 y 0 pulse(0 {height/1000} 0 {period/8} {period/8} {period/2} {period})\n.ends\n.subckt outer x y params: a=1 b=1\nx1 x y inner height={a} period={b}\n.ends\nx1 a b outer a=2 b=.5\nx2 c d outer a=4 b=1\nr1 a 0 1k\nr2 b 0 1k\nr3 c 0 1k\nr4 d 0 1k",
     );
-    s.bind_transient_timing(&timing(0.015625, 2.)).unwrap();
+    s.bind_transient_timing(&timing(0.015_625, 2.)).unwrap();
     // Physical voltage/current pairs at the same time reflect independent
     // parameter values and periods, with current-source sign handled by MNA.
     let expected = system(
@@ -447,7 +447,7 @@ fn waveform_coefficients_bind_to_nested_occurrences_not_definition_defaults() {
     );
     let mut expected = expected;
     expected
-        .bind_transient_timing(&timing(0.015625, 2.))
+        .bind_transient_timing(&timing(0.015_625, 2.))
         .unwrap();
     for (actual, want) in s.sources.iter().zip(&expected.sources) {
         assert_eq!(actual.kind, want.kind);
