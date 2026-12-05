@@ -1743,23 +1743,25 @@ fn depletion_integral(logarithm: Real, grading: Real) -> Real {
 
 /// Reverse depletion charge and capacitance for the logarithmic grading law
 /// in `dioload.c` and `bjtload.c` (not the MOS or JFET square-root shortcuts).
-#[expect(
-    clippy::float_cmp,
-    reason = "specific grading exponent selects the equivalent exact square-root law"
-)]
 pub(super) fn reverse_depletion(v: Real, cz: Real, pot: Real, m: Real) -> (Real, Real) {
     if cz == 0. {
         return (cz * v, cz);
     }
-    if m == 0.5 {
+    #[expect(
+        clippy::float_cmp,
+        reason = "only the exact grading exponent 0.5 admits the square-root law"
+    )]
+    let square_root_grade = m == 0.5;
+    if square_root_grade {
         let root = (1. - v / pot).sqrt();
-        return (cz * (v / 1_f64.midpoint(root)), cz / root);
+        (cz * (v / 1_f64.midpoint(root)), cz / root)
+    } else {
+        let logarithm = (-v / pot).ln_1p();
+        (
+            pot * cz * depletion_integral(logarithm, m),
+            cz * (-m * logarithm).exp(),
+        )
     }
-    let logarithm = (-v / pot).ln_1p();
-    (
-        pot * cz * depletion_integral(logarithm, m),
-        cz * (-m * logarithm).exp(),
-    )
 }
 
 /// Temperature-adjusted depletion continuation shared by diode and BJT.
@@ -2593,6 +2595,31 @@ mod tests {
                 let actual = junction_current(v, vt, is, boundary).unwrap();
                 assert!((actual.0 - expected.0).abs() <= 4. * Real::EPSILON * expected.0.abs());
                 assert_eq!(actual.1.to_bits(), expected.1.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn depletion_square_root_law_requires_the_exact_grading_exponent() {
+        for voltage in [-3., -0.3, 0.3] {
+            let potential = 0.7;
+            let capacitance = 2.3e-12;
+            let root = (1_f64 - voltage / potential).sqrt();
+            let exact = reverse_depletion(voltage, capacitance, potential, 0.5);
+            assert_eq!(
+                exact.0.to_bits(),
+                (capacitance * (voltage / 1_f64.midpoint(root))).to_bits()
+            );
+            assert_eq!(exact.1.to_bits(), (capacitance / root).to_bits());
+            for grading in [0.5_f64.next_down(), 0.5_f64.next_up()] {
+                let logarithm = (-voltage / potential).ln_1p();
+                let actual = reverse_depletion(voltage, capacitance, potential, grading);
+                let general = (
+                    potential * capacitance * depletion_integral(logarithm, grading),
+                    capacitance * (-grading * logarithm).exp(),
+                );
+                assert_eq!(actual.0.to_bits(), general.0.to_bits());
+                assert_eq!(actual.1.to_bits(), general.1.to_bits());
             }
         }
     }

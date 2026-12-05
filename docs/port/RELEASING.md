@@ -85,8 +85,21 @@ architecture with the pinned compiler and canonical cache. It then creates the G
 ngspice-rs-<target>-v<version>.tar.gz      (.zip for Windows)
 └── ngspice-rs-<target>-v<version>/
     ├── spice-rs                            (spice-rs.exe on Windows)
-    └── README.md, COPYING, NOTICE, AUTHORS, LICENSE-ECL-2.0
+    ├── README.md, COPYING, NOTICE, AUTHORS, LICENSE-ECL-2.0
+    └── dependency-notices/                (index.json and per-package texts)
 ```
+
+The `dependency-notices` directory contains the original license and
+attribution documents from Cargo’s locked, target-filtered normal dependency
+closure, excluding development, build-only and procedural-macro subgraphs.
+Cargo metadata can conservatively include workspace-enabled features; every
+linked dependency must be represented. Separate package directories preserve
+multiple grants, attribution files and explicit `license-file` declarations,
+including inherited paths, without exposing local checkout paths. Missing
+license text fails packaging. The collector does not establish license
+compatibility or authorize redistribution: review the applicable terms before
+release, including attribution and noncharging conditions of individual
+model packages.
 
 `[package.metadata.binstall]` in `Cargo.toml` points `cargo binstall
 ngspice-rs` at these archives; glibc Linux hosts are mapped to the static musl

@@ -1778,7 +1778,7 @@ impl PivotProducts {
     }
 
     #[cfg(test)]
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 }
@@ -4017,7 +4017,8 @@ mod tests {
     fn residual(entries: &[(usize, usize, f64)], x: &[f64], b: &[f64]) -> f64 {
         let mut ax = vec![0.0; b.len()];
         for &(r, c, v) in entries {
-            ax[r - 1] += v * x[c - 1];
+            let contribution = v * x[c - 1];
+            ax[r - 1] += contribution;
         }
         ax.iter()
             .zip(b)
@@ -4113,7 +4114,7 @@ mod tests {
     fn row_and_column_exchange_match_reference_permutations_for_sparse_patterns() {
         let mut seed = 0x22ac_b703_ef84_a911_u64;
         let mut sample = || {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             seed >> 32
         };
         for n in [1, 2, 3, 5, 9, 16] {
@@ -4152,12 +4153,12 @@ mod tests {
                     let a = if step % 17 == 0 {
                         1
                     } else {
-                        sample() as usize % n + 1
+                        usize::try_from(sample()).unwrap() % n + 1
                     };
                     let b = if step % 17 == 0 {
                         n
                     } else {
-                        sample() as usize % n + 1
+                        usize::try_from(sample()).unwrap() % n + 1
                     };
                     if step % 2 == 0 {
                         std::sync::Arc::make_mut(&mut matrix.topology).row_exchange(
@@ -4353,9 +4354,9 @@ mod tests {
             let mut products = PivotProducts::new(size).unwrap();
             let mut seed = 71_u64;
             for i in 0..6000 {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
                 let at = ((seed >> 32) as usize) % size;
-                let v = ((seed >> 48) % 17) as i64 - 2;
+                let v = i64::try_from((seed >> 48) % 17).unwrap() - 2;
                 products.set(at, v);
                 if i % 11 == 0 {
                     products.swap(at, (at + 99) % size);
@@ -4365,7 +4366,7 @@ mod tests {
                 let limit = match i % 31 {
                     0 => i64::MIN,
                     1 => i64::MAX,
-                    _ => ((seed >> 40) % 20) as i64 - 3,
+                    _ => i64::try_from((seed >> 40) % 20).unwrap() - 3,
                 };
                 let expected = |predicate: fn(i64, i64) -> bool, threshold| {
                     (lower..before)
@@ -4412,7 +4413,7 @@ mod tests {
                 for row in 1..=n {
                     entries.push((row, (row - 1 + shift) % n + 1, 16.));
                     for _ in 0..3 {
-                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
                         let col = (seed >> 32) as usize % n + 1;
                         let value = if seed & 1 == 0 { 0.125 } else { -0.25 };
                         entries.push((row, col, value));
@@ -4442,7 +4443,8 @@ mod tests {
                 assert_eq!(matrix.done(), Status::Okay);
                 let mut rhs = vec![0.; n];
                 for &(row, col, value) in &entries {
-                    rhs[row - 1] += value * if col % 2 == 0 { 0.5 } else { -0.25 };
+                    let contribution = value * if col % 2 == 0 { 0.5 } else { -0.25 };
+                    rhs[row - 1] += contribution;
                 }
                 let solution = matrix.solve(&rhs);
                 let error = residual(&entries, &solution, &rhs);
@@ -4513,7 +4515,7 @@ mod tests {
         }
         assert!(
             factor
-                .solve_batch_into(&rhs[..n + 1], &mut batch, &mut out, false)
+                .solve_batch_into(&rhs[..=n], &mut batch, &mut out, false)
                 .is_err()
         );
     }
@@ -4743,7 +4745,8 @@ mod tests {
         ));
         let x = c.solve(&[Complex::real(1.)])[0];
         assert!(x.re > 0. && x.im < 0.);
-        assert!((x.re * f64::MAX - 0.5).abs() < 1e-14);
+        let scaled = x.re * f64::MAX;
+        assert!((scaled - 0.5).abs() < 1e-14);
         let mut m = build(2, &[(1, 1, 2.), (1, 2, 1.), (2, 1, 1.), (2, 2, 2.)]);
         assert_eq!(m.order_and_factor(1e-3, 0.), Status::Okay);
         m.clear();
@@ -4895,7 +4898,7 @@ mod tests {
         // Translate all unknowns first, then insert a densely populated
         // column in deliberately unsorted internal row order.
         let mut entries: Vec<_> = (1..=8).map(|i| (i, i, 20.)).collect();
-        entries.extend([7, 3, 8, 2, 6, 4, 5].map(|r| (r, 1, r as f64)));
+        entries.extend([7, 3, 8, 2, 6, 4, 5].map(|r| (r, 1, f64::from(u32::try_from(r).unwrap()))));
         entries.extend([8, 6, 5, 4, 3, 1, 7].map(|r| (r, 2, -1.)));
         let a = Sparse::from_originals(8, entries.iter().copied()).unwrap();
         let b = build(8, &entries);
@@ -5280,8 +5283,8 @@ mod tests {
         let next = std::sync::Arc::get_mut(&mut changed).unwrap();
         assert_eq!(&next.values[..4], &[8., 1., 2., 5.]);
         assert!(next.values[4..].iter().all(|v| *v == 0.));
-        assert!(next.ordering_scratch.row.is_empty());
-        assert!(next.ordering_scratch.col.is_empty());
+        assert_eq!(next.ordering_scratch.row, [] as [i64; 0]);
+        assert_eq!(next.ordering_scratch.col, [] as [i64; 0]);
         assert!(next.ordering_scratch.products.is_empty());
         assert_eq!(next.factor(), Status::Okay);
         assert_ne!(next.solve(&rhs), expected);
@@ -5294,11 +5297,11 @@ mod tests {
         // must be allocated before searching and creating fill-ins.
         next.reload_originals(&[0., 1., 2., 5.]);
         assert_eq!(next.order_and_factor(1e-3, 0.), Status::Okay);
-        assert!(!next.ordering_scratch.row.is_empty());
+        assert_ne!(next.ordering_scratch.row, [] as [i64; 0]);
         assert_eq!(saved.solve(&rhs), expected);
         let c: Sparse<Complex> = Sparse::retype_shared(std::sync::Arc::clone(&saved));
         assert!(c.values.iter().all(|v| *v == Complex::ZERO));
-        assert!(c.ordering_scratch.row.is_empty());
+        assert_eq!(c.ordering_scratch.row, [] as [i64; 0]);
         assert_eq!(saved.solve(&rhs), expected);
     }
 
@@ -5325,7 +5328,7 @@ mod tests {
         complex.clear();
         for i in 1..=3 {
             let h = complex.get_element(i, i).unwrap();
-            complex.set(h, Complex::real(i as f64));
+            complex.set(h, Complex::real(f64::from(u32::try_from(i).unwrap())));
         }
         complex.set(h, Complex::real(3.));
         assert_eq!(complex.order_and_factor(1e-3, 0.), Status::Okay);
@@ -5454,7 +5457,8 @@ mod tests {
         }
         assert_eq!(m.factor(), Status::Okay);
         let x = m.solve(&[5.0, 6.0]);
-        assert!((4.0 * x[0] + x[1] - 5.0).abs() < 1e-14);
+        let diagonal = 4.0 * x[0];
+        assert!((diagonal + x[1] - 5.0).abs() < 1e-14);
         m.clear();
         assert_eq!(m.factor(), Status::ZeroDiag);
     }
@@ -5466,14 +5470,14 @@ mod tests {
         let n = 30;
         let mut seed = 19_u64;
         let mut entries = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut coordinates = std::collections::HashSet::new();
         for i in (1..=n).rev() {
             entries.push((i, i, 20.));
-            seen.insert((i, i));
+            coordinates.insert((i, i));
             for j in 0..5 {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
                 let c = (seed >> 32) as usize % n + 1;
-                if seen.insert((i, c)) {
+                if coordinates.insert((i, c)) {
                     entries.push((i, c, if j == 0 { -0. } else { 0.125 }));
                 }
             }
@@ -5571,10 +5575,16 @@ mod tests {
         assert_eq!((stats.original_entries, stats.factor_entries), (4, 4));
         let x = m.solve(&[3.0, 7.5, 5.0]);
         assert_eq!(x[1], 7.5);
-        assert!((2.0 * x[0] + x[2] - 3.0).abs() < 1e-15 && (x[0] + 4.0 * x[2] - 5.0).abs() < 1e-15);
+        let first_diagonal = 2.0 * x[0];
+        let last_diagonal = 4.0 * x[2];
+        assert!(
+            (first_diagonal + x[2] - 3.0).abs() < 1e-15
+                && (x[0] + last_diagonal - 5.0).abs() < 1e-15
+        );
         assert_eq!(m.solve_transposed(&[3.0, -1.0, 5.0])[1], -1.0);
         let (mantissa, exponent) = m.factors().unwrap().determinant().unwrap();
-        assert!((mantissa * 2f64.powi(i32::try_from(exponent).unwrap()) - 7.0).abs() < 1e-12);
+        let determinant = mantissa * 2f64.powi(i32::try_from(exponent).unwrap());
+        assert!((determinant - 7.0).abs() < 1e-12);
     }
 
     /// No element passes the absolute threshold, so `SearchEntireMatrix`
@@ -5618,7 +5628,8 @@ mod tests {
         // A row that the coarse bound cannot certify but the old running
         // certificate accepts must retain its normalized result, not fall
         // back to raw scatter.
-        let terms = [(1., 1. - 32. * f64::EPSILON), (1., 0.)];
+        let offset = 32. * f64::EPSILON;
+        let terms = [(1., 1. - offset), (1., 0.)];
         let old = RealGatherRow::precise(1., 1., terms.into_iter());
         assert!(old.1);
         let coarse = RealGatherRow::accumulate::<false>(1., 1., terms.into_iter());
@@ -5823,7 +5834,8 @@ mod tests {
         let mut m = build(2, &[(1, 1, 3.0), (1, 2, 1.0), (2, 1, 2.0), (2, 2, 4.0)]);
         assert_eq!(m.order_and_factor(1e-3, 0.0), Status::Okay);
         let (mantissa, exponent) = m.factors().unwrap().determinant().unwrap();
-        assert!((mantissa * 2f64.powi(i32::try_from(exponent).unwrap()) - 10.0).abs() < 1e-12);
+        let determinant = mantissa * 2f64.powi(i32::try_from(exponent).unwrap());
+        assert!((determinant - 10.0).abs() < 1e-12);
     }
 
     #[test]
@@ -5858,7 +5870,8 @@ mod tests {
         let n = 200;
         let mut entries = Vec::new();
         for i in 1..=n {
-            entries.push((i, i, 2.0 + 1e-3 * i as f64));
+            let increment = 1e-3 * f64::from(u32::try_from(i).unwrap());
+            entries.push((i, i, 2.0 + increment));
             if i > 1 {
                 entries.push((i, i - 1, -1.0));
                 entries.push((i - 1, i, -1.0));
@@ -5868,7 +5881,9 @@ mod tests {
         entries.push((n, 1, 0.25));
         let mut m = build(n, &entries);
         assert_eq!(m.order_and_factor(1e-3, 1e-13), Status::Okay);
-        let b: Vec<_> = (0..n).map(|i| (i as f64).sin()).collect();
+        let b: Vec<_> = (0..n)
+            .map(|i| f64::from(u32::try_from(i).unwrap()).sin())
+            .collect();
         let x = m.solve(&b);
         assert!(residual(&entries, &x, &b) < 1e-10);
     }

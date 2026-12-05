@@ -23,15 +23,16 @@
 //! No. Variables: 3
 //! No. Points: 1
 //! Variables:
-//! 	0	v(in)	voltage
-//! 	1	v(out)	voltage
-//! 	2	i(v1)	current
+//! \t0\tv(in)\tvoltage
+//! \t1\tv(out)\tvoltage
+//! \t2\ti(v1)\tcurrent
 //! Values:
-//!  0	5.000000000000000e+00
-//! 	2.500000000000000e+00
-//! 	-2.500000000000000e-03
+//!  0\t5.000000000000000e+00
+//! \t2.500000000000000e+00
+//! \t-2.500000000000000e-03
 //! ```
 //!
+//! In the example, `\t` denotes a literal tab byte.
 //! Two details of the `Values:` section matter for parsing. The first value of
 //! each point carries its point index, written as a space and the digits with no
 //! tab; every point is followed by a blank line; and complex values are written
@@ -46,13 +47,6 @@
 //! `docs/port/RAWFILES.md` and in the `binary` submodule. [`RawFile::parse`]
 //! still refuses binary input; use [`RawFile::parse_bytes`] or
 //! [`RawFileReader`].
-
-// The `Values:` section is tab-separated, so the doc example above uses tabs.
-// They are intentional: they show the exact byte layout ngspice writes.
-#![expect(
-    clippy::tabs_in_doc_comments,
-    reason = "the ASCII ngspice rawfile documentation demonstrates literal tab separator bytes"
-)]
 
 mod transaction;
 

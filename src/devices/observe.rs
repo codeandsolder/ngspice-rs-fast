@@ -4,7 +4,7 @@
 //! Loads are disposable; no observation accepts state or advances history.
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::devices::circuit::{PreparedMutualTerms, PreparedPoint, TopologyId};
+use crate::devices::circuit::{PreparedMutualTerms, PreparedPoint, StampOutputs, TopologyId};
 use crate::devices::state::IsolatedState;
 use crate::devices::traits::{IsolatedRhs, StampRhs};
 use crate::devices::{Circuit, Forcing, LoadRequest, ModelContext, PreparedRun, TrialState};
@@ -380,11 +380,16 @@ impl PointLoads<'_, '_> {
                 layout.device,
                 device,
                 self.request,
-                &mut work.matrix,
-                StampRhs::isolated(&mut work.rhs),
-                states,
+                StampOutputs {
+                    matrix: &mut work.matrix,
+                    rhs: StampRhs::isolated(&mut work.rhs),
+                },
+                states.with_ltra(
+                    self.ltra.as_deref_mut(),
+                    self.request.history,
+                    layout.device,
+                ),
                 self.mutual.as_deref().unwrap_or(&[]),
-                self.ltra.as_deref_mut(),
             );
             work.state.clear();
             stamped?;
