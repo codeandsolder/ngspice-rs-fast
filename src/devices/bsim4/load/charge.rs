@@ -74,14 +74,11 @@ pub(super) fn intrinsic(
         model,
         here,
         pParam,
-        bias.ChargeComputationNeeded != 0,
+        bias.charge_needed,
         electrostatics,
         transport,
     )?;
-    if model.xpart >= 0.
-        && bias.ChargeComputationNeeded != 0
-        && (here.trnqsMod != 0 || here.acnqsMod != 0)
-    {
+    if model.xpart >= 0. && bias.charge_needed && (here.trnqsMod != 0 || here.acnqsMod != 0) {
         let qcheq = -(charges.qbulk + charges.qgate);
         here.qchqs = qcheq;
         here.cqgb = -(here.cggb + here.cbgb);
@@ -431,7 +428,7 @@ pub(super) fn companion(
     bias: &LoadBias,
     charges: &IntrinsicCharges,
 ) -> SpiceResult<Option<Companion>> {
-    if bias.ChargeComputationNeeded == 0 {
+    if !bias.charge_needed {
         return Ok(Some(Companion::inactive(model, here, pParam)));
     }
     let &LoadBias {

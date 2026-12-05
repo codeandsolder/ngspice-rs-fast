@@ -21,8 +21,8 @@
 )]
 use super::bias::LoadBias;
 use super::{
-    CHARGE, Charge_q, DEXP, EPS0, EPSSI, EXP_THRESHOLD, Instance, MAX_EXP, MIN_EXP, MM, Model,
-    SizeParam, smooth_positive, sqrt,
+    CHARGE, EPS0, EPSSI, EXP_THRESHOLD, Instance, MAX_EXP, MIN_EXP, MM, MODEL_CHARGE, Model,
+    SizeParam, limited_exponential, smooth_positive, sqrt,
 };
 
 use crate::devices::bsim_physics::{
@@ -329,7 +329,7 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         narrow_slopes,
     ]);
     let mut Vth = threshold.value;
-    here.nstar = Vtm / Charge_q * (model.coxe + epssub / Xdep.primal() + pParam.cit);
+    here.nstar = Vtm / MODEL_CHARGE * (model.coxe + epssub / Xdep.primal() + pParam.cit);
     let slope = slope.evaluate(&Vbseff, &Vds, &Xdep, &Theta0)?;
     let [dn_dVd, dn_dVb] = slope.project(&[[0., 1.], [1., 0.], [0., dXdep_dVb], short_slopes]);
     let n = slope.value;
@@ -352,7 +352,10 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         Vth = Vth.add(&n.clone().multiply(&shift).scale(-1.));
     }
     if pParam.dvtp4 != 0. && pParam.dvtp2factor != 0. {
-        let (factor, partial) = branch_call!(Vds, DEXP(Vds.clone().scale(2. * pParam.dvtp4)));
+        let (factor, partial) = branch_call!(
+            Vds,
+            limited_exponential(Vds.clone().scale(2. * pParam.dvtp4))
+        );
         let den = factor.clone().offset(1.);
         let shift = factor.offset(-1.).divide(&den)?.scale(pParam.dvtp2factor);
         dVth_dVd -=
