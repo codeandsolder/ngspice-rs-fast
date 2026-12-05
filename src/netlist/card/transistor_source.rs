@@ -5,8 +5,6 @@
 //! so neither visible declarations nor node aliases participate here.
 //! Reference: inpcom.c, get_number_terminals/get_model_name.
 
-use crate::primitives::parse_spice_number;
-
 fn identifier_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
@@ -109,6 +107,85 @@ fn bjt_model_word(raw: &str) -> Option<usize> {
     first.checked_sub(usize::from(area))
 }
 
+/// The source pruner uses C-locale strtod's *end pointer*, not the
+/// permissive SPICE value grammar (which also accepts D exponents and
+/// arbitrary trailing unit letters). No floating-point conversion is needed.
+fn numeric_prefix_len(word: &str) -> Option<usize> {
+    let sign = usize::from(word.starts_with(['+', '-']));
+    let unsigned = &word[sign..];
+    if unsigned.starts_with("infinity") {
+        return Some(sign + "infinity".len());
+    }
+    if unsigned.starts_with("inf") {
+        return Some(sign + "inf".len());
+    }
+    if let Some(tail) = unsigned.strip_prefix("nan") {
+        let payload = tail.strip_prefix('(').and_then(|tail| {
+            let end = tail.find(')')?;
+            tail[..end].bytes().all(identifier_char).then_some(end + 2)
+        });
+        return Some(sign + 3 + payload.unwrap_or(0));
+    }
+    let bytes = word.as_bytes();
+    if unsigned.starts_with("0x")
+        && let Some(end) = mantissa_end(bytes, sign + 2, u8::is_ascii_hexdigit)
+    {
+        return Some(exponent_end(bytes, end, b'p'));
+    }
+    mantissa_end(bytes, sign, u8::is_ascii_digit).map(|end| exponent_end(bytes, end, b'e'))
+}
+
+fn mantissa_end(bytes: &[u8], start: usize, digit: impl Fn(&u8) -> bool) -> Option<usize> {
+    let integer = bytes[start..].iter().take_while(|byte| digit(byte)).count();
+    let mut end = start + integer;
+    let fraction = if bytes.get(end) == Some(&b'.') {
+        end += 1;
+        bytes[end..].iter().take_while(|byte| digit(byte)).count()
+    } else {
+        0
+    };
+    (integer != 0 || fraction != 0).then_some(end + fraction)
+}
+
+fn exponent_end(bytes: &[u8], mantissa: usize, marker: u8) -> usize {
+    if bytes.get(mantissa) != Some(&marker) {
+        return mantissa;
+    }
+    let start = mantissa + 1 + usize::from(matches!(bytes.get(mantissa + 1), Some(b'+' | b'-')));
+    let count = bytes[start..]
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if count == 0 { mantissa } else { start + count }
+}
+
+/// Only the specific scale/unit suffixes recognized in is_a_modelname()
+/// make a numeric prefix a value rather than a potential model name.
+fn is_model_name(word: &str) -> bool {
+    if word.is_empty() || word.contains('=') || word.starts_with(['{', '*', '^', '@', '\\', '\'']) {
+        return false;
+    }
+    if word.starts_with(|ch: char| ch.is_ascii_alphabetic()) {
+        return true;
+    }
+    let Some(prefix) = numeric_prefix_len(word) else {
+        return true;
+    };
+    let suffix = &word[prefix..];
+    let suffix = if suffix.starts_with("meg") || suffix.starts_with("mil") {
+        &suffix[3..]
+    } else if suffix.starts_with(['t', 'g', 'k', 'u', 'n', 'p', 'f', 'a', 'm']) {
+        &suffix[1..]
+    } else {
+        suffix
+    };
+    let suffix = ["ohms", "farad", "henry", "f", "h"]
+        .iter()
+        .find_map(|unit| suffix.strip_prefix(unit))
+        .unwrap_or(suffix);
+    !suffix.is_empty()
+}
+
 pub(super) fn reference(raw: &str, designator: char) -> Option<String> {
     let compact = compact_setters(&raw.to_ascii_lowercase());
     let index = match designator {
@@ -118,21 +195,16 @@ pub(super) fn reference(raw: &str, designator: char) -> Option<String> {
     }?;
     // get_model_name extracts the indicated word from the original card,
     // rather than the temporary whitespace-compacted counter input.
-    let name = raw.split_ascii_whitespace().nth(index)?;
-    if index < 2
-        || name.contains('=')
-        || name.starts_with(['{', '*', '^', '@', '\\', '\''])
-        || (!name.starts_with(|ch: char| ch.is_ascii_alphabetic())
-            && parse_spice_number(name).is_some())
-    {
-        return None;
-    }
-    Some(name.to_ascii_lowercase())
+    let name = raw
+        .split_ascii_whitespace()
+        .nth(index)?
+        .to_ascii_lowercase();
+    (index >= 2 && is_model_name(&name)).then_some(name)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::reference;
+    use super::{is_model_name, numeric_prefix_len, reference};
 
     #[test]
     fn q_retention_is_independent_of_declarations() {
@@ -165,6 +237,32 @@ mod tests {
             ("m1 d g s b t1 t2 t3 nm w=1u", Some("nm")),
         ] {
             assert_eq!(reference(card, 'm').as_deref(), expected, "{card}");
+        }
+    }
+
+    #[test]
+    fn source_model_names_use_c_number_boundaries_not_spice_values() {
+        for (word, prefix, model) in [
+            ("12", Some(2), false),
+            ("12d3", Some(2), true),
+            ("12v", Some(2), true),
+            ("1e-3", Some(4), false),
+            ("1e+", Some(1), true),
+            ("0x1.fp+2", Some(8), false),
+            ("0xg", Some(1), true),
+            ("1megohms", Some(1), false),
+            ("1megohm", Some(1), true),
+            ("2ufarad", Some(1), false),
+            ("2ufoo", Some(1), true),
+            ("+inf", Some(4), false),
+            ("-nan(tag)", Some(9), false),
+            ("-nan(bad-tag)", Some(4), true),
+            ("é", None, true),
+            (".", None, true),
+            ("", None, false),
+        ] {
+            assert_eq!(numeric_prefix_len(word), prefix, "{word}");
+            assert_eq!(is_model_name(word), model, "{word}");
         }
     }
 
