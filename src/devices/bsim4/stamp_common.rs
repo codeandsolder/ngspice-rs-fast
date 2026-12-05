@@ -74,34 +74,62 @@ pub(super) struct ChargeRows {
     pub(super) junctions: [f64; 2],
 }
 
+/// Shared physical coordinates and multiplicities for channel matrix rows.
+pub(super) struct ChannelStampContext {
+    pub(super) prime: [i32; 4],
+    pub(super) mult_i: f64,
+    pub(super) mult_q: f64,
+}
+
+impl ChannelStampContext {
+    pub(super) const fn new(instance: &Instance) -> Self {
+        Self {
+            prime: [
+                instance.dNodePrime,
+                instance.gNodePrime,
+                instance.sNodePrime,
+                instance.bNodePrime,
+            ],
+            mult_i: instance.mult_i * instance.m,
+            mult_q: instance.mult_q * instance.m,
+        }
+    }
+}
+
 /// GIDL followed by GISL; the sum and multiplication order matches C.
 pub(super) fn leakage(h: &Instance, mult_i: f64, mut add: impl FnMut(i32, i32, f64)) {
     let (dp, gp, sp, bp) = (h.dNodePrime, h.gNodePrime, h.sNodePrime, h.bNodePrime);
-    let gidl_drain = h.ggidld;
-    let gidl_gate = h.ggidlg;
-    let gidl_bulk = h.ggidlb;
-    let gisl_gate = h.ggislg;
-    let gisl_source = h.ggisls;
-    let gisl_bulk = h.ggislb;
+    let gidl = TerminalRow {
+        drain: h.ggidld,
+        gate: h.ggidlg,
+        source: 0.,
+        bulk: h.ggidlb,
+    };
+    let gisl = TerminalRow {
+        drain: 0.,
+        gate: h.ggislg,
+        source: h.ggisls,
+        bulk: h.ggislb,
+    };
 
     // stamp gidl
-    add(dp, dp, mult_i * gidl_drain);
-    add(dp, gp, mult_i * gidl_gate);
-    add(dp, sp, -(mult_i * ((gidl_gate + gidl_drain) + gidl_bulk)));
-    add(dp, bp, mult_i * gidl_bulk);
-    add(bp, dp, -(mult_i * gidl_drain));
-    add(bp, gp, -(mult_i * gidl_gate));
-    add(bp, sp, mult_i * ((gidl_gate + gidl_drain) + gidl_bulk));
-    add(bp, bp, -(mult_i * gidl_bulk));
+    add(dp, dp, mult_i * gidl.drain);
+    add(dp, gp, mult_i * gidl.gate);
+    add(dp, sp, -(mult_i * ((gidl.gate + gidl.drain) + gidl.bulk)));
+    add(dp, bp, mult_i * gidl.bulk);
+    add(bp, dp, -(mult_i * gidl.drain));
+    add(bp, gp, -(mult_i * gidl.gate));
+    add(bp, sp, mult_i * ((gidl.gate + gidl.drain) + gidl.bulk));
+    add(bp, bp, -(mult_i * gidl.bulk));
     // stamp gisl
-    add(sp, dp, -(mult_i * ((gisl_source + gisl_gate) + gisl_bulk)));
-    add(sp, gp, mult_i * gisl_gate);
-    add(sp, sp, mult_i * gisl_source);
-    add(sp, bp, mult_i * gisl_bulk);
-    add(bp, dp, mult_i * ((gisl_gate + gisl_source) + gisl_bulk));
-    add(bp, gp, -(mult_i * gisl_gate));
-    add(bp, sp, -(mult_i * gisl_source));
-    add(bp, bp, -(mult_i * gisl_bulk));
+    add(sp, dp, -(mult_i * ((gisl.source + gisl.gate) + gisl.bulk)));
+    add(sp, gp, mult_i * gisl.gate);
+    add(sp, sp, mult_i * gisl.source);
+    add(sp, bp, mult_i * gisl.bulk);
+    add(bp, dp, mult_i * ((gisl.gate + gisl.source) + gisl.bulk));
+    add(bp, gp, -(mult_i * gisl.gate));
+    add(bp, sp, -(mult_i * gisl.source));
+    add(bp, bp, -(mult_i * gisl.bulk));
 }
 
 #[derive(Clone, Copy)]

@@ -221,14 +221,11 @@ fn emit_drain(
     charge_deficit_rate: f64,
     ckt: &mut dyn SmallSignalCkt,
 ) {
-    let mult_i = instance.mult_i * instance.m;
-    let mult_q = instance.mult_q * instance.m;
-    let (drain_prime, gate_prime, source_prime, bulk_prime) = (
-        instance.dNodePrime,
-        instance.gNodePrime,
-        instance.sNodePrime,
-        instance.bNodePrime,
-    );
+    let stamp_common::ChannelStampContext {
+        prime: [drain_prime, gate_prime, source_prime, bulk_prime],
+        mult_i,
+        mult_q,
+    } = stamp_common::ChannelStampContext::new(instance);
     let external_drain = instance.dNode;
     let drain = response.partition.drain;
     let charge = &response.charge;
@@ -311,14 +308,11 @@ fn emit_source(
     charge_deficit_rate: f64,
     ckt: &mut dyn SmallSignalCkt,
 ) {
-    let mult_i = instance.mult_i * instance.m;
-    let mult_q = instance.mult_q * instance.m;
-    let (drain_prime, gate_prime, source_prime, bulk_prime) = (
-        instance.dNodePrime,
-        instance.gNodePrime,
-        instance.sNodePrime,
-        instance.bNodePrime,
-    );
+    let stamp_common::ChannelStampContext {
+        prime: [drain_prime, gate_prime, source_prime, bulk_prime],
+        mult_i,
+        mult_q,
+    } = stamp_common::ChannelStampContext::new(instance);
     let external_source = instance.sNode;
     let source = response.partition.source;
     let charge = &response.charge;

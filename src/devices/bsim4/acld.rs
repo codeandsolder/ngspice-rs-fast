@@ -272,14 +272,11 @@ fn emit_drain(
     series: &SeriesResistance,
     ckt: &mut dyn SmallSignalCkt,
 ) {
-    let mult_i = instance.mult_i * instance.m;
-    let mult_q = instance.mult_q * instance.m;
-    let (drain_prime, gate_prime, source_prime, bulk_prime) = (
-        instance.dNodePrime,
-        instance.gNodePrime,
-        instance.sNodePrime,
-        instance.bNodePrime,
-    );
+    let stamp_common::ChannelStampContext {
+        prime: [drain_prime, gate_prime, source_prime, bulk_prime],
+        mult_i,
+        mult_q,
+    } = stamp_common::ChannelStampContext::new(instance);
     let external_drain = instance.dNode;
     ckt.imag(
         drain_prime,
@@ -360,14 +357,11 @@ fn emit_source(
     series: &SeriesResistance,
     ckt: &mut dyn SmallSignalCkt,
 ) {
-    let mult_i = instance.mult_i * instance.m;
-    let mult_q = instance.mult_q * instance.m;
-    let (drain_prime, gate_prime, source_prime, bulk_prime) = (
-        instance.dNodePrime,
-        instance.gNodePrime,
-        instance.sNodePrime,
-        instance.bNodePrime,
-    );
+    let stamp_common::ChannelStampContext {
+        prime: [drain_prime, gate_prime, source_prime, bulk_prime],
+        mult_i,
+        mult_q,
+    } = stamp_common::ChannelStampContext::new(instance);
     let external_source = instance.sNode;
     ckt.imag(
         source_prime,
