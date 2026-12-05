@@ -12,7 +12,8 @@ use crate::primitives::{Real, SpiceError, SpiceResult};
 
 const MAX_INDEX: Real = 9_007_199_254_740_991.;
 const MAX_INDEX_INTEGER: u64 = 9_007_199_254_740_991;
-use crate::primitives::random::{gaussian, mix, real_u64, uniform};
+use crate::primitives::numeric::real_u64;
+use crate::primitives::random::{gaussian, mix, uniform};
 const FLICKER_OCTAVES: usize = 16;
 const RTS_CACHE: usize = 32;
 
