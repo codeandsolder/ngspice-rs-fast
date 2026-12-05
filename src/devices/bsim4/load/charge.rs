@@ -12,28 +12,12 @@
     reason = "Remaining translated product-rule sums and companion stamps have no demonstrated cancellation defect; preserve shared charge identities and avoid indiscriminate software FMA. See BSIM_CHANNEL_NUMERICS.md."
 )]
 #![expect(
-    unused_assignments,
-    reason = "reference intermediate assignments remain in their equation sequence"
-)]
-#![expect(
-    unused_mut,
-    reason = "reference scratch variables may be assigned on different branches"
-)]
-#![expect(
     clippy::float_cmp,
     reason = "C branch predicates compare floating point exactly"
 )]
 #![expect(
     clippy::too_many_lines,
     reason = "preserve cohesive C physics equation sequence"
-)]
-#![expect(
-    clippy::cognitive_complexity,
-    reason = "retain version-specific reference physics branches"
-)]
-#![expect(
-    unused_variables,
-    reason = "reference intermediate symbols retain their calculation context"
 )]
 use super::super::nqs_partition::{NQS_SCALE, NqsPartition, Orientation, oxide_area};
 use super::{
@@ -74,14 +58,11 @@ pub(super) fn intrinsic(
         model,
         here,
         pParam,
-        bias.ChargeComputationNeeded != 0,
+        bias.charge_needed,
         electrostatics,
         transport,
     )?;
-    if model.xpart >= 0.
-        && bias.ChargeComputationNeeded != 0
-        && (here.trnqsMod != 0 || here.acnqsMod != 0)
-    {
+    if model.xpart >= 0. && bias.charge_needed && (here.trnqsMod != 0 || here.acnqsMod != 0) {
         let qcheq = -(charges.qbulk + charges.qgate);
         here.qchqs = qcheq;
         here.cqgb = -(here.cggb + here.cbgb);
@@ -422,129 +403,44 @@ impl Companion {
     }
 }
 
-/// Assemble overlap, junction and NQS companions; small-signal initialization returns no stamp.
-pub(super) fn companion(
-    model: &Model,
-    here: &mut Instance,
-    pParam: &SizeParam,
-    ckt: &mut dyn LoadCkt,
-    bias: &LoadBias,
-    charges: &IntrinsicCharges,
-) -> SpiceResult<Option<Companion>> {
-    if bias.ChargeComputationNeeded == 0 {
-        return Ok(Some(Companion::inactive(model, here, pParam)));
-    }
-    let &LoadBias {
-        qdef,
-        vbd,
-        vbd_jct,
-        vbs,
-        vbs_jct,
-        vgb,
-        vgd,
-        vgmb,
-        vgmd,
-        vgms,
-        vgs,
-        ..
-    } = bias;
-    let &IntrinsicCharges {
-        mut qbulk,
-        mut qdrn,
-        mut qgate,
-        ..
-    } = charges;
-    let mut gcgmgmb: f64 = 0.0;
-    let mut gcgmdb: f64 = 0.0;
-    let mut gcgmsb: f64 = 0.0;
-    let mut gcdgmb: f64 = 0.0;
-    let mut gcsgmb: f64 = 0.0;
-    let mut gcgmbb: f64 = 0.0;
-    let mut gcbgmb: f64 = 0.0;
-    let mut qgmb: f64 = 0.0;
-    let mut qgmid: f64 = 0.0;
-    let mut ceqqgmid: f64 = 0.0;
-    let mut ag0: f64 = 0.0;
-    let mut qgb: f64 = 0.0;
-    let mut ceqqb: f64 = 0.0;
-    let mut ceqqd: f64 = 0.0;
-    let mut ceqqg: f64 = 0.0;
-    let mut ceqqjd: f64 = 0.0;
-    let mut ceqqjs: f64 = 0.0;
-    let mut ceq: f64 = 0.0;
-    let mut geq: f64 = 0.0;
-    let mut gcbdb: f64 = 0.0;
-    let mut gcbgb: f64 = 0.0;
-    let mut gcbsb: f64 = 0.0;
-    let mut gcddb: f64 = 0.0;
-    let mut gcdgb: f64 = 0.0;
-    let mut gcdsb: f64 = 0.0;
-    let mut gcgdb: f64 = 0.0;
-    let mut gcggb: f64 = 0.0;
-    let mut gcgsb: f64 = 0.0;
-    let mut gcsdb: f64 = 0.0;
-    let mut gcgbb: f64 = 0.0;
-    let mut gcdbb: f64 = 0.0;
-    let mut gcsbb: f64 = 0.0;
-    let mut gcbbb: f64 = 0.0;
-    let mut gcdbdb: f64 = 0.0;
-    let mut gcsbsb: f64 = 0.0;
-    let mut gcsgb: f64 = 0.0;
-    let mut gcssb: f64 = 0.0;
-    let mut qsrc: f64 = 0.0;
-    let mut cqgate: f64 = 0.0;
-    let mut cqbody: f64 = 0.0;
-    let mut cqdrn: f64 = 0.0;
-    let mut T0: f64 = 0.0;
-    let mut T1: f64 = 0.0;
-    let mut T2: f64 = 0.0;
-    let mut T3: f64 = 0.0;
-    let mut T4: f64 = 0.0;
-    let mut gqdef: f64 = 0.0;
-    let mut cqdef: f64 = 0.0;
-    let mut cqcheq: f64 = 0.0;
-    let mut gcqdb: f64 = 0.0;
-    let mut gcqsb: f64 = 0.0;
-    let mut gcqgb: f64 = 0.0;
-    let mut gcqbb: f64 = 0.0;
-    let mut ggtg: f64 = 0.0;
-    let mut ggtd: f64 = 0.0;
-    let mut ggts: f64 = 0.0;
-    let mut ggtb: f64 = 0.0;
-    let mut qgdo: f64 = 0.0;
-    let mut qgso: f64 = 0.0;
-    let mut cgdo: f64 = 0.0;
-    let mut cgso: f64 = 0.0;
-    let mut vgdx: f64 = 0.0;
-    let mut vgsx: f64 = 0.0;
-    let partition;
-    // C's charge-state update precedes the DC-sweep and small-signal
-    // exits. Only transient loads proceed to integration and line860.
-    {
-        if here.rgateMod == 3 {
-            vgdx = vgmd;
-            vgsx = vgms;
+/// Overlap derivatives and charges in physical drain/source coordinates.
+struct OverlapCharges {
+    cgdo: f64,
+    cgso: f64,
+    qgdo: f64,
+    qgso: f64,
+}
+
+impl OverlapCharges {
+    fn evaluate(
+        model: &Model,
+        here: &mut Instance,
+        size: &SizeParam,
+        bias: &LoadBias,
+    ) -> SpiceResult<Self> {
+        let (vgdx, vgsx) = if here.rgateMod == 3 {
+            (bias.vgmd, bias.vgms)
         } else {
-            vgdx = vgd;
-            vgsx = vgs;
-        }
+            (bias.vgd, bias.vgs)
+        };
+        let (mut cgdo, mut qgdo, mut cgso, mut qgso);
         if model.capMod == 0 {
-            cgdo = pParam.cgdo;
-            qgdo = pParam.cgdo * vgdx;
-            cgso = pParam.cgso;
-            qgso = pParam.cgso * vgsx;
+            cgdo = size.cgdo;
+            qgdo = size.cgdo * vgdx;
+            cgso = size.cgso;
+            qgso = size.cgso * vgsx;
         } else {
             (cgdo, qgdo) = crate::devices::bsim_physics::overlap(
                 vgdx,
-                pParam.cgdo,
-                pParam.weffCV * pParam.cgdl,
-                pParam.ckappad,
+                size.cgdo,
+                size.weffCV * size.cgdl,
+                size.ckappad,
             )?;
             (cgso, qgso) = crate::devices::bsim_physics::overlap(
                 vgsx,
-                pParam.cgso,
-                pParam.weffCV * pParam.cgsl,
-                pParam.ckappas,
+                size.cgso,
+                size.weffCV * size.cgsl,
+                size.ckappas,
             )?;
         }
         if here.nf != 1.0 {
@@ -557,431 +453,424 @@ pub(super) fn companion(
         here.qgdo = qgdo;
         here.cgso = cgso;
         here.qgso = qgso;
-        ag0 = ckt.ag(0);
-        let forward = here.mode > 0;
-        let orientation = Orientation::from_forward(forward);
-        let nqs_scale = if here.trnqsMod == 0 {
-            partition = NqsPartition::quasi_static(orientation);
-            0.
-        } else {
-            let coxwl = oxide_area(model, pParam, here);
-            partition =
-                NqsPartition::equilibrium(orientation, model.xpart, coxwl, here.qchqs, qdrn, here);
-            qdef * NQS_SCALE / coxwl
-        };
-        if forward {
-            if here.trnqsMod == 0 {
-                qdrn -= qgdo;
-                if here.rgateMod == 3 {
-                    gcgmgmb = (cgdo + cgso + pParam.cgbo) * ag0;
-                    gcgmdb = -cgdo * ag0;
-                    gcgmsb = -cgso * ag0;
-                    gcgmbb = -pParam.cgbo * ag0;
-                    gcdgmb = gcgmdb;
-                    gcsgmb = gcgmsb;
-                    gcbgmb = gcgmbb;
-                    gcggb = here.cggb * ag0;
-                    gcgdb = here.cgdb * ag0;
-                    gcgsb = here.cgsb * ag0;
-                    gcgbb = -(gcggb + gcgdb + gcgsb);
-                    gcdgb = here.cdgb * ag0;
-                    gcsgb = -(here.cggb + here.cbgb + here.cdgb) * ag0;
-                    gcbgb = here.cbgb * ag0;
-                    qgmb = pParam.cgbo * vgmb;
-                    qgmid = qgdo + qgso + qgmb;
-                    qbulk -= qgmb;
-                    qsrc = -(qgate + qgmid + qbulk + qdrn);
-                } else {
-                    gcggb = (here.cggb + cgdo + cgso + pParam.cgbo) * ag0;
-                    gcgdb = (here.cgdb - cgdo) * ag0;
-                    gcgsb = (here.cgsb - cgso) * ag0;
-                    gcgbb = -(gcggb + gcgdb + gcgsb);
-                    gcdgb = (here.cdgb - cgdo) * ag0;
-                    gcsgb = -(here.cggb + here.cbgb + here.cdgb + cgso) * ag0;
-                    gcbgb = (here.cbgb - pParam.cgbo) * ag0;
-                    gcbgmb = 0.0;
-                    gcsgmb = gcbgmb;
-                    gcdgmb = gcsgmb;
-                    qgb = pParam.cgbo * vgb;
-                    qgate += qgdo + qgso + qgb;
-                    qbulk -= qgb;
-                    qsrc = -(qgate + qbulk + qdrn);
-                }
-                gcddb = (here.cddb + here.capbd + cgdo) * ag0;
-                gcdsb = here.cdsb * ag0;
-                gcsdb = -(here.cgdb + here.cbdb + here.cddb) * ag0;
-                gcssb = (here.capbs + cgso - (here.cgsb + here.cbsb + here.cdsb)) * ag0;
-                if here.rbodyMod == 0 {
-                    gcdbb = -(gcdgb + gcddb + gcdsb + gcdgmb);
-                    gcsbb = -(gcsgb + gcsdb + gcssb + gcsgmb);
-                    gcbdb = (here.cbdb - here.capbd) * ag0;
-                    gcbsb = (here.cbsb - here.capbs) * ag0;
-                    gcdbdb = 0.0;
-                    gcsbsb = 0.0;
-                } else {
-                    gcdbb = -(here.cddb + here.cdgb + here.cdsb) * ag0;
-                    gcsbb = -(gcsgb + gcsdb + gcssb + gcsgmb) + here.capbs * ag0;
-                    gcbdb = here.cbdb * ag0;
-                    gcbsb = here.cbsb * ag0;
-                    gcdbdb = -here.capbd * ag0;
-                    gcsbsb = -here.capbs * ag0;
-                }
-                gcbbb = -(gcbdb + gcbgb + gcbsb + gcbgmb);
-                ggts = 0.0;
-                ggtb = ggts;
-                ggtd = ggtb;
-                ggtg = ggtd;
-            } else {
-                T0 = nqs_scale;
-                here.gtg = T0 * here.gcrgg;
-                ggtg = here.gtg;
-                here.gtd = T0 * here.gcrgd;
-                ggtd = here.gtd;
-                here.gts = T0 * here.gcrgs;
-                ggts = here.gts;
-                here.gtb = T0 * here.gcrgb;
-                ggtb = here.gtb;
-                gqdef = NQS_SCALE * ag0;
-                gcqgb = here.cqgb * ag0;
-                gcqdb = here.cqdb * ag0;
-                gcqsb = here.cqsb * ag0;
-                gcqbb = here.cqbb * ag0;
-                if here.rgateMod == 3 {
-                    gcgmgmb = (cgdo + cgso + pParam.cgbo) * ag0;
-                    gcgmdb = -cgdo * ag0;
-                    gcgmsb = -cgso * ag0;
-                    gcgmbb = -pParam.cgbo * ag0;
-                    gcdgmb = gcgmdb;
-                    gcsgmb = gcgmsb;
-                    gcbgmb = gcgmbb;
-                    gcbgb = 0.0;
-                    gcsgb = gcbgb;
-                    gcdgb = gcsgb;
-                    gcgbb = 0.0;
-                    gcgsb = gcgbb;
-                    gcgdb = gcgsb;
-                    gcggb = gcgdb;
-                    qgmb = pParam.cgbo * vgmb;
-                    qgmid = qgdo + qgso + qgmb;
-                    qgate = 0.0;
-                    qbulk = -qgmb;
-                    qdrn = -qgdo;
-                    qsrc = -(qgmid + qbulk + qdrn);
-                } else {
-                    gcggb = (cgdo + cgso + pParam.cgbo) * ag0;
-                    gcgdb = -cgdo * ag0;
-                    gcgsb = -cgso * ag0;
-                    gcgbb = -pParam.cgbo * ag0;
-                    gcdgb = gcgdb;
-                    gcsgb = gcgsb;
-                    gcbgb = gcgbb;
-                    gcbgmb = 0.0;
-                    gcsgmb = gcbgmb;
-                    gcdgmb = gcsgmb;
-                    qgb = pParam.cgbo * vgb;
-                    qgate = qgdo + qgso + qgb;
-                    qbulk = -qgb;
-                    qdrn = -qgdo;
-                    qsrc = -(qgate + qbulk + qdrn);
-                }
-                gcddb = (here.capbd + cgdo) * ag0;
-                gcsdb = 0.0;
-                gcdsb = gcsdb;
-                gcssb = (here.capbs + cgso) * ag0;
-                if here.rbodyMod == 0 {
-                    gcdbb = -(gcdgb + gcddb + gcdgmb);
-                    gcsbb = -(gcsgb + gcssb + gcsgmb);
-                    gcbdb = -here.capbd * ag0;
-                    gcbsb = -here.capbs * ag0;
-                    gcdbdb = 0.0;
-                    gcsbsb = 0.0;
-                } else {
-                    gcbsb = 0.0;
-                    gcbdb = gcbsb;
-                    gcsbb = gcbdb;
-                    gcdbb = gcsbb;
-                    gcdbdb = -here.capbd * ag0;
-                    gcsbsb = -here.capbs * ag0;
-                }
-                gcbbb = -(gcbdb + gcbgb + gcbsb + gcbgmb);
-            }
-        } else {
-            if here.trnqsMod == 0 {
-                qsrc = qdrn - qgso;
-                if here.rgateMod == 3 {
-                    gcgmgmb = (cgdo + cgso + pParam.cgbo) * ag0;
-                    gcgmdb = -cgdo * ag0;
-                    gcgmsb = -cgso * ag0;
-                    gcgmbb = -pParam.cgbo * ag0;
-                    gcdgmb = gcgmdb;
-                    gcsgmb = gcgmsb;
-                    gcbgmb = gcgmbb;
-                    gcggb = here.cggb * ag0;
-                    gcgdb = here.cgsb * ag0;
-                    gcgsb = here.cgdb * ag0;
-                    gcgbb = -(gcggb + gcgdb + gcgsb);
-                    gcdgb = -(here.cggb + here.cbgb + here.cdgb) * ag0;
-                    gcsgb = here.cdgb * ag0;
-                    gcbgb = here.cbgb * ag0;
-                    qgmb = pParam.cgbo * vgmb;
-                    qgmid = qgdo + qgso + qgmb;
-                    qbulk -= qgmb;
-                    qdrn = -(qgate + qgmid + qbulk + qsrc);
-                } else {
-                    gcggb = (here.cggb + cgdo + cgso + pParam.cgbo) * ag0;
-                    gcgdb = (here.cgsb - cgdo) * ag0;
-                    gcgsb = (here.cgdb - cgso) * ag0;
-                    gcgbb = -(gcggb + gcgdb + gcgsb);
-                    gcdgb = -(here.cggb + here.cbgb + here.cdgb + cgdo) * ag0;
-                    gcsgb = (here.cdgb - cgso) * ag0;
-                    gcbgb = (here.cbgb - pParam.cgbo) * ag0;
-                    gcbgmb = 0.0;
-                    gcsgmb = gcbgmb;
-                    gcdgmb = gcsgmb;
-                    qgb = pParam.cgbo * vgb;
-                    qgate += qgdo + qgso + qgb;
-                    qbulk -= qgb;
-                    qdrn = -(qgate + qbulk + qsrc);
-                }
-                gcddb = (here.capbd + cgdo - (here.cgsb + here.cbsb + here.cdsb)) * ag0;
-                gcdsb = -(here.cgdb + here.cbdb + here.cddb) * ag0;
-                gcsdb = here.cdsb * ag0;
-                gcssb = (here.cddb + here.capbs + cgso) * ag0;
-                if here.rbodyMod == 0 {
-                    gcdbb = -(gcdgb + gcddb + gcdsb + gcdgmb);
-                    gcsbb = -(gcsgb + gcsdb + gcssb + gcsgmb);
-                    gcbdb = (here.cbsb - here.capbd) * ag0;
-                    gcbsb = (here.cbdb - here.capbs) * ag0;
-                    gcdbdb = 0.0;
-                    gcsbsb = 0.0;
-                } else {
-                    gcdbb = -(gcdgb + gcddb + gcdsb + gcdgmb) + here.capbd * ag0;
-                    gcsbb = -(here.cddb + here.cdgb + here.cdsb) * ag0;
-                    gcbdb = here.cbsb * ag0;
-                    gcbsb = here.cbdb * ag0;
-                    gcdbdb = -here.capbd * ag0;
-                    gcsbsb = -here.capbs * ag0;
-                }
-                gcbbb = -(gcbgb + gcbdb + gcbsb + gcbgmb);
-                ggts = 0.0;
-                ggtb = ggts;
-                ggtd = ggtb;
-                ggtg = ggtd;
-            } else {
-                T0 = nqs_scale;
-                here.gtg = T0 * here.gcrgg;
-                ggtg = here.gtg;
-                here.gts = T0 * here.gcrgd;
-                ggts = here.gts;
-                here.gtd = T0 * here.gcrgs;
-                ggtd = here.gtd;
-                here.gtb = T0 * here.gcrgb;
-                ggtb = here.gtb;
-                gqdef = NQS_SCALE * ag0;
-                gcqgb = here.cqgb * ag0;
-                gcqdb = here.cqsb * ag0;
-                gcqsb = here.cqdb * ag0;
-                gcqbb = here.cqbb * ag0;
-                if here.rgateMod == 3 {
-                    gcgmgmb = (cgdo + cgso + pParam.cgbo) * ag0;
-                    gcgmdb = -cgdo * ag0;
-                    gcgmsb = -cgso * ag0;
-                    gcgmbb = -pParam.cgbo * ag0;
-                    gcdgmb = gcgmdb;
-                    gcsgmb = gcgmsb;
-                    gcbgmb = gcgmbb;
-                    gcbgb = 0.0;
-                    gcsgb = gcbgb;
-                    gcdgb = gcsgb;
-                    gcgbb = 0.0;
-                    gcgsb = gcgbb;
-                    gcgdb = gcgsb;
-                    gcggb = gcgdb;
-                    qgmb = pParam.cgbo * vgmb;
-                    qgmid = qgdo + qgso + qgmb;
-                    qgate = 0.0;
-                    qbulk = -qgmb;
-                } else {
-                    gcggb = (cgdo + cgso + pParam.cgbo) * ag0;
-                    gcgdb = -cgdo * ag0;
-                    gcgsb = -cgso * ag0;
-                    gcgbb = -pParam.cgbo * ag0;
-                    gcdgb = gcgdb;
-                    gcsgb = gcgsb;
-                    gcbgb = gcgbb;
-                    gcbgmb = 0.0;
-                    gcsgmb = gcbgmb;
-                    gcdgmb = gcsgmb;
-                    qgb = pParam.cgbo * vgb;
-                    qgate = qgdo + qgso + qgb;
-                    qbulk = -qgb;
-                }
-                qdrn = -qgdo;
-                qsrc = -qgso;
-                gcddb = (here.capbd + cgdo) * ag0;
-                gcsdb = 0.0;
-                gcdsb = gcsdb;
-                gcssb = (here.capbs + cgso) * ag0;
-                if here.rbodyMod == 0 {
-                    gcdbb = -(gcdgb + gcddb + gcdgmb);
-                    gcsbb = -(gcsgb + gcssb + gcsgmb);
-                    gcbdb = -here.capbd * ag0;
-                    gcbsb = -here.capbs * ag0;
-                    gcdbdb = 0.0;
-                    gcsbsb = 0.0;
-                } else {
-                    gcbsb = 0.0;
-                    gcbdb = gcbsb;
-                    gcsbb = gcbdb;
-                    gcdbb = gcsbb;
-                    gcdbdb = -here.capbd * ag0;
-                    gcsbsb = -here.capbs * ag0;
-                }
-                gcbbb = -(gcbdb + gcbgb + gcbsb + gcbgmb);
-            }
+        Ok(Self {
+            cgdo,
+            cgso,
+            qgdo,
+            qgso,
+        })
+    }
+}
+
+/// Physical terminal charges after orientation and overlap assembly.
+struct TerminalCharges {
+    gate: f64,
+    bulk: f64,
+    drain: f64,
+    source: f64,
+    mid_gate: f64,
+}
+
+impl From<&IntrinsicCharges> for TerminalCharges {
+    fn from(charges: &IntrinsicCharges) -> Self {
+        Self {
+            gate: charges.qgate,
+            bulk: charges.qbulk,
+            drain: charges.qdrn,
+            source: 0.,
+            mid_gate: 0.,
         }
+    }
+}
+
+impl TerminalCharges {
+    fn publish(&self, here: &Instance, ckt: &mut dyn LoadCkt, qdef: f64) -> SpiceResult<()> {
         if here.trnqsMod != 0 {
             ckt.set_state0(state::QCDUMP, qdef * NQS_SCALE);
             if (ckt.mode() & mode::MODEINITTRAN) != 0 {
                 ckt.set_state1(state::QCDUMP, ckt.state0(state::QCDUMP));
             }
-            (geq, ceq) = ckt.integrate(0.0, state::QCDUMP)?;
+            ckt.integrate(0.0, state::QCDUMP)?;
         }
-        ckt.set_state0(state::QG, qgate);
-        ckt.set_state0(state::QD, qdrn - ckt.state0(state::QBD));
-        ckt.set_state0(state::QS, qsrc - ckt.state0(state::QBS));
+        ckt.set_state0(state::QG, self.gate);
+        ckt.set_state0(state::QD, self.drain - ckt.state0(state::QBD));
+        ckt.set_state0(state::QS, self.source - ckt.state0(state::QBS));
         if here.rgateMod == 3 {
-            ckt.set_state0(state::QGMID, qgmid);
+            ckt.set_state0(state::QGMID, self.mid_gate);
         }
         if here.rbodyMod == 0 {
             ckt.set_state0(
                 state::QB,
-                qbulk + ckt.state0(state::QBD) + ckt.state0(state::QBS),
+                self.bulk + ckt.state0(state::QBD) + ckt.state0(state::QBS),
             );
         } else {
-            ckt.set_state0(state::QB, qbulk);
+            ckt.set_state0(state::QB, self.bulk);
         }
-        if (ckt.mode() & mode::MODEINITSMSIG) != 0 {
-            return Ok(None);
-        }
-        if (ckt.mode() & mode::MODEDCTRANCURVE) != 0 {
-            return Ok(Some(Companion::inactive(model, here, pParam)));
-        }
-        if (ckt.mode() & mode::MODEINITTRAN) != 0 {
-            ckt.set_state1(state::QB, ckt.state0(state::QB));
-            ckt.set_state1(state::QG, ckt.state0(state::QG));
-            ckt.set_state1(state::QD, ckt.state0(state::QD));
-            if here.rgateMod == 3 {
-                ckt.set_state1(state::QGMID, ckt.state0(state::QGMID));
-            }
-            if here.rbodyMod != 0 {
-                ckt.set_state1(state::QBS, ckt.state0(state::QBS));
-                ckt.set_state1(state::QBD, ckt.state0(state::QBD));
-            }
-        }
-        (geq, ceq) = ckt.integrate(0.0, state::QB)?;
-        (geq, ceq) = ckt.integrate(0.0, state::QG)?;
-        (geq, ceq) = ckt.integrate(0.0, state::QD)?;
-        if here.rgateMod == 3 {
-            (geq, ceq) = ckt.integrate(0.0, state::QGMID)?;
-        }
-        if here.rbodyMod != 0 {
-            (geq, ceq) = ckt.integrate(0.0, state::QBS)?;
-            (geq, ceq) = ckt.integrate(0.0, state::QBD)?;
-        }
+        Ok(())
     }
-    {
-        // C label `line860:`.
-        cqgate = ckt.state0(state::CQG);
-        cqbody = ckt.state0(state::CQB);
-        cqdrn = ckt.state0(state::CQD);
-        ceqqg = cqgate - gcggb * vgb + gcgdb * vbd + gcgsb * vbs;
-        ceqqd = cqdrn - gcdgb * vgb - gcdgmb * vgmb + (gcddb + gcdbdb) * vbd - gcdbdb * vbd_jct
-            + gcdsb * vbs;
-        ceqqb = cqbody - gcbgb * vgb - gcbgmb * vgmb + gcbdb * vbd + gcbsb * vbs;
-        if here.rgateMod == 3 {
-            ceqqgmid = ckt.state0(state::CQGMID) + gcgmdb * vbd + gcgmsb * vbs - gcgmgmb * vgmb;
+}
+
+/// Retain the C accumulation order, including orientation-specific sums.
+/// In particular the forward NQS source charge is a conservation residual,
+/// not an independent negation of the source overlap charge.
+struct ChargeAssembly<'a> {
+    capacitance: CapacitanceStamp,
+    nqs: NqsStamp,
+    charges: TerminalCharges,
+    overlap: &'a OverlapCharges,
+    bias: &'a LoadBias,
+    ag0: f64,
+    cgbo: f64,
+}
+
+impl ChargeAssembly<'_> {
+    fn middle_gate(&mut self) -> f64 {
+        let cap = &mut self.capacitance;
+        let OverlapCharges {
+            cgdo,
+            cgso,
+            qgdo,
+            qgso,
+        } = *self.overlap;
+        let ag0 = self.ag0;
+        cap.gcgmgmb = (cgdo + cgso + self.cgbo) * ag0;
+        cap.gcgmdb = -cgdo * ag0;
+        cap.gcgmsb = -cgso * ag0;
+        cap.gcgmbb = -self.cgbo * ag0;
+        cap.gcdgmb = cap.gcgmdb;
+        cap.gcsgmb = cap.gcgmsb;
+        cap.gcbgmb = cap.gcgmbb;
+        let qgmb = self.cgbo * self.bias.vgmb;
+        self.charges.mid_gate = qgdo + qgso + qgmb;
+        qgmb
+    }
+
+    fn quasi_static(&mut self, here: &Instance, forward: bool) {
+        let OverlapCharges {
+            cgdo,
+            cgso,
+            qgdo,
+            qgso,
+        } = *self.overlap;
+        let ag0 = self.ag0;
+        let (cgdb, cgsb) = if forward {
+            (here.cgdb, here.cgsb)
         } else {
-            ceqqgmid = 0.0;
+            (here.cgsb, here.cgdb)
+        };
+        if forward {
+            self.charges.drain -= qgdo;
+        } else {
+            self.charges.source = self.charges.drain - qgso;
+        }
+        if here.rgateMod == 3 {
+            self.charges.bulk -= self.middle_gate();
+            let cap = &mut self.capacitance;
+            cap.gcggb = here.cggb * ag0;
+            cap.gcgdb = cgdb * ag0;
+            cap.gcgsb = cgsb * ag0;
+            cap.gcgbb = -(cap.gcggb + cap.gcgdb + cap.gcgsb);
+            if forward {
+                cap.gcdgb = here.cdgb * ag0;
+                cap.gcsgb = -(here.cggb + here.cbgb + here.cdgb) * ag0;
+            } else {
+                cap.gcdgb = -(here.cggb + here.cbgb + here.cdgb) * ag0;
+                cap.gcsgb = here.cdgb * ag0;
+            }
+            cap.gcbgb = here.cbgb * ag0;
+            let charge = &mut self.charges;
+            if forward {
+                charge.source = -(charge.gate + charge.mid_gate + charge.bulk + charge.drain);
+            } else {
+                charge.drain = -(charge.gate + charge.mid_gate + charge.bulk + charge.source);
+            }
+        } else {
+            let cap = &mut self.capacitance;
+            cap.gcggb = (here.cggb + cgdo + cgso + self.cgbo) * ag0;
+            cap.gcgdb = (cgdb - cgdo) * ag0;
+            cap.gcgsb = (cgsb - cgso) * ag0;
+            cap.gcgbb = -(cap.gcggb + cap.gcgdb + cap.gcgsb);
+            if forward {
+                cap.gcdgb = (here.cdgb - cgdo) * ag0;
+                cap.gcsgb = -(here.cggb + here.cbgb + here.cdgb + cgso) * ag0;
+            } else {
+                cap.gcdgb = -(here.cggb + here.cbgb + here.cdgb + cgdo) * ag0;
+                cap.gcsgb = (here.cdgb - cgso) * ag0;
+            }
+            cap.gcbgb = (here.cbgb - self.cgbo) * ag0;
+            let qgb = self.cgbo * self.bias.vgb;
+            let charge = &mut self.charges;
+            charge.gate += qgdo + qgso + qgb;
+            charge.bulk -= qgb;
+            if forward {
+                charge.source = -(charge.gate + charge.bulk + charge.drain);
+            } else {
+                charge.drain = -(charge.gate + charge.bulk + charge.source);
+            }
+        }
+        self.quasi_static_junctions(here, forward);
+    }
+
+    fn quasi_static_junctions(&mut self, here: &Instance, forward: bool) {
+        let cap = &mut self.capacitance;
+        let ag0 = self.ag0;
+        let OverlapCharges { cgdo, cgso, .. } = *self.overlap;
+        if forward {
+            cap.gcddb = (here.cddb + here.capbd + cgdo) * ag0;
+            cap.gcdsb = here.cdsb * ag0;
+            cap.gcsdb = -(here.cgdb + here.cbdb + here.cddb) * ag0;
+            cap.gcssb = (here.capbs + cgso - (here.cgsb + here.cbsb + here.cdsb)) * ag0;
+        } else {
+            cap.gcddb = (here.capbd + cgdo - (here.cgsb + here.cbsb + here.cdsb)) * ag0;
+            cap.gcdsb = -(here.cgdb + here.cbdb + here.cddb) * ag0;
+            cap.gcsdb = here.cdsb * ag0;
+            cap.gcssb = (here.cddb + here.capbs + cgso) * ag0;
+        }
+        let (cbdb, cbsb) = if forward {
+            (here.cbdb, here.cbsb)
+        } else {
+            (here.cbsb, here.cbdb)
+        };
+        if here.rbodyMod == 0 {
+            cap.gcdbb = -(cap.gcdgb + cap.gcddb + cap.gcdsb + cap.gcdgmb);
+            cap.gcsbb = -(cap.gcsgb + cap.gcsdb + cap.gcssb + cap.gcsgmb);
+            cap.gcbdb = (cbdb - here.capbd) * ag0;
+            cap.gcbsb = (cbsb - here.capbs) * ag0;
+        } else {
+            if forward {
+                cap.gcdbb = -(here.cddb + here.cdgb + here.cdsb) * ag0;
+                cap.gcsbb = -(cap.gcsgb + cap.gcsdb + cap.gcssb + cap.gcsgmb) + here.capbs * ag0;
+            } else {
+                cap.gcdbb = -(cap.gcdgb + cap.gcddb + cap.gcdsb + cap.gcdgmb) + here.capbd * ag0;
+                cap.gcsbb = -(here.cddb + here.cdgb + here.cdsb) * ag0;
+            }
+            cap.gcbdb = cbdb * ag0;
+            cap.gcbsb = cbsb * ag0;
+            cap.gcdbdb = -here.capbd * ag0;
+            cap.gcsbsb = -here.capbs * ag0;
+        }
+        let (first, second) = if forward {
+            (cap.gcbdb, cap.gcbgb)
+        } else {
+            (cap.gcbgb, cap.gcbdb)
+        };
+        cap.gcbbb = -(first + second + cap.gcbsb + cap.gcbgmb);
+    }
+
+    fn non_quasi_static(&mut self, here: &mut Instance, forward: bool, nqs_scale: f64) {
+        let ag0 = self.ag0;
+        let nqs = &mut self.nqs;
+        here.gtg = nqs_scale * here.gcrgg;
+        nqs.ggtg = here.gtg;
+        if forward {
+            here.gtd = nqs_scale * here.gcrgd;
+            nqs.ggtd = here.gtd;
+            here.gts = nqs_scale * here.gcrgs;
+            nqs.ggts = here.gts;
+        } else {
+            here.gts = nqs_scale * here.gcrgd;
+            nqs.ggts = here.gts;
+            here.gtd = nqs_scale * here.gcrgs;
+            nqs.ggtd = here.gtd;
+        }
+        here.gtb = nqs_scale * here.gcrgb;
+        nqs.ggtb = here.gtb;
+        nqs.gqdef = NQS_SCALE * ag0;
+        nqs.gcqgb = here.cqgb * ag0;
+        let (cqdb, cqsb) = if forward {
+            (here.cqdb, here.cqsb)
+        } else {
+            (here.cqsb, here.cqdb)
+        };
+        nqs.gcqdb = cqdb * ag0;
+        nqs.gcqsb = cqsb * ag0;
+        nqs.gcqbb = here.cqbb * ag0;
+        let OverlapCharges {
+            cgdo,
+            cgso,
+            qgdo,
+            qgso,
+        } = *self.overlap;
+        self.charges.gate = 0.;
+        self.charges.bulk = 0.;
+        if here.rgateMod == 3 {
+            self.charges.bulk = -self.middle_gate();
+        } else {
+            let cap = &mut self.capacitance;
+            cap.gcggb = (cgdo + cgso + self.cgbo) * ag0;
+            cap.gcgdb = -cgdo * ag0;
+            cap.gcgsb = -cgso * ag0;
+            cap.gcgbb = -self.cgbo * ag0;
+            cap.gcdgb = cap.gcgdb;
+            cap.gcsgb = cap.gcgsb;
+            cap.gcbgb = cap.gcgbb;
+            let qgb = self.cgbo * self.bias.vgb;
+            self.charges.gate = qgdo + qgso + qgb;
+            self.charges.bulk = -qgb;
+        }
+        let charge = &mut self.charges;
+        charge.drain = -qgdo;
+        charge.source = if !forward {
+            -qgso
+        } else if here.rgateMod == 3 {
+            -(charge.mid_gate + charge.bulk + charge.drain)
+        } else {
+            -(charge.gate + charge.bulk + charge.drain)
+        };
+        let cap = &mut self.capacitance;
+        cap.gcddb = (here.capbd + cgdo) * ag0;
+        cap.gcssb = (here.capbs + cgso) * ag0;
+        if here.rbodyMod == 0 {
+            cap.gcdbb = -(cap.gcdgb + cap.gcddb + cap.gcdgmb);
+            cap.gcsbb = -(cap.gcsgb + cap.gcssb + cap.gcsgmb);
+            cap.gcbdb = -here.capbd * ag0;
+            cap.gcbsb = -here.capbs * ag0;
+        } else {
+            cap.gcdbdb = -here.capbd * ag0;
+            cap.gcsbsb = -here.capbs * ag0;
+        }
+        cap.gcbbb = -(cap.gcbdb + cap.gcbgb + cap.gcbsb + cap.gcbgmb);
+    }
+
+    /// C line860: turn the integrated histories into the ordered RHS terms.
+    fn finish(mut self, here: &Instance, ckt: &mut dyn LoadCkt) -> Companion {
+        let &LoadBias {
+            qdef,
+            vbd,
+            vbd_jct,
+            vbs,
+            vbs_jct,
+            vgb,
+            vgmb,
+            ..
+        } = self.bias;
+        let cap = &self.capacitance;
+        let nqs = &mut self.nqs;
+        let cqgate = ckt.state0(state::CQG);
+        let cqbody = ckt.state0(state::CQB);
+        let cqdrn = ckt.state0(state::CQD);
+        let mut currents = ChargeCurrents {
+            ceqqg: cqgate - cap.gcggb * vgb + cap.gcgdb * vbd + cap.gcgsb * vbs,
+            ceqqd: cqdrn - cap.gcdgb * vgb - cap.gcdgmb * vgmb + (cap.gcddb + cap.gcdbdb) * vbd
+                - cap.gcdbdb * vbd_jct
+                + cap.gcdsb * vbs,
+            ceqqb: cqbody - cap.gcbgb * vgb - cap.gcbgmb * vgmb + cap.gcbdb * vbd + cap.gcbsb * vbs,
+            ..ChargeCurrents::default()
+        };
+        if here.rgateMod == 3 {
+            currents.ceqqgmid = ckt.state0(state::CQGMID) + cap.gcgmdb * vbd + cap.gcgmsb * vbs
+                - cap.gcgmgmb * vgmb;
         }
         if here.rbodyMod != 0 {
-            ceqqjs = ckt.state0(state::CQBS) + gcsbsb * vbs_jct;
-            ceqqjd = ckt.state0(state::CQBD) + gcdbdb * vbd_jct;
+            currents.ceqqjs = ckt.state0(state::CQBS) + cap.gcsbsb * vbs_jct;
+            currents.ceqqjd = ckt.state0(state::CQBD) + cap.gcdbdb * vbd_jct;
         }
         if here.trnqsMod != 0 {
-            T0 = ggtg * vgb - ggtd * vbd - ggts * vbs;
-            ceqqg += T0;
-            T1 = qdef * here.gtau;
-            ceqqd -= partition.drain.value * T0
-                + T1 * (partition.drain.partials.gate * vgb
-                    - partition.drain.partials.drain * vbd
-                    - partition.drain.partials.source * vbs);
-            cqdef = ckt.state0(state::CQCDUMP) - gqdef * qdef;
-            cqcheq = ckt.state0(state::CQCHEQ) - (gcqgb * vgb - gcqdb * vbd - gcqsb * vbs) + T0;
+            let gate_current = nqs.ggtg * vgb - nqs.ggtd * vbd - nqs.ggts * vbs;
+            currents.ceqqg += gate_current;
+            let relaxation = qdef * here.gtau;
+            currents.ceqqd -= nqs.partition.drain.value * gate_current
+                + relaxation
+                    * (nqs.partition.drain.partials.gate * vgb
+                        - nqs.partition.drain.partials.drain * vbd
+                        - nqs.partition.drain.partials.source * vbs);
+            nqs.cqdef = ckt.state0(state::CQCDUMP) - nqs.gqdef * qdef;
+            nqs.cqcheq = ckt.state0(state::CQCHEQ)
+                - (nqs.gcqgb * vgb - nqs.gcqdb * vbd - nqs.gcqsb * vbs)
+                + gate_current;
         }
-        if (ckt.mode() & mode::MODEINITTRAN) != 0 {
-            ckt.set_state1(state::CQB, ckt.state0(state::CQB));
-            ckt.set_state1(state::CQG, ckt.state0(state::CQG));
-            ckt.set_state1(state::CQD, ckt.state0(state::CQD));
-            if here.rgateMod == 3 {
-                ckt.set_state1(state::CQGMID, ckt.state0(state::CQGMID));
-            }
-            if here.rbodyMod != 0 {
-                ckt.set_state1(state::CQBS, ckt.state0(state::CQBS));
-                ckt.set_state1(state::CQBD, ckt.state0(state::CQBD));
-            }
+        copy_companion_history(here, ckt, true);
+        Companion {
+            currents,
+            capacitance: self.capacitance,
+            nqs: self.nqs,
         }
     }
-    Ok(Some(Companion {
-        currents: ChargeCurrents {
-            ceqqb,
-            ceqqd,
-            ceqqg,
-            ceqqgmid,
-            ceqqjd,
-            ceqqjs,
-        },
-        capacitance: CapacitanceStamp {
-            gcbbb,
-            gcbdb,
-            gcbgb,
-            gcbgmb,
-            gcbsb,
-            gcdbb,
-            gcdbdb,
-            gcddb,
-            gcdgb,
-            gcdgmb,
-            gcdsb,
-            gcgbb,
-            gcgdb,
-            gcggb,
-            gcgmbb,
-            gcgmdb,
-            gcgmgmb,
-            gcgmsb,
-            gcgsb,
-            gcsbb,
-            gcsbsb,
-            gcsdb,
-            gcsgb,
-            gcsgmb,
-            gcssb,
-        },
+}
+
+/// Reference order is bulk, gate, drain, optional middle gate, then junctions.
+fn companion_slots(here: &Instance) -> impl Iterator<Item = (usize, usize)> {
+    [
+        Some((state::QB, state::CQB)),
+        Some((state::QG, state::CQG)),
+        Some((state::QD, state::CQD)),
+        (here.rgateMod == 3).then_some((state::QGMID, state::CQGMID)),
+        (here.rbodyMod != 0).then_some((state::QBS, state::CQBS)),
+        (here.rbodyMod != 0).then_some((state::QBD, state::CQBD)),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+fn copy_companion_history(here: &Instance, ckt: &mut dyn LoadCkt, derivative: bool) {
+    if (ckt.mode() & mode::MODEINITTRAN) != 0 {
+        for (charge, current) in companion_slots(here) {
+            let slot = if derivative { current } else { charge };
+            ckt.set_state1(slot, ckt.state0(slot));
+        }
+    }
+}
+
+/// Assemble overlap, junction and NQS companions; small-signal initialization returns no stamp.
+pub(super) fn companion(
+    model: &Model,
+    here: &mut Instance,
+    size: &SizeParam,
+    ckt: &mut dyn LoadCkt,
+    bias: &LoadBias,
+    charges: &IntrinsicCharges,
+) -> SpiceResult<Option<Companion>> {
+    if !bias.charge_needed {
+        return Ok(Some(Companion::inactive(model, here, size)));
+    }
+    let overlap = OverlapCharges::evaluate(model, here, size, bias)?;
+    let ag0 = ckt.ag(0);
+    let forward = here.mode > 0;
+    let orientation = Orientation::from_forward(forward);
+    let (partition, nqs_scale) = if here.trnqsMod == 0 {
+        (NqsPartition::quasi_static(orientation), 0.)
+    } else {
+        let coxwl = oxide_area(model, size, here);
+        (
+            NqsPartition::equilibrium(
+                orientation,
+                model.xpart,
+                coxwl,
+                here.qchqs,
+                charges.qdrn,
+                here,
+            ),
+            bias.qdef * NQS_SCALE / coxwl,
+        )
+    };
+    let mut assembly = ChargeAssembly {
+        capacitance: CapacitanceStamp::default(),
         nqs: NqsStamp {
             partition_coupled: here.trnqsMod != 0,
             partition,
-            cqcheq,
-            cqdef,
-            gcqbb,
-            gcqdb,
-            gcqgb,
-            gcqsb,
-            ggtb,
-            ggtd,
-            ggtg,
-            ggts,
-            gqdef,
+            ..NqsStamp::default()
         },
-    }))
+        charges: charges.into(),
+        overlap: &overlap,
+        bias,
+        ag0,
+        cgbo: size.cgbo,
+    };
+    if here.trnqsMod == 0 {
+        assembly.quasi_static(here, forward);
+    } else {
+        assembly.non_quasi_static(here, forward, nqs_scale);
+    }
+    assembly.charges.publish(here, ckt, bias.qdef)?;
+    if (ckt.mode() & mode::MODEINITSMSIG) != 0 {
+        return Ok(None);
+    }
+    if (ckt.mode() & mode::MODEDCTRANCURVE) != 0 {
+        return Ok(Some(Companion::inactive(model, here, size)));
+    }
+    copy_companion_history(here, ckt, false);
+    for (charge, _) in companion_slots(here) {
+        ckt.integrate(0.0, charge)?;
+    }
+    Ok(Some(assembly.finish(here, ckt)))
 }
