@@ -400,7 +400,7 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeviceEntry, DeviceSupport, Registry};
+    use super::{DeviceEntry, DeviceFactory, DeviceSupport, Registry};
     use crate::devices::traits::Device;
     use crate::netlist::RawCard;
     use crate::netlist::source::parse_deck_text;
