@@ -11,6 +11,8 @@ use crate::netlist::source::budget::{SourceBudget, SourceLimits, copy_text};
 use crate::netlist::source::{LogicalLine, SourceMap, SourcePosition};
 use crate::netlist::token::{Token, tokenize_bounded};
 
+mod transistor_source;
+
 /// Device designator letters recognised by the C front end.
 ///
 /// The authoritative per-designator metadata — the C parser to port, the number
@@ -298,6 +300,12 @@ impl RawCard {
 
     pub(crate) fn position(&self) -> SourcePosition<'_> {
         self.source_map.position(&self.location, 0)
+    }
+
+    /// Name used by the source-level model pruner for a Q/M card.
+    /// This is deliberately not the physical model selection.
+    pub(crate) fn transistor_retention_reference(&self) -> Option<String> {
+        transistor_source::reference(&self.raw, self.designator()?)
     }
 
     /// The card's first token.
