@@ -2,7 +2,7 @@
 use super::{Instance, LoadCkt, Model};
 use super::{
     bias::LoadBias,
-    charge::{Companion, NqsStamp},
+    charge::{ChargeCurrents, Companion, NqsStamp},
 };
 
 use super::reduction::{mixed, residual, sum};
@@ -575,6 +575,24 @@ impl<'a> Stamp<'a> {
                 ),
             );
         }
+        self.body_rhs(ckt, &charge, junction_source, junction_drain);
+        if model.rdsMod != 0 {
+            ckt.rhs(here.dNode, -(self.mult_i * self.series.drain.equivalent));
+            ckt.rhs(here.sNode, self.mult_i * self.series.source.equivalent);
+        }
+        if here.trnqsMod != 0 {
+            ckt.rhs(here.qNode, here.m * (equilibrium - deficit_current));
+        }
+    }
+
+    fn body_rhs(
+        &self,
+        ckt: &mut impl LoadCkt,
+        charge: &ChargeCurrents,
+        junction_source: f64,
+        junction_drain: f64,
+    ) {
+        let here = self.here;
         if here.rbodyMod == 0 {
             ckt.rhs(
                 here.bNodePrime,
@@ -661,13 +679,6 @@ impl<'a> Stamp<'a> {
                 ]),
             );
         }
-        if model.rdsMod != 0 {
-            ckt.rhs(here.dNode, -(self.mult_i * self.series.drain.equivalent));
-            ckt.rhs(here.sNode, self.mult_i * self.series.source.equivalent);
-        }
-        if here.trnqsMod != 0 {
-            ckt.rhs(here.qNode, here.m * (equilibrium - deficit_current));
-        }
     }
 
     fn gate_prime_matrix(&self, ckt: &mut impl LoadCkt, conductances: [f64; 4]) {
@@ -690,137 +701,126 @@ impl<'a> Stamp<'a> {
 
     fn gate_matrix(&self, ckt: &mut impl LoadCkt) {
         let here = self.here;
+        let gate = &self.gate.total;
+        let conductances = match here.rgateMod {
+            1 => {
+                ckt.matrix(here.gNodeExt, here.gNodeExt, self.mult_i * here.grgeltd);
+                ckt.matrix(
+                    here.gNodePrime,
+                    here.gNodeExt,
+                    -(self.mult_i * here.grgeltd),
+                );
+                ckt.matrix(
+                    here.gNodeExt,
+                    here.gNodePrime,
+                    -(self.mult_i * here.grgeltd),
+                );
+                [here.grgeltd + gate.gate, gate.drain, gate.source, gate.bulk]
+            }
+            2 | 3 => {
+                if here.rgateMod == 2 {
+                    self.distributed_gate_matrix(ckt);
+                } else {
+                    self.middle_gate_matrix(ckt);
+                }
+                let resistance = &self.gate_resistance.row;
+                [
+                    gate.gate - resistance.gate,
+                    gate.drain - resistance.drain,
+                    gate.source - resistance.source,
+                    gate.bulk - resistance.bulk,
+                ]
+            }
+            _ => [gate.gate, gate.drain, gate.source, gate.bulk],
+        };
+        self.gate_prime_matrix(ckt, conductances);
+    }
+
+    fn distributed_gate_matrix(&self, ckt: &mut impl LoadCkt) {
+        let here = self.here;
+        ckt.matrix(
+            here.gNodeExt,
+            here.gNodeExt,
+            self.mult_i * self.gate_resistance.conductance,
+        );
+        ckt.matrix(
+            here.gNodeExt,
+            here.gNodePrime,
+            self.mult_i * self.gate_resistance.row.gate,
+        );
+        ckt.matrix(
+            here.gNodeExt,
+            here.dNodePrime,
+            self.mult_i * self.gate_resistance.row.drain,
+        );
+        ckt.matrix(
+            here.gNodeExt,
+            here.sNodePrime,
+            self.mult_i * self.gate_resistance.row.source,
+        );
+        ckt.matrix(
+            here.gNodeExt,
+            here.bNodePrime,
+            self.mult_i * self.gate_resistance.row.bulk,
+        );
+        ckt.matrix(
+            here.gNodePrime,
+            here.gNodeExt,
+            -(self.mult_i * self.gate_resistance.conductance),
+        );
+    }
+
+    fn middle_gate_matrix(&self, ckt: &mut impl LoadCkt) {
+        let here = self.here;
         let cap = &self.companion.capacitance;
-        if here.rgateMod == 1 {
-            ckt.matrix(here.gNodeExt, here.gNodeExt, self.mult_i * here.grgeltd);
-            ckt.matrix(
-                here.gNodePrime,
-                here.gNodeExt,
-                -(self.mult_i * here.grgeltd),
-            );
-            ckt.matrix(
-                here.gNodeExt,
-                here.gNodePrime,
-                -(self.mult_i * here.grgeltd),
-            );
-            self.gate_prime_matrix(
-                ckt,
-                [
-                    here.grgeltd + self.gate.total.gate,
-                    self.gate.total.drain,
-                    self.gate.total.source,
-                    self.gate.total.bulk,
-                ],
-            );
-        } else if here.rgateMod == 2 {
-            ckt.matrix(
-                here.gNodeExt,
-                here.gNodeExt,
-                self.mult_i * self.gate_resistance.conductance,
-            );
-            ckt.matrix(
-                here.gNodeExt,
-                here.gNodePrime,
-                self.mult_i * self.gate_resistance.row.gate,
-            );
-            ckt.matrix(
-                here.gNodeExt,
-                here.dNodePrime,
-                self.mult_i * self.gate_resistance.row.drain,
-            );
-            ckt.matrix(
-                here.gNodeExt,
-                here.sNodePrime,
-                self.mult_i * self.gate_resistance.row.source,
-            );
-            ckt.matrix(
-                here.gNodeExt,
-                here.bNodePrime,
-                self.mult_i * self.gate_resistance.row.bulk,
-            );
-            ckt.matrix(
-                here.gNodePrime,
-                here.gNodeExt,
-                -(self.mult_i * self.gate_resistance.conductance),
-            );
-            self.gate_prime_matrix(
-                ckt,
-                [
-                    self.gate.total.gate - self.gate_resistance.row.gate,
-                    self.gate.total.drain - self.gate_resistance.row.drain,
-                    self.gate.total.source - self.gate_resistance.row.source,
-                    self.gate.total.bulk - self.gate_resistance.row.bulk,
-                ],
-            );
-        } else if here.rgateMod == 3 {
-            ckt.matrix(here.gNodeExt, here.gNodeExt, self.mult_i * here.grgeltd);
-            ckt.matrix(here.gNodeExt, here.gNodeMid, -(self.mult_i * here.grgeltd));
-            ckt.matrix(here.gNodeMid, here.gNodeExt, -(self.mult_i * here.grgeltd));
-            ckt.matrix(
-                here.gNodeMid,
-                here.gNodeMid,
-                mixed(
-                    (self.mult_i, here.grgeltd + self.gate_resistance.conductance),
-                    (self.mult_q, cap.gcgmgmb),
-                ),
-            );
-            ckt.matrix(
-                here.gNodeMid,
-                here.dNodePrime,
-                mixed(
-                    (self.mult_i, self.gate_resistance.row.drain),
-                    (self.mult_q, cap.gcgmdb),
-                ),
-            );
-            ckt.matrix(
-                here.gNodeMid,
-                here.gNodePrime,
-                self.mult_i * self.gate_resistance.row.gate,
-            );
-            ckt.matrix(
-                here.gNodeMid,
-                here.sNodePrime,
-                mixed(
-                    (self.mult_i, self.gate_resistance.row.source),
-                    (self.mult_q, cap.gcgmsb),
-                ),
-            );
-            ckt.matrix(
-                here.gNodeMid,
-                here.bNodePrime,
-                mixed(
-                    (self.mult_i, self.gate_resistance.row.bulk),
-                    (self.mult_q, cap.gcgmbb),
-                ),
-            );
-            ckt.matrix(here.dNodePrime, here.gNodeMid, self.mult_q * cap.gcdgmb);
-            ckt.matrix(
-                here.gNodePrime,
-                here.gNodeMid,
-                -(self.mult_i * self.gate_resistance.conductance),
-            );
-            ckt.matrix(here.sNodePrime, here.gNodeMid, self.mult_q * cap.gcsgmb);
-            ckt.matrix(here.bNodePrime, here.gNodeMid, self.mult_q * cap.gcbgmb);
-            self.gate_prime_matrix(
-                ckt,
-                [
-                    self.gate.total.gate - self.gate_resistance.row.gate,
-                    self.gate.total.drain - self.gate_resistance.row.drain,
-                    self.gate.total.source - self.gate_resistance.row.source,
-                    self.gate.total.bulk - self.gate_resistance.row.bulk,
-                ],
-            );
-        } else {
-            self.gate_prime_matrix(
-                ckt,
-                [
-                    self.gate.total.gate,
-                    self.gate.total.drain,
-                    self.gate.total.source,
-                    self.gate.total.bulk,
-                ],
-            );
-        }
+        ckt.matrix(here.gNodeExt, here.gNodeExt, self.mult_i * here.grgeltd);
+        ckt.matrix(here.gNodeExt, here.gNodeMid, -(self.mult_i * here.grgeltd));
+        ckt.matrix(here.gNodeMid, here.gNodeExt, -(self.mult_i * here.grgeltd));
+        ckt.matrix(
+            here.gNodeMid,
+            here.gNodeMid,
+            mixed(
+                (self.mult_i, here.grgeltd + self.gate_resistance.conductance),
+                (self.mult_q, cap.gcgmgmb),
+            ),
+        );
+        ckt.matrix(
+            here.gNodeMid,
+            here.dNodePrime,
+            mixed(
+                (self.mult_i, self.gate_resistance.row.drain),
+                (self.mult_q, cap.gcgmdb),
+            ),
+        );
+        ckt.matrix(
+            here.gNodeMid,
+            here.gNodePrime,
+            self.mult_i * self.gate_resistance.row.gate,
+        );
+        ckt.matrix(
+            here.gNodeMid,
+            here.sNodePrime,
+            mixed(
+                (self.mult_i, self.gate_resistance.row.source),
+                (self.mult_q, cap.gcgmsb),
+            ),
+        );
+        ckt.matrix(
+            here.gNodeMid,
+            here.bNodePrime,
+            mixed(
+                (self.mult_i, self.gate_resistance.row.bulk),
+                (self.mult_q, cap.gcgmbb),
+            ),
+        );
+        ckt.matrix(here.dNodePrime, here.gNodeMid, self.mult_q * cap.gcdgmb);
+        ckt.matrix(
+            here.gNodePrime,
+            here.gNodeMid,
+            -(self.mult_i * self.gate_resistance.conductance),
+        );
+        ckt.matrix(here.sNodePrime, here.gNodeMid, self.mult_q * cap.gcsgmb);
+        ckt.matrix(here.bNodePrime, here.gNodeMid, self.mult_q * cap.gcbgmb);
     }
 
     fn series_matrix(&self, ckt: &mut impl LoadCkt) {
@@ -862,268 +862,216 @@ impl<'a> Stamp<'a> {
 
     fn drain_matrix(&self, ckt: &mut impl LoadCkt) {
         let here = self.here;
+        let prime = here.dNodePrime;
+        let external = here.dNode;
         let cap = &self.companion.capacitance;
         let nqs = &self.companion.nqs;
-        ckt.matrix(
-            here.dNodePrime,
-            here.dNodePrime,
-            mixed(
-                (
-                    self.mult_i,
-                    sum([
-                        self.series.drain_contact,
-                        here.gds,
-                        here.gbd,
-                        -self.series.drain.drain,
-                        self.channel.reverse_sum,
-                        self.channel.drain_substrate.drain,
-                        -self.gate.drain.drain,
-                    ]),
-                ),
-                (
-                    self.mult_q,
-                    partition_entry(
-                        self.coupled,
-                        cap.gcddb,
-                        [
-                            (self.deficit, nqs.partition.drain.partials.drain),
-                            (cap.gcddb, 1.),
-                            (nqs.partition.drain.value, nqs.ggtd),
-                        ],
-                    ),
-                ),
-            ),
+        let current = sum([
+            self.series.drain_contact,
+            here.gds,
+            here.gbd,
+            -self.series.drain.drain,
+            self.channel.reverse_sum,
+            self.channel.drain_substrate.drain,
+            -self.gate.drain.drain,
+        ]);
+        let charge = partition_entry(
+            self.coupled,
+            cap.gcddb,
+            [
+                (self.deficit, nqs.partition.drain.partials.drain),
+                (cap.gcddb, 1.),
+                (nqs.partition.drain.value, nqs.ggtd),
+            ],
         );
         ckt.matrix(
-            here.dNodePrime,
-            here.dNode,
+            prime,
+            prime,
+            mixed((self.mult_i, current), (self.mult_q, charge)),
+        );
+        ckt.matrix(
+            prime,
+            external,
             -(self.mult_i * (self.series.drain_contact + self.series.drain_conductance)),
         );
+        let current = sum([
+            self.channel.transconductance,
+            -self.series.drain.gate,
+            self.channel.drain_substrate.gate,
+            -self.gate.drain.gate,
+        ]);
+        let charge = partition_entry(
+            self.coupled,
+            cap.gcdgb,
+            [
+                (nqs.partition.drain.value, nqs.ggtg),
+                (self.deficit, nqs.partition.drain.partials.gate),
+                (cap.gcdgb, 1.),
+            ],
+        );
         ckt.matrix(
-            here.dNodePrime,
+            prime,
             here.gNodePrime,
-            mixed(
-                (
-                    self.mult_i,
-                    sum([
-                        self.channel.transconductance,
-                        -self.series.drain.gate,
-                        self.channel.drain_substrate.gate,
-                        -self.gate.drain.gate,
-                    ]),
-                ),
-                (
-                    self.mult_q,
-                    partition_entry(
-                        self.coupled,
-                        cap.gcdgb,
-                        [
-                            (nqs.partition.drain.value, nqs.ggtg),
-                            (self.deficit, nqs.partition.drain.partials.gate),
-                            (cap.gcdgb, 1.),
-                        ],
-                    ),
-                ),
-            ),
+            mixed((self.mult_i, current), (self.mult_q, charge)),
+        );
+        let current = sum([
+            here.gds,
+            self.series.drain.source,
+            self.gate.drain.source,
+            self.channel.forward_sum,
+            -self.channel.drain_substrate.source,
+        ]);
+        let charge = partition_entry(
+            self.coupled,
+            cap.gcdsb,
+            [
+                (nqs.partition.drain.value, nqs.ggts),
+                (self.deficit, nqs.partition.drain.partials.source),
+                (cap.gcdsb, 1.),
+            ],
         );
         ckt.matrix(
-            here.dNodePrime,
+            prime,
             here.sNodePrime,
-            -(mixed(
-                (
-                    self.mult_i,
-                    sum([
-                        here.gds,
-                        self.series.drain.source,
-                        self.gate.drain.source,
-                        self.channel.forward_sum,
-                        -self.channel.drain_substrate.source,
-                    ]),
-                ),
-                (
-                    -self.mult_q,
-                    partition_entry(
-                        self.coupled,
-                        cap.gcdsb,
-                        [
-                            (nqs.partition.drain.value, nqs.ggts),
-                            (self.deficit, nqs.partition.drain.partials.source),
-                            (cap.gcdsb, 1.),
-                        ],
-                    ),
-                ),
-            )),
+            -(mixed((self.mult_i, current), (-self.mult_q, charge))),
+        );
+        let current = sum([
+            self.junction_drain,
+            self.series.drain.bulk,
+            -self.channel.body_transconductance,
+            -self.channel.drain_substrate.bulk,
+            self.gate.drain.bulk,
+        ]);
+        let charge = partition_entry(
+            self.coupled,
+            cap.gcdbb,
+            [
+                (nqs.partition.drain.value, nqs.ggtb),
+                (cap.gcdbb, 1.),
+                (self.deficit, nqs.partition.drain.partials.bulk),
+            ],
         );
         ckt.matrix(
-            here.dNodePrime,
+            prime,
             here.bNodePrime,
-            -(mixed(
-                (
-                    self.mult_i,
-                    sum([
-                        self.junction_drain,
-                        self.series.drain.bulk,
-                        -self.channel.body_transconductance,
-                        -self.channel.drain_substrate.bulk,
-                        self.gate.drain.bulk,
-                    ]),
-                ),
-                (
-                    -self.mult_q,
-                    partition_entry(
-                        self.coupled,
-                        cap.gcdbb,
-                        [
-                            (nqs.partition.drain.value, nqs.ggtb),
-                            (cap.gcdbb, 1.),
-                            (self.deficit, nqs.partition.drain.partials.bulk),
-                        ],
-                    ),
-                ),
-            )),
+            -(mixed((self.mult_i, current), (-self.mult_q, charge))),
         );
         ckt.matrix(
-            here.dNode,
-            here.dNodePrime,
+            external,
+            prime,
             -(self.mult_i * (self.series.drain_contact - self.series.drain.drain)),
         );
         ckt.matrix(
-            here.dNode,
-            here.dNode,
+            external,
+            external,
             self.mult_i * (self.series.drain_contact + self.series.drain_conductance),
         );
     }
 
     fn source_matrix(&self, ckt: &mut impl LoadCkt) {
         let here = self.here;
+        let prime = here.sNodePrime;
+        let external = here.sNode;
         let cap = &self.companion.capacitance;
         let nqs = &self.companion.nqs;
+        let current = sum([
+            here.gds,
+            self.series.source.drain,
+            self.channel.reverse_sum,
+            -self.channel.source_substrate.drain,
+            self.gate.source.drain,
+        ]);
+        let charge = partition_entry(
+            self.coupled,
+            cap.gcsdb,
+            [
+                (self.deficit, nqs.partition.source.partials.drain),
+                (nqs.partition.source.value, nqs.ggtd),
+                (cap.gcsdb, 1.),
+            ],
+        );
         ckt.matrix(
-            here.sNodePrime,
+            prime,
             here.dNodePrime,
-            -(mixed(
-                (
-                    self.mult_i,
-                    sum([
-                        here.gds,
-                        self.series.source.drain,
-                        self.channel.reverse_sum,
-                        -self.channel.source_substrate.drain,
-                        self.gate.source.drain,
-                    ]),
-                ),
-                (
-                    -self.mult_q,
-                    partition_entry(
-                        self.coupled,
-                        cap.gcsdb,
-                        [
-                            (self.deficit, nqs.partition.source.partials.drain),
-                            (nqs.partition.source.value, nqs.ggtd),
-                            (cap.gcsdb, 1.),
-                        ],
-                    ),
-                ),
-            )),
+            -(mixed((self.mult_i, current), (-self.mult_q, charge))),
+        );
+        let current = sum([
+            self.channel.source_substrate.gate,
+            -self.channel.transconductance,
+            -self.series.source.gate,
+            -self.gate.source.gate,
+        ]);
+        let charge = partition_entry(
+            self.coupled,
+            cap.gcsgb,
+            [
+                (cap.gcsgb, 1.),
+                (nqs.partition.source.value, nqs.ggtg),
+                (self.deficit, nqs.partition.source.partials.gate),
+            ],
         );
         ckt.matrix(
-            here.sNodePrime,
+            prime,
             here.gNodePrime,
-            mixed(
-                (
-                    self.mult_q,
-                    partition_entry(
-                        self.coupled,
-                        cap.gcsgb,
-                        [
-                            (cap.gcsgb, 1.),
-                            (nqs.partition.source.value, nqs.ggtg),
-                            (self.deficit, nqs.partition.source.partials.gate),
-                        ],
-                    ),
-                ),
-                (
-                    self.mult_i,
-                    sum([
-                        self.channel.source_substrate.gate,
-                        -self.channel.transconductance,
-                        -self.series.source.gate,
-                        -self.gate.source.gate,
-                    ]),
-                ),
-            ),
+            mixed((self.mult_q, charge), (self.mult_i, current)),
+        );
+        let current = sum([
+            self.series.source_contact,
+            here.gds,
+            here.gbs,
+            -self.gate.source.source,
+            -self.series.source.source,
+            self.channel.forward_sum,
+            self.channel.source_substrate.source,
+        ]);
+        let charge = partition_entry(
+            self.coupled,
+            cap.gcssb,
+            [
+                (nqs.partition.source.value, nqs.ggts),
+                (self.deficit, nqs.partition.source.partials.source),
+                (cap.gcssb, 1.),
+            ],
         );
         ckt.matrix(
-            here.sNodePrime,
-            here.sNodePrime,
-            mixed(
-                (
-                    self.mult_i,
-                    sum([
-                        self.series.source_contact,
-                        here.gds,
-                        here.gbs,
-                        -self.gate.source.source,
-                        -self.series.source.source,
-                        self.channel.forward_sum,
-                        self.channel.source_substrate.source,
-                    ]),
-                ),
-                (
-                    self.mult_q,
-                    partition_entry(
-                        self.coupled,
-                        cap.gcssb,
-                        [
-                            (nqs.partition.source.value, nqs.ggts),
-                            (self.deficit, nqs.partition.source.partials.source),
-                            (cap.gcssb, 1.),
-                        ],
-                    ),
-                ),
-            ),
+            prime,
+            prime,
+            mixed((self.mult_i, current), (self.mult_q, charge)),
         );
         ckt.matrix(
-            here.sNodePrime,
-            here.sNode,
+            prime,
+            external,
             -(self.mult_i * (self.series.source_contact + self.series.source_conductance)),
         );
-        ckt.matrix(
-            here.sNodePrime,
-            here.bNodePrime,
-            -(mixed(
-                (
-                    self.mult_i,
-                    sum([
-                        self.junction_source,
-                        self.series.source.bulk,
-                        self.channel.body_transconductance,
-                        -self.channel.source_substrate.bulk,
-                        self.gate.source.bulk,
-                    ]),
-                ),
-                (
-                    -self.mult_q,
-                    partition_entry(
-                        self.coupled,
-                        cap.gcsbb,
-                        [
-                            (cap.gcsbb, 1.),
-                            (nqs.partition.source.value, nqs.ggtb),
-                            (self.deficit, nqs.partition.source.partials.bulk),
-                        ],
-                    ),
-                ),
-            )),
+        let current = sum([
+            self.junction_source,
+            self.series.source.bulk,
+            self.channel.body_transconductance,
+            -self.channel.source_substrate.bulk,
+            self.gate.source.bulk,
+        ]);
+        let charge = partition_entry(
+            self.coupled,
+            cap.gcsbb,
+            [
+                (cap.gcsbb, 1.),
+                (nqs.partition.source.value, nqs.ggtb),
+                (self.deficit, nqs.partition.source.partials.bulk),
+            ],
         );
         ckt.matrix(
-            here.sNode,
-            here.sNodePrime,
+            prime,
+            here.bNodePrime,
+            -(mixed((self.mult_i, current), (-self.mult_q, charge))),
+        );
+        ckt.matrix(
+            external,
+            prime,
             -(self.mult_i * (self.series.source_contact - self.series.source.source)),
         );
         ckt.matrix(
-            here.sNode,
-            here.sNode,
+            external,
+            external,
             self.mult_i * (self.series.source_contact + self.series.source_conductance),
         );
     }

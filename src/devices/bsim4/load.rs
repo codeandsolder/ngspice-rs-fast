@@ -7,10 +7,6 @@
 //! companions, and ordered stamping are distinct operations. C line1000
 //! (small-signal initialization) is represented by an absent companion.
 //! The port uses the reference NOBYPASS / NEWCONV configuration.
-#![expect(
-    non_snake_case,
-    reason = "preserves upstream C identifiers for equation-by-equation comparison"
-)] // C's member and local names.
 use super::fields::{Instance, Model, SizeParam};
 use super::host::{LoadCkt, mode, state};
 #[cfg(test)]

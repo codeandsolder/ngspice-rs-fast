@@ -1,24 +1,4 @@
 //! Intrinsic charge and transient companion stages of b4ld.c.
-#![expect(
-    non_snake_case,
-    reason = "C-translated equation symbols identify their upstream terms"
-)]
-#![expect(
-    clippy::similar_names,
-    reason = "C equation names preserve the reference distinctions"
-)]
-#![expect(
-    clippy::suboptimal_flops,
-    reason = "Remaining translated product-rule sums and companion stamps have no demonstrated cancellation defect; preserve shared charge identities and avoid indiscriminate software FMA. See BSIM_CHANNEL_NUMERICS.md."
-)]
-#![expect(
-    clippy::float_cmp,
-    reason = "C branch predicates compare floating point exactly"
-)]
-#![expect(
-    clippy::too_many_lines,
-    reason = "preserve cohesive C physics equation sequence"
-)]
 use super::super::nqs_partition::{NQS_SCALE, NqsPartition, Orientation, oxide_area};
 use super::{
     DELTA_3, DELTA_4, EXP_THRESHOLD, Instance, LoadCkt, MAX_EXP, MIN_EXP, Model, SizeParam,
@@ -48,7 +28,7 @@ pub(super) struct IntrinsicCharges<S = f64> {
 pub(super) fn intrinsic(
     model: &Model,
     here: &mut Instance,
-    pParam: &SizeParam,
+    size: &SizeParam,
     ckt: &mut dyn LoadCkt,
     bias: &LoadBias,
     electrostatics: &Electrostatics,
@@ -57,7 +37,7 @@ pub(super) fn intrinsic(
     let charges = intrinsic_constitutive(
         model,
         here,
-        pParam,
+        size,
         bias.charge_needed,
         electrostatics,
         transport,
@@ -69,7 +49,7 @@ pub(super) fn intrinsic(
         here.cqdb = -(here.cgdb + here.cbdb);
         here.cqsb = -(here.cgsb + here.cbsb);
         here.cqbb = -(here.cqgb + here.cqdb + here.cqsb);
-        let coxwl = oxide_area(model, pParam, here);
+        let coxwl = oxide_area(model, size, here);
         let rate = here.gcrg / coxwl;
         here.gtau = rate * NQS_SCALE;
         if here.acnqsMod != 0 {
@@ -97,63 +77,146 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
     electro: &Electrostatics<S>,
     transport: &Transport<S>,
 ) -> SpiceResult<IntrinsicCharges<S>> {
-    let c = |x| Local::new(electro.Vgst.constant(x), [0.; 3]);
     if model.xpart < 0. || !compute {
-        here.cgdb = 0.;
-        here.cgsb = 0.;
-        here.cggb = 0.;
-        here.cddb = 0.;
-        here.cdsb = 0.;
-        here.cdgb = 0.;
-        here.cbdb = 0.;
-        here.cbsb = 0.;
-        here.cbgb = 0.;
-        here.csdb = 0.;
-        here.cssb = 0.;
-        here.csgb = 0.;
-        here.cbbb = 0.;
-        here.cdbb = 0.;
-        here.csbb = 0.;
-        here.cgbb = 0.;
-        here.cqbb = 0.;
-        here.cqgb = 0.;
-        here.cqsb = 0.;
-        here.cqdb = 0.;
-        here.gtau = 0.;
+        clear_intrinsic_state(here);
         return Ok(IntrinsicCharges {
-            qgate: c(0.).value,
-            qbulk: c(0.).value,
-            qdrn: c(0.).value,
+            qgate: electro.gate_overdrive.constant(0.),
+            qbulk: electro.gate_overdrive.constant(0.),
+            qdrn: electro.gate_overdrive.constant(0.),
         });
     }
 
-    // Reference C-V coordinate basis: oriented physical gate, drain and
-    // body voltages (the effective-body chain is included at the input).
-    let body_partial = electro.dVbseff_dVb;
-    let body = Local::new(electro.Vbseff.clone(), [0., 0., body_partial]);
-    let raw_body = Local::new(electro.Vbs.clone(), [0., 0., 1.]);
-    let surface = Local::new(
-        electro.Phis.clone(),
-        [0., 0., electro.dPhis_dVb * body_partial],
-    );
-    let root = Local::new(
-        electro.sqrtPhis.clone(),
-        [0., 0., electro.dsqrtPhis_dVb * body_partial],
-    );
-    let gate = Local::new(electro.Vgs_eff.clone(), [electro.dVgs_eff_dVg, 0., 0.]);
-    let drain = Local::new(electro.Vds.clone(), [0., 1., 0.]);
-    let bulk = Local::new(
-        transport.Abulk0_Q.clone(),
-        [0., 0., transport.dAbulk0_Q_dVb * body_partial],
-    )
-    .scale(p.abulkCVfactor);
-    let area = model.coxe * p.weffCV * p.leffCV * here.nf;
-    let body_cv = if body.compare(0.) == Some(Ordering::Less) {
-        if model.capMod == 0 { raw_body } else { body }
+    let coordinates = CvCoordinates::new(model, here, p, electro, transport);
+    let charges = if model.capMod == 0 {
+        coordinates.cap_zero(p, model.xpart)?
     } else {
-        surface.scale(-1.).offset(p.phi)
+        coordinates.inversion(model, here, p, electro)?
     };
-    let [qgate, qbulk, qdrn] = if model.capMod == 0 {
+    Ok(publish_intrinsic_state(here, charges))
+}
+
+fn clear_intrinsic_state(here: &mut Instance) {
+    here.cgdb = 0.;
+    here.cgsb = 0.;
+    here.cggb = 0.;
+    here.cddb = 0.;
+    here.cdsb = 0.;
+    here.cdgb = 0.;
+    here.cbdb = 0.;
+    here.cbsb = 0.;
+    here.cbgb = 0.;
+    here.csdb = 0.;
+    here.cssb = 0.;
+    here.csgb = 0.;
+    here.cbbb = 0.;
+    here.cdbb = 0.;
+    here.csbb = 0.;
+    here.cgbb = 0.;
+    here.cqbb = 0.;
+    here.cqgb = 0.;
+    here.cqsb = 0.;
+    here.cqdb = 0.;
+    here.gtau = 0.;
+}
+
+fn terminal_charge_row([gate, drain, body]: [f64; 3]) -> [f64; 3] {
+    [gate, drain, -(gate + drain + body)]
+}
+
+fn publish_intrinsic_state<S: Constitutive>(
+    here: &mut Instance,
+    [qgate, qbulk, qdrn]: [Local<S, 3>; 3],
+) -> IntrinsicCharges<S> {
+    [here.cggb, here.cgdb, here.cgsb] = terminal_charge_row(qgate.partials);
+    [here.cbgb, here.cbdb, here.cbsb] = terminal_charge_row(qbulk.partials);
+    [here.cdgb, here.cddb, here.cdsb] = terminal_charge_row(qdrn.partials);
+    here.csgb = -here.cggb - here.cdgb - here.cbgb;
+    here.csdb = -here.cgdb - here.cddb - here.cbdb;
+    here.cssb = -here.cgsb - here.cdsb - here.cbsb;
+    here.cgbb = -here.cgdb - here.cggb - here.cgsb;
+    here.cdbb = -here.cddb - here.cdgb - here.cdsb;
+    here.cbbb = -here.cbgb - here.cbdb - here.cbsb;
+    here.csbb = -here.cgbb - here.cdbb - here.cbbb;
+    here.qgate = qgate.primal();
+    here.qbulk = qbulk.primal();
+    here.qdrn = qdrn.primal();
+    here.qsrc = -(here.qgate + here.qbulk + here.qdrn);
+    IntrinsicCharges {
+        qgate: qgate.value,
+        qbulk: qbulk.value,
+        qdrn: qdrn.value,
+    }
+}
+
+/// Reference C-V coordinates carry the effective-body chain at their input.
+struct CvCoordinates<S> {
+    gate: Local<S, 3>,
+    body_cv: Local<S, 3>,
+    root: Local<S, 3>,
+    drain: Local<S, 3>,
+    bulk: Local<S, 3>,
+    area: f64,
+}
+
+impl<S: Constitutive> CvCoordinates<S> {
+    fn new(
+        model: &Model,
+        here: &Instance,
+        p: &SizeParam,
+        electro: &Electrostatics<S>,
+        transport: &Transport<S>,
+    ) -> Self {
+        // Reference C-V coordinate basis: oriented physical gate, drain and
+        // body voltages (the effective-body chain is included at the input).
+        let body_partial = electro.effective_body_partial;
+        let body = Local::new(
+            electro.effective_body_voltage.clone(),
+            [0., 0., body_partial],
+        );
+        let raw_body = Local::new(electro.oriented_body_voltage.clone(), [0., 0., 1.]);
+        let surface = Local::new(
+            electro.surface_potential_value.clone(),
+            [0., 0., electro.surface_body_partial * body_partial],
+        );
+        let root = Local::new(
+            electro.surface_root.clone(),
+            [0., 0., electro.surface_root_body_partial * body_partial],
+        );
+        let gate = Local::new(
+            electro.effective_gate_voltage.clone(),
+            [electro.effective_gate_partial, 0., 0.],
+        );
+        let drain = Local::new(electro.oriented_drain_voltage.clone(), [0., 1., 0.]);
+        let bulk = Local::new(
+            transport.charge_bulk_factor.clone(),
+            [0., 0., transport.charge_bulk_body_partial * body_partial],
+        )
+        .scale(p.abulkCVfactor);
+        let area = model.coxe * p.weffCV * p.leffCV * here.nf;
+        let body_cv = if body.compare(0.) == Some(Ordering::Less) {
+            if model.capMod == 0 { raw_body } else { body }
+        } else {
+            surface.scale(-1.).offset(p.phi)
+        };
+        Self {
+            gate,
+            body_cv,
+            root,
+            drain,
+            bulk,
+            area,
+        }
+    }
+
+    fn cap_zero(self, p: &SizeParam, partition: f64) -> SpiceResult<[Local<S, 3>; 3]> {
+        let Self {
+            gate,
+            body_cv,
+            root,
+            drain,
+            bulk,
+            area,
+        } = self;
         let surface = root.scale(p.k1ox);
         let parts = cap_zero(
             &CapZeroBias {
@@ -168,41 +231,28 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
                 phi: p.phi,
                 body_effect: p.k1ox,
                 oxide_area: area,
-                partition: model.xpart,
+                partition,
             },
         )?;
-        parts.map(|part| part.into_local([&gate, &body_cv, &surface, &drain, &bulk]))
-    } else {
-        let vgst = Local::new(
-            electro.Vgst.clone(),
-            [
-                electro.dVgs_eff_dVg,
-                -electro.dVth_dVd,
-                -electro.dVth_dVb * body_partial,
-            ],
-        );
-        let slope = Local::new(
-            electro.n.clone(),
-            [0., electro.dn_dVd, electro.dn_dVb * body_partial],
-        );
-        let (overdrive, _, _) = if model.cvchargeMod == 0 {
-            branch_call!(
-                vgst,
-                thermal_softplus(&vgst.offset(-p.voffcv), &slope.scale(p.noff), electro.Vtm)
-            )?
-        } else {
-            branch_call!(
-                vgst,
-                effective_overdrive(
-                    &vgst,
-                    &slope,
-                    electro.Vtm,
-                    p.mstarcv,
-                    p.voffcbncv,
-                    model.coxe / p.cdep0,
-                )
-            )?
-        };
+        Ok(parts.map(|part| part.into_local([&gate, &body_cv, &surface, &drain, &bulk])))
+    }
+
+    fn inversion(
+        self,
+        model: &Model,
+        here: &Instance,
+        p: &SizeParam,
+        electro: &Electrostatics<S>,
+    ) -> SpiceResult<[Local<S, 3>; 3]> {
+        let Self {
+            gate,
+            body_cv,
+            drain,
+            bulk,
+            area,
+            ..
+        } = self;
+        let overdrive = cv_overdrive(model, p, electro)?;
         let flatband_argument = gate
             .clone()
             .scale(-1.)
@@ -213,32 +263,7 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
             smooth_positive(flatband_argument, DELTA_3 * here.vfbzb.abs())
         )?;
         let flatband = flatband_shift.clone().scale(-1.).offset(here.vfbzb);
-        let effective_area = if model.capMod == 1 {
-            c(area)
-        } else {
-            let field = gate
-                .clone()
-                .add(&body_cv.clone().scale(-1.))
-                .offset(-here.vfbzb)
-                .scale(p.acde / (1e8 * here.toxp));
-            let centroid = if field.compare(-EXP_THRESHOLD) != Some(Ordering::Greater) {
-                c(p.ldeb * MIN_EXP)
-            } else if field.compare(EXP_THRESHOLD) != Some(Ordering::Less) {
-                c(p.ldeb * MAX_EXP)
-            } else {
-                field.exp().scale(p.ldeb)
-            };
-            let centroid = branch_call!(
-                centroid,
-                smooth_local_drain(c(p.ldeb), centroid, 1e-3 * here.toxp)
-            )?
-            .effective()?;
-            let oxide = centroid
-                .scale(here.coxp)
-                .offset(electro.epssub)
-                .scaled_reciprocal(electro.epssub * here.coxp)?;
-            oxide.scale(area / model.coxe)
-        };
+        let effective_area = accumulation_area(model, here, p, electro, &gate, &body_cv, area)?;
         let accumulation = effective_area.clone().multiply(&flatband_shift).scale(-1.);
         let depletion_argument = gate
             .add(&flatband.scale(-1.))
@@ -249,23 +274,8 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
             depletion_charge(p.k1ox, depletion_argument)
         )?;
         let depletion = effective_area.clone().multiply(&depletion);
-        let (inversion_overdrive, inversion_area) = if model.capMod == 1 {
-            (overdrive, effective_area)
-        } else {
-            let field = overdrive
-                .clone()
-                .offset(here.vtfbphi2)
-                .scale(1. / (2e8 * here.toxp));
-            let power = field.ln()?.scale(model.bdos * 0.7).exp();
-            let centroid = power.offset(1.).scaled_reciprocal(model.ados * 1.9e-9)?;
-            let oxide = centroid
-                .scale(here.coxp)
-                .offset(electro.epssub)
-                .scaled_reciprocal(electro.epssub * here.coxp)?;
-            let (adjusted, _) =
-                charge_overdrive(overdrive, p.k1ox, p.moin, electro.Vtm, p.sqrtPhi)?;
-            (adjusted, oxide.scale(area / model.coxe))
-        };
+        let (inversion_overdrive, inversion_area) =
+            inversion_area(model, here, p, electro, overdrive, effective_area, area)?;
         let saturation = inversion_overdrive.clone().divide(&bulk)?;
         let effective = branch_call!(saturation, smooth_local_drain(saturation, drain, DELTA_4))?
             .effective()?;
@@ -282,36 +292,130 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
         let qbulk = bulk.add(&accumulated.scale(-1.));
         let qgate = inversion.clone().add(&qbulk.clone().scale(-1.));
         let qdrn = inversion.add(&source).scale(-1.);
-        [qgate, qbulk, qdrn]
+        Ok([qgate, qbulk, qdrn])
+    }
+}
+
+fn cv_overdrive<S: Constitutive>(
+    model: &Model,
+    p: &SizeParam,
+    electro: &Electrostatics<S>,
+) -> SpiceResult<Local<S, 3>> {
+    let body_partial = electro.effective_body_partial;
+    let vgst = Local::new(
+        electro.gate_overdrive.clone(),
+        [
+            electro.effective_gate_partial,
+            -electro.threshold_drain_partial,
+            -electro.threshold_body_partial * body_partial,
+        ],
+    );
+    let slope = Local::new(
+        electro.n.clone(),
+        [
+            0.,
+            electro.slope_drain_partial,
+            electro.slope_body_partial * body_partial,
+        ],
+    );
+    let (overdrive, _, _) = if model.cvchargeMod == 0 {
+        branch_call!(
+            vgst,
+            thermal_softplus(
+                &vgst.offset(-p.voffcv),
+                &slope.scale(p.noff),
+                electro.thermal_voltage
+            )
+        )?
+    } else {
+        branch_call!(
+            vgst,
+            effective_overdrive(
+                &vgst,
+                &slope,
+                electro.thermal_voltage,
+                p.mstarcv,
+                p.voffcbncv,
+                model.coxe / p.cdep0,
+            )
+        )?
     };
-    let [gg, gd, gb] = qgate.partials;
-    let [bg, bd, bb] = qbulk.partials;
-    let [dg, dd, db] = qdrn.partials;
-    here.cggb = gg;
-    here.cgdb = gd;
-    here.cgsb = -(gg + gd + gb);
-    here.cbgb = bg;
-    here.cbdb = bd;
-    here.cbsb = -(bg + bd + bb);
-    here.cdgb = dg;
-    here.cddb = dd;
-    here.cdsb = -(dg + dd + db);
-    here.csgb = -here.cggb - here.cdgb - here.cbgb;
-    here.csdb = -here.cgdb - here.cddb - here.cbdb;
-    here.cssb = -here.cgsb - here.cdsb - here.cbsb;
-    here.cgbb = -here.cgdb - here.cggb - here.cgsb;
-    here.cdbb = -here.cddb - here.cdgb - here.cdsb;
-    here.cbbb = -here.cbgb - here.cbdb - here.cbsb;
-    here.csbb = -here.cgbb - here.cdbb - here.cbbb;
-    here.qgate = qgate.primal();
-    here.qbulk = qbulk.primal();
-    here.qdrn = qdrn.primal();
-    here.qsrc = -(here.qgate + here.qbulk + here.qdrn);
-    Ok(IntrinsicCharges {
-        qgate: qgate.value,
-        qbulk: qbulk.value,
-        qdrn: qdrn.value,
-    })
+    Ok(overdrive)
+}
+
+/// Accumulation/depletion charge centroid, including the clamp continuations.
+fn accumulation_area<S: Constitutive>(
+    model: &Model,
+    here: &Instance,
+    p: &SizeParam,
+    electro: &Electrostatics<S>,
+    gate: &Local<S, 3>,
+    body_cv: &Local<S, 3>,
+    area: f64,
+) -> SpiceResult<Local<S, 3>> {
+    let c = |x| Local::new(electro.gate_overdrive.constant(x), [0.; 3]);
+    let effective_area = if model.capMod == 1 {
+        c(area)
+    } else {
+        let field = gate
+            .clone()
+            .add(&body_cv.clone().scale(-1.))
+            .offset(-here.vfbzb)
+            .scale(p.acde / (1e8 * here.toxp));
+        let centroid = if field.compare(-EXP_THRESHOLD) != Some(Ordering::Greater) {
+            c(p.ldeb * MIN_EXP)
+        } else if field.compare(EXP_THRESHOLD) != Some(Ordering::Less) {
+            c(p.ldeb * MAX_EXP)
+        } else {
+            field.exp().scale(p.ldeb)
+        };
+        let centroid = branch_call!(
+            centroid,
+            smooth_local_drain(c(p.ldeb), centroid, 1e-3 * here.toxp)
+        )?
+        .effective()?;
+        let oxide = centroid
+            .scale(here.coxp)
+            .offset(electro.epssub)
+            .scaled_reciprocal(electro.epssub * here.coxp)?;
+        oxide.scale(area / model.coxe)
+    };
+    Ok(effective_area)
+}
+
+/// Inversion centroid and quantum overdrive share the same oxide law.
+fn inversion_area<S: Constitutive>(
+    model: &Model,
+    here: &Instance,
+    p: &SizeParam,
+    electro: &Electrostatics<S>,
+    overdrive: Local<S, 3>,
+    effective_area: Local<S, 3>,
+    area: f64,
+) -> SpiceResult<(Local<S, 3>, Local<S, 3>)> {
+    let (inversion_overdrive, inversion_area) = if model.capMod == 1 {
+        (overdrive, effective_area)
+    } else {
+        let field = overdrive
+            .clone()
+            .offset(here.vtfbphi2)
+            .scale(1. / (2e8 * here.toxp));
+        let power = field.ln()?.scale(model.bdos * 0.7).exp();
+        let centroid = power.offset(1.).scaled_reciprocal(model.ados * 1.9e-9)?;
+        let oxide = centroid
+            .scale(here.coxp)
+            .offset(electro.epssub)
+            .scaled_reciprocal(electro.epssub * here.coxp)?;
+        let (adjusted, _) = charge_overdrive(
+            overdrive,
+            p.k1ox,
+            p.moin,
+            electro.thermal_voltage,
+            p.sqrtPhi,
+        )?;
+        (adjusted, oxide.scale(area / model.coxe))
+    };
+    Ok((inversion_overdrive, inversion_area))
 }
 
 /// Charge companion RHS current contributions.
@@ -405,59 +509,63 @@ impl Companion {
 
 /// Overlap derivatives and charges in physical drain/source coordinates.
 struct OverlapCharges {
-    cgdo: f64,
-    cgso: f64,
-    qgdo: f64,
-    qgso: f64,
+    drain_capacitance: f64,
+    source_capacitance: f64,
+    drain_charge: f64,
+    source_charge: f64,
 }
 
 impl OverlapCharges {
+    #[expect(
+        clippy::float_cmp,
+        reason = "The single-finger multiplicative identity is exact; nearby fractional finger counts must still scale charge and capacitance."
+    )]
     fn evaluate(
         model: &Model,
         here: &mut Instance,
         size: &SizeParam,
         bias: &LoadBias,
     ) -> SpiceResult<Self> {
-        let (vgdx, vgsx) = if here.rgateMod == 3 {
+        let (gate_drain_voltage, gate_source_voltage) = if here.rgateMod == 3 {
             (bias.vgmd, bias.vgms)
         } else {
             (bias.vgd, bias.vgs)
         };
-        let (mut cgdo, mut qgdo, mut cgso, mut qgso);
+        let (mut drain_capacitance, mut drain_charge, mut source_capacitance, mut source_charge);
         if model.capMod == 0 {
-            cgdo = size.cgdo;
-            qgdo = size.cgdo * vgdx;
-            cgso = size.cgso;
-            qgso = size.cgso * vgsx;
+            drain_capacitance = size.cgdo;
+            drain_charge = size.cgdo * gate_drain_voltage;
+            source_capacitance = size.cgso;
+            source_charge = size.cgso * gate_source_voltage;
         } else {
-            (cgdo, qgdo) = crate::devices::bsim_physics::overlap(
-                vgdx,
+            (drain_capacitance, drain_charge) = crate::devices::bsim_physics::overlap(
+                gate_drain_voltage,
                 size.cgdo,
                 size.weffCV * size.cgdl,
                 size.ckappad,
             )?;
-            (cgso, qgso) = crate::devices::bsim_physics::overlap(
-                vgsx,
+            (source_capacitance, source_charge) = crate::devices::bsim_physics::overlap(
+                gate_source_voltage,
                 size.cgso,
                 size.weffCV * size.cgsl,
                 size.ckappas,
             )?;
         }
         if here.nf != 1.0 {
-            cgdo *= here.nf;
-            cgso *= here.nf;
-            qgdo *= here.nf;
-            qgso *= here.nf;
+            drain_capacitance *= here.nf;
+            source_capacitance *= here.nf;
+            drain_charge *= here.nf;
+            source_charge *= here.nf;
         }
-        here.cgdo = cgdo;
-        here.qgdo = qgdo;
-        here.cgso = cgso;
-        here.qgso = qgso;
+        here.cgdo = drain_capacitance;
+        here.qgdo = drain_charge;
+        here.cgso = source_capacitance;
+        here.qgso = source_charge;
         Ok(Self {
-            cgdo,
-            cgso,
-            qgdo,
-            qgso,
+            drain_capacitance,
+            source_capacitance,
+            drain_charge,
+            source_charge,
         })
     }
 }
@@ -527,48 +635,48 @@ impl ChargeAssembly<'_> {
     fn middle_gate(&mut self) -> f64 {
         let cap = &mut self.capacitance;
         let OverlapCharges {
-            cgdo,
-            cgso,
-            qgdo,
-            qgso,
+            drain_capacitance,
+            source_capacitance,
+            drain_charge,
+            source_charge,
         } = *self.overlap;
         let ag0 = self.ag0;
-        cap.gcgmgmb = (cgdo + cgso + self.cgbo) * ag0;
-        cap.gcgmdb = -cgdo * ag0;
-        cap.gcgmsb = -cgso * ag0;
+        cap.gcgmgmb = (drain_capacitance + source_capacitance + self.cgbo) * ag0;
+        cap.gcgmdb = -drain_capacitance * ag0;
+        cap.gcgmsb = -source_capacitance * ag0;
         cap.gcgmbb = -self.cgbo * ag0;
         cap.gcdgmb = cap.gcgmdb;
         cap.gcsgmb = cap.gcgmsb;
         cap.gcbgmb = cap.gcgmbb;
         let qgmb = self.cgbo * self.bias.vgmb;
-        self.charges.mid_gate = qgdo + qgso + qgmb;
+        self.charges.mid_gate = drain_charge + source_charge + qgmb;
         qgmb
     }
 
     fn quasi_static(&mut self, here: &Instance, forward: bool) {
         let OverlapCharges {
-            cgdo,
-            cgso,
-            qgdo,
-            qgso,
+            drain_capacitance,
+            source_capacitance,
+            drain_charge,
+            source_charge,
         } = *self.overlap;
         let ag0 = self.ag0;
-        let (cgdb, cgsb) = if forward {
+        let (drain_gate_partial, source_gate_partial) = if forward {
             (here.cgdb, here.cgsb)
         } else {
             (here.cgsb, here.cgdb)
         };
         if forward {
-            self.charges.drain -= qgdo;
+            self.charges.drain -= drain_charge;
         } else {
-            self.charges.source = self.charges.drain - qgso;
+            self.charges.source = self.charges.drain - source_charge;
         }
         if here.rgateMod == 3 {
             self.charges.bulk -= self.middle_gate();
             let cap = &mut self.capacitance;
             cap.gcggb = here.cggb * ag0;
-            cap.gcgdb = cgdb * ag0;
-            cap.gcgsb = cgsb * ag0;
+            cap.gcgdb = drain_gate_partial * ag0;
+            cap.gcgsb = source_gate_partial * ag0;
             cap.gcgbb = -(cap.gcggb + cap.gcgdb + cap.gcgsb);
             if forward {
                 cap.gcdgb = here.cdgb * ag0;
@@ -586,21 +694,21 @@ impl ChargeAssembly<'_> {
             }
         } else {
             let cap = &mut self.capacitance;
-            cap.gcggb = (here.cggb + cgdo + cgso + self.cgbo) * ag0;
-            cap.gcgdb = (cgdb - cgdo) * ag0;
-            cap.gcgsb = (cgsb - cgso) * ag0;
+            cap.gcggb = (here.cggb + drain_capacitance + source_capacitance + self.cgbo) * ag0;
+            cap.gcgdb = (drain_gate_partial - drain_capacitance) * ag0;
+            cap.gcgsb = (source_gate_partial - source_capacitance) * ag0;
             cap.gcgbb = -(cap.gcggb + cap.gcgdb + cap.gcgsb);
             if forward {
-                cap.gcdgb = (here.cdgb - cgdo) * ag0;
-                cap.gcsgb = -(here.cggb + here.cbgb + here.cdgb + cgso) * ag0;
+                cap.gcdgb = (here.cdgb - drain_capacitance) * ag0;
+                cap.gcsgb = -(here.cggb + here.cbgb + here.cdgb + source_capacitance) * ag0;
             } else {
-                cap.gcdgb = -(here.cggb + here.cbgb + here.cdgb + cgdo) * ag0;
-                cap.gcsgb = (here.cdgb - cgso) * ag0;
+                cap.gcdgb = -(here.cggb + here.cbgb + here.cdgb + drain_capacitance) * ag0;
+                cap.gcsgb = (here.cdgb - source_capacitance) * ag0;
             }
             cap.gcbgb = (here.cbgb - self.cgbo) * ag0;
             let qgb = self.cgbo * self.bias.vgb;
             let charge = &mut self.charges;
-            charge.gate += qgdo + qgso + qgb;
+            charge.gate += drain_charge + source_charge + qgb;
             charge.bulk -= qgb;
             if forward {
                 charge.source = -(charge.gate + charge.bulk + charge.drain);
@@ -611,22 +719,32 @@ impl ChargeAssembly<'_> {
         self.quasi_static_junctions(here, forward);
     }
 
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "Body resistance moves separately rounded junction terms between companion rows in the established reference accumulation order."
+    )]
     fn quasi_static_junctions(&mut self, here: &Instance, forward: bool) {
         let cap = &mut self.capacitance;
         let ag0 = self.ag0;
-        let OverlapCharges { cgdo, cgso, .. } = *self.overlap;
+        let OverlapCharges {
+            drain_capacitance,
+            source_capacitance,
+            ..
+        } = *self.overlap;
         if forward {
-            cap.gcddb = (here.cddb + here.capbd + cgdo) * ag0;
+            cap.gcddb = (here.cddb + here.capbd + drain_capacitance) * ag0;
             cap.gcdsb = here.cdsb * ag0;
             cap.gcsdb = -(here.cgdb + here.cbdb + here.cddb) * ag0;
-            cap.gcssb = (here.capbs + cgso - (here.cgsb + here.cbsb + here.cdsb)) * ag0;
+            cap.gcssb =
+                (here.capbs + source_capacitance - (here.cgsb + here.cbsb + here.cdsb)) * ag0;
         } else {
-            cap.gcddb = (here.capbd + cgdo - (here.cgsb + here.cbsb + here.cdsb)) * ag0;
+            cap.gcddb =
+                (here.capbd + drain_capacitance - (here.cgsb + here.cbsb + here.cdsb)) * ag0;
             cap.gcdsb = -(here.cgdb + here.cbdb + here.cddb) * ag0;
             cap.gcsdb = here.cdsb * ag0;
-            cap.gcssb = (here.cddb + here.capbs + cgso) * ag0;
+            cap.gcssb = (here.cddb + here.capbs + source_capacitance) * ag0;
         }
-        let (cbdb, cbsb) = if forward {
+        let (bulk_drain_partial, bulk_source_partial) = if forward {
             (here.cbdb, here.cbsb)
         } else {
             (here.cbsb, here.cbdb)
@@ -634,8 +752,8 @@ impl ChargeAssembly<'_> {
         if here.rbodyMod == 0 {
             cap.gcdbb = -(cap.gcdgb + cap.gcddb + cap.gcdsb + cap.gcdgmb);
             cap.gcsbb = -(cap.gcsgb + cap.gcsdb + cap.gcssb + cap.gcsgmb);
-            cap.gcbdb = (cbdb - here.capbd) * ag0;
-            cap.gcbsb = (cbsb - here.capbs) * ag0;
+            cap.gcbdb = (bulk_drain_partial - here.capbd) * ag0;
+            cap.gcbsb = (bulk_source_partial - here.capbs) * ag0;
         } else {
             if forward {
                 cap.gcdbb = -(here.cddb + here.cdgb + here.cdsb) * ag0;
@@ -644,8 +762,8 @@ impl ChargeAssembly<'_> {
                 cap.gcdbb = -(cap.gcdgb + cap.gcddb + cap.gcdsb + cap.gcdgmb) + here.capbd * ag0;
                 cap.gcsbb = -(here.cddb + here.cdgb + here.cdsb) * ag0;
             }
-            cap.gcbdb = cbdb * ag0;
-            cap.gcbsb = cbsb * ag0;
+            cap.gcbdb = bulk_drain_partial * ag0;
+            cap.gcbsb = bulk_source_partial * ag0;
             cap.gcdbdb = -here.capbd * ag0;
             cap.gcsbsb = -here.capbs * ag0;
         }
@@ -677,19 +795,19 @@ impl ChargeAssembly<'_> {
         nqs.ggtb = here.gtb;
         nqs.gqdef = NQS_SCALE * ag0;
         nqs.gcqgb = here.cqgb * ag0;
-        let (cqdb, cqsb) = if forward {
+        let (equilibrium_drain_partial, equilibrium_source_partial) = if forward {
             (here.cqdb, here.cqsb)
         } else {
             (here.cqsb, here.cqdb)
         };
-        nqs.gcqdb = cqdb * ag0;
-        nqs.gcqsb = cqsb * ag0;
+        nqs.gcqdb = equilibrium_drain_partial * ag0;
+        nqs.gcqsb = equilibrium_source_partial * ag0;
         nqs.gcqbb = here.cqbb * ag0;
         let OverlapCharges {
-            cgdo,
-            cgso,
-            qgdo,
-            qgso,
+            drain_capacitance,
+            source_capacitance,
+            drain_charge,
+            source_charge,
         } = *self.overlap;
         self.charges.gate = 0.;
         self.charges.bulk = 0.;
@@ -697,29 +815,29 @@ impl ChargeAssembly<'_> {
             self.charges.bulk = -self.middle_gate();
         } else {
             let cap = &mut self.capacitance;
-            cap.gcggb = (cgdo + cgso + self.cgbo) * ag0;
-            cap.gcgdb = -cgdo * ag0;
-            cap.gcgsb = -cgso * ag0;
+            cap.gcggb = (drain_capacitance + source_capacitance + self.cgbo) * ag0;
+            cap.gcgdb = -drain_capacitance * ag0;
+            cap.gcgsb = -source_capacitance * ag0;
             cap.gcgbb = -self.cgbo * ag0;
             cap.gcdgb = cap.gcgdb;
             cap.gcsgb = cap.gcgsb;
             cap.gcbgb = cap.gcgbb;
             let qgb = self.cgbo * self.bias.vgb;
-            self.charges.gate = qgdo + qgso + qgb;
+            self.charges.gate = drain_charge + source_charge + qgb;
             self.charges.bulk = -qgb;
         }
         let charge = &mut self.charges;
-        charge.drain = -qgdo;
+        charge.drain = -drain_charge;
         charge.source = if !forward {
-            -qgso
+            -source_charge
         } else if here.rgateMod == 3 {
             -(charge.mid_gate + charge.bulk + charge.drain)
         } else {
             -(charge.gate + charge.bulk + charge.drain)
         };
         let cap = &mut self.capacitance;
-        cap.gcddb = (here.capbd + cgdo) * ag0;
-        cap.gcssb = (here.capbs + cgso) * ag0;
+        cap.gcddb = (here.capbd + drain_capacitance) * ag0;
+        cap.gcssb = (here.capbs + source_capacitance) * ag0;
         if here.rbodyMod == 0 {
             cap.gcdbb = -(cap.gcdgb + cap.gcddb + cap.gcdgmb);
             cap.gcsbb = -(cap.gcsgb + cap.gcssb + cap.gcsgmb);
@@ -733,6 +851,10 @@ impl ChargeAssembly<'_> {
     }
 
     /// C line860: turn the integrated histories into the ordered RHS terms.
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "Preserve the audited order and separate product rounding of the affine companion and NQS charge-current reductions."
+    )]
     fn finish(mut self, here: &Instance, ckt: &mut dyn LoadCkt) -> Companion {
         let &LoadBias {
             qdef,
