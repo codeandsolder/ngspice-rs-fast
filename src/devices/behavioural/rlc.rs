@@ -840,6 +840,39 @@ impl Device for Passive {
     }
 }
 
+/// Reconstruct the derivative of stored charge and its arithmetic error floor.
+fn constitutive_derivative(
+    context: &crate::devices::ConvergenceContext<'_>,
+    quantity: Real,
+) -> SpiceResult<(Real, Real)> {
+    if let Some(integration) = context.integration {
+        let accepted = |age, slot| {
+            context
+                .accepted(age, slot)
+                .ok_or_else(|| SpiceError::circuit("missing constitutive convergence history"))
+        };
+        let mut history = crate::maths::integrator::ChargeHistory::new(quantity);
+        for age in 1..=integration.charge_history_len() {
+            history.push(accepted(age, 0)?)?;
+        }
+        let previous = integration
+            .needs_previous_derivative()
+            .then(|| accepted(1, 1))
+            .transpose()?;
+        let companion = integration.integrate(&history, previous, 1.)?;
+        // The linear evolution stamp contains the rounded history
+        // source and present-charge coefficient. Their cancellation
+        // can amplify one ulp of stored charge into a large rate
+        // error at small dt. Test against that arithmetic's
+        // backward-error floor, not a fictitious exact derivative.
+        let rounding = (4. * Real::EPSILON * companion.conductance.abs())
+            .mul_add(quantity.abs(), 4. * Real::EPSILON * companion.current.abs());
+        Ok((companion.derivative, rounding))
+    } else {
+        Ok((0., 0.))
+    }
+}
+
 impl crate::devices::DeviceConvergence for Passive {
     fn convergence_test(
         &self,
@@ -872,41 +905,13 @@ impl crate::devices::DeviceConvergence for Passive {
                                 .reltol
                                 .mul_add(actual.abs().max(expected.abs()), absolute)
                 };
-                let derivative = |quantity: Real| -> SpiceResult<(Real, Real)> {
-                    if let Some(integration) = context.integration {
-                        let accepted = |age, slot| {
-                            context.accepted(age, slot).ok_or_else(|| {
-                                SpiceError::circuit("missing constitutive convergence history")
-                            })
-                        };
-                        let mut history = crate::maths::integrator::ChargeHistory::new(quantity);
-                        for age in 1..=integration.charge_history_len() {
-                            history.push(accepted(age, 0)?)?;
-                        }
-                        let previous = integration
-                            .needs_previous_derivative()
-                            .then(|| accepted(1, 1))
-                            .transpose()?;
-                        let companion = integration.integrate(&history, previous, 1.)?;
-                        // The linear evolution stamp contains the rounded history
-                        // source and present-charge coefficient. Their cancellation
-                        // can amplify one ulp of stored charge into a large rate
-                        // error at small dt. Test against that arithmetic's
-                        // backward-error floor, not a fictitious exact derivative.
-                        let rounding = (4. * Real::EPSILON * companion.conductance.abs())
-                            .mul_add(quantity.abs(), 4. * Real::EPSILON * companion.current.abs());
-                        Ok((companion.derivative, rounding))
-                    } else {
-                        Ok((0., 0.))
-                    }
-                };
                 let dynamic = || -> SpiceResult<(Real, Real)> {
                     let storage = equations
                         .into_iter()
                         .flatten()
                         .find_map(|equation| equation.storage)
                         .ok_or_else(|| SpiceError::circuit("missing constitutive storage"))?;
-                    derivative(storage.value)
+                    constitutive_derivative(context, storage.value)
                 };
                 let primary = context.regularization_at(rows[0], context.solution)?;
                 let evolution = if self.law == Law::Resistance {
