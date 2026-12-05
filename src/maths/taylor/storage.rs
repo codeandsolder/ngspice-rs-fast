@@ -4,7 +4,7 @@
 //! selects that pool for constructors used deep in constitutive kernels.
 //! Buffers retain their owner even if a guard escapes the evaluation.
 
-use super::{CoefficientWorkspace, MAX_ORDER};
+use super::CoefficientWorkspace;
 use crate::primitives::Real;
 use std::{
     cell::RefCell,
@@ -179,8 +179,10 @@ pub(super) enum Coefficients {
 }
 
 impl Coefficients {
+    // Storage has no physical-order policy. In particular, factoring a
+    // common zero can require one more scratch coefficient than the public
+    // retained order. The caller and recurrence validate their own shape.
     pub(super) fn zeroed(len: usize) -> Self {
-        debug_assert!(len <= MAX_ORDER + 1);
         if len <= INLINE_LEN {
             Self::Inline {
                 values: [0.; INLINE_LEN],
@@ -268,6 +270,7 @@ impl DerefMut for Coefficients {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::maths::taylor::MAX_ORDER;
 
     #[test]
     fn inline_and_wide_resize_preserve_only_the_requested_prefix() {
@@ -282,6 +285,22 @@ mod tests {
         assert_eq!(&coefficients[1..], &[2., 0., 0.]);
         coefficients.resize(MAX_ORDER + 1);
         assert!(coefficients[2..].iter().all(|&x| x == 0.));
+    }
+
+    #[test]
+    fn scratch_storage_is_independent_of_the_retained_physical_order() {
+        let workspace = CoefficientWorkspace::default();
+        workspace.evaluate(|| {
+            let scratch_len = MAX_ORDER + 2;
+            let mut coefficients = Coefficients::zeroed(scratch_len);
+            coefficients[scratch_len - 1] = -0.;
+            let copy = coefficients.clone();
+            assert_eq!(copy.len(), scratch_len);
+            assert_eq!(copy[scratch_len - 1].to_bits(), (-0_f64).to_bits());
+            coefficients.resize(MAX_ORDER + 1);
+            coefficients.resize(scratch_len);
+            assert_eq!(coefficients[scratch_len - 1].to_bits(), 0_f64.to_bits());
+        });
     }
 
     #[test]
