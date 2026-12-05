@@ -492,17 +492,16 @@ impl ModelDemandPlan {
         );
         // The source pruner keeps nested syntax inside retained top-level
         // definitions, even when no instance expands that nested syntax.
-        for (scope, devices) in
+        for (scope, devices, cards) in
             model_reference_scopes(netlist, dependencies, dependencies.retained())
         {
             let mut seen = BTreeSet::new();
-            for name in devices
-                .iter()
-                .filter_map(model_reference)
-                .filter(|name| seen.insert(*name))
-            {
+            for name in source_model_references(devices, cards) {
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
                 for id in lexical_model_frames(dependencies, scope) {
-                    if frames[id].retain(name) {
+                    if frames[id].retain(&name) {
                         break;
                     }
                 }
@@ -510,7 +509,8 @@ impl ModelDemandPlan {
         }
         // Physical lookup may ignore bins for non-M devices, but cannot
         // resurrect declarations removed by source retention.
-        for (scope, devices) in model_reference_scopes(netlist, dependencies, dependencies.active())
+        for (scope, devices, _) in
+            model_reference_scopes(netlist, dependencies, dependencies.active())
         {
             let mut seen = BTreeSet::new();
             for (name, mos) in devices
@@ -551,17 +551,54 @@ fn lexical_model_frames(
         .map(|id| id.map_or(0, |id| id + 1))
 }
 
+fn source_model_references(
+    devices: &[DeviceInstance],
+    cards: &[crate::netlist::ast::ScopedCard],
+) -> Vec<String> {
+    let mut raw = vec![None; devices.len()];
+    for card in cards {
+        if let ScopedCardKind::Device(index) = card.kind
+            && let Some(slot) = raw.get_mut(index)
+        {
+            *slot = Some(card.source.as_ref());
+        }
+    }
+    devices
+        .iter()
+        .zip(raw)
+        .filter_map(|(device, source)| {
+            if matches!(device.designator, 'q' | 'm')
+                && let Some(source) = source
+            {
+                source.transistor_retention_reference()
+            } else {
+                model_reference(device).map(str::to_owned)
+            }
+        })
+        .collect()
+}
+
 fn model_reference_scopes<'a>(
     netlist: &'a Netlist,
     dependencies: &'a SubcircuitDependencies,
     ids: impl Iterator<Item = usize> + 'a,
-) -> impl Iterator<Item = (Option<usize>, &'a [DeviceInstance])> + 'a {
-    std::iter::once((None, netlist.devices.as_slice())).chain(ids.map(move |id| {
-        (
-            Some(id),
-            dependencies.definition(netlist, id).devices.as_slice(),
-        )
-    }))
+) -> impl Iterator<
+    Item = (
+        Option<usize>,
+        &'a [DeviceInstance],
+        &'a [crate::netlist::ast::ScopedCard],
+    ),
+> + 'a {
+    std::iter::once((None, netlist.devices.as_slice(), netlist.cards.as_slice())).chain(ids.map(
+        move |id| {
+            let definition = dependencies.definition(netlist, id);
+            (
+                Some(id),
+                definition.devices.as_slice(),
+                definition.cards.as_slice(),
+            )
+        },
+    ))
 }
 
 struct ModelDemandFrame {
