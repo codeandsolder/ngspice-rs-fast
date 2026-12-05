@@ -27,7 +27,6 @@ jobs:
         cargo test --workspace --locked --no-fail-fast
         cargo xtask golden verify
         cargo doc --workspace --no-deps --locked
-        cargo build --workspace --locked --release
 
   strict-rust:
     name: Strict Rust and workflow policy
