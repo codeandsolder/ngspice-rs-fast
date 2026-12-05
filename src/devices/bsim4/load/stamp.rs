@@ -1186,13 +1186,15 @@ impl<'a> Stamp<'a> {
             );
             ckt.matrix(here.dbNode, here.bNodePrime, -(self.mult_i * here.grbpd));
             ckt.matrix(here.dbNode, here.bNode, -(self.mult_i * here.grbdb));
-            ckt.matrix(here.bNodePrime, here.dbNode, -(self.mult_i * here.grbpd));
-            ckt.matrix(here.bNodePrime, here.bNode, -(self.mult_i * here.grbpb));
-            ckt.matrix(here.bNodePrime, here.sbNode, -(self.mult_i * here.grbps));
-            ckt.matrix(
+            self.body_resistor_row(
+                ckt,
                 here.bNodePrime,
-                here.bNodePrime,
-                self.mult_i * (here.grbpd + here.grbps + here.grbpb),
+                [
+                    (here.dbNode, here.grbpd),
+                    (here.bNode, here.grbpb),
+                    (here.sbNode, here.grbps),
+                ],
+                here.grbpd + here.grbps + here.grbpb,
             );
             ckt.matrix(
                 here.sbNode,
@@ -1209,15 +1211,32 @@ impl<'a> Stamp<'a> {
                     (-self.mult_q, cap.gcsbsb),
                 ),
             );
-            ckt.matrix(here.bNode, here.dbNode, -(self.mult_i * here.grbdb));
-            ckt.matrix(here.bNode, here.bNodePrime, -(self.mult_i * here.grbpb));
-            ckt.matrix(here.bNode, here.sbNode, -(self.mult_i * here.grbsb));
-            ckt.matrix(
+            self.body_resistor_row(
+                ckt,
                 here.bNode,
-                here.bNode,
-                self.mult_i * (here.grbsb + here.grbdb + here.grbpb),
+                [
+                    (here.dbNode, here.grbdb),
+                    (here.bNodePrime, here.grbpb),
+                    (here.sbNode, here.grbsb),
+                ],
+                here.grbsb + here.grbdb + here.grbpb,
             );
         }
+    }
+
+    /// Stamp a body-network resistor row. Keep the off-diagonal contribution
+    /// order and the separately ordered reference diagonal sum explicit.
+    fn body_resistor_row(
+        &self,
+        ckt: &mut impl LoadCkt,
+        row: i32,
+        branches: [(i32, f64); 3],
+        diagonal: f64,
+    ) {
+        for (column, conductance) in branches {
+            ckt.matrix(row, column, -(self.mult_i * conductance));
+        }
+        ckt.matrix(row, row, self.mult_i * diagonal);
     }
 
     fn nqs_matrix(&self, ckt: &mut impl LoadCkt) {
