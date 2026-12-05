@@ -109,15 +109,17 @@ q + VP*TT(T)*dq/dt = TT(T)*I(v), with terminal displacement current
 use the same relaxation equation. VP defaults to zero; if VP or TT is zero,
 the original junction charge and topology are retained. QPSCALE controls
 only the numerical coordinate (default 1e6), not the physical charge or
-relaxation time. The ngspice 47 reference does not recognize QPSCALE;
-coordinate scaling is independently qualified. Sensitivity replays retain the original recovery coordinate and equation
+relaxation time. The pinned ngspice reference exposes QPSCALE;
+coordinate scaling is also independently qualified. Sensitivity replays retain the original recovery coordinate and equation
 normalization. Active recovery distortion is explicitly unsupported.
 
 Native diode LEVEL=3 shares the junction law with LEVEL=1 but selects
 different setup and breakdown scaling (#314). When W and L are both given,
-DIOsetup computes AREA=(W+XW)(L+XW) M SCALE² and PJ=2(W+L+2 XW) M SCALE;
-ordinary saturation, junction capacitance, series conductance and knee
-currents subsequently multiply by M again, matching C. A single dimension
+DIOsetup computes AREA=(W+XW)(L+XW) SCALE² and PJ=2(W+L+2 XW) SCALE.
+Nonpositive computed area falls back to one. Ordinary saturation, junction
+capacitance, series conductance and knee currents subsequently multiply
+by M once. The pinned C revision 059066b5 includes upstream correction
+8533ad9f (removal of unintended quadratic multiplier scaling). A single dimension
 does not determine geometry; omitted AREA/PJ then default to 1/0 instead of
 the model defaults. For level 3, IBV scales with AREA*M (level 1 uses M only).
 Metal and poly overlap use EPS_SiO2 / oxide thickness times M and the

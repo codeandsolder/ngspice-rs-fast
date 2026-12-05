@@ -2,9 +2,8 @@
 //! operation against independent restatements of `jfetload.c`, finite-
 //! difference Jacobians, gate charge, observations and explicit gaps.
 //! C-golden comparisons live in `xtask golden verify` (`m10_jfet_*`).
-#[path = "support/mos_jfet.rs"]
-mod mos_jfet;
 use mos_jfet::{close, entry, value};
+use ngspice_device_tests as mos_jfet;
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot, RunConfig};
 use ngspice_rs::devices::{Circuit, ModelContext};
 use ngspice_rs::netlist::ast::ParameterKind;
@@ -135,7 +134,13 @@ fn regions_of_both_polarities_follow_the_square_law() {
             let expected = square_law(beta, lambda, vto, vgs, vds) - leakage;
             // i(vd) is the current into the source's + terminal: minus the
             // drain current.
-            close(-pol * value(&plot, "i(vd)", 0), expected, 1e-9, 1e-15);
+            close(
+                -pol * value(&plot, "i(vd)", 0).unwrap(),
+                expected,
+                1e-9,
+                1e-15,
+            )
+            .unwrap();
         }
     }
 }
@@ -150,14 +155,14 @@ fn inverse_mode_mirrors_the_normal_mode_current() {
     // device sees vds = -1.5, vgd = -0.5 and conducts from source to drain.
     let reverse = format!("vd d 0 1.5\nvg g 0 -0.5\nj1 0 g d jm\n{model}");
     let mut c = circuit(&forward).unwrap();
-    let normal = -value(&run(&mut c, AnalysisKind::OperatingPoint, &[]), "i(vd)", 0);
+    let normal = -value(&run(&mut c, AnalysisKind::OperatingPoint, &[]), "i(vd)", 0).unwrap();
     let mut c = circuit(&reverse).unwrap();
-    let inverse = -value(&run(&mut c, AnalysisKind::OperatingPoint, &[]), "i(vd)", 0);
-    close(inverse, normal, 1e-12, 1e-18);
+    let inverse = -value(&run(&mut c, AnalysisKind::OperatingPoint, &[]), "i(vd)", 0).unwrap();
+    close(inverse, normal, 1e-12, 1e-18).unwrap();
     // Sydney B tail: (1-B)/(PB-VTO) = 0.1, saturation cpart vgst^2 (B + bFac vgst).
     let vgst: f64 = 1.5;
     let expected = 1e-3 * (1. + 0.05 * 1.5) * vgst * vgst * (0.7 + 0.1 * vgst);
-    close(normal, expected + 1e-14 + GMIN * 2., 1e-9, 1e-15);
+    close(normal, expected + 1e-14 + GMIN * 2., 1e-9, 1e-15).unwrap();
 }
 
 #[test]
@@ -205,7 +210,8 @@ fn the_dc_jacobian_matches_finite_differences_over_a_bias_grid() {
             1e-10,
             mos_jfet::JacobianMatrices::SmallSignalAndNewton,
             |_| false,
-        );
+        )
+        .unwrap();
     }
 }
 
@@ -224,8 +230,8 @@ fn ac_capacitance_is_the_gate_depletion_charge_derivative() {
     let d = c.unknowns().node_row(c.nodes().get("d").unwrap()).unwrap();
     let cgs = 2e-12 / (1f64 + 1. / 0.8).sqrt();
     let cgd = 1e-12 / (1f64 + 6. / 0.8).sqrt();
-    close(entry(&system.e, g, g), 2. * (cgs + cgd), 1e-12, 0.);
-    close(entry(&system.e, g, d), -2. * cgd, 1e-12, 0.);
+    close(entry(&system.e, g, g), 2. * (cgs + cgd), 1e-12, 0.).unwrap();
+    close(entry(&system.e, g, d), -2. * cgd, 1e-12, 0.).unwrap();
 }
 
 #[test]
@@ -269,29 +275,50 @@ fn bias_observations_follow_jfetask() {
         let (beta, lambda, vgst, m, area) = (1e-3, 0.02, 1.5, 2., 3.);
         for (point, vds) in [(0, 4.), (1, 5.)] {
             close(
-                value(&plot, "@j1[gm]", point),
+                value(&plot, "@j1[gm]", point).unwrap(),
                 m * 2. * area * beta * (1. + lambda * vds) * vgst,
                 1e-9,
                 0.,
-            );
+            )
+            .unwrap();
             close(
-                value(&plot, "@j1[gds]", point),
+                value(&plot, "@j1[gds]", point).unwrap(),
                 m * lambda * area * beta * vgst * vgst,
                 1e-9,
                 1e-15,
-            );
-            let id = value(&plot, "@j1[id]", point);
-            close(id, -pol * value(&plot, "i(vd)", point), 1e-9, 1e-18);
-            assert!(id > 0., "{family}: normalized drain current {id}");
+            )
+            .unwrap();
+            let id = value(&plot, "@j1[id]", point).unwrap();
             close(
-                value(&plot, "@j1[is]", point),
-                -(id + value(&plot, "@j1[ig]", point)),
+                id,
+                -pol * value(&plot, "i(vd)", point).unwrap(),
                 1e-9,
                 1e-18,
-            );
-            close(value(&plot, "@j1[vgs]", point), -0.5, 1e-12, 0.);
-            close(value(&plot, "@j1[vgd]", point), -0.5 - vds, 1e-12, 0.);
-            close(value(&plot, "@j1[area]", point), m * area, 1e-12, 0.);
+            )
+            .unwrap();
+            assert!(id > 0., "{family}: normalized drain current {id}");
+            close(
+                value(&plot, "@j1[is]", point).unwrap(),
+                -(id + value(&plot, "@j1[ig]", point).unwrap()),
+                1e-9,
+                1e-18,
+            )
+            .unwrap();
+            close(value(&plot, "@j1[vgs]", point).unwrap(), -0.5, 1e-12, 0.).unwrap();
+            close(
+                value(&plot, "@j1[vgd]", point).unwrap(),
+                -0.5 - vds,
+                1e-12,
+                0.,
+            )
+            .unwrap();
+            close(
+                value(&plot, "@j1[area]", point).unwrap(),
+                m * area,
+                1e-12,
+                0.,
+            )
+            .unwrap();
         }
     }
 }
@@ -344,8 +371,11 @@ fn transient_gate_charge_drives_the_source_follower() {
         let plot = run(&mut c, AnalysisKind::Transient, &["5n", "1.5u"]);
         let last = plot.point_count() - 1;
         // Settled: the source follows the gate within a volt (vgs > vto).
-        let (g, s) = (value(&plot, "v(g)", last), value(&plot, "v(s)", last));
-        close(g, 1., 1e-3, 1e-3);
+        let (g, s) = (
+            value(&plot, "v(g)", last).unwrap(),
+            value(&plot, "v(s)", last).unwrap(),
+        );
+        close(g, 1., 1e-3, 1e-3).unwrap();
         assert!(s > 1. && s - g < 2., "{g} {s}");
     }
 }
@@ -370,7 +400,7 @@ fn off_instances_reach_the_c_operating_point() {
         ("i(vdd)", -1.017_141_964_021_33e-2),
         ("i(vg)", 3.835_068_846_896_077e-12),
     ] {
-        close(value(&plot, name, 0), expected, 1e-8, 1e-18);
+        close(value(&plot, name, 0).unwrap(), expected, 1e-8, 1e-18).unwrap();
     }
 }
 
@@ -416,7 +446,7 @@ fn gate_device_alias_series_parameters_remain_unobservable() {
         let plot = request.run(&mut c, &config.context()).unwrap();
         for field in ["rd", "rs"] {
             let column = format!("v({designator}1:{field})");
-            assert_eq!(value(&plot, &column, 0), 0., "{model} {column}");
+            assert_eq!(value(&plot, &column, 0).unwrap(), 0., "{model} {column}");
         }
     }
 }
@@ -451,7 +481,7 @@ fn physical_derivative_array_preserves_gate_charge_and_channel_kcl() -> Result<(
                     .run(&mut c, &config.context())?;
                 let vt = 10. * (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
                 for i in 0..p.point_count() {
-                    let t = value(&p, "time", i);
+                    let t = value(&p, "time", i).unwrap();
                     let vgs = rate.mul_add(t, initial);
                     let vgd = vgs - drain;
                     // Independent scalar reference: square-law channel and
@@ -469,26 +499,35 @@ fn physical_derivative_array_preserves_gate_charge_and_channel_kcl() -> Result<(
                     let channel = sign * square_law(2e-3, 0.02, -2., active, drain.abs());
                     let gd = gate_current(vgd, 30e-12);
                     let gs = gate_current(vgs, 20e-12);
-                    close(value(&p, "@j1[i]", i), -value(&p, "i(vd)", i), 1e-8, 1e-14);
                     close(
-                        value(&p, "v(first)", i),
+                        value(&p, "@j1[i]", i).unwrap(),
+                        -value(&p, "i(vd)", i).unwrap(),
+                        1e-8,
+                        1e-14,
+                    )
+                    .unwrap();
+                    close(
+                        value(&p, "v(first)", i).unwrap(),
                         polarity * rate * 1e-3,
                         1e-8,
                         1e-10,
-                    );
-                    close(value(&p, "v(out)", i), 0., 0., 1e-9);
+                    )
+                    .unwrap();
+                    close(value(&p, "v(out)", i).unwrap(), 0., 0., 1e-9).unwrap();
                     close(
-                        value(&p, "i(vd)", i),
+                        value(&p, "i(vd)", i).unwrap(),
                         -3. * polarity * (channel - gd),
                         1e-6,
                         1e-12,
-                    );
+                    )
+                    .unwrap();
                     close(
-                        value(&p, "i(vg)", i),
+                        value(&p, "i(vg)", i).unwrap(),
                         -3. * polarity * (gs + gd),
                         1e-5,
                         1e-14,
-                    );
+                    )
+                    .unwrap();
                 }
             }
         }
@@ -511,7 +550,8 @@ fn physical_taylor_matches_scalar_dae_for_doping_tail_and_series_nodes() -> Resu
             &ModelContext::default(),
             TransientTiming::new(1e-6, 1e-3, 1e-6)?,
         )?;
-        let rows = ["d", "g", "s", "j1#drain", "j1#source"].map(|name| mos_jfet::row(&c, name));
+        let rows =
+            ["d", "g", "s", "j1#drain", "j1#source"].map(|name| mos_jfet::row(&c, name).unwrap());
         for (gate, drain) in [
             (-2.5, 0.3),
             (-0.9, 0.3),
@@ -539,20 +579,22 @@ fn physical_taylor_matches_scalar_dae_for_doping_tail_and_series_nodes() -> Resu
                     scalar.residual.get(row).unwrap(),
                     1e-10,
                     1e-13,
-                );
+                )
+                .unwrap();
                 close(
                     taylor.charge[0].get(row).unwrap(),
                     scalar.charge.get(row).unwrap(),
                     1e-10,
                     1e-20,
-                );
+                )
+                .unwrap();
                 let mut current_rate = 0.;
                 let mut charge_rate = 0.;
                 for column in 0..c.unknown_count() {
                     let g = scalar.conductance.get(row, column);
                     let cap = scalar.capacitance.get(row, column);
-                    close(taylor.conductance[0].get(row, column), g, 1e-10, 1e-13);
-                    close(taylor.capacitance[0].get(row, column), cap, 1e-10, 1e-20);
+                    close(taylor.conductance[0].get(row, column), g, 1e-10, 1e-13).unwrap();
+                    close(taylor.capacitance[0].get(row, column), cap, 1e-10, 1e-20).unwrap();
                     current_rate += g * state[1].get(column).unwrap();
                     charge_rate += cap * state[1].get(column).unwrap();
                 }
@@ -561,13 +603,15 @@ fn physical_taylor_matches_scalar_dae_for_doping_tail_and_series_nodes() -> Resu
                     current_rate,
                     1e-10,
                     1e-13,
-                );
+                )
+                .unwrap();
                 close(
                     taylor.charge[1].get(row).unwrap(),
                     charge_rate,
                     1e-10,
                     1e-20,
-                );
+                )
+                .unwrap();
             }
         }
     }
@@ -594,7 +638,7 @@ fn channel_cutoff_saturation_and_direction_are_physical_events() -> Result<(), S
         let mut seen = [false; 4];
         let thermal = 10. * (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
         for index in 0..plot.point_count() {
-            let at = |name| value(&plot, name, index);
+            let at = |name| value(&plot, name, index).unwrap();
             let time = at("time");
             let gate = at("v(g)");
             let drain = at("v(d)");
@@ -611,8 +655,8 @@ fn channel_cutoff_saturation_and_direction_are_physical_events() -> Result<(), S
                 let active = if vds < 0. { vgd } else { gate };
                 let channel = vds.signum() * square_law(1e-3, 0.02, -2., active, vds.abs());
                 let expected = channel - GMIN.mul_add(vgd, junction);
-                close(at(observed), -at(source), 1e-8, 1e-12);
-                close(at(observed), expected, 1e-6, 1e-12);
+                close(at(observed), -at(source), 1e-8, 1e-12).unwrap();
+                close(at(observed), expected, 1e-6, 1e-12).unwrap();
             }
         }
         assert!(seen.into_iter().all(|hit| hit), "{method}: {seen:?}");
