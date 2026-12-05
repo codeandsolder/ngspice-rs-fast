@@ -79,7 +79,7 @@ impl CurrentPair for [Approximation; 2] {
 
 /// If I(0)=0, the Taylor coefficient of I(x)/x at degree n is
 /// I'(x)[n]/(n+1). The independent local derivative supplies the final
-/// coefficient without requesting order MAX_ORDER+1 from the shared kernels.
+/// coefficient without requesting order `MAX_ORDER+1` from the shared kernels.
 fn factor_common_zero(current: &Differential<1>) -> SpiceResult<Jet> {
     let order = current.value.order();
     let Some(derivative) = &current.gradient[0] else {
