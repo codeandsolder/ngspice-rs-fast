@@ -151,11 +151,14 @@ fn ac_lookahead_leaves_following_keywords_for_the_next_branch() {
 
 #[test]
 fn trailing_tokens_are_never_ignored_on_device_cards() {
-    for card in [
-        "R1 a 0 1k extra",
-        "V1 a 0 dc 5 extra",
-        "L1 a 0 1m ic=0 extra",
-    ] {
+    let netlist = parse("R1 a 0 1k extra").unwrap();
+    let resistor = &netlist.devices[0];
+    assert_eq!(resistor.model.as_deref(), Some("extra"));
+    assert_eq!(resistor.parameters[0].value, "1k");
+    let error = ngspice_rs::devices::Circuit::from_netlist(&netlist).unwrap_err();
+    assert!(matches!(error, SpiceError::Parse { location, message }
+        if location.line == 2 && message.contains("model 'extra'") && message.contains("not defined")));
+    for card in ["V1 a 0 dc 5 extra", "L1 a 0 1m ic=0 extra"] {
         let error = parse(card).unwrap_err();
         assert!(error.is_not_yet_ported(), "{card}: {error}");
         let column = card.find("extra").unwrap() + 1;

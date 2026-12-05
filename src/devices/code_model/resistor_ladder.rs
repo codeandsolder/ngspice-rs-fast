@@ -1,0 +1,322 @@
+//! Physical three-terminal ladder binding. Receiver samples belong to the
+//! solver's transactional state; the electrical reduction belongs to the
+//! shared material kernel.
+use super::source::{SourceModel, analog_pair, numeric_scalar, numeric_vector};
+use crate::devices::models::{PreparationKey, ResolvedModel};
+use crate::devices::noise::{BOLTZMANN, NoiseContext, NoiseCoordinate, NoiseFamily, NoiseSource};
+
+use crate::devices::{Device, LinearContext, MnaUnknowns, StampContext};
+use crate::netlist::ast::{DeviceInstance, ModelCard};
+use crate::primitives::{Complex, NodeAppend, NodeId, Real, SpiceError, SpiceResult};
+use model_kernel_mixed_signal::ladder::{R2rLadder, TerminalNoise};
+
+fn invalid(message: &str) -> SpiceError {
+    SpiceError::circuit(format!("resistor ladder: {message}"))
+}
+
+fn material_error(error: impl std::fmt::Display) -> SpiceError {
+    SpiceError::circuit(format!("resistor ladder material: {error}"))
+}
+
+use super::receiver_bank::{ReceiverBank, ReceiverDevice, ReceiverLaw, Word};
+
+#[derive(Debug)]
+struct Material {
+    resistance: Real,
+    off: Real,
+    isolation: Real,
+    tolerance: Real,
+    high_termination: bool,
+    thermal: bool,
+    initial_power: Option<bool>,
+    initial_bits: Option<Vec<Real>>,
+}
+
+impl Material {
+    fn compile(card: &ModelCard) -> SpiceResult<Self> {
+        SourceModel::ResistorLadder.validate_parameters(card)?;
+        let mut result = Self {
+            resistance: 0.,
+            off: 0.,
+            isolation: 0.,
+            tolerance: 1e-12,
+            high_termination: false,
+            thermal: true,
+            initial_power: None,
+            initial_bits: None,
+        };
+        for parameter in &card.parameters {
+            if parameter.name == "initial_bits" {
+                result.initial_bits = Some(numeric_vector(parameter)?);
+                continue;
+            }
+            let value = numeric_scalar(parameter)?;
+            match parameter.name.as_str() {
+                "resistance" => result.resistance = value,
+                "off_conductance" => result.off = value,
+                "isolation_conductance" => result.isolation = value,
+                "timetol" => result.tolerance = value,
+                "high_termination" => result.high_termination = matches!(value, 1.),
+                "initial_power" => result.initial_power = Some(matches!(value, 1.)),
+                "thermal" => result.thermal = matches!(value, 1.),
+                _ => return Err(invalid("unknown parameter")),
+            }
+        }
+        if result.tolerance <= 0. {
+            return Err(invalid("nonpositive event tolerance"));
+        }
+        Ok(result)
+    }
+
+    fn driven(&self, word: u64, width: u32) -> SpiceResult<R2rLadder> {
+        R2rLadder::reduce(word, width, self.high_termination, self.resistance)
+            .map_err(material_error)
+    }
+
+    fn disconnected(&self, width: u32) -> SpiceResult<R2rLadder> {
+        R2rLadder::disconnected(
+            width,
+            self.high_termination,
+            self.resistance,
+            self.off,
+            self.isolation,
+        )
+        .map_err(material_error)
+    }
+
+    fn disconnected_noise(&self, width: u32) -> SpiceResult<TerminalNoise> {
+        R2rLadder::disconnected_with_thermal_noise(
+            width,
+            self.high_termination,
+            self.resistance,
+            self.off,
+            self.isolation,
+        )
+        .map(|(_, noise)| noise)
+        .map_err(material_error)
+    }
+}
+
+/// State slots: accepted time, power receiver, then one signed voltage
+/// difference per data receiver in least-significant-first order.
+#[derive(Debug)]
+struct Ladder {
+    terminals: Vec<NodeId>,
+    material: std::sync::Arc<Material>,
+    width: u32,
+    // These are immutable electrical reductions, not accepted/trial state.
+    disconnected: R2rLadder,
+    disconnected_noise: std::sync::OnceLock<SpiceResult<TerminalNoise>>,
+}
+
+impl Ladder {
+    fn reduction(&self, word: Word) -> SpiceResult<R2rLadder> {
+        match word {
+            Word::Driven(word) => self.material.driven(word, self.width),
+            Word::Disconnected => Ok(self.disconnected),
+        }
+    }
+
+    fn thermal_covariance(&self, word: Word) -> SpiceResult<TerminalNoise> {
+        match word {
+            Word::Driven(_) => self
+                .reduction(word)?
+                .thermal_noise()
+                .map_err(material_error),
+            Word::Disconnected => self
+                .disconnected_noise
+                .get_or_init(|| self.material.disconnected_noise(self.width))
+                .clone(),
+        }
+    }
+
+    fn electrical(&self) -> [NodeId; 3] {
+        [self.terminals[0], self.terminals[1], self.terminals[2]]
+    }
+
+    // Two explicit oriented terminal current coordinates retain physical
+    // output and reference loading, including controlled-source and noise
+    // observations. The return KCL closes both currents exactly.
+    fn entries(
+        &self,
+        reduction: R2rLadder,
+        unknowns: &MnaUnknowns,
+        first: usize,
+        mut add: impl FnMut(usize, usize, Real) -> SpiceResult<()>,
+    ) -> SpiceResult<()> {
+        let [reference, return_node, output] =
+            self.electrical().map(|node| unknowns.node_row(node));
+        for (index, node, other, shunt) in [
+            (0, output, reference, reduction.return_output),
+            (1, reference, output, reduction.reference_return),
+        ] {
+            let branch = first + index;
+            add(branch, branch, 1.)?;
+            if let Some(row) = node {
+                add(row, branch, 1.)?;
+                add(branch, row, -reduction.reference_output)?;
+                add(branch, row, -shunt)?;
+            }
+            if let Some(row) = other {
+                add(branch, row, reduction.reference_output)?;
+            }
+            if let Some(row) = return_node {
+                add(row, branch, -1.)?;
+                add(branch, row, shunt)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn instantiate(
+    instance: &DeviceInstance,
+    nodes: &mut NodeAppend<'_>,
+    model: &ResolvedModel<'_>,
+) -> SpiceResult<Box<dyn Device>> {
+    let material = model.prepare(PreparationKey::Inputs, || Material::compile(model.card()))?;
+    let [data, power, reference, return_port, output] = instance.code_ports.as_slice() else {
+        return Err(invalid("invalid port count"));
+    };
+    let width = u32::try_from(data.terminals.len()).map_err(|_| invalid("invalid width"))?;
+    if !(1..=64).contains(&width)
+        || material
+            .initial_bits
+            .as_ref()
+            .is_some_and(|bits| bits.len() != data.terminals.len())
+    {
+        return Err(invalid("invalid ladder or initial word width"));
+    }
+    material.driven(0, width)?;
+    let disconnected = material.disconnected(width)?;
+    nodes.transaction(|nodes| {
+        let mut terminals = Vec::with_capacity(5 + data.terminals.len() * 2);
+        for port in [reference, return_port, output] {
+            terminals.push(nodes.intern(&port.terminals[0].positive)?);
+        }
+        terminals.extend(analog_pair(&power.terminals[0], nodes)?);
+        for terminal in &data.terminals {
+            terminals.extend(analog_pair(terminal, nodes)?);
+        }
+        Ok(ReceiverDevice::bind(
+            instance,
+            model,
+            Ladder {
+                terminals,
+                material,
+                width,
+                disconnected,
+                disconnected_noise: std::sync::OnceLock::new(),
+            },
+        ))
+    })
+}
+
+impl ReceiverLaw for Ladder {
+    const LIMITS_VOLTAGE_STEPS: bool = true;
+    const NOISE_FAMILY: NoiseFamily = NoiseFamily::ResistorLadder;
+
+    fn terminals(&self) -> &[NodeId] {
+        &self.terminals
+    }
+
+    fn receivers(&self) -> ReceiverBank<'_> {
+        ReceiverBank {
+            inputs: self.terminals[3..].as_chunks::<2>().0,
+            initial_power: self.material.initial_power,
+            initial_bits: self.material.initial_bits.as_deref(),
+            tolerance: self.material.tolerance,
+        }
+    }
+
+    fn setup_matrix(
+        &self,
+        setup: &mut crate::devices::setup::MatrixSetup<'_>,
+    ) -> SpiceResult<bool> {
+        let first = setup.branch(0)?;
+        self.entries(self.disconnected, setup.unknowns, first, |row, col, _| {
+            setup.element(Some(row), Some(col));
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
+    fn stamp(&self, word: Word, context: &mut StampContext<'_>) -> SpiceResult<()> {
+        let first = context.branch(0)?;
+        self.entries(
+            self.reduction(word)?,
+            context.unknowns,
+            first,
+            |row, col, value| context.matrix.add(row, col, value),
+        )
+    }
+
+    fn small_signal(
+        &self,
+        word: Word,
+        context: &mut LinearContext<'_>,
+        _voltage: impl Fn(NodeId) -> Real,
+    ) -> SpiceResult<()> {
+        let first = context
+            .branch
+            .ok_or_else(|| invalid("missing terminal current coordinates"))?;
+        self.entries(
+            self.reduction(word)?,
+            context.unknowns,
+            first,
+            |row, col, value| context.system.a.add(row, col, value),
+        )
+    }
+
+    fn noise_enabled(&self) -> bool {
+        self.material.thermal
+    }
+
+    fn noise_sources(
+        &self,
+        word: Word,
+        context: &NoiseContext<'_>,
+        sources: &mut Vec<NoiseSource>,
+    ) -> SpiceResult<()> {
+        let covariance = self.thermal_covariance(word)?;
+        let temperature = context.circuit_kelvin();
+        if !temperature.is_finite() || temperature <= 0. {
+            return Err(invalid("invalid noise temperature"));
+        }
+        for (index, [output, reference]) in noise_columns(covariance)?.into_iter().enumerate() {
+            sources.push(NoiseSource::generalized(
+                &format!("ladder{index}"),
+                4. * BOLTZMANN * temperature,
+                vec![
+                    (NoiseCoordinate::Branch(0), Complex::real(output)),
+                    (NoiseCoordinate::Branch(1), Complex::real(reference)),
+                ],
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn noise_columns(noise: TerminalNoise) -> SpiceResult<[[Real; 2]; 2]> {
+    let swapped = noise.reference > noise.output;
+    let (pivot, other) = if swapped {
+        (noise.reference, noise.output)
+    } else {
+        (noise.output, noise.reference)
+    };
+    if pivot == 0. {
+        return Ok([[0.; 2]; 2]);
+    }
+    let root = pivot.sqrt();
+    let correlated = noise.cross / root;
+    let residual = (-correlated).mul_add(correlated, other);
+    if !residual.is_finite() || residual < -8. * Real::EPSILON * other {
+        return Err(invalid("nonpositive thermal covariance"));
+    }
+    let residual = residual.max(0.).sqrt();
+    Ok(if swapped {
+        [[correlated, root], [residual, 0.]]
+    } else {
+        [[root, correlated], [0., residual]]
+    })
+}

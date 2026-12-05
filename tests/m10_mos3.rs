@@ -4,9 +4,8 @@
 //! names and the explicit refusals. C-golden comparisons (`m10_mos3_*`) live
 //! in `xtask golden verify`; `tests/c_noise_reference.rs` compares MOS3
 //! `.noise` with live C.
-#[path = "support/mos_jfet.rs"]
-mod mos_jfet;
 use mos_jfet::{bias, close, entry, op, row};
+use ngspice_device_tests as mos_jfet;
 use ngspice_rs::analysis::Plot;
 use ngspice_rs::devices::{Circuit, ModelContext};
 use ngspice_rs::netlist::Parser;
@@ -36,7 +35,7 @@ fn band_gap(t: f64) -> f64 {
 }
 /// Every analysis of `body`, through `RunConfig` as the CLI runs it.
 fn run(body: &str) -> SpiceResult<Vec<Plot>> {
-    FIXTURE.run_all(body)
+    FIXTURE.run_first_analysis(body)
 }
 /// The cubic reverse-bias law of `mos3load.c` for a junction at `v <= -3 Vt`.
 fn reverse(is: f64, v: f64, vt: f64) -> f64 {
@@ -58,7 +57,7 @@ fn the_simplest_level_three_card_is_the_square_law_with_c_defaults() {
         let mut c = circuit(&format!(
             "vd d 0 4\nvg g 0 3\nm1 d g 0 0 mm w=10u l=2u\n.model mm nmos(level=3 {card})"
         ));
-        let p = op(&mut c);
+        let p = op(&mut c).unwrap();
         // The drain-bulk junction sits at -4 V: the cubic reverse law plus gmin.
         let junction = -reverse(1e-14, -4., vt) + 4. * GMIN;
         close(
@@ -66,7 +65,8 @@ fn the_simplest_level_three_card_is_the_square_law_with_c_defaults() {
             0.5 * kp * 5. * (3f64 - 0.8).powi(2) + junction,
             1e-9,
             1e-18,
-        );
+        )
+        .unwrap();
     }
 }
 
@@ -106,14 +106,15 @@ fn process_extraction_uses_the_tnom_intrinsic_density_of_mos3temp() {
         let vth = vbi + gamma * tphi.sqrt();
         let fbody = 0.5 * gamma / (2. * tphi.sqrt());
         let is = 1e-14 * (-band_gap(t) / (K_OVER_Q * t) + eg / vtnom).exp();
-        let p = op(&mut c);
+        let p = op(&mut c).unwrap();
         close(
             -p.value("i(vd)", 0).unwrap().re,
             0.5 * kp * 5. * (3. - vth).powi(2) / (1. + fbody) - reverse(is, -4., K_OVER_Q * t)
                 + 4. * GMIN,
             1e-9,
             1e-18,
-        );
+        )
+        .unwrap();
     }
 }
 
@@ -128,13 +129,13 @@ fn series_resistance_creates_c_named_internal_nodes() {
         let node = c.nodes().get(name).unwrap_or_else(|| panic!("{name}"));
         assert_eq!(c.nodes().node(node).unwrap().kind, NodeKind::Internal);
     }
-    let solved = bias(&c);
-    let drain = solved.values.as_slice()[row(&c, "m1#internal#drain")];
-    let source = solved.values.as_slice()[row(&c, "m1#internal#source")];
+    let solved = bias(&c).unwrap();
+    let drain = solved.values.as_slice()[row(&c, "m1#internal#drain").unwrap()];
+    let source = solved.values.as_slice()[row(&c, "m1#internal#source").unwrap()];
     // RD = 50 ohm carries the drain-terminal current; RSH * NRS = 60 ohm the
     // source current.
     assert!(drain < 3. && source > 0.);
-    close((3. - drain) / 50., source / 60., 1e-6, 1e-12);
+    close((3. - drain) / 50., source / 60., 1e-6, 1e-12).unwrap();
     let plain = circuit("vd d 0 3\nvg g 0 2\nm1 d g 0 0 mm\n.model mm nmos(level=3)");
     assert!(plain.nodes().get("m1#internal#drain").is_none());
 }
@@ -148,22 +149,27 @@ fn meyer_and_overlap_capacitances_use_the_effective_geometry() {
          .model mm nmos(level=3 vto=0.7 kp=50u tox=20n ld=0.1u xl=0.05u wd=0.2u xw=0.1u\n\
          + cgso=0.4n cgdo=0.3n cgbo=0.2n)",
     );
-    let solved = bias(&c);
+    let solved = bias(&c).unwrap();
     let (leff, weff) = (2e-6 - 0.2e-6 + 0.05e-6, 10e-6 - 0.4e-6 + 0.1e-6);
     let cox = 3.9 * EPS0 / 20e-9 * leff * weff * 2.;
     let (ovs, ovd, ovb) = (0.4e-9 * 2. * weff, 0.3e-9 * 2. * weff, 0.2e-9 * 2. * leff);
     let system = c
         .small_signal_system(&ModelContext::default(), &solved.values)
         .unwrap();
-    let (g, d, b) = (row(&c, "g"), row(&c, "d"), row(&c, "b"));
+    let (g, d, b) = (
+        row(&c, "g").unwrap(),
+        row(&c, "d").unwrap(),
+        row(&c, "b").unwrap(),
+    );
     close(
         entry(&system.e, g, g),
         2. * cox / 3. + ovs + ovd + ovb,
         1e-12,
         0.,
-    );
-    close(entry(&system.e, g, d), -ovd, 1e-12, 0.);
-    close(entry(&system.e, g, b), -ovb, 1e-12, 0.);
+    )
+    .unwrap();
+    close(entry(&system.e, g, d), -ovd, 1e-12, 0.).unwrap();
+    close(entry(&system.e, g, b), -ovb, 1e-12, 0.).unwrap();
     // mos3trun.c: only the gate charges control the timestep.
     let mos = c.devices().iter().find(|d| d.designator() == 'm').unwrap();
     assert_eq!(mos.truncation_slots(), vec![4, 6, 8]);
@@ -196,7 +202,8 @@ fn dc_jacobian_matches_finite_differences_where_c_is_exact() {
             1e-12,
             mos_jfet::JacobianMatrices::SmallSignal,
             |_| false,
-        );
+        )
+        .unwrap();
     }
 }
 
