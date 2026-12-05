@@ -2006,18 +2006,21 @@ mod tests {
     fn nqs_candidate(
         run: &crate::devices::PreparedRun<'_>,
         request: &crate::devices::LoadRequest<'_>,
-        point: crate::devices::physical_dae::PhysicalDaeTaylor,
+        mut point: crate::devices::physical_dae::PhysicalDaeTaylor,
         time_scale: Real,
     ) -> SpiceResult<crate::devices::TrialState> {
-        let mut canonical = point.candidate_states;
-        for (slot, charge) in point.storage {
+        let mut canonical = std::mem::take(&mut point.candidate_states);
+        for (&slot, charge) in &point.storage {
             canonical.extend([
                 (slot, charge.values[0]),
                 (slot + 1, charge.values[1] / time_scale),
             ]);
         }
-        let candidate =
-            run.physical_candidate_state(request, &canonical, point.terminal_currents)?;
+        let candidate = run.physical_candidate_state(
+            request,
+            &canonical,
+            std::mem::take(&mut point.terminal_currents),
+        )?;
         for (slot, value) in canonical {
             assert_eq!(candidate.values()[slot].to_bits(), value.to_bits());
         }
