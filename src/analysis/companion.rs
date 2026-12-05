@@ -2808,13 +2808,15 @@ impl Driver<'_> {
                 &self.model_context,
                 &self.bias,
                 &[],
-                Some(&seed),
-                // MODETRANOP: native sources at 0-, prepared sources at 0+.
-                Some(Forcing {
-                    limit: crate::devices::Limit::Left,
-                    timing: self.timing,
-                }),
-                &nodes,
+                crate::analysis::bias::ForcedStart {
+                    initial: Some(&seed),
+                    // MODETRANOP: native sources at 0-, prepared sources at 0+.
+                    forcing: Some(Forcing {
+                        limit: crate::devices::Limit::Left,
+                        timing: self.timing,
+                    }),
+                    nodes: &nodes,
+                },
                 &mut self.workspace,
             )?
             .solution

@@ -1317,6 +1317,38 @@ impl ComplexLu {
 mod tests {
     use super::*;
 
+    fn check_physical_backward_error(
+        coefficients: &[(usize, usize, f64, f64)],
+        omega: f64,
+        transpose: bool,
+        actual: &[Complex],
+        rhs: &[Complex; 3],
+    ) {
+        // Independent physical backward-error check against A+jωE
+        // rather than trusting agreement between two LU algorithms.
+        let mut product = [Complex::ZERO; 3];
+        let mut row_norm = [0.; 3];
+        for &(r, c, conductance, capacitance) in coefficients {
+            let (row, col) = if transpose { (c, r) } else { (r, c) };
+            let value = Complex::new(conductance, omega * capacitance);
+            product[row] = product[row] + value * actual[col];
+            row_norm[row] += value.magnitude();
+        }
+        let solution_norm = actual
+            .iter()
+            .map(|value| value.magnitude())
+            .fold(0., f64::max);
+        for (row, value) in product.iter().enumerate() {
+            let error = (*value - rhs[row]).magnitude();
+            let operator_scale = row_norm[row] * solution_norm;
+            let scale = operator_scale + rhs[row].magnitude();
+            assert!(
+                error <= 1e-12 * scale,
+                "backward residual at ω={omega} transpose={transpose} row={row}: {error:e} / {scale:e}",
+            );
+        }
+    }
+
     #[test]
     fn independent_frequency_tiles_match_scalar_solve_and_transpose() {
         let positions = (0..3).flat_map(|r| (0..3).map(move |c| (r, c)));
@@ -1397,29 +1429,13 @@ mod tests {
                     assert!((a.re - b.re).abs() <= 1e-12 * scale);
                     assert!((a.im - b.im).abs() <= 1e-12 * scale);
                 }
-                // Independent physical backward-error check against A+jωE
-                // rather than trusting agreement between two LU algorithms.
-                let mut product = [Complex::ZERO; 3];
-                let mut row_norm = [0.; 3];
-                for &(r, c, conductance, capacitance) in &coefficients {
-                    let (row, col) = if transpose { (c, r) } else { (r, c) };
-                    let value = Complex::new(conductance, frequencies[index] * capacitance);
-                    product[row] = product[row] + value * actual[col];
-                    row_norm[row] += value.magnitude();
-                }
-                let solution_norm = actual
-                    .iter()
-                    .map(|value| value.magnitude())
-                    .fold(0., f64::max);
-                for (row, value) in product.iter().enumerate() {
-                    let error = (*value - rhs[row]).magnitude();
-                    let scale = row_norm[row] * solution_norm + rhs[row].magnitude();
-                    assert!(
-                        error <= 1e-12 * scale,
-                        "backward residual at ω={} transpose={transpose} row={row}: {error:e} / {scale:e}",
-                        frequencies[index],
-                    );
-                }
+                check_physical_backward_error(
+                    &coefficients,
+                    frequencies[index],
+                    transpose,
+                    &actual,
+                    &rhs,
+                );
             }
         }
         assert!(
@@ -1664,10 +1680,10 @@ mod tests {
             plan.refresh(Some(Arc::clone(&pattern)), &a, &e, &groups)
                 .unwrap();
             assert!(!plan.uses_circuit_pattern());
-            if let Some((old, contains)) = previous.take() {
-                if contains == (row, col) {
-                    assert!(Arc::ptr_eq(&old, &plan.pattern));
-                }
+            if let Some((old, contains)) = previous.take()
+                && contains == (row, col)
+            {
+                assert!(Arc::ptr_eq(&old, &plan.pattern));
             }
             previous = Some((Arc::clone(&plan.pattern), (row, col)));
             let omega = 2.;
@@ -1708,7 +1724,7 @@ mod tests {
         }
         // Mixed coordinates and magnitudes plus exact cancellations.
         for i in 0..300 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let row = ((seed >> 32) % 3) as usize;
             let col = ((seed >> 40) % 3) as usize;
             let v = [1e16, 1., -1e16, 0.125, -0.125][i % 5];

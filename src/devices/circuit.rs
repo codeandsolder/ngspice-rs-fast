@@ -14,9 +14,8 @@
 //! [`Circuit::finalize`], which validates the graph and rebuilds the numbering
 //! in one go.
 
-pub(crate) mod bin_sweep;
+mod bin_sweep;
 mod candidate;
-pub(crate) use bin_sweep::{BinnedDeck, GeometryEdit};
 pub use candidate::CandidateEdit;
 
 use std::borrow::Cow;
@@ -253,6 +252,27 @@ impl AsRef<dyn Device> for ElaboratedDevice {
     fn as_ref(&self) -> &(dyn Device + 'static) {
         self.device.as_ref()
     }
+}
+
+/// Source graph retained for geometry-dependent model selection. Written
+/// dimensions are independent of the currently selected model's setter state.
+pub(crate) struct BinnedDeck {
+    devices: Vec<crate::netlist::ast::DeviceInstance>,
+    models: Vec<crate::netlist::ast::ModelCard>,
+    binned: BTreeMap<String, usize>,
+    noise_analysis: bool,
+    prepared_initialization: crate::netlist::prepared_initialization::BoundInitializations,
+    prepared_waveforms: Vec<(String, crate::devices::prepared_waveform::PreparedForcing)>,
+    prepared_resistors: crate::devices::pwl_resistor::BoundResistors,
+    prepared_bsim3: crate::devices::bsim3::binding::BoundOccurrences,
+}
+
+/// One written geometry coordinate supplied by a sweep or numeric candidate.
+#[derive(Clone, Copy)]
+pub(crate) struct GeometryEdit<'a> {
+    pub(crate) instance: &'a str,
+    pub(crate) parameter: &'a str,
+    pub(crate) value: Real,
 }
 
 /// Elaborated devices and finalized bindings have separate lifecycles.
@@ -755,6 +775,13 @@ pub(crate) struct SpectralLoadPlan {
 struct SpectralLoadSegment {
     ordinals: Vec<usize>,
     invariant: Option<crate::devices::linear::LinearSystem>,
+}
+
+/// The two destinations of a real MNA load. Full loads retain a dense RHS
+/// for bias-group capture; isolated observations can use sparse RHS storage.
+pub(super) struct StampOutputs<'a, R> {
+    pub(super) matrix: &'a mut SparseMatrix,
+    pub(super) rhs: R,
 }
 
 /// Destination and optional statement provenance for a single linearization.
@@ -1812,11 +1839,12 @@ impl<'a> PreparedRun<'a> {
                 index,
                 point.device(self.circuit, index),
                 request,
-                &mut matrix,
-                StampRhs::dense(&mut rhs),
+                StampOutputs {
+                    matrix: &mut matrix,
+                    rhs: StampRhs::dense(&mut rhs),
+                },
                 request.history.device_of(&mut trial, index)?,
                 &mutual,
-                None,
             )?;
         }
         // Partial device loads may have overwritten canonical coordinates.
@@ -4587,32 +4615,27 @@ impl Circuit {
             index,
             device,
             request,
-            matrix,
-            StampRhs::dense(rhs),
+            StampOutputs {
+                matrix,
+                rhs: StampRhs::dense(rhs),
+            },
             request.history.device_of(trial, index)?,
             &mutual,
-            None,
         )
     }
 
     /// A checked isolated load's shared stamping path. Observations reuse the
     /// point's already prepared coupling terms for every isolated device.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "explicit isolated load and its prepared coupling inputs"
-    )]
     pub(super) fn stamp_isolated(
         &self,
         index: usize,
         device: &dyn Device,
         request: &LoadRequest<'_>,
-        matrix: &mut SparseMatrix,
-        rhs: StampRhs<'_>,
+        outputs: StampOutputs<'_, StampRhs<'_>>,
         states: DeviceState<'_>,
         mutual: &[Vec<MutualTerm>],
-        ltra: Option<&mut LtraWorkspace>,
     ) -> SpiceResult<()> {
-        let states = states.with_ltra(ltra, request.history, index);
+        let StampOutputs { matrix, rhs } = outputs;
         device.stamp(&mut StampContext {
             matrix,
             rhs,
@@ -5223,16 +5246,16 @@ impl Circuit {
         matrix.set_pivot_tolerances(request.model_context.pivot);
         matrix.set_unknown_names(Some(self.unknown_names()));
         let mutual = point.mutual(self)?;
-        let mut voltage_source_value = 0.;
         let unlent = matrix.lend_fixed(self.runtime.fixed_stamps.take(), self.devices.len())?;
         let stamped = self.stamp_devices(
             request,
-            matrix,
-            rhs,
+            StampOutputs {
+                matrix: &mut *matrix,
+                rhs: &mut *rhs,
+            },
             &mut windows,
             &point,
             &mutual,
-            &mut voltage_source_value,
             ltra,
         );
         self.runtime
@@ -5258,21 +5281,17 @@ impl Circuit {
     }
 
     /// [`Circuit::load`]'s device loop: each device stamps in load order.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "keeps the positional interface explicit at the reference solver or device boundary"
-    )]
     fn stamp_devices(
         &self,
         request: &LoadRequest<'_>,
-        matrix: &mut SparseMatrix,
-        rhs: &mut Vector,
+        outputs: StampOutputs<'_, &mut Vector>,
         windows: &mut LoadWindows<'_>,
         point: &PreparedPoint,
         mutual: &[Vec<MutualTerm>],
-        voltage_source_value: &mut Real,
         mut ltra: Option<&mut LtraWorkspace>,
     ) -> SpiceResult<()> {
+        let StampOutputs { matrix, rhs } = outputs;
+        let mut voltage_source_value = 0.;
         point.native_batches.evaluate(|index| {
             let device = super::osdi::batch::native(point.device(self, index))
                 .ok_or_else(|| SpiceError::circuit("native OSDI batch device changed"))?;
@@ -5329,7 +5348,7 @@ impl Circuit {
                 states,
                 forcing: request.forcing,
                 source_factor: request.model_context.source_factor,
-                voltage_source_value: &mut *voltage_source_value,
+                voltage_source_value: &mut voltage_source_value,
             };
             if let Some(native) = super::osdi::batch::native(device) {
                 native.stamp_evaluated(&mut context)?;

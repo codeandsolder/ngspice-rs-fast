@@ -223,13 +223,15 @@ pub fn solve_counted_limited<T>(
 ) -> Result<NewtonSolution<T>, NewtonFailure<T>> {
     let mut storage = LoadStorage::default();
     iterate(
-        initial,
-        branch_rows,
-        limited_rows,
-        options,
-        Phases {
+        IterationInput {
+            initial,
+            branch_rows,
+            limited_rows,
             coordinate_kinds: None,
             private_storage: &[],
+            options,
+        },
+        Phases {
             first: IterationPhase::Junction,
             previous: None,
             nonconvergent: |_: &T| false,
@@ -288,7 +290,7 @@ pub enum PhasePolicy {
 /// As [`solve_counted_limited`].
 #[expect(
     clippy::too_many_arguments,
-    reason = "keeps the positional interface explicit at the reference solver or device boundary"
+    reason = "public phased solver exposes independent load and convergence callbacks, seed, row selection and continuation state"
 )]
 pub fn solve_phased(
     initial: &Vector,
@@ -306,12 +308,14 @@ pub fn solve_phased(
 ) -> Result<NewtonSolution<TrialState>, NewtonFailure<TrialState>> {
     let mut storage = LoadStorage::default();
     solve_phased_into(
-        initial,
-        branch_rows,
-        None,
-        &[],
-        limited_rows,
-        options,
+        IterationInput {
+            initial,
+            branch_rows,
+            limited_rows,
+            coordinate_kinds: None,
+            private_storage: &[],
+            options,
+        },
         policy,
         continued,
         &mut storage,
@@ -326,17 +330,8 @@ pub fn solve_phased(
 
 /// The common reference phase/convergence engine for both the value-returning
 /// public solver and in-place circuit loads. No second Newton algorithm.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Newton phase inputs and independent load/accept callbacks are explicit"
-)]
 fn solve_phased_into(
-    initial: &Vector,
-    branch_rows: &[bool],
-    coordinate_kinds: Option<&[crate::devices::ConvergenceKind]>,
-    private_storage: &[(usize, usize)],
-    limited_rows: Option<&[bool]>,
-    options: &NewtonOptions,
+    input: IterationInput<'_>,
     policy: PhasePolicy,
     continued: Option<TrialState>,
     storage: &mut LoadStorage<TrialState>,
@@ -348,6 +343,7 @@ fn solve_phased_into(
     ) -> SpiceResult<TrialState>,
     device_test: impl FnMut(&Vector, &Vector, &TrialState) -> SpiceResult<bool>,
 ) -> Result<NewtonSolution<TrialState>, NewtonFailure<TrialState>> {
+    let options = input.options;
     if matches!(policy, PhasePolicy::Resume(_)) && continued.is_none() {
         return Err(NewtonFailure {
             error: failure("resuming Newton requires its previous load trial"),
@@ -362,13 +358,8 @@ fn solve_phased_into(
         (PhasePolicy::Predicted | PhasePolicy::InitialTransient, None) => IterationPhase::Predict,
     };
     iterate(
-        initial,
-        branch_rows,
-        limited_rows,
-        options,
+        input,
         Phases {
-            coordinate_kinds,
-            private_storage,
             first,
             previous: continued,
             nonconvergent: TrialState::is_nonconvergent,
@@ -505,16 +496,18 @@ impl CircuitNewton<'_, '_> {
             ..*self.options
         };
         solve_phased_into(
-            initial,
-            self.branch_rows,
-            Some(circuit.convergence_kinds()),
-            if integration.is_some() {
-                circuit.private_storage_rows()
-            } else {
-                &[]
+            IterationInput {
+                initial,
+                branch_rows: self.branch_rows,
+                coordinate_kinds: Some(circuit.convergence_kinds()),
+                private_storage: if integration.is_some() {
+                    circuit.private_storage_rows()
+                } else {
+                    &[]
+                },
+                limited_rows: self.limited_rows,
+                options: &options,
             },
-            self.limited_rows,
-            &options,
             policy,
             continued,
             self.workspace.load_for(integration.is_none(), &options),
@@ -742,9 +735,19 @@ impl LoadStorage<TrialState> {
     }
 }
 
-struct Phases<'a, T, F> {
+/// Immutable numerical inputs and coordinate layout shared by every load
+/// in a Newton attempt.
+#[derive(Clone, Copy)]
+struct IterationInput<'a> {
+    initial: &'a Vector,
+    branch_rows: &'a [bool],
+    limited_rows: Option<&'a [bool]>,
     coordinate_kinds: Option<&'a [crate::devices::ConvergenceKind]>,
     private_storage: &'a [(usize, usize)],
+    options: &'a NewtonOptions,
+}
+
+struct Phases<T, F> {
     first: IterationPhase,
     previous: Option<T>,
     nonconvergent: F,
@@ -758,7 +761,7 @@ struct Phases<'a, T, F> {
     nodesets: bool,
 }
 
-impl<T, F> Phases<'_, T, F> {
+impl<T, F> Phases<T, F> {
     /// Float is the only mode in which the current load may be accepted.
     /// The first floating pass after a nodeset-fixed phase is compulsory.
     const fn float_converged(
@@ -869,64 +872,61 @@ impl<T> Progress<T> {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one Newton traversal with separately owned load storage and state lifetime"
-)]
+/// Per-attempt progress and disposable iterate buffers. The buffers are
+/// returned to the persistent load workspace on both success and failure.
+struct IterationScratch<T> {
+    progress: Progress<T>,
+    buffers: IterateBuffers,
+}
+
 fn iterate<T, F: Fn(&T) -> bool>(
-    initial: &Vector,
-    branch_rows: &[bool],
-    limited_rows: Option<&[bool]>,
-    options: &NewtonOptions,
-    phases: Phases<'_, T, F>,
+    input: IterationInput<'_>,
+    phases: Phases<T, F>,
     storage: &mut LoadStorage<T>,
     load: impl FnMut(&Vector, IterationPhase, Option<&T>, &mut LoadStorage<T>) -> SpiceResult<T>,
     device_test: impl FnMut(&Vector, &Vector, &T) -> SpiceResult<bool>,
     release_previous: impl Fn(&mut T),
 ) -> Result<NewtonSolution<T>, NewtonFailure<T>> {
-    let mut progress = Progress::default();
-    let mut buffers = std::mem::take(&mut storage.buffers);
+    let mut scratch = IterationScratch {
+        progress: Progress::default(),
+        buffers: std::mem::take(&mut storage.buffers),
+    };
     let result = iterate_inner(
-        initial,
-        branch_rows,
-        limited_rows,
-        options,
+        input,
         phases,
         storage,
         load,
         device_test,
         release_previous,
-        &mut progress,
-        &mut buffers,
+        &mut scratch,
     );
-    storage.buffers = buffers;
+    storage.buffers = scratch.buffers;
     result.map_err(|error| NewtonFailure {
         error,
-        iterations: progress.iterations,
-        resume: progress.resume,
+        iterations: scratch.progress.iterations,
+        resume: scratch.progress.resume,
     })
 }
 
-/// Validate dimensions and numerical options before any disposable load.
-fn validate_iteration_input(
-    initial: &Vector,
-    branch_rows: &[bool],
-    limited_rows: Option<&[bool]>,
-    coordinate_kinds: Option<&[crate::devices::ConvergenceKind]>,
-    options: &NewtonOptions,
-) -> SpiceResult<()> {
-    options.validate()?;
-    let n = initial.len();
-    if n != branch_rows.len()
-        || limited_rows.is_some_and(|rows| rows.len() != n)
-        || coordinate_kinds.is_some_and(|rows| rows.len() != n)
-        || !initial.is_finite()
-    {
-        return Err(failure(
-            "Newton requires a square system, finite solution and matching row kinds",
-        ));
+impl IterationInput<'_> {
+    /// Validate dimensions and numerical options, then initialize the
+    /// disposable iterate workspace before the first load.
+    fn prepare(self, buffers: &mut IterateBuffers) -> SpiceResult<usize> {
+        self.options.validate()?;
+        let n = self.initial.len();
+        if n != self.branch_rows.len()
+            || self.limited_rows.is_some_and(|rows| rows.len() != n)
+            || self.coordinate_kinds.is_some_and(|rows| rows.len() != n)
+            || !self.initial.is_finite()
+        {
+            return Err(failure(
+                "Newton requires a square system, finite solution and matching row kinds",
+            ));
+        }
+        buffers.current.copy_values_from(self.initial);
+        buffers.linear.begin_solve();
+        Ok(n)
     }
-    Ok(())
 }
 
 /// C `NIiter` (`niiter.c`, the SPARSE path) over disposable loads.
@@ -947,33 +947,25 @@ fn validate_iteration_input(
 /// the iterate that pass loaded (C's `CKTrhsOld`, within the tolerances of
 /// the new one) with that load's trial (C's `CKTstate0`); no further load
 /// is made.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "keeps the positional interface explicit at the reference solver or device boundary"
-)]
 fn iterate_inner<T, F: Fn(&T) -> bool>(
-    initial: &Vector,
-    branch_rows: &[bool],
-    limited_rows: Option<&[bool]>,
-    options: &NewtonOptions,
-    phases: Phases<'_, T, F>,
+    input: IterationInput<'_>,
+    phases: Phases<T, F>,
     storage: &mut LoadStorage<T>,
     mut load: impl FnMut(&Vector, IterationPhase, Option<&T>, &mut LoadStorage<T>) -> SpiceResult<T>,
     mut device_test: impl FnMut(&Vector, &Vector, &T) -> SpiceResult<bool>,
     release_previous: impl Fn(&mut T),
-    progress: &mut Progress<T>,
-    buffers: &mut IterateBuffers,
+    scratch: &mut IterationScratch<T>,
 ) -> SpiceResult<NewtonSolution<T>> {
-    validate_iteration_input(
-        initial,
+    let IterationScratch { progress, buffers } = scratch;
+    let n = input.prepare(buffers)?;
+    let IterationInput {
         branch_rows,
         limited_rows,
-        phases.coordinate_kinds,
+        coordinate_kinds,
+        private_storage,
         options,
-    )?;
-    let n = initial.len();
-    buffers.current.copy_values_from(initial);
-    buffers.linear.begin_solve();
+        ..
+    } = input;
     let mut phase = phases.first;
     let mut previous = phases.previous;
     let mut reorder = phases.initial_transient;
@@ -1020,7 +1012,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
                 options.voltage_step,
             );
         }
-        reconstruct_storage(matrix, rhs, &mut buffers.next, phases.private_storage)?;
+        reconstruct_storage(matrix, rhs, &mut buffers.next, private_storage)?;
         trial = progress.checked_trial(buffers, trial, phase, options)?;
         let noncon = flagged
             || iterno == 1
@@ -1028,7 +1020,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
                 &buffers.next,
                 &buffers.current,
                 branch_rows,
-                phases.coordinate_kinds,
+                coordinate_kinds,
                 options,
             )
             || device_test(&buffers.next, &buffers.current, &trial)?;
@@ -1037,7 +1029,7 @@ fn iterate_inner<T, F: Fn(&T) -> bool>(
             phase,
             probe_transient,
             branch_rows,
-            coordinate_kinds: phases.coordinate_kinds,
+            coordinate_kinds,
             options,
         }
         .decide_loaded(linearization, matrix, rhs, buffers)?;
@@ -1540,8 +1532,6 @@ mod tests {
             matrix.set(0, 0, 1.).unwrap();
             matrix.set(1, 1, 1.).unwrap();
             let phases = Phases {
-                coordinate_kinds: None,
-                private_storage: &[],
                 first: IterationPhase::Junction,
                 previous: None,
                 nonconvergent: |_: &()| false,
@@ -1550,10 +1540,14 @@ mod tests {
                 nodesets: false,
             };
             iterate(
-                initial,
-                &[false; 2],
-                None,
-                &options,
+                IterationInput {
+                    initial,
+                    branch_rows: &[false; 2],
+                    limited_rows: None,
+                    coordinate_kinds: None,
+                    private_storage: &[],
+                    options: &options,
+                },
                 phases,
                 storage,
                 |guess, _, _, storage| {
@@ -1712,8 +1706,6 @@ mod tests {
             storage.configure_recovery(false, &options);
             let mut loads = Vec::new();
             let phases = Phases {
-                coordinate_kinds: Some(&[ConvergenceKind::Current]),
-                private_storage: &[],
                 first: IterationPhase::Predict,
                 previous: None,
                 nonconvergent: |_: &usize| false,
@@ -1722,10 +1714,14 @@ mod tests {
                 nodesets: false,
             };
             let solution = iterate(
-                &Vector::zeros(1),
-                &[true],
-                None,
-                &options,
+                IterationInput {
+                    initial: &Vector::zeros(1),
+                    branch_rows: &[true],
+                    limited_rows: None,
+                    coordinate_kinds: Some(&[ConvergenceKind::Current]),
+                    private_storage: &[],
+                    options: &options,
+                },
                 phases,
                 &mut storage,
                 |guess, phase, previous, storage| {

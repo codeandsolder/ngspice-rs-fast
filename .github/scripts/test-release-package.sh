@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # Exercise every release layout and the version guard without uploading.
 set -euo pipefail
+# This metadata-only fixture spans every release architecture. The campaign
+# inherits host-native codegen flags, which cannot describe foreign targets.
+# Keep target-specific Cargo configuration and the managed compiler wrapper.
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 version=$(bash "$root/.github/scripts/release-version.sh" "")
 tag="v$version"
-(cd "$root" && cargo metadata --no-deps --format-version 1 --locked) > "$scratch/metadata.json"
+bash "$root/.github/scripts/test-release-notices.sh"
+# Resolve all target sources once; subsequent archive collectors are offline.
+(cd "$root" && cargo metadata --locked --format-version 1) > "$scratch/metadata.json"
 metadata=$(jq -ce '.packages[] | select(.name == "ngspice-rs") | .metadata.binstall' "$scratch/metadata.json")
 [[ $(bash "$root/.github/scripts/release-version.sh" "$tag") == "$version" ]]
 if bash "$root/.github/scripts/release-version.sh" "v0.0.0-invalid" >/dev/null 2>&1; then
@@ -56,7 +62,35 @@ for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-
     for file in README.md COPYING NOTICE AUTHORS LICENSE-ECL-2.0; do
         cmp "$root/$file" "$unpacked/$name/$file"
     done
-    [[ $(find "$unpacked" -type f | wc -l) -eq 6 ]]
+    notices="$unpacked/$name/dependency-notices"
+    jq -e --arg target "$target" '
+        .package == "ngspice-rs" and .target == $target and
+        (.dependencies | length > 0) and
+        ([.dependencies[].directory] | length == (unique | length))
+    ' "$notices/index.json" >/dev/null
+    # Independently enumerate the binary's normal non-proc-macro tree;
+    # Cargo metadata may conservatively include extra workspace features.
+    (cd "$root" && cargo tree --locked --offline -p ngspice-rs --target "$target" \
+        --edges normal,no-proc-macro --prefix none --format '{p}' --color never) > "$scratch/tree"
+    while read -r dependency dependency_version _; do
+        [[ "$dependency" != ngspice-rs ]] || continue
+        jq -e --arg name "$dependency" --arg version "${dependency_version#v}" '
+            any(.dependencies[]; .name == $name and .version == $version)
+        ' "$notices/index.json" >/dev/null
+    done < "$scratch/tree"
+    # The archived intrinsic and EKV notices are the actual motivating
+    # regression: compare against their exact locked package sources.
+    for dependency in model-compact-intrinsic model-kernel-ekv; do
+        directory=$(jq -er --arg name "$dependency" '.dependencies[]|select(.name==$name)|.directory' "$notices/index.json")
+        source=$(jq -er --arg name "$dependency" '.packages[]|select(.name==$name)|.manifest_path' "$scratch/metadata.json")
+        source=$(dirname -- "$source")
+        cmp "$source/LICENSE" "$notices/$directory/LICENSE"
+        if [[ "$dependency" == model-kernel-ekv ]]; then
+            cmp "$source/NOTICE" "$notices/$directory/NOTICE"
+            cmp "$source/LICENSE-ECL-2.0" "$notices/$directory/LICENSE-ECL-2.0"
+        fi
+    done
+    [[ $(find "$unpacked/$name" -maxdepth 1 -type f | wc -l) -eq 6 ]]
 done
 if bash "$root/.github/scripts/package-release.sh" x86_64-unknown-linux-musl "$tag" "$scratch/target" "$scratch/dist" >/dev/null 2>&1; then
     echo "Existing release archive was overwritten" >&2
