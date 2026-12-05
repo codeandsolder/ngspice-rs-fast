@@ -545,12 +545,7 @@ mod tests {
                 Ok(())
             }
         }
-        fn factory(
-            _card: &RawCard,
-            _nodes: &mut crate::primitives::NodeTable,
-        ) -> crate::primitives::SpiceResult<Box<dyn Device>> {
-            Ok(Box::new(Nothing))
-        }
+        let factory: DeviceFactory = |_, _| Ok(Box::new(Nothing));
 
         let mut registry = Registry::with_builtins();
         let replaced = registry.register(DeviceEntry {

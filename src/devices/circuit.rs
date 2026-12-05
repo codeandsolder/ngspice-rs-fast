@@ -7078,6 +7078,10 @@ mod tests {
     // synthetic cache lookup. Synthetic accepted histories intentionally
     // include equal-length timelines with different interior knots.
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "accepted and rejected transmission-line attempts must preserve the same stamp and history isolation invariants"
+    )]
     fn ltra_attempts_preserve_stamps_and_separate_histories() {
         use super::{LoadRequest, ModelContext};
         use crate::devices::{

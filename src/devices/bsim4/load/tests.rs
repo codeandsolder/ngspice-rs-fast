@@ -134,6 +134,10 @@ impl LoadCkt for Trace {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the ordered load trace and exact field writes must remain correlated for each reference model version"
+)]
 fn load_event_sequence_and_field_values() {
     // Baseline at 302ce72, before splitting the translated load.
     for (version, diode, cap, gate, body, nqs, events, order) in [
@@ -926,6 +930,10 @@ fn assert_conserved(values: &[f64], label: &str) {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "physical row conservation and common-mode invariance are checked across the same aliased topology"
+)]
 fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
     let q = usize::try_from(node::Q).unwrap();
     for polarity in [-1, 1] {
@@ -1053,6 +1061,10 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the channel, charge and partial series are compared on the same independently sampled trajectory"
+)]
 fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -> SpiceResult<()> {
     use crate::maths::taylor::{Jet, differential::Differential};
 
@@ -1086,7 +1098,7 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
                         capModGiven: true,
                         cvchargeMod: mobility % 2,
                         cvchargeModGiven: true,
-                        xpart: [0., 0.5, 1.][mobility as usize % 3],
+                        xpart: [0., 0.5, 1.][usize::try_from(mobility).unwrap() % 3],
                         xpartGiven: true,
                         ..Model::default()
                     },
@@ -1203,6 +1215,10 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
 /// Check terminal incidence and independent history coordinates against the
 /// ordinary scalar stamp, not the physical evaluator's own reconstruction.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "reference stamps, physical incidence and stored history are checked on one ordered mode and topology matrix"
+)]
 fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
     for (polarity, trnqs, xpart) in [-1, 1].into_iter().flat_map(|polarity| {
         [(0, 0.), (1, 0.), (1, 0.5), (1, 1.)].map(|(trnqs, xpart)| (polarity, trnqs, xpart))
@@ -1279,6 +1295,10 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                 )?;
                 let parameters = super::LoadParameters::new(&model, &instance, &size, 300.15);
                 for (drain, gate_voltage) in [(0.8, 1.2), (-0.25, 0.9), (0.8, -0.5)] {
+                    use crate::maths::taylor::{
+                        BranchCapture, ObservedDifferential, differential::Differential,
+                    };
+
                     let p = f64::from(polarity);
                     let voltage = [
                         drain + 0.01,
@@ -1321,9 +1341,7 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                     )?;
                     // The same mode/topology matrix must also have unique
                     // structural comparison identities in a traced germ.
-                    use crate::maths::taylor::{
-                        BranchCapture, ObservedDifferential, differential::Differential,
-                    };
+
                     let capture = std::cell::RefCell::new(BranchCapture::default());
                     let mut traced_instance = instance.clone();
                     let traced = super::physical::evaluate(
@@ -1443,6 +1461,10 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
 /// At exact drain/source equality the physical jet must select its channel
 /// orientation from the one-sided trajectory, not the scalar tie-breaker.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the sided channel and intrinsic charge derivatives share the same orientation boundary and fixture"
+)]
 fn physical_taylor_selects_one_sided_channel_orientation() -> SpiceResult<()> {
     use crate::devices::{Circuit, Limit, ModelContext, TransientTiming};
     use crate::maths::Vector;

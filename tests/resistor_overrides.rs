@@ -460,6 +460,10 @@ impl ngspice_rs::devices::DeviceConvergence for PreparationProbe {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the ordered setters, cache reuse, loading, convergence and stale observations are verified against one prepared state"
+)]
 fn prepared_point_reuses_ordered_setters_for_load_convergence_and_observation() {
     use ngspice_rs::devices::ConvergenceRequest;
     let mut device_circuit = Circuit::new();
@@ -642,42 +646,44 @@ fn prepared_scope_rejects_foreign_and_stale_overrides_and_failed_transition_pres
     );
 }
 
+const CONTEXT_LOAD_CASES: [(&str, &str, &str, &str, f64); 4] = [
+    (
+        "resistor",
+        "r1 a 0 rm m=2\n.model rm r(r=1k tc1=0.01)",
+        "r1",
+        "m",
+        3.,
+    ),
+    (
+        "bjt",
+        "q1 c b 0 qm\n.model qm npn(is=1e-15 bf=100)",
+        "q1",
+        "area",
+        2.,
+    ),
+    (
+        "mos1",
+        "m1 d g 0 0 mm w=10u l=1u\n.model mm nmos level=1 vto=0.5 kp=100u",
+        "m1",
+        "w",
+        12e-6,
+    ),
+    (
+        "bsim4",
+        "m1 d g 0 0 mm w=1u l=0.1u\n.model mm nmos level=54 version=4.8.3",
+        "m1",
+        "w",
+        1.2e-6,
+    ),
+];
+
 #[test]
 #[ignore = "manual throughput benchmark; both paths execute the same physical load"]
 fn prepared_context_load_benchmark() {
     use std::hint::black_box;
     use std::time::Instant;
     const LOADS: usize = 3000;
-    for (label, body, instance, parameter, value) in [
-        (
-            "resistor",
-            "r1 a 0 rm m=2\n.model rm r(r=1k tc1=0.01)",
-            "r1",
-            "m",
-            3.,
-        ),
-        (
-            "bjt",
-            "q1 c b 0 qm\n.model qm npn(is=1e-15 bf=100)",
-            "q1",
-            "area",
-            2.,
-        ),
-        (
-            "mos1",
-            "m1 d g 0 0 mm w=10u l=1u\n.model mm nmos level=1 vto=0.5 kp=100u",
-            "m1",
-            "w",
-            12e-6,
-        ),
-        (
-            "bsim4",
-            "m1 d g 0 0 mm w=1u l=0.1u\n.model mm nmos level=54 version=4.8.3",
-            "m1",
-            "w",
-            1.2e-6,
-        ),
-    ] {
+    for (label, body, instance, parameter, value) in CONTEXT_LOAD_CASES {
         let c = Circuit::from_netlist(&deck(body)).unwrap();
         let base = ModelContext::default();
         let model = base

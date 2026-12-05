@@ -956,7 +956,9 @@ fn aliased_series_resistances_have_no_sensitivity_response() {
 /// Independent ngspice-47 witnesses crossing the `lambda`/`lambdahf` blend.
 /// Both channel equations, both voltage signs, the DC-only exponent correction,
 /// and independent gate/drain excitation are exercised.
-const FREQUENCY_LAMBDA_CASES: [(&str, i32, f64, bool, &str, [(f64, f64); 5]); 7] = [
+type FrequencyLambdaCase = (&'static str, i32, f64, bool, &'static str, [(f64, f64); 5]);
+
+const FREQUENCY_LAMBDA_CASES: [FrequencyLambdaCase; 7] = [
     (
         "mesa",
         2,

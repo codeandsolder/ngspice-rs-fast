@@ -1463,6 +1463,10 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the repeated bound load windows and rollback are compared against one state timeline"
+    )]
     fn bound_load_windows_preserve_history_phase_and_rollback_on_revisits() {
         use crate::devices::{Capacitor, Circuit, Resistor};
         use crate::primitives::NodeId;
