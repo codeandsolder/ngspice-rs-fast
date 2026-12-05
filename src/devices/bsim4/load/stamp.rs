@@ -1,31 +1,10 @@
 //! Ordered nonlinear load stamping from b4ld.c, line900.
-#![expect(
-    non_snake_case,
-    reason = "C-translated equation symbols identify their upstream terms"
-)]
-#![expect(
-    clippy::similar_names,
-    reason = "C equation names preserve the reference distinctions"
-)]
-#![expect(
-    unused_mut,
-    reason = "reference scratch variables may be assigned on different branches"
-)]
-#![expect(
-    clippy::too_many_lines,
-    reason = "preserve cohesive C physics equation sequence"
-)]
-#![expect(
-    clippy::cognitive_complexity,
-    reason = "retain version-specific reference physics branches"
-)]
 use super::{Instance, LoadCkt, Model};
 use super::{
     bias::LoadBias,
-    charge::{CapacitanceStamp, ChargeCurrents, Companion, NqsStamp},
+    charge::{Companion, NqsStamp},
 };
 
-use super::super::nqs_partition::NqsPartition;
 use super::reduction::{mixed, residual, sum};
 
 /// Capture the physical static equations before the affine reduction.
@@ -135,6 +114,1169 @@ fn partition_entry(coupled: bool, capacitance: f64, terms: [(f64, f64); 3]) -> f
     }
 }
 
+/// Affine current row in physical gate, drain, source and bulk coordinates.
+#[derive(Default)]
+struct CurrentRow {
+    equivalent: f64,
+    gate: f64,
+    drain: f64,
+    source: f64,
+    bulk: f64,
+}
+
+struct ChannelRows {
+    transconductance: f64,
+    body_transconductance: f64,
+    forward_sum: f64,
+    reverse_sum: f64,
+    drain_equivalent: f64,
+    drain_bulk_equivalent: f64,
+    source_bulk_equivalent: f64,
+    bulk_drain: f64,
+    bulk_source: f64,
+    drain_substrate: CurrentRow,
+    source_substrate: CurrentRow,
+}
+
+impl ChannelRows {
+    fn new(model: &Model, here: &Instance, bias: &LoadBias, current: f64) -> Self {
+        let scale = f64::from(model.r#type);
+        let substrate = here.gbds + here.gbgs + here.gbbs;
+        if here.mode >= 0 {
+            Self {
+                transconductance: here.gm,
+                body_transconductance: here.gmbs,
+                forward_sum: here.gm + here.gmbs,
+                reverse_sum: 0.,
+                drain_equivalent: scale
+                    * residual([
+                        (current, 1.),
+                        (-here.gds, bias.vds),
+                        (-here.gm, bias.vgs),
+                        (-here.gmbs, bias.vbs),
+                    ]),
+                drain_bulk_equivalent: scale
+                    * residual([
+                        (here.csub, 1.),
+                        (here.Igidl, 1.),
+                        (-(here.gbds + here.ggidld), bias.vds),
+                        (-(here.gbgs + here.ggidlg), bias.vgs),
+                        (-(here.gbbs + here.ggidlb), bias.vbs),
+                    ]),
+                source_bulk_equivalent: scale
+                    * residual([
+                        (here.Igisl, 1.),
+                        (here.ggisls, bias.vds),
+                        (-here.ggislg, bias.vgd),
+                        (-here.ggislb, bias.vbd),
+                    ]),
+                bulk_drain: -here.gbds,
+                bulk_source: substrate,
+                drain_substrate: CurrentRow {
+                    gate: here.gbgs,
+                    drain: here.gbds,
+                    bulk: here.gbbs,
+                    source: -(here.gbgs + here.gbds + here.gbbs),
+                    ..CurrentRow::default()
+                },
+                source_substrate: CurrentRow::default(),
+            }
+        } else {
+            let transconductance = -here.gm;
+            let body_transconductance = -here.gmbs;
+            Self {
+                transconductance,
+                body_transconductance,
+                forward_sum: 0.,
+                reverse_sum: -(transconductance + body_transconductance),
+                drain_equivalent: f64::from(-model.r#type)
+                    * residual([
+                        (current, 1.),
+                        (here.gds, bias.vds),
+                        (transconductance, bias.vgd),
+                        (body_transconductance, bias.vbd),
+                    ]),
+                source_bulk_equivalent: scale
+                    * residual([
+                        (here.csub, 1.),
+                        (here.Igisl, 1.),
+                        (here.gbds + here.ggisls, bias.vds),
+                        (-(here.gbgs + here.ggislg), bias.vgd),
+                        (-(here.gbbs + here.ggislb), bias.vbd),
+                    ]),
+                drain_bulk_equivalent: scale
+                    * residual([
+                        (here.Igidl, 1.),
+                        (-here.ggidld, bias.vds),
+                        (-here.ggidlg, bias.vgs),
+                        (-here.ggidlb, bias.vbs),
+                    ]),
+                bulk_drain: substrate,
+                bulk_source: -here.gbds,
+                drain_substrate: CurrentRow::default(),
+                source_substrate: CurrentRow {
+                    gate: here.gbgs,
+                    source: here.gbds,
+                    bulk: here.gbbs,
+                    drain: -(here.gbgs + here.gbds + here.gbbs),
+                    ..CurrentRow::default()
+                },
+            }
+        }
+    }
+}
+
+struct GateCurrents {
+    source: CurrentRow,
+    drain: CurrentRow,
+    bulk: CurrentRow,
+    total: CurrentRow,
+}
+
+impl GateCurrents {
+    fn channel(model: &Model, here: &Instance, bias: &LoadBias) -> (CurrentRow, CurrentRow) {
+        if model.igcMod == 0 {
+            return (CurrentRow::default(), CurrentRow::default());
+        }
+        let scale = f64::from(model.r#type);
+        if here.mode >= 0 {
+            let source = CurrentRow {
+                gate: here.gIgsg + here.gIgcsg,
+                drain: here.gIgcsd,
+                source: here.gIgss + here.gIgcss,
+                bulk: here.gIgcsb,
+                equivalent: scale
+                    * residual([
+                        (here.Igs, 1.),
+                        (here.Igcs, 1.),
+                        (-(here.gIgsg + here.gIgcsg), bias.vgs),
+                        (-here.gIgcsd, bias.vds),
+                        (-here.gIgcsb, bias.vbs),
+                    ]),
+            };
+            let drain = CurrentRow {
+                gate: here.gIgdg + here.gIgcdg,
+                drain: here.gIgdd + here.gIgcdd,
+                source: here.gIgcds,
+                bulk: here.gIgcdb,
+                equivalent: scale
+                    * residual([
+                        (here.Igd, 1.),
+                        (here.Igcd, 1.),
+                        (-here.gIgdg, bias.vgd),
+                        (-here.gIgcdg, bias.vgs),
+                        (-here.gIgcdd, bias.vds),
+                        (-here.gIgcdb, bias.vbs),
+                    ]),
+            };
+            (source, drain)
+        } else {
+            let source = CurrentRow {
+                gate: here.gIgsg + here.gIgcdg,
+                drain: here.gIgcds,
+                source: here.gIgss + here.gIgcdd,
+                bulk: here.gIgcdb,
+                equivalent: scale
+                    * residual([
+                        (here.Igs, 1.),
+                        (here.Igcd, 1.),
+                        (-here.gIgsg, bias.vgs),
+                        (-here.gIgcdg, bias.vgd),
+                        (here.gIgcdd, bias.vds),
+                        (-here.gIgcdb, bias.vbd),
+                    ]),
+            };
+            let drain = CurrentRow {
+                gate: here.gIgdg + here.gIgcsg,
+                drain: here.gIgdd + here.gIgcss,
+                source: here.gIgcsd,
+                bulk: here.gIgcsb,
+                equivalent: scale
+                    * residual([
+                        (here.Igd, 1.),
+                        (here.Igcs, 1.),
+                        (-(here.gIgdg + here.gIgcsg), bias.vgd),
+                        (here.gIgcsd, bias.vds),
+                        (-here.gIgcsb, bias.vbd),
+                    ]),
+            };
+            (source, drain)
+        }
+    }
+
+    fn bulk(model: &Model, here: &Instance, bias: &LoadBias) -> CurrentRow {
+        if model.igbMod == 0 {
+            return CurrentRow::default();
+        }
+        let scale = f64::from(model.r#type);
+        if here.mode >= 0 {
+            CurrentRow {
+                gate: here.gIgbg,
+                drain: here.gIgbd,
+                source: here.gIgbs,
+                bulk: here.gIgbb,
+                equivalent: scale
+                    * residual([
+                        (here.Igb, 1.),
+                        (-here.gIgbg, bias.vgs),
+                        (-here.gIgbd, bias.vds),
+                        (-here.gIgbb, bias.vbs),
+                    ]),
+            }
+        } else {
+            CurrentRow {
+                gate: here.gIgbg,
+                drain: here.gIgbs,
+                source: here.gIgbd,
+                bulk: here.gIgbb,
+                equivalent: scale
+                    * residual([
+                        (here.Igb, 1.),
+                        (-here.gIgbg, bias.vgd),
+                        (here.gIgbd, bias.vds),
+                        (-here.gIgbb, bias.vbd),
+                    ]),
+            }
+        }
+    }
+
+    fn new(model: &Model, here: &Instance, bias: &LoadBias) -> Self {
+        let (source, drain) = Self::channel(model, here, bias);
+        let bulk = Self::bulk(model, here, bias);
+        let total = if model.igcMod != 0 || model.igbMod != 0 {
+            CurrentRow {
+                gate: sum([source.gate, drain.gate, bulk.gate]),
+                drain: sum([source.drain, drain.drain, bulk.drain]),
+                source: sum([source.source, drain.source, bulk.source]),
+                bulk: sum([source.bulk, drain.bulk, bulk.bulk]),
+                equivalent: sum([source.equivalent, drain.equivalent, bulk.equivalent]),
+            }
+        } else {
+            CurrentRow::default()
+        };
+        Self {
+            source,
+            drain,
+            bulk,
+            total,
+        }
+    }
+}
+
+#[derive(Default)]
+struct GateResistance {
+    row: CurrentRow,
+    conductance: f64,
+}
+
+impl GateResistance {
+    fn new(here: &Instance, bias: &LoadBias) -> Self {
+        if !matches!(here.rgateMod, 2 | 3) {
+            return Self::default();
+        }
+        let drop = if here.rgateMod == 2 {
+            bias.vges - bias.vgs
+        } else {
+            bias.vgms - bias.vgs
+        };
+        let (drain, source) = if here.mode >= 0 {
+            (here.gcrgd * drop, here.gcrgs * drop)
+        } else {
+            (here.gcrgs * drop, here.gcrgd * drop)
+        };
+        let gate = here.gcrgg * drop;
+        let bulk = here.gcrgb * drop;
+        let equivalent = if here.mode >= 0 {
+            -residual([(drain, bias.vds), (gate, bias.vgs), (bulk, bias.vbs)])
+        } else {
+            -residual([(gate, bias.vgd), (-source, bias.vds), (bulk, bias.vbd)])
+        };
+        Self {
+            row: CurrentRow {
+                equivalent,
+                gate: gate - here.gcrg,
+                drain,
+                source,
+                bulk,
+            },
+            conductance: here.gcrg,
+        }
+    }
+}
+
+#[derive(Default)]
+struct SeriesResistance {
+    source: CurrentRow,
+    drain: CurrentRow,
+    source_conductance: f64,
+    drain_conductance: f64,
+    source_contact: f64,
+    drain_contact: f64,
+}
+
+impl SeriesResistance {
+    fn new(model: &Model, here: &Instance, bias: &LoadBias) -> Self {
+        if model.rdsMod == 0 {
+            return Self {
+                source_contact: here.sourceConductance,
+                drain_contact: here.drainConductance,
+                ..Self::default()
+            };
+        }
+        if model.rdsMod != 1 {
+            return Self::default();
+        }
+        Self {
+            source: CurrentRow {
+                equivalent: f64::from(model.r#type)
+                    * residual([
+                        (here.gstotd, bias.vds),
+                        (here.gstotg, bias.vgs),
+                        (here.gstotb, bias.vbs),
+                    ]),
+                drain: here.gstotd,
+                gate: here.gstotg,
+                source: here.gstots - here.gstot,
+                bulk: here.gstotb,
+            },
+            drain: CurrentRow {
+                equivalent: f64::from(-model.r#type)
+                    * residual([
+                        (here.gdtotd, bias.vds),
+                        (here.gdtotg, bias.vgs),
+                        (here.gdtotb, bias.vbs),
+                    ]),
+                drain: here.gdtotd - here.gdtot,
+                gate: here.gdtotg,
+                source: here.gdtots,
+                bulk: here.gdtotb,
+            },
+            source_conductance: here.gstot,
+            drain_conductance: here.gdtot,
+            ..Self::default()
+        }
+    }
+}
+
+/// Prepared physical rows and companion terms. Emission order is kept separate
+/// from the orientation-dependent affine reduction.
+struct Stamp<'a> {
+    model: &'a Model,
+    here: &'a Instance,
+    companion: &'a Companion,
+    channel: ChannelRows,
+    gate: GateCurrents,
+    gate_resistance: GateResistance,
+    series: SeriesResistance,
+    junction_drain: f64,
+    junction_source: f64,
+    mult_i: f64,
+    mult_q: f64,
+    deficit: f64,
+    coupled: bool,
+}
+
+impl<'a> Stamp<'a> {
+    fn new(
+        model: &'a Model,
+        here: &'a Instance,
+        bias: &LoadBias,
+        current: f64,
+        companion: &'a Companion,
+    ) -> Self {
+        let deficit = bias.qdef * here.gtau;
+        let [junction_drain, junction_source] = if here.rbodyMod == 0 {
+            [here.gbd, here.gbs]
+        } else {
+            [0., 0.]
+        };
+        Self {
+            model,
+            here,
+            companion,
+            channel: ChannelRows::new(model, here, bias, current),
+            gate: GateCurrents::new(model, here, bias),
+            gate_resistance: GateResistance::new(here, bias),
+            series: SeriesResistance::new(model, here, bias),
+            junction_drain,
+            junction_source,
+            mult_i: here.mult_i * here.m,
+            mult_q: here.mult_q * here.m,
+            deficit,
+            coupled: companion.nqs.partition_coupled || !deficit.is_finite(),
+        }
+    }
+
+    fn rhs(&self, ckt: &mut impl LoadCkt, bias: &LoadBias) {
+        let here = self.here;
+        let model = self.model;
+        let mut charge = self.companion.currents;
+        let mut equilibrium = self.companion.nqs.cqcheq;
+        let mut deficit_current = self.companion.nqs.cqdef;
+        let mut gate_equivalent = self.gate_resistance.row.equivalent;
+        let junction_source;
+        let junction_drain;
+        if model.r#type > 0 {
+            junction_source = mixed((1., here.cbs), (-here.gbs, bias.vbs_jct));
+            junction_drain = mixed((1., here.cbd), (-here.gbd, bias.vbd_jct));
+        } else {
+            junction_source = -mixed((1., here.cbs), (-here.gbs, bias.vbs_jct));
+            junction_drain = -mixed((1., here.cbd), (-here.gbd, bias.vbd_jct));
+            charge.ceqqg = -charge.ceqqg;
+            charge.ceqqd = -charge.ceqqd;
+            charge.ceqqb = -charge.ceqqb;
+            gate_equivalent = -gate_equivalent;
+            if here.trnqsMod != 0 {
+                deficit_current = -deficit_current;
+                equilibrium = -equilibrium;
+            }
+            if here.rbodyMod != 0 {
+                charge.ceqqjs = -charge.ceqqjs;
+                charge.ceqqjd = -charge.ceqqjd;
+            }
+            if here.rgateMod == 3 {
+                charge.ceqqgmid = -charge.ceqqgmid;
+            }
+        }
+        ckt.rhs(
+            here.dNodePrime,
+            residual([
+                (
+                    self.mult_i,
+                    sum([
+                        junction_drain,
+                        -self.channel.drain_bulk_equivalent,
+                        self.series.drain.equivalent,
+                        -self.channel.drain_equivalent,
+                        self.gate.drain.equivalent,
+                    ]),
+                ),
+                (-self.mult_q, charge.ceqqd),
+            ]),
+        );
+        ckt.rhs(
+            here.gNodePrime,
+            mixed(
+                (-self.mult_q, charge.ceqqg),
+                (
+                    self.mult_i,
+                    sum([gate_equivalent, -self.gate.total.equivalent]),
+                ),
+            ),
+        );
+        if here.rgateMod == 2 {
+            ckt.rhs(here.gNodeExt, -(self.mult_i * gate_equivalent));
+        } else if here.rgateMod == 3 {
+            ckt.rhs(
+                here.gNodeMid,
+                -mixed(
+                    (self.mult_q, charge.ceqqgmid),
+                    (self.mult_i, gate_equivalent),
+                ),
+            );
+        }
+        if here.rbodyMod == 0 {
+            ckt.rhs(
+                here.bNodePrime,
+                residual([
+                    (
+                        self.mult_i,
+                        sum([
+                            self.channel.drain_bulk_equivalent,
+                            self.channel.source_bulk_equivalent,
+                            -junction_drain,
+                            -junction_source,
+                            self.gate.bulk.equivalent,
+                        ]),
+                    ),
+                    (-self.mult_q, charge.ceqqb),
+                ]),
+            );
+            ckt.rhs(
+                here.sNodePrime,
+                residual([
+                    (
+                        self.mult_i,
+                        sum([
+                            self.channel.drain_equivalent,
+                            -self.channel.source_bulk_equivalent,
+                            junction_source,
+                            -self.series.source.equivalent,
+                            self.gate.source.equivalent,
+                        ]),
+                    ),
+                    (
+                        self.mult_q,
+                        sum([charge.ceqqg, charge.ceqqb, charge.ceqqd, charge.ceqqgmid]),
+                    ),
+                ]),
+            );
+        } else {
+            ckt.rhs(
+                here.dbNode,
+                -mixed((self.mult_i, junction_drain), (self.mult_q, charge.ceqqjd)),
+            );
+            ckt.rhs(
+                here.bNodePrime,
+                residual([
+                    (
+                        self.mult_i,
+                        sum([
+                            self.channel.drain_bulk_equivalent,
+                            self.channel.source_bulk_equivalent,
+                            self.gate.bulk.equivalent,
+                        ]),
+                    ),
+                    (-self.mult_q, charge.ceqqb),
+                ]),
+            );
+            ckt.rhs(
+                here.sbNode,
+                -mixed((self.mult_i, junction_source), (self.mult_q, charge.ceqqjs)),
+            );
+            ckt.rhs(
+                here.sNodePrime,
+                residual([
+                    (
+                        self.mult_i,
+                        sum([
+                            self.channel.drain_equivalent,
+                            -self.channel.source_bulk_equivalent,
+                            junction_source,
+                            -self.series.source.equivalent,
+                            self.gate.source.equivalent,
+                        ]),
+                    ),
+                    (
+                        self.mult_q,
+                        sum([
+                            charge.ceqqd,
+                            charge.ceqqg,
+                            charge.ceqqb,
+                            charge.ceqqjd,
+                            charge.ceqqjs,
+                            charge.ceqqgmid,
+                        ]),
+                    ),
+                ]),
+            );
+        }
+        if model.rdsMod != 0 {
+            ckt.rhs(here.dNode, -(self.mult_i * self.series.drain.equivalent));
+            ckt.rhs(here.sNode, self.mult_i * self.series.source.equivalent);
+        }
+        if here.trnqsMod != 0 {
+            ckt.rhs(here.qNode, here.m * (equilibrium - deficit_current));
+        }
+    }
+
+    fn gate_prime_matrix(&self, ckt: &mut impl LoadCkt, conductances: [f64; 4]) {
+        let here = self.here;
+        let cap = &self.companion.capacitance;
+        let nqs = &self.companion.nqs;
+        for (column, charge, current) in [
+            (here.gNodePrime, cap.gcggb - nqs.ggtg, conductances[0]),
+            (here.dNodePrime, cap.gcgdb - nqs.ggtd, conductances[1]),
+            (here.sNodePrime, cap.gcgsb - nqs.ggts, conductances[2]),
+            (here.bNodePrime, cap.gcgbb - nqs.ggtb, conductances[3]),
+        ] {
+            ckt.matrix(
+                here.gNodePrime,
+                column,
+                mixed((self.mult_q, charge), (self.mult_i, current)),
+            );
+        }
+    }
+
+    fn gate_matrix(&self, ckt: &mut impl LoadCkt) {
+        let here = self.here;
+        let cap = &self.companion.capacitance;
+        if here.rgateMod == 1 {
+            ckt.matrix(here.gNodeExt, here.gNodeExt, self.mult_i * here.grgeltd);
+            ckt.matrix(
+                here.gNodePrime,
+                here.gNodeExt,
+                -(self.mult_i * here.grgeltd),
+            );
+            ckt.matrix(
+                here.gNodeExt,
+                here.gNodePrime,
+                -(self.mult_i * here.grgeltd),
+            );
+            self.gate_prime_matrix(
+                ckt,
+                [
+                    here.grgeltd + self.gate.total.gate,
+                    self.gate.total.drain,
+                    self.gate.total.source,
+                    self.gate.total.bulk,
+                ],
+            );
+        } else if here.rgateMod == 2 {
+            ckt.matrix(
+                here.gNodeExt,
+                here.gNodeExt,
+                self.mult_i * self.gate_resistance.conductance,
+            );
+            ckt.matrix(
+                here.gNodeExt,
+                here.gNodePrime,
+                self.mult_i * self.gate_resistance.row.gate,
+            );
+            ckt.matrix(
+                here.gNodeExt,
+                here.dNodePrime,
+                self.mult_i * self.gate_resistance.row.drain,
+            );
+            ckt.matrix(
+                here.gNodeExt,
+                here.sNodePrime,
+                self.mult_i * self.gate_resistance.row.source,
+            );
+            ckt.matrix(
+                here.gNodeExt,
+                here.bNodePrime,
+                self.mult_i * self.gate_resistance.row.bulk,
+            );
+            ckt.matrix(
+                here.gNodePrime,
+                here.gNodeExt,
+                -(self.mult_i * self.gate_resistance.conductance),
+            );
+            self.gate_prime_matrix(
+                ckt,
+                [
+                    self.gate.total.gate - self.gate_resistance.row.gate,
+                    self.gate.total.drain - self.gate_resistance.row.drain,
+                    self.gate.total.source - self.gate_resistance.row.source,
+                    self.gate.total.bulk - self.gate_resistance.row.bulk,
+                ],
+            );
+        } else if here.rgateMod == 3 {
+            ckt.matrix(here.gNodeExt, here.gNodeExt, self.mult_i * here.grgeltd);
+            ckt.matrix(here.gNodeExt, here.gNodeMid, -(self.mult_i * here.grgeltd));
+            ckt.matrix(here.gNodeMid, here.gNodeExt, -(self.mult_i * here.grgeltd));
+            ckt.matrix(
+                here.gNodeMid,
+                here.gNodeMid,
+                mixed(
+                    (self.mult_i, here.grgeltd + self.gate_resistance.conductance),
+                    (self.mult_q, cap.gcgmgmb),
+                ),
+            );
+            ckt.matrix(
+                here.gNodeMid,
+                here.dNodePrime,
+                mixed(
+                    (self.mult_i, self.gate_resistance.row.drain),
+                    (self.mult_q, cap.gcgmdb),
+                ),
+            );
+            ckt.matrix(
+                here.gNodeMid,
+                here.gNodePrime,
+                self.mult_i * self.gate_resistance.row.gate,
+            );
+            ckt.matrix(
+                here.gNodeMid,
+                here.sNodePrime,
+                mixed(
+                    (self.mult_i, self.gate_resistance.row.source),
+                    (self.mult_q, cap.gcgmsb),
+                ),
+            );
+            ckt.matrix(
+                here.gNodeMid,
+                here.bNodePrime,
+                mixed(
+                    (self.mult_i, self.gate_resistance.row.bulk),
+                    (self.mult_q, cap.gcgmbb),
+                ),
+            );
+            ckt.matrix(here.dNodePrime, here.gNodeMid, self.mult_q * cap.gcdgmb);
+            ckt.matrix(
+                here.gNodePrime,
+                here.gNodeMid,
+                -(self.mult_i * self.gate_resistance.conductance),
+            );
+            ckt.matrix(here.sNodePrime, here.gNodeMid, self.mult_q * cap.gcsgmb);
+            ckt.matrix(here.bNodePrime, here.gNodeMid, self.mult_q * cap.gcbgmb);
+            self.gate_prime_matrix(
+                ckt,
+                [
+                    self.gate.total.gate - self.gate_resistance.row.gate,
+                    self.gate.total.drain - self.gate_resistance.row.drain,
+                    self.gate.total.source - self.gate_resistance.row.source,
+                    self.gate.total.bulk - self.gate_resistance.row.bulk,
+                ],
+            );
+        } else {
+            self.gate_prime_matrix(
+                ckt,
+                [
+                    self.gate.total.gate,
+                    self.gate.total.drain,
+                    self.gate.total.source,
+                    self.gate.total.bulk,
+                ],
+            );
+        }
+    }
+
+    fn series_matrix(&self, ckt: &mut impl LoadCkt) {
+        let here = self.here;
+        let model = self.model;
+        if model.rdsMod != 0 {
+            ckt.matrix(
+                here.dNode,
+                here.gNodePrime,
+                self.mult_i * self.series.drain.gate,
+            );
+            ckt.matrix(
+                here.dNode,
+                here.sNodePrime,
+                self.mult_i * self.series.drain.source,
+            );
+            ckt.matrix(
+                here.dNode,
+                here.bNodePrime,
+                self.mult_i * self.series.drain.bulk,
+            );
+            ckt.matrix(
+                here.sNode,
+                here.dNodePrime,
+                self.mult_i * self.series.source.drain,
+            );
+            ckt.matrix(
+                here.sNode,
+                here.gNodePrime,
+                self.mult_i * self.series.source.gate,
+            );
+            ckt.matrix(
+                here.sNode,
+                here.bNodePrime,
+                self.mult_i * self.series.source.bulk,
+            );
+        }
+    }
+
+    fn drain_matrix(&self, ckt: &mut impl LoadCkt) {
+        let here = self.here;
+        let cap = &self.companion.capacitance;
+        let nqs = &self.companion.nqs;
+        ckt.matrix(
+            here.dNodePrime,
+            here.dNodePrime,
+            mixed(
+                (
+                    self.mult_i,
+                    sum([
+                        self.series.drain_contact,
+                        here.gds,
+                        here.gbd,
+                        -self.series.drain.drain,
+                        self.channel.reverse_sum,
+                        self.channel.drain_substrate.drain,
+                        -self.gate.drain.drain,
+                    ]),
+                ),
+                (
+                    self.mult_q,
+                    partition_entry(
+                        self.coupled,
+                        cap.gcddb,
+                        [
+                            (self.deficit, nqs.partition.drain.partials.drain),
+                            (cap.gcddb, 1.),
+                            (nqs.partition.drain.value, nqs.ggtd),
+                        ],
+                    ),
+                ),
+            ),
+        );
+        ckt.matrix(
+            here.dNodePrime,
+            here.dNode,
+            -(self.mult_i * (self.series.drain_contact + self.series.drain_conductance)),
+        );
+        ckt.matrix(
+            here.dNodePrime,
+            here.gNodePrime,
+            mixed(
+                (
+                    self.mult_i,
+                    sum([
+                        self.channel.transconductance,
+                        -self.series.drain.gate,
+                        self.channel.drain_substrate.gate,
+                        -self.gate.drain.gate,
+                    ]),
+                ),
+                (
+                    self.mult_q,
+                    partition_entry(
+                        self.coupled,
+                        cap.gcdgb,
+                        [
+                            (nqs.partition.drain.value, nqs.ggtg),
+                            (self.deficit, nqs.partition.drain.partials.gate),
+                            (cap.gcdgb, 1.),
+                        ],
+                    ),
+                ),
+            ),
+        );
+        ckt.matrix(
+            here.dNodePrime,
+            here.sNodePrime,
+            -(mixed(
+                (
+                    self.mult_i,
+                    sum([
+                        here.gds,
+                        self.series.drain.source,
+                        self.gate.drain.source,
+                        self.channel.forward_sum,
+                        -self.channel.drain_substrate.source,
+                    ]),
+                ),
+                (
+                    -self.mult_q,
+                    partition_entry(
+                        self.coupled,
+                        cap.gcdsb,
+                        [
+                            (nqs.partition.drain.value, nqs.ggts),
+                            (self.deficit, nqs.partition.drain.partials.source),
+                            (cap.gcdsb, 1.),
+                        ],
+                    ),
+                ),
+            )),
+        );
+        ckt.matrix(
+            here.dNodePrime,
+            here.bNodePrime,
+            -(mixed(
+                (
+                    self.mult_i,
+                    sum([
+                        self.junction_drain,
+                        self.series.drain.bulk,
+                        -self.channel.body_transconductance,
+                        -self.channel.drain_substrate.bulk,
+                        self.gate.drain.bulk,
+                    ]),
+                ),
+                (
+                    -self.mult_q,
+                    partition_entry(
+                        self.coupled,
+                        cap.gcdbb,
+                        [
+                            (nqs.partition.drain.value, nqs.ggtb),
+                            (cap.gcdbb, 1.),
+                            (self.deficit, nqs.partition.drain.partials.bulk),
+                        ],
+                    ),
+                ),
+            )),
+        );
+        ckt.matrix(
+            here.dNode,
+            here.dNodePrime,
+            -(self.mult_i * (self.series.drain_contact - self.series.drain.drain)),
+        );
+        ckt.matrix(
+            here.dNode,
+            here.dNode,
+            self.mult_i * (self.series.drain_contact + self.series.drain_conductance),
+        );
+    }
+
+    fn source_matrix(&self, ckt: &mut impl LoadCkt) {
+        let here = self.here;
+        let cap = &self.companion.capacitance;
+        let nqs = &self.companion.nqs;
+        ckt.matrix(
+            here.sNodePrime,
+            here.dNodePrime,
+            -(mixed(
+                (
+                    self.mult_i,
+                    sum([
+                        here.gds,
+                        self.series.source.drain,
+                        self.channel.reverse_sum,
+                        -self.channel.source_substrate.drain,
+                        self.gate.source.drain,
+                    ]),
+                ),
+                (
+                    -self.mult_q,
+                    partition_entry(
+                        self.coupled,
+                        cap.gcsdb,
+                        [
+                            (self.deficit, nqs.partition.source.partials.drain),
+                            (nqs.partition.source.value, nqs.ggtd),
+                            (cap.gcsdb, 1.),
+                        ],
+                    ),
+                ),
+            )),
+        );
+        ckt.matrix(
+            here.sNodePrime,
+            here.gNodePrime,
+            mixed(
+                (
+                    self.mult_q,
+                    partition_entry(
+                        self.coupled,
+                        cap.gcsgb,
+                        [
+                            (cap.gcsgb, 1.),
+                            (nqs.partition.source.value, nqs.ggtg),
+                            (self.deficit, nqs.partition.source.partials.gate),
+                        ],
+                    ),
+                ),
+                (
+                    self.mult_i,
+                    sum([
+                        self.channel.source_substrate.gate,
+                        -self.channel.transconductance,
+                        -self.series.source.gate,
+                        -self.gate.source.gate,
+                    ]),
+                ),
+            ),
+        );
+        ckt.matrix(
+            here.sNodePrime,
+            here.sNodePrime,
+            mixed(
+                (
+                    self.mult_i,
+                    sum([
+                        self.series.source_contact,
+                        here.gds,
+                        here.gbs,
+                        -self.gate.source.source,
+                        -self.series.source.source,
+                        self.channel.forward_sum,
+                        self.channel.source_substrate.source,
+                    ]),
+                ),
+                (
+                    self.mult_q,
+                    partition_entry(
+                        self.coupled,
+                        cap.gcssb,
+                        [
+                            (nqs.partition.source.value, nqs.ggts),
+                            (self.deficit, nqs.partition.source.partials.source),
+                            (cap.gcssb, 1.),
+                        ],
+                    ),
+                ),
+            ),
+        );
+        ckt.matrix(
+            here.sNodePrime,
+            here.sNode,
+            -(self.mult_i * (self.series.source_contact + self.series.source_conductance)),
+        );
+        ckt.matrix(
+            here.sNodePrime,
+            here.bNodePrime,
+            -(mixed(
+                (
+                    self.mult_i,
+                    sum([
+                        self.junction_source,
+                        self.series.source.bulk,
+                        self.channel.body_transconductance,
+                        -self.channel.source_substrate.bulk,
+                        self.gate.source.bulk,
+                    ]),
+                ),
+                (
+                    -self.mult_q,
+                    partition_entry(
+                        self.coupled,
+                        cap.gcsbb,
+                        [
+                            (cap.gcsbb, 1.),
+                            (nqs.partition.source.value, nqs.ggtb),
+                            (self.deficit, nqs.partition.source.partials.bulk),
+                        ],
+                    ),
+                ),
+            )),
+        );
+        ckt.matrix(
+            here.sNode,
+            here.sNodePrime,
+            -(self.mult_i * (self.series.source_contact - self.series.source.source)),
+        );
+        ckt.matrix(
+            here.sNode,
+            here.sNode,
+            self.mult_i * (self.series.source_contact + self.series.source_conductance),
+        );
+    }
+
+    fn bulk_matrix(&self, ckt: &mut impl LoadCkt) {
+        let here = self.here;
+        let cap = &self.companion.capacitance;
+        ckt.matrix(
+            here.bNodePrime,
+            here.dNodePrime,
+            mixed(
+                (self.mult_q, cap.gcbdb),
+                (
+                    -self.mult_i,
+                    sum([
+                        self.junction_drain,
+                        -self.channel.bulk_drain,
+                        self.gate.bulk.drain,
+                    ]),
+                ),
+            ),
+        );
+        ckt.matrix(
+            here.bNodePrime,
+            here.gNodePrime,
+            mixed(
+                (self.mult_q, cap.gcbgb),
+                (-self.mult_i, here.gbgs + self.gate.bulk.gate),
+            ),
+        );
+        ckt.matrix(
+            here.bNodePrime,
+            here.sNodePrime,
+            mixed(
+                (self.mult_q, cap.gcbsb),
+                (
+                    -self.mult_i,
+                    sum([
+                        self.junction_source,
+                        -self.channel.bulk_source,
+                        self.gate.bulk.source,
+                    ]),
+                ),
+            ),
+        );
+        ckt.matrix(
+            here.bNodePrime,
+            here.bNodePrime,
+            mixed(
+                (
+                    self.mult_i,
+                    sum([
+                        self.junction_drain,
+                        self.junction_source,
+                        -here.gbbs,
+                        -self.gate.bulk.bulk,
+                    ]),
+                ),
+                (self.mult_q, cap.gcbbb),
+            ),
+        );
+        super::super::stamp_common::leakage(here, self.mult_i, |row, col, value| {
+            ckt.matrix(row, col, value);
+        });
+    }
+
+    fn body_matrix(&self, ckt: &mut impl LoadCkt) {
+        let here = self.here;
+        let cap = &self.companion.capacitance;
+        if here.rbodyMod != 0 {
+            ckt.matrix(
+                here.dNodePrime,
+                here.dbNode,
+                mixed((self.mult_q, cap.gcdbdb), (-self.mult_i, here.gbd)),
+            );
+            ckt.matrix(
+                here.sNodePrime,
+                here.sbNode,
+                -(mixed((self.mult_i, here.gbs), (-self.mult_q, cap.gcsbsb))),
+            );
+            ckt.matrix(
+                here.dbNode,
+                here.dNodePrime,
+                mixed((self.mult_q, cap.gcdbdb), (-self.mult_i, here.gbd)),
+            );
+            ckt.matrix(
+                here.dbNode,
+                here.dbNode,
+                mixed(
+                    (self.mult_i, here.gbd + here.grbpd + here.grbdb),
+                    (-self.mult_q, cap.gcdbdb),
+                ),
+            );
+            ckt.matrix(here.dbNode, here.bNodePrime, -(self.mult_i * here.grbpd));
+            ckt.matrix(here.dbNode, here.bNode, -(self.mult_i * here.grbdb));
+            ckt.matrix(here.bNodePrime, here.dbNode, -(self.mult_i * here.grbpd));
+            ckt.matrix(here.bNodePrime, here.bNode, -(self.mult_i * here.grbpb));
+            ckt.matrix(here.bNodePrime, here.sbNode, -(self.mult_i * here.grbps));
+            ckt.matrix(
+                here.bNodePrime,
+                here.bNodePrime,
+                self.mult_i * (here.grbpd + here.grbps + here.grbpb),
+            );
+            ckt.matrix(
+                here.sbNode,
+                here.sNodePrime,
+                mixed((self.mult_q, cap.gcsbsb), (-self.mult_i, here.gbs)),
+            );
+            ckt.matrix(here.sbNode, here.bNodePrime, -(self.mult_i * here.grbps));
+            ckt.matrix(here.sbNode, here.bNode, -(self.mult_i * here.grbsb));
+            ckt.matrix(
+                here.sbNode,
+                here.sbNode,
+                mixed(
+                    (self.mult_i, here.gbs + here.grbps + here.grbsb),
+                    (-self.mult_q, cap.gcsbsb),
+                ),
+            );
+            ckt.matrix(here.bNode, here.dbNode, -(self.mult_i * here.grbdb));
+            ckt.matrix(here.bNode, here.bNodePrime, -(self.mult_i * here.grbpb));
+            ckt.matrix(here.bNode, here.sbNode, -(self.mult_i * here.grbsb));
+            ckt.matrix(
+                here.bNode,
+                here.bNode,
+                self.mult_i * (here.grbsb + here.grbdb + here.grbpb),
+            );
+        }
+    }
+
+    fn nqs_matrix(&self, ckt: &mut impl LoadCkt) {
+        let here = self.here;
+        let nqs = &self.companion.nqs;
+        if here.trnqsMod != 0 {
+            ckt.matrix(here.qNode, here.qNode, here.m * (nqs.gqdef + here.gtau));
+            ckt.matrix(here.qNode, here.gNodePrime, here.m * (nqs.ggtg - nqs.gcqgb));
+            ckt.matrix(here.qNode, here.dNodePrime, here.m * (nqs.ggtd - nqs.gcqdb));
+            ckt.matrix(here.qNode, here.sNodePrime, here.m * (nqs.ggts - nqs.gcqsb));
+            ckt.matrix(here.qNode, here.bNodePrime, here.m * (nqs.ggtb - nqs.gcqbb));
+            ckt.matrix(
+                here.dNodePrime,
+                here.qNode,
+                self.mult_q * (nqs.partition.drain.value * here.gtau),
+            );
+            ckt.matrix(
+                here.sNodePrime,
+                here.qNode,
+                self.mult_q * (nqs.partition.source.value * here.gtau),
+            );
+            ckt.matrix(here.gNodePrime, here.qNode, -(self.mult_q * (here.gtau)));
+        }
+    }
+}
+
 /// Emit C line900 RHS and matrix contributions without coalescing or reordering.
 pub(super) fn apply(
     model: &Model,
@@ -145,898 +1287,15 @@ pub(super) fn apply(
     companion: &Companion,
 ) {
     physical_bias(model, here, ckt, cdrain, &companion.nqs);
-    let &LoadBias {
-        qdef,
-        vbd,
-        vbd_jct,
-        vbs,
-        vbs_jct,
-        vds,
-        vgd,
-        vges,
-        vgms,
-        vgs,
-        ..
-    } = bias;
-    let &Companion {
-        currents:
-            ChargeCurrents {
-                mut ceqqb,
-                mut ceqqd,
-                mut ceqqg,
-                mut ceqqgmid,
-                mut ceqqjd,
-                mut ceqqjs,
-            },
-        capacitance:
-            CapacitanceStamp {
-                gcbbb,
-                gcbdb,
-                gcbgb,
-                gcbgmb,
-                gcbsb,
-                gcdbb,
-                gcdbdb,
-                gcddb,
-                gcdgb,
-                gcdgmb,
-                gcdsb,
-                gcgbb,
-                gcgdb,
-                gcggb,
-                gcgmbb,
-                gcgmdb,
-                gcgmgmb,
-                gcgmsb,
-                gcgsb,
-                gcsbb,
-                gcsbsb,
-                gcsdb,
-                gcsgb,
-                gcsgmb,
-                gcssb,
-            },
-        nqs:
-            NqsStamp {
-                mut cqcheq,
-                mut cqdef,
-                partition_coupled,
-                partition: NqsPartition { drain, source },
-                gcqbb,
-                gcqdb,
-                gcqgb,
-                gcqsb,
-                ggtb,
-                ggtd,
-                ggtg,
-                ggts,
-                gqdef,
-            },
-    } = companion;
-    let mut ceqgstot: f64;
-    let mut ceqgdtot: f64;
-    let mut gstot: f64;
-    let mut gstotd: f64;
-    let mut gstotg: f64;
-    let mut gstots: f64;
-    let mut gstotb: f64;
-    let mut gspr: f64;
-    let mut gdtot: f64;
-    let mut gdtotd: f64;
-    let mut gdtotg: f64;
-    let mut gdtots: f64;
-    let mut gdtotb: f64;
-    let mut gdpr: f64;
-    let mut geltd: f64;
-    let mut gcrg: f64;
-    let mut gcrgg: f64;
-    let mut gcrgd: f64;
-    let mut gcrgs: f64;
-    let mut gcrgb: f64;
-    let mut ceqgcrg: f64;
-    let mut ceqdrn: f64;
-    let mut ceqbd: f64;
-    let mut ceqbs: f64;
-    let mut ceqjd: f64;
-    let mut ceqjs: f64;
-    let mut gjbd: f64;
-    let mut gjbs: f64;
-    let mut Gmbs: f64;
-    let mut FwdSum: f64;
-    let mut RevSum: f64;
-    let mut Istoteq: f64;
-    let mut gIstotg: f64;
-    let mut gIstotd: f64;
-    let mut gIstots: f64;
-    let mut gIstotb: f64;
-    let mut Idtoteq: f64;
-    let mut gIdtotg: f64;
-    let mut gIdtotd: f64;
-    let mut gIdtots: f64;
-    let mut gIdtotb: f64;
-    let mut Ibtoteq: f64;
-    let mut gIbtotg: f64;
-    let mut gIbtotd: f64;
-    let mut gIbtots: f64;
-    let mut gIbtotb: f64;
-    let mut Igtoteq: f64;
-    let mut gIgtotg: f64;
-    let mut gIgtotd: f64;
-    let mut gIgtots: f64;
-    let mut gIgtotb: f64;
-    let mut T1: f64;
-    let mut Gm: f64;
-    let mut gbspsp: f64;
-    let mut gbbdp: f64;
-    let mut gbbsp: f64;
-    let mut gbspg: f64;
-    let mut gbspb: f64;
-    let mut gbspdp: f64;
-    let mut gbdpdp: f64;
-    let mut gbdpg: f64;
-    let mut gbdpb: f64;
-    let mut gbdpsp: f64;
-    let mut m: f64;
-    let mut mult_i: f64;
-    let mut mult_q: f64;
-    // C label `line900:`.
-    if here.mode >= 0 {
-        Gm = here.gm;
-        Gmbs = here.gmbs;
-        FwdSum = Gm + Gmbs;
-        RevSum = 0.0;
-        ceqdrn = f64::from(model.r#type)
-            * residual([(cdrain, 1.), (-here.gds, vds), (-Gm, vgs), (-Gmbs, vbs)]);
-        ceqbd = f64::from(model.r#type)
-            * residual([
-                (here.csub, 1.),
-                (here.Igidl, 1.),
-                (-(here.gbds + here.ggidld), vds),
-                (-(here.gbgs + here.ggidlg), vgs),
-                (-(here.gbbs + here.ggidlb), vbs),
-            ]);
-        ceqbs = f64::from(model.r#type)
-            * residual([
-                (here.Igisl, 1.),
-                (here.ggisls, vds),
-                (-here.ggislg, vgd),
-                (-here.ggislb, vbd),
-            ]);
-        gbbdp = -(here.gbds);
-        gbbsp = here.gbds + here.gbgs + here.gbbs;
-        gbdpg = here.gbgs;
-        gbdpdp = here.gbds;
-        gbdpb = here.gbbs;
-        gbdpsp = -(gbdpg + gbdpdp + gbdpb);
-        gbspg = 0.0;
-        gbspdp = 0.0;
-        gbspb = 0.0;
-        gbspsp = 0.0;
-        if model.igcMod != 0 {
-            gIstotg = here.gIgsg + here.gIgcsg;
-            gIstotd = here.gIgcsd;
-            gIstots = here.gIgss + here.gIgcss;
-            gIstotb = here.gIgcsb;
-            Istoteq = f64::from(model.r#type)
-                * residual([
-                    (here.Igs, 1.),
-                    (here.Igcs, 1.),
-                    (-gIstotg, vgs),
-                    (-here.gIgcsd, vds),
-                    (-here.gIgcsb, vbs),
-                ]);
-            gIdtotg = here.gIgdg + here.gIgcdg;
-            gIdtotd = here.gIgdd + here.gIgcdd;
-            gIdtots = here.gIgcds;
-            gIdtotb = here.gIgcdb;
-            Idtoteq = f64::from(model.r#type)
-                * residual([
-                    (here.Igd, 1.),
-                    (here.Igcd, 1.),
-                    (-here.gIgdg, vgd),
-                    (-here.gIgcdg, vgs),
-                    (-here.gIgcdd, vds),
-                    (-here.gIgcdb, vbs),
-                ]);
-        } else {
-            Istoteq = 0.0;
-            gIstotb = Istoteq;
-            gIstots = gIstotb;
-            gIstotd = gIstots;
-            gIstotg = gIstotd;
-            Idtoteq = 0.0;
-            gIdtotb = Idtoteq;
-            gIdtots = gIdtotb;
-            gIdtotd = gIdtots;
-            gIdtotg = gIdtotd;
-        }
-        if model.igbMod != 0 {
-            gIbtotg = here.gIgbg;
-            gIbtotd = here.gIgbd;
-            gIbtots = here.gIgbs;
-            gIbtotb = here.gIgbb;
-            Ibtoteq = f64::from(model.r#type)
-                * residual([
-                    (here.Igb, 1.),
-                    (-here.gIgbg, vgs),
-                    (-here.gIgbd, vds),
-                    (-here.gIgbb, vbs),
-                ]);
-        } else {
-            Ibtoteq = 0.0;
-            gIbtotb = Ibtoteq;
-            gIbtots = gIbtotb;
-            gIbtotd = gIbtots;
-            gIbtotg = gIbtotd;
-        }
-        if (model.igcMod != 0) || (model.igbMod != 0) {
-            gIgtotg = sum([gIstotg, gIdtotg, gIbtotg]);
-            gIgtotd = sum([gIstotd, gIdtotd, gIbtotd]);
-            gIgtots = sum([gIstots, gIdtots, gIbtots]);
-            gIgtotb = sum([gIstotb, gIdtotb, gIbtotb]);
-            Igtoteq = sum([Istoteq, Idtoteq, Ibtoteq]);
-        } else {
-            Igtoteq = 0.0;
-            gIgtotb = Igtoteq;
-            gIgtots = gIgtotb;
-            gIgtotd = gIgtots;
-            gIgtotg = gIgtotd;
-        }
-        // Setup guarantees rgateMod is 0..=3; only 2/3 need a gate drop.
-        if matches!(here.rgateMod, 2 | 3) {
-            let T0 = if here.rgateMod == 2 {
-                vges - vgs
-            } else {
-                vgms - vgs
-            };
-            gcrgd = here.gcrgd * T0;
-            gcrgg = here.gcrgg * T0;
-            gcrgs = here.gcrgs * T0;
-            gcrgb = here.gcrgb * T0;
-            ceqgcrg = -residual([(gcrgd, vds), (gcrgg, vgs), (gcrgb, vbs)]);
-            gcrgg -= here.gcrg;
-            gcrg = here.gcrg;
-        } else {
-            gcrgb = 0.0;
-            gcrgs = gcrgb;
-            gcrgg = gcrgs;
-            gcrgd = gcrgg;
-            gcrg = gcrgd;
-            ceqgcrg = gcrg;
-        }
-    } else {
-        Gm = -here.gm;
-        Gmbs = -here.gmbs;
-        FwdSum = 0.0;
-        RevSum = -(Gm + Gmbs);
-        ceqdrn = f64::from(-model.r#type)
-            * residual([(cdrain, 1.), (here.gds, vds), (Gm, vgd), (Gmbs, vbd)]);
-        ceqbs = f64::from(model.r#type)
-            * residual([
-                (here.csub, 1.),
-                (here.Igisl, 1.),
-                ((here.gbds + here.ggisls), vds),
-                (-(here.gbgs + here.ggislg), vgd),
-                (-(here.gbbs + here.ggislb), vbd),
-            ]);
-        ceqbd = f64::from(model.r#type)
-            * residual([
-                (here.Igidl, 1.),
-                (-here.ggidld, vds),
-                (-here.ggidlg, vgs),
-                (-here.ggidlb, vbs),
-            ]);
-        gbbsp = -(here.gbds);
-        gbbdp = here.gbds + here.gbgs + here.gbbs;
-        gbdpg = 0.0;
-        gbdpsp = 0.0;
-        gbdpb = 0.0;
-        gbdpdp = 0.0;
-        gbspg = here.gbgs;
-        gbspsp = here.gbds;
-        gbspb = here.gbbs;
-        gbspdp = -(gbspg + gbspsp + gbspb);
-        if model.igcMod != 0 {
-            gIstotg = here.gIgsg + here.gIgcdg;
-            gIstotd = here.gIgcds;
-            gIstots = here.gIgss + here.gIgcdd;
-            gIstotb = here.gIgcdb;
-            Istoteq = f64::from(model.r#type)
-                * residual([
-                    (here.Igs, 1.),
-                    (here.Igcd, 1.),
-                    (-here.gIgsg, vgs),
-                    (-here.gIgcdg, vgd),
-                    (here.gIgcdd, vds),
-                    (-here.gIgcdb, vbd),
-                ]);
-            gIdtotg = here.gIgdg + here.gIgcsg;
-            gIdtotd = here.gIgdd + here.gIgcss;
-            gIdtots = here.gIgcsd;
-            gIdtotb = here.gIgcsb;
-            Idtoteq = f64::from(model.r#type)
-                * residual([
-                    (here.Igd, 1.),
-                    (here.Igcs, 1.),
-                    (-(here.gIgdg + here.gIgcsg), vgd),
-                    (here.gIgcsd, vds),
-                    (-here.gIgcsb, vbd),
-                ]);
-        } else {
-            Istoteq = 0.0;
-            gIstotb = Istoteq;
-            gIstots = gIstotb;
-            gIstotd = gIstots;
-            gIstotg = gIstotd;
-            Idtoteq = 0.0;
-            gIdtotb = Idtoteq;
-            gIdtots = gIdtotb;
-            gIdtotd = gIdtots;
-            gIdtotg = gIdtotd;
-        }
-        if model.igbMod != 0 {
-            gIbtotg = here.gIgbg;
-            gIbtotd = here.gIgbs;
-            gIbtots = here.gIgbd;
-            gIbtotb = here.gIgbb;
-            Ibtoteq = f64::from(model.r#type)
-                * residual([
-                    (here.Igb, 1.),
-                    (-here.gIgbg, vgd),
-                    (here.gIgbd, vds),
-                    (-here.gIgbb, vbd),
-                ]);
-        } else {
-            Ibtoteq = 0.0;
-            gIbtotb = Ibtoteq;
-            gIbtots = gIbtotb;
-            gIbtotd = gIbtots;
-            gIbtotg = gIbtotd;
-        }
-        if (model.igcMod != 0) || (model.igbMod != 0) {
-            gIgtotg = sum([gIstotg, gIdtotg, gIbtotg]);
-            gIgtotd = sum([gIstotd, gIdtotd, gIbtotd]);
-            gIgtots = sum([gIstots, gIdtots, gIbtots]);
-            gIgtotb = sum([gIstotb, gIdtotb, gIbtotb]);
-            Igtoteq = sum([Istoteq, Idtoteq, Ibtoteq]);
-        } else {
-            Igtoteq = 0.0;
-            gIgtotb = Igtoteq;
-            gIgtots = gIgtotb;
-            gIgtotd = gIgtots;
-            gIgtotg = gIgtotd;
-        }
-        // Setup guarantees rgateMod is 0..=3; only 2/3 need a gate drop.
-        if matches!(here.rgateMod, 2 | 3) {
-            let T0 = if here.rgateMod == 2 {
-                vges - vgs
-            } else {
-                vgms - vgs
-            };
-            gcrgd = here.gcrgs * T0;
-            gcrgg = here.gcrgg * T0;
-            gcrgs = here.gcrgd * T0;
-            gcrgb = here.gcrgb * T0;
-            ceqgcrg = -residual([(gcrgg, vgd), (-gcrgs, vds), (gcrgb, vbd)]);
-            gcrgg -= here.gcrg;
-            gcrg = here.gcrg;
-        } else {
-            gcrgb = 0.0;
-            gcrgs = gcrgb;
-            gcrgg = gcrgs;
-            gcrgd = gcrgg;
-            gcrg = gcrgd;
-            ceqgcrg = gcrg;
-        }
-    }
-    if model.rdsMod == 1 {
-        ceqgstot = f64::from(model.r#type)
-            * residual([(here.gstotd, vds), (here.gstotg, vgs), (here.gstotb, vbs)]);
-        gstot = here.gstot;
-        gstotd = here.gstotd;
-        gstotg = here.gstotg;
-        gstots = here.gstots - gstot;
-        gstotb = here.gstotb;
-        ceqgdtot = f64::from(-model.r#type)
-            * residual([(here.gdtotd, vds), (here.gdtotg, vgs), (here.gdtotb, vbs)]);
-        gdtot = here.gdtot;
-        gdtotd = here.gdtotd - gdtot;
-        gdtotg = here.gdtotg;
-        gdtots = here.gdtots;
-        gdtotb = here.gdtotb;
-    } else {
-        ceqgstot = 0.0;
-        gstotb = ceqgstot;
-        gstots = gstotb;
-        gstotg = gstots;
-        gstotd = gstotg;
-        gstot = gstotd;
-        ceqgdtot = 0.0;
-        gdtotb = ceqgdtot;
-        gdtots = gdtotb;
-        gdtotg = gdtots;
-        gdtotd = gdtotg;
-        gdtot = gdtotd;
-    }
-    if model.r#type > 0 {
-        ceqjs = mixed((1., here.cbs), (-here.gbs, vbs_jct));
-        ceqjd = mixed((1., here.cbd), (-here.gbd, vbd_jct));
-    } else {
-        ceqjs = -mixed((1., here.cbs), (-here.gbs, vbs_jct));
-        ceqjd = -mixed((1., here.cbd), (-here.gbd, vbd_jct));
-        ceqqg = -ceqqg;
-        ceqqd = -ceqqd;
-        ceqqb = -ceqqb;
-        ceqgcrg = -ceqgcrg;
-        if here.trnqsMod != 0 {
-            cqdef = -cqdef;
-            cqcheq = -cqcheq;
-        }
-        if here.rbodyMod != 0 {
-            ceqqjs = -ceqqjs;
-            ceqqjd = -ceqqjd;
-        }
-        if here.rgateMod == 3 {
-            ceqqgmid = -ceqqgmid;
-        }
-    }
-    m = here.m;
-    mult_i = here.mult_i * here.m;
-    mult_q = here.mult_q * here.m;
-    ckt.rhs(
-        here.dNodePrime,
-        residual([
-            (mult_i, sum([ceqjd, -ceqbd, ceqgdtot, -ceqdrn, Idtoteq])),
-            (-mult_q, ceqqd),
-        ]),
-    );
-    ckt.rhs(
-        here.gNodePrime,
-        mixed((-mult_q, ceqqg), (mult_i, sum([ceqgcrg, -Igtoteq]))),
-    );
-    if here.rgateMod == 2 {
-        ckt.rhs(here.gNodeExt, -(mult_i * ceqgcrg));
-    } else if here.rgateMod == 3 {
-        ckt.rhs(here.gNodeMid, -mixed((mult_q, ceqqgmid), (mult_i, ceqgcrg)));
-    }
-    if here.rbodyMod == 0 {
-        ckt.rhs(
-            here.bNodePrime,
-            residual([
-                (mult_i, sum([ceqbd, ceqbs, -ceqjd, -ceqjs, Ibtoteq])),
-                (-mult_q, ceqqb),
-            ]),
-        );
-        ckt.rhs(
-            here.sNodePrime,
-            residual([
-                (mult_i, sum([ceqdrn, -ceqbs, ceqjs, -ceqgstot, Istoteq])),
-                (mult_q, sum([ceqqg, ceqqb, ceqqd, ceqqgmid])),
-            ]),
-        );
-    } else {
-        ckt.rhs(here.dbNode, -mixed((mult_i, ceqjd), (mult_q, ceqqjd)));
-        ckt.rhs(
-            here.bNodePrime,
-            residual([(mult_i, sum([ceqbd, ceqbs, Ibtoteq])), (-mult_q, ceqqb)]),
-        );
-        ckt.rhs(here.sbNode, -mixed((mult_i, ceqjs), (mult_q, ceqqjs)));
-        ckt.rhs(
-            here.sNodePrime,
-            residual([
-                (mult_i, sum([ceqdrn, -ceqbs, ceqjs, -ceqgstot, Istoteq])),
-                (mult_q, sum([ceqqd, ceqqg, ceqqb, ceqqjd, ceqqjs, ceqqgmid])),
-            ]),
-        );
-    }
-    if model.rdsMod != 0 {
-        ckt.rhs(here.dNode, -(mult_i * ceqgdtot));
-        ckt.rhs(here.sNode, mult_i * ceqgstot);
-    }
-    if here.trnqsMod != 0 {
-        ckt.rhs(here.qNode, m * (cqcheq - cqdef));
-    }
-    if here.rbodyMod == 0 {
-        gjbd = here.gbd;
-        gjbs = here.gbs;
-    } else {
-        gjbs = 0.0;
-        gjbd = gjbs;
-    }
-    if model.rdsMod == 0 {
-        gdpr = here.drainConductance;
-        gspr = here.sourceConductance;
-    } else {
-        gspr = 0.0;
-        gdpr = gspr;
-    }
-    geltd = here.grgeltd;
-    T1 = qdef * here.gtau;
-    let coupled = partition_coupled || !T1.is_finite();
-    if here.rgateMod == 1 {
-        ckt.matrix(here.gNodeExt, here.gNodeExt, mult_i * geltd);
-        ckt.matrix(here.gNodePrime, here.gNodeExt, -(mult_i * geltd));
-        ckt.matrix(here.gNodeExt, here.gNodePrime, -(mult_i * geltd));
-        ckt.matrix(
-            here.gNodePrime,
-            here.gNodePrime,
-            mixed((mult_q, gcggb - ggtg), (mult_i, geltd + gIgtotg)),
-        );
-        ckt.matrix(
-            here.gNodePrime,
-            here.dNodePrime,
-            mixed((mult_q, gcgdb - ggtd), (mult_i, gIgtotd)),
-        );
-        ckt.matrix(
-            here.gNodePrime,
-            here.sNodePrime,
-            mixed((mult_q, gcgsb - ggts), (mult_i, gIgtots)),
-        );
-        ckt.matrix(
-            here.gNodePrime,
-            here.bNodePrime,
-            mixed((mult_q, gcgbb - ggtb), (mult_i, gIgtotb)),
-        );
-    } else if here.rgateMod == 2 {
-        ckt.matrix(here.gNodeExt, here.gNodeExt, mult_i * gcrg);
-        ckt.matrix(here.gNodeExt, here.gNodePrime, mult_i * gcrgg);
-        ckt.matrix(here.gNodeExt, here.dNodePrime, mult_i * gcrgd);
-        ckt.matrix(here.gNodeExt, here.sNodePrime, mult_i * gcrgs);
-        ckt.matrix(here.gNodeExt, here.bNodePrime, mult_i * gcrgb);
-        ckt.matrix(here.gNodePrime, here.gNodeExt, -(mult_i * gcrg));
-        ckt.matrix(
-            here.gNodePrime,
-            here.gNodePrime,
-            mixed((mult_q, gcggb - ggtg), (mult_i, gIgtotg - gcrgg)),
-        );
-        ckt.matrix(
-            here.gNodePrime,
-            here.dNodePrime,
-            mixed((mult_q, gcgdb - ggtd), (mult_i, gIgtotd - gcrgd)),
-        );
-        ckt.matrix(
-            here.gNodePrime,
-            here.sNodePrime,
-            mixed((mult_q, gcgsb - ggts), (mult_i, gIgtots - gcrgs)),
-        );
-        ckt.matrix(
-            here.gNodePrime,
-            here.bNodePrime,
-            mixed((mult_q, gcgbb - ggtb), (mult_i, gIgtotb - gcrgb)),
-        );
-    } else if here.rgateMod == 3 {
-        ckt.matrix(here.gNodeExt, here.gNodeExt, mult_i * geltd);
-        ckt.matrix(here.gNodeExt, here.gNodeMid, -(mult_i * geltd));
-        ckt.matrix(here.gNodeMid, here.gNodeExt, -(mult_i * geltd));
-        ckt.matrix(
-            here.gNodeMid,
-            here.gNodeMid,
-            mixed((mult_i, geltd + gcrg), (mult_q, gcgmgmb)),
-        );
-        ckt.matrix(
-            here.gNodeMid,
-            here.dNodePrime,
-            mixed((mult_i, gcrgd), (mult_q, gcgmdb)),
-        );
-        ckt.matrix(here.gNodeMid, here.gNodePrime, mult_i * gcrgg);
-        ckt.matrix(
-            here.gNodeMid,
-            here.sNodePrime,
-            mixed((mult_i, gcrgs), (mult_q, gcgmsb)),
-        );
-        ckt.matrix(
-            here.gNodeMid,
-            here.bNodePrime,
-            mixed((mult_i, gcrgb), (mult_q, gcgmbb)),
-        );
-        ckt.matrix(here.dNodePrime, here.gNodeMid, mult_q * gcdgmb);
-        ckt.matrix(here.gNodePrime, here.gNodeMid, -(mult_i * gcrg));
-        ckt.matrix(here.sNodePrime, here.gNodeMid, mult_q * gcsgmb);
-        ckt.matrix(here.bNodePrime, here.gNodeMid, mult_q * gcbgmb);
-        ckt.matrix(
-            here.gNodePrime,
-            here.gNodePrime,
-            mixed((mult_q, gcggb - ggtg), (mult_i, gIgtotg - gcrgg)),
-        );
-        ckt.matrix(
-            here.gNodePrime,
-            here.dNodePrime,
-            mixed((mult_q, gcgdb - ggtd), (mult_i, gIgtotd - gcrgd)),
-        );
-        ckt.matrix(
-            here.gNodePrime,
-            here.sNodePrime,
-            mixed((mult_q, gcgsb - ggts), (mult_i, gIgtots - gcrgs)),
-        );
-        ckt.matrix(
-            here.gNodePrime,
-            here.bNodePrime,
-            mixed((mult_q, gcgbb - ggtb), (mult_i, gIgtotb - gcrgb)),
-        );
-    } else {
-        ckt.matrix(
-            here.gNodePrime,
-            here.gNodePrime,
-            mixed((mult_q, gcggb - ggtg), (mult_i, gIgtotg)),
-        );
-        ckt.matrix(
-            here.gNodePrime,
-            here.dNodePrime,
-            mixed((mult_q, gcgdb - ggtd), (mult_i, gIgtotd)),
-        );
-        ckt.matrix(
-            here.gNodePrime,
-            here.sNodePrime,
-            mixed((mult_q, gcgsb - ggts), (mult_i, gIgtots)),
-        );
-        ckt.matrix(
-            here.gNodePrime,
-            here.bNodePrime,
-            mixed((mult_q, gcgbb - ggtb), (mult_i, gIgtotb)),
-        );
-    }
-    if model.rdsMod != 0 {
-        ckt.matrix(here.dNode, here.gNodePrime, mult_i * gdtotg);
-        ckt.matrix(here.dNode, here.sNodePrime, mult_i * gdtots);
-        ckt.matrix(here.dNode, here.bNodePrime, mult_i * gdtotb);
-        ckt.matrix(here.sNode, here.dNodePrime, mult_i * gstotd);
-        ckt.matrix(here.sNode, here.gNodePrime, mult_i * gstotg);
-        ckt.matrix(here.sNode, here.bNodePrime, mult_i * gstotb);
-    }
-    ckt.matrix(
-        here.dNodePrime,
-        here.dNodePrime,
-        mixed(
-            (
-                mult_i,
-                sum([gdpr, here.gds, here.gbd, -gdtotd, RevSum, gbdpdp, -gIdtotd]),
-            ),
-            (
-                mult_q,
-                partition_entry(
-                    coupled,
-                    gcddb,
-                    [(T1, drain.partials.drain), (gcddb, 1.), (drain.value, ggtd)],
-                ),
-            ),
-        ),
-    );
-    ckt.matrix(here.dNodePrime, here.dNode, -(mult_i * (gdpr + gdtot)));
-    ckt.matrix(
-        here.dNodePrime,
-        here.gNodePrime,
-        mixed(
-            (mult_i, sum([Gm, -gdtotg, gbdpg, -gIdtotg])),
-            (
-                mult_q,
-                partition_entry(
-                    coupled,
-                    gcdgb,
-                    [(drain.value, ggtg), (T1, drain.partials.gate), (gcdgb, 1.)],
-                ),
-            ),
-        ),
-    );
-    ckt.matrix(
-        here.dNodePrime,
-        here.sNodePrime,
-        -(mixed(
-            (mult_i, sum([here.gds, gdtots, gIdtots, FwdSum, -gbdpsp])),
-            (
-                -mult_q,
-                partition_entry(
-                    coupled,
-                    gcdsb,
-                    [
-                        (drain.value, ggts),
-                        (T1, drain.partials.source),
-                        (gcdsb, 1.),
-                    ],
-                ),
-            ),
-        )),
-    );
-    ckt.matrix(
-        here.dNodePrime,
-        here.bNodePrime,
-        -(mixed(
-            (mult_i, sum([gjbd, gdtotb, -Gmbs, -gbdpb, gIdtotb])),
-            (
-                -mult_q,
-                partition_entry(
-                    coupled,
-                    gcdbb,
-                    [(drain.value, ggtb), (gcdbb, 1.), (T1, drain.partials.bulk)],
-                ),
-            ),
-        )),
-    );
-    ckt.matrix(here.dNode, here.dNodePrime, -(mult_i * (gdpr - gdtotd)));
-    ckt.matrix(here.dNode, here.dNode, mult_i * (gdpr + gdtot));
-    ckt.matrix(
-        here.sNodePrime,
-        here.dNodePrime,
-        -(mixed(
-            (mult_i, sum([here.gds, gstotd, RevSum, -gbspdp, gIstotd])),
-            (
-                -mult_q,
-                partition_entry(
-                    coupled,
-                    gcsdb,
-                    [
-                        (T1, source.partials.drain),
-                        (source.value, ggtd),
-                        (gcsdb, 1.),
-                    ],
-                ),
-            ),
-        )),
-    );
-    ckt.matrix(
-        here.sNodePrime,
-        here.gNodePrime,
-        mixed(
-            (
-                mult_q,
-                partition_entry(
-                    coupled,
-                    gcsgb,
-                    [
-                        (gcsgb, 1.),
-                        (source.value, ggtg),
-                        (T1, source.partials.gate),
-                    ],
-                ),
-            ),
-            (mult_i, sum([gbspg, -Gm, -gstotg, -gIstotg])),
-        ),
-    );
-    ckt.matrix(
-        here.sNodePrime,
-        here.sNodePrime,
-        mixed(
-            (
-                mult_i,
-                sum([gspr, here.gds, here.gbs, -gIstots, -gstots, FwdSum, gbspsp]),
-            ),
-            (
-                mult_q,
-                partition_entry(
-                    coupled,
-                    gcssb,
-                    [
-                        (source.value, ggts),
-                        (T1, source.partials.source),
-                        (gcssb, 1.),
-                    ],
-                ),
-            ),
-        ),
-    );
-    ckt.matrix(here.sNodePrime, here.sNode, -(mult_i * (gspr + gstot)));
-    ckt.matrix(
-        here.sNodePrime,
-        here.bNodePrime,
-        -(mixed(
-            (mult_i, sum([gjbs, gstotb, Gmbs, -gbspb, gIstotb])),
-            (
-                -mult_q,
-                partition_entry(
-                    coupled,
-                    gcsbb,
-                    [
-                        (gcsbb, 1.),
-                        (source.value, ggtb),
-                        (T1, source.partials.bulk),
-                    ],
-                ),
-            ),
-        )),
-    );
-    ckt.matrix(here.sNode, here.sNodePrime, -(mult_i * (gspr - gstots)));
-    ckt.matrix(here.sNode, here.sNode, mult_i * (gspr + gstot));
-    ckt.matrix(
-        here.bNodePrime,
-        here.dNodePrime,
-        mixed((mult_q, gcbdb), (-mult_i, sum([gjbd, -gbbdp, gIbtotd]))),
-    );
-    ckt.matrix(
-        here.bNodePrime,
-        here.gNodePrime,
-        mixed((mult_q, gcbgb), (-mult_i, here.gbgs + gIbtotg)),
-    );
-    ckt.matrix(
-        here.bNodePrime,
-        here.sNodePrime,
-        mixed((mult_q, gcbsb), (-mult_i, sum([gjbs, -gbbsp, gIbtots]))),
-    );
-    ckt.matrix(
-        here.bNodePrime,
-        here.bNodePrime,
-        mixed(
-            (mult_i, sum([gjbd, gjbs, -here.gbbs, -gIbtotb])),
-            (mult_q, gcbbb),
-        ),
-    );
-    super::super::stamp_common::leakage(here, mult_i, |row, col, value| {
-        ckt.matrix(row, col, value);
-    });
-    if here.rbodyMod != 0 {
-        ckt.matrix(
-            here.dNodePrime,
-            here.dbNode,
-            mixed((mult_q, gcdbdb), (-mult_i, here.gbd)),
-        );
-        ckt.matrix(
-            here.sNodePrime,
-            here.sbNode,
-            -(mixed((mult_i, here.gbs), (-mult_q, gcsbsb))),
-        );
-        ckt.matrix(
-            here.dbNode,
-            here.dNodePrime,
-            mixed((mult_q, gcdbdb), (-mult_i, here.gbd)),
-        );
-        ckt.matrix(
-            here.dbNode,
-            here.dbNode,
-            mixed(
-                (mult_i, here.gbd + here.grbpd + here.grbdb),
-                (-mult_q, gcdbdb),
-            ),
-        );
-        ckt.matrix(here.dbNode, here.bNodePrime, -(mult_i * here.grbpd));
-        ckt.matrix(here.dbNode, here.bNode, -(mult_i * here.grbdb));
-        ckt.matrix(here.bNodePrime, here.dbNode, -(mult_i * here.grbpd));
-        ckt.matrix(here.bNodePrime, here.bNode, -(mult_i * here.grbpb));
-        ckt.matrix(here.bNodePrime, here.sbNode, -(mult_i * here.grbps));
-        ckt.matrix(
-            here.bNodePrime,
-            here.bNodePrime,
-            mult_i * (here.grbpd + here.grbps + here.grbpb),
-        );
-        ckt.matrix(
-            here.sbNode,
-            here.sNodePrime,
-            mixed((mult_q, gcsbsb), (-mult_i, here.gbs)),
-        );
-        ckt.matrix(here.sbNode, here.bNodePrime, -(mult_i * here.grbps));
-        ckt.matrix(here.sbNode, here.bNode, -(mult_i * here.grbsb));
-        ckt.matrix(
-            here.sbNode,
-            here.sbNode,
-            mixed(
-                (mult_i, here.gbs + here.grbps + here.grbsb),
-                (-mult_q, gcsbsb),
-            ),
-        );
-        ckt.matrix(here.bNode, here.dbNode, -(mult_i * here.grbdb));
-        ckt.matrix(here.bNode, here.bNodePrime, -(mult_i * here.grbpb));
-        ckt.matrix(here.bNode, here.sbNode, -(mult_i * here.grbsb));
-        ckt.matrix(
-            here.bNode,
-            here.bNode,
-            mult_i * (here.grbsb + here.grbdb + here.grbpb),
-        );
-    }
-    if here.trnqsMod != 0 {
-        ckt.matrix(here.qNode, here.qNode, m * (gqdef + here.gtau));
-        ckt.matrix(here.qNode, here.gNodePrime, m * (ggtg - gcqgb));
-        ckt.matrix(here.qNode, here.dNodePrime, m * (ggtd - gcqdb));
-        ckt.matrix(here.qNode, here.sNodePrime, m * (ggts - gcqsb));
-        ckt.matrix(here.qNode, here.bNodePrime, m * (ggtb - gcqbb));
-        ckt.matrix(
-            here.dNodePrime,
-            here.qNode,
-            mult_q * (drain.value * here.gtau),
-        );
-        ckt.matrix(
-            here.sNodePrime,
-            here.qNode,
-            mult_q * (source.value * here.gtau),
-        );
-        ckt.matrix(here.gNodePrime, here.qNode, -(mult_q * (here.gtau)));
-    }
+    let stamp = Stamp::new(model, here, bias, cdrain, companion);
+    stamp.rhs(ckt, bias);
+    stamp.gate_matrix(ckt);
+    stamp.series_matrix(ckt);
+    stamp.drain_matrix(ckt);
+    stamp.source_matrix(ckt);
+    stamp.bulk_matrix(ckt);
+    stamp.body_matrix(ckt);
+    stamp.nqs_matrix(ckt);
 }
 
 #[cfg(test)]

@@ -315,7 +315,7 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
 }
 
 /// Charge companion RHS current contributions.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct ChargeCurrents {
     pub(super) ceqqb: f64,
     pub(super) ceqqd: f64,
