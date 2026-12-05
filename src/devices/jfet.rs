@@ -1472,7 +1472,11 @@ mod tests {
                     let x_squared = x * x;
                     let cross = x * y;
                     let y_squared = y * y;
-                    Ok((x_squared + cross + y_squared, 2. * x + y, x + 2. * y))
+                    Ok((
+                        x_squared + cross + y_squared,
+                        2_f64.mul_add(x, y),
+                        2_f64.mul_add(y, x),
+                    ))
                 },
             )
             .unwrap();
