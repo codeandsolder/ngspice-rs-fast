@@ -167,7 +167,8 @@ fn process_extraction_and_temperature_follow_mos6temp() {
         let vto = vfb + gamma * phi.sqrt() + phi;
         let ratio: f64 = t / tn;
         let pbfact = |t: f64| {
-            let arg = -band_gap(t) / (2. * BOLTZMANN * t) + 1.115_087_7 / (BOLTZMANN * 2. * REFTEMP);
+            let arg =
+                -band_gap(t) / (2. * BOLTZMANN * t) + 1.115_087_7 / (BOLTZMANN * 2. * REFTEMP);
             -2. * K_OVER_Q * t * (1.5 * (t / REFTEMP).ln() + CHARGE * arg)
         };
         let tphi = t / REFTEMP * (phi - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);

@@ -456,11 +456,31 @@ fn the_transient_load_matches_the_reference_binary() {
     let plot = run(&mut c, AnalysisKind::Transient, &["0.05n", "4n"]);
     assert_eq!(plot.point_count(), 100);
     close(value(&plot, "time", 0), 0., 1e-12, 1e-15);
-    close(value(&plot, "i(vids)", 0), 7.420_938_031_561e-6, 1e-5, 1e-12);
-    close(value(&plot, "v(z1#gate)", 0), -1.499_961_991_175, 1e-9, 1e-12);
+    close(
+        value(&plot, "i(vids)", 0),
+        7.420_938_031_561e-6,
+        1e-5,
+        1e-12,
+    );
+    close(
+        value(&plot, "v(z1#gate)", 0),
+        -1.499_961_991_175,
+        1e-9,
+        1e-12,
+    );
     close(value(&plot, "time", 99), 4e-9, 1e-9, 1e-15);
-    close(value(&plot, "i(vids)", 99), 7.487_777_405_496e-6, 1e-4, 1e-12);
-    close(value(&plot, "v(z1#gate)", 99), -1.499_959_662_869, 1e-7, 1e-9);
+    close(
+        value(&plot, "i(vids)", 99),
+        7.487_777_405_496e-6,
+        1e-4,
+        1e-12,
+    );
+    close(
+        value(&plot, "v(z1#gate)", 99),
+        -1.499_959_662_869,
+        1e-7,
+        1e-9,
+    );
 }
 
 /// The charge storage is what makes the drain current move when the gate

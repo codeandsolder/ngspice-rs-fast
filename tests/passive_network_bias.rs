@@ -212,7 +212,11 @@ fn derivative_startup_keeps_the_reported_bias_distinct_from_exact_storage() -> S
          .tran 1n 10n 0 1n",
     )?;
     let plot = &plots[0];
-    close(at(plot, "v(a)", 0), Complex::real(0.750_124_987_501_249_9), 1e-9);
+    close(
+        at(plot, "v(a)", 0),
+        Complex::real(0.750_124_987_501_249_9),
+        1e-9,
+    );
     close(
         at(plot, "i(c1)", 0),
         Complex::real((2. - 0.750_124_987_501_249_9) / 10.),

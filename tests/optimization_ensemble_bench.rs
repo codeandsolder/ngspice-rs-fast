@@ -177,7 +177,9 @@ fn run(
                     }
                 })
                 .unwrap_or(u64::MAX);
-            digest = digest.wrapping_mul(0x9e37_79b1_85eb_ca87).wrapping_add(sample);
+            digest = digest
+                .wrapping_mul(0x9e37_79b1_85eb_ca87)
+                .wrapping_add(sample);
         },
     )
     .unwrap();
