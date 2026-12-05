@@ -536,6 +536,10 @@ fn physical_integrator_initial_values_survive_extreme_frequency_normalization() 
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn model_vector_candidates_invalidate_transfer_realization_transactionally() -> SpiceResult<()> {
     use ngspice_rs::analysis::optimization::parameters::{CandidateTopology, CircuitParameterPlan};
     use ngspice_rs::netlist::eval::EvalBudget;

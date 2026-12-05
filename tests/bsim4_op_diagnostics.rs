@@ -64,7 +64,7 @@ fn dump(name: &str, body: &str) {
         .unwrap();
     let plan = config.plan_for(&netlist.analyses[0]).unwrap();
     let plots = plan.run_plots(&mut observer, &config.context()).unwrap();
-    let observed = &plots[0];
+    let observed_plot = &plots[0];
     for key in [
         "@m1[id]",
         "@m1[gm]",
@@ -75,7 +75,7 @@ fn dump(name: &str, body: &str) {
         "i(vdd)",
         "i(vb)",
     ] {
-        if let Some(value) = observed.value(key, 0) {
+        if let Some(value) = observed_plot.value(key, 0) {
             println!("BSIM4_ASK {name} {key} {:+.17e}", value.re);
         }
     }

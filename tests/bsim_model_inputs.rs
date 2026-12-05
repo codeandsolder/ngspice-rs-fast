@@ -21,13 +21,13 @@ fn deck(level: u8, family: &str, model: &str, instance: &str) -> SpiceResult<Net
 fn prepare(netlist: &Netlist, level: u8, scale: f64) -> SpiceResult<(Inputs, i8, Inputs)> {
     let resolver = ModelResolver::new(&netlist.models)?;
     let device = &netlist.devices[0];
-    let resolved = resolver.resolve(device)?.unwrap();
+    let model_binding = resolver.resolve(device)?.unwrap();
     if matches!(level, 8 | 49) {
-        let model = bsim3::model_parameters(&resolved)?;
+        let model = bsim3::model_parameters(&model_binding)?;
         let instance = model.instance_parameters(device, scale)?;
         Ok((model.inputs, model.polarity, instance))
     } else {
-        let model = bsim4::model_parameters(&resolved)?;
+        let model = bsim4::model_parameters(&model_binding)?;
         let instance = model.instance_parameters(device, scale)?;
         Ok((model.inputs, model.polarity, instance))
     }

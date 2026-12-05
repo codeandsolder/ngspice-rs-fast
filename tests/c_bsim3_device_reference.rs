@@ -36,6 +36,10 @@ fn close(actual: f64, expected: f64, relative: f64, absolute: f64, label: &str) 
 
 #[test]
 #[ignore = "requires absolute NGSPICE_BIN; compares the port's .op with C's"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "each bias case compares the C terminal currents, derivatives and Rust model on the same sample"
+)]
 fn operating_point_matches_c() {
     let binary = PathBuf::from(std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN"));
     assert!(binary.is_absolute());

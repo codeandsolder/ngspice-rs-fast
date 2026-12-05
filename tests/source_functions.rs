@@ -118,40 +118,52 @@ fn sffm_am_pulse_count_and_repeated_pwl_drive_their_nodes_exactly() {
     );
     let mut delay_samples = 0;
     for i in 0..time.len() {
-        let t = time[i];
+        let sample_time = time[i];
         // A repeated time marks a jump: the second sample is the right limit.
-        let right = i > 0 && oracle_math::equal(time[i - 1], t);
-        let s = t - 0.1e-3;
-        let sffm = if s < 0. || (s == 0. && !right) {
+        let right = i > 0 && oracle_math::equal(time[i - 1], sample_time);
+        let elapsed_since_delay = sample_time - 0.1e-3;
+        let sffm = if elapsed_since_delay < 0. || (elapsed_since_delay == 0. && !right) {
             0.
         } else {
             0.1 + (oracle_math::add_product(
-                oracle_math::product_add(2. * PI * 5e3, s, PI / 6.),
+                oracle_math::product_add(2. * PI * 5e3, elapsed_since_delay, PI / 6.),
                 2.,
-                (oracle_math::product_add(2. * PI * 500., s, PI / 2.)).sin(),
+                (oracle_math::product_add(2. * PI * 500., elapsed_since_delay, PI / 2.)).sin(),
             ))
             .sin()
         };
-        assert!((a[i] - sffm).abs() < 1e-9, "sffm t={t}: {} vs {sffm}", a[i]);
-        delay_samples += usize::from(s == 0.);
+        assert!(
+            (a[i] - sffm).abs() < 1e-9,
+            "sffm t={sample_time}: {} vs {sffm}",
+            a[i]
+        );
+        delay_samples += usize::from(elapsed_since_delay == 0.);
         let am = 1e3
-            * (oracle_math::add_product(1e-3, 0.5e-3, (2. * PI * 500. * t).sin()))
-            * (2. * PI * 5e3 * t).sin();
-        assert!((b[i] - am).abs() < 1e-9, "am t={t}");
+            * (oracle_math::add_product(1e-3, 0.5e-3, (2. * PI * 500. * sample_time).sin()))
+            * (2. * PI * 5e3 * sample_time).sin();
+        assert!((b[i] - am).abs() < 1e-9, "am t={sample_time}");
         // Two pulses (0.1-0.54 ms and 0.6-1.04 ms), then 0 V.
-        if t > 1.1e-3 {
-            assert_eq!(c[i], 0., "pulse t={t}");
+        if sample_time > 1.1e-3 {
+            assert_eq!(c[i], 0., "pulse t={sample_time}");
         }
         // Repeating [0.5 ms, 1 ms] of the PWL from 1.2 ms: 1 -> 0.5 V ramps.
-        if t > 1.2e-3 - 1e-12 {
-            let local = (t - 1.2e-3).rem_euclid(0.5e-3);
+        if sample_time > 1.2e-3 - 1e-12 {
+            let local = (sample_time - 1.2e-3).rem_euclid(0.5e-3);
             if local.min(0.5e-3 - local) < 1e-12 {
                 // A repetition boundary: left limit 0.5 V, right limit 1 V.
                 let want = if right { 1. } else { 0.5 };
-                assert!((d[i] - want).abs() < 1e-9, "pwl boundary t={t}: {}", d[i]);
+                assert!(
+                    (d[i] - want).abs() < 1e-9,
+                    "pwl boundary t={sample_time}: {}",
+                    d[i]
+                );
             } else {
                 let want = 1. - local / 1e-3;
-                assert!((d[i] - want).abs() < 1e-9, "pwl t={t}: {} vs {want}", d[i]);
+                assert!(
+                    (d[i] - want).abs() < 1e-9,
+                    "pwl t={sample_time}: {} vs {want}",
+                    d[i]
+                );
             }
         }
     }
@@ -211,6 +223,10 @@ fn four_of_a_sin_driven_rc_has_the_analytic_spectrum() {
 /// Analytic RC (tau = 0.1 ms) response to the sawtooth `pwl(0 0 1m 1) r=0`:
 /// within each ramp `v' = (t_local / P - v) / tau`, with `v` continuous across
 /// the jumps of the source.
+#[expect(
+    clippy::while_float,
+    reason = "the independent reference recurrence retains the original rounded event-time boundary"
+)]
 fn sawtooth_rc(t: f64) -> f64 {
     let (period, tau) = (1e-3, 1e-4);
     let ramp = |v0: f64, s: f64| {

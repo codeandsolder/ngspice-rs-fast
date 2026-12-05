@@ -209,6 +209,10 @@ fn at(plot: &Plot, name: &str, time: f64) -> f64 {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "each reference case requires both source preparation and independent result or diagnostic verification"
+)]
 fn source_prepared_passive_reference_matrix() {
     let root = Path::new("tests/fixtures/passive-ic");
     let mut paths = fs::read_dir(root)

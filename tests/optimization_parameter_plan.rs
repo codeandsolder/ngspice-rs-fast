@@ -20,6 +20,10 @@ fn deck(body: &str) -> Netlist {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the nested parameter scopes and candidate vectors are checked against the same scalar resolution"
+)]
 fn nested_candidate_vectors_match_independent_scalar_resolution() {
     let root = deck(".param a=2 b=3 alias={a+b} unrelated=7\n.func twice(x)={x*2+alias}");
     let child = deck(".param a={a+1} c={twice(a)} shadow=9 fixed={shadow*2}");

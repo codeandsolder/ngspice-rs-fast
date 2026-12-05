@@ -462,6 +462,10 @@ fn m10_mos6_fixtures_parse_write_parse_with_a_fixed_point() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "scaled and unscaled load stamps are compared on the same intrinsic state"
+)]
 fn multiplicity_scales_completed_stamps_not_intrinsic_state() {
     use ngspice_rs::maths::integrator::{DEFAULT_XMU, IntegrationMethod, StepHistory};
 
@@ -574,18 +578,18 @@ fn multiplicity_scales_completed_stamps_not_intrinsic_state() {
 #[test]
 fn reference_jacobian_omits_gamma1_only_on_the_clamped_body_branch() {
     for (family, pol) in [("nmos", 1.), ("pmos", -1.)] {
-        let c = circuit(&format!(
+        let device_circuit = circuit(&format!(
             "m1 d g s b mm w=10u l=2u\n\
              .model mm {family}(level=6 vto={} kc=37u gamma=0.5 phi=0.2 gamma1=0.13\n\
              + kv=1.6 nv=0.8 nc=1.3 sigma=0.02 lambda0=0.037 lambda1=0 is=1e-50)",
             pol * 0.7
         ));
-        let n = c.unknown_count();
+        let unknown_count = device_circuit.unknown_count();
         let context = ModelContext::default();
-        let history = c.state_history().unwrap();
+        let history = device_circuit.state_history().unwrap();
         for vd in [0.3_f64, 3.0, -0.3, -3.0] {
             for vb in [-0.2, 0.1, 0.65] {
-                let mut x = Vector::zeros(n);
+                let mut state_vector = Vector::zeros(unknown_count);
                 let source = vd.min(0_f64);
                 for (terminal, voltage) in [
                     ("d", vd),
@@ -593,31 +597,33 @@ fn reference_jacobian_omits_gamma1_only_on_the_clamped_body_branch() {
                     ("g", 2.0 + source),
                     ("b", vb + source),
                 ] {
-                    x.as_mut_slice()[row(&c, terminal).unwrap()] = pol * voltage;
+                    state_vector.as_mut_slice()[row(&device_circuit, terminal).unwrap()] =
+                        pol * voltage;
                 }
                 let load = |reference| {
-                    let mut a = SparseMatrix::new(n, n);
-                    let mut b = Vector::zeros(n);
+                    let mut matrix = SparseMatrix::new(unknown_count, unknown_count);
+                    let mut rhs = Vector::zeros(unknown_count);
                     let mut trial = history.trial().with_c_jacobian(reference);
-                    c.load_device(
-                        0,
-                        c.devices()[0].as_ref(),
-                        &LoadRequest {
-                            mode: AnalysisMode::OperatingPoint,
-                            solution: &x,
-                            model_context: &context,
-                            integration: None,
-                            history: &history,
-                            forcing: None,
-                        },
-                        &mut a,
-                        &mut b,
-                        &mut trial,
-                    )
-                    .unwrap();
+                    device_circuit
+                        .load_device(
+                            0,
+                            device_circuit.devices()[0].as_ref(),
+                            &LoadRequest {
+                                mode: AnalysisMode::OperatingPoint,
+                                solution: &state_vector,
+                                model_context: &context,
+                                integration: None,
+                                history: &history,
+                                forcing: None,
+                            },
+                            &mut matrix,
+                            &mut rhs,
+                            &mut trial,
+                        )
+                        .unwrap();
                     let state = trial.values();
                     // Shared MOS state: channel current, GM, GDS, GMBS.
-                    (a, b, [state[20], state[23], state[24], state[25]])
+                    (matrix, rhs, [state[20], state[23], state[24], state[25]])
                 };
                 let (exact, exact_rhs, e) = load(false);
                 let (reference, reference_rhs, r) = load(true);
@@ -625,8 +631,8 @@ fn reference_jacobian_omits_gamma1_only_on_the_clamped_body_branch() {
                 if vb > 0.4 {
                     assert_eq!(r[3], 0.);
                     assert!(e[3] > 0.);
-                    let drain = row(&c, if vd > 0. { "d" } else { "s" }).unwrap();
-                    let bulk = row(&c, "b").unwrap();
+                    let drain = row(&device_circuit, if vd > 0. { "d" } else { "s" }).unwrap();
+                    let bulk = row(&device_circuit, "b").unwrap();
                     close(
                         entry(&exact, drain, bulk) - entry(&reference, drain, bulk),
                         e[3],
@@ -638,12 +644,12 @@ fn reference_jacobian_omits_gamma1_only_on_the_clamped_body_branch() {
                     assert_eq!(e, r);
                 }
                 // Matrix selection must not alter the load's fixed point.
-                for (a, b) in residual(&exact, &exact_rhs, &x)
+                for (matrix, rhs) in residual(&exact, &exact_rhs, &state_vector)
                     .unwrap()
                     .into_iter()
-                    .zip(residual(&reference, &reference_rhs, &x).unwrap())
+                    .zip(residual(&reference, &reference_rhs, &state_vector).unwrap())
                 {
-                    close(a, b, 1e-12, 1e-15).unwrap();
+                    close(matrix, rhs, 1e-12, 1e-15).unwrap();
                 }
             }
         }

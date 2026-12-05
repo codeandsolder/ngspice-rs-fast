@@ -97,6 +97,10 @@ fn c_loads_file(ngspice: &std::ffi::OsStr, dir: &Path, filename: &str, checks: &
 /// header, while a rootless PZ one-row/no-column plot has no payload.
 #[test]
 #[ignore = "requires NGSPICE_BIN; reads direct ASCII and binary rawfiles in C ngspice"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the same sequence of plots is written, backpatched and decoded by the C reference"
+)]
 fn c_reads_backpatched_counts_in_both_formats() {
     let ngspice = std::env::var_os("NGSPICE_BIN").expect("absolute NGSPICE_BIN");
     assert!(Path::new(&ngspice).is_absolute());

@@ -57,6 +57,10 @@ quit
 
 #[test]
 #[ignore = "requires absolute NGSPICE_BIN; runs temporary C decks out of process"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the same native rawfile is checked through ASCII, binary and round-trip decoding"
+)]
 fn c_binary_rawfiles_match_the_c_ascii_oracle() {
     let binary = std::env::var_os("NGSPICE_BIN").expect("set absolute NGSPICE_BIN");
     assert!(Path::new(&binary).is_absolute());

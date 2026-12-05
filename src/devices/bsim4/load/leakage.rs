@@ -877,7 +877,7 @@ mod tests {
                 1.,
                 -(1. + epsilon),
                 2. - voltage,
-                oracle_math::product_sub(-(1. + epsilon), (2. - voltage), residual_factor),
+                oracle_math::product_sub(-(1. + epsilon), 2. - voltage, residual_factor),
             ),
         ] {
             let expected = (scale * residual_factor * other_factor).exp();

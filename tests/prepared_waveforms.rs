@@ -302,6 +302,10 @@ R2 b 0 1k
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn explicit_root_candidate_rebinds_without_changing_source_rows_or_ac() {
     use std::sync::Arc;
 
@@ -2061,6 +2065,10 @@ fn filtered_affine_segment(state: f64, start: f64, end: f64, dt: f64, tau: f64) 
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the trigger, held value, and physical relaxation state are checked across one accepted trajectory"
+)]
 fn triggered_waveform_preserves_independent_physical_relaxation_states() {
     use model_normalize_ngspice::waveform::{
         LtspicePoint, LtspicePwl, LtspicePwlSection, LtspiceWaveform, TriggerControl, WaveformSpec,
@@ -2100,9 +2108,9 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
     let filter = |tau, input: &dyn Fn(f64) -> f64| {
         segments
             .windows(2)
-            .fold(input(segments[0].1), |state, pair| {
+            .fold(input(segments[0].1), |state_value, pair| {
                 filtered_affine_segment(
-                    state,
+                    state_value,
                     input(pair[0].1),
                     input(pair[1].1),
                     pair[1].0 - pair[0].0,
@@ -2169,7 +2177,7 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
             .position(|dev| dev.name() == "j1")
             .unwrap();
         let slots = circuit.devices()[index].physical_auxiliary_states();
-        let states = circuit.state_rows(index).unwrap();
+        let state_rows = circuit.state_rows(index).unwrap();
         let values = circuit.final_transient_state().unwrap();
         assert_eq!(slots.len(), 3);
         for (((slot, expected), (tau, input)), tolerance) in slots
@@ -2182,16 +2190,16 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
             ])
             .zip([1e-4, 1e-4, 1e-8])
         {
-            let state = values[states.start + slot];
-            let rate = values[states.start + slot + 1];
+            let state_value = values[state_rows.start + slot];
+            let rate = values[state_rows.start + slot + 1];
             eprintln!(
-                "{method} {cap}: slot {slot}: actual {state:e}, expected {expected:e}, error {:e}, relaxation residual {:e}",
-                state - expected,
-                tau.mul_add(rate, state) - input
+                "{method} {cap}: slot {slot}: actual {state_value:e}, expected {expected:e}, error {:e}, relaxation residual {:e}",
+                state_value - expected,
+                tau.mul_add(rate, state_value) - input
             );
-            close(state, expected, tolerance);
+            close(state_value, expected, tolerance);
             close(
-                tau.mul_add(rate, state),
+                tau.mul_add(rate, state_value),
                 input,
                 oracle_math::product_add(2e-8, input.abs(), 1e-12),
             );

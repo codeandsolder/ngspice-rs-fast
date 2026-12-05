@@ -145,40 +145,8 @@ fn sine_coefficient_error_bound(plot: &Plot, settings: FourierSettings) -> f64 {
     oracle_math::product_add(2., max_error, 32. * f64::EPSILON)
 }
 
-#[test]
-#[ignore = "requires NGSPICE_BIN; compare all settings on the same physical samples"]
-fn explicit_fourier_settings_match_c_or_analytic_sine_on_c_samples() {
-    use ngspice_rs::analysis::RawFile;
-    let binary = std::env::var("NGSPICE_BIN").expect("NGSPICE_BIN");
-    assert!(Path::new(&binary).is_absolute());
-    let scratch = Scratch::new("m9-fourier").unwrap();
-    let dir = scratch.path();
-    let raw = dir.join("samples.raw");
-    let deck = dir.join("deck.cir");
-    fs::write(
-        &deck,
-        "Four samples\nV1 out 0 sin(.5 1 1k)\nR1 out 0 1k\n.tran 1u 4m\n.end\n",
-    )
-    .unwrap();
-    let run = run_process(
-        &binary,
-        dir,
-        &[
-            std::ffi::OsStr::new("-b"),
-            std::ffi::OsStr::new("-r"),
-            raw.as_os_str(),
-            deck.as_os_str(),
-        ],
-        ProcessLimits::ORACLE,
-    )
-    .unwrap();
-    assert!(
-        run.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    let plot = &RawFile::load(&raw).unwrap().plots[0].plot;
-    for (index, settings) in [
+fn fourier_reference_settings() -> [FourierSettings; 9] {
+    [
         FourierSettings::default(),
         FourierSettings {
             nfreqs: 5,
@@ -213,9 +181,42 @@ fn explicit_fourier_settings_match_c_or_analytic_sine_on_c_samples() {
             ..Default::default()
         },
     ]
-    .into_iter()
-    .enumerate()
-    {
+}
+
+#[test]
+#[ignore = "requires NGSPICE_BIN; compare all settings on the same physical samples"]
+fn explicit_fourier_settings_match_c_or_analytic_sine_on_c_samples() {
+    use ngspice_rs::analysis::RawFile;
+    let binary = std::env::var("NGSPICE_BIN").expect("NGSPICE_BIN");
+    assert!(Path::new(&binary).is_absolute());
+    let scratch = Scratch::new("m9-fourier").unwrap();
+    let dir = scratch.path();
+    let raw = dir.join("samples.raw");
+    let deck = dir.join("deck.cir");
+    fs::write(
+        &deck,
+        "Four samples\nV1 out 0 sin(.5 1 1k)\nR1 out 0 1k\n.tran 1u 4m\n.end\n",
+    )
+    .unwrap();
+    let run = run_process(
+        &binary,
+        dir,
+        &[
+            std::ffi::OsStr::new("-b"),
+            std::ffi::OsStr::new("-r"),
+            raw.as_os_str(),
+            deck.as_os_str(),
+        ],
+        ProcessLimits::ORACLE,
+    )
+    .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let plot = &RawFile::load(&raw).unwrap().plots[0].plot;
+    for (index, settings) in fourier_reference_settings().into_iter().enumerate() {
         let control = dir.join(format!("read{index}.cir"));
         fs::write(&control,format!("Four compare\n.control\nload {}\nset nfreqs={} nperiods={} polydegree={} fourgridsize={}\nfourier 1k v(out)\nquit\n.endc\n.end\n",raw.display(),settings.nfreqs,settings.nperiods,settings.polydegree,settings.gridsize)).unwrap();
         let run = run_process(

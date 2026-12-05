@@ -38,7 +38,7 @@ fn matched_breakdown(bv: f64, ibv: f64, is: f64, vt: f64, nbv: f64, reltol: f64)
     let mut x = oracle_math::sub_product(bv, nbv * vt, oracle_math::log_sum(1., ibv / is));
     for _ in 0..25 {
         x = oracle_math::sub_product(bv, nbv * vt, (ibv / is + 1. - x / vt).ln());
-        let matched = is * (oracle_math::exp_delta(((bv - x) / (nbv * vt))) + x / vt);
+        let matched = is * (oracle_math::exp_delta((bv - x) / (nbv * vt)) + x / vt);
         if (matched - ibv).abs() <= reltol * ibv {
             break;
         }
@@ -107,7 +107,8 @@ fn temperature_sweep_follows_the_saturation_current_law() {
         let current = 1e-3;
         let mut vd = vte * oracle_math::log_sum(current / is, 1.);
         for _ in 0..50 {
-            let f = oracle_math::product_add(is, (vd / vte).exp() - 1., GMIN * vd) - current;
+            let f =
+                oracle_math::product_add(is, oracle_math::exp_delta(vd / vte), GMIN * vd) - current;
             vd -= f / (is * (vd / vte).exp() / vte + GMIN);
         }
         let expected = oracle_math::add_product(vd, current, rs);
@@ -161,7 +162,7 @@ fn transient_conserves_the_temperature_adjusted_depletion_charge() {
     let mut delivered = 0.;
     for k in 1..time.len() {
         delivered += oracle_math::product(
-            oracle_math::product(0.5, (current[k].re + current[k - 1].re)),
+            oracle_math::product(0.5, current[k].re + current[k - 1].re),
             time[k].re - time[k - 1].re,
         );
     }
@@ -368,7 +369,7 @@ fn soft_recovery_transient_conserves_physical_charge_independent_of_coordinate_s
                 if i > first {
                     let previous = input[i - 1].re + conduction;
                     integral += oracle_math::product(
-                        oracle_math::product(0.5, (recovery + previous)),
+                        oracle_math::product(0.5, recovery + previous),
                         time[i].re - time[i - 1].re,
                     );
                 }

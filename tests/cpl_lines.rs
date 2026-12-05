@@ -13,8 +13,24 @@ use ngspice_rs::devices::cpl::plan::{CoupledLineLimits, CoupledLinePlan};
 use ngspice_rs::maths::Matrix;
 use ngspice_rs::primitives::{Complex, NodeId, NodeTable};
 
-fn model(n: usize, length: f64, r: &[f64], l: &[f64], g: &[f64], c: &[f64]) -> CoupledLinePlan {
-    CoupledLinePlan::from_packed(n, length, r, l, g, c, CoupledLineLimits::default()).unwrap()
+fn model(
+    conductor_count: usize,
+    length: f64,
+    r: &[f64],
+    l: &[f64],
+    g: &[f64],
+    c: &[f64],
+) -> CoupledLinePlan {
+    CoupledLinePlan::from_packed(
+        conductor_count,
+        length,
+        r,
+        l,
+        g,
+        c,
+        CoupledLineLimits::default(),
+    )
+    .unwrap()
 }
 #[track_caller]
 fn near(actual: Complex, expected: Complex, relative: f64) {
@@ -376,12 +392,14 @@ fn arbitrary_noncommuting_rlgc_matches_independent_runge_kutta_propagation() {
             state[input] = Complex::real(1.);
             for _ in 0..steps {
                 let k1 = derivative(&state);
-                let stage = std::array::from_fn(|k| state[k] + k1[k] * Complex::real(delta * 0.5));
-                let k2 = derivative(&stage);
-                let stage = std::array::from_fn(|k| state[k] + k2[k] * Complex::real(delta * 0.5));
-                let k3 = derivative(&stage);
-                let stage = std::array::from_fn(|k| state[k] + k3[k] * Complex::real(delta));
-                let k4 = derivative(&stage);
+                let rk_stage =
+                    std::array::from_fn(|k| state[k] + k1[k] * Complex::real(delta * 0.5));
+                let k2 = derivative(&rk_stage);
+                let rk_stage =
+                    std::array::from_fn(|k| state[k] + k2[k] * Complex::real(delta * 0.5));
+                let k3 = derivative(&rk_stage);
+                let rk_stage = std::array::from_fn(|k| state[k] + k3[k] * Complex::real(delta));
+                let k4 = derivative(&rk_stage);
                 for row in 0..4 {
                     state[row] = state[row]
                         + (k1[row]
@@ -396,8 +414,8 @@ fn arbitrary_noncommuting_rlgc_matches_independent_runge_kutta_propagation() {
             }
         }
         let (observed, scale) = line.transfer_at(hz).unwrap();
-        for row in 0..4 {
-            for col in 0..4 {
+        for (row, reference_row) in reference.iter().enumerate() {
+            for (col, &reference_cell) in reference_row.iter().enumerate() {
                 let conversion = match (row < 2, col < 2) {
                     (true, false) => 1. / scale,
                     (false, true) => scale,
@@ -405,7 +423,7 @@ fn arbitrary_noncommuting_rlgc_matches_independent_runge_kutta_propagation() {
                 };
                 near(
                     observed.get(row, col).unwrap(),
-                    reference[row][col] * Complex::real(conversion),
+                    reference_cell * Complex::real(conversion),
                     2e-8,
                 );
             }
@@ -813,13 +831,13 @@ fn noncommuting_long_line_y_satisfies_matrix_characteristic_riccati() {
     let mut resistance = ngspice_rs::maths::dense_complex::DenseComplex::zeros(2).unwrap();
     let expected = [[1., 0.1], [0.1, 3.]];
     let series = [[2., 0.2], [0.2, 1.]];
-    for row in 0..2 {
-        for col in 0..2 {
+    for (row, series_row) in series.iter().enumerate() {
+        for (col, &series_cell) in series_row.iter().enumerate() {
             characteristic
                 .set(row, col, y.get(row, col).unwrap())
                 .unwrap();
             resistance
-                .set(row, col, Complex::real(series[row][col]))
+                .set(row, col, Complex::real(series_cell))
                 .unwrap();
         }
     }
@@ -828,11 +846,11 @@ fn noncommuting_long_line_y_satisfies_matrix_characteristic_riccati() {
         .unwrap()
         .mul(&characteristic)
         .unwrap();
-    for row in 0..2 {
-        for col in 0..2 {
+    for (row, expected_row) in expected.iter().enumerate() {
+        for (col, &expected_cell) in expected_row.iter().enumerate() {
             near(
                 result.get(row, col).unwrap(),
-                Complex::real(expected[row][col]),
+                Complex::real(expected_cell),
                 1e-9,
             );
             near(y.get(row, col + 2).unwrap(), Complex::ZERO, 2e-11);
@@ -915,8 +933,8 @@ fn lossy_coupled_three_conductor_y_is_reciprocal_and_positive_real() {
             let mut absolute = 0.;
             for row in 0..6 {
                 let mut current = Complex::ZERO;
-                for col in 0..6 {
-                    current = current + y.get(row, col).unwrap() * voltage[col];
+                for (col, &voltage_cell) in voltage.iter().enumerate() {
+                    current = current + y.get(row, col).unwrap() * voltage_cell;
                 }
                 power += oracle_math::product_add(
                     voltage[row].re,
@@ -1236,6 +1254,10 @@ fn long_rank_one_dc_series_has_exact_ideal_mode_without_transfer_overflow() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the rejected trial and pruned history are checked against the same modal state"
+)]
 fn modal_trials_are_repeatable_across_rejection_and_history_pruning() {
     use ngspice_rs::devices::{
         AnalysisMode, Circuit, DelayAcceptance, LoadRequest, ModelContext, StateHistory,
@@ -1395,6 +1417,10 @@ fn matched_noncommuting_modal_cable_does_not_propagate_roundoff_as_breakpoints()
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the full-order cable, modal reference and event-count bound use the same propagation scenario"
+)]
 fn matched_full_order_cable_preserves_all_wavefronts_without_event_explosion() {
     use std::fmt::Write as _;
 
@@ -1651,7 +1677,7 @@ fn noncommuting_singular_ac_cable_retains_exact_voltage_constraint() {
         let q = y12 / y11;
         let effective = y22 - y12 * q;
         let ratio = y11 / z;
-        let real = (oracle_math::product(0.5, (ratio.magnitude() + ratio.re))).sqrt();
+        let real = (oracle_math::product(0.5, ratio.magnitude() + ratio.re)).sqrt();
         let characteristic = Complex::new(real, ratio.im / (2. * real));
         let current = characteristic / (one + characteristic);
         let ideal = -q * current / (two + Complex::real(1000.) * effective + two * q * q * current);

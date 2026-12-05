@@ -790,7 +790,7 @@ mod tests {
                         } else {
                             (arg.exp(), arg.exp())
                         };
-                        expected_current -= oracle_math::product(density, (value - 1.));
+                        expected_current -= oracle_math::product(density, value - 1.);
                         expected_slope += oracle_math::product(density * gradient, derivative);
                     }
                     close(sample(&current.inner.value, time), expected_current, 1e-26);

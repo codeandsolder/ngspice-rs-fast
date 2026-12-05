@@ -69,8 +69,8 @@ fn inputs(model: &str, instance: &str) -> SpiceResult<(ModelParameters, Inputs)>
         "m1 drain gate source bulk nn {instance}\n.model nn nmos level=14 {model}"
     ));
     let resolver = ModelResolver::new(&netlist.models)?;
-    let resolved = resolver.resolve(&netlist.devices[0])?.unwrap();
-    let model = bsim4::model_parameters(&resolved)?;
+    let model_binding = resolver.resolve(&netlist.devices[0])?.unwrap();
+    let model = bsim4::model_parameters(&model_binding)?;
     let instance = model.instance_parameters(&netlist.devices[0], 1.)?;
     Ok((model, instance))
 }

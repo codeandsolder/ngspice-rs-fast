@@ -630,6 +630,10 @@ fn directional_queries_use_adjacent_limits_and_reject_direction_changes() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the query plan and its selected sparse rows must preserve the same original request ordering"
+)]
 fn many_coordinate_queries_share_sparse_rows_and_preserve_request_order() {
     let scope = ParamScope::root(&[]).unwrap();
     let mut builder = Plot::builder("ac1", "AC Analysis", PlotFlags::Complex);
@@ -778,6 +782,10 @@ fn coordinate_queries_can_project_zero_raw_operand_columns() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the full and sparse observation reductions are compared on the same transient samples"
+)]
 fn last_observations_use_only_the_final_sparse_row() {
     let scope = ParamScope::root(&[]).unwrap();
     let mut builder = Plot::builder("ac1", "AC Analysis", PlotFlags::Complex);

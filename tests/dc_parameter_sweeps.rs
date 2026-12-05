@@ -176,27 +176,40 @@ fn diode_m_area_pj_aliases_and_instance_temperatures() {
 fn controlled_gain_sources_and_resistance_routes() {
     let body = "v1 in 0 2\nr1 in 0 1k\ne1 eo 0 in 0 1\nre eo 0 1k\n\
                 g1 0 go in 0 1m m=3\nrg go 0 1k\nf1 0 fo v1 1\nrf fo 0 1k";
-    let mut c = circuit(body);
-    let e = run(&mut c, "@e1[gain] -2 2 1").unwrap();
-    for (gain, v) in column(&e, "v(param-sweep)").iter().zip(column(&e, "v(eo)")) {
+    let mut device_circuit = circuit(body);
+    let vcvs_plot = run(&mut device_circuit, "@e1[gain] -2 2 1").unwrap();
+    for (gain, v) in column(&vcvs_plot, "v(param-sweep)")
+        .iter()
+        .zip(column(&vcvs_plot, "v(eo)"))
+    {
         close(v, 2. * gain, 1e-12, 1e-15);
     }
     // VCCSparam: a given m multiplies the swept gain.
-    let g = run(&mut c, "@g1[gain] 1m 3m 1m").unwrap();
-    for (gain, v) in column(&g, "v(param-sweep)").iter().zip(column(&g, "v(go)")) {
+    let current_gain_plot = run(&mut device_circuit, "@g1[gain] 1m 3m 1m").unwrap();
+    for (gain, v) in column(&current_gain_plot, "v(param-sweep)")
+        .iter()
+        .zip(column(&current_gain_plot, "v(go)"))
+    {
         close(v, gain * 3. * 2. * 1e3, 1e-12, 1e-15);
     }
     // F senses i(v1) = -2 mA; nested with E so both replacements coexist.
-    let f = run(&mut c, "@f1[gain] 1 2 1 @e1[gain] 1 2 1").unwrap();
+    let cccs_plot = run(&mut device_circuit, "@f1[gain] 1 2 1 @e1[gain] 1 2 1").unwrap();
     // C writes no outer-axis column: the outer E gain shows in v(eo) = 2*gain.
-    let names: Vec<_> = f.variables().iter().map(|v| v.name.as_str()).collect();
+    let names: Vec<_> = cccs_plot
+        .variables()
+        .iter()
+        .map(|v| v.name.as_str())
+        .collect();
     assert!(names.iter().all(|n| !n.starts_with("sweep")), "{names:?}");
-    assert_eq!(column(&f, "v(eo)"), [2., 2., 4., 4.]);
-    for (gain, v) in column(&f, "v(param-sweep)").iter().zip(column(&f, "v(fo)")) {
+    assert_eq!(column(&cccs_plot, "v(eo)"), [2., 2., 4., 4.]);
+    for (gain, v) in column(&cccs_plot, "v(param-sweep)")
+        .iter()
+        .zip(column(&cccs_plot, "v(fo)"))
+    {
         close(v, gain * -2e-3 * 1e3, 1e-12, 1e-15);
     }
     // `@v1[dc]`, `@i1[c]` and `@r1[r]` are the typed source/resistor sweeps.
-    let mut c = circuit(
+    let mut device_circuit = circuit(
         "v1 in 0 2\ni1 0 out 1m\nr1 in out rm m=2\nr2 out 0 1k\n.model rm r(r=1k tc1=0.01)",
     );
     for (parameter, typed) in [
@@ -209,15 +222,20 @@ fn controlled_gain_sources_and_resistance_routes() {
         ),
         ("@r1[resistance] 2k 1k -500", "r1 2k 1k -500"),
     ] {
-        let a = run(&mut c, parameter).unwrap();
-        let b = run(&mut c, typed).unwrap();
-        same_columns(&a, &b, &["v(in)", "v(out)", "i(v1)"], 0.);
+        let parameter_plot = run(&mut device_circuit, parameter).unwrap();
+        let typed_plot = run(&mut device_circuit, typed).unwrap();
+        same_columns(
+            &parameter_plot,
+            &typed_plot,
+            &["v(in)", "v(out)", "i(v1)"],
+            0.,
+        );
         // The scales hold the same grid under C's per-kind names.
         assert_eq!(
-            column(&a, "v(param-sweep)"),
-            column(&b, &b.variables()[0].name)
+            column(&parameter_plot, "v(param-sweep)"),
+            column(&typed_plot, &typed_plot.variables()[0].name)
         );
-        assert_eq!(a.variables()[0].unit, "voltage");
+        assert_eq!(parameter_plot.variables()[0].unit, "voltage");
     }
 }
 

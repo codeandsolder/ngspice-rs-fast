@@ -223,11 +223,11 @@ fn mos6_fractional_saturation_voltage_does_not_obscure_analytic_cutoff_germ() ->
                     -bulk_slope,
                     1e-20,
                 );
-                for degree in 0..64 {
-                    let sum: f64 = rates.residual[degree].as_slice().iter().sum();
+                for (degree, residual) in rates.residual[..64].iter().enumerate() {
+                    let sum: f64 = residual.as_slice().iter().sum();
                     close(sum, 0., 1e-16);
                     if degree > 1 {
-                        close(rates.residual[degree].get(gate).unwrap(), 0., 1e-16);
+                        close(residual.get(gate).unwrap(), 0., 1e-16);
                     }
                 }
             }
@@ -237,6 +237,10 @@ fn mos6_fractional_saturation_voltage_does_not_obscure_analytic_cutoff_germ() ->
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the scalar DC and AC reference, physical rates and terminal incidence are checked on the same device bias"
+)]
 fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceResult<()> {
     // These are independent evaluations of scalar DC residual and AC
     // capacitance, not finite differences of integrated companion stamps.
@@ -269,15 +273,20 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
     ] {
         for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
             for effects in effects {
-                let c = Circuit::from_netlist(&deck(&format!(
+                let device_circuit = Circuit::from_netlist(&deck(&format!(
                     "m1 d g s b mm w=10u l=2u m=2.3\n.model mm {family}(level={level} vto={} phi=0.6 kp=50u tox=20n rd=7 rs=3 cbd=12p cbs=8p cgso=0.4n cgdo=0.3n cgbo=0.2n {effects})",
                     polarity * 0.8
                 ))?)?;
-                let run = c.prepare_run();
+                let run = device_circuit.prepare_run();
                 let dae =
                     run.prepare_physical_dae(&context, TransientTiming::new(SCALE, 5e-6, SCALE)?)?;
-                let row = |name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
-                let [d, g, s, b, dp, sp] = [
+                let row = |name| {
+                    device_circuit
+                        .unknowns()
+                        .node_row(device_circuit.nodes().get(name).unwrap())
+                        .unwrap()
+                };
+                let [reference_drain, reference_gate, source, bulk, dp, sp] = [
                     "d",
                     "g",
                     "s",
@@ -286,10 +295,11 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
                     "m1#internal#source",
                 ]
                 .map(row);
-                let n = c.unknown_count();
-                let history = c.state_history()?;
-                let static_residual =
-                    |x: &Vector| physical_rate::static_residual(&c, &context, &history, x);
+                let unknown_count = device_circuit.unknown_count();
+                let history = device_circuit.state_history()?;
+                let static_residual = |x: &Vector| {
+                    physical_rate::static_residual(&device_circuit, &context, &history, x)
+                };
                 // Weak/strong inversion, normal/inverse, forward and reverse
                 // body bias, linear and saturated velocity-limited regions.
                 for (gate, drain, body) in [
@@ -301,14 +311,22 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
                     (2.1, -2., -0.2),
                 ] {
                     let (low, high) = if drain > 0. { (sp, dp) } else { (dp, sp) };
-                    let mut state = vec![Vector::zeros(n); 4];
+                    let mut state = vec![Vector::zeros(unknown_count); 4];
                     for (index, value, slope) in [
                         (low, 0., 0.015),
                         (high, drain.abs(), -0.022),
-                        (g, gate, 0.031),
-                        (b, body, -0.018),
-                        (d, if drain > 0. { drain + 0.03 } else { -0.03 }, 0.01),
-                        (s, if drain > 0. { -0.02 } else { -drain + 0.02 }, -0.04),
+                        (reference_gate, gate, 0.031),
+                        (bulk, body, -0.018),
+                        (
+                            reference_drain,
+                            if drain > 0. { drain + 0.03 } else { -0.03 },
+                            0.01,
+                        ),
+                        (
+                            source,
+                            if drain > 0. { -0.02 } else { -drain + 0.02 },
+                            -0.04,
+                        ),
                     ] {
                         state[0].set(index, polarity * value)?;
                         state[1].set(index, polarity * slope)?;
@@ -320,9 +338,9 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
                         });
                     let rates = point.rate.as_ref().unwrap();
                     let scalar = static_residual(&state[0])?;
-                    let ss = c.small_signal_system(&context, &state[0])?;
+                    let ss = device_circuit.small_signal_system(&context, &state[0])?;
                     let scalar_rate = ss.e.mul_vector(&state[1])?;
-                    for r in 0..n {
+                    for r in 0..unknown_count {
                         close(
                             point.residual[0].get(r).unwrap(),
                             scalar.get(r).unwrap(),
@@ -334,7 +352,7 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
                             scalar_rate.get(r).unwrap() / SCALE,
                             2e-13,
                         );
-                        for col in 0..n {
+                        for col in 0..unknown_count {
                             close(
                                 rates.velocity_jacobian[0].get(r, col)
                                     + point.capacitance[0].get(r, col),
@@ -343,20 +361,20 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
                             );
                         }
                     }
-                    for col in 0..n {
+                    for col in 0..unknown_count {
                         let (mut lo, mut hi) = (state[0].clone(), state[0].clone());
                         lo.as_mut_slice()[col] -= H;
                         hi.as_mut_slice()[col] += H;
                         let (fl, fh) = (static_residual(&lo)?, static_residual(&hi)?);
-                        let cl = c
+                        let cl = device_circuit
                             .small_signal_system(&context, &lo)?
                             .e
                             .mul_vector(&state[1])?;
-                        let ch = c
+                        let ch = device_circuit
                             .small_signal_system(&context, &hi)?
                             .e
                             .mul_vector(&state[1])?;
-                        for r in 0..n {
+                        for r in 0..unknown_count {
                             let expected = (fh.get(r).unwrap() - fl.get(r).unwrap()) / (2. * H);
                             let actual = point.conductance[0].get(r, col);
                             assert!(
@@ -454,7 +472,7 @@ fn meyer_capable_state_layout_does_not_depend_on_oxide_selection() -> SpiceResul
             let mut c = config.circuit(&n)?;
             let index = c.devices().iter().position(|d| d.name() == "m1").unwrap();
             let slots = c.state_rows(index).unwrap();
-            let first = *layout.get_or_insert(slots.len());
+            let first = *layout.get_or_insert_with(|| slots.len());
             assert_eq!(slots.len(), first, "level {level}, {oxide}");
             let mut rates = 0;
             c.devices()[index].physical_rate_histories(&mut |_| {

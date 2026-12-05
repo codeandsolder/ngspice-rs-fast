@@ -102,6 +102,10 @@ fn mos_ac_sensitivity_after_transient_matches_c() {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the two native simulator runs and their sensitivity vectors form a single differential witness"
+)]
 fn compare_with_c(name: &str, inputs: &DeckInputs<'_>, tolerance: Tolerance) {
     let binary = std::env::var_os("NGSPICE_BIN").expect("set absolute NGSPICE_BIN");
     assert!(Path::new(&binary).is_absolute());

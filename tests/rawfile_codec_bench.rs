@@ -186,20 +186,24 @@ fn binary_matrix(file: bool) {
             // each timed interval. Memory decoding borrows the output bytes.
             for trial in 0..3 {
                 let start = Instant::now();
-                let bytes = if let Some(path) = &path {
-                    raw.write_with_format(path, RawFormat::Binary, BinaryByteOrder::LittleEndian)
+                let bytes = path.as_ref().map_or_else(
+                    || raw.to_binary().unwrap(),
+                    |path| {
+                        raw.write_with_format(
+                            path,
+                            RawFormat::Binary,
+                            BinaryByteOrder::LittleEndian,
+                        )
                         .unwrap();
-                    Vec::new()
-                } else {
-                    raw.to_binary().unwrap()
-                };
+                        Vec::new()
+                    },
+                );
                 let encode_ns = start.elapsed().as_nanos();
                 let start = Instant::now();
-                let (reads, fills) = if let Some(path) = &path {
-                    read_matrix(BufReader::new(File::open(path).unwrap()), rows, columns)
-                } else {
-                    read_matrix(bytes.as_slice(), rows, columns)
-                };
+                let (reads, fills) = path.as_ref().map_or_else(
+                    || read_matrix(bytes.as_slice(), rows, columns),
+                    |path| read_matrix(BufReader::new(File::open(path).unwrap()), rows, columns),
+                );
                 let decode_ns = start.elapsed().as_nanos();
                 println!(
                     "matrix,file={file},rows={rows},columns={columns},flags={flags:?},trial={trial},encode_ns={encode_ns},decode_ns={decode_ns},read_calls={reads},fill_calls={fills}"

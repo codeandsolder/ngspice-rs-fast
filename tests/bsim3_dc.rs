@@ -17,8 +17,8 @@ fn prepared(card: &str, instance: &str) -> PreparedInstance {
         .parse_deck(&parse_deck_text(Path::new("dc.cir"), &text))
         .unwrap();
     let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
-    let params = bsim3::model_parameters(&resolved).unwrap();
+    let model_binding = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    let params = bsim3::model_parameters(&model_binding).unwrap();
     let context = ModelContext::new(27., 27.);
     params
         .physical_model(&context)

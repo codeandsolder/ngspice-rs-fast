@@ -697,7 +697,7 @@ impl BoundConsumers {
 
 #[cfg(test)]
 mod tests {
-    use super::{job_order, schedule};
+    use super::{ScheduledAnalysis, job_order, schedule};
     use crate::netlist::ast::AnalysisCard;
     use crate::primitives::{AnalysisKind, SourceLoc};
 

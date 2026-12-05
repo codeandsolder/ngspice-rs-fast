@@ -102,6 +102,10 @@ fn unit(row: usize, band: usize) -> Vec<Term> {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "all signed conversion bands are compared on the same two-pump harmonic lattice"
+)]
 fn analytic_two_pump_conversion_uses_output_frequency_and_signed_phase() {
     let lattice = HarmonicLattice::new(
         &[
@@ -624,7 +628,7 @@ fn transient_phasor(
     let mut sum = Complex::ZERO;
     for index in 0..samples {
         let t = (f64::from(index) + 0.5).mul_add((stop - start) / f64::from(samples), start);
-        while time[cursor + 1].re < t {
+        while time[cursor + 1].re.partial_cmp(&t) == Some(std::cmp::Ordering::Less) {
             cursor += 1;
         }
         let fraction = (t - time[cursor].re) / (time[cursor + 1].re - time[cursor].re);

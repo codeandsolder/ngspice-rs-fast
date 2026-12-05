@@ -418,14 +418,14 @@ fn the_transient_jacobian_matches_finite_differences_with_filters() {
     // (no cross derivatives) and leaves CDS's conductance out of the matrix,
     // which the port reproduces.
     for (vd, vg) in [(3., -1.), (-0.6, -1.), (0.3, 0.4)] {
-        let c = circuit(&format!(
+        let device_circuit = circuit(&format!(
             "vd d 0 {vd}\nvg g 0 {vg}\nj1 d g 0 jm 1.5 m=2\n\
              .model jm njf(level=2 {FULL} acgam=0.1 xc=0.2 taug=20n taud=50n \
              cgs=0 cgd=0 cds=0)"
         ))
         .unwrap();
         let solved = ngspice_rs::analysis::bias::solve_dc(
-            &c,
+            &device_circuit,
             &ModelContext::default(),
             &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
@@ -433,7 +433,7 @@ fn the_transient_jacobian_matches_finite_differences_with_filters() {
             None,
         )
         .unwrap();
-        let mut history = c.state_history().unwrap();
+        let mut history = device_circuit.state_history().unwrap();
         history.initialize(solved.trial).unwrap();
         let dt = 1e-9;
         let mut steps = StepHistory::new();
@@ -444,52 +444,59 @@ fn the_transient_jacobian_matches_finite_differences_with_filters() {
         let coefficients = steps
             .trial(IntegrationMethod::Trapezoidal, 2, dt, DEFAULT_XMU)
             .unwrap();
-        let n = c.unknown_count();
-        let load = |x: &Vector| {
-            let mut a = SparseMatrix::new(n, n);
-            let mut b = Vector::zeros(n);
+        let unknown_count = device_circuit.unknown_count();
+        let load = |state_vector: &Vector| {
+            let mut jacobian = SparseMatrix::new(unknown_count, unknown_count);
+            let mut b = Vector::zeros(unknown_count);
             let mut trial = history.trial();
-            c.load(
-                &LoadRequest {
-                    mode: AnalysisMode::Transient { time: dt, dt },
-                    solution: x,
-                    model_context: &ModelContext::default(),
-                    integration: Some(&coefficients),
-                    history: &history,
-                    forcing: Some(Forcing {
-                        limit: Limit::Right,
-                        timing: TransientTiming::new(dt, 10. * dt, dt).unwrap(),
-                    }),
-                },
-                &mut a,
-                &mut b,
-                &mut trial,
-            )
-            .unwrap();
-            (a, b)
+            device_circuit
+                .load(
+                    &LoadRequest {
+                        mode: AnalysisMode::Transient { time: dt, dt },
+                        solution: state_vector,
+                        model_context: &ModelContext::default(),
+                        integration: Some(&coefficients),
+                        history: &history,
+                        forcing: Some(Forcing {
+                            limit: Limit::Right,
+                            timing: TransientTiming::new(dt, 10. * dt, dt).unwrap(),
+                        }),
+                    },
+                    &mut jacobian,
+                    &mut b,
+                    &mut trial,
+                )
+                .unwrap();
+            (jacobian, b)
         };
-        let mut x = solved.values;
+        let mut state_vector = solved.values;
         let (d, g) = (
-            c.unknowns().node_row(c.nodes().get("d").unwrap()).unwrap(),
-            c.unknowns().node_row(c.nodes().get("g").unwrap()).unwrap(),
+            device_circuit
+                .unknowns()
+                .node_row(device_circuit.nodes().get("d").unwrap())
+                .unwrap(),
+            device_circuit
+                .unknowns()
+                .node_row(device_circuit.nodes().get("g").unwrap())
+                .unwrap(),
         );
-        x.as_mut_slice()[g] += 0.05;
-        x.as_mut_slice()[d] -= 0.1;
-        let (a, _) = load(&x);
-        for col in 0..n {
-            let h = 1e-6;
-            let mut low = x.clone();
-            let mut high = x.clone();
-            low.as_mut_slice()[col] -= h;
-            high.as_mut_slice()[col] += h;
+        state_vector.as_mut_slice()[g] += 0.05;
+        state_vector.as_mut_slice()[d] -= 0.1;
+        let (jacobian, _) = load(&state_vector);
+        for col in 0..unknown_count {
+            let increment = 1e-6;
+            let mut low = state_vector.clone();
+            let mut high = state_vector.clone();
+            low.as_mut_slice()[col] -= increment;
+            high.as_mut_slice()[col] += increment;
             let ((al, bl), (ah, bh)) = (load(&low), load(&high));
             let (rl, rh) = (
                 residual(&al, &bl, &low).unwrap(),
                 residual(&ah, &bh, &high).unwrap(),
             );
-            for r in 0..n {
-                let numerical = (rh[r] - rl[r]) / (2. * h);
-                close(numerical, entry(&a, r, col), 1e-5, 1e-9).unwrap();
+            for r in 0..unknown_count {
+                let numerical = (rh[r] - rl[r]) / (2. * increment);
+                close(numerical, entry(&jacobian, r, col), 1e-5, 1e-9).unwrap();
             }
         }
     }

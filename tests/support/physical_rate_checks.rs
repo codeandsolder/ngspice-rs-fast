@@ -19,6 +19,10 @@ pub(super) fn close(actual: f64, expected: f64, rel: f64, abs: f64) {
 /// scalar witness evaluates the unintegrated load and unswept capacitance
 /// matrix, never a discretized companion Jacobian. Any coexisting exact
 /// charge must be linear; its signed value is independently supplied.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the independent residual and charge stencil share the same state and finite-difference grid"
+)]
 pub(super) fn assert_partials(
     circuit: &Circuit,
     context: &ModelContext,
@@ -170,11 +174,11 @@ pub(super) fn rectangle(
         let step = (end - start) / f64::from(INTERVALS);
         let mut sum = 0.;
         for k in 0..=INTERVALS {
-            let v = step.mul_add(f64::from(k), start);
+            let bias = step.mul_add(f64::from(k), start);
             let cap = if axis == 0 {
-                caps(v, held)?[0]
+                caps(bias, held)?[0]
             } else {
-                caps(held, v)?[1]
+                caps(held, bias)?[1]
             };
             sum += ngspice_conformance::arithmetic::product(
                 cap,

@@ -25,12 +25,14 @@ fn try_setup(card: &str, instance: &str, temperature: f64) -> Result<InstanceSet
         .parse_deck(&parse_deck_text(Path::new("setup.cir"), &text))
         .unwrap();
     let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
-    bsim3::model_parameters(&resolved).unwrap().setup_instance(
-        &netlist.devices[0],
-        1.,
-        &ModelContext::new(temperature, 27.),
-    )
+    let model_binding = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    bsim3::model_parameters(&model_binding)
+        .unwrap()
+        .setup_instance(
+            &netlist.devices[0],
+            1.,
+            &ModelContext::new(temperature, 27.),
+        )
 }
 
 fn close(actual: f64, expected: f64) {

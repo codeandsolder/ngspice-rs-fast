@@ -319,13 +319,13 @@ fn linear_series_resistance_does_not_pollute_nonlinear_rhs() {
     for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
         for vds in [-0.5_f64, 0.8] {
             let load = |rsh: f64, squares: [f64; 2]| {
-                let c = circuit(&format!(
+                let device_circuit = circuit(&format!(
                     "m1 d g s b nn l=1u w=10u nrd={} nrs={}\n.model nn {family} level=8 rsh={rsh}",
                     squares[0], squares[1]
                 ));
-                let device = c.device("m1").unwrap();
-                let [d, g, s, b] = [0, 1, 2, 3].map(|i| device.terminals()[i]);
-                let mut coordinates = [d, g, s, b];
+                let device = device_circuit.device("m1").unwrap();
+                let [drain, gate, source, bulk] = [0, 1, 2, 3].map(|i| device.terminals()[i]);
+                let mut coordinates = [drain, gate, source, bulk];
                 let mut next = 4;
                 for (index, present) in [(0, squares[0] > 0.), (2, squares[1] > 0.)] {
                     if present && rsh > 0. {
@@ -333,12 +333,15 @@ fn linear_series_resistance_does_not_pollute_nonlinear_rhs() {
                         next += 1;
                     }
                 }
-                let mut solution = Vector::zeros(c.unknown_count());
+                let mut solution = Vector::zeros(device_circuit.unknown_count());
                 // External drops are deliberately large, with tiny RSH. The
                 // nonlinear RHS must not depend on these linear branch drops.
-                for (node, value) in [d, s].into_iter().zip([10., -7.]) {
+                for (node, value) in [drain, source].into_iter().zip([10., -7.]) {
                     solution
-                        .set(c.unknowns().node_row(node).unwrap(), polarity * value)
+                        .set(
+                            device_circuit.unknowns().node_row(node).unwrap(),
+                            polarity * value,
+                        )
                         .unwrap();
                 }
                 for (node, value) in coordinates
@@ -346,45 +349,53 @@ fn linear_series_resistance_does_not_pollute_nonlinear_rhs() {
                     .zip([vds, 2.5, 0., vds.min(0.) - 0.3])
                 {
                     solution
-                        .set(c.unknowns().node_row(node).unwrap(), polarity * value)
+                        .set(
+                            device_circuit.unknowns().node_row(node).unwrap(),
+                            polarity * value,
+                        )
                         .unwrap();
                 }
-                let history = c.state_history().unwrap();
+                let history = device_circuit.state_history().unwrap();
                 let mut trial = history.trial();
-                let mut matrix = SparseMatrix::new(c.unknown_count(), c.unknown_count());
-                let mut rhs = Vector::zeros(c.unknown_count());
-                c.load(
-                    &LoadRequest {
-                        mode: AnalysisMode::OperatingPoint,
-                        solution: &solution,
-                        model_context: &ModelContext::default(),
-                        integration: None,
-                        history: &history,
-                        forcing: None,
-                    },
-                    &mut matrix,
-                    &mut rhs,
-                    &mut trial,
-                )
-                .unwrap();
-                for (index, node) in [(0, d), (2, s)] {
+                let mut matrix = SparseMatrix::new(
+                    device_circuit.unknown_count(),
+                    device_circuit.unknown_count(),
+                );
+                let mut rhs = Vector::zeros(device_circuit.unknown_count());
+                device_circuit
+                    .load(
+                        &LoadRequest {
+                            mode: AnalysisMode::OperatingPoint,
+                            solution: &solution,
+                            model_context: &ModelContext::default(),
+                            integration: None,
+                            history: &history,
+                            forcing: None,
+                        },
+                        &mut matrix,
+                        &mut rhs,
+                        &mut trial,
+                    )
+                    .unwrap();
+                for (index, node) in [(0, drain), (2, source)] {
                     if coordinates[index] != node {
                         assert_eq!(
-                            rhs.as_slice()[c.unknowns().node_row(node).unwrap()]
+                            rhs.as_slice()[device_circuit.unknowns().node_row(node).unwrap()]
                                 .abs()
                                 .to_bits(),
                             0_f64.to_bits()
                         );
                     }
                 }
-                coordinates.map(|node| rhs.as_slice()[c.unknowns().node_row(node).unwrap()])
+                coordinates
+                    .map(|node| rhs.as_slice()[device_circuit.unknowns().node_row(node).unwrap()])
             };
             let expected = load(0., [0., 0.]);
             for squares in [[1., 0.], [0., 1.], [1., 2.]] {
                 let actual = load(1e-12, squares);
-                for (a, b) in actual.into_iter().zip(expected) {
+                for (a, bulk) in actual.into_iter().zip(expected) {
                     assert!(
-                        (a - b).abs() <= oracle_math::add_product(1e-16, 1e-12, b.abs()),
+                        (a - bulk).abs() <= oracle_math::add_product(1e-16, 1e-12, bulk.abs()),
                         "{family} {vds} {squares:?}: {actual:?} vs {expected:?}"
                     );
                 }
@@ -418,9 +429,9 @@ fn nqs_ac_matches_prepared_admittance_in_all_selector_modes() {
                 ));
                 let resolver = ModelResolver::new(&netlist.models).unwrap();
                 let instance = &netlist.devices[0];
-                let resolved = resolver.resolve(instance).unwrap().unwrap();
+                let model_binding = resolver.resolve(instance).unwrap().unwrap();
                 let context = ModelContext::default();
-                let (artifact, prepared) = bsim3::model_parameters(&resolved)
+                let (artifact, prepared) = bsim3::model_parameters(&model_binding)
                     .unwrap()
                     .physical_model(&context)
                     .unwrap()

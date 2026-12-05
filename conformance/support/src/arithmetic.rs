@@ -71,32 +71,6 @@ pub fn exact_integer<T: TryInto<i128>>(value: T) -> Option<f64> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn arithmetic_preserves_separate_rounding_and_operand_order() {
-        let a = 1.0 + f64::EPSILON;
-        let b = 1.0 - f64::EPSILON;
-        assert_eq!(product_add(a, b, -1.0).to_bits(), 0.0_f64.to_bits());
-        assert_ne!(a.mul_add(b, -1.0).to_bits(), 0.0_f64.to_bits());
-        assert_eq!(add_product(-1.0, a, b).to_bits(), 0.0_f64.to_bits());
-        assert_eq!(product_sub(a, b, 1.0).to_bits(), 0.0_f64.to_bits());
-        assert_eq!(sub_product(1.0, a, b).to_bits(), 0.0_f64.to_bits());
-        assert!(equal(0.0, -0.0));
-        assert!(!equal(f64::NAN, f64::NAN));
-    }
-
-    #[test]
-    fn integer_reference_grid_rejects_loss_of_precision() {
-        assert_eq!(exact_integer(1_u64 << 53), Some(9_007_199_254_740_992.0));
-        assert_eq!(exact_integer((1_u64 << 53) + 1), None);
-        assert_eq!(exact_integer(-3_i32), Some(-3.0));
-        assert_eq!(exact_integer(u128::MAX), None);
-    }
-}
-
 /// Compute the reference exponential and subtraction as separate operations.
 #[must_use = "the unfused exponential difference is the reference value"]
 pub fn exp_delta(value: f64) -> f64 {
@@ -154,5 +128,43 @@ pub fn truncated_i32(value: f64) -> Option<i32> {
         Some(integer as i32)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arithmetic_preserves_separate_rounding_and_operand_order() {
+        let a = 1.0 + f64::EPSILON;
+        let b = 1.0 - f64::EPSILON;
+        assert_eq!(product_add(a, b, -1.0).to_bits(), 0.0_f64.to_bits());
+        assert_ne!(a.mul_add(b, -1.0).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(add_product(-1.0, a, b).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(product_sub(a, b, 1.0).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(sub_product(1.0, a, b).to_bits(), 0.0_f64.to_bits());
+        assert!(equal(0.0, -0.0));
+        assert!(!equal(f64::NAN, f64::NAN));
+    }
+
+    #[test]
+    fn integer_reference_grid_rejects_loss_of_precision() {
+        assert_eq!(exact_integer(1_u64 << 53), Some(9_007_199_254_740_992.0));
+        assert_eq!(exact_integer((1_u64 << 53) + 1), None);
+        assert_eq!(exact_integer(-3_i32), Some(-3.0));
+        assert_eq!(exact_integer(u128::MAX), None);
+    }
+
+    #[test]
+    fn checked_grid_conversions_reject_invalid_values() {
+        assert_eq!(grid_count(32.0), Some(32));
+        assert_eq!(grid_count(0.0), Some(0));
+        for value in [-1.0, 0.5, f64::INFINITY, f64::NAN] {
+            assert_eq!(grid_count(value), None);
+        }
+        assert_eq!(truncated_i32(-3.9), Some(-3));
+        assert_eq!(truncated_i32(f64::from(i32::MAX) + 1.0), None);
+        assert_eq!(truncated_i32(f64::NAN), None);
     }
 }

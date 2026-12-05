@@ -185,6 +185,10 @@ fn tightening_reltol_shrinks_the_error_under_truncation_control() {
 
 /// RC response to `PULSE(0 1 td tr tf pw per)` as a sum of unit-slope ramp
 /// responses `r(t) = t - tau (1 - exp(-t/tau))` at every corner.
+#[expect(
+    clippy::while_float,
+    reason = "the independent reference recurrence retains the original rounded event-time boundary"
+)]
 fn pulse_rc(t: f64, td: f64, tr: f64, pw: f64, tf: f64, per: f64) -> f64 {
     let ramp = |t: f64| {
         if t <= 0. {
@@ -686,15 +690,24 @@ impl Device for Cubic {
         true
     }
     fn stamp(&self, context: &mut StampContext<'_>) -> SpiceResult<()> {
-        let [a, b] = self.terminals;
-        let v = context.node_voltage(a) - context.node_voltage(b);
-        let (i, g) = (self.k * v * v * v, 3. * self.k * v * v);
-        context.stamp(a, a, g)?;
-        context.stamp(b, b, g)?;
-        context.stamp(a, b, -g)?;
-        context.stamp(b, a, -g)?;
-        context.stamp_rhs(a, oracle_math::product_sub(g, v, i))?;
-        context.stamp_rhs(b, oracle_math::sub_product(i, g, v))
+        let [positive_node, negative_node] = self.terminals;
+        let voltage = context.node_voltage(positive_node) - context.node_voltage(negative_node);
+        let (current, conductance) = (
+            self.k * voltage * voltage * voltage,
+            3. * self.k * voltage * voltage,
+        );
+        context.stamp(positive_node, positive_node, conductance)?;
+        context.stamp(negative_node, negative_node, conductance)?;
+        context.stamp(positive_node, negative_node, -conductance)?;
+        context.stamp(negative_node, positive_node, -conductance)?;
+        context.stamp_rhs(
+            positive_node,
+            oracle_math::product_sub(conductance, voltage, current),
+        )?;
+        context.stamp_rhs(
+            negative_node,
+            oracle_math::sub_product(current, conductance, voltage),
+        )
     }
     fn assemble_linear(&self, _context: &mut LinearContext<'_>) -> SpiceResult<()> {
         Ok(())
@@ -750,18 +763,19 @@ fn nonlinear_trials_iterate_to_convergence_and_non_convergence_shrinks_the_step(
         |v: f64, source: f64| (oracle_math::sub_product((source - v) / r, k * v * v, v)) / cap;
     let reference = |t: f64| {
         let mut v = 0.;
-        let (n, now) = (20_000_usize, 1e-3);
+        let (reference_steps, now) = (20_000_usize, 1e-3);
         if t <= now {
             return 0.;
         }
-        let h = (t - now) / oracle_math::exact_integer(n).expect("reference integer fits binary64");
-        for _ in 0..n {
+        let increment = (t - now)
+            / oracle_math::exact_integer(reference_steps).expect("reference integer fits binary64");
+        for _ in 0..reference_steps {
             let k1 = rhs(v, 1.);
-            let k2 = rhs(oracle_math::add_product(v, 0.5 * h, k1), 1.);
-            let k3 = rhs(oracle_math::add_product(v, 0.5 * h, k2), 1.);
-            let k4 = rhs(oracle_math::add_product(v, h, k3), 1.);
+            let k2 = rhs(oracle_math::add_product(v, 0.5 * increment, k1), 1.);
+            let k3 = rhs(oracle_math::add_product(v, 0.5 * increment, k2), 1.);
+            let k4 = rhs(oracle_math::add_product(v, increment, k3), 1.);
             v += oracle_math::product(
-                h / 6.,
+                increment / 6.,
                 oracle_math::add_product(oracle_math::add_product(k1, 2., k2), 2., k3) + k4,
             );
         }

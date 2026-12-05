@@ -307,10 +307,16 @@ fn setter_order_and_multiplier_follow_vccsparam() {
 
 #[test]
 fn programmatic_construction_validates_kinds_and_gains() {
-    let (a, b) = (NodeId::GROUND, NodeId::GROUND);
+    let (ground_a, ground_b) = (NodeId::GROUND, NodeId::GROUND);
     assert!(
-        ControlledSource::voltage_controlled("e1", ControlledKind::Cccs, [a, b], [a, b], 1.0)
-            .is_err()
+        ControlledSource::voltage_controlled(
+            "e1",
+            ControlledKind::Cccs,
+            [ground_a, ground_b],
+            [ground_a, ground_b],
+            1.0
+        )
+        .is_err()
     );
     let control = ControlReference {
         name: "v1".into(),
@@ -320,7 +326,7 @@ fn programmatic_construction_validates_kinds_and_gains() {
         ControlledSource::current_controlled(
             "g1",
             ControlledKind::Vccs,
-            [a, b],
+            [ground_a, ground_b],
             control.clone(),
             1.0
         )
@@ -338,13 +344,14 @@ fn programmatic_construction_validates_kinds_and_gains() {
         )
         .is_err()
     );
-    let g = ControlledSource::voltage_controlled("g1", ControlledKind::Vccs, [p, n], [p, n], 2.0)
-        .unwrap();
-    assert_eq!(g.designator(), 'g');
-    assert_eq!(g.terminals().len(), 4);
-    assert_eq!(g.branch_currents(), 0);
-    assert_eq!(g.findable_branch(), None);
-    assert!(!g.is_nonlinear());
+    let controlled_source =
+        ControlledSource::voltage_controlled("g1", ControlledKind::Vccs, [p, n], [p, n], 2.0)
+            .unwrap();
+    assert_eq!(controlled_source.designator(), 'g');
+    assert_eq!(controlled_source.terminals().len(), 4);
+    assert_eq!(controlled_source.branch_currents(), 0);
+    assert_eq!(controlled_source.findable_branch(), None);
+    assert!(!controlled_source.is_nonlinear());
 }
 
 #[test]

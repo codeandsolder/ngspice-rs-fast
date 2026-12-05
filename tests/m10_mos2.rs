@@ -178,22 +178,26 @@ fn series_resistance_creates_c_named_internal_nodes() {
 fn meyer_and_overlap_capacitances_use_the_effective_length_and_drawn_width() {
     // Saturation: the gate-source half is Cox/3 with Cox over (L - 2 LD) W M
     // (mos2load.c `OxideCap`); CGSO/CGDO scale with W, CGBO with L - 2 LD.
-    let c = circuit(
+    let device_circuit = circuit(
         "vd d 0 4\nvg g 0 2\nvb b 0 -0.5\nm1 d g 0 b mm w=10u l=2u m=2\n\
          .model mm nmos(level=2 vto=0.7 kp=50u tox=20n ld=0.1u\n\
          + cgso=0.4n cgdo=0.3n cgbo=0.2n)",
     );
-    let solved = bias(&c).unwrap();
-    let (leff, w) = (2e-6 - 0.2e-6, 10e-6);
-    let cox = 3.9 * EPS0 / 20e-9 * leff * w * 2.;
-    let (ovs, ovd, ovb) = (0.4e-9 * 2. * w, 0.3e-9 * 2. * w, 0.2e-9 * 2. * leff);
-    let system = c
+    let solved = bias(&device_circuit).unwrap();
+    let (leff, drawn_width) = (2e-6 - 0.2e-6, 10e-6);
+    let cox = 3.9 * EPS0 / 20e-9 * leff * drawn_width * 2.;
+    let (ovs, ovd, ovb) = (
+        0.4e-9 * 2. * drawn_width,
+        0.3e-9 * 2. * drawn_width,
+        0.2e-9 * 2. * leff,
+    );
+    let system = device_circuit
         .small_signal_system(&ModelContext::default(), &solved.values)
         .unwrap();
     let (g, d, b) = (
-        row(&c, "g").unwrap(),
-        row(&c, "d").unwrap(),
-        row(&c, "b").unwrap(),
+        row(&device_circuit, "g").unwrap(),
+        row(&device_circuit, "d").unwrap(),
+        row(&device_circuit, "b").unwrap(),
     );
     close(
         entry(&system.e, g, g),
@@ -205,7 +209,11 @@ fn meyer_and_overlap_capacitances_use_the_effective_length_and_drawn_width() {
     close(entry(&system.e, g, d), -ovd, 1e-12, 0.).unwrap();
     close(entry(&system.e, g, b), -ovb, 1e-12, 0.).unwrap();
     // mos2trun.c: only the gate charges control the timestep.
-    let mos = c.devices().iter().find(|d| d.designator() == 'm').unwrap();
+    let mos = device_circuit
+        .devices()
+        .iter()
+        .find(|d| d.designator() == 'm')
+        .unwrap();
     assert_eq!(mos.truncation_slots(), vec![4, 6, 8]);
 }
 

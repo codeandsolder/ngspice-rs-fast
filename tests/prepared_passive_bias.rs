@@ -584,6 +584,10 @@ fn polynomial_exact_history_is_independent_of_reported_bias() {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn parameter_candidates_rebind_the_source_prepared_bias() {
     use model_normalize_ngspice::passive_ic::{
         InitialConditions, PassiveInitialCondition, PassiveKind,

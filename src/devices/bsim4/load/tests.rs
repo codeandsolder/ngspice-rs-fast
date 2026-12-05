@@ -376,8 +376,8 @@ impl PhysicalFixture {
         let gd = instance.gds;
         let gb = instance.gmbs;
         let mut gradient = [gm, gd, -(gm + gd + gb), gb];
-        let mut q = [instance.qgate, instance.qdrn, instance.qsrc, instance.qbulk];
-        let mut c = [
+        let mut charges = [instance.qgate, instance.qdrn, instance.qsrc, instance.qbulk];
+        let mut capacitances = [
             [instance.cggb, instance.cgdb, instance.cgsb, instance.cgbb],
             [instance.cdgb, instance.cddb, instance.cdsb, instance.cdbb],
             [instance.csgb, instance.csdb, instance.cssb, instance.csbb],
@@ -385,17 +385,17 @@ impl PhysicalFixture {
         ];
         if instance.mode < 0 {
             gradient.swap(1, 2);
-            q.swap(1, 2);
-            c.swap(1, 2);
-            for row in &mut c {
+            charges.swap(1, 2);
+            capacitances.swap(1, 2);
+            for row in &mut capacitances {
                 row.swap(1, 2);
             }
         }
         PhysicalPoint {
             current: pol * mode * transport.unscaled_drain_current,
             current_gradient: gradient.map(|x| mode * x),
-            charge: q.map(|x| pol * x),
-            capacitance: c,
+            charge: charges.map(|x| pol * x),
+            capacitance: capacitances,
         }
     }
 }
@@ -703,7 +703,7 @@ fn depletion_charge_preserves_tiny_positive_charge_and_continuation() {
         assert!(charge > 0.);
         let difference = charge / k1;
         assert!(
-            (oracle_math::product_sub(difference, (k1 + difference), increment)).abs()
+            (oracle_math::product_sub(difference, k1 + difference, increment)).abs()
                 < 8. * f64::EPSILON * increment
         );
         assert!(slope > 0. && slope <= 1.);

@@ -158,6 +158,10 @@ fn invalid_tables_and_unsupported_analyses_are_rejected() -> SpiceResult<()> {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn scoped_coefficients_and_candidate_isolation() -> SpiceResult<()> {
     use ngspice_rs::analysis::optimization::parameters::CircuitParameterPlan;
     use ngspice_rs::netlist::eval::EvalBudget;
@@ -496,6 +500,10 @@ fn prepared_polar_fir_matches_independent_three_tap_sinusoid_and_pulse() -> Spic
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn prepared_polar_lexical_occurrences_and_transactional_candidates() -> SpiceResult<()> {
     use ngspice_rs::analysis::optimization::parameters::CircuitParameterPlan;
     use ngspice_rs::netlist::eval::EvalBudget;

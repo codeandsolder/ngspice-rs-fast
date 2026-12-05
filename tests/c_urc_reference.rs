@@ -83,19 +83,22 @@ fn compare(tag: &str, cards: &str, asks: &[&str], relative: Real) {
             .unwrap_or(name)
             .strip_prefix('@')
             .and_then(|s| s.strip_suffix(']'));
-        let got = if let Some(ask) = ask {
-            let (device, key) = ask.split_once('[').unwrap();
-            circuit
-                .device(device)
-                .unwrap_or_else(|| panic!("{tag}: no generated {device}"))
-                .observation_parameter(key, &ngspice_rs::devices::ModelContext::default())
-                .unwrap()
-                .unwrap_or_else(|| panic!("{tag}: {device} has no {key}"))
-        } else {
-            rust.value(name, 0)
-                .unwrap_or_else(|| panic!("{tag}: the port has no {name}"))
-                .re
-        };
+        let got = ask.map_or_else(
+            || {
+                rust.value(name, 0)
+                    .unwrap_or_else(|| panic!("{tag}: the port has no {name}"))
+                    .re
+            },
+            |ask| {
+                let (device, key) = ask.split_once('[').unwrap();
+                circuit
+                    .device(device)
+                    .unwrap_or_else(|| panic!("{tag}: no generated {device}"))
+                    .observation_parameter(key, &ngspice_rs::devices::ModelContext::default())
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{tag}: {device} has no {key}"))
+            },
+        );
         // Asks are element values computed by the same arithmetic: they must
         // agree to the 16 digits C writes. Solutions get the deck's bound.
         let (rel, abs) = if ask.is_some() {

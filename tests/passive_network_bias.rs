@@ -535,7 +535,7 @@ fn coupled_winding_bias_is_removed_from_ac_and_transient_flux() -> SpiceResult<(
         for index in 0..plot.point_count() {
             let time = at(plot, "time", index).re;
             let common =
-                oracle_math::product(0.5, (deviation[0] + deviation[1])) * (-time / 300e-6).exp();
+                oracle_math::product(0.5, deviation[0] + deviation[1]) * (-time / 300e-6).exp();
             let differential = 0.5 * (deviation[0] - deviation[1]) * (-time / 100e-6).exp();
             close(
                 at(plot, "i(l1)", index),

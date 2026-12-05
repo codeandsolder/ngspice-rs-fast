@@ -1293,6 +1293,10 @@ fn braced_and_quoted_option_values_evaluate_against_params() {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn option_expression_failures_are_explicit() {
     let undefined = config(".options temp={nope}").unwrap_err();
     assert!(matches!(undefined, SpiceError::Parse { .. }), "{undefined}");

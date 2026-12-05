@@ -36,13 +36,10 @@ fn load(
     let mut matrix = SparseMatrix::new(n, n);
     let mut rhs = Vector::zeros(n);
     let mut trial = history.trial();
-    let mode = match integration {
-        Some(c) => AnalysisMode::Transient {
-            time: 1.0,
-            dt: c.dt(),
-        },
-        None => AnalysisMode::OperatingPoint,
-    };
+    let mode = integration.map_or(AnalysisMode::OperatingPoint, |c| AnalysisMode::Transient {
+        time: 1.0,
+        dt: c.dt(),
+    });
     circuit.load(
         &LoadRequest {
             mode,

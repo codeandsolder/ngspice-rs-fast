@@ -106,12 +106,12 @@ fn scoped_cards_round_trip_and_expand_in_instance_order() {
     assert_eq!(expanded.measurements.len(), 2);
     assert_eq!(expanded.fourier.len(), 1);
     assert_eq!(expanded.fourier[0].vectors[0].vector.name(), "v(out)");
-    assert!(
-        expanded
-            .devices
+    assert!(expanded.devices.iter().all(|device| {
+        !device
+            .nodes
             .iter()
-            .all(|device| !device.nodes.iter().any(|node| node.ends_with(".rail")))
-    );
+            .any(|node| node.as_bytes().ends_with(b".rail"))
+    }));
     let config = RunConfig::from_netlist(&parsed.netlist).unwrap();
     let request = config.plan_for(&parsed.netlist.analyses[0]).unwrap();
     assert_eq!(request.initial_conditions().len(), 2);

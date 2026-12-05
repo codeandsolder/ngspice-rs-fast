@@ -10,6 +10,10 @@ use ngspice_rs::{
     netlist::{Parser, source::parse_deck_text},
 };
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the benchmark measures identical load requests on baseline and bound paths with the same state and timing"
+)]
 fn benchmark(family: &str, count: usize, iterations: u32, transient: bool) {
     let mut deck = String::from("finalized load workload\nvdd vdd 0 1.8\nvin in 0 .65\n");
     for i in 0..count {

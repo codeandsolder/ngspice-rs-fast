@@ -111,6 +111,10 @@ fn a_matched_lc_line_delays_without_reflection() {
 }
 
 #[test]
+#[expect(
+    clippy::while_float,
+    reason = "the independent reference recurrence retains the original rounded event-time boundary"
+)]
 fn the_lc_case_equals_the_lossless_t_line() {
     // A 25 ohm source and a 200 ohm load reflect at both ends; the LTRA LC
     // line (L = 250 nH/m, C = 100 pF/m, len = 0.4 m: Z0 = 50, TD = 2 ns) and

@@ -1600,7 +1600,7 @@ mod tests {
             };
             let h = |i: usize| points[i + 1].0 - points[i].0;
             let mut expected =
-                3. * h(0) * (oracle_math::add_product(y(0), 3., (y(1) + y(2))) + y(3)) / 8.;
+                3. * h(0) * (oracle_math::add_product(y(0), 3., y(1) + y(2)) + y(3)) / 8.;
             expected += h(3) * (oracle_math::add_product(y(3), 4., y(4)) + y(5)) / 3.;
             for i in 5..8 {
                 expected += h(i) * (y(i) + y(i + 1)) / 2.;

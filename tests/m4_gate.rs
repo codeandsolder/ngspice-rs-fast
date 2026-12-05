@@ -109,7 +109,7 @@ fn bjt_forward_reverse_gain_kcl_and_polarity_are_physical() {
             pol * 0.62
         ));
         let p = run(&mut c, AnalysisKind::OperatingPoint, &[]).unwrap();
-        let ibe = 1e-14 * (oracle_math::exp_delta((0.62 / VT)));
+        let ibe = 1e-14 * (oracle_math::exp_delta(0.62 / VT));
         let vbc = 0.62 - 2.;
         let arg = (3. * VT / (vbc * std::f64::consts::E)).powi(3);
         let ibc = -1e-14 * (1. + arg);
@@ -171,7 +171,7 @@ fn mos1_cutoff_linear_saturation_reversal_and_polarity_follow_square_law() {
             } else if vd >= 3. * VT {
                 1e-14
             } else {
-                -1e-14 * (oracle_math::exp_delta((-vd / VT)))
+                -1e-14 * (oracle_math::exp_delta(-vd / VT))
             };
             let expected = pol
                 * (oracle_math::add_product(
@@ -199,7 +199,7 @@ fn nonlinear_charge_companion_conserves_charge_on_accepted_timepoints() {
     let dynamic = |row: usize| {
         let v = p.value("v(in)", row).unwrap().re;
         -p.value("i(v1)", row).unwrap().re
-            - (oracle_math::product_add(1e-14, (v / VT).exp() - 1., 1e-12 * v))
+            - (oracle_math::product_add(1e-14, oracle_math::exp_delta(v / VT), 1e-12 * v))
     };
     let mut integrated = 0.;
     for row in 1..p.point_count() {
@@ -207,8 +207,8 @@ fn nonlinear_charge_companion_conserves_charge_on_accepted_timepoints() {
         assert!(dt > 0.);
         integrated += oracle_math::product(0.5 * dt, dynamic(row) + dynamic(row - 1));
     }
-    let change = charge(p.value("v(in)", p.point_count() - 1).unwrap().re) - charge(0.2);
-    close(integrated, change, 1e-4, 1e-14);
+    let charge_delta = charge(p.value("v(in)", p.point_count() - 1).unwrap().re) - charge(0.2);
+    close(integrated, charge_delta, 1e-4, 1e-14);
 }
 #[test]
 fn all_device_charge_pairs_are_disposable_and_integrate_actual_nonlinear_q() {

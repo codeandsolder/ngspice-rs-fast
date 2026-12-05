@@ -107,6 +107,10 @@ fn parameter_ensemble() {
 /// numerical factorization, not triplet growth or sink overhead.
 #[test]
 #[ignore = "opt-in independent complex factorization crossover"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "serial and parallel factorization timings use the same matrices, warmups and checksums"
+)]
 fn independent_complex_factor_crossover() {
     use std::hint::black_box;
     use std::sync::Arc;
@@ -236,6 +240,10 @@ fn independent_complex_factor_crossover() {
 /// than the one-dimensional ladder crossover above.
 #[test]
 #[ignore = "opt-in independent complex mesh factorization crossover"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the mesh benchmark compares the same sparse systems across cold, reused and parallel paths"
+)]
 fn independent_complex_mesh_crossover() {
     use std::hint::black_box;
     use std::sync::Arc;
@@ -317,10 +325,10 @@ fn independent_complex_mesh_crossover() {
             let scalar: Vec<_> = matrices
                 .iter()
                 .map(|matrix| {
-                    let factor = match previous.as_ref() {
-                        Some(old) => matrix.factorize_reusing(old).unwrap(),
-                        None => matrix.factorize().unwrap(),
-                    };
+                    let factor = previous.as_ref().map_or_else(
+                        || matrix.factorize().unwrap(),
+                        |old| matrix.factorize_reusing(old).unwrap(),
+                    );
                     previous = Some(factor.clone());
                     black_box(factor)
                 })

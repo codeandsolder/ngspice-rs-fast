@@ -3666,6 +3666,6 @@ mod step_control_tests {
         );
         let accepted = attempt.accept(proposal(0.125));
         assert_eq!(accepted.clock.phase, Phase::Continuing);
-        assert_eq!(steps.accepted(), []);
+        assert!(steps.accepted().is_empty());
     }
 }

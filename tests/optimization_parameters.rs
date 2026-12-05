@@ -620,6 +620,10 @@ fn benchmark_behavioural_candidate_preparation() {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn sparse_polynomial_candidate_retains_initially_zero_parameter_terms() {
     let mut coefficients = vec!["0"; 302];
     coefficients[0] = "1";
@@ -766,6 +770,10 @@ fn independent_edits_rebuild_models_geometry_and_source_values_together() {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn independent_sweeps_need_no_physically_valid_nominal_circuit() {
     let source = deck(".param width=0\nv1 in 0 1\nr1 in 0 rm l=2u w={width}\n.model rm r(rsh=100)");
     assert!(CircuitParameterPlan::new(source.clone(), &["width"]).is_err());

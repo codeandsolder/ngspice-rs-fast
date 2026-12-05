@@ -462,6 +462,10 @@ fn real_operating_point_driver_accepts_prepared_native_device() {
 // Its scale must disappear before acceptance, while the independent load
 // current remains visible even if the assembled local residual rounds it away.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the alias, hidden current and accepted bias are coupled stages of one scenario"
+)]
 fn prepared_alias_eliminates_circulating_current_before_bias_acceptance() {
     #[derive(Debug)]
     struct AliasedBranch;
@@ -1265,6 +1269,10 @@ fn prepared_kernel_supports_thermal_and_internal_dae_rows_without_electrical_uni
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the thermal recovery equations and their real MNA stamps are checked together"
+)]
 fn prepared_electrothermal_recovery_equations_stamp_into_real_mna_rows() {
     let artifact = Artifact::new(electrothermal_descriptor(), ElectrothermalKernel).unwrap();
     let mut circuit = Circuit::new();
@@ -1485,6 +1493,10 @@ fn vdmos_circuit_with(
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "hidden-row binding, solve and candidate re-preparation exercise the same artifact"
+)]
 fn actual_vdmos_artifact_binds_hidden_rows_solves_and_reprepares_candidates() {
     use ngspice_rs::analysis::{bias::solve_dc, newton::NewtonOptions};
     use ngspice_rs::devices::sweep::ParameterKey;
@@ -1823,7 +1835,7 @@ fn vdmos_tile_engine_benchmark() {
             .collect();
         (elapsed, snapshot)
     };
-    let mut tiles = Vec::new();
+    let mut prepared_tiles = Vec::new();
     let mut scalars = Vec::new();
     for round in 0..12 {
         let ((t, a), (s, b)) = if round % 2 == 0 {
@@ -1834,13 +1846,13 @@ fn vdmos_tile_engine_benchmark() {
         };
         assert_eq!(a, b);
         if round > 0 {
-            tiles.push(t);
+            prepared_tiles.push(t);
             scalars.push(s);
         }
     }
-    tiles.sort_by(f64::total_cmp);
+    prepared_tiles.sort_by(f64::total_cmp);
     scalars.sort_by(f64::total_cmp);
-    let (tile, scalar) = (tiles[5], scalars[5]);
+    let (tile, scalar) = (prepared_tiles[5], scalars[5]);
     println!(
         "VDMOS {lanes} lanes: tiled {tile:.0} ns/load, scalar {scalar:.0} ns/load, ratio {:.4}",
         tile / scalar
@@ -2185,6 +2197,10 @@ fn trial_load(
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the cold and warm trials, acceptance and provenance checks share one ordered state transition"
+)]
 fn kernel_trial_policy_preserves_reference_provenance_and_exact_acceptance() {
     use ngspice_rs::devices::{ConvergenceRequest, IterationPhase};
     // One instance uses the scalar path; three share the same homogeneous tile.
@@ -2364,6 +2380,10 @@ impl Kernel for TrialElectrothermal {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the limited thermal and internal coordinate stamps must use the same trial state"
+)]
 fn kernel_trial_policy_stamps_limited_thermal_and_internal_coordinates() {
     use model_kernel_api::trial::{TrialCapabilities, TrialPolicy};
     use ngspice_rs::devices::IterationPhase;

@@ -46,14 +46,14 @@ fn oracle_on_side(
     let high = 0.5 * (gs + gd + span);
     let low = 0.5 * (gs + gd - span);
     let weights = [
-        oracle_math::product(0.5, (1. + difference / span)),
+        oracle_math::product(0.5, 1. + difference / span),
         0.5 * (1. - difference / span),
     ];
     let high_curvature = 0.5 * width * width / span.powi(3);
     let threshold_difference = high - VTO;
     let threshold_span = threshold_difference.hypot(0.2);
     let bounded = 0.5 * (high + VTO + threshold_span);
-    let slope = oracle_math::product(0.5, (1. + threshold_difference / threshold_span));
+    let slope = oracle_math::product(0.5, 1. + threshold_difference / threshold_span);
     let curvature = 0.02 / threshold_span.powi(3);
     let (depletion, slope_q, curvature_q) = if cgs == 0. {
         (0., 0., 0.)
@@ -231,10 +231,11 @@ fn loop_charge(family: &str, pol: f64, method: &str, step: &str) -> SpiceResult<
 #[test]
 fn closed_statz_bias_loop_preserves_total_charge_but_changes_its_partition() -> SpiceResult<()> {
     let [a, b, c, d] = [-1.2, -0.8, -1.9, -1.4];
-    let q = |gs, gd| oracle([gs, gd], [5e-12, 1e-12], 1.2).total;
+    let charge_at_bias = |gs, gd| oracle([gs, gd], [5e-12, 1e-12], 1.2).total;
     // Integrate each straight segment exactly using the total-charge
     // potential: only the branch whose drive changes accumulates charge.
-    let expected = q(b, c) - q(a, c) + q(a, d) - q(b, d);
+    let expected =
+        charge_at_bias(b, c) - charge_at_bias(a, c) + charge_at_bias(a, d) - charge_at_bias(b, d);
     assert!(expected.abs() > 1e-14);
     for (family, pol) in [("nmf", 1.), ("pmf", -1.)] {
         for method in ["trap", "gear"] {

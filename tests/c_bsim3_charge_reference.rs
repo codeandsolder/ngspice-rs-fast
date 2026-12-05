@@ -47,159 +47,165 @@ struct Case {
     vds: f64,
 }
 
+const CHARGE_BIAS_CASES: [Case; 19] = [
+    // Default card, triode, saturation and subthreshold.
+    Case {
+        card: "",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 2.5,
+        vds: 1.0,
+    },
+    Case {
+        card: "",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 3.0,
+        vds: 0.05,
+    },
+    Case {
+        card: "",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 0.3,
+        vds: 0.5,
+    },
+    Case {
+        card: "",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 0.0,
+        vds: 1.0,
+    },
+    Case {
+        card: "",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: -0.5,
+        vds: 0.4,
+    },
+    // The XPART partitions.
+    Case {
+        card: "xpart=1",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 2.5,
+        vds: 1.0,
+    },
+    Case {
+        card: "xpart=1",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 3.0,
+        vds: 0.05,
+    },
+    Case {
+        card: "xpart=0",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 2.5,
+        vds: 1.0,
+    },
+    Case {
+        card: "xpart=0",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 3.0,
+        vds: 0.05,
+    },
+    Case {
+        card: "xpart=0.5",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 2.5,
+        vds: 1.0,
+    },
+    Case {
+        card: "xpart=0.5",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 3.0,
+        vds: 0.05,
+    },
+    Case {
+        card: "xpart=0.5",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 0.2,
+        vds: 0.6,
+    },
+    // Sub-micron geometry with a large overlap and poly depletion.
+    Case {
+        card: "cgdo=1e-10 cgso=1e-10 cgbo=1e-10 cgdl=1e-10 cgsl=1e-10 ckappa=1",
+        instance: "l=0.15u w=1u",
+        temp: 27.,
+        vgs: 1.2,
+        vds: 0.8,
+    },
+    Case {
+        card: "cgdo=2e-10 cgso=2e-10 cgdl=1e-10 cgsl=1e-10 ckappa=2",
+        instance: "l=0.18u w=0.4u",
+        temp: 27.,
+        vgs: -0.4,
+        vds: 0.1,
+    },
+    // Junction C-V with areas and perimeters.
+    Case {
+        card: "cj=1e-3 cjsw=1e-10 cjswg=2e-10 mj=0.4 mjsw=0.2 mjswg=0.3 pb=0.9 pbsw=0.85 pbswg=0.8",
+        instance: "l=1u w=10u ad=2p as=1p pd=4u ps=3u",
+        temp: 27.,
+        vgs: 2.5,
+        vds: 1.0,
+    },
+    Case {
+        card: "cj=1e-3 cjsw=1e-10 cjswg=2e-10 mj=0.5 mjsw=0.5 mjswg=0.5",
+        instance: "l=1u w=10u ad=2p as=1p pd=40u ps=30u",
+        temp: 27.,
+        vgs: 0.5,
+        vds: 0.6,
+    },
+    // Temperature-dependent junction and overlap terms.
+    Case {
+        card: "cj=1e-3 cjsw=1e-10 cjswg=2e-10 tcj=1e-3 tcjsw=2e-3",
+        instance: "l=1u w=10u ad=2p as=1p pd=40u ps=30u",
+        temp: 100.,
+        vgs: 2.0,
+        vds: 1.2,
+    },
+    // A different mobility model changes the DC intermediates used by C-V.
+    Case {
+        card: "mobmod=2 ua=1e-9 ub=1e-18 uc=1e-11",
+        instance: "l=0.5u w=5u",
+        temp: 27.,
+        vgs: 2.5,
+        vds: 1.0,
+    },
+    // Inverse mode.
+    Case {
+        card: "",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 2.5,
+        vds: -0.5,
+    },
+];
+
 #[test]
 #[ignore = "requires absolute NGSPICE_BIN; differential BSIM3 charge-core comparison"]
 fn charge_core_matches_c_at_c_converged_bias() {
     let binary = PathBuf::from(std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN"));
     assert!(binary.is_absolute());
-    let cases = [
-        // Default card, triode, saturation and subthreshold.
-        Case {
-            card: "",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 2.5,
-            vds: 1.0,
-        },
-        Case {
-            card: "",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 3.0,
-            vds: 0.05,
-        },
-        Case {
-            card: "",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 0.3,
-            vds: 0.5,
-        },
-        Case {
-            card: "",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 0.0,
-            vds: 1.0,
-        },
-        Case {
-            card: "",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: -0.5,
-            vds: 0.4,
-        },
-        // The XPART partitions.
-        Case {
-            card: "xpart=1",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 2.5,
-            vds: 1.0,
-        },
-        Case {
-            card: "xpart=1",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 3.0,
-            vds: 0.05,
-        },
-        Case {
-            card: "xpart=0",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 2.5,
-            vds: 1.0,
-        },
-        Case {
-            card: "xpart=0",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 3.0,
-            vds: 0.05,
-        },
-        Case {
-            card: "xpart=0.5",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 2.5,
-            vds: 1.0,
-        },
-        Case {
-            card: "xpart=0.5",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 3.0,
-            vds: 0.05,
-        },
-        Case {
-            card: "xpart=0.5",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 0.2,
-            vds: 0.6,
-        },
-        // Sub-micron geometry with a large overlap and poly depletion.
-        Case {
-            card: "cgdo=1e-10 cgso=1e-10 cgbo=1e-10 cgdl=1e-10 cgsl=1e-10 ckappa=1",
-            instance: "l=0.15u w=1u",
-            temp: 27.,
-            vgs: 1.2,
-            vds: 0.8,
-        },
-        Case {
-            card: "cgdo=2e-10 cgso=2e-10 cgdl=1e-10 cgsl=1e-10 ckappa=2",
-            instance: "l=0.18u w=0.4u",
-            temp: 27.,
-            vgs: -0.4,
-            vds: 0.1,
-        },
-        // Junction C-V with areas and perimeters.
-        Case {
-            card: "cj=1e-3 cjsw=1e-10 cjswg=2e-10 mj=0.4 mjsw=0.2 mjswg=0.3 pb=0.9 pbsw=0.85 pbswg=0.8",
-            instance: "l=1u w=10u ad=2p as=1p pd=4u ps=3u",
-            temp: 27.,
-            vgs: 2.5,
-            vds: 1.0,
-        },
-        Case {
-            card: "cj=1e-3 cjsw=1e-10 cjswg=2e-10 mj=0.5 mjsw=0.5 mjswg=0.5",
-            instance: "l=1u w=10u ad=2p as=1p pd=40u ps=30u",
-            temp: 27.,
-            vgs: 0.5,
-            vds: 0.6,
-        },
-        // Temperature-dependent junction and overlap terms.
-        Case {
-            card: "cj=1e-3 cjsw=1e-10 cjswg=2e-10 tcj=1e-3 tcjsw=2e-3",
-            instance: "l=1u w=10u ad=2p as=1p pd=40u ps=30u",
-            temp: 100.,
-            vgs: 2.0,
-            vds: 1.2,
-        },
-        // A different mobility model changes the DC intermediates used by C-V.
-        Case {
-            card: "mobmod=2 ua=1e-9 ub=1e-18 uc=1e-11",
-            instance: "l=0.5u w=5u",
-            temp: 27.,
-            vgs: 2.5,
-            vds: 1.0,
-        },
-        // Inverse mode.
-        Case {
-            card: "",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 2.5,
-            vds: -0.5,
-        },
-    ];
+    let cases = CHARGE_BIAS_CASES;
     for (index, case) in cases.iter().enumerate() {
         run_case(&binary, index, case, case.vgs, case.vds, "nmos");
         run_case(&binary, index, case, -case.vgs, -case.vds, "pmos");
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "all independently observed charge components and derivatives are compared at the same converged bias"
+)]
 fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family: &str) {
     let model_card = format!(".model nn {family} level=8 {}", case.card);
     let deck = format!(
@@ -237,8 +243,8 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
         .parse_deck(&parse_deck_text(Path::new("probe.cir"), &text))
         .unwrap();
     let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
-    let params = bsim3::model_parameters(&resolved).unwrap();
+    let model_binding = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    let params = bsim3::model_parameters(&model_binding).unwrap();
     let context = ModelContext::new(case.temp, 27.);
     let prepared = params
         .physical_model(&context)

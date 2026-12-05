@@ -422,6 +422,10 @@ architecture rtl of logic_bus is begin b <= a; end;").unwrap();
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "analog and digital event scheduling is checked within one mixed-signal simulation and event trace"
+)]
 fn run_mixed_filter(
     simulator: impl Fn() -> SpiceResult<ReplaySimulator>,
     precision: i32,

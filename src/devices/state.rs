@@ -1494,7 +1494,7 @@ mod tests {
                     device
                         .set(
                             slot,
-                            oracle_math::exact_integer((step * 100 + ordinal * 10 + slot))
+                            oracle_math::exact_integer(step * 100 + ordinal * 10 + slot)
                                 .expect("reference integer fits binary64"),
                         )
                         .unwrap();
@@ -1510,7 +1510,7 @@ mod tests {
                 device
                     .set(
                         slot,
-                        oracle_math::exact_integer((ordinal * 10 + slot))
+                        oracle_math::exact_integer(ordinal * 10 + slot)
                             .expect("reference integer fits binary64"),
                     )
                     .unwrap();
@@ -1538,14 +1538,14 @@ mod tests {
                 assert_eq!(
                     device.iterate(slot),
                     Some(
-                        oracle_math::exact_integer((ordinal * 10 + slot))
+                        oracle_math::exact_integer(ordinal * 10 + slot)
                             .expect("reference integer fits binary64")
                     )
                 );
                 assert_eq!(
                     device.accepted(ACCEPTED_DEPTH, slot),
                     Some(
-                        oracle_math::exact_integer((ordinal * 10 + slot))
+                        oracle_math::exact_integer(ordinal * 10 + slot)
                             .expect("reference integer fits binary64")
                     )
                 );

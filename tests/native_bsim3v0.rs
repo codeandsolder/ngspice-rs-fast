@@ -114,6 +114,10 @@ fn source_selection_and_hidden_coordinates() -> SpiceResult<()> {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn candidate_partition_and_square_changes_rebuild_topology() -> SpiceResult<()> {
     let source = parse(
         "topology rebinding\n.param squares=2 partition=0\nvd d 0 1\nvg g 0 1.5\nm1 d g 0 0 mm l=1u w=5u nrd={squares} nrs={squares}\n.model mm nmos level=8 version=3.0 rsh=25 nqsmod=1 xpart={partition}\n.end\n",

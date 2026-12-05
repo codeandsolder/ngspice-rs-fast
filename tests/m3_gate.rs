@@ -176,8 +176,8 @@ impl Lti {
     }
 
     /// Advances `x` from `t0` to `t1` (`t0 < t1`), splitting at knots.
-    fn advance(&self, mut x: Vec<f64>, t0: f64, t1: f64) -> Vec<f64> {
-        let n = x.len();
+    fn advance(&self, mut state_vector: Vec<f64>, t0: f64, t1: f64) -> Vec<f64> {
+        let dimension = state_vector.len();
         let mut cuts: Vec<f64> = self
             .knots
             .iter()
@@ -191,31 +191,35 @@ impl Lti {
                 continue;
             }
             // Linear input on [start, end]: u(s) = u0 + slope (s - start).
-            let mid = oracle_math::product(0.5, (start + end));
+            let mid = oracle_math::product(0.5, start + end);
             let slope = self.slope(mid);
             let u0 = oracle_math::sub_product(self.input(mid), slope, mid - start);
-            let mut m = vec![vec![0.; n + 2]; n + 2];
-            for (i, row) in m.iter_mut().enumerate().take(n) {
-                row[..n].clone_from_slice(&self.a[i]);
-                row[n] = self.b[i] * slope;
-                row[n + 1] = self.b[i] * u0;
+            let mut augmented_matrix = vec![vec![0.; dimension + 2]; dimension + 2];
+            for (i, row) in augmented_matrix.iter_mut().enumerate().take(dimension) {
+                row[..dimension].clone_from_slice(&self.a[i]);
+                row[dimension] = self.b[i] * slope;
+                row[dimension + 1] = self.b[i] * u0;
             }
-            m[n][n + 1] = 1.;
+            augmented_matrix[dimension][dimension + 1] = 1.;
             let dt = end - start;
-            let scaled: Vec<Vec<f64>> = m
+            let scaled: Vec<Vec<f64>> = augmented_matrix
                 .iter()
                 .map(|r| r.iter().map(|v| v * dt).collect())
                 .collect();
-            let e = expm(&scaled);
-            let mut z = x.clone();
-            z.push(0.);
-            z.push(1.);
-            x = (0..n)
-                .map(|i| (0..n + 2).map(|j| e[i][j] * z[j]).sum())
+            let exponential = expm(&scaled);
+            let mut next_state = state_vector.clone();
+            next_state.push(0.);
+            next_state.push(1.);
+            state_vector = (0..dimension)
+                .map(|i| {
+                    (0..dimension + 2)
+                        .map(|j| exponential[i][j] * next_state[j])
+                        .sum()
+                })
                 .collect();
             start = end;
         }
-        x
+        state_vector
     }
 
     /// Slope of the input in the knot interval containing `t` (right limit).
@@ -245,6 +249,10 @@ impl Lti {
 
 /// PULSE(v1 v2 td tr tf pw per) knots up to `stop`; `levels = [v1, v2]`,
 /// `timing = [td, tr, tf, pw, per]`.
+#[expect(
+    clippy::while_float,
+    reason = "the independent reference recurrence retains the original rounded event-time boundary"
+)]
 fn pulse_knots(levels: [f64; 2], timing: [f64; 5], stop: f64) -> Vec<(f64, f64)> {
     let ([v1, v2], [td, tr, tf, pw, per]) = (levels, timing);
     let mut knots = vec![(0., v1)];
@@ -584,7 +592,7 @@ fn cumulative(t: &[f64], y: &[f64]) -> Vec<f64> {
     for k in 1..t.len() {
         out.push(oracle_math::add_product(
             out[k - 1],
-            oracle_math::product(0.5, (y[k] + y[k - 1])),
+            oracle_math::product(0.5, y[k] + y[k - 1]),
             t[k] - t[k - 1],
         ));
     }
@@ -981,12 +989,15 @@ fn a_fast_edge_is_an_accepted_point_with_its_exact_level() {
 // Complex AC sweep of the series RLC.
 
 /// Series RLC low-pass: `H = 1 / (1 - w^2 L C + j w R C)` for `v(out)`.
-fn rlc_transfer(f: f64) -> ngspice_rs::primitives::Complex {
+fn rlc_transfer(frequency: f64) -> ngspice_rs::primitives::Complex {
     let (r, l, c) = (10., 1e-3, 1e-6);
-    let w = 2. * std::f64::consts::PI * f;
-    let (re, im) = (oracle_math::sub_product(1., w * w * l, c), w * r * c);
-    let d = oracle_math::product_add(re, re, im * im);
-    ngspice_rs::primitives::Complex::new(re / d, -im / d)
+    let angular_frequency = 2. * std::f64::consts::PI * frequency;
+    let (re, im) = (
+        oracle_math::sub_product(1., angular_frequency * angular_frequency * l, c),
+        angular_frequency * r * c,
+    );
+    let denominator = oracle_math::product_add(re, re, im * im);
+    ngspice_rs::primitives::Complex::new(re / denominator, -im / denominator)
 }
 
 #[test]
@@ -999,11 +1010,11 @@ fn rlc_ac_sweep_matches_the_closed_form_and_the_c_data() {
     for (label, data, budget) in [("Rust", &plot, 1e-9), ("C golden", &golden, 1e-9)] {
         let mut resonance = (0., 0.);
         for k in 0..100 {
-            let f = data.value("frequency", k).unwrap();
-            assert_eq!(f.im, 0.);
+            let frequency = data.value("frequency", k).unwrap();
+            assert_eq!(frequency.im, 0.);
             // `.ac lin 100 100 10k`: f_k = 100 + 100 k.
             assert!(
-                (f.re
+                (frequency.re
                     - (oracle_math::add_product(
                         100.,
                         100.,
@@ -1013,9 +1024,10 @@ fn rlc_ac_sweep_matches_the_closed_form_and_the_c_data() {
                     <= 1e-9,
                 "{label} {k}"
             );
-            let h = rlc_transfer(f.re);
-            let w = ngspice_rs::primitives::Complex::new(0., 2. * std::f64::consts::PI * f.re);
-            let wc = w * ngspice_rs::primitives::Complex::real(c);
+            let transfer = rlc_transfer(frequency.re);
+            let angular_frequency =
+                ngspice_rs::primitives::Complex::new(0., 2. * std::f64::consts::PI * frequency.re);
+            let wc = angular_frequency * ngspice_rs::primitives::Complex::real(c);
             let vout = data.value("v(out)", k).unwrap();
             let il = data.value("i(l1)", k).unwrap();
             let iv = data.value("i(v1)", k).unwrap();
@@ -1024,16 +1036,16 @@ fn rlc_ac_sweep_matches_the_closed_form_and_the_c_data() {
             // The source is 1 V ac with phase 0.
             assert_eq!((vin.re, vin.im), (1., 0.), "{label} {k}");
             for (name, got, want) in [
-                ("v(out)", vout, h),
+                ("v(out)", vout, transfer),
                 // i = jwC v(out); the source current has the opposite sign.
-                ("i(l1)", il, wc * h),
-                ("i(v1)", iv, -(wc * h)),
+                ("i(l1)", il, wc * transfer),
+                ("i(v1)", iv, -(wc * transfer)),
                 // KCL/KVL: v(a) = vin - R i, and v(a) = v(out) + jwL i.
                 (
                     "v(a)",
                     va,
                     ngspice_rs::primitives::Complex::new(1., 0.)
-                        - wc * h * ngspice_rs::primitives::Complex::real(r),
+                        - wc * transfer * ngspice_rs::primitives::Complex::real(r),
                 ),
             ] {
                 let error =
@@ -1043,14 +1055,14 @@ fn rlc_ac_sweep_matches_the_closed_form_and_the_c_data() {
                 assert!(
                     error <= budget * scale.max(1.),
                     "{label} {name} f={}: {got} vs {want}",
-                    f.re
+                    frequency.re
                 );
             }
-            let kvl = va - vout - w * ngspice_rs::primitives::Complex::real(l) * il;
+            let kvl = va - vout - angular_frequency * ngspice_rs::primitives::Complex::real(l) * il;
             assert!(kvl.re.hypot(kvl.im) <= 1e-9, "{label} KVL {k}");
             let magnitude = vout.re.hypot(vout.im);
             if magnitude > resonance.1 {
-                resonance = (f.re, magnitude);
+                resonance = (frequency.re, magnitude);
             }
         }
         // The magnitude peaks at f0 sqrt(1 - 2 zeta^2) = 4.91 kHz (f0 = 5.03

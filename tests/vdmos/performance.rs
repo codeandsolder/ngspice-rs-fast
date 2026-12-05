@@ -14,6 +14,10 @@ use ngspice_rs::{
 
 #[test]
 #[ignore = "run manually: prepared VDMOS scalar/batch and bind cost"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "scalar and batch timings use the same prepared kernels, biases and checksum"
+)]
 fn prepared_kernel_batch_throughput() {
     let started = Instant::now();
     let model = compile_ngspice(

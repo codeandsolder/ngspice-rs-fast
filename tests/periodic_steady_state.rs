@@ -254,6 +254,23 @@ fn phase_zero_observations_replay_the_verified_transient_boundary() {
         columns: Vec<usize>,
         current: Vec<f64>,
     }
+    impl PointSink for CurrentOnly {
+        fn begin(&mut self, header: &Plot) -> SpiceResult<()> {
+            self.columns = vec![header.variable_index("@c1[i]").unwrap()];
+            Ok(())
+        }
+        fn selected_columns(&self) -> Option<&[usize]> {
+            Some(&self.columns)
+        }
+        fn point(&mut self, row: &[Complex]) -> SpiceResult<()> {
+            assert_eq!(row.len(), 1);
+            self.current.push(row[0].re);
+            Ok(())
+        }
+        fn end(&mut self) -> SpiceResult<()> {
+            Ok(())
+        }
+    }
 
     let (mut circuit, plans, context) = prepared(RADIAL, ".pss 150 5m x 128 4 30 1m uic");
     circuit
@@ -287,23 +304,6 @@ fn phase_zero_observations_replay_the_verified_transient_boundary() {
         assert!((fundamental - 1e-3).abs() < 5e-6, "{key}: {fundamental}");
     }
 
-    impl PointSink for CurrentOnly {
-        fn begin(&mut self, header: &Plot) -> SpiceResult<()> {
-            self.columns = vec![header.variable_index("@c1[i]").unwrap()];
-            Ok(())
-        }
-        fn selected_columns(&self) -> Option<&[usize]> {
-            Some(&self.columns)
-        }
-        fn point(&mut self, row: &[Complex]) -> SpiceResult<()> {
-            assert_eq!(row.len(), 1);
-            self.current.push(row[0].re);
-            Ok(())
-        }
-        fn end(&mut self) -> SpiceResult<()> {
-            Ok(())
-        }
-    }
     let (mut circuit, plans, context) = prepared(RADIAL, ".pss 150 5m x 128 0 30 1m uic");
     circuit
         .set_observations(&["@c1[i]".to_owned(), "@c2[i]".to_owned()])
