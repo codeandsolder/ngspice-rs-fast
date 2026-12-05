@@ -1,13 +1,5 @@
 //! Shared BSIM4 small-signal conductance and topology stamps, plus nonlinear leakage.
 //! Keep additions in reference order even when local nodes alias.
-#![expect(
-    non_snake_case,
-    reason = "preserve upstream C derivative identifiers for equation audit"
-)]
-#![expect(
-    clippy::similar_names,
-    reason = "retain distinct C drain/source/gate derivative names"
-)]
 use super::fields::{Instance, Model};
 use super::host::{SmallSignalCkt, state};
 
@@ -102,103 +94,127 @@ impl SubstrateCurrent {
 
 #[derive(Clone, Copy)]
 pub(super) struct GateCurrent {
-    pub(super) gIstotg: f64,
-    pub(super) gIstotd: f64,
-    pub(super) gIstots: f64,
-    pub(super) gIstotb: f64,
-    pub(super) gIdtotg: f64,
-    pub(super) gIdtotd: f64,
-    pub(super) gIdtots: f64,
-    pub(super) gIdtotb: f64,
-    pub(super) gIbtotg: f64,
-    pub(super) gIbtotd: f64,
-    pub(super) gIbtots: f64,
-    pub(super) gIbtotb: f64,
-    pub(super) gIgtotg: f64,
-    pub(super) gIgtotd: f64,
-    pub(super) gIgtots: f64,
-    pub(super) gIgtotb: f64,
+    pub(super) source_current_by_gate: f64,
+    pub(super) source_current_by_drain: f64,
+    pub(super) source_current_by_source: f64,
+    pub(super) source_current_by_bulk: f64,
+    pub(super) drain_current_by_gate: f64,
+    pub(super) drain_current_by_drain: f64,
+    pub(super) drain_current_by_source: f64,
+    pub(super) drain_current_by_bulk: f64,
+    pub(super) bulk_current_by_gate: f64,
+    pub(super) bulk_current_by_drain: f64,
+    pub(super) bulk_current_by_source: f64,
+    pub(super) bulk_current_by_bulk: f64,
+    pub(super) gate_current_by_gate: f64,
+    pub(super) gate_current_by_drain: f64,
+    pub(super) gate_current_by_source: f64,
+    pub(super) gate_current_by_bulk: f64,
 }
 
 impl GateCurrent {
     #[inline]
     pub(super) const fn new(m: &Model, h: &Instance) -> Self {
         let (
-            gIstotg,
-            gIstotd,
-            gIstots,
-            gIstotb,
-            gIdtotg,
-            gIdtotd,
-            gIdtots,
-            gIdtotb,
-            gIbtotg,
-            gIbtotd,
-            gIbtots,
-            gIbtotb,
-            gIgtotg,
-            gIgtotd,
-            gIgtots,
-            gIgtotb,
+            source_current_by_gate,
+            source_current_by_drain,
+            source_current_by_source,
+            source_current_by_bulk,
+            drain_current_by_gate,
+            drain_current_by_drain,
+            drain_current_by_source,
+            drain_current_by_bulk,
+            bulk_current_by_gate,
+            bulk_current_by_drain,
+            bulk_current_by_source,
+            bulk_current_by_bulk,
+            gate_current_by_gate,
+            gate_current_by_drain,
+            gate_current_by_source,
+            gate_current_by_bulk,
         );
         if m.igcMod == 0 {
-            (gIstotg, gIstotd, gIstots, gIstotb) = (0., 0., 0., 0.);
-            (gIdtotg, gIdtotd, gIdtots, gIdtotb) = (0., 0., 0., 0.);
+            (
+                source_current_by_gate,
+                source_current_by_drain,
+                source_current_by_source,
+                source_current_by_bulk,
+            ) = (0., 0., 0., 0.);
+            (
+                drain_current_by_gate,
+                drain_current_by_drain,
+                drain_current_by_source,
+                drain_current_by_bulk,
+            ) = (0., 0., 0., 0.);
         } else if h.mode >= 0 {
-            gIstotg = h.gIgsg + h.gIgcsg;
-            gIstotd = h.gIgcsd;
-            gIstots = h.gIgss + h.gIgcss;
-            gIstotb = h.gIgcsb;
-            gIdtotg = h.gIgdg + h.gIgcdg;
-            gIdtotd = h.gIgdd + h.gIgcdd;
-            gIdtots = h.gIgcds;
-            gIdtotb = h.gIgcdb;
+            source_current_by_gate = h.gIgsg + h.gIgcsg;
+            source_current_by_drain = h.gIgcsd;
+            source_current_by_source = h.gIgss + h.gIgcss;
+            source_current_by_bulk = h.gIgcsb;
+            drain_current_by_gate = h.gIgdg + h.gIgcdg;
+            drain_current_by_drain = h.gIgdd + h.gIgcdd;
+            drain_current_by_source = h.gIgcds;
+            drain_current_by_bulk = h.gIgcdb;
         } else {
-            gIstotg = h.gIgsg + h.gIgcdg;
-            gIstotd = h.gIgcds;
-            gIstots = h.gIgss + h.gIgcdd;
-            gIstotb = h.gIgcdb;
-            gIdtotg = h.gIgdg + h.gIgcsg;
-            gIdtotd = h.gIgdd + h.gIgcss;
-            gIdtots = h.gIgcsd;
-            gIdtotb = h.gIgcsb;
+            source_current_by_gate = h.gIgsg + h.gIgcdg;
+            source_current_by_drain = h.gIgcds;
+            source_current_by_source = h.gIgss + h.gIgcdd;
+            source_current_by_bulk = h.gIgcdb;
+            drain_current_by_gate = h.gIgdg + h.gIgcsg;
+            drain_current_by_drain = h.gIgdd + h.gIgcss;
+            drain_current_by_source = h.gIgcsd;
+            drain_current_by_bulk = h.gIgcsb;
         }
         if m.igbMod != 0 {
-            gIbtotg = h.gIgbg;
-            (gIbtotd, gIbtots) = if h.mode >= 0 {
+            bulk_current_by_gate = h.gIgbg;
+            (bulk_current_by_drain, bulk_current_by_source) = if h.mode >= 0 {
                 (h.gIgbd, h.gIgbs)
             } else {
                 (h.gIgbs, h.gIgbd)
             };
-            gIbtotb = h.gIgbb;
+            bulk_current_by_bulk = h.gIgbb;
         } else {
-            (gIbtotg, gIbtotd, gIbtots, gIbtotb) = (0., 0., 0., 0.);
+            (
+                bulk_current_by_gate,
+                bulk_current_by_drain,
+                bulk_current_by_source,
+                bulk_current_by_bulk,
+            ) = (0., 0., 0., 0.);
         }
         if m.igcMod != 0 || m.igbMod != 0 {
-            gIgtotg = gIstotg + gIdtotg + gIbtotg;
-            gIgtotd = gIstotd + gIdtotd + gIbtotd;
-            gIgtots = gIstots + gIdtots + gIbtots;
-            gIgtotb = gIstotb + gIdtotb + gIbtotb;
+            gate_current_by_gate =
+                source_current_by_gate + drain_current_by_gate + bulk_current_by_gate;
+            gate_current_by_drain =
+                source_current_by_drain + drain_current_by_drain + bulk_current_by_drain;
+            gate_current_by_source =
+                source_current_by_source + drain_current_by_source + bulk_current_by_source;
+            gate_current_by_bulk =
+                source_current_by_bulk + drain_current_by_bulk + bulk_current_by_bulk;
         } else {
-            (gIgtotg, gIgtotd, gIgtots, gIgtotb) = (0., 0., 0., 0.);
+            (
+                gate_current_by_gate,
+                gate_current_by_drain,
+                gate_current_by_source,
+                gate_current_by_bulk,
+            ) = (0., 0., 0., 0.);
         }
         Self {
-            gIstotg,
-            gIstotd,
-            gIstots,
-            gIstotb,
-            gIdtotg,
-            gIdtotd,
-            gIdtots,
-            gIdtotb,
-            gIbtotg,
-            gIbtotd,
-            gIbtots,
-            gIbtotb,
-            gIgtotg,
-            gIgtotd,
-            gIgtots,
-            gIgtotb,
+            source_current_by_gate,
+            source_current_by_drain,
+            source_current_by_source,
+            source_current_by_bulk,
+            drain_current_by_gate,
+            drain_current_by_drain,
+            drain_current_by_source,
+            drain_current_by_bulk,
+            bulk_current_by_gate,
+            bulk_current_by_drain,
+            bulk_current_by_source,
+            bulk_current_by_bulk,
+            gate_current_by_gate,
+            gate_current_by_drain,
+            gate_current_by_source,
+            gate_current_by_bulk,
         }
     }
 }
@@ -509,10 +525,10 @@ pub(super) fn bulk<P: ChargeProjection>(
     let mult_q = h.mult_q * h.m;
     let SubstrateCurrent { gbbdp, gbbsp, .. } = *substrate;
     let GateCurrent {
-        gIbtotd,
-        gIbtotg,
-        gIbtots,
-        gIbtotb,
+        bulk_current_by_drain,
+        bulk_current_by_gate,
+        bulk_current_by_source,
+        bulk_current_by_bulk,
         ..
     } = *gate;
     let (gjbd, gjbs) = if h.rbodyMod == 0 {
@@ -522,13 +538,17 @@ pub(super) fn bulk<P: ChargeProjection>(
     };
     let [xcbdb, xcbgb, xcbsb, xcbbb] = charge;
     P::stamp(ckt, bp, dp, mult_q * xcbdb);
-    ckt.real(bp, dp, -(mult_i * (gjbd - gbbdp + gIbtotd)));
+    ckt.real(bp, dp, -(mult_i * (gjbd - gbbdp + bulk_current_by_drain)));
     P::stamp(ckt, bp, gp, mult_q * xcbgb);
-    ckt.real(bp, gp, -(mult_i * (h.gbgs + gIbtotg)));
+    ckt.real(bp, gp, -(mult_i * (h.gbgs + bulk_current_by_gate)));
     P::stamp(ckt, bp, sp, mult_q * xcbsb);
-    ckt.real(bp, sp, -(mult_i * (gjbs - gbbsp + gIbtots)));
+    ckt.real(bp, sp, -(mult_i * (gjbs - gbbsp + bulk_current_by_source)));
     P::stamp(ckt, bp, bp, mult_q * xcbbb);
-    ckt.real(bp, bp, mult_i * (gjbd + gjbs - h.gbbs - gIbtotb));
+    ckt.real(
+        bp,
+        bp,
+        mult_i * (gjbd + gjbs - h.gbbs - bulk_current_by_bulk),
+    );
     leakage(h, mult_i, |row, col, value| ckt.real(row, col, value));
 }
 
@@ -652,14 +672,14 @@ impl ChannelCurrent {
             ..
         } = *substrate;
         let GateCurrent {
-            gIstotg,
-            gIstotd,
-            gIstots,
-            gIstotb,
-            gIdtotg,
-            gIdtotd,
-            gIdtots,
-            gIdtotb,
+            source_current_by_gate,
+            source_current_by_drain,
+            source_current_by_source,
+            source_current_by_bulk,
+            drain_current_by_gate,
+            drain_current_by_drain,
+            drain_current_by_source,
+            drain_current_by_bulk,
             ..
         } = *gate;
         let SeriesResistance {
@@ -681,22 +701,22 @@ impl ChannelCurrent {
             (0., 0.)
         };
         let source_diagonal = if P::PENCIL {
-            gspr + gds + h.gbs - gIstots - gstots + forward + gbspsp
+            gspr + gds + h.gbs - source_current_by_source - gstots + forward + gbspsp
         } else {
-            gspr + gds + h.gbs - gstots + forward + gbspsp - gIstots
+            gspr + gds + h.gbs - gstots + forward + gbspsp - source_current_by_source
         };
         Self {
             drain: [
-                gdpr + gds + h.gbd - gdtotd + reverse + gbdpdp - gIdtotd,
-                gm - gdtotg + gbdpg - gIdtotg,
-                gds + forward + gdtots - gbdpsp + gIdtots,
-                gjbd + gdtotb - gmbs - gbdpb + gIdtotb,
+                gdpr + gds + h.gbd - gdtotd + reverse + gbdpdp - drain_current_by_drain,
+                gm - gdtotg + gbdpg - drain_current_by_gate,
+                gds + forward + gdtots - gbdpsp + drain_current_by_source,
+                gjbd + gdtotb - gmbs - gbdpb + drain_current_by_bulk,
             ],
             source: [
-                gds + gstotd + reverse - gbspdp + gIstotd,
-                gm + gstotg - gbspg + gIstotg,
+                gds + gstotd + reverse - gbspdp + source_current_by_drain,
+                gm + gstotg - gbspg + source_current_by_gate,
                 source_diagonal,
-                gjbs + gstotb + gmbs - gbspb + gIstotb,
+                gjbs + gstotb + gmbs - gbspb + source_current_by_bulk,
             ],
         }
     }

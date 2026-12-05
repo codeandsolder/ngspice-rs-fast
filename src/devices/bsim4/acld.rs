@@ -2,18 +2,6 @@
 //! by statement over C's struct members.
 // C-compatible numerical expressions are kept in their reference order:
 // Clippy's fused multiply-add suggestions change IEEE-754 rounding.
-#![expect(
-    clippy::similar_names,
-    reason = "C-translated equation symbols keep their original distinct names for source-level audit"
-)]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "physical-model equation symbols are kept consistent with the ngspice C reference"
-)]
-#![expect(
-    non_snake_case,
-    reason = "preserves upstream C identifiers for equation-by-equation comparison"
-)]
 use super::fields::{Instance, Model, SizeParam};
 use super::host::SmallSignalCkt;
 use super::stamp_common::{
@@ -52,116 +40,147 @@ fn nqs_relaxation(omega: f64, tau: f64) -> (f64, f64) {
     clippy::too_many_lines,
     reason = "keeps the reference numerical routine in the original statement and rounding order"
 )] // One C function, kept in C's shape.
-pub(super) fn ac_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn SmallSignalCkt) {
+pub(super) fn ac_load(
+    model: &Model,
+    instance: &Instance,
+    size: &SizeParam,
+    ckt: &mut dyn SmallSignalCkt,
+) {
     let omega = ckt.omega();
-    let cgso = h.cgso;
-    let cgdo = h.cgdo;
+    let cgso = instance.cgso;
+    let cgdo = instance.cgdo;
 
-    let Csd = -(h.cddb + h.cgdb + h.cbdb);
-    let Csg = -(h.cdgb + h.cggb + h.cbgb);
-    let Css = -(h.cdsb + h.cgsb + h.cbsb);
+    let intrinsic_source_drain = -(instance.cddb + instance.cgdb + instance.cbdb);
+    let intrinsic_source_gate = -(instance.cdgb + instance.cggb + instance.cbgb);
+    let intrinsic_source_source = -(instance.cdsb + instance.cgsb + instance.cbsb);
 
     let (gmr, gmbsr, gdsr, gmi, gmbsi, gdsi);
-    let (Cddr, Cdgr, Cdsr, Cdbr, Cddi, Cdgi, Cdsi, Cdbi);
-    let (Csdr, Csgr, Cssr, Csbr, Csdi, Csgi, Cssi, Csbi);
-    let (Cgdr, Cggr, Cgsr, Cgdi, Cggi, Cgsi, Cgbi);
-    if h.acnqsMod != 0 {
-        let (T2, T3) = nqs_relaxation(omega, h.taunet);
-        let nqs_cap_conductance = T3 * omega;
+    let (
+        relaxed_drain_drain,
+        relaxed_drain_gate,
+        relaxed_drain_source,
+        relaxed_drain_bulk,
+        loss_drain_drain,
+        loss_drain_gate,
+        loss_drain_source,
+        loss_drain_bulk,
+    );
+    let (
+        relaxed_source_drain,
+        relaxed_source_gate,
+        relaxed_source_source,
+        relaxed_source_bulk,
+        loss_source_drain,
+        loss_source_gate,
+        loss_source_source,
+        loss_source_bulk,
+    );
+    let (
+        relaxed_gate_drain,
+        relaxed_gate_gate,
+        relaxed_gate_source,
+        loss_gate_drain,
+        loss_gate_gate,
+        loss_gate_source,
+        loss_gate_bulk,
+    );
+    if instance.acnqsMod != 0 {
+        let (relaxation_real, relaxation_quadrature) = nqs_relaxation(omega, instance.taunet);
+        let nqs_cap_conductance = relaxation_quadrature * omega;
 
-        gmr = h.gm * T2;
-        gmbsr = h.gmbs * T2;
-        gdsr = h.gds * T2;
+        gmr = instance.gm * relaxation_real;
+        gmbsr = instance.gmbs * relaxation_real;
+        gdsr = instance.gds * relaxation_real;
 
-        gmi = -h.gm * T3;
-        gmbsi = -h.gmbs * T3;
-        gdsi = -h.gds * T3;
+        gmi = -instance.gm * relaxation_quadrature;
+        gmbsi = -instance.gmbs * relaxation_quadrature;
+        gdsi = -instance.gds * relaxation_quadrature;
 
-        Cddr = h.cddb * T2;
-        Cdgr = h.cdgb * T2;
-        Cdsr = h.cdsb * T2;
-        Cdbr = -(Cddr + Cdgr + Cdsr);
+        relaxed_drain_drain = instance.cddb * relaxation_real;
+        relaxed_drain_gate = instance.cdgb * relaxation_real;
+        relaxed_drain_source = instance.cdsb * relaxation_real;
+        relaxed_drain_bulk = -(relaxed_drain_drain + relaxed_drain_gate + relaxed_drain_source);
 
         // WDLiu: Cxyi multiplied by jomega below, and actually to be of
         // conductance.
-        Cddi = h.cddb * nqs_cap_conductance;
-        Cdgi = h.cdgb * nqs_cap_conductance;
-        Cdsi = h.cdsb * nqs_cap_conductance;
-        Cdbi = -(Cddi + Cdgi + Cdsi);
+        loss_drain_drain = instance.cddb * nqs_cap_conductance;
+        loss_drain_gate = instance.cdgb * nqs_cap_conductance;
+        loss_drain_source = instance.cdsb * nqs_cap_conductance;
+        loss_drain_bulk = -(loss_drain_drain + loss_drain_gate + loss_drain_source);
 
-        Csdr = Csd * T2;
-        Csgr = Csg * T2;
-        Cssr = Css * T2;
-        Csbr = -(Csdr + Csgr + Cssr);
+        relaxed_source_drain = intrinsic_source_drain * relaxation_real;
+        relaxed_source_gate = intrinsic_source_gate * relaxation_real;
+        relaxed_source_source = intrinsic_source_source * relaxation_real;
+        relaxed_source_bulk = -(relaxed_source_drain + relaxed_source_gate + relaxed_source_source);
 
-        Csdi = Csd * nqs_cap_conductance;
-        Csgi = Csg * nqs_cap_conductance;
-        Cssi = Css * nqs_cap_conductance;
-        Csbi = -(Csdi + Csgi + Cssi);
+        loss_source_drain = intrinsic_source_drain * nqs_cap_conductance;
+        loss_source_gate = intrinsic_source_gate * nqs_cap_conductance;
+        loss_source_source = intrinsic_source_source * nqs_cap_conductance;
+        loss_source_bulk = -(loss_source_drain + loss_source_gate + loss_source_source);
 
-        Cgdr = -(Cddr + Csdr + h.cbdb);
-        Cggr = -(Cdgr + Csgr + h.cbgb);
-        Cgsr = -(Cdsr + Cssr + h.cbsb);
-        // C's Cgbr = -(Cgdr + Cggr + Cgsr) is never read.
+        relaxed_gate_drain = -(relaxed_drain_drain + relaxed_source_drain + instance.cbdb);
+        relaxed_gate_gate = -(relaxed_drain_gate + relaxed_source_gate + instance.cbgb);
+        relaxed_gate_source = -(relaxed_drain_source + relaxed_source_source + instance.cbsb);
+        // C's relaxed_gate_bulk = -(relaxed_gate_drain + relaxed_gate_gate + relaxed_gate_source) is never read.
 
-        Cgdi = -(Cddi + Csdi);
-        Cggi = -(Cdgi + Csgi);
-        Cgsi = -(Cdsi + Cssi);
-        Cgbi = -(Cgdi + Cggi + Cgsi);
+        loss_gate_drain = -(loss_drain_drain + loss_source_drain);
+        loss_gate_gate = -(loss_drain_gate + loss_source_gate);
+        loss_gate_source = -(loss_drain_source + loss_source_source);
+        loss_gate_bulk = -(loss_gate_drain + loss_gate_gate + loss_gate_source);
     } else {
         // QS
-        gmr = h.gm;
-        gmbsr = h.gmbs;
-        gdsr = h.gds;
+        gmr = instance.gm;
+        gmbsr = instance.gmbs;
+        gdsr = instance.gds;
         gmi = 0.0;
         gmbsi = 0.0;
         gdsi = 0.0;
 
-        Cddr = h.cddb;
-        Cdgr = h.cdgb;
-        Cdsr = h.cdsb;
-        Cdbr = -(Cddr + Cdgr + Cdsr);
-        Cddi = 0.0;
-        Cdgi = 0.0;
-        Cdsi = 0.0;
-        Cdbi = 0.0;
+        relaxed_drain_drain = instance.cddb;
+        relaxed_drain_gate = instance.cdgb;
+        relaxed_drain_source = instance.cdsb;
+        relaxed_drain_bulk = -(relaxed_drain_drain + relaxed_drain_gate + relaxed_drain_source);
+        loss_drain_drain = 0.0;
+        loss_drain_gate = 0.0;
+        loss_drain_source = 0.0;
+        loss_drain_bulk = 0.0;
 
-        Csdr = Csd;
-        Csgr = Csg;
-        Cssr = Css;
-        Csbr = -(Csdr + Csgr + Cssr);
-        Csdi = 0.0;
-        Csgi = 0.0;
-        Cssi = 0.0;
-        Csbi = 0.0;
+        relaxed_source_drain = intrinsic_source_drain;
+        relaxed_source_gate = intrinsic_source_gate;
+        relaxed_source_source = intrinsic_source_source;
+        relaxed_source_bulk = -(relaxed_source_drain + relaxed_source_gate + relaxed_source_source);
+        loss_source_drain = 0.0;
+        loss_source_gate = 0.0;
+        loss_source_source = 0.0;
+        loss_source_bulk = 0.0;
 
-        Cgdr = h.cgdb;
-        Cggr = h.cggb;
-        Cgsr = h.cgsb;
-        Cgdi = 0.0;
-        Cggi = 0.0;
-        Cgsi = 0.0;
-        Cgbi = 0.0;
+        relaxed_gate_drain = instance.cgdb;
+        relaxed_gate_gate = instance.cggb;
+        relaxed_gate_source = instance.cgsb;
+        loss_gate_drain = 0.0;
+        loss_gate_gate = 0.0;
+        loss_gate_source = 0.0;
+        loss_gate_bulk = 0.0;
     }
-    let _ = Csbr;
+    let _ = relaxed_source_bulk;
 
-    let real_gain = ChannelGain::new(h.mode, gmr, gmbsr);
+    let real_gain = ChannelGain::new(instance.mode, gmr, gmbsr);
     let ChannelGain {
-        gm: Gmi,
-        gmbs: Gmbsi,
-        forward: FwdSumi,
-        reverse: RevSumi,
-    } = ChannelGain::new(h.mode, gmi, gmbsi);
-    let substrate = SubstrateCurrent::new(h);
-    let gate_current = GateCurrent::new(m, h);
+        gm: quadrature_gm,
+        gmbs: quadrature_gmbs,
+        forward: quadrature_forward,
+        reverse: quadrature_reverse,
+    } = ChannelGain::new(instance.mode, gmi, gmbsi);
+    let substrate = SubstrateCurrent::new(instance);
+    let gate_current = GateCurrent::new(model, instance);
     let GateCurrent {
-        gIgtotg,
-        gIgtotd,
-        gIgtots,
-        gIgtotb,
+        gate_current_by_gate,
+        gate_current_by_drain,
+        gate_current_by_source,
+        gate_current_by_bulk,
         ..
     } = gate_current;
-    let resistance = GateResistance::new(h, ckt);
+    let resistance = GateResistance::new(instance, ckt);
     let GateResistance {
         gcrgd,
         gcrgg,
@@ -169,7 +188,7 @@ pub(super) fn ac_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         gcrgb,
         ..
     } = resistance;
-    let mid = MidGateCharge::new::<Ac>(h, p, omega);
+    let mid = MidGateCharge::new::<Ac>(instance, size, omega);
     let MidGateCharge {
         drain: xcdgmb,
         source: xcsgmb,
@@ -181,121 +200,125 @@ pub(super) fn ac_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
     let (xcddbr, xcdsbr, xcsdbr, xcssbr, xcdbbr, xcsbbr, xcbdb, xcbsb, xcdbdb, xcbbb);
     let (xcdgbi, xcsgbi, xcddbi, xcdsbi, xcsdbi, xcssbi, xcdbbi, xcsbbi);
     let (xcggbi, xcgdbi, xcgsbi);
-    if h.mode >= 0 {
-        if h.rgateMod == 3 {
-            xcggbr = Cggr * omega;
-            xcgdbr = Cgdr * omega;
-            xcgsbr = Cgsr * omega;
+    if instance.mode >= 0 {
+        if instance.rgateMod == 3 {
+            xcggbr = relaxed_gate_gate * omega;
+            xcgdbr = relaxed_gate_drain * omega;
+            xcgsbr = relaxed_gate_source * omega;
             xcgbbr = -(xcggbr + xcgdbr + xcgsbr);
 
-            xcdgbr = Cdgr * omega;
-            xcsgbr = Csgr * omega;
-            xcbgb = h.cbgb * omega;
+            xcdgbr = relaxed_drain_gate * omega;
+            xcsgbr = relaxed_source_gate * omega;
+            xcbgb = instance.cbgb * omega;
         } else {
-            xcggbr = (Cggr + cgdo + cgso + p.cgbo) * omega;
-            xcgdbr = (Cgdr - cgdo) * omega;
-            xcgsbr = (Cgsr - cgso) * omega;
+            xcggbr = (relaxed_gate_gate + cgdo + cgso + size.cgbo) * omega;
+            xcgdbr = (relaxed_gate_drain - cgdo) * omega;
+            xcgsbr = (relaxed_gate_source - cgso) * omega;
             xcgbbr = -(xcggbr + xcgdbr + xcgsbr);
 
-            xcdgbr = (Cdgr - cgdo) * omega;
-            xcsgbr = (Csgr - cgso) * omega;
-            xcbgb = (h.cbgb - p.cgbo) * omega;
+            xcdgbr = (relaxed_drain_gate - cgdo) * omega;
+            xcsgbr = (relaxed_source_gate - cgso) * omega;
+            xcbgb = (instance.cbgb - size.cgbo) * omega;
         }
-        xcddbr = (Cddr + h.capbd + cgdo) * omega;
-        xcdsbr = Cdsr * omega;
-        xcsdbr = Csdr * omega;
-        xcssbr = (h.capbs + cgso + Cssr) * omega;
+        xcddbr = (relaxed_drain_drain + instance.capbd + cgdo) * omega;
+        xcdsbr = relaxed_drain_source * omega;
+        xcsdbr = relaxed_source_drain * omega;
+        xcssbr = (instance.capbs + cgso + relaxed_source_source) * omega;
 
-        if h.rbodyMod == 0 {
+        if instance.rbodyMod == 0 {
             xcdbbr = -(xcdgbr + xcddbr + xcdsbr + xcdgmb);
             xcsbbr = -(xcsgbr + xcsdbr + xcssbr + xcsgmb);
 
-            xcbdb = (h.cbdb - h.capbd) * omega;
-            xcbsb = (h.cbsb - h.capbs) * omega;
+            xcbdb = (instance.cbdb - instance.capbd) * omega;
+            xcbsb = (instance.cbsb - instance.capbs) * omega;
             xcdbdb = 0.0;
         } else {
-            xcdbbr = Cdbr * omega;
-            xcsbbr = h.capbs.mul_add(omega, -(xcsgbr + xcsdbr + xcssbr + xcsgmb));
+            xcdbbr = relaxed_drain_bulk * omega;
+            xcsbbr = instance
+                .capbs
+                .mul_add(omega, -(xcsgbr + xcsdbr + xcssbr + xcsgmb));
 
-            xcbdb = h.cbdb * omega;
-            xcbsb = h.cbsb * omega;
+            xcbdb = instance.cbdb * omega;
+            xcbsb = instance.cbsb * omega;
 
-            xcdbdb = -h.capbd * omega;
-            xcsbsb = -h.capbs * omega;
+            xcdbdb = -instance.capbd * omega;
+            xcsbsb = -instance.capbs * omega;
         }
         xcbbb = -(xcbdb + xcbgb + xcbsb + xcbgmb);
 
-        xcdgbi = Cdgi;
-        xcsgbi = Csgi;
-        xcddbi = Cddi;
-        xcdsbi = Cdsi;
-        xcsdbi = Csdi;
-        xcssbi = Cssi;
-        xcdbbi = Cdbi;
-        xcsbbi = Csbi;
-        xcggbi = Cggi;
-        xcgdbi = Cgdi;
-        xcgsbi = Cgsi;
+        xcdgbi = loss_drain_gate;
+        xcsgbi = loss_source_gate;
+        xcddbi = loss_drain_drain;
+        xcdsbi = loss_drain_source;
+        xcsdbi = loss_source_drain;
+        xcssbi = loss_source_source;
+        xcdbbi = loss_drain_bulk;
+        xcsbbi = loss_source_bulk;
+        xcggbi = loss_gate_gate;
+        xcgdbi = loss_gate_drain;
+        xcgsbi = loss_gate_source;
     } else {
         // Reverse mode
-        if h.rgateMod == 3 {
-            xcggbr = Cggr * omega;
-            xcgdbr = Cgsr * omega;
-            xcgsbr = Cgdr * omega;
+        if instance.rgateMod == 3 {
+            xcggbr = relaxed_gate_gate * omega;
+            xcgdbr = relaxed_gate_source * omega;
+            xcgsbr = relaxed_gate_drain * omega;
             xcgbbr = -(xcggbr + xcgdbr + xcgsbr);
 
-            xcdgbr = Csgr * omega;
-            xcsgbr = Cdgr * omega;
-            xcbgb = h.cbgb * omega;
+            xcdgbr = relaxed_source_gate * omega;
+            xcsgbr = relaxed_drain_gate * omega;
+            xcbgb = instance.cbgb * omega;
         } else {
-            xcggbr = (Cggr + cgdo + cgso + p.cgbo) * omega;
-            xcgdbr = (Cgsr - cgdo) * omega;
-            xcgsbr = (Cgdr - cgso) * omega;
+            xcggbr = (relaxed_gate_gate + cgdo + cgso + size.cgbo) * omega;
+            xcgdbr = (relaxed_gate_source - cgdo) * omega;
+            xcgsbr = (relaxed_gate_drain - cgso) * omega;
             xcgbbr = -(xcggbr + xcgdbr + xcgsbr);
 
-            xcdgbr = (Csgr - cgdo) * omega;
-            xcsgbr = (Cdgr - cgso) * omega;
-            xcbgb = (h.cbgb - p.cgbo) * omega;
+            xcdgbr = (relaxed_source_gate - cgdo) * omega;
+            xcsgbr = (relaxed_drain_gate - cgso) * omega;
+            xcbgb = (instance.cbgb - size.cgbo) * omega;
         }
-        xcddbr = (h.capbd + cgdo + Cssr) * omega;
-        xcdsbr = Csdr * omega;
-        xcsdbr = Cdsr * omega;
-        xcssbr = (Cddr + h.capbs + cgso) * omega;
+        xcddbr = (instance.capbd + cgdo + relaxed_source_source) * omega;
+        xcdsbr = relaxed_source_drain * omega;
+        xcsdbr = relaxed_drain_source * omega;
+        xcssbr = (relaxed_drain_drain + instance.capbs + cgso) * omega;
 
-        if h.rbodyMod == 0 {
+        if instance.rbodyMod == 0 {
             xcdbbr = -(xcdgbr + xcddbr + xcdsbr + xcdgmb);
             xcsbbr = -(xcsgbr + xcsdbr + xcssbr + xcsgmb);
 
-            xcbdb = (h.cbsb - h.capbd) * omega;
-            xcbsb = (h.cbdb - h.capbs) * omega;
+            xcbdb = (instance.cbsb - instance.capbd) * omega;
+            xcbsb = (instance.cbdb - instance.capbs) * omega;
             xcdbdb = 0.0;
         } else {
-            xcdbbr = h.capbd.mul_add(omega, -(xcdgbr + xcddbr + xcdsbr + xcdgmb));
-            xcsbbr = Cdbr * omega;
+            xcdbbr = instance
+                .capbd
+                .mul_add(omega, -(xcdgbr + xcddbr + xcdsbr + xcdgmb));
+            xcsbbr = relaxed_drain_bulk * omega;
 
-            xcbdb = h.cbsb * omega;
-            xcbsb = h.cbdb * omega;
-            xcdbdb = -h.capbd * omega;
-            xcsbsb = -h.capbs * omega;
+            xcbdb = instance.cbsb * omega;
+            xcbsb = instance.cbdb * omega;
+            xcdbdb = -instance.capbd * omega;
+            xcsbsb = -instance.capbs * omega;
         }
         xcbbb = -(xcbgb + xcbdb + xcbsb + xcbgmb);
 
-        xcdgbi = Csgi;
-        xcsgbi = Cdgi;
-        xcddbi = Cssi;
-        xcdsbi = Csdi;
-        xcsdbi = Cdsi;
-        xcssbi = Cddi;
-        xcdbbi = Csbi;
-        xcsbbi = Cdbi;
-        xcggbi = Cggi;
-        xcgdbi = Cgsi;
-        xcgsbi = Cgdi;
+        xcdgbi = loss_source_gate;
+        xcsgbi = loss_drain_gate;
+        xcddbi = loss_source_source;
+        xcdsbi = loss_source_drain;
+        xcsdbi = loss_drain_source;
+        xcssbi = loss_drain_drain;
+        xcdbbi = loss_source_bulk;
+        xcsbbi = loss_drain_bulk;
+        xcggbi = loss_gate_gate;
+        xcgdbi = loss_gate_source;
+        xcgsbi = loss_gate_drain;
     }
 
-    let xcgbbi = Cgbi;
+    let xcgbbi = loss_gate_bulk;
 
-    let series = SeriesResistance::new(m, h);
+    let series = SeriesResistance::new(model, instance);
     let SeriesResistance {
         gstot,
         gstots,
@@ -307,33 +330,39 @@ pub(super) fn ac_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
     } = series;
 
     // Loading AC matrix
-    let mm = h.m;
-    let mult_i = h.mult_i * h.m;
-    let mult_q = h.mult_q * h.m;
+    let mm = instance.m;
+    let mult_i = instance.mult_i * instance.m;
+    let mult_q = instance.mult_q * instance.m;
 
-    let geltd = h.grgeltd;
+    let geltd = instance.grgeltd;
 
-    let (dp, gp, sp, bp) = (h.dNodePrime, h.gNodePrime, h.sNodePrime, h.bNodePrime);
-    let (d, s, q) = (h.dNode, h.sNode, h.qNode);
+    let (drain_prime, gate_prime, source_prime, bulk_prime) = (
+        instance.dNodePrime,
+        instance.gNodePrime,
+        instance.sNodePrime,
+        instance.bNodePrime,
+    );
+    let (external_drain, external_source, charge_node) =
+        (instance.dNode, instance.sNode, instance.qNode);
 
-    let prime_real = match h.rgateMod {
+    let prime_real = match instance.rgateMod {
         1 => [
-            mult_q.mul_add(xcggbi, mult_i * (geltd + gIgtotg)),
-            mult_i.mul_add(gIgtotd, mult_q * xcgdbi),
-            mult_i.mul_add(gIgtots, mult_q * xcgsbi),
-            mult_i.mul_add(gIgtotb, mult_q * xcgbbi),
+            mult_q.mul_add(xcggbi, mult_i * (geltd + gate_current_by_gate)),
+            mult_i.mul_add(gate_current_by_drain, mult_q * xcgdbi),
+            mult_i.mul_add(gate_current_by_source, mult_q * xcgsbi),
+            mult_i.mul_add(gate_current_by_bulk, mult_q * xcgbbi),
         ],
         2 | 3 => [
-            -mult_q.mul_add(-xcggbi, mult_i * (gcrgg - gIgtotg)),
-            -mult_q.mul_add(-xcgdbi, mult_i * (gcrgd - gIgtotd)),
-            -mult_q.mul_add(-xcgsbi, mult_i * (gcrgs - gIgtots)),
-            -mult_q.mul_add(-xcgbbi, mult_i * (gcrgb - gIgtotb)),
+            -mult_q.mul_add(-xcggbi, mult_i * (gcrgg - gate_current_by_gate)),
+            -mult_q.mul_add(-xcgdbi, mult_i * (gcrgd - gate_current_by_drain)),
+            -mult_q.mul_add(-xcgsbi, mult_i * (gcrgs - gate_current_by_source)),
+            -mult_q.mul_add(-xcgbbi, mult_i * (gcrgb - gate_current_by_bulk)),
         ],
         _ => [
-            mult_i.mul_add(gIgtotg, mult_q * xcggbi),
-            mult_i.mul_add(gIgtotd, mult_q * xcgdbi),
-            mult_i.mul_add(gIgtots, mult_q * xcgsbi),
-            mult_i.mul_add(gIgtotb, mult_q * xcgbbi),
+            mult_i.mul_add(gate_current_by_gate, mult_q * xcggbi),
+            mult_i.mul_add(gate_current_by_drain, mult_q * xcgdbi),
+            mult_i.mul_add(gate_current_by_source, mult_q * xcgsbi),
+            mult_i.mul_add(gate_current_by_bulk, mult_q * xcgbbi),
         ],
     };
     GateStamp {
@@ -341,60 +370,131 @@ pub(super) fn ac_load(m: &Model, h: &Instance, p: &SizeParam, ckt: &mut dyn Smal
         charge: [xcggbr, xcgdbr, xcgsbr, xcgbbr],
         mid,
     }
-    .emit::<Ac>(h, &resistance, ckt);
+    .emit::<Ac>(instance, &resistance, ckt);
 
-    series.emit_external(m, h, ckt);
-    let current = ChannelCurrent::new::<Ac>(h, real_gain, gdsr, &substrate, &gate_current, &series);
+    series.emit_external(model, instance, ckt);
+    let current = ChannelCurrent::new::<Ac>(
+        instance,
+        real_gain,
+        gdsr,
+        &substrate,
+        &gate_current,
+        &series,
+    );
 
-    ckt.imag(dp, dp, mult_i.mul_add(gdsi + RevSumi, mult_q * xcddbr));
-    ckt.real(dp, dp, mult_q.mul_add(xcddbi, mult_i * current.drain[0]));
-    ckt.real(dp, d, -(mult_i * (gdpr + gdtot)));
-    ckt.imag(dp, gp, mult_i.mul_add(Gmi, mult_q * xcdgbr));
-    ckt.real(dp, gp, mult_q.mul_add(xcdgbi, mult_i * current.drain[1]));
-    ckt.imag(dp, sp, mult_i.mul_add(-(gdsi + FwdSumi), mult_q * xcdsbr));
-    ckt.real(dp, sp, -mult_q.mul_add(-xcdsbi, mult_i * current.drain[2]));
-    ckt.imag(dp, bp, mult_i.mul_add(Gmbsi, mult_q * xcdbbr));
-    ckt.real(dp, bp, -mult_q.mul_add(-xcdbbi, mult_i * current.drain[3]));
+    ckt.imag(
+        drain_prime,
+        drain_prime,
+        mult_i.mul_add(gdsi + quadrature_reverse, mult_q * xcddbr),
+    );
+    ckt.real(
+        drain_prime,
+        drain_prime,
+        mult_q.mul_add(xcddbi, mult_i * current.drain[0]),
+    );
+    ckt.real(drain_prime, external_drain, -(mult_i * (gdpr + gdtot)));
+    ckt.imag(
+        drain_prime,
+        gate_prime,
+        mult_i.mul_add(quadrature_gm, mult_q * xcdgbr),
+    );
+    ckt.real(
+        drain_prime,
+        gate_prime,
+        mult_q.mul_add(xcdgbi, mult_i * current.drain[1]),
+    );
+    ckt.imag(
+        drain_prime,
+        source_prime,
+        mult_i.mul_add(-(gdsi + quadrature_forward), mult_q * xcdsbr),
+    );
+    ckt.real(
+        drain_prime,
+        source_prime,
+        -mult_q.mul_add(-xcdsbi, mult_i * current.drain[2]),
+    );
+    ckt.imag(
+        drain_prime,
+        bulk_prime,
+        mult_i.mul_add(quadrature_gmbs, mult_q * xcdbbr),
+    );
+    ckt.real(
+        drain_prime,
+        bulk_prime,
+        -mult_q.mul_add(-xcdbbi, mult_i * current.drain[3]),
+    );
 
-    ckt.real(d, dp, -(mult_i * (gdpr - gdtotd)));
-    ckt.real(d, d, mult_i * (gdpr + gdtot));
+    ckt.real(external_drain, drain_prime, -(mult_i * (gdpr - gdtotd)));
+    ckt.real(external_drain, external_drain, mult_i * (gdpr + gdtot));
 
-    ckt.imag(sp, dp, mult_i.mul_add(-(gdsi + RevSumi), mult_q * xcsdbr));
-    ckt.real(sp, dp, -mult_q.mul_add(-xcsdbi, mult_i * current.source[0]));
-    ckt.imag(sp, gp, mult_i.mul_add(-Gmi, mult_q * xcsgbr));
-    ckt.real(sp, gp, -mult_q.mul_add(-xcsgbi, mult_i * current.source[1]));
-    ckt.imag(sp, sp, mult_i.mul_add(gdsi + FwdSumi, mult_q * xcssbr));
-    ckt.real(sp, sp, mult_q.mul_add(xcssbi, mult_i * current.source[2]));
-    ckt.real(sp, s, -(mult_i * (gspr + gstot)));
-    ckt.imag(sp, bp, mult_i.mul_add(-Gmbsi, mult_q * xcsbbr));
-    ckt.real(sp, bp, -mult_q.mul_add(-xcsbbi, mult_i * current.source[3]));
+    ckt.imag(
+        source_prime,
+        drain_prime,
+        mult_i.mul_add(-(gdsi + quadrature_reverse), mult_q * xcsdbr),
+    );
+    ckt.real(
+        source_prime,
+        drain_prime,
+        -mult_q.mul_add(-xcsdbi, mult_i * current.source[0]),
+    );
+    ckt.imag(
+        source_prime,
+        gate_prime,
+        mult_i.mul_add(-quadrature_gm, mult_q * xcsgbr),
+    );
+    ckt.real(
+        source_prime,
+        gate_prime,
+        -mult_q.mul_add(-xcsgbi, mult_i * current.source[1]),
+    );
+    ckt.imag(
+        source_prime,
+        source_prime,
+        mult_i.mul_add(gdsi + quadrature_forward, mult_q * xcssbr),
+    );
+    ckt.real(
+        source_prime,
+        source_prime,
+        mult_q.mul_add(xcssbi, mult_i * current.source[2]),
+    );
+    ckt.real(source_prime, external_source, -(mult_i * (gspr + gstot)));
+    ckt.imag(
+        source_prime,
+        bulk_prime,
+        mult_i.mul_add(-quadrature_gmbs, mult_q * xcsbbr),
+    );
+    ckt.real(
+        source_prime,
+        bulk_prime,
+        -mult_q.mul_add(-xcsbbi, mult_i * current.source[3]),
+    );
 
-    ckt.real(s, sp, -(mult_i * (gspr - gstots)));
-    ckt.real(s, s, mult_i * (gspr + gstot));
+    ckt.real(external_source, source_prime, -(mult_i * (gspr - gstots)));
+    ckt.real(external_source, external_source, mult_i * (gspr + gstot));
 
     stamp_common::bulk::<Ac>(
-        h,
+        instance,
         &substrate,
         &gate_current,
         [xcbdb, xcbgb, xcbsb, xcbbb],
         ckt,
     );
-    stamp_common::body_network::<Ac>(h, [xcdbdb, xcsbsb], ckt);
+    stamp_common::body_network::<Ac>(instance, [xcdbdb, xcsbsb], ckt);
 
     // WDLiu: The internal charge node generated for transient NQS is not
     // needed for AC NQS. The following is not doing a real job, but we have
     // to keep it; otherwise a singular AC NQS matrix may occur if the
     // transient NQS is on. The charge node is isolated from the instance.
-    if h.trnqsMod != 0 {
-        ckt.real(q, q, mm * 1.0);
-        ckt.real(q, gp, 0.0);
-        ckt.real(q, dp, 0.0);
-        ckt.real(q, sp, 0.0);
-        ckt.real(q, bp, 0.0);
+    if instance.trnqsMod != 0 {
+        ckt.real(charge_node, charge_node, mm * 1.0);
+        ckt.real(charge_node, gate_prime, 0.0);
+        ckt.real(charge_node, drain_prime, 0.0);
+        ckt.real(charge_node, source_prime, 0.0);
+        ckt.real(charge_node, bulk_prime, 0.0);
 
-        ckt.real(dp, q, 0.0);
-        ckt.real(sp, q, 0.0);
-        ckt.real(gp, q, 0.0);
+        ckt.real(drain_prime, charge_node, 0.0);
+        ckt.real(source_prime, charge_node, 0.0);
+        ckt.real(gate_prime, charge_node, 0.0);
     }
 }
 

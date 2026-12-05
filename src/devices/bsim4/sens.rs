@@ -38,10 +38,6 @@
 //!   `CKTstate0`, and the setup/temperature members of the present records.
 // C-compatible numerical expressions are kept in their reference order:
 // Clippy's fused multiply-add suggestions change IEEE-754 rounding.
-#![expect(
-    non_snake_case,
-    reason = "preserves upstream C identifiers for equation-by-equation comparison"
-)] // C's member names.
 
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -537,38 +533,46 @@ fn rejected_size(m: &Model, h: &Instance) -> SizeParam {
         NFinger: h.nf,
         ..SizeParam::default()
     };
-    let Lnew = h.l + m.xl;
-    let Wnew = h.w / h.nf + m.xw;
-    let T0 = Lnew.powf(m.Lln);
-    let T1 = Wnew.powf(m.Lwn);
-    let tmp1 = m.Ll / T0 + m.Lw / T1 + m.Lwl / (T0 * T1);
+    let drawn_length = h.l + m.xl;
+    let drawn_width = h.w / h.nf + m.xw;
+    let length_power_for_length = drawn_length.powf(m.Lln);
+    let width_power_for_length = drawn_width.powf(m.Lwn);
+    let tmp1 = m.Ll / length_power_for_length
+        + m.Lw / width_power_for_length
+        + m.Lwl / (length_power_for_length * width_power_for_length);
     p.dl = m.Lint + tmp1;
-    let tmp2 = m.Llc / T0 + m.Lwc / T1 + m.Lwlc / (T0 * T1);
+    let tmp2 = m.Llc / length_power_for_length
+        + m.Lwc / width_power_for_length
+        + m.Lwlc / (length_power_for_length * width_power_for_length);
     p.dlc = m.dlc + tmp2;
-    let T2 = Lnew.powf(m.Wln);
-    let T3 = Wnew.powf(m.Wwn);
-    let tmp1 = m.Wl / T2 + m.Ww / T3 + m.Wwl / (T2 * T3);
+    let length_power_for_width = drawn_length.powf(m.Wln);
+    let width_power_for_width = drawn_width.powf(m.Wwn);
+    let tmp1 = m.Wl / length_power_for_width
+        + m.Ww / width_power_for_width
+        + m.Wwl / (length_power_for_width * width_power_for_width);
     p.dw = m.Wint + tmp1;
-    let tmp2 = m.Wlc / T2 + m.Wwc / T3 + m.Wwlc / (T2 * T3);
+    let tmp2 = m.Wlc / length_power_for_width
+        + m.Wwc / width_power_for_width
+        + m.Wwlc / (length_power_for_width * width_power_for_width);
     p.dwc = m.dwc + tmp2;
     p.dwj = m.dwj + tmp2;
-    p.leff = c_effective_span(Lnew, p.dl);
+    p.leff = c_effective_span(drawn_length, p.dl);
     if p.leff <= 0.0 {
         return p;
     }
-    p.weff = c_effective_span(Wnew, p.dw);
+    p.weff = c_effective_span(drawn_width, p.dw);
     if p.weff <= 0.0 {
         return p;
     }
-    p.leffCV = c_effective_span(Lnew, p.dlc);
+    p.leffCV = c_effective_span(drawn_length, p.dlc);
     if p.leffCV <= 0.0 {
         return p;
     }
-    p.weffCV = c_effective_span(Wnew, p.dwc);
+    p.weffCV = c_effective_span(drawn_width, p.dwc);
     if p.weffCV <= 0.0 {
         return p;
     }
-    p.weffCJ = c_effective_span(Wnew, p.dwj);
+    p.weffCJ = c_effective_span(drawn_width, p.dwj);
     p
 }
 

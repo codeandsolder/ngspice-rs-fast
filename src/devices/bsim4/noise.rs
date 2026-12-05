@@ -7,29 +7,6 @@
 //! it multiplies the `N_GAIN` gain by, in C's order and arithmetic.
 // Compact-model noise reductions retain their physical ordering, but use
 // fused products and cancellation-free density differences where possible.
-#![expect(
-    clippy::similar_names,
-    reason = "C-translated equation symbols keep their original distinct names for source-level audit"
-)]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "physical-model equation symbols are kept consistent with the ngspice C reference"
-)]
-#![expect(
-    non_snake_case,
-    reason = "preserves upstream C identifiers for equation-by-equation comparison"
-)]
-// C's member and local names.
-// C's own spellings: `x = x * y` and the two-sided `if` limits (`clamp`
-// differs on NaN).
-#![expect(
-    clippy::assign_op_pattern,
-    reason = "retains the reference calculation grouping and floating-point operation order"
-)]
-#![expect(
-    clippy::manual_clamp,
-    reason = "the explicit reference branch sequence has different NaN handling"
-)]
 
 use super::fields::{Instance, Model, SizeParam};
 use super::host::state;
@@ -76,36 +53,50 @@ pub(super) const NAMES: [&str; 14] = [
 ];
 
 /// `Eval1ovFNoise`: the unified flicker-noise density.
-fn eval_1ov_f_noise(Vds: f64, m: &Model, h: &Instance, p: &SizeParam, freq: f64, temp: f64) -> f64 {
-    let cd = h.cd.abs();
-    let Leff = 2.0f64.mul_add(-m.lintnoi, p.leff);
-    let Leffsq = Leff * Leff;
-    let esat = 2.0 * h.vsattemp / h.ueff;
-    let DelClm = if m.em <= 0.0 {
+fn eval_1ov_f_noise(
+    drain_voltage: f64,
+    model: &Model,
+    instance: &Instance,
+    size: &SizeParam,
+    freq: f64,
+    temp: f64,
+) -> f64 {
+    let drain_current = instance.cd.abs();
+    let effective_length = 2.0f64.mul_add(-model.lintnoi, size.leff);
+    let length_squared = effective_length * effective_length;
+    let esat = 2.0 * instance.vsattemp / instance.ueff;
+    let channel_length_modulation = if model.em <= 0.0 {
         // Flicker noise modified (JX).
         0.0
     } else {
-        let T0 = (((Vds - h.Vdseff) / p.litl) + m.em) / esat;
-        let DelClm = p.litl * max(T0, N_MINLOG).ln();
+        let field_ratio = (((drain_voltage - instance.Vdseff) / size.litl) + model.em) / esat;
+        let channel_length_modulation = size.litl * max(field_ratio, N_MINLOG).ln();
         // Bugfix in C.
-        if DelClm < 0.0 { 0.0 } else { DelClm }
+        if channel_length_modulation < 0.0 {
+            0.0
+        } else {
+            channel_length_modulation
+        }
     };
-    let EffFreq = freq.powf(m.ef);
-    let T1 = CHARGE * CHARGE * BOLTZMANN * cd * temp * h.ueff;
-    let T2 = 1.0e10 * EffFreq * h.Abulk * m.coxe * Leffsq;
-    let N0 = m.coxe * h.Vgsteff / CHARGE;
-    let depletion = h.AbovVgst2Vtm * h.Vdseff;
-    let Nl = m.coxe * h.Vgsteff * h.AbovVgst2Vtm.mul_add(-h.Vdseff, 1.0) / CHARGE;
-    // N0-Nl rounds to zero when the channel depletion is below one ULP
+    let frequency_power = freq.powf(model.ef);
+    let channel_numerator = CHARGE * CHARGE * BOLTZMANN * drain_current * temp * instance.ueff;
+    let channel_denominator =
+        1.0e10 * frequency_power * instance.Abulk * model.coxe * length_squared;
+    let source_density = model.coxe * instance.Vgsteff / CHARGE;
+    let depletion = instance.AbovVgst2Vtm * instance.Vdseff;
+    let drain_density =
+        model.coxe * instance.Vgsteff * instance.AbovVgst2Vtm.mul_add(-instance.Vdseff, 1.0)
+            / CHARGE;
+    // source_density-drain_density rounds to zero when the channel depletion is below one ULP
     // of 1-depletion. Recover the physical difference from its *factor*,
     // while preserving the independent difference for large depletions.
     let density_drop = if depletion.is_finite() && depletion.abs() <= 0.5 {
-        N0 * depletion
+        source_density * depletion
     } else {
-        N0 - Nl
+        source_density - drain_density
     };
-    let numerator = N0 + h.nstar;
-    let denominator = Nl + h.nstar;
+    let numerator = source_density + instance.nstar;
+    let denominator = drain_density + instance.nstar;
     let ratio = numerator / denominator;
     let log_trap_ratio = if numerator.is_finite()
         && numerator > 0.
@@ -122,263 +113,399 @@ fn eval_1ov_f_noise(Vds: f64, m: &Model, h: &Instance, p: &SizeParam, freq: f64,
     } else {
         max(ratio, N_MINLOG).ln()
     };
-    let T3 = m.oxideTrapDensityA * log_trap_ratio;
-    let T4 = m.oxideTrapDensityB * density_drop;
+    let log_trap = model.oxideTrapDensityA * log_trap_ratio;
+    let linear_trap = model.oxideTrapDensityB * density_drop;
     // Factored difference of squares prevents N0² and Nl² from
     // independently rounding to the same large value (or overflowing).
-    let T5 = (m.oxideTrapDensityC * 0.5) * (density_drop * (N0 + Nl));
+    let quadratic_trap =
+        (model.oxideTrapDensityC * 0.5) * (density_drop * (source_density + drain_density));
 
-    let T6 = BOLTZMANN * temp * cd * cd;
-    let T7 = 1.0e10 * EffFreq * Leffsq * p.weff * h.nf;
-    let T8 = (m.oxideTrapDensityC * Nl)
-        .mul_add(Nl, m.oxideTrapDensityB.mul_add(Nl, m.oxideTrapDensityA));
-    let T9 = (Nl + h.nstar) * (Nl + h.nstar);
-    (T1 / T2).mul_add(T3 + T4 + T5, T6 / T7 * DelClm * T8 / T9)
+    let modulation_numerator = BOLTZMANN * temp * drain_current * drain_current;
+    let modulation_denominator =
+        1.0e10 * frequency_power * length_squared * size.weff * instance.nf;
+    let trap_at_drain = (model.oxideTrapDensityC * drain_density).mul_add(
+        drain_density,
+        model
+            .oxideTrapDensityB
+            .mul_add(drain_density, model.oxideTrapDensityA),
+    );
+    let drain_density_squared = (drain_density + instance.nstar) * (drain_density + instance.nstar);
+    (channel_numerator / channel_denominator).mul_add(
+        log_trap + linear_trap + quadratic_trap,
+        modulation_numerator / modulation_denominator * channel_length_modulation * trap_at_drain
+            / drain_density_squared,
+    )
 }
 
-/// `BSIM4noise`'s `N_DENS` evaluation for one instance at `freq` (Hz):
-/// the 14 generators in [`NAMES`] order. `state0` is C's `CKTstates[0]` at
-/// the operating point, `temp` is `CKTtemp` (K).
-#[expect(
-    clippy::too_many_lines,
-    reason = "keeps the reference numerical routine in the original statement and rounding order"
-)] // One C function, kept whole.
-pub(super) fn generators(
-    m: &Model,
-    h: &Instance,
-    p: &SizeParam,
+/// Drain/source resistance noise and the mode-1 channel-noise factors.
+struct SeriesNoise {
+    source_conductance: f64,
+    drain_conductance: f64,
+    inverse_channel_resistance: f64,
+    partition_beta: f64,
+    partition_theta: f64,
+}
+
+fn series_noise(
+    model: &Model,
+    instance: &Instance,
+    size: &SizeParam,
     state0: &dyn Fn(usize) -> f64,
-    freq: f64,
-    temp: f64,
-) -> [Source; 14] {
-    let mut out = [Source::Zero; 14];
-    let mult_i = h.mult_i * h.m;
-    let mult_fn = h.mult_fn * h.m;
-    let mut tmp = 0.0;
-    let mut npart_theta = 0.0;
-    let mut npart_beta = 0.0;
-    let gspr;
-    let gdpr;
-    if m.tnoiMod == 0 {
-        if m.rdsMod == 0 {
-            gspr = h.sourceConductance;
-            gdpr = h.drainConductance;
-            // `tmp` is used below.
-            tmp = if h.grdsw > 0.0 { 1.0 / h.grdsw } else { 0.0 };
+) -> SeriesNoise {
+    let mut inverse_channel_resistance = 0.0;
+    let mut partition_theta = 0.0;
+    let mut partition_beta = 0.0;
+    let source_conductance;
+    let drain_conductance;
+    if model.tnoiMod == 0 {
+        if model.rdsMod == 0 {
+            source_conductance = instance.sourceConductance;
+            drain_conductance = instance.drainConductance;
+            // `inverse_channel_resistance` is used below.
+            inverse_channel_resistance = if instance.grdsw > 0.0 {
+                1.0 / instance.grdsw
+            } else {
+                0.0
+            };
         } else {
-            gspr = h.gstot;
-            gdpr = h.gdtot;
-            tmp = 0.0;
+            source_conductance = instance.gstot;
+            drain_conductance = instance.gdtot;
+            inverse_channel_resistance = 0.0;
         }
-    } else if m.tnoiMod == 1 {
-        let mut T5 = h.Vgsteff / h.EsatL;
-        T5 *= T5;
-        npart_beta = m.rnoia * (T5 * m.tnoia).mul_add(p.leff, 1.0);
-        npart_theta = m.rnoib * (T5 * m.tnoib).mul_add(p.leff, 1.0);
-        if npart_theta > 0.9 {
-            npart_theta = 0.9;
+    } else if model.tnoiMod == 1 {
+        let mut field_squared = instance.Vgsteff / instance.EsatL;
+        field_squared *= field_squared;
+        partition_beta = model.rnoia * (field_squared * model.tnoia).mul_add(size.leff, 1.0);
+        partition_theta = model.rnoib * (field_squared * model.tnoib).mul_add(size.leff, 1.0);
+        if partition_theta > 0.9 {
+            partition_theta = 0.9;
         }
-        if npart_theta > 0.9 * npart_beta {
+        if partition_theta > 0.9 * partition_beta {
             // 4.6.2
-            npart_theta = 0.9 * npart_beta;
+            partition_theta = 0.9 * partition_beta;
         }
-        let (mut s, mut d) = if m.rdsMod == 0 {
-            (h.sourceConductance, h.drainConductance)
+        let (mut source, mut drain) = if model.rdsMod == 0 {
+            (instance.sourceConductance, instance.drainConductance)
         } else {
-            (h.gstot, h.gdtot)
+            (instance.gstot, instance.gdtot)
         };
         if state0(state::VDS) >= 0.0 {
-            s = s * (1.0 + npart_theta * npart_theta * s / h.IdovVds);
+            source *= 1.0 + partition_theta * partition_theta * source / instance.IdovVds;
         } else {
-            d = d * (1.0 + npart_theta * npart_theta * d / h.IdovVds);
+            drain *= 1.0 + partition_theta * partition_theta * drain / instance.IdovVds;
         }
-        gspr = s;
-        gdpr = d;
+        source_conductance = source;
+        drain_conductance = drain;
     } else {
         // tnoiMod=2 (v4.7).
-        if m.rdsMod == 0 {
-            gspr = h.sourceConductance;
-            gdpr = h.drainConductance;
+        if model.rdsMod == 0 {
+            source_conductance = instance.sourceConductance;
+            drain_conductance = instance.drainConductance;
         } else {
-            gspr = h.gstot;
-            gdpr = h.gdtot;
+            source_conductance = instance.gstot;
+            drain_conductance = instance.gdtot;
         }
     }
 
-    out[0] = Source::Thermal(h.dNodePrime, h.dNode, gdpr * mult_i);
-    out[1] = Source::Thermal(h.sNodePrime, h.sNode, gspr * mult_i);
+    SeriesNoise {
+        source_conductance,
+        drain_conductance,
+        inverse_channel_resistance,
+        partition_beta,
+        partition_theta,
+    }
+}
 
-    out[2] = if h.rgateMod == 1 {
-        Source::Thermal(h.gNodePrime, h.gNodeExt, h.grgeltd * mult_i)
-    } else if h.rgateMod == 2 {
-        let T0 = 1.0 + h.grgeltd / h.gcrg;
-        let T1 = T0 * T0;
-        Source::Thermal(h.gNodePrime, h.gNodeExt, h.grgeltd * mult_i / T1)
-    } else if h.rgateMod == 3 {
-        Source::Thermal(h.gNodeMid, h.gNodeExt, h.grgeltd * mult_i)
+/// Resistance generators occupy the first eight entries, in C's order.
+fn resistance_generators(
+    model: &Model,
+    instance: &Instance,
+    series: &SeriesNoise,
+    mult_i: f64,
+    out: &mut [Source; 14],
+) {
+    out[0] = Source::Thermal(
+        instance.dNodePrime,
+        instance.dNode,
+        series.drain_conductance * mult_i,
+    );
+    out[1] = Source::Thermal(
+        instance.sNodePrime,
+        instance.sNode,
+        series.source_conductance * mult_i,
+    );
+
+    out[2] = if instance.rgateMod == 1 {
+        Source::Thermal(
+            instance.gNodePrime,
+            instance.gNodeExt,
+            instance.grgeltd * mult_i,
+        )
+    } else if instance.rgateMod == 2 {
+        let gate_ratio = 1.0 + instance.grgeltd / instance.gcrg;
+        let gate_ratio_squared = gate_ratio * gate_ratio;
+        Source::Thermal(
+            instance.gNodePrime,
+            instance.gNodeExt,
+            instance.grgeltd * mult_i / gate_ratio_squared,
+        )
+    } else if instance.rgateMod == 3 {
+        Source::Thermal(
+            instance.gNodeMid,
+            instance.gNodeExt,
+            instance.grgeltd * mult_i,
+        )
     } else {
         Source::Zero
     };
 
     let mut bodymode = 5;
-    if h.rbodyMod == 2 {
-        if !m.rbps0Given || !m.rbpd0Given {
+    if instance.rbodyMod == 2 {
+        if !model.rbps0Given || !model.rbpd0Given {
             bodymode = 1;
-        } else if (!m.rbsbx0Given && !m.rbsby0Given) || (!m.rbdbx0Given && !m.rbdby0Given) {
+        } else if (!model.rbsbx0Given && !model.rbsby0Given)
+            || (!model.rbdbx0Given && !model.rbdby0Given)
+        {
             bodymode = 3;
         }
     }
-    if h.rbodyMod != 0 {
+    if instance.rbodyMod != 0 {
         if bodymode == 5 {
-            out[3] = Source::Thermal(h.bNodePrime, h.sbNode, h.grbps * mult_i);
-            out[4] = Source::Thermal(h.bNodePrime, h.dbNode, h.grbpd * mult_i);
-            out[5] = Source::Thermal(h.bNodePrime, h.bNode, h.grbpb * mult_i);
-            out[6] = Source::Thermal(h.bNode, h.sbNode, h.grbsb * mult_i);
-            out[7] = Source::Thermal(h.bNode, h.dbNode, h.grbdb * mult_i);
+            out[3] = Source::Thermal(
+                instance.bNodePrime,
+                instance.sbNode,
+                instance.grbps * mult_i,
+            );
+            out[4] = Source::Thermal(
+                instance.bNodePrime,
+                instance.dbNode,
+                instance.grbpd * mult_i,
+            );
+            out[5] = Source::Thermal(instance.bNodePrime, instance.bNode, instance.grbpb * mult_i);
+            out[6] = Source::Thermal(instance.bNode, instance.sbNode, instance.grbsb * mult_i);
+            out[7] = Source::Thermal(instance.bNode, instance.dbNode, instance.grbdb * mult_i);
         }
         if bodymode == 3 {
-            out[3] = Source::Thermal(h.bNodePrime, h.sbNode, h.grbps * mult_i);
-            out[4] = Source::Thermal(h.bNodePrime, h.dbNode, h.grbpd * mult_i);
-            out[5] = Source::Thermal(h.bNodePrime, h.bNode, h.grbpb * mult_i);
+            out[3] = Source::Thermal(
+                instance.bNodePrime,
+                instance.sbNode,
+                instance.grbps * mult_i,
+            );
+            out[4] = Source::Thermal(
+                instance.bNodePrime,
+                instance.dbNode,
+                instance.grbpd * mult_i,
+            );
+            out[5] = Source::Thermal(instance.bNodePrime, instance.bNode, instance.grbpb * mult_i);
         }
         if bodymode == 1 {
-            out[5] = Source::Thermal(h.bNodePrime, h.bNode, h.grbpb * mult_i);
+            out[5] = Source::Thermal(instance.bNodePrime, instance.bNode, instance.grbpb * mult_i);
         }
     }
+}
 
-    let mut GammaGd0 = 0.0;
-    let mut sigrat = 0.0;
-    let mut ctnoi = 0.0;
-    if m.tnoiMod == 2 {
-        let depletion = h.Vdseff * h.AbovVgst2Vtm;
-        let eta = h.Vdseff.mul_add(-h.AbovVgst2Vtm, 1.0);
-        // 1-(1-depletion) loses sub-ULP depletion and changes correlated
-        // channel noise. Preserve the direct physical product when finite.
-        let T0 = if depletion.is_finite() {
-            depletion
+struct CorrelatedNoise {
+    channel_conductance: f64,
+    gate_noise_ratio: f64,
+    correlation: f64,
+}
+
+/// Mode-2 channel and induced-gate noise parameters.
+fn correlated_noise(model: &Model, instance: &Instance, size: &SizeParam) -> CorrelatedNoise {
+    let depletion = instance.Vdseff * instance.AbovVgst2Vtm;
+    let eta = instance.Vdseff.mul_add(-instance.AbovVgst2Vtm, 1.0);
+    // 1-(1-depletion) loses sub-ULP depletion and changes correlated
+    // channel noise. Preserve the direct physical product when finite.
+    let depletion_term = if depletion.is_finite() {
+        depletion
+    } else {
+        1.0 - eta
+    };
+    let eta_sum = 1.0 + eta;
+    let charge_denominator = eta_sum + 2.0 * instance.Abulk * model.vtm / instance.Vgsteff;
+    let effective_length = size.leff;
+    let saturated_length = effective_length * (1.0 + instance.Vdseff / instance.EsatL);
+    let length_ratio = effective_length / saturated_length;
+    let mut gamma = length_ratio
+        * 0.5f64.mul_add(
+            eta_sum,
+            depletion_term * depletion_term / (6.0 * charge_denominator),
+        );
+    let denominator_squared = charge_denominator * charge_denominator;
+    let depletion_squared = depletion_term * depletion_term;
+    let denominator_fourth = denominator_squared * denominator_squared;
+    let mut delta = (eta_sum / denominator_squared
+        - 5.0f64.mul_add(eta_sum, charge_denominator) * depletion_squared
+            / (15.0 * denominator_fourth)
+        + depletion_squared * depletion_squared / (9.0 * denominator_fourth * charge_denominator))
+        / (6.0 * length_ratio * length_ratio * length_ratio);
+    let charge_ratio = depletion_term / charge_denominator;
+    let epsilon =
+        (charge_ratio - charge_ratio * charge_ratio * charge_ratio / 3.0) / (6.0 * length_ratio);
+    let mut field_squared = instance.Vgsteff / instance.EsatL;
+    field_squared *= field_squared;
+    let partition_c = model.rnoic * (field_squared * model.tnoic).mul_add(effective_length, 1.0);
+    let correlation = if model.v48intVersion <= 480 {
+        epsilon / (gamma * delta).sqrt() * (2.5316 * partition_c)
+    } else {
+        // Limits added for rnoia..tnoic in BSIM4.8.1. NaN and signed zero
+        // propagate exactly as in the two ordered C comparisons.
+        let gamma_delta = gamma * delta;
+        let correlation = if gamma_delta > 0.0 {
+            epsilon / (gamma * delta).sqrt() * (2.5316 * partition_c)
         } else {
-            1.0 - eta
+            1.0
         };
-        let T1 = 1.0 + eta;
-        let T2 = T1 + 2.0 * h.Abulk * m.vtm / h.Vgsteff;
-        let Leff = p.leff;
-        let Lvsat = Leff * (1.0 + h.Vdseff / h.EsatL);
-        let T6 = Leff / Lvsat;
-        let mut gamma = T6 * 0.5f64.mul_add(T1, T0 * T0 / (6.0 * T2));
-        let T3 = T2 * T2;
-        let T4 = T0 * T0;
-        let T5 = T3 * T3;
-        let mut delta = (T1 / T3 - 5.0f64.mul_add(T1, T2) * T4 / (15.0 * T5)
-            + T4 * T4 / (9.0 * T5 * T2))
-            / (6.0 * T6 * T6 * T6);
-        let T7 = T0 / T2;
-        let epsilon = (T7 - T7 * T7 * T7 / 3.0) / (6.0 * T6);
-        let mut T8 = h.Vgsteff / h.EsatL;
-        T8 *= T8;
-        let npart_c = m.rnoic * (T8 * m.tnoic).mul_add(Leff, 1.0);
-        if m.v48intVersion <= 480 {
-            ctnoi = epsilon / (gamma * delta).sqrt() * (2.5316 * npart_c);
-        } else {
-            // Limits added for rnoia..tnoic in BSIM4.8.1.
-            let T9 = gamma * delta;
-            ctnoi = if T9 > 0.0 {
-                epsilon / (gamma * delta).sqrt() * (2.5316 * npart_c)
-            } else {
-                1.0
-            };
-            if ctnoi > 1.0 {
-                ctnoi = 1.0;
-            }
-            if ctnoi < 0.0 {
-                ctnoi = 0.0;
-            }
-        }
+        correlation.clamp(0., 1.)
+    };
 
-        npart_beta = m.rnoia * (T8 * m.tnoia).mul_add(Leff, 1.0);
-        npart_theta = m.rnoib * (T8 * m.tnoib).mul_add(Leff, 1.0);
-        gamma = gamma * (3.0 * npart_beta * npart_beta);
-        delta = delta * (3.75 * npart_theta * npart_theta);
+    let partition_beta = model.rnoia * (field_squared * model.tnoia).mul_add(effective_length, 1.0);
+    let partition_theta =
+        model.rnoib * (field_squared * model.tnoib).mul_add(effective_length, 1.0);
+    gamma *= 3.0 * partition_beta * partition_beta;
+    delta *= 3.75 * partition_theta * partition_theta;
 
-        GammaGd0 = gamma * h.noiGd0;
-        let C0 = h.Coxeff * p.weffCV * h.nf * p.leffCV;
-        let T0 = C0 / h.noiGd0;
-        // Earlier models did not guard the ratio, including nonfinite inputs.
-        sigrat = if m.v48intVersion <= 480 || (gamma > 0.0 && delta > 0.0) {
-            T0 * (delta / gamma).sqrt()
-        } else {
-            0.0
-        };
+    let channel_conductance = gamma * instance.noiGd0;
+    let oxide_capacitance = instance.Coxeff * size.weffCV * instance.nf * size.leffCV;
+    let capacitance_ratio = oxide_capacitance / instance.noiGd0;
+    // Earlier models did not guard the ratio, including nonfinite inputs.
+    let gate_noise_ratio = if model.v48intVersion <= 480 || (gamma > 0.0 && delta > 0.0) {
+        capacitance_ratio * (delta / gamma).sqrt()
+    } else {
+        0.0
+    };
+    CorrelatedNoise {
+        channel_conductance,
+        gate_noise_ratio,
+        correlation,
     }
-    match m.tnoiMod {
+}
+
+fn channel_generators(
+    model: &Model,
+    instance: &Instance,
+    size: &SizeParam,
+    series: &SeriesNoise,
+    freq: f64,
+    mult_i: f64,
+    out: &mut [Source; 14],
+) {
+    match model.tnoiMod {
         0 => {
             // Both C version branches load the same `.id` source; the 4.8.0
             // branch leaves `noizDens[BSIM4CORLNOIZ]` unassigned (an
             // indeterminate stack value C adds to the total). The port uses
             // zero there.
-            let T0 = h.ueff * h.qinv.abs();
-            let leff_squared = p.leff * p.leff;
-            let T1 = T0.mul_add(tmp, leff_squared);
-            out[8] = Source::Thermal(h.dNodePrime, h.sNodePrime, (T0 / T1) * m.ntnoi * mult_i);
+            let mobility_charge = instance.ueff * instance.qinv.abs();
+            let leff_squared = size.leff * size.leff;
+            let channel_denominator =
+                mobility_charge.mul_add(series.inverse_channel_resistance, leff_squared);
+            out[8] = Source::Thermal(
+                instance.dNodePrime,
+                instance.sNodePrime,
+                (mobility_charge / channel_denominator) * model.ntnoi * mult_i,
+            );
         }
         1 => {
-            let mut T0 = h.gm + h.gmbs + h.gds;
-            T0 *= T0;
-            let igsquare = npart_theta * npart_theta * T0 / h.IdovVds;
-            let T1 = f64::mul_add(npart_beta, h.gm + h.gmbs, h.gds);
-            let T2 = T1 * T1 / h.IdovVds;
-            out[8] = Source::Thermal(h.dNodePrime, h.sNodePrime, (T2 - igsquare) * mult_i);
+            let mut transconductance_squared = instance.gm + instance.gmbs + instance.gds;
+            transconductance_squared *= transconductance_squared;
+            let gate_noise =
+                series.partition_theta * series.partition_theta * transconductance_squared
+                    / instance.IdovVds;
+            let partitioned_transconductance = f64::mul_add(
+                series.partition_beta,
+                instance.gm + instance.gmbs,
+                instance.gds,
+            );
+            let channel_noise =
+                partitioned_transconductance * partitioned_transconductance / instance.IdovVds;
+            out[8] = Source::Thermal(
+                instance.dNodePrime,
+                instance.sNodePrime,
+                (channel_noise - gate_noise) * mult_i,
+            );
         }
         2 => {
-            let T2 = GammaGd0;
-            let T3 = ctnoi * ctnoi;
-            let T4 = 1.0 - T3;
-            out[8] = Source::Thermal(h.dNodePrime, h.sNodePrime, T2 * T4 * mult_i);
+            let correlated = correlated_noise(model, instance, size);
+            let channel_conductance = correlated.channel_conductance;
+            let correlation_squared = correlated.correlation * correlated.correlation;
+            let uncorrelated_fraction = 1.0 - correlation_squared;
+            out[8] = Source::Thermal(
+                instance.dNodePrime,
+                instance.sNodePrime,
+                channel_conductance * uncorrelated_fraction * mult_i,
+            );
 
             // Output noise due to two correlated noise sources.
             let omega = 2.0 * std::f64::consts::PI * freq;
-            let T5 = omega * sigrat;
-            let T6 = T5 * T5;
-            let T7 = T6 / (1.0 + T6);
-            out[13] = if h.mode >= 0 {
+            let frequency_ratio = omega * correlated.gate_noise_ratio;
+            let frequency_ratio_squared = frequency_ratio * frequency_ratio;
+            let gate_fraction = frequency_ratio_squared / (1.0 + frequency_ratio_squared);
+            out[13] = if instance.mode >= 0 {
                 Source::Correlated {
-                    first: (h.dNodePrime, h.sNodePrime),
-                    g1: T2 * T3 * mult_i,
-                    second: (h.gNodePrime, h.sNodePrime),
-                    g2: T2 * T7 * mult_i,
+                    first: (instance.dNodePrime, instance.sNodePrime),
+                    g1: channel_conductance * correlation_squared * mult_i,
+                    second: (instance.gNodePrime, instance.sNodePrime),
+                    g2: channel_conductance * gate_fraction * mult_i,
                     phase: 0.5 * std::f64::consts::PI,
                 }
             } else {
                 Source::Correlated {
-                    first: (h.sNodePrime, h.dNodePrime),
-                    g1: T2 * T3 * mult_i,
-                    second: (h.gNodePrime, h.dNodePrime),
-                    g2: T2 * T7 * mult_i,
+                    first: (instance.sNodePrime, instance.dNodePrime),
+                    g1: channel_conductance * correlation_squared * mult_i,
+                    second: (instance.gNodePrime, instance.dNodePrime),
+                    g2: channel_conductance * gate_fraction * mult_i,
                     phase: 0.5 * std::f64::consts::PI,
                 }
             };
         }
-        // C's switch has no default: `.id` keeps its previous density, which
-        // the caller rejects (see `Device::noise`).
+        // C's switch has no default: the caller rejects unsupported modes.
         _ => {}
     }
+}
 
-    let factor = match m.fnoiMod {
+/// `BSIM4noise`'s `N_DENS` evaluation for one instance at `freq` (Hz):
+/// the 14 generators in [`NAMES`] order. `state0` is C's `CKTstates[0]` at
+/// the operating point, `temp` is `CKTtemp` (K).
+pub(super) fn generators(
+    model: &Model,
+    instance: &Instance,
+    size: &SizeParam,
+    state0: &dyn Fn(usize) -> f64,
+    freq: f64,
+    temp: f64,
+) -> [Source; 14] {
+    let mut out = [Source::Zero; 14];
+    let mult_i = instance.mult_i * instance.m;
+    let mult_fn = instance.mult_fn * instance.m;
+    let series = series_noise(model, instance, size, state0);
+    resistance_generators(model, instance, &series, mult_i, &mut out);
+    channel_generators(model, instance, size, &series, freq, mult_i, &mut out);
+
+    let factor = match model.fnoiMod {
         0 => {
-            mult_fn * m.kf * (m.af * max(h.cd.abs(), N_MINLOG).ln()).exp()
-                / (freq.powf(m.ef) * p.leff * p.leff * m.coxe)
+            mult_fn * model.kf * (model.af * max(instance.cd.abs(), N_MINLOG).ln()).exp()
+                / (freq.powf(model.ef) * size.leff * size.leff * model.coxe)
         }
         1 => {
-            let mut Vds = state0(state::VDS);
-            if Vds < 0.0 {
-                Vds = -Vds;
+            let mut drain_voltage = state0(state::VDS);
+            if drain_voltage < 0.0 {
+                drain_voltage = -drain_voltage;
             }
-            let Ssi = eval_1ov_f_noise(Vds, m, h, p, freq, temp);
-            let T10 = m.oxideTrapDensityA * BOLTZMANN * temp;
-            let T11 = p.weff * h.nf * p.leff * freq.powf(m.ef) * 1.0e10 * h.nstar * h.nstar;
-            let Swi = T10 / T11 * h.cd * h.cd;
-            let T1 = Swi + Ssi;
-            if T1 > 0.0 {
-                mult_fn * (Ssi * Swi) / T1
+            let strong_inversion =
+                eval_1ov_f_noise(drain_voltage, model, instance, size, freq, temp);
+            let weak_numerator = model.oxideTrapDensityA * BOLTZMANN * temp;
+            let weak_denominator = size.weff
+                * instance.nf
+                * size.leff
+                * freq.powf(model.ef)
+                * 1.0e10
+                * instance.nstar
+                * instance.nstar;
+            let weak_inversion = weak_numerator / weak_denominator * instance.cd * instance.cd;
+            let total = weak_inversion + strong_inversion;
+            if total > 0.0 {
+                mult_fn * (strong_inversion * weak_inversion) / total
             } else {
                 0.0
             }
@@ -386,17 +513,37 @@ pub(super) fn generators(
         // No C case: the gain stays unmultiplied.
         _ => 1.0,
     };
-    out[9] = Source::Gain(h.dNodePrime, h.sNodePrime, factor);
+    out[9] = Source::Gain(instance.dNodePrime, instance.sNodePrime, factor);
 
-    if h.mode >= 0 {
+    if instance.mode >= 0 {
         // Bugfix in C.
-        out[10] = Source::Shot(h.gNodePrime, h.sNodePrime, mult_i * (h.Igs + h.Igcs));
-        out[11] = Source::Shot(h.gNodePrime, h.dNodePrime, mult_i * (h.Igd + h.Igcd));
+        out[10] = Source::Shot(
+            instance.gNodePrime,
+            instance.sNodePrime,
+            mult_i * (instance.Igs + instance.Igcs),
+        );
+        out[11] = Source::Shot(
+            instance.gNodePrime,
+            instance.dNodePrime,
+            mult_i * (instance.Igd + instance.Igcd),
+        );
     } else {
-        out[10] = Source::Shot(h.gNodePrime, h.sNodePrime, mult_i * (h.Igs + h.Igcd));
-        out[11] = Source::Shot(h.gNodePrime, h.dNodePrime, mult_i * (h.Igd + h.Igcs));
+        out[10] = Source::Shot(
+            instance.gNodePrime,
+            instance.sNodePrime,
+            mult_i * (instance.Igs + instance.Igcd),
+        );
+        out[11] = Source::Shot(
+            instance.gNodePrime,
+            instance.dNodePrime,
+            mult_i * (instance.Igd + instance.Igcs),
+        );
     }
-    out[12] = Source::Shot(h.gNodePrime, h.bNodePrime, mult_i * h.Igb);
+    out[12] = Source::Shot(
+        instance.gNodePrime,
+        instance.bNodePrime,
+        mult_i * instance.Igb,
+    );
     out
 }
 
