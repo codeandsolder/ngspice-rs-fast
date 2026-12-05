@@ -265,6 +265,32 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         surface_root_body_partial,
         depth_body_partial,
     } = body;
+    let thermal_voltage = model.vtm;
+    let nominal_thermal_voltage = model.vtm0;
+    here.von = threshold.threshold_voltage.primal();
+    let [source_gate, drain_gate] = gate_depletion(model, here, size, parameters, vgs, vgd)?;
+    let (effective_gate_voltage, effective_gate_partial) = if here.mode > 0 {
+        (source_gate.clone(), here.dvgs_eff_dvg)
+    } else {
+        (drain_gate.clone(), here.dvgd_eff_dvg)
+    };
+    let OverdriveState {
+        gate_overdrive,
+        effective_overdrive_voltage,
+        partials:
+            [
+                overdrive_gate_partial,
+                overdrive_drain_partial,
+                overdrive_body_partial,
+            ],
+    } = threshold.overdrive(
+        here,
+        size,
+        parameters,
+        &effective_gate_voltage,
+        effective_gate_partial,
+        thermal_voltage,
+    )?;
     let ThresholdSlope {
         threshold_voltage,
         threshold_drain_partial,
@@ -273,39 +299,6 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         slope_drain_partial,
         slope_body_partial,
     } = threshold;
-    let thermal_voltage = model.vtm;
-    let nominal_thermal_voltage = model.vtm0;
-    here.von = threshold_voltage.primal();
-    let [source_gate, drain_gate] = gate_depletion(model, here, size, parameters, vgs, vgd)?;
-    let (effective_gate_voltage, effective_gate_partial) = if here.mode > 0 {
-        (source_gate.clone(), here.dvgs_eff_dvg)
-    } else {
-        (drain_gate.clone(), here.dvgd_eff_dvg)
-    };
-    let gate_overdrive = effective_gate_voltage
-        .clone()
-        .add(&threshold_voltage.clone().scale(-1.));
-    let (effective_overdrive_voltage, voltage_partial, factor_partial) = branch_call!(
-        gate_overdrive,
-        effective_overdrive(
-            &gate_overdrive,
-            &n,
-            thermal_voltage,
-            size.mstar,
-            size.voffcbn,
-            parameters.oxide_ratio,
-        )
-    )?;
-    here.Vgsteff = effective_overdrive_voltage.primal();
-    let overdrive_gate_partial = voltage_partial.primal() * effective_gate_partial;
-    let overdrive_drain_partial = factor_partial.primal().mul_add(
-        slope_drain_partial,
-        -voltage_partial.primal() * threshold_drain_partial,
-    );
-    let overdrive_body_partial = factor_partial.primal().mul_add(
-        slope_body_partial,
-        -voltage_partial.primal() * threshold_body_partial,
-    );
     Ok(Electrostatics {
         surface_potential_value,
         oriented_body_voltage,
@@ -554,6 +547,55 @@ impl<S: Constitutive> ThresholdSlope<S> {
             n,
             slope_drain_partial,
             slope_body_partial,
+        })
+    }
+}
+
+/// Effective gate overdrive and its conventional Newton-coordinate derivatives.
+struct OverdriveState<S> {
+    gate_overdrive: S,
+    effective_overdrive_voltage: S,
+    partials: [f64; 3],
+}
+
+impl<S: Constitutive> ThresholdSlope<S> {
+    fn overdrive(
+        &self,
+        here: &mut Instance,
+        size: &SizeParam,
+        parameters: &ElectrostaticParameters,
+        effective_gate_voltage: &S,
+        effective_gate_partial: f64,
+        thermal_voltage: f64,
+    ) -> SpiceResult<OverdriveState<S>> {
+        let gate_overdrive = effective_gate_voltage
+            .clone()
+            .add(&self.threshold_voltage.clone().scale(-1.));
+        let (effective_overdrive_voltage, voltage_partial, factor_partial) = branch_call!(
+            gate_overdrive,
+            effective_overdrive(
+                &gate_overdrive,
+                &self.n,
+                thermal_voltage,
+                size.mstar,
+                size.voffcbn,
+                parameters.oxide_ratio,
+            )
+        )?;
+        here.Vgsteff = effective_overdrive_voltage.primal();
+        let gate = voltage_partial.primal() * effective_gate_partial;
+        let drain = factor_partial.primal().mul_add(
+            self.slope_drain_partial,
+            -voltage_partial.primal() * self.threshold_drain_partial,
+        );
+        let body = factor_partial.primal().mul_add(
+            self.slope_body_partial,
+            -voltage_partial.primal() * self.threshold_body_partial,
+        );
+        Ok(OverdriveState {
+            gate_overdrive,
+            effective_overdrive_voltage,
+            partials: [gate, drain, body],
         })
     }
 }

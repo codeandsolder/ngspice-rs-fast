@@ -935,27 +935,7 @@ impl<'a> Stamp<'a> {
             here.sNodePrime,
             -(mixed((self.mult_i, current), (-self.mult_q, charge))),
         );
-        let current = sum([
-            self.junction_drain,
-            self.series.drain.bulk,
-            -self.channel.body_transconductance,
-            -self.channel.drain_substrate.bulk,
-            self.gate.drain.bulk,
-        ]);
-        let charge = partition_entry(
-            self.coupled,
-            cap.gcdbb,
-            [
-                (nqs.partition.drain.value, nqs.ggtb),
-                (cap.gcdbb, 1.),
-                (self.deficit, nqs.partition.drain.partials.bulk),
-            ],
-        );
-        ckt.matrix(
-            prime,
-            here.bNodePrime,
-            -(mixed((self.mult_i, current), (-self.mult_q, charge))),
-        );
+        ckt.matrix(prime, here.bNodePrime, self.drain_bulk_entry());
         self.contact_matrix(
             ckt,
             external,
@@ -1041,6 +1021,43 @@ impl<'a> Stamp<'a> {
             external,
             -(self.mult_i * (self.series.source_contact + self.series.source_conductance)),
         );
+        ckt.matrix(prime, here.bNodePrime, self.source_bulk_entry());
+        self.contact_matrix(
+            ckt,
+            external,
+            prime,
+            self.series.source_contact,
+            self.series.source_conductance,
+            self.series.source.source,
+        );
+    }
+
+    // The bulk-column entries retain their distinct junction, substrate and NQS terms.
+    fn drain_bulk_entry(&self) -> f64 {
+        let cap = &self.companion.capacitance;
+        let nqs = &self.companion.nqs;
+        let current = sum([
+            self.junction_drain,
+            self.series.drain.bulk,
+            -self.channel.body_transconductance,
+            -self.channel.drain_substrate.bulk,
+            self.gate.drain.bulk,
+        ]);
+        let charge = partition_entry(
+            self.coupled,
+            cap.gcdbb,
+            [
+                (nqs.partition.drain.value, nqs.ggtb),
+                (cap.gcdbb, 1.),
+                (self.deficit, nqs.partition.drain.partials.bulk),
+            ],
+        );
+        -mixed((self.mult_i, current), (-self.mult_q, charge))
+    }
+
+    fn source_bulk_entry(&self) -> f64 {
+        let cap = &self.companion.capacitance;
+        let nqs = &self.companion.nqs;
         let current = sum([
             self.junction_source,
             self.series.source.bulk,
@@ -1057,19 +1074,7 @@ impl<'a> Stamp<'a> {
                 (self.deficit, nqs.partition.source.partials.bulk),
             ],
         );
-        ckt.matrix(
-            prime,
-            here.bNodePrime,
-            -(mixed((self.mult_i, current), (-self.mult_q, charge))),
-        );
-        self.contact_matrix(
-            ckt,
-            external,
-            prime,
-            self.series.source_contact,
-            self.series.source_conductance,
-            self.series.source.source,
-        );
+        -mixed((self.mult_i, current), (-self.mult_q, charge))
     }
 
     /// The external contact row follows the prime-node contributions.
