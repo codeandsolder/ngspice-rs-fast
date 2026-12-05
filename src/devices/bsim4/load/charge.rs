@@ -95,7 +95,7 @@ pub(super) fn intrinsic_constitutive<S: Constitutive>(
     Ok(publish_intrinsic_state(here, charges))
 }
 
-fn clear_intrinsic_state(here: &mut Instance) {
+const fn clear_intrinsic_state(here: &mut Instance) {
     here.cgdb = 0.;
     here.cgsb = 0.;
     here.cggb = 0.;

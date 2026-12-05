@@ -956,15 +956,13 @@ impl<'a> Stamp<'a> {
             here.bNodePrime,
             -(mixed((self.mult_i, current), (-self.mult_q, charge))),
         );
-        ckt.matrix(
+        self.contact_matrix(
+            ckt,
             external,
             prime,
-            -(self.mult_i * (self.series.drain_contact - self.series.drain.drain)),
-        );
-        ckt.matrix(
-            external,
-            external,
-            self.mult_i * (self.series.drain_contact + self.series.drain_conductance),
+            self.series.drain_contact,
+            self.series.drain_conductance,
+            self.series.drain.drain,
         );
     }
 
@@ -1064,16 +1062,32 @@ impl<'a> Stamp<'a> {
             here.bNodePrime,
             -(mixed((self.mult_i, current), (-self.mult_q, charge))),
         );
+        self.contact_matrix(
+            ckt,
+            external,
+            prime,
+            self.series.source_contact,
+            self.series.source_conductance,
+            self.series.source.source,
+        );
+    }
+
+    /// The external contact row follows the prime-node contributions.
+    fn contact_matrix(
+        &self,
+        ckt: &mut impl LoadCkt,
+        external: i32,
+        prime: i32,
+        contact: f64,
+        conductance: f64,
+        prime_derivative: f64,
+    ) {
         ckt.matrix(
             external,
             prime,
-            -(self.mult_i * (self.series.source_contact - self.series.source.source)),
+            -(self.mult_i * (contact - prime_derivative)),
         );
-        ckt.matrix(
-            external,
-            external,
-            self.mult_i * (self.series.source_contact + self.series.source_conductance),
-        );
+        ckt.matrix(external, external, self.mult_i * (contact + conductance));
     }
 
     fn bulk_matrix(&self, ckt: &mut impl LoadCkt) {

@@ -238,16 +238,12 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
     vgs: S,
     vds: S,
 ) -> SpiceResult<Electrostatics<S>> {
-    let vbd = vbs.clone().add(&vds.clone().scale(-1.));
-    let vgd = vgs.clone().add(&vds.clone().scale(-1.));
-    let (oriented_drain_voltage, oriented_gate_voltage, oriented_body_voltage) =
-        if vds.compare(0.) == Some(Ordering::Less) {
-            here.mode = -1;
-            (vds.scale(-1.), vgd.clone(), vbd)
-        } else {
-            here.mode = 1;
-            (vds, vgs.clone(), vbs)
-        };
+    let [
+        oriented_drain_voltage,
+        oriented_gate_voltage,
+        oriented_body_voltage,
+        vgd,
+    ] = orient_bias(here, vbs, &vgs, vds);
     let body =
         BodyElectrostatics::new(&oriented_body_voltage, here, size, parameters.depth_factor)?;
     let threshold = ThresholdSlope::evaluate(
@@ -343,6 +339,19 @@ pub(super) fn electrostatics_constitutive<S: Constitutive>(
         surface_root,
         toxe: parameters.toxe,
     })
+}
+
+/// Preserve both physical gate voltages while orienting the intrinsic channel.
+fn orient_bias<S: Constitutive>(here: &mut Instance, vbs: S, vgs: &S, vds: S) -> [S; 4] {
+    let vbd = vbs.clone().add(&vds.clone().scale(-1.));
+    let vgd = vgs.clone().add(&vds.clone().scale(-1.));
+    if vds.compare(0.) == Some(Ordering::Less) {
+        here.mode = -1;
+        [vds.scale(-1.), vgd.clone(), vbd, vgd]
+    } else {
+        here.mode = 1;
+        [vds, vgs.clone(), vbs, vgd]
+    }
 }
 
 /// Effective body coordinate, depletion geometry and reference partials.
@@ -797,7 +806,7 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         bulk,
         bulk_cv,
     } = geometry;
-    let (conduction, idl) = laws.conduction(here, &bulk, &rds, &saturation, width, mobility)?;
+    let (conduction, idl) = laws.conduction(here, &bulk, &rds, &saturation, &width, mobility)?;
     let ChannelConduction {
         oxide,
         oxide_width,
@@ -805,7 +814,7 @@ pub(super) fn transport_constitutive<S: Constitutive>(
         gche,
     } = conduction;
     let (ids, substrate, effective) = laws.output_currents(here, &bulk, &rds, saturation, idl)?;
-    let current = laws.limited_current(here, &ids, &effective, oxide_width)?;
+    let current = laws.limited_current(here, &ids, &effective, &oxide_width)?;
     here.IdovVds = ids.primal().max(model.idovvdsc);
     let gate_conductance = laws.gate_conductance(here, &beta, &ids)?;
     let (source_conductance, drain_conductance) = laws.external_series(here, bias)?;
@@ -1104,7 +1113,7 @@ impl<'a, S: Constitutive> TransportLaws<'a, S> {
         bulk: &Local<S, 3>,
         rds: &Local<S, 3>,
         saturation: &SaturationState<S>,
-        width: Local<S, 3>,
+        width: &Local<S, 3>,
         mobility: Local<S, 3>,
     ) -> SpiceResult<(ChannelConduction<S>, Local<S, 3>)> {
         let Self {
@@ -1139,7 +1148,7 @@ impl<'a, S: Constitutive> TransportLaws<'a, S> {
         here.Coxeff = oxide.primal();
         let oxide_width = oxide
             .clone()
-            .multiply(&width)
+            .multiply(width)
             .scale(parameters.inverse_length);
         let beta = mobility.multiply(&oxide_width);
         here.AbovVgst2Vtm = bulk.primal() / drive.primal();
@@ -1269,7 +1278,7 @@ impl<'a, S: Constitutive> TransportLaws<'a, S> {
         here: &mut Instance,
         ids: &Local<S, 3>,
         effective: &Local<S, 3>,
-        oxide_width: Local<S, 3>,
+        oxide_width: &Local<S, 3>,
     ) -> SpiceResult<Local<S, 3>> {
         let Self {
             model,
