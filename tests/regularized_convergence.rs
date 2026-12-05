@@ -48,7 +48,13 @@ fn behavioural_voltage_source_converges_through_diagonal_gmin() {
         DcOutcome::Converged(DcStrategy::GminStepping)
     );
     assert_eq!(result.report.stages[0].gmin.to_bits(), 0.005_f64.to_bits());
-    assert!(result.report.stages.iter().all(|stage| stage.converged()));
+    assert!(
+        result
+            .report
+            .stages
+            .iter()
+            .all(ngspice_rs::analysis::bias::DcStage::converged)
+    );
     assert!(result.report.stages.last().unwrap().is_unregularized());
     assert!((result.solution.values.as_slice()[row(&circuit, "out")] - 1.2).abs() < 1e-12);
 }
