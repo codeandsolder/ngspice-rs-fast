@@ -3,6 +3,9 @@
 //! `b4set.c`/`b4temp.c` defaults and the `b4ld.c` load are not ported, so this
 //! compares only the **explicit setter projection**: the values `b4mpar.c`/
 //! `b4par.c` store, read back from C's model and instance fields.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::collections::BTreeMap;
@@ -91,7 +94,9 @@ fn explicit_bsim4_setters_match_c_fields_for_both_level_aliases() {
         for (name, expected) in expected {
             let actual = actual[&name];
             assert!(
-                actual.is_finite() && (actual - expected).abs() <= 1e-12 * expected.abs() + 1e-24,
+                actual.is_finite()
+                    && (actual - expected).abs()
+                        <= oracle_math::product_add(1e-12, expected.abs(), 1e-24),
                 "level {level}, {name}: Rust input {expected:e}, C {actual:e}"
             );
         }

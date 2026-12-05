@@ -1,5 +1,8 @@
 //! Native LEVEL=3 diode setup and charge against independent ngspice-47
-//! measurements. See docs/port/M4_NONLINEAR.md for the geometry conventions.
+//! measurements. See `docs/port/M4_NONLINEAR.md` for the geometry conventions.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::{
     analysis::{AnalysisInput, Plot, RunConfig},
     netlist::{Parser, source::parse_deck_text},
@@ -20,7 +23,7 @@ fn simulate(body: &str, observations: &[String]) -> anyhow::Result<Plot> {
 
 fn close(got: f64, expected: f64, relative: f64, absolute: f64) {
     assert!(
-        (got - expected).abs() <= relative * expected.abs() + absolute,
+        (got - expected).abs() <= oracle_math::product_add(relative, expected.abs(), absolute),
         "{got:.17e} != {expected:.17e}"
     );
 }
@@ -115,14 +118,22 @@ fn overlap_charge_integrates_in_transient() -> anyhow::Result<()> {
         let t = plot.value("time", row).unwrap().re;
         let v = plot.value("v(a)", row).unwrap().re;
         let i = plot.value("i(v1)", row).unwrap().re;
-        let dc =
-            1e-14 * (v / (1.380_648_52e-23 / 1.602_176_620_8e-19 * 300.15)).exp_m1() + 1e-12 * v;
+        let dc = oracle_math::product_add(
+            1e-14,
+            (v / (1.380_648_52e-23 / 1.602_176_620_8e-19 * 300.15)).exp_m1(),
+            1e-12 * v,
+        );
         if (1.2e-6..1.8e-6).contains(&t) {
             // The independent C trapezoidal waveform has a 3.0596 fA
             // alternating residual about this exact ramp current. Check
             // its envelope as well as the integrated mean below.
-            close(i, -(dc + capacitance * 1e5), 0., 3.1e-15);
-            ramp_residual += i + dc + capacitance * 1e5;
+            close(
+                i,
+                -(oracle_math::add_product(dc, capacitance, 1e5)),
+                0.,
+                3.1e-15,
+            );
+            ramp_residual += oracle_math::add_product(i + dc, capacitance, 1e5);
             ramp_points += 1;
         } else if (2.2e-6..2.8e-6).contains(&t) {
             close(i, -dc, 1e-5, 1e-15);
@@ -159,7 +170,7 @@ fn prepared_hspice_diode_executes_native_level_three() -> anyhow::Result<()> {
     for artifact in bundle.artifacts() {
         std::fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
     }
-    let n = Parser::new().parse_file(&dir.path().join(&bundle.primary.filename))?;
+    let n = Parser::new().parse_file(dir.path().join(&bundle.primary.filename))?;
     let config = RunConfig::from_netlist(&n)?;
     let mut circuit = config.circuit(&n)?;
     let got = config
@@ -211,6 +222,10 @@ fn overlap_changes_noise_transfer_not_the_physical_generators() -> anyhow::Resul
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn candidate_geometry_and_model_rebinding_matches_fresh_setup() -> anyhow::Result<()> {
     use ngspice_rs::analysis::optimization::parameters::CircuitParameterPlan;
     use ngspice_rs::netlist::eval::EvalBudget;

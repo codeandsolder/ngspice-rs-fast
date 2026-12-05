@@ -146,26 +146,34 @@ fn mesa_regular_zero_drain_germs_and_nonanalytic_exponents() -> SpiceResult<()> 
 fn mesa_closed_bias_loop_retains_accumulated_charges() -> SpiceResult<()> {
     for level in [2, 3, 4] {
         let model = format!(".model mm nmf(level={level} m=3 mc=3)");
-        let c = Circuit::from_netlist(&deck(&format!(
+        let device_circuit = Circuit::from_netlist(&deck(&format!(
             "z1 d g 0 mm l=1u w=10u ts=30 td=40\n{model}"
         ))?)?;
-        let row = |name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
+        let row = |name| {
+            device_circuit
+                .unknowns()
+                .node_row(device_circuit.nodes().get(name).unwrap())
+                .unwrap()
+        };
         let [g, d] = ["g", "d"].map(row);
         let context = ModelContext::default();
         let caps = |gs: f64, gd: f64| -> SpiceResult<[f64; 2]> {
-            let mut x = Vector::zeros(c.unknown_count());
-            x.set(g, gs)?;
-            x.set(d, gs - gd)?;
-            let e = c.small_signal_system(&context, &x)?.e;
-            let drain = -e.get(g, d);
-            Ok([e.get(g, g) - drain, drain])
+            let mut state_vector = Vector::zeros(device_circuit.unknown_count());
+            state_vector.set(g, gs)?;
+            state_vector.set(d, gs - gd)?;
+            let capacitance = device_circuit
+                .small_signal_system(&context, &state_vector)?
+                .e;
+            let drain = -capacitance.get(g, d);
+            Ok([capacitance.get(g, g) - drain, drain])
         };
-        let [a, b, c0, d0] = [-0.8, -0.4, -1.6, -1.2];
-        let (offset, increments) = physical_rate::rectangle(caps, [a, b, c0, d0])?;
+        let [first_bias, second_bias, c0, d0] = [-0.8, -0.4, -1.6, -1.2];
+        let (offset, increments) =
+            physical_rate::rectangle(caps, [first_bias, second_bias, c0, d0])?;
         assert!(increments.iter().any(|q| q.abs() > 1e-17));
         for method in ["trap", "gear"] {
             let body = format!(
-                "vgs g 0 PWL(0 {a} 1u {b} 2u {b} 3u {a} 4u {a})\nvgd g d PWL(0 {c0} 1u {c0} 2u {d0} 3u {d0} 4u {c0})\nb1 rate 0 v=1u*ddt(v(g))\nr1 rate 0 1k\nz1 d g 0 mm l=1u w=10u ts=30 td=40\n{model}\n.options method={method} reltol=1e-7 abstol=1p vntol=1n chgtol=1e-18\n.tran 5n 4u 0 5n"
+                "vgs g 0 PWL(0 {first_bias} 1u {second_bias} 2u {second_bias} 3u {first_bias} 4u {first_bias})\nvgd g d PWL(0 {c0} 1u {c0} 2u {d0} 3u {d0} 4u {c0})\nb1 rate 0 v=1u*ddt(v(g))\nr1 rate 0 1k\nz1 d g 0 mm l=1u w=10u ts=30 td=40\n{model}\n.options method={method} reltol=1e-7 abstol=1p vntol=1n chgtol=1e-18\n.tran 5n 4u 0 5n"
             );
             let netlist = deck(&body)?;
             let config = RunConfig::from_netlist(&netlist)?;

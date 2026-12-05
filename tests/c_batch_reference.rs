@@ -17,6 +17,8 @@
 //!   cargo test -p ngspice-rs --test c_batch_reference -- --ignored
 //! ```
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::fixtures::DeckInputs;
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
@@ -115,7 +117,7 @@ fn compare_with_c_batch(name: &str, inputs: &DeckInputs<'_>) {
                 let reference = ngspice_rs::primitives::Complex::new(re, im);
                 let difference = (*a - reference).magnitude();
                 assert!(
-                    difference <= 1e-9 * reference.magnitude() + 1e-12,
+                    difference <= oracle_math::product_add(1e-9, reference.magnitude(), 1e-12),
                     "{name}: plot {index} '{want_name}' point {point}: {a} != {b}"
                 );
             }

@@ -1,6 +1,9 @@
 //! Opt-in end-to-end BSIM3 comparison: the port's own `.op` solution against
 //! C's, including internal-node circuits (RSH/NRD/NRS) and PMOS polarity.
 //! `.dc`, `.ac` and `.tran` are compared in `c_bsim3_small_signal_reference.rs`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 #[path = "support/bsim3_reference.rs"]
 mod reference;
 
@@ -26,13 +29,17 @@ fn c_values(log: &str) -> BTreeMap<String, f64> {
 
 fn close(actual: f64, expected: f64, relative: f64, absolute: f64, label: &str) {
     assert!(
-        (actual - expected).abs() <= relative * expected.abs() + absolute,
+        (actual - expected).abs() <= oracle_math::product_add(relative, expected.abs(), absolute),
         "{label}: Rust {actual:.12e}, C {expected:.12e}"
     );
 }
 
 #[test]
 #[ignore = "requires absolute NGSPICE_BIN; compares the port's .op with C's"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "each bias case compares the C terminal currents, derivatives and Rust model on the same sample"
+)]
 fn operating_point_matches_c() {
     let binary = PathBuf::from(std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN"));
     assert!(binary.is_absolute());

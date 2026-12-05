@@ -697,7 +697,7 @@ impl BoundConsumers {
 
 #[cfg(test)]
 mod tests {
-    use super::{job_order, schedule};
+    use super::{ScheduledAnalysis, job_order, schedule};
     use crate::netlist::ast::AnalysisCard;
     use crate::primitives::{AnalysisKind, SourceLoc};
 
@@ -783,7 +783,7 @@ mod tests {
             names(&[card(AnalysisKind::OperatingPoint, 2)]),
             [(0, "op1".to_owned(), true)]
         );
-        assert!(schedule(&[]).is_empty());
+        assert_eq!(schedule(&[]), [] as [ScheduledAnalysis; 0]);
     }
 
     #[test]

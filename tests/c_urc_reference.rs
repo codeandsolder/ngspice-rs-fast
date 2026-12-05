@@ -15,6 +15,8 @@
 //!
 //! Ordinary `cargo test` never needs C: everything here is `#[ignore]`d.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
@@ -81,19 +83,22 @@ fn compare(tag: &str, cards: &str, asks: &[&str], relative: Real) {
             .unwrap_or(name)
             .strip_prefix('@')
             .and_then(|s| s.strip_suffix(']'));
-        let got = if let Some(ask) = ask {
-            let (device, key) = ask.split_once('[').unwrap();
-            circuit
-                .device(device)
-                .unwrap_or_else(|| panic!("{tag}: no generated {device}"))
-                .observation_parameter(key, &ngspice_rs::devices::ModelContext::default())
-                .unwrap()
-                .unwrap_or_else(|| panic!("{tag}: {device} has no {key}"))
-        } else {
-            rust.value(name, 0)
-                .unwrap_or_else(|| panic!("{tag}: the port has no {name}"))
-                .re
-        };
+        let got = ask.map_or_else(
+            || {
+                rust.value(name, 0)
+                    .unwrap_or_else(|| panic!("{tag}: the port has no {name}"))
+                    .re
+            },
+            |ask| {
+                let (device, key) = ask.split_once('[').unwrap();
+                circuit
+                    .device(device)
+                    .unwrap_or_else(|| panic!("{tag}: no generated {device}"))
+                    .observation_parameter(key, &ngspice_rs::devices::ModelContext::default())
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{tag}: {device} has no {key}"))
+            },
+        );
         // Asks are element values computed by the same arithmetic: they must
         // agree to the 16 digits C writes. Solutions get the deck's bound.
         let (rel, abs) = if ask.is_some() {
@@ -102,7 +107,7 @@ fn compare(tag: &str, cards: &str, asks: &[&str], relative: Real) {
             (relative, 1e-15)
         };
         assert!(
-            (got - want).abs() <= rel * want.abs() + abs,
+            (got - want).abs() <= oracle_math::product_add(rel, want.abs(), abs),
             "{tag}: {name}: port {got:e}, C {want:e}"
         );
         compared += 1;

@@ -4,6 +4,8 @@
 //! not support. Nothing here needs the C binary; see `c_pole_zero.rs` for the
 //! opt-in live comparison and `conformance/golden/pz_*.raw` for the goldens.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -113,10 +115,10 @@ fn a_series_rlc_has_a_conjugate_pole_pair_positive_part_first() {
     .unwrap();
     let poles = roots(&plot, "pole");
     assert_eq!(poles.len(), 2);
-    assert!(roots(&plot, "zero").is_empty());
+    assert_eq!(roots(&plot, "zero"), [] as [ngspice_rs::Complex; 0]);
     let (sigma, omega) = (
         -r / (2.0 * l),
-        (1.0 / (l * c) - (r / (2.0 * l)).powi(2)).sqrt(),
+        (1.0 / (l * c) - oracle_math::square(r / (2.0 * l))).sqrt(),
     );
     assert_close(poles[0], sigma, omega, 1e-12);
     // C's PZpost writes the conjugate right after, as an exact mirror.
@@ -132,8 +134,11 @@ fn a_two_pole_rc_ladder_matches_its_characteristic_polynomial() {
     )
     .unwrap();
     // H = 1 / (a s^2 + b s + 1).
-    let (a, b) = (r1 * r2 * c1 * c2, r1 * c1 + r2 * c2 + r1 * c2);
-    let disc = (b * b - 4.0 * a).sqrt();
+    let (a, b) = (
+        r1 * r2 * c1 * c2,
+        oracle_math::add_product(oracle_math::product_add(r1, c1, r2 * c2), r1, c2),
+    );
+    let disc = (oracle_math::product_sub(b, b, 4.0 * a)).sqrt();
     let poles = roots(&plot, "pole");
     assert_eq!(plot.variables().len(), 2, "pol computes no zeros");
     // Ascending real part, as C lists them.
@@ -152,7 +157,15 @@ fn assert_cubic(roots: &[Complex], coefficients: [Real; 4]) {
             * root
             + Complex::real(a0);
         let radius = root.magnitude();
-        let bound = ((a3.abs() * radius + a2.abs()) * radius + a1.abs()) * radius + a0.abs();
+        let bound = oracle_math::product_add(
+            oracle_math::product_add(
+                oracle_math::product_add(a3.abs(), radius, a2.abs()),
+                radius,
+                a1.abs(),
+            ),
+            radius,
+            a0.abs(),
+        );
         assert!(
             value.magnitude() <= 1e-10 * bound,
             "polynomial residual {value} at {root}"
@@ -191,8 +204,8 @@ fn a_notch_finds_all_poles_and_zeros() {
         &roots(&plot, "pole"),
         [
             g1 + g2,
-            c2 + l * g1 * g2,
-            l * (g1 * c2 + c1 * (g1 + g2)),
+            oracle_math::add_product(c2, l * g1, g2),
+            l * (oracle_math::product_add(g1, c2, c1 * (g1 + g2))),
             l * c1 * c2,
         ],
     );
@@ -247,7 +260,7 @@ fn a_capacitor_across_an_ideal_supply_adds_no_spurious_pole() {
     .unwrap();
     assert_eq!(roots(&plot, "pole").len(), 1, "{plot:?}");
     assert_close(roots(&plot, "pole")[0], -1e3, 0.0, 1e-12);
-    assert!(roots(&plot, "zero").is_empty());
+    assert_eq!(roots(&plot, "zero"), [] as [ngspice_rs::Complex; 0]);
 }
 
 #[test]
@@ -279,7 +292,7 @@ fn a_resistive_circuit_gives_an_empty_real_plot() {
     .unwrap();
     // C writes `Flags: real`, no variables and one point.
     assert_eq!(plot.flags(), PlotFlags::Real);
-    assert!(plot.variables().is_empty());
+    assert_eq!(plot.variables(), []);
     assert_eq!(plot.point_count(), 1);
 }
 
@@ -353,7 +366,7 @@ fn native_polynomial_source_preserves_the_rc_pole() {
     let poles = roots(&plot, "pole");
     assert_eq!(poles.len(), 1);
     assert_close(poles[0], -1000., 0., 1e-12);
-    assert!(roots(&plot, "zero").is_empty());
+    assert_eq!(roots(&plot, "zero"), [] as [ngspice_rs::Complex; 0]);
 }
 
 #[test]
@@ -439,8 +452,8 @@ fn simulate_writes_c_layout_and_composes_with_other_analyses() {
         &roots(&raw.plots[3].plot, "pole"),
         [
             g1 + g2,
-            c1 + ct + l * g1 * g2,
-            l * (g1 * ct + g2 * c1),
+            oracle_math::add_product(c1 + ct, l * g1, g2),
+            l * (oracle_math::product_add(g1, ct, g2 * c1)),
             l * c1 * ct,
         ],
     );

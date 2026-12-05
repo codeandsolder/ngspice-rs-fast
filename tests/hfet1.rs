@@ -7,6 +7,8 @@
 //! `ngspice_test/build/src/ngspice` on the same decks; `cargo xtask golden
 //! verify` checks five of them (`m10_hfet1_{dc,op,ac,tran,pz}`).
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot, RunConfig};
 use ngspice_rs::devices::Circuit;
 use ngspice_rs::netlist::Parser;
@@ -39,7 +41,7 @@ fn value(plot: &Plot, name: &str, point: usize) -> f64 {
 }
 fn close(a: f64, b: f64, relative: f64, absolute: f64) {
     assert!(
-        (a - b).abs() <= relative * b.abs() + absolute,
+        (a - b).abs() <= oracle_math::product_add(relative, b.abs(), absolute),
         "{a:e} != {b:e}"
     );
 }
@@ -424,11 +426,11 @@ fn frequency_dependent_output_conductance_is_reloaded() {
     let plan = config.plan_for(&netlist.analyses[0]).unwrap();
     let plot = plan.run(&mut c, &config.context()).unwrap();
     let expected = [
-        (-1.438_876_612_652_115e-4, -3.450_265_422_416_860e-10),
+        (-1.438_876_612_652_115e-4, -3.450_265_422_416_86e-10),
         (-1.438_876_660_199_359e-4, -1.091_069_726_976_561e-9),
         (-1.438_885_740_754_417e-4, -3.450_265_592_757_499e-9),
         (-4.075_364_330_722_725e-4, -1.111_580_953_519_973e-8),
-        (-4.172_539_382_356_830e-4, -3.518_116_831_657_317e-8),
+        (-4.172_539_382_356_83e-4, -3.518_116_831_657_317e-8),
     ];
     assert_eq!(plot.point_count(), expected.len());
     for (row, (re, im)) in expected.into_iter().enumerate() {

@@ -5,7 +5,11 @@
 //! (`m10_mos2_*`) live in `xtask golden verify`;
 //! `tests/c_noise_reference.rs` and `tests/c_pole_zero.rs` compare MOS2
 //! `.noise` and `.pz` with live C.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use mos_jfet::{bias, close, entry, op, row};
+
 use ngspice_device_tests as mos_jfet;
 use ngspice_rs::analysis::Plot;
 use ngspice_rs::devices::{Circuit, ModelContext};
@@ -49,9 +53,11 @@ fn grove_frohman(beta: f64, vgs: f64, vbin: f64, gamma: f64, phi: f64, clfact: f
     } else {
         vgs - vbin
     };
-    beta * ((vgs - vbin - vdsat / 2.) * vdsat
-        - gamma * ((vdsat + phi).powf(1.5) - phi.powf(1.5)) / 1.5)
-        / clfact
+    beta * (oracle_math::product_sub(
+        vgs - vbin - vdsat / 2.,
+        vdsat,
+        gamma * ((vdsat + phi).powf(1.5) - phi.powf(1.5)) / 1.5,
+    )) / clfact
 }
 
 #[test]
@@ -71,7 +77,11 @@ fn the_simplest_level_two_card_is_the_square_law_with_c_defaults() {
         let p = op(&mut c).unwrap();
         close(
             -p.value("i(vd)", 0).unwrap().re,
-            0.5 * kp * 5. * (3f64 - 0.8).powi(2) + 1e-14 + 4. * GMIN,
+            oracle_math::add_product(
+                oracle_math::product_add(0.5 * kp * 5., (3f64 - 0.8).powi(2), 1e-14),
+                4.,
+                GMIN,
+            ),
             1e-9,
             1e-18,
         )
@@ -97,8 +107,9 @@ fn process_extraction_uses_the_fixed_intrinsic_density_of_mos2temp() {
         let density: f64 = 1e16 * 1e6;
         let phi = (2. * vtnom * (density / 1.45e16).ln()).max(0.1);
         let gamma = (2. * 11.7 * EPS0 * CHARGE * density).sqrt() / cox;
-        let vfb = (3.25 + 0.5 * eg - 0.5 * eg) - (3.25 + 0.5 * eg + 0.5 * phi);
-        let vto = vfb + gamma * phi.sqrt() + phi;
+        let vfb = (oracle_math::sub_product(oracle_math::add_product(3.25, 0.5, eg), 0.5, eg))
+            - (oracle_math::add_product(oracle_math::add_product(3.25, 0.5, eg), 0.5, phi));
+        let vto = oracle_math::add_product(vfb, gamma, phi.sqrt()) + phi;
         // The device runs at 27 C: KP and PHI scale from TNOM.
         let t = REFTEMP;
         let ratio = t / tn;
@@ -106,15 +117,34 @@ fn process_extraction_uses_the_fixed_intrinsic_density_of_mos2temp() {
         let pbfact = |t: f64| {
             let arg =
                 -band_gap(t) / (2. * BOLTZMANN * t) + 1.115_087_7 / (BOLTZMANN * 2. * REFTEMP);
-            -2. * K_OVER_Q * t * (1.5 * (t / REFTEMP).ln() + CHARGE * arg)
+            -2. * K_OVER_Q * t * (oracle_math::product_add(1.5, (t / REFTEMP).ln(), CHARGE * arg))
         };
         let tphi = t / REFTEMP * (phi - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);
-        let vbi = vto - gamma * phi.sqrt() + 0.5 * (eg - band_gap(t)) + 0.5 * (tphi - phi);
+        let vbi = oracle_math::add_product(
+            oracle_math::add_product(
+                oracle_math::sub_product(vto, gamma, phi.sqrt()),
+                0.5,
+                eg - band_gap(t),
+            ),
+            0.5,
+            tphi - phi,
+        );
         let is = 1e-14 * (-band_gap(t) / (K_OVER_Q * t) + eg / vtnom).exp();
         let p = op(&mut c).unwrap();
         close(
             -p.value("i(vd)", 0).unwrap().re,
-            grove_frohman(kp * 5., 3., vbi, gamma, tphi, 1. - 0.01 * 4.) + is + 4. * GMIN,
+            oracle_math::add_product(
+                grove_frohman(
+                    kp * 5.,
+                    3.,
+                    vbi,
+                    gamma,
+                    tphi,
+                    oracle_math::sub_product(1., 0.01, 4.),
+                ) + is,
+                4.,
+                GMIN,
+            ),
             1e-9,
             1e-18,
         )
@@ -148,22 +178,26 @@ fn series_resistance_creates_c_named_internal_nodes() {
 fn meyer_and_overlap_capacitances_use_the_effective_length_and_drawn_width() {
     // Saturation: the gate-source half is Cox/3 with Cox over (L - 2 LD) W M
     // (mos2load.c `OxideCap`); CGSO/CGDO scale with W, CGBO with L - 2 LD.
-    let c = circuit(
+    let device_circuit = circuit(
         "vd d 0 4\nvg g 0 2\nvb b 0 -0.5\nm1 d g 0 b mm w=10u l=2u m=2\n\
          .model mm nmos(level=2 vto=0.7 kp=50u tox=20n ld=0.1u\n\
          + cgso=0.4n cgdo=0.3n cgbo=0.2n)",
     );
-    let solved = bias(&c).unwrap();
-    let (leff, w) = (2e-6 - 0.2e-6, 10e-6);
-    let cox = 3.9 * EPS0 / 20e-9 * leff * w * 2.;
-    let (ovs, ovd, ovb) = (0.4e-9 * 2. * w, 0.3e-9 * 2. * w, 0.2e-9 * 2. * leff);
-    let system = c
+    let solved = bias(&device_circuit).unwrap();
+    let (leff, drawn_width) = (2e-6 - 0.2e-6, 10e-6);
+    let cox = 3.9 * EPS0 / 20e-9 * leff * drawn_width * 2.;
+    let (ovs, ovd, ovb) = (
+        0.4e-9 * 2. * drawn_width,
+        0.3e-9 * 2. * drawn_width,
+        0.2e-9 * 2. * leff,
+    );
+    let system = device_circuit
         .small_signal_system(&ModelContext::default(), &solved.values)
         .unwrap();
     let (g, d, b) = (
-        row(&c, "g").unwrap(),
-        row(&c, "d").unwrap(),
-        row(&c, "b").unwrap(),
+        row(&device_circuit, "g").unwrap(),
+        row(&device_circuit, "d").unwrap(),
+        row(&device_circuit, "b").unwrap(),
     );
     close(
         entry(&system.e, g, g),
@@ -175,7 +209,11 @@ fn meyer_and_overlap_capacitances_use_the_effective_length_and_drawn_width() {
     close(entry(&system.e, g, d), -ovd, 1e-12, 0.).unwrap();
     close(entry(&system.e, g, b), -ovb, 1e-12, 0.).unwrap();
     // mos2trun.c: only the gate charges control the timestep.
-    let mos = c.devices().iter().find(|d| d.designator() == 'm').unwrap();
+    let mos = device_circuit
+        .devices()
+        .iter()
+        .find(|d| d.designator() == 'm')
+        .unwrap();
     assert_eq!(mos.truncation_slots(), vec![4, 6, 8]);
 }
 

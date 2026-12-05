@@ -102,6 +102,10 @@ fn mos_ac_sensitivity_after_transient_matches_c() {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the two native simulator runs and their sensitivity vectors form a single differential witness"
+)]
 fn compare_with_c(name: &str, inputs: &DeckInputs<'_>, tolerance: Tolerance) {
     let binary = std::env::var_os("NGSPICE_BIN").expect("set absolute NGSPICE_BIN");
     assert!(Path::new(&binary).is_absolute());
@@ -350,7 +354,7 @@ rc c 0 10k
     );
 }
 
-/// DIOsetup's conductance and instance knees survive DIOparam/DIOtemp
+/// `DIOsetup`'s conductance and instance knees survive DIOparam/DIOtemp
 /// perturbations, including a zero perimeter and model defaults overridden
 /// by instance geometry. Do not reconstruct them by inverting or rescaling.
 #[test]

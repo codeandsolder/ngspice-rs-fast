@@ -1,5 +1,8 @@
 //! PULSE/PWL source binding, C defaults, left/right limits and lazy breakpoints
 //! through the production deck -> circuit -> linear-system path (#9).
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::devices::{Circuit, Limit, LinearSystem, TransientTiming, Waveform};
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::source::parse_deck_text;
@@ -18,8 +21,8 @@ fn system(body: &str) -> LinearSystem {
         .linear_system()
         .unwrap()
 }
-fn timing(step: f64, stop: f64) -> TransientTiming {
-    TransientTiming::new(step, stop, step).unwrap()
+fn timing(step: f64, end_time: f64) -> TransientTiming {
+    TransientTiming::new(step, end_time, step).unwrap()
 }
 fn rhs(s: &LinearSystem, t: f64, limit: Limit) -> Vec<f64> {
     s.transient_rhs(t, limit).unwrap().as_slice().to_vec()
@@ -179,13 +182,15 @@ fn source_functions_bind_with_c_defaults_and_signs() {
     // SIN: FREQ = 1/stop = 1 Hz.
     let t = 0.125;
     let rhs = rhs(&s, t, Limit::Right);
-    assert!((rhs[3] - (1. + 2. * (2. * PI * t).sin())).abs() < 1e-12);
+    assert!((rhs[3] - (oracle_math::add_product(1., 2., (2. * PI * t).sin()))).abs() < 1e-12);
     // EXP: TD1 = TAU1 = step, TD2 = 2*step, TAU2 = step.
     let exp = |t: f64| (1. - (-(t - 1e-3) / 1e-3).exp()) - (1. - (-(t - 2e-3) / 1e-3).exp());
     assert!((rhs[2] - exp(t)).abs() < 1e-12);
     // SFFM: FC = 5 Hz, FM = 500 Hz, MDI limited to 0.01; I1 flows a -> b.
-    let sffm = 1e-3 * ((2. * PI * 5. * t) + 0.01 * (2. * PI * 500. * t).sin()).sin();
-    let am = (1e-3 + 0.5 * (2. * PI * 1e3 * t).sin()) * (2. * PI * 1e4 * t).sin();
+    let sffm =
+        1e-3 * (oracle_math::product_add(2. * PI * 5., t, 0.01 * (2. * PI * 500. * t).sin())).sin();
+    let am = (oracle_math::add_product(1e-3, 0.5, (2. * PI * 1e3 * t).sin()))
+        * (2. * PI * 1e4 * t).sin();
     assert!((rhs[0] + sffm).abs() < 1e-15);
     assert!((rhs[1] - sffm + am).abs() < 1e-15);
     // Corners the port lands on: EXP TD1/TD2; SIN/SFFM/AM delays are zero.
@@ -361,7 +366,7 @@ fn hand_built_function_asts_with_bad_field_counts_are_refused() {
                     feature.contains(&format!("sin with {keep} fields")),
                     "{feature}"
                 );
-                assert_eq!(location, Some(setter_at.clone()));
+                assert_eq!(location, Some(setter_at));
             }
             other => panic!("{keep}-field SIN accepted: {other:?}"),
         }

@@ -2,7 +2,11 @@
 //! operation against an independent restatement of `mesload.c`, finite-
 //! difference Jacobians, Statz gate charge, observations, noise and explicit
 //! gaps. C-golden comparisons live in `xtask golden verify` (`m10_mesfet_*`).
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use mos_jfet::{close, entry, residual, value};
+
 use ngspice_device_tests as mos_jfet;
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
 use ngspice_rs::devices::{AnalysisMode, Circuit, LoadRequest, ModelContext};
@@ -39,14 +43,16 @@ fn statz(beta: f64, lambda: f64, b: f64, alpha: f64, vto: f64, vgs: f64, vds: f6
     } else {
         1. - (1. - alpha * vds / 3.).powi(3)
     };
-    beta * (1. + lambda * vds) * vgst * vgst / (1. + b * vgst) * saturation
+    beta * (oracle_math::add_product(1., lambda, vds)) * vgst * vgst
+        / (oracle_math::add_product(1., b, vgst))
+        * saturation
 }
 
 /// The C reverse-bias gate diode below `-3 Vt` (`mesload.c`), with `gmin`.
 fn reverse_leakage(is: f64, v: f64) -> f64 {
     let vt = 1.380_648_52e-23 * 300.15 / 1.602_176_620_8e-19;
     let arg = (3. * vt / (v * std::f64::consts::E)).powi(3);
-    -is * (1. + arg) + GMIN * v
+    oracle_math::product_add(-is, 1. + arg, GMIN * v)
 }
 
 #[test]
@@ -334,16 +340,20 @@ fn the_dc_jacobian_matches_finite_differences_over_a_bias_grid() {
 /// `qggnew` of `mesload.c`, restated: the Statz gate charge at (`vgs`,
 /// `vgd`).
 fn qggnew(vgs: f64, vgd: f64, phib: f64, vcap: f64, vto: f64, cgs: f64, cgd: f64) -> f64 {
-    let veroot = ((vgs - vgd).powi(2) + vcap * vcap).sqrt();
+    let veroot = (oracle_math::add_product((vgs - vgd).powi(2), vcap, vcap)).sqrt();
     let veff1 = 0.5 * (vgs + vgd + veroot);
     let veff2 = veff1 - veroot;
-    let vnew = 0.5 * (veff1 + vto + ((veff1 - vto).powi(2) + 0.04).sqrt());
+    let vnew = 0.5 * (veff1 + vto + (oracle_math::square(veff1 - vto) + 0.04).sqrt());
     let (vnew1, ext) = if vnew < 0.5 {
         (vnew, 0.)
     } else {
         (0.5, (vnew - 0.5) / (1. - 0.5 / phib).sqrt())
     };
-    cgs * (2. * phib * (1. - (1. - vnew1 / phib).sqrt()) + ext) + cgd * veff2
+    oracle_math::product_add(
+        cgs,
+        oracle_math::product_add(2. * phib, 1. - (1. - vnew1 / phib).sqrt(), ext),
+        cgd * veff2,
+    )
 }
 
 #[test]
@@ -355,18 +365,35 @@ fn ac_capacitances_are_the_statz_charge_partials() {
         "vd d 0 3\nvg g 0 {vgs}\nz1 d g 0 zm area=1.5 m=2\n\
          .model zm nmf(vto=-1.8 beta=1m alpha=2.5 cgs=2p cgd=0.5p pb=0.8)"
     );
-    let c = circuit(&body).unwrap();
+    let device_circuit = circuit(&body).unwrap();
     let context = ModelContext::default();
-    let solved =
-        ngspice_rs::analysis::bias::solve_dc(&c, &context, &Default::default(), &[], None, None)
-            .unwrap();
-    let system = c.small_signal_system(&context, &solved.values).unwrap();
-    let g = c.unknowns().node_row(c.nodes().get("g").unwrap()).unwrap();
-    let d = c.unknowns().node_row(c.nodes().get("d").unwrap()).unwrap();
-    let q = |a: f64, b: f64| qggnew(a, b, 0.8, 1. / 2.5, -1.8, 1.5 * 2e-12, 1.5 * 0.5e-12);
-    let h = 1e-6;
-    let cgs = (q(vgs + h, vgd) - q(vgs - h, vgd)) / (2. * h);
-    let cgd = (q(vgs, vgd + h) - q(vgs, vgd - h)) / (2. * h);
+    let solved = ngspice_rs::analysis::bias::solve_dc(
+        &device_circuit,
+        &context,
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
+        &[],
+        None,
+        None,
+    )
+    .unwrap();
+    let system = device_circuit
+        .small_signal_system(&context, &solved.values)
+        .unwrap();
+    let g = device_circuit
+        .unknowns()
+        .node_row(device_circuit.nodes().get("g").unwrap())
+        .unwrap();
+    let d = device_circuit
+        .unknowns()
+        .node_row(device_circuit.nodes().get("d").unwrap())
+        .unwrap();
+    let charge_at_bias =
+        |a: f64, b: f64| qggnew(a, b, 0.8, 1. / 2.5, -1.8, 1.5 * 2e-12, 1.5 * 0.5e-12);
+    let increment = 1e-6;
+    let cgs = (charge_at_bias(vgs + increment, vgd) - charge_at_bias(vgs - increment, vgd))
+        / (2. * increment);
+    let cgd = (charge_at_bias(vgs, vgd + increment) - charge_at_bias(vgs, vgd - increment))
+        / (2. * increment);
     close(entry(&system.e, g, g), 2. * (cgs + cgd), 1e-7, 0.).unwrap();
     close(entry(&system.e, g, d), -2. * cgd, 1e-7, 0.).unwrap();
 }
@@ -415,7 +442,7 @@ fn bias_observations_follow_mesask() {
         for (point, vds) in [(0, 4.), (1, 5.)] {
             close(
                 value(&plot, "@z1[gm]", point).unwrap(),
-                m * 2. * area * beta * (1. + lambda * vds) * vgst,
+                m * 2. * area * beta * (oracle_math::add_product(1., lambda, vds)) * vgst,
                 1e-9,
                 0.,
             )
@@ -534,7 +561,7 @@ fn transient_gate_charge_delays_the_common_source_stage() {
     let index = |t: f64| {
         plot.rows()
             .position(|p| p[0].re >= t)
-            .unwrap_or(plot.point_count() - 1)
+            .unwrap_or_else(|| plot.point_count() - 1)
     };
     // 2 ns after the edge the gate lags the 0 V source level (RG CGS ~ 10 ns).
     let early = value(&plot, "v(g)", index(13e-9)).unwrap();
@@ -598,6 +625,10 @@ fn decks_round_trip_through_the_writer() {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "the braces are part of the literal replacement marker in the OFF instance fixture"
+)]
 fn an_off_instance_starts_held_and_converges() {
     // C's shared held-load rule: an `off` instance starts and stays at
     // vgs = vgd = 0 through MODEINITFIX, so its `.op` is the held-start
@@ -638,7 +669,7 @@ fn the_transient_jacobian_follows_mesloads_matrix() {
         ("nmf", 1., 0.3, 0.4),
         ("pmf", -1., 2., -0.5),
     ] {
-        let c = circuit(&format!(
+        let device_circuit = circuit(&format!(
             "vd d 0 {}\nvg g 0 {}\nz1 d g 0 zm area=1.5 m=2\n\
              .model zm {family}(vto=-1.8 beta=3m lambda=0.05 alpha=2.5 b=0.4 rd=10 rs=8 \
              cgs=2p cgd=0.5p pb=0.8)",
@@ -647,15 +678,15 @@ fn the_transient_jacobian_follows_mesloads_matrix() {
         ))
         .unwrap();
         let solved = ngspice_rs::analysis::bias::solve_dc(
-            &c,
+            &device_circuit,
             &ModelContext::default(),
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None,
         )
         .unwrap();
-        let mut history = c.state_history().unwrap();
+        let mut history = device_circuit.state_history().unwrap();
         history.initialize(solved.trial).unwrap();
         let dt = 1e-9;
         let mut steps = StepHistory::new();
@@ -666,58 +697,65 @@ fn the_transient_jacobian_follows_mesloads_matrix() {
         let coefficients = steps
             .trial(IntegrationMethod::Trapezoidal, 2, dt, DEFAULT_XMU)
             .unwrap();
-        let n = c.unknown_count();
-        let load = |x: &Vector| {
-            let mut a = SparseMatrix::new(n, n);
-            let mut b = Vector::zeros(n);
+        let unknown_count = device_circuit.unknown_count();
+        let load = |state_vector: &Vector| {
+            let mut jacobian = SparseMatrix::new(unknown_count, unknown_count);
+            let mut b = Vector::zeros(unknown_count);
             let mut trial = history.trial();
-            c.load(
-                &LoadRequest {
-                    mode: AnalysisMode::Transient { time: dt, dt },
-                    solution: x,
-                    model_context: &ModelContext::default(),
-                    integration: Some(&coefficients),
-                    history: &history,
-                    forcing: Some(Forcing {
-                        limit: Limit::Right,
-                        timing: TransientTiming::new(dt, 10. * dt, dt).unwrap(),
-                    }),
-                },
-                &mut a,
-                &mut b,
-                &mut trial,
-            )
-            .unwrap();
-            (a, b)
+            device_circuit
+                .load(
+                    &LoadRequest {
+                        mode: AnalysisMode::Transient { time: dt, dt },
+                        solution: state_vector,
+                        model_context: &ModelContext::default(),
+                        integration: Some(&coefficients),
+                        history: &history,
+                        forcing: Some(Forcing {
+                            limit: Limit::Right,
+                            timing: TransientTiming::new(dt, 10. * dt, dt).unwrap(),
+                        }),
+                    },
+                    &mut jacobian,
+                    &mut b,
+                    &mut trial,
+                )
+                .unwrap();
+            (jacobian, b)
         };
         // Move the gate and drain away from the accepted point so the
         // incremental charges and their cross derivatives are exercised.
-        let mut x = solved.values.clone();
+        let mut state_vector = solved.values;
         let (d, g) = (
-            c.unknowns().node_row(c.nodes().get("d").unwrap()).unwrap(),
-            c.unknowns().node_row(c.nodes().get("g").unwrap()).unwrap(),
+            device_circuit
+                .unknowns()
+                .node_row(device_circuit.nodes().get("d").unwrap())
+                .unwrap(),
+            device_circuit
+                .unknowns()
+                .node_row(device_circuit.nodes().get("g").unwrap())
+                .unwrap(),
         );
-        x.as_mut_slice()[g] += pol * 0.05;
-        x.as_mut_slice()[d] -= pol * 0.1;
-        let (a, _) = load(&x);
-        for col in 0..n {
-            let h = 1e-6;
-            let mut low = x.clone();
-            let mut high = x.clone();
-            low.as_mut_slice()[col] -= h;
-            high.as_mut_slice()[col] += h;
+        state_vector.as_mut_slice()[g] += oracle_math::product(pol, 0.05);
+        state_vector.as_mut_slice()[d] -= oracle_math::product(pol, 0.1);
+        let (jacobian, _) = load(&state_vector);
+        for col in 0..unknown_count {
+            let increment = 1e-6;
+            let mut low = state_vector.clone();
+            let mut high = state_vector.clone();
+            low.as_mut_slice()[col] -= increment;
+            high.as_mut_slice()[col] += increment;
             let ((al, bl), (ah, bh)) = (load(&low), load(&high));
             let (rl, rh) = (
                 residual(&al, &bl, &low).unwrap(),
                 residual(&ah, &bh, &high).unwrap(),
             );
-            for r in 0..n {
-                let numerical = (rh[r] - rl[r]) / (2. * h);
+            for r in 0..unknown_count {
+                let numerical = (rh[r] - rl[r]) / (2. * increment);
                 // The entries coupling the gate to the internal d'/s' nodes
                 // (and those two to each other) carry C's approximation; every
                 // other entry is the exact derivative of the residual, and a
                 // structural stamping error is far larger than this bound.
-                close(numerical, entry(&a, r, col), 1e-2, 1e-4).unwrap();
+                close(numerical, entry(&jacobian, r, col), 1e-2, 1e-4).unwrap();
             }
         }
     }
@@ -856,19 +894,28 @@ fn ac_conductance_and_capacitance_stamps_preserve_c_grouping() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "all gate pencil entries, scaling and statement ordering refer to the same trial"
+)]
 fn gate_pencils_keep_reference_diagonal_scaling_and_statement_order() {
     let context = ModelContext::default();
     let parse = |s: &str| ngspice_rs::primitives::parse_spice_number(s).unwrap();
     for (instance, family) in [("z1", "nmf"), ("j1", "njf")] {
         for (rd, rs) in [("43", "37"), ("0", "0")] {
             for multiplier in ["1", "1.7"] {
-                let c = circuit(&format!(
+                let device_circuit = circuit(&format!(
                     "{instance} d g s model area=1.37 m={multiplier}\n\
                      .model model {family}(vto=-1.8 beta=2.3m lambda=0.027\n\
                      + rd={rd} rs={rs} is=1.1e-14 cgs=2.3p cgd=0.61p pb=0.83)"
                 ))
                 .unwrap();
-                let row = |name: &str| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
+                let row = |name: &str| {
+                    device_circuit
+                        .unknowns()
+                        .node_row(device_circuit.nodes().get(name).unwrap())
+                        .unwrap()
+                };
                 let [d, g, s] = ["d", "g", "s"].map(row);
                 let dp = if rd == "0" {
                     d
@@ -880,92 +927,105 @@ fn gate_pencils_keep_reference_diagonal_scaling_and_statement_order() {
                 } else {
                     row(&format!("{instance}#source"))
                 };
-                let n = c.unknown_count();
-                let mut bias = Vector::zeros(n);
+                let unknown_count = device_circuit.unknown_count();
+                let mut bias = Vector::zeros(unknown_count);
                 for (r, v) in [(d, 1.71), (g, -0.21), (s, 0.12), (dp, 1.6), (sp, 0.)] {
                     bias.as_mut_slice()[r] = v;
                 }
-                let history = c.state_history().unwrap();
+                let history = device_circuit.state_history().unwrap();
                 let mut trial = history.trial();
-                c.load_device(
-                    0,
-                    c.devices()[0].as_ref(),
-                    &LoadRequest {
-                        mode: AnalysisMode::OperatingPoint,
-                        solution: &bias,
-                        model_context: &context,
-                        integration: None,
-                        history: &history,
-                        forcing: None,
-                    },
-                    &mut SparseMatrix::new(n, n),
-                    &mut Vector::zeros(n),
-                    &mut trial,
-                )
-                .unwrap();
+                device_circuit
+                    .load_device(
+                        0,
+                        device_circuit.devices()[0].as_ref(),
+                        &LoadRequest {
+                            mode: AnalysisMode::OperatingPoint,
+                            solution: &bias,
+                            model_context: &context,
+                            integration: None,
+                            history: &history,
+                            forcing: None,
+                        },
+                        &mut SparseMatrix::new(unknown_count, unknown_count),
+                        &mut Vector::zeros(unknown_count),
+                        &mut trial,
+                    )
+                    .unwrap();
                 let state = trial.values();
                 let (gm, gds, ggs, ggd) = (state[5], state[6], state[7], state[8]);
-                let m = parse(multiplier);
+                let scale = parse(multiplier);
                 let area = parse("1.37");
                 let series = |r| {
                     let r = parse(r);
                     if r == 0. { 0. } else { (1. / r) * area }
                 };
-                let (gdpr, gspr) = (series(rd), series(rs));
-                let ac = c.small_signal_system(&context, &bias).unwrap();
+                let (gdpr, source_series_conductance) = (series(rd), series(rs));
+                let ac = device_circuit.small_signal_system(&context, &bias).unwrap();
                 let group = ac
                     .e_groups
                     .iter()
                     .find(|group| {
-                        let t = &ac.e.triplets()[group.range.start];
-                        (t.row, t.col) == (g, g)
+                        let triplet = &ac.e.triplets()[group.range.start];
+                        (triplet.row, triplet.col) == (g, g)
                     })
                     .unwrap();
-                let [capgd, capgs] = group.terms else {
+                let [capgd, gate_source_capacitance] = group.terms else {
                     panic!("gate capacitance pair")
                 };
-                let (capgd, capgs) = (*capgd, *capgs);
+                let (capgd, gate_source_capacitance) = (*capgd, *gate_source_capacitance);
                 let (gg, dd, ss) = if family == "nmf" {
                     (
-                        m.mul_add(ggd, ggs),
-                        m.mul_add(gdpr, gds) + ggd,
-                        m.mul_add(gspr, gds) + gm + ggs,
+                        scale.mul_add(ggd, ggs),
+                        scale.mul_add(gdpr, gds) + ggd,
+                        scale.mul_add(source_series_conductance, gds) + gm + ggs,
                     )
                 } else {
                     (
-                        m * (ggd + ggs),
-                        m * (gdpr + gds + ggd),
-                        m * (gspr + gds + gm + ggs),
+                        scale * (ggd + ggs),
+                        scale * (gdpr + gds + ggd),
+                        scale * (source_series_conductance + gds + gm + ggs),
                     )
                 };
                 // Independent statement order from mespzld.c / jfetpzld.c.
                 // The MES diagonals retain their unusual partial M scaling,
                 // but evaluate its initial multiply/add with one rounding.
                 let expected = [
-                    (d, d, m * gdpr, None),
-                    (g, g, gg, Some(m * (capgd + capgs))),
-                    (s, s, m * gspr, None),
-                    (dp, dp, dd, Some(m * capgd)),
-                    (sp, sp, ss, Some(m * capgs)),
-                    (d, dp, -(m * gdpr), None),
-                    (g, dp, -(m * ggd), Some(-(m * capgd))),
-                    (g, sp, -(m * ggs), Some(-(m * capgs))),
-                    (s, sp, -(m * gspr), None),
-                    (dp, d, -(m * gdpr), None),
-                    (dp, g, m * (-ggd + gm), Some(-(m * capgd))),
-                    (dp, sp, m * (-gds - gm), None),
-                    (sp, g, m * (-ggs - gm), Some(-(m * capgs))),
-                    (sp, s, -(m * gspr), None),
-                    (sp, dp, -(m * gds), None),
+                    (d, d, scale * gdpr, None),
+                    (g, g, gg, Some(scale * (capgd + gate_source_capacitance))),
+                    (s, s, scale * source_series_conductance, None),
+                    (dp, dp, dd, Some(scale * capgd)),
+                    (sp, sp, ss, Some(scale * gate_source_capacitance)),
+                    (d, dp, -(scale * gdpr), None),
+                    (g, dp, -(scale * ggd), Some(-(scale * capgd))),
+                    (
+                        g,
+                        sp,
+                        -(scale * ggs),
+                        Some(-(scale * gate_source_capacitance)),
+                    ),
+                    (s, sp, -(scale * source_series_conductance), None),
+                    (dp, d, -(scale * gdpr), None),
+                    (dp, g, scale * (-ggd + gm), Some(-(scale * capgd))),
+                    (dp, sp, scale * (-gds - gm), None),
+                    (
+                        sp,
+                        g,
+                        scale * (-ggs - gm),
+                        Some(-(scale * gate_source_capacitance)),
+                    ),
+                    (sp, s, -(scale * source_series_conductance), None),
+                    (sp, dp, -(scale * gds), None),
                 ];
                 let expected = expected
                     .into_iter()
-                    .flat_map(|(r, c, g, cap)| {
-                        std::iter::once((r, c, Some(g.to_bits()), None))
-                            .chain(cap.map(|v| (r, c, None, Some(v.to_bits()))))
+                    .flat_map(|(r, device_circuit, g, cap)| {
+                        std::iter::once((r, device_circuit, Some(g.to_bits()), None))
+                            .chain(cap.map(|v| (r, device_circuit, None, Some(v.to_bits()))))
                     })
                     .collect::<Vec<_>>();
-                let actual = c.pole_zero_terms_at(&context, &bias, None, 1).unwrap();
+                let actual = device_circuit
+                    .pole_zero_terms_at(&context, &bias, None, 1)
+                    .unwrap();
                 let actual = actual
                     .iter()
                     .map(|term| {
@@ -983,7 +1043,9 @@ fn gate_pencils_keep_reference_diagonal_scaling_and_statement_order() {
                 );
                 // At M=1 both PZ diagonals match AC, but nonunit MES M must
                 // retain C's distinct expression rather than AC scaling.
-                let pz = c.pole_zero_system_at(&context, &bias, None).unwrap();
+                let pz = device_circuit
+                    .pole_zero_system_at(&context, &bias, None)
+                    .unwrap();
                 assert_eq!(entry(&pz.a, g, g).to_bits(), gg.to_bits());
                 if family == "nmf" && multiplier != "1" {
                     assert_ne!(entry(&ac.a, g, g).to_bits(), gg.to_bits());

@@ -1,5 +1,7 @@
-//! Independent LTspice 24.0.12 synthetic startup witnesses. The native
+//! Independent `LTspice` 24.0.12 synthetic startup witnesses. The native
 //! deck explicitly selects bias topology, aggregate equations and history.
+
+use ngspice_conformance::arithmetic as oracle_math;
 
 use std::{f64::consts::TAU, path::Path};
 
@@ -281,7 +283,11 @@ fn aggregate_storage_local_bias_excludes_leakage_but_preserves_series_and_observ
                 ))?;
                 let bias = |source: f64| {
                     let current = (source - initial) / (2. + rs + 1e-3);
-                    (source - 2. * current, initial + current * 1e-3, current)
+                    (
+                        oracle_math::sub_product(source, 2., current),
+                        oracle_math::add_product(initial, current, 1e-3),
+                        current,
+                    )
                 };
                 let check = |plot: &Plot, index, source| {
                     let (port, storage, current) = bias(source);
@@ -321,13 +327,21 @@ fn aggregate_storage_local_bias_excludes_leakage_but_preserves_series_and_observ
                     1e-10,
                 );
                 let total = 2. + rs;
-                let asymptote = 1. / (1. + total * leak);
+                let asymptote = 1. / (oracle_math::add_product(1., total, leak));
                 let tau = copies * 1e-6 / (1. / total + leak);
                 for i in 1..tran.point_count() {
                     let time = at(tran, "time", i).re;
-                    let vc = asymptote + (storage - asymptote) * (-time / tau).exp();
+                    let vc = oracle_math::add_product(
+                        asymptote,
+                        storage - asymptote,
+                        (-time / tau).exp(),
+                    );
                     let current = (1. - vc) / total;
-                    close(at(tran, "v(p)", i), Complex::real(1. - 2. * current), 2e-6);
+                    close(
+                        at(tran, "v(p)", i),
+                        Complex::real(oracle_math::sub_product(1., 2., current)),
+                        2e-6,
+                    );
                     close(at(tran, "i(c1)", i), Complex::real(current), 1e-6);
                 }
             }
@@ -344,15 +358,16 @@ fn aggregate_winding_bias_is_independent_of_parallel_copy_count() -> SpiceResult
                 let rs = series / copies;
                 let gp = copies / 113.;
                 let g = 1e-7;
-                let factor = 1. + g * rs;
+                let factor = oracle_math::add_product(1., g, rs);
                 let plots = simulate(&format!(
                     "v1 s 0 1 ac 1\nr1 s p 2\nl1 p 0 1m m={copies} ic={initial} pn_rseries={series} pn_rparallel=113 \
                     pn_storage_bias_aggregate=1 pn_bias_op={g} pn_bias_dc={g} pn_bias_ac={g} pn_bias_noise={g} pn_bias_tran={g} pn_report_dc=1 pn_control=0\n\
                     .op\n.dc v1 0 1 .5\n.ac lin 3 100 300\n.tran 1n 100n 0 1n"
                 ))?;
                 let bias = |source: f64| {
-                    let voltage = (source * 0.5 - initial / factor) / (0.5 + gp + g / factor);
-                    let current = (initial + g * voltage) / factor;
+                    let voltage = (oracle_math::product_sub(source, 0.5, initial / factor))
+                        / (0.5 + gp + g / factor);
+                    let current = (oracle_math::add_product(initial, g, voltage)) / factor;
                     (voltage, current)
                 };
                 let check = |plot: &Plot, index, source| {
@@ -365,7 +380,7 @@ fn aggregate_winding_bias_is_independent_of_parallel_copy_count() -> SpiceResult
                     );
                     close(
                         at(plot, "i(l1)", index),
-                        Complex::real(current + gp * voltage),
+                        Complex::real(oracle_math::add_product(current, gp, voltage)),
                         1e-10,
                     );
                 };
@@ -381,14 +396,15 @@ fn aggregate_winding_bias_is_independent_of_parallel_copy_count() -> SpiceResult
                 }
                 check(&plots[3], 0, 1.);
                 let (_, i0) = bias(1.);
-                let rth = 2. / (1. + 2. * gp);
-                let vth = 1. / (1. + 2. * gp);
+                let rth = 2. / (oracle_math::add_product(1., 2., gp));
+                let vth = 1. / (oracle_math::add_product(1., 2., gp));
                 let total = rth + rs;
                 let tau = 1e-3 / copies / total;
                 let steady = vth / total;
                 for i in 1..plots[3].point_count() {
                     let time = at(&plots[3], "time", i).re;
-                    let current = steady + (i0 - steady) * (-time / tau).exp();
+                    let current =
+                        oracle_math::add_product(steady, i0 - steady, (-time / tau).exp());
                     close(
                         at(&plots[3], "i(l1#intrinsic)", i),
                         Complex::real(current),
@@ -396,7 +412,7 @@ fn aggregate_winding_bias_is_independent_of_parallel_copy_count() -> SpiceResult
                     );
                     close(
                         at(&plots[3], "v(p)", i),
-                        Complex::real(vth - rth * current),
+                        Complex::real(oracle_math::sub_product(vth, rth, current)),
                         4e-7,
                     );
                 }
@@ -421,13 +437,13 @@ fn aggregate_winding_bias_resistance_is_not_copy_scaled_or_physical_loss() -> Sp
                 close(
                     at(&plots[0], "v(p)", 0),
                     Complex::real(2. * bias),
-                    1e-9 * bias.abs() + 1e-30,
+                    oracle_math::product_add(1e-9, bias.abs(), 1e-30),
                 );
                 for (index, current) in [-1., 0., 1.].into_iter().enumerate() {
                     close(
                         at(&plots[1], "v(p)", index),
                         Complex::real(current * bias),
-                        1e-9 * bias.abs() + 1e-30,
+                        oracle_math::product_add(1e-9, bias.abs(), 1e-30),
                     );
                     close(at(&plots[1], "i(l1)", index), Complex::real(current), 1e-10);
                 }
@@ -488,7 +504,7 @@ fn winding_bias_reuses_existing_current_equation_and_keeps_shunts() -> SpiceResu
     // shunt both participate in bias.
     close(at(&plots[0], "i(l1)", 0), Complex::real(0.1), 1e-10);
     close(at(&plots[0], "v(p)", 0), Complex::real(1.), 1e-10);
-    let voltage = 2. / (1. + 10. * (1. / 3. + 1. / 20.));
+    let voltage = 2. / (oracle_math::add_product(1., 10., 1. / 3. + 1. / 20.));
     close(at(&plots[1], "v(p)", 0), Complex::real(voltage), 1e-10);
     close(
         at(&plots[1], "i(l1)", 0),
@@ -518,7 +534,8 @@ fn coupled_winding_bias_is_removed_from_ac_and_transient_flux() -> SpiceResult<(
         let deviation = [initial[0] - 0.2, initial[1] - 0.3];
         for index in 0..plot.point_count() {
             let time = at(plot, "time", index).re;
-            let common = 0.5 * (deviation[0] + deviation[1]) * (-time / 300e-6).exp();
+            let common =
+                oracle_math::product(0.5, deviation[0] + deviation[1]) * (-time / 300e-6).exp();
             let differential = 0.5 * (deviation[0] - deviation[1]) * (-time / 100e-6).exp();
             close(
                 at(plot, "i(l1)", index),

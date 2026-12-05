@@ -22,6 +22,8 @@
 //!
 //! Ordinary `cargo test` never needs C: everything here is `#[ignore]`d.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
@@ -87,7 +89,7 @@ fn same_points(ours: &Plot, theirs: &Plot, scale: &str, names: &[&str]) {
             .enumerate()
         {
             assert!(
-                (x - y).abs() <= 1e-6 * y.abs() + 1e-9,
+                (x - y).abs() <= oracle_math::product_add(1e-6, y.abs(), 1e-9),
                 "{name}[{k}] at {scale} = {}: port {x}, C {y}",
                 b[k]
             );
@@ -277,7 +279,7 @@ fn same_complex(ours: &Plot, theirs: &Plot, names: &[&str]) {
         let (a, b) = (ours.column(name).unwrap(), theirs.column(name).unwrap());
         assert_eq!(a.len(), b.len(), "{name}");
         for (k, (x, y)) in a.iter().zip(&b).enumerate() {
-            let scale = 1e-6 * y.re.hypot(y.im) + 1e-12;
+            let scale = oracle_math::product_add(1e-6, y.re.hypot(y.im), 1e-12);
             assert!(
                 (x.re - y.re).abs() <= scale && (x.im - y.im).abs() <= scale,
                 "{name}[{k}]: port {x:?}, C {y:?}"

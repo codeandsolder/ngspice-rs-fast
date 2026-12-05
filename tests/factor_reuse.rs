@@ -4,6 +4,9 @@
 //! These tests pin the reuse to C's refactorization and every invalidation:
 //! a changed value, a changed `diag_gmin`, a requested reorder and a complex
 //! (AC) factorization in the shared frame.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::maths::complex::ComplexMatrix;
 use ngspice_rs::maths::{NiStep, NiWorkspace, Pattern, SparseMatrix, Vector, solve_ni};
 use ngspice_rs::primitives::Complex;
@@ -55,10 +58,10 @@ fn residual(values: &[f64; 7], gmin: f64, x: &[f64]) -> f64 {
         *v = -*v;
     }
     for (&(row, col), &value) in POSITIONS.iter().zip(values) {
-        r[row] += value * x[col];
+        r[row] += oracle_math::product(value, x[col]);
     }
     for (row, value) in r.iter_mut().enumerate() {
-        *value += gmin * x[row];
+        *value += oracle_math::product(gmin, x[row]);
     }
     r.iter().fold(0.0_f64, |m, v| m.max(v.abs()))
 }
@@ -117,26 +120,29 @@ fn a_requested_reorder_factors_again() {
 
 #[test]
 fn a_complex_factorization_in_the_shared_frame_invalidates_the_factors() {
-    let p = pattern();
-    solve(&p, &A, false, 0.0);
-    solve(&p, &A, false, 0.0);
+    let reference_pattern = pattern();
+    solve(&reference_pattern, &A, false, 0.0);
+    solve(&reference_pattern, &A, false, 0.0);
     // An AC factorization of A + j omega E on the same pattern (the
     // circuit's one SPARSE frame) overwrites the frame's factors.
-    let a = bound(&p, &A);
-    let mut e = SparseMatrix::new(3, 3);
+    let matrix = bound(&reference_pattern, &A);
+    let mut capacitance = SparseMatrix::new(3, 3);
     for row in 0..3 {
-        e.add(row, row, 1e-3).unwrap();
+        capacitance.add(row, row, 1e-3).unwrap();
     }
-    let ac = ComplexMatrix::from_operators_on(&p, &a, &e, 2.0e3)
+    let ac = ComplexMatrix::from_operators_on(&reference_pattern, &matrix, &capacitance, 2.0e3)
         .unwrap()
         .expect("stamps inside the pattern");
     let lu = ac.factorize().unwrap();
-    let z = lu
+    let complex_solution = lu
         .solve(&[Complex::real(1.0), Complex::real(-2.0), Complex::real(0.5)])
         .unwrap();
-    assert!(z.iter().any(|v| v.im != 0.0));
-    let x = solve(&p, &A, false, 0.0);
-    assert!(residual(&A, 0.0, &x) < 1e-15, "{x:?}");
+    assert!(complex_solution.iter().any(|v| v.im != 0.0));
+    let real_solution = solve(&reference_pattern, &A, false, 0.0);
+    assert!(
+        residual(&A, 0.0, &real_solution) < 1e-15,
+        "{real_solution:?}"
+    );
 }
 
 #[test]

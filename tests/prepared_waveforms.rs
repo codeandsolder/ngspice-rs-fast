@@ -1,4 +1,7 @@
 //! Producer-to-solver tests for explicitly sided independent-source forcing.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::fs;
 use std::path::Path;
 
@@ -135,7 +138,7 @@ fn invalid_geometry_is_rejected_and_sine_respects_signed_delay() {
     .unwrap();
     close(
         wave.value_at(0., Limit::Right).unwrap(),
-        1. + 2. * (-0.1_f64).exp(),
+        oracle_math::add_product(1., 2., (-0.1_f64).exp()),
         1e-14,
     );
     assert!(wave.idle_in_pop());
@@ -283,7 +286,7 @@ R2 b 0 1k
             )
             .is_err()
     );
-    let mut missing = bundle.waveforms.clone();
+    let mut missing = bundle.waveforms;
     missing[0].source = "missing_source".into();
     assert!(
         config
@@ -299,6 +302,10 @@ R2 b 0 1k
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn explicit_root_candidate_rebinds_without_changing_source_rows_or_ac() {
     use std::sync::Arc;
 
@@ -345,9 +352,9 @@ fn explicit_root_candidate_rebinds_without_changing_source_rows_or_ac() {
         .unwrap();
         let mut circuit = Circuit::from_prepared_netlist_with_limits(
             &netlist,
-            &Default::default(),
-            Default::default(),
-            Default::default(),
+            &ngspice_rs::devices::ModelContext::default(),
+            ngspice_rs::devices::MutualLimits::default(),
+            ngspice_rs::devices::ElaborationLimits::default(),
             Some(Arc::new(scope)),
             ngspice_rs::devices::subckt::PreparedDeclarations {
                 waveforms: &declarations,
@@ -373,7 +380,10 @@ fn explicit_root_candidate_rebinds_without_changing_source_rows_or_ac() {
             AnalysisInput::with_arguments(AnalysisKind::OperatingPoint, std::iter::empty::<&str>())
                 .resolve()
                 .unwrap()
-                .run(&mut circuit, &Default::default())
+                .run(
+                    &mut circuit,
+                    &ngspice_rs::analysis::AnalysisContext::default(),
+                )
                 .unwrap();
         close(
             op.value("v(a)", 0).unwrap().re,
@@ -383,7 +393,12 @@ fn explicit_root_candidate_rebinds_without_changing_source_rows_or_ac() {
         let plan = AnalysisInput::with_arguments(AnalysisKind::Transient, ["10u", "100u"])
             .resolve()
             .unwrap();
-        let plot = plan.run(&mut circuit, &Default::default()).unwrap();
+        let plot = plan
+            .run(
+                &mut circuit,
+                &ngspice_rs::analysis::AnalysisContext::default(),
+            )
+            .unwrap();
         close(plot.value("v(a)", 0).unwrap().re, height, 1e-12);
     }
 }
@@ -524,7 +539,7 @@ fn prepared_sine_jets_respect_delay_hold_and_exact_analytic_derivatives() {
             2.,
             3. * phase,
             -3. * damping * phase,
-            3. * (0.5 * damping * damping * phase - phase.powi(3) / 6.),
+            3. * (oracle_math::product_sub(0.5 * damping * damping, phase, phase.powi(3) / 6.)),
         ];
         for limit in [Limit::Left, Limit::Right] {
             let actual = wave.taylor_at(-0.25, 0.125, 3, limit).unwrap();
@@ -677,12 +692,17 @@ fn prepared_signed_sine_drives_nested_derivatives_and_kcl() {
         let omega = std::f64::consts::TAU;
         let decay = 0.5_f64;
         for index in 0..plot.point_count() {
-            let elapsed = 1e3 * plot.value("time", index).unwrap().re + 0.125;
+            let elapsed =
+                oracle_math::product_add(1e3, plot.value("time", index).unwrap().re, 0.125);
             let amplitude = 0.5 * (-decay * elapsed).exp();
             let (sin, cos) = (omega * elapsed).sin_cos();
-            let first = amplitude * (omega * cos - decay * sin);
-            let second =
-                amplitude * ((decay * decay - omega * omega) * sin - 2. * decay * omega * cos);
+            let first = amplitude * (oracle_math::product_sub(omega, cos, decay * sin));
+            let second = amplitude
+                * (oracle_math::product_sub(
+                    oracle_math::product_sub(decay, decay, omega * omega),
+                    sin,
+                    2. * decay * omega * cos,
+                ));
             close(plot.value("v(first)", index).unwrap().re, first, 1e-8);
             close(plot.value("v(out)", index).unwrap().re, second, 1e-8);
             close(
@@ -923,16 +943,18 @@ fn signed_and_finite_sine_uses_phase_and_exact_hold_boundaries() {
         samples.extend(expected);
         for time in samples {
             for side in [Limit::Left, Limit::Right] {
-                let (elapsed, active) =
-                    if hold && (time < delay || (time == delay && side == Limit::Left)) {
-                        (0., false)
-                    } else if let Some(cap) = cap
-                        && (time > delay + cap || (time == delay + cap && side == Limit::Right))
-                    {
-                        (cap, false)
-                    } else {
-                        (time - delay, true)
-                    };
+                let (elapsed, active) = if hold
+                    && (time < delay || (oracle_math::equal(time, delay) && side == Limit::Left))
+                {
+                    (0., false)
+                } else if let Some(cap) = cap
+                    && (time > delay + cap
+                        || (oracle_math::equal(time, delay + cap) && side == Limit::Right))
+                {
+                    (cap, false)
+                } else {
+                    (time - delay, true)
+                };
                 let (value, derivative) = at(elapsed);
                 let jet = wave.taylor_at(time, 0.125, 2, side).unwrap();
                 close(jet[0], value, 2e-13);
@@ -958,7 +980,7 @@ fn exponential_independent_delays_and_analytic_derivatives() {
             fall_tau: 0.5,
         };
         let transition = |time: f64, delay: f64, tau: f64, side| {
-            if time < delay || (time == delay && side == Limit::Left) {
+            if time < delay || (oracle_math::equal(time, delay) && side == Limit::Left) {
                 (0., 0., 0.)
             } else {
                 let e = (-(time - delay) / tau).exp();
@@ -1835,7 +1857,7 @@ fn triggered_sources_localize_nonlinear_control_and_restart_in_accepted_history(
                 0.
             };
             let current = 2. * time.min(1e-3);
-            let voltage = 2. + 2000. * elapsed.min(1e-3);
+            let voltage = oracle_math::add_product(2., 2000., elapsed.min(1e-3));
             close(plot.value("v(vout)", index).unwrap().re, voltage, 1e-8);
             close(
                 plot.value("v(iout)", index).unwrap().re,
@@ -1878,7 +1900,11 @@ fn independent_ltspice_trigger_samples_converge_to_exact_crossings() {
         };
         // The vendor quantizes the onset to an accepted step; the exact
         // physical crossing is independent of the chosen integration cap.
-        close(voltage, 2. + 2000. * elapsed.min(1e-3), 2000. * cap + 1e-10);
+        close(
+            voltage,
+            oracle_math::add_product(2., 2000., elapsed.min(1e-3)),
+            oracle_math::product_add(2000., cap, 1e-10),
+        );
         close(drive_current, -voltage * 1e-3, 1e-12);
         close(load_current, 2. * time.min(1e-3), 1e-12);
         close(load_voltage, load_current * 1e3, 1e-10);
@@ -2039,6 +2065,10 @@ fn filtered_affine_segment(state: f64, start: f64, end: f64, dt: f64, tau: f64) 
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the trigger, held value, and physical relaxation state are checked across one accepted trajectory"
+)]
 fn triggered_waveform_preserves_independent_physical_relaxation_states() {
     use model_normalize_ngspice::waveform::{
         LtspicePoint, LtspicePwl, LtspicePwlSection, LtspiceWaveform, TriggerControl, WaveformSpec,
@@ -2065,7 +2095,7 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
     });
     declaration.source = "vg".into();
     declaration.dc_override = Some("-1".into());
-    let power = |gate: f64| 1e-3 * 0.2 * (2. * (gate + 2.) * 0.2 - 0.04);
+    let power = |gate: f64| 1e-3 * 0.2 * (oracle_math::product_sub(2. * (gate + 2.), 0.2, 0.04));
     let segments = [
         (0., -1.),
         (1e-6, -1.),
@@ -2078,9 +2108,9 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
     let filter = |tau, input: &dyn Fn(f64) -> f64| {
         segments
             .windows(2)
-            .fold(input(segments[0].1), |state, pair| {
+            .fold(input(segments[0].1), |state_value, pair| {
                 filtered_affine_segment(
-                    state,
+                    state_value,
                     input(pair[0].1),
                     input(pair[1].1),
                     pair[1].0 - pair[0].0,
@@ -2138,7 +2168,7 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
                 0.
             };
             let phase = (elapsed / 0.75e-6).min(2.);
-            let gate = -1. + 0.5 * (1. - (phase - 1.).abs());
+            let gate = oracle_math::add_product(-1., 0.5, 1. - (phase - 1.).abs());
             close(plot.value("v(g)", index).unwrap().re, gate, 1e-8);
         }
         let index = circuit
@@ -2147,7 +2177,7 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
             .position(|dev| dev.name() == "j1")
             .unwrap();
         let slots = circuit.devices()[index].physical_auxiliary_states();
-        let states = circuit.state_rows(index).unwrap();
+        let state_rows = circuit.state_rows(index).unwrap();
         let values = circuit.final_transient_state().unwrap();
         assert_eq!(slots.len(), 3);
         for (((slot, expected), (tau, input)), tolerance) in slots
@@ -2160,15 +2190,19 @@ fn triggered_waveform_preserves_independent_physical_relaxation_states() {
             ])
             .zip([1e-4, 1e-4, 1e-8])
         {
-            let state = values[states.start + slot];
-            let rate = values[states.start + slot + 1];
+            let state_value = values[state_rows.start + slot];
+            let rate = values[state_rows.start + slot + 1];
             eprintln!(
-                "{method} {cap}: slot {slot}: actual {state:e}, expected {expected:e}, error {:e}, relaxation residual {:e}",
-                state - expected,
-                tau.mul_add(rate, state) - input
+                "{method} {cap}: slot {slot}: actual {state_value:e}, expected {expected:e}, error {:e}, relaxation residual {:e}",
+                state_value - expected,
+                tau.mul_add(rate, state_value) - input
             );
-            close(state, expected, tolerance);
-            close(tau.mul_add(rate, state), input, 2e-8 * input.abs() + 1e-12);
+            close(state_value, expected, tolerance);
+            close(
+                tau.mul_add(rate, state_value),
+                input,
+                oracle_math::product_add(2e-8, input.abs(), 1e-12),
+            );
         }
     }
 }

@@ -2,7 +2,11 @@
 //! operation against independent restatements of `jfetload.c`, finite-
 //! difference Jacobians, gate charge, observations and explicit gaps.
 //! C-golden comparisons live in `xtask golden verify` (`m10_jfet_*`).
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use mos_jfet::{close, entry, value};
+
 use ngspice_device_tests as mos_jfet;
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot, RunConfig};
 use ngspice_rs::devices::{Circuit, ModelContext};
@@ -31,9 +35,11 @@ fn square_law(beta: f64, lambda: f64, vto: f64, vgs: f64, vds: f64) -> f64 {
     if vgst <= 0. {
         0.
     } else if vgst <= vds {
-        beta * (1. + lambda * vds) * vgst * vgst
+        beta * (oracle_math::add_product(1., lambda, vds)) * vgst * vgst
     } else {
-        beta * (1. + lambda * vds) * vds * (2. * vgst - vds)
+        beta * (oracle_math::add_product(1., lambda, vds))
+            * vds
+            * (oracle_math::product_sub(2., vgst, vds))
     }
 }
 
@@ -130,7 +136,7 @@ fn regions_of_both_polarities_follow_the_square_law() {
             );
             let mut c = circuit(&body).unwrap();
             let plot = run(&mut c, AnalysisKind::OperatingPoint, &[]);
-            let leakage = -1e-14 + GMIN * (vgs - vds);
+            let leakage = oracle_math::add_product(-1e-14, GMIN, vgs - vds);
             let expected = square_law(beta, lambda, vto, vgs, vds) - leakage;
             // i(vd) is the current into the source's + terminal: minus the
             // drain current.
@@ -161,8 +167,18 @@ fn inverse_mode_mirrors_the_normal_mode_current() {
     close(inverse, normal, 1e-12, 1e-18).unwrap();
     // Sydney B tail: (1-B)/(PB-VTO) = 0.1, saturation cpart vgst^2 (B + bFac vgst).
     let vgst: f64 = 1.5;
-    let expected = 1e-3 * (1. + 0.05 * 1.5) * vgst * vgst * (0.7 + 0.1 * vgst);
-    close(normal, expected + 1e-14 + GMIN * 2., 1e-9, 1e-15).unwrap();
+    let expected = 1e-3
+        * (oracle_math::add_product(1., 0.05, 1.5))
+        * vgst
+        * vgst
+        * (oracle_math::add_product(0.7, 0.1, vgst));
+    close(
+        normal,
+        oracle_math::add_product(expected + 1e-14, GMIN, 2.),
+        1e-9,
+        1e-15,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -222,9 +238,15 @@ fn ac_capacitance_is_the_gate_depletion_charge_derivative() {
                 .model jm njf(vto=-3 beta=1m cgs=2p cgd=1p pb=0.8)";
     let c = circuit(body).unwrap();
     let context = ModelContext::default();
-    let solved =
-        ngspice_rs::analysis::bias::solve_dc(&c, &context, &Default::default(), &[], None, None)
-            .unwrap();
+    let solved = ngspice_rs::analysis::bias::solve_dc(
+        &c,
+        &context,
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
+        &[],
+        None,
+        None,
+    )
+    .unwrap();
     let system = c.small_signal_system(&context, &solved.values).unwrap();
     let g = c.unknowns().node_row(c.nodes().get("g").unwrap()).unwrap();
     let d = c.unknowns().node_row(c.nodes().get("d").unwrap()).unwrap();
@@ -276,7 +298,7 @@ fn bias_observations_follow_jfetask() {
         for (point, vds) in [(0, 4.), (1, 5.)] {
             close(
                 value(&plot, "@j1[gm]", point).unwrap(),
-                m * 2. * area * beta * (1. + lambda * vds) * vgst,
+                m * 2. * area * beta * (oracle_math::add_product(1., lambda, vds)) * vgst,
                 1e-9,
                 0.,
             )
@@ -464,7 +486,7 @@ fn physical_derivative_array_preserves_gate_charge_and_channel_kcl() -> Result<(
             for method in ["gear", "trap"] {
                 let initial = -0.7;
                 let rate: f64 = 100.;
-                let end = initial + 1e-3 * rate;
+                let end = oracle_math::add_product(initial, 1e-3, rate);
                 let body = format!(
                     "JFET analytic derivative KCL\nvd d 0 {}\nvg g 0 PWL(0 {} 1m {})\nj1 d g 0 jm area=2 m=3\n.model jm {model}(vto=-2 beta=1m lambda=0.02 b=1 is=1e-15 n=10 cgs=20p cgd=30p pb=0.8)\nb1 first 0 v=1m*ddt(v(g))\nb2 out 0 v=1m*ddt(v(first))\nr1 out 0 1k\n.options method={method} reltol=1e-8 vntol=1n\n.tran 1u 20u 0 1u uic\n.end\n",
                     polarity * drain,
@@ -492,7 +514,8 @@ fn physical_derivative_array_preserves_gate_charge_and_channel_kcl() -> Result<(
                         } else {
                             2e-15 * (v / vt).exp_m1()
                         };
-                        junction + GMIN * v + rate * 2. * cap / (1. - v / 0.8).sqrt()
+                        oracle_math::add_product(junction, GMIN, v)
+                            + rate * 2. * cap / (1. - v / 0.8).sqrt()
                     };
                     let sign: f64 = if drain >= 0. { 1. } else { -1. };
                     let active = if drain >= 0. { vgs } else { vgd };
@@ -595,8 +618,8 @@ fn physical_taylor_matches_scalar_dae_for_doping_tail_and_series_nodes() -> Resu
                     let cap = scalar.capacitance.get(row, column);
                     close(taylor.conductance[0].get(row, column), g, 1e-10, 1e-13).unwrap();
                     close(taylor.capacitance[0].get(row, column), cap, 1e-10, 1e-20).unwrap();
-                    current_rate += g * state[1].get(column).unwrap();
-                    charge_rate += cap * state[1].get(column).unwrap();
+                    current_rate += oracle_math::product(g, state[1].get(column).unwrap());
+                    charge_rate += oracle_math::product(cap, state[1].get(column).unwrap());
                 }
                 close(
                     taylor.residual[1].get(row).unwrap(),

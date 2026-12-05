@@ -1,4 +1,7 @@
 //! Independent Fourier and window normalization checks.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::f64::consts::TAU;
 
 use ngspice_rs::Complex;
@@ -310,7 +313,13 @@ fn padded_or_exact_spectrum_agrees_with_native_ngspice() {
         n => panic!("unexpected reference bin count: {n}"),
     };
     let input: Vec<_> = (0..31)
-        .map(|j| Complex::real(1.25 + 2. * (TAU * 5. * f64::from(j) / 31.).sin()))
+        .map(|j| {
+            Complex::real(oracle_math::add_product(
+                1.25,
+                2.,
+                (TAU * 5. * f64::from(j) / 31.).sin(),
+            ))
+        })
         .collect();
     let (plan, output) = spectrum(
         &input,

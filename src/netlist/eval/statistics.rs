@@ -447,6 +447,8 @@ pub(crate) fn parse_seed(setting: &crate::netlist::ast::OptionSetting) -> SpiceR
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::*;
 
     #[test]
@@ -478,9 +480,9 @@ mod tests {
             for index in 0..n {
                 let value = sampler.sample(name, &args, &location).unwrap() - 10.;
                 sum += value;
-                square += value * value;
+                square += oracle_math::product(value, value);
                 if index > 0 {
-                    cross += value * previous;
+                    cross += oracle_math::product(value, previous);
                 }
                 previous = value;
             }

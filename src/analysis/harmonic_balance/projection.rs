@@ -224,6 +224,8 @@ impl Projection {
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::*;
     use crate::analysis::harmonic_balance::{LatticeLimits, ToneAxis};
 
@@ -247,26 +249,35 @@ mod tests {
             let lattice =
                 HarmonicLattice::new(&axes[..dimension], 2, LatticeLimits::default()).unwrap();
             let mut projection = Projection::new(&lattice, 250_000_000, 8_000_000).unwrap();
-            let m = lattice.coordinates();
-            let n = Real::from(u32::try_from(lattice.samples()).unwrap());
-            let (g, c): (Vec<_>, Vec<_>) = lattice
+            let dimension_count = lattice.coordinates();
+            let sample_count = Real::from(u32::try_from(lattice.samples()).unwrap());
+            let (conductance, capacitance): (Vec<_>, Vec<_>) = lattice
                 .rows()
                 .map(|row| {
-                    let x = row[1] + row[2] * 0.5 + row[m - 1] * 0.8;
-                    (0.3 + (2. * x).exp(), 1e-12 * (1. + x * x))
+                    let x = oracle_math::add_product(
+                        oracle_math::add_product(row[1], row[2], 0.5),
+                        row[dimension_count - 1],
+                        0.8,
+                    );
+                    (
+                        0.3 + (2. * x).exp(),
+                        1e-12 * (oracle_math::add_product(1., x, x)),
+                    )
                 })
                 .unzip();
             let mut gs = vec![Complex::ZERO; projection.size()];
             let mut cs = gs.clone();
-            projection.transform(&g, &mut gs);
-            projection.transform(&c, &mut cs);
-            let mut actual = vec![0.; m * m];
+            projection.transform(&conductance, &mut gs);
+            projection.transform(&capacitance, &mut cs);
+            let mut actual = vec![0.; dimension_count * dimension_count];
             projection.block(&lattice, &gs, &cs, &mut actual);
-            let mut expected = vec![0.; m * m];
-            for ((basis, &g), &c) in lattice.rows().zip(&g).zip(&c) {
-                for (i, row) in expected.chunks_exact_mut(m).enumerate() {
+            let mut expected = vec![0.; dimension_count * dimension_count];
+            for ((basis, &conductance), &capacitance) in
+                lattice.rows().zip(&conductance).zip(&capacitance)
+            {
+                for (i, row) in expected.chunks_exact_mut(dimension_count).enumerate() {
                     let weight = if i == 0 {
-                        g / n
+                        conductance / sample_count
                     } else {
                         let k = (i - 1) / 2;
                         let omega = TAU * lattice.harmonics()[k].frequency();
@@ -275,7 +286,11 @@ mod tests {
                         } else {
                             -omega * basis[i - 1]
                         };
-                        2. * (g * basis[i] + c * derivative) / n
+                        2. * (oracle_math::product_add(
+                            conductance,
+                            basis[i],
+                            capacitance * derivative,
+                        )) / sample_count
                     };
                     for (v, &b) in row.iter_mut().zip(basis) {
                         *v = weight.mul_add(b, *v);
@@ -288,7 +303,10 @@ mod tests {
                     "axis count {dimension}, entry {i}: {a} vs {b}"
                 );
             }
-            assert!(projection.cost() * 2 + m * m < lattice.samples() * m * m);
+            assert!(
+                projection.cost() * 2 + dimension_count * dimension_count
+                    < lattice.samples() * dimension_count * dimension_count
+            );
         }
     }
 }

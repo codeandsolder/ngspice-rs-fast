@@ -1427,6 +1427,8 @@ fn interpolate_axis(x0: Real, y0: Real, x1: Real, y1: Real, y: Real) -> Real {
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::{MeasureSpan, Measurement, resolve, to_text};
     use crate::analysis::results::{Plot, PlotFlags, Variable};
     use crate::netlist::ast::{
@@ -1462,7 +1464,12 @@ mod tests {
     ) -> Vec<(Real, Real)> {
         (0..=steps)
             .map(|step| {
-                let time = from + (to - from) * (step as Real) / (steps as Real);
+                let time = from
+                    + (to - from)
+                        * (oracle_math::exact_integer(step)
+                            .expect("reference integer fits binary64"))
+                        / (oracle_math::exact_integer(steps)
+                            .expect("reference integer fits binary64"));
                 (time, value(time))
             })
             .collect()
@@ -1592,8 +1599,9 @@ mod tests {
                 }
             };
             let h = |i: usize| points[i + 1].0 - points[i].0;
-            let mut expected = 3. * h(0) * (y(0) + 3. * (y(1) + y(2)) + y(3)) / 8.;
-            expected += h(3) * (y(3) + 4. * y(4) + y(5)) / 3.;
+            let mut expected =
+                3. * h(0) * (oracle_math::add_product(y(0), 3., y(1) + y(2)) + y(3)) / 8.;
+            expected += h(3) * (oracle_math::add_product(y(3), 4., y(4)) + y(5)) / 3.;
             for i in 5..8 {
                 expected += h(i) * (y(i) + y(i + 1)) / 2.;
             }
@@ -2362,7 +2370,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(results.len(), limit);
-        assert!(results.iter().all(|result| result.value == 1.));
+        assert!(
+            results
+                .iter()
+                .all(|result| oracle_math::equal(result.value, 1.))
+        );
         assert!(scope.get("same").is_none());
     }
 

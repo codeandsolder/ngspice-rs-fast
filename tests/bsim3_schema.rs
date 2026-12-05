@@ -1,4 +1,7 @@
 //! BSIM3 B3-0 input plumbing, not a simulation or default/setup claim.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -64,8 +67,8 @@ fn inputs(model: &str, instance: &str) -> SpiceResult<(ModelParameters, Inputs)>
         "m1 drain gate source bulk nn {instance}\n.model nn nmos level=8 {model}"
     ));
     let resolver = ModelResolver::new(&netlist.models)?;
-    let resolved = resolver.resolve(&netlist.devices[0])?.unwrap();
-    let model = bsim3::model_parameters(&resolved)?;
+    let model_binding = resolver.resolve(&netlist.devices[0])?.unwrap();
+    let model = bsim3::model_parameters(&model_binding)?;
     let instance = model.instance_parameters(&netlist.devices[0], 1.)?;
     Ok((model, instance))
 }
@@ -80,7 +83,10 @@ fn real(inputs: &Inputs, name: &str) -> f64 {
     }
 }
 fn close(a: f64, b: f64) {
-    assert!((a - b).abs() <= b.abs() * 1e-14 + 1e-30, "{a:e} != {b:e}");
+    assert!(
+        (a - b).abs() <= oracle_math::product_add(b.abs(), 1e-14, 1e-30),
+        "{a:e} != {b:e}"
+    );
 }
 
 #[test]
@@ -170,8 +176,8 @@ fn aliases_flags_order_and_source_locations_survive_validation() {
 fn input_projection_does_not_invent_setup_defaults_or_units() {
     let (model, instance) = inputs("", "").unwrap();
     assert_eq!(model.polarity, 1);
-    assert!(model.inputs.applied().is_empty());
-    assert!(instance.applied().is_empty());
+    assert_eq!(model.inputs.applied(), []);
+    assert_eq!(instance.applied(), []);
     for name in ["tox", "tnom", "capmod", "u0"] {
         assert!(model.inputs.get(name).is_none());
     }
@@ -278,9 +284,12 @@ fn version_selection_is_textual_first_wins_and_round_trips() {
                 "m1 d g s b nn\n.model nn nmos level={level} version={version} version=3.2.4"
             ));
             let resolver = ModelResolver::new(&netlist.models).unwrap();
-            let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
-            assert_eq!(bsim3::select_version(resolved.card()).unwrap(), version);
-            let model = bsim3::model_parameters(&resolved).unwrap();
+            let model_binding = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+            assert_eq!(
+                bsim3::select_version(model_binding.card()).unwrap(),
+                version
+            );
+            let model = bsim3::model_parameters(&model_binding).unwrap();
             assert_eq!(
                 model.inputs.get("version").unwrap().value,
                 Value::String("3.2.4".into())
@@ -336,9 +345,9 @@ fn pdk_shaped_cards_reach_the_schema_after_real_bin_selection() {
     let resolver = ModelResolver::new(&netlist.models).unwrap();
     for (name, selected, polarity) in [("m1", "nch.1", 1), ("m2", "pcore", -1)] {
         let instance = netlist.device(name).unwrap();
-        let resolved = resolver.resolve(instance).unwrap().unwrap();
-        assert_eq!(resolved.card().name, selected);
-        let model = bsim3::model_parameters(&resolved).unwrap();
+        let model_binding = resolver.resolve(instance).unwrap().unwrap();
+        assert_eq!(model_binding.card().name, selected);
+        let model = bsim3::model_parameters(&model_binding).unwrap();
         assert_eq!(model.polarity, polarity);
         let values = model.instance_parameters(instance, 1.).unwrap();
         assert!(values.get("l").is_some());
@@ -460,8 +469,8 @@ fn native_release_setters_match_the_producer_schema() {
                     "m1 d g s b nn\n.model nn nmos level=8 version={version}"
                 ));
                 let resolver = ModelResolver::new(&netlist.models).unwrap();
-                let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
-                let model = bsim3::model_parameters(&resolved).unwrap();
+                let model_binding = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+                let model = bsim3::model_parameters(&model_binding).unwrap();
                 let mut instance = netlist.devices[0].clone();
                 instance
                     .parameters

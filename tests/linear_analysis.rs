@@ -1,4 +1,7 @@
 //! Linear production analyses against analytic MNA results.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
 use ngspice_rs::devices::Circuit;
 use ngspice_rs::netlist::Parser;
@@ -26,7 +29,7 @@ fn run(
 }
 fn close(got: f64, want: f64) {
     assert!(
-        (got - want).abs() <= 1e-12 * want.abs() + 1e-15,
+        (got - want).abs() <= oracle_math::product_add(1e-12, want.abs(), 1e-15),
         "{got} != {want}"
     );
 }
@@ -167,7 +170,11 @@ fn rlc_underdamped_reference_and_pwl_breakpoints() {
     for i in 0..p.point_count() {
         let t = (p.value("time", i).unwrap().re - 0.001).max(0.);
         let w = 750_000_f64.sqrt();
-        let want = 1. - (-500. * t).exp() * ((w * t).cos() + 500. / w * (w * t).sin());
+        let want = oracle_math::sub_product(
+            1.,
+            (-500. * t).exp(),
+            oracle_math::add_product((w * t).cos(), 500. / w, (w * t).sin()),
+        );
         // Trapezoidal truncation error after the step, which C ngspice shares:
         // worst 1.3e-4 V here and in C on the same deck (1 ns PULSE edge).
         assert!((p.value("v(out)", i).unwrap().re - want).abs() < 3e-4);
@@ -186,7 +193,7 @@ fn rlc_underdamped_reference_and_pwl_breakpoints() {
         let want = if t <= 0.001 {
             t / 0.001 - 1. + (-t / 0.001).exp()
         } else {
-            1. - (1. - (-1_f64).exp()) * (-(t - 0.001) / 0.001).exp()
+            oracle_math::sub_product(1., 1. - (-1_f64).exp(), (-(t - 0.001) / 0.001).exp())
         };
         // Trapezoidal truncation error, which C ngspice shares: worst 8.0e-5 V
         // at the ramp corner, here and in C on the same deck.
@@ -213,13 +220,18 @@ fn complex_ac_divider_rc_and_rlc_gain_phase() {
                 ngspice_rs::primitives::Complex::real(0.5)
             } else if body.contains("l1") {
                 ngspice_rs::primitives::Complex::real(1.)
-                    / ngspice_rs::primitives::Complex::new(1. - w * w * 1e-6, w * 0.001)
+                    / ngspice_rs::primitives::Complex::new(
+                        oracle_math::sub_product(1., w * w, 1e-6),
+                        w * 0.001,
+                    )
             } else {
                 ngspice_rs::primitives::Complex::real(1.)
                     / ngspice_rs::primitives::Complex::new(1., w * 0.001)
             };
             let got = p.value("v(out)", i).unwrap();
-            assert!((got - want).magnitude() < 1e-10 * want.magnitude() + 1e-12);
+            assert!(
+                (got - want).magnitude() < oracle_math::product_add(1e-10, want.magnitude(), 1e-12)
+            );
         }
     }
 }
@@ -351,24 +363,37 @@ fn step(c: &mut Circuit) {
 /// Coupled capacitances with a nondiagonal, nonsingular mass block.
 #[test]
 fn coupled_capacitance_network_matches_its_modal_solution() {
-    let mut c = circuit("v1 in 0 0\nr1 in a 1k\nc1 a 0 1u\nc12 a b 2u\nc2 b 0 1u\nr2 b 0 1k");
-    step(&mut c);
-    let p = transient(&mut c).unwrap();
+    let mut device_circuit =
+        circuit("v1 in 0 0\nr1 in a 1k\nc1 a 0 1u\nc12 a b 2u\nc2 b 0 1u\nr2 b 0 1k");
+    step(&mut device_circuit);
+    let plot = transient(&mut device_circuit).unwrap();
     // E^-1 G has modes (1,1) at 1000/s and (1,-1) at 200/s.
-    for i in 0..p.point_count() {
-        let t = p.value("time", i).unwrap().re;
-        let (want_a, want_b) = if t < 0.001 {
+    for i in 0..plot.point_count() {
+        let sample_time = plot.value("time", i).unwrap().re;
+        let (want_a, want_b) = if sample_time < 0.001 {
             (0., 0.)
         } else {
-            let (fast, slow) = ((-1e3 * (t - 0.001)).exp(), (-200. * (t - 0.001)).exp());
-            (1. - 0.5 * (fast + slow), 0.5 * (slow - fast))
+            let (fast, slow) = (
+                (-1e3 * (sample_time - 0.001)).exp(),
+                (-200. * (sample_time - 0.001)).exp(),
+            );
+            (
+                oracle_math::sub_product(1., 0.5, fast + slow),
+                0.5 * (slow - fast),
+            )
         };
-        let a = p.value("v(a)", i).unwrap().re;
-        let b = p.value("v(b)", i).unwrap().re;
+        let a = plot.value("v(a)", i).unwrap().re;
+        let b = plot.value("v(b)", i).unwrap().re;
         // Trapezoidal truncation error, which C ngspice shares: worst 3.7e-5 V
         // on v(a) and 3.6e-5 V on v(b), here and in C on the same deck (1 ns
         // PULSE edge for the ideal step).
-        assert!((a - want_a).abs() < 1e-4, "t={t} v(a)={a} want {want_a}");
-        assert!((b - want_b).abs() < 1e-4, "t={t} v(b)={b} want {want_b}");
+        assert!(
+            (a - want_a).abs() < 1e-4,
+            "t={sample_time} v(a)={a} want {want_a}"
+        );
+        assert!(
+            (b - want_b).abs() < 1e-4,
+            "t={sample_time} v(b)={b} want {want_b}"
+        );
     }
 }

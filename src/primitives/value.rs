@@ -675,6 +675,8 @@ pub fn format_spice_number(value: Real) -> String {
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::{
         Complex, Real, almost_equal_ulps, approx_eq, complex_schur, exact_product_sum,
         format_spice_number, parse_numparam_number_prefix, parse_spice_number,
@@ -767,7 +769,8 @@ mod tests {
             let quotient = a / b;
             // Exact real numerator is -epsilon^2 * scale^2, even though
             // the two rounded products cancel. It must not become zero.
-            let expected = -(epsilon * epsilon) / ((1. - epsilon) * (1. - epsilon) + 1.);
+            let expected =
+                -(epsilon * epsilon) / (oracle_math::product_add(1. - epsilon, 1. - epsilon, 1.));
             assert!((quotient.re / expected - 1.).abs() < 1e-14);
             assert!((quotient.im + 1.).abs() < 1e-14);
         }
@@ -790,7 +793,7 @@ mod tests {
             assert_eq!(q, Complex::imaginary(-1.));
             let reciprocal = Complex::real(1.) / z;
             assert!(reciprocal.is_finite() && reciprocal.re > 0.);
-            assert!((reciprocal.re * scale - 0.5).abs() < 1e-14);
+            assert!((oracle_math::product_sub(reciprocal.re, scale, 0.5)).abs() < 1e-14);
         }
         // Scaling the entire numerator first would erase its small component.
         let q = Complex::new(1e300, 1e-300) / Complex::real(1e-10);
@@ -814,7 +817,7 @@ mod tests {
         let expected = -(epsilon * epsilon);
         assert_eq!((a * b).re, expected);
         let q = Complex::new(a.re, -a.im) / b;
-        assert_eq!(q.re, expected / ((1. - epsilon).powi(2) + 1.));
+        assert_eq!(q.re, expected / (oracle_math::square(1. - epsilon) + 1.));
         assert_eq!((b * a).re, expected);
     }
 
@@ -867,7 +870,7 @@ mod tests {
         let a = Complex::new((1. + e) * scale, -scale);
         let b = Complex::new((1. - e) * scale, scale);
         let q = a / b;
-        let expected = -(e * e) / ((1. - e).powi(2) + 1.);
+        let expected = -(e * e) / (oracle_math::square(1. - e) + 1.);
         assert!((q.re / expected - 1.).abs() < 1e-14);
         assert!((q.im + 1.).abs() < 1e-14);
     }

@@ -2,6 +2,8 @@
 //! The generator, worker scheduler and objective sink remain bounded even
 //! at 100k candidates. The optimizer and any search heuristics are external.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Instant;
@@ -36,7 +38,11 @@ enum Directions {
 }
 
 fn baseline(index: usize) -> f64 {
-    1000. + index as f64 * 7.
+    oracle_math::add_product(
+        1000.,
+        oracle_math::exact_integer(index).expect("reference integer fits binary64"),
+        7.,
+    )
 }
 
 fn direction(seed: u64, dimension: usize) -> f64 {
@@ -46,7 +52,8 @@ fn direction(seed: u64, dimension: usize) -> f64 {
     value ^= value >> 27;
     value = value.wrapping_mul(0x94d0_49bb_1331_11eb);
     value ^= value >> 31;
-    ((value % 2001) as f64 - 1000.) * 0.000_025
+    (oracle_math::exact_integer(value % 2001).expect("reference integer fits binary64") - 1000.)
+        * 0.000_025
 }
 
 fn job(index: u64, dimensions: usize, mode: Directions) -> CandidateJob {
@@ -80,13 +87,21 @@ fn setup(
     let mut tunables = Vec::with_capacity(dimensions);
     for axis in 0..dimensions {
         let name = format!("p{axis}");
-        body.push_str(&format!(".param {name}={}\n", baseline(axis)));
+        std::fmt::Write::write_fmt(
+            &mut body,
+            format_args!(".param {name}={}\n", baseline(axis)),
+        )
+        .expect("writing to a String succeeds");
         let (positive, negative) = if axis == 0 {
             ("in", "out")
         } else {
             ("out", "0")
         };
-        body.push_str(&format!("r{axis} {positive} {negative} {{{name}}}\n"));
+        std::fmt::Write::write_fmt(
+            &mut body,
+            format_args!("r{axis} {positive} {negative} {{{name}}}\n"),
+        )
+        .expect("writing to a String succeeds");
         tunables.push(name);
     }
     body.push_str("d1 out 0 nonlinear\n.model nonlinear d(is=1e-12 n=1.4 cjo=1e-12)\n.end\n");
@@ -173,7 +188,7 @@ fn run(
                     let observation = &scenarios[0][0].observations[0];
                     match observation.value.as_ref().ok()? {
                         ObservationValue::Scalar(point) => Some(point.value.re.to_bits()),
-                        _ => None,
+                        ObservationValue::Trace(_) => None,
                     }
                 })
                 .unwrap_or(u64::MAX);
@@ -248,8 +263,9 @@ fn large_independent_candidate_cloud() {
             }
             println!(
                 "workload=optimization_cloud,kind={scenario:?},dimensions={dimensions},directions={mode:?},candidates={count},workers={workers},elapsed_ns={},candidate_per_second={:.1},succeeded={},failed={},rebuilt={},peak_active={},peak_outstanding={},peak_reorder={},rss_peak_kib={:?},digest={digest:#018x}",
-                (elapsed * 1e9) as u128,
-                count as f64 / elapsed,
+                std::time::Duration::from_secs_f64(elapsed).as_nanos(),
+                oracle_math::exact_integer(count).expect("reference integer fits binary64")
+                    / elapsed,
                 stats.succeeded,
                 stats.failed,
                 stats.rebuilt,

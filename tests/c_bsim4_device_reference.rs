@@ -4,6 +4,9 @@
 //! multiply-adds, so this checks agreement to 1e-6 relative; bit-exactness is
 //! judged against the FMA-free oracle with `fidelity-tools` (see
 //! `docs/port/BSIM.md`) and pinned offline in `bsim4_device.rs`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
@@ -170,7 +173,11 @@ fn compare(c: &Plot, rust: &Plot, label: &str) {
             .fold(0.0, f64::max);
         // Picoamp branch currents are gmin-level cancellations, which the
         // FMA build moves by ~1e-18 A.
-        let floor = 1e-6 * scale + if name.starts_with("i(") { 1e-15 } else { 1e-30 };
+        let floor = oracle_math::product_add(
+            1e-6,
+            scale,
+            if name.starts_with("i(") { 1e-15 } else { 1e-30 },
+        );
         if transient {
             let times = c.column("time").unwrap();
             for (time, value) in times.iter().zip(expected) {
@@ -181,7 +188,8 @@ fn compare(c: &Plot, rust: &Plot, label: &str) {
                 let at = actual[k - 1].re
                     + (actual[k].re - actual[k - 1].re) * (time.re - t0) / (t1 - t0);
                 assert!(
-                    (at - value.re).abs() <= 1e-3 * value.re.abs() + 1e-6 * scale + 1e-30,
+                    (at - value.re).abs()
+                        <= oracle_math::product_add(1e-3, value.re.abs(), 1e-6 * scale) + 1e-30,
                     "{label} {name} at {:e}: port {at:e}, C {:e}",
                     time.re,
                     value.re
@@ -193,7 +201,7 @@ fn compare(c: &Plot, rust: &Plot, label: &str) {
         for (k, (a, e)) in actual.iter().zip(expected).enumerate() {
             for (x, y, part) in [(a.re, e.re, "re"), (a.im, e.im, "im")] {
                 assert!(
-                    (x - y).abs() <= 1e-6 * y.abs() + floor,
+                    (x - y).abs() <= oracle_math::product_add(1e-6, y.abs(), floor),
                     "{label} {name}[{k}].{part}: port {x:e}, C {y:e}"
                 );
             }
@@ -436,7 +444,7 @@ fn edge_kcl(plot: &Plot, label: &str) {
             let scale: f64 = components.iter().map(|x| x.abs()).sum();
             let residual: f64 = components.iter().sum();
             assert!(
-                residual.abs() <= 1e-10 * scale + 1e-15,
+                residual.abs() <= oracle_math::product_add(1e-10, scale, 1e-15),
                 "{label}: KCL {index}: {components:?}"
             );
         }
@@ -463,7 +471,7 @@ fn asymmetric_gidl_gisl_both_polarities_and_modes_match_c() {
                     // mode-one enhancement clamp independently.
                     let body_sweep = format!(
                         ".save all @m1[igidl] @m1[igisl]\n.dc vb {} {} {}",
-                        polarity * -1.,
+                        -polarity,
                         polarity * 0.1,
                         polarity * 0.05
                     );
@@ -559,7 +567,7 @@ fn compare_refined_transient(coarse: &Plot, fine: &Plot, rust: &Plot, label: &st
     let rust_grid = times(rust);
     assert!(coarse_grid.len() > rust_grid.len());
     assert!(fine_grid.len() > coarse_grid.len());
-    assert!(!rust_grid.is_empty());
+    assert_ne!(rust_grid, [] as [f64; 0]);
     assert_eq!(rust_grid[0].to_bits(), fine_grid[0].to_bits());
     assert!((rust_grid[rust_grid.len() - 1] - fine_grid[fine_grid.len() - 1]).abs() <= 1e-24);
     for variable in fine.variables() {

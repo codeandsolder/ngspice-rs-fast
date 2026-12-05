@@ -1,4 +1,7 @@
 //! Native v3.0 source binding and independent ngspice-47 circuit comparisons.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_conformance::fixtures::bsim3v0::Case;
@@ -111,6 +114,10 @@ fn source_selection_and_hidden_coordinates() -> SpiceResult<()> {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn candidate_partition_and_square_changes_rebuild_topology() -> SpiceResult<()> {
     let source = parse(
         "topology rebinding\n.param squares=2 partition=0\nvd d 0 1\nvg g 0 1.5\nm1 d g 0 0 mm l=1u w=5u nrd={squares} nrs={squares}\n.model mm nmos level=8 version=3.0 rsh=25 nqsmod=1 xpart={partition}\n.end\n",
@@ -362,7 +369,14 @@ fn explicit_initial_conditions_and_rejected_history() -> SpiceResult<()> {
             let mut projected = raw.clone();
             let s = raw.get(rows[5]).unwrap();
             for (&row, delta) in [rows[4], rows[1], rows[3]].iter().zip([0.2, 0.9, -0.1]) {
-                projected.set(row, if off { s } else { s + delta * sign })?;
+                projected.set(
+                    row,
+                    if off {
+                        s
+                    } else {
+                        oracle_math::add_product(s, delta, sign)
+                    },
+                )?;
             }
             projected.set(rows[6], 0.)?;
             let model = ModelContext::default();

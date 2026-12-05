@@ -582,6 +582,10 @@ fn unsupported_cases_fail_explicitly() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "foreign and swapped records are rejected against the same preserved solver snapshot"
+)]
 fn replay_rejects_foreign_and_swapped_records_without_mutating() {
     use ngspice_rs::devices::sensitivity::{
         AcReset, AcSensitivityLoad, DcSensitivityLoad, ParameterScope, RecordPair,

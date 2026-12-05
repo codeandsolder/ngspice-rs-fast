@@ -257,6 +257,8 @@ fn local_value(weights: &[Real], values: &[Real], anchor_index: usize) -> Real {
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::{OrderedAxis, PolynomialPlan};
 
     #[test]
@@ -265,7 +267,7 @@ mod tests {
         let times = [0., 1., 3., 4., 7., 9.].map(|x| offset + x);
         let polynomial = |t: f64| {
             let x = t - offset;
-            x.powi(3) - 2. * x + 5.
+            oracle_math::sub_product(x.powi(3), 2., x) + 5.
         };
         let values = times.map(polynomial);
         let grid = [0., 0.5, 2., 3.5, 8., 9.].map(|x| offset + x);

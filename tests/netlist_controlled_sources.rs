@@ -264,7 +264,7 @@ fn the_writer_refuses_unrepresentable_controlled_sources() {
     let mut netlist = try_parse("v1 a 0 1\ng1 0 o a 0 1m m=2").unwrap();
     // [gain, gain] cannot be re-parsed: C would read a POLY(1) tail.
     let gain = netlist.devices[1].parameters[1].clone();
-    netlist.devices[1].parameters = vec![gain.clone(), gain.clone()];
+    netlist.devices[1].parameters = vec![gain.clone(), gain];
     assert!(write_netlist(&netlist).is_err());
     // No gain at all.
     netlist.devices[1].parameters.clear();

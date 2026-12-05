@@ -1,6 +1,9 @@
 //! S/W switch elaboration, Newton phases and accepted-state ownership through
 //! the production circuit API (GitHub #81). C references: `swload.c`,
 //! `cswload.c`, `swtrunc.c`, `swacload.c`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::devices::{
@@ -72,7 +75,7 @@ fn switch_state(c: &Circuit, trial: &TrialState) -> f64 {
 fn close(got: f64, want: f64) {
     // Conductances are read back as A[a][a] - 1 mS: allow that rounding.
     assert!(
-        (got - want).abs() <= 1e-9 * want.abs() + 1e-18,
+        (got - want).abs() <= oracle_math::product_add(1e-9, want.abs(), 1e-18),
         "{got} != {want}"
     );
 }
@@ -235,36 +238,40 @@ fn initial_flags_decide_inside_the_band_and_float_flips_report_nonconvergence() 
 #[test]
 fn current_switches_sense_their_controlling_branch() {
     // i(vs) is the unknown in the branch row; the switch closes above IT+IH.
-    let c = circuit(
+    let device_circuit = circuit(
         "vin in 0 1\nr1 in a 1k\nw1 a 0 vs wm\nvs s 0 0\nrs s 0 1\n\
          .model wm csw(it=1m ih=0.2m ron=5)",
     )
     .unwrap();
-    let history = c.state_history().unwrap();
-    let branch = c.branch_rows(3).unwrap().start;
-    let n = c.unknown_count();
-    let a = c.unknowns().node_row(c.nodes().get("a").unwrap()).unwrap();
-    for (current, closed) in [(1.3e-3, true), (1.1e-3, false), (-5e-3, false)] {
-        let mut x = Vector::zeros(n);
-        x.as_mut_slice()[branch] = current;
-        let mut matrix = SparseMatrix::new(n, n);
-        let mut trial = history.trial_in(IterationPhase::Predict, None).unwrap();
-        c.load(
-            &LoadRequest {
-                mode: AnalysisMode::OperatingPoint,
-                solution: &x,
-                model_context: &ModelContext::default(),
-                integration: None,
-                history: &history,
-                forcing: None,
-            },
-            &mut matrix,
-            &mut Vector::zeros(n),
-            &mut trial,
-        )
+    let history = device_circuit.state_history().unwrap();
+    let branch = device_circuit.branch_rows(3).unwrap().start;
+    let unknown_count = device_circuit.unknown_count();
+    let node_row = device_circuit
+        .unknowns()
+        .node_row(device_circuit.nodes().get("a").unwrap())
         .unwrap();
+    for (current, closed) in [(1.3e-3, true), (1.1e-3, false), (-5e-3, false)] {
+        let mut state_vector = Vector::zeros(unknown_count);
+        state_vector.as_mut_slice()[branch] = current;
+        let mut matrix = SparseMatrix::new(unknown_count, unknown_count);
+        let mut trial = history.trial_in(IterationPhase::Predict, None).unwrap();
+        device_circuit
+            .load(
+                &LoadRequest {
+                    mode: AnalysisMode::OperatingPoint,
+                    solution: &state_vector,
+                    model_context: &ModelContext::default(),
+                    integration: None,
+                    history: &history,
+                    forcing: None,
+                },
+                &mut matrix,
+                &mut Vector::zeros(unknown_count),
+                &mut trial,
+            )
+            .unwrap();
         matrix.fold_duplicates();
-        let g = matrix.get(a, a) - 1e-3;
+        let g = matrix.get(node_row, node_row) - 1e-3;
         close(g, if closed { 0.2 } else { 1e-12 });
         // Slot 1 records the control value.
         assert_eq!(trial.values()[1], current);
@@ -288,7 +295,7 @@ fn timestep_limits_follow_swtrunc() {
     // Really off, rising towards VT + VH = 1.5: (0.75 (1.5 - 1) + 0.05) / 0.2 dt.
     close(
         limit(0., 1.0, 0.8).unwrap(),
-        (0.75 * 0.5 + 0.05) / 0.2 * 1e-6,
+        (oracle_math::product_add(0.75, 0.5, 0.05)) / 0.2 * 1e-6,
     );
     // Falling while off, or already past the reference: no limit.
     assert_eq!(limit(0., 1.0, 1.2), None);
@@ -298,7 +305,7 @@ fn timestep_limits_follow_swtrunc() {
     for code in [1., 2., 3.] {
         close(
             limit(code, 1.0, 1.1).unwrap(),
-            (0.75 * -0.5 - 0.05) / -0.1 * 1e-6,
+            (oracle_math::product_sub(0.75, -0.5, 0.05)) / -0.1 * 1e-6,
         );
         assert_eq!(limit(code, 1.0, 0.9), None);
     }

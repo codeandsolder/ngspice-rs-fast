@@ -150,6 +150,10 @@ fn ni(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the benchmark compares cold, reused, and coefficient-update work on the same matrix and timing harness"
+)]
 pub(super) fn real(name: &str, width: u32, height: u32, repeats: u32) {
     let init = Instant::now();
     let mesh = Mesh::new(width, height);
@@ -333,11 +337,10 @@ pub(super) fn frequency_ensemble(width: u32, height: u32, count: u32) {
                     rhs[t.row] = rhs[t.row] + Complex::imaginary(t.value * omega) * exact[t.col];
                 }
                 let start = Instant::now();
-                let lu = if let Some(old) = &previous {
-                    m.factorize_reusing(old).unwrap()
-                } else {
-                    m.factorize().unwrap()
-                };
+                let lu = previous.as_ref().map_or_else(
+                    || m.factorize().unwrap(),
+                    |old| m.factorize_reusing(old).unwrap(),
+                );
                 factor += start.elapsed();
                 work += lu.factor_work();
                 let storage = lu.factor_storage();

@@ -16,6 +16,8 @@
 //!   cargo test -p ngspice-rs --test c_noise_reference -- --ignored
 //! ```
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::fixtures::DeckInputs;
 use ngspice_conformance::ngspice::{BATCH_REFERENCE, Ngspice, Scratch};
 use ngspice_conformance::process::{ProcessLimits, run};
@@ -132,7 +134,7 @@ fn compare_rawfiles(
                 };
                 let difference = (*a - reference).magnitude();
                 assert!(
-                    difference <= 1e-6 * reference.magnitude() + floor,
+                    difference <= oracle_math::product_add(1e-6, reference.magnitude(), floor),
                     "{name}: plot {index} '{}' point {point}: {a} != {reference}",
                     variable.name
                 );
@@ -159,7 +161,7 @@ fn reference_area(f0: f64, f1: f64, y0: f64, y1: f64, c_floor: bool) -> f64 {
     } else if (k + 1.).abs() < 1e-10 {
         f1 * b * log_width
     } else {
-        (f1 * b - f0 * a) / (k + 1.)
+        (oracle_math::product_sub(f1, b, f0 * a)) / (k + 1.)
     }
 }
 
@@ -220,7 +222,7 @@ fn summary_integrals(
                     c_floor,
                 );
                 area[0] += contribution;
-                area[1] += contribution * gain[index];
+                area[1] += oracle_math::product(contribution, gain[index]);
             }
             insert(&suffix, area);
             for k in 0..2 {
@@ -250,7 +252,7 @@ fn compare_full_summary(name: &str, inputs: &DeckInputs<'_>, groups: &[(&str, &[
         let expected = integrated.column(&variable.name).unwrap()[0].re;
         let calculated = historical[&variable.name];
         assert!(
-            (calculated - expected).abs() <= 1e-6 * expected.abs() + 1e-20,
+            (calculated - expected).abs() <= oracle_math::product_add(1e-6, expected.abs(), 1e-20),
             "{name}: floor-aware reference {}: {calculated:e} != {expected:e}",
             variable.name
         );

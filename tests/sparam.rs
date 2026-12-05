@@ -7,6 +7,9 @@
 //! goldens `sp_attenuator`, `sp_rc` and `sp_multi` are compared by
 //! `cargo xtask golden verify`; `tests/c_sparam_reference.rs` compares against
 //! a live C binary.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::batch::schedule;
@@ -42,7 +45,7 @@ fn value(plot: &Plot, name: &str, point: usize) -> Complex {
 
 #[track_caller]
 fn close(got: Complex, want: Complex) {
-    let bound = 1e-12 * want.magnitude() + 1e-14;
+    let bound = oracle_math::product_add(1e-12, want.magnitude(), 1e-14);
     assert!(
         (got - want).magnitude() <= bound,
         "{got} != {want} (bound {bound})"
@@ -201,8 +204,8 @@ fn a_shunt_resistor_matches_closed_form_and_has_no_y_matrix() {
         ".sp lin 1 1meg 1meg",
     )
     .unwrap();
-    let s11 = Complex::real(-50. / (2. * r + 50.));
-    let s21 = Complex::real(2. * r / (2. * r + 50.));
+    let s11 = Complex::real(-50. / (oracle_math::product_add(2., r, 50.)));
+    let s21 = Complex::real(2. * r / (oracle_math::product_add(2., r, 50.)));
     matrix(&plot, "S", 0, [[s11, s21], [s21, s11]]);
     let z = Complex::real(r);
     matrix(&plot, "Z", 0, [[z, z], [z, z]]);
@@ -214,7 +217,7 @@ fn matched_attenuators_are_reflectionless_with_gain_one_over_k() {
     // T pad for reference impedance z0 and voltage ratio K.
     for (z0, k) in [(50., 3.), (75., 2.), (50., 10.)] {
         let series = z0 * (k - 1.) / (k + 1.);
-        let shunt = 2. * z0 * k / (k * k - 1.);
+        let shunt = 2. * z0 * k / (oracle_math::product_sub(k, k, 1.));
         let plot = sp(
             &format!(
                 "v1 in 0 dc 0 portnum 1 z0 {z0}\nr1 in mid {series}\nr2 mid 0 {shunt}\n\
@@ -414,7 +417,12 @@ fn port_sources_are_thevenin_sources_in_op_ac_and_tran() {
     let load = 100. * 75. / 175.;
     let current = 1. / (100. + load);
     for (plot, point) in [(&plots[0], 0), (&plots[1], 0), (&plots[2], 5)] {
-        close_real(plot, "v(in)", point, 1. - 50. * current);
+        close_real(
+            plot,
+            "v(in)",
+            point,
+            oracle_math::sub_product(1., 50., current),
+        );
         close_real(plot, "v(out)", point, load * current);
         close_real(plot, "v(v1#res)", point, 1.);
         close_real(plot, "i(v1)", point, -current);
@@ -620,9 +628,17 @@ fn port_cosines_accumulate_in_c_load_order() {
     let plot = sp(body, ".tran 1u 100u").unwrap();
     for point in 0..plot.point_count() {
         let t = value(&plot, "time", point).re;
-        let baseline = 0.2 + 1000. * t;
-        let two = baseline + 0.2_f64.sqrt() * (2. * std::f64::consts::PI * 1e3 * t).cos();
-        let one = two + 0.4_f64.sqrt() * (2. * std::f64::consts::PI * 2e3 * t).cos();
+        let baseline = oracle_math::add_product(0.2, 1000., t);
+        let two = oracle_math::add_product(
+            baseline,
+            0.2_f64.sqrt(),
+            (2. * std::f64::consts::PI * 1e3 * t).cos(),
+        );
+        let one = oracle_math::add_product(
+            two,
+            0.4_f64.sqrt(),
+            (2. * std::f64::consts::PI * 2e3 * t).cos(),
+        );
         for (name, expected) in [("v(v2#res)", two), ("v(v1#res)", one), ("v(n)", one)] {
             let got = value(&plot, name, point).re;
             assert!(
@@ -694,6 +710,8 @@ fn rf_sweep_benchmark_32() {
 
 #[test]
 fn rf_resource_limits_are_configurable_and_aggregate() {
+    use std::fmt::Write as _;
+
     use ngspice_rs::analysis::RfLimits;
     let deck = "RF limits\nv1 in 0 portnum 1 z0 50\nr1 in 0 100\nv2 out 0 portnum 2 z0 75\nr2 in out 25\nr3 out 0 100\n.sp lin 4 1k 4k 1\n.end\n";
     let netlist = Parser::new()
@@ -734,7 +752,7 @@ fn rf_resource_limits_are_configurable_and_aggregate() {
         );
     }
     let mut text = String::new();
-    use std::fmt::Write as _;
+
     for i in 1..=32 {
         writeln!(text, "v{i} n{i} 0 portnum {i}\nr{i} n{i} 0 100").unwrap();
     }

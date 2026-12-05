@@ -148,11 +148,11 @@ fn distinct_levels_and_hidden_series_rows_match_independent_ngspice() {
             .get(circuit.branch_rows(index).unwrap().start)
             .unwrap();
         close("direct native DC", actual_dc, native_dc[name], 2e-5, 2e-12);
-        let actual_ac = plot.value(name, 0).unwrap();
+        let ac_sample = plot.value(name, 0).unwrap();
         for (kind, actual, expected) in [
             ("dc", actual_dc, dc_ref),
-            ("ac-re", actual_ac.re, re_ref),
-            ("ac-im", actual_ac.im, im_ref),
+            ("ac-re", ac_sample.re, re_ref),
+            ("ac-im", ac_sample.im, im_ref),
         ] {
             let expected: Real = expected.parse().unwrap();
             let tolerance = 2e-5_f64.mul_add(expected.abs(), 2e-12);
@@ -343,7 +343,7 @@ fn typed_source_defaults_flags_and_invalid_inputs() {
     // declaration carrying the same visible name.
     let mut text = String::from("legacy BSIM scopes\n");
     for (name, kp) in [("one", 510), ("two", 610)] {
-        text.push_str(&format!(".subckt {name} d g b\nm1 d g 0 b mm {GEOMETRY}\n.model mm nmos(level=4 {MODEL} {FAMILY1} mus={kp})\n.ends\n"));
+        std::fmt::Write::write_fmt(&mut text, format_args!(".subckt {name} d g b\nm1 d g 0 b mm {GEOMETRY}\n.model mm nmos(level=4 {MODEL} {FAMILY1} mus={kp})\n.ends\n")).expect("writing to a String succeeds");
     }
     text.push_str("x1 d g b one\nx2 d g b two\nvd d 0 .8\nvg g 0 2\nvb b 0 -.2\n.end\n");
     let circuit = Circuit::from_netlist_with_context(&parse(&text), &context()).unwrap();
@@ -594,7 +594,7 @@ fn legacy_bsim_tile_load_throughput() {
                 .collect();
             (elapsed, snapshot)
         };
-        let mut tiles = Vec::new();
+        let mut prepared_tiles = Vec::new();
         let mut scalars = Vec::new();
         for round in 0..8 {
             let ((a, x), (b, y)) = if round % 2 == 0 {
@@ -605,20 +605,24 @@ fn legacy_bsim_tile_load_throughput() {
             };
             assert_eq!(x, y);
             if round > 0 {
-                tiles.push(a);
+                prepared_tiles.push(a);
                 scalars.push(b);
             }
         }
-        tiles.sort_by(f64::total_cmp);
+        prepared_tiles.sort_by(f64::total_cmp);
         scalars.sort_by(f64::total_cmp);
         eprintln!(
             "BSIM level {level}: {LANES} lanes; tiled {:.3} us/load, scalar {:.3} us/load",
-            tiles[3], scalars[3]
+            prepared_tiles[3], scalars[3]
         );
     }
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the scalar and tile initializations share the same signed bias, history and exact stamp comparison"
+)]
 fn source_initialization_uses_signed_intrinsic_coordinates_on_scalar_and_tile_paths() {
     use ngspice_rs::devices::{AnalysisMode, IterationPhase, LoadRequest};
     use ngspice_rs::maths::Vector;

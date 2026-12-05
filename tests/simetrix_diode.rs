@@ -1,5 +1,8 @@
 //! Source-selected diode integration. The physical references are independent
-//! SIMetrix Elements measurements and analytic electrical witnesses.
+//! `SIMetrix` Elements measurements and analytic electrical witnesses.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::{path::Path, sync::Arc};
 
 use model_kernel_diode::MODEL_FAMILY;
@@ -274,7 +277,12 @@ fn transient_charge_and_noise_are_physical() {
         let time = plots[0].value("time", row).unwrap().re;
         if (0.2e-6..0.8e-6).contains(&time) {
             let current = -plots[0].value("i(v1)", row).unwrap().re;
-            close(current, 1e-4 + time * 1e5 * context.gmin, 1e-6, 1e-12);
+            close(
+                current,
+                oracle_math::add_product(1e-4, time * 1e5, context.gmin),
+                1e-6,
+                1e-12,
+            );
             checked += 1;
         }
     }
@@ -405,8 +413,11 @@ fn series_device_observations_and_noise_transfer_use_external_terminals() {
     let series_gain = 1000. / 2100_f64;
     let density = 4.
         * temperature
-        * (ngspice_rs::devices::noise::BOLTZMANN * 1000. * external_gain.powi(2)
-            + model_kernel_diode::BOLTZMANN * 100. * series_gain.powi(2));
+        * (oracle_math::product_add(
+            ngspice_rs::devices::noise::BOLTZMANN * 1000.,
+            external_gain.powi(2),
+            model_kernel_diode::BOLTZMANN * 100. * series_gain.powi(2),
+        ));
     for row in 0..plots[0].point_count() {
         close(
             plots[0].value("onoise_spectrum", row).unwrap().re,
@@ -467,8 +478,15 @@ fn direct_newton_limits_forward_and_avalanche_junctions_in_scalar_and_tiles() {
     let vt = model_kernel_diode::K_OVER_Q * 300.15;
     for (source, current) in [(100., forward), (-100., reverse)] {
         let voltage = (-1000_f64).mul_add(current, source);
-        let expected =
-            1e-12 * (voltage / vt).exp_m1() - 1e-3 * ((-voltage - 5.) / vt).exp() + 1e-15 * voltage;
+        let expected = oracle_math::add_product(
+            oracle_math::product_sub(
+                1e-12,
+                (voltage / vt).exp_m1(),
+                1e-3 * ((-voltage - 5.) / vt).exp(),
+            ),
+            1e-15,
+            voltage,
+        );
         close(current, expected, 1e-7, 1e-12);
     }
 }
@@ -733,7 +751,7 @@ fn physical_derivative_array_localizes_prepared_diode_depletion_crossings() {
                 let at_join = c0 * 0.5_f64.powf(-0.4);
                 at_join * (1. + (v - threshold) * 0.4 / (0.8 - threshold))
             };
-            let expected = c * slope + config.context().gmin * v;
+            let expected = oracle_math::product_add(c, slope, config.context().gmin * v);
             close(at("@d1[i]"), expected, 2e-6, 2e-13);
             close(-at("i(v1)"), expected, 2e-6, 2e-13);
             close(at("@d1[p]"), v * expected, 2e-6, 2e-13);

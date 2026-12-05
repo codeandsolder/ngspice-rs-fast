@@ -16,6 +16,8 @@
 //! NGSPICE_BIN=/abs/path/to/ngspice cargo test -p ngspice-rs --test c_tf_reference -- --ignored
 //! ```
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
@@ -114,7 +116,7 @@ fn compare_with_c(name: &str, deck_text: &str, relative: f64) {
                 let reference = Complex::new(re, im);
                 let difference = (*a - reference).magnitude();
                 assert!(
-                    difference <= relative * reference.magnitude() + 1e-12,
+                    difference <= oracle_math::product_add(relative, reference.magnitude(), 1e-12),
                     "{name}: plot {index} '{}' point {point}: Rust {a} != C {b}",
                     variable.name
                 );

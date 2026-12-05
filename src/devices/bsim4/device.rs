@@ -2061,6 +2061,8 @@ mod tests {
 
     #[test]
     fn traced_nqs_germs_preserve_net_storage_and_companion_observations() -> SpiceResult<()> {
+        use crate::devices::{Forcing, LoadRequest};
+
         use crate::devices::Limit;
         use crate::devices::bsim_physics::nqs_test::{Fixture, Trace};
         let fixture = Fixture::new(
@@ -2108,7 +2110,7 @@ mod tests {
             stored.gradients,
             again.storage[&(slots.start + state::QSTATE)].gradients
         );
-        use crate::devices::{Forcing, LoadRequest};
+
         let request = LoadRequest {
             mode: AnalysisMode::Instantaneous { time: 0. },
             solution: &fixture.state[0],

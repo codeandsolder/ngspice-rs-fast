@@ -47,7 +47,7 @@ fn full_and_selected(body: &str, quantities: &[&str], wanted: &[&str]) {
         .map(|card| config.plan_for(card).unwrap())
         .collect();
     assert_eq!(analyses.len(), 1);
-    let analysis = &analyses[0];
+    let request = &analyses[0];
     let mut full_circuit = config.circuit(&netlist).unwrap();
     full_circuit
         .set_observations(
@@ -57,7 +57,7 @@ fn full_and_selected(body: &str, quantities: &[&str], wanted: &[&str]) {
                 .collect::<Vec<_>>(),
         )
         .unwrap();
-    let full = analysis.run_plots(&mut full_circuit, &context).unwrap();
+    let full = request.run_plots(&mut full_circuit, &context).unwrap();
     assert_eq!(full.len(), 1);
     let full = &full[0];
     let requests = ObjectiveRequests {
@@ -67,7 +67,7 @@ fn full_and_selected(body: &str, quantities: &[&str], wanted: &[&str]) {
             .collect(),
         ..ObjectiveRequests::default()
     };
-    let kind = analysis.kind();
+    let kind = request.kind();
     let plan = ScenarioPlan::new(vec![PlotObjectivePlan::bind(full, kind, requests).unwrap()]);
     assert!(plan.plots()[0].required_columns().len() < full.variable_count());
     let mut selected_circuit = config.circuit(&netlist).unwrap();
@@ -229,7 +229,7 @@ fn benchmark_real_producer_selection() {
     let mut source = String::from("v1 n 0 0\n.dc v1 0 1 0.001\n");
     let mut queries = Vec::new();
     for index in 1..=RESISTORS {
-        writeln!(source, "r{index} n 0 {}k", index).unwrap();
+        writeln!(source, "r{index} n 0 {index}k").unwrap();
         queries.push(format!("i(r{index})"));
         queries.push(format!("@r{index}[p]"));
     }
@@ -269,8 +269,8 @@ fn benchmark_real_producer_selection() {
         let mut selected_circuit = config.circuit(&netlist).unwrap();
         selected_circuit.set_observations(&queries).unwrap();
         // Alternate order to reduce systematic heat/cache bias.
+        let start = Instant::now();
         if i % 2 == 0 {
-            let start = Instant::now();
             let answer = plan
                 .run(
                     std::slice::from_ref(&analysis),
@@ -287,7 +287,6 @@ fn benchmark_real_producer_selection() {
             black_box(analysis.run_plots(&mut full_circuit, &context).unwrap());
             full_time += start.elapsed();
         } else {
-            let start = Instant::now();
             black_box(analysis.run_plots(&mut full_circuit, &context).unwrap());
             full_time += start.elapsed();
             let start = Instant::now();

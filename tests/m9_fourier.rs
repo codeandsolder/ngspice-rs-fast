@@ -1,4 +1,7 @@
 //! Explicit Fourier settings on analytic traces and C's exact saved sample grid.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run as run_process};
 use ngspice_rs::analysis::fourier::FourierSettings;
@@ -26,10 +29,12 @@ fn configured_fourier_recovers_multiple_periods_and_polynomial_interpolation() {
     plot.push_variable(Variable::new("v(out)", "voltage"));
     let mut plot = plot.build();
     for i in 0..=4000 {
-        let t = i as f64 * 1e-6;
-        let value = 0.5
-            + (std::f64::consts::TAU * 1000. * t).sin()
-            + 0.25 * (std::f64::consts::TAU * 2000. * t).sin();
+        let t = f64::from(i) * 1e-6;
+        let value = oracle_math::add_product(
+            0.5 + (std::f64::consts::TAU * 1000. * t).sin(),
+            0.25,
+            (std::f64::consts::TAU * 2000. * t).sin(),
+        );
         plot.push_point(&[Complex::real(t), Complex::real(value)])
             .unwrap();
     }
@@ -82,11 +87,15 @@ fn sine_coefficient_error_bound(plot: &Plot, settings: FourierSettings) -> f64 {
         .map(|v| v.re)
         .collect();
     let omega = std::f64::consts::TAU * 1000.;
-    let sample_error = times.iter().zip(&values)
-        .map(|(&t, &v)| (v - (0.5 + (omega * t).sin())).abs())
-        .fold(0., f64::max)
-        // Account for the rounded phase used to evaluate the sample oracle.
-        + 4. * f64::EPSILON * (omega * times.last().unwrap()).abs().max(1.);
+    let sample_error = oracle_math::add_product(
+        times
+            .iter()
+            .zip(&values)
+            .map(|(&t, &v)| (v - (0.5 + (omega * t).sin())).abs())
+            .fold(0., f64::max),
+        4. * f64::EPSILON,
+        (omega * times.last().unwrap()).abs().max(1.),
+    );
     let order = settings.polydegree as usize + 1;
     let factorial = (1..=settings.polydegree + 1)
         .map(f64::from)
@@ -100,7 +109,7 @@ fn sine_coefficient_error_bound(plot: &Plot, settings: FourierSettings) -> f64 {
         let offset = f64::from(i) * step;
         let x = from + offset;
         let right = times.partition_point(|&t| t < x);
-        if times[right] == x {
+        if oracle_math::equal(times[right], x) {
             continue;
         }
         let start = right
@@ -125,11 +134,53 @@ fn sine_coefficient_error_bound(plot: &Plot, settings: FourierSettings) -> f64 {
             })
             .sum::<f64>();
         let roundoff = 8. * f64::from(settings.polydegree + 1) * f64::EPSILON * 1.5;
-        max_error = max_error.max(truncation + norm * (sample_error + roundoff));
+        max_error = max_error.max(oracle_math::add_product(
+            truncation,
+            norm,
+            sample_error + roundoff,
+        ));
     }
     // A harmonic is twice the normalized complex projection; account for
     // the small reduced-phase and compensated sum error as well.
-    2. * max_error + 32. * f64::EPSILON
+    oracle_math::product_add(2., max_error, 32. * f64::EPSILON)
+}
+
+fn fourier_reference_settings() -> [FourierSettings; 9] {
+    [
+        FourierSettings::default(),
+        FourierSettings {
+            nfreqs: 5,
+            ..Default::default()
+        },
+        FourierSettings {
+            nperiods: 2,
+            ..Default::default()
+        },
+        FourierSettings {
+            polydegree: 3,
+            ..Default::default()
+        },
+        FourierSettings {
+            polydegree: 2,
+            ..Default::default()
+        },
+        FourierSettings {
+            polydegree: 5,
+            ..Default::default()
+        },
+        FourierSettings {
+            polydegree: 7,
+            ..Default::default()
+        },
+        FourierSettings {
+            polydegree: 0,
+            ..Default::default()
+        },
+        FourierSettings {
+            gridsize: 512,
+            ..Default::default()
+        },
+    ]
 }
 
 #[test]
@@ -165,44 +216,7 @@ fn explicit_fourier_settings_match_c_or_analytic_sine_on_c_samples() {
         String::from_utf8_lossy(&run.stderr)
     );
     let plot = &RawFile::load(&raw).unwrap().plots[0].plot;
-    for (index, settings) in [
-        FourierSettings::default(),
-        FourierSettings {
-            nfreqs: 5,
-            ..Default::default()
-        },
-        FourierSettings {
-            nperiods: 2,
-            ..Default::default()
-        },
-        FourierSettings {
-            polydegree: 3,
-            ..Default::default()
-        },
-        FourierSettings {
-            polydegree: 2,
-            ..Default::default()
-        },
-        FourierSettings {
-            polydegree: 5,
-            ..Default::default()
-        },
-        FourierSettings {
-            polydegree: 7,
-            ..Default::default()
-        },
-        FourierSettings {
-            polydegree: 0,
-            ..Default::default()
-        },
-        FourierSettings {
-            gridsize: 512,
-            ..Default::default()
-        },
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, settings) in fourier_reference_settings().into_iter().enumerate() {
         let control = dir.join(format!("read{index}.cir"));
         fs::write(&control,format!("Four compare\n.control\nload {}\nset nfreqs={} nperiods={} polydegree={} fourgridsize={}\nfourier 1k v(out)\nquit\n.endc\n.end\n",raw.display(),settings.nfreqs,settings.nperiods,settings.polydegree,settings.gridsize)).unwrap();
         let run = run_process(
@@ -252,7 +266,8 @@ fn explicit_fourier_settings_match_c_or_analytic_sine_on_c_samples() {
                 );
             } else {
                 assert!(
-                    (value - magnitude).abs() <= 5e-6 * magnitude.abs() + 1e-8,
+                    (value - magnitude).abs()
+                        <= oracle_math::product_add(5e-6, magnitude.abs(), 1e-8),
                     "settings {settings:?}, row {order}: Rust {value}, C {magnitude}"
                 );
             }

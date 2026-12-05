@@ -2,6 +2,8 @@
 //! network. Run under Valgrind DHAT for allocation counts, or natively for
 //! representative CPU times. Deliberately separates device stamps from solve.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::hint::black_box;
 use std::path::Path;
 use std::time::Instant;
@@ -9,7 +11,6 @@ use std::time::Instant;
 use ngspice_rs::devices::{AnalysisMode, Circuit, IterationPhase, LoadRequest, ModelContext};
 use ngspice_rs::maths::Vector;
 use ngspice_rs::netlist::{Parser, source::parse_deck_text};
-use ngspice_rs::primitives::Real;
 
 const NETWORK: &str = "vin in 0 dc 0.7
 vb b 0 dc -0.4
@@ -42,7 +43,11 @@ fn build_circuit() -> Circuit {
 fn point(circuit: &Circuit) -> Vector {
     let mut x = Vector::zeros(circuit.unknown_count());
     for (n, value) in x.as_mut_slice().iter_mut().enumerate() {
-        *value = 0.2 + (n % 5) as Real * 0.075;
+        *value = oracle_math::add_product(
+            0.2,
+            oracle_math::exact_integer(n % 5).expect("reference integer fits binary64"),
+            0.075,
+        );
     }
     x
 }
@@ -70,7 +75,7 @@ fn stamp_bits(circuit: &Circuit, x: &Vector, repeats: usize) -> (Vec<u64>, f64) 
             .unwrap();
         let mut checksum = 0_u64;
         for (i, value) in rhs.as_slice().iter().enumerate() {
-            checksum ^= value.to_bits().rotate_left(i as u32 % 64);
+            checksum ^= value.to_bits().rotate_left(u32::try_from(i % 64).unwrap());
         }
         black_box(checksum)
     };

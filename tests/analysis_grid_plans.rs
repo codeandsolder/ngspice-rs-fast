@@ -33,7 +33,7 @@ fn spectral_descriptors_replay_identically_without_storing_coordinates() {
         let n = iter.len();
         let first = bits(iter.clone());
         assert_eq!(first.len(), n);
-        assert_eq!(first, bits(iter.clone()), "{kind:?} {args}");
+        assert_eq!(first, bits(iter), "{kind:?} {args}");
         assert_eq!(first, bits(p.frequencies().unwrap()), "{kind:?} {args}");
     }
     let small = plan(AnalysisKind::Ac, "lin 3 1 3");

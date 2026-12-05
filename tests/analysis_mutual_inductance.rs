@@ -7,6 +7,9 @@
 //! The committed C goldens `transformer_ac`, `transformer_tran`,
 //! `transformer_ic_uic_tran` and `transformer_model_uic_tran` are compared by
 //! `cargo xtask golden verify`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{AnalysisInput, Plot, RunConfig};
@@ -163,25 +166,29 @@ fn an_ideal_transformer_keeps_its_turns_ratio_on_every_method() {
 /// of the 2x2 matrix `A = -L^-1 R`.
 fn coupled_decay(l1: f64, l2: f64, m: f64, r1: f64, r2: f64, i0: [f64; 2], t: f64) -> [f64; 2] {
     let mutual_squared = m * m;
-    let det = l1 * l2 - mutual_squared;
+    let det = oracle_math::product_sub(l1, l2, mutual_squared);
     // A = -L^-1 R, L^-1 = [[l2, -m], [-m, l1]] / det.
     let a = [
         [-l2 * r1 / det, m * r2 / det],
         [m * r1 / det, -l1 * r2 / det],
     ];
     let trace = a[0][0] + a[1][1];
-    let determinant = a[0][0] * a[1][1] - a[0][1] * a[1][0];
+    let determinant = oracle_math::product_sub(a[0][0], a[1][1], a[0][1] * a[1][0]);
     let root = (trace * trace / 4.0 - determinant).sqrt();
     let (s1, s2) = (trace / 2.0 + root, trace / 2.0 - root);
     // exp(At) = (e1 (A - s2 I) - e2 (A - s1 I)) / (s1 - s2).
     let (e1, e2) = ((s1 * t).exp(), (s2 * t).exp());
     let entry = |i: usize, j: usize| {
         let identity = if i == j { 1.0 } else { 0.0 };
-        (e1 * (a[i][j] - s2 * identity) - e2 * (a[i][j] - s1 * identity)) / (s1 - s2)
+        (oracle_math::product_sub(
+            e1,
+            oracle_math::sub_product(a[i][j], s2, identity),
+            e2 * (oracle_math::sub_product(a[i][j], s1, identity)),
+        )) / (s1 - s2)
     };
     [
-        entry(0, 0) * i0[0] + entry(0, 1) * i0[1],
-        entry(1, 0) * i0[0] + entry(1, 1) * i0[1],
+        oracle_math::product_add(entry(0, 0), i0[0], entry(0, 1) * i0[1]),
+        oracle_math::product_add(entry(1, 0), i0[0], entry(1, 1) * i0[1]),
     ]
 }
 

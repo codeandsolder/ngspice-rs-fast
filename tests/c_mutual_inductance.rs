@@ -6,6 +6,9 @@
 //!
 //! Run with `NGSPICE_BIN=/absolute/path/to/ngspice cargo test -p
 //! analysis --test c_mutual_inductance -- --ignored`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, ProcessOutput, run};
 use ngspice_rs::analysis::{AnalysisInput, Plot, RawFile, RunConfig};
@@ -92,7 +95,7 @@ fn coupled_ac_matches_c() {
                 let b = want.value(&variable.name, point).unwrap();
                 let error = (a - b).magnitude();
                 assert!(
-                    error <= 1e-10 * b.magnitude() + 1e-15,
+                    error <= oracle_math::product_add(1e-10, b.magnitude(), 1e-15),
                     "{what}: {}[{point}] Rust {a} != C {b}",
                     variable.name
                 );

@@ -1,6 +1,8 @@
 //! Independently measured transfer and analytic residual/Jacobian tests for
 //! explicitly selected `LTspice` switches. Ordinary ngspice SW is not changed.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{AnalysisInput, Plot, RunConfig};
@@ -671,7 +673,7 @@ fn physical_switch_reference(
 ) -> f64 {
     let fraction = if level == 1 {
         let t = f64::midpoint(control, 1.).clamp(0., 1.);
-        t * t * (3. - 2. * t)
+        t * t * (oracle_math::sub_product(3., 2., t))
     } else {
         control.atan() / std::f64::consts::PI + 0.5
     };
@@ -686,27 +688,28 @@ fn physical_switch_reference(
         (limit.map_or(current, |l| current.clamp(-l, l)), shifted)
     } else {
         let l = limit.unwrap_or(10.);
-        let current = if let Some(epsilon) = epsilon {
-            let forward = -shifted;
-            if forward <= 0. {
-                0.
-            } else if epsilon == 0. {
-                -l * (g * forward / l).tanh()
-            } else {
-                let a = g * epsilon / l;
-                let mut join = a / 2.;
-                for _ in 0..10 {
-                    join -= ((2. * join).sinh() - a) / (2. * (2. * join).cosh());
-                }
-                if voltage > -offset - epsilon {
-                    -l * join.tanh() * (forward / epsilon).powi(2)
+        let current = epsilon.map_or_else(
+            || l * (g * voltage / l).tanh(),
+            |epsilon| {
+                let forward = -shifted;
+                if forward <= 0. {
+                    0.
+                } else if epsilon == 0. {
+                    -l * (g * forward / l).tanh()
                 } else {
-                    -l * (g * (-offset - epsilon - voltage) / l + join).tanh()
+                    let a = g * epsilon / l;
+                    let mut join = a / 2.;
+                    for _ in 0..10 {
+                        join -= ((2. * join).sinh() - a) / (2. * (2. * join).cosh());
+                    }
+                    if voltage > -offset - epsilon {
+                        -l * join.tanh() * (forward / epsilon).powi(2)
+                    } else {
+                        -l * (g * (-offset - epsilon - voltage) / l + join).tanh()
+                    }
                 }
-            }
-        } else {
-            l * (g * voltage / l).tanh()
-        };
+            },
+        );
         (current, voltage)
     };
     leakage.mul_add(1e-12, active)
@@ -727,19 +730,19 @@ fn continuous_ltspice_physical_taylor_matches_independent_current_and_jacobian()
     ] {
         let limit_text = limit.map_or_else(String::new, |v| format!("ilimit={v}"));
         let epsilon_text = epsilon.map_or_else(String::new, |e| format!("oneway epsilon={e}"));
-        let mut c = circuit(&format!(
+        let mut device_circuit = circuit(&format!(
             "s1 p n cp cn sm\n.model sm ltspice_switch(ron=.1 roff=100 vt=0 vh=-1 level={level} {limit_text} vser={offset} {epsilon_text})"
         ))?;
-        c.finalize()?;
-        let [p, n, cp, cn] = ["p", "n", "cp", "cn"].map(|name| row(&c, name).unwrap());
-        let prepared = c.prepare_run();
+        device_circuit.finalize()?;
+        let [p, n, cp, cn] = ["p", "n", "cp", "cn"].map(|name| row(&device_circuit, name).unwrap());
+        let prepared = device_circuit.prepare_run();
         let dae = prepared.prepare_physical_dae(
             &ModelContext::default(),
             TransientTiming::new(1e-6, 1e-3, 1e-6)?,
         )?;
         for control in [-1.5, -1., -0.37, 0.2, 1., 1.5, 5.] {
             for voltage in [-0.8, -offset - 0.2, -offset - 0.07, -offset, 0.35] {
-                let mut state = vec![Vector::zeros(c.unknown_count()); 9];
+                let mut state = vec![Vector::zeros(device_circuit.unknown_count()); 9];
                 state[0].set(p, voltage)?;
                 state[0].set(n, 0.)?;
                 state[0].set(cp, control - 0.125)?;
@@ -755,30 +758,33 @@ fn continuous_ltspice_physical_taylor_matches_independent_current_and_jacobian()
                             sum.mul_add(tau, value.get(row).unwrap())
                         })
                     };
-                    let gradient = |r, c| {
-                        result
-                            .conductance
-                            .iter()
-                            .rev()
-                            .fold(0_f64, |sum, matrix| sum.mul_add(tau, matrix.get(r, c)))
+                    let gradient = |r, device_circuit| {
+                        result.conductance.iter().rev().fold(0_f64, |sum, matrix| {
+                            sum.mul_add(tau, matrix.get(r, device_circuit))
+                        })
                     };
                     let v = 0.002_f64.mul_add(tau, voltage);
-                    let x = 0.003_f64.mul_add(tau, control);
-                    let evaluate =
-                        |v, x| physical_switch_reference(level, x, v, limit, offset, epsilon);
-                    let expected = evaluate(v, x);
-                    let h = 1e-6;
-                    let stencil = |f: &dyn Fn(f64) -> f64| {
-                        (8. * (f(h) - f(-h)) - (f(2. * h) - f(-2. * h))) / (12. * h)
+                    let control_voltage = 0.003_f64.mul_add(tau, control);
+                    let evaluate = |v, control_voltage| {
+                        physical_switch_reference(level, control_voltage, v, limit, offset, epsilon)
                     };
-                    let dv = stencil(&|step| evaluate(v + step, x));
-                    let dc = stencil(&|step| evaluate(v, x + step));
+                    let expected = evaluate(v, control_voltage);
+                    let increment = 1e-6;
+                    let stencil = |f: &dyn Fn(f64) -> f64| {
+                        (oracle_math::product_sub(
+                            8.,
+                            f(increment) - f(-increment),
+                            f(2. * increment) - f(-2. * increment),
+                        )) / (12. * increment)
+                    };
+                    let dv = stencil(&|step| evaluate(v + step, control_voltage));
+                    let dc = stencil(&|step| evaluate(v, control_voltage + step));
                     let label = format!(
-                        "level={level} offset={offset} epsilon={epsilon:?} limit={limit:?} v={v} control={x}"
+                        "level={level} offset={offset} epsilon={epsilon:?} limit={limit:?} v={v} control={control_voltage}"
                     );
                     close(&label, series(&result.residual, p), expected, 2e-9, 2e-12);
                     close(&label, series(&result.residual, n), -expected, 2e-9, 2e-12);
-                    for (r, c, want) in [
+                    for (r, device_circuit, want) in [
                         (p, p, dv),
                         (p, n, -dv),
                         (p, cp, dc),
@@ -786,7 +792,7 @@ fn continuous_ltspice_physical_taylor_matches_independent_current_and_jacobian()
                         (n, p, -dv),
                         (n, cp, -dc),
                     ] {
-                        close(&label, gradient(r, c), want, 5e-6, 1e-9);
+                        close(&label, gradient(r, device_circuit), want, 5e-6, 1e-9);
                     }
                 }
             }
@@ -867,26 +873,29 @@ s1 p 0 cp 0 sw
 b1 out 0 v=1m*ddt(i(vb))
 r1 out 0 1k
 .options reltol=1e-8 vntol=1n";
-    let p = run(text, AnalysisKind::Transient, &["5u", "2m", "0", "20u"])?;
+    let plot = run(text, AnalysisKind::Transient, &["5u", "2m", "0", "20u"])?;
     let mut limited = 0;
     let mut active = 0;
-    for k in 0..p.point_count() {
-        let t = p.value("time", k).ok_or("time")?.re;
-        let x = 2000_f64.mul_add(t, -2.);
-        let z = f64::midpoint(x, 1.).clamp(0., 1.);
+    for k in 0..plot.point_count() {
+        let sample_time = plot.value("time", k).ok_or("time")?.re;
+        let transition_coordinate = 2000_f64.mul_add(sample_time, -2.);
+        let z = f64::midpoint(transition_coordinate, 1.).clamp(0., 1.);
         let g = 0.01 * 1000_f64.powf(z * z * 2_f64.mul_add(-z, 3.));
         let i = (0.5 * g).min(0.05);
         close(
             "source current",
-            p.value("i(vb)", k).ok_or("source current")?.re,
+            plot.value("i(vb)", k).ok_or("source current")?.re,
             -(i + 0.5e-12),
             1e-7,
             1e-9,
         );
-        if t == 0. || (t - 2e-3).abs() < 1e-12 || (0.5 * g - 0.05).abs() < 1e-7 {
+        if sample_time == 0.
+            || (sample_time - 2e-3).abs() < 1e-12
+            || (oracle_math::product_sub(0.5, g, 0.05)).abs() < 1e-7
+        {
             continue;
         }
-        let dg = if x > -1. && x < 1. && 0.5 * g < 0.05 {
+        let dg = if transition_coordinate > -1. && transition_coordinate < 1. && 0.5 * g < 0.05 {
             active += 1;
             -0.5 * g * 1000_f64.ln() * 6. * z * (1. - z)
         } else {
@@ -895,7 +904,7 @@ r1 out 0 1k
         };
         close(
             "physical derivative",
-            p.value("v(out)", k).ok_or("derivative")?.re,
+            plot.value("v(out)", k).ok_or("derivative")?.re,
             dg,
             2e-6,
             1e-8,

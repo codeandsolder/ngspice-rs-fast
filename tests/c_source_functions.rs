@@ -22,6 +22,8 @@
 //!
 //! Ordinary `cargo test` never needs C: everything here is `#[ignore]`d.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
@@ -61,7 +63,11 @@ ipulse n22 0 pulse(0 1m 0.1m 10u 10u 50u 0.2m 2)
 ";
 
 fn loads() -> String {
-    (1..=22).map(|k| format!("r{k} n{k} 0 1k\n")).collect()
+    (1..=22).fold(String::new(), |mut deck, k| {
+        std::fmt::Write::write_fmt(&mut deck, format_args!("r{k} n{k} 0 1k\n"))
+            .expect("writing to a String succeeds");
+        deck
+    })
 }
 
 /// Runs `cards` (title and `.end` added) under `analysis` in C, returning the
@@ -112,7 +118,7 @@ fn source_function_values_match_c_at_c_timepoints() {
 }
 
 fn compare_source_values(cards: &str, expected_sources: usize) {
-    let (step, stop) = (10e-6, 2e-3);
+    let (step, end_time) = (10e-6, 2e-3);
     let (plot, text) = run_c("values", cards, "tran 10u 2m", "");
     let plot = plot.unwrap_or_else(|| panic!("no C rawfile:\n{text}"));
     let netlist = rust_netlist(&format!("t\n{cards}.end\n"));
@@ -121,7 +127,7 @@ fn compare_source_values(cards: &str, expected_sources: usize) {
         .linear_system()
         .unwrap();
     system
-        .bind_transient_timing(&TransientTiming::new(step, stop, step).unwrap())
+        .bind_transient_timing(&TransientTiming::new(step, end_time, step).unwrap())
         .unwrap();
     let time: Vec<Real> = plot.column("time").unwrap().iter().map(|v| v.re).collect();
     assert!(time.len() > 200, "C wrote {} rows", time.len());
@@ -286,7 +292,7 @@ fn four_of_a_sin_driven_clipper_matches_c() {
     assert!(thd > 5., "C THD {thd} %");
     let ours_percent = ours.thd * 100.;
     assert!(
-        (ours_percent - thd).abs() <= 0.01 * thd + 0.05,
+        (ours_percent - thd).abs() <= oracle_math::product_add(0.01, thd, 0.05),
         "THD: port {ours_percent} %, C {thd} %"
     );
     assert_eq!(rows.len(), 9, "{output}");
@@ -297,7 +303,8 @@ fn four_of_a_sin_driven_clipper_matches_c() {
             .find(|h| h.order == order)
             .unwrap_or_else(|| panic!("no harmonic {order}"));
         assert!(
-            (harmonic.amplitude - magnitude).abs() <= 0.01 * magnitude + 1e-4,
+            (harmonic.amplitude - magnitude).abs()
+                <= oracle_math::product_add(0.01, magnitude, 1e-4),
             "harmonic {order}: port {}, C {magnitude}",
             harmonic.amplitude
         );
@@ -313,7 +320,7 @@ fn interpolate(time: &[Real], value: &[Real], t: Real) -> Real {
     if k == time.len() {
         return value[k - 1];
     }
-    if time[k] == t {
+    if oracle_math::equal(time[k], t) {
         return value[k];
     }
     let (a, b) = (time[k - 1], time[k]);
@@ -482,11 +489,11 @@ fn polar_ac_coefficients_and_phase_overrides_match_c() {
                 let c = plot.column(node).unwrap()[0];
                 let bound = 8. * Real::EPSILON * a.magnitude().max(1.);
                 assert!(
-                    (a.re - sign * c.re).abs() <= bound,
+                    (oracle_math::sub_product(a.re, sign, c.re)).abs() <= bound,
                     "{name} {phase}: real {a:?} != {c:?}"
                 );
                 assert!(
-                    (a.im - sign * c.im).abs() <= bound,
+                    (oracle_math::sub_product(a.im, sign, c.im)).abs() <= bound,
                     "{name} {phase}: imag {a:?} != {c:?}"
                 );
             }

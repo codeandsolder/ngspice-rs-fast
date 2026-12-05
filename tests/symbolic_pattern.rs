@@ -1,5 +1,7 @@
 //! Stable symbolic matrix identities and representative construction workloads.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::maths::{Pattern, SparseMatrix, Vector};
 use std::collections::BTreeMap;
 use std::hint::black_box;
@@ -121,8 +123,14 @@ fn construction_samples(name: &str, n: usize, input: &[(usize, usize)], repeats:
             extension_seconds += start.elapsed().as_secs_f64();
             black_box((pattern, extended));
         }
-        setup.push(setup_seconds * 1e6 / repeats as f64);
-        extension.push(extension_seconds * 1e6 / repeats as f64);
+        setup.push(
+            setup_seconds * 1e6
+                / oracle_math::exact_integer(repeats).expect("reference integer fits binary64"),
+        );
+        extension.push(
+            extension_seconds * 1e6
+                / oracle_math::exact_integer(repeats).expect("reference integer fits binary64"),
+        );
     }
     setup.sort_by(f64::total_cmp);
     extension.sort_by(f64::total_cmp);

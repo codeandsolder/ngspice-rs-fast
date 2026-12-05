@@ -61,12 +61,11 @@ fn run_rust(card: &str, instance: &str) -> Result<Vec<String>, String> {
         .parse_deck(&parse_deck_text(Path::new("probe.cir"), &text))
         .unwrap();
     let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
-    match bsim3::model_parameters(&resolved).unwrap().setup_instance(
-        &netlist.devices[0],
-        1.,
-        &ModelContext::new(27., 27.),
-    ) {
+    let model_binding = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    match bsim3::model_parameters(&model_binding)
+        .unwrap()
+        .setup_instance(&netlist.devices[0], 1., &ModelContext::new(27., 27.))
+    {
         Ok(setup) => Ok(setup
             .warnings
             .iter()

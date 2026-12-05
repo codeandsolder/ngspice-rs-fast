@@ -1,4 +1,7 @@
 //! Time-domain source randomness with deterministic physical-time sampling.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::{Plot, RunConfig};
 use ngspice_rs::devices::Limit;
 use ngspice_rs::devices::stochastic::{
@@ -37,10 +40,14 @@ fn moments(values: impl Iterator<Item = f64>) -> (usize, f64, f64) {
     for value in values {
         n += 1;
         let delta = value - mean;
-        mean += delta / n as f64;
-        square += delta * (value - mean);
+        mean += delta / oracle_math::exact_integer(n).expect("reference integer fits binary64");
+        square += oracle_math::product(delta, value - mean);
     }
-    (n as usize, mean, square / n as f64)
+    (
+        usize::try_from(n).unwrap(),
+        mean,
+        square / oracle_math::exact_integer(n).expect("reference integer fits binary64"),
+    )
 }
 fn plot(deck: &str) -> Plot {
     let netlist = Parser::new()
@@ -60,18 +67,20 @@ fn white_noise_knots_variance_covariance_and_interpolation() {
         .with_source_name("VNOISE");
     let n = 30_000;
     let (count, average, var) =
-        moments((1..=n).map(|k| p.value_at(k as f64 * 0.001, Limit::Right).unwrap()));
-    assert_eq!(count, n as usize);
+        moments((1..=n).map(|k| p.value_at(f64::from(k) * 0.001, Limit::Right).unwrap()));
+    assert_eq!(count, usize::try_from(n).unwrap());
     assert!(average.abs() < 0.045, "knot mean {average}");
     assert!((var - 4.).abs() < 0.15, "knot variance {var}");
-    let (count, average_mid, var_mid) =
-        moments((1..=n).map(|k| p.value_at((k as f64 + 0.5) * 0.001, Limit::Right).unwrap()));
-    assert_eq!(count, n as usize);
+    let (count, average_mid, var_mid) = moments((1..=n).map(|k| {
+        p.value_at((f64::from(k) + 0.5) * 0.001, Limit::Right)
+            .unwrap()
+    }));
+    assert_eq!(count, usize::try_from(n).unwrap());
     assert!(average_mid.abs() < 0.045);
     assert!((var_mid - 2.).abs() < 0.10, "midpoint variance {var_mid}");
     let q = p.clone();
     for k in [10, 150, 2_000, 20_000] {
-        let t = (k as f64 + 0.25) * 0.001;
+        let t = (f64::from(k) + 0.25) * 0.001;
         assert_eq!(
             p.value_at(t, Limit::Right).unwrap().to_bits(),
             q.value_at(t, Limit::Left).unwrap().to_bits()
@@ -91,12 +100,12 @@ fn random_distributions_match_mean_variance_and_do_not_depend_on_call_order() {
     ] {
         let p = random(kind, 0.001, scale, offset).with_seed(0xbad6_0341);
         let data: Vec<_> = (0..count)
-            .map(|k| p.value_at(k as f64 * 0.001, Limit::Right).unwrap())
+            .map(|k| p.value_at(f64::from(k) * 0.001, Limit::Right).unwrap())
             .collect();
         let (_, got_mean, got_var) = moments(data.iter().copied());
         let variance: f64 = variance;
-        let m_tol = 0.055 * variance.sqrt() + 0.02;
-        let v_tol = 0.09 * variance + 0.05;
+        let m_tol = oracle_math::product_add(0.055, variance.sqrt(), 0.02);
+        let v_tol = oracle_math::product_add(0.09, variance, 0.05);
         assert!(
             (got_mean - mean).abs() < m_tol,
             "{kind:?}: mean {got_mean}, expected {mean}"
@@ -106,7 +115,14 @@ fn random_distributions_match_mean_variance_and_do_not_depend_on_call_order() {
             "{kind:?}: variance {got_var}, expected {variance}"
         );
         for k in [0, 50, 200, 28_000] {
-            assert_eq!(p.value_at(k as f64 * 0.001, Limit::Right).unwrap(), data[k]);
+            assert_eq!(
+                p.value_at(
+                    oracle_math::exact_integer(k).expect("reference integer fits binary64") * 0.001,
+                    Limit::Right
+                )
+                .unwrap(),
+                data[k]
+            );
         }
     }
 }
@@ -148,9 +164,9 @@ fn exponential_rts_dwell_statistics_events_and_trial_replay() {
         assert_eq!(event.kind, StochasticEventKind::Telegraph);
         let dwell = event.time - prev;
         if ordinal % 2 == 0 {
-            capture.push(dwell)
+            capture.push(dwell);
         } else {
-            emission.push(dwell)
+            emission.push(dwell);
         }
         prev = event.time;
         assert!(prev <= 250.);
@@ -160,11 +176,15 @@ fn exponential_rts_dwell_statistics_events_and_trial_replay() {
     assert!((c_mean - 0.03).abs() < 0.0018, "capture {c_mean}");
     assert!((e_mean - 0.05).abs() < 0.003, "emission {e_mean}");
     let references: Vec<_> = (0..1000)
-        .map(|i| p.value_at(i as f64 * 0.031, Limit::Right).unwrap())
+        .map(|i| p.value_at(f64::from(i) * 0.031, Limit::Right).unwrap())
         .collect();
     for i in (0..1000).rev() {
         assert_eq!(
-            p.value_at(i as f64 * 0.031, Limit::Right).unwrap(),
+            p.value_at(
+                oracle_math::exact_integer(i).expect("reference integer fits binary64") * 0.031,
+                Limit::Right
+            )
+            .unwrap(),
             references[i]
         );
     }
@@ -209,14 +229,21 @@ fn seeds_and_source_identity_preserve_aba_under_parallel_evaluation() {
     let b = noise(1., 0.001).with_seed(2).with_source_name("v1");
     let c = noise(1., 0.001).with_seed(1).with_source_name("i1");
     let base: Vec<_> = (0..2000)
-        .map(|i| a.value_at(i as f64 * 0.001, Limit::Right).unwrap())
+        .map(|i| a.value_at(f64::from(i) * 0.001, Limit::Right).unwrap())
         .collect();
     let b_first = b.value_at(1.251, Limit::Right).unwrap();
     let c_first = c.value_at(1.251, Limit::Right).unwrap();
     assert_ne!(a.value_at(1.251, Limit::Right).unwrap(), b_first);
     assert_ne!(a.value_at(1.251, Limit::Right).unwrap(), c_first);
     for i in (0..2000).rev() {
-        assert_eq!(a.value_at(i as f64 * 0.001, Limit::Right).unwrap(), base[i]);
+        assert_eq!(
+            a.value_at(
+                oracle_math::exact_integer(i).expect("reference integer fits binary64") * 0.001,
+                Limit::Right
+            )
+            .unwrap(),
+            base[i]
+        );
     }
 }
 
@@ -224,17 +251,21 @@ fn average_fourier_power(samples: &[f64], first: usize, last: usize) -> f64 {
     let n = samples.len();
     let mut power = 0.;
     for bin in first..last {
-        let theta = std::f64::consts::TAU * bin as f64 / n as f64;
+        let theta = std::f64::consts::TAU
+            * oracle_math::exact_integer(bin).expect("reference integer fits binary64")
+            / oracle_math::exact_integer(n).expect("reference integer fits binary64");
         let (mut re, mut im) = (0., 0.);
         for (index, &sample) in samples.iter().enumerate() {
-            let angle = theta * index as f64;
+            let angle =
+                theta * oracle_math::exact_integer(index).expect("reference integer fits binary64");
             let (sine, cosine) = angle.sin_cos();
-            re += sample * cosine;
-            im += sample * sine;
+            re += oracle_math::product(sample, cosine);
+            im += oracle_math::product(sample, sine);
         }
-        power += re.mul_add(re, im * im) / n as f64;
+        power += re.mul_add(re, im * im)
+            / oracle_math::exact_integer(n).expect("reference integer fits binary64");
     }
-    power / (last - first) as f64
+    power / oracle_math::exact_integer(last - first).expect("reference integer fits binary64")
 }
 
 #[test]
@@ -253,7 +284,11 @@ fn finite_band_fractional_noise_has_one_over_f_slope_and_bounded_state() {
         .with_seed(0x2345_1234);
     assert!(std::mem::size_of::<StochasticWaveform>() < 1024);
     let signal: Vec<_> = (0..8192)
-        .map(|index| noise.value_at(index as f64 * 1e-3, Limit::Right).unwrap())
+        .map(|index| {
+            noise
+                .value_at(f64::from(index) * 1e-3, Limit::Right)
+                .unwrap()
+        })
         .collect();
     let power_low = average_fourier_power(&signal, 8, 24);
     let power_high = average_fourier_power(&signal, 192, 256);
@@ -265,7 +300,7 @@ fn finite_band_fractional_noise_has_one_over_f_slope_and_bounded_state() {
     // Same fixed seed, physical-time amplitude and events on a cloned process.
     let clone = noise.clone();
     for index in [1, 70, 900, 8100] {
-        let t = index as f64 * 1e-3;
+        let t = f64::from(index) * 1e-3;
         assert_eq!(
             noise.value_at(t, Limit::Right).unwrap().to_bits(),
             clone.value_at(t, Limit::Right).unwrap().to_bits()
@@ -450,9 +485,8 @@ r1 out 0 1k\n\
             .fold(f64::INFINITY, |a, t| a.min((t - event.time).abs()));
         assert!(
             nearest < 2e-11,
-            "missing physical RTS event at {:e}, nearest {:e}",
-            event.time,
-            nearest
+            "missing physical RTS event at {:e}, nearest {nearest:e}",
+            event.time
         );
         matched += 1;
     }

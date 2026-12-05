@@ -2,6 +2,9 @@
 //! against analytic solutions and equivalent typed targets, the explicit
 //! rejection of what C does not sweep (model parameters, more than two axes)
 //! or the port does not yet, and immutability of the swept circuit.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::sweep::{ParameterRoute, SweepTarget, resolve};
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
 use ngspice_rs::devices::{Circuit, MAX_INSTANCE_OVERRIDES, ModelContext};
@@ -40,7 +43,7 @@ fn column(p: &Plot, name: &str) -> Vec<f64> {
 }
 fn close(got: f64, want: f64, relative: f64, absolute: f64) {
     assert!(
-        (got - want).abs() <= relative * want.abs() + absolute,
+        (got - want).abs() <= oracle_math::product_add(relative, want.abs(), absolute),
         "{got:e} != {want:e}"
     );
 }
@@ -78,10 +81,15 @@ fn diode_area_follows_the_junction_law() {
     assert_eq!(plot.variables()[0].unit, "voltage");
     let (current, is): (f64, f64) = (1e-3, 1e-14);
     let v = column(&plot, "v(a)");
-    let nvt = v[0] / (current / is + 1.).ln();
+    let nvt = v[0] / oracle_math::log_sum(current / is, 1.);
     for (area, v) in column(&plot, "v(param-sweep)").iter().zip(&v) {
         // gmin (1e-12 S) carries < 1e-12 A of the 1 mA.
-        close(*v, nvt * (current / (is * area) + 1.).ln(), 1e-12, 0.);
+        close(
+            *v,
+            nvt * oracle_math::log_sum(current / (is * area), 1.),
+            1e-12,
+            0.,
+        );
     }
     assert_eq!(v.len(), 15);
     assert!(v.windows(2).all(|w| w[1] < w[0]));
@@ -99,7 +107,7 @@ fn diode_area_follows_the_junction_law() {
         0.743_113_808_445_907_4,
         0.739_458_070_315_652,
         0.736_187_901_123_923_4,
-        0.733_229_673_255_479_1,
+        0.733_229_673_255_479,
         0.730_529_022_802_299_8,
         0.728_044_665_213_327_1,
         0.725_744_509_354_364,
@@ -168,27 +176,40 @@ fn diode_m_area_pj_aliases_and_instance_temperatures() {
 fn controlled_gain_sources_and_resistance_routes() {
     let body = "v1 in 0 2\nr1 in 0 1k\ne1 eo 0 in 0 1\nre eo 0 1k\n\
                 g1 0 go in 0 1m m=3\nrg go 0 1k\nf1 0 fo v1 1\nrf fo 0 1k";
-    let mut c = circuit(body);
-    let e = run(&mut c, "@e1[gain] -2 2 1").unwrap();
-    for (gain, v) in column(&e, "v(param-sweep)").iter().zip(column(&e, "v(eo)")) {
+    let mut device_circuit = circuit(body);
+    let vcvs_plot = run(&mut device_circuit, "@e1[gain] -2 2 1").unwrap();
+    for (gain, v) in column(&vcvs_plot, "v(param-sweep)")
+        .iter()
+        .zip(column(&vcvs_plot, "v(eo)"))
+    {
         close(v, 2. * gain, 1e-12, 1e-15);
     }
     // VCCSparam: a given m multiplies the swept gain.
-    let g = run(&mut c, "@g1[gain] 1m 3m 1m").unwrap();
-    for (gain, v) in column(&g, "v(param-sweep)").iter().zip(column(&g, "v(go)")) {
+    let current_gain_plot = run(&mut device_circuit, "@g1[gain] 1m 3m 1m").unwrap();
+    for (gain, v) in column(&current_gain_plot, "v(param-sweep)")
+        .iter()
+        .zip(column(&current_gain_plot, "v(go)"))
+    {
         close(v, gain * 3. * 2. * 1e3, 1e-12, 1e-15);
     }
     // F senses i(v1) = -2 mA; nested with E so both replacements coexist.
-    let f = run(&mut c, "@f1[gain] 1 2 1 @e1[gain] 1 2 1").unwrap();
+    let cccs_plot = run(&mut device_circuit, "@f1[gain] 1 2 1 @e1[gain] 1 2 1").unwrap();
     // C writes no outer-axis column: the outer E gain shows in v(eo) = 2*gain.
-    let names: Vec<_> = f.variables().iter().map(|v| v.name.as_str()).collect();
+    let names: Vec<_> = cccs_plot
+        .variables()
+        .iter()
+        .map(|v| v.name.as_str())
+        .collect();
     assert!(names.iter().all(|n| !n.starts_with("sweep")), "{names:?}");
-    assert_eq!(column(&f, "v(eo)"), [2., 2., 4., 4.]);
-    for (gain, v) in column(&f, "v(param-sweep)").iter().zip(column(&f, "v(fo)")) {
+    assert_eq!(column(&cccs_plot, "v(eo)"), [2., 2., 4., 4.]);
+    for (gain, v) in column(&cccs_plot, "v(param-sweep)")
+        .iter()
+        .zip(column(&cccs_plot, "v(fo)"))
+    {
         close(v, gain * -2e-3 * 1e3, 1e-12, 1e-15);
     }
     // `@v1[dc]`, `@i1[c]` and `@r1[r]` are the typed source/resistor sweeps.
-    let mut c = circuit(
+    let mut device_circuit = circuit(
         "v1 in 0 2\ni1 0 out 1m\nr1 in out rm m=2\nr2 out 0 1k\n.model rm r(r=1k tc1=0.01)",
     );
     for (parameter, typed) in [
@@ -201,15 +222,20 @@ fn controlled_gain_sources_and_resistance_routes() {
         ),
         ("@r1[resistance] 2k 1k -500", "r1 2k 1k -500"),
     ] {
-        let a = run(&mut c, parameter).unwrap();
-        let b = run(&mut c, typed).unwrap();
-        same_columns(&a, &b, &["v(in)", "v(out)", "i(v1)"], 0.);
+        let parameter_plot = run(&mut device_circuit, parameter).unwrap();
+        let typed_plot = run(&mut device_circuit, typed).unwrap();
+        same_columns(
+            &parameter_plot,
+            &typed_plot,
+            &["v(in)", "v(out)", "i(v1)"],
+            0.,
+        );
         // The scales hold the same grid under C's per-kind names.
         assert_eq!(
-            column(&a, "v(param-sweep)"),
-            column(&b, &b.variables()[0].name)
+            column(&parameter_plot, "v(param-sweep)"),
+            column(&typed_plot, &typed_plot.variables()[0].name)
         );
-        assert_eq!(a.variables()[0].unit, "voltage");
+        assert_eq!(parameter_plot.variables()[0].unit, "voltage");
     }
 }
 

@@ -1,6 +1,9 @@
 //! Gummel-Poon BJT (#87): independent equations, Newton/companion Jacobians,
 //! small-signal operators, charge conservation and explicit unported physics.
 //! C-golden comparisons of the `m7_bjt_*` decks live in `xtask golden verify`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
 use ngspice_rs::devices::{
     AnalysisMode, Circuit, Forcing, Limit, LoadRequest, ModelContext, StateHistory, TransientTiming,
@@ -35,7 +38,7 @@ fn run(c: &mut Circuit, kind: AnalysisKind, args: &[&str]) -> Plot {
 }
 fn close(a: f64, b: f64, relative: f64, absolute: f64) {
     assert!(
-        (a - b).abs() <= relative * b.abs() + absolute,
+        (a - b).abs() <= oracle_math::product_add(relative, b.abs(), absolute),
         "{a:e} != {b:e}"
     );
 }
@@ -75,21 +78,31 @@ fn operating_point_obeys_independent_gummel_poon_equations_and_kcl() {
         let (vb, vc, ve) = (v("q1#base"), v("q1#collcx"), v("q1#emitter"));
         let (vbe, vbc) = (vb - ve, vb - vc);
         let gmin = 1e-12;
-        let junction = |v: f64, n: f64, is: f64| is * ((v / (n * vt)).exp() - 1.);
+        let junction = |v: f64, n: f64, is: f64| is * (oracle_math::exp_delta(v / (n * vt)));
         let cbe = junction(vbe, 1., 1e-15);
         let cbc = junction(vbc, 1., 1e-15);
-        let cben = junction(vbe, 1.5, 1e-14) + gmin * vbe;
-        let cbcn = junction(vbc, 2., 1e-14) + gmin * vbc;
+        let cben = oracle_math::add_product(junction(vbe, 1.5, 1e-14), gmin, vbe);
+        let collector_base_current = oracle_math::add_product(junction(vbc, 2., 1e-14), gmin, vbc);
         let q1 = 1. / (1. - vbc / 50. - vbe / 10.);
-        let qb = q1 * (1. + (1. + 4. * (cbe / 10e-3 + cbc / 1e-3)).sqrt()) / 2.;
+        let qb =
+            q1 * (1. + (oracle_math::add_product(1., 4., cbe / 10e-3 + cbc / 1e-3)).sqrt()) / 2.;
         // The vertical substrate junction is gmin from ground to the internal collector.
-        let ic = (cbe - cbc) / qb - cbc / 2. - cbcn + gmin * vc;
-        let ib = cbe / 100. + cben + cbc / 2. + cbcn;
+        let ic = oracle_math::add_product(
+            (cbe - cbc) / qb - cbc / 2. - collector_base_current,
+            gmin,
+            vc,
+        );
+        let ib = cbe / 100. + cben + cbc / 2. + collector_base_current;
         close(-pol * p.value("i(vc)", 0).unwrap().re, ic, 1e-7, 1e-15);
         close(-pol * p.value("i(vb)", 0).unwrap().re, ib, 1e-7, 1e-15);
         // Series resistances: RC, RE and the qb-modulated base resistance.
         close(ic, (3. - vc) / 5., 1e-7, 1e-15);
-        close(ib + ic - gmin * vc, ve / 2., 1e-7, 1e-15);
+        close(
+            oracle_math::sub_product(ib + ic, gmin, vc),
+            ve / 2.,
+            1e-7,
+            1e-15,
+        );
         close(ib, (0.78 - vb) / (10. + 90. / qb), 1e-7, 1e-15);
         assert!(qb > 1.05, "high injection and Early effect act: qb = {qb}");
     }
@@ -124,8 +137,10 @@ fn mixed_thermal_conventions_match_independent_saturation_currents() {
             0.138_326_372_879_932_52,
         ),
     ] {
-        let mut deck = String::new();
         use std::fmt::Write as _;
+
+        let mut deck = String::new();
+
         let cases = [
             ("npn", 1., native_ic, native_ib),
             ("pnp", -1., native_ic, native_ib),
@@ -205,9 +220,15 @@ fn internal_nodes_follow_bjtsetup_and_stay_internal() {
 const FULL: &str = "vc c 0 2.5\nvb b 0 0.8\nve e 0 0.05\nvs s 0 -1\nq1 c b e s qm area=1.5 m=2\n.model qm npn(is=1e-15 bf=120 br=3 vaf=40 var=9 ikf=8m ikr=1m nkf=0.6 ise=1e-14 ne=1.6 isc=1e-14 nc=1.8 rb=200 rbm=20 irb=0.1m re=1.5 rc=12 cje=3p mje=0.4 cjc=2p mjc=0.45 xcjc=0.5 cjs=1.5p mjs=0.3 iss=1e-17 tf=0.3n xtf=5 vtf=2 itf=30m tr=20n fc=0.7)";
 
 fn solved(c: &Circuit, context: &ModelContext) -> (Vector, StateHistory) {
-    let solved =
-        ngspice_rs::analysis::bias::solve_dc(c, context, &Default::default(), &[], None, None)
-            .unwrap();
+    let solved = ngspice_rs::analysis::bias::solve_dc(
+        c,
+        context,
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
+        &[],
+        None,
+        None,
+    )
+    .unwrap();
     let mut history = c.state_history().unwrap();
     history.initialize(solved.trial).unwrap();
     (solved.values, history)
@@ -231,18 +252,18 @@ fn load(
 }
 
 fn load_on(
-    c: &Circuit,
-    x: &Vector,
+    device_circuit: &Circuit,
+    state_vector: &Vector,
     history: &StateHistory,
     context: &ModelContext,
     coefficients: Option<&Coefficients>,
-    mut a: SparseMatrix,
+    mut matrix: SparseMatrix,
 ) -> (SparseMatrix, Vector, Vec<f64>) {
-    let n = c.unknown_count();
-    let mut b = Vector::zeros(n);
+    let unknown_count = device_circuit.unknown_count();
+    let mut rhs = Vector::zeros(unknown_count);
     let mut trial = history.trial();
-    let (mode, forcing) = match coefficients {
-        Some(k) => (
+    let (mode, forcing) = coefficients.map_or((AnalysisMode::OperatingPoint, None), |k| {
+        (
             AnalysisMode::Transient {
                 time: k.dt(),
                 dt: k.dt(),
@@ -251,30 +272,30 @@ fn load_on(
                 limit: Limit::Right,
                 timing: TransientTiming::new(k.dt(), 10. * k.dt(), k.dt()).unwrap(),
             }),
-        ),
-        None => (AnalysisMode::OperatingPoint, None),
-    };
-    c.load(
-        &LoadRequest {
-            mode,
-            solution: x,
-            model_context: context,
-            integration: coefficients,
-            history,
-            forcing,
-        },
-        &mut a,
-        &mut b,
-        &mut trial,
-    )
-    .unwrap();
-    (a, b, trial.values().to_vec())
+        )
+    });
+    device_circuit
+        .load(
+            &LoadRequest {
+                mode,
+                solution: state_vector,
+                model_context: context,
+                integration: coefficients,
+                history,
+                forcing,
+            },
+            &mut matrix,
+            &mut rhs,
+            &mut trial,
+        )
+        .unwrap();
+    (matrix, rhs, trial.values().to_vec())
 }
 
 fn residual(a: &SparseMatrix, b: &Vector, x: &Vector) -> Vec<f64> {
     let mut r: Vec<f64> = b.as_slice().iter().map(|v| -v).collect();
     for t in a.triplets() {
-        r[t.row] += t.value * x.as_slice()[t.col];
+        r[t.row] += oracle_math::product(t.value, x.as_slice()[t.col]);
     }
     r
 }
@@ -289,35 +310,39 @@ fn newton_and_companion_jacobians_are_exact() {
         let body = FULL
             .replace("rb=200 rbm=20 irb=0.1m", "rb=200")
             .replace(".model qm npn(", &format!(".model qm {family}("));
-        let c = circuit(&body);
+        let device_circuit = circuit(&body);
         for temperature in [27., 90.] {
             let context = ModelContext::new(temperature, 27.);
-            let (bias, history) = solved(&c, &context);
+            let (bias, history) = solved(&device_circuit, &context);
             // Move off the solution so every branch carries a nonzero residual.
-            let mut x = bias.clone();
-            for (i, value) in x.as_mut_slice().iter_mut().enumerate() {
-                *value += 0.003 * ((i % 5) as f64 - 2.);
+            let mut state_vector = bias;
+            for (i, value) in state_vector.as_mut_slice().iter_mut().enumerate() {
+                *value += oracle_math::product(
+                    0.003,
+                    oracle_math::exact_integer(i % 5).expect("reference integer fits binary64")
+                        - 2.,
+                );
             }
             let dt = 1e-9;
             let coefficients = StepHistory::new()
                 .trial(IntegrationMethod::Trapezoidal, 1, dt, DEFAULT_XMU)
                 .unwrap();
             for k in [None, Some(&coefficients)] {
-                let (a, _, _) = load(&c, &x, &history, &context, k);
-                let n = c.unknown_count();
-                for col in 0..n {
-                    let h = 1e-6;
-                    let mut low = x.clone();
-                    let mut high = x.clone();
-                    low.as_mut_slice()[col] -= h;
-                    high.as_mut_slice()[col] += h;
-                    let (al, bl, _) = load(&c, &low, &history, &context, k);
-                    let (ah, bh, _) = load(&c, &high, &history, &context, k);
+                let (jacobian, _, _) = load(&device_circuit, &state_vector, &history, &context, k);
+                let unknown_count = device_circuit.unknown_count();
+                for col in 0..unknown_count {
+                    let increment = 1e-6;
+                    let mut low = state_vector.clone();
+                    let mut high = state_vector.clone();
+                    low.as_mut_slice()[col] -= increment;
+                    high.as_mut_slice()[col] += increment;
+                    let (al, bl, _) = load(&device_circuit, &low, &history, &context, k);
+                    let (ah, bh, _) = load(&device_circuit, &high, &history, &context, k);
                     let rl = residual(&al, &bl, &low);
                     let rh = residual(&ah, &bh, &high);
-                    for row in 0..n {
-                        let numerical = (rh[row] - rl[row]) / (2. * h);
-                        let analytic = entry(&a, row, col);
+                    for row in 0..unknown_count {
+                        let numerical = (rh[row] - rl[row]) / (2. * increment);
+                        let analytic = entry(&jacobian, row, col);
                         close(numerical, analytic, 2e-5, 1e-9);
                     }
                 }
@@ -395,7 +420,7 @@ fn charges_are_disposable_and_integrate_actual_nonlinear_q() {
         let q = first[base + slot];
         let old = history.accepted(1).unwrap()[base + slot];
         close(first[base + slot + 1], (q - old) / dt, 1e-12, 1e-15);
-        if q != old {
+        if !oracle_math::equal(q, old) {
             moved += 1;
         }
     }
@@ -655,7 +680,9 @@ fn sensitivity_matches_the_reference_on_the_fixture_card() {
                 .map(|raw| column(&raw.plots[0].plot, &variable.name)),
         )
         .unwrap();
-        if (actual - reference).abs() > 1e-6 * reference.abs() + 1e-9 || !actual.is_finite() {
+        if (actual - reference).abs() > oracle_math::product_add(1e-6, reference.abs(), 1e-9)
+            || !actual.is_finite()
+        {
             mismatches.push(format!("{}: {actual:e} != {reference:e}", variable.name));
         }
     }
@@ -703,7 +730,11 @@ fn bipolar_and_diode_fixed_stamps_replay_the_unbound_matrix() {
         for step in 0..6 {
             let mut x = bias.clone();
             for (k, element) in x.as_mut_slice().iter_mut().enumerate() {
-                *element += 0.0001 * (f64::from(step) + 1.) * ((k % 3) as f64 - 1.);
+                *element += oracle_math::product(
+                    0.0001 * (f64::from(step) + 1.),
+                    oracle_math::exact_integer(k % 3).expect("reference integer fits binary64")
+                        - 1.,
+                );
             }
             let integration = (step % 2 != 0).then_some(&coeff);
             let (plain, rhs, state) = load(&c, &x, &history, &context, integration);
@@ -745,6 +776,10 @@ fn bipolar_and_diode_fixed_stamps_replay_the_unbound_matrix() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the multivariate Taylor stencil and current and charge reference scales share one bias grid"
+)]
 fn physical_taylor_reconstructs_multivariate_gummel_poon_equations()
 -> Result<(), ngspice_rs::primitives::SpiceError> {
     // Includes varying base-spread resistance (C's ordinary Newton matrix
@@ -848,7 +883,8 @@ fn physical_taylor_reconstructs_multivariate_gummel_poon_equations()
                                 sample.1.get(row).unwrap()
                             }
                         };
-                        (8. * (value(2) - value(1)) - (value(3) - value(0))) / (12. * h)
+                        (oracle_math::product_sub(8., value(2) - value(1), value(3) - value(0)))
+                            / (12. * h)
                     };
                     for row in 0..c.unknown_count() {
                         // 32 eps covers the sparse stamp accumulation,
@@ -862,7 +898,8 @@ fn physical_taylor_reconstructs_multivariate_gummel_poon_equations()
                         let exact = jet.conductance[0].get(row, col);
                         let numeric = stencil(0, row);
                         assert!(
-                            (exact - numeric).abs() <= 2e-6 * numeric.abs() + 1e-10 + roundoff,
+                            (exact - numeric).abs()
+                                <= oracle_math::product_add(2e-6, numeric.abs(), 1e-10) + roundoff,
                             "{family} {subs} {base} {collector} dF[{row},{col}]: {exact:e} != {numeric:e} (roundoff {roundoff:e})"
                         );
                         close(
@@ -912,22 +949,34 @@ fn derivative_array_with_bjt_preserves_independent_base_and_collector_charge()
             for i in 0..plot.point_count() {
                 let v = |name: &str| plot.value(name, i).unwrap().re;
                 let normalized_be = 100_f64.mul_add(v("time"), 0.6);
-                let normalized_bc = normalized_be - 0.9;
+                let collector_base_normalized = normalized_be - 0.9;
                 let (be, gbe) = junction(normalized_be);
-                let (bc, gbc) = junction(normalized_bc);
-                let base = be / 100. + bc / 2. + 1e-12 * (normalized_be + normalized_bc);
-                let collector = be - bc - bc / 2. - 1e-12 * normalized_bc + 0.9e-12;
-                let qbe_rate = 100. * (20e-12 + 5e-9 * gbe);
-                let qbc_rate = 100. * (30e-12 + 2e-9 * gbc);
+                let (bc, gbc) = junction(collector_base_normalized);
+                let base = oracle_math::add_product(
+                    be / 100. + bc / 2.,
+                    1e-12,
+                    normalized_be + collector_base_normalized,
+                );
+                let collector =
+                    oracle_math::sub_product(be - bc - bc / 2., 1e-12, collector_base_normalized)
+                        + 0.9e-12;
+                let qbe_rate = 100. * (oracle_math::add_product(20e-12, 5e-9, gbe));
+                let collector_base_charge_rate =
+                    100. * (oracle_math::add_product(30e-12, 2e-9, gbc));
                 close(v("v(first)"), pol * 0.1, 1e-9, 1e-10);
                 close(v("v(out)"), 0., 0., 1e-9);
                 close(
                     v("i(vb)"),
-                    -2. * pol * (base + qbe_rate + qbc_rate),
+                    -2. * pol * (base + qbe_rate + collector_base_charge_rate),
                     1e-6,
                     1e-13,
                 );
-                close(v("i(vc)"), -2. * pol * (collector - qbc_rate), 1e-6, 1e-13);
+                close(
+                    v("i(vc)"),
+                    -2. * pol * (collector - collector_base_charge_rate),
+                    1e-6,
+                    1e-13,
+                );
                 close(v("@q1[i]"), -v("i(vc)"), 1e-8, 1e-14);
             }
         }
@@ -943,9 +992,9 @@ fn bipolar_reverse_diffusion_and_depletion_crossings_are_localized()
     let initial = -0.2;
     let collector = 0.1;
     let expected_times = [
-        (-3. * VT - initial) / rate,
+        (oracle_math::product_sub(-3., VT, initial)) / rate,
         -initial / rate,
-        (collector - 3. * VT - initial) / rate,
+        (oracle_math::sub_product(collector, 3., VT) - initial) / rate,
         (0.4 - initial) / rate,
         (collector + 0.4 - initial) / rate,
     ];
@@ -994,20 +1043,28 @@ fn bipolar_reverse_diffusion_and_depletion_crossings_are_localized()
                 let (be, gbe) = junction(vbe);
                 let (bc, gbc) = junction(vbc);
                 let inverse_qb = 1. - vbc / 10.;
-                let base_current = be / 100. + bc / 2. + 1e-12 * (vbe + vbc);
-                let collector_current =
-                    (be - bc) * inverse_qb - bc / 2. - 1e-12 * vbc + 1e-12 * collector;
+                let base_current = oracle_math::add_product(be / 100. + bc / 2., 1e-12, vbe + vbc);
+                let collector_current = oracle_math::add_product(
+                    oracle_math::sub_product(
+                        oracle_math::product_sub(be - bc, inverse_qb, bc / 2.),
+                        1e-12,
+                        vbc,
+                    ),
+                    1e-12,
+                    collector,
+                );
                 let diffusion = if vbe > 0. {
-                    5e-9 * (gbe * inverse_qb - be / 10.)
+                    5e-9 * (oracle_math::product_sub(gbe, inverse_qb, be / 10.))
                 } else {
                     5e-9 * gbe
                 };
                 let qbe_rate = rate * (depletion(vbe, 20e-12, 0.5) + diffusion);
-                let qbc_rate = rate * (depletion(vbc, 30e-12, 0.4) + 2e-9 * gbc);
+                let collector_base_charge_rate =
+                    rate * (oracle_math::add_product(depletion(vbc, 30e-12, 0.4), 2e-9, gbc));
                 close(at("@q1[i]"), -at("i(vc)"), 1e-8, 1e-13);
                 close(
                     at("i(vc)"),
-                    -2. * polarity * (collector_current - qbc_rate),
+                    -2. * polarity * (collector_current - collector_base_charge_rate),
                     1e-6,
                     1e-12,
                 );
@@ -1016,7 +1073,7 @@ fn bipolar_reverse_diffusion_and_depletion_crossings_are_localized()
                 if vbe.abs() > 1e-8 {
                     close(
                         at("i(vb)"),
-                        -2. * polarity * (base_current + qbe_rate + qbc_rate),
+                        -2. * polarity * (base_current + qbe_rate + collector_base_charge_rate),
                         1e-6,
                         1e-12,
                     );

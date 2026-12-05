@@ -944,7 +944,7 @@ mod tests {
             saves: vec![save(vec![request(RequestedVector::All)])],
             prints: vec![],
         };
-        assert!(write_requests(&cards, AnalysisKind::Ac).unwrap().len() == 1);
+        assert_eq!(write_requests(&cards, AnalysisKind::Ac).unwrap().len(), 1);
     }
 
     #[test]

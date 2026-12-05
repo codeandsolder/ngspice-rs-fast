@@ -32,9 +32,10 @@ jobs:
 
   strict-rust:
     name: Strict Rust and workflow policy
-    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@65ee1e047537ef41d476e08d97feb8b631e951fa # main
+    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@9011d9c9acbe3647ee6bd96186d1a7e1c0d03730 # main
     with:
       allow-test-panics: true
+      rustflags: auto
 
   source-quality:
     uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@b3ba5184440e4f3fb8f1e3789752e61429061297 # main

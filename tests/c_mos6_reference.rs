@@ -19,6 +19,8 @@
 //! Ordinary `cargo test` uses captured C operating-point values; live C
 //! comparisons are `#[ignore]`d.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
@@ -86,10 +88,10 @@ fn same(ours: &Plot, c: &Plot, absolute: f64) {
             .unwrap_or_else(|| panic!("C has no {name}: {:?}", c.variables()));
         for (point, (a, b)) in ours.rows().zip(c.rows()).enumerate() {
             let (x, y) = (a[i], b[k]);
-            let error = ((x.re - y.re).powi(2) + (x.im - y.im).powi(2)).sqrt();
-            let scale = (y.re * y.re + y.im * y.im).sqrt();
+            let error = oracle_math::root_sum((x.re - y.re).powi(2), (x.im - y.im).powi(2));
+            let scale = oracle_math::root_sum(y.re * y.re, y.im * y.im);
             assert!(
-                error <= 1e-6 * scale + absolute,
+                error <= oracle_math::product_add(1e-6, scale, absolute),
                 "{name}[{point}]: port {x:?}, C {y:?}"
             );
         }
@@ -165,7 +167,7 @@ fn uic_transient_matches_c() {
         for (point, (a, b)) in ours.rows().zip(c.rows()).enumerate() {
             let (x, y) = (a[i].re, b[k].re);
             assert!(
-                (x - y).abs() <= 1e-3 * y.abs() + floor,
+                (x - y).abs() <= oracle_math::product_add(1e-3, y.abs(), floor),
                 "{name}[{point}]: port {x}, C {y}"
             );
         }
@@ -227,7 +229,7 @@ fn classic_mos_intrinsic_op_matches_captured_c() {
             3,
             9.133_470_726_803_669e-4,
             -3.394_570_995_346_575e-12,
-            -9.133_470_692_857_960e-4,
+            -9.133_470_692_857_96e-4,
             9.133_470_726_803_705e-4,
         ),
         (
@@ -241,7 +243,7 @@ fn classic_mos_intrinsic_op_matches_captured_c() {
             9,
             9.133_470_726_803_669e-4,
             -3.394_570_995_346_575e-12,
-            -9.133_470_692_857_960e-4,
+            -9.133_470_692_857_96e-4,
             9.133_470_726_803_705e-4,
         ),
     ] {
@@ -257,7 +259,7 @@ fn classic_mos_intrinsic_op_matches_captured_c() {
             ] {
                 let got = plot.value(name, 0).unwrap().re;
                 assert!(
-                    (got - expected).abs() <= 1e-6 * expected.abs() + 1e-15,
+                    (got - expected).abs() <= oracle_math::product_add(1e-6, expected.abs(), 1e-15),
                     "level {level}, polarity {polarity}, {name}: Rust {got:e}, C {expected:e}"
                 );
             }
@@ -316,10 +318,9 @@ fn classic_mos_intrinsic_transient_matches_c() {
         for polarity in [1., -1.] {
             let deck = format!(
                 "classic MOS transient observations\n\
-                vd d 0 PWL(0 {} 2n {})\nvg g 0 PWL(0 {} 2n {})\nvs s 0 0\n\
+                vd d 0 PWL(0 {} 2n {polarity})\nvg g 0 PWL(0 {} 2n {})\nvs s 0 0\n\
                 vb b 0 PWL(0 {} 2n {})\n{}\n.tran 20p 2n 0 5p\n",
                 0.4 * polarity,
-                polarity,
                 2.2 * polarity,
                 2.6 * polarity,
                 -0.8 * polarity,
@@ -333,7 +334,7 @@ fn classic_mos_intrinsic_transient_matches_c() {
                     let x = sample(&ours, name, time);
                     let y = sample(&c, name, time);
                     assert!(
-                        (x - y).abs() <= 1e-3 * y.abs() + 1e-12,
+                        (x - y).abs() <= oracle_math::product_add(1e-3, y.abs(), 1e-12),
                         "level {level}, polarity {polarity}, {name} at {time}: Rust {x:e}, C {y:e}"
                     );
                 }
@@ -352,9 +353,9 @@ fn physical_mos_intrinsic_asks_use_the_solved_charge_rates() {
     let [width, length, multiplicity] = [6e-6, 1e-6, 3.];
     let oxide = 3.9 * 8.854_214_871e-12 / 20e-9 * width * length;
     let cqgs = multiplicity * (0.3e-9 * width) * 2e5;
-    let cqgd = multiplicity * (0.4e-9 * width) * 1e5;
-    let cqgb = multiplicity * (0.1e-9 * length + oxide) * 3e5;
-    let ig = cqgs + cqgd + cqgb;
+    let gate_drain_charge = multiplicity * (0.4e-9 * width) * 1e5;
+    let gate_bulk_charge = multiplicity * (oracle_math::product_add(0.1e-9, length, oxide)) * 3e5;
+    let ig = cqgs + gate_drain_charge + gate_bulk_charge;
     for level in [1, 3, 6, 9] {
         let gain = if level == 6 { "kc=60u" } else { "kp=60u" };
         for (kind, polarity) in [("nmos", 1.), ("pmos", -1.)] {
@@ -388,7 +389,7 @@ fn physical_mos_intrinsic_asks_use_the_solved_charge_rates() {
                 // total drain and bulk currents, including the junction
                 // displacement. Remove only the drain overlap term to
                 // obtain CD; source ask is C's negative-sum convention.
-                let id = f64::mul_add(-polarity, at("i(vd)"), cqgd);
+                let id = f64::mul_add(-polarity, at("i(vd)"), gate_drain_charge);
                 let ib = -polarity * at("i(vb)");
                 for (name, expected) in [
                     ("@m1[id]", id),
@@ -400,7 +401,8 @@ fn physical_mos_intrinsic_asks_use_the_solved_charge_rates() {
                 ] {
                     let got = at(name);
                     assert!(
-                        (got - expected).abs() <= 2e-6 * expected.abs() + 1e-12,
+                        (got - expected).abs()
+                            <= oracle_math::product_add(2e-6, expected.abs(), 1e-12),
                         "level {level}, {kind}, {name} at {}: {got:e} != {expected:e}",
                         at("time")
                     );

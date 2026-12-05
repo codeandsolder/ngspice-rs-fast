@@ -106,12 +106,12 @@ fn scoped_cards_round_trip_and_expand_in_instance_order() {
     assert_eq!(expanded.measurements.len(), 2);
     assert_eq!(expanded.fourier.len(), 1);
     assert_eq!(expanded.fourier[0].vectors[0].vector.name(), "v(out)");
-    assert!(
-        expanded
-            .devices
+    assert!(expanded.devices.iter().all(|device| {
+        !device
+            .nodes
             .iter()
-            .all(|device| !device.nodes.iter().any(|node| node.ends_with(".rail")))
-    );
+            .any(|node| node.as_bytes().ends_with(b".rail"))
+    }));
     let config = RunConfig::from_netlist(&parsed.netlist).unwrap();
     let request = config.plan_for(&parsed.netlist.analyses[0]).unwrap();
     assert_eq!(request.initial_conditions().len(), 2);
@@ -138,10 +138,22 @@ fn unused_definitions_do_not_emit_frontend_requests() {
     )
     .unwrap();
     assert!(expanded.output.is_empty());
-    assert!(expanded.measurements.is_empty());
-    assert!(expanded.fourier.is_empty());
-    assert!(expanded.initial_conditions.is_empty());
-    assert!(expanded.nodesets.is_empty());
+    assert_eq!(
+        expanded.measurements,
+        [] as [ngspice_rs::netlist::ast::MeasureCard; 0]
+    );
+    assert_eq!(
+        expanded.fourier,
+        [] as [ngspice_rs::netlist::ast::FourierCard; 0]
+    );
+    assert_eq!(
+        expanded.initial_conditions,
+        [] as [ngspice_rs::netlist::ast::NodeHintCard; 0]
+    );
+    assert_eq!(
+        expanded.nodesets,
+        [] as [ngspice_rs::netlist::ast::NodeHintCard; 0]
+    );
     assert_eq!(expanded.options.len(), 2);
 }
 
