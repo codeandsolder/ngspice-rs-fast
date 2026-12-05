@@ -71,7 +71,7 @@ fn qualify(w: &Witness) -> anyhow::Result<()> {
             let actual = circuit
                 .device(device)
                 .ok_or_else(|| anyhow::anyhow!("missing device {device}"))?
-                .observation_parameter(parameter, &config.context())?
+                .observation_parameter(parameter, &config.context().model_context())?
                 .ok_or_else(|| anyhow::anyhow!("missing {device}[{parameter}]"))?;
             anyhow::ensure!(
                 (actual - expected).abs() <= expected.abs() * 1e-14,
