@@ -69,7 +69,14 @@ const VARIANTS: &[(&str, &str)] = &[
 
 const ANALYSES: &[(&str, &str)] = &[
     ("op", ".op"),
-    ("dc", ".dc vg 0 1.1 0.1"),
+    // A constitutive-law comparison must use a converged DC solution.
+    // The pinned C default RDSMOD=1 sweep can stop 3.09 uV away from its
+    // own tight independent OP at VG=.9 V. Use the same tighter Newton
+    // criteria in both solvers; leave the vector comparison budget intact.
+    (
+        "dc",
+        ".options reltol=1e-10 abstol=1e-15 vntol=1e-12\n.dc vg 0 1.1 0.1",
+    ),
     ("ac", ".ac dec 3 1e3 1e11"),
     ("noise", ".noise v(d) vg dec 3 1e3 1e10"),
     ("pz", ".pz g 0 d 0 vol pz"),
@@ -214,6 +221,40 @@ fn bsim4_mode_and_analysis_matrix_matches_c() {
         let deck = inverter(extra);
         let c = c_plots(&binary, &deck, &label);
         compare(&c[0], &rust_plots(&deck)[0], &label);
+    }
+}
+
+/// The reference sweep must agree with independent operating points, not
+/// merely with another continuation trajectory. Test both sweep directions
+/// at the original failing bias, using a convergence budget tighter than
+/// the vector comparison and no change to the device equations.
+#[test]
+#[ignore = "requires absolute NGSPICE_BIN; independent RDSMOD=1 DC convergence"]
+fn rdsmod_dc_continuation_matches_independent_operating_point() {
+    let binary = PathBuf::from(std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN"));
+    assert!(binary.is_absolute());
+    let criteria = ".options reltol=1e-10 abstol=1e-15 vntol=1e-12";
+    let at_bias = amplifier("rdsmod=1", &format!("{criteria}\n.op"))
+        .replace("vg g 0 dc 0.7 ac 1", "vg g 0 dc 0.9 ac 1");
+    let reference = c_plots(&binary, &at_bias, "rdsmod1-independent-op");
+    let rust_op = rust_plots(&at_bias);
+    compare(&reference[0], &rust_op[0], "rdsmod1-independent-op");
+    for (label, card, row) in [
+        ("rdsmod1-ascending", ".dc vg 0 1.1 0.1", 9),
+        ("rdsmod1-descending", ".dc vg 1.1 0 -0.1", 2),
+    ] {
+        let deck = amplifier("rdsmod=1", &format!("{criteria}\n{card}"));
+        let oracle = c_plots(&binary, &deck, label);
+        let port = rust_plots(&deck);
+        compare(&oracle[0], &port[0], label);
+        for (circuit, plot) in [("C", &oracle[0]), ("Rust", &port[0])] {
+            let at = plot.value("v(d)", row).unwrap().re;
+            let expected = reference[0].value("v(d)", 0).unwrap().re;
+            assert!(
+                (at - expected).abs() <= 1e-9,
+                "{label} {circuit}: {at:.17e} vs independent C OP {expected:.17e}"
+            );
+        }
     }
 }
 
@@ -495,6 +536,108 @@ fn bsim4_nqs_partition_regions_match_c() {
                 for (c, rust) in c.iter().zip(&rust) {
                     compare(c, rust, &label);
                 }
+            }
+        }
+    }
+}
+
+/// Compare instantaneous physical samples to a substantially finer
+/// numerical companion trajectory. Refine the C step once more and
+/// independently require the two C estimates to agree at every port time.
+/// In particular, do not use C's first backward-difference gate current
+/// as an estimate of the exact one-sided derivative at that step's end.
+fn compare_refined_transient(coarse: &Plot, fine: &Plot, rust: &Plot, label: &str) {
+    let times = |plot: &Plot| {
+        plot.column("time")
+            .unwrap()
+            .iter()
+            .map(|t| t.re)
+            .collect::<Vec<_>>()
+    };
+    let coarse_grid = times(coarse);
+    let fine_grid = times(fine);
+    let rust_grid = times(rust);
+    assert!(coarse_grid.len() > rust_grid.len());
+    assert!(fine_grid.len() > coarse_grid.len());
+    assert!(!rust_grid.is_empty());
+    assert_eq!(rust_grid[0].to_bits(), fine_grid[0].to_bits());
+    assert!((rust_grid[rust_grid.len() - 1] - fine_grid[fine_grid.len() - 1]).abs() <= 1e-24);
+    for variable in fine.variables() {
+        let name = variable.name.as_str();
+        let fine_values: Vec<_> = fine.column(name).unwrap().iter().map(|v| v.re).collect();
+        let coarse_values: Vec<_> = coarse.column(name).unwrap().iter().map(|v| v.re).collect();
+        let actual = rust
+            .column(name)
+            .unwrap_or_else(|| panic!("{label}: port has no {name}"));
+        let scale = fine_values.iter().map(|v| v.abs()).fold(0., f64::max);
+        let sample = |grid: &[f64], values: &[f64], time: f64| {
+            let k = grid.partition_point(|&t| t < time).clamp(1, grid.len() - 1);
+            let weight = (time - grid[k - 1]) / (grid[k] - grid[k - 1]);
+            weight.mul_add(values[k] - values[k - 1], values[k - 1])
+        };
+        for (&time, value) in rust_grid.iter().zip(actual) {
+            let expected = sample(&fine_grid, &fine_values, time);
+            let bound = 1e-3_f64.mul_add(expected.abs(), 1e-6_f64.mul_add(scale, 1e-30));
+            let coarse_sample = sample(&coarse_grid, &coarse_values, time);
+            assert!(
+                (coarse_sample - expected).abs() <= bound,
+                "{label} {name} at {time:e}: C reference refinement {coarse_sample:e} vs {expected:e}"
+            );
+            assert!(
+                (value.re - expected).abs() <= bound,
+                "{label} {name} at {time:e}: port {:e}, C {expected:e}",
+                value.re
+            );
+        }
+    }
+}
+
+/// Compare the augmented physical transient against the ordinary C NQS
+/// companion. The two derivative sources force the physical derivative
+/// array without changing the transistor's electrical circuit.
+#[test]
+#[ignore = "requires absolute NGSPICE_BIN; augmented BSIM4 NQS transient"]
+fn bsim4_augmented_physical_transient_matches_c() {
+    let binary = PathBuf::from(std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN"));
+    assert!(binary.is_absolute());
+    for (family, polarity) in [("nmos", 1.), ("pmos", -1.)] {
+        for drain in [0.4, -0.4] {
+            for (cap, xpart, acnqs) in [(0, 0., 0), (1, 0.5, 1), (2, 1., 0)] {
+                let label = format!("{family} d={drain} cap={cap} xpart={xpart}");
+                let deck = format!(
+                    "Augmented BSIM4 transient\nvd d 0 {}\nvg g 0 SIN({} {} 5G 0 0 90)\nvs s 0 {}\nvb b 0 {}\nm1 d g s b mm l=0.1u w=2u m=2\n.model mm {family} level=54 capmod={cap} trnqsmod=1 acnqsmod={acnqs} xpart={xpart} vth0={} toxe=2n cgdo=1n cgso=2n cgbo=1n\n.options reltol=1e-8 abstol=1e-15 vntol=1e-9\n.save v(d) v(g) v(s) v(b) i(vd) i(vg) i(vs) i(vb) v(m1#charge)\n.tran 0.1p 50p 0 0.1p\n.end\n",
+                    polarity * (drain + 0.1),
+                    polarity * 1.1,
+                    polarity * 0.1,
+                    polarity * 0.1,
+                    polarity * -0.6,
+                    polarity * 0.5,
+                );
+                // The normalized deficit represents charge on the order of
+                // 1e-18 C, well below the default 1e-14 C charge floor.
+                // Ask the adaptive physical solver to resolve that state,
+                // rather than forcing every timepoint onto the oracle grid.
+                let physical = deck
+                    .replace("vntol=1e-9", "vntol=1e-9 chgtol=1e-22")
+                    .replace(
+                        ".tran ",
+                        "b1 first 0 v=1p*ddt(v(s))\nb2 out 0 v=1p*ddt(v(first))\nr1 out 0 1k\n.tran ",
+                    );
+                let coarse = c_plots(
+                    &binary,
+                    &deck.replace("50p 0 0.1p", "50p 0 0.0005p"),
+                    &label,
+                );
+                let fine = c_plots(
+                    &binary,
+                    &deck.replace("50p 0 0.1p", "50p 0 0.00025p"),
+                    &label,
+                );
+                let rust = rust_plots(&physical);
+                assert_eq!(coarse.len(), 1, "{label}: C plot count");
+                assert_eq!(fine.len(), 1, "{label}: refined C plot count");
+                assert_eq!(rust.len(), 1, "{label}: Rust plot count");
+                compare_refined_transient(&coarse[0], &fine[0], &rust[0], &label);
             }
         }
     }

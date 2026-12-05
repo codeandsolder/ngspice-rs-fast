@@ -749,13 +749,62 @@ mod tests {
         assert_eq!(resistance, Dderivs::default());
     }
 
+    /// Closed-form forward charge partials from the independent rational law.
+    fn reference_transit_partials(
+        thermal: &Thermal,
+        bias: DistortionBias,
+        multiplier: Real,
+        gmin: Real,
+    ) -> [Real; 7] {
+        let vtn = thermal.vt * thermal.nf;
+        let exponential = (bias.vbe / vtn).exp();
+        let saturation = thermal.is_be * multiplier;
+        let diode_current = saturation * (exponential - 1.);
+        let shunt_current = gmin * bias.vbe;
+        let current = diode_current + shunt_current;
+        let current_first = saturation * exponential / vtn + gmin;
+        let current_second = saturation * exponential / vtn.powi(2);
+        let current_third = saturation * exponential / vtn.powi(3);
+        let itf = thermal.itf * multiplier;
+        let denom = current + itf;
+        let rational = current.powi(3) / denom.powi(2);
+        let triple_itf = 3. * itf;
+        let rational_first = current.powi(2) * (current + triple_itf) / denom.powi(3);
+        let rational_second = 6. * current * itf.powi(2) / denom.powi(4);
+        let triple_current = 3. * current;
+        let rational_third = 6. * itf.powi(2) * (itf - triple_current) / denom.powi(5);
+        let charge_scale = thermal.tf * thermal.xtf * (bias.vbc * thermal.vtf_factor).exp();
+        let charge_first = rational_first * current_first;
+        let second_curvature = rational_second * current_first.powi(2);
+        let second_slope = rational_first * current_second;
+        let charge_second = second_curvature + second_slope;
+        let third_curvature = rational_third * current_first.powi(3);
+        let third_cross = 3. * rational_second * current_first * current_second;
+        let third_slope = rational_first * current_third;
+        let charge_third = third_curvature + third_cross + third_slope;
+        let ovtf = thermal.vtf_factor;
+        let second_linear = thermal.tf * current_second;
+        let second_nonlinear = charge_scale * charge_second;
+        let third_linear = thermal.tf * current_third;
+        let third_nonlinear = charge_scale * charge_third;
+        [
+            second_linear + second_nonlinear,
+            charge_scale * ovtf * charge_first,
+            charge_scale * ovtf.powi(2) * rational,
+            third_linear + third_nonlinear,
+            charge_scale * ovtf * charge_second,
+            charge_scale * ovtf.powi(2) * charge_first,
+            charge_scale * ovtf.powi(3) * rational,
+        ]
+    }
+
     #[test]
     fn transit_time_tensor_matches_closed_form_for_all_optional_factors() {
         // With qb=1, write forward charge as TF*c + K*c^3/(c+ITF)^2,
         // K=TF*XTF*exp(VBC*OVTF). Independently differentiate the
         // rational function in c, then apply the chain rule and the
         // VBC exponential derivatives. No Dderivs operations here.
-        let m = 2.3;
+        let multiplier = 2.3;
         let bias = DistortionBias {
             vbe: 0.77,
             vbc: -0.2,
@@ -771,48 +820,34 @@ mod tests {
             "tf=0.4n vtf=2 itf=20m",
             "xtf=3 vtf=2 itf=20m",
         ] {
-            let t = thermal(&format!("is=1e-15 {model}"), 85., true);
+            let thermal_model = thermal(&format!("is=1e-15 {model}"), 85., true);
             let gmin = 1e-12;
-            let junctions = distortion_junctions(&t, bias, m, gmin);
-            let qb = distortion_base_charge(&t, bias, m, &junctions);
-            let d = distortion_forward_diffusion(&t, bias, m, &junctions, &qb);
-            let vtn = t.vt * t.nf;
-            let ev = (bias.vbe / vtn).exp();
-            let is = t.is_be * m;
-            let c = is * (ev - 1.) + gmin * bias.vbe;
-            let dc = is * ev / vtn + gmin;
-            let ddc = is * ev / vtn.powi(2);
-            let dddc = is * ev / vtn.powi(3);
-            let itf = t.itf * m;
-            let denom = c + itf;
-            let f = c.powi(3) / denom.powi(2);
-            let df = c.powi(2) * (c + 3. * itf) / denom.powi(3);
-            let ddf = 6. * c * itf.powi(2) / denom.powi(4);
-            let dddf = 6. * itf.powi(2) * (itf - 3. * c) / denom.powi(5);
-            let k = t.tf * t.xtf * (bias.vbc * t.vtf_factor).exp();
-            let fp = df * dc;
-            let fpp = ddf * dc.powi(2) + df * ddc;
-            let fppp = dddf * dc.powi(3) + 3. * ddf * dc * ddc + df * dddc;
-            let ovtf = t.vtf_factor;
-            for (actual, expected) in [
-                (d.d2_p2, t.tf * ddc + k * fpp),
-                (d.d2_pq, k * ovtf * fp),
-                (d.d2_q2, k * ovtf.powi(2) * f),
-                (d.d3_p3, t.tf * dddc + k * fppp),
-                (d.d3_p2q, k * ovtf * fpp),
-                (d.d3_pq2, k * ovtf.powi(2) * fp),
-                (d.d3_q3, k * ovtf.powi(3) * f),
-            ] {
+            let junctions = distortion_junctions(&thermal_model, bias, multiplier, gmin);
+            let qb = distortion_base_charge(&thermal_model, bias, multiplier, &junctions);
+            let tensor =
+                distortion_forward_diffusion(&thermal_model, bias, multiplier, &junctions, &qb);
+            let expected = reference_transit_partials(&thermal_model, bias, multiplier, gmin);
+            let actual = [
+                tensor.d2_p2,
+                tensor.d2_pq,
+                tensor.d2_q2,
+                tensor.d3_p3,
+                tensor.d3_p2q,
+                tensor.d3_pq2,
+                tensor.d3_q3,
+            ];
+            for (actual, expected) in actual.into_iter().zip(expected) {
+                let relative = expected.abs() * 1e-12;
                 assert!(
-                    (actual - expected).abs() <= expected.abs() * 1e-12 + 1e-30,
+                    (actual - expected).abs() <= relative + 1e-30,
                     "{model}: {actual:e} != {expected:e}"
                 );
             }
             let reverse = DistortionBias { vbe: -0.2, ..bias };
-            let junctions = distortion_junctions(&t, reverse, m, gmin);
-            let qb = distortion_base_charge(&t, reverse, m, &junctions);
+            let junctions = distortion_junctions(&thermal_model, reverse, multiplier, gmin);
+            let qb = distortion_base_charge(&thermal_model, reverse, multiplier, &junctions);
             assert_eq!(
-                distortion_forward_diffusion(&t, reverse, m, &junctions, &qb),
+                distortion_forward_diffusion(&thermal_model, reverse, multiplier, &junctions, &qb),
                 Dderivs::default()
             );
         }

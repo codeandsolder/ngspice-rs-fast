@@ -9,7 +9,7 @@
 //! `show all : model` in C, and the bin C bound (or its "could not find a
 //! valid modelname" failure) is compared with the card the port's resolver
 //! selects after subcircuit expansion (or its parse error). C spells a
-//! subcircuit-local model `x1:nch.1`; the port flattens it to `x1.nch.1`.
+//! subcircuit-local model `x1:nch.1`; the port preserves that identity.
 //!
 //! Ordinary `cargo test` never needs C: everything here is `#[ignore]`d.
 
@@ -58,7 +58,7 @@ fn c_selection(tag: usize, body: &str) -> Option<String> {
         .filter(|name| !name.bytes().all(|byte| byte == b'?'))
         .collect();
     assert_eq!(names.len(), 1, "{text}");
-    Some(names[0].replace(':', "."))
+    Some(names[0].to_owned())
 }
 
 /// The bin the port's device reports, or `None` for its explicit binning
@@ -86,7 +86,7 @@ fn rust_selection(body: &str) -> Option<String> {
         .find(|device| device.designator == 'm')
         .unwrap();
     match resolver.resolve(device) {
-        Ok(resolved) => Some(resolved.unwrap().card().name.clone()),
+        Ok(selection) => Some(selection.unwrap().card().name.clone()),
         Err(error) => {
             let message = error.to_string();
             if let SpiceError::NotYetPorted { .. } = error {
@@ -184,7 +184,7 @@ m1 a b 0 0 nch w=4u l=1u
         Some("nch.01"),
         Some("nch"),
         Some("nch.1"),
-        Some("x1.nch.2"),
+        Some("x1:nch.2"),
         Some("nch.1"),
         None,
         None,

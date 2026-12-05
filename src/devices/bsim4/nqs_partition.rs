@@ -5,6 +5,48 @@
 //! physical terminal order. Transient and PZ callers own their distinct
 //! equilibrium charge sources and all charge-deficit stamping.
 use super::fields::{Instance, Model, SizeParam};
+use crate::maths::taylor::Constitutive;
+use crate::primitives::SpiceResult;
+use std::cmp::Ordering;
+
+/// Physical charge represented by one unit of the normalized deficit.
+pub(super) const NQS_SCALE: f64 = 1e-9;
+
+fn partition_fallback<S: Constitutive>(channel: &S, xpart: f64, oxide_area: f64) -> Option<f64> {
+    let threshold = 1e-5 * oxide_area;
+    if matches!(
+        channel.compare(threshold),
+        Some(Ordering::Less | Ordering::Equal)
+    ) && matches!(
+        channel.compare(-threshold),
+        Some(Ordering::Greater | Ordering::Equal)
+    ) {
+        Some(if xpart < 0.5 {
+            0.4
+        } else if xpart > 0.5 {
+            0.
+        } else {
+            0.5
+        })
+    } else {
+        None
+    }
+}
+
+/// Local drain fraction, with the same inclusive charge threshold as the
+/// scalar companion. Comparisons are executed on the constitutive germ so
+/// crossing either charge threshold is visible to the event locator.
+pub(super) fn local_drain_fraction<S: Constitutive>(
+    xpart: f64,
+    oxide_area: f64,
+    channel: &S,
+    drain: S,
+) -> SpiceResult<S> {
+    partition_fallback(channel, xpart, oxide_area).map_or_else(
+        || drain.divide(channel),
+        |value| Ok(channel.constant(value)),
+    )
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Orientation {
@@ -120,14 +162,7 @@ impl NqsPartition {
         local_drain_charge: f64,
         h: &Instance,
     ) -> Self {
-        if channel_charge.abs() <= 1e-5 * oxide_area {
-            let value = if xpart < 0.5 {
-                0.4
-            } else if xpart > 0.5 {
-                0.
-            } else {
-                0.5
-            };
+        if let Some(value) = partition_fallback(&channel_charge, xpart, oxide_area) {
             let fraction = Fraction::constant(value);
             return orientation.pair(fraction, fraction.complementary());
         }
@@ -242,6 +277,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn physical_partition_selects_one_sided_thresholds() -> crate::primitives::SpiceResult<()> {
+        use crate::maths::taylor::{Jet, differential::Differential};
+        let oxide = 0.25;
+        let threshold = 1e-5 * oxide;
+        for (xpart, fallback) in [(0., 0.4_f64), (0.5, 0.5), (1., 0.)] {
+            for (charge, slope, outside) in [
+                (0., 0., false),
+                (threshold, 0., false),
+                (-threshold, 0., false),
+                (threshold, threshold, true),
+                (threshold, -threshold, false),
+                (-threshold, threshold, false),
+                (-threshold, -threshold, true),
+            ] {
+                let channel = Differential::<1>::variable(0, Jet::affine(2, charge, slope))?;
+                let drain = Differential::constant(2, charge * 0.25);
+                let fraction = super::local_drain_fraction(xpart, oxide, &channel, drain)?;
+                if outside {
+                    assert_eq!(fraction.value.value().to_bits(), 0.25_f64.to_bits());
+                    assert!((fraction.value.coefficients()[1] + 0.25).abs() <= 1e-15);
+                    assert!((fraction.value.coefficients()[2] - 0.25).abs() <= 1e-15);
+                } else {
+                    assert_eq!(fraction.value.value().to_bits(), fallback.to_bits());
+                    assert!(fraction.value.coefficients()[1..].iter().all(|v| *v == 0.));
+                    assert!(fraction.gradient.iter().all(Option::is_none));
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

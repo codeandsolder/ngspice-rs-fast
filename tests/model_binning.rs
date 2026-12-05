@@ -215,7 +215,7 @@ m1 a b 0 0 nch w=1u l=1u
     // the subcircuit body; the last declared local bin wins there.
     let roots = "m2 d g 0 0 nch w=1u l=0.7u\nm3 d g 0 0 nch w=1u l=2u\nm4 d g 0 0 nch w=5u l=1u\n";
     let body = format!("{local}{BINS}{roots}");
-    assert_eq!(selected_named(&body, "m.x1.m1"), "x1.nch.2");
+    assert_eq!(selected_named(&body, "m.x1.m1"), "x1:nch.2");
     assert_eq!(selected_named(&body, "m2"), "nch.1");
     assert_eq!(selected_named(&body, "m4"), "nch.3");
     // Root bins are used when the body declares none.
@@ -238,9 +238,9 @@ m1 a b 0 0 nch w=10u l=1u
 .ends
 ";
     let message = rejected(&format!("{narrow}{BINS}"));
-    assert!(message.contains("model 'x1.nch'"), "{message}");
+    assert!(message.contains("model 'x1:nch'"), "{message}");
     let message = rejected(&format!("{narrow}.model nch nmos level=1\n"));
-    assert!(message.contains("'x1.nch.1'"), "{message}");
+    assert!(message.contains("'x1:nch.1'"), "{message}");
     // An exact local model still shadows root bins.
     let exact = "\
 x1 d g inv
@@ -252,12 +252,12 @@ m1 a b 0 0 nch w=1u l=1u
     // The local exact model shadows the root bins; a root instance still uses
     // them, so nothing is an unused declaration.
     let both = format!("{exact}{BINS}m2 d g 0 0 nch w=1u l=0.7u\n");
-    assert_eq!(selected_named(&both, "m.x1.m1"), "x1.nch");
+    assert_eq!(selected_named(&both, "m.x1.m1"), "x1:nch");
     assert_eq!(selected_named(&both, "m2"), "nch.1");
 }
 
 #[test]
-fn root_models_may_not_join_a_local_bin_set() {
+fn dormant_root_models_do_not_join_local_bins() {
     let local = "\
 x1 d g inv
 .subckt inv a b
@@ -265,15 +265,15 @@ m1 a b 0 0 nch w=1u l=1u
 .model nch.1 nmos level=8 lmin=0.5u lmax=2u wmin=0.5u wmax=20u
 .ends
 ";
-    for intruder in [
-        ".model x1.nch.7 nmos level=8 lmin=0.5u lmax=2u wmin=0.5u wmax=20u\n",
-        ".model x1.nch nmos level=8\n",
-    ] {
-        let message = rejected(&format!("{local}{intruder}"));
-        assert!(
-            message.contains("binned subcircuit models 'x1.nch.<n>'"),
-            "{message}"
-        );
+    for separator in [".", ":"] {
+        for suffix in ["", ".7"] {
+            let root = format!(
+                ".model x1{separator}nch{suffix} nmos level=8 lmin=0.5u lmax=2u wmin=0.5u wmax=20u\n"
+            );
+            for body in [format!("{local}{root}"), format!("{root}{local}")] {
+                assert_eq!(selected_named(&body, "m.x1.m1"), "x1:nch.1");
+            }
+        }
     }
 }
 
@@ -510,7 +510,14 @@ m2 a b 0 0 nch w=1u l=1u
     let expanded = expand_subcircuits(&deck, &scope, SubcircuitLimits::default()).unwrap();
     assert_eq!(
         names(expanded.models.iter()),
-        ["x1.nch.10", "x1.nch.2", "x2.nch.10", "x2.nch.2"]
+        [
+            "x1:nch.10",
+            "x1:nch.2",
+            "x1:nch.10",
+            "x2:nch.10",
+            "x2:nch.2",
+            "x2:nch.10"
+        ]
     );
     let resolver = ModelResolver::new(&expanded.models).unwrap();
     for instance in expanded.devices.iter().filter(|d| d.designator == 'm') {
@@ -642,5 +649,5 @@ fn retained_bin_expressions_are_validated_without_instantiating_dormant_models()
     let unselected = "m1 d g 0 0 nch w=1u l=1u\n.model nch.1 nmos level=8 lmin=.5u lmax=1.5u wmin=.5u wmax=2u\n.model nch.2 nmos level=8 lmin=1.5u lmax=3u wmin=.5u wmax=2u vth0={missing}\n";
     assert!(elaborate(unselected).to_string().contains("missing"));
     let local = "x1 d g inv\n.subckt inv a b\nm1 a b 0 0 nch w=1u l=1u\n.model nch.1 nmos level=8 lmin=0.5u lmax=2u wmin=0.5u wmax=2u\n.ends\n.model nch nmos level=1 vto={missing}\n";
-    assert_eq!(selected_named(local, "m.x1.m1"), "x1.nch.1");
+    assert_eq!(selected_named(local, "m.x1.m1"), "x1:nch.1");
 }
