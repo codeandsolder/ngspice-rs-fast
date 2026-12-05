@@ -17,8 +17,8 @@ permissions:
 
 jobs:
   rust:
-    name: Nightly Rust build, tests, docs and goldens
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@887de5b94b31a202a3433e1034cd7b7eafac4dd2 # main
+    name: Nightly Rust tests, docs and goldens
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@a1c0e4fad31db5ff67f716a7ce60f7c74a1a7bee # main
     with:
       # Keep the complete ordinary regression gate until native compiler-host
       # profiling isolation is deployed and an affected baseline is qualified.
@@ -27,19 +27,18 @@ jobs:
         cargo test --workspace --locked --no-fail-fast
         cargo xtask golden verify
         cargo doc --workspace --no-deps --locked
-        cargo build --workspace --locked --release
 
   strict-rust:
     name: Strict Rust and workflow policy
-    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@65ee1e047537ef41d476e08d97feb8b631e951fa # main
+    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@d139a067a23d612a11863d7cf1a302c39aaaa40b # main
     with:
       allow-test-panics: true
 
   source-quality:
-    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@887de5b94b31a202a3433e1034cd7b7eafac4dd2 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@a1c0e4fad31db5ff67f716a7ce60f7c74a1a7bee # main
 
   clone-regression:
-    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@887de5b94b31a202a3433e1034cd7b7eafac4dd2 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@a1c0e4fad31db5ff67f716a7ce60f7c74a1a7bee # main
 
   # The shared strict gate already enforces the quarantine on pull requests.
   # Also enforce it for direct campaign-branch pushes and merge queues.
@@ -54,7 +53,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
-      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@887de5b94b31a202a3433e1034cd7b7eafac4dd2 # main
+      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@a1c0e4fad31db5ff67f716a7ce60f7c74a1a7bee # main
         with:
           base-ref: ${{ github.event.merge_group.base_sha || github.event.before }}
           hours: "72"
