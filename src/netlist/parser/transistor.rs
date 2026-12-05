@@ -21,31 +21,74 @@ use super::syntax::{
 
 type Connections<'a> = (Vec<&'a Token>, &'a Token);
 
+/// A positioned candidate split, independent of which model table is used.
+#[derive(Clone, Copy)]
+struct Candidate<'a> {
+    terminals: &'a [Token],
+    model: &'a Token,
+    setters: &'a [Token],
+}
+
+impl<'a> Candidate<'a> {
+    fn at(arguments: &'a [Token], ports: usize) -> Option<Self> {
+        let (terminals, rest) = arguments.split_at_checked(ports)?;
+        let (model, setters) = rest.split_first()?;
+        (terminals.iter().all(Token::is_name_like) && model.is_name_like()).then_some(Self {
+            terminals,
+            model,
+            setters,
+        })
+    }
+
+    fn instance(
+        self,
+        card: &crate::netlist::card::RawCard,
+        name: String,
+        designator: char,
+        auto_gnd: bool,
+        parameters: Vec<ParameterAssignment>,
+    ) -> DeviceInstance {
+        DeviceInstance {
+            code_ports: Vec::new(),
+            name,
+            designator,
+            nodes: self
+                .terminals
+                .iter()
+                .map(|node| canonical_node(node, auto_gnd))
+                .collect(),
+            model: Some(self.model.text.to_ascii_lowercase()),
+            parameters,
+            location: card.location.clone(),
+        }
+    }
+
+    fn parse(self, input: &mut Input<'a>, name: String, designator: char) -> Result<ParsedCard> {
+        input.input = winnow::stream::TokenSlice::new(self.setters);
+        let parameters = parameters(input, designator)?;
+        Ok(ParsedCard::Device(self.instance(
+            input.state.card,
+            name,
+            designator,
+            input.state.auto_gnd,
+            parameters,
+        )))
+    }
+}
+
 pub(super) fn transistor_card<'a>(input: &mut Input<'a>) -> Result<ParsedCard> {
     let (instance, designator) = named_device("qm").parse_next(input)?;
-    let (connections, parameters) = cut_err(|input: &mut Input<'a>| {
-        let connections = if designator == 'q' {
+    cut_err(|input: &mut Input<'a>| {
+        let (nodes, _) = if designator == 'q' {
             bjt_connections(input)?
         } else {
             mos_connections(input)?
         };
-        let parameters = parameters(input, designator)?;
-        Ok((connections, parameters))
+        let candidate = Candidate::at(input.state.card.arguments(), nodes.len())
+            .ok_or_else(|| malformed(input, "invalid positioned transistor candidate"))?;
+        candidate.parse(input, instance.text.to_ascii_lowercase(), designator)
     })
-    .parse_next(input)?;
-    let (nodes, model) = connections;
-    Ok(ParsedCard::Device(DeviceInstance {
-        code_ports: Vec::new(),
-        name: instance.text.to_ascii_lowercase(),
-        designator,
-        nodes: nodes
-            .into_iter()
-            .map(|node| canonical_node(node, input.state.auto_gnd))
-            .collect(),
-        model: Some(model.text.to_ascii_lowercase()),
-        parameters,
-        location: input.state.card.location.clone(),
-    }))
+    .parse_next(input)
 }
 
 fn is_declared_model(input: &Input<'_>, token: &Token) -> bool {
@@ -270,4 +313,28 @@ fn invalid_parameter(input: &mut Input<'_>) -> Result<ParameterAssignment> {
         input,
         "unsupported transistor flags or additional/non-scalar parameters",
     ))
+}
+
+#[cfg(test)]
+mod candidate_tests {
+    use super::*;
+    use crate::netlist::source::parse_deck_text;
+    use std::path::Path;
+
+    #[test]
+    fn candidate_boundaries_do_not_depend_on_model_visibility() {
+        let deck = parse_deck_text(
+            Path::new("candidate.cir"),
+            "Test\nM1 D G S FIRST SECOND W=1u L=2u\n",
+        );
+        let card = crate::netlist::card::RawCard::parse(&deck.lines[0]).unwrap();
+        let first = Candidate::at(card.arguments(), 3).unwrap();
+        let second = Candidate::at(card.arguments(), 4).unwrap();
+        assert_eq!(first.model.text.to_ascii_lowercase(), "first");
+        assert_eq!(second.model.text.to_ascii_lowercase(), "second");
+        assert_eq!(first.setters[0].text.to_ascii_lowercase(), "second");
+        assert_eq!(second.setters[0].text.to_ascii_lowercase(), "w");
+        assert_eq!(second.terminals.len(), 4);
+        assert!(Candidate::at(card.arguments(), 7).is_none());
+    }
 }
