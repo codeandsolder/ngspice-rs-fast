@@ -297,8 +297,22 @@ avoid decomposing multiplication by one. The separately scaled complex
 arithmetic retains its exponent-bearing intermediate. The instantaneous physical load uses order-zero
 differential arithmetic and independent storage constraints; the verified
 trajectory supplies accepted local charge rates. BSIM4's frequency-specific AC
-reassembly does not imply time-domain memory. Transient NQS modes are
-explicitly outside this implementation.
+reassembly does not imply time-domain memory. The transient NQS selector
+instead adds an absolute charge-deficit coordinate (not a voltage relative
+to source prime). With normalized deficit charge `q_dump = 1e-9 * q_def`,
+equilibrium channel charge `q_eq = -(q_gate + q_bulk)`, and relaxation
+`r = g_crg * q_dump / CoxWL`, the hidden equation is
+`r + d(q_dump - q_eq)/dt = 0`. Its equation scale is polarity times instance
+multiplicity. Drain and source receive the orientation-aware partitions of
+the relaxation current and the gate receives their negative sum, scaled
+by the terminal charge multiplier. Intrinsic quasi-static terminal charge
+is replaced by this coupling; junction and overlap storage remains.
+The signed difference is the independent non-electrical physical storage
+pair; equilibrium and deficit observations retain their separate reference
+companion value/rate pairs without imposing two continuity constraints on
+one channel state. The low-charge partition comparisons use the same
+guarded threshold as the scalar companion; AC NQS selection remains
+independent.
 
 BSIM3 v3.3 uses the prepared physical producer for all four quasi-static
 charge modes and the exact augmented NQS equations. The native v3.2 setup
