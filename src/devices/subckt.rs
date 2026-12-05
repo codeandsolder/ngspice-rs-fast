@@ -567,10 +567,10 @@ fn source_model_references(
         .iter()
         .zip(raw)
         .filter_map(|(device, source)| {
-            if matches!(device.designator, 'q' | 'm')
+            if matches!(device.designator, 'q' | 'm' | 'r' | 'c' | 'l')
                 && let Some(source) = source
             {
-                source.transistor_retention_reference()
+                source.model_retention_reference()
             } else {
                 model_reference(device).map(str::to_owned)
             }
