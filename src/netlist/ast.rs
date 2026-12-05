@@ -438,9 +438,9 @@ pub struct DeviceInstance {
     pub name: String,
     /// Designator letter, lowercased.
     pub designator: char,
-    /// Connection nodes, in terminal order, as supplied. Q instances retain
-    /// three or four ports; an omitted substrate is not injected here. Circuit
-    /// elaboration must ground it as INP2Q does.
+    /// Connection nodes, in terminal order, as supplied. For source Q/M cards
+    /// these describe a syntactic projection; physical binding scans the
+    /// positioned source candidates after hierarchy expansion.
     pub nodes: Vec<NodeName>,
     /// Typed A-instance ports, stored separately from ordinary analog nodes.
     pub code_ports: Vec<CodePort>,

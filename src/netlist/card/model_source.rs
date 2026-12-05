@@ -187,16 +187,22 @@ fn is_model_name(word: &str) -> bool {
     !suffix.is_empty()
 }
 
+/// The reference source counter returns a model-word index including
+/// the instance name. It is not a physical terminal count.
+pub(super) fn transistor_model_word(raw: &str, designator: char) -> Option<usize> {
+    let compact = compact_setters(&raw.to_ascii_lowercase());
+    match designator {
+        'q' => bjt_model_word(&compact),
+        'm' => mos_model_word(&compact),
+        _ => None,
+    }
+}
+
 pub(super) fn reference(raw: &str, designator: char) -> Option<String> {
     let mut words = raw.split_ascii_whitespace();
     let candidate = match designator {
         'q' | 'm' => {
-            let compact = compact_setters(&raw.to_ascii_lowercase());
-            let index = if designator == 'q' {
-                bjt_model_word(&compact)
-            } else {
-                mos_model_word(&compact)
-            }?;
+            let index = transistor_model_word(raw, designator)?;
             // The reference extracts this word from the original card, not
             // the temporary whitespace-compacted counter input.
             if index < 2 {

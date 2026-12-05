@@ -1,27 +1,25 @@
-//! Bounded Q/M instance grammars from `inp2q.c`, `inp2m.c`, `bjt/bjt.c`
-//! and `mos1/mos1.c`. The declaration index follows C's earliest-model terminal
-//! scan, including forward references and node/model-name collisions. It does
-//! not select or validate a model backend or inject ports/defaults. An `M`
-//! card also recognises a binned reference: a name with no declaration of its
-//! own but a declared `<name>.<digits>` model, as `inp2m.c` falls back to
-//! `INPgetModBin` and `subckt.c` uses `model_name_match`. Which bin (if any)
-//! applies is decided later by `devices::models::ModelResolver`.
+//! Positioned variable-port Q/M syntax from `inp2q.c` and `inp2m.c`.
+//! Source card interpretation and the expanded physical model scan are
+//! distinct. Every possible connection/model boundary retains its ordered
+//! setter tail, including an error that matters only if that boundary wins.
 
 use winnow::Parser as _;
 use winnow::combinator::{alt, cut_err, opt, peek, repeat};
 use winnow::token::any;
 
 use crate::netlist::ast::{DeviceInstance, ParameterAssignment};
+use crate::netlist::card::RawCard;
 use crate::netlist::token::{Token, TokenKind};
+use crate::primitives::{SpiceError, SpiceResult};
+use winnow::stream::TokenSlice;
 
-use super::grammar::{Input, ParsedCard, Result, gap};
+use super::grammar::{Context, Failure, Input, ParsedCard, Result, gap};
+use super::scopes::ModelVisibility;
 use super::syntax::{
-    assignment, canonical_node, equals, leading_value, malformed, name, named, named_device, value,
+    assignment, canonical_node, equals, leading_value, malformed, named, named_device, value,
 };
 
-type Connections<'a> = (Vec<&'a Token>, &'a Token);
-
-/// A positioned candidate split, independent of which model table is used.
+/// A borrowed candidate split; the raw card owns every positioned token.
 #[derive(Clone, Copy)]
 struct Candidate<'a> {
     terminals: &'a [Token],
@@ -40,15 +38,68 @@ impl<'a> Candidate<'a> {
         })
     }
 
-    fn instance(
+    fn input(self, card: &'a RawCard, auto_gnd: bool) -> Input<'a> {
+        Input {
+            input: TokenSlice::new(self.setters),
+            state: Context {
+                card,
+                auto_gnd,
+                declared_models: ModelVisibility::default(),
+            },
+        }
+    }
+
+    fn parse_setters(
         self,
-        card: &crate::netlist::card::RawCard,
+        card: &'a RawCard,
+        auto_gnd: bool,
+        designator: char,
+    ) -> SpiceResult<Vec<ParameterAssignment>> {
+        (|input: &mut Input<'a>| parameters(input, designator))
+            .parse(self.input(card, auto_gnd))
+            .map_err(|error| error.into_inner().0)
+    }
+
+    fn validate_model(self, designator: char) -> SpiceResult<()> {
+        if designator == 'q'
+            && !self
+                .model
+                .text
+                .bytes()
+                .any(|byte| byte.is_ascii_alphabetic())
+        {
+            return Err(SpiceError::parse(
+                self.model.location.clone(),
+                "BJT model name must contain an ASCII alphabetic character",
+            ));
+        }
+        if self.model.number().is_some() {
+            let reference = if designator == 'q' {
+                "src/spicelib/parser/inp2q.c"
+            } else {
+                "src/spicelib/parser/inp2m.c"
+            };
+            return Err(SpiceError::not_yet_ported(
+                format!(
+                    "{}: numeric-looking transistor model names",
+                    self.model.location
+                ),
+                reference,
+            ));
+        }
+        Ok(())
+    }
+
+    fn source_instance(
+        self,
+        card: &'a RawCard,
         name: String,
         designator: char,
         auto_gnd: bool,
-        parameters: Vec<ParameterAssignment>,
-    ) -> DeviceInstance {
-        DeviceInstance {
+    ) -> SpiceResult<DeviceInstance> {
+        self.validate_model(designator)?;
+        let parameters = self.parse_setters(card, auto_gnd, designator)?;
+        Ok(DeviceInstance {
             code_ports: Vec::new(),
             name,
             designator,
@@ -60,134 +111,117 @@ impl<'a> Candidate<'a> {
             model: Some(self.model.text.to_ascii_lowercase()),
             parameters,
             location: card.location.clone(),
+        })
+    }
+}
+
+/// All possible boundaries for the C variable-port scan, in terminal order.
+fn boundaries(card: &RawCard, designator: char) -> impl Iterator<Item = Candidate<'_>> {
+    let maximum = if designator == 'q' { 5 } else { 7 };
+    (3..=maximum).map_while(|ports| Candidate::at(card.arguments(), ports))
+}
+
+/// A possible boundary and its independently parsed setter tail. Geometry
+/// must be available even when a preceding word is not a valid setter.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TransistorBoundary {
+    pub(crate) ports: usize,
+    pub(crate) parameters: SpiceResult<Vec<ParameterAssignment>>,
+    pub(crate) geometry: SpiceResult<Vec<ParameterAssignment>>,
+}
+
+fn geometry_parameters(input: &mut Input<'_>) -> Result<Vec<ParameterAssignment>> {
+    let mut geometry = Vec::new();
+    while let Some(token) = input.input.first() {
+        if ["l", "w", "nf", "wnflag"]
+            .iter()
+            .any(|keyword| token.is_keyword(keyword))
+        {
+            geometry.push(scalar_assignment(input, 'm')?);
+        } else {
+            any.parse_next(input)?;
         }
     }
+    Ok(geometry)
+}
 
-    fn parse(self, input: &mut Input<'a>, name: String, designator: char) -> Result<ParsedCard> {
-        input.input = winnow::stream::TokenSlice::new(self.setters);
-        let parameters = parameters(input, designator)?;
-        Ok(ParsedCard::Device(self.instance(
-            input.state.card,
-            name,
-            designator,
-            input.state.auto_gnd,
-            parameters,
-        )))
+pub(crate) fn transistor_boundaries(
+    card: &RawCard,
+    designator: char,
+    auto_gnd: bool,
+) -> Vec<TransistorBoundary> {
+    boundaries(card, designator)
+        .map(|candidate| TransistorBoundary {
+            ports: candidate.terminals.len(),
+            parameters: candidate
+                .validate_model(designator)
+                .and_then(|()| candidate.parse_setters(card, auto_gnd, designator)),
+            geometry: if designator == 'm' {
+                geometry_parameters
+                    .parse(candidate.input(card, auto_gnd))
+                    .map_err(|error| error.into_inner().0)
+            } else {
+                Ok(Vec::new())
+            },
+        })
+        .collect()
+}
+
+/// Choose a *source syntax* projection for the typed setters and value sites.
+/// This does not select a physical model. If the source counter designates
+/// a non-model word (for example a BJT exponent-spelled area), the first
+/// syntactically valid boundary supplies that projection instead.
+fn source_instance(
+    card: &RawCard,
+    name: &str,
+    designator: char,
+    auto_gnd: bool,
+) -> SpiceResult<DeviceInstance> {
+    let source_ports = card.transistor_source_ports();
+    let mut first_valid = None;
+    let mut first_error = None;
+    for candidate in boundaries(card, designator) {
+        let result = candidate.source_instance(card, name.to_owned(), designator, auto_gnd);
+        if Some(candidate.terminals.len()) == source_ports {
+            if result.is_ok() {
+                return result;
+            }
+            first_error = result.err();
+        } else {
+            match result {
+                Ok(instance) => {
+                    first_valid.get_or_insert(instance);
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
     }
+    first_valid.ok_or_else(|| {
+        first_error.unwrap_or_else(|| {
+            SpiceError::parse(
+                card.location.clone(),
+                "expected at least three terminals and a transistor model",
+            )
+        })
+    })
 }
 
 pub(super) fn transistor_card<'a>(input: &mut Input<'a>) -> Result<ParsedCard> {
     let (instance, designator) = named_device("qm").parse_next(input)?;
     cut_err(|input: &mut Input<'a>| {
-        let (nodes, _) = if designator == 'q' {
-            bjt_connections(input)?
-        } else {
-            mos_connections(input)?
-        };
-        let candidate = Candidate::at(input.state.card.arguments(), nodes.len())
-            .ok_or_else(|| malformed(input, "invalid positioned transistor candidate"))?;
-        candidate.parse(input, instance.text.to_ascii_lowercase(), designator)
+        let result = source_instance(
+            input.state.card,
+            &instance.text.to_ascii_lowercase(),
+            designator,
+            input.state.auto_gnd,
+        )
+        .map_err(|error| winnow::error::ErrMode::Cut(Failure(error)))?;
+        input.input = TokenSlice::new(&[]);
+        Ok(ParsedCard::Device(result))
     })
     .parse_next(input)
-}
-
-fn is_declared_model(input: &Input<'_>, token: &Token) -> bool {
-    token.is_name_like()
-        && input
-            .state
-            .declared_models
-            .contains(&token.text, input.state.card.designator() == Some('m'))
-}
-
-fn declared_model<'a>(input: &mut Input<'a>) -> Result<&'a Token> {
-    let token = peek(name("declared model name")).parse_next(input)?;
-    if !is_declared_model(input, token) {
-        return Err(malformed(
-            input,
-            "expected a model declared before .end (forward declarations are allowed)",
-        ));
-    }
-    // inpcom.c's inp_get_number_terminals assumes BJT model names contain an
-    // alphabetic character, so a purely numeric name is not a supported Q form.
-    if input.state.card.designator() == Some('q')
-        && !token.text.bytes().any(|byte| byte.is_ascii_alphabetic())
-    {
-        return Err(malformed(
-            input,
-            "BJT model name must contain an ASCII alphabetic character",
-        ));
-    }
-    // Numeric-looking model references are outside the bounded identifier
-    // grammar. In particular, ngspice-47+ rejects Q models named 123 or 123n
-    // during its front-end preprocessing, before terminal binding.
-    if token.number().is_some() {
-        return Err(gap(input, "numeric-looking transistor model names"));
-    }
-    any.parse_next(input)
-}
-
-fn bjt_connections<'a>(input: &mut Input<'a>) -> Result<Connections<'a>> {
-    let (collector, base, emitter) = (
-        name("collector terminal"),
-        name("base terminal"),
-        name("emitter terminal"),
-    )
-        .parse_next(input)?;
-    let mut nodes = vec![collector, base, emitter];
-    let candidate = peek(name("BJT model name or substrate terminal")).parse_next(input)?;
-    // INP2Q recognises a declared model as soon as the first three ports exist.
-    if !is_declared_model(input, candidate) {
-        nodes.push(name("substrate terminal").parse_next(input)?);
-        // VBIC's fifth/thermal terminal is deliberately outside this grammar.
-        if input
-            .input
-            .get(1)
-            .is_some_and(|token| is_declared_model(input, token))
-            && input
-                .input
-                .first()
-                .is_some_and(|token| !is_declared_model(input, token))
-        {
-            return Err(gap(input, "BJT fifth/thermal terminal syntax"));
-        }
-    }
-    let model = declared_model(input)?;
-    // Keep an omitted substrate omitted; INP2Q's implicit ground is elaboration.
-    Ok((nodes, model))
-}
-
-fn mos_connections<'a>(input: &mut Input<'a>) -> Result<Connections<'a>> {
-    let (drain, gate, source) = (
-        name("drain terminal"),
-        name("gate terminal"),
-        name("source terminal"),
-    )
-        .parse_next(input)?;
-    let candidate = peek(name("bulk terminal")).parse_next(input)?;
-    // C scans from the third port (for VDMOS), so a declared model at this slot
-    // cannot be silently treated as a bulk node for an ordinary MOS instance.
-    if is_declared_model(input, candidate) {
-        return Err(malformed(
-            input,
-            "expected bulk terminal before the MOS model (three-terminal VDMOS is not supported)",
-        ));
-    }
-    let bulk = name("bulk terminal").parse_next(input)?;
-    let candidate = peek(name("MOS model name")).parse_next(input)?;
-    if !is_declared_model(input, candidate) {
-        // C's SOI/HiSIM/thermal variants can take 5–7 ports; retain a loud gap.
-        if input
-            .input
-            .iter()
-            .skip(1)
-            .take(3)
-            .any(|token| is_declared_model(input, token))
-        {
-            return Err(gap(input, "MOS extra/thermal terminal syntax"));
-        }
-    }
-    let model = declared_model(input)?;
-    Ok((vec![drain, gate, source, bulk], model))
 }
 
 fn parameters(input: &mut Input<'_>, designator: char) -> Result<Vec<ParameterAssignment>> {

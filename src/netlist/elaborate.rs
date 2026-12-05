@@ -358,6 +358,35 @@ fn literalize_devices(
     Ok(())
 }
 
+/// Evaluate alternative transistor setter tails in the same occurrence
+/// scope, reusing already evaluated source sites rather than redrawing them.
+pub(crate) fn literalize_transistor_tail(
+    parameters: &mut [ParameterAssignment],
+    source: &DeviceInstance,
+    scope: &ParamScope,
+    budget: &mut EvalBudget,
+) -> SpiceResult<()> {
+    for parameter in &mut *parameters {
+        if let Some(value) = source
+            .parameters
+            .iter()
+            .find(|value| value.name == parameter.name && value.location == parameter.location)
+        {
+            *parameter = value.clone();
+        }
+    }
+    literalize_parameters(
+        parameters,
+        scope,
+        budget,
+        None,
+        (
+            ParameterOwner::Device(0),
+            scope.statistical_site(b"device", &source.name),
+        ),
+    )
+}
+
 /// Resolve all retained ordinary declarations in their defining parameter
 /// scope, including duplicates and nonselected bins. Prepared statistical
 /// models still need an actual occurrence to realize their draws.

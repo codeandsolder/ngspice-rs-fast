@@ -15,6 +15,7 @@ impl BinnedDeck {
         devices: &[DeviceInstance],
         models: &[ModelCard],
         resolver: &ModelResolver<'_>,
+        transistor_candidates: &BTreeMap<usize, crate::devices::subckt::TransistorCandidates>,
         noise_analysis: bool,
         prepared_initialization: &BoundInitializations,
         prepared_waveforms: &[(String, PreparedForcing)],
@@ -26,12 +27,15 @@ impl BinnedDeck {
         let binned: BTreeMap<_, _> = devices
             .iter()
             .enumerate()
-            .filter(|(_, instance)| {
+            .filter(|(index, instance)| {
                 instance.designator.eq_ignore_ascii_case(&'m')
-                    && instance.model.as_ref().is_some_and(|name| {
-                        resolver.model(name).is_none()
-                            && resolver.bin_candidates(name).next().is_some()
-                    })
+                    && (transistor_candidates
+                        .get(index)
+                        .is_some_and(|candidates| candidates.has_bins(resolver))
+                        || instance.model.as_ref().is_some_and(|name| {
+                            resolver.model(name).is_none()
+                                && resolver.bin_candidates(name).next().is_some()
+                        }))
             })
             .map(|(index, instance)| (instance.name.to_ascii_lowercase(), index))
             .collect();
@@ -42,6 +46,7 @@ impl BinnedDeck {
             devices: devices.to_vec(),
             models: models.to_vec(),
             binned,
+            transistor_candidates: transistor_candidates.clone(),
             noise_analysis,
             prepared_initialization: prepared_initialization.clone(),
             prepared_waveforms: prepared_waveforms.to_vec(),
@@ -176,10 +181,12 @@ impl BinnedDeck {
         setup.noise_analysis = self.noise_analysis;
         setup.resistor_overrides.fill(None);
         setup.instance_overrides.fill(None);
-        for instance in self
-            .edited_instances(baseline, context, edits)?
-            .into_values()
-        {
+        for (index, instance) in self.edited_instances(baseline, context, edits)? {
+            let instance = if let Some(candidates) = self.transistor_candidates.get(&index) {
+                candidates.bind(&instance, resolver)?
+            } else {
+                instance
+            };
             let ordinal = circuit
                 .device_index(&instance.name)
                 .ok_or_else(|| SpiceError::circuit("missing binned sweep device"))?;
@@ -272,6 +279,9 @@ impl BinnedDeck {
         let mut devices = self.devices.clone();
         for (index, instance) in self.edited_instances(baseline, context, edits)? {
             devices[index] = instance;
+        }
+        for (&index, candidates) in &self.transistor_candidates {
+            devices[index] = candidates.bind(&devices[index], resolver)?;
         }
         let mut setup = *context;
         setup.noise_analysis = self.noise_analysis;

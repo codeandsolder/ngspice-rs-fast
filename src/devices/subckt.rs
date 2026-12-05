@@ -129,6 +129,7 @@ pub struct ExpandedNetlist {
     pub prepared_initialization: crate::netlist::prepared_initialization::BoundInitializations,
     /// Top-level devices in deck order, `X` instances expanded in place.
     pub devices: Vec<DeviceInstance>,
+    pub(super) transistor_candidates: BTreeMap<usize, TransistorCandidates>,
     /// Explicit prepared forcing resolved in each flattened instance scope.
     pub prepared_waveforms: Vec<(String, super::prepared_waveform::PreparedForcing)>,
     pub(super) prepared_resistors: super::pwl_resistor::BoundResistors,
@@ -148,6 +149,62 @@ pub struct ExpandedNetlist {
     pub measurements: Vec<MeasureCard>,
     /// Fourier cards hoisted once per used definition, without operand renaming.
     pub fourier: Vec<FourierCard>,
+}
+
+/// Expanded alternatives retain the source order until the full model
+/// catalog (including forward-generated declarations) is available.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct TransistorCandidates {
+    alternatives: Vec<ExpandedTransistorBoundary>,
+    projection_len: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ExpandedTransistorBoundary {
+    nodes: Vec<String>,
+    model: String,
+    parameters: SpiceResult<Vec<ParameterAssignment>>,
+    geometry: SpiceResult<Vec<ParameterAssignment>>,
+}
+
+impl TransistorCandidates {
+    pub(super) fn bind(
+        &self,
+        source: &DeviceInstance,
+        resolver: &super::models::ModelResolver<'_>,
+    ) -> SpiceResult<DeviceInstance> {
+        let edits = &source.parameters[self.projection_len..];
+        for alternative in &self.alternatives {
+            let mut probe = source.clone();
+            probe.model = Some(alternative.model.clone());
+            if resolver.model(&alternative.model).is_none() {
+                if source.designator != 'm'
+                    || resolver.bin_candidates(&alternative.model).next().is_none()
+                {
+                    continue;
+                }
+                probe.parameters = alternative.geometry.clone()?;
+                probe.parameters.extend_from_slice(edits);
+            }
+            if resolver.probe_transistor(&probe)? {
+                probe.nodes.clone_from(&alternative.nodes);
+                probe.parameters = alternative.parameters.clone()?;
+                probe.parameters.extend_from_slice(edits);
+                return Ok(probe);
+            }
+        }
+        // Keep the ordinary missing-model/bin diagnostic when no boundary
+        // matches. The factory still validates the full backend contract.
+        resolver.resolve(source)?;
+        Ok(source.clone())
+    }
+
+    pub(super) fn has_bins(&self, resolver: &super::models::ModelResolver<'_>) -> bool {
+        self.alternatives.iter().any(|alternative| {
+            resolver.model(&alternative.model).is_none()
+                && resolver.bin_candidates(&alternative.model).next().is_some()
+        })
+    }
 }
 
 /// A subcircuit actual connection may be used in either domain. Do not
@@ -290,6 +347,7 @@ pub(crate) fn expand_with_prepared_output(
         limits,
         budget,
         devices: Vec::new(),
+        transistor_candidates: BTreeMap::new(),
         waveforms,
         prepared_waveforms: Vec::new(),
         resistors,
@@ -332,6 +390,7 @@ pub(crate) fn expand_with_prepared_output(
             .binder
             .map_or_else(Default::default, |binder| binder.bound),
         devices: expander.devices,
+        transistor_candidates: expander.transistor_candidates,
         prepared_waveforms: expander.prepared_waveforms,
         prepared_resistors: expander.prepared_resistors,
         prepared_bsim3_instances: expander.bsim3.into_names(),
@@ -839,7 +898,7 @@ struct Directives<'a> {
 
 #[derive(Clone, Copy)]
 enum ExpansionItem<'a> {
-    Device(usize),
+    Device(usize, Option<&'a crate::netlist::card::RawCard>),
     Model(usize),
     Frontend {
         location: &'a SourceLoc,
@@ -900,7 +959,7 @@ fn expansion_plan<'a>(
         // Programmatically constructed decks may have no source cards.
         return Ok((0..scope.models.len())
             .map(ExpansionItem::Model)
-            .chain((0..scope.devices.len()).map(ExpansionItem::Device))
+            .chain((0..scope.devices.len()).map(|index| ExpansionItem::Device(index, None)))
             .collect());
     }
     scope
@@ -914,7 +973,7 @@ fn expansion_plan<'a>(
             .map_err(|error| SpiceError::parse(location.clone(), error.to_string()))?;
         let action = match (card.kind, entry) {
             (ScopedCardKind::Device(index), _) => {
-                sequence.push(ExpansionItem::Device(index));
+                sequence.push(ExpansionItem::Device(index, Some(&card.source)));
                 continue;
             }
             (ScopedCardKind::Model(index), _) => {
@@ -954,6 +1013,7 @@ struct Expander<'a> {
     limits: SubcircuitLimits,
     budget: EvalBudget,
     devices: Vec<DeviceInstance>,
+    transistor_candidates: BTreeMap<usize, TransistorCandidates>,
     waveforms: PreparedIndex<'a>,
     resistors: super::pwl_resistor::Index,
     prepared_resistors: super::pwl_resistor::BoundResistors,
@@ -1219,8 +1279,8 @@ impl<'a> Expander<'a> {
         }
         let devices = directives.devices;
         for &item in directives.sequence {
-            let index = match item {
-                ExpansionItem::Device(index) => index,
+            let (index, source) = match item {
+                ExpansionItem::Device(index, source) => (index, source),
                 ExpansionItem::Model(index) => {
                     let card = locals
                         .last_mut()
@@ -1300,9 +1360,79 @@ impl<'a> Expander<'a> {
                     &mut self.budget,
                 )?;
             }
+            if let Some(card) = source
+                && matches!(original.designator, 'q' | 'm')
+            {
+                let candidates = self.transistor_candidates(card, original, &instance, scope);
+                self.transistor_candidates
+                    .insert(self.devices.len(), candidates);
+            }
             self.devices.push(instance);
         }
         Ok(())
+    }
+
+    fn transistor_candidates(
+        &mut self,
+        card: &crate::netlist::card::RawCard,
+        source: &DeviceInstance,
+        expanded: &DeviceInstance,
+        scope: &ParamScope,
+    ) -> TransistorCandidates {
+        let mut words = card
+            .arguments()
+            .iter()
+            .map(|token| token.text.to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        let source_ports = source.nodes.len();
+        for ((word, original), node) in words.iter_mut().zip(&source.nodes).zip(&expanded.nodes) {
+            if original != node {
+                word.clone_from(node);
+            }
+        }
+        if let Some((word, model)) = words.get_mut(source_ports).zip(expanded.model.as_ref()) {
+            word.clone_from(model);
+        }
+        let mut alternatives = Vec::new();
+        for boundary in crate::netlist::parser::transistor_boundaries(
+            card,
+            source.designator,
+            self.netlist.auto_gnd,
+        ) {
+            let projection = boundary.ports == source_ports;
+            let evaluate = |mut parameters: Vec<ParameterAssignment>, budget: &mut EvalBudget| {
+                crate::netlist::elaborate::literalize_transistor_tail(
+                    &mut parameters,
+                    source,
+                    scope,
+                    budget,
+                )?;
+                Ok(parameters)
+            };
+            let parameters = if projection {
+                Ok(expanded.parameters.clone())
+            } else {
+                boundary
+                    .parameters
+                    .and_then(|parameters| evaluate(parameters, &mut self.budget))
+            };
+            let geometry = boundary
+                .geometry
+                .and_then(|parameters| evaluate(parameters, &mut self.budget));
+            alternatives.push(ExpandedTransistorBoundary {
+                nodes: words[..boundary.ports]
+                    .iter()
+                    .map(|name| NodeTable::canonical_name(name, self.netlist.auto_gnd))
+                    .collect(),
+                model: words[boundary.ports].clone(),
+                parameters,
+                geometry,
+            });
+        }
+        TransistorCandidates {
+            alternatives,
+            projection_len: expanded.parameters.len(),
+        }
     }
 
     /// Rewrite instance-local device and node references in parameters.

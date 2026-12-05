@@ -308,6 +308,11 @@ impl RawCard {
         model_source::reference(&self.raw, self.designator()?)
     }
 
+    /// The source counter's model boundary, before any physical model lookup.
+    pub(crate) fn transistor_source_ports(&self) -> Option<usize> {
+        model_source::transistor_model_word(&self.raw, self.designator()?)?.checked_sub(1)
+    }
+
     /// The card's first token.
     #[must_use = "the first token identifies the card designator or directive"]
     pub fn first_token(&self) -> Option<&Token> {

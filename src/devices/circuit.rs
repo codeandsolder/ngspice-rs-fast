@@ -260,6 +260,7 @@ pub(crate) struct BinnedDeck {
     devices: Vec<crate::netlist::ast::DeviceInstance>,
     models: Vec<crate::netlist::ast::ModelCard>,
     binned: BTreeMap<String, usize>,
+    transistor_candidates: BTreeMap<usize, crate::devices::subckt::TransistorCandidates>,
     noise_analysis: bool,
     prepared_initialization: crate::netlist::prepared_initialization::BoundInitializations,
     prepared_waveforms: Vec<(String, crate::devices::prepared_waveform::PreparedForcing)>,
@@ -6811,6 +6812,11 @@ impl Circuit {
                 scale: context.geometry_scale,
                 ..Default::default()
             });
+        // Preserve the expanded source projection for future geometry edits.
+        let source_devices = expanded.devices.clone();
+        for (&index, alternatives) in &expanded.transistor_candidates {
+            expanded.devices[index] = alternatives.bind(&source_devices[index], &models)?;
+        }
         let mut circuit = Self {
             nodes: NodeTable::with_auto_gnd(netlist.auto_gnd),
             mutual_limits,
@@ -6845,9 +6851,10 @@ impl Circuit {
             &prepared_bsim3,
         )?;
         let binned_deck = BinnedDeck::capture(
-            &expanded.devices,
+            &source_devices,
             &expanded.models,
             &models,
+            &expanded.transistor_candidates,
             setup.noise_analysis,
             &expanded.prepared_initialization,
             &expanded.prepared_waveforms,

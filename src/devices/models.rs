@@ -748,6 +748,31 @@ impl<'a> ModelResolver<'a> {
             .map(|selected| selected.map(|declaration| declaration.bin.card))
     }
 
+    /// One physical scan probe: exact declaration first, then a geometry
+    /// bin. An absent or nonmatching bin does not end a terminal scan.
+    pub(super) fn probe_transistor(&self, instance: &DeviceInstance) -> SpiceResult<bool> {
+        let Some(name) = &instance.model else {
+            return Ok(false);
+        };
+        if self.model(name).is_some() {
+            return Ok(true);
+        }
+        if instance.designator != 'm' {
+            return Ok(false);
+        }
+        let candidates = self
+            .declarations
+            .bins(name)
+            .map(|declaration| (declaration, &declaration.bin));
+        if candidates.len() == 0 {
+            return Ok(false);
+        }
+        Ok(matches!(
+            select_bin(candidates, instance, &self.bin_options)?,
+            BinOutcome::Selected(_)
+        ))
+    }
+
     /// Select one indexed declaration after exact-name resolution failed.
     fn select_declaration(
         &self,
