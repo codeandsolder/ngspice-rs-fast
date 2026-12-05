@@ -99,37 +99,53 @@ impl ChannelStampContext {
 /// GIDL followed by GISL; the sum and multiplication order matches C.
 pub(super) fn leakage(h: &Instance, mult_i: f64, mut add: impl FnMut(i32, i32, f64)) {
     let (dp, gp, sp, bp) = (h.dNodePrime, h.gNodePrime, h.sNodePrime, h.bNodePrime);
-    let gidl = TerminalRow {
+    let drain_leakage = TerminalRow {
         drain: h.ggidld,
         gate: h.ggidlg,
         source: 0.,
         bulk: h.ggidlb,
     };
-    let gisl = TerminalRow {
+    let source_leakage = TerminalRow {
         drain: 0.,
         gate: h.ggislg,
         source: h.ggisls,
         bulk: h.ggislb,
     };
 
-    // stamp gidl
-    add(dp, dp, mult_i * gidl.drain);
-    add(dp, gp, mult_i * gidl.gate);
-    add(dp, sp, -(mult_i * ((gidl.gate + gidl.drain) + gidl.bulk)));
-    add(dp, bp, mult_i * gidl.bulk);
-    add(bp, dp, -(mult_i * gidl.drain));
-    add(bp, gp, -(mult_i * gidl.gate));
-    add(bp, sp, mult_i * ((gidl.gate + gidl.drain) + gidl.bulk));
-    add(bp, bp, -(mult_i * gidl.bulk));
-    // stamp gisl
-    add(sp, dp, -(mult_i * ((gisl.source + gisl.gate) + gisl.bulk)));
-    add(sp, gp, mult_i * gisl.gate);
-    add(sp, sp, mult_i * gisl.source);
-    add(sp, bp, mult_i * gisl.bulk);
-    add(bp, dp, mult_i * ((gisl.gate + gisl.source) + gisl.bulk));
-    add(bp, gp, -(mult_i * gisl.gate));
-    add(bp, sp, -(mult_i * gisl.source));
-    add(bp, bp, -(mult_i * gisl.bulk));
+    // stamp drain_leakage
+    add(dp, dp, mult_i * drain_leakage.drain);
+    add(dp, gp, mult_i * drain_leakage.gate);
+    add(
+        dp,
+        sp,
+        -(mult_i * ((drain_leakage.gate + drain_leakage.drain) + drain_leakage.bulk)),
+    );
+    add(dp, bp, mult_i * drain_leakage.bulk);
+    add(bp, dp, -(mult_i * drain_leakage.drain));
+    add(bp, gp, -(mult_i * drain_leakage.gate));
+    add(
+        bp,
+        sp,
+        mult_i * ((drain_leakage.gate + drain_leakage.drain) + drain_leakage.bulk),
+    );
+    add(bp, bp, -(mult_i * drain_leakage.bulk));
+    // stamp source_leakage
+    add(
+        sp,
+        dp,
+        -(mult_i * ((source_leakage.source + source_leakage.gate) + source_leakage.bulk)),
+    );
+    add(sp, gp, mult_i * source_leakage.gate);
+    add(sp, sp, mult_i * source_leakage.source);
+    add(sp, bp, mult_i * source_leakage.bulk);
+    add(
+        bp,
+        dp,
+        mult_i * ((source_leakage.gate + source_leakage.source) + source_leakage.bulk),
+    );
+    add(bp, gp, -(mult_i * source_leakage.gate));
+    add(bp, sp, -(mult_i * source_leakage.source));
+    add(bp, bp, -(mult_i * source_leakage.bulk));
 }
 
 #[derive(Clone, Copy)]
