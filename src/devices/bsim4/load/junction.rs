@@ -3,7 +3,9 @@
 //! charge also writes QBS/QBD (no integration here).
 use std::cmp::Ordering;
 
-use super::{DEXP, EXP_THRESHOLD, Instance, LoadCkt, MIN_EXP, Model, SizeParam, state};
+use super::{
+    EXP_THRESHOLD, Instance, LoadCkt, MIN_EXP, Model, SizeParam, limited_exponential, state,
+};
 use crate::devices::bsim_physics::{JunctionCapacitance, JunctionDepletion};
 use crate::devices::nonlinear::exponential_junction_at_argument;
 use crate::maths::taylor::{Constitutive, branch_call};
@@ -250,7 +252,7 @@ fn reverse_tunneling<S: Constitutive>(
     // quotient partials at very large reverse bias. Use it to lift the
     // original rounded argument rather than differentiating the quotient.
     let argument = voltage.compose_derivative(value, &derivative.clone().scale(-1.));
-    let (exponential, slope) = DEXP(argument.clone());
+    let (exponential, slope) = limited_exponential(argument.clone());
     let difference = if argument.primal().abs() < 0.5 {
         argument.exp_m1()
     } else {

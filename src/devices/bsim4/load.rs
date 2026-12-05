@@ -12,10 +12,6 @@
     reason = "preserves upstream C identifiers for equation-by-equation comparison"
 )] // C's member and local names.
 #![expect(
-    non_upper_case_globals,
-    reason = "constant names intentionally match the reference device equations"
-)] // C's `Charge_q`.
-#![expect(
     clippy::collapsible_if,
     reason = "preserves the reference conditional order and side-effect boundaries"
 )] // C's if nesting.
@@ -46,7 +42,8 @@ const MIN_EXP: f64 = 1.713_908_431e-15;
 const EXP_THRESHOLD: f64 = 34.0;
 const EPS0: f64 = 8.85418e-12;
 const EPSSI: f64 = 1.03594e-10;
-const Charge_q: f64 = 1.60219e-19;
+/// Historical compact-model charge constant, distinct from the host constant.
+const MODEL_CHARGE: f64 = 1.60219e-19;
 const DELTA_3: f64 = 0.02;
 const DELTA_4: f64 = 0.02;
 /// Smoothing coefficient.
@@ -60,7 +57,7 @@ fn sqrt(x: f64) -> f64 {
     x.sqrt()
 }
 /// `b4ld.c`'s `DEXP(A, B, C)` macro: returns `(B, C)`.
-fn DEXP<S: Constitutive>(argument: S) -> (S, S) {
+fn limited_exponential<S: Constitutive>(argument: S) -> (S, S) {
     use std::cmp::Ordering;
     if argument.compare(EXP_THRESHOLD) == Some(Ordering::Greater) {
         let slope = argument.constant(MAX_EXP);
@@ -103,7 +100,7 @@ impl LoadParameters {
 pub(super) fn load(
     model: &Model,
     here: &mut Instance,
-    pParam: &SizeParam,
+    size: &SizeParam,
     parameters: &LoadParameters,
     ckt: &mut impl LoadCkt,
 ) -> SpiceResult<()> {
@@ -114,22 +111,22 @@ pub(super) fn load(
     };
     parameters.junctions.current(here, ckt, junction_bias)?;
     let electrostatics =
-        channel::electrostatics(model, here, pParam, &parameters.electrostatics, &bias)?;
+        channel::electrostatics(model, here, size, &parameters.electrostatics, &bias)?;
     let transport = channel::transport(
         model,
         here,
-        pParam,
+        size,
         &parameters.transport,
         &bias,
         &electrostatics,
     )?;
-    let cdrain = leakage::evaluate(model, here, pParam, &bias, &electrostatics, &transport)?;
-    let charges = charge::intrinsic(model, here, pParam, ckt, &bias, &electrostatics, &transport)?;
-    if bias.ChargeComputationNeeded != 0 {
+    let cdrain = leakage::evaluate(model, here, size, &bias, &electrostatics, &transport)?;
+    let charges = charge::intrinsic(model, here, size, ckt, &bias, &electrostatics, &transport)?;
+    if bias.charge_needed {
         parameters.junctions.charge(here, ckt, junction_bias)?;
     }
     bias::commit(here, ckt, &bias);
-    if let Some(companion) = charge::companion(model, here, pParam, ckt, &bias, &charges)? {
+    if let Some(companion) = charge::companion(model, here, size, ckt, &bias, &charges)? {
         stamp::apply(model, here, ckt, &bias, cdrain, &companion);
     }
     Ok(())
