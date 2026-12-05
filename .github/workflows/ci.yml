@@ -23,6 +23,7 @@ jobs:
       # Keep the complete ordinary regression gate until native compiler-host
       # profiling isolation is deployed and an affected baseline is qualified.
       # Tracking: codeandsolder/sccache-deduplicated#604.
+      rustflags: auto
       plain-test-suites: |
         [{"name":"native","cargo":["--locked","--workspace"],"doctests":["--locked","--workspace"]}]
       command: |
