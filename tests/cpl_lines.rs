@@ -2,6 +2,9 @@
 //!
 //! Includes differential/common eigenmodes, actual cross-conductor coupling,
 //! zero-frequency resistive coupling, and explicit invalid model rejection.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::sync::Arc;
 
 use ngspice_rs::devices::MnaUnknowns;
@@ -59,7 +62,7 @@ fn dc_series_resistance_couples_both_ends_correctly() {
         &[4e-12, -0.5e-12, 3e-12],
     );
     let y = plan.admittance_at(0.).unwrap();
-    let inv_det = 1. / (3. * 4. - 1.);
+    let inv_det = 1. / (oracle_math::product_sub(3., 4., 1.));
     let expected = [[4. * inv_det, -inv_det], [-inv_det, 3. * inv_det]];
     for (i, row) in expected.iter().enumerate() {
         for (j, &entry) in row.iter().enumerate() {
@@ -630,35 +633,8 @@ fn coupled_multiconductor_transient_propagates_a_delayed_pulse_causally() {
 
 #[test]
 fn four_conductor_lc_corpus_transient_against_c_reference() {
-    // Adapted only at the source/load boundary from ngspice's
-    // tests/transmission/cpl3_4_line.cir. The R/L/G/C per-length upper
-    // triangles and 6.3 length are exactly those of the C fixture.
-    // C ngspice 47 generated the comparison samples on 2026-11-24.
-    let plot = run_transient_cpl(
-        "vin in 0 pulse(0 1 1n 0.2n 0.2n 5n 12n)\n\
-        rs in a1 100\n\
-        r2 a2 0 100\n\
-        r3 a3 0 100\n\
-        r4 a4 0 100\n\
-        p1 a1 a2 a3 a4 0 b1 b2 b3 b4 0 coupled\n\
-        rl1 b1 0 100\n\
-        rl2 b2 0 100\n\
-        rl3 b3 0 100\n\
-        rl4 b4 0 100\n\
-        .model coupled cpl\n\
-        + r=0.3 0 0 0 0.3 0 0 0.3 0 0.3\n\
-        + l=9n 5.4n 0 0 9n 5.4n 0 9n 5.4n 9n\n\
-        + g=0 0 0 0 0 0 0 0 0 0\n\
-        + c=0.35p -0.03p 0 0 0.35p -0.03p 0 0.35p -0.03p 0.35p\n\
-        + length=6.3 sections=64\n\
-        .tran 0.05n 6n 0 0.05n",
-    );
-    let times = transient_column(&plot, "time");
-    assert!(times.len() > 60);
-    // Interpolated from the 134-row ngspice 47 run on the source/loads
-    // above. This tests the C waveform shape, while the separate physical
-    // DC/AC oracles remain authoritative for continuous-line accuracy.
     const SAMPLES: [f64; 6] = [1.2e-9, 1.6e-9, 2e-9, 3e-9, 4e-9, 5e-9];
+
     const C_WAVEFORMS: [(&str, [f64; 6]); 4] = [
         (
             "v(a1)",
@@ -705,6 +681,36 @@ fn four_conductor_lc_corpus_transient_against_c_reference() {
             ],
         ),
     ];
+
+    // Adapted only at the source/load boundary from ngspice's
+    // tests/transmission/cpl3_4_line.cir. The R/L/G/C per-length upper
+    // triangles and 6.3 length are exactly those of the C fixture.
+    // C ngspice 47 generated the comparison samples on 2026-11-24.
+    let plot = run_transient_cpl(
+        "vin in 0 pulse(0 1 1n 0.2n 0.2n 5n 12n)\n\
+        rs in a1 100\n\
+        r2 a2 0 100\n\
+        r3 a3 0 100\n\
+        r4 a4 0 100\n\
+        p1 a1 a2 a3 a4 0 b1 b2 b3 b4 0 coupled\n\
+        rl1 b1 0 100\n\
+        rl2 b2 0 100\n\
+        rl3 b3 0 100\n\
+        rl4 b4 0 100\n\
+        .model coupled cpl\n\
+        + r=0.3 0 0 0 0.3 0 0 0.3 0 0.3\n\
+        + l=9n 5.4n 0 0 9n 5.4n 0 9n 5.4n 9n\n\
+        + g=0 0 0 0 0 0 0 0 0 0\n\
+        + c=0.35p -0.03p 0 0 0.35p -0.03p 0 0.35p -0.03p 0.35p\n\
+        + length=6.3 sections=64\n\
+        .tran 0.05n 6n 0 0.05n",
+    );
+    let times = transient_column(&plot, "time");
+    assert!(times.len() > 60);
+    // Interpolated from the 134-row ngspice 47 run on the source/loads
+    // above. This tests the C waveform shape, while the separate physical
+    // DC/AC oracles remain authoritative for continuous-line accuracy.
+
     for (name, reference) in C_WAVEFORMS {
         let values = transient_column(&plot, name);
         assert_eq!(values.len(), times.len());
@@ -912,8 +918,12 @@ fn lossy_coupled_three_conductor_y_is_reciprocal_and_positive_real() {
                 for col in 0..6 {
                     current = current + y.get(row, col).unwrap() * voltage[col];
                 }
-                power += voltage[row].re * current.re + voltage[row].im * current.im;
-                absolute += voltage[row].magnitude() * current.magnitude();
+                power += oracle_math::product_add(
+                    voltage[row].re,
+                    current.re,
+                    voltage[row].im * current.im,
+                );
+                absolute += oracle_math::product(voltage[row].magnitude(), current.magnitude());
             }
             assert!(
                 power >= -1e-10 * absolute.max(1e-12),
@@ -925,14 +935,18 @@ fn lossy_coupled_three_conductor_y_is_reciprocal_and_positive_real() {
 
 #[test]
 fn ideal_series_voltage_constraints_with_large_shunt_remain_exact() {
+    use ngspice_rs::analysis::RunConfig;
+
+    use ngspice_rs::netlist::{Parser, source::parse_deck_text};
+
+    use std::path::Path;
+
     // Zero R and L means zero total series impedance at DC. There is no
     // finite Y-matrix, but the conductor is still an ideal wire with
     // distributed shunt G*length; native branch MNA is the correct form.
     let plan = model(1, 1000., &[0.], &[0.], &[1.], &[1e-9]);
     assert!(plan.admittance_at(0.).is_err());
-    use ngspice_rs::analysis::RunConfig;
-    use ngspice_rs::netlist::{Parser, source::parse_deck_text};
-    use std::path::Path;
+
     let deck = "ideal zero series cable\n\
         v1 source 0 dc 1\n\
         rs source a 10\n\
@@ -1094,8 +1108,8 @@ fn noncommuting_three_conductor_modal_transport_matches_independent_reciprocal_b
         let [a, b, c] = [1e-9, 2e-9, 3e-9].map(|delay| pulse(time - delay));
         let expected = [
             0.0256 * a,
-            0.00512 * a + 0.128 * b,
-            0.001_024 * a + 0.0256 * b + 0.64 * c,
+            oracle_math::product_add(0.00512, a, 0.128 * b),
+            oracle_math::add_product(oracle_math::product_add(0.001_024, a, 0.0256 * b), 0.64, c),
         ];
         for (output, target) in outputs.iter().zip(expected) {
             let actual = output[index];
@@ -1125,7 +1139,7 @@ fn mismatched_modal_line_preserves_bidirectional_reflection_series() {
     assert!(times.len() > 300);
     for (&time, &actual) in times.iter().zip(&values) {
         let expected = (0_i32..6).fold(0., |sum, round_trip| {
-            let delay = (1. + 2. * f64::from(round_trip)) * 1e-9;
+            let delay = (oracle_math::add_product(1., 2., f64::from(round_trip))) * 1e-9;
             let pulse = ((time - delay - 1e-9) / 0.4e-9).clamp(0., 1.);
             ((8. / 9.) * (-1.0_f64 / 9.).powi(round_trip)).mul_add(pulse, sum)
         });
@@ -1215,7 +1229,7 @@ fn long_rank_one_dc_series_has_exact_ideal_mode_without_transfer_overflow() {
     );
     for (&a, &b) in a.iter().zip(&b) {
         assert!(
-            (a - b - 2. * expected).abs() < 1e-12,
+            (oracle_math::sub_product(a - b, 2., expected)).abs() < 1e-12,
             "exact ideal mode changed: {a}, {b}"
         );
     }
@@ -1335,7 +1349,11 @@ fn modal_trials_are_repeatable_across_rejection_and_history_pruning() {
         let wave = history.delay(0).unwrap().as_waveform().unwrap();
         assert_eq!(wave.last_time(), Some(time));
         assert!(wave.time(0).unwrap() <= time - longest);
-        assert!(wave.len() <= 2 + (longest / dt).ceil() as usize);
+        assert!(
+            wave.len()
+                <= 2 + oracle_math::grid_count((longest / dt).ceil())
+                    .expect("reference grid count is representable")
+        );
     }
 }
 
@@ -1372,7 +1390,7 @@ fn matched_noncommuting_modal_cable_does_not_propagate_roundoff_as_breakpoints()
             (a - (-0.054_018_275_760_412_925_f64).mul_add(p, 0.002_104_498_808_104_603 * q)).abs()
                 < 5e-9
         );
-        assert!((b - 0.020_776_513_182_879_8 * q).abs() < 5e-9);
+        assert!((oracle_math::sub_product(b, 0.020_776_513_182_879_8, q)).abs() < 5e-9);
     }
 }
 
@@ -1387,14 +1405,14 @@ fn matched_full_order_cable_preserves_all_wavefronts_without_event_explosion() {
     for n in [8_usize, 16, 32] {
         let index = |i: usize| f64::from(u32::try_from(i).unwrap());
         let diagonal: Vec<_> = (0..n)
-            .map(|i| 0.13 + 0.006 * index((5 * i + 3) % 11))
+            .map(|i| oracle_math::add_product(0.13, 0.006, index((5 * i + 3) % 11)))
             .collect();
         let sub: Vec<_> = (0..n)
             .map(|i| {
                 if i == 0 {
                     0.
                 } else {
-                    -0.015 - 0.002 * index((7 * i + 2) % 13)
+                    oracle_math::sub_product(-0.015, 0.002, index((7 * i + 2) % 13))
                 }
             })
             .collect();
@@ -1447,8 +1465,7 @@ fn matched_full_order_cable_preserves_all_wavefronts_without_event_explosion() {
         }
         for end in ['a', 'b'] {
             for i in 0..n {
-                let shunt = diagonal[i] * diagonal[i]
-                    + sub[i] * sub[i]
+                let shunt = oracle_math::product_add(diagonal[i], diagonal[i], sub[i] * sub[i])
                     + if i > 0 { sub[i] * diagonal[i - 1] } else { 0. }
                     + if i + 1 < n {
                         sub[i + 1] * diagonal[i]
@@ -1511,7 +1528,7 @@ fn matched_full_order_cable_preserves_all_wavefronts_without_event_explosion() {
                     .zip(&launch)
                     .zip(&slowness)
                     .map(|((&basis, &amplitude), &delay)| {
-                        basis * amplitude * pulse(time - 0.2 * delay)
+                        basis * amplitude * pulse(oracle_math::sub_product(time, 0.2, delay))
                     })
                     .sum::<f64>();
                 assert!(
@@ -1634,7 +1651,7 @@ fn noncommuting_singular_ac_cable_retains_exact_voltage_constraint() {
         let q = y12 / y11;
         let effective = y22 - y12 * q;
         let ratio = y11 / z;
-        let real = (0.5 * (ratio.magnitude() + ratio.re)).sqrt();
+        let real = (oracle_math::product(0.5, (ratio.magnitude() + ratio.re))).sqrt();
         let characteristic = Complex::new(real, ratio.im / (2. * real));
         let current = characteristic / (one + characteristic);
         let ideal = -q * current / (two + Complex::real(1000.) * effective + two * q * q * current);
@@ -1740,7 +1757,11 @@ fn coupled_loss_stage_converts_modes_at_sum_of_half_flight_times() {
     ] {
         let values = transient_column(&plot, node);
         for (&time, &actual) in times.iter().zip(&values) {
-            let expected = gain * launch(time, delay) + if direct { launch(time, 0.) } else { 0. };
+            let expected = oracle_math::product_add(
+                gain,
+                launch(time, delay),
+                if direct { launch(time, 0.) } else { 0. },
+            );
             assert!(
                 (actual - expected).abs() < 1e-9,
                 "{node}, t={time:e}: {actual:e} != {expected:e}"
@@ -1863,7 +1884,7 @@ fn resistor_delay_reference() -> Vec<[f64; 4]> {
     const TICKS: usize = 145;
     const DELAYS: [usize; 2] = [5, 8];
     const GAMMA: [f64; 2] = [1. / 6., -3. / 17.];
-    let det = 105. * 107.5 - 1.25 * 1.25;
+    let det = oracle_math::product_sub(105., 107.5, 1.25 * 1.25);
     let transmission = [
         [100. * 107.5 / det, -125. / det],
         [-125. / det, 100. * 105. / det],
@@ -1878,9 +1899,12 @@ fn resistor_delay_reference() -> Vec<[f64; 4]> {
                 for mode in 0..2 {
                     let mut outgoing = 0.;
                     for (source, &gain) in transmission[mode].iter().enumerate() {
-                        outgoing += gain * incident[tick][stage][1 - side][source]
-                            + (f64::from(u8::from(mode == source)) - gain)
-                                * incident[tick][stage][side][source];
+                        outgoing += oracle_math::product_add(
+                            gain,
+                            incident[tick][stage][1 - side][source],
+                            (f64::from(u8::from(mode == source)) - gain)
+                                * incident[tick][stage][side][source],
+                        );
                     }
                     let edge = (side == 0 && stage == 0) || (side == 1 && stage + 1 == STAGES);
                     if edge {
@@ -1889,11 +1913,12 @@ fn resistor_delay_reference() -> Vec<[f64; 4]> {
                             if side == 0 {
                                 result[arrival][mode] += outgoing;
                             } else {
-                                result[arrival][2 + mode] += (1. + GAMMA[mode]) * outgoing;
+                                result[arrival][2 + mode] +=
+                                    oracle_math::product(1. + GAMMA[mode], outgoing);
                                 let reflected = arrival + DELAYS[mode];
                                 if reflected < TICKS {
                                     incident[reflected][stage][side][mode] +=
-                                        GAMMA[mode] * outgoing;
+                                        oracle_math::product(GAMMA[mode], outgoing);
                                 }
                             }
                         }
@@ -1929,7 +1954,11 @@ fn noncommuting_lossy_sections_match_independent_resistor_delay_recurrence() {
                 .iter()
                 .enumerate()
                 .map(|(tick, impulse)| {
-                    let lag = time - f64::from(u32::try_from(tick).unwrap()) * 0.125e-9;
+                    let lag = oracle_math::sub_product(
+                        time,
+                        f64::from(u32::try_from(tick).unwrap()),
+                        0.125e-9,
+                    );
                     let pulse = ((lag - 1e-9) / 0.6e-9).clamp(0., 1.)
                         - ((lag - 9.6e-9) / 0.6e-9).clamp(0., 1.);
                     impulse[port] * pulse

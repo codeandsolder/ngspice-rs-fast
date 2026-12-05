@@ -61,8 +61,7 @@ fn report(start: Instant) {
     let elapsed = start.elapsed().as_secs_f64();
     let cells = f64::from(ROWS) * f64::from(COLUMNS);
     println!(
-        "{} cells, {elapsed:.3} s, {:.3} M cells/s",
-        cells,
+        "{cells} cells, {elapsed:.3} s, {:.3} M cells/s",
         cells / elapsed / 1e6
     );
 }

@@ -6,6 +6,9 @@
 //!
 //! The committed C goldens `m8_tf_*` are compared by `cargo xtask golden
 //! verify`; `tests/c_tf_reference.rs` compares further decks with live C.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{Plot, RunConfig, batch};
@@ -59,7 +62,7 @@ fn names(plot: &Plot) -> Vec<&str> {
 
 fn close(got: f64, want: f64, relative: f64) {
     assert!(
-        (got - want).abs() <= relative * want.abs() + 1e-12,
+        (got - want).abs() <= oracle_math::product_add(relative, want.abs(), 1e-12),
         "{got} != {want}"
     );
 }
@@ -192,13 +195,23 @@ fn a_finite_gain_non_inverting_amplifier_matches_its_closed_form() {
         let m = [
             [g(rs) + g(rin), -g(rin), 0.],
             [-g(rin), g(rin) + g(r1) + g(r2), -g(r2)],
-            [-a * g(rout), a * g(rout) - g(r2), g(r2) + g(rl) + g(rout)],
+            [
+                -a * g(rout),
+                oracle_math::product_sub(a, g(rout), g(r2)),
+                g(r2) + g(rl) + g(rout),
+            ],
         ];
         let b = [vin * g(rs), 0., iout];
         let det = |m: [[f64; 3]; 3]| {
-            m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-                - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+            oracle_math::add_product(
+                oracle_math::product_sub(
+                    m[0][0],
+                    oracle_math::product_sub(m[1][1], m[2][2], m[1][2] * m[2][1]),
+                    m[0][1] * (oracle_math::product_sub(m[1][0], m[2][2], m[1][2] * m[2][0])),
+                ),
+                m[0][2],
+                oracle_math::product_sub(m[1][0], m[2][1], m[1][1] * m[2][0]),
+            )
         };
         let mut columns = [m; 3];
         let mut x = [0.; 3];

@@ -1,4 +1,7 @@
 //! #112: topology-aware, independently reproducible reusable candidate plans.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -171,17 +174,30 @@ fn one_hundred_twenty_eight_typed_resistor_sites_keep_numeric_fidelity_and_aba_s
     let netlist = |values: &[f64]| {
         let mut body = String::from("v1 in 0 dc 10\n");
         for (index, value) in values.iter().enumerate() {
-            body.push_str(&format!(".param p{index}={value:.17e}\n"));
+            std::fmt::Write::write_fmt(&mut body, format_args!(".param p{index}={value:.17e}\n"))
+                .expect("writing to a String succeeds");
             let (pos, neg) = if index == 0 {
                 ("in", "out")
             } else {
                 ("out", "0")
             };
-            body.push_str(&format!("r{index} {pos} {neg} {{p{index}}}\n"));
+            std::fmt::Write::write_fmt(
+                &mut body,
+                format_args!("r{index} {pos} {neg} {{p{index}}}\n"),
+            )
+            .expect("writing to a String succeeds");
         }
         deck(&body)
     };
-    let starting: Vec<_> = (0..N).map(|index| 1000. + index as f64 * 7.).collect();
+    let starting: Vec<_> = (0..N)
+        .map(|index| {
+            oracle_math::add_product(
+                1000.,
+                oracle_math::exact_integer(index).expect("reference integer fits binary64"),
+                7.,
+            )
+        })
+        .collect();
     let names: Vec<_> = (0..N).map(|index| format!("p{index}")).collect();
     let inputs: Vec<_> = names.iter().map(String::as_str).collect();
     let plan = CircuitParameterPlan::new(netlist(&starting), &inputs).unwrap();
@@ -189,12 +205,28 @@ fn one_hundred_twenty_eight_typed_resistor_sites_keep_numeric_fidelity_and_aba_s
     let a: Vec<_> = starting
         .iter()
         .enumerate()
-        .map(|(index, value)| value * (1. + (index % 13) as f64 * 0.001))
+        .map(|(index, value)| {
+            value
+                * (oracle_math::add_product(
+                    1.,
+                    oracle_math::exact_integer(index % 13)
+                        .expect("reference integer fits binary64"),
+                    0.001,
+                ))
+        })
         .collect();
     let b: Vec<_> = starting
         .iter()
         .enumerate()
-        .map(|(index, value)| value * (1. + (index % 11) as f64 * 0.002))
+        .map(|(index, value)| {
+            value
+                * (oracle_math::add_product(
+                    1.,
+                    oracle_math::exact_integer(index % 11)
+                        .expect("reference integer fits binary64"),
+                    0.002,
+                ))
+        })
         .collect();
     for values in [&a, &b, &a, &starting] {
         session.update(values, &mut EvalBudget::default()).unwrap();
@@ -645,7 +677,7 @@ fn independent_temperature_uses_current_parameter_scope_and_fresh_model_setup() 
         let plot = request.run(&mut circuit, &config.context()).unwrap();
         close(
             plot.value("i(v1)", 0).unwrap().re,
-            -2. / (r * (1. + 0.01 * (temp - 27.))),
+            -2. / (r * (oracle_math::add_product(1., 0.01, temp - 27.))),
         );
     }
     assert!(

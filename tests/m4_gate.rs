@@ -1,5 +1,8 @@
 //! M4 bounded production gate: independent equations, conservation and ownership.
 //! C-golden DC/AC/common-time comparisons live in `xtask golden verify`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot, RunConfig};
 use ngspice_rs::devices::{
     AnalysisMode, Circuit, Forcing, Limit, LoadRequest, ModelContext, TransientTiming,
@@ -31,7 +34,7 @@ fn run(
 }
 fn close(a: f64, b: f64, relative: f64, absolute: f64) {
     assert!(
-        (a - b).abs() <= relative * b.abs() + absolute,
+        (a - b).abs() <= oracle_math::product_add(relative, b.abs(), absolute),
         "{a:e} != {b:e}"
     );
 }
@@ -106,7 +109,7 @@ fn bjt_forward_reverse_gain_kcl_and_polarity_are_physical() {
             pol * 0.62
         ));
         let p = run(&mut c, AnalysisKind::OperatingPoint, &[]).unwrap();
-        let ibe = 1e-14 * ((0.62 / VT).exp() - 1.);
+        let ibe = 1e-14 * (oracle_math::exp_delta((0.62 / VT)));
         let vbc = 0.62 - 2.;
         let arg = (3. * VT / (vbc * std::f64::consts::E)).powi(3);
         let ibc = -1e-14 * (1. + arg);
@@ -118,8 +121,16 @@ fn bjt_forward_reverse_gain_kcl_and_polarity_are_physical() {
         } else {
             (0., 1e-12 * -0.62)
         };
-        let ic = pol * (ibe - 1.5 * ibc - 1e-12 * vbc) + substrate_c;
-        let ib = pol * (ibe / 80. + ibc / 2. + 1e-12 * (0.62 + vbc)) + substrate_b;
+        let ic = oracle_math::product_add(
+            pol,
+            oracle_math::sub_product(oracle_math::sub_product(ibe, 1.5, ibc), 1e-12, vbc),
+            substrate_c,
+        );
+        let ib = oracle_math::product_add(
+            pol,
+            oracle_math::add_product(ibe / 80. + ibc / 2., 1e-12, 0.62 + vbc),
+            substrate_b,
+        );
         close(-p.value("i(vc)", 0).unwrap().re, ic, 1e-8, 1e-12);
         close(-p.value("i(vb)", 0).unwrap().re, ib, 1e-8, 1e-12);
         close(
@@ -137,11 +148,10 @@ fn mos1_cutoff_linear_saturation_reversal_and_polarity_follow_square_law() {
     for (family, pol) in [("nmos", 1.), ("pmos", -1.)] {
         for (vd, vg) in [(0.2_f64, 0.), (0.2, 2.), (2., 2.), (-0.2, 2.), (-2., 2.)] {
             let mut c = circuit(&format!(
-                "vd d 0 {}\nvg g 0 {}\nvb bulk 0 {}\nm1 d g 0 bulk mm w=10u l=1u\n.model mm {family}(vto={} kp=1e-4 lambda=0.02)",
+                "vd d 0 {}\nvg g 0 {}\nvb bulk 0 {}\nm1 d g 0 bulk mm w=10u l=1u\n.model mm {family}(vto={pol} kp=1e-4 lambda=0.02)",
                 pol * vd,
                 pol * vg,
-                pol * vd.min(0.),
-                pol
+                pol * vd.min(0.)
             ));
             let p = run(&mut c, AnalysisKind::OperatingPoint, &[]).unwrap();
             let vds = f64::abs(vd);
@@ -150,18 +160,25 @@ fn mos1_cutoff_linear_saturation_reversal_and_polarity_follow_square_law() {
             let channel = if over <= 0. {
                 0.
             } else if vds >= over {
-                0.5 * 1e-3 * over * over * (1. + 0.02 * vds)
+                0.5 * 1e-3 * over * over * (oracle_math::add_product(1., 0.02, vds))
             } else {
-                1e-3 * vds * (over - 0.5 * vds) * (1. + 0.02 * vds)
+                1e-3 * vds
+                    * (oracle_math::sub_product(over, 0.5, vds))
+                    * (oracle_math::add_product(1., 0.02, vds))
             };
             let body = if vd < 0. {
                 0.
             } else if vd >= 3. * VT {
                 1e-14
             } else {
-                -1e-14 * ((-vd / VT).exp() - 1.)
+                -1e-14 * (oracle_math::exp_delta((-vd / VT)))
             };
-            let expected = pol * (vd.signum() * channel + body + 1e-12 * vd.max(0.));
+            let expected = pol
+                * (oracle_math::add_product(
+                    oracle_math::product_add(vd.signum(), channel, body),
+                    1e-12,
+                    vd.max(0.),
+                ));
             close(-p.value("i(vd)", 0).unwrap().re, expected, 1e-8, 1e-12);
             close(p.value("i(vg)", 0).unwrap().re, 0., 0., 1e-15);
         }
@@ -181,13 +198,14 @@ fn nonlinear_charge_companion_conserves_charge_on_accepted_timepoints() {
     let charge = |v: f64| 2e-6 * (1. - (1. - v).sqrt());
     let dynamic = |row: usize| {
         let v = p.value("v(in)", row).unwrap().re;
-        -p.value("i(v1)", row).unwrap().re - (1e-14 * ((v / VT).exp() - 1.) + 1e-12 * v)
+        -p.value("i(v1)", row).unwrap().re
+            - (oracle_math::product_add(1e-14, (v / VT).exp() - 1., 1e-12 * v))
     };
     let mut integrated = 0.;
     for row in 1..p.point_count() {
         let dt = p.value("time", row).unwrap().re - p.value("time", row - 1).unwrap().re;
         assert!(dt > 0.);
-        integrated += 0.5 * dt * (dynamic(row) + dynamic(row - 1));
+        integrated += oracle_math::product(0.5 * dt, dynamic(row) + dynamic(row - 1));
     }
     let change = charge(p.value("v(in)", p.point_count() - 1).unwrap().re) - charge(0.2);
     close(integrated, change, 1e-4, 1e-14);
@@ -205,7 +223,7 @@ fn all_device_charge_pairs_are_disposable_and_integrate_actual_nonlinear_q() {
         let solved = ngspice_rs::analysis::bias::solve_dc(
             &c,
             &context,
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None,
@@ -316,8 +334,10 @@ fn typed_nested_source_and_temperature_sweeps_are_bounded_and_nonmutating() {
     assert_eq!(p.variables()[0].name, "v(v-sweep)");
     assert!(p.variable_index("sweep(v2)").is_none());
     for row in 0..6 {
-        let inner = (row % 3) as f64 * 0.5;
-        let outer = 1. + (row / 3) as f64;
+        let inner =
+            oracle_math::exact_integer(row % 3).expect("reference integer fits binary64") * 0.5;
+        let outer =
+            1. + oracle_math::exact_integer(row / 3).expect("reference integer fits binary64");
         close(
             p.value("i(v1)", row).unwrap().re,
             (outer - inner) / 1e3,
@@ -401,7 +421,7 @@ fn transistor_small_signal_jacobians_are_derivatives_of_the_dc_equations() {
         let bias = ngspice_rs::analysis::bias::solve_dc(
             &c,
             &context,
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None,
@@ -527,7 +547,7 @@ fn gmin_stepping_resolves_a_singular_initial_jacobian_without_accepting_trials()
             setup.conductance(self.nodes[0], self.nodes[1]);
             Ok(true)
         }
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "x1"
         }
         fn designator(&self) -> char {
@@ -550,8 +570,8 @@ fn gmin_stepping_resolves_a_singular_initial_jacobian_without_accepting_trials()
             context.stamp(b, b, g)?;
             context.stamp(a, b, -g)?;
             context.stamp(b, a, -g)?;
-            context.stamp_rhs(a, g * v - v * v * v)?;
-            context.stamp_rhs(b, v * v * v - g * v)
+            context.stamp_rhs(a, oracle_math::product_sub(g, v, v * v * v))?;
+            context.stamp_rhs(b, oracle_math::product_sub(v * v, v, g * v))
         }
         fn assemble_small_signal(
             &self,
@@ -587,7 +607,7 @@ fn gmin_stepping_resolves_a_singular_initial_jacobian_without_accepting_trials()
     let solved = ngspice_rs::analysis::bias::solve_dc(
         &c,
         &ModelContext::default(),
-        &Default::default(),
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
         &[],
         None,
         None,
@@ -606,7 +626,7 @@ fn continuation_never_accepts_a_regularized_nonunique_final_circuit() {
         ngspice_rs::analysis::bias::solve_dc(
             &c,
             &ModelContext::default(),
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None

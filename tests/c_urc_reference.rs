@@ -15,6 +15,8 @@
 //!
 //! Ordinary `cargo test` never needs C: everything here is `#[ignore]`d.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
@@ -102,7 +104,7 @@ fn compare(tag: &str, cards: &str, asks: &[&str], relative: Real) {
             (relative, 1e-15)
         };
         assert!(
-            (got - want).abs() <= rel * want.abs() + abs,
+            (got - want).abs() <= oracle_math::product_add(rel, want.abs(), abs),
             "{tag}: {name}: port {got:e}, C {want:e}"
         );
         compared += 1;

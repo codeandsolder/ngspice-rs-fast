@@ -2,6 +2,9 @@
 //! (`devices::delay`, `Circuit::accept_transient_point`, the companion
 //! driver's breakpoint queue), exercised with a probe device independent of
 //! the transmission line that first uses it.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
@@ -43,7 +46,7 @@ struct Probe {
 }
 
 impl Device for Probe {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "probe"
     }
     fn designator(&self) -> char {
@@ -105,7 +108,7 @@ impl DelayLine for Probe {
         history: &DelayHistory,
         context: &DelayContext<'_>,
     ) -> SpiceResult<DelayUpdate> {
-        if context.time == 98. {
+        if oracle_math::equal(context.time, 98.) {
             return Err(SpiceError::circuit("delay accept refused"));
         }
         self.log.borrow_mut().push(Event::Accept {
@@ -280,7 +283,7 @@ fn failed_acceptance_leaves_every_history_unchanged() {
     let requested = circuit
         .accept_transient_point(&x, 0., &mut history, first, &acceptance(true))
         .unwrap();
-    assert!(requested.is_empty());
+    assert_eq!(requested, [] as [f64; 0]);
     assert!(history.depth() > 1);
     for age in 2..=history.depth() {
         assert_eq!(history.accepted(age), history.accepted(1));

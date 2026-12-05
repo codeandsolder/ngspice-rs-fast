@@ -20,6 +20,8 @@
 //!
 //! Ordinary `cargo test` never needs C: everything here is `#[ignore]`d.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
@@ -100,7 +102,7 @@ fn same_roots(ours: &Plot, theirs: &Plot) -> Result<(), String> {
     for kind in ["pole", "zero"] {
         let mut free = roots(ours, kind);
         for c in roots(theirs, kind) {
-            let bound = 1e-6 * c.magnitude() + 1e-9 * scale;
+            let bound = oracle_math::product_add(1e-6, c.magnitude(), 1e-9 * scale);
             let nearest = free
                 .iter()
                 .enumerate()

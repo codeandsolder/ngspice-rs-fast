@@ -1,4 +1,7 @@
 //! Opt-in equilibration: physical units, certified rank and failure policies.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::maths::equilibration::{MAX_SCALING_EXPONENT, RefinementPolicy, RefinementStatus};
 use ngspice_rs::maths::{
     EquilibratedComplexLu, EquilibratedDenseLu, EquilibratedSparseLu, Matrix, SparseMatrix, Vector,
@@ -19,7 +22,7 @@ fn matrices(values: &[&[f64]]) -> (SparseMatrix, Matrix) {
 
 fn close(got: f64, expected: f64) {
     assert!(
-        (got - expected).abs() <= 1e-13 * expected.abs() + 1e-28,
+        (got - expected).abs() <= oracle_math::product_add(1e-13, expected.abs(), 1e-28),
         "{got} != {expected}"
     );
 }
@@ -56,14 +59,20 @@ fn mixed_voltage_current_column_scales_pivot_repeated_rhs_and_owned_snapshots() 
             close(x.as_slice()[0], expected[0]);
             close(x.as_slice()[1], expected[1]);
             close(1e20 * x.as_slice()[1], b[0]);
-            close(x.as_slice()[0] + 2e20 * x.as_slice()[1], b[1]);
+            close(
+                oracle_math::add_product(x.as_slice()[0], 2e20, x.as_slice()[1]),
+                b[1],
+            );
             let error = sf.check_residual(&rhs, &x).unwrap();
             // Metadata is in original equation units, not R*M*C coordinates.
             let tol = 128.0 * f64::EPSILON * 2.0;
-            close(error.row_bounds[0], tol * (1e20 * x.max_abs() + b[0].abs()));
+            close(
+                error.row_bounds[0],
+                tol * (oracle_math::product_add(1e20, x.max_abs(), b[0].abs())),
+            );
             close(
                 error.row_bounds[1],
-                tol * ((1.0 + 2e20) * x.max_abs() + b[1].abs()),
+                tol * (oracle_math::product_add(1.0 + 2e20, x.max_abs(), b[1].abs())),
             );
             assert!(
                 error
@@ -133,11 +142,11 @@ fn complex_frequency_assembly_pivot_scales_phases_and_snapshot() {
         let tol = 128.0 * f64::EPSILON * 2.0;
         close(
             error.row_bounds[0],
-            tol * (1e20 * max_x + rhs[0].magnitude()),
+            tol * (oracle_math::product_add(1e20, max_x, rhs[0].magnitude())),
         );
         close(
             error.row_bounds[1],
-            tol * ((1.0 + 2e20) * max_x + rhs[1].magnitude()),
+            tol * (oracle_math::product_add(1.0 + 2e20, max_x, rhs[1].magnitude())),
         );
         assert!(
             error
@@ -263,7 +272,7 @@ fn coefficient_rhs_solution_and_original_residual_range_failures_are_explicit() 
         let df = EquilibratedDenseLu::new(&d).unwrap();
         // Third case overflows the original-unit normwise residual scale only
         // when checking a deliberately enormous candidate, not during solve.
-        if rhs == 1e-100 {
+        if oracle_math::equal(rhs, 1e-100) {
             assert!(
                 sf.check_residual(&Vector::zeros(1), &Vector::from_slice(&[f64::MAX]))
                     .is_err()
@@ -349,7 +358,7 @@ fn curtis_reid_balancing_solves_the_behavioural_zero_start_cycle() {
     assert!(refined.quality.maximum <= 1e-12);
     let x = &refined.solution;
     assert_eq!(x.as_slice()[0], 2.0);
-    assert!((x.as_slice()[1] / (-1e99 + 1e32 * 2.0) - 1.0).abs() < 1e-15);
+    assert!((x.as_slice()[1] / (oracle_math::add_product(-1e99, 1e32, 2.0)) - 1.0).abs() < 1e-15);
     assert!((x.as_slice()[2] + 2e-3).abs() < 1e-18);
     assert!((x.as_slice()[3] / 1e96 - 1.0).abs() < 1e-15);
     balanced.check_residual(&rhs, x).unwrap();
@@ -437,7 +446,7 @@ fn original_backward_error_enabled_vs_disabled_cost() {
                 (row.saturating_sub(1), -1.),
                 ((row + 1).min(order - 1), -1.),
             ] {
-                if col == row && coefficient != 4. {
+                if col == row && !oracle_math::equal(coefficient, 4.) {
                     continue;
                 }
                 matrix.add(row, col, coefficient).unwrap();

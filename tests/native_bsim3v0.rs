@@ -1,4 +1,7 @@
 //! Native v3.0 source binding and independent ngspice-47 circuit comparisons.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_conformance::fixtures::bsim3v0::Case;
@@ -362,7 +365,14 @@ fn explicit_initial_conditions_and_rejected_history() -> SpiceResult<()> {
             let mut projected = raw.clone();
             let s = raw.get(rows[5]).unwrap();
             for (&row, delta) in [rows[4], rows[1], rows[3]].iter().zip([0.2, 0.9, -0.1]) {
-                projected.set(row, if off { s } else { s + delta * sign })?;
+                projected.set(
+                    row,
+                    if off {
+                        s
+                    } else {
+                        oracle_math::add_product(s, delta, sign)
+                    },
+                )?;
             }
             projected.set(rows[6], 0.)?;
             let model = ModelContext::default();

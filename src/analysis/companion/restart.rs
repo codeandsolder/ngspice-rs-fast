@@ -245,6 +245,8 @@ impl Driver<'_> {
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::*;
 
     #[test]
@@ -252,7 +254,16 @@ mod tests {
         // q' = 2 t. BE increment from zero is 2 h², exact is h².
         // Test a deliberately unequal subdivision as well as a midpoint.
         for half in [0.25, 0.5, 0.75] {
-            assert_eq!(restart_error(3., 3. + 2. * half * half, 5., 1., half), 1.);
+            assert_eq!(
+                restart_error(
+                    3.,
+                    oracle_math::add_product(3., 2. * half, half),
+                    5.,
+                    1.,
+                    half
+                ),
+                1.
+            );
         }
         assert_eq!(restart_error(3., 4., 5., 1., 0.5), 0.);
     }

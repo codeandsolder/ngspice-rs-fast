@@ -9,7 +9,8 @@ use residual::static_residual;
 #[track_caller]
 pub(super) fn close(actual: f64, expected: f64, rel: f64, abs: f64) {
     assert!(
-        (actual - expected).abs() <= rel * expected.abs() + abs,
+        (actual - expected).abs()
+            <= ngspice_conformance::arithmetic::product_add(rel, expected.abs(), abs),
         "{actual:e} != {expected:e}"
     );
 }
@@ -134,9 +135,10 @@ pub(super) fn assert_partials(
                 let d0 = derivative(&coarse, h);
                 let d1 = derivative(&middle, h * 0.5);
                 let d2 = derivative(&fine, h * 0.25);
-                let first = (4. * d1 - d0) / 3.;
-                let second = (4. * d2 - d1) / 3.;
-                let budget = 3e-6 * second.abs() + absolute;
+                let first = (ngspice_conformance::arithmetic::product_sub(4., d1, d0)) / 3.;
+                let second = (ngspice_conformance::arithmetic::product_sub(4., d2, d1)) / 3.;
+                let budget =
+                    ngspice_conformance::arithmetic::product_add(3e-6, second.abs(), absolute);
                 // The fourth-order truncation estimate is independent of
                 // the germ. Insist that the witness itself is resolved.
                 assert!(
@@ -174,14 +176,16 @@ pub(super) fn rectangle(
             } else {
                 caps(held, v)?[1]
             };
-            sum += cap
-                * if k == 0 || k == INTERVALS {
+            sum += ngspice_conformance::arithmetic::product(
+                cap,
+                if k == 0 || k == INTERVALS {
                     1.
                 } else if k % 2 == 0 {
                     2.
                 } else {
                     4.
-                };
+                },
+            );
         }
         increments[axis] += sum * step / 3.;
     }

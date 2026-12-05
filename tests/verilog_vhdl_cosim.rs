@@ -1,5 +1,7 @@
 //! Native scheduler and compiled-HDL process integration.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -773,7 +775,7 @@ fn run_hdl_feedback(simulator: ReplaySimulator, precision: i32) -> SpiceResult<V
         .collect();
     assert_eq!(transitions.len(), 7, "{transitions:?}");
     assert!(
-        (transitions[0] - (100e-6 * 3_f64.ln() + 1.5e-6)).abs() < 100e-9,
+        (transitions[0] - (oracle_math::product_add(100e-6, 3_f64.ln(), 1.5e-6))).abs() < 100e-9,
         "{transitions:?}"
     );
     for pair in transitions.windows(2) {

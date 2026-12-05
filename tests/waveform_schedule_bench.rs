@@ -1,5 +1,8 @@
 //! Compare the former scan/allocate pathways with the indexed waveform and
 //! heap scheduler on actual generated parsed decks. Timings exclude parsing.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::path::Path;
@@ -21,6 +24,8 @@ fn system(deck: &str) -> LinearSystem {
 #[test]
 #[ignore = "opt-in waveform scheduling benchmark"]
 fn sparse_sources_and_large_pwl_deck() {
+    const LARGE_KNOTS: u32 = 65_536;
+
     const SOURCES: u32 = 4096;
     // Match the parser's existing maximum of 4096 numeric fields.
     const KNOTS: u32 = 2048;
@@ -85,7 +90,7 @@ fn sparse_sources_and_large_pwl_deck() {
     let large = system(&deck);
     benchmark_lookup(&large.sources[0].waveform, KNOTS);
     // The programmatic waveform API has no parser field limit.
-    const LARGE_KNOTS: u32 = 65_536;
+
     let large_waveform = Waveform::Pwl(
         PwlSource::plain(
             (0..LARGE_KNOTS)
@@ -123,7 +128,7 @@ fn benchmark_lookup(waveform: &Waveform, knots: u32) {
                     let ((t0, v0), (t1, v1)) = (w[0], w[1]);
                     (time <= t1).then(|| {
                         let fraction = (time - t0) / (t1 - t0);
-                        v0 + fraction * (v1 - v0)
+                        oracle_math::add_product(v0, fraction, v1 - v0)
                     })
                 })
                 .unwrap_or(knots[knots.len() - 1].1)

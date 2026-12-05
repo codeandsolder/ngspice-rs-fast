@@ -1,6 +1,9 @@
 //! Independent polynomial and time-domain checks of the native rational
 //! transfer realization. The reference response is evaluated by Horner,
 //! not by reproducing the state-space realization.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
@@ -111,7 +114,11 @@ fn second_order_step_uses_real_companion_history() -> SpiceResult<()> {
     // Ramp is an integral of steps: integrate 1-(1+t/tau)e^(-t/tau).
     let primitive = |t: f64| {
         if t > 0. {
-            t + (t + 2. * tau) * (-t / tau).exp() - 2. * tau
+            oracle_math::sub_product(
+                oracle_math::add_product(t, oracle_math::add_product(t, 2., tau), (-t / tau).exp()),
+                2.,
+                tau,
+            )
         } else {
             0.
         }
@@ -356,7 +363,7 @@ fn native_s_xfer_matches_independent_c_ac_and_transient() -> SpiceResult<()> {
         let values = plot.column("v(out)").unwrap();
         let upper = time.partition_point(|v| v.re < t).min(time.len() - 1);
         let lower = upper.saturating_sub(1);
-        if lower == upper || time[upper].re == t {
+        if lower == upper || oracle_math::equal(time[upper].re, t) {
             values[upper].re
         } else {
             let fraction = (t - time[lower].re) / (time[upper].re - time[lower].re);
@@ -368,7 +375,11 @@ fn native_s_xfer_matches_independent_c_ac_and_transient() -> SpiceResult<()> {
     let primitive = |t: f64| {
         let tau = 100e-6;
         if t > 0. {
-            t + (t + 2. * tau) * (-t / tau).exp() - 2. * tau
+            oracle_math::sub_product(
+                oracle_math::add_product(t, oracle_math::add_product(t, 2., tau), (-t / tau).exp()),
+                2.,
+                tau,
+            )
         } else {
             0.
         }
@@ -428,7 +439,7 @@ fn uic_transfer_output_constraints_detect_capacitor_conflicts() -> SpiceResult<(
             AnalysisKind::Transient,
             &["1u", "1m", "0", "1u", "uic"],
         );
-        if initial == 2. {
+        if oracle_math::equal(initial, 2.) {
             let plot = result?;
             assert!(plot.point_count() > 100);
         } else {
@@ -539,7 +550,7 @@ fn model_vector_candidates_invalidate_transfer_realization_transactionally() -> 
         session.update(&[gain, pole, initial], &mut EvalBudget::default())?;
         assert_eq!(
             session.topology(),
-            if gain == 2. {
+            if oracle_math::equal(gain, 2.) {
                 CandidateTopology::Reused
             } else {
                 CandidateTopology::Rebuilt
@@ -583,7 +594,7 @@ fn typed_a_ports_roundtrip_without_flattening_domains() -> SpiceResult<()> {
         "a1 %vd[(a GND) (b 0) %v c d %vd(e f)] %d(~GND) logic\na2 %d(d) %gd(out ref) switch",
     )?;
     let ports = &netlist.devices[0].code_ports;
-    assert!(netlist.devices[0].nodes.is_empty());
+    assert_eq!(netlist.devices[0].nodes, [] as [std::string::String; 0]);
     assert_eq!(ports.len(), 2);
     assert_eq!(
         ports[0].terminals[0].kind,

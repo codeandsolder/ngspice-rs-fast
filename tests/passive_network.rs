@@ -1,5 +1,7 @@
 //! Native physical network tests. The measured admittances were reported
-//! with the independent LTspice 24.0.12 experiments in issue #228.
+//! with the independent `LTspice` 24.0.12 experiments in issue #228.
+
+use ngspice_conformance::arithmetic as oracle_math;
 
 use std::{f64::consts::TAU, path::Path};
 
@@ -57,7 +59,7 @@ fn run(circuit: &mut Circuit, kind: AnalysisKind, arguments: &[&str]) -> SpiceRe
 fn close(got: Complex, want: Complex) {
     let error = (got - want).magnitude();
     assert!(
-        error <= 1e-12 + 1e-10 * want.magnitude(),
+        error <= oracle_math::add_product(1e-12, 1e-10, want.magnitude()),
         "{got:?} != {want:?}; error {error:e}"
     );
 }
@@ -612,7 +614,7 @@ fn explicit_damping_distinguishes_bias_frequency_and_time_domain() -> SpiceResul
         AnalysisKind::Transient,
         &["100n", "30u", "0", "100n"],
     )?;
-    for v in tran.column("v(port)").unwrap().iter() {
+    for v in &tran.column("v(port)").unwrap() {
         assert!((v.re - 1. / 1.3).abs() <= 1e-8, "{v:?}");
     }
     let op = run(&mut circuit, AnalysisKind::OperatingPoint, &[])?;

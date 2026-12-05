@@ -1,4 +1,7 @@
 //! Cross-family contract for ordered model and instance input dispatch.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::devices::bsim3::{Inputs, Value};
@@ -34,7 +37,7 @@ fn close(inputs: &Inputs, name: &str, expected: f64) {
     let Value::Real(actual) = inputs.get(name).unwrap().value else {
         panic!("expected real setter {name}");
     };
-    assert!((actual - expected).abs() <= expected.abs() * 1e-14 + 1e-30);
+    assert!((actual - expected).abs() <= oracle_math::product_add(expected.abs(), 1e-14, 1e-30));
 }
 
 #[test]
@@ -97,8 +100,8 @@ fn family_polarity_multiplier_and_errors_remain_explicit() {
         let netlist = deck(level, "pmos", "m=7", "").unwrap();
         let (model, polarity, instance) = prepare(&netlist, level, 1.).unwrap();
         assert_eq!(polarity, -1);
-        assert!(model.applied().is_empty());
-        assert!(instance.applied().is_empty());
+        assert_eq!(model.applied(), []);
+        assert_eq!(instance.applied(), []);
         for scale in [0., -1., f64::NAN, f64::INFINITY] {
             assert!(prepare(&netlist, level, scale).is_err());
         }

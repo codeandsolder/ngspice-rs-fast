@@ -2,6 +2,9 @@
 //! analytic derivatives for every `inpptree.c` function (finite-difference
 //! checks), C's value quirks, the `ASRCload` stamps and the consistency of
 //! the Newton residual with its Jacobian, and explicit errors.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -247,8 +250,14 @@ fn values_follow_the_c_functions() {
     assert_eq!(at("hertz + v(a)"), 50.);
     // sin/cos/tan reduce their argument like C's MODULUS before evaluating.
     let x: Real = 100.;
-    let reduced =
-        x - Real::from((x / (2. * std::f64::consts::PI)) as i32) * 2. * std::f64::consts::PI;
+    let reduced = oracle_math::sub_product(
+        x,
+        Real::from(
+            oracle_math::truncated_i32((x / (2. * std::f64::consts::PI)))
+                .expect("bounded reference quotient"),
+        ) * 2.,
+        std::f64::consts::PI,
+    );
     assert_eq!(at("sin(100 + v(a))"), reduced.sin());
 }
 
@@ -287,7 +296,9 @@ fn negative_signed_power_has_its_physical_nonzero_slope() {
     let program = program("pwr(v(a) - 3, 2.5)");
     let evaluation = program.evaluate(&environment(&[-0.3])).unwrap();
     assert!((evaluation.value + 3.3_f64.powf(2.5)).abs() < 1e-12);
-    assert!((evaluation.gradient[0] - 2.5 * 3.3_f64.powf(1.5)).abs() < 1e-12);
+    assert!(
+        (oracle_math::sub_product(evaluation.gradient[0], 2.5, 3.3_f64.powf(1.5))).abs() < 1e-12
+    );
 }
 
 #[test]
@@ -440,7 +451,7 @@ fn residual(circuit: &Circuit, x: &Vector) -> Vec<Real> {
     let (a, b) = load(circuit, x, &ModelContext::default());
     let mut r: Vec<Real> = b.as_slice().iter().map(|v| -v).collect();
     for t in a.triplets() {
-        r[t.row] += t.value * x.as_slice()[t.col];
+        r[t.row] += oracle_math::product(t.value, x.as_slice()[t.col]);
     }
     r
 }
@@ -461,7 +472,15 @@ fn newton_residuals_are_consistent_with_their_jacobians() {
     let n = c.unknown_count();
     let mut x = Vector::zeros(n);
     for (row, value) in x.as_mut_slice().iter_mut().enumerate() {
-        *value = 0.3 + 0.17 * row as Real - 0.05 * (row % 3) as Real;
+        *value = oracle_math::sub_product(
+            oracle_math::add_product(
+                0.3,
+                0.17,
+                oracle_math::exact_integer(row).expect("reference integer fits binary64"),
+            ),
+            0.05,
+            oracle_math::exact_integer(row % 3).expect("reference integer fits binary64"),
+        );
     }
     let (a, _) = load(&c, &x, &ModelContext::default());
     let dense = |row: usize, col: usize| a.get(row, col);
@@ -500,12 +519,12 @@ fn voltage_and_current_outputs_stamp_like_asrcload() {
     assert_eq!(a.get(o, k), 1.);
     assert_eq!(a.get(k, o), 1.);
     assert_eq!(a.get(k, input), -6.);
-    assert!((b.as_slice()[k] - 2. * (0.75 - 1.5)).abs() < 1e-15);
+    assert!((oracle_math::sub_product(b.as_slice()[k], 2., 0.75 - 1.5)).abs() < 1e-15);
     // The current 5m v^3 flows from p through the source to q.
     let g = 15e-3 * 0.25;
     assert!((a.get(p, input) - g).abs() < 1e-18);
     assert!((a.get(q, input) + g).abs() < 1e-18);
-    let equivalent = 5e-3 * 0.125 - g * 0.5;
+    let equivalent = oracle_math::product_sub(5e-3, 0.125, g * 0.5);
     assert!((b.as_slice()[p] + equivalent).abs() < 1e-18);
     assert!((b.as_slice()[q] - equivalent).abs() < 1e-18);
 }
@@ -520,8 +539,8 @@ fn the_ac_jacobian_is_the_bias_point_derivative() {
         .unwrap();
     let (input, p) = (row(&c, "in"), row(&c, "p"));
     assert_eq!(system.a.get(branch(&c, "b1"), input), -3.);
-    assert!((system.a.get(p, input) + 2e-3 * 0.5_f64.exp()).abs() < 1e-18);
-    assert!(system.e.triplets().is_empty());
+    assert!((oracle_math::add_product(system.a.get(p, input), 2e-3, 0.5_f64.exp())).abs() < 1e-18);
+    assert_eq!(system.e.triplets(), []);
 }
 
 #[test]
@@ -700,7 +719,7 @@ fn behavioural_output_trials_do_not_replace_the_accepted_observation() {
     let accepted = history.clone();
     for v in [2e-6, 3e-6, -4e-6] {
         let (_, rejected) = load_at(v, &history);
-        assert!((rejected.values()[slot] - 1e9 * v.powi(2)).abs() < 1e-17);
+        assert!((oracle_math::sub_product(rejected.values()[slot], 1e9, v.powi(2))).abs() < 1e-17);
         drop(rejected);
         assert_eq!(history, accepted);
     }
@@ -741,8 +760,8 @@ fn series_probe_elimination_preserves_the_physical_residual_and_jacobian() {
         (kcl, derivative)
     };
     for v in [-7e-6_f64, 0., 1e-5, 2e-5] {
-        let expected = v / 100. + 1e9 * v.powi(3) - 1.1e-6;
-        let slope = 0.01 + 3e9 * v.powi(2);
+        let expected = oracle_math::add_product(v / 100., 1e9, v.powi(3)) - 1.1e-6;
+        let slope = oracle_math::add_product(0.01, 3e9, v.powi(2));
         for c in [&direct, &probed] {
             let (r, j) = reduced(c, v);
             assert!((r - expected).abs() < 1e-18, "v={v:e}, r={r:e}");
@@ -796,7 +815,7 @@ fn explicit_caret_and_complex_real_powers_are_distinct() {
         }
     }
     let result = caret.evaluate(&environment(&[-2., 3.])).unwrap();
-    assert!((result.gradient[1] - 1842.068_074_4).abs() < 1e-7);
+    assert!((result.gradient[1] - 1_842.068_074_4).abs() < 1e-7);
     let result = real.evaluate(&environment(&[-2., 3.])).unwrap();
     assert!((result.gradient[1] + 5.545_177_444_5).abs() < 1e-10);
     assert!(caret.evaluate(&environment(&[-2., 0.5])).is_err());

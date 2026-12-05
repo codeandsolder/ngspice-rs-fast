@@ -24,6 +24,9 @@
 //!
 //! Still out of scope until the dependencies land: higher-index source
 //! constraints (#29), nonlinear charge (M4) and subcircuits (M5).
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::{Path, PathBuf};
 
 use ngspice_rs::analysis::{
@@ -60,7 +63,7 @@ impl Fixture {
         let mut request = self.input();
         request
             .arguments
-            .extend(extra.iter().map(|s| s.to_string()));
+            .extend(extra.iter().map(std::string::ToString::to_string));
         let request = self.config.plan(request)?;
         let mut circuit = self.config.circuit(&self.netlist)?;
         companion_transient(&mut circuit, &request, &self.config.context())
@@ -73,7 +76,7 @@ impl Fixture {
         let mut request = self.input();
         request
             .arguments
-            .extend(extra.iter().map(|s| s.to_string()));
+            .extend(extra.iter().map(std::string::ToString::to_string));
         let request = self.config.plan(request)?;
         let mut circuit = self.config.circuit(&self.netlist)?;
         request.run(&mut circuit, &self.config.context())
@@ -124,8 +127,12 @@ fn expm(m: &[Vec<f64>]) -> Vec<Vec<f64>> {
         .iter()
         .map(|row| row.iter().map(|v| v.abs()).sum::<f64>())
         .fold(0., f64::max);
-    let squarings = (norm / 0.25).log2().ceil().max(0.) as u32;
-    let scale = 0.5_f64.powi(squarings as i32);
+    let squarings = u32::try_from(
+        oracle_math::grid_count((norm / 0.25).log2().ceil().max(0.))
+            .expect("bounded scaling count"),
+    )
+    .unwrap();
+    let scale = 0.5_f64.powi(i32::try_from(squarings).unwrap());
     let scaled: Vec<Vec<f64>> = m
         .iter()
         .map(|row| row.iter().map(|v| v * scale).collect())
@@ -165,7 +172,7 @@ impl Lti {
         }
         let slope = self.slope(t);
         let (t0, u0) = self.knots.iter().rev().find(|k| k.0 <= t).copied().unwrap();
-        u0 + slope * (t - t0)
+        oracle_math::add_product(u0, slope, t - t0)
     }
 
     /// Advances `x` from `t0` to `t1` (`t0 < t1`), splitting at knots.
@@ -184,9 +191,9 @@ impl Lti {
                 continue;
             }
             // Linear input on [start, end]: u(s) = u0 + slope (s - start).
-            let mid = 0.5 * (start + end);
+            let mid = oracle_math::product(0.5, (start + end));
             let slope = self.slope(mid);
-            let u0 = self.input(mid) - slope * (mid - start);
+            let u0 = oracle_math::sub_product(self.input(mid), slope, mid - start);
             let mut m = vec![vec![0.; n + 2]; n + 2];
             for (i, row) in m.iter_mut().enumerate().take(n) {
                 row[..n].clone_from_slice(&self.a[i]);
@@ -287,7 +294,10 @@ fn rl_pulse() -> Model {
         },
         outputs: vec![
             ("i(l1)", Box::new(|x, _| x[0])),
-            ("v(out)", Box::new(move |x, u| u - r * x[0])),
+            (
+                "v(out)",
+                Box::new(move |x, u| oracle_math::sub_product(u, r, x[0])),
+            ),
             ("i(v1)", Box::new(|x, _| -x[0])),
         ],
         scales: vec![1. / r, 1., 1. / r],
@@ -351,7 +361,10 @@ fn rlc_driven(knots: Vec<(f64, f64)>) -> Model {
         outputs: vec![
             ("i(l1)", Box::new(|x, _| x[0])),
             ("v(out)", Box::new(|x, _| x[1])),
-            ("v(a)", Box::new(move |x, u| u - r * x[0])),
+            (
+                "v(a)",
+                Box::new(move |x, u| oracle_math::sub_product(u, r, x[0])),
+            ),
             ("i(v1)", Box::new(|x, _| -x[0])),
         ],
         // Z0 = sqrt(L/C) = 31.6 ohm: peak current is of order 1 V / Z0.
@@ -389,7 +402,7 @@ fn coupled() -> Model {
     // E v' = [(vin - va)/R1 ; -vb/R2], E = [[c1+c12, -c12], [-c12, c2+c12]].
     let (r1, r2, c1, c12, c2) = (1e3, 1e3, 1e-6, 2e-6, 1e-6);
     let coupling_squared = c12 * c12;
-    let det = (c1 + c12) * (c2 + c12) - coupling_squared;
+    let det = oracle_math::product_sub(c1 + c12, c2 + c12, coupling_squared);
     let inv = [[(c2 + c12) / det, c12 / det], [c12 / det, (c1 + c12) / det]];
     Model {
         lti: Lti {
@@ -456,7 +469,7 @@ fn closed_form_errors_from(
                     .lti
                     .knots
                     .windows(2)
-                    .any(|w| w[0].0 == w[1].0 && w[0].0 == *t),
+                    .any(|w| oracle_math::equal(w[0].0, w[1].0) && oracle_math::equal(w[0].0, *t)),
             "model drive differs from the deck at t={t:e}: {} vs {v}",
             model.lti.input(*t)
         );
@@ -569,7 +582,11 @@ fn companion_and_c_data_match_the_closed_form_within_measured_budgets() {
 fn cumulative(t: &[f64], y: &[f64]) -> Vec<f64> {
     let mut out = vec![0.];
     for k in 1..t.len() {
-        out.push(out[k - 1] + 0.5 * (y[k] + y[k - 1]) * (t[k] - t[k - 1]));
+        out.push(oracle_math::add_product(
+            out[k - 1],
+            oracle_math::product(0.5, (y[k] + y[k - 1])),
+            t[k] - t[k - 1],
+        ));
     }
     out
 }
@@ -628,8 +645,11 @@ fn energy_balance_holds_for_rc_rl_and_rlc_drives() {
             "rlc_series_tran",
             10.,
             |p, k| {
-                0.5 * 1e-3 * column(p, "i(l1)")[k].powi(2)
-                    + 0.5 * 1e-6 * column(p, "v(out)")[k].powi(2)
+                oracle_math::product_add(
+                    0.5 * 1e-3,
+                    column(p, "i(l1)")[k].powi(2),
+                    0.5 * 1e-6 * column(p, "v(out)")[k].powi(2),
+                )
             },
             1.2e-4,
         ),
@@ -637,8 +657,11 @@ fn energy_balance_holds_for_rc_rl_and_rlc_drives() {
             "rlc_series_gear_tran",
             10.,
             |p, k| {
-                0.5 * 1e-3 * column(p, "i(l1)")[k].powi(2)
-                    + 0.5 * 1e-6 * column(p, "v(out)")[k].powi(2)
+                oracle_math::product_add(
+                    0.5 * 1e-3,
+                    column(p, "i(l1)")[k].powi(2),
+                    0.5 * 1e-6 * column(p, "v(out)")[k].powi(2),
+                )
             },
             3.2e-4,
         ),
@@ -961,8 +984,8 @@ fn a_fast_edge_is_an_accepted_point_with_its_exact_level() {
 fn rlc_transfer(f: f64) -> ngspice_rs::primitives::Complex {
     let (r, l, c) = (10., 1e-3, 1e-6);
     let w = 2. * std::f64::consts::PI * f;
-    let (re, im) = (1. - w * w * l * c, w * r * c);
-    let d = re * re + im * im;
+    let (re, im) = (oracle_math::sub_product(1., w * w * l, c), w * r * c);
+    let d = oracle_math::product_add(re, re, im * im);
     ngspice_rs::primitives::Complex::new(re / d, -im / d)
 }
 
@@ -980,7 +1003,14 @@ fn rlc_ac_sweep_matches_the_closed_form_and_the_c_data() {
             assert_eq!(f.im, 0.);
             // `.ac lin 100 100 10k`: f_k = 100 + 100 k.
             assert!(
-                (f.re - (100. + 100. * k as f64)).abs() <= 1e-9,
+                (f.re
+                    - (oracle_math::add_product(
+                        100.,
+                        100.,
+                        oracle_math::exact_integer(k).expect("reference integer fits binary64")
+                    )))
+                .abs()
+                    <= 1e-9,
                 "{label} {k}"
             );
             let h = rlc_transfer(f.re);
@@ -1006,8 +1036,10 @@ fn rlc_ac_sweep_matches_the_closed_form_and_the_c_data() {
                         - wc * h * ngspice_rs::primitives::Complex::real(r),
                 ),
             ] {
-                let error = ((got.re - want.re).powi(2) + (got.im - want.im).powi(2)).sqrt();
-                let scale = (want.re.powi(2) + want.im.powi(2)).sqrt().max(1e-3 / 31.6);
+                let error =
+                    oracle_math::root_sum((got.re - want.re).powi(2), (got.im - want.im).powi(2));
+                let scale =
+                    oracle_math::root_sum(want.re.powi(2), want.im.powi(2)).max(1e-3 / 31.6);
                 assert!(
                     error <= budget * scale.max(1.),
                     "{label} {name} f={}: {got} vs {want}",
@@ -1261,7 +1293,7 @@ fn an_ic_without_uic_constrains_the_initial_bias_and_is_then_released() {
         // 1 ms), reaching 1 - 0.75 e^-5 at 5 ms instead of staying at 0.25 V.
         let last = *vout.last().unwrap();
         assert!(
-            (last - (1. - 0.75 * (-5.0_f64).exp())).abs() <= 1e-5,
+            (last - (oracle_math::sub_product(1., 0.75, (-5.0_f64).exp()))).abs() <= 1e-5,
             "{label}: {last}"
         );
         assert!(vout.windows(2).all(|w| w[1] >= w[0] - 1e-12), "{label}");

@@ -22,6 +22,8 @@
 //!
 //! Ordinary `cargo test` never needs C: everything here is `#[ignore]`d.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
@@ -286,7 +288,7 @@ fn four_of_a_sin_driven_clipper_matches_c() {
     assert!(thd > 5., "C THD {thd} %");
     let ours_percent = ours.thd * 100.;
     assert!(
-        (ours_percent - thd).abs() <= 0.01 * thd + 0.05,
+        (ours_percent - thd).abs() <= oracle_math::product_add(0.01, thd, 0.05),
         "THD: port {ours_percent} %, C {thd} %"
     );
     assert_eq!(rows.len(), 9, "{output}");
@@ -297,7 +299,8 @@ fn four_of_a_sin_driven_clipper_matches_c() {
             .find(|h| h.order == order)
             .unwrap_or_else(|| panic!("no harmonic {order}"));
         assert!(
-            (harmonic.amplitude - magnitude).abs() <= 0.01 * magnitude + 1e-4,
+            (harmonic.amplitude - magnitude).abs()
+                <= oracle_math::product_add(0.01, magnitude, 1e-4),
             "harmonic {order}: port {}, C {magnitude}",
             harmonic.amplitude
         );
@@ -313,7 +316,7 @@ fn interpolate(time: &[Real], value: &[Real], t: Real) -> Real {
     if k == time.len() {
         return value[k - 1];
     }
-    if time[k] == t {
+    if oracle_math::equal(time[k], t) {
         return value[k];
     }
     let (a, b) = (time[k - 1], time[k]);
@@ -482,11 +485,11 @@ fn polar_ac_coefficients_and_phase_overrides_match_c() {
                 let c = plot.column(node).unwrap()[0];
                 let bound = 8. * Real::EPSILON * a.magnitude().max(1.);
                 assert!(
-                    (a.re - sign * c.re).abs() <= bound,
+                    (oracle_math::sub_product(a.re, sign, c.re)).abs() <= bound,
                     "{name} {phase}: real {a:?} != {c:?}"
                 );
                 assert!(
-                    (a.im - sign * c.im).abs() <= bound,
+                    (oracle_math::sub_product(a.im, sign, c.im)).abs() <= bound,
                     "{name} {phase}: imag {a:?} != {c:?}"
                 );
             }

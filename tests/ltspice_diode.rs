@@ -1,4 +1,7 @@
 //! Independent source-family, topology and electrical witnesses for #258.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -510,8 +513,11 @@ fn fn_transient_charge_matches_vendor() -> Result<()> {
     let capacitance = 12. * 0.345_313_3 / (2. * 50.);
     let current = |voltage: f64, slope: f64| {
         let local = voltage / 2.;
-        12. * local.signum() * 1e10 * (local / 50.).powi(2) * (-50. / local.abs()).exp()
-            + capacitance * slope
+        oracle_math::product_add(
+            12. * local.signum() * 1e10 * (local / 50.).powi(2),
+            (-50. / local.abs()).exp(),
+            capacitance * slope,
+        )
     };
     let slope = |time: f64| {
         if time < 1. {
@@ -756,7 +762,11 @@ fn vp_recovery_transient_storage_reaches_terminal() -> Result<()> {
             let [mode, a, s, t, _, current] = data.as_slice() else {
                 anyhow::bail!("fixture shape")
             };
-            if (*mode != 0.) != uic || *a != area || (*s != 0.) != side || (uic && *t == 0.) {
+            if (*mode != 0.) != uic
+                || !oracle_math::equal(*a, area)
+                || (*s != 0.) != side
+                || (uic && *t == 0.)
+            {
                 continue;
             }
             while row + 1 < plot.point_count()

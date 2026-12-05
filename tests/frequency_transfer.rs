@@ -1,4 +1,7 @@
 //! Independent Cartesian AC interpolation and DC port identities for XSPICE xfer.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot, RunConfig};
@@ -82,7 +85,7 @@ fn port_matrix_and_encoding_cross_product() -> SpiceResult<()> {
             let offset = if negative == "oref" { 7. } else { 0. };
             close(
                 op.value("v(out)", 0).unwrap(),
-                Complex::real(2. * sign + offset),
+                Complex::real(oracle_math::product_add(2., sign, offset)),
             );
             let ac = run(&mut c, AnalysisKind::Ac, &["lin", "7", "50", "350"])?;
             for i in 0..ac.point_count() {
@@ -342,7 +345,7 @@ fn prepared_polar_interpolates_log_magnitude_and_linear_unwrapped_phase() -> Spi
         ] {
             let f = format!("{f}");
             let p = run(&mut c, AnalysisKind::Ac, &["lin", "1", &f, &f])?;
-            let theta = degrees * std::f64::consts::PI / 180.;
+            let theta = oracle_math::product(degrees, std::f64::consts::PI) / 180.;
             close(
                 p.value("v(out)", 0).unwrap(),
                 Complex::new(2. * magnitude * theta.cos(), 2. * magnitude * theta.sin()),
@@ -423,14 +426,20 @@ fn prepared_polar_causal_delay_tracks_nonuniform_input_and_restarts() -> SpiceRe
 
 #[test]
 fn prepared_polar_fir_matches_independent_three_tap_sinusoid_and_pulse() -> SpiceResult<()> {
+    use std::fmt::Write as _;
+
     // Independently derive frequency samples from a known impulse, not the
     // implementation's inverse transform. No zero magnitudes in this grid.
     let mut table = String::new();
-    use std::fmt::Write as _;
+
     for k in 1..=4 {
         let angle = f64::from(k) * std::f64::consts::FRAC_PI_4;
-        let re = 0.5 + 0.3 * angle.cos() + 0.2 * (2. * angle).cos();
-        let im = -0.3 * angle.sin() - 0.2 * (2. * angle).sin();
+        let re = oracle_math::add_product(
+            oracle_math::add_product(0.5, 0.3, angle.cos()),
+            0.2,
+            (2. * angle).cos(),
+        );
+        let im = oracle_math::product_sub(-0.3, angle.sin(), 0.2 * (2. * angle).sin());
         write!(
             table,
             " {} {:.17e} {:.17e}",
@@ -467,8 +476,15 @@ fn prepared_polar_fir_matches_independent_three_tap_sinusoid_and_pulse() -> Spic
         let plot = run(&mut c, AnalysisKind::Transient, &["0.01u", "5u"])?;
         for index in 0..plot.point_count() {
             let t = plot.value("time", index).unwrap().re;
-            let expected =
-                7. + 2. * (0.5 * input(t) + 0.3 * input(t - 1e-6) + 0.2 * input(t - 2e-6));
+            let expected = oracle_math::add_product(
+                7.,
+                2.,
+                oracle_math::add_product(
+                    oracle_math::product_add(0.5, input(t), 0.3 * input(t - 1e-6)),
+                    0.2,
+                    input(t - 2e-6),
+                ),
+            );
             let actual = plot.value("v(out)", index).unwrap().re;
             assert!(
                 (actual - expected).abs() <= 2e-5,

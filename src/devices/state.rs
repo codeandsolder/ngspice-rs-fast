@@ -1457,6 +1457,8 @@ impl<'a> DeviceState<'a> {
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::{ACCEPTED_DEPTH, DeviceState, IterationPhase, StateHistory};
     use std::sync::Arc;
 
@@ -1490,7 +1492,11 @@ mod tests {
                 let mut device = history.device_of(&mut trial, ordinal).unwrap();
                 for slot in 0..device.len() {
                     device
-                        .set(slot, (step * 100 + ordinal * 10 + slot) as f64)
+                        .set(
+                            slot,
+                            oracle_math::exact_integer((step * 100 + ordinal * 10 + slot))
+                                .expect("reference integer fits binary64"),
+                        )
                         .unwrap();
                 }
             }
@@ -1501,7 +1507,13 @@ mod tests {
         for ordinal in 0..circuit.device_count() {
             let mut device = history.device_of(&mut previous, ordinal).unwrap();
             for slot in 0..device.len() {
-                device.set(slot, (ordinal * 10 + slot) as f64).unwrap();
+                device
+                    .set(
+                        slot,
+                        oracle_math::exact_integer((ordinal * 10 + slot))
+                            .expect("reference integer fits binary64"),
+                    )
+                    .unwrap();
             }
         }
         let snapshot = previous.snapshot().unwrap();
@@ -1523,14 +1535,44 @@ mod tests {
                 device.report_nonconvergence().unwrap();
             }
             for slot in 0..device.len() {
-                assert_eq!(device.iterate(slot), Some((ordinal * 10 + slot) as f64));
+                assert_eq!(
+                    device.iterate(slot),
+                    Some(
+                        oracle_math::exact_integer((ordinal * 10 + slot))
+                            .expect("reference integer fits binary64")
+                    )
+                );
                 assert_eq!(
                     device.accepted(ACCEPTED_DEPTH, slot),
-                    Some((ordinal * 10 + slot) as f64)
+                    Some(
+                        oracle_math::exact_integer((ordinal * 10 + slot))
+                            .expect("reference integer fits binary64")
+                    )
                 );
-                device.patch_state1(slot, 2000. + slot as f64).unwrap();
-                assert_eq!(device.accepted(1, slot), Some(2000. + slot as f64));
-                device.set(slot, 3000. + slot as f64).unwrap();
+                device
+                    .patch_state1(
+                        slot,
+                        2000.
+                            + oracle_math::exact_integer(slot)
+                                .expect("reference integer fits binary64"),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    device.accepted(1, slot),
+                    Some(
+                        2000.
+                            + oracle_math::exact_integer(slot)
+                                .expect("reference integer fits binary64")
+                    )
+                );
+                device
+                    .set(
+                        slot,
+                        3000.
+                            + oracle_math::exact_integer(slot)
+                                .expect("reference integer fits binary64"),
+                    )
+                    .unwrap();
             }
         };
         {

@@ -675,6 +675,8 @@ impl StochasticEvents {
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::*;
     fn white() -> StochasticWaveform {
         StochasticWaveform::new(StochasticSpec::Noise(TransientNoise {
@@ -710,7 +712,7 @@ mod tests {
         let x = a.value_at(0.001, Limit::Left).unwrap();
         let y = a.value_at(0.002, Limit::Left).unwrap();
         let z = a.value_at(0.0015, Limit::Right).unwrap();
-        assert!((z - (x + y) * 0.5).abs() < 1e-14);
+        assert!((oracle_math::sub_product(z, (x + y), 0.5)).abs() < 1e-14);
         assert_eq!(a.value_at(0., Limit::Right).unwrap(), 0.);
     }
     #[test]
@@ -750,7 +752,7 @@ mod tests {
                     let reference = shared.as_ref().clone();
                     for step in 0..500 {
                         let index = (step * 97 + worker * 43) % 500;
-                        let t = index as Real * 0.0002;
+                        let t = Real::from(index) * 0.0002;
                         let limit = if step % 2 == 0 {
                             Limit::Left
                         } else {
@@ -785,10 +787,17 @@ mod tests {
         });
         let a = StochasticWaveform::new(spec).unwrap();
         let expected: Vec<_> = (0..400)
-            .map(|i| a.value_at(i as Real * 0.001, Limit::Right).unwrap())
+            .map(|i| a.value_at(Real::from(i) * 0.001, Limit::Right).unwrap())
             .collect();
         for (i, &value) in expected.iter().enumerate().rev() {
-            assert_eq!(a.value_at(i as Real * 0.001, Limit::Right).unwrap(), value);
+            assert_eq!(
+                a.value_at(
+                    oracle_math::exact_integer(i).expect("reference integer fits binary64") * 0.001,
+                    Limit::Right
+                )
+                .unwrap(),
+                value
+            );
         }
         assert_eq!(a.value_at(0., Limit::Right).unwrap(), 0.);
         let mut iter = a.events(0., 0.2).unwrap();

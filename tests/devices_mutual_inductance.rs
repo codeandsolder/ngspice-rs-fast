@@ -2,6 +2,9 @@
 //! elaboration and reference resolution, the inductive-system check, and the
 //! coupled-flux DC/companion/linear stamps of `Circuit::load` and
 //! `Circuit::linear_system` (C `indload.c`, `mutacld.c`, `muttemp.c`).
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::devices::{
@@ -51,7 +54,7 @@ fn k_devices_have_no_terminals_branches_or_state() {
     let c = circuit(&format!("{PAIR}\nk1 l1 l2 0.5")).unwrap();
     let k = c.device("k1").unwrap();
     assert_eq!(k.designator(), 'k');
-    assert!(k.terminals().is_empty());
+    assert_eq!(k.terminals(), []);
     assert_eq!(k.branch_currents(), 0);
     assert_eq!(k.state_count(), 0);
     let coupling = k.mutual_coupling().unwrap();
@@ -142,7 +145,10 @@ fn multi_inductor_cards_couple_every_pair() {
     assert_eq!(terms[index("l1")].len(), 2);
     assert_eq!(terms[index("l2")].len(), 2);
     assert_eq!(terms[index("l3")].len(), 2);
-    assert!(terms[index("k1")].is_empty());
+    assert_eq!(
+        terms[index("k1")],
+        [] as [ngspice_rs::devices::MutualTerm; 0]
+    );
 }
 
 #[test]
@@ -242,7 +248,10 @@ fn model_backed_storage_elements_seed_uic_and_join_truncation_control() {
     for name in ["l1", "c1"] {
         assert_eq!(c.devices()[index(name)].truncation_slots(), [0], "{name}");
     }
-    assert!(c.devices()[index("r1")].truncation_slots().is_empty());
+    assert_eq!(
+        c.devices()[index("r1")].truncation_slots(),
+        [] as [usize; 0]
+    );
 }
 
 fn load(
@@ -300,8 +309,8 @@ fn coupled_flux_drives_dc_state_companions_and_linear_assembly() {
     let mut history = c.state_history().unwrap();
     let (matrix, _, trial) = load(&c, &history, &x, None);
     assert_eq!(matrix.get(b1, b2), 0.0);
-    close(trial.values()[s1], 1e-3 * 2.0 - m);
-    close(trial.values()[s2], -4e-3 + m * 2.0);
+    close(trial.values()[s1], oracle_math::product_sub(1e-3, 2.0, m));
+    close(trial.values()[s2], oracle_math::add_product(-4e-3, m, 2.0));
     c.accept_point(&Vector::from_slice(&x), None, &mut history, trial)
         .unwrap();
     // Backward Euler from that point: the cross entries are -ag0 M and the
@@ -317,11 +326,17 @@ fn coupled_flux_drives_dc_state_companions_and_linear_assembly() {
     close(matrix.get(b1, b2), -ag0 * m);
     close(matrix.get(b2, b1), -ag0 * m);
     close(matrix.get(b1, b1), -ag0 * 1e-3);
-    let flux1 = 1e-3 * 3.0 - m;
+    let flux1 = oracle_math::product_sub(1e-3, 3.0, m);
     close(trial.values()[s1], flux1);
     // Row b1: v(a) - ag0 L1 i1 - ag0 M i2 = derivative - ag0 flux1.
-    close(trial.values()[s1 + 1], ag0 * (flux1 - (1e-3 * 2.0 - m)));
-    close(rhs.as_slice()[b1], trial.values()[s1 + 1] - ag0 * flux1);
+    close(
+        trial.values()[s1 + 1],
+        ag0 * (flux1 - (oracle_math::product_sub(1e-3, 2.0, m))),
+    );
+    close(
+        rhs.as_slice()[b1],
+        oracle_math::sub_product(trial.values()[s1 + 1], ag0, flux1),
+    );
     // Truncation control sees the coupled flux slot.
     assert_eq!(c.devices()[index(&c, "l1")].truncation_slots(), [0]);
     // E x' + A x = b: -M between the branch rows, -L on the diagonal.

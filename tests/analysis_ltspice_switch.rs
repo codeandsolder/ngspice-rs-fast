@@ -1,6 +1,8 @@
 //! Independently measured transfer and analytic residual/Jacobian tests for
 //! explicitly selected `LTspice` switches. Ordinary ngspice SW is not changed.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{AnalysisInput, Plot, RunConfig};
@@ -671,7 +673,7 @@ fn physical_switch_reference(
 ) -> f64 {
     let fraction = if level == 1 {
         let t = f64::midpoint(control, 1.).clamp(0., 1.);
-        t * t * (3. - 2. * t)
+        t * t * (oracle_math::sub_product(3., 2., t))
     } else {
         control.atan() / std::f64::consts::PI + 0.5
     };
@@ -769,7 +771,8 @@ fn continuous_ltspice_physical_taylor_matches_independent_current_and_jacobian()
                     let expected = evaluate(v, x);
                     let h = 1e-6;
                     let stencil = |f: &dyn Fn(f64) -> f64| {
-                        (8. * (f(h) - f(-h)) - (f(2. * h) - f(-2. * h))) / (12. * h)
+                        (oracle_math::product_sub(8., f(h) - f(-h), f(2. * h) - f(-2. * h)))
+                            / (12. * h)
                     };
                     let dv = stencil(&|step| evaluate(v + step, x));
                     let dc = stencil(&|step| evaluate(v, x + step));
@@ -883,7 +886,10 @@ r1 out 0 1k
             1e-7,
             1e-9,
         );
-        if t == 0. || (t - 2e-3).abs() < 1e-12 || (0.5 * g - 0.05).abs() < 1e-7 {
+        if t == 0.
+            || (t - 2e-3).abs() < 1e-12
+            || (oracle_math::product_sub(0.5, g, 0.05)).abs() < 1e-7
+        {
             continue;
         }
         let dg = if x > -1. && x < 1. && 0.5 * g < 0.05 {

@@ -1,6 +1,9 @@
 //! Physical resistor metadata and the immutable per-point override (#35).
 //! The override replaces the *supplied scalar*; the effective resistance is
 //! recomputed from the context, and no device, model recipe or AST changes.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::devices::{
     AnalysisMode, Capacitor, Circuit, IndependentSource, Inductor, LoadRequest,
     MAX_RESISTOR_OVERRIDES, ModelContext, Resistor, ResistorOrigin, Waveform,
@@ -22,7 +25,7 @@ fn deck(body: &str) -> Netlist {
 }
 fn close(got: f64, want: f64) {
     assert!(
-        (got - want).abs() <= 1e-12 * want.abs() + 1e-24,
+        (got - want).abs() <= oracle_math::product_add(1e-12, want.abs(), 1e-24),
         "{got} != {want}"
     );
 }
@@ -391,7 +394,7 @@ struct PreparationProbe {
 }
 
 impl ngspice_rs::devices::Device for PreparationProbe {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "rprobe"
     }
     fn designator(&self) -> char {
@@ -418,7 +421,7 @@ impl ngspice_rs::devices::Device for PreparationProbe {
     ) -> ngspice_rs::primitives::SpiceResult<Box<dyn ngspice_rs::devices::Device>> {
         self.preparations.set(self.preparations.get() + 1);
         Ok(Box::new(Self {
-            value: self.value * 10. + value,
+            value: oracle_math::product_add(self.value, 10., value),
             ..self.clone()
         }))
     }
@@ -768,7 +771,7 @@ fn replacement_can_add_and_remove_convergence_capability() {
             .add_device(Box::new(PreparationProbe {
                 nodes: [node, NodeId::GROUND],
                 value: initial,
-                preparations: Default::default(),
+                preparations: std::rc::Rc::default(),
             }))
             .unwrap();
         circuit.finalize().unwrap();

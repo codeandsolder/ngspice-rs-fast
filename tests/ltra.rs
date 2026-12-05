@@ -1,6 +1,9 @@
 //! The lossy transmission line `O` with `ltra` models (#85) through
 //! production APIs: parsed decks, `RunConfig` and the analysis runners,
 //! judged against closed-form line theory and against the lossless `T` line.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::f64::consts::PI;
 use std::path::Path;
 
@@ -128,8 +131,11 @@ fn the_lc_case_equals_the_lossless_t_line() {
         let mut v = 0.;
         let mut k = 0;
         let mut factor = (2. / 3.) * 1.6;
-        while time - 2e-9 * f64::from(2 * k + 1) > 0. {
-            v += factor * source(time - 2e-9 * f64::from(2 * k + 1));
+        while oracle_math::sub_product(time, 2e-9, f64::from(2 * k + 1)) > 0. {
+            v += oracle_math::product(
+                factor,
+                source(oracle_math::sub_product(time, 2e-9, f64::from(2 * k + 1))),
+            );
             factor *= -0.2;
             k += 1;
         }
@@ -155,9 +161,9 @@ fn diffusion_open_end(t: f64, rcl2: f64) -> f64 {
     for k in 0..200 {
         let n = f64::from(2 * k + 1);
         let sign = if k % 2 == 0 { 1. } else { -1. };
-        sum += sign / n * (-n * n * PI * PI * t / (4. * rcl2)).exp();
+        sum += oracle_math::product(sign / n, (-n * n * PI * PI * t / (4. * rcl2)).exp());
     }
-    1. - 4. / PI * sum
+    oracle_math::sub_product(1., 4. / PI, sum)
 }
 
 #[test]
@@ -219,17 +225,18 @@ fn dc_matches_c_two_ports() {
     .unwrap();
     let v = |name: &str| real(&plot, name)[0];
     let i = 1. / (50. + 6. + 50.);
-    assert!((v("v(b)") - 50. * i).abs() < 1e-12);
+    assert!((oracle_math::sub_product(v("v(b)"), 50., i)).abs() < 1e-12);
     assert!((v("v(o1#i1)") - i).abs() < 1e-15);
     assert!((v("v(o1#i2)") + i).abs() < 1e-15);
     // RG: Z_in of a line terminated in RL is Z0 (RL + Z0 tanh) / (Z0 + RL tanh)
     // with Z0 = sqrt(R/G) = 100, gamma len = sqrt(RG) len = 0.2.
     let (z0, gl) = (100., 0.2f64);
-    let zin = z0 * (100. + z0 * gl.tanh()) / (z0 + 100. * gl.tanh());
+    let zin = z0 * (oracle_math::add_product(100., z0, gl.tanh()))
+        / (oracle_math::add_product(z0, 100., gl.tanh()));
     let vc = zin / (50. + zin);
     assert!((v("v(c)") - vc).abs() < 1e-9, "{} {vc}", v("v(c)"));
     // v(d) = v(c) / (cosh + Z0/RL sinh).
-    let vd = vc / (gl.cosh() + z0 / 100. * gl.sinh());
+    let vd = vc / (oracle_math::add_product(gl.cosh(), z0 / 100., gl.sinh()));
     assert!((v("v(d)") - vd).abs() < 1e-9, "{} {vd}", v("v(d)"));
 }
 

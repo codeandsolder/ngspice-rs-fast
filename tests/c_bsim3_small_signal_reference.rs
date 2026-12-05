@@ -9,6 +9,9 @@
 //! interpolation inside each plot, with the C-default `reltol`-scale bound
 //! `1e-3 |C| + 1 uV/1 pA`; `tmax` is small enough that resampling contributes
 //! far less than that.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use ngspice_rs::analysis::{Plot, RawFile, RunConfig};
@@ -69,7 +72,7 @@ fn compare_by_name(tag: &str, deck: &str, relative: f64, absolute: f64) {
                 .unwrap_or_else(|| panic!("{tag}: Rust has no {name}"));
             let theirs = c.value(&name, point).unwrap();
             for (a, b) in [(ours.re, theirs.re), (ours.im, theirs.im)] {
-                let bound = relative * b.abs() + absolute;
+                let bound = oracle_math::product_add(relative, b.abs(), absolute);
                 assert!(
                     (a - b).abs() <= bound,
                     "{tag}: {name}[{point}] Rust {ours:?}, C {theirs:?}, bound {bound:e}"
@@ -86,11 +89,11 @@ fn at(plot: &Plot, name: &str, t: f64) -> f64 {
     let column = plot.column(name).unwrap_or_else(|| panic!("no {name}"));
     let upper = time.partition_point(|v| v.re < t).min(time.len() - 1);
     let lower = upper.saturating_sub(1);
-    if upper == lower || time[upper].re == t {
+    if upper == lower || oracle_math::equal(time[upper].re, t) {
         return column[upper].re;
     }
     let f = (t - time[lower].re) / (time[upper].re - time[lower].re);
-    (1. - f) * column[lower].re + f * column[upper].re
+    oracle_math::product_add(1. - f, column[lower].re, f * column[upper].re)
 }
 
 #[test]
@@ -217,7 +220,11 @@ fn compare_tran(tag: &str, deck: &str, times: &[f64], min_current: f64) {
             if theirs.abs() < min_current {
                 continue;
             }
-            let bound = 1e-3 * theirs.abs() + if name.starts_with("v(") { 1e-6 } else { 1e-12 };
+            let bound = oracle_math::product_add(
+                1e-3,
+                theirs.abs(),
+                if name.starts_with("v(") { 1e-6 } else { 1e-12 },
+            );
             assert!(
                 (ours - theirs).abs() <= bound,
                 "{tag}: {name} at {time:e}: Rust {ours:e}, C {theirs:e}, bound {bound:e}"
@@ -344,7 +351,7 @@ fn nqs_transient_matches_c() {
                             let b = at(&reference, name, time);
                             let absolute = if name.starts_with("v(") { 2e-9 } else { 2e-10 };
                             assert!(
-                                (a - b).abs() <= 2e-3 * b.abs() + absolute,
+                                (a - b).abs() <= oracle_math::product_add(2e-3, b.abs(), absolute),
                                 "{tag} {time:e} {name}: {a:e} != {b:e}"
                             );
                         }
@@ -394,7 +401,7 @@ fn nqs_feedback_and_series_nodes_match_c() {
                                 _ => 2e-10,
                             };
                             assert!(
-                                (a - b).abs() <= 2e-3 * b.abs() + absolute,
+                                (a - b).abs() <= oracle_math::product_add(2e-3, b.abs(), absolute),
                                 "{tag} {time:e} {name}: {a:e} != {b:e}"
                             );
                         }
@@ -432,7 +439,7 @@ fn nqs_uic_initializes_and_advances_charge_deficit() {
                         let b = at(&reference, name, time);
                         let absolute = if name.starts_with("v(") { 2e-9 } else { 2e-10 };
                         assert!(
-                            (a - b).abs() <= 2e-3 * b.abs() + absolute,
+                            (a - b).abs() <= oracle_math::product_add(2e-3, b.abs(), absolute),
                             "{tag} {time:e} {name}: {a:e} != {b:e}"
                         );
                     }
@@ -653,7 +660,7 @@ fn nqs_feedback(
             0.
         };
         assert!(
-            (at(&actual, "v(rate)", time) - polarity * slope).abs() < 1e-6,
+            (oracle_math::sub_product(at(&actual, "v(rate)", time), polarity, slope)).abs() < 1e-6,
             "{tag}: derivative drive at {time:e}"
         );
         for name in ["v(d)", "v(m1#charge)", "i(vdd)", "i(vg)", "i(vs)", "i(vb)"] {
@@ -665,7 +672,7 @@ fn nqs_feedback(
                 _ => 2e-10,
             };
             assert!(
-                (a - b).abs() <= 2e-3 * b.abs() + absolute,
+                (a - b).abs() <= oracle_math::product_add(2e-3, b.abs(), absolute),
                 "{tag} {time:e} {name}: {a:e} != {b:e}"
             );
         }

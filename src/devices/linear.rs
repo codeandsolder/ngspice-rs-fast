@@ -1139,6 +1139,8 @@ pub(crate) fn branch_stamp(
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::*;
 
     #[test]
@@ -1243,7 +1245,11 @@ mod tests {
         for i in 0..128 {
             let i = Real::from(i);
             waveforms.push(Waveform::Pwl(
-                PwlSource::plain(vec![(i * 0.125, 0.), (i * 0.125 + 0.1, 1.)]).unwrap(),
+                PwlSource::plain(vec![
+                    (i * 0.125, 0.),
+                    (oracle_math::product_add(i, 0.125, 0.1), 1.),
+                ])
+                .unwrap(),
             ));
         }
         for (start, end) in [

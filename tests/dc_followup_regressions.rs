@@ -1,4 +1,7 @@
 //! Cross-lane integration and review regressions for #34 and #35.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::bias::{
     AttemptOutcome, ContinuationPolicy, DcOutcome, DcSettings, DcStrategy,
 };
@@ -53,11 +56,11 @@ fn an_empty_geometric_schedule_still_validates_its_start() {
     for start in [f64::NAN, f64::INFINITY, 0., -1., 2.] {
         assert!(ContinuationPolicy::geometric_gmin(start, 10., 0).is_err());
     }
-    assert!(
+    assert_eq!(
         ContinuationPolicy::geometric_gmin(1e-3, 10., 0)
             .unwrap()
-            .as_slice()
-            .is_empty()
+            .as_slice(),
+        [] as [f64; 0]
     );
 }
 
@@ -149,7 +152,10 @@ fn dc_points_consume_deck_continuation_controls_and_request_overrides() {
     // this diode (`.options noopiter gminsteps=0 srcsteps=20`) stops at
     // 0.017936336109075593 V, 8.1e-6 V (4.5e-4 relative) from vt ln 2.
     let (v, exact) = (plot.value("v(a)", 1).unwrap().re, vt * 2_f64.ln());
-    assert!((v - exact).abs() < 1e-3 * exact + 1e-6, "{v} vs {exact}");
+    assert!(
+        (v - exact).abs() < oracle_math::product_add(1e-3, exact, 1e-6),
+        "{v} vs {exact}"
+    );
     let mut explicit = AnalysisInput::from(&n.analyses[0]);
     explicit.arguments.push("srcsteps=0".into());
     let disabled = config.plan(explicit).unwrap();

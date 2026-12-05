@@ -1,4 +1,7 @@
 //! Device observations at solver points, checked by C goldens and analytic KCL.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_rs::analysis::{Plot, RawFile};
 use ngspice_rs::cli::simulate;
@@ -35,7 +38,8 @@ fn compare(ours: &ngspice_rs::analysis::Plot, c: &ngspice_rs::analysis::Plot) {
         let i = ours.variable_index(&v.name).unwrap();
         for (a, b) in ours.rows().zip(c.rows()) {
             assert!(
-                (a[i].re - b[other].re).abs() <= 1e-7 * b[other].re.abs() + 2e-11,
+                (a[i].re - b[other].re).abs()
+                    <= oracle_math::product_add(1e-7, b[other].re.abs(), 2e-11),
                 "{}: {:?} {:?}",
                 v.name,
                 a[i],
@@ -74,7 +78,7 @@ fn companion_currents_use_integrated_charge_and_satisfy_kcl() {
         assert!((resistor[k].re - capacitor[k].re).abs() < 2e-12);
         let drop = input[k].re - output[k].re;
         assert!((resistor[k].re - drop / 1000.).abs() < 1e-14);
-        assert!((power[k].re - drop * resistor[k].re).abs() < 1e-14);
+        assert!((oracle_math::sub_product(power[k].re, drop, resistor[k].re)).abs() < 1e-14);
     }
 }
 #[test]

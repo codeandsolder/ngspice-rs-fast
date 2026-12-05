@@ -8,6 +8,8 @@
 //!
 //! Run: `NGSPICE_BIN=/abs/path/ngspice cargo test -p ngspice-rs --test c_param_reference -- --ignored`
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::collections::BTreeMap;
@@ -39,8 +41,8 @@ fn evaluate(expr: &Expr, names: &BTreeMap<&str, f64>) -> f64 {
                 BinaryOp::Pow => x.abs().powf(y),
                 BinaryOp::Rem => x % y,
                 BinaryOp::IntDiv => (x / y).abs().trunc(),
-                BinaryOp::Eq => f64::from(x == y),
-                BinaryOp::Ne => f64::from(x != y),
+                BinaryOp::Eq => f64::from(oracle_math::equal(x, y)),
+                BinaryOp::Ne => f64::from(!oracle_math::equal(x, y)),
                 BinaryOp::Lt => f64::from(x < y),
                 BinaryOp::Le => f64::from(x <= y),
                 BinaryOp::Gt => f64::from(x > y),
@@ -54,10 +56,10 @@ fn evaluate(expr: &Expr, names: &BTreeMap<&str, f64>) -> f64 {
             then,
             otherwise,
         } => evaluate(
-            if evaluate(condition, names) != 0.0 {
-                then
-            } else {
+            if evaluate(condition, names) == 0.0 {
                 otherwise
+            } else {
+                then
             },
             names,
         ),

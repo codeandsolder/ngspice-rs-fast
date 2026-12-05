@@ -8,6 +8,9 @@
 //! stage sequences of `dynamic_gmin`, `spice3_gmin`, `gillespie_src` and
 //! `spice3_src`, and the explicit failure that names the unported `optran.c`
 //! fallback.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::bias::{
     AttemptOutcome, DcOutcome, DcReport, DcSettings, DcStrategy, OPTRAN_NOT_PORTED, solve_dc_with,
 };
@@ -103,16 +106,18 @@ fn assert_original_equations_solved(report: &DcReport) {
 fn pnjlim_compresses_forward_steps_and_bounds_reverse_ones() {
     let vcrit = critical_voltage(VT, 1e-14);
     // DIOtVcrit = vt ln(vt / (sqrt 2 Is)), about 0.73 V for 1e-14 A.
-    assert!((vcrit - VT * (VT / (2f64.sqrt() * 1e-14)).ln()).abs() < 1e-15);
+    assert!((oracle_math::sub_product(vcrit, VT, (VT / (2f64.sqrt() * 1e-14)).ln())).abs() < 1e-15);
     assert!((0.7..0.75).contains(&vcrit), "{vcrit}");
     // From a non-positive voltage a step above vcrit lands at vt ln(v / vt).
     let step = pnjlim(10., 0., VT, vcrit);
     assert!(step.limited);
-    assert!((step.value - VT * (10. / VT).ln()).abs() < 1e-15);
+    assert!((oracle_math::sub_product(step.value, VT, (10. / VT).ln())).abs() < 1e-15);
     // From a forward bias the step is logarithmic in the excess: a 9 V
     // request moves the junction by a few vt only.
     let step = pnjlim(10., 0.7, VT, vcrit);
-    assert!(step.limited && step.value > 0.7 && step.value < 0.7 + 10. * VT);
+    assert!(
+        step.limited && step.value > 0.7 && step.value < oracle_math::add_product(0.7, 10., VT)
+    );
     // Repeated limiting climbs monotonically and never overshoots.
     let mut v = 0.;
     for _ in 0..50 {
@@ -138,7 +143,10 @@ fn fetlim_and_limvds_bound_gate_and_drain_steps() {
     assert_eq!(fetlim(0., 5., vto), vto + 2.);
     // ... nor rise by more than 2 |vold - vto| + 2.
     let vold = 5.;
-    assert_eq!(fetlim(50., vold, vto), vold + 2. * (vold - vto) + 2.);
+    assert_eq!(
+        fetlim(50., vold, vto),
+        oracle_math::add_product(vold, 2., vold - vto) + 2.
+    );
     // In the middle region the step is clamped to [vto - 0.5, vto + 4].
     assert_eq!(fetlim(-5., 1.5, vto), vto - 0.5);
     assert_eq!(fetlim(10., 1.5, vto), vto + 4.);
@@ -178,7 +186,7 @@ fn device_limiting_solves_an_overdriven_junction_directly_at_an_exact_point() {
     };
     let (va, vb): (f64, f64) = (x.as_slice()[row("a")], x.as_slice()[row("b")]);
     assert!((va - 10.).abs() < 1e-12);
-    let diode = 1e-14 * ((vb / VT).exp() - 1.) + 1e-12 * vb;
+    let diode = oracle_math::product_add(1e-14, (vb / VT).exp() - 1., 1e-12 * vb);
     let resistor = va - vb;
     assert!(
         (diode - resistor).abs() <= 1e-5 * resistor,
@@ -266,7 +274,12 @@ fn spice3_gmin_walks_gmin_times_factor_powers_down_to_gmin() {
     for (got, want) in gmins.iter().zip(expected) {
         assert!((got - want).abs() <= 1e-12 * want, "{gmins:?}");
     }
-    assert!(report.stages.iter().all(|stage| stage.source_scale == 1.));
+    assert!(
+        report
+            .stages
+            .iter()
+            .all(|stage| oracle_math::equal(stage.source_scale, 1.))
+    );
     assert_original_equations_solved(&report);
 }
 
@@ -366,9 +379,14 @@ fn noopiter_is_a_flag_and_the_limiting_key_is_validated() {
 fn diode_chain(n: usize) -> String {
     let mut body = String::from("v1 n0 0 dc 5\n.model d1 d(is=1e-14 n=1)\n");
     for i in 0..n {
-        body.push_str(&format!("r{i} n{i} m{i} 100\nd{i} m{i} n{} d1\n", i + 1));
+        std::fmt::Write::write_fmt(
+            &mut body,
+            format_args!("r{i} n{i} m{i} 100\nd{i} m{i} n{} d1\n", i + 1),
+        )
+        .expect("writing to a String succeeds");
     }
-    body.push_str(&format!("rl n{n} 0 1k"));
+    std::fmt::Write::write_fmt(&mut body, format_args!("rl n{n} 0 1k"))
+        .expect("writing to a String succeeds");
     body
 }
 
@@ -420,14 +438,17 @@ fn assert_chain_physics(
     for stage in 0..stages {
         let middle = value(plot, &format!("v(m{stage})"));
         let next = value(plot, &format!("v(n{})", stage + 1));
-        let expected = f64::from(stages - stage)
-            .mul_add(exact_drop + 100. * exact_current, 1000. * exact_current);
+        let expected = f64::from(stages - stage).mul_add(
+            oracle_math::add_product(exact_drop, 100., exact_current),
+            1000. * exact_current,
+        );
         assert!(
             (node - expected).abs() <= profile_bound,
             "stage {stage}: {node:e} vs {expected:e}"
         );
         assert!(
-            (middle - (expected - 100. * exact_current)).abs() <= profile_bound,
+            (middle - (oracle_math::sub_product(expected, 100., exact_current))).abs()
+                <= profile_bound,
             "stage {stage}: middle {middle:e} vs {expected:e}"
         );
         let drop = middle - next;

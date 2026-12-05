@@ -1,4 +1,7 @@
 //! Parsed PULSE/PWL decks through the default companion transient (#9).
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
 use ngspice_rs::devices::Circuit;
 use ngspice_rs::netlist::Parser;
@@ -67,8 +70,9 @@ fn pulse_rc_deck_follows_each_period_and_samples_corners() {
     let mut c = circuit("v1 in 0 pulse(0 1 1m 1u 1u 2m 4m)\nr1 in out 1k\nc1 out 0 0.1u");
     let p = tran(&mut c, &["0.5m", "10m", "0", "0.1m"]).unwrap();
     let tau = 1e-4;
-    let settle =
-        |t: f64, since: f64, from: f64, to: f64| to + (from - to) * (-(t - since) / tau).exp();
+    let settle = |t: f64, since: f64, from: f64, to: f64| {
+        oracle_math::add_product(to, from - to, (-(t - since) / tau).exp())
+    };
     // 2 ms: charging from 1 ms; 4 ms: first edge sampled at its breakpoint;
     // 6 ms: fully discharged; 6 ms is the second period's rise start.
     assert!((at(&p, "v(out)", 2e-3) - settle(2e-3, 1e-3, 0., 1.)).abs() < 2e-3);

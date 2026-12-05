@@ -1,5 +1,8 @@
 //! Offline sanity checks for the BSIM3 DC core. Numeric parity with C lives in
 //! the opt-in `c_bsim3_dc_reference` suite.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use model_compact_intrinsic::bsim3v33::{Bias, DcEvaluation, PreparedInstance};
@@ -312,7 +315,11 @@ fn charge_conservation_and_gate_and_drain_derivatives() {
             ] {
                 assert!(
                     (derivative - approximate).abs()
-                        <= absolute + 5e-4 * derivative.abs().max(approximate.abs()),
+                        <= oracle_math::add_product(
+                            absolute,
+                            5e-4,
+                            derivative.abs().max(approximate.abs())
+                        ),
                     "{partition} {gate} {drain} {name}: {derivative:e} vs {approximate:e}"
                 );
             }

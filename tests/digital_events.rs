@@ -1,5 +1,7 @@
 //! Transactional mixed-signal event tests.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::digital::{Engine, Limits, Network};
 use ngspice_rs::devices::code_model::{
     Adc, DFlipFlop, Dac, DelayMode, Delays, Drive, Gate, GateKind, Logic, Strength,
@@ -380,10 +382,14 @@ fn analog_code_models_share_companion_history_and_ac_pencil() -> SpiceResult<()>
     // first-order response is 2 - 2*tau/r*(1-exp(-r/tau))*exp(-(t-r)/tau).
     let tau: f64 = 100e-6;
     let r: f64 = 1e-6;
-    let filtered = 2. + 2. * tau / r * (-r / tau).exp_m1() * (-(t - r) / tau).exp();
+    let filtered = oracle_math::add_product(
+        2.,
+        2. * tau / r * (-r / tau).exp_m1(),
+        (-(t - r) / tau).exp(),
+    );
     assert!((v("v(filt)") - filtered).abs() < 2e-4);
     assert!(
-        (v("v(integ)") - (0.1 + 1000. * (t - r / 2.))).abs() < 2e-5,
+        (v("v(integ)") - (oracle_math::add_product(0.1, 1000., t - r / 2.))).abs() < 2e-5,
         "actual integrator voltage {}",
         v("v(integ)")
     );
@@ -416,8 +422,8 @@ fn analog_code_models_share_companion_history_and_ac_pencil() -> SpiceResult<()>
         let filter = response.value("v(filt)", row).unwrap();
         let integral = response.value("v(integ)", row).unwrap();
         assert!((gain.re + 2.).abs() < 1e-10 && gain.im.abs() < 1e-10);
-        assert!((filter.re - 2. / (1. + x * x)).abs() < 1e-10);
-        assert!((filter.im + 2. * x / (1. + x * x)).abs() < 1e-10);
+        assert!((filter.re - 2. / (oracle_math::add_product(1., x, x))).abs() < 1e-10);
+        assert!((filter.im + 2. * x / (oracle_math::add_product(1., x, x))).abs() < 1e-10);
         assert!(integral.re.abs() < 1e-10 && (integral.im + 1000. / w).abs() < 1e-10);
     }
     Ok(())
@@ -493,7 +499,7 @@ fn mixed_schmitt_feedback_oscillates_with_physical_delays() -> SpiceResult<()> {
     // RC rises from zero to 2 V with a 3 V asymptote. Later half-cycles
     // traverse the Schmitt band with finite bridge propagation and slew.
     assert!(
-        (transitions[0] - (100e-6 * 3_f64.ln() + 1.5e-6)).abs() < 100e-9,
+        (transitions[0] - (oracle_math::product_add(100e-6, 3_f64.ln(), 1.5e-6))).abs() < 100e-9,
         "{transitions:?}"
     );
     for pair in transitions.windows(2) {

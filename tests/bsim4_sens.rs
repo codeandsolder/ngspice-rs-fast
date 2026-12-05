@@ -10,6 +10,9 @@
 //! C's NaN columns (a perturbation that makes `b4temp.c` reject the
 //! geometry, and the AC frequencies after TNOM's per-frequency drift
 //! overflows) are NaN here too. See `docs/port/SENSITIVITY.md`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{Plot, RunConfig};
@@ -58,7 +61,7 @@ fn same(actual: f64, expected: f64, label: &str) {
         );
     } else {
         assert!(
-            (actual - expected).abs() <= 1e-4 * expected.abs() + 1e-30,
+            (actual - expected).abs() <= oracle_math::product_add(1e-4, expected.abs(), 1e-30),
             "{label}: Rust {actual:e}, C {expected:e}"
         );
     }

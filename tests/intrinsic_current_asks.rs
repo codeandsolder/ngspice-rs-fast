@@ -4,6 +4,8 @@
 //! body networks and multiple coexisting semiconductor devices. The C model's
 //! CD ask is retained independently of whichever current leaves its pin.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{Plot, RunConfig};
@@ -72,7 +74,7 @@ fn bsim4_intrinsic_cd_and_gm_match_independent_c_oracle() {
             .value(name, 0)
             .unwrap_or_else(|| panic!("missing {name}"));
         assert!(
-            (got.re - expected).abs() <= expected.abs() * 1e-8 + 3e-18,
+            (got.re - expected).abs() <= oracle_math::product_add(expected.abs(), 1e-8, 3e-18),
             "{name}: Rust {:e}, C {expected:e}",
             got.re
         );
@@ -126,7 +128,8 @@ fn jfet_and_mesfet_intrinsic_currents_match_independent_c_reference() {
                 .value(name, 0)
                 .unwrap_or_else(|| panic!("missing native C ask {name}"));
             assert!(
-                (value.re - reference).abs() <= reference.abs() * 2e-6 + 5e-16,
+                (value.re - reference).abs()
+                    <= oracle_math::product_add(reference.abs(), 2e-6, 5e-16),
                 "{name}: Rust {:e}, C {reference:e}",
                 value.re
             );

@@ -1,6 +1,9 @@
 //! Opt-in differential test of the BSIM3 DC core against C's `b3ask.c`
 //! operating-point values. C supplies the converged internal bias, so this
 //! isolates the load physics from solver wiring that does not exist yet.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 #[path = "support/bsim3_reference.rs"]
 mod reference;
 
@@ -221,7 +224,7 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
 
     let compare = |name: &str, rust: f64| {
         let c = asks[name];
-        let tolerance = 1e-9 * c.abs().max(rust.abs()) + 1e-16;
+        let tolerance = oracle_math::product_add(1e-9, c.abs().max(rust.abs()), 1e-16);
         assert!(
             (rust - c).abs() <= tolerance,
             "case {index} {family} {name}: Rust {rust:.12e} C {c:.12e} (diff {:.3e})",
@@ -243,7 +246,7 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
         bias,
     }
     .derivatives(["id"], 1e-17);
-    let bound = 2e-6 * body.abs().max(result.gmbs.abs()) + 1e-15;
+    let bound = oracle_math::product_add(2e-6, body.abs().max(result.gmbs.abs()), 1e-15);
     assert!(
         (result.gmbs - body).abs() <= bound,
         "case {index} {family}: gmbs physical {:.12e}, independent C current derivative {body:.12e}, raw C ask {:.12e}",

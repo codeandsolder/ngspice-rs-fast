@@ -287,7 +287,8 @@ fn high_power_electrothermal_noise_starts_from_c47_dc_equilibrium() {
         {
             let measured = plot.value(variable, 0).unwrap().re;
             assert!(
-                (measured - c47).abs() <= 0.0001 * c47.abs() + 1e-6,
+                (measured - c47).abs()
+                    <= ngspice_conformance::arithmetic::product_add(0.0001, c47.abs(), 1e-6),
                 "{name} {variable}: Rust {measured:e}, ngspice47 {c47:e}",
             );
         }

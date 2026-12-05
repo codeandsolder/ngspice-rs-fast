@@ -229,7 +229,7 @@ fn benchmark_real_producer_selection() {
     let mut source = String::from("v1 n 0 0\n.dc v1 0 1 0.001\n");
     let mut queries = Vec::new();
     for index in 1..=RESISTORS {
-        writeln!(source, "r{index} n 0 {}k", index).unwrap();
+        writeln!(source, "r{index} n 0 {index}k").unwrap();
         queries.push(format!("i(r{index})"));
         queries.push(format!("@r{index}[p]"));
     }

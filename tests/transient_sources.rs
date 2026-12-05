@@ -1,4 +1,7 @@
 //! Independent sources stamp their time-`t` forcing in companion transient loads.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::devices::{
     AnalysisMode, Circuit, Forcing, IndependentSource, Limit, LoadRequest, ModelContext, Pulse,
     PulseSpec, Resistor, TransientTiming, Waveform,
@@ -214,7 +217,7 @@ fn unintegrated_physical_dae_matches_nonlinear_charge_equations() -> SpiceResult
         assert!(
             (actual - expected).abs() < 1e-12,
             "{actual:e} != {expected:e}"
-        )
+        );
     };
     let point = dae.evaluate(&x, 5e-4, Limit::Right)?;
     for (r, expected) in [
@@ -377,7 +380,8 @@ fn analytic_waveform_jets_do_not_differentiate_rounded_samples() -> SpiceResult<
                 .iter()
                 .rev()
                 .fold(0_f64, |sum, &coefficient| sum.mul_add(local, coefficient));
-            let expected = waveform.value_at(time + scale * local, Limit::Right)?;
+            let expected =
+                waveform.value_at(oracle_math::add_product(time, scale, local), Limit::Right)?;
             assert!(
                 (reconstructed - expected).abs() < 1e-12,
                 "{reconstructed:e} != {expected:e}"
@@ -475,7 +479,7 @@ fn physical_taylor_equations_preserve_nonlinear_coefficients_and_gradients() -> 
         assert!(
             (a - b).abs() <= 2e-11 * a.abs().max(b.abs()).max(1e-9),
             "{a:e} != {b:e}"
-        )
+        );
     };
     // F_b = v(b)-v(a)^2-1000*time.
     for (degree, expected) in [1., -1., -1., -1., -0.25].into_iter().enumerate() {
@@ -500,7 +504,7 @@ fn physical_taylor_equations_preserve_nonlinear_coefficients_and_gradients() -> 
                 *value = value.mul_add(tau, coefficient);
             }
         }
-        let actual = dae.evaluate(&x, time + scale * tau, Limit::Right)?;
+        let actual = dae.evaluate(&x, oracle_math::add_product(time, scale, tau), Limit::Right)?;
         for r in 0..x.len() {
             let reconstruct = |jets: &[Vector]| {
                 jets.iter()
@@ -600,14 +604,17 @@ fn delayed_pulse_germs_agree_with_every_scheduled_corner() -> SpiceResult<()> {
     let slopes = [0., 1e-6 / rise, 0., -1e-6 / fall, 0.];
     let levels = [2., 3., 3., 2.];
     let corners = waveform
-        .breakpoints_in(0., delay + 8. * period)?
+        .breakpoints_in(0., oracle_math::add_product(delay, 8., period))?
         .take(32)
         .collect::<SpiceResult<Vec<_>>>()?;
     assert_eq!(corners.len(), 32);
     for (index, time) in corners.into_iter().enumerate() {
         let edge = index % 4;
         let cycle = f64::from(u32::try_from(index / 4).unwrap());
-        assert_eq!(time, delay + (period * cycle + offsets[edge]));
+        assert_eq!(
+            time,
+            delay + (oracle_math::product_add(period, cycle, offsets[edge]))
+        );
         for (limit, slope) in [
             (Limit::Left, slopes[edge]),
             (Limit::Right, slopes[edge + 1]),
@@ -616,8 +623,7 @@ fn delayed_pulse_germs_agree_with_every_scheduled_corner() -> SpiceResult<()> {
             assert_eq!(actual[0], levels[edge], "{index} {limit:?}");
             assert!(
                 (actual[1] - slope).abs() < 1e-15,
-                "{index} {limit:?}: {:?}",
-                actual
+                "{index} {limit:?}: {actual:?}"
             );
             assert_eq!(actual[2], 0.);
         }
@@ -643,7 +649,7 @@ fn delayed_repeating_pwl_germs_follow_exact_iterator_coordinates() -> SpiceResul
         Some(first),
     )?);
     let corners = waveform
-        .breakpoints_in(0., delay + last + 8. * (last - first))?
+        .breakpoints_in(0., oracle_math::add_product(delay + last, 8., last - first))?
         .take(20)
         .collect::<SpiceResult<Vec<_>>>()?;
     for (index, time) in corners.into_iter().enumerate() {
@@ -691,7 +697,7 @@ fn truncated_pulse_retains_correct_left_limit_at_period_and_count_cut() -> Spice
         assert!((left[1] - 0.2).abs() < 1e-15);
         assert!((right[1] - 0.2).abs() < 1e-15);
     }
-    let cut = 17e-6 + 2.5 * 7e-6;
+    let cut = oracle_math::add_product(17e-6, 2.5, 7e-6);
     let left = waveform.taylor_at(cut, 1e-6, 1, Limit::Left)?;
     let right = waveform.taylor_at(cut, 1e-6, 1, Limit::Right)?;
     assert!((left[0] - 2.7).abs() < 1e-14);

@@ -1,4 +1,7 @@
 //! Opt-in C effective-value queries plus production DC/AC conformance.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot, RawFile};
@@ -35,7 +38,7 @@ fn close(got: f64, want: f64, relative: f64, absolute: f64) {
     assert!(
         got.is_finite()
             && want.is_finite()
-            && (got - want).abs() <= relative * want.abs() + absolute,
+            && (got - want).abs() <= oracle_math::product_add(relative, want.abs(), absolute),
         "Rust {got} != C {want}"
     );
 }
@@ -89,7 +92,8 @@ fn passive_effective_geometry_temperature_and_precedence_match_c() {
                 'c' => format!("@{}[capacitance]", instance.name), // CAPask includes M.
                 _ => format!("@{}[inductance]/@{}[m]", instance.name, instance.name), // INDask excludes M.
             };
-            lets.push_str(&format!("let {name} = {expression}\n"));
+            std::fmt::Write::write_fmt(&mut lets, format_args!("let {name} = {expression}\n"))
+                .expect("writing to a String succeeds");
             expected.insert(name, value);
         }
         // Independent physical checks avoid hiding a mirrored formula bug.

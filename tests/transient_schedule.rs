@@ -1,5 +1,7 @@
 //! Numerical continuity and exact sampling across independent transient timing partitions.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{
@@ -159,6 +161,12 @@ fn interpolated_output_never_changes_the_accepted_trajectory() {
         )
         .unwrap();
         for (start, step) in [(0.15e-3, 0.1e-3), (0.32e-3, 0.07e-3)] {
+            #[derive(Default)]
+            struct Selected {
+                column: Vec<usize>,
+                values: Vec<Complex>,
+            }
+
             let plan = make_plan(OutputSampling::Interpolate, start, step, uic);
             let (plot, actual_stats) = companion_transient(
                 &mut config.circuit(&netlist).unwrap(),
@@ -185,8 +193,11 @@ fn interpolated_output_never_changes_the_accepted_trajectory() {
                     let left = right - 1;
                     let fraction = (t - reference_times[left])
                         / (reference_times[right] - reference_times[left]);
-                    (1. - fraction) * reference.value("v(out)", left).unwrap().re
-                        + fraction * reference.value("v(out)", right).unwrap().re
+                    oracle_math::product_add(
+                        1. - fraction,
+                        reference.value("v(out)", left).unwrap().re,
+                        fraction * reference.value("v(out)", right).unwrap().re,
+                    )
                 };
                 assert!((plot.value("v(out)", index).unwrap().re - expected).abs() < 1e-14);
             }
@@ -201,11 +212,7 @@ fn interpolated_output_never_changes_the_accepted_trajectory() {
             // A selected sink requesting no scale still receives the same
             // interpolated physical column; the wrapper negotiates time
             // internally and strips it before delivery.
-            #[derive(Default)]
-            struct Selected {
-                column: Vec<usize>,
-                values: Vec<Complex>,
-            }
+
             impl PointSink for Selected {
                 fn begin(&mut self, header: &Plot) -> SpiceResult<()> {
                     self.column.push(header.variable_index("v(out)").unwrap());

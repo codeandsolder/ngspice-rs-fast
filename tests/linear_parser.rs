@@ -65,11 +65,20 @@ fn divider_fixture_builds_real_devices_and_request() {
         netlist.analysis_kinds().collect::<Vec<_>>(),
         [AnalysisKind::OperatingPoint]
     );
-    assert!(netlist.analyses[0].arguments.is_empty());
+    assert_eq!(
+        netlist.analyses[0].arguments,
+        [] as [std::string::String; 0]
+    );
     assert_eq!(netlist.device("v1").unwrap().location.line, 3);
     assert_eq!(netlist.analyses[0].location.line, 6);
-    assert!(netlist.models.is_empty());
-    assert!(netlist.subcircuits.is_empty());
+    assert_eq!(
+        netlist.models,
+        [] as [ngspice_rs::netlist::ast::ModelCard; 0]
+    );
+    assert_eq!(
+        netlist.subcircuits,
+        [] as [ngspice_rs::netlist::ast::Subcircuit; 0]
+    );
 }
 
 #[test]
@@ -225,7 +234,10 @@ fn continuations_feed_the_semantic_parser() {
 fn end_stops_semantic_parsing_even_before_invalid_tokens() {
     let netlist = parse("R1 a 0 1k\n.END\nR2 broken {\n").unwrap();
     assert_eq!(netlist.top_level_device_count(), 1);
-    assert!(parse("").unwrap().devices.is_empty());
+    assert_eq!(
+        parse("").unwrap().devices,
+        [] as [ngspice_rs::netlist::ast::DeviceInstance; 0]
+    );
 }
 
 #[test]

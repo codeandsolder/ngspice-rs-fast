@@ -3,6 +3,9 @@
 //! closed-form Volterra kernels of a diode's exponential; the committed C
 //! goldens are verified by `cargo xtask golden verify` and the opt-in live-C
 //! comparison is `c_disto_reference.rs`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{Plot, RunConfig};
@@ -66,17 +69,23 @@ impl DiodeStage {
     /// The bias by bisection of the (monotonic) closed form.
     fn bias(&self) -> f64 {
         let vte = self.vte();
-        let f = |v: f64| self.is * ((v / vte).exp() - 1.) + v / self.r + GMIN * v - self.i0;
+        let f = |v: f64| {
+            oracle_math::add_product(
+                oracle_math::product_add(self.is, (v / vte).exp() - 1., v / self.r),
+                GMIN,
+                v,
+            ) - self.i0
+        };
         let (mut low, mut high) = (0., 2.);
         for _ in 0..200 {
-            let mid = 0.5 * (low + high);
+            let mid = oracle_math::product(0.5, (low + high));
             if f(mid) > 0. {
                 high = mid;
             } else {
                 low = mid;
             }
         }
-        0.5 * (low + high)
+        oracle_math::product(0.5, (low + high))
     }
 
     /// (total small-signal conductance, c2, c3) at the bias: the exponential's
@@ -114,7 +123,7 @@ fn diode_harmonics_follow_the_exponential_taylor_coefficients() {
     // stamp: `i1 0 a ... distof1 A` pulls 0.5 A out of `a`.
     let h1 = -0.5 * amplitude / g;
     let h2 = -c2 * h1 * h1 / g;
-    let h3 = -(c2 * 2. * h1 * h2 + c3 * h1 * h1 * h1) / g;
+    let h3 = -(oracle_math::product_add(c2 * 2. * h1, h2, c3 * h1 * h1 * h1)) / g;
     for plot in &plots {
         assert_eq!(column(plot, "frequency").len(), 5);
     }
@@ -156,7 +165,12 @@ fn diode_intermodulation_follows_the_volterra_kernels() {
     let sum = -c2 * x * y / g;
     let h2 = -c2 * x * x / g;
     // dloadfns.c D1n2F12: (c2 (4 X M + 2 B X2) + 3 c3 X^2 B) / 3.
-    let third = -(c2 * (4. * x * sum + 2. * y * h2) + 3. * c3 * x * x * y) / 3. / g;
+    let third = -(oracle_math::product_add(
+        c2,
+        oracle_math::product_add(4. * x, sum, 2. * y * h2),
+        3. * c3 * x * x * y,
+    )) / 3.
+        / g;
     for value in column(&plots[0], "v(a)") {
         close(value, 4. * sum, 1e-9);
     }
@@ -233,7 +247,7 @@ mod binding {
     }
 
     impl Device for Terms {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "x1"
         }
         fn designator(&self) -> char {

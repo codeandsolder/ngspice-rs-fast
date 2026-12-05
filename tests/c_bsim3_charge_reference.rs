@@ -6,6 +6,9 @@
 //! compare directly to C. The body derivative is independently differentiated
 //! from C charge values because its CTM product rule is incorrect; conservation
 //! gives the intrinsic source column in the selected conduction direction.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 #[path = "support/bsim3_reference.rs"]
 mod reference;
 
@@ -255,7 +258,7 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
 
     let compare = |name: &str, rust: f64| {
         let c = asks[name];
-        let tolerance = 1e-9 * c.abs().max(rust.abs()) + 1e-22;
+        let tolerance = oracle_math::product_add(1e-9, c.abs().max(rust.abs()), 1e-22);
         assert!(
             (rust - c).abs() <= tolerance,
             "case {index} {family} {name}: Rust {rust:.12e} C {c:.12e} (diff {:.3e})",
@@ -299,7 +302,7 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
         ),
         ("cbs", result.cbsb, -(asks["cbg"] + asks["cbd"] + bulk_body)),
     ] {
-        let tolerance = 2e-6 * actual.abs().max(independent.abs()) + 2e-22;
+        let tolerance = oracle_math::product_add(2e-6, actual.abs().max(independent.abs()), 2e-22);
         assert!(
             (actual - independent).abs() <= tolerance,
             "case {index} {family} {name}: physical {actual:.12e}, independent C charge derivative {independent:.12e}, raw C ask {:.12e}",

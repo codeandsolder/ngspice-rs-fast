@@ -1,6 +1,9 @@
 //! Offline BSIM3 device tests: DC `.op` through the solver, terminal/state
 //! wiring and explicit refusals for the unported physics. C parity lives in the
 //! opt-in `c_bsim3_device_reference` suite.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{Plot, RunConfig};
@@ -381,7 +384,7 @@ fn linear_series_resistance_does_not_pollute_nonlinear_rhs() {
                 let actual = load(1e-12, squares);
                 for (a, b) in actual.into_iter().zip(expected) {
                     assert!(
-                        (a - b).abs() <= 1e-16 + 1e-12 * b.abs(),
+                        (a - b).abs() <= oracle_math::add_product(1e-16, 1e-12, b.abs()),
                         "{family} {vds} {squares:?}: {actual:?} vs {expected:?}"
                     );
                 }
@@ -461,7 +464,8 @@ fn nqs_ac_matches_prepared_admittance_in_all_selector_modes() {
                     if nqs == 1 {
                         let got = plot.value("v(m1#charge)", index).unwrap();
                         assert!(
-                            (got - deficit).magnitude() < 1e-10 * deficit.magnitude() + 1e-14,
+                            (got - deficit).magnitude()
+                                < oracle_math::product_add(1e-10, deficit.magnitude(), 1e-14),
                             "{family} {vds} {nqs}/{acnqs} {freq}: deficit {got:?} != {deficit:?}"
                         );
                     }
@@ -474,7 +478,8 @@ fn nqs_ac_matches_prepared_admittance_in_all_selector_modes() {
                                 .map_or(Complex::ZERO, |q| y(row, q) * deficit);
                         let got = plot.value(name, index).unwrap();
                         assert!(
-                            (got - expected).magnitude() < 1e-7 * expected.magnitude() + 1e-12,
+                            (got - expected).magnitude()
+                                < oracle_math::product_add(1e-7, expected.magnitude(), 1e-12),
                             "{family} {vds} {nqs}/{acnqs} {freq}: {name} {got:?} != {expected:?}"
                         );
                         sum = sum + got;
@@ -508,7 +513,7 @@ fn nqs_states_are_independent_and_not_electrical_shunt_targets() {
     assert_eq!(one.constitutive_nodes().len(), 1);
     assert_eq!(two.constitutive_nodes().len(), 1);
     assert_ne!(one.constitutive_nodes(), two.constitutive_nodes());
-    assert!(three.constitutive_nodes().is_empty());
+    assert_eq!(three.constitutive_nodes(), []);
     for node in one
         .constitutive_nodes()
         .iter()
@@ -588,7 +593,7 @@ fn nqs_trial_history_isolated_across_rejected_steps_and_temperature_candidates()
         let (initial, _, _) = load(&history, &solution, &a, false);
         history.commit(initial).unwrap();
         let accepted = history.clone();
-        solution.as_mut_slice()[row("g")] += polarity * 0.1;
+        solution.as_mut_slice()[row("g")] += oracle_math::product(polarity, 0.1);
         solution.as_mut_slice()[deficit] = -polarity * 1.8e-6;
         let (first, matrix, rhs) = load(&history, &solution, &a, true);
         assert_eq!(first.values()[28], solution.as_slice()[deficit]);
@@ -626,13 +631,7 @@ fn acnqs_only_keeps_the_quasi_static_transient_law() {
             ));
             let config = RunConfig::from_netlist(&netlist).unwrap();
             let mut circuit = config.circuit(&netlist).unwrap();
-            assert!(
-                circuit
-                    .device("m1")
-                    .unwrap()
-                    .constitutive_nodes()
-                    .is_empty()
-            );
+            assert_eq!(circuit.device("m1").unwrap().constitutive_nodes(), []);
             config
                 .plan_for(&netlist.analyses[0])
                 .unwrap()

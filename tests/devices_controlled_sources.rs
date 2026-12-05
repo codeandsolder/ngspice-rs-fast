@@ -4,6 +4,9 @@
 //!
 //! Stamps are compared with the C load routines (`vcvsload.c`, `vccsload.c`,
 //! `cccsload.c`, `ccvsload.c`), with ground rows and columns eliminated.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::devices::{
@@ -58,7 +61,7 @@ fn solve(circuit: &mut Circuit) -> Vector {
 
 fn close(got: Real, want: Real) {
     assert!(
-        (got - want).abs() <= 1e-12 * want.abs() + 1e-15,
+        (got - want).abs() <= oracle_math::product_add(1e-12, want.abs(), 1e-15),
         "{got} != {want}"
     );
 }

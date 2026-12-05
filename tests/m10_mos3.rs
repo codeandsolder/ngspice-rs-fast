@@ -4,7 +4,11 @@
 //! names and the explicit refusals. C-golden comparisons (`m10_mos3_*`) live
 //! in `xtask golden verify`; `tests/c_noise_reference.rs` compares MOS3
 //! `.noise` with live C.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use mos_jfet::{bias, close, entry, op, row};
+
 use ngspice_device_tests as mos_jfet;
 use ngspice_rs::analysis::Plot;
 use ngspice_rs::devices::{Circuit, ModelContext};
@@ -59,10 +63,10 @@ fn the_simplest_level_three_card_is_the_square_law_with_c_defaults() {
         ));
         let p = op(&mut c).unwrap();
         // The drain-bulk junction sits at -4 V: the cubic reverse law plus gmin.
-        let junction = -reverse(1e-14, -4., vt) + 4. * GMIN;
+        let junction = oracle_math::add_product(-reverse(1e-14, -4., vt), 4., GMIN);
         close(
             -p.value("i(vd)", 0).unwrap().re,
-            0.5 * kp * 5. * (3f64 - 0.8).powi(2) + junction,
+            oracle_math::product_add(0.5 * kp * 5., (3f64 - 0.8).powi(2), junction),
             1e-9,
             1e-18,
         )
@@ -91,8 +95,9 @@ fn process_extraction_uses_the_tnom_intrinsic_density_of_mos3temp() {
         let density: f64 = 1e16 * 1e6;
         let phi = (2. * vtnom * (density / ni).ln()).max(0.1);
         let gamma = (2. * 11.7 * EPS0 * CHARGE * density).sqrt() / cox;
-        let vfb = (3.25 + 0.5 * eg - 0.5 * eg) - (3.25 + 0.5 * eg + 0.5 * phi);
-        let vto = vfb + gamma * phi.sqrt() + phi;
+        let vfb = (oracle_math::sub_product(oracle_math::add_product(3.25, 0.5, eg), 0.5, eg))
+            - (oracle_math::add_product(oracle_math::add_product(3.25, 0.5, eg), 0.5, phi));
+        let vto = oracle_math::add_product(vfb, gamma, phi.sqrt()) + phi;
         // The device runs at 27 C: KP and PHI scale from TNOM.
         let t = REFTEMP;
         let ratio = t / tn;
@@ -100,18 +105,29 @@ fn process_extraction_uses_the_tnom_intrinsic_density_of_mos3temp() {
         let pbfact = |t: f64| {
             let arg =
                 -band_gap(t) / (2. * BOLTZMANN * t) + 1.115_087_7 / (BOLTZMANN * 2. * REFTEMP);
-            -2. * K_OVER_Q * t * (1.5 * (t / REFTEMP).ln() + CHARGE * arg)
+            -2. * K_OVER_Q * t * (oracle_math::product_add(1.5, (t / REFTEMP).ln(), CHARGE * arg))
         };
         let tphi = t / REFTEMP * (phi - pbfact(tn)) / (tn / REFTEMP) + pbfact(t);
-        let vbi = vto - gamma * phi.sqrt() + 0.5 * (eg - band_gap(t)) + 0.5 * (tphi - phi);
-        let vth = vbi + gamma * tphi.sqrt();
+        let vbi = oracle_math::add_product(
+            oracle_math::add_product(
+                oracle_math::sub_product(vto, gamma, phi.sqrt()),
+                0.5,
+                eg - band_gap(t),
+            ),
+            0.5,
+            tphi - phi,
+        );
+        let vth = oracle_math::add_product(vbi, gamma, tphi.sqrt());
         let fbody = 0.5 * gamma / (2. * tphi.sqrt());
         let is = 1e-14 * (-band_gap(t) / (K_OVER_Q * t) + eg / vtnom).exp();
         let p = op(&mut c).unwrap();
         close(
             -p.value("i(vd)", 0).unwrap().re,
-            0.5 * kp * 5. * (3. - vth).powi(2) / (1. + fbody) - reverse(is, -4., K_OVER_Q * t)
-                + 4. * GMIN,
+            oracle_math::add_product(
+                0.5 * kp * 5. * (3. - vth).powi(2) / (1. + fbody) - reverse(is, -4., K_OVER_Q * t),
+                4.,
+                GMIN,
+            ),
             1e-9,
             1e-18,
         )

@@ -1,5 +1,8 @@
 //! Circuit-level periodic shooting regressions, including independent
 //! analytic and long-transient references.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{AnalysisContext, AnalysisPlan, Plot, PointSink, RunConfig};
@@ -246,6 +249,12 @@ fn relaxation_and_rf_lc_match_c_transients() {
 /// columns, including the endpoint and the harmonic transform.
 #[test]
 fn phase_zero_observations_replay_the_verified_transient_boundary() {
+    #[derive(Default)]
+    struct CurrentOnly {
+        columns: Vec<usize>,
+        current: Vec<f64>,
+    }
+
     let (mut circuit, plans, context) = prepared(RADIAL, ".pss 150 5m x 128 4 30 1m uic");
     circuit
         .set_observations(&["@c1[i]".to_owned(), "@c2[i]".to_owned()])
@@ -261,11 +270,11 @@ fn phase_zero_observations_replay_the_verified_transient_boundary() {
         let ix = time.value("@c1[i]", index).unwrap().re;
         let iy = time.value("@c2[i]", index).unwrap().re;
         assert!(
-            (ix + 1e-3 * y).abs() < 5e-6,
+            (oracle_math::add_product(ix, 1e-3, y)).abs() < 5e-6,
             "i(C1) at {index}: {ix}, y={y}"
         );
         assert!(
-            (iy - 1e-3 * x).abs() < 5e-6,
+            (oracle_math::sub_product(iy, 1e-3, x)).abs() < 5e-6,
             "i(C2) at {index}: {iy}, x={x}"
         );
     }
@@ -278,11 +287,6 @@ fn phase_zero_observations_replay_the_verified_transient_boundary() {
         assert!((fundamental - 1e-3).abs() < 5e-6, "{key}: {fundamental}");
     }
 
-    #[derive(Default)]
-    struct CurrentOnly {
-        columns: Vec<usize>,
-        current: Vec<f64>,
-    }
     impl PointSink for CurrentOnly {
         fn begin(&mut self, header: &Plot) -> SpiceResult<()> {
             self.columns = vec![header.variable_index("@c1[i]").unwrap()];

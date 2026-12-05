@@ -4,6 +4,9 @@
 //! These tests pin the reuse to C's refactorization and every invalidation:
 //! a changed value, a changed `diag_gmin`, a requested reorder and a complex
 //! (AC) factorization in the shared frame.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::maths::complex::ComplexMatrix;
 use ngspice_rs::maths::{NiStep, NiWorkspace, Pattern, SparseMatrix, Vector, solve_ni};
 use ngspice_rs::primitives::Complex;
@@ -55,10 +58,10 @@ fn residual(values: &[f64; 7], gmin: f64, x: &[f64]) -> f64 {
         *v = -*v;
     }
     for (&(row, col), &value) in POSITIONS.iter().zip(values) {
-        r[row] += value * x[col];
+        r[row] += oracle_math::product(value, x[col]);
     }
     for (row, value) in r.iter_mut().enumerate() {
-        *value += gmin * x[row];
+        *value += oracle_math::product(gmin, x[row]);
     }
     r.iter().fold(0.0_f64, |m, v| m.max(v.abs()))
 }

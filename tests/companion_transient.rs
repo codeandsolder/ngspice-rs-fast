@@ -3,6 +3,9 @@
 //!
 //! Accuracy is judged against closed-form solutions, never against the step
 //! sequence of another simulator.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
@@ -98,12 +101,16 @@ fn rl_step_current(t: f64) -> f64 {
 fn rlc_step(t: f64) -> f64 {
     let alpha = 5000_f64;
     // w0^2 = 1/(L C) = 1e9; damped frequency wd = sqrt(w0^2 - alpha^2).
-    let wd = (1e9_f64 - alpha * alpha).sqrt();
+    let wd = (oracle_math::sub_product(1e9_f64, alpha, alpha)).sqrt();
     let s = t - 1e-3;
     if s <= 0. {
         0.
     } else {
-        1. - (-alpha * s).exp() * ((wd * s).cos() + alpha / wd * (wd * s).sin())
+        oracle_math::sub_product(
+            1.,
+            (-alpha * s).exp(),
+            oracle_math::add_product((wd * s).cos(), alpha / wd, (wd * s).sin()),
+        )
     }
 }
 
@@ -183,7 +190,7 @@ fn pulse_rc(t: f64, td: f64, tr: f64, pw: f64, tf: f64, per: f64) -> f64 {
         if t <= 0. {
             0.
         } else {
-            t - TAU * (1. - (-t / TAU).exp())
+            oracle_math::sub_product(t, TAU, 1. - (-t / TAU).exp())
         }
     };
     let mut v = 0.;
@@ -281,7 +288,7 @@ fn exact_us(t: f64) -> f64 {
         if t <= 0. {
             0.
         } else {
-            t - TAU_US * (1. - (-t / TAU_US).exp())
+            oracle_math::sub_product(t, TAU_US, 1. - (-t / TAU_US).exp())
         }
     };
     v * (ramp(t) - ramp(t - tr)) / tr
@@ -420,7 +427,11 @@ fn truncation_error_rejects_and_shrinks_steps_without_advancing_history() {
         let time = time.unwrap();
         assert!(time > last || index == 0, "accept times must increase");
         last = time;
-        assert_eq!(*counter, Some(index as f64), "history advanced out of step");
+        assert_eq!(
+            *counter,
+            Some(oracle_math::exact_integer(index).expect("reference integer fits binary64")),
+            "history advanced out of step"
+        );
     }
     assert_eq!(log[0].0, Some(0.));
     assert_eq!(last, 6e-3);
@@ -567,7 +578,7 @@ struct Probe {
     fail_after: f64,
 }
 impl Device for Probe {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "x1"
     }
     fn designator(&self) -> char {
@@ -637,14 +648,17 @@ fn a_step_in_the_forcing_uses_the_left_limit_until_the_breakpoint_then_the_right
     let ts = times(&p);
     let jump = ts
         .iter()
-        .position(|t| *t == 1e-3)
+        .position(|t| oracle_math::equal(*t, 1e-3))
         .expect("sample on the jump");
     // The step ending on the jump sees v(in) = 0 (left limit); there is no
     // second sample at the same instant (C emits none either) and the next
     // step, which starts at the jump, sees the new level.
     assert_eq!(p.value("v(in)", jump).unwrap().re, 0.);
     assert_eq!(p.value("v(out)", jump).unwrap().re, 0.);
-    assert_eq!(ts.iter().filter(|t| **t == 1e-3).count(), 1);
+    assert_eq!(
+        ts.iter().filter(|t| oracle_math::equal(**t, 1e-3)).count(),
+        1
+    );
     assert_eq!(p.value("v(in)", jump + 1).unwrap().re, 1.);
     // After the restart the first step is backward Euler and short.
     assert!(ts[jump + 1] - ts[jump] <= 0.1 * 1e-4 * (1. + 1e-9));
@@ -659,7 +673,7 @@ struct Cubic {
     k: f64,
 }
 impl Device for Cubic {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "x1"
     }
     fn designator(&self) -> char {
@@ -679,8 +693,8 @@ impl Device for Cubic {
         context.stamp(b, b, g)?;
         context.stamp(a, b, -g)?;
         context.stamp(b, a, -g)?;
-        context.stamp_rhs(a, g * v - i)?;
-        context.stamp_rhs(b, i - g * v)
+        context.stamp_rhs(a, oracle_math::product_sub(g, v, i))?;
+        context.stamp_rhs(b, oracle_math::sub_product(i, g, v))
     }
     fn assemble_linear(&self, _context: &mut LinearContext<'_>) -> SpiceResult<()> {
         Ok(())
@@ -704,7 +718,7 @@ impl Oscillator {
     const GAIN: f64 = 1e12;
 }
 impl Device for Oscillator {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "x2"
     }
     fn designator(&self) -> char {
@@ -732,20 +746,24 @@ impl Device for Oscillator {
 fn nonlinear_trials_iterate_to_convergence_and_non_convergence_shrinks_the_step() {
     // C dv/dt = (V - v)/R - k v^3, integrated with fine RK4 as the reference.
     let (r, cap, k) = (1e3, 1e-6, 1e-3);
-    let rhs = |v: f64, source: f64| ((source - v) / r - k * v * v * v) / cap;
+    let rhs =
+        |v: f64, source: f64| (oracle_math::sub_product((source - v) / r, k * v * v, v)) / cap;
     let reference = |t: f64| {
         let mut v = 0.;
         let (n, now) = (20_000_usize, 1e-3);
         if t <= now {
             return 0.;
         }
-        let h = (t - now) / n as f64;
+        let h = (t - now) / oracle_math::exact_integer(n).expect("reference integer fits binary64");
         for _ in 0..n {
             let k1 = rhs(v, 1.);
-            let k2 = rhs(v + 0.5 * h * k1, 1.);
-            let k3 = rhs(v + 0.5 * h * k2, 1.);
-            let k4 = rhs(v + h * k3, 1.);
-            v += h / 6. * (k1 + 2. * k2 + 2. * k3 + k4);
+            let k2 = rhs(oracle_math::add_product(v, 0.5 * h, k1), 1.);
+            let k3 = rhs(oracle_math::add_product(v, 0.5 * h, k2), 1.);
+            let k4 = rhs(oracle_math::add_product(v, h, k3), 1.);
+            v += oracle_math::product(
+                h / 6.,
+                oracle_math::add_product(oracle_math::add_product(k1, 2., k2), 2., k3) + k4,
+            );
         }
         v
     };

@@ -34,7 +34,10 @@ fn diode_dc_fixture_builds_devices_model_and_sweep() {
     assert_eq!(diode.designator, 'd');
     assert_eq!(diode.nodes, ["out", "0"]);
     assert_eq!(diode.model.as_deref(), Some("dmod"));
-    assert!(diode.parameters.is_empty());
+    assert_eq!(
+        diode.parameters,
+        [] as [ngspice_rs::netlist::ast::ParameterAssignment; 0]
+    );
     assert_eq!(diode.location.line, 4);
     let model = netlist.model("DMOD").unwrap();
     assert_eq!(model.base, "d");
@@ -57,8 +60,14 @@ fn model_forms_accept_scalar_assignments_and_c_delimiters() {
         pairs(&netlist.model("plain").unwrap().parameters),
         [("is", "1e-14"), ("n", "1")]
     );
-    assert!(netlist.model("empty").unwrap().parameters.is_empty());
-    assert!(netlist.model("bare").unwrap().parameters.is_empty());
+    assert_eq!(
+        netlist.model("empty").unwrap().parameters,
+        [] as [ngspice_rs::netlist::ast::ParameterAssignment; 0]
+    );
+    assert_eq!(
+        netlist.model("bare").unwrap().parameters,
+        [] as [ngspice_rs::netlist::ast::ParameterAssignment; 0]
+    );
 }
 
 #[test]

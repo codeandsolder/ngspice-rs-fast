@@ -121,7 +121,7 @@ fn static_measurements_are_identical_without_retaining_rows() {
     )
     .unwrap();
     assert_eq!(bound.required_columns(), [0, 1, 2]);
-    assert!(bound.retained_columns().is_empty());
+    assert_eq!(bound.retained_columns(), [] as [usize; 0]);
     let plan = ScenarioPlan::new(vec![bound]);
     let expected =
         measure::resolve_with_scope(&full, AnalysisKind::Transient, &parsed.measurements, &scope)
@@ -332,7 +332,7 @@ fn windows_crossings_and_exact_query_groups_match_retained() {
                         },
                     )
                     .unwrap();
-                    assert!(bound.retained_columns().is_empty());
+                    assert_eq!(bound.retained_columns(), [] as [usize; 0]);
                     let got = finish(&ScenarioPlan::new(vec![bound]), &full, &scope);
                     let expected = measure::resolve(
                         &full,
@@ -518,7 +518,7 @@ fn direct_queries_on_descending_sweep_preserve_traversal_and_measurement_policy(
         },
     )
     .unwrap();
-    assert!(bound.retained_columns().is_empty());
+    assert_eq!(bound.retained_columns(), [] as [usize; 0]);
     let plan = ScenarioPlan::new(vec![bound]);
     let mut candidate = config.circuit(&parsed.netlist).unwrap();
     let result = plan
@@ -701,7 +701,7 @@ fn many_coordinate_queries_share_sparse_rows_and_preserve_request_order() {
     )
     .unwrap();
     assert_eq!(bound.required_columns(), [0, 4, 48, 62, 64]);
-    assert!(bound.retained_columns().is_empty());
+    assert_eq!(bound.retained_columns(), [] as [usize; 0]);
     let plan = ScenarioPlan::new(vec![bound]);
     for coordinates in [[0., 1., 2., 2., 4.], [4., 2., 2., 1., 0.]] {
         let mut sink = plan.sink(&scope);
@@ -769,7 +769,7 @@ fn coordinate_queries_can_project_zero_raw_operand_columns() {
     )
     .unwrap();
     assert_eq!(bound.required_columns(), [0]);
-    assert!(bound.retained_columns().is_empty());
+    assert_eq!(bound.retained_columns(), [] as [usize; 0]);
     let result = finish(&ScenarioPlan::new(vec![bound]), &full, &scope);
     assert!(
         matches!(result.observations[0].value, Ok(ObservationValue::Scalar(p))
@@ -828,7 +828,7 @@ fn last_observations_use_only_the_final_sparse_row() {
     )
     .unwrap();
     assert_eq!(bound.required_columns(), [0, 4, 48, 62]);
-    assert!(bound.retained_columns().is_empty());
+    assert_eq!(bound.retained_columns(), [] as [usize; 0]);
     let plan = ScenarioPlan::new(vec![bound]);
     let mut row = vec![Complex::ZERO; 65];
     row[0] = Complex::real(Real::NAN);
@@ -918,7 +918,7 @@ fn last_ground_observation_on_axisless_plot_needs_no_raw_columns() {
         },
     )
     .unwrap();
-    assert!(bound.required_columns().is_empty());
+    assert_eq!(bound.required_columns(), [] as [usize; 0]);
     let plan = ScenarioPlan::new(vec![bound]);
     assert_eq!(
         finish(&plan, &full, &scope).observations[0].value,
@@ -1020,7 +1020,7 @@ fn streaming_margins_and_frequency_observations_reuse_physical_scale() {
         },
     )
     .unwrap();
-    assert!(bound.retained_columns().is_empty());
+    assert_eq!(bound.retained_columns(), [] as [usize; 0]);
     let got = finish(&ScenarioPlan::new(vec![bound]), &full, &scope);
     assert_eq!(
         got.measurements.unwrap(),
@@ -1185,7 +1185,7 @@ fn streaming_extreme_rms_crossing_and_derivative_keep_conditioned_arithmetic() {
             },
         )
         .unwrap();
-        assert!(bound.retained_columns().is_empty());
+        assert_eq!(bound.retained_columns(), [] as [usize; 0]);
         let actual = finish(&ScenarioPlan::new(vec![bound]), &full, &scope);
         assert_eq!(actual.retained_cells, 0);
         let measurements = actual.measurements.unwrap();
@@ -1344,7 +1344,7 @@ fn extreme_crossings_match_between_retained_and_objective_only_streaming() {
             },
         )
         .unwrap();
-        assert!(bound.retained_columns().is_empty());
+        assert_eq!(bound.retained_columns(), [] as [usize; 0]);
         let streamed = finish(&ScenarioPlan::new(vec![bound]), &full, &scope);
         assert_eq!(streamed.retained_cells, 0);
         let retained = measure::resolve(&full, AnalysisKind::Transient, &parsed.measurements);

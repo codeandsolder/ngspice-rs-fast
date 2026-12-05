@@ -84,7 +84,7 @@ fn run(name: &str, text: &str, verify: impl Fn(&Plot)) {
         let plots = plan.run_plots(&mut circuit, &config.context()).unwrap();
         report(name, "analysis_retained", 1, started.elapsed());
         report_final_cache(name, "retained_final_cache_epoch", &circuit);
-        assert!(!plots.is_empty());
+        assert_ne!(plots, [] as [ngspice_rs::analysis::Plot; 0]);
         for plot in &plots {
             assert!(plot.is_finite());
         }
@@ -169,8 +169,10 @@ fn run(name: &str, text: &str, verify: impl Fn(&Plot)) {
 }
 
 fn load_kernel(name: &str, text: &str, repeats: u32) {
-    let (_, config, plan, mut circuit) = setup(name, text);
     const FINALIZE_REPEATS: u32 = 10_000;
+
+    let (_, config, plan, mut circuit) = setup(name, text);
+
     let start = Instant::now();
     for _ in 0..FINALIZE_REPEATS {
         black_box(&mut circuit).finalize().unwrap();
@@ -592,7 +594,7 @@ pub(super) fn parameters() {
 
 pub(super) fn smoke() {
     run("smoke_rc", &rc_text(4, 100), |p| {
-        assert!(p.point_count() > 10)
+        assert!(p.point_count() > 10);
     });
     let mixed = nonlinear_text(2, 4);
     run("smoke_nonlinear", &mixed, verify_inverter);

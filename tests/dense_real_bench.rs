@@ -1,4 +1,7 @@
 //! Deterministic real dense kernel workload; run ignored tests serially.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::maths::{Matrix, Vector};
 use std::hint::black_box;
 use std::time::Instant;
@@ -145,7 +148,7 @@ fn dense_mutual_eigenvalues() {
     for n in [4, 8, 16, 32, 64, 128] {
         let a = mutual_matrix(n);
         let values = a.symmetric_eigenvalues().unwrap();
-        let largest = 0.75 + f64::from(u32::try_from(n).unwrap()) * 0.25;
+        let largest = oracle_math::add_product(0.75, f64::from(u32::try_from(n).unwrap()), 0.25);
         let error = 16. * f64::EPSILON * largest;
         assert!((values[n - 1] - largest).abs() <= error);
         assert!(values[..n - 1].iter().all(|v| (*v - 0.75).abs() <= error));

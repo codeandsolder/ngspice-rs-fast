@@ -1,4 +1,7 @@
 //! Model selection and opt-in live C setup / selector-alias comparisons.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::{Ngspice, Scratch, capture};
 use ngspice_conformance::process::{ProcessLimits, run};
 use ngspice_rs::analysis::{Plot, RawFile, RunConfig};
@@ -107,7 +110,8 @@ fn model_resolver_and_diode_defaults_match_c_setup() {
     for (query, want) in expected {
         let got = actual[&query];
         assert!(
-            got.is_finite() && (got - want).abs() <= 1e-12 * want.abs() + 1e-24,
+            got.is_finite()
+                && (got - want).abs() <= oracle_math::product_add(1e-12, want.abs(), 1e-24),
             "{query}: Rust {want}, C {got}"
         );
     }
@@ -251,7 +255,7 @@ fn selector_aliases_match_pinned_c_dc_sweeps() {
                     let got = rust.value(signal, row).unwrap();
                     for (a, b) in [(got.re, want.re), (got.im, want.im)] {
                         assert!(
-                            (a - b).abs() <= 1e-6 * b.abs() + 1e-12,
+                            (a - b).abs() <= oracle_math::product_add(1e-6, b.abs(), 1e-12),
                             "{name} level {level} {signal}[{row}]: Rust {got:?}, C {want:?}"
                         );
                     }
@@ -263,7 +267,7 @@ fn selector_aliases_match_pinned_c_dc_sweeps() {
 }
 
 /// The selected diode is close enough to the breakdown-current floor that
-/// changing CKTreltol materially changes the matched voltage. Compare
+/// changing `CKTreltol` materially changes the matched voltage. Compare
 /// currents and small-signal admittance, not merely the forced node voltage.
 #[test]
 #[ignore = "requires absolute NGSPICE_BIN; C diode breakdown preparation"]
@@ -302,7 +306,7 @@ fn diode_breakdown_uses_resolved_circuit_reltol() {
                 // cannot hide the old RELTOL-induced current discrepancy.
                 for (x, y) in [(a.re, b.re), (a.im, b.im)] {
                     assert!(
-                        (x - y).abs() <= 1e-6 * y.abs() + 1e-16,
+                        (x - y).abs() <= oracle_math::product_add(1e-6, y.abs(), 1e-16),
                         "{name} RELTOL={reltol} row {row}: Rust {a:?}, C {b:?}"
                     );
                 }

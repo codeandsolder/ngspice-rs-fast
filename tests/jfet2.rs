@@ -4,7 +4,11 @@
 //! (gate-lag / self-heating) state in transient, observations and explicit
 //! gaps. C-golden comparisons live in `xtask golden verify` (`m10_jfet2_*`)
 //! and `tests/c_jfet2_reference.rs`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use mos_jfet::{close, entry, residual, value};
+
 use ngspice_device_tests as mos_jfet;
 use ngspice_rs::analysis::Plot;
 use ngspice_rs::devices::{AnalysisMode, Circuit, LoadRequest, ModelContext};
@@ -37,9 +41,11 @@ fn square_law(beta: f64, lambda: f64, vto: f64, vgs: f64, vds: f64) -> f64 {
     if vgst <= 0. {
         0.
     } else if vgst <= vds {
-        beta * (1. + lambda * vds) * vgst * vgst
+        beta * (oracle_math::add_product(1., lambda, vds)) * vgst * vgst
     } else {
-        beta * (1. + lambda * vds) * vds * (2. * vgst - vds)
+        beta * (oracle_math::add_product(1., lambda, vds))
+            * vds
+            * (oracle_math::product_sub(2., vgst, vds))
     }
 }
 const SQUARE: &str = "level=2 p=2 q=2 vst=0 z=0 xi=1e9";
@@ -89,7 +95,7 @@ fn regions_of_both_polarities_reduce_to_the_square_law() {
             let mut c = circuit(&body).unwrap();
             let plot = run(&mut c, AnalysisKind::OperatingPoint, &[]).unwrap();
             // The reverse-biased gate-drain diode leaks -IS + gmin vgd.
-            let leakage = -1e-14 + GMIN * (vgs - vds);
+            let leakage = oracle_math::add_product(-1e-14, GMIN, vgs - vds);
             let expected = square_law(beta, lambda, vto, vgs, vds) - leakage;
             close(
                 -pol * value(&plot, "i(vd)", 0).unwrap(),
@@ -135,13 +141,13 @@ fn thermal_reduction_divides_by_one_plus_delta_power() {
         let mut c = circuit(&body(delta)).unwrap();
         let plot = run(&mut c, AnalysisKind::OperatingPoint, &[]).unwrap();
         // Remove the reverse gate-drain leakage -2 IS + gmin vgd.
-        -value(&plot, "i(vd)", 0).unwrap() + (-2e-14 + GMIN * (vgs - vds))
+        -value(&plot, "i(vd)", 0).unwrap() + (oracle_math::add_product(-2e-14, GMIN, vgs - vds))
     };
     let cold = channel(0.);
     close(cold, 2e-3 * 1.5 * 1.5, 1e-7, 0.).unwrap();
     close(
         channel(delta),
-        cold / (1. + delta / 2. * vds * cold),
+        cold / (oracle_math::add_product(1., delta / 2. * vds, cold)),
         1e-9,
         1e-15,
     )
@@ -202,7 +208,7 @@ fn ac_without_time_constants_is_frequency_independent_conductance() {
     let solved = ngspice_rs::analysis::bias::solve_dc(
         &c,
         &ModelContext::default(),
-        &Default::default(),
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
         &[],
         None,
         None,
@@ -235,8 +241,8 @@ fn gate_lag_makes_the_ac_transconductance_frequency_dependent() {
     let first = plot.row(0).unwrap()[index];
     let last = plot.row(plot.point_count() - 1).unwrap()[index];
     // psmodel.c: gm(0) = gmo (1 - lfgam) and gm(inf) = gmo (1 - hfgam).
-    let ratio =
-        (last.re.powi(2) + last.im.powi(2)).sqrt() / (first.re.powi(2) + first.im.powi(2)).sqrt();
+    let ratio = oracle_math::root_sum(last.re.powi(2), last.im.powi(2))
+        / oracle_math::root_sum(first.re.powi(2), first.im.powi(2));
     close(ratio, (1. - 0.02) / (1. - 0.1), 1e-4, 0.).unwrap();
 }
 
@@ -295,7 +301,7 @@ fn bias_observations_follow_jfet2ask() {
         let (beta, lambda, vgst, m, area, vds) = (1e-3, 0.02, 1.5, 2., 3., 4.);
         close(
             value(&plot, "@j1[gm]", 0).unwrap(),
-            m * 2. * area * beta * (1. + lambda * vds) * vgst,
+            m * 2. * area * beta * (oracle_math::add_product(1., lambda, vds)) * vgst,
             1e-7,
             0.,
         )
@@ -316,7 +322,7 @@ fn bias_observations_follow_jfet2ask() {
             0.,
         )
         .unwrap();
-        let channel = area * beta * (1. + lambda * vds) * vgst * vgst;
+        let channel = area * beta * (oracle_math::add_product(1., lambda, vds)) * vgst * vgst;
         close(
             value(&plot, "@j1[vpave]", 0).unwrap(),
             vds * channel,
@@ -421,7 +427,7 @@ fn the_transient_jacobian_matches_finite_differences_with_filters() {
         let solved = ngspice_rs::analysis::bias::solve_dc(
             &c,
             &ModelContext::default(),
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None,
@@ -462,7 +468,7 @@ fn the_transient_jacobian_matches_finite_differences_with_filters() {
             .unwrap();
             (a, b)
         };
-        let mut x = solved.values.clone();
+        let mut x = solved.values;
         let (d, g) = (
             c.unknowns().node_row(c.nodes().get("d").unwrap()).unwrap(),
             c.unknowns().node_row(c.nodes().get("g").unwrap()).unwrap(),

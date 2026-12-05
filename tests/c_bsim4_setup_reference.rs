@@ -5,6 +5,9 @@
 //! so members `b4temp.c` rewrites are compared against their documented
 //! post-temperature value rather than skipped silently; see
 //! [`TEMPERATURE_REWRITTEN`].
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::collections::BTreeMap;
@@ -121,7 +124,8 @@ fn bsim4_model_setup_matches_c_fields() {
         let mut control = String::from(".control\nset numdgt=17\nop\n");
         for chunk in expected.chunks(40) {
             let names: Vec<_> = chunk.iter().map(|(n, _)| format!("@nn[{n}]")).collect();
-            control.push_str(&format!("print {}\n", names.join(" ")));
+            std::fmt::Write::write_fmt(&mut control, format_args!("print {}\n", names.join(" ")))
+                .expect("writing to a String succeeds");
         }
         control.push_str("quit\n.endc\n.end\n");
         let directory = Scratch::new("c-bsim4-setup-reference").unwrap();
@@ -153,7 +157,7 @@ fn bsim4_model_setup_matches_c_fields() {
                 failures.push(format!("{name}: no C value"));
                 continue;
             };
-            if (actual - expected).abs() > 1e-12 * expected.abs() + 1e-300 {
+            if (actual - expected).abs() > oracle_math::product_add(1e-12, expected.abs(), 1e-300) {
                 failures.push(format!("{name}: Rust {expected:e}, C {actual:e}"));
             }
             compared += 1;

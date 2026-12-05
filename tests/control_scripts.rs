@@ -1,4 +1,7 @@
 //! Reusable script session and resource bounds.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::AnalysisInput;
@@ -284,7 +287,9 @@ fn transform_budget() -> TransformBudget {
 
 #[test]
 fn linearize_resamples_nonuniform_accepted_points() {
-    let plot = waveform([0., 0.1, 0.3, 0.6, 1.], |t| 2. * t + 3.);
+    let plot = waveform([0., 0.1, 0.3, 0.6, 1.], |t| {
+        oracle_math::product_add(2., t, 3.)
+    });
     let uniform = linearize(
         &plot,
         TimeGrid {
@@ -299,7 +304,7 @@ fn linearize_resamples_nonuniform_accepted_points() {
     .unwrap();
     assert_eq!(uniform.point_count(), 9);
     for row in uniform.rows() {
-        assert!((row[1].re - (2. * row[0].re + 3.)).abs() < 1e-14);
+        assert!((row[1].re - (oracle_math::product_add(2., row[0].re, 3.))).abs() < 1e-14);
     }
     assert!(
         fft(
@@ -336,8 +341,11 @@ fn linearize_resamples_nonuniform_accepted_points() {
 #[test]
 fn spectrum_matches_analytic_sinusoid_dc_and_nyquist() {
     let plot = waveform((0..64).map(|i| f64::from(i) / 64.), |t| {
-        1.25 + 2. * (std::f64::consts::TAU * 5. * t).sin()
-            + 0.25 * (std::f64::consts::TAU * 32. * t).cos()
+        oracle_math::add_product(
+            oracle_math::add_product(1.25, 2., (std::f64::consts::TAU * 5. * t).sin()),
+            0.25,
+            (std::f64::consts::TAU * 32. * t).cos(),
+        )
     });
     let spectrum = fft(
         &plot,
@@ -738,7 +746,7 @@ fn control_spectrum_explicit_mode_and_length() {
         .sum::<f64>();
     let df = density.value("frequency", 1).unwrap().re;
     assert!((power_sum - 2.25).abs() < 1e-12);
-    assert!((density_sum * df - power_sum).abs() < 1e-12);
+    assert!((oracle_math::product_sub(density_sum, df, power_sum)).abs() < 1e-12);
 }
 
 #[test]
@@ -753,8 +761,11 @@ fn complex_linearization_preserves_both_components() {
         ],
     );
     for time in [0., 0.1, 0.3, 0.6, 1.] {
-        plot.push_point(&[Complex::real(time), Complex::new(2. * time + 3., 1. - time)])
-            .unwrap();
+        plot.push_point(&[
+            Complex::real(time),
+            Complex::new(oracle_math::product_add(2., time, 3.), 1. - time),
+        ])
+        .unwrap();
     }
     let uniform = linearize(
         &plot,
@@ -770,7 +781,7 @@ fn complex_linearization_preserves_both_components() {
     .unwrap();
     assert_eq!(uniform.flags(), PlotFlags::Complex);
     for row in uniform.rows() {
-        assert!((row[1].re - (2. * row[0].re + 3.)).abs() < 1e-14);
+        assert!((row[1].re - (oracle_math::product_add(2., row[0].re, 3.))).abs() < 1e-14);
         assert!((row[1].im - (1. - row[0].re)).abs() < 1e-14);
     }
     let spectrum = fft(

@@ -51,7 +51,7 @@ fn parse_error(body: &str) -> (usize, String) {
 fn positional_and_named_couplings_parse_to_one_coefficient_setter() {
     let k = device("K1 L1 Lout 0.5");
     assert_eq!((k.name.as_str(), k.designator), ("k1", 'k'));
-    assert!(k.nodes.is_empty());
+    assert_eq!(k.nodes, [] as [std::string::String; 0]);
     assert_eq!(k.model, None);
     assert_eq!(
         setters(&k),

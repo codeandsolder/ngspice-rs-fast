@@ -1,6 +1,8 @@
 //! Opt-in live syntax oracles. Compare parsed scalar parameters, not Rust
 //! simulation results, with C's `print @instance[parameter]` / model queries.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, ProcessOutput, run};
 use std::collections::BTreeMap;
@@ -49,7 +51,10 @@ fn parsed_scalars_match_live_c_instance_parameters() {
         assignments(&mut expected, &device.name, &device.parameters);
     }
     // An omitted source specification has implicit DC zero in C.
-    assert!(netlist.device("i2").unwrap().parameters.is_empty());
+    assert_eq!(
+        netlist.device("i2").unwrap().parameters,
+        [] as [ngspice_rs::netlist::ast::ParameterAssignment; 0]
+    );
     expected.insert("@i2[dc]".to_owned(), 0.0);
     assert_reference("linear", LINEAR, expected);
 }
@@ -105,7 +110,10 @@ fn parsed_model_and_diode_scalars_match_live_c_parameters() {
     assert_eq!(expected["@dlead[area]"], 2.0);
     assert_eq!(expected["@dlead[pj]"], 3.0);
     assert_eq!(expected["@dm[is]"], 2e-14);
-    assert!(netlist.device("dimplicit").unwrap().parameters.is_empty());
+    assert_eq!(
+        netlist.device("dimplicit").unwrap().parameters,
+        [] as [ngspice_rs::netlist::ast::ParameterAssignment; 0]
+    );
     expected.insert("@dimplicit[area]".to_owned(), 1.0);
     assert_reference("diodes", DIODES, expected);
 }
@@ -221,7 +229,7 @@ fn parsed_flags_and_ic_vectors_match_live_c_setter_order() {
         for parameter in &device.parameters {
             match &parameter.kind {
                 ParameterKind::Scalar => {
-                    assignments(&mut expected, &device.name, std::slice::from_ref(parameter))
+                    assignments(&mut expected, &device.name, std::slice::from_ref(parameter));
                 }
                 ParameterKind::Flag => {
                     // MOS1 OFF is input-only (IP, not IOP) despite an ask
@@ -326,11 +334,22 @@ fn waveform_expectations(netlist: &Netlist) -> (BTreeMap<String, f64>, String) {
         };
         expected.insert(format!("@{}[function]", device.name), function);
         let count = format!("oracle_{}_count", device.name);
-        commands.push_str(&format!("let {count} = length(@{}[coeffs])\n", device.name));
-        expected.insert(count, fields.len() as f64);
+        std::fmt::Write::write_fmt(
+            &mut commands,
+            format_args!("let {count} = length(@{}[coeffs])\n", device.name),
+        )
+        .expect("writing to a String succeeds");
+        expected.insert(
+            count,
+            oracle_math::exact_integer(fields.len()).expect("reference integer fits binary64"),
+        );
         for (index, field) in fields.iter().enumerate() {
             let name = format!("oracle_{}_{index}", device.name);
-            commands.push_str(&format!("let {name} = @{}[coeffs][{index}]\n", device.name));
+            std::fmt::Write::write_fmt(
+                &mut commands,
+                format_args!("let {name} = @{}[coeffs][{index}]\n", device.name),
+            )
+            .expect("writing to a String succeeds");
             expected.insert(name, parse_spice_number(field).unwrap());
         }
     }

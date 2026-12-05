@@ -1,4 +1,7 @@
 //! #228: physical current, reported current and excitation/control identities.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::{fmt::Write as _, path::Path};
 
 use ngspice_rs::{
@@ -18,7 +21,7 @@ fn circuit(text: &str) -> SpiceResult<Circuit> {
 fn close(got: Complex, want: Complex, relative: f64, absolute: f64) {
     let error = (got - want).magnitude();
     assert!(
-        error <= absolute + relative * want.magnitude(),
+        error <= oracle_math::add_product(absolute, relative, want.magnitude()),
         "{got:?} != {want:?}; error {error:e}"
     );
 }
@@ -30,7 +33,7 @@ fn run(circuit: &mut Circuit, kind: AnalysisKind, arguments: &[&str]) -> SpiceRe
         .run(circuit, &AnalysisContext::default())
 }
 
-/// LTspice 24.0.12, four multiplicities, each with resistor/capacitor/both
+/// `LTspice` 24.0.12, four multiplicities, each with resistor/capacitor/both
 /// parallel parasitics, 3 AC frequencies, OP, 3 DC points. The reference
 /// columns are terminal voltage, current through the driving resistor, and
 /// reported storage current (real/imag pairs).
@@ -68,7 +71,7 @@ fn independent_oracle_distinguishes_physical_and_reported_currents() -> SpiceRes
         let phase = fields[0];
         let point = fields[1].parse::<usize>().unwrap();
         let s = fields[2];
-        let name = format!("{}{}", &s[..1], s);
+        let name = format!("{}{s}", &s[..1]);
         let plot = match phase {
             "ac" => &ac,
             "op" => &op,
@@ -87,7 +90,7 @@ fn independent_oracle_distinguishes_physical_and_reported_currents() -> SpiceRes
             let got = plot.value(&variable, point).unwrap();
             let error = (got - want).magnitude();
             assert!(
-                error <= 5e-9 + 1e-9 * want.magnitude(),
+                error <= oracle_math::add_product(5e-9, 1e-9, want.magnitude()),
                 "{phase} point {point}, {variable}: {got:?} != {want:?}, error {error:e}"
             );
             count += 1;
@@ -243,7 +246,7 @@ c2 p2 0 2u pn_rseries=5 pn_rparallel=100 pn_cparallel=1u pn_lseries=3m pn_gserie
         ("v(p1)", 0.758_402_715_483_577_3),
         ("i(l1)", 0.120_798_642_258_250_8),
         ("v(p2)", 0.726_085_590_810_741_9),
-        ("i(c2)", 0.136_957_204_594_637_0),
+        ("i(c2)", 0.136_957_204_594_637),
     ] {
         close(
             plot.value(name, last).unwrap(),
@@ -447,7 +450,7 @@ fn series_inductor_shunt_noise_uses_frequency_domain_multiplicity() -> SpiceResu
             "onoise_spectrum",
             [
                 1.768_349_869_679_772e-10,
-                1.580_738_710_815_810e-10,
+                1.580_738_710_815_81e-10,
                 1.520_717_676_270_345e-10,
             ],
         ),
@@ -634,7 +637,7 @@ fn descendant_references_bind_at_the_containing_occurrence() -> SpiceResult<()> 
     Ok(())
 }
 
-/// The producer's LTspice reference includes a zero coupling coefficient:
+/// The producer's `LTspice` reference includes a zero coupling coefficient:
 /// the K card still selects the ideal-winding topology for both occurrences.
 #[test]
 fn winding_loss_and_bias_follow_resolved_coupling_membership() -> SpiceResult<()> {

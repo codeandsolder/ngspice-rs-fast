@@ -224,6 +224,8 @@ impl Projection {
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::*;
     use crate::analysis::harmonic_balance::{LatticeLimits, ToneAxis};
 
@@ -252,8 +254,15 @@ mod tests {
             let (g, c): (Vec<_>, Vec<_>) = lattice
                 .rows()
                 .map(|row| {
-                    let x = row[1] + row[2] * 0.5 + row[m - 1] * 0.8;
-                    (0.3 + (2. * x).exp(), 1e-12 * (1. + x * x))
+                    let x = oracle_math::add_product(
+                        oracle_math::add_product(row[1], row[2], 0.5),
+                        row[m - 1],
+                        0.8,
+                    );
+                    (
+                        0.3 + (2. * x).exp(),
+                        1e-12 * (oracle_math::add_product(1., x, x)),
+                    )
                 })
                 .unzip();
             let mut gs = vec![Complex::ZERO; projection.size()];
@@ -275,7 +284,7 @@ mod tests {
                         } else {
                             -omega * basis[i - 1]
                         };
-                        2. * (g * basis[i] + c * derivative) / n
+                        2. * (oracle_math::product_add(g, basis[i], c * derivative)) / n
                     };
                     for (v, &b) in row.iter_mut().zip(basis) {
                         *v = weight.mul_add(b, *v);

@@ -1,6 +1,9 @@
 //! #35: typed scalar DC sweeps over V/I sources, literal and model-backed
 //! resistors and temperature, against analytic circuit solutions. Grids, limits,
 //! restoration, rejection-before-samples and the factor-reuse boundary.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::sweep::{MAX_SWEEP_POINTS, SweepSpec, SweepTarget, resolve};
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot, RunConfig};
 use ngspice_rs::devices::{
@@ -1267,7 +1270,10 @@ fn explicit_continuation_grids_keep_nonuniform_order_and_duplicates() {
     assert_column(&plot, "v(a)", &expected, 0., 1e-14);
     let currents = [27., 77., 27.]
         .into_iter()
-        .flat_map(|temp| [0., 4., -1., 4., 0.].map(|v| -v / (1000. * (1. + 0.01 * (temp - 27.)))))
+        .flat_map(|temp| {
+            [0., 4., -1., 4., 0.]
+                .map(|v| -v / (1000. * (oracle_math::add_product(1., 0.01, temp - 27.))))
+        })
         .collect::<Vec<_>>();
     assert_column(&plot, "i(v1)", &currents, 1e-12, 1e-14);
 }

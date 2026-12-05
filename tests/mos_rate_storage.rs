@@ -1,4 +1,7 @@
 //! Physical Meyer storage: path integrals and independent state/rate partials.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 #[path = "support/physical_rate.rs"]
 mod physical_rate;
 
@@ -357,7 +360,8 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
                             let expected = (fh.get(r).unwrap() - fl.get(r).unwrap()) / (2. * H);
                             let actual = point.conductance[0].get(r, col);
                             assert!(
-                                (actual - expected).abs() <= 2e-6 * expected.abs() + 2e-11,
+                                (actual - expected).abs()
+                                    <= oracle_math::product_add(2e-6, expected.abs(), 2e-11),
                                 "level={level} {family} {effects} gate={gate} drain={drain} row={r} col={col}: G {actual:e} != {expected:e}"
                             );
                             let expected =
@@ -365,7 +369,8 @@ fn classic_mos_full_physical_rates_match_unintegrated_scalar_values() -> SpiceRe
                             let actual = rates.state_jacobian[0].get(r, col)
                                 + point.capacitance[1].get(r, col) / SCALE;
                             assert!(
-                                (actual - expected).abs() <= 1e-5 * expected.abs() + 1e-12,
+                                (actual - expected).abs()
+                                    <= oracle_math::product_add(1e-5, expected.abs(), 1e-12),
                                 "level={level} {family} {effects} gate={gate} drain={drain} row={r} col={col}: dI/dx {actual:e} != {expected:e}"
                             );
                         }

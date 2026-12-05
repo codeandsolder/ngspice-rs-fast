@@ -3275,7 +3275,7 @@ impl Driver<'_> {
         {
             #[cfg(test)]
             crate::devices::circuit::preparation_metrics::record(|counts| {
-                counts.truncation_visits += 1
+                counts.truncation_visits += 1;
             });
             for &crate::devices::circuit::TruncationSlot {
                 base,
@@ -3666,6 +3666,6 @@ mod step_control_tests {
         );
         let accepted = attempt.accept(proposal(0.125));
         assert_eq!(accepted.clock.phase, Phase::Continuing);
-        assert!(steps.accepted().is_empty());
+        assert_eq!(steps.accepted(), []);
     }
 }

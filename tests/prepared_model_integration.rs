@@ -2,6 +2,8 @@
 //! The analytic polynomial is a source-compiler stand-in; the physical
 //! equations live outside the engine and are only called through Kernel.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::sync::Arc;
 
 use model_kernel_api::batch::{BatchOutput, PreparedTile};
@@ -80,10 +82,10 @@ impl Kernel for PolynomialKernel {
         };
         let v = positive - negative;
         let v2 = v * v;
-        let current = prepared.g * v + prepared.cubic * v * v2;
-        let conductance = prepared.g + 3. * prepared.cubic * v2;
-        let charge = prepared.c * v + prepared.charge_cubic * v * v2;
-        let capacitance = prepared.c + 3. * prepared.charge_cubic * v2;
+        let current = oracle_math::product_add(prepared.g, v, prepared.cubic * v * v2);
+        let conductance = oracle_math::add_product(prepared.g, 3. * prepared.cubic, v2);
+        let charge = oracle_math::product_add(prepared.c, v, prepared.charge_cubic * v * v2);
+        let capacitance = oracle_math::add_product(prepared.c, 3. * prepared.charge_cubic, v2);
         out.residual.electrical();
         out.residual
             .values
@@ -109,7 +111,8 @@ impl Kernel for PolynomialKernel {
             return Err(Error::Shape("polynomial noise input"));
         };
         let voltage = positive - negative;
-        let conductance = prepared.g + 3. * prepared.cubic * voltage * voltage;
+        let conductance =
+            oracle_math::add_product(prepared.g, 3. * prepared.cubic * voltage, voltage);
         sink.push(Source {
             name: "thermal",
             density: 4.
@@ -271,10 +274,13 @@ fn homogeneous_tile_matches_scalar_equations_and_conserves_kcl_and_charge() {
         .unwrap();
     for (lane, data) in prepared.iter().enumerate() {
         let v = voltage[2 * lane] - voltage[2 * lane + 1];
-        close(out.current[2 * lane], data.g * v + data.cubic * v.powi(3));
+        close(
+            out.current[2 * lane],
+            oracle_math::product_add(data.g, v, data.cubic * v.powi(3)),
+        );
         close(
             out.charge[2 * lane],
-            data.c * v + data.charge_cubic * v.powi(3),
+            oracle_math::product_add(data.c, v, data.charge_cubic * v.powi(3)),
         );
     }
     assert!(BatchOutput::new(model.descriptor(), usize::MAX).is_err());
@@ -323,12 +329,15 @@ fn prepared_model_stamps_exact_newton_equations_and_ac_linearization() {
     assert_eq!(c.state_len(), 4);
     let history = c.state_history().unwrap();
     let (matrix, rhs, trial) = load(&c, &history, &[0.5, 0.], None);
-    let i = 1e-3 * 0.5 + 2e-4 * (0.5_f64).powi(3);
-    let g = 1e-3 + 3. * 2e-4 * 0.5_f64.powi(2);
+    let i = oracle_math::product_add(1e-3, 0.5, 2e-4 * (0.5_f64).powi(3));
+    let g = oracle_math::add_product(1e-3, 3. * 2e-4, 0.5_f64.powi(2));
     close(matrix.get(0, 0), g);
     close(matrix.get(0, 1), -g);
-    close(rhs.as_slice()[0], -i + g * 0.5);
-    close(trial.values()[0], 1e-6 * 0.5 + 2e-7 * 0.5_f64.powi(3));
+    close(rhs.as_slice()[0], oracle_math::add_product(-i, g, 0.5));
+    close(
+        trial.values()[0],
+        oracle_math::product_add(1e-6, 0.5, 2e-7 * 0.5_f64.powi(3)),
+    );
     assert_eq!(trial.values()[1], 0.);
 
     let system = c
@@ -338,7 +347,7 @@ fn prepared_model_stamps_exact_newton_equations_and_ac_linearization() {
             None,
         )
         .unwrap();
-    let capacitance = 1e-6 + 3. * 2e-7 * 0.5_f64.powi(2);
+    let capacitance = oracle_math::add_product(1e-6, 3. * 2e-7, 0.5_f64.powi(2));
     close(system.a.get(0, 0), g);
     close(system.e.get(0, 0), capacitance);
     close(system.e.get(0, 1), -capacitance);
@@ -368,7 +377,7 @@ fn transient_accept_reject_and_candidate_reprepare_are_isolated() {
     let (_, _, accepted_trial) = load(&c, &history, &[0.75, 0.], Some(&coefficients));
     assert_eq!(
         accepted_trial.values()[0],
-        1e-6 * 0.75 + 2e-7 * 0.75_f64.powi(3)
+        oracle_math::product_add(1e-6, 0.75, 2e-7 * 0.75_f64.powi(3))
     );
     c.accept_point(
         &Vector::from_slice(&[0.75, 0.]),
@@ -386,12 +395,15 @@ fn transient_accept_reject_and_candidate_reprepare_are_isolated() {
         &[0.5, 0.],
         None,
     );
-    close(matrix.get(0, 0), 2e-3 + 3. * 2e-4 * 0.5_f64.powi(2));
+    close(
+        matrix.get(0, 0),
+        oracle_math::add_product(2e-3, 3. * 2e-4, 0.5_f64.powi(2)),
+    );
     close(
         load(&c, &c.state_history().unwrap(), &[0.5, 0.], None)
             .0
             .get(0, 0),
-        1e-3 + 3. * 2e-4 * 0.5_f64.powi(2),
+        oracle_math::add_product(1e-3, 3. * 2e-4, 0.5_f64.powi(2)),
     );
 }
 
@@ -437,7 +449,7 @@ fn real_operating_point_driver_accepts_prepared_native_device() {
         .unwrap();
     let result = plan.run(&mut circuit, &AnalysisContext::default()).unwrap();
     let voltage = result.value("v(out)", 0).unwrap().re;
-    let current = 1e-3 * voltage + 2e-4 * voltage.powi(3);
+    let current = oracle_math::product_add(1e-3, voltage, 2e-4 * voltage.powi(3));
     // Default Newton tolerances are ngspice's, not machine-precision solve
     // tolerances; check the physical KCL residual against that solve policy.
     let residual = (1. - voltage) / 1000. - current;
@@ -543,7 +555,7 @@ fn prepared_alias_eliminates_circulating_current_before_bias_acceptance() {
             let output = circuit.add_node(&format!("out{index}")).unwrap();
             circuit
                 .add_device(Box::new(
-                    Resistor::new(&format!("r{index}"), [supply, output], 1000.).unwrap(),
+                    Resistor::new(format!("r{index}"), [supply, output], 1000.).unwrap(),
                 ))
                 .unwrap();
             let circulating = if index == 0 { 1e16 } else { 0. };
@@ -696,7 +708,7 @@ fn prepared_model_noise_is_source_backed_not_assumed_zero() {
                 *density,
                 4. * ngspice_rs::devices::noise::BOLTZMANN
                     * 300.15
-                    * (1e-3 + 3. * 2e-4 * 0.4_f64.powi(2)),
+                    * (oracle_math::add_product(1e-3, 3. * 2e-4, 0.4_f64.powi(2))),
             );
             assert_eq!(injections.len(), 2);
         }
@@ -766,7 +778,7 @@ fn noise_driver_consumes_prepared_model_generators_and_ac_charge() {
         let omega_c = 2. * std::f64::consts::PI * frequency * 1e-6;
         let total_g = 2e-3_f64;
         let density = 4. * ngspice_rs::devices::noise::BOLTZMANN * 300.15 * total_g
-            / (total_g * total_g + omega_c * omega_c);
+            / (oracle_math::product_add(total_g, total_g, omega_c * omega_c));
         assert!(
             (actual - density.sqrt()).abs() < density.sqrt() * 1e-9,
             "f={frequency:e}, observed={actual:e}, reference={:e}",
@@ -778,6 +790,8 @@ fn noise_driver_consumes_prepared_model_generators_and_ac_charge() {
 #[test]
 #[ignore = "opt-in release benchmark of real engine loads; never a timing assertion"]
 fn prepared_kernel_load_benchmark_against_in_tree_behavioural_model() {
+    const REPEATS: usize = 10_000;
+
     use std::hint::black_box;
     use std::path::Path;
     use std::time::Instant;
@@ -808,7 +822,11 @@ b1 out 0 i=0.001*v(out)+0.0002*v(out)^3
             .unwrap();
         let mut digest = 0.;
         for index in 0..iterations {
-            let bias = 0.1 + 0.01 * (index % 50) as f64;
+            let bias = oracle_math::add_product(
+                0.1,
+                0.01,
+                oracle_math::exact_integer(index % 50).expect("reference integer fits binary64"),
+            );
             let mut solution = Vector::zeros(n);
             solution.as_mut_slice()[output] = bias;
             let mut matrix = SparseMatrix::new(n, n);
@@ -833,14 +851,16 @@ b1 out 0 i=0.001*v(out)+0.0002*v(out)^3
         }
         (start.elapsed(), digest)
     };
-    const REPEATS: usize = 10_000;
+
     let (a_time, a_digest) = load_one(&native, REPEATS);
     let (b_time, b_digest) = load_one(&behavioural, REPEATS);
     close(a_digest, b_digest);
     println!(
         "prepared_model_loads=10000 native_ns_per_load={:.1} behavioural_ns_per_load={:.1} digest={a_digest:.14e}",
-        a_time.as_nanos() as f64 / REPEATS as f64,
-        b_time.as_nanos() as f64 / REPEATS as f64,
+        oracle_math::exact_integer(a_time.as_nanos()).expect("reference integer fits binary64")
+            / oracle_math::exact_integer(REPEATS).expect("reference integer fits binary64"),
+        oracle_math::exact_integer(b_time.as_nanos()).expect("reference integer fits binary64")
+            / oracle_math::exact_integer(REPEATS).expect("reference integer fits binary64"),
     );
 }
 
@@ -887,7 +907,7 @@ fn declared_physical_zero_and_unavailable_channels_have_distinct_semantics() {
         result,
         ngspice_rs::devices::noise::DeviceNoise::Noiseless
     ));
-    assert!(sources.is_empty());
+    assert_eq!(sources, [] as [ngspice_rs::devices::noise::NoiseSource; 0]);
 
     // The fixture returns nonzero charge; falsely labeling it physically
     // zero is detected as a model-contract violation.
@@ -1004,7 +1024,8 @@ impl Kernel for ElectrothermalKernel {
         let absolute_rise = prepared.temperature.reference_kelvin - 300.15 + thermal;
         let thermal = thermal - prepared.temperature.ambient_rise;
         let v = positive - negative;
-        let g = prepared.g * (1. + prepared.temperature_coefficient * absolute_rise);
+        let g = prepared.g
+            * (oracle_math::add_product(1., prepared.temperature_coefficient, absolute_rise));
         if g <= 0. {
             return Err(Error::Domain(
                 "negative physical electrothermal conductivity".into(),
@@ -1015,7 +1036,7 @@ impl Kernel for ElectrothermalKernel {
         let flow = [
             i,
             -i,
-            prepared.heat_conductance * thermal - i * v,
+            oracle_math::product_sub(prepared.heat_conductance, thermal, i * v),
             prepared.relaxation_conductance * (recovery - v),
         ];
         output.residual.electrical();
@@ -1040,14 +1061,14 @@ impl Kernel for ElectrothermalKernel {
             0.,
             -2. * g * v,
             2. * g * v,
-            prepared.heat_conductance - dgdt * v * v,
+            oracle_math::sub_product(prepared.heat_conductance, dgdt * v, v),
             0.,
             -prepared.relaxation_conductance,
             prepared.relaxation_conductance,
             0.,
             prepared.relaxation_conductance,
         ]);
-        let q = prepared.c * v + prepared.coupling * recovery;
+        let q = oracle_math::product_add(prepared.c, v, prepared.coupling * recovery);
         output.charge.copy_from_slice(&[
             q,
             -q,
@@ -1101,7 +1122,7 @@ fn sub_ulp_temperature_rise_has_physical_heat_balance() {
             circuit
                 .add_device(Box::new(
                     IndependentSource::new(
-                        &format!("v{lane}"),
+                        format!("v{lane}"),
                         [input, NodeId::GROUND],
                         true,
                         voltage,
@@ -1115,7 +1136,7 @@ fn sub_ulp_temperature_rise_has_physical_heat_balance() {
                 .add_device(Box::new(
                     PreparedDevice::new(
                         &model,
-                        &format!("x{lane}"),
+                        format!("x{lane}"),
                         vec![input, NodeId::GROUND, temperature, recovery],
                         &parameters,
                         InstanceTemperature::circuit(27.),
@@ -1294,7 +1315,7 @@ fn prepared_electrothermal_recovery_equations_stamp_into_real_mna_rows() {
     close(mna.get(thermal_row, p_row), -2. * g * 0.5);
     close(
         mna.get(thermal_row, thermal_row),
-        0.1 - dgdt * 0.5_f64.powi(2),
+        oracle_math::sub_product(0.1, dgdt, 0.5_f64.powi(2)),
     );
     close(mna.get(recovery_row, p_row), -5e-4);
     close(mna.get(recovery_row, recovery_row), 5e-4);
@@ -1329,11 +1350,15 @@ fn prepared_electrothermal_recovery_equations_stamp_into_real_mna_rows() {
     close(loaded.get(p_row, recovery_row), coeff.ag()[0] * 2e-7);
     close(
         loaded.get(thermal_row, thermal_row),
-        0.1 - dgdt * 0.75_f64.powi(2) + coeff.ag()[0] * 1e-3,
+        oracle_math::add_product(
+            oracle_math::sub_product(0.1, dgdt, 0.75_f64.powi(2)),
+            coeff.ag()[0],
+            1e-3,
+        ),
     );
     close(
         loaded.get(recovery_row, recovery_row),
-        5e-4 + coeff.ag()[0] * 1e-6 * 5e-4,
+        oracle_math::add_product(5e-4, coeff.ag()[0] * 1e-6, 5e-4),
     );
     close(discarded.values()[4], 1e-3 * 10.);
     close(discarded.values()[6], 1e-6 * 5e-4 * 0.3);
@@ -1426,7 +1451,7 @@ fn vdmos_circuit_with(
                         true,
                         dc,
                         Complex::real(ac),
-                        if step && dc == 4. {
+                        if step && oracle_math::equal(dc, 4.) {
                             Waveform::Step {
                                 before: 4.,
                                 after: 4.5,
@@ -1450,7 +1475,7 @@ fn vdmos_circuit_with(
             &instance_model,
             &format!("m{lane}"),
             &[drain, gate, NodeId::GROUND],
-            &[1. + lane as f64],
+            &[1. + oracle_math::exact_integer(lane).expect("reference integer fits binary64")],
             InstanceTemperature::circuit(27.),
         )
         .unwrap();
@@ -1510,7 +1535,7 @@ fn actual_vdmos_artifact_binds_hidden_rows_solves_and_reprepares_candidates() {
             .collect();
         let prepared = model
             .prepare(
-                &[1. + lane as f64],
+                &[1. + oracle_math::exact_integer(lane).expect("reference integer fits binary64")],
                 model_kernel_api::TemperatureContext::uniform(300.15),
             )
             .unwrap();
@@ -1693,7 +1718,7 @@ fn check_vdmos_reference(output: &str) {
             .get(circuit.branch_rows(lane * 3).unwrap().start)
             .unwrap();
         assert!(
-            (actual - reference).abs() <= 1e-6 * reference.abs() + 1e-10,
+            (actual - reference).abs() <= oracle_math::product_add(1e-6, reference.abs(), 1e-10),
             "{name}: {actual:e} vs {reference:e}"
         );
     }
@@ -1785,7 +1810,9 @@ fn vdmos_tile_engine_benchmark() {
                 .unwrap();
             black_box((&matrix, &rhs));
         }
-        let elapsed = start.elapsed().as_nanos() as f64 / 300.;
+        let elapsed = oracle_math::exact_integer(start.elapsed().as_nanos())
+            .expect("reference integer fits binary64")
+            / 300.;
         let snapshot: Vec<_> = matrix
             .bound_values()
             .unwrap()
@@ -2185,12 +2212,12 @@ fn kernel_trial_policy_preserves_reference_provenance_and_exact_acceptance() {
         );
         assert_eq!(history.depth(), 0);
         let x: Real = 0.1;
-        let g = 1e-3 + 6e-4 * x * x;
-        let i = 1e-3 * x + 2e-4 * x.powi(3);
+        let g = oracle_math::add_product(1e-3, 6e-4 * x, x);
+        let i = oracle_math::product_add(1e-3, x, 2e-4 * x.powi(3));
         for lane in 0..count {
             close(cold.values()[7 * lane + 4], x);
             close(matrix.get(lane, lane), g);
-            close(rhs.as_slice()[lane], g * x - i);
+            close(rhs.as_slice()[lane], oracle_math::product_sub(g, x, i));
         }
         let (_, _, limited) = trial_load(
             &circuit,
@@ -2237,14 +2264,19 @@ fn kernel_trial_policy_preserves_reference_provenance_and_exact_acceptance() {
         assert_eq!(history.accepted(1).unwrap(), accepted);
         for lane in 0..count {
             let x: Real = 2.125;
-            let stored = 1e-6 * x + 2e-7 * x.powi(3);
-            let accepted_charge = 1e-6 * 2. + 2e-7 * 8.;
-            let current = 1e-3 * x + 2e-4 * x.powi(3) + (stored - accepted_charge) / 1e-6;
-            let jac = 1e-3 + 6e-4 * x * x + (1e-6 + 6e-7 * x * x) / 1e-6;
+            let stored = oracle_math::product_add(1e-6, x, 2e-7 * x.powi(3));
+            let accepted_charge = oracle_math::product_add(1e-6, 2., 2e-7 * 8.);
+            let current = oracle_math::product_add(1e-3, x, 2e-4 * x.powi(3))
+                + (stored - accepted_charge) / 1e-6;
+            let jac = oracle_math::add_product(1e-3, 6e-4 * x, x)
+                + (oracle_math::add_product(1e-6, 6e-7 * x, x)) / 1e-6;
             close(rejected.values()[7 * lane + 4], x);
             close(rejected.values()[7 * lane], stored);
             close(matrix.get(lane, lane), jac);
-            close(rhs.as_slice()[lane], jac * x - current);
+            close(
+                rhs.as_slice()[lane],
+                oracle_math::product_sub(jac, x, current),
+            );
         }
         assert_eq!(history.accepted(1).unwrap(), accepted);
         let explicit = history
@@ -2613,7 +2645,7 @@ fn fixed_ambient_thermal_tile_rebinds_only_when_the_reference_changes() {
         .unwrap();
         matrix.fold_duplicates();
         let rise = temperature - 27. + 10.;
-        let g = ELECTROTHERMAL_PARAMETERS[0] * (1. + 0.02 * rise);
+        let g = ELECTROTHERMAL_PARAMETERS[0] * (oracle_math::add_product(1., 0.02, rise));
         for [p, t, _] in &rows {
             close(matrix.get(*p, *p), g);
             close(
@@ -2622,7 +2654,8 @@ fn fixed_ambient_thermal_tile_rebinds_only_when_the_reference_changes() {
             );
             // Evaluate F = G*x - rhs independently at the proposed MNA
             // coordinates, including the offset of the fixed ambient.
-            let expected_heat = ELECTROTHERMAL_PARAMETERS[4] * rise - g * 0.25;
+            let expected_heat =
+                oracle_math::product_sub(ELECTROTHERMAL_PARAMETERS[4], rise, g * 0.25);
             let heat = solution
                 .as_slice()
                 .iter()
@@ -2633,7 +2666,11 @@ fn fixed_ambient_thermal_tile_rebinds_only_when_the_reference_changes() {
             close(heat, expected_heat);
             close(
                 matrix.get(*t, *t),
-                ELECTROTHERMAL_PARAMETERS[4] - ELECTROTHERMAL_PARAMETERS[0] * 0.02 * 0.25,
+                oracle_math::sub_product(
+                    ELECTROTHERMAL_PARAMETERS[4],
+                    ELECTROTHERMAL_PARAMETERS[0] * 0.02,
+                    0.25,
+                ),
             );
         }
         let linear = run

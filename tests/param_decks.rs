@@ -82,7 +82,8 @@ fn failures_are_explicit_with_source_context() {
     assert!(e.to_string().contains("undefined parameter 'nope'"), "{e}");
     // An analysis expression is not silently dropped without a scope.
     let n = deck("v1 a 0 1\nr1 a 0 1k\n.dc v1 0 {1+1} 1");
-    let c = RunConfig::from_options(&n.options, &Default::default()).unwrap();
+    let c = RunConfig::from_options(&n.options, &ngspice_rs::analysis::RunOverrides::default())
+        .unwrap();
     assert!(matches!(
         c.plan_for(&n.analyses[0]),
         Err(SpiceError::Unsupported { .. })

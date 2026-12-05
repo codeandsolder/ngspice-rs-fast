@@ -10,6 +10,8 @@
 //! [`the_writer_agrees_with_ngspice_apart_from_non_round_trippable_decimals`]
 //! for the one difference that is inherent to the format.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 #[path = "support/golden_expected_schema.rs"]
 mod expected_schema;
 
@@ -101,7 +103,7 @@ fn production_linear_drivers_match_c_goldens() {
                     (1e-12, 1e-15)
                 };
                 assert!(
-                    (*a - b).magnitude() <= rtol * b.magnitude() + atol,
+                    (*a - b).magnitude() <= oracle_math::product_add(rtol, b.magnitude(), atol),
                     "{name}: {a} != {b}"
                 );
             }
@@ -6865,10 +6867,10 @@ const EXPECTATIONS: &[Expectation] = &[
         values: &[
             ("time", 0, 0., 0.),
             ("i(vids)", 0, 3.205_192_441_894_718e-5, 0.),
-            ("v(z1#gate)", 0, -1.499924153654504e0, 0.),
+            ("v(z1#gate)", 0, -1.499_924_153_654_504, 0.),
             ("time", 243, 3.0e-9, 0.),
             ("i(vids)", 243, 3.205_081_347_747_267e-5, 0.),
-            ("v(z1#gate)", 243, -1.499924153654498e0, 0.),
+            ("v(z1#gate)", 243, -1.499_924_153_654_498, 0.),
         ],
     },
     // The resistance paths (#155) at `vgs = -1`: `z1` carries all of them
@@ -11825,6 +11827,8 @@ fn the_diode_golden_is_self_consistent() {
     let plot = &rawfile.plots[0].plot;
     let mut previous = Real::NEG_INFINITY;
     for point in 0..plot.point_count() {
+        const SLACK: Real = 1e-15;
+
         let swept = plot.value("v(v-sweep)", point).expect("sweep").re;
         let output = plot.value("v(out)", point).expect("v(out)").re;
         let current = plot.value("i(v1)", point).expect("i(v1)").re;
@@ -11834,7 +11838,7 @@ fn the_diode_golden_is_self_consistent() {
         // sweep it is not exactly zero: the diode's junction leakage leaves
         // 7.3e-29 V at the tap, so the bounds carry a slack rather than being
         // exactly [0, swept].
-        const SLACK: Real = 1e-15;
+
         assert!(
             output <= swept + SLACK,
             "v(out) = {output} above the sweep {swept}"

@@ -1,4 +1,7 @@
 //! Capacitor/inductor trap and Gear-2 companion stamps through `Circuit::load`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::devices::{
     AnalysisMode, Capacitor, Circuit, Inductor, LoadRequest, ModelContext, Resistor, StateHistory,
     TrialState,
@@ -115,9 +118,9 @@ fn capacitor_companions_match_the_derived_equations() {
             // ceq = derivative - ag0 q0: -ccap1 ag1 - ag0 q1 for trap,
             // ag1 q1 + ag2 q2 for Gear-2.
             let ceq = if method == TRAP {
-                -i1 * ag[1] - ag[0] * q1
+                oracle_math::product_sub(-i1, ag[1], ag[0] * q1)
             } else {
-                ag[1] * q1 + ag[2] * q2
+                oracle_math::product_add(ag[1], q1, ag[2] * q2)
             };
             let v = 1.75;
             let loaded = load(&circuit, &history, &x(v + 0.25, 0.25), Some(&coefficients)).unwrap();
@@ -133,7 +136,10 @@ fn capacitor_companions_match_the_derived_equations() {
             }
             // The recorded current is the companion current at the trial point.
             close(loaded.trial.values()[0], c * v);
-            close(loaded.trial.values()[1], geq * v + ceq);
+            close(
+                loaded.trial.values()[1],
+                oracle_math::product_add(geq, v, ceq),
+            );
         }
     }
 }
@@ -183,9 +189,9 @@ fn inductor_branch_companions_have_the_documented_signs() {
         let ag = coefficients.ag();
         let req = ag[0] * l;
         let veq = if method == TRAP {
-            -v1 * ag[1] - ag[0] * l * 0.1
+            oracle_math::product_sub(-v1, ag[1], ag[0] * l * 0.1)
         } else {
-            ag[1] * l * 0.1 + ag[2] * l * 0.2
+            oracle_math::product_add(ag[1] * l, 0.1, ag[2] * l * 0.2)
         };
         let loaded = load(&circuit, &history, &[-0.5, 0.05], Some(&coefficients)).unwrap();
         // KCL at a: +i (leaves a through l1) + v/R.
@@ -315,7 +321,7 @@ fn companion_rc_and_rl_decays_converge_at_second_order() {
         let mut step_history = StepHistory::new();
         let dc = load(circuit, &history, initial, None).unwrap();
         accept(circuit, &mut history, initial, dc);
-        let h = 1e-3 / steps as f64;
+        let h = 1e-3 / oracle_math::exact_integer(steps).expect("reference integer fits binary64");
         let mut x = initial.to_vec();
         for _ in 0..steps {
             let order = step_history.available_order(method);

@@ -1,5 +1,8 @@
 //! Prepared physical PWL laws: producer-to-solver qualification against
 //! independent SIMPLIS multiroot observations and analytic load lines.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::{AnalysisInput, Plot, RunConfig};
 use ngspice_rs::devices::{Circuit, subckt::PreparedDeclarations};
 use ngspice_rs::netlist::{Parser, ast::Netlist};
@@ -160,7 +163,7 @@ fn independent_sweeps_and_small_signal() -> anyhow::Result<()> {
         )?;
         assert_eq!(plot.point_count(), 13);
         for index in 0..13_u32 {
-            let x = f64::from(index) * 0.5 - 2.;
+            let x = oracle_math::product_sub(f64::from(index), 0.5, 2.);
             near(
                 &plot,
                 signal,

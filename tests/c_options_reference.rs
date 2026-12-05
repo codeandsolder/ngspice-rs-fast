@@ -8,6 +8,9 @@
 //! ngspice's default accuracy floors (`reltol` 1e-3, `vntol` 1 uV, `abstol`
 //! 1 pA, as `xtask::compare::TRAN`). Each test also shows that the option
 //! changes the C result beyond that bound, so agreement is not vacuous.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use ngspice_rs::analysis::{Plot, RawFile, RunConfig};
@@ -74,7 +77,7 @@ fn points_match(rust: &Plot, c: &Plot, names: &[&str]) -> Result<(), String> {
             let ours = rust.value(name, point).unwrap();
             let theirs = c.value(name, point).unwrap();
             for (a, b) in [(ours.re, theirs.re), (ours.im, theirs.im)] {
-                let bound = 1e-6 * b.abs() + 1e-12;
+                let bound = oracle_math::product_add(1e-6, b.abs(), 1e-12);
                 if (a - b).abs() > bound {
                     return Err(format!(
                         "{name}[{point}]: Rust {ours:?}, C {theirs:?}, bound {bound:e}"
@@ -100,7 +103,7 @@ fn converged_match(rust: &Plot, c: &Plot, names: &[&str]) -> Result<(), String> 
                 rust.value(name, point).unwrap().re,
                 c.value(name, point).unwrap().re,
             );
-            let bound = 1e-3 * theirs.abs() + floor(name);
+            let bound = oracle_math::product_add(1e-3, theirs.abs(), floor(name));
             if (ours - theirs).abs() > bound {
                 return Err(format!(
                     "{name}[{point}]: Rust {ours:e}, C {theirs:e}, bound {bound:e}"
@@ -117,11 +120,11 @@ fn at(plot: &Plot, name: &str, t: f64) -> f64 {
     let column = plot.column(name).unwrap_or_else(|| panic!("no {name}"));
     let upper = time.partition_point(|v| v.re < t).min(time.len() - 1);
     let lower = upper.saturating_sub(1);
-    if upper == lower || time[upper].re == t {
+    if upper == lower || oracle_math::equal(time[upper].re, t) {
         return column[upper].re;
     }
     let f = (t - time[lower].re) / (time[upper].re - time[lower].re);
-    (1. - f) * column[lower].re + f * column[upper].re
+    oracle_math::product_add(1. - f, column[lower].re, f * column[upper].re)
 }
 
 /// Transient comparison on `0, grid, ..., stop` plus `extra` instants.
@@ -133,15 +136,16 @@ fn waveforms_match(
     extra: &[f64],
     names: &[&str],
 ) -> Result<f64, String> {
-    let mut instants: Vec<f64> = (0..=((stop / grid).round() as usize))
-        .map(|i| i as f64 * grid)
+    let mut instants: Vec<f64> = (0..=(oracle_math::grid_count((stop / grid).round())
+        .expect("reference grid count is representable")))
+        .map(|i| oracle_math::exact_integer(i).expect("reference integer fits binary64") * grid)
         .collect();
     instants.extend(extra);
     let mut worst: f64 = 0.;
     for name in names {
         for &t in &instants {
             let (ours, theirs) = (at(rust, name, t), at(c, name, t));
-            let bound = 1e-3 * theirs.abs() + floor(name);
+            let bound = oracle_math::product_add(1e-3, theirs.abs(), floor(name));
             worst = worst.max((ours - theirs).abs() / bound);
             if (ours - theirs).abs() > bound {
                 return Err(format!(

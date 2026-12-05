@@ -1,4 +1,7 @@
 //! Physical witnesses for resolved source-prepared initialization equations.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{Plot, RunConfig};
@@ -73,7 +76,7 @@ fn hard_capacitor_bias_releases_before_ac_and_transient_steps() {
     close(last(&op, "i(c1:bias)"), 1e-3, 1e-12);
     let ac = plans[1].run(&mut c, &config.context()).unwrap();
     let wrc = std::f64::consts::TAU * 100e3 * 1e3 * 1e-9;
-    let denominator = 1. + wrc * wrc;
+    let denominator = oracle_math::add_product(1., wrc, wrc);
     let h = ac.value("v(d)", 0).unwrap();
     close(h.re, denominator.recip(), 1e-12);
     close(h.im, -wrc / denominator, 1e-12);
@@ -144,15 +147,16 @@ fn inductor_bias_enforces_total_current_then_restores_flux_dynamics() {
         .unwrap();
         c.finalize().unwrap();
         let plans = config.plans_for(&n.analyses).unwrap();
-        let initial_v = (1. - 100. * 2e-3) / (1. + 100. * conductance);
-        let initial_i = 2e-3 + conductance * initial_v;
+        let initial_v = (oracle_math::sub_product(1., 100., 2e-3))
+            / (oracle_math::add_product(1., 100., conductance));
+        let initial_i = oracle_math::add_product(2e-3, conductance, initial_v);
         let op = plans[0].run(&mut c, &config.context()).unwrap();
         close(last(&op, "v(d)"), initial_v, 1e-12);
         close(last(&op, "i(l1)"), initial_i, 1e-12);
         let tran = plans[1].run(&mut c, &config.context()).unwrap();
         close(
             last(&tran, "i(l1)"),
-            1e-2 + (initial_i - 1e-2) * (-3_f64).exp(),
+            oracle_math::add_product(1e-2, initial_i - 1e-2, (-3_f64).exp()),
             1e-6,
         );
     }
@@ -345,12 +349,8 @@ fn instantaneous_physical_residual_releases_all_bias_constraints() {
     circuit
         .bind_node_initialization(
             "b",
-            NodeInitialization::new(
-                3.,
-                netlist.location.clone(),
-                [(AnalysisKind::Transient, 3., 0.1)],
-            )
-            .unwrap(),
+            NodeInitialization::new(3., netlist.location, [(AnalysisKind::Transient, 3., 0.1)])
+                .unwrap(),
         )
         .unwrap();
     circuit.finalize().unwrap();
@@ -423,27 +423,56 @@ fn polynomial_bias_reuses_storage_branches_and_releases_constraints() {
         )
         .unwrap();
         c.finalize().unwrap();
-        let initial_v = cap_g.map_or(-1., |g| (2. - 10. * g) / (1. + 10. * g));
-        let initial_i = (-0.2 + 3. * ind_g) / (1. + 10. * ind_g);
+        let initial_v = cap_g.map_or(-1., |g| {
+            (oracle_math::sub_product(2., 10., g)) / (oracle_math::add_product(1., 10., g))
+        });
+        let initial_i = (oracle_math::add_product(-0.2, 3., ind_g))
+            / (oracle_math::add_product(1., 10., ind_g));
         let plans = config.plans_for(&n.analyses).unwrap();
         let op = plans[0].run(&mut c, &config.context()).unwrap();
         close(last(&op, "v(b)"), initial_v, 1e-10);
         close(last(&op, "i(c1)"), (2. - initial_v) / 10., 1e-10);
-        close(last(&op, "v(e)"), 3. - 10. * initial_i, 1e-10);
+        close(
+            last(&op, "v(e)"),
+            oracle_math::sub_product(3., 10., initial_i),
+            1e-10,
+        );
         close(last(&op, "i(l1)"), initial_i, 1e-10);
 
         let ac = plans[1].run(&mut c, &config.context()).unwrap();
         let omega = std::f64::consts::TAU * 1000.;
-        let cv = 1e-6 * (1. + 0.25 * initial_v + 0.1 * initial_v * initial_v);
-        let li = 2e-3 * (1. + 0.25 * initial_i + 0.1 * initial_i * initial_i);
+        let cv = 1e-6
+            * (oracle_math::add_product(
+                oracle_math::add_product(1., 0.25, initial_v),
+                0.1 * initial_v,
+                initial_v,
+            ));
+        let li = 2e-3
+            * (oracle_math::add_product(
+                oracle_math::add_product(1., 0.25, initial_i),
+                0.1 * initial_i,
+                initial_i,
+            ));
         let rc = omega * 10. * cv;
         let xl = omega * li;
         let cap = ac.value("v(b)", 0).unwrap();
         let ind = ac.value("i(l1)", 0).unwrap();
-        close(cap.re, (1. + rc * rc).recip(), 1e-10);
-        close(cap.im, -rc / (1. + rc * rc), 1e-10);
-        close(ind.re, 10. / (100. + xl * xl), 1e-10);
-        close(ind.im, -xl / (100. + xl * xl), 1e-10);
+        close(
+            cap.re,
+            (oracle_math::add_product(1., rc, rc)).recip(),
+            1e-10,
+        );
+        close(cap.im, -rc / (oracle_math::add_product(1., rc, rc)), 1e-10);
+        close(
+            ind.re,
+            10. / (oracle_math::add_product(100., xl, xl)),
+            1e-10,
+        );
+        close(
+            ind.im,
+            -xl / (oracle_math::add_product(100., xl, xl)),
+            1e-10,
+        );
 
         let dc = plans[2].run(&mut c, &config.context()).unwrap();
         close(last(&dc, "v(b)"), 3., 1e-10);

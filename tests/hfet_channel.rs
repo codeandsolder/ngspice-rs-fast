@@ -2,6 +2,8 @@
 //! intrinsic channel calculation. Reverse bias retains C's normalization
 //! convention, including the gate voltage selection after normalizing Vds.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::{Ngspice, Scratch, batch_reference_sample};
 use ngspice_rs::analysis::{Plot, RawFile, RunConfig};
 use ngspice_rs::netlist::{Parser, source::parse_deck_text};
@@ -35,7 +37,7 @@ fn compare(reference: &Plot, actual: &Plot, label: &str) {
             let [re, im] = batch_reference_sample(column, name, [b.re, b.im]);
             let b = Complex::new(re, im);
             assert!(
-                (*a - b).magnitude() <= 1e-6 * b.magnitude() + 1e-12,
+                (*a - b).magnitude() <= oracle_math::product_add(1e-6, b.magnitude(), 1e-12),
                 "{label}: {name}: {a} != {b}"
             );
         }
@@ -96,7 +98,7 @@ fn both_hfet_channels_match_c_at_forward_and_reverse_bias() {
     }
 }
 
-/// Unlike C HFETAload's sticky inverse flag, the orientation belongs to
+/// Unlike C `HFETAload`'s sticky inverse flag, the orientation belongs to
 /// each instance. Reordering unrelated devices must not change their bias.
 #[test]
 fn mixed_orientation_instances_are_independent() {

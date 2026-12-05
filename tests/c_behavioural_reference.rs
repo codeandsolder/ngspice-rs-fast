@@ -10,6 +10,9 @@
 //! `PTdifferentiate` quirks that remain valid — are compared at several
 //! bias points with `|Rust - C| <= 1e-12 |C| + 1e-15`, tight enough to
 //! resolve `inp_modify_exp()`'s 11-digit literal rounding (the last case).
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use ngspice_rs::analysis::{Plot, RawFile, RunConfig};
@@ -75,9 +78,11 @@ fn cards(bias: f64) -> String {
         "behavioural reference\nvin in 0 dc {bias} ac 1\nrin in 0 1k\nvb b 0 dc 0.35\nrb b 0 1k\n"
     );
     for (index, expression) in EXPRESSIONS.iter().enumerate() {
-        text.push_str(&format!(
-            "b{index} o{index} 0 v={expression}\nr{index} o{index} 0 1k\n"
-        ));
+        std::fmt::Write::write_fmt(
+            &mut text,
+            format_args!("b{index} o{index} 0 v={expression}\nr{index} o{index} 0 1k\n"),
+        )
+        .expect("writing to a String succeeds");
     }
     text
 }
@@ -138,9 +143,12 @@ fn every_function_value_and_valid_derivative_matches_live_c() {
                 // slopes on the negative-base branch.
                 if part == "derivative" && bias < 0. {
                     let slope = match *expression {
-                        "acosh(2 + v(in)^2)" => {
-                            Some(2. * bias / ((2. + bias * bias).powi(2) - 1.).sqrt())
-                        }
+                        "acosh(2 + v(in)^2)" => Some(
+                            2. * bias
+                                / (oracle_math::square(oracle_math::add_product(2., bias, bias))
+                                    - 1.)
+                                    .sqrt(),
+                        ),
                         "pow(v(in), 3)"
                         | "v(in)**3"
                         | "ternary_fcn(v(in) > 0, v(in)^2, v(in)^3)" => Some(3. * bias * bias),
@@ -165,7 +173,7 @@ fn every_function_value_and_valid_derivative_matches_live_c() {
                     };
                 }
                 for (a, b) in [(ours.re, theirs.re), (ours.im, theirs.im)] {
-                    if (a - b).abs() > 1e-12 * b.abs() + 1e-15 {
+                    if (a - b).abs() > oracle_math::product_add(1e-12, b.abs(), 1e-15) {
                         failures.push(format!(
                             "{expression} at v(in) = {bias}: {part} Rust {a:e}, C {b:e}"
                         ));
@@ -217,9 +225,9 @@ fn phase_correct_nested_macros_match_native_op_dc_ac_and_transient() {
         assert!(plot.point_count() > 50);
         for point in 0..plot.point_count() {
             let time = plot.value("time", point).unwrap().re;
-            let x = 0.6 + 300.0 * time;
+            let x = oracle_math::add_product(0.6, 300.0, time);
             for (name, expected) in [
-                ("v(y)", 2.0 * x + 3.0),
+                ("v(y)", oracle_math::product_add(2.0, x, 3.0)),
                 ("v(z)", 0.0),
                 ("v(q)", x),
                 ("v(ref)", 1.0),

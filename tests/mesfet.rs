@@ -2,7 +2,11 @@
 //! operation against an independent restatement of `mesload.c`, finite-
 //! difference Jacobians, Statz gate charge, observations, noise and explicit
 //! gaps. C-golden comparisons live in `xtask golden verify` (`m10_mesfet_*`).
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use mos_jfet::{close, entry, residual, value};
+
 use ngspice_device_tests as mos_jfet;
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
 use ngspice_rs::devices::{AnalysisMode, Circuit, LoadRequest, ModelContext};
@@ -39,14 +43,16 @@ fn statz(beta: f64, lambda: f64, b: f64, alpha: f64, vto: f64, vgs: f64, vds: f6
     } else {
         1. - (1. - alpha * vds / 3.).powi(3)
     };
-    beta * (1. + lambda * vds) * vgst * vgst / (1. + b * vgst) * saturation
+    beta * (oracle_math::add_product(1., lambda, vds)) * vgst * vgst
+        / (oracle_math::add_product(1., b, vgst))
+        * saturation
 }
 
 /// The C reverse-bias gate diode below `-3 Vt` (`mesload.c`), with `gmin`.
 fn reverse_leakage(is: f64, v: f64) -> f64 {
     let vt = 1.380_648_52e-23 * 300.15 / 1.602_176_620_8e-19;
     let arg = (3. * vt / (v * std::f64::consts::E)).powi(3);
-    -is * (1. + arg) + GMIN * v
+    oracle_math::product_add(-is, 1. + arg, GMIN * v)
 }
 
 #[test]
@@ -334,16 +340,20 @@ fn the_dc_jacobian_matches_finite_differences_over_a_bias_grid() {
 /// `qggnew` of `mesload.c`, restated: the Statz gate charge at (`vgs`,
 /// `vgd`).
 fn qggnew(vgs: f64, vgd: f64, phib: f64, vcap: f64, vto: f64, cgs: f64, cgd: f64) -> f64 {
-    let veroot = ((vgs - vgd).powi(2) + vcap * vcap).sqrt();
+    let veroot = (oracle_math::add_product((vgs - vgd).powi(2), vcap, vcap)).sqrt();
     let veff1 = 0.5 * (vgs + vgd + veroot);
     let veff2 = veff1 - veroot;
-    let vnew = 0.5 * (veff1 + vto + ((veff1 - vto).powi(2) + 0.04).sqrt());
+    let vnew = 0.5 * (veff1 + vto + (oracle_math::square(veff1 - vto) + 0.04).sqrt());
     let (vnew1, ext) = if vnew < 0.5 {
         (vnew, 0.)
     } else {
         (0.5, (vnew - 0.5) / (1. - 0.5 / phib).sqrt())
     };
-    cgs * (2. * phib * (1. - (1. - vnew1 / phib).sqrt()) + ext) + cgd * veff2
+    oracle_math::product_add(
+        cgs,
+        oracle_math::product_add(2. * phib, 1. - (1. - vnew1 / phib).sqrt(), ext),
+        cgd * veff2,
+    )
 }
 
 #[test]
@@ -357,9 +367,15 @@ fn ac_capacitances_are_the_statz_charge_partials() {
     );
     let c = circuit(&body).unwrap();
     let context = ModelContext::default();
-    let solved =
-        ngspice_rs::analysis::bias::solve_dc(&c, &context, &Default::default(), &[], None, None)
-            .unwrap();
+    let solved = ngspice_rs::analysis::bias::solve_dc(
+        &c,
+        &context,
+        &ngspice_rs::analysis::newton::NewtonOptions::default(),
+        &[],
+        None,
+        None,
+    )
+    .unwrap();
     let system = c.small_signal_system(&context, &solved.values).unwrap();
     let g = c.unknowns().node_row(c.nodes().get("g").unwrap()).unwrap();
     let d = c.unknowns().node_row(c.nodes().get("d").unwrap()).unwrap();
@@ -415,7 +431,7 @@ fn bias_observations_follow_mesask() {
         for (point, vds) in [(0, 4.), (1, 5.)] {
             close(
                 value(&plot, "@z1[gm]", point).unwrap(),
-                m * 2. * area * beta * (1. + lambda * vds) * vgst,
+                m * 2. * area * beta * (oracle_math::add_product(1., lambda, vds)) * vgst,
                 1e-9,
                 0.,
             )
@@ -649,7 +665,7 @@ fn the_transient_jacobian_follows_mesloads_matrix() {
         let solved = ngspice_rs::analysis::bias::solve_dc(
             &c,
             &ModelContext::default(),
-            &Default::default(),
+            &ngspice_rs::analysis::newton::NewtonOptions::default(),
             &[],
             None,
             None,
@@ -692,13 +708,13 @@ fn the_transient_jacobian_follows_mesloads_matrix() {
         };
         // Move the gate and drain away from the accepted point so the
         // incremental charges and their cross derivatives are exercised.
-        let mut x = solved.values.clone();
+        let mut x = solved.values;
         let (d, g) = (
             c.unknowns().node_row(c.nodes().get("d").unwrap()).unwrap(),
             c.unknowns().node_row(c.nodes().get("g").unwrap()).unwrap(),
         );
-        x.as_mut_slice()[g] += pol * 0.05;
-        x.as_mut_slice()[d] -= pol * 0.1;
+        x.as_mut_slice()[g] += oracle_math::product(pol, 0.05);
+        x.as_mut_slice()[d] -= oracle_math::product(pol, 0.1);
         let (a, _) = load(&x);
         for col in 0..n {
             let h = 1e-6;

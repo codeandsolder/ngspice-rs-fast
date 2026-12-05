@@ -7013,6 +7013,8 @@ type PoleZeroRange = (
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::Circuit;
     use crate::devices::traits::Device;
     use crate::primitives::{NodeId, SpiceError, SpiceResult};
@@ -7184,7 +7186,11 @@ o7 m 0 n 0 rg
                 let x = Vector::from_slice(
                     &(0..n)
                         .map(|row| {
-                            0.01 * Real::from(u32::try_from(row).unwrap()) + Real::from(iteration)
+                            oracle_math::product_add(
+                                0.01,
+                                Real::from(u32::try_from(row).unwrap()),
+                                Real::from(iteration),
+                            )
                         })
                         .collect::<Vec<_>>(),
                 );
@@ -7753,7 +7759,7 @@ o7 m 0 n 0 rg
         let incidence = circuit.incidence().unwrap();
         assert_eq!(incidence.node_count(), 1); // ground, not its branch rows
         assert_eq!(incidence.device_count(), 1);
-        assert!(incidence.terminals(0).unwrap().is_empty());
+        assert_eq!(incidence.terminals(0).unwrap(), []);
         let components = incidence.components().unwrap();
         assert_eq!(components.count(), 2);
         assert_ne!(components.nodes()[0], components.devices()[0]);

@@ -2,6 +2,9 @@
 //! against analytic solutions and equivalent typed targets, the explicit
 //! rejection of what C does not sweep (model parameters, more than two axes)
 //! or the port does not yet, and immutability of the swept circuit.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::sweep::{ParameterRoute, SweepTarget, resolve};
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
 use ngspice_rs::devices::{Circuit, MAX_INSTANCE_OVERRIDES, ModelContext};
@@ -40,7 +43,7 @@ fn column(p: &Plot, name: &str) -> Vec<f64> {
 }
 fn close(got: f64, want: f64, relative: f64, absolute: f64) {
     assert!(
-        (got - want).abs() <= relative * want.abs() + absolute,
+        (got - want).abs() <= oracle_math::product_add(relative, want.abs(), absolute),
         "{got:e} != {want:e}"
     );
 }
@@ -78,10 +81,15 @@ fn diode_area_follows_the_junction_law() {
     assert_eq!(plot.variables()[0].unit, "voltage");
     let (current, is): (f64, f64) = (1e-3, 1e-14);
     let v = column(&plot, "v(a)");
-    let nvt = v[0] / (current / is + 1.).ln();
+    let nvt = v[0] / oracle_math::log_sum(current / is, 1.);
     for (area, v) in column(&plot, "v(param-sweep)").iter().zip(&v) {
         // gmin (1e-12 S) carries < 1e-12 A of the 1 mA.
-        close(*v, nvt * (current / (is * area) + 1.).ln(), 1e-12, 0.);
+        close(
+            *v,
+            nvt * oracle_math::log_sum(current / (is * area), 1.),
+            1e-12,
+            0.,
+        );
     }
     assert_eq!(v.len(), 15);
     assert!(v.windows(2).all(|w| w[1] < w[0]));
@@ -99,7 +107,7 @@ fn diode_area_follows_the_junction_law() {
         0.743_113_808_445_907_4,
         0.739_458_070_315_652,
         0.736_187_901_123_923_4,
-        0.733_229_673_255_479_1,
+        0.733_229_673_255_479,
         0.730_529_022_802_299_8,
         0.728_044_665_213_327_1,
         0.725_744_509_354_364,

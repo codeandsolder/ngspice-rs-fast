@@ -1,4 +1,7 @@
 //! Linear production analyses against analytic MNA results.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
 use ngspice_rs::devices::Circuit;
 use ngspice_rs::netlist::Parser;
@@ -26,7 +29,7 @@ fn run(
 }
 fn close(got: f64, want: f64) {
     assert!(
-        (got - want).abs() <= 1e-12 * want.abs() + 1e-15,
+        (got - want).abs() <= oracle_math::product_add(1e-12, want.abs(), 1e-15),
         "{got} != {want}"
     );
 }
@@ -167,7 +170,11 @@ fn rlc_underdamped_reference_and_pwl_breakpoints() {
     for i in 0..p.point_count() {
         let t = (p.value("time", i).unwrap().re - 0.001).max(0.);
         let w = 750_000_f64.sqrt();
-        let want = 1. - (-500. * t).exp() * ((w * t).cos() + 500. / w * (w * t).sin());
+        let want = oracle_math::sub_product(
+            1.,
+            (-500. * t).exp(),
+            oracle_math::add_product((w * t).cos(), 500. / w, (w * t).sin()),
+        );
         // Trapezoidal truncation error after the step, which C ngspice shares:
         // worst 1.3e-4 V here and in C on the same deck (1 ns PULSE edge).
         assert!((p.value("v(out)", i).unwrap().re - want).abs() < 3e-4);
@@ -186,7 +193,7 @@ fn rlc_underdamped_reference_and_pwl_breakpoints() {
         let want = if t <= 0.001 {
             t / 0.001 - 1. + (-t / 0.001).exp()
         } else {
-            1. - (1. - (-1_f64).exp()) * (-(t - 0.001) / 0.001).exp()
+            oracle_math::sub_product(1., 1. - (-1_f64).exp(), (-(t - 0.001) / 0.001).exp())
         };
         // Trapezoidal truncation error, which C ngspice shares: worst 8.0e-5 V
         // at the ramp corner, here and in C on the same deck.
@@ -213,13 +220,18 @@ fn complex_ac_divider_rc_and_rlc_gain_phase() {
                 ngspice_rs::primitives::Complex::real(0.5)
             } else if body.contains("l1") {
                 ngspice_rs::primitives::Complex::real(1.)
-                    / ngspice_rs::primitives::Complex::new(1. - w * w * 1e-6, w * 0.001)
+                    / ngspice_rs::primitives::Complex::new(
+                        oracle_math::sub_product(1., w * w, 1e-6),
+                        w * 0.001,
+                    )
             } else {
                 ngspice_rs::primitives::Complex::real(1.)
                     / ngspice_rs::primitives::Complex::new(1., w * 0.001)
             };
             let got = p.value("v(out)", i).unwrap();
-            assert!((got - want).magnitude() < 1e-10 * want.magnitude() + 1e-12);
+            assert!(
+                (got - want).magnitude() < oracle_math::product_add(1e-10, want.magnitude(), 1e-12)
+            );
         }
     }
 }
@@ -361,7 +373,10 @@ fn coupled_capacitance_network_matches_its_modal_solution() {
             (0., 0.)
         } else {
             let (fast, slow) = ((-1e3 * (t - 0.001)).exp(), (-200. * (t - 0.001)).exp());
-            (1. - 0.5 * (fast + slow), 0.5 * (slow - fast))
+            (
+                oracle_math::sub_product(1., 0.5, fast + slow),
+                0.5 * (slow - fast),
+            )
         };
         let a = p.value("v(a)", i).unwrap().re;
         let b = p.value("v(b)", i).unwrap().re;

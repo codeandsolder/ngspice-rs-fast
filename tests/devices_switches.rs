@@ -1,6 +1,9 @@
 //! S/W switch elaboration, Newton phases and accepted-state ownership through
 //! the production circuit API (GitHub #81). C references: `swload.c`,
 //! `cswload.c`, `swtrunc.c`, `swacload.c`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::devices::{
@@ -72,7 +75,7 @@ fn switch_state(c: &Circuit, trial: &TrialState) -> f64 {
 fn close(got: f64, want: f64) {
     // Conductances are read back as A[a][a] - 1 mS: allow that rounding.
     assert!(
-        (got - want).abs() <= 1e-9 * want.abs() + 1e-18,
+        (got - want).abs() <= oracle_math::product_add(1e-9, want.abs(), 1e-18),
         "{got} != {want}"
     );
 }
@@ -288,7 +291,7 @@ fn timestep_limits_follow_swtrunc() {
     // Really off, rising towards VT + VH = 1.5: (0.75 (1.5 - 1) + 0.05) / 0.2 dt.
     close(
         limit(0., 1.0, 0.8).unwrap(),
-        (0.75 * 0.5 + 0.05) / 0.2 * 1e-6,
+        (oracle_math::product_add(0.75, 0.5, 0.05)) / 0.2 * 1e-6,
     );
     // Falling while off, or already past the reference: no limit.
     assert_eq!(limit(0., 1.0, 1.2), None);
@@ -298,7 +301,7 @@ fn timestep_limits_follow_swtrunc() {
     for code in [1., 2., 3.] {
         close(
             limit(code, 1.0, 1.1).unwrap(),
-            (0.75 * -0.5 - 0.05) / -0.1 * 1e-6,
+            (oracle_math::product_sub(0.75, -0.5, 0.05)) / -0.1 * 1e-6,
         );
         assert_eq!(limit(code, 1.0, 0.9), None);
     }

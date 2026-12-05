@@ -10,6 +10,9 @@
 //! `.options reltol=1e-8` (C's default reltol with bypass stops a warm-started
 //! sweep point up to ~4e-4 from its root) and use the `xtask::compare::NONLINEAR`
 //! bound `1e-6 |C| + 1e-12`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use ngspice_rs::analysis::{Plot, RawFile, RunConfig};
@@ -80,7 +83,7 @@ fn compare(tag: &str, deck: &str, (relative, absolute): (f64, f64)) {
                 .re;
             let theirs = c.value(&variable.name, point).unwrap().re;
             assert!(
-                (ours - theirs).abs() <= relative * theirs.abs() + absolute,
+                (ours - theirs).abs() <= oracle_math::product_add(relative, theirs.abs(), absolute),
                 "{tag}: {name} at point {point}: Rust {ours:e}, C {theirs:e}"
             );
         }

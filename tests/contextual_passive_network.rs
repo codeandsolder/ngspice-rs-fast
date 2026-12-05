@@ -1,4 +1,7 @@
 //! Contextual storage uses one effective constitutive law for all analyses.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::{
@@ -55,7 +58,7 @@ fn temperature_polynomials_match_independent_frequency_witnesses() -> SpiceResul
             "c1 p 0 2u pn_rseries=5 pn_storage_tc=.01",
             127.,
             27.,
-            Complex::new(0.377_157_720_150_580_1, -0.165_214_046_007_768_0),
+            Complex::new(0.377_157_720_150_580_1, -0.165_214_046_007_768),
         ),
         (
             "c1 p 0 2u pn_rseries=5 pn_storage_tc=.01 temp=27",
@@ -488,7 +491,7 @@ fn direct_primary_sweeps_rebind_derived_conductance_without_reelaboration() -> S
     )?;
     assert_eq!(plot.point_count(), 3);
     for (row, nominal) in [1e-10, 2e-10, 3e-10].into_iter().enumerate() {
-        let want = 2. / (1. + 10. * (1. / 5. + 1e-12 / nominal));
+        let want = 2. / (oracle_math::add_product(1., 10., 1. / 5. + 1e-12 / nominal));
         close(at(&plot, "v(p)", row)?, Complex::real(want), 2e-9, 1e-12);
     }
     Ok(())
@@ -504,7 +507,12 @@ fn inverse_nominal_leakage_follows_base_sign_and_copy_scaling() -> SpiceResult<(
         // The inverse of aggregate L scales by the number of copies;
         // series resistance is also scaled, exactly once.
         (1e-10, 2., 0.01, 2. / 5.2),
-        (-1e-10, -1., 0.01, 2. / (1. + 10. * (-0.2 + 0.01))),
+        (
+            -1e-10,
+            -1.,
+            0.01,
+            2. / (oracle_math::add_product(1., 10., -0.2 + 0.01)),
+        ),
     ] {
         let plot = simulate(&format!(
             "v1 s 0 2\nr1 s p 10\nl1 p 0 {base} m={m} pn_rseries=5 pn_storage_tc={tc} pn_storage_tnom=27 pn_gterminal_positive_nominal_inverse_dc=1e-12\n.temp 127\n.op"
