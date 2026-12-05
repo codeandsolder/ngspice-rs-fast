@@ -762,7 +762,7 @@ mod tests {
             assert!((c - 1e-15).abs() < 1e-27, "{lumps}: {c}");
             let (i1, rd) = s.diode.unwrap();
             assert!((i1 / s.capacitance - 1e-15 / 1e-12).abs() < 1e-12);
-            assert_eq!(rd, 1e-3 * lumps as Real * 10.);
+            assert_eq!(rd, 1e-3 * Real::from(u32::try_from(lumps).unwrap()) * 10.);
         }
     }
 
@@ -820,7 +820,7 @@ mod tests {
         assert!(base(0., None, 1e-12).is_err());
         assert!(base(1.5, Some(0), 1e-12).is_err());
         assert!(base(1.5, Some(-2), 1e-12).is_err());
-        assert!(base(1.5, Some(MAX_LUMPS as i64 + 1), 1e-12).is_err());
+        assert!(base(1.5, Some(i64::try_from(MAX_LUMPS).unwrap() + 1), 1e-12).is_err());
         assert!(base(1.5, Some(i64::MAX), 1e-12).is_err());
         assert!(base(1.5, None, 0.).is_err());
         // A huge ratio overflows p^n: refused, never a zero resistor.
