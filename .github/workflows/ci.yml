@@ -18,7 +18,7 @@ permissions:
 jobs:
   rust:
     name: Nightly Rust build, tests, docs and goldens
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@b3ba5184440e4f3fb8f1e3789752e61429061297 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@26e5a50cc6f6858e81509c9612fff214c979f8f3 # main
     with:
       # Keep the complete ordinary regression gate until native compiler-host
       # profiling isolation is deployed and an affected baseline is qualified.
@@ -38,10 +38,10 @@ jobs:
       rustflags: auto
 
   source-quality:
-    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@b3ba5184440e4f3fb8f1e3789752e61429061297 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@26e5a50cc6f6858e81509c9612fff214c979f8f3 # main
 
   clone-regression:
-    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@b3ba5184440e4f3fb8f1e3789752e61429061297 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@26e5a50cc6f6858e81509c9612fff214c979f8f3 # main
 
   # The shared strict gate already enforces the quarantine on pull requests.
   # Also enforce it for direct campaign-branch pushes and merge queues.
@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
-      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@b3ba5184440e4f3fb8f1e3789752e61429061297 # main
+      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@26e5a50cc6f6858e81509c9612fff214c979f8f3 # main
         with:
           base-ref: ${{ github.event.merge_group.base_sha || github.event.before }}
           hours: "72"
