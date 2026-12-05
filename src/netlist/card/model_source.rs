@@ -1,11 +1,12 @@
-//! Source-level model retention for variable-port Q/M cards.
+//! Source-level model retention independent of physical model lookup.
 //!
-//! The reference front end counts the leading words before a setter or flag
+//! For Q/M the reference front end counts leading words before a setter or flag
 //! (and removes a positional BJT area). This precedes physical model lookup,
 //! so neither visible declarations nor node aliases participate here.
-//! Reference: inpcom.c, get_number_terminals/get_model_name.
+//! R/C/L use the fixed terminal count and the resistor-only leading-value rule.
+//! Reference: `inpcom.c`, `get_number_terminals` and `get_model_name`.
 
-fn identifier_char(byte: u8) -> bool {
+const fn identifier_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
@@ -46,7 +47,7 @@ fn compact_setters(raw: &str) -> String {
     result
 }
 
-/// gettok_instance stops at parentheses without consuming them. The source
+/// `gettok_instance` stops at parentheses without consuming them. The source
 /// counter is bounded, so an empty word at a parenthesis cannot loop forever.
 fn instance_words(mut raw: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
@@ -159,7 +160,7 @@ fn exponent_end(bytes: &[u8], mantissa: usize, marker: u8) -> usize {
     if count == 0 { mantissa } else { start + count }
 }
 
-/// Only the specific scale/unit suffixes recognized in is_a_modelname()
+/// Only the specific scale/unit suffixes recognized in `is_a_modelname`
 /// make a numeric prefix a value rather than a potential model name.
 fn is_model_name(word: &str) -> bool {
     if word.is_empty() || word.contains('=') || word.starts_with(['{', '*', '^', '@', '\\', '\'']) {
@@ -187,19 +188,38 @@ fn is_model_name(word: &str) -> bool {
 }
 
 pub(super) fn reference(raw: &str, designator: char) -> Option<String> {
-    let compact = compact_setters(&raw.to_ascii_lowercase());
-    let index = match designator {
-        'q' => bjt_model_word(&compact),
-        'm' => mos_model_word(&compact),
-        _ => None,
-    }?;
-    // get_model_name extracts the indicated word from the original card,
-    // rather than the temporary whitespace-compacted counter input.
-    let name = raw
-        .split_ascii_whitespace()
-        .nth(index)?
-        .to_ascii_lowercase();
-    (index >= 2 && is_model_name(&name)).then_some(name)
+    let mut words = raw.split_ascii_whitespace();
+    let candidate = match designator {
+        'q' | 'm' => {
+            let compact = compact_setters(&raw.to_ascii_lowercase());
+            let index = if designator == 'q' {
+                bjt_model_word(&compact)
+            } else {
+                mos_model_word(&compact)
+            }?;
+            // The reference extracts this word from the original card, not
+            // the temporary whitespace-compacted counter input.
+            if index < 2 {
+                return None;
+            }
+            words.nth(index)?
+        }
+        'r' | 'c' | 'l' => {
+            let first = words.nth(3)?;
+            // Only R skips a leading word beginning with a sign or digit.
+            // In particular a braced scalar does not retain the next model.
+            if designator == 'r'
+                && first.starts_with(|ch: char| ch.is_ascii_digit() || matches!(ch, '+' | '-'))
+            {
+                words.next()?
+            } else {
+                first
+            }
+        }
+        _ => return None,
+    };
+    let name = candidate.to_ascii_lowercase();
+    is_model_name(&name).then_some(name)
 }
 
 #[cfg(test)]
@@ -263,6 +283,27 @@ mod tests {
         ] {
             assert_eq!(numeric_prefix_len(word), prefix, "{word}");
             assert_eq!(is_model_name(word), model, "{word}");
+        }
+    }
+
+    #[test]
+    fn passive_retention_precedes_value_literalization() {
+        for designator in ['r', 'c', 'l'] {
+            for (tail, expected) in [
+                ("dm", Some("dm")),
+                ("dm 2k", Some("dm")),
+                ("dm {value}", Some("dm")),
+                ("2k dm", (designator == 'r').then_some("dm")),
+                ("-2k dm", (designator == 'r').then_some("dm")),
+                ("+2k dm", (designator == 'r').then_some("dm")),
+                ("{value} dm", None),
+                (".5 dm", None),
+                ("2k", None),
+                ("tc1=0", None),
+            ] {
+                let card = format!("{designator}1 a b {tail}");
+                assert_eq!(reference(&card, designator).as_deref(), expected, "{card}");
+            }
         }
     }
 

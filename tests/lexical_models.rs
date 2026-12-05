@@ -16,6 +16,7 @@ struct Witness {
     models: Vec<String>,
     devices: Vec<String>,
     selected: BTreeMap<String, String>,
+    passive: Option<(String, String, String, f64)>,
 }
 
 impl Witness {
@@ -31,6 +32,9 @@ impl Witness {
             devices: value
                 .get_mut("devices")
                 .map_or_else(Vec::new, |v| from_value(v.take()).unwrap()),
+            passive: value
+                .get_mut("passive")
+                .map(|v| from_value(v.take()).unwrap()),
             selected: value
                 .get_mut("selected")
                 .map_or_else(BTreeMap::new, |v| from_value(v.take()).unwrap()),
@@ -43,13 +47,37 @@ fn qualify(w: &Witness) -> anyhow::Result<()> {
     let netlist = Parser::new().parse_deck(&source)?;
     let config = RunConfig::from_netlist(&netlist)?;
     let mut circuit = config.circuit(&netlist)?;
-    if !w.models.is_empty() || !w.devices.is_empty() {
+    if !w.models.is_empty() || !w.devices.is_empty() || w.passive.is_some() {
         let literal = elaborate::literalize(&netlist)?;
         let expanded = expand_subcircuits(
             &literal.netlist,
             &literal.scope,
             SubcircuitLimits::default(),
         )?;
+        if let Some((device, model, parameter, expected)) = &w.passive {
+            let actual_model = expanded
+                .devices
+                .iter()
+                .find(|d| d.name == *device)
+                .and_then(|d| d.model.as_deref());
+            anyhow::ensure!(
+                actual_model == Some(model.as_str()),
+                "{device}: expected model {model}, found {actual_model:?}"
+            );
+            anyhow::ensure!(
+                expanded.models.iter().any(|m| m.name == *model),
+                "missing model {model}"
+            );
+            let actual = circuit
+                .device(device)
+                .ok_or_else(|| anyhow::anyhow!("missing device {device}"))?
+                .observation_parameter(parameter, &config.context())?
+                .ok_or_else(|| anyhow::anyhow!("missing {device}[{parameter}]"))?;
+            anyhow::ensure!(
+                (actual - expected).abs() <= expected.abs() * 1e-14,
+                "{device}[{parameter}]: expected {expected:e}, found {actual:e}"
+            );
+        }
         for model in &w.models {
             anyhow::ensure!(
                 expanded.models.iter().any(|m| &m.name == model),
@@ -110,6 +138,25 @@ fn lexical_declarations_match_independent_expansion_and_operating_points() {
         }
     }
     assert_eq!(witnesses.len(), 261);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn passive_source_retention_matches_independent_native_witnesses() {
+    let records: Vec<Value> = serde_json::from_str(include_str!(
+        "fixtures/lexical_models/passive-retention-ngspice47.json"
+    ))
+    .unwrap();
+    let witnesses: Vec<_> = records.into_iter().map(Witness::from_json).collect();
+    let mut failures = Vec::new();
+    for w in &witnesses {
+        match (w.accepted, qualify(w)) {
+            (true, Err(error)) => failures.push(format!("{}: {error:#}", w.case)),
+            (false, Ok(())) => failures.push(format!("{}: unexpectedly accepted", w.case)),
+            _ => {}
+        }
+    }
+    assert_eq!(witnesses.len(), 30);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
