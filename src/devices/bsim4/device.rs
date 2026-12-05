@@ -1923,9 +1923,9 @@ mod tests {
                 "BSIM4 cache\nm1 d g s 0 model l=1u w=10u\n.model model nmos level=54 mobmod=99\n.end\n",
             ))
             .unwrap();
-        let resolver = ModelResolver::new(&deck.models).unwrap();
+        let catalog = ModelResolver::new(&deck.models).unwrap();
         let inst = &deck.devices[0];
-        let resolved = resolver.resolve(inst).unwrap().unwrap();
+        let resolved = catalog.resolve(inst).unwrap().unwrap();
         let params = super::super::model_parameters(&resolved).unwrap();
         let a = Bsim4::model_setup(&resolved, &params, &inst.location, 27.).unwrap();
         let b = Bsim4::model_setup(&resolved, &params, &inst.location, 42.).unwrap();
@@ -1937,7 +1937,7 @@ mod tests {
         let different = Bsim4::setup(&b, &inputs, false).unwrap();
         let second = Bsim4::setup(&again, &inputs, false).unwrap();
         assert_ne!(first.model.tnom.to_bits(), different.model.tnom.to_bits());
-        assert!(!first.warnings.is_empty());
+        assert_ne!(first.warnings, [] as [String; 0]);
         assert_eq!(first.warnings, different.warnings);
         let nominal = first.model.tnom.to_bits();
         first.model.tnom = 0.;
