@@ -65,6 +65,33 @@ fn diode<T: Value>(u: &T, upper: bool) -> Result<T, T::Error> {
     Ok(it.times(&correction.offset(1.).plus(&quadratic)))
 }
 
+/// A pair of laws evaluated in either the physical coordinates or an
+/// independent local voltage coordinate. Both use the same selected branches.
+pub(super) trait CurrentPair {
+    fn evaluate<T: Value>(&self, voltage: &T) -> Result<[T; 2], T::Error>;
+}
+
+impl CurrentPair for [Approximation; 2] {
+    fn evaluate<T: Value>(&self, voltage: &T) -> Result<[T; 2], T::Error> {
+        Ok([self[0].current(voltage)?, self[1].current(voltage)?])
+    }
+}
+
+/// If I(0)=0, the Taylor coefficient of I(x)/x at degree n is
+/// I'(x)[n]/(n+1). The independent local derivative supplies the final
+/// coefficient without requesting order MAX_ORDER+1 from the shared kernels.
+fn factor_common_zero(current: &Differential<1>) -> SpiceResult<Jet> {
+    let order = current.value.order();
+    let Some(derivative) = &current.gradient[0] else {
+        return Ok(Jet::constant(order, 0.));
+    };
+    let mut degree = 0.;
+    Jet::from_coefficients(derivative.coefficients().iter().map(|coefficient| {
+        degree += 1.;
+        coefficient / degree
+    }))
+}
+
 /// The C scalar midpoint at an exact zero is an isolated convention. The
 /// physical germ instead follows the regular limit of the harmonic sum.
 /// At a shared zero factor the local voltage before dividing the series.
@@ -72,7 +99,7 @@ pub(super) trait LeakValue: Value {
     fn harmonic_current(
         &self,
         pair: &[Self; 2],
-        evaluate: impl Fn(&Self) -> Result<[Self; 2], Self::Error>,
+        evaluate: &impl CurrentPair,
     ) -> Result<Self, Self::Error>;
 }
 
@@ -80,7 +107,7 @@ impl LeakValue for Real {
     fn harmonic_current(
         &self,
         [a, b]: &[Self; 2],
-        _evaluate: impl Fn(&Self) -> Result<[Self; 2], Self::Error>,
+        _evaluate: &impl CurrentPair,
     ) -> Result<Self, Self::Error> {
         Ok(if a * b == 0. {
             Self::midpoint(*a, *b)
@@ -94,7 +121,7 @@ impl<const N: usize> LeakValue for Differential<N> {
     fn harmonic_current(
         &self,
         [a, b]: &[Self; 2],
-        evaluate: impl Fn(&Self) -> SpiceResult<[Self; 2]>,
+        evaluate: &impl CurrentPair,
     ) -> SpiceResult<Self> {
         let scale = a.point().abs().max(b.point().abs());
         if scale != 0. {
@@ -103,15 +130,10 @@ impl<const N: usize> LeakValue for Differential<N> {
             return a.times(&rhs).ratio(&lhs.plus(&rhs));
         }
         let order = self.value.order();
-        // One extra local voltage coefficient gives the derivative through
-        // the complete retained order, even for stationary time germs.
-        let mut voltage = Self::constant(order + 1, self.point());
-        voltage.value = Jet::affine(order + 1, self.point(), 1.);
-        let [a, b] = evaluate(&voltage)?;
-        let factor =
-            |value: &Self| Jet::from_coefficients(value.value.coefficients()[1..].iter().copied());
-        let a = factor(&a)?;
-        let b = factor(&b)?;
+        let voltage = Differential::<1>::variable(0, Jet::affine(order, self.point(), 1.))?;
+        let [a, b] = evaluate.evaluate(&voltage)?;
+        let a = factor_common_zero(&a)?;
+        let b = factor_common_zero(&b)?;
         let scale = a.value().abs().max(b.value().abs());
         if scale == 0. {
             return Err(SpiceError::circuit(
@@ -189,9 +211,8 @@ impl Junction {
                 )?;
             }
         }
-        let evaluate = |v: &T| Ok([approximations[0].current(v)?, approximations[1].current(v)?]);
-        let pair = evaluate(voltage)?;
-        let approximate = voltage.harmonic_current(&pair, evaluate)?;
+        let pair = approximations.evaluate(voltage)?;
+        let approximate = voltage.harmonic_current(&pair, &approximations)?;
         let dvdi0 = voltage
             .constant(rs)
             .plus(&voltage.constant(vt1).ratio(&approximate.offset(is1))?)
@@ -269,12 +290,19 @@ mod tests {
     #[test]
     fn common_root_leakage_preserves_all_local_partials() -> SpiceResult<()> {
         type D = Differential<1>;
-        let evaluate = |v: &D| -> SpiceResult<[D; 2]> {
-            Ok([v.times(&v.offset(2.)), v.times(&v.scaled(-0.5).offset(3.))])
-        };
+        struct PolynomialPair;
+        impl CurrentPair for PolynomialPair {
+            fn evaluate<T: Value>(&self, voltage: &T) -> Result<[T; 2], T::Error> {
+                Ok([
+                    voltage.times(&voltage.offset(2.)),
+                    voltage.times(&voltage.scaled(-0.5).offset(3.)),
+                ])
+            }
+        }
+        let evaluate = PolynomialPair;
         for time_slope in [0., 0.2, -0.2] {
             let v = D::variable(0, Jet::affine(64, 0., time_slope))?;
-            let actual = v.harmonic_current(&evaluate(&v)?, evaluate)?;
+            let actual = v.harmonic_current(&evaluate.evaluate(&v)?, &evaluate)?;
             let expected = v
                 .times(&v.clone().offset(2.))
                 .times(&v.scaled(-0.5).offset(3.))
@@ -294,6 +322,62 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn nonlinear_common_root_retains_maximum_order_and_stationary_partials() -> SpiceResult<()> {
+        use crate::maths::taylor::MAX_ORDER;
+        // Two exponential currents with the same argument have harmonic
+        // sum (2*3)/(2+3) * expm1(v), including its regular limit at zero.
+        let pair = [
+            Approximation {
+                saturation: 2.,
+                thermal: 1.,
+                resistance: 0.,
+                upper: false,
+            },
+            Approximation {
+                saturation: 3.,
+                thermal: 1.,
+                resistance: 0.,
+                upper: false,
+            },
+        ];
+        for order in [0, 1, 16, MAX_ORDER] {
+            for time_slope in [0., 0.2, -0.2] {
+                let voltage = Differential::<1>::variable(0, Jet::affine(order, 0., time_slope))?;
+                let actual = voltage.harmonic_current(&pair.evaluate(&voltage)?, &pair)?;
+                let gradient = actual.gradient[0].as_ref().unwrap();
+                assert_eq!(actual.value.order(), order);
+                assert_eq!(gradient.order(), order);
+                let mut expected = 1.2;
+                for (degree, (&value, &partial)) in actual
+                    .value
+                    .coefficients()
+                    .iter()
+                    .zip(gradient.coefficients())
+                    .enumerate()
+                {
+                    let target = if degree == 0 { 0. } else { expected };
+                    assert!(
+                        (value - target).abs() <= 1e-12 * target.abs() + 1e-30,
+                        "value {order}/{degree}: {value:e} != {target:e}"
+                    );
+                    assert!(
+                        (partial - expected).abs() <= 1e-12 * expected.abs() + 1e-30,
+                        "partial {order}/{degree}: {partial:e} != {expected:e}"
+                    );
+                    let next_degree = u32::try_from(degree + 1).unwrap();
+                    expected *= time_slope / f64::from(next_degree);
+                }
+            }
+        }
+        // A caller without physical partial coordinates still gets the
+        // full value germ from the same independent local factorization.
+        let voltage = Differential::<0>::constant(MAX_ORDER, 0.);
+        let result = voltage.harmonic_current(&pair.evaluate(&voltage)?, &pair)?;
+        assert!(result.value.is_zero());
         Ok(())
     }
 }
