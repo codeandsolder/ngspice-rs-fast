@@ -40,13 +40,13 @@ fn baseline(index: usize) -> f64 {
 }
 
 fn direction(seed: u64, dimension: usize) -> f64 {
-    let mut value = seed ^ (dimension as u64).wrapping_mul(0x9e3779b97f4a7c15);
+    let mut value = seed ^ (dimension as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     value ^= value >> 30;
-    value = value.wrapping_mul(0xbf58476d1ce4e5b9);
+    value = value.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     value ^= value >> 27;
-    value = value.wrapping_mul(0x94d049bb133111eb);
+    value = value.wrapping_mul(0x94d0_49bb_1331_11eb);
     value ^= value >> 31;
-    ((value % 2001) as f64 - 1000.) * 0.000025
+    ((value % 2001) as f64 - 1000.) * 0.000_025
 }
 
 fn job(index: u64, dimensions: usize, mode: Directions) -> CandidateJob {
@@ -177,7 +177,9 @@ fn run(
                     }
                 })
                 .unwrap_or(u64::MAX);
-            digest = digest.wrapping_mul(0x9e3779b185ebca87).wrapping_add(sample);
+            digest = digest
+                .wrapping_mul(0x9e37_79b1_85eb_ca87)
+                .wrapping_add(sample);
         },
     )
     .unwrap();

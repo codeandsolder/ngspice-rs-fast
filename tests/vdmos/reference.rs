@@ -18,26 +18,26 @@ fn circuit_coupled_vdmos_nmos_pmos_series_and_diode() {
         (
             "N",
             include_str!("../fixtures/vdmos/n_load.cir"),
-            0.06158834,
+            0.061_588_34,
             -1.19384,
         ),
         (
             "P",
             include_str!("../fixtures/vdmos/p_load.cir"),
-            -0.126767,
-            1.187323,
+            -0.126_767,
+            1.187_323,
         ),
         (
             "series",
             include_str!("../fixtures/vdmos/n_series.cir"),
-            0.3009264,
+            0.300_926_4,
             -1.16991,
         ),
         (
             "diode",
             include_str!("../fixtures/vdmos/n_diode.cir"),
-            -0.598882,
-            0.01117514,
+            -0.598_882,
+            0.011_175_14,
         ),
     ] {
         let plot = run(source).unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -61,20 +61,20 @@ fn native_circuit_coupled_small_signal_n_p_and_series() {
         (
             "N",
             include_str!("../fixtures/vdmos/n_ac.cir"),
-            -0.0652793,
-            7.197459e-5,
+            -0.065_279_3,
+            7.197_459e-5,
         ),
         (
             "P",
             include_str!("../fixtures/vdmos/p_ac.cir"),
-            -0.143518,
-            1.673841e-4,
+            -0.143_518,
+            1.673_841e-4,
         ),
         (
             "series",
             include_str!("../fixtures/vdmos/n_series_ac.cir"),
-            -0.0777147,
-            4.281995e-4,
+            -0.077_714_7,
+            4.281_995e-4,
         ),
     ] {
         let plot = ac(source, "100k").unwrap_or_else(|error| panic!("AC {name}: {error}"));
@@ -117,14 +117,20 @@ fn circuit_coupled_n_p_gate_switching_matches_ngspice47_charge_transient() {
             "N",
             include_str!("../fixtures/vdmos/n_switch.cir"),
             [
-                12.0, 12.0022, 0.0637966, 0.0615883, 0.2853, 3.01956, 10.3514,
+                12.0,
+                12.0022,
+                0.063_796_6,
+                0.061_588_3,
+                0.2853,
+                3.01956,
+                10.3514,
             ],
         ),
         (
             "P",
             include_str!("../fixtures/vdmos/p_switch.cir"),
             [
-                -12.0, -12.0022, -4.88255, -0.126767, -0.354727, -3.07363, -10.3614,
+                -12.0, -12.0022, -4.88255, -0.126_767, -0.354_727, -3.07363, -10.3614,
             ],
         ),
     ] {
@@ -152,15 +158,20 @@ fn circuit_coupled_n_p_gate_switching_matches_ngspice47_charge_transient() {
 fn circuit_coupled_soft_recovery_n_p_matches_ngspice47_transient() {
     let times = [180e-9, 201e-9, 207e-9, 220e-9, 260e-9, 400e-9];
     let n_voltage = [
-        -0.549495, -0.504010, 0.0924717, 0.0995240, 0.0998249, 0.0999947,
+        -0.549_495,
+        -0.504_010,
+        0.092_471_7,
+        0.099_524_0,
+        0.099_824_9,
+        0.099_994_7,
     ];
     let n_supply = [
-        0.00168459,
-        -0.280033,
-        -0.0250944,
-        -0.00158655,
-        -0.000583648,
-        -0.0000176238,
+        0.001_684_59,
+        -0.280_033,
+        -0.025_094_4,
+        -0.001_586_55,
+        -0.000_583_648,
+        -0.000_017_623_8,
     ];
     for (name, deck, sign) in [
         ("N", include_str!("../fixtures/vdmos/n_recovery.cir"), 1.0),
@@ -198,8 +209,8 @@ fn dynamic_soft_recovery_small_signal_matches_ngspice47() {
         ("P", include_str!("../fixtures/vdmos/p_recovery_ac.cir")),
     ] {
         for (frequency, real_ref, imaginary_ref) in [
-            ("1Meg", 0.9789868, -0.0131346),
-            ("10Meg", 0.9518050, -0.0708756),
+            ("1Meg", 0.978_986_8, -0.013_134_6),
+            ("10Meg", 0.951_805_0, -0.070_875_6),
         ] {
             let plot = ac(source, frequency)
                 .unwrap_or_else(|error| panic!("Qp AC {name} {frequency}: {error}"));
@@ -229,14 +240,14 @@ fn electrothermal_junction_case_dc_matches_ngspice47() {
             include_str!("../fixtures/vdmos/thermal_dc_n.cir"),
             35.79102,
             34.32585,
-            -4.883899,
+            -4.883_899,
         ),
         (
             "P",
             include_str!("../fixtures/vdmos/thermal_dc_p.cir"),
             31.48895,
             30.74079,
-            2.493859,
+            2.493_859,
         ),
     ] {
         let plot = run(source).unwrap_or_else(|error| panic!("thermal DC {name}: {error}"));
@@ -391,7 +402,7 @@ fn simultaneous_electrothermal_and_soft_recovery_states_match_ngspice47() {
     let times = [180e-6, 202e-6, 210e-6, 240e-6, 350e-6];
     let junction = [27.1822, 27.1763, 27.1543, 27.0936, 27.0150];
     let case = [27.1518, 27.1469, 27.1285, 27.0780, 27.0125];
-    let currents = [-0.0437920, -0.00592598, -3.27612e-6];
+    let currents = [-0.043_792_0, -0.005_925_98, -3.27612e-6];
     for (name, source, sign) in [
         (
             "N",
@@ -449,7 +460,7 @@ fn coupled_thermal_recovery_dc_initialization_matches_ngspice47() {
         for (variable, reference) in [
             ("v(junction)", 27.1822),
             ("v(case)", 27.1518),
-            ("i(vdrive)", sign * 0.0477631),
+            ("i(vdrive)", sign * 0.047_763_1),
         ] {
             let actual = plot
                 .value(variable, 0)
@@ -540,8 +551,8 @@ fn synchronous_buck_with_two_thermal_vdmos_matches_ngspice47() {
         (
             "v(out)",
             [
-                (20e-6, 0.0853037),
-                (50e-6, 0.447204),
+                (20e-6, 0.085_303_7),
+                (50e-6, 0.447_204),
                 (100e-6, 1.58197),
                 (150e-6, 3.17382),
                 (200e-6, 4.93615),
@@ -552,8 +563,8 @@ fn synchronous_buck_with_two_thermal_vdmos_matches_ngspice47() {
             "v(sw)",
             [
                 (40.1e-6, 11.8759),
-                (44.5e-6, -0.845986),
-                (49.5e-6, -0.845854),
+                (44.5e-6, -0.845_986),
+                (49.5e-6, -0.845_854),
             ]
             .as_slice(),
         ),
@@ -624,22 +635,35 @@ fn gate_temperature_candidate_batch_matches_ngspice47() {
     .unwrap();
     assert_eq!(plot.point_count(), 15);
     let expected_v = [
-        11.90083, 11.38415, 0.2920180, 0.2616401, 0.2525052, 11.90083, 11.49447, 0.3089050,
-        0.2692531, 0.2574616, 11.90083, 11.57031, 0.3274860, 0.2775041, 0.2628228,
+        11.90083,
+        11.38415,
+        0.292_018_0,
+        0.261_640_1,
+        0.252_505_2,
+        11.90083,
+        11.49447,
+        0.308_905_0,
+        0.269_253_1,
+        0.257_461_6,
+        11.90083,
+        11.57031,
+        0.327_486_0,
+        0.277_504_1,
+        0.262_822_8,
     ];
     let expected_i = [
-        -0.00991736,
-        -0.0615850,
+        -0.009_917_36,
+        -0.061_585_0,
         -1.17080,
         -1.17384,
         -1.17475,
-        -0.00991736,
-        -0.0505531,
+        -0.009_917_36,
+        -0.050_553_1,
         -1.16911,
         -1.17307,
         -1.17425,
-        -0.00991736,
-        -0.0429691,
+        -0.009_917_36,
+        -0.042_969_1,
         -1.16725,
         -1.17225,
         -1.17372,

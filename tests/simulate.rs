@@ -1014,9 +1014,9 @@ fn an_ac_print_card_prints_the_complex_components() {
     }
     // The C golden pins the physical values (C: vm(out) = 8.467330e-01 and
     // vp(out) = -5.60982e-01 rad at 100 Hz).
-    assert!((plot.value("vm(out)", 0).unwrap().re - 0.8467330).abs() < 1e-6);
-    assert!((plot.value("vp(out)", 0).unwrap().re + 0.5609821).abs() < 1e-6);
-    assert!((plot.value("vdb(out)", 0).unwrap().re + 1.4450701).abs() < 1e-6);
+    assert!((plot.value("vm(out)", 0).unwrap().re - 0.846_733_0).abs() < 1e-6);
+    assert!((plot.value("vp(out)", 0).unwrap().re + 0.560_982_1).abs() < 1e-6);
+    assert!((plot.value("vdb(out)", 0).unwrap().re + 1.445_070_1).abs() < 1e-6);
     // And the table prints the computed components: a component that is real at
     // every point is one number (the rawfile spells that column `re,0.0`).
     assert!(

@@ -9,7 +9,7 @@ use ngspice_rs::netlist::{Parser, ast::Netlist, source::parse_deck_text};
 use ngspice_rs::primitives::SpiceResult;
 use std::path::Path;
 
-const COX: f64 = 3.9 * 8.854214871e-12 / 20e-9 * 100e-6 * 1000e-6;
+const COX: f64 = 3.9 * 8.854_214_871e-12 / 20e-9 * 100e-6 * 1000e-6;
 
 fn deck(body: &str) -> SpiceResult<Netlist> {
     Parser::new().parse_deck(&parse_deck_text(

@@ -24,7 +24,9 @@ fn irregular(n: usize, count: usize) -> Vec<(usize, usize)> {
     let mut state = 0x879a_eda3_7e45_a2b1_u64;
     (0..count)
         .map(|i| {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
             let col = ((state >> 32) % n as u64) as usize;
             let row = if i.is_multiple_of(3) {
                 n / 2

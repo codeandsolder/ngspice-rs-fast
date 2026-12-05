@@ -23,7 +23,7 @@ use ngspice_rs::primitives::{AnalysisKind, SpiceResult};
 use std::path::Path;
 
 /// `kT/q` at 27 C with ngspice's constants.
-const VT: f64 = (1.38064852e-23 / 1.6021766208e-19) * 300.15;
+const VT: f64 = (1.380_648_52e-23 / 1.602_176_620_8e-19) * 300.15;
 /// A 10 V source into a 1e-14 A diode through 1 ohm: from the zero seed a
 /// plain Newton step lands the junction near 10 V, where `exp(v/vt)` overflows.
 const HARD_DIODE: &str = "v1 a 0 dc 10\nr1 a b 1\nd1 b 0 dm\n.model dm d(is=1e-14)";

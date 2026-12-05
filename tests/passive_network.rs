@@ -102,22 +102,25 @@ fn capacitor_series_and_parallel_topology_matches_measured_admittance() -> Spice
         ..parallel
     };
     for (input, measured) in [
-        (base, Complex::new(0., 0.0634601716025138)),
-        (series, Complex::new(0.018294118115039, 0.0576554322280287)),
+        (base, Complex::new(0., 0.063_460_171_602_513_8)),
+        (
+            series,
+            Complex::new(0.018_294_118_115_039, 0.057_655_432_228_028_7),
+        ),
         (
             parallel,
-            Complex::new(0.0282941181150396, 0.0893855180292856),
+            Complex::new(0.028_294_118_115_039_6, 0.089_385_518_029_285_6),
         ),
         (
             complete,
-            Complex::new(0.043496142969925, 0.0480014503017573),
+            Complex::new(0.043_496_142_969_925, 0.048_001_450_301_757_3),
         ),
         (
             PassiveNetworkCoefficients {
                 multiplicity: 3.,
                 ..complete
             },
-            Complex::new(0.043496142969925, 0.0480014503017573) * Complex::real(3.),
+            Complex::new(0.043_496_142_969_925, 0.048_001_450_301_757_3) * Complex::real(3.),
         ),
     ] {
         close(admittance(&input, "c1", "5050")?, measured);
@@ -138,25 +141,28 @@ fn winding_parasitics_and_parallel_copies_match_measured_admittance() -> SpiceRe
         ..series
     };
     for (input, measured) in [
-        (base, Complex::new(0., -0.530516476972984)),
+        (base, Complex::new(0., -0.530_516_476_972_984)),
         (
             PassiveNetworkCoefficients {
                 series_resistance: 0.001,
                 ..base
             },
-            Complex::new(0.000281447653126163, -0.530516327660367),
+            Complex::new(0.000_281_447_653_126_163, -0.530_516_327_660_367),
         ),
-        (series, Complex::new(0.175112594692244, -0.0660158929243445)),
+        (
+            series,
+            Complex::new(0.175_112_594_692_244, -0.066_015_892_924_344_5),
+        ),
         (
             parallel,
-            Complex::new(0.185112594692246, -0.0653875743936265),
+            Complex::new(0.185_112_594_692_246, -0.065_387_574_393_626_5),
         ),
         (
             PassiveNetworkCoefficients {
                 multiplicity: 3.,
                 ..parallel
             },
-            Complex::new(0.185112594692246, -0.0653875743936265) * Complex::real(3.),
+            Complex::new(0.185_112_594_692_246, -0.065_387_574_393_626_5) * Complex::real(3.),
         ),
     ] {
         close(admittance(&input, "l1", "100")?, measured);
@@ -385,12 +391,12 @@ fn startup_bias_applies_to_storage_and_not_to_parallel_terminal_paths() -> Spice
     let plot = run(&mut circuit, AnalysisKind::OperatingPoint, &[])?;
     close(
         plot.value("v(port)", 0).unwrap(),
-        Complex::real(0.7501249875012499),
+        Complex::real(0.750_124_987_501_249_9),
     );
     close(
         plot.value(&format!("i({})", binding.terminal_probe), 0)
             .unwrap(),
-        Complex::real(0.124987501249875),
+        Complex::real(0.124_987_501_249_875),
     );
     let ac = run(
         &mut circuit,
@@ -467,7 +473,7 @@ fn voltage_current_identities_exclude_internal_shunt_from_terminal_current() -> 
     let output = ac.value("v(out)", 0).unwrap();
     close(
         output,
-        Complex::new(0.5966083459066635, -0.0449832095176976),
+        Complex::new(0.596_608_345_906_663_5, -0.044_983_209_517_697_6),
     );
     let external_current = -output / Complex::real(3.);
     close(
@@ -483,7 +489,10 @@ fn voltage_current_identities_exclude_internal_shunt_from_terminal_current() -> 
 
 #[test]
 fn voltage_series_impedance_noise_uses_explicit_nonnegative_thermal_law() -> SpiceResult<()> {
-    for (r, expected) in [(1000., 2.035687076996364e-9), (-500., 5.757792546071801e-9)] {
+    for (r, expected) in [
+        (1000., 2.035_687_076_996_364e-9),
+        (-500., 5.757_792_546_071_801e-9),
+    ] {
         let (mut circuit, _) = voltage_network(r, 0., 1000., true)?;
         let noise = run(
             &mut circuit,
@@ -524,7 +533,7 @@ fn explicit_network_setters_round_trip_and_bind_after_lexical_expansion() -> Spi
     )?;
     close(
         -plot.value("i(v1)", 0).unwrap() / plot.value("v(port)", 0).unwrap(),
-        Complex::new(0.0282941181150396, 0.0893855180292856) * Complex::real(3.),
+        Complex::new(0.028_294_118_115_039_6, 0.089_385_518_029_285_6) * Complex::real(3.),
     );
     Ok(())
 }
@@ -564,7 +573,7 @@ fn explicit_storage_bias_is_analysis_bound() -> SpiceResult<()> {
     let op = run(&mut circuit, AnalysisKind::OperatingPoint, &[])?;
     close(
         op.value("v(port)", 0).unwrap(),
-        Complex::real(0.7501249875012499),
+        Complex::real(0.750_124_987_501_249_9),
     );
     let dc = run(&mut circuit, AnalysisKind::DcSweep, &["v1", "2", "2", "1"])?;
     close(dc.value("v(port)", 0).unwrap(), Complex::real(2.));

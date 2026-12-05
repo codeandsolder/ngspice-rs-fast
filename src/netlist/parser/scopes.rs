@@ -714,7 +714,7 @@ mod tests {
         let candidates = [
             "rm", "RM", "foo", "foo.12", "foo.a", "deep", "deep.2", "deep.2.3", "QM", "absent",
         ];
-        let mut rng = 0x7f4a7c159e3779b9_u64;
+        let mut rng = 0x7f4a_7c15_9e37_79b9_u64;
         for _ in 0..512 {
             let mut body = String::new();
             for _ in 0..96 {

@@ -989,7 +989,9 @@ mod projected_oracle {
     fn projected_rank_matches_exact_integer_nullspace_dimension() {
         let mut random = 0x243f_6a88_85a3_08d3_u64;
         let mut next = || {
-            random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
             (random >> 32).cast_signed()
         };
         for case in 0..512 {

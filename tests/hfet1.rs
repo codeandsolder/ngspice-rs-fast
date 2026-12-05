@@ -279,13 +279,13 @@ fn a_hfet1_card_is_noiseless_and_linear_in_distortion() {
     );
     close(
         value(&plot, "inoise_spectrum", 0),
-        4.071371529487329e-09,
+        4.071_371_529_487_329e-09,
         1e-9,
         1e-18,
     );
     close(
         value(&plot, "onoise_spectrum", 0),
-        4.13154618401281e-09,
+        4.131_546_184_012_81e-09,
         1e-9,
         1e-18,
     );
@@ -424,11 +424,11 @@ fn frequency_dependent_output_conductance_is_reloaded() {
     let plan = config.plan_for(&netlist.analyses[0]).unwrap();
     let plot = plan.run(&mut c, &config.context()).unwrap();
     let expected = [
-        (-1.438876612652115e-4, -3.450265422416860e-10),
-        (-1.438876660199359e-4, -1.091069726976561e-9),
-        (-1.438885740754417e-4, -3.450265592757499e-9),
-        (-4.075364330722725e-4, -1.111580953519973e-8),
-        (-4.172539382356830e-4, -3.518116831657317e-8),
+        (-1.438_876_612_652_115e-4, -3.450_265_422_416_860e-10),
+        (-1.438_876_660_199_359e-4, -1.091_069_726_976_561e-9),
+        (-1.438_885_740_754_417e-4, -3.450_265_592_757_499e-9),
+        (-4.075_364_330_722_725e-4, -1.111_580_953_519_973e-8),
+        (-4.172_539_382_356_830e-4, -3.518_116_831_657_317e-8),
     ];
     assert_eq!(plot.point_count(), expected.len());
     for (row, (re, im)) in expected.into_iter().enumerate() {

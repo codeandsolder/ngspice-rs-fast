@@ -1319,7 +1319,7 @@ fn explicit_continuation_does_not_restart_hysteresis_at_direction_changes() {
         .run(&mut c, &AnalysisContext::default())
         .unwrap();
     let closed = 10. / 1010.;
-    let open = 1e6 / 1001000.;
+    let open = 1e6 / 1_001_000.;
     assert_column(
         &plot,
         "v(a)",
