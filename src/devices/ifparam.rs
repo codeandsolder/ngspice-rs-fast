@@ -159,7 +159,7 @@ pub struct Parameter {
 impl Parameter {
     #[expect(
         clippy::too_many_arguments,
-        reason = "keeps the positional interface explicit at the reference solver or device boundary"
+        reason = "generated IFparm rows mirror nine independently audited schema fields in declaration order"
     )] // Generated, reviewable IFparm records.
     pub(crate) const fn new(
         name: &'static str,
