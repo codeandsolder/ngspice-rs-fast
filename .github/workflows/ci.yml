@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   rust:
-    name: Nightly Rust tests, docs and goldens
+    name: Nightly Rust build, tests, docs and goldens
     uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@887de5b94b31a202a3433e1034cd7b7eafac4dd2 # main
     with:
       # Keep the complete ordinary regression gate until native compiler-host
