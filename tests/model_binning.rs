@@ -659,3 +659,31 @@ fn retained_bin_expressions_are_validated_without_instantiating_dormant_models()
     let local = "x1 d g inv\n.subckt inv a b\nm1 a b 0 0 nch w=1u l=1u\n.model nch.1 nmos level=8 lmin=0.5u lmax=2u wmin=0.5u wmax=2u\n.ends\n.model nch nmos level=1 vto={missing}\n";
     assert_eq!(selected_named(local, "m.x1.m1"), "x1:nch.1");
 }
+
+#[test]
+fn geometry_sweep_rechecks_an_earlier_physical_candidate() {
+    use ngspice_rs::analysis::AnalysisInput;
+    use ngspice_rs::primitives::AnalysisKind;
+    let netlist = parse(
+        "x1 d g cell\n.subckt cell d g\n\
+         .model nm.1 nmos level=8 lmin=.5u lmax=2u wmin=.5u wmax=2u\n\
+         m1 d g 0 0 nm w=1u l=1u\n.ends\n\
+         .model alt nmos level=8 vth0=.7\n\
+         vbulk x1:nm 0 0\nmroot d g 0 x1:nm alt w=3u l=1u\n",
+    );
+    let config = RunConfig::from_netlist(&netlist).unwrap();
+    let mut circuit = config.circuit(&netlist).unwrap();
+    assert_eq!(circuit.device("mroot").unwrap().model_name(), Some("alt"));
+    let context = config.context();
+    let plan = AnalysisInput::with_arguments(
+        AnalysisKind::DcSweep,
+        "@mroot[w] 3u 1u -1u".split_whitespace(),
+    )
+    .resolve()
+    .unwrap();
+    // At 2u the earlier bin fits. C selects it, then rejects the
+    // three-terminal MOS layout instead of falling back to ALT.
+    let error = plan.run(&mut circuit, &context).unwrap_err();
+    assert!(error.to_string().contains("four terminals"), "{error}");
+    assert_eq!(circuit.device("mroot").unwrap().model_name(), Some("alt"));
+}

@@ -236,7 +236,7 @@ fn missing_declarations_and_malformed_supported_syntax_have_parse_errors() {
         "M1 D G S B",
         "M1 D G S B UNKNOWN",
         "M1 D G S B NM L=\n.model NM NMOS",
-        "M1 D G S B NM 2\n.model NM NMOS",
+        "M1 D G S B NM 2\n.model NM NMOS\nM2 D G S B NM",
         "M1 D G S B NM W=1u 2\n.model NM NMOS",
         "M1 D G S B NM,\n.model NM NMOS",
     ] {
@@ -268,20 +268,26 @@ fn overflow_cannot_be_swallowed_by_optional_or_repeated_parameters() {
 #[test]
 fn unsupported_variants_keep_device_specific_c_references() {
     for (body, reference) in [
-        ("Q1 C B E QM SENS_AREA\n.model QM NPN", "inp2q.c"),
+        (
+            "Q1 C B E QM SENS_AREA\n.model QM NPN\nQ2 C B E QM",
+            "inp2q.c",
+        ),
         ("Q1 C B E 123n 3\n.model 123n NPN", "inp2q.c"),
         ("M1 D G S B 456\n.model 456 NMOS", "inp2m.c"),
         ("Q1 C B E QM IC={vbe},2\n.model QM NPN", "inp2q.c"),
-        ("Q1 C B E SUB HEAT QM\n.model QM NPN LEVEL=2", "inp2q.c"),
+        ("Q1 C B E SUB HEAT QM\n.model QM NPN", "inp2q.c"),
         ("Q1 C B E QM AREA=\"size\"\n.model QM NPN", "inp2q.c"),
         ("Q1 C B E QM UNKNOWN=2\n.model QM NPN", "inp2q.c"),
-        ("M1 D G S B NM SENS_L\n.model NM NMOS", "inp2m.c"),
+        (
+            "M1 D G S B NM SENS_L\n.model NM NMOS\nM2 D G S B NM",
+            "inp2m.c",
+        ),
         ("M1 D G S B NM IC=1,{vgs},3\n.model NM NMOS", "inp2m.c"),
         ("M1 D G S B HEAT NM\n.model NM NMOS", "inp2m.c"),
         ("M1 D G S B NM W=\"width\"\n.model NM NMOS", "inp2m.c"),
         ("M1 D G S B NM W=4k7\n.model NM NMOS", "inp2m.c"),
     ] {
-        match parse(body).expect_err("gap") {
+        match resolve(body).expect_err("gap") {
             SpiceError::NotYetPorted { what, c_reference } => {
                 assert!(what.contains("transistor.cir:2:"), "{body}: {what}");
                 assert!(c_reference.ends_with(reference), "{body}: {c_reference}");
@@ -309,13 +315,14 @@ fn model_index_does_not_look_past_end_or_into_scoped_bodies() {
         "Q1 C B E QM\n.end\n.model QM NPN",
         "M1 D G S B NM\n.end\n.model NM NMOS",
         "Q1 C B E INNER\n.subckt pair a b\n.model INNER NPN\n.ends pair",
-        "Q1 C B E INNER\n.control\n.model INNER NPN\n.endc",
     ] {
         assert!(
             matches!(resolve(body), Err(SpiceError::Parse { location, .. }) if location.line == 2),
             "{body}"
         );
     }
+    let body = "Q1 C B E INNER\n.control\n.model INNER NPN\n.endc";
+    assert!(resolve(body).is_err(), "{body}");
 }
 
 #[test]

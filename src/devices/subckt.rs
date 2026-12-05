@@ -188,6 +188,34 @@ impl TransistorCandidates {
             }
             if resolver.probe_transistor(&probe)? {
                 probe.nodes.clone_from(&alternative.nodes);
+                // The physical model wins before its setter tail is parsed.
+                // All supported MOS backends require four external nodes;
+                // supported bipolar backends accept an optional substrate.
+                // Resolve the winning declaration before reporting arity.
+                resolver.resolve(&probe)?;
+                match (probe.designator, probe.nodes.len()) {
+                    ('m', 4) | ('q', 3 | 4) => {}
+                    ('m', 3) => {
+                        return Err(SpiceError::parse(
+                            probe.location.clone(),
+                            "MOS model requires four terminals: drain, gate, source, bulk",
+                        ));
+                    }
+                    (designator, _) => {
+                        let reference = if designator == 'q' {
+                            "src/spicelib/parser/inp2q.c"
+                        } else {
+                            "src/spicelib/parser/inp2m.c"
+                        };
+                        return Err(SpiceError::not_yet_ported(
+                            format!(
+                                "{}: extra transistor terminals (including thermal ports)",
+                                probe.location
+                            ),
+                            reference,
+                        ));
+                    }
+                }
                 probe.parameters = alternative.parameters.clone()?;
                 probe.parameters.extend_from_slice(edits);
                 return Ok(probe);
