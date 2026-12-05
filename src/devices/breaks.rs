@@ -1147,7 +1147,8 @@ mod tests {
                     let mut reference = Reference::new(final_time, min_break);
                     if spill {
                         for i in 1..=u32::try_from(INLINE_BREAKS).unwrap() + 2 {
-                            let time = final_time + 2. * Real::from(i);
+                            let offset = 2. * Real::from(i);
+                            let time = final_time + offset;
                             assert_eq!(table.set(-1., time).is_ok(), reference.set(-1., time));
                         }
                         while reference.times.len() > 2 {
@@ -1243,6 +1244,7 @@ mod tests {
             let stop = 20.;
             let mut system = LinearSystem::new(0);
             for i in 0..count {
+                let period_offset = Real::from(i) * 0.001;
                 system.sources.push(schedulable_source(
                     SourceKind::Voltage,
                     Waveform::Pulse(
@@ -1253,7 +1255,7 @@ mod tests {
                             0.02,
                             0.03,
                             0.25,
-                            1. + Real::from(i) * 0.001,
+                            1. + period_offset,
                         )
                         .unwrap(),
                     ),
@@ -1267,7 +1269,10 @@ mod tests {
             let mut inline = 0;
             let mut peak = 0;
             let mut now = 0.;
-            while now < stop {
+            loop {
+                if now >= stop {
+                    break;
+                }
                 sources
                     .accept(SourceKind::Voltage, now, true, &timing, &mut table)
                     .unwrap();
@@ -1281,10 +1286,17 @@ mod tests {
                 occupancy[bucket] += 1;
                 inline += usize::from(table.breaks.is_empty());
                 peak = peak.max(table.len());
-                while table.first() <= now {
+                // Clearing every current entry must expose a future breakpoint
+                // or the terminal sentinel; never spin on a stale table.
+                for _ in 0..table.len() {
+                    if table.first() > now {
+                        break;
+                    }
                     table.clear();
                 }
-                now = table.first();
+                let next = table.first();
+                assert!(next > now, "breakpoint schedule did not advance");
+                now = next;
             }
             println!(
                 "sources={count},accepted={visits},occupancy={occupancy:?},inline={inline},peak_pending={peak}"

@@ -307,7 +307,7 @@ impl WaveformHistory {
     }
 
     /// Checked standalone application for line-model unit tests. Production
-    /// updates are committed together by StateHistory::accept_transaction.
+    /// updates are committed together by `StateHistory::accept_transaction`.
     #[cfg(test)]
     pub(crate) fn apply(&mut self, update: &WaveformUpdate) -> SpiceResult<()> {
         self.check(update)?;
@@ -601,8 +601,8 @@ mod tests {
                 })
                 .unwrap();
         }
-        assert!(!history.times.as_slices().1.is_empty());
-        assert!(!history.values.as_slices().1.is_empty());
+        assert_ne!(history.times.as_slices().1, [] as [Real; 0]);
+        assert_ne!(history.values.as_slices().1, [] as [Real; 0]);
         let view = history.samples::<2>().unwrap();
         let times = view.times();
         let mut targets = vec![
