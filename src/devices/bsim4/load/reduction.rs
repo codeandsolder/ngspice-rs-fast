@@ -71,22 +71,20 @@ fn recover_sum<const N: usize>(terms: [f64; N], ordinary: f64) -> f64 {
 /// one multiplier is ±1, one FMA rounds the entire two-product sum;
 /// otherwise the adaptive residual kernel handles cancellation.
 #[inline]
-#[expect(
-    clippy::float_cmp,
-    reason = "only exact unit multipliers admit an exact sign change"
-)]
-#[expect(
-    clippy::suboptimal_flops,
-    reason = "unit weights need only an exact sign change and correctly rounded addition; avoid generic software FMA"
-)]
 pub(super) fn mixed(first: (f64, f64), second: (f64, f64)) -> f64 {
     let (a, x) = first;
     let (b, y) = second;
-    if a.abs() == 1. && b.abs() == 1. {
-        a * x + b * y
-    } else if a.abs() == 1. && a.is_finite() && x.is_finite() && b.is_finite() && y.is_finite() {
+    let first_unit = a.abs().to_bits() == 1_f64.to_bits();
+    let second_unit = b.abs().to_bits() == 1_f64.to_bits();
+    if first_unit && second_unit {
+        // Unit multiplication preserves exact magnitudes and signs.
+        // Do not introduce a software FMA on this common path.
+        let left = a * x;
+        let right = b * y;
+        left + right
+    } else if first_unit && x.is_finite() && b.is_finite() && y.is_finite() {
         b.mul_add(y, a * x)
-    } else if b.abs() == 1. && a.is_finite() && x.is_finite() && b.is_finite() && y.is_finite() {
+    } else if second_unit && a.is_finite() && x.is_finite() && y.is_finite() {
         a.mul_add(x, b * y)
     } else {
         residual([first, second])

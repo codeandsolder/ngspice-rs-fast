@@ -1,12 +1,4 @@
 //! Leakage and final current scaling in original C statement order.
-#![expect(
-    clippy::similar_names,
-    reason = "C equation names preserve the reference distinctions"
-)]
-#![expect(
-    clippy::too_many_lines,
-    reason = "preserve cohesive C physics equation sequence"
-)]
 use super::{
     DELTA_3, DELTA_4, EXP_THRESHOLD, EXPL_THRESHOLD, Instance, MAX_EXP, MAX_EXPL, MIN_EXP,
     MIN_EXPL, Model, SizeParam,
@@ -400,7 +392,7 @@ pub(super) struct Leakage<S> {
 pub(super) fn evaluate(
     model: &Model,
     here: &mut Instance,
-    pParam: &SizeParam,
+    size: &SizeParam,
     bias: &LoadBias,
     electrostatics: &Electrostatics,
     transport: &Transport,
@@ -408,7 +400,7 @@ pub(super) fn evaluate(
     Ok(evaluate_constitutive(
         model,
         here,
-        pParam,
+        size,
         [bias.vbs, bias.vgs, bias.vds],
         electrostatics,
         transport,
@@ -416,23 +408,20 @@ pub(super) fn evaluate(
     .channel)
 }
 
-pub(super) fn evaluate_constitutive<S: Constitutive>(
+fn body_edge_currents<S: Constitutive>(
     model: &Model,
     here: &mut Instance,
     p: &SizeParam,
-    [vbs, vgs, vds]: [S; 3],
+    [vbs, vds, vbd]: [S; 3],
     electro: &Electrostatics<S>,
-    transport: &Transport<S>,
-) -> SpiceResult<Leakage<S>> {
+) -> SpiceResult<[S; 2]> {
     let nf = here.nf;
     let oxide = if model.mtrlMod == 0 {
         3. * electro.toxe
     } else {
         model.epsrsub * electro.toxe / electro.epsrox
     };
-    let vbd = vbs.clone().add(&vds.clone().scale(-1.));
-    let vgd = vgs.clone().add(&vds.clone().scale(-1.));
-    let gidl = branch_call!(
+    let drain_body_leakage = branch_call!(
         vds,
         edge_leakage(
             model,
@@ -453,7 +442,7 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
         )
     )?
     .scale(nf);
-    let gisl = branch_call!(
+    let source_body_leakage = branch_call!(
         vds,
         edge_leakage(
             model,
@@ -474,67 +463,128 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
         )
     )?
     .scale(nf);
-    [here.ggidlg, here.ggidld, here.ggidlb] = gidl.partials;
-    [here.ggislg, here.ggisls, here.ggislb] = gisl.partials;
+    [here.ggidlg, here.ggidld, here.ggidlb] = drain_body_leakage.partials;
+    [here.ggislg, here.ggisls, here.ggislb] = source_body_leakage.partials;
     here.ggidls = -(here.ggidlg + here.ggidld + here.ggidlb);
     here.ggisld = -(here.ggislg + here.ggisls + here.ggislb);
-    let c = |x| Local::new(electro.Vgst.constant(x), [0.; 3]);
-    let thermal = if model.tempMod < 2 {
-        electro.Vtm
-    } else {
-        electro.Vtm0
-    };
-    let gate = Local::new(electro.Vgs.clone(), [1., 0., 0.]);
-    let gate_effective = Local::new(electro.Vgs_eff.clone(), [electro.dVgs_eff_dVg, 0., 0.]);
-    let body = Local::new(electro.Vbseff.clone(), [0., 0., 1.]);
-    let raw_body = Local::new(electro.Vbs.clone(), [0., 0., 1.]);
-    let overdrive = Local::new(
-        electro.Vgsteff.clone(),
-        [
-            electro.dVgsteff_dVg,
-            electro.dVgsteff_dVd,
-            electro.dVgsteff_dVb,
-        ],
-    );
-    let mut acc = c(0.);
-    let mut inv = c(0.);
-    if model.igcMod != 0 || model.igbMod != 0 {
-        let flatband = here.vfbzb;
-        let argument = body
-            .clone()
-            .add(&gate_effective.clone().scale(-1.))
-            .offset(flatband - DELTA_3);
-        (acc, _) = branch_call!(
-            argument,
-            super::smooth_positive(argument, DELTA_3 * flatband.abs())
-        )?;
-        if acc.compare(0.) == Some(Ordering::Less) {
-            acc = c(0.);
-        }
-        let argument = gate_effective
-            .clone()
-            .add(&body.clone().scale(-1.))
-            .add(&overdrive.clone().scale(-1.))
-            .add(&acc)
-            .offset(-flatband);
-        inv = if p.k1ox == 0. {
-            c(0.)
-        } else if argument.compare(0.) == Some(Ordering::Less) {
-            argument.scale(-1.)
+    Ok([drain_body_leakage.value, source_body_leakage.value])
+}
+
+struct GateTunnelingBias<S> {
+    gate: Local<S, 3>,
+    gate_effective: Local<S, 3>,
+    body: Local<S, 3>,
+    raw_body: Local<S, 3>,
+    overdrive: Local<S, 3>,
+    acc: Local<S, 3>,
+    inv: Local<S, 3>,
+    thermal: f64,
+}
+
+impl<S: Constitutive> GateTunnelingBias<S> {
+    fn new(
+        model: &Model,
+        here: &Instance,
+        p: &SizeParam,
+        electro: &Electrostatics<S>,
+    ) -> SpiceResult<Self> {
+        let c = |x| Local::new(electro.gate_overdrive.constant(x), [0.; 3]);
+        let thermal = if model.tempMod < 2 {
+            electro.thermal_voltage
         } else {
-            branch_call!(argument, super::depletion_charge(p.k1ox, argument))?.0
+            electro.nominal_thermal_voltage
         };
-        inv = inv.add(&overdrive);
+        let gate = Local::new(electro.oriented_gate_voltage.clone(), [1., 0., 0.]);
+        let gate_effective = Local::new(
+            electro.effective_gate_voltage.clone(),
+            [electro.effective_gate_partial, 0., 0.],
+        );
+        let body = Local::new(electro.effective_body_voltage.clone(), [0., 0., 1.]);
+        let raw_body = Local::new(electro.oriented_body_voltage.clone(), [0., 0., 1.]);
+        let overdrive = Local::new(
+            electro.effective_overdrive_voltage.clone(),
+            [
+                electro.overdrive_gate_partial,
+                electro.overdrive_drain_partial,
+                electro.overdrive_body_partial,
+            ],
+        );
+        let mut acc = c(0.);
+        let mut inv = c(0.);
+        if model.igcMod != 0 || model.igbMod != 0 {
+            let flatband = here.vfbzb;
+            let argument = body
+                .clone()
+                .add(&gate_effective.clone().scale(-1.))
+                .offset(flatband - DELTA_3);
+            (acc, _) = branch_call!(
+                argument,
+                super::smooth_positive(argument, DELTA_3 * flatband.abs())
+            )?;
+            if acc.compare(0.) == Some(Ordering::Less) {
+                acc = c(0.);
+            }
+            let argument = gate_effective
+                .clone()
+                .add(&body.clone().scale(-1.))
+                .add(&overdrive.clone().scale(-1.))
+                .add(&acc)
+                .offset(-flatband);
+            inv = if p.k1ox == 0. {
+                c(0.)
+            } else if argument.compare(0.) == Some(Ordering::Less) {
+                argument.scale(-1.)
+            } else {
+                branch_call!(argument, super::depletion_charge(p.k1ox, argument))?.0
+            };
+            inv = inv.add(&overdrive);
+        }
+        Ok(Self {
+            gate,
+            gate_effective,
+            body,
+            raw_body,
+            overdrive,
+            acc,
+            inv,
+            thermal,
+        })
     }
-    let (igcs, igcd, igs, igd) = if model.igcMod != 0 {
+
+    fn channel_currents(
+        &self,
+        model: &Model,
+        here: &Instance,
+        p: &SizeParam,
+        electro: &Electrostatics<S>,
+        transport: &Transport<S>,
+    ) -> SpiceResult<[Local<S, 3>; 2]> {
+        let c = |x| Local::new(electro.gate_overdrive.constant(x), [0.; 3]);
+        if model.igcMod == 0 {
+            return Ok([c(0.), c(0.)]);
+        }
+        let Self {
+            gate,
+            gate_effective,
+            overdrive,
+            inv,
+            thermal,
+            ..
+        } = self;
+        let thermal = *thermal;
+        let nf = here.nf;
         let auxiliary_argument = if model.igcMod == 1 {
             gate_effective
                 .clone()
                 .offset(-f64::from(model.r#type) * here.vth0)
         } else {
             let threshold = Local::new(
-                electro.Vth.clone(),
-                [0., electro.dVth_dVd, electro.dVth_dVb],
+                electro.threshold_voltage.clone(),
+                [
+                    0.,
+                    electro.threshold_drain_partial,
+                    electro.threshold_body_partial,
+                ],
             );
             gate_effective.clone().add(&threshold.scale(-1.))
         };
@@ -552,21 +602,23 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
             .multiply(&barrier)
             .scale(p.Aechvb * nf);
         let effective = Local::new(
-            transport.Vdseff.clone(),
+            transport.effective_drain_voltage.clone(),
             [
-                transport.dVdseff_dVg * electro.dVgsteff_dVg,
-                transport
-                    .dVdseff_dVg
-                    .mul_add(electro.dVgsteff_dVd, transport.dVdseff_dVd),
-                transport
-                    .dVdseff_dVg
-                    .mul_add(electro.dVgsteff_dVb, transport.dVdseff_dVb),
+                transport.effective_drain_gate_partial * electro.overdrive_gate_partial,
+                transport.effective_drain_gate_partial.mul_add(
+                    electro.overdrive_drain_partial,
+                    transport.effective_drain_drain_partial,
+                ),
+                transport.effective_drain_gate_partial.mul_add(
+                    electro.overdrive_body_partial,
+                    transport.effective_drain_body_partial,
+                ),
             ],
         );
         let partition_coefficient = if model.pigcdGiven {
             c(p.pigcd)
         } else {
-            let width = overdrive.offset(1e-20);
+            let width = overdrive.clone().offset(1e-20);
             let coefficient = width.scaled_reciprocal(-p.Bechvb)?.divide(&width)?;
             coefficient.multiply(&effective.clone().scale(-0.5).divide(&width)?.offset(1.))
         };
@@ -574,101 +626,204 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
             gate_partition(partition_coefficient.multiply(&effective).scale(-1.))?;
         let source = igc.clone().multiply(&source_fraction);
         let drain = igc.multiply(&drain_fraction);
-        let shift = p.vfbsd + p.vfbsdoff;
-        let igs = branch_call!(
+        Ok([source, drain])
+    }
+
+    fn bulk_current(
+        self,
+        model: &Model,
+        here: &Instance,
+        p: &SizeParam,
+        electro: &Electrostatics<S>,
+    ) -> SpiceResult<Local<S, 3>> {
+        let c = |x| Local::new(electro.gate_overdrive.constant(x), [0.; 3]);
+        let Self {
+            gate,
+            raw_body,
+            body,
+            gate_effective,
+            acc,
+            inv,
+            thermal,
+            ..
+        } = self;
+        let nf = here.nf;
+        let igb = if model.igbMod != 0 {
+            let gate_bulk = gate.add(&raw_body.scale(-1.));
+            let accumulation_argument = body.add(&gate_effective.scale(-1.)).offset(here.vfbzb);
+            let (acc_auxiliary, _, _) = branch_call!(
+                accumulation_argument,
+                thermal_softplus(&accumulation_argument, &c(1.), thermal * p.nigbacc)
+            )?;
+            let prefactor = 4.97232e-7 * p.weff * p.leff * p.ToxRatio * nf;
+            let exponent = -7.45669e11 * electro.toxe;
+            let (barrier, _) = branch_call!(
+                acc,
+                tunneling_barrier(acc, exponent, p.aigbacc, p.bigbacc, p.cigbacc)
+            );
+            let accumulation = gate_bulk
+                .clone()
+                .multiply(&acc_auxiliary)
+                .multiply(&barrier)
+                .scale(prefactor);
+            let inversion_argument = inv.clone().offset(-p.eigbinv);
+            let (inv_auxiliary, _, _) = branch_call!(
+                inversion_argument,
+                thermal_softplus(&inversion_argument, &c(1.), thermal * p.nigbinv)
+            )?;
+            let (barrier, _) = branch_call!(
+                inv,
+                tunneling_barrier(inv, exponent * 1.31724, p.aigbinv, p.bigbinv, p.cigbinv)
+            );
+            accumulation.add(
+                &gate_bulk
+                    .multiply(&inv_auxiliary)
+                    .multiply(&barrier)
+                    .scale(prefactor * 0.75610),
+            )
+        } else {
+            c(0.)
+        };
+        Ok(igb)
+    }
+}
+
+fn gate_edge_currents<S: Constitutive>(
+    model: &Model,
+    here: &Instance,
+    p: &SizeParam,
+    [vgs, vgd]: [S; 2],
+    electro: &Electrostatics<S>,
+) -> SpiceResult<[Local<S, 1>; 2]> {
+    if model.igcMod == 0 {
+        return Ok([
+            Local::new(electro.gate_overdrive.constant(0.), [0.]),
+            Local::new(electro.gate_overdrive.constant(0.), [0.]),
+        ]);
+    }
+    let nf = here.nf;
+    let shift = p.vfbsd + p.vfbsdoff;
+    let source_edge_gate = branch_call!(
+        vgs,
+        edge_tunneling(
             vgs,
-            edge_tunneling(
-                vgs,
-                shift,
-                p.AechvbEdgeS * nf,
-                p.BechvbEdge,
-                [p.aigs, p.bigs, p.cigs],
-            )
-        )?;
-        let igd = branch_call!(
-            vgd,
-            edge_tunneling(
-                vgd,
-                shift,
-                p.AechvbEdgeD * nf,
-                p.BechvbEdge,
-                [p.aigd, p.bigd, p.cigd],
-            )
-        )?;
-        (source, drain, igs, igd)
-    } else {
-        (
-            c(0.),
-            c(0.),
-            Local::new(electro.Vgst.constant(0.), [0.]),
-            Local::new(electro.Vgst.constant(0.), [0.]),
+            shift,
+            p.AechvbEdgeS * nf,
+            p.BechvbEdge,
+            [p.aigs, p.bigs, p.cigs],
         )
-    };
-    let [here_g, here_d, here_b] = igcs.partials;
+    )?;
+    let drain_edge_gate = branch_call!(
+        vgd,
+        edge_tunneling(
+            vgd,
+            shift,
+            p.AechvbEdgeD * nf,
+            p.BechvbEdge,
+            [p.aigd, p.bigd, p.cigd],
+        )
+    )?;
+    Ok([source_edge_gate, drain_edge_gate])
+}
+
+fn publish_gate_partials<S>(
+    here: &mut Instance,
+    [source_channel_gate, drain_channel_gate]: [&Local<S, 3>; 2],
+    [source_edge_gate, drain_edge_gate]: [&Local<S, 1>; 2],
+    body_derivative: f64,
+) {
+    let [here_g, here_d, here_b] = source_channel_gate.partials;
     here.gIgcsg = here_g;
     here.gIgcsd = here_d;
-    here.gIgcsb = here_b * electro.dVbseff_dVb;
-    let [here_g, here_d, here_b] = igcd.partials;
+    here.gIgcsb = here_b * body_derivative;
+    let [here_g, here_d, here_b] = drain_channel_gate.partials;
     here.gIgcdg = here_g;
     here.gIgcdd = here_d;
-    here.gIgcdb = here_b * electro.dVbseff_dVb;
+    here.gIgcdb = here_b * body_derivative;
     here.gIgcss = -(here.gIgcsg + here.gIgcsd + here.gIgcsb);
     here.gIgcds = -(here.gIgcdg + here.gIgcdd + here.gIgcdb);
-    here.gIgsg = igs.partials[0];
+    here.gIgsg = source_edge_gate.partials[0];
     here.gIgss = -here.gIgsg;
-    here.gIgdg = igd.partials[0];
+    here.gIgdg = drain_edge_gate.partials[0];
     here.gIgdd = -here.gIgdg;
+}
 
-    let igb = if model.igbMod != 0 {
-        let gate_bulk = gate.add(&raw_body.scale(-1.));
-        let accumulation_argument = body.add(&gate_effective.scale(-1.)).offset(here.vfbzb);
-        let (acc_auxiliary, _, _) = branch_call!(
-            accumulation_argument,
-            thermal_softplus(&accumulation_argument, &c(1.), thermal * p.nigbacc)
-        )?;
-        let prefactor = 4.97232e-7 * p.weff * p.leff * p.ToxRatio * nf;
-        let exponent = -7.45669e11 * electro.toxe;
-        let (barrier, _) = branch_call!(
-            acc,
-            tunneling_barrier(acc, exponent, p.aigbacc, p.bigbacc, p.cigbacc)
-        );
-        let accumulation = gate_bulk
-            .clone()
-            .multiply(&acc_auxiliary)
-            .multiply(&barrier)
-            .scale(prefactor);
-        let inversion_argument = inv.clone().offset(-p.eigbinv);
-        let (inv_auxiliary, _, _) = branch_call!(
-            inversion_argument,
-            thermal_softplus(&inversion_argument, &c(1.), thermal * p.nigbinv)
-        )?;
-        let (barrier, _) = branch_call!(
-            inv,
-            tunneling_barrier(inv, exponent * 1.31724, p.aigbinv, p.bigbinv, p.cigbinv)
-        );
-        accumulation.add(
-            &gate_bulk
-                .multiply(&inv_auxiliary)
-                .multiply(&barrier)
-                .scale(prefactor * 0.75610),
-        )
-    } else {
-        c(0.)
-    };
+fn observe_noise<S: Constitutive>(
+    model: &Model,
+    here: &mut Instance,
+    p: &SizeParam,
+    electro: &Electrostatics<S>,
+    transport: &Transport<S>,
+) -> SpiceResult<()> {
+    let nf = here.nf;
+    // Noise auxiliaries are observations, not part of F or Q.
+    if model.tnoiMod == 0 {
+        let bulk = transport.charge_bulk_factor.primal() * p.abulkCVfactor;
+        let overdrive = electro.effective_overdrive_voltage.primal();
+        let saturation = overdrive / bulk;
+        let drain = electro.oriented_drain_voltage.primal();
+        let effective = if drain == 0. {
+            0.
+        } else {
+            super::smooth_drain(saturation, drain, DELTA_4)?.effective()?
+        };
+        let weighted = bulk * effective;
+        let width = 12. * ((-0.5_f64).mul_add(weighted, overdrive) + 1e-20);
+        let correction = weighted * (effective / width);
+        here.qinv = transport.effective_oxide_capacitance.primal()
+            * p.weffCV
+            * nf
+            * p.leffCV
+            * residual([(overdrive, 1.), (-0.5, weighted), (bulk, correction)]);
+    } else if model.tnoiMod == 2 {
+        here.noiGd0 = nf * transport.beta.primal() * electro.effective_overdrive_voltage.primal()
+            / transport
+                .gche
+                .primal()
+                .mul_add(transport.intrinsic_resistance.primal(), 1.);
+    }
+    Ok(())
+}
+
+pub(super) fn evaluate_constitutive<S: Constitutive>(
+    model: &Model,
+    here: &mut Instance,
+    p: &SizeParam,
+    [vbs, vgs, vds]: [S; 3],
+    electro: &Electrostatics<S>,
+    transport: &Transport<S>,
+) -> SpiceResult<Leakage<S>> {
+    let nf = here.nf;
+    let vbd = vbs.clone().add(&vds.clone().scale(-1.));
+    let vgd = vgs.clone().add(&vds.clone().scale(-1.));
+    let [drain_body_leakage, source_body_leakage] =
+        body_edge_currents(model, here, p, [vbs, vds, vbd], electro)?;
+    let gate_bias = GateTunnelingBias::new(model, here, p, electro)?;
+    let [source_channel_gate, drain_channel_gate] =
+        gate_bias.channel_currents(model, here, p, electro, transport)?;
+    let [source_edge_gate, drain_edge_gate] =
+        gate_edge_currents(model, here, p, [vgs, vgd], electro)?;
+    publish_gate_partials(
+        here,
+        [&source_channel_gate, &drain_channel_gate],
+        [&source_edge_gate, &drain_edge_gate],
+        electro.effective_body_partial,
+    );
+    let igb = gate_bias.bulk_current(model, here, p, electro)?;
     let [gg, gd, gb] = igb.partials;
     here.gIgbg = gg;
     here.gIgbd = gd;
-    here.gIgbb = gb * electro.dVbseff_dVb;
+    here.gIgbb = gb * electro.effective_body_partial;
     here.gIgbs = -(here.gIgbg + here.gIgbd + here.gIgbb);
     let result = Leakage {
         channel: transport.unscaled_drain_current.clone().scale(nf),
         substrate: transport.substrate_current.clone().scale(nf),
-        gidl: gidl.value,
-        gisl: gisl.value,
-        igcs: igcs.value,
-        igcd: igcd.value,
-        igs: igs.value,
-        igd: igd.value,
+        gidl: drain_body_leakage,
+        gisl: source_body_leakage,
+        igcs: source_channel_gate.value,
+        igcd: drain_channel_gate.value,
+        igs: source_edge_gate.value,
+        igd: drain_edge_gate.value,
         igb: igb.value,
     };
     here.cd = result.channel.primal();
@@ -687,29 +842,7 @@ pub(super) fn evaluate_constitutive<S: Constitutive>(
     here.gbbs *= nf;
     here.gbgs *= nf;
     here.gbds *= nf;
-    // Noise auxiliaries are observations, not part of F or Q.
-    if model.tnoiMod == 0 {
-        let bulk = transport.Abulk0_Q.primal() * p.abulkCVfactor;
-        let overdrive = electro.Vgsteff.primal();
-        let saturation = overdrive / bulk;
-        let drain = electro.Vds.primal();
-        let effective = if drain == 0. {
-            0.
-        } else {
-            super::smooth_drain(saturation, drain, DELTA_4)?.effective()?
-        };
-        let weighted = bulk * effective;
-        let width = 12. * ((-0.5_f64).mul_add(weighted, overdrive) + 1e-20);
-        let correction = weighted * (effective / width);
-        here.qinv = transport.Coxeff.primal()
-            * p.weffCV
-            * nf
-            * p.leffCV
-            * residual([(overdrive, 1.), (-0.5, weighted), (bulk, correction)]);
-    } else if model.tnoiMod == 2 {
-        here.noiGd0 = nf * transport.beta.primal() * electro.Vgsteff.primal()
-            / transport.gche.primal().mul_add(transport.Rds.primal(), 1.);
-    }
+    observe_noise(model, here, p, electro, transport)?;
     Ok(result)
 }
 
