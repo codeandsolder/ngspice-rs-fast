@@ -1234,10 +1234,15 @@ fn incidence_fixture(
     gate: i32,
     body: i32,
     rds: i32,
+    nqs: (i32, f64),
 ) -> SpiceResult<PhysicalFixture> {
     let model = Model {
         r#type: polarity,
         typeGiven: true,
+        trnqsMod: nqs.0,
+        trnqsModGiven: true,
+        xpart: nqs.1,
+        xpartGiven: true,
         capMod: cap,
         capModGiven: true,
         dioMod: cap,
@@ -1283,7 +1288,7 @@ fn incidence_fixture(
         sourcePerimeterGiven: true,
         drainPerimeter: 3e-6,
         drainPerimeterGiven: true,
-        ..super::super::acld::tests::shaped(gate, body, 0)
+        ..super::super::acld::tests::shaped(gate, body, nqs.0)
     };
     let set::PreparedSetup {
         mut model,
@@ -1308,6 +1313,21 @@ fn incidence_fixture(
     })
 }
 
+fn normalized_incidence_voltage(
+    instance: &Instance,
+    voltage: &[f64; node::COUNT],
+    polarity: f64,
+    coordinate: i32,
+) -> f64 {
+    let value = voltage[coordinate.cast_unsigned() as usize];
+    polarity
+        * if coordinate == node::Q {
+            value
+        } else {
+            value - voltage[instance.sNodePrime.cast_unsigned() as usize]
+        }
+}
+
 /// The same mode/topology matrix must have unique structural comparison identities in a traced germ.
 fn check_traced_incidence(
     fixture: &PhysicalFixture,
@@ -1330,8 +1350,7 @@ fn check_traced_incidence(
             ObservedDifferential::new(
                 Differential::<1>::constant(
                     0,
-                    p * (voltage[n.cast_unsigned() as usize]
-                        - voltage[instance.sNodePrime.cast_unsigned() as usize]),
+                    normalized_incidence_voltage(instance, &voltage, p, n),
                 ),
                 Some(&capture),
             )
@@ -1365,8 +1384,7 @@ fn check_physical_incidence(
     let mut physical = instance.clone();
     let point =
         super::physical::evaluate(model, &mut physical, size, parameters, dc.gmin(), |n| {
-            p * (voltage[n.cast_unsigned() as usize]
-                - voltage[instance.sNodePrime.cast_unsigned() as usize])
+            normalized_incidence_voltage(instance, &voltage, p, n)
         })?;
     check_traced_incidence(
         fixture,
@@ -1376,16 +1394,32 @@ fn check_physical_incidence(
         (point.currents.len(), point.charges.len()),
     )?;
     let mut residual = [0.; node::COUNT];
-    for ([from, to], current) in point.currents {
-        let current = current * p * instance.m * instance.mult_i;
-        residual[from.cast_unsigned() as usize] += current;
-        residual[to.cast_unsigned() as usize] -= current;
+    let mut stamp = |[from, to]: [i32; 2], value: f64| {
+        if from != node::GROUND {
+            residual[from.cast_unsigned() as usize] += value;
+        }
+        if to != node::GROUND {
+            residual[to.cast_unsigned() as usize] -= value;
+        }
+    };
+    for (nodes, current, scale) in point.currents {
+        stamp(nodes, current * p * scale);
     }
+    // With zero accepted charges the transient residual is F + ag0 Q.
+    if model.trnqsMod != 0 {
+        for &(slot, nodes, value) in &point.charges {
+            stamp(
+                nodes,
+                value * p * super::physical::charge_multiplier(instance, slot) * transient.ag(0),
+            );
+        }
+    }
+    let reference = if model.trnqsMod == 0 { &dc } else { &transient };
     for (row, value) in residual.into_iter().enumerate() {
-        let expected = dc.matrix[row]
+        let expected = reference.matrix[row]
             .iter()
             .zip(voltage)
-            .fold(-dc.rhs[row], |sum, (g, v)| g.mul_add(v, sum));
+            .fold(-reference.rhs[row], |sum, (g, v)| g.mul_add(v, sum));
         assert!(
             (value - expected).abs()
                 <= relative_bound(1e-7, value.abs().max(expected.abs()), 1e-12),
@@ -1393,12 +1427,26 @@ fn check_physical_incidence(
         );
     }
     for (slot, _, value) in point.charges {
-        let expected = transient.s0[slot];
+        let expected = if slot == state::QSTATE {
+            transient.s0[state::QCDUMP] - transient.s0[state::QCHEQ]
+        } else {
+            transient.s0[slot]
+        };
         assert!(
             (value - expected).abs()
                 <= relative_bound(1e-9, value.abs().max(expected.abs()), 1e-24),
             "{label} Q[{slot}]: {value:e} vs {expected:e}"
         );
+    }
+    if let Some([qeq, qdump]) = point.nqs_history {
+        for (value, slot) in [(qeq, state::QCHEQ), (qdump, state::QCDUMP)] {
+            let expected = transient.s0[slot];
+            assert!(
+                (value - expected).abs()
+                    <= relative_bound(1e-9, value.abs().max(expected.abs()), 1e-24),
+                "{label} Q[{slot}]: {value:e} vs {expected:e}"
+            );
+        }
     }
     let source_charge = point
         .auxiliary
@@ -1419,10 +1467,12 @@ fn check_physical_incidence(
 /// ordinary scalar stamp, not the physical evaluator's own reconstruction.
 #[test]
 fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
-    for polarity in [-1, 1] {
+    for (polarity, trnqs, xpart) in [-1, 1].into_iter().flat_map(|polarity| {
+        [(0, 0.), (1, 0.), (1, 0.5), (1, 1.)].map(|(trnqs, xpart)| (polarity, trnqs, xpart))
+    }) {
         for cap in 0..=2 {
             for (gate, body, rds) in [(0, 0, 0), (1, 1, 0), (2, 0, 1), (3, 2, 1)] {
-                let fixture = incidence_fixture(polarity, cap, gate, body, rds)?;
+                let fixture = incidence_fixture(polarity, cap, gate, body, rds, (trnqs, xpart))?;
                 for (drain, gate_voltage) in [(0.8, 1.2), (-0.25, 0.9), (0.8, -0.5)] {
                     let p = f64::from(polarity);
                     let voltage = [
@@ -1437,11 +1487,11 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                         -0.2,
                         -0.21,
                         -0.18,
-                        0.,
+                        if trnqs == 0 { 0. } else { 1e-6 },
                     ]
                     .map(|x| p * x);
                     let label = format!(
-                        "polarity={polarity} cap={cap} gate={gate} body={body} rds={rds} drain={drain} vg={gate_voltage}"
+                        "trnqs={trnqs} xpart={xpart} polarity={polarity} cap={cap} gate={gate} body={body} rds={rds} drain={drain} vg={gate_voltage}"
                     );
                     check_physical_incidence(&fixture, voltage, p, &label)?;
                 }

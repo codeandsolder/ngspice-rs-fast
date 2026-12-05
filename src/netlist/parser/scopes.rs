@@ -454,7 +454,6 @@ fn scope(
 ) -> SpiceResult<Scope> {
     let declared = models.visibility(*cursor)?;
     let mut result = Scope::default();
-    let mut definitions = BTreeSet::new();
     let mut control = ControlScript {
         scripted,
         ..ControlScript::default()
@@ -494,12 +493,6 @@ fn scope(
                 ScopedCardKind::Include(push_index(&mut result.includes, i))
             }
             ParsedCard::Subckt(s) => {
-                if !definitions.insert(s.name.clone()) {
-                    return Err(SpiceError::parse(
-                        s.location,
-                        format!("duplicate subcircuit definition '{}' in this scope", s.name),
-                    ));
-                }
                 if depth >= MAX_SCOPE_DEPTH {
                     return Err(SpiceError::parse(
                         s.location,

@@ -4,9 +4,8 @@
 //! (gate-lag / self-heating) state in transient, observations and explicit
 //! gaps. C-golden comparisons live in `xtask golden verify` (`m10_jfet2_*`)
 //! and `tests/c_jfet2_reference.rs`.
-#[path = "support/mos_jfet.rs"]
-mod mos_jfet;
 use mos_jfet::{close, entry, residual, value};
+use ngspice_device_tests as mos_jfet;
 use ngspice_rs::analysis::Plot;
 use ngspice_rs::devices::{AnalysisMode, Circuit, LoadRequest, ModelContext};
 use ngspice_rs::maths::{SparseMatrix, Vector};
@@ -92,7 +91,13 @@ fn regions_of_both_polarities_reduce_to_the_square_law() {
             // The reverse-biased gate-drain diode leaks -IS + gmin vgd.
             let leakage = -1e-14 + GMIN * (vgs - vds);
             let expected = square_law(beta, lambda, vto, vgs, vds) - leakage;
-            close(-pol * value(&plot, "i(vd)", 0), expected, 1e-7, 1e-15);
+            close(
+                -pol * value(&plot, "i(vd)", 0).unwrap(),
+                expected,
+                1e-7,
+                1e-15,
+            )
+            .unwrap();
         }
     }
 }
@@ -110,8 +115,9 @@ fn inverse_mode_mirrors_the_normal_mode_current() {
             "i(vd)",
             0,
         )
+        .unwrap()
     };
-    close(current(&reverse), current(&forward), 1e-12, 1e-18);
+    close(current(&reverse), current(&forward), 1e-12, 1e-18).unwrap();
 }
 
 #[test]
@@ -129,16 +135,17 @@ fn thermal_reduction_divides_by_one_plus_delta_power() {
         let mut c = circuit(&body(delta)).unwrap();
         let plot = run(&mut c, AnalysisKind::OperatingPoint, &[]).unwrap();
         // Remove the reverse gate-drain leakage -2 IS + gmin vgd.
-        -value(&plot, "i(vd)", 0) + (-2e-14 + GMIN * (vgs - vds))
+        -value(&plot, "i(vd)", 0).unwrap() + (-2e-14 + GMIN * (vgs - vds))
     };
     let cold = channel(0.);
-    close(cold, 2e-3 * 1.5 * 1.5, 1e-7, 0.);
+    close(cold, 2e-3 * 1.5 * 1.5, 1e-7, 0.).unwrap();
     close(
         channel(delta),
         cold / (1. + delta / 2. * vds * cold),
         1e-9,
         1e-15,
-    );
+    )
+    .unwrap();
 }
 
 const FULL: &str = "vto=-2 beta=1.2m lambda=0.03 rd=20 rs=15 is=1e-14 n=1.1 vst=0.08 \
@@ -181,7 +188,8 @@ fn the_dc_jacobian_matches_finite_differences_over_a_bias_grid() {
             1e-10,
             mos_jfet::JacobianMatrices::SmallSignalAndNewton,
             |_| false,
-        );
+        )
+        .unwrap();
     }
 }
 
@@ -229,7 +237,7 @@ fn gate_lag_makes_the_ac_transconductance_frequency_dependent() {
     // psmodel.c: gm(0) = gmo (1 - lfgam) and gm(inf) = gmo (1 - hfgam).
     let ratio =
         (last.re.powi(2) + last.im.powi(2)).sqrt() / (first.re.powi(2) + first.im.powi(2)).sqrt();
-    close(ratio, (1. - 0.02) / (1. - 0.1), 1e-4, 0.);
+    close(ratio, (1. - 0.02) / (1. - 0.1), 1e-4, 0.).unwrap();
 }
 
 #[test]
@@ -244,9 +252,9 @@ fn self_heating_relaxes_after_a_step_and_settles_at_the_dc_point() {
     ))
     .unwrap();
     let plot = run(&mut c, AnalysisKind::Transient, &["5n", "2u"]).unwrap();
-    let current = |k: usize| -value(&plot, "i(vd)", k);
+    let current = |k: usize| -value(&plot, "i(vd)", k).unwrap();
     let after = (0..plot.point_count())
-        .find(|k| value(&plot, "time", *k) >= 15e-9)
+        .find(|k| value(&plot, "time", *k).unwrap() >= 15e-9)
         .unwrap();
     let last = plot.point_count() - 1;
     let mut dc = circuit(&format!("vd d 0 5\nvg g 0 -0.5\nj1 d g 0 jm\n{model}")).unwrap();
@@ -254,9 +262,10 @@ fn self_heating_relaxes_after_a_step_and_settles_at_the_dc_point() {
         &run(&mut dc, AnalysisKind::OperatingPoint, &[]).unwrap(),
         "i(vd)",
         0,
-    );
+    )
+    .unwrap();
     assert!(current(after) > 1.02 * hot, "{} {hot}", current(after));
-    close(current(last), hot, 1e-6, 1e-12);
+    close(current(last), hot, 1e-6, 1e-12).unwrap();
 }
 
 #[test]
@@ -285,24 +294,38 @@ fn bias_observations_follow_jfet2ask() {
         let plot = run(&mut c, AnalysisKind::OperatingPoint, &[]).unwrap();
         let (beta, lambda, vgst, m, area, vds) = (1e-3, 0.02, 1.5, 2., 3., 4.);
         close(
-            value(&plot, "@j1[gm]", 0),
+            value(&plot, "@j1[gm]", 0).unwrap(),
             m * 2. * area * beta * (1. + lambda * vds) * vgst,
             1e-7,
             0.,
-        );
+        )
+        .unwrap();
         close(
-            value(&plot, "@j1[gds]", 0),
+            value(&plot, "@j1[gds]", 0).unwrap(),
             m * lambda * area * beta * vgst * vgst,
             1e-6,
             1e-15,
-        );
-        let id = value(&plot, "@j1[id]", 0);
+        )
+        .unwrap();
+        let id = value(&plot, "@j1[id]", 0).unwrap();
         assert!(id > 0., "{family}: normalized drain current {id}");
-        close(value(&plot, "@j1[vtrap]", 0), -0.5 - vds, 1e-12, 0.);
+        close(
+            value(&plot, "@j1[vtrap]", 0).unwrap(),
+            -0.5 - vds,
+            1e-12,
+            0.,
+        )
+        .unwrap();
         let channel = area * beta * (1. + lambda * vds) * vgst * vgst;
-        close(value(&plot, "@j1[vpave]", 0), vds * channel, 1e-7, 0.);
-        close(value(&plot, "@j1[vgs]", 0), -0.5, 1e-12, 0.);
-        close(value(&plot, "@j1[area]", 0), m * area, 1e-12, 0.);
+        close(
+            value(&plot, "@j1[vpave]", 0).unwrap(),
+            vds * channel,
+            1e-7,
+            0.,
+        )
+        .unwrap();
+        close(value(&plot, "@j1[vgs]", 0).unwrap(), -0.5, 1e-12, 0.).unwrap();
+        close(value(&plot, "@j1[area]", 0).unwrap(), m * area, 1e-12, 0.).unwrap();
     }
     // In transient gm and the filtered state are refused, not approximated.
     let mut c =
@@ -454,10 +477,13 @@ fn the_transient_jacobian_matches_finite_differences_with_filters() {
             low.as_mut_slice()[col] -= h;
             high.as_mut_slice()[col] += h;
             let ((al, bl), (ah, bh)) = (load(&low), load(&high));
-            let (rl, rh) = (residual(&al, &bl, &low), residual(&ah, &bh, &high));
+            let (rl, rh) = (
+                residual(&al, &bl, &low).unwrap(),
+                residual(&ah, &bh, &high).unwrap(),
+            );
             for r in 0..n {
                 let numerical = (rh[r] - rl[r]) / (2. * h);
-                close(numerical, entry(&a, r, col), 1e-5, 1e-9);
+                close(numerical, entry(&a, r, col), 1e-5, 1e-9).unwrap();
             }
         }
     }
