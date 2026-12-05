@@ -1232,7 +1232,11 @@ mod tests {
                 // Affine for order one, quadratic otherwise. All samples
                 // and the independent analytic derivative are exact dyadics.
                 let curvature = if order == 1 { 0. } else { 0.5 };
-                let value = |t: f64| 2. + t * (3. + curvature * t);
+                let value = |time: f64| {
+                    let quadratic_slope = curvature * time;
+                    let increment = time * (3. + quadratic_slope);
+                    2. + increment
+                };
                 let mut time = 0.;
                 let accepted = c.deltas[..c.charge_history_len()]
                     .iter()
@@ -1241,7 +1245,8 @@ mod tests {
                         value(time)
                     })
                     .collect::<Vec<_>>();
-                let previous = 3. - 2. * curvature * c.dt();
+                let slope_change = 2. * curvature * c.dt();
+                let previous = 3. - slope_change;
                 let q = c.advance_from_rate(&accepted, Some(previous), 3.).unwrap();
                 assert!(close(q, value(0.)), "{method:?} order {order}: {q}");
                 let mut samples = vec![q];
@@ -1646,8 +1651,26 @@ mod tests {
         type Poly = (fn(f64) -> f64, fn(f64) -> f64, u8);
         let polys: [Poly; 3] = [
             (|_| 3.0, |_| 0.0, 1),
-            (|t| 2.0 * t - 1.0, |_| 2.0, 1),
-            (|t| t * t - 3.0 * t + 0.5, |t| 2.0 * t - 3.0, 2),
+            (
+                |time| {
+                    let linear = 2.0 * time;
+                    linear - 1.0
+                },
+                |_| 2.0,
+                1,
+            ),
+            (
+                |time| {
+                    let quadratic = time * time;
+                    let linear = 3.0 * time;
+                    quadratic - linear + 0.5
+                },
+                |time| {
+                    let slope = 2.0 * time;
+                    slope - 3.0
+                },
+                2,
+            ),
         ];
         let (h1, h) = (0.3, 0.7);
         let warm = history(&[0.2, h1]);
@@ -1669,8 +1692,14 @@ mod tests {
     fn trapezoidal_integration_matches_its_rule() {
         let (h1, h) = (0.4, 0.25);
         let warm = history(&[h1]);
-        let f = |t: f64| t * t + t;
-        let df = |t: f64| 2.0 * t + 1.0;
+        let f = |time: f64| {
+            let quadratic = time * time;
+            quadratic + time
+        };
+        let df = |time: f64| {
+            let slope = 2.0 * time;
+            slope + 1.0
+        };
         let c = warm.trial(TRAP, 2, h, DEFAULT_XMU).unwrap();
         assert!(c.needs_previous_derivative());
         assert_eq!(c.charge_history_len(), 1);
@@ -1678,10 +1707,8 @@ mod tests {
         let companion = c.integrate(&q, Some(df(1.0)), 2.0).unwrap();
         assert!(close(companion.derivative, df(1.0 + h)));
         assert!(close(companion.conductance, 2.0 * 2.0 / h));
-        assert!(close(
-            companion.current,
-            companion.derivative - c.ag()[0] * q[0]
-        ));
+        let present = c.ag()[0] * q[0];
+        assert!(close(companion.current, companion.derivative - present));
         let be = warm.trial(TRAP, 1, h, DEFAULT_XMU).unwrap();
         let companion = be.integrate(&q, None, 1.0).unwrap();
         assert!(close(companion.derivative, (q[0] - q[1]) / h));
@@ -1866,28 +1893,43 @@ mod tests {
     }
 
     /// Direct transcription of the order-1/2 `CKTterr` divided differences.
-    fn reference_terr(c: &Coefficients, q: &[f64], d: [f64; 2], t: &TruncationTolerances) -> f64 {
-        let h = &c.deltas;
-        let volttol = t.abstol + t.reltol * d[0].abs().max(d[1].abs());
-        let chargetol = t.reltol * q[0].abs().max(q[1].abs()).max(t.chgtol) / c.dt();
+    fn reference_terr(
+        coefficients: &Coefficients,
+        charge: &[f64],
+        derivative: [f64; 2],
+        tolerance: &TruncationTolerances,
+    ) -> f64 {
+        let steps = &coefficients.deltas;
+        let relative_voltage = tolerance.reltol * derivative[0].abs().max(derivative[1].abs());
+        let volttol = tolerance.abstol + relative_voltage;
+        let chargetol = tolerance.reltol
+            * charge[0].abs().max(charge[1].abs()).max(tolerance.chgtol)
+            / coefficients.dt();
         let tol = volttol.max(chargetol);
-        let dd = |a: f64, b: f64, h: f64| (a - b) / h;
-        let (d0, d1) = (dd(q[0], q[1], h[0]), dd(q[1], q[2], h[1]));
-        let e0 = dd(d0, d1, h[0] + h[1]);
-        let (diff, factor) = if c.order() == 1 {
+        let dd = |left: f64, right: f64, span: f64| (left - right) / span;
+        let (d0, d1) = (
+            dd(charge[0], charge[1], steps[0]),
+            dd(charge[1], charge[2], steps[1]),
+        );
+        let e0 = dd(d0, d1, steps[0] + steps[1]);
+        let (diff, factor) = if coefficients.order() == 1 {
             (e0, 0.5)
         } else {
-            let d2 = dd(q[2], q[3], h[2]);
-            let e1 = dd(d1, d2, h[1] + h[2]);
-            let factor = if c.method() == TRAP {
+            let d2 = dd(charge[2], charge[3], steps[2]);
+            let e1 = dd(d1, d2, steps[1] + steps[2]);
+            let factor = if coefficients.method() == TRAP {
                 0.083_333_333_33
             } else {
                 0.222_222_222_2
             };
-            (dd(e0, e1, h[0] + h[1] + h[2]), factor)
+            (dd(e0, e1, steps[0] + steps[1] + steps[2]), factor)
         };
-        let del = t.trtol * tol / t.abstol.max(factor * diff.abs());
-        if c.order() == 2 { del.sqrt() } else { del }
+        let del = tolerance.trtol * tol / tolerance.abstol.max(factor * diff.abs());
+        if coefficients.order() == 2 {
+            del.sqrt()
+        } else {
+            del
+        }
     }
 
     #[test]
@@ -2040,38 +2082,44 @@ mod tests {
     /// An independent solve of the `nicomcof.c` system: `sum_i ag_i
     /// (s_i/h)^j = -[j == 1]/h` by Gaussian elimination with partial pivoting.
     fn vandermonde_ag(deltas: &[f64], order: usize) -> Vec<f64> {
-        let n = order + 1;
-        let h = deltas[0];
-        let mut s = vec![0.0; n];
-        for i in 1..n {
-            s[i] = s[i - 1] + deltas[i - 1];
+        let width = order + 1;
+        let step = deltas[0];
+        let mut offsets = vec![0.0; width];
+        for i in 1..width {
+            offsets[i] = offsets[i - 1] + deltas[i - 1];
         }
-        let mut m: Vec<Vec<f64>> = (0..n)
-            .map(|j| {
-                let mut row: Vec<f64> = s.iter().map(|si| (si / h).powi(j as i32)).collect();
-                row.push(if j == 1 { -1.0 / h } else { 0.0 });
+        let mut matrix: Vec<Vec<f64>> = (0..width)
+            .map(|degree| {
+                let power = i32::try_from(degree).unwrap();
+                let mut row: Vec<f64> = offsets
+                    .iter()
+                    .map(|offset| (offset / step).powi(power))
+                    .collect();
+                row.push(if degree == 1 { -1.0 / step } else { 0.0 });
                 row
             })
             .collect();
-        for k in 0..n {
-            let pivot = (k..n)
-                .max_by(|&a, &b| m[a][k].abs().total_cmp(&m[b][k].abs()))
+        for column in 0..width {
+            let pivot = (column..width)
+                .max_by(|&a, &b| matrix[a][column].abs().total_cmp(&matrix[b][column].abs()))
                 .unwrap();
-            m.swap(k, pivot);
-            let pivot_row = m[k].clone();
-            for row in m.iter_mut().skip(k + 1) {
-                let f = row[k] / pivot_row[k];
-                for (value, p) in row.iter_mut().zip(&pivot_row).skip(k) {
-                    *value -= f * p;
+            matrix.swap(column, pivot);
+            let pivot_row = matrix[column].clone();
+            for row in matrix.iter_mut().skip(column + 1) {
+                let factor = row[column] / pivot_row[column];
+                for (value, pivot_value) in row.iter_mut().zip(&pivot_row).skip(column) {
+                    *value -= factor * pivot_value;
                 }
             }
         }
-        let mut x = vec![0.0; n];
-        for k in (0..n).rev() {
-            let tail: f64 = (k + 1..n).map(|c| m[k][c] * x[c]).sum();
-            x[k] = (m[k][n] - tail) / m[k][k];
+        let mut solution = vec![0.0; width];
+        for column in (0..width).rev() {
+            let tail: f64 = (column + 1..width)
+                .map(|entry| matrix[column][entry] * solution[entry])
+                .sum();
+            solution[column] = (matrix[column][width] - tail) / matrix[column][column];
         }
-        x
+        solution
     }
 
     /// Orders 1..6 on nonuniform steps: the corrector reproduces the derivative
@@ -2082,46 +2130,58 @@ mod tests {
         let warm = history(&OLD_STEPS);
         let times = nonuniform_times();
         for order in 1..=6_u8 {
-            let k = i32::from(order);
+            let degree = i32::from(order);
             // Degree `order` with nonzero lower terms, centred to keep the
             // values O(1).
-            let f = |t: f64| {
-                (0..=k)
-                    .map(|p| (t - 0.6).powi(p) / f64::from(p + 1))
+            let polynomial = |time: f64| {
+                (0..=degree)
+                    .map(|power| (time - 0.6).powi(power) / f64::from(power + 1))
                     .sum::<f64>()
             };
-            let df = |t: f64| {
-                (1..=k)
-                    .map(|p| f64::from(p) * (t - 0.6).powi(p - 1) / f64::from(p + 1))
+            let derivative_at = |time: f64| {
+                (1..=degree)
+                    .map(|power| {
+                        f64::from(power) * (time - 0.6).powi(power - 1) / f64::from(power + 1)
+                    })
                     .sum::<f64>()
             };
-            let c = warm.trial(GEAR6, order, TRIAL_STEP, DEFAULT_XMU).unwrap();
-            let q: Vec<f64> = times.iter().map(|t| f(*t)).collect();
-            assert_eq!(c.charge_history_len(), usize::from(order));
-            let companion = c.integrate(&q, None, 1.0).unwrap();
+            let coefficients = warm.trial(GEAR6, order, TRIAL_STEP, DEFAULT_XMU).unwrap();
+            let charge: Vec<f64> = times.iter().map(|time| polynomial(*time)).collect();
+            assert_eq!(coefficients.charge_history_len(), usize::from(order));
+            let companion = coefficients.integrate(&charge, None, 1.0).unwrap();
             let close6 = |a: f64, b: f64| (a - b).abs() <= 1e-9 * (1.0 + b.abs());
-            assert!(close6(companion.derivative, df(times[0])), "order {order}");
-            assert!(close6(c.predict(&q[1..]).unwrap(), q[0]), "order {order}");
-            let reference = vandermonde_ag(&c.deltas, usize::from(order));
-            for (a, b) in c.ag().iter().zip(&reference) {
+            assert!(
+                close6(companion.derivative, derivative_at(times[0])),
+                "order {order}"
+            );
+            assert!(
+                close6(coefficients.predict(&charge[1..]).unwrap(), charge[0]),
+                "order {order}"
+            );
+            let reference = vandermonde_ag(&coefficients.deltas, usize::from(order));
+            for (a, b) in coefficients.ag().iter().zip(&reference) {
                 assert!(
                     (a - b).abs() <= 1e-10 * b.abs().max(1.0 / TRIAL_STEP),
                     "order {order}"
                 );
             }
-            // One degree more is not reproduced: the rule really has order k.
-            let g = |t: f64| (t - 0.6).powi(k + 1);
-            let q: Vec<f64> = times.iter().map(|t| g(*t)).collect();
-            let derivative = c.integrate(&q, None, 1.0).unwrap().derivative;
-            let exact = f64::from(k + 1) * (times[0] - 0.6).powi(k);
+            // One degree more is not reproduced: the rule really has the selected order.
+            let higher_polynomial = |time: f64| (time - 0.6).powi(degree + 1);
+            let charge: Vec<f64> = times.iter().map(|time| higher_polynomial(*time)).collect();
+            let derivative = coefficients
+                .integrate(&charge, None, 1.0)
+                .unwrap()
+                .derivative;
+            let exact = f64::from(degree + 1) * (times[0] - 0.6).powi(degree);
             assert!((derivative - exact).abs() > 1e-6, "order {order}");
         }
         // Short charge or solution histories are errors, not panics.
-        let c = warm.trial(GEAR6, 6, TRIAL_STEP, DEFAULT_XMU).unwrap();
-        assert!(c.integrate(&[0.0; 6], None, 1.0).is_err());
-        assert!(c.predict(&[0.0; 6]).is_err());
+        let coefficients = warm.trial(GEAR6, 6, TRIAL_STEP, DEFAULT_XMU).unwrap();
+        assert!(coefficients.integrate(&[0.0; 6], None, 1.0).is_err());
+        assert!(coefficients.predict(&[0.0; 6]).is_err());
         assert!(
-            c.truncation_timestep(&[0.0; 7], [0.0; 2], &TruncationTolerances::default())
+            coefficients
+                .truncation_timestep(&[0.0; 7], [0.0; 2], &TruncationTolerances::default())
                 .is_err()
         );
     }
@@ -2143,17 +2203,28 @@ mod tests {
         let warm = history(&OLD_STEPS);
         let times = nonuniform_times();
         for order in 1..=6_u8 {
-            let k = i32::from(order);
-            let a = 3.0e-3;
-            let q: Vec<f64> = times.iter().map(|t| a * t.powi(k + 1) + 1e-9 * t).collect();
-            let d = [2e-3, 1e-3];
-            let c = warm.trial(GEAR6, order, TRIAL_STEP, DEFAULT_XMU).unwrap();
-            let del = c.truncation_timestep(&q, d, &tol).unwrap();
-            let volttol = tol.abstol + tol.reltol * 2e-3;
-            let chargetol = tol.reltol * q[0].abs().max(q[1].abs()).max(tol.chgtol) / TRIAL_STEP;
+            let degree = i32::from(order);
+            let leading = 3.0e-3;
+            let charge: Vec<f64> = times
+                .iter()
+                .map(|time| {
+                    let high_order = leading * time.powi(degree + 1);
+                    let affine = 1e-9 * time;
+                    high_order + affine
+                })
+                .collect();
+            let derivative = [2e-3, 1e-3];
+            let coefficients = warm.trial(GEAR6, order, TRIAL_STEP, DEFAULT_XMU).unwrap();
+            let del = coefficients
+                .truncation_timestep(&charge, derivative, &tol)
+                .unwrap();
+            let relative_voltage = tol.reltol * 2e-3;
+            let volttol = tol.abstol + relative_voltage;
+            let chargetol =
+                tol.reltol * charge[0].abs().max(charge[1].abs()).max(tol.chgtol) / TRIAL_STEP;
             let base = tol.trtol * volttol.max(chargetol)
-                / tol.abstol.max(constants[usize::from(order) - 1] * a);
-            let expected = base.powf(1.0 / f64::from(k));
+                / tol.abstol.max(constants[usize::from(order) - 1] * leading);
+            let expected = base.powf(1.0 / f64::from(degree));
             assert!(
                 (del - expected).abs() <= 1e-9 * expected,
                 "order {order}: {del} vs {expected}"
@@ -2188,10 +2259,16 @@ mod tests {
                 q.push((-t).exp());
             }
             let mut now = 0.0;
-            let mut i = 0;
-            while now < 1.0 - 1e-12 {
-                let dt = (base * pattern[i % 3]).min(1.0 - now);
-                i += 1;
+            for factor in pattern.into_iter().cycle() {
+                if now >= 1.0 - 1e-12 {
+                    break;
+                }
+                let dt = (base * factor).min(1.0 - now);
+                let next = now + dt;
+                assert!(
+                    next.is_finite() && next > now,
+                    "non-advancing step: {now} + {dt}"
+                );
                 let c = steps.trial(GEAR6, order, dt, DEFAULT_XMU).unwrap();
                 // derivative = ag0 q0 + history; with q0 = 0 the companion
                 // current is the history part, so ag0 q0 + current = -q0.
@@ -2202,7 +2279,7 @@ mod tests {
                 q.insert(0, q0);
                 q.truncate(8);
                 steps.accept(&c);
-                now += dt;
+                now = next;
             }
             (q[0] - (-1.0_f64).exp()).abs()
         };
