@@ -332,7 +332,7 @@ fn limit_trial(
     let limiter = TrackingLimiter::default();
     let previous_drain = ckt.state0(state::VDS);
     limit_gate_and_series(trial, model, here, ckt, &limiter, previous_drain);
-    let limited = limit_junctions(trial, raw, model, here, ckt, &limiter, previous_drain);
+    let junction_changed = limit_junctions(trial, raw, model, here, ckt, &limiter, previous_drain);
     if ckt.capturing_bias_residual() {
         if limiter.changed.get() {
             true
@@ -343,7 +343,7 @@ fn limit_trial(
             false
         }
     } else {
-        limited
+        junction_changed
     }
 }
 

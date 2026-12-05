@@ -11,10 +11,6 @@
     non_snake_case,
     reason = "preserves upstream C identifiers for equation-by-equation comparison"
 )] // C's member and local names.
-#![expect(
-    clippy::collapsible_if,
-    reason = "preserves the reference conditional order and side-effect boundaries"
-)] // C's if nesting.
 use super::fields::{Instance, Model, SizeParam};
 use super::host::{LoadCkt, mode, state};
 #[cfg(test)]
