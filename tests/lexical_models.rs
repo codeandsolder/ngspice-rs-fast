@@ -108,7 +108,11 @@ fn qualify(w: &Witness) -> anyhow::Result<()> {
             .re;
         // MOS witnesses use the physical-model conformance scale; resistor
         // and controlled-source hierarchy witnesses are linear identities.
-        let tolerance = if w.case.starts_with("mos/")
+        // BJT witnesses use the established native conformance bound
+        // from c_bjt_reference.rs, not the linear identity bound.
+        let tolerance = if w.case.starts_with("bjt/") {
+            expected.abs().mul_add(1e-6, 1e-12)
+        } else if w.case.starts_with("mos/")
             || w.case.contains("retained-suffix-nmos")
             || w.case.contains("retained-suffix-d-")
         {
@@ -124,10 +128,8 @@ fn qualify(w: &Witness) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[test]
-fn lexical_declarations_match_independent_expansion_and_operating_points() {
-    let records: Vec<Value> =
-        serde_json::from_str(include_str!("fixtures/lexical_models/ngspice47.json")).unwrap();
+fn qualify_witnesses(json: &str, count: usize) {
+    let records: Vec<Value> = serde_json::from_str(json).unwrap();
     let witnesses: Vec<_> = records.into_iter().map(Witness::from_json).collect();
     let mut failures = Vec::new();
     for w in &witnesses {
@@ -137,27 +139,29 @@ fn lexical_declarations_match_independent_expansion_and_operating_points() {
             _ => {}
         }
     }
-    assert_eq!(witnesses.len(), 261);
+    assert_eq!(witnesses.len(), count);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
+fn lexical_declarations_match_independent_expansion_and_operating_points() {
+    qualify_witnesses(include_str!("fixtures/lexical_models/ngspice47.json"), 261);
+}
+
+#[test]
 fn passive_source_retention_matches_independent_native_witnesses() {
-    let records: Vec<Value> = serde_json::from_str(include_str!(
-        "fixtures/lexical_models/passive-retention-ngspice47.json"
-    ))
-    .unwrap();
-    let witnesses: Vec<_> = records.into_iter().map(Witness::from_json).collect();
-    let mut failures = Vec::new();
-    for w in &witnesses {
-        match (w.accepted, qualify(w)) {
-            (true, Err(error)) => failures.push(format!("{}: {error:#}", w.case)),
-            (false, Ok(())) => failures.push(format!("{}: unexpectedly accepted", w.case)),
-            _ => {}
-        }
-    }
-    assert_eq!(witnesses.len(), 30);
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    qualify_witnesses(
+        include_str!("fixtures/lexical_models/passive-retention-ngspice47.json"),
+        30,
+    );
+}
+
+#[test]
+fn physical_transistor_selection_matches_independent_native_witnesses() {
+    qualify_witnesses(
+        include_str!("fixtures/lexical_models/transistor-selection-ngspice47.json"),
+        42,
+    );
 }
 
 #[test]

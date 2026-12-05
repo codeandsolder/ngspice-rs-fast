@@ -1,7 +1,8 @@
-//! Bounded Q/M syntax and declared-model terminal disambiguation, not simulation.
+//! Bounded Q/M syntax and deferred physical model disambiguation.
 
 use std::path::Path;
 
+use ngspice_rs::devices::Circuit;
 use ngspice_rs::netlist::Parser;
 use ngspice_rs::netlist::ast::{Netlist, ParameterAssignment};
 use ngspice_rs::netlist::source::parse_deck_text;
@@ -12,6 +13,10 @@ fn parse(body: &str) -> Result<Netlist, SpiceError> {
         Path::new("transistor.cir"),
         &format!("Title\n{body}"),
     ))
+}
+
+fn resolve(body: &str) -> Result<Circuit, SpiceError> {
+    parse(body).and_then(|netlist| Circuit::from_netlist(&netlist))
 }
 
 fn pairs(parameters: &[ParameterAssignment]) -> Vec<(&str, &str)> {
@@ -164,6 +169,7 @@ fn ground_aliasing_is_after_model_disambiguation_and_only_for_ports() {
     // model and the following QM is an unsupported parameter, not a port.
     let error = Parser::new()
         .parse_deck(&parse_deck_text(Path::new("alias.cir"), text))
+        .and_then(|netlist| Circuit::from_netlist(&netlist))
         .unwrap_err();
     assert!(error.is_not_yet_ported());
     for (auto_gnd, ground) in [(true, "0"), (false, "gnd")] {
@@ -190,14 +196,14 @@ fn ground_aliasing_is_after_model_disambiguation_and_only_for_ports() {
 
 #[test]
 fn mos_bulk_model_collision_is_not_silently_reinterpreted() {
-    let error = parse("M1 D G S NM OTHER\n.model NM NMOS\n.model OTHER PMOS\n").unwrap_err();
-    match error {
-        SpiceError::Parse { location, message } => {
-            assert_eq!(location.column, 10);
-            assert!(message.contains("bulk terminal"), "{message}");
-        }
-        other => panic!("expected missing bulk, got {other}"),
-    }
+    // The source pass retains OTHER, not an unused earlier NM declaration.
+    let body = "M1 D G S NM OTHER\n.model NM NMOS LEVEL=8\n.model OTHER PMOS LEVEL=8\n";
+    let circuit = resolve(body).unwrap();
+    assert_eq!(circuit.device("m1").unwrap().model_name(), Some("other"));
+    // An independent use retains NM. It now wins the physical scan, but
+    // a three-terminal MOS instance is invalid for this backend.
+    let error = resolve(&format!("{body}M2 D G S B NM\n")).unwrap_err();
+    assert!(error.to_string().contains("terminal"), "{error}");
 }
 
 #[test]
@@ -234,7 +240,7 @@ fn missing_declarations_and_malformed_supported_syntax_have_parse_errors() {
         "M1 D G S B NM W=1u 2\n.model NM NMOS",
         "M1 D G S B NM,\n.model NM NMOS",
     ] {
-        match parse(body).expect_err("malformed") {
+        match resolve(body).expect_err("malformed") {
             SpiceError::Parse { location, .. } => {
                 assert_eq!(location.line, 2, "{body}");
                 assert_eq!(location.path(), Path::new("transistor.cir"));
@@ -253,7 +259,7 @@ fn overflow_cannot_be_swallowed_by_optional_or_repeated_parameters() {
         "M1 D G S B NM 1e999\n.model NM NMOS",
     ] {
         assert!(
-            matches!(parse(body), Err(SpiceError::Parse { .. })),
+            matches!(resolve(body), Err(SpiceError::Parse { .. })),
             "{body}"
         );
     }
@@ -293,8 +299,8 @@ fn binned_mos_references_parse_and_leave_bin_choice_to_the_resolver() {
     assert_eq!(netlist.devices[0].model.as_deref(), Some("nm"));
     assert_eq!(netlist.devices[0].nodes, ["d", "g", "s", "b"]);
     // Only `.<digits>` suffixes are candidates, and BJTs never bin.
-    assert!(parse("M1 D G S B NM W=1u L=1u\n.model NM.A NMOS").is_err());
-    assert!(parse("Q1 C B E QM\n.model QM.1 NPN").is_err());
+    assert!(resolve("M1 D G S B NM W=1u L=1u\n.model NM.A NMOS").is_err());
+    assert!(resolve("Q1 C B E QM\n.model QM.1 NPN").is_err());
 }
 
 #[test]
@@ -306,7 +312,7 @@ fn model_index_does_not_look_past_end_or_into_scoped_bodies() {
         "Q1 C B E INNER\n.control\n.model INNER NPN\n.endc",
     ] {
         assert!(
-            matches!(parse(body), Err(SpiceError::Parse { location, .. }) if location.line == 2),
+            matches!(resolve(body), Err(SpiceError::Parse { location, .. }) if location.line == 2),
             "{body}"
         );
     }
@@ -356,7 +362,9 @@ fn declarations_do_not_leak_between_parser_calls() {
     parser.parse_deck(&first).unwrap();
     let second = parse_deck_text(Path::new("second.cir"), "Title\nQ1 C B E QM\n");
     assert!(matches!(
-        parser.parse_deck(&second),
+        parser
+            .parse_deck(&second)
+            .and_then(|netlist| Circuit::from_netlist(&netlist)),
         Err(SpiceError::Parse { .. })
     ));
 }

@@ -173,7 +173,11 @@ fn exact_names_win_and_suffixes_must_be_digits() {
         Path::new("bins.cir"),
         "t\nm1 d g 0 0 nch w=1u l=1u\n.model nch.a nmos level=8 lmin=0.5u lmax=2u wmin=0.5u wmax=5u\n.end\n",
     ));
-    assert!(netlist.is_err());
+    let netlist = netlist.unwrap();
+    assert!(matches!(
+        Circuit::from_netlist(&netlist),
+        Err(SpiceError::Parse { .. })
+    ));
     assert!(model_name_match("nch", "nch.12").is_some());
 }
 
@@ -198,7 +202,11 @@ fn bjt_references_are_never_binned() {
         Path::new("bins.cir"),
         "t\nq1 c b 0 qn\n.model qn.1 npn\n.end\n",
     ));
-    assert!(netlist.is_err());
+    let netlist = netlist.unwrap();
+    assert!(matches!(
+        Circuit::from_netlist(&netlist),
+        Err(SpiceError::Parse { .. })
+    ));
 }
 
 #[test]

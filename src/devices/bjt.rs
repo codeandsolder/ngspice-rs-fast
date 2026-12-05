@@ -1312,6 +1312,9 @@ impl Device for Bjt {
         };
         Ok(Some(self.instance.multiplier * current))
     }
+    fn model_name(&self) -> Option<&str> {
+        Some(&self.model_name)
+    }
     fn name(&self) -> &str {
         &self.name
     }

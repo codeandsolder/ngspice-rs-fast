@@ -73,6 +73,16 @@ impl<'a> Candidate<'a> {
                 "BJT model name must contain an ASCII alphabetic character",
             ));
         }
+        if self
+            .model
+            .number()
+            .is_some_and(|number| !number.is_finite())
+        {
+            return Err(SpiceError::parse(
+                self.model.location.clone(),
+                "non-finite transistor numeric literal",
+            ));
+        }
         if self.model.number().is_some() {
             let reference = if designator == 'q' {
                 "src/spicelib/parser/inp2q.c"
