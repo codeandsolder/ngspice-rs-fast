@@ -6835,7 +6835,7 @@ impl Circuit {
             &expanded,
             &elaborated.scope,
             &setup,
-            &netlist.location,
+            netlist,
         )?;
         circuit.add_prepared_instances(
             &expanded.devices,

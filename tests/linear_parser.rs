@@ -255,9 +255,16 @@ fn malformed_supported_syntax_has_source_locations() {
 
 #[test]
 fn unsupported_semantics_never_get_silently_dropped() {
+    // A name can be supplied by an expanded model declaration. Preserve it
+    // in the source AST, but reject the unresolved reference when binding.
+    let netlist = parse("R1 a 0 modelname").unwrap();
+    assert_eq!(netlist.devices[0].model.as_deref(), Some("modelname"));
+    let error = ngspice_rs::devices::Circuit::from_netlist(&netlist).unwrap_err();
+    assert!(matches!(error, SpiceError::Parse { location, message }
+        if location.line == 2 && location.path() == Path::new("test.cir")
+            && message.contains("model 'modelname'") && message.contains("not defined")));
     for (body, reference) in [
         ("R1 a 0 \"rval\"", "inp2r.c"),
-        ("R1 a 0 modelname", "inp2r.c"),
         ("R1 a 0 4k7", "inp2r.c"),
         ("R1 a 0 1k sens_resist", "inp2r.c"),
         ("C1 a 0 1u bad=2", "inp2c.c"),

@@ -448,6 +448,19 @@ impl Bsim4 {
             .ok_or_else(|| SpiceError::circuit("invalid BSIM4 source prime"))
     }
 
+    /// The deficit is an absolute normalized charge coordinate. Electrical
+    /// nodes remain voltages relative to source prime.
+    fn physical_coordinates(&self, source: NodeId) -> [[NodeId; 2]; node::COUNT] {
+        std::array::from_fn(|index| {
+            let reference = if i32::try_from(index).ok() == Some(node::Q) {
+                NodeId::GROUND
+            } else {
+                source
+            };
+            [self.nodes[index], reference]
+        })
+    }
+
     fn physical_scalar_point(
         &self,
         prepared: &Prepared,
@@ -457,15 +470,14 @@ impl Bsim4 {
     ) -> SpiceResult<load::physical::PhysicalPoint<Differential<{ node::COUNT }>>> {
         let source = self.physical_source(here)?;
         let polarity = Real::from(prepared.model.r#type);
-        let reference = voltage(source);
         let values = self
-            .nodes
+            .physical_coordinates(source)
             .into_iter()
             .enumerate()
-            .map(|(index, id)| {
+            .map(|(index, [positive, reference])| {
                 Differential::variable(
                     index,
-                    Jet::constant(0, polarity * (voltage(id) - reference)),
+                    Jet::constant(0, polarity * (voltage(positive) - voltage(reference))),
                 )
             })
             .collect::<SpiceResult<Vec<_>>>()?;
@@ -493,14 +505,14 @@ impl Bsim4 {
     ) -> SpiceResult<()> {
         let source = self.physical_source(here)?;
         let pol = Real::from(prepared.model.r#type);
-        let scale = here.mult_i * here.m;
         let point = self.physical_scalar_point(prepared, here, context.gmin, |node| {
             context.node_voltage(node)
         })?;
-        let normalized = self
-            .nodes
-            .map(|node| pol * (context.node_voltage(node) - context.node_voltage(source)));
-        for ([a, b], law) in point.currents {
+        let controls = self.physical_coordinates(source);
+        let normalized = controls.map(|[positive, reference]| {
+            pol * (context.node_voltage(positive) - context.node_voltage(reference))
+        });
+        for ([a, b], law, scale) in point.currents {
             let a = self.node_id(a).unwrap_or(NodeId::GROUND);
             let b = self.node_id(b).unwrap_or(NodeId::GROUND);
             if a == b {
@@ -508,10 +520,10 @@ impl Bsim4 {
             }
             law.value.check()?;
             let mut rhs = -law.value.value();
-            for ((control, value), partial) in
-                self.nodes.into_iter().zip(normalized).zip(law.gradient)
+            for (([control, reference], value), partial) in
+                controls.into_iter().zip(normalized).zip(law.gradient)
             {
-                if control == source {
+                if control == reference {
                     continue;
                 }
                 if let Some(partial) = partial {
@@ -521,9 +533,9 @@ impl Bsim4 {
                     if derivative != 0. {
                         let conductance = scale * derivative;
                         context.stamp(a, control, conductance)?;
-                        context.stamp(a, source, -conductance)?;
+                        context.stamp(a, reference, -conductance)?;
                         context.stamp(b, control, -conductance)?;
-                        context.stamp(b, source, conductance)?;
+                        context.stamp(b, reference, conductance)?;
                     }
                 }
             }
@@ -533,17 +545,23 @@ impl Bsim4 {
         // A static physical point has no integration companion. Initialize
         // inactive coordinates and provisional rates explicitly; the accepted
         // derivative-array candidate replaces the active history rates.
-        let mut states = [0.; state::COUNT];
+        let mut states = [0.; state::NQS_COUNT];
+        if let Some([qeq, qdump]) = point.nqs_history {
+            states[state::QCHEQ] = qeq.value.value();
+            states[state::QCDUMP] = qdump.value.value();
+        }
         for (slot, _, law) in point.charges {
             states[slot] = law.value.value();
         }
         for (slot, value) in point.auxiliary {
             states[slot] = value;
         }
-        for (slot, value) in states.into_iter().enumerate() {
-            context.states.set(slot, value)?;
-        }
-        Ok(())
+        let count = if here.trnqsMod == 0 {
+            state::COUNT
+        } else {
+            state::NQS_COUNT
+        };
+        context.states.write_prefix(&states[..count])
     }
 
     /// `h`'s node fields after `CKTpzSetup` has re-run `BSIM4setup`
@@ -846,7 +864,18 @@ impl StampHost<'_, '_> {
         if let Some(error) = self.error {
             return Err(error);
         }
-        self.context.states.write_prefix(&self.s0)
+        self.context.states.write_prefix(&self.s0)?;
+        if self.context.states.len() == state::NQS_COUNT {
+            self.context.states.set(
+                state::QSTATE,
+                self.s0[state::QCDUMP] - self.s0[state::QCHEQ],
+            )?;
+            self.context.states.set(
+                state::QSTATE + 1,
+                self.s0[state::CQCDUMP] - self.s0[state::CQCHEQ],
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -1389,7 +1418,11 @@ impl Device for Bsim4 {
     }
 
     fn state_count(&self) -> usize {
-        state::COUNT
+        if self.any_setup().is_some_and(|p| p.instance.trnqsMod != 0) {
+            state::NQS_COUNT
+        } else {
+            state::COUNT
+        }
     }
 
     fn c_device_type(&self) -> crate::devices::setup::CDeviceType {
@@ -1503,15 +1536,16 @@ impl Device for Bsim4 {
             .any_setup()
             .ok_or_else(|| SpiceError::circuit("missing BSIM4 physical setup"))?;
         let here = &prepared.instance;
-        load::physical::require_quasi_static(here)?;
         let scale = Real::from(prepared.model.r#type) * here.mult_q * here.m;
         for (slot, nodes) in load::physical::charge_layout(here) {
             visit(PhysicalChargeHistory {
                 slot,
-                electrical: Some((
-                    nodes.map(|local| self.node_id(local).unwrap_or(NodeId::GROUND)),
-                    scale,
-                )),
+                electrical: (!load::physical::hidden_history(slot)).then(|| {
+                    (
+                        nodes.map(|local| self.node_id(local).unwrap_or(NodeId::GROUND)),
+                        scale,
+                    )
+                }),
             })?;
         }
         Ok(())
@@ -1521,12 +1555,13 @@ impl Device for Bsim4 {
         let prepared = self.ensure(context.model.temperature, context.model.nominal_temperature)?;
         let mut here = prepared.instance.clone();
         let source = self.physical_source(&here)?;
-        let source_row = context.unknowns.node_row(source);
         let polarity = Real::from(prepared.model.r#type);
-        let controls = self.nodes.map(|node| TaylorControl {
-            rows: [context.unknowns.node_row(node), source_row],
-            polarity,
-        });
+        let controls = self
+            .physical_coordinates(source)
+            .map(|nodes| TaylorControl {
+                rows: nodes.map(|node| context.unknowns.node_row(node)),
+                polarity,
+            });
         let comparisons: Option<RefCell<BranchCapture>> =
             context.output.guards.is_some().then(RefCell::default);
         let values = controls
@@ -1562,23 +1597,21 @@ impl Device for Bsim4 {
         let rows = |nodes: [i32; 2]| {
             nodes.map(|local| self.node_id(local).and_then(|node| unknowns.node_row(node)))
         };
-        for (nodes, law) in point.currents {
-            context.local_law(
-                rows(nodes),
-                &law.inner,
-                &controls,
-                polarity * here.mult_i * here.m,
-                None,
-            )?;
+        for (nodes, law, scale) in point.currents {
+            context.local_law(rows(nodes), &law.inner, &controls, polarity * scale, None)?;
         }
         for (slot, nodes, law) in point.charges {
             context.local_law(
                 rows(nodes),
                 &law.inner,
                 &controls,
-                polarity * here.mult_q * here.m,
+                polarity * load::physical::charge_multiplier(&here, slot),
                 Some(slot),
             )?;
+        }
+        if let Some([qeq, qdump]) = point.nqs_history {
+            context.candidate_pair(state::QCHEQ, &qeq.inner.value)?;
+            context.candidate_pair(state::QCDUMP, &qdump.inner.value)?;
         }
         for (slot, value) in point.auxiliary {
             context.candidate_state(slot, value)?;
@@ -1598,18 +1631,22 @@ impl Device for Bsim4 {
         let prepared = self.ensure(context.model.temperature, context.model.nominal_temperature)?;
         let mut here = prepared.instance.clone();
         let source = self.physical_source(&here)?;
-        let scale = here.mult_q * here.m;
         let polarity = Real::from(prepared.model.r#type);
         let point =
             self.physical_scalar_point(&prepared, &mut here, context.model.gmin, |node| {
                 context.voltage(node)
             })?;
-        for (_, nodes, law) in point.charges {
+        for (slot, nodes, law) in point.charges {
+            let scale = load::physical::charge_multiplier(&here, slot);
             let output = nodes.map(|local| self.node_id(local).unwrap_or(NodeId::GROUND));
             context.branch(output, polarity * scale * law.value.value(), 0.)?;
-            for (control, gradient) in self.nodes.into_iter().zip(law.gradient) {
+            for (control, gradient) in self
+                .physical_coordinates(source)
+                .into_iter()
+                .zip(law.gradient)
+            {
                 if let Some(gradient) = gradient {
-                    context.coupling(output, [control, source], scale * gradient.value())?;
+                    context.coupling(output, control, scale * gradient.value())?;
                 }
             }
         }
@@ -1721,8 +1758,7 @@ impl Device for Bsim4 {
     }
 
     fn supports_memoryless_physical_dae(&self) -> bool {
-        self.any_setup()
-            .is_some_and(|prepared| prepared.instance.trnqsMod == 0)
+        self.any_setup().is_some()
     }
 
     fn assemble_small_signal(
@@ -1965,6 +2001,134 @@ mod tests {
         assert_eq!(derivative.to_bits(), 0_f64.to_bits());
         let (_, current, derivative) = zero_coefficient_integrate(1., f64::INFINITY, 1.);
         assert!(current.is_nan() && derivative.is_nan());
+    }
+
+    fn nqs_candidate(
+        run: &crate::devices::PreparedRun<'_>,
+        request: &crate::devices::LoadRequest<'_>,
+        point: crate::devices::physical_dae::PhysicalDaeTaylor,
+        time_scale: Real,
+    ) -> SpiceResult<crate::devices::TrialState> {
+        let mut canonical = point.candidate_states;
+        for (slot, charge) in point.storage {
+            canonical.extend([
+                (slot, charge.values[0]),
+                (slot + 1, charge.values[1] / time_scale),
+            ]);
+        }
+        let candidate =
+            run.physical_candidate_state(request, &canonical, point.terminal_currents)?;
+        for (slot, value) in canonical {
+            assert_eq!(candidate.values()[slot].to_bits(), value.to_bits());
+        }
+        Ok(candidate)
+    }
+
+    fn check_nqs_publication(
+        run: &crate::devices::PreparedRun<'_>,
+        request: &crate::devices::LoadRequest<'_>,
+        first: crate::devices::physical_dae::PhysicalDaeTaylor,
+        again: crate::devices::physical_dae::PhysicalDaeTaylor,
+        changed: crate::devices::physical_dae::PhysicalDaeTaylor,
+        hot: &ModelContext,
+        storage_slot: usize,
+    ) -> SpiceResult<()> {
+        let accepted = nqs_candidate(run, request, first, 1e-12)?;
+        let stale = nqs_candidate(run, request, again, 1e-12)?;
+        let mut history = request.history.clone();
+        history.commit(accepted)?;
+        let snapshot = history.accepted(1).unwrap().to_vec();
+        let rejected = nqs_candidate(
+            run,
+            &crate::devices::LoadRequest {
+                model_context: hot,
+                history: &history,
+                ..*request
+            },
+            changed,
+            1e-12,
+        )?;
+        assert_ne!(
+            rejected.values()[storage_slot].to_bits(),
+            snapshot[storage_slot].to_bits()
+        );
+        drop(rejected);
+        assert_eq!(history.accepted(1), Some(snapshot.as_slice()));
+        assert!(history.commit(stale).is_err());
+        assert_eq!(history.accepted(1), Some(snapshot.as_slice()));
+        Ok(())
+    }
+
+    #[test]
+    fn traced_nqs_germs_preserve_net_storage_and_companion_observations() -> SpiceResult<()> {
+        use crate::devices::Limit;
+        use crate::devices::bsim_physics::nqs_test::{Fixture, Trace};
+        let fixture = Fixture::new(
+            std::path::Path::new("bsim4-nqs-trace.cir"),
+            "NQS trace\nm1 d g s s mm l=1u w=10u m=2 mult_i=3 mult_q=4\n.model mm pmos level=54 trnqsmod=1 acnqsmod=1 xpart=0\n.end",
+        )?;
+        let run = fixture.circuit.prepare_run();
+        let deficit = fixture.rows[3];
+        let Trace {
+            first,
+            changed,
+            again,
+        } = fixture.evaluate(&run)?;
+        let slots = fixture.circuit.state_rows(0).unwrap();
+        let mut keys =
+            [state::QB, state::QG, state::QD, state::QSTATE].map(|slot| slots.start + slot);
+        keys.sort_unstable();
+        assert!(first.storage.keys().copied().eq(keys));
+        let stored = &first.storage[&(slots.start + state::QSTATE)];
+        let observe = |slot| {
+            first
+                .candidate_states
+                .iter()
+                .find_map(|&(row, value)| (row == slots.start + slot).then_some(value))
+                .unwrap()
+        };
+        let expected = observe(state::QCDUMP) - observe(state::QCHEQ);
+        assert_eq!(stored.values[0], expected);
+        let expected_rate = observe(state::CQCDUMP) - observe(state::CQCHEQ);
+        assert!((stored.values[1] / 1e-12 - expected_rate).abs() <= 1e-15 * expected_rate.abs());
+        assert_eq!(observe(state::QDEF), -1.8e-6);
+        assert_eq!(observe(state::QCDUMP), -1.8e-6 * 1e-9);
+        for (charge, coefficient) in first.charge.iter().zip(&stored.values) {
+            assert_eq!(charge.as_slice()[deficit], -2. * coefficient);
+        }
+        assert_ne!(
+            stored.values,
+            changed.storage[&(slots.start + state::QSTATE)].values
+        );
+        assert_eq!(
+            stored.values,
+            again.storage[&(slots.start + state::QSTATE)].values
+        );
+        assert_eq!(
+            stored.gradients,
+            again.storage[&(slots.start + state::QSTATE)].gradients
+        );
+        use crate::devices::{Forcing, LoadRequest};
+        let request = LoadRequest {
+            mode: AnalysisMode::Instantaneous { time: 0. },
+            solution: &fixture.state[0],
+            model_context: &fixture.model,
+            integration: None,
+            history: &fixture.before,
+            forcing: Some(Forcing {
+                limit: Limit::Right,
+                timing: fixture.timing,
+            }),
+        };
+        check_nqs_publication(
+            &run,
+            &request,
+            first,
+            again,
+            changed,
+            &fixture.hot,
+            slots.start + state::QSTATE,
+        )
     }
 
     #[test]
