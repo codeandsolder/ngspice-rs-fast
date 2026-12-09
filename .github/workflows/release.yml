@@ -60,7 +60,7 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && env.TAG != '' && format('refs/tags/{0}', env.TAG) || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@f2d244d6f8615ed0bc4ab5a66aaa3cef8b6c91c3 # main
+      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@59a01c12905cdc83ed21cde3ec949f2203ef6f99 # main
         with:
           base-ref: refs/remotes/origin/${{ github.event.repository.default_branch }}
           hours: "72"
@@ -100,7 +100,7 @@ jobs:
 
       - name: Resolve quarantined repository compiler
         id: compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@f2d244d6f8615ed0bc4ab5a66aaa3cef8b6c91c3 # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@59a01c12905cdc83ed21cde3ec949f2203ef6f99 # main
 
       - name: Install pinned nightly Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -109,7 +109,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Setup mandatory sccache
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@f2d244d6f8615ed0bc4ab5a66aaa3cef8b6c91c3 # main
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@59a01c12905cdc83ed21cde3ec949f2203ef6f99 # main
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
           rustflags: ${{ startsWith(matrix.target, 'x86_64-') && '-C target-cpu=x86-64-v2' || '' }}
@@ -157,7 +157,7 @@ jobs:
 
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@f2d244d6f8615ed0bc4ab5a66aaa3cef8b6c91c3 # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@59a01c12905cdc83ed21cde3ec949f2203ef6f99 # main
 
   release:
     name: Attach to GitHub release
