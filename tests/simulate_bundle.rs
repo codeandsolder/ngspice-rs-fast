@@ -332,11 +332,11 @@ fn prepared_bsim3_occurrence_executes_and_missing_recipe_is_atomic() -> anyhow::
 #[test]
 fn ltspice_prepared_bsim3_matches_vendor_dc_witnesses() -> anyhow::Result<()> {
     for (family, sign) in [("NMOS", 1.0), ("PMOS", -1.0)] {
+        // The vendor fixture uses the solver defaults: 27 °C and 1 pS gmin.
+        let threshold = sign * 0.5;
+        let gate = sign * 1.2;
         let deck = format!(
-            "LTspice BSIM3 {family}\n.model n {family} LEVEL=7 VERSION=3.2.4 TOX=10n VTH0={} U0=400 NCH=1e17\nM1 d g 0 0 n L=1u W=10u\nVd d 0 {}\nVg g 0 {}\n.options temp=27 tnom=27 gmin=1e-12\n.op\n.end\n",
-            sign * 0.5,
-            sign,
-            sign * 1.2
+            "LTspice BSIM3 {family}\n.model n {family} LEVEL=7 VERSION=3.2.4 TOX=10n VTH0={threshold} U0=400 NCH=1e17\nM1 d g 0 0 n L=1u W=10u\nVd d 0 {sign}\nVg g 0 {gate}\n.op\n.end\n"
         );
         let (_dir, bundle, directory) = produced_with_options(
             InputFormat::LtspiceDeck,
