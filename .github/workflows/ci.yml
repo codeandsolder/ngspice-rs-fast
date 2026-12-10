@@ -18,7 +18,7 @@ permissions:
 jobs:
   rust:
     name: Nightly Rust build, tests, docs and goldens
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@59a01c12905cdc83ed21cde3ec949f2203ef6f99 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@34fc0b62e0ce19a21b6fd92acc34535107967a26 # main
     with:
       # Keep the complete ordinary regression gate until native compiler-host
       # profiling isolation is deployed and an affected baseline is qualified.
@@ -32,16 +32,16 @@ jobs:
 
   strict-rust:
     name: Strict Rust and workflow policy
-    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@4e184cbee9999082e42e4d1ac41b5ce56d089b3f # main
+    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@24a9133bfb0b2f986e3800b6b56e6683ab7c30de # main
     with:
       allow-test-panics: true
       rustflags: auto
 
   source-quality:
-    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@59a01c12905cdc83ed21cde3ec949f2203ef6f99 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@34fc0b62e0ce19a21b6fd92acc34535107967a26 # main
 
   clone-regression:
-    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@59a01c12905cdc83ed21cde3ec949f2203ef6f99 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@34fc0b62e0ce19a21b6fd92acc34535107967a26 # main
 
   # The shared strict gate already enforces the quarantine on pull requests.
   # Also enforce it for direct campaign-branch pushes and merge queues.
@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
-      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@59a01c12905cdc83ed21cde3ec949f2203ef6f99 # main
+      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@34fc0b62e0ce19a21b6fd92acc34535107967a26 # main
         with:
           base-ref: ${{ github.event.merge_group.base_sha || github.event.before }}
           hours: "72"
