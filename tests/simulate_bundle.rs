@@ -327,6 +327,33 @@ fn prepared_bsim3_occurrence_executes_and_missing_recipe_is_atomic() -> anyhow::
     Ok(())
 }
 
+// Vendor operating-point witnesses from ngspice-rs-preprocess b47bfb2,
+// model-prepare-mos/tests/fixtures/ltspice-bsim3/{cases,physics}.tsv.
+#[test]
+fn ltspice_prepared_bsim3_matches_vendor_dc_witnesses() -> anyhow::Result<()> {
+    for (family, sign) in [("NMOS", 1.0), ("PMOS", -1.0)] {
+        let deck = format!(
+            "LTspice BSIM3 {family}\n.model n {family} LEVEL=7 VERSION=3.2.4 TOX=10n VTH0={} U0=400 NCH=1e17\nM1 d g 0 0 n L=1u W=10u\nVd d 0 {}\nVg g 0 {}\n.options temp=27 tnom=27 gmin=1e-12\n.op\n.end\n",
+            sign * 0.5,
+            sign,
+            sign * 1.2
+        );
+        let (_dir, bundle, directory) = produced_with_options(
+            InputFormat::LtspiceDeck,
+            &deck,
+            &Options {
+                model_target: ModelTarget::PreparedSolverV1,
+                ..Options::default()
+            },
+        )?;
+        assert_eq!(bundle.bsim3.occurrences.len(), 1);
+        let (_, raw) = run(&directory)?;
+        let current = raw.plots[0].plot.value("i(vd)", 0).unwrap().re;
+        close(current, -sign * 1.462_916_594_273_471e-4, 8e-12);
+    }
+    Ok(())
+}
+
 #[test]
 fn malformed_and_incomplete_bundles_never_replace_existing_output() -> anyhow::Result<()> {
     let (_dir, _, directory) = produced(

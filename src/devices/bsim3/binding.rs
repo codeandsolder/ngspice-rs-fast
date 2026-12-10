@@ -164,6 +164,7 @@ fn fingerprint(deck: &HspiceMosDeck, scope: &ParamScope, context: &ModelContext)
                 hash.update([0, junction as u8, release as u8]);
             }
             HspiceMosKind::Bsim4 { release } => hash.update([1, release as u8, 0]),
+            HspiceMosKind::LtspiceBsim3 => hash.update([2, 0, 0]),
         }
         hash.update([selection.polarity as u8]);
         for field in &selection.parameters {
