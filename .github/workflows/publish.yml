@@ -57,7 +57,7 @@ jobs:
           persist-credentials: false
 
       - name: Check release dependency quarantine
-        uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@91bb8d966fdf886f55ef45916a46108c18e68789 # main
+        uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@aa95065490668c0bbbe620ac5a3c40b23def0da7 # main
         with:
           base-ref: refs/remotes/origin/${{ github.event.repository.default_branch }}
           hours: "72"
@@ -65,7 +65,7 @@ jobs:
 
       - name: Resolve quarantined repository compiler
         id: compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@91bb8d966fdf886f55ef45916a46108c18e68789 # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@aa95065490668c0bbbe620ac5a3c40b23def0da7 # main
 
       - name: Install pinned nightly Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -74,7 +74,7 @@ jobs:
           components: clippy, rustfmt
 
       - name: Setup mandatory sccache
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@91bb8d966fdf886f55ef45916a46108c18e68789 # main
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@aa95065490668c0bbbe620ac5a3c40b23def0da7 # main
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
           rustflags: -C target-cpu=x86-64-v2
@@ -106,7 +106,7 @@ jobs:
 
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@91bb8d966fdf886f55ef45916a46108c18e68789 # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@aa95065490668c0bbbe620ac5a3c40b23def0da7 # main
 
   publish:
     name: Publish to crates.io
@@ -128,7 +128,7 @@ jobs:
 
       - name: Resolve quarantined repository compiler
         id: compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@91bb8d966fdf886f55ef45916a46108c18e68789 # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@aa95065490668c0bbbe620ac5a3c40b23def0da7 # main
 
       - name: Install pinned nightly Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -136,7 +136,7 @@ jobs:
           toolchain: ${{ steps.compiler.outputs.channel }}
 
       - name: Setup mandatory sccache
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@91bb8d966fdf886f55ef45916a46108c18e68789 # main
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@aa95065490668c0bbbe620ac5a3c40b23def0da7 # main
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
           rustflags: -C target-cpu=x86-64-v2
@@ -152,4 +152,4 @@ jobs:
 
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@91bb8d966fdf886f55ef45916a46108c18e68789 # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@aa95065490668c0bbbe620ac5a3c40b23def0da7 # main
