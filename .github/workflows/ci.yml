@@ -10,7 +10,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
 
 permissions:
   contents: read
@@ -18,7 +18,7 @@ permissions:
 jobs:
   rust:
     name: Nightly Rust build, tests, docs and goldens
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@4dd30f26ac91d538647933e388e1ac76d44b06be # ci-release
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@86399778ef5227b16632892d7c6b84805c1732af # ci-release
     with:
       # Keep the complete ordinary regression gate until native compiler-host
       # profiling isolation is deployed and an affected baseline is qualified.
@@ -32,16 +32,16 @@ jobs:
 
   strict-rust:
     name: Strict Rust and workflow policy
-    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@a21636e450c930a1fe986d423e86a4b172edcc7f # ci-policy
+    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@7a0ec506ce7ff6980ceaba41314ef4df54803ebd # ci-policy
     with:
       allow-test-panics: true
       rustflags: auto
 
   source-quality:
-    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@4dd30f26ac91d538647933e388e1ac76d44b06be # ci-release
+    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@86399778ef5227b16632892d7c6b84805c1732af # ci-release
 
   clone-regression:
-    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@4dd30f26ac91d538647933e388e1ac76d44b06be # ci-release
+    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@86399778ef5227b16632892d7c6b84805c1732af # ci-release
 
   # The shared strict gate already enforces the quarantine on pull requests.
   # Also enforce it for direct campaign-branch pushes and merge queues.
@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
-      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@4dd30f26ac91d538647933e388e1ac76d44b06be # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@86399778ef5227b16632892d7c6b84805c1732af # ci-release
         with:
           base-ref: ${{ github.event.merge_group.base_sha || github.event.before }}
           hours: "72"

@@ -8,11 +8,11 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
 
 permissions:
   contents: read
 
 jobs:
   validate:
-    uses: codeandsolder/ci-workflows/.github/workflows/workflow-concurrency.yml@4dd30f26ac91d538647933e388e1ac76d44b06be # ci-release
+    uses: codeandsolder/ci-workflows/.github/workflows/workflow-concurrency.yml@86399778ef5227b16632892d7c6b84805c1732af # ci-release
