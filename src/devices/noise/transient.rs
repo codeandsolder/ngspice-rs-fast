@@ -50,6 +50,8 @@ pub fn telegraph_covariance(
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::*;
     #[test]
     fn sample_knot_white_psd_and_power_agree() {
@@ -66,7 +68,7 @@ mod tests {
         assert!((p - 0.8).abs() < 1e-14);
         let c0 = telegraph_covariance(3., 2., 8., 0.);
         let c1 = telegraph_covariance(3., 2., 8., 1.);
-        assert!((c0 - 9. * 0.8 * 0.2).abs() < 1e-14);
+        assert!((oracle_math::sub_product(c0, 9. * 0.8, 0.2)).abs() < 1e-14);
         assert!((c1 / c0 - (-0.625_f64).exp()).abs() < 1e-14);
     }
 }

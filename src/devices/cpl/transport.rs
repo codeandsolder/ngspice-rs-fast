@@ -1345,7 +1345,8 @@ mod tests {
                 for col in row..conductors {
                     let diagonal = row == col;
                     r.push(if diagonal {
-                        20. + 0.1 * mode
+                        let offset = 0.1 * mode;
+                        20. + offset
                     } else if coupled {
                         0.15
                     } else {
@@ -1418,7 +1419,7 @@ mod tests {
             1.,
             &[0.05, 0.001, 0.08],
             &[250e-9, 0., 400e-9],
-            &[0.000001, 0., 0.000002],
+            &[0.000_001, 0., 0.000_002],
             &[100e-12, 0., 160e-12],
             CoupledLineLimits::default(),
         )
@@ -1454,7 +1455,9 @@ mod tests {
                 let a = full.get(i);
                 let b = reduced.get(j);
                 match (a, b) {
-                    (Some(a), Some(b)) if a.time.hi == b.time.hi => {
+                    (Some(a), Some(b))
+                        if a.time.hi.partial_cmp(&b.time.hi) == Some(std::cmp::Ordering::Equal) =>
+                    {
                         omitted += (a.impulse - b.impulse).abs();
                         i += 1;
                         j += 1;

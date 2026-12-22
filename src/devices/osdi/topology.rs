@@ -306,6 +306,8 @@ mod tests {
 
     #[test]
     fn collapse_transitive_chains_cycles_and_ground() -> anyhow::Result<()> {
+        use Coordinate::{Ground, Internal, Terminal};
+
         let hints = [
             pair(4, Some(3)),
             pair(3, Some(1)),
@@ -316,7 +318,7 @@ mod tests {
             pair(7, Some(8)),
         ];
         let topology = InstanceTopology::new(9, 2, &hints, &[true; 7])?;
-        use Coordinate::{Ground, Internal, Terminal};
+
         assert_eq!(
             topology.mapping(),
             [
@@ -337,6 +339,8 @@ mod tests {
 
     #[test]
     fn retain_distinct_connected_terminals_and_ignore_inactive_hints() -> anyhow::Result<()> {
+        use Coordinate::{Ground, Internal, Terminal};
+
         let hints = [
             pair(0, Some(1)),
             pair(0, None),
@@ -348,7 +352,7 @@ mod tests {
         ];
         let topology =
             InstanceTopology::new(5, 2, &hints, &[true, true, true, true, true, true, false])?;
-        use Coordinate::{Ground, Internal, Terminal};
+
         assert_eq!(
             topology.mapping(),
             [Terminal(0), Terminal(1), Terminal(0), Ground, Internal(0)]
@@ -359,8 +363,10 @@ mod tests {
 
     #[test]
     fn omitted_terminal_is_an_internal_unknown_until_collapsed() -> anyhow::Result<()> {
-        let topology = InstanceTopology::new(4, 1, &[pair(2, Some(1))], &[true])?;
         use Coordinate::{Internal, Terminal};
+
+        let topology = InstanceTopology::new(4, 1, &[pair(2, Some(1))], &[true])?;
+
         assert_eq!(
             topology.mapping(),
             [Terminal(0), Internal(0), Internal(0), Internal(1)]

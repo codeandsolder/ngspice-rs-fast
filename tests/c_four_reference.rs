@@ -22,6 +22,8 @@
 //! Nothing here reads or rewrites a committed golden, and the deck uses PULSE
 //! (the periodic source this front end supports) rather than a `sin(...)` source.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::f64::consts::PI;
@@ -168,7 +170,8 @@ fn compare(
     );
     let ours_percent = ours.thd * 100.0;
     assert!(
-        (ours_percent - c_thd_percent).abs() <= 0.01 * c_thd_percent.abs() + 0.05,
+        (ours_percent - c_thd_percent).abs()
+            <= oracle_math::product_add(0.01, c_thd_percent.abs(), 0.05),
         "{tag}: THD: port {ours_percent} %, C {c_thd_percent} %"
     );
 
@@ -185,11 +188,16 @@ fn compare(
             // the port's count is smaller, which the loop below checks.
             continue;
         };
-        assert_eq!(harmonic.frequency, row.order as Real * ours.fundamental);
+        assert_eq!(harmonic.frequency, Real::from(row.order) * ours.fundamental);
         compared_magnitudes += 1;
         let error = (harmonic.amplitude - row.magnitude).abs();
         assert!(
-            error <= magnitude_relative * row.magnitude.abs() + magnitude_floor,
+            error
+                <= oracle_math::product_add(
+                    magnitude_relative,
+                    row.magnitude.abs(),
+                    magnitude_floor
+                ),
             "{tag}: harmonic {} magnitude: port {}, C {} (error {error})",
             row.order,
             harmonic.amplitude,
@@ -200,7 +208,7 @@ fn compare(
             continue;
         }
         compared_phases += 1;
-        let ours_degrees = harmonic.phase * 180.0 / PI;
+        let ours_degrees = oracle_math::product(harmonic.phase, 180.0) / PI;
         let difference = (ours_degrees - row.phase_degrees).abs();
         let wrapped = if difference > 180.0 {
             360.0 - difference

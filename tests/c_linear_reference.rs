@@ -1,4 +1,7 @@
 //! Opt-in live C validation. `NGSPICE_BIN` must name the external reference binary.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, RawFile};
@@ -74,7 +77,7 @@ fn compare_with_c(
                 column[upper].re
             } else {
                 let f = (t - time[lower].re) / (time[upper].re - time[lower].re);
-                (1. - f) * column[lower].re + f * column[upper].re
+                oracle_math::product_add(1. - f, column[lower].re, f * column[upper].re)
             };
             let ours = got.value(name, i).unwrap().re;
             assert!(

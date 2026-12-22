@@ -64,7 +64,7 @@ fn dump(name: &str, body: &str) {
         .unwrap();
     let plan = config.plan_for(&netlist.analyses[0]).unwrap();
     let plots = plan.run_plots(&mut observer, &config.context()).unwrap();
-    let observed = &plots[0];
+    let observed_plot = &plots[0];
     for key in [
         "@m1[id]",
         "@m1[gm]",
@@ -75,7 +75,7 @@ fn dump(name: &str, body: &str) {
         "i(vdd)",
         "i(vb)",
     ] {
-        if let Some(value) = observed.value(key, 0) {
+        if let Some(value) = observed_plot.value(key, 0) {
             println!("BSIM4_ASK {name} {key} {:+.17e}", value.re);
         }
     }
@@ -103,7 +103,7 @@ fn dump(name: &str, body: &str) {
 fn bsim4_amplifier_dc_matrix() {
     dump(
         "amplifier",
-        r####"BSIM4 nmos amplifier op
+        r"BSIM4 nmos amplifier op
 vdd dd 0 1.0
 rl dd d 1k
 vg g 0 dc 0.7 ac 1
@@ -126,7 +126,7 @@ cl d 0 2f
 + rshg=0.4 rbpb=5 rbpd=15 rbps=15 rbdb=15 rbsb=15
 .op
 .save all @m1[id] @m1[gm] @m1[gds] @m1[gmbs] @m1[ibd] @m1[ibs] @m1[igs] @m1[igd] @m1[igb] @m1[igcs] @m1[igcd] @m1[isub] @m1[vth] @m1[vdsat] @m1[vgs] @m1[vds] @m1[vbs]
-.end"####,
+.end",
     );
 }
 
@@ -135,7 +135,7 @@ cl d 0 2f
 fn bsim4_width_dc_matrix() {
     dump(
         "width",
-        r####"BSIM4 nmos width sweep
+        r"BSIM4 nmos width sweep
 vdd dd 0 1.0
 rl dd d 1k
 vg g 0 dc 0.7 ac 1
@@ -158,6 +158,6 @@ cl d 0 2f
 + rshg=0.4 rbpb=5 rbpd=15 rbps=15 rbdb=15 rbsb=15
 .op
 .save all @m1[id] @m1[gm] @m1[gds] @m1[gmbs] @m1[ibd] @m1[ibs] @m1[igs] @m1[igd] @m1[igb] @m1[igcs] @m1[igcd] @m1[isub] @m1[vth] @m1[vdsat] @m1[vgs] @m1[vds] @m1[vbs]
-.end"####,
+.end",
     );
 }

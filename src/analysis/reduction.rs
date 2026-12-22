@@ -186,8 +186,8 @@ mod tests {
             }
         }
         let mut norm = ScaledSquares::new();
-        norm.add_scaled(split(1e-100).unwrap(), [(1e-300, 1.)].into_iter());
-        norm.add_scaled(split(1e100).unwrap(), [(1e300, 1.)].into_iter());
+        norm.add_scaled(split(1e-100).unwrap(), std::iter::once((1e-300, 1.)));
+        norm.add_scaled(split(1e100).unwrap(), std::iter::once((1e300, 1.)));
         assert!(
             (norm.root_mean_scaled(split(1e100).unwrap()) - 1e300).abs()
                 <= 4. * f64::EPSILON * 1e300

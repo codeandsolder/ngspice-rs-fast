@@ -2,6 +2,9 @@
 //! analytic derivatives for every `inpptree.c` function (finite-difference
 //! checks), C's value quirks, the `ASRCload` stamps and the consistency of
 //! the Newton residual with its Jacobian, and explicit errors.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -247,8 +250,14 @@ fn values_follow_the_c_functions() {
     assert_eq!(at("hertz + v(a)"), 50.);
     // sin/cos/tan reduce their argument like C's MODULUS before evaluating.
     let x: Real = 100.;
-    let reduced =
-        x - Real::from((x / (2. * std::f64::consts::PI)) as i32) * 2. * std::f64::consts::PI;
+    let reduced = oracle_math::sub_product(
+        x,
+        Real::from(
+            oracle_math::truncated_i32(x / (2. * std::f64::consts::PI))
+                .expect("bounded reference quotient"),
+        ) * 2.,
+        std::f64::consts::PI,
+    );
     assert_eq!(at("sin(100 + v(a))"), reduced.sin());
 }
 
@@ -287,7 +296,9 @@ fn negative_signed_power_has_its_physical_nonzero_slope() {
     let program = program("pwr(v(a) - 3, 2.5)");
     let evaluation = program.evaluate(&environment(&[-0.3])).unwrap();
     assert!((evaluation.value + 3.3_f64.powf(2.5)).abs() < 1e-12);
-    assert!((evaluation.gradient[0] - 2.5 * 3.3_f64.powf(1.5)).abs() < 1e-12);
+    assert!(
+        (oracle_math::sub_product(evaluation.gradient[0], 2.5, 3.3_f64.powf(1.5))).abs() < 1e-12
+    );
 }
 
 #[test]
@@ -440,7 +451,7 @@ fn residual(circuit: &Circuit, x: &Vector) -> Vec<Real> {
     let (a, b) = load(circuit, x, &ModelContext::default());
     let mut r: Vec<Real> = b.as_slice().iter().map(|v| -v).collect();
     for t in a.triplets() {
-        r[t.row] += t.value * x.as_slice()[t.col];
+        r[t.row] += oracle_math::product(t.value, x.as_slice()[t.col]);
     }
     r
 }
@@ -449,7 +460,7 @@ fn residual(circuit: &Circuit, x: &Vector) -> Vec<Real> {
 fn newton_residuals_are_consistent_with_their_jacobians() {
     // The linearised load A(x0) x0 - b(x0) is the physical residual, and its
     // finite-difference Jacobian is A(x0) for every row a B source touches.
-    let c = circuit(
+    let device_circuit = circuit(
         "vin in 0 dc 1\nrin in 0 1k\nvx x 0 dc 0.5\nrx x 0 2k\n\
          b1 o1 0 v=exp(v(in,x))*i(vx) + sqrt(1 + v(o2)^2) m=2 tc1=1m temp=40\n\
          r1 o1 0 1k\n\
@@ -458,22 +469,33 @@ fn newton_residuals_are_consistent_with_their_jacobians() {
          e1 o4 0 value={v(o1)*v(o3) + i(b1)*100}\nr4 o4 0 1k",
     )
     .unwrap();
-    let n = c.unknown_count();
-    let mut x = Vector::zeros(n);
-    for (row, value) in x.as_mut_slice().iter_mut().enumerate() {
-        *value = 0.3 + 0.17 * row as Real - 0.05 * (row % 3) as Real;
+    let unknown_count = device_circuit.unknown_count();
+    let mut state_vector = Vector::zeros(unknown_count);
+    for (row, value) in state_vector.as_mut_slice().iter_mut().enumerate() {
+        *value = oracle_math::sub_product(
+            oracle_math::add_product(
+                0.3,
+                0.17,
+                oracle_math::exact_integer(row).expect("reference integer fits binary64"),
+            ),
+            0.05,
+            oracle_math::exact_integer(row % 3).expect("reference integer fits binary64"),
+        );
     }
-    let (a, _) = load(&c, &x, &ModelContext::default());
-    let dense = |row: usize, col: usize| a.get(row, col);
-    for col in 0..n {
-        let h = 1e-6 * x.as_slice()[col].abs().max(1.);
-        let mut up = x.clone();
-        up.as_mut_slice()[col] += h;
-        let mut down = x.clone();
-        down.as_mut_slice()[col] -= h;
-        let (ru, rd) = (residual(&c, &up), residual(&c, &down));
-        for row in 0..n {
-            let numeric = (ru[row] - rd[row]) / (2. * h);
+    let (jacobian, _) = load(&device_circuit, &state_vector, &ModelContext::default());
+    let dense = |row: usize, col: usize| jacobian.get(row, col);
+    for col in 0..unknown_count {
+        let increment = 1e-6 * state_vector.as_slice()[col].abs().max(1.);
+        let mut up = state_vector.clone();
+        up.as_mut_slice()[col] += increment;
+        let mut down = state_vector.clone();
+        down.as_mut_slice()[col] -= increment;
+        let (ru, rd) = (
+            residual(&device_circuit, &up),
+            residual(&device_circuit, &down),
+        );
+        for row in 0..unknown_count {
+            let numeric = (ru[row] - rd[row]) / (2. * increment);
             let analytic = dense(row, col);
             assert!(
                 (numeric - analytic).abs() <= 1e-6 * analytic.abs().max(1.),
@@ -485,29 +507,34 @@ fn newton_residuals_are_consistent_with_their_jacobians() {
 
 #[test]
 fn voltage_and_current_outputs_stamp_like_asrcload() {
-    let c = circuit(
+    let device_circuit = circuit(
         "vin in 0 dc 1\nrin in 0 1k\nb1 o 0 v=3*v(in)^2 m=2\nr1 o 0 1k\n\
          b2 p q i=5m*v(in)^3\nrp p 0 1k\nrq q 0 1k",
     )
     .unwrap();
-    let n = c.unknown_count();
-    let mut x = Vector::zeros(n);
-    let (input, o, p, q) = (row(&c, "in"), row(&c, "o"), row(&c, "p"), row(&c, "q"));
-    x.as_mut_slice()[input] = 0.5;
-    let (a, b) = load(&c, &x, &ModelContext::default());
-    let k = branch(&c, "b1");
+    let unknown_count = device_circuit.unknown_count();
+    let mut state_vector = Vector::zeros(unknown_count);
+    let (input, o, p, q) = (
+        row(&device_circuit, "in"),
+        row(&device_circuit, "o"),
+        row(&device_circuit, "p"),
+        row(&device_circuit, "q"),
+    );
+    state_vector.as_mut_slice()[input] = 0.5;
+    let (matrix, rhs) = load(&device_circuit, &state_vector, &ModelContext::default());
+    let branch_row = branch(&device_circuit, "b1");
     // v(o) - m f = m (f - f' x0): f = 0.75, f' = 3 at 0.5, m = 2.
-    assert_eq!(a.get(o, k), 1.);
-    assert_eq!(a.get(k, o), 1.);
-    assert_eq!(a.get(k, input), -6.);
-    assert!((b.as_slice()[k] - 2. * (0.75 - 1.5)).abs() < 1e-15);
+    assert_eq!(matrix.get(o, branch_row), 1.);
+    assert_eq!(matrix.get(branch_row, o), 1.);
+    assert_eq!(matrix.get(branch_row, input), -6.);
+    assert!((oracle_math::sub_product(rhs.as_slice()[branch_row], 2., 0.75 - 1.5)).abs() < 1e-15);
     // The current 5m v^3 flows from p through the source to q.
     let g = 15e-3 * 0.25;
-    assert!((a.get(p, input) - g).abs() < 1e-18);
-    assert!((a.get(q, input) + g).abs() < 1e-18);
-    let equivalent = 5e-3 * 0.125 - g * 0.5;
-    assert!((b.as_slice()[p] + equivalent).abs() < 1e-18);
-    assert!((b.as_slice()[q] - equivalent).abs() < 1e-18);
+    assert!((matrix.get(p, input) - g).abs() < 1e-18);
+    assert!((matrix.get(q, input) + g).abs() < 1e-18);
+    let equivalent = oracle_math::product_sub(5e-3, 0.125, g * 0.5);
+    assert!((rhs.as_slice()[p] + equivalent).abs() < 1e-18);
+    assert!((rhs.as_slice()[q] - equivalent).abs() < 1e-18);
 }
 
 #[test]
@@ -520,8 +547,8 @@ fn the_ac_jacobian_is_the_bias_point_derivative() {
         .unwrap();
     let (input, p) = (row(&c, "in"), row(&c, "p"));
     assert_eq!(system.a.get(branch(&c, "b1"), input), -3.);
-    assert!((system.a.get(p, input) + 2e-3 * 0.5_f64.exp()).abs() < 1e-18);
-    assert!(system.e.triplets().is_empty());
+    assert!((oracle_math::add_product(system.a.get(p, input), 2e-3, 0.5_f64.exp())).abs() < 1e-18);
+    assert_eq!(system.e.triplets(), []);
 }
 
 #[test]
@@ -700,7 +727,7 @@ fn behavioural_output_trials_do_not_replace_the_accepted_observation() {
     let accepted = history.clone();
     for v in [2e-6, 3e-6, -4e-6] {
         let (_, rejected) = load_at(v, &history);
-        assert!((rejected.values()[slot] - 1e9 * v.powi(2)).abs() < 1e-17);
+        assert!((oracle_math::sub_product(rejected.values()[slot], 1e9, v.powi(2))).abs() < 1e-17);
         drop(rejected);
         assert_eq!(history, accepted);
     }
@@ -741,8 +768,8 @@ fn series_probe_elimination_preserves_the_physical_residual_and_jacobian() {
         (kcl, derivative)
     };
     for v in [-7e-6_f64, 0., 1e-5, 2e-5] {
-        let expected = v / 100. + 1e9 * v.powi(3) - 1.1e-6;
-        let slope = 0.01 + 3e9 * v.powi(2);
+        let expected = oracle_math::add_product(v / 100., 1e9, v.powi(3)) - 1.1e-6;
+        let slope = oracle_math::add_product(0.01, 3e9, v.powi(2));
         for c in [&direct, &probed] {
             let (r, j) = reduced(c, v);
             assert!((r - expected).abs() < 1e-18, "v={v:e}, r={r:e}");
@@ -796,7 +823,7 @@ fn explicit_caret_and_complex_real_powers_are_distinct() {
         }
     }
     let result = caret.evaluate(&environment(&[-2., 3.])).unwrap();
-    assert!((result.gradient[1] - 1842.068_074_4).abs() < 1e-7);
+    assert!((result.gradient[1] - 1_842.068_074_4).abs() < 1e-7);
     let result = real.evaluate(&environment(&[-2., 3.])).unwrap();
     assert!((result.gradient[1] + 5.545_177_444_5).abs() < 1e-10);
     assert!(caret.evaluate(&environment(&[-2., 0.5])).is_err());

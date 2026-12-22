@@ -96,17 +96,20 @@ pub(super) struct BoundPwlResistor {
     initial: Option<usize>,
 }
 
-type Identity = (String, String, String);
+type Identity = (String, Vec<String>, String);
 pub(super) type BoundResistors = BTreeMap<String, BoundPwlResistor>;
 
 /// Declaration index: artifact, lexical definition, emitted law anchor.
 #[derive(Default)]
 pub(super) struct Index(BTreeMap<Identity, BoundPwlResistor>);
 
-fn identity(device: &DeviceInstance, definition: &str) -> Option<Identity> {
+fn identity(device: &DeviceInstance, definition: &[String]) -> Option<Identity> {
     Some((
         device.location.path().file_name()?.to_str()?.to_owned(),
-        definition.to_ascii_lowercase(),
+        definition
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect(),
         device.name.to_ascii_lowercase(),
     ))
 }
@@ -151,18 +154,14 @@ fn validate_anchor(
 impl Index {
     pub(super) fn new(
         netlist: &Netlist,
+        dependencies: &crate::netlist::SubcircuitDependencies,
         declarations: &[PreparedPwlResistor],
     ) -> SpiceResult<Self> {
         if declarations.is_empty() {
             return Ok(Self::default());
         }
         let mut cards = BTreeMap::new();
-        for (definition, devices) in std::iter::once(("", netlist.devices.as_slice())).chain(
-            netlist
-                .subcircuits
-                .iter()
-                .map(|definition| (definition.name.as_str(), definition.devices.as_slice())),
-        ) {
+        for (definition, devices) in dependencies.device_scopes(netlist) {
             for card in devices {
                 if let Some(key) = identity(card, definition) {
                     cards
@@ -176,15 +175,11 @@ impl Index {
         let mut seen = std::collections::BTreeSet::new();
         let mut anchors = std::collections::BTreeSet::new();
         for declaration in declarations {
-            if declaration.scope.len() > 1 {
-                return Err(SpiceError::circuit(
-                    "nested prepared resistor definition is unsupported",
-                ));
-            }
-            let definition = declaration
+            let definition: Vec<String> = declaration
                 .scope
-                .first()
-                .map_or_else(String::new, |name| name.to_ascii_lowercase());
+                .iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect();
             let key = |name: &str| {
                 (
                     declaration.artifact.clone(),
@@ -246,7 +241,7 @@ impl Index {
     pub(super) fn get(
         &self,
         device: &DeviceInstance,
-        definition: &str,
+        definition: &[String],
     ) -> Option<BoundPwlResistor> {
         if self.0.is_empty() {
             return None;

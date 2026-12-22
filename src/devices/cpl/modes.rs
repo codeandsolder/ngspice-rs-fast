@@ -339,9 +339,9 @@ mod tests {
             let v1 = modes.voltage_basis[2 + mode];
             close(v0.abs(), v1.abs(), 1e-6);
             if mode == 0 {
-                assert!(v0.signum() == v1.signum());
+                assert_eq!(v0.signum(), v1.signum());
             } else {
-                assert!(v0.signum() != v1.signum());
+                assert_ne!(v0.signum(), v1.signum());
             }
         }
     }
@@ -366,8 +366,12 @@ mod tests {
                 let mut cv = 0.;
                 let mut li = 0.;
                 for k in 0..n {
-                    cv += line.c.data()[row * n + k] * modes.voltage_basis[k * n + mode];
-                    li += line.l.data()[row * n + k] * modes.current_basis[k * n + mode];
+                    let current_term =
+                        line.c.data()[row * n + k] * modes.voltage_basis[k * n + mode];
+                    cv += current_term;
+                    let voltage_term =
+                        line.l.data()[row * n + k] * modes.current_basis[k * n + mode];
+                    li += voltage_term;
                 }
                 close(cv, modes.current_basis[row * n + mode], 1e-17);
                 close(li, lambda * modes.voltage_basis[row * n + mode], 1e-13);
@@ -377,58 +381,65 @@ mod tests {
             for second in 0..n {
                 let mut overlap = 0.;
                 for row in 0..n {
-                    overlap += modes.voltage_basis[row * n + first]
+                    let term = modes.voltage_basis[row * n + first]
                         * modes.current_basis[row * n + second];
+                    overlap += term;
                 }
                 close(overlap, f64::from(u8::from(first == second)), 5e-12);
             }
         }
     }
 
+    fn noncommuting_fixture(order: usize) -> CoupledLinePlan {
+        use crate::maths::Matrix;
+        let mut left = vec![0.0_f64; order * order];
+        let mut right = vec![0.0_f64; order * order];
+        for row in 0..order {
+            for col in 0..order {
+                let signed = |x: usize| f64::from(u16::try_from(x % 11).unwrap()) - 5.;
+                left[row * order + col] = if row == col {
+                    1.
+                } else {
+                    0.012 * signed(row * 7 + col * 13 + 2)
+                };
+                right[row * order + col] = if row == col {
+                    1.3
+                } else {
+                    0.009 * signed(row * 17 + col * 3 + 4)
+                };
+            }
+        }
+        let mut inductance = Matrix::zeros(order, order).unwrap();
+        let mut capacitance = Matrix::zeros(order, order).unwrap();
+        for row in 0..order {
+            for col in 0..order {
+                let mut l = 0.;
+                let mut c = 0.;
+                for k in 0..order {
+                    let inductance_term = left[k * order + row] * left[k * order + col];
+                    l += inductance_term;
+                    let capacitance_term = right[k * order + row] * right[k * order + col];
+                    c += capacitance_term;
+                }
+                inductance.set(row, col, l * 4e-9).unwrap();
+                capacitance.set(row, col, c * 2e-12).unwrap();
+            }
+        }
+        CoupledLinePlan::new(
+            0.83,
+            Matrix::zeros(order, order).unwrap(),
+            inductance,
+            Matrix::zeros(order, order).unwrap(),
+            capacitance,
+            CoupledLineLimits::default(),
+        )
+        .unwrap()
+    }
+
     #[test]
     fn large_noncommuting_cables_reconstruct_every_physical_modal_equation() {
-        use crate::maths::Matrix;
         for order in [3, 8, 16, 32] {
-            let mut left = vec![0.0_f64; order * order];
-            let mut right = vec![0.0_f64; order * order];
-            for row in 0..order {
-                for col in 0..order {
-                    let signed = |x: usize| f64::from(u16::try_from(x % 11).unwrap()) - 5.;
-                    left[row * order + col] = if row == col {
-                        1.
-                    } else {
-                        0.012 * signed(row * 7 + col * 13 + 2)
-                    };
-                    right[row * order + col] = if row == col {
-                        1.3
-                    } else {
-                        0.009 * signed(row * 17 + col * 3 + 4)
-                    };
-                }
-            }
-            let mut inductance = Matrix::zeros(order, order).unwrap();
-            let mut capacitance = Matrix::zeros(order, order).unwrap();
-            for row in 0..order {
-                for col in 0..order {
-                    let mut l = 0.;
-                    let mut c = 0.;
-                    for k in 0..order {
-                        l += left[k * order + row] * left[k * order + col];
-                        c += right[k * order + row] * right[k * order + col];
-                    }
-                    inductance.set(row, col, l * 4e-9).unwrap();
-                    capacitance.set(row, col, c * 2e-12).unwrap();
-                }
-            }
-            let line = CoupledLinePlan::new(
-                0.83,
-                Matrix::zeros(order, order).unwrap(),
-                inductance,
-                Matrix::zeros(order, order).unwrap(),
-                capacitance,
-                CoupledLineLimits::default(),
-            )
-            .unwrap();
+            let line = noncommuting_fixture(order);
             let modes = line.exact_lc_modes().unwrap();
             assert_eq!(modes.conductors, order);
             let mut summed_lambdas = 0.;
@@ -449,31 +460,32 @@ mod tests {
                         cv_mass += current_term.abs();
                         li_mass += voltage_term.abs();
                     }
-                    let expected_i = modes.current_basis[row * order + mode];
-                    let expected_li = lambda * modes.voltage_basis[row * order + mode];
+                    let expected_current = modes.current_basis[row * order + mode];
+                    let expected_voltage = lambda * modes.voltage_basis[row * order + mode];
                     // Backward error is measured against the absolute sum
                     // of the dot-product terms, never a near-zero component.
                     // Component-wise relative error is undefined for a
                     // physically valid mode containing cancellations.
                     let budget = 64. * f64::from(u32::try_from(order).unwrap()) * f64::EPSILON;
                     assert!(
-                        (cv - expected_i).abs()
-                            <= budget * (cv_mass + expected_i.abs()).max(f64::MIN_POSITIVE),
+                        (cv - expected_current).abs()
+                            <= budget * (cv_mass + expected_current.abs()).max(f64::MIN_POSITIVE),
                         "C V=I: {order} conductors mode={mode} row={row}, residual={:.17e}",
-                        cv - expected_i
+                        cv - expected_current
                     );
                     assert!(
-                        (li - expected_li).abs()
-                            <= budget * (li_mass + expected_li.abs()).max(f64::MIN_POSITIVE),
+                        (li - expected_voltage).abs()
+                            <= budget * (li_mass + expected_voltage.abs()).max(f64::MIN_POSITIVE),
                         "L I=lambda V: {order} conductors mode={mode} row={row}, residual={:.17e}",
-                        li - expected_li
+                        li - expected_voltage
                     );
                 }
                 for other in 0..order {
                     let mut overlap = 0.;
                     for row in 0..order {
-                        overlap += modes.voltage_basis[row * order + mode]
+                        let term = modes.voltage_basis[row * order + mode]
                             * modes.current_basis[row * order + other];
+                        overlap += term;
                     }
                     assert!(
                         (overlap - f64::from(u8::from(mode == other))).abs() < 3e-11,
@@ -484,7 +496,8 @@ mod tests {
             let mut trace_lc = 0.;
             for row in 0..order {
                 for col in 0..order {
-                    trace_lc += line.l.data()[row * order + col] * line.c.data()[col * order + row];
+                    let term = line.l.data()[row * order + col] * line.c.data()[col * order + row];
+                    trace_lc += term;
                 }
             }
             assert!(

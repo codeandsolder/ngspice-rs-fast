@@ -78,7 +78,7 @@ fn relative_sources_expand_in_order_and_inherit_the_insertion_scope() {
             .collect::<Vec<_>>(),
         ["q1", "r1"]
     );
-    assert!(n.models.is_empty());
+    assert_eq!(n.models, [] as [ngspice_rs::netlist::ast::ModelCard; 0]);
     assert_eq!(s.models[0].name, "qm");
     assert_eq!(
         s.cards.iter().map(|c| c.kind).collect::<Vec<_>>(),

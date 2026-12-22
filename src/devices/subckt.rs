@@ -19,7 +19,10 @@
 //! is the dotted chain of instance names from the root (`xout`, then
 //! `xout.x1`). Devices are renamed `<designator>.<instance-path>.<name>`
 //! (`r.xout.r2`, `r.xout.x1.r1`); an `X` instance's own name drops the
-//! duplicated designator. An F/H controlling-source reference is renamed the
+//! duplicated designator. Lexically nested definitions introduce a new
+//! expansion stage, repeating the device designator (for example
+//! `r.xout.r.x1.r1`) and separating model names with colons. An F/H
+//! controlling-source reference is renamed the
 //! same way (`vin` inside `x1` becomes `v.x1.vin`), so it always names a device
 //! of the same instance, as in C. Two instances of the same definition therefore never
 //! share a node, a device or a branch current, whatever the values of their
@@ -35,7 +38,7 @@
 //!
 //! # Not ported
 //!
-//! Nested `.subckt` definitions inside a body, unresolved source directives,
+//! Unresolved source directives
 //! and analysis cards inside a body are rejected explicitly rather than ignored.
 //! Resolved includes already contribute their materialized cards in source order.
 
@@ -130,8 +133,8 @@ pub struct ExpandedNetlist {
     pub prepared_waveforms: Vec<(String, super::prepared_waveform::PreparedForcing)>,
     pub(super) prepared_resistors: super::pwl_resistor::BoundResistors,
     pub(super) prepared_bsim3_instances: BTreeMap<String, String>,
-    /// Root `.model` cards in declaration order, then each instance's renamed
-    /// local models in first-reference order.
+    /// Retained ordinary models in expanded source order, plus occurrence-bound
+    /// statistical material. The original source deck retains the full catalog.
     pub models: Vec<ModelCard>,
     /// Instantiated options in expanded card order, with local expressions resolved.
     pub options: Vec<OptionCard>,
@@ -165,8 +168,8 @@ struct HierarchyBindings {
 /// circuit, node table and AST untouched.
 ///
 /// # Errors
-/// Unknown subcircuit names, arity mismatches, circular definitions, nested
-/// definitions or unresolved includes/body analysis cards, non-literal parameter values,
+/// Unknown subcircuit names, arity mismatches, circular definitions,
+/// unresolved includes/body analysis cards, non-literal parameter values,
 /// parameter evaluation failures and exceeded [`SubcircuitLimits`]. Each error
 /// carries the location of the card that caused it, which for a body device is
 /// the location inside the definition.
@@ -240,13 +243,13 @@ pub(crate) fn expand_with_prepared_output(
         dependencies,
     }: ExpansionBindings<'_>,
 ) -> SpiceResult<ExpandedNetlist> {
-    let waveforms = PreparedIndex::new(netlist, declarations.waveforms)?;
-    let resistors = super::pwl_resistor::Index::new(netlist, declarations.pwl_resistors)?;
+    let waveforms = PreparedIndex::new(netlist, dependencies, declarations.waveforms)?;
+    let resistors =
+        super::pwl_resistor::Index::new(netlist, dependencies, declarations.pwl_resistors)?;
     let sequence = expansion_plan(ScopeView::from(netlist), output, measurements)?;
     check_acyclic(netlist, dependencies)?;
-    let active = dependencies.active();
     let global_nodes = netlist
-        .global_node_names_for(active)
+        .global_node_names_for(dependencies)
         .into_iter()
         .map(str::to_ascii_lowercase)
         .chain(["0".to_owned()])
@@ -262,22 +265,27 @@ pub(crate) fn expand_with_prepared_output(
                 hoisted_fourier.extend(side_card(fourier, index, &card.source.location)?.cloned());
             }
             (ScopedCardKind::Subcircuit(index), ScopeEntry::Subcircuit(definition))
-                if active[index] =>
+                if dependencies.root_retained(index) =>
             {
-                hoisted_fourier.extend(definition.fourier.iter().cloned());
+                hoist_definition_fourier(definition, &mut hoisted_fourier);
             }
             _ => {}
         }
     }
     if netlist.cards.is_empty() {
         hoisted_fourier.extend_from_slice(fourier);
+        for (index, definition) in netlist.subcircuits.iter().enumerate() {
+            if dependencies.root_retained(index) {
+                hoist_definition_fourier(definition, &mut hoisted_fourier);
+            }
+        }
     }
     let mut budget = EvalBudget::default();
     let binder = crate::netlist::prepared_initialization::Binder::new(netlist, root, &mut budget)?;
     let mut expander = Expander {
         binder,
         netlist,
-        definitions: dependencies.definitions(),
+        dependencies,
         model_demand: demand,
         limits,
         budget,
@@ -294,34 +302,30 @@ pub(crate) fn expand_with_prepared_output(
             ..Frontend::default()
         },
         global_nodes,
-        emitted_locals: BTreeSet::new(),
-        binned_bases: BTreeSet::new(),
         root_functions: root.functions().cloned(),
         plans: BTreeMap::new(),
         descendant_indices: RefCell::default(),
     };
-    let mut locals = vec![expander.root_models(root)];
+    let path = OccurrencePath::default();
+    let mut locals = vec![LocalModels::new(
+        netlist.models.clone(),
+        &demand.root.retained,
+        &path,
+        root,
+    )];
     let directives = Directives {
         lexical_scope: &[],
         devices: &netlist.devices,
-        definition: "",
         sequence: &sequence,
         initial_conditions: &netlist.initial_conditions,
         nodesets: &netlist.nodesets,
     };
     expander.expand_body(
-        "",
-        0,
+        &path,
         &HierarchyBindings::default(),
         root,
         &mut locals,
         &directives,
-    )?;
-    check_flattened_model_names(&expander.models, &expander.emitted_locals)?;
-    check_binned_bases(
-        &expander.models,
-        &expander.emitted_locals,
-        &expander.binned_bases,
     )?;
     Ok(ExpandedNetlist {
         prepared_initialization: expander
@@ -341,25 +345,50 @@ pub(crate) fn expand_with_prepared_output(
     })
 }
 
+fn hoist_definition_fourier(definition: &Subcircuit, output: &mut Vec<FourierCard>) {
+    if definition.cards.is_empty() {
+        output.extend(definition.fourier.iter().cloned());
+        for child in &definition.subcircuits {
+            hoist_definition_fourier(child, output);
+        }
+        return;
+    }
+    for card in &definition.cards {
+        match card.kind {
+            ScopedCardKind::Fourier(index) => output.extend(definition.fourier.get(index).cloned()),
+            ScopedCardKind::Subcircuit(index) => {
+                if let Some(child) = definition.subcircuits.get(index) {
+                    hoist_definition_fourier(child, output);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// A declaration is matched once against physical artifact provenance and
 /// lexical definition identity. Multiple occurrences then bind independently.
-type WaveformKey = (String, String, String);
+type WaveformKey = (String, Vec<String>, String);
 struct PreparedIndex<'a>(
     BTreeMap<WaveformKey, &'a model_normalize_ngspice::waveform::PreparedWaveform>,
 );
 
 impl<'a> PreparedIndex<'a> {
-    fn key(device: &DeviceInstance, definition: &str) -> Option<WaveformKey> {
+    fn key(device: &DeviceInstance, definition: &[String]) -> Option<WaveformKey> {
         let artifact = device.location.path().file_name()?.to_str()?;
         Some((
             artifact.to_owned(),
-            definition.to_ascii_lowercase(),
+            definition
+                .iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect(),
             device.name.to_ascii_lowercase(),
         ))
     }
 
     fn new(
         netlist: &Netlist,
+        dependencies: &SubcircuitDependencies,
         declarations: &'a [model_normalize_ngspice::waveform::PreparedWaveform],
     ) -> SpiceResult<Self> {
         let mut index = BTreeMap::new();
@@ -367,12 +396,7 @@ impl<'a> PreparedIndex<'a> {
             return Ok(Self(index));
         }
         let mut identities = BTreeMap::<WaveformKey, usize>::new();
-        for (definition, devices) in std::iter::once(("", netlist.devices.as_slice())).chain(
-            netlist
-                .subcircuits
-                .iter()
-                .map(|definition| (definition.name.as_str(), definition.devices.as_slice())),
-        ) {
+        for (definition, devices) in dependencies.device_scopes(netlist) {
             for device in devices
                 .iter()
                 .filter(|device| matches!(device.designator, 'v' | 'i'))
@@ -383,17 +407,13 @@ impl<'a> PreparedIndex<'a> {
             }
         }
         for declaration in declarations {
-            if declaration.scope.len() > 1 {
-                return Err(SpiceError::circuit(
-                    "nested prepared source definition is unsupported",
-                ));
-            }
             let key = (
                 declaration.artifact.clone(),
                 declaration
                     .scope
-                    .first()
-                    .map_or_else(String::new, |name| name.to_ascii_lowercase()),
+                    .iter()
+                    .map(|name| name.to_ascii_lowercase())
+                    .collect(),
                 declaration.source.to_ascii_lowercase(),
             );
             if identities.get(&key) != Some(&1) || index.insert(key, declaration).is_some() {
@@ -409,7 +429,7 @@ impl<'a> PreparedIndex<'a> {
     fn get(
         &self,
         device: &DeviceInstance,
-        definition: &str,
+        definition: &[String],
     ) -> Option<&'a model_normalize_ngspice::waveform::PreparedWaveform> {
         if self.0.is_empty() || !matches!(device.designator, 'v' | 'i') {
             return None;
@@ -436,19 +456,22 @@ impl DeclarationDemand {
         }
     }
 
-    fn mark(&mut self, declarations: &[usize], bound: bool) {
+    fn retain(&mut self, declarations: &[usize]) {
         for &index in declarations {
             self.retained[index] = true;
         }
-        if bound && let Some(&first) = declarations.first() {
+    }
+
+    fn bind(&mut self, declarations: &[usize]) {
+        if let Some(&first) = declarations.first() {
             self.bound[first] = true;
         }
     }
 }
 
-/// One immutable demand plan for root and definition-local declarations.
-/// Free model references propagate through active caller frames, without
-/// expanding every instance merely to determine which expressions matter.
+/// Source-level lexical retention and physically bound declarations are
+/// independent: unused nested syntax can retain an outer model, while only
+/// instantiated bodies contribute physical occurrences.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModelDemandPlan {
     pub(crate) root: DeclarationDemand,
@@ -457,84 +480,93 @@ pub(crate) struct ModelDemandPlan {
 
 impl ModelDemandPlan {
     pub(crate) fn new(netlist: &Netlist) -> Self {
-        if netlist.models.is_empty() && netlist.subcircuits.iter().all(|sub| sub.models.is_empty())
-        {
-            return Self {
-                root: DeclarationDemand::new(0),
-                definitions: vec![DeclarationDemand::new(0); netlist.subcircuits.len()],
-            };
-        }
         Self::with_dependencies(netlist, &SubcircuitDependencies::new(netlist))
     }
 
     fn with_dependencies(netlist: &Netlist, dependencies: &SubcircuitDependencies) -> Self {
-        let mut frames = Vec::with_capacity(netlist.subcircuits.len() + 1);
+        let mut frames = Vec::with_capacity(dependencies.len() + 1);
         frames.push(ModelDemandFrame::new(&netlist.models));
         frames.extend(
-            netlist
-                .subcircuits
-                .iter()
-                .map(|sub| ModelDemandFrame::new(&sub.models)),
+            (0..dependencies.len())
+                .map(|id| ModelDemandFrame::new(&dependencies.definition(netlist, id).models)),
         );
-        let mut pending = std::collections::VecDeque::new();
-        let bodies = std::iter::once((0, &netlist.devices)).chain(
-            netlist
-                .subcircuits
+        // The source pruner keeps nested syntax inside retained top-level
+        // definitions, even when no instance expands that nested syntax.
+        for (scope, devices) in
+            model_reference_scopes(netlist, dependencies, dependencies.retained())
+        {
+            let mut seen = BTreeSet::new();
+            for name in devices
                 .iter()
-                .zip(dependencies.active())
-                .enumerate()
-                .filter(|(_, (_, active))| **active)
-                .map(|(index, (sub, _))| (index + 1, &sub.devices)),
-        );
-        for (frame, devices) in bodies {
-            for device in devices {
-                let Some(name) = &device.model else { continue };
-                let name = name.to_ascii_lowercase();
-                if device.designator.eq_ignore_ascii_case(&'x') {
-                    if let Some(&target) = dependencies.definitions().get(&name) {
-                        frames[target + 1].parents.insert(frame);
+                .filter_map(model_reference)
+                .filter(|name| seen.insert(*name))
+            {
+                for id in lexical_model_frames(dependencies, scope) {
+                    if frames[id].retain(name) {
+                        break;
                     }
-                } else {
-                    pending.push_back((frame, name, device.designator.eq_ignore_ascii_case(&'m')));
                 }
             }
         }
-        while let Some((id, name, mos)) = pending.pop_front() {
-            let frame = &mut frames[id];
-            if !frame.seen.insert((name.clone(), mos)) {
-                continue;
-            }
-            let exact = frame.declarations.get(&name);
-            let bins = frame.declarations.bins(&name);
-            if exact.is_some() || (mos && bins.len() != 0) {
-                if let Some(declarations) = exact {
-                    frame.demand.mark(declarations, true);
+        // Physical lookup may ignore bins for non-M devices, but cannot
+        // resurrect declarations removed by source retention.
+        for (scope, devices) in model_reference_scopes(netlist, dependencies, dependencies.active())
+        {
+            let mut seen = BTreeSet::new();
+            for (name, mos) in devices
+                .iter()
+                .filter_map(|device| {
+                    model_reference(device).map(|name| (name, device.designator == 'm'))
+                })
+                .filter(|reference| seen.insert(*reference))
+            {
+                for id in lexical_model_frames(dependencies, scope) {
+                    if frames[id].bind(name, mos) {
+                        break;
+                    }
                 }
-                for declarations in bins {
-                    frame.demand.mark(declarations, exact.is_none());
-                }
-            } else {
-                pending.extend(
-                    frame
-                        .parents
-                        .iter()
-                        .map(|&parent| (parent, name.clone(), mos)),
-                );
             }
         }
-        let root = frames.remove(0).demand;
+        let mut demands = frames.into_iter().map(|frame| frame.demand);
         Self {
-            root,
-            definitions: frames.into_iter().map(|frame| frame.demand).collect(),
+            root: demands.next().unwrap_or_else(|| DeclarationDemand::new(0)),
+            definitions: demands.collect(),
         }
     }
+}
+
+fn model_reference(device: &DeviceInstance) -> Option<&str> {
+    if device.designator == 'x' {
+        None
+    } else {
+        device.model.as_deref()
+    }
+}
+
+fn lexical_model_frames(
+    dependencies: &SubcircuitDependencies,
+    scope: Option<usize>,
+) -> impl Iterator<Item = usize> + '_ {
+    std::iter::successors(Some(scope), move |id| id.map(|id| dependencies.owner(id)))
+        .map(|id| id.map_or(0, |id| id + 1))
+}
+
+fn model_reference_scopes<'a>(
+    netlist: &'a Netlist,
+    dependencies: &'a SubcircuitDependencies,
+    ids: impl Iterator<Item = usize> + 'a,
+) -> impl Iterator<Item = (Option<usize>, &'a [DeviceInstance])> + 'a {
+    std::iter::once((None, netlist.devices.as_slice())).chain(ids.map(move |id| {
+        (
+            Some(id),
+            dependencies.definition(netlist, id).devices.as_slice(),
+        )
+    }))
 }
 
 struct ModelDemandFrame {
     declarations: DeclarationIndex<Vec<usize>>,
     demand: DeclarationDemand,
-    parents: BTreeSet<usize>,
-    seen: BTreeSet<(String, bool)>,
 }
 
 impl ModelDemandFrame {
@@ -548,34 +580,101 @@ impl ModelDemandFrame {
         Self {
             declarations,
             demand: DeclarationDemand::new(cards.len()),
-            parents: BTreeSet::new(),
-            seen: BTreeSet::new(),
         }
+    }
+
+    fn retain(&mut self, name: &str) -> bool {
+        let mut found = if let Some(declarations) = self.declarations.get(name) {
+            self.demand.retain(declarations);
+            true
+        } else {
+            false
+        };
+        for declarations in self.declarations.bins(name) {
+            self.demand.retain(declarations);
+            found = true;
+        }
+        found
+    }
+
+    fn bind(&mut self, name: &str, mos: bool) -> bool {
+        let retained = |declarations: &[usize]| self.demand.retained[declarations[0]];
+        if let Some(declarations) = self.declarations.get(name).filter(|ids| retained(ids)) {
+            self.demand.bind(declarations);
+            return true;
+        }
+        if !mos {
+            return false;
+        }
+        let mut found = false;
+        for declarations in self.declarations.bins(name) {
+            if self.demand.retained[declarations[0]] {
+                self.demand.bind(declarations);
+                found = true;
+            }
+        }
+        found
     }
 }
 
-/// One frame's model identity. Ordinary model cards are moved into the
-/// flattened deck once; statistical declarations retain their defining scope
-/// and immutable source until each physical occurrence is bound.
-#[derive(Debug)]
-enum ModelMaterial {
-    Emitted(usize),
-    Pending(ModelCard),
-    Statistical {
-        card: ModelCard,
-        owner: Arc<ParamScope>,
-    },
-}
-
+/// A retained source model with its flattened native identity. Statistical
+/// material is realized per physical use in its defining parameter scope.
 #[derive(Debug)]
 struct LocalModel {
     name: String,
-    material: ModelMaterial,
+    card: ModelCard,
+    statistical_owner: Option<Arc<ParamScope>>,
 }
 
 impl LocalModel {
     const fn statistical(&self) -> bool {
-        matches!(self.material, ModelMaterial::Statistical { .. })
+        self.statistical_owner.is_some()
+    }
+}
+
+/// Declaration lookup is independent of emission order. Retained ordinary
+/// cards (including duplicate names) are emitted at their source card
+/// positions; occurrence-local statistical material is emitted on demand.
+struct LocalModels {
+    declarations: DeclarationIndex<LocalModel>,
+    cards: Vec<Option<ModelCard>>,
+}
+
+impl LocalModels {
+    fn new(
+        cards: Vec<ModelCard>,
+        retained: &[bool],
+        path: &OccurrencePath,
+        scope: &Arc<ParamScope>,
+    ) -> Self {
+        let mut declarations = DeclarationIndex::new();
+        let cards = cards
+            .into_iter()
+            .zip(retained)
+            .map(|(card, &retained)| {
+                if !retained {
+                    return None;
+                }
+                let name = path.model_name(&card.name);
+                let statistical = crate::netlist::elaborate::model_uses_statistics(&card, scope);
+                declarations.get_or_insert_with(&card.name, || LocalModel {
+                    name: name.clone(),
+                    card: card.clone(),
+                    statistical_owner: statistical.then(|| Arc::clone(scope)),
+                });
+                if statistical {
+                    None
+                } else {
+                    let mut card = card;
+                    card.name = name;
+                    Some(card)
+                }
+            })
+            .collect();
+        Self {
+            declarations,
+            cards,
+        }
     }
 }
 
@@ -589,12 +688,113 @@ struct Frontend {
     fourier: Vec<FourierCard>,
 }
 
+/// A lexical expansion stage ends at the invocation of its definition.
+/// Other intervening calls belong to that same dotted stage. Each nested
+/// source definition contributes another stage, independently of call depth.
+#[derive(Clone, Copy)]
+struct OccurrenceStage {
+    definition: usize,
+    end: usize,
+    frame: usize,
+}
+
+#[derive(Clone, Default)]
+struct OccurrencePath {
+    nodes: String,
+    stages: Vec<OccurrenceStage>,
+    depth: usize,
+}
+
+impl OccurrencePath {
+    fn definition(&self) -> Option<usize> {
+        self.stages.last().map(|stage| stage.definition)
+    }
+
+    fn child(
+        &self,
+        dependencies: &SubcircuitDependencies,
+        target: usize,
+        name: &str,
+    ) -> Option<Self> {
+        let keep = match dependencies.owner(target) {
+            None => 0,
+            Some(owner) => {
+                self.stages
+                    .iter()
+                    .position(|stage| stage.definition == owner)?
+                    + 1
+            }
+        };
+        let mut nodes = self.nodes.clone();
+        if !nodes.is_empty() {
+            nodes.push('.');
+        }
+        nodes.push_str(name);
+        let mut stages = self.stages[..keep].to_vec();
+        let depth = self.depth + 1;
+        stages.push(OccurrenceStage {
+            definition: target,
+            end: nodes.len(),
+            frame: depth,
+        });
+        Some(Self {
+            nodes,
+            stages,
+            depth,
+        })
+    }
+
+    fn lexical_frames(&self) -> impl Iterator<Item = usize> + '_ {
+        self.stages
+            .iter()
+            .rev()
+            .map(|stage| stage.frame)
+            .chain(std::iter::once(0))
+    }
+
+    fn stage_names(&self) -> impl Iterator<Item = &str> {
+        let mut start = 0;
+        self.stages.iter().map(move |stage| {
+            let name = &self.nodes[start..stage.end];
+            start = stage.end + 1;
+            name
+        })
+    }
+
+    fn device_name(&self, name: &str, designator: char) -> String {
+        if designator == 'x' {
+            return if self.nodes.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{}.{name}", self.nodes)
+            };
+        }
+        let mut result = String::new();
+        for stage in self.stage_names() {
+            result.push(designator);
+            result.push('.');
+            result.push_str(stage);
+            result.push('.');
+        }
+        result.push_str(name);
+        result
+    }
+
+    fn model_name(&self, name: &str) -> String {
+        let mut result = String::new();
+        for stage in self.stage_names() {
+            result.push_str(stage);
+            result.push(':');
+        }
+        result.push_str(name);
+        result
+    }
+}
+
 struct Directives<'a> {
     /// Declaration identity, not the chain of invoking X instances. The
-    /// current native definition index contains root lexical definitions.
     lexical_scope: &'a [String],
     devices: &'a [DeviceInstance],
-    definition: &'a str,
     sequence: &'a [ExpansionItem<'a>],
     initial_conditions: &'a [NodeHintCard],
     nodesets: &'a [NodeHintCard],
@@ -603,6 +803,7 @@ struct Directives<'a> {
 #[derive(Clone, Copy)]
 enum ExpansionItem<'a> {
     Device(usize),
+    Model(usize),
     Frontend {
         location: &'a SourceLoc,
         action: FrontendAction<'a>,
@@ -660,8 +861,9 @@ fn expansion_plan<'a>(
     }
     if scope.cards.is_empty() {
         // Programmatically constructed decks may have no source cards.
-        return Ok((0..scope.devices.len())
-            .map(ExpansionItem::Device)
+        return Ok((0..scope.models.len())
+            .map(ExpansionItem::Model)
+            .chain((0..scope.devices.len()).map(ExpansionItem::Device))
             .collect());
     }
     scope
@@ -676,6 +878,10 @@ fn expansion_plan<'a>(
         let action = match (card.kind, entry) {
             (ScopedCardKind::Device(index), _) => {
                 sequence.push(ExpansionItem::Device(index));
+                continue;
+            }
+            (ScopedCardKind::Model(index), _) => {
+                sequence.push(ExpansionItem::Model(index));
                 continue;
             }
             (_, ScopeEntry::Options(option)) => FrontendAction::Options(option),
@@ -706,7 +912,7 @@ type DescendantIndex<'a> = BTreeMap<&'a str, Option<&'a DeviceInstance>>;
 struct Expander<'a> {
     binder: Option<crate::netlist::prepared_initialization::Binder<'a>>,
     netlist: &'a Netlist,
-    definitions: &'a BTreeMap<String, usize>,
+    dependencies: &'a SubcircuitDependencies,
     model_demand: &'a ModelDemandPlan,
     limits: SubcircuitLimits,
     budget: EvalBudget,
@@ -720,16 +926,12 @@ struct Expander<'a> {
     frontend: Frontend,
     frontend_cards: usize,
     global_nodes: BTreeSet<String>,
-    /// Lowercased names of the body-local models that were renamed and emitted.
-    emitted_locals: BTreeSet<String>,
-    /// Lowercased flattened base names (`x1.nch`) of body-local binned sets.
-    binned_bases: BTreeSet<String>,
     /// The deck's top-level `.func` definitions.
     root_functions: Option<Arc<FunctionScope>>,
     /// Lexical declarations are independent of an instance's bound values.
-    plans: BTreeMap<String, Arc<DefinitionPlan<'a>>>,
+    plans: BTreeMap<usize, Arc<DefinitionPlan<'a>>>,
     /// Lazy lexical occurrence indices, used only for explicit descendant paths.
-    descendant_indices: RefCell<BTreeMap<&'a str, DescendantIndex<'a>>>,
+    descendant_indices: RefCell<BTreeMap<Option<usize>, DescendantIndex<'a>>>,
 }
 
 /// Definition lookup: first declaration wins, like `ModelResolver` and C's
@@ -741,10 +943,10 @@ fn check_acyclic(netlist: &Netlist, dependencies: &SubcircuitDependencies) -> Sp
     };
     let chain: Vec<String> = path
         .iter()
-        .map(|&index| format!("'{}'", netlist.subcircuits[index].name.to_ascii_lowercase()))
+        .map(|&index| format!("'{}'", dependencies.names(index).join("::")))
         .collect();
     Err(SpiceError::parse(
-        netlist.subcircuits[path[0]].location.clone(),
+        dependencies.definition(netlist, path[0]).location.clone(),
         format!(
             "circular subcircuit definition: {}; expansion would not terminate",
             chain.join(" -> ")
@@ -752,84 +954,24 @@ fn check_acyclic(netlist: &Netlist, dependencies: &SubcircuitDependencies) -> Sp
     ))
 }
 
-/// Reject a declaration that would join (or shadow) a body-local binning set.
-///
-/// A body's `nch.1`, `nch.2` become `x1.nch.1`, `x1.nch.2` and its `M`
-/// references `x1.nch`, which `ModelResolver` bins. A root `.model x1.nch`
-/// (exact names win over bins) or `.model x1.nch.7` (an extra candidate)
-/// would silently change the selection, so either is reported.
-fn check_binned_bases(
-    models: &[ModelCard],
-    renamed: &BTreeSet<String>,
-    bases: &BTreeSet<String>,
-) -> SpiceResult<()> {
-    for card in models {
-        let name = card.name.to_ascii_lowercase();
-        if renamed.contains(&name) {
-            continue;
-        }
-        // The strict-prefix base precedes the exact name in the old sorted
-        // collision scan when both happen to match.
-        if let Some(base) = bin_base(&name)
-            .filter(|base| bases.contains(*base))
-            .or_else(|| bases.get(&name).map(String::as_str))
-        {
-            return Err(SpiceError::parse(
-                card.location.clone(),
-                format!(
-                    "model '{}' collides with the binned subcircuit models '{base}.<n>'; \
-                     rename the top-level model",
-                    card.name
-                ),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Reject a per-instance rename that collides with another flattened model.
-///
-/// A body-local model is renamed `<instance path>.<name>`, which is exactly the
-/// shape a root declaration may already use (`.model x1.am ...`). The resolver
-/// keeps the first declaration for a name, so a collision would silently solve
-/// the device against the wrong card. Root-to-root duplicates keep their
-/// pre-existing first-declaration behaviour; only a generated rename is
-/// reported, because the deck never wrote that name.
-fn check_flattened_model_names(
-    models: &[ModelCard],
-    renamed: &BTreeSet<String>,
-) -> SpiceResult<()> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for card in models {
-        *counts.entry(card.name.to_ascii_lowercase()).or_default() += 1;
-    }
-    if let Some(name) = counts
-        .iter()
-        .find(|(name, count)| **count > 1 && renamed.contains(*name))
-        .map(|(name, _)| name.clone())
-    {
-        return Err(SpiceError::circuit(format!(
-            "duplicate flattened model name '{name}': a per-instance subcircuit model \
-             collides with another model declaration; rename the top-level model"
-        )));
-    }
-    Ok(())
-}
-
 impl<'a> Expander<'a> {
     /// Index a lexical device scope lazily. Ambiguous source instance names
     /// cannot resolve an explicit path, even if they would flatten to a valid
     /// unrelated branch name.
-    fn descendant_instance(&self, definition: &str, name: &str) -> Option<&'a DeviceInstance> {
-        let (key, devices) = if definition.is_empty() {
-            ("", self.netlist.devices.as_slice())
-        } else {
-            let body = &self.netlist.subcircuits[*self.definitions.get(definition)?];
-            (body.name.as_str(), body.devices.as_slice())
-        };
+    fn descendant_instance(
+        &self,
+        definition: Option<usize>,
+        name: &str,
+    ) -> Option<&'a DeviceInstance> {
+        let devices = definition.map_or(self.netlist.devices.as_slice(), |id| {
+            self.dependencies
+                .definition(self.netlist, id)
+                .devices
+                .as_slice()
+        });
         let mut indices = self.descendant_indices.borrow_mut();
         indices
-            .entry(key)
+            .entry(definition)
             .or_insert_with(|| {
                 let mut index = DescendantIndex::new();
                 for device in devices {
@@ -851,13 +993,12 @@ impl<'a> Expander<'a> {
     fn device_reference(
         &self,
         name: &str,
-        path: &str,
-        definition: &str,
+        path: &OccurrencePath,
         at: &SourceLoc,
     ) -> SpiceResult<String> {
         let designator = |name: &str| name.chars().next().unwrap_or_default().to_ascii_lowercase();
         if !name.contains("::") {
-            return Ok(device_name(name, designator(name), path));
+            return Ok(path.device_name(name, designator(name)));
         }
         let invalid = || {
             SpiceError::parse(
@@ -866,33 +1007,36 @@ impl<'a> Expander<'a> {
             )
         };
         let (ancestors, leaf) = name.rsplit_once("::").ok_or_else(invalid)?;
-        let mut occurrence = path.to_owned();
-        let mut definition = definition;
+        let mut occurrence = path.clone();
         for component in ancestors.split("::") {
             let instance = self
-                .descendant_instance(definition, component)
+                .descendant_instance(occurrence.definition(), component)
                 .filter(|device| device.designator == 'x')
                 .ok_or_else(invalid)?;
-            definition = instance.model.as_deref().ok_or_else(invalid)?;
-            if !occurrence.is_empty() {
-                occurrence.push('.');
-            }
-            occurrence.push_str(&instance.name);
+            let target = instance
+                .model
+                .as_deref()
+                .and_then(|name| self.dependencies.resolve(occurrence.definition(), name))
+                .ok_or_else(invalid)?;
+            occurrence = occurrence
+                .child(self.dependencies, target, &instance.name)
+                .ok_or_else(invalid)?;
         }
-        let (device, winding) = if let Some(device) = self.descendant_instance(definition, leaf) {
-            (device, None)
-        } else {
-            let (base, branch) = super::traits::winding_reference(leaf).ok_or_else(invalid)?;
-            (
-                self.descendant_instance(definition, base)
-                    .ok_or_else(invalid)?,
-                Some(branch),
-            )
-        };
+        let (device, winding) =
+            if let Some(device) = self.descendant_instance(occurrence.definition(), leaf) {
+                (device, None)
+            } else {
+                let (base, branch) = super::traits::winding_reference(leaf).ok_or_else(invalid)?;
+                (
+                    self.descendant_instance(occurrence.definition(), base)
+                        .ok_or_else(invalid)?,
+                    Some(branch),
+                )
+            };
         if device.designator == 'x' {
             return Err(invalid());
         }
-        let mut name = device_name(&device.name, device.designator, &occurrence);
+        let mut name = occurrence.device_name(&device.name, device.designator);
         if let Some(branch) = winding {
             use std::fmt::Write as _;
             write!(name, ":winding{branch}").map_err(|_| invalid())?;
@@ -906,7 +1050,7 @@ impl<'a> Expander<'a> {
         action: FrontendAction<'_>,
         directives: &Directives<'_>,
         terminals: &BTreeMap<String, String>,
-        path: &str,
+        path: &OccurrencePath,
         scope: &Arc<ParamScope>,
     ) -> SpiceResult<()> {
         self.frontend_cards += 1;
@@ -942,7 +1086,7 @@ impl<'a> Expander<'a> {
                 };
                 let mut hint = cards[index].clone();
                 for entry in &mut hint.entries {
-                    entry.node = self.rewrite_node(&entry.node, terminals, path);
+                    entry.node = self.rewrite_node(&entry.node, terminals, &path.nodes);
                 }
                 if initial {
                     self.frontend.initial_conditions.push(hint);
@@ -951,12 +1095,12 @@ impl<'a> Expander<'a> {
                 }
             }
             FrontendAction::Save(save) => {
-                self.output_directive(save, terminals, path, directives.definition)?;
+                self.output_directive(save, terminals, path)?;
             }
             FrontendAction::Print(print) => {
                 let mut print = print.clone();
                 for request in &mut print.requests {
-                    self.rewrite_output_device(request, path, directives.definition, false)?;
+                    self.rewrite_output_device(request, path, false)?;
                 }
                 self.frontend.output.prints.push(print);
             }
@@ -972,8 +1116,7 @@ impl<'a> Expander<'a> {
         &mut self,
         save: &SaveCard,
         terminals: &BTreeMap<String, String>,
-        path: &str,
-        definition: &str,
+        path: &OccurrencePath,
     ) -> SpiceResult<()> {
         let mut save = save.clone();
         for request in &mut save.requests {
@@ -982,12 +1125,12 @@ impl<'a> Expander<'a> {
                 | RequestedVector::Component {
                     positive, negative, ..
                 } => {
-                    *positive = self.rewrite_node(positive, terminals, path);
+                    *positive = self.rewrite_node(positive, terminals, &path.nodes);
                     if let Some(negative) = negative {
-                        *negative = self.rewrite_node(negative, terminals, path);
+                        *negative = self.rewrite_node(negative, terminals, &path.nodes);
                     }
                 }
-                _ => self.rewrite_output_device(request, path, definition, true)?,
+                _ => self.rewrite_output_device(request, path, true)?,
             }
         }
         self.frontend.output.saves.push(save);
@@ -997,13 +1140,12 @@ impl<'a> Expander<'a> {
     fn rewrite_output_device(
         &self,
         request: &mut VectorRequest,
-        path: &str,
-        definition: &str,
+        path: &OccurrencePath,
         rewrite_local: bool,
     ) -> SpiceResult<()> {
         match &mut request.vector {
             RequestedVector::Current { device } if rewrite_local || device.contains("::") => {
-                *device = self.device_reference(device, path, definition, &request.location)?;
+                *device = self.device_reference(device, path, &request.location)?;
             }
             RequestedVector::Named { name, .. } if name.starts_with('@') => {
                 if let Some((device, parameter)) = name[1..].split_once('[')
@@ -1011,7 +1153,7 @@ impl<'a> Expander<'a> {
                 {
                     *name = format!(
                         "@{}[{parameter}",
-                        self.device_reference(device, path, definition, &request.location)?
+                        self.device_reference(device, path, &request.location)?
                     );
                 }
             }
@@ -1020,70 +1162,21 @@ impl<'a> Expander<'a> {
         Ok(())
     }
 
-    /// The root frame's models: every top-level declaration, unrenamed.
-    fn root_models(&mut self, scope: &Arc<ParamScope>) -> DeclarationIndex<LocalModel> {
-        let mut index = DeclarationIndex::new();
-        for card in &self.netlist.models {
-            let material = if crate::netlist::elaborate::model_uses_statistics(card, scope) {
-                ModelMaterial::Statistical {
-                    card: card.clone(),
-                    owner: Arc::clone(scope),
-                }
-            } else {
-                let index = self.models.len();
-                self.models.push(card.clone());
-                ModelMaterial::Emitted(index)
-            };
-            index.get_or_insert_with(&card.name, || LocalModel {
-                name: card.name.clone(),
-                material,
-            });
-        }
-        index
-    }
-
-    /// One frame's retained values, renamed to `<path>.<name>`. They stay
-    /// out of the flattened deck until a device in this frame or a descendant
-    /// frame references one, so unused declarations are not invented.
-    fn local_models(
-        cards: Vec<ModelCard>,
-        path: &str,
-        scope: &Arc<ParamScope>,
-    ) -> DeclarationIndex<LocalModel> {
-        let mut index = DeclarationIndex::new();
-        for card in cards {
-            let source_name = card.name.clone();
-            index.get_or_insert_with(&source_name, || LocalModel {
-                name: format!("{path}.{source_name}"),
-                material: if crate::netlist::elaborate::model_uses_statistics(&card, scope) {
-                    ModelMaterial::Statistical {
-                        card,
-                        owner: Arc::clone(scope),
-                    }
-                } else {
-                    ModelMaterial::Pending(card)
-                },
-            });
-        }
-        index
-    }
-
     /// Expand one scope level: top-level devices at the root, a definition's
     /// body inside an instance.
     fn expand_body(
         &mut self,
-        path: &str,
-        depth: usize,
+        path: &OccurrencePath,
         terminals: &HierarchyBindings,
         scope: &Arc<ParamScope>,
-        locals: &mut Vec<DeclarationIndex<LocalModel>>,
+        locals: &mut Vec<LocalModels>,
         directives: &Directives<'_>,
     ) -> SpiceResult<()> {
         if let Some(binder) = &mut self.binder {
             binder.nodes(
                 directives.lexical_scope,
                 scope,
-                |node| rewrite_node(&self.global_nodes, node, &terminals.analog, path),
+                |node| rewrite_node(&self.global_nodes, node, &terminals.analog, &path.nodes),
                 &mut self.budget,
             )?;
         }
@@ -1091,6 +1184,19 @@ impl<'a> Expander<'a> {
         for &item in directives.sequence {
             let index = match item {
                 ExpansionItem::Device(index) => index,
+                ExpansionItem::Model(index) => {
+                    let card = locals
+                        .last_mut()
+                        .and_then(|frame| frame.cards.get_mut(index))
+                        .ok_or_else(|| {
+                            SpiceError::circuit("invalid model card index during expansion")
+                        })?
+                        .take();
+                    if let Some(card) = card {
+                        self.emit_card(card)?;
+                    }
+                    continue;
+                }
                 ExpansionItem::Frontend { location, action } => {
                     self.directive(location, action, directives, &terminals.analog, path, scope)?;
                     continue;
@@ -1109,7 +1215,7 @@ impl<'a> Expander<'a> {
                     .as_deref()
                     .unwrap_or_default()
                     .to_ascii_lowercase();
-                let Some(&definition) = self.definitions.get(&target) else {
+                let Some(definition) = self.dependencies.resolve(path.definition(), &target) else {
                     return Err(SpiceError::parse(
                         instance.location.clone(),
                         format!(
@@ -1119,19 +1225,13 @@ impl<'a> Expander<'a> {
                         ),
                     ));
                 };
-                self.expand_instance(
-                    definition,
-                    &instance,
-                    (path, depth, terminals),
-                    scope,
-                    locals,
-                )?;
+                self.expand_instance(definition, &instance, (path, terminals), scope, locals)?;
                 continue;
             }
             for node in &mut instance.nodes {
-                *node = self.rewrite_node(node, &terminals.analog, path);
+                *node = self.rewrite_node(node, &terminals.analog, &path.nodes);
             }
-            self.rewrite_code_ports(&mut instance, terminals, path, directives.definition)?;
+            self.rewrite_code_ports(&mut instance, terminals, path)?;
             if self.devices.len() >= self.limits.max_devices {
                 return Err(SpiceError::parse(
                     instance.location.clone(),
@@ -1141,17 +1241,12 @@ impl<'a> Expander<'a> {
                     ),
                 ));
             }
-            self.rewrite_model(&mut instance, scope, locals)?;
-            instance.name = device_name(&instance.name, instance.designator, path);
-            self.bind_prepared_waveform(original, directives.definition, &mut instance, scope)?;
-            self.rewrite_parameter_references(
-                &mut instance,
-                &terminals.analog,
-                path,
-                directives.definition,
-            )?;
+            self.rewrite_model(&mut instance, scope, locals, path)?;
+            instance.name = path.device_name(&instance.name, instance.designator);
+            self.bind_prepared_waveform(original, directives.lexical_scope, &mut instance, scope)?;
+            self.rewrite_parameter_references(&mut instance, &terminals.analog, path)?;
             self.bsim3.bind(original, &instance)?;
-            if let Some(resistor) = self.resistors.get(original, directives.definition)
+            if let Some(resistor) = self.resistors.get(original, directives.lexical_scope)
                 && self
                     .prepared_resistors
                     .insert(instance.name.clone(), resistor)
@@ -1178,8 +1273,7 @@ impl<'a> Expander<'a> {
         &self,
         instance: &mut DeviceInstance,
         terminals: &BTreeMap<String, String>,
-        path: &str,
-        definition: &str,
+        path: &OccurrencePath,
     ) -> SpiceResult<()> {
         // F/H controlling sources are translated like instance names
         // (`translate()` calls `translate_inst_name` for them), so they
@@ -1196,14 +1290,13 @@ impl<'a> Expander<'a> {
                     }
                     match &mut node.kind {
                         BExprKind::Voltage { positive, negative } => {
-                            *positive = self.rewrite_node(positive, terminals, path);
+                            *positive = self.rewrite_node(positive, terminals, &path.nodes);
                             if let Some(negative) = negative {
-                                *negative = self.rewrite_node(negative, terminals, path);
+                                *negative = self.rewrite_node(negative, terminals, &path.nodes);
                             }
                         }
                         BExprKind::Current(source) => {
-                            match self.device_reference(source, path, definition, &node.span.start)
-                            {
+                            match self.device_reference(source, path, &node.span.start) {
                                 Ok(name) => *source = name,
                                 Err(error) => result = Err(error),
                             }
@@ -1216,7 +1309,7 @@ impl<'a> Expander<'a> {
             }
             if parameter.kind == ParameterKind::Instance {
                 parameter.value =
-                    self.device_reference(&parameter.value, path, definition, &parameter.location)?;
+                    self.device_reference(&parameter.value, path, &parameter.location)?;
             }
         }
         Ok(())
@@ -1226,7 +1319,7 @@ impl<'a> Expander<'a> {
     fn bind_prepared_waveform(
         &mut self,
         original: &DeviceInstance,
-        definition: &str,
+        definition: &[String],
         instance: &mut DeviceInstance,
         scope: &Arc<ParamScope>,
     ) -> SpiceResult<()> {
@@ -1305,13 +1398,13 @@ impl<'a> Expander<'a> {
         &mut self,
         definition_index: usize,
         instance: &DeviceInstance,
-        frame: (&str, usize, &HierarchyBindings),
+        frame: (&OccurrencePath, &HierarchyBindings),
         parent: &Arc<ParamScope>,
-        locals: &mut Vec<DeclarationIndex<LocalModel>>,
+        locals: &mut Vec<LocalModels>,
     ) -> SpiceResult<()> {
-        let definition = &self.netlist.subcircuits[definition_index];
-        let (path, depth, parent_terminals) = frame;
-        if depth + 1 > self.limits.max_depth {
+        let definition = self.dependencies.definition(self.netlist, definition_index);
+        let (path, parent_terminals) = frame;
+        if path.depth + 1 > self.limits.max_depth {
             return Err(SpiceError::parse(
                 instance.location.clone(),
                 format!(
@@ -1332,15 +1425,6 @@ impl<'a> Expander<'a> {
                 ),
             ));
         }
-        if !definition.subcircuits.is_empty() {
-            return Err(SpiceError::not_yet_ported(
-                format!(
-                    "{}: .subckt '{}' defines a nested subcircuit",
-                    definition.location, definition.name
-                ),
-                C_REFERENCE,
-            ));
-        }
         if let Some(card) = definition.analyses.first() {
             return Err(SpiceError::not_yet_ported(
                 format!(
@@ -1356,36 +1440,42 @@ impl<'a> Expander<'a> {
             let analog_actual = NodeTable::canonical_name(actual, self.netlist.auto_gnd);
             terminals.analog.insert(
                 analog_formal,
-                self.rewrite_node(&analog_actual, &parent_terminals.analog, path),
+                self.rewrite_node(&analog_actual, &parent_terminals.analog, &path.nodes),
             );
             terminals.digital.insert(
                 formal.clone(),
-                Self::rewrite_digital_node(actual, &parent_terminals.digital, path),
+                Self::rewrite_digital_node(actual, &parent_terminals.digital, &path.nodes),
             );
         }
-        let (scope, plan) = self.instance_scope(definition, instance, parent)?;
-        let child_path = if path.is_empty() {
-            instance.name.clone()
-        } else {
-            format!("{path}.{}", instance.name)
-        };
+        let (scope, plan) = self.instance_scope(definition_index, instance, parent)?;
+        let child_path = path
+            .child(self.dependencies, definition_index, &instance.name)
+            .ok_or_else(|| {
+                SpiceError::parse(
+                    instance.location.clone(),
+                    "missing lexical owner occurrence",
+                )
+            })?;
         let body = crate::netlist::elaborate::literalize_body(
             definition,
             &scope,
             &self.model_demand.definitions[definition_index].retained,
             &mut self.budget,
         )?;
-        locals.push(Self::local_models(body.models, &child_path, &scope));
+        locals.push(LocalModels::new(
+            body.models,
+            &self.model_demand.definitions[definition_index].retained,
+            &child_path,
+            &scope,
+        ));
         let result = self.expand_body(
             &child_path,
-            depth + 1,
             &terminals,
             &scope,
             locals,
             &Directives {
-                lexical_scope: std::slice::from_ref(&definition.name),
+                lexical_scope: self.dependencies.names(definition_index),
                 devices: &body.devices,
-                definition: &definition.name,
                 sequence: &plan.sequence,
                 initial_conditions: &body.initial_conditions,
                 nodesets: &body.nodesets,
@@ -1399,10 +1489,11 @@ impl<'a> Expander<'a> {
     /// defaults as the first `.param` card, body `.param` cards after them.
     fn instance_scope(
         &mut self,
-        definition: &'a Subcircuit,
+        definition_index: usize,
         instance: &DeviceInstance,
         parent: &Arc<ParamScope>,
     ) -> SpiceResult<(Arc<ParamScope>, Arc<DefinitionPlan<'a>>)> {
+        let definition = self.dependencies.definition(self.netlist, definition_index);
         for setting in definition.options.iter().flat_map(|card| &card.settings) {
             if matches!(setting.name.as_str(), "seed" | "rndseed") {
                 return Err(SpiceError::parse(
@@ -1419,7 +1510,7 @@ impl<'a> Expander<'a> {
                 location: parameter.location.clone(),
             });
         }
-        let plan = self.definition_plan(definition)?;
+        let plan = self.definition_plan(definition_index)?;
         let scope = Arc::new(ParamScope::resolve_instance_scoped(
             Some(Arc::clone(parent)),
             &instance.name,
@@ -1433,14 +1524,11 @@ impl<'a> Expander<'a> {
 
     /// Cache only immutable lexical syntax. Formal defaults and body
     /// parameters are still evaluated with each caller's bindings and budget.
-    fn definition_plan(
-        &mut self,
-        definition: &'a Subcircuit,
-    ) -> SpiceResult<Arc<DefinitionPlan<'a>>> {
-        let key = definition.name.to_ascii_lowercase();
+    fn definition_plan(&mut self, key: usize) -> SpiceResult<Arc<DefinitionPlan<'a>>> {
         if let Some(plan) = self.plans.get(&key) {
             return Ok(Arc::clone(plan));
         }
+        let definition = self.dependencies.definition(self.netlist, key);
         let mut parameters = Vec::new();
         if !definition.parameters.is_empty() {
             let assignments = definition
@@ -1455,11 +1543,15 @@ impl<'a> Expander<'a> {
         }
         parameters.extend(definition.params.iter().cloned());
         // Functions see their lexical definition and root, not the caller's local functions.
+        let parent_functions = match self.dependencies.owner(key) {
+            Some(owner) => self.definition_plan(owner)?.functions.clone(),
+            None => self.root_functions.clone(),
+        };
         let functions = if definition.functions.is_empty() {
-            self.root_functions.clone()
+            parent_functions
         } else {
             Some(Arc::new(FunctionScope::new(
-                self.root_functions.clone(),
+                parent_functions,
                 &definition.functions,
                 &self.budget,
             )?))
@@ -1504,8 +1596,7 @@ impl<'a> Expander<'a> {
         &self,
         instance: &mut DeviceInstance,
         terminals: &HierarchyBindings,
-        path: &str,
-        definition: &str,
+        path: &OccurrencePath,
     ) -> SpiceResult<()> {
         for terminal in instance
             .code_ports
@@ -1514,11 +1605,15 @@ impl<'a> Expander<'a> {
         {
             let rewrite = |name: &str| -> SpiceResult<String> {
                 if terminal.kind == CodePortKind::Digital {
-                    Ok(Self::rewrite_digital_node(name, &terminals.digital, path))
+                    Ok(Self::rewrite_digital_node(
+                        name,
+                        &terminals.digital,
+                        &path.nodes,
+                    ))
                 } else if terminal.kind == CodePortKind::BranchCurrent {
-                    self.device_reference(name, path, definition, &instance.location)
+                    self.device_reference(name, path, &instance.location)
                 } else {
-                    Ok(self.rewrite_node(name, &terminals.analog, path))
+                    Ok(self.rewrite_node(name, &terminals.analog, &path.nodes))
                 }
             };
             terminal.positive = rewrite(&terminal.positive)?;
@@ -1548,14 +1643,15 @@ impl<'a> Expander<'a> {
     }
 
     /// Rewrite one model reference to the flattened name of the declaration it
-    /// resolves to, emitting a local declaration the first time it is used.
+    /// resolves to. Only statistical material is emitted on demand.
     /// An unresolved reference keeps its name; the model resolver reports it
     /// with the instance location.
     fn rewrite_model(
         &mut self,
         instance: &mut DeviceInstance,
         scope: &ParamScope,
-        locals: &mut [DeclarationIndex<LocalModel>],
+        locals: &[LocalModels],
+        path: &OccurrencePath,
     ) -> SpiceResult<()> {
         let Some(reference) = instance.model.as_deref() else {
             return Ok(());
@@ -1570,15 +1666,15 @@ impl<'a> Expander<'a> {
                     )
                 })
         };
-        for frame in locals.iter_mut().rev() {
-            if let Some(local) = frame.get_mut(reference) {
+        for frame in path.lexical_frames() {
+            let frame = &locals[frame].declarations;
+            if let Some(local) = frame.get(reference) {
                 let name = if local.statistical() {
                     let site = occurrence()?;
                     let name = format!("{}.__stat_{}", local.name, occurrence_suffix(site));
                     self.emit_statistical_model(local, &name, site)?;
                     name
                 } else {
-                    self.emit_model(local);
                     local.name.clone()
                 };
                 instance.model = Some(name);
@@ -1596,19 +1692,15 @@ impl<'a> Expander<'a> {
         Ok(())
     }
 
-    fn emit_model(&mut self, local: &mut LocalModel) {
-        let material = std::mem::replace(
-            &mut local.material,
-            ModelMaterial::Emitted(self.models.len()),
-        );
-        match material {
-            ModelMaterial::Pending(mut card) => {
-                card.name.clone_from(&local.name);
-                self.emitted_locals.insert(local.name.to_ascii_lowercase());
-                self.models.push(card);
-            }
-            other => local.material = other,
+    fn emit_card(&mut self, card: ModelCard) -> SpiceResult<()> {
+        if self.models.len() >= self.limits.max_devices {
+            return Err(SpiceError::parse(
+                card.location,
+                "subcircuit expansion exceeds model declaration budget",
+            ));
         }
+        self.models.push(card);
+        Ok(())
     }
 
     fn emit_statistical_model(
@@ -1617,57 +1709,41 @@ impl<'a> Expander<'a> {
         name: &str,
         site: crate::netlist::eval::statistics::PreparedSite,
     ) -> SpiceResult<()> {
-        let mut card = match &local.material {
-            ModelMaterial::Statistical { card, owner } => {
-                crate::netlist::elaborate::realize_model(card, owner, site, &mut self.budget)?
-            }
-            ModelMaterial::Pending(card) => card.clone(),
-            ModelMaterial::Emitted(index) => self
-                .models
-                .get(*index)
-                .ok_or_else(|| SpiceError::circuit("missing emitted model declaration"))?
-                .clone(),
+        let mut card = if let Some(owner) = &local.statistical_owner {
+            crate::netlist::elaborate::realize_model(&local.card, owner, site, &mut self.budget)?
+        } else {
+            local.card.clone()
         };
         name.clone_into(&mut card.name);
-        self.emitted_locals.insert(name.to_ascii_lowercase());
-        self.models.push(card);
+        self.emit_card(card)?;
         Ok(())
     }
 
-    /// Bind an M reference to a frame's bin set, emitting the ordered
-    /// declarations once and leaving geometry selection to `ModelResolver`.
+    /// Bind an M reference to a lexical bin family. Geometry selection uses
+    /// the retained declarations in expanded source order.
     fn rewrite_binned(
         &mut self,
         key: &str,
-        frame: &mut DeclarationIndex<LocalModel>,
+        frame: &DeclarationIndex<LocalModel>,
         occurrence: &impl Fn() -> SpiceResult<crate::netlist::eval::statistics::PreparedSite>,
     ) -> SpiceResult<Option<String>> {
-        let (ids, entries) = frame.bin_slots_mut(key);
-        let Some(&first_id) = ids.first() else {
+        let Some(first) = frame.bins(key).next() else {
             return Ok(None);
         };
-        let Some(base) = bin_base(&entries[first_id].name).map(str::to_owned) else {
+        let Some(base) = bin_base(&first.name).map(str::to_owned) else {
             return Ok(None);
         };
-        if ids.iter().any(|&id| entries[id].statistical()) {
+        if frame.bins(key).any(LocalModel::statistical) {
             let site = occurrence()?;
             let sampled_base = format!("{base}.__stat_{}", occurrence_suffix(site));
-            for &id in ids {
-                let local = &entries[id];
+            for local in frame.bins(key) {
                 let (_, suffix) = local
                     .name
                     .rsplit_once('.')
                     .ok_or_else(|| SpiceError::circuit("invalid model bin identity"))?;
                 self.emit_statistical_model(local, &format!("{sampled_base}.{suffix}"), site)?;
             }
-            self.binned_bases.insert(sampled_base.to_ascii_lowercase());
             return Ok(Some(sampled_base));
-        }
-        for &id in ids {
-            self.emit_model(&mut entries[id]);
-        }
-        if !base.eq_ignore_ascii_case(key) {
-            self.binned_bases.insert(base.to_ascii_lowercase());
         }
         Ok(Some(base))
     }
@@ -1699,17 +1775,6 @@ fn rewrite_node(
         return name.to_owned();
     }
     format!("{path}.{name}")
-}
-
-/// `translate_inst_name`: the designator prefix is not repeated for an `X`.
-fn device_name(name: &str, designator: char, path: &str) -> String {
-    if path.is_empty() {
-        name.to_owned()
-    } else if designator == 'x' {
-        format!("{path}.{name}")
-    } else {
-        format!("{designator}.{path}.{name}")
-    }
 }
 
 /// One formal default as a `.param` assignment, so that evaluation orders it

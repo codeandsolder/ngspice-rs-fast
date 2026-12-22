@@ -1,5 +1,7 @@
 //! Signed sideband and periodic RF conversion regressions.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::{
     harmonic_balance::{HarmonicLattice, LatticeLimits, ToneAxis},
     periodic_small_signal::SidebandPlan,
@@ -100,6 +102,10 @@ fn unit(row: usize, band: usize) -> Vec<Term> {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "all signed conversion bands are compared on the same two-pump harmonic lattice"
+)]
 fn analytic_two_pump_conversion_uses_output_frequency_and_signed_phase() {
     let lattice = HarmonicLattice::new(
         &[
@@ -252,7 +258,7 @@ fn zero_pump_native_ports_reduce_to_ordinary_sp() {
     let context = config.context().model_context();
     let orbit = solve_circuit(
         &mut circuit,
-        context.clone(),
+        context,
         &lattice,
         None,
         &tolerance,
@@ -570,8 +576,11 @@ fn pumped_diode_shot_noise_has_cyclostationary_sideband_covariance() {
             (0..4096).fold(Complex::ZERO, |sum, i| {
                 let phase = TAU * f64::from(i) / 4096.;
                 let voltage = 0.025_f64.mul_add(phase.sin(), 0.45);
-                let current = 1e-12 * (voltage / (BOLTZMANN * 300.15 / CHARGE)).exp_m1()
-                    + context.gmin * voltage;
+                let current = oracle_math::product_add(
+                    1e-12,
+                    (voltage / (BOLTZMANN * 300.15 / CHARGE)).exp_m1(),
+                    context.gmin * voltage,
+                );
                 let amplitude = (2. * CHARGE * current.abs()).sqrt() / 4096.;
                 let (sin, cos) = (-f64::from(k) * phase).sin_cos();
                 sum + Complex::new(amplitude * cos, amplitude * sin)
@@ -619,7 +628,7 @@ fn transient_phasor(
     let mut sum = Complex::ZERO;
     for index in 0..samples {
         let t = (f64::from(index) + 0.5).mul_add((stop - start) / f64::from(samples), start);
-        while time[cursor + 1].re < t {
+        while time[cursor + 1].re.partial_cmp(&t) == Some(std::cmp::Ordering::Less) {
             cursor += 1;
         }
         let fraction = (t - time[cursor].re) / (time[cursor + 1].re - time[cursor].re);
@@ -766,7 +775,7 @@ struct CoherentThermal {
     fail: bool,
 }
 impl ngspice_rs::devices::Device for CoherentThermal {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "ncoherent"
     }
     fn designator(&self) -> char {

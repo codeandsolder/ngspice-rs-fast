@@ -6,6 +6,9 @@
 //!
 //! The committed C goldens `m8_tf_*` are compared by `cargo xtask golden
 //! verify`; `tests/c_tf_reference.rs` compares further decks with live C.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{Plot, RunConfig, batch};
@@ -59,7 +62,7 @@ fn names(plot: &Plot) -> Vec<&str> {
 
 fn close(got: f64, want: f64, relative: f64) {
     assert!(
-        (got - want).abs() <= relative * want.abs() + 1e-12,
+        (got - want).abs() <= oracle_math::product_add(relative, want.abs(), 1e-12),
         "{got} != {want}"
     );
 }
@@ -178,37 +181,60 @@ fn an_unloaded_input_reports_c_open_resistance() {
 
 #[test]
 fn a_finite_gain_non_inverting_amplifier_matches_its_closed_form() {
-    let a = 1e4;
+    let open_loop_gain = 1e4;
     let (rs, rin, rout, r1, r2, rl) = (1e3, 100e3, 75., 1e3, 9e3, 10e3);
     let body = format!(
-        "vin in 0 dc 1\nrs in p {rs}\nrin p n {rin}\ne1 oi 0 p n {a}\nrout oi out {rout}\n\
+        "vin in 0 dc 1\nrs in p {rs}\nrin p n {rin}\ne1 oi 0 p n {open_loop_gain}\nrout oi out {rout}\n\
          r1 n 0 {r1}\nr2 out n {r2}\nrl out 0 {rl}"
     );
     let [gain, input, output] = values(&tf(&body, ".tf v(out) vin").unwrap());
     // Nodal reference solution of the same network for a 1 V input.
     let solve = |vin: f64, iout: f64| {
         // Unknowns p, n, out; e1 drives oi = a (p - n) behind rout.
-        let g = |r: f64| 1. / r;
-        let m = [
-            [g(rs) + g(rin), -g(rin), 0.],
-            [-g(rin), g(rin) + g(r1) + g(r2), -g(r2)],
-            [-a * g(rout), a * g(rout) - g(r2), g(r2) + g(rl) + g(rout)],
+        let conductance = |r: f64| 1. / r;
+        let matrix = [
+            [conductance(rs) + conductance(rin), -conductance(rin), 0.],
+            [
+                -conductance(rin),
+                conductance(rin) + conductance(r1) + conductance(r2),
+                -conductance(r2),
+            ],
+            [
+                -open_loop_gain * conductance(rout),
+                oracle_math::product_sub(open_loop_gain, conductance(rout), conductance(r2)),
+                conductance(r2) + conductance(rl) + conductance(rout),
+            ],
         ];
-        let b = [vin * g(rs), 0., iout];
-        let det = |m: [[f64; 3]; 3]| {
-            m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-                - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+        let rhs = [vin * conductance(rs), 0., iout];
+        let det = |matrix: [[f64; 3]; 3]| {
+            oracle_math::add_product(
+                oracle_math::product_sub(
+                    matrix[0][0],
+                    oracle_math::product_sub(
+                        matrix[1][1],
+                        matrix[2][2],
+                        matrix[1][2] * matrix[2][1],
+                    ),
+                    matrix[0][1]
+                        * (oracle_math::product_sub(
+                            matrix[1][0],
+                            matrix[2][2],
+                            matrix[1][2] * matrix[2][0],
+                        )),
+                ),
+                matrix[0][2],
+                oracle_math::product_sub(matrix[1][0], matrix[2][1], matrix[1][1] * matrix[2][0]),
+            )
         };
-        let mut columns = [m; 3];
-        let mut x = [0.; 3];
+        let mut columns = [matrix; 3];
+        let mut solution = [0.; 3];
         for (k, column) in columns.iter_mut().enumerate() {
-            for (row, value) in b.iter().enumerate() {
+            for (row, value) in rhs.iter().enumerate() {
                 column[row][k] = *value;
             }
-            x[k] = det(*column) / det(m);
+            solution[k] = det(*column) / det(matrix);
         }
-        x
+        solution
     };
     let driven = solve(1., 0.);
     close(gain, driven[2], 1e-9);

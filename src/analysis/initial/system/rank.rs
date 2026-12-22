@@ -956,6 +956,8 @@ mod projected_tests {
 
 #[cfg(test)]
 mod projected_oracle {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::*;
 
     // Fraction-free integer elimination, independent of sparse floating
@@ -989,7 +991,9 @@ mod projected_oracle {
     fn projected_rank_matches_exact_integer_nullspace_dimension() {
         let mut random = 0x243f_6a88_85a3_08d3_u64;
         let mut next = || {
-            random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
             (random >> 32).cast_signed()
         };
         for case in 0..512 {
@@ -1019,7 +1023,7 @@ mod projected_oracle {
                     // Every oracle coefficient is a small integer.
                     let value = Real::from(i32::try_from(value).unwrap());
                     matrix.add(r, c, value).unwrap();
-                    rhs[r] += value * known[c];
+                    rhs[r] += oracle_math::product(value, known[c]);
                 }
             }
             matrix.fold_duplicates();
@@ -1049,6 +1053,8 @@ mod projected_oracle {
 
 #[cfg(test)]
 mod storage_tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::*;
     use std::{hint::black_box, time::Instant};
 
@@ -1106,7 +1112,10 @@ mod storage_tests {
                         if v % 4 == 0 || col == row % columns {
                             let coefficient = f64::from(i32::try_from(v % 19).unwrap() - 9) * scale;
                             matrix.add(row, col, coefficient).unwrap();
-                            rhs[row] += coefficient * f64::from(u32::try_from(col + 1).unwrap());
+                            rhs[row] += oracle_math::product(
+                                coefficient,
+                                f64::from(u32::try_from(col + 1).unwrap()),
+                            );
                         }
                     }
                 }

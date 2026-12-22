@@ -81,6 +81,10 @@ fn model(family: &str, sign: f64, acm: i32) -> String {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "producer currents and admittance are evaluated at the same solved occurrence"
+)]
 fn physical_occurrence_currents_and_admittance_match_the_producer_at_solved_nodes()
 -> anyhow::Result<()> {
     for (family, sign) in [("NMOS", 1.), ("PMOS", -1.)] {
@@ -204,6 +208,10 @@ fn physical_occurrence_currents_and_admittance_match_the_producer_at_solved_node
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn lexical_binning_candidates_rebind_and_reject_invalid_width_transactionally() -> anyhow::Result<()>
 {
     let body = ".param width=3u\n.model n.1 nmos level=53 version=3.3 lmin=1u lmax=2u wmin=1u wmax=5u vth0=.5 wmlt=2 rsh=0\n.model n.2 nmos level=53 version=3.3 lmin=1u lmax=2u wmin=5u wmax=10u vth0=.8 wmlt=.5 rsh=25\nM1 d g s s n L=1u W={width} AD=0 NRD=1 NRS=2 DTEMP=10\nVd d 0 1\nVg g 0 1.4\nVs s 0 0";
@@ -317,21 +325,21 @@ fn source_local_temperature_and_width_scale_match_equivalent_explicit_cards() ->
     ))?;
     let lc = RunConfig::from_netlist(&ln)?;
     let ec = RunConfig::from_netlist(&en)?;
-    let mut l = lc.prepared_circuit(&ln, declarations(&local))?;
-    let mut e = ec.prepared_circuit(&en, declarations(&explicit))?;
+    let mut local_circuit = lc.prepared_circuit(&ln, declarations(&local))?;
+    let mut explicit_circuit = ec.prepared_circuit(&en, declarations(&explicit))?;
     for (kind, args) in [
         (AnalysisKind::OperatingPoint, vec![]),
         (AnalysisKind::Ac, vec!["lin", "5", "1k", "1meg"]),
     ] {
-        let a = solve(&mut l, &lc, kind, &args)?;
-        let b = solve(&mut e, &ec, kind, &args)?;
-        assert_eq!(a.point_count(), b.point_count());
-        for idx in 0..a.point_count() {
+        let local_plot = solve(&mut local_circuit, &lc, kind, &args)?;
+        let explicit_plot = solve(&mut explicit_circuit, &ec, kind, &args)?;
+        assert_eq!(local_plot.point_count(), explicit_plot.point_count());
+        for idx in 0..local_plot.point_count() {
             for name in ["i(vd)", "i(vg)", "i(vs)", "i(vb)"] {
-                let x = a.value(name, idx).unwrap();
-                let y = b.value(name, idx).unwrap();
-                close(x.re, y.re, 1e-8, 1e-13, name);
-                close(x.im, y.im, 1e-8, 1e-13, name);
+                let local_value = local_plot.value(name, idx).unwrap();
+                let explicit_value = explicit_plot.value(name, idx).unwrap();
+                close(local_value.re, explicit_value.re, 1e-8, 1e-13, name);
+                close(local_value.im, explicit_value.im, 1e-8, 1e-13, name);
             }
         }
     }

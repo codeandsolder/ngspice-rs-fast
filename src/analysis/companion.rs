@@ -2868,13 +2868,15 @@ impl Driver<'_> {
                 &self.model_context,
                 &self.bias,
                 &[],
-                Some(&seed),
-                // MODETRANOP: native sources at 0-, prepared sources at 0+.
-                Some(Forcing {
-                    limit: crate::devices::Limit::Left,
-                    timing: self.timing,
-                }),
-                &nodes,
+                crate::analysis::bias::ForcedStart {
+                    initial: Some(&seed),
+                    // MODETRANOP: native sources at 0-, prepared sources at 0+.
+                    forcing: Some(Forcing {
+                        limit: crate::devices::Limit::Left,
+                        timing: self.timing,
+                    }),
+                    nodes: &nodes,
+                },
                 &mut self.workspace,
             )?
             .solution
@@ -3333,7 +3335,7 @@ impl Driver<'_> {
         {
             #[cfg(test)]
             crate::devices::circuit::preparation_metrics::record(|counts| {
-                counts.truncation_visits += 1
+                counts.truncation_visits += 1;
             });
             for &crate::devices::circuit::TruncationSlot {
                 base,
@@ -3457,6 +3459,10 @@ mod step_control_tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "selection, retention, break handling and ring reuse must be checked on the same voltage history"
+    )]
     fn voltage_history_retains_only_selected_rows_and_reuses_ring_after_breaks() {
         let options = crate::analysis::plan::VoltageLte {
             relative: 1e-6,
@@ -3724,6 +3730,6 @@ mod step_control_tests {
         );
         let accepted = attempt.accept(proposal(0.125));
         assert_eq!(accepted.clock.phase, Phase::Continuing);
-        assert!(steps.accepted().is_empty());
+        assert_eq!(steps.accepted(), [] as [Real; 0]);
     }
 }

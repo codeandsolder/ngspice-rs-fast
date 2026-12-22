@@ -127,19 +127,45 @@ r3 a b rootres
 
 #[test]
 fn sibling_and_child_declarations_do_not_leak_into_ancestor_or_other_body() {
-    for deck in [
-        "title\nr1 a b inner\n.subckt cell a b\n.model inner r\n.ends\n",
-        "title\n.subckt first a b\n.model sibling r\n.ends\n.subckt second a b\nr1 a b sibling\n.ends\n",
-        "title\n.subckt first a b\nr1 a b sibling\n.ends\n.subckt second a b\n.model sibling r\n.ends\n",
-        "title\n.subckt parent a b\nm1 a b 0 0 hidden\n.subckt child a b\n.model hidden.1 NMOS\n.ends\n.ends\n",
+    // Source parsing retains unresolved names even inside dormant definitions.
+    // Instantiate each offending lexical scope to prove it cannot borrow a
+    // sibling or descendant declaration at electrical binding.
+    for (deck, model, line) in [
+        (
+            "title\nr1 a b inner\n.subckt cell a b\n.model inner r\n.ends\n",
+            "inner",
+            2,
+        ),
+        (
+            "title\n.subckt first a b\n.model sibling r\n.ends\n.subckt second a b\nr1 a b sibling\n.ends\nx1 a b second\n",
+            "sibling",
+            6,
+        ),
+        (
+            "title\n.subckt first a b\nr1 a b sibling\n.ends\n.subckt second a b\n.model sibling r\n.ends\nx1 a b first\n",
+            "sibling",
+            3,
+        ),
     ] {
+        let netlist = Parser::new()
+            .parse_deck(&parse_deck_text(Path::new("isolated.cir"), deck))
+            .unwrap();
+        let error = Circuit::from_netlist(&netlist).unwrap_err();
         assert!(
-            Parser::new()
-                .parse_deck(&parse_deck_text(Path::new("isolated.cir"), deck))
-                .is_err(),
-            "{deck}"
+            matches!(&error, ngspice_rs::primitives::SpiceError::Parse { location, message }
+                if location.line == line && message.contains(&format!("model '{model}'")) && message.contains("not defined")),
+            "{deck}: {error}"
         );
     }
+    // MOS model selection still requires a visible declaration at parsing.
+    let deck = "title\n.subckt parent a b\nm1 a b 0 0 hidden w=1u l=1u\n.subckt child a b\n.model hidden.1 NMOS\n.ends\n.ends\nx1 a b parent\n";
+    let error = Parser::new()
+        .parse_deck(&parse_deck_text(Path::new("isolated.cir"), deck))
+        .unwrap_err();
+    assert!(
+        matches!(&error, ngspice_rs::primitives::SpiceError::Parse { location, message }
+        if location.line == 3 && message.contains("expected a model declared before .end"))
+    );
 }
 
 #[test]
@@ -148,8 +174,8 @@ fn repeated_include_occurrences_bind_to_their_own_lexical_ancestors() {
     let root = scratch.path().join("root.cir");
     let child = scratch.path().join("child.inc");
     std::fs::write(&child, ".subckt cell a b\nr1 a b local\n.ends cell\n").unwrap();
-    let first = "title\n.subckt first a b\n.include child.inc\n.model local r\n.ends first\n";
-    let second = ".subckt second a b\n.include child.inc\n.model local r\n.ends second\n.end\n";
+    let first = "title\n.subckt first a b\n.include child.inc\n.model local r(r=1k)\nxi a b cell\n.ends first\n";
+    let second = ".subckt second a b\n.include child.inc\n.model local r(r=2k)\nxi a b cell\n.ends second\nx1 a 0 first\nx2 b 0 second\n.end\n";
     std::fs::write(&root, format!("{first}{second}")).unwrap();
     let n = Parser::new().parse_file(&root).unwrap();
     let a = &n.subcircuits[0].subcircuits[0];
@@ -164,10 +190,32 @@ fn repeated_include_occurrences_bind_to_their_own_lexical_ancestors() {
     assert_ne!(a.cards[0].include_chain, b.cards[0].include_chain);
     // The second occurrence cannot borrow the first parent's declaration,
     // even though the resolver reuses the very same raw card snapshot.
-    let second = second.replace(".model local r\n", "");
+    let circuit = Circuit::from_netlist(&n).unwrap();
+    let literal = ngspice_rs::netlist::elaborate::literalize(&n).unwrap();
+    let expanded = ngspice_rs::devices::subckt::expand_subcircuits(
+        &literal.netlist,
+        &literal.scope,
+        ngspice_rs::devices::subckt::SubcircuitLimits::default(),
+    )
+    .unwrap();
+    for (name, model, resistance) in [
+        ("r.x1.r.xi.r1", "x1:local", 1000_f64),
+        ("r.x2.r.xi.r1", "x2:local", 2000_f64),
+    ] {
+        let source = expanded.devices.iter().find(|d| d.name == name).unwrap();
+        assert_eq!(source.model.as_deref(), Some(model));
+        let physical = circuit.device(name).unwrap().resistor_metadata().unwrap();
+        assert_eq!(physical.supplied.to_bits(), resistance.to_bits());
+    }
+    let second = second.replace(".model local r(r=2k)\n", "");
     std::fs::write(&root, format!("{first}{second}")).unwrap();
-    let error = Parser::new().parse_file(&root).unwrap_err();
+    let n = Parser::new().parse_file(&root).unwrap();
+    let error = Circuit::from_netlist(&n).unwrap_err();
     assert!(error.to_string().contains("child.inc:2:"), "{error}");
+    assert!(
+        error.to_string().contains("model 'local'") && error.to_string().contains("not defined"),
+        "{error}"
+    );
 }
 
 #[test]

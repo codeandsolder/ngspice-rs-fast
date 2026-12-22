@@ -210,7 +210,14 @@ mod tests {
         // There is a representable endpoint, but its nominal sub-ULP
         // increment cannot move the initial value.
         assert!(
-            FrequencyPlan::new(1e20, 1.0000000000000002e20, 0., Advance::Add(0.1), ".ac").is_err()
+            FrequencyPlan::new(
+                1e20,
+                1.000_000_000_000_000_2e20,
+                0.,
+                Advance::Add(0.1),
+                ".ac"
+            )
+            .is_err()
         );
         // A finite multiplier can legitimately jump past the stop in one
         // step; it is not an error under the reference grid policy.

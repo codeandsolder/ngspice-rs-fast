@@ -1,4 +1,7 @@
 //! Independent sources stamp their time-`t` forcing in companion transient loads.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::devices::{
     AnalysisMode, Circuit, Forcing, IndependentSource, Limit, LoadRequest, ModelContext, Pulse,
     PulseSpec, Resistor, TransientTiming, Waveform,
@@ -193,17 +196,18 @@ fn unintegrated_physical_dae_matches_nonlinear_charge_equations() -> SpiceResult
             .unwrap();
         circuit.branch_rows(i).unwrap().start
     };
-    let (a, b, v, bv, q) = (row("a"), row("b"), branch("v1"), branch("b1"), branch("c2"));
-    let mut x = Vector::zeros(circuit.unknown_count());
+    let (a, b, source_branch, bv, charge_branch) =
+        (row("a"), row("b"), branch("v1"), branch("b1"), branch("c2"));
+    let mut state_vector = Vector::zeros(circuit.unknown_count());
     for (row, value) in [
         (a, 2.),
         (b, 5.),
-        (v, -2e-3),
+        (source_branch, -2e-3),
         (bv, -6e-3),
-        (q, 1e-3),
-        (q + 1, 26e-6),
+        (charge_branch, 1e-3),
+        (charge_branch + 1, 26e-6),
     ] {
-        x.set(row, value)?;
+        state_vector.set(row, value)?;
     }
     let run = circuit.prepare_run();
     let mut dae = run.prepare_physical_dae(
@@ -214,29 +218,32 @@ fn unintegrated_physical_dae_matches_nonlinear_charge_equations() -> SpiceResult
         assert!(
             (actual - expected).abs() < 1e-12,
             "{actual:e} != {expected:e}"
-        )
+        );
     };
-    let point = dae.evaluate(&x, 5e-4, Limit::Right)?;
+    let point = dae.evaluate(&state_vector, 5e-4, Limit::Right)?;
     for (r, expected) in [
         (a, -2e-3),
         (b, 0.),
-        (v, 0.),
+        (source_branch, 0.),
         (bv, 0.5),
-        (q, 0.5e-6),
-        (q + 1, 1e-3),
+        (charge_branch, 0.5e-6),
+        (charge_branch + 1, 1e-3),
     ] {
         close(point.residual.as_slice()[r], expected);
     }
     close(point.charge.as_slice()[a], 4e-6);
-    close(point.charge.as_slice()[q + 1], -26e-6);
+    close(point.charge.as_slice()[charge_branch + 1], -26e-6);
     close(point.capacitance.get(a, a), 2e-6);
-    close(point.capacitance.get(q + 1, q + 1), -1.);
+    close(
+        point.capacitance.get(charge_branch + 1, charge_branch + 1),
+        -1.,
+    );
     close(point.conductance.get(bv, a), -4.);
-    close(point.conductance.get(q, b), -10e-6);
-    let point = dae.evaluate(&x, 1e-3, Limit::Right)?;
-    close(point.residual.as_slice()[v], -1.);
+    close(point.conductance.get(charge_branch, b), -10e-6);
+    let point = dae.evaluate(&state_vector, 1e-3, Limit::Right)?;
+    close(point.residual.as_slice()[source_branch], -1.);
     close(point.residual.as_slice()[bv], 0.);
-    close(point.residual.as_slice()[q], 0.);
+    close(point.residual.as_slice()[charge_branch], 0.);
     Ok(())
 }
 
@@ -377,7 +384,8 @@ fn analytic_waveform_jets_do_not_differentiate_rounded_samples() -> SpiceResult<
                 .iter()
                 .rev()
                 .fold(0_f64, |sum, &coefficient| sum.mul_add(local, coefficient));
-            let expected = waveform.value_at(time + scale * local, Limit::Right)?;
+            let expected =
+                waveform.value_at(oracle_math::add_product(time, scale, local), Limit::Right)?;
             assert!(
                 (reconstructed - expected).abs() < 1e-12,
                 "{reconstructed:e} != {expected:e}"
@@ -396,6 +404,10 @@ fn analytic_waveform_jets_do_not_differentiate_rounded_samples() -> SpiceResult<
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the nonlinear coefficients and terminal gradients must share the same physical Taylor point"
+)]
 fn physical_taylor_equations_preserve_nonlinear_coefficients_and_gradients() -> SpiceResult<()> {
     use ngspice_rs::analysis::RunConfig;
     use ngspice_rs::netlist::{Parser, source::parse_deck_text};
@@ -422,7 +434,8 @@ fn physical_taylor_equations_preserve_nonlinear_coefficients_and_gradients() -> 
             .unwrap();
         circuit.branch_rows(i).unwrap().start
     };
-    let (a, b, v, bv, q) = (row("a"), row("b"), branch("v1"), branch("b1"), branch("c2"));
+    let (a, b, source_branch, bv, charge_branch) =
+        (row("a"), row("b"), branch("v1"), branch("b1"), branch("c2"));
     let mut state = vec![Vector::zeros(circuit.unknown_count()); 5];
     for (degree, values) in [
         (
@@ -430,10 +443,10 @@ fn physical_taylor_equations_preserve_nonlinear_coefficients_and_gradients() -> 
             [
                 (a, 2.),
                 (b, 5.),
-                (v, -2e-3),
+                (source_branch, -2e-3),
                 (bv, -6e-3),
-                (q, 1e-3),
-                (q + 1, 26e-6),
+                (charge_branch, 1e-3),
+                (charge_branch + 1, 26e-6),
             ],
         ),
         (
@@ -441,10 +454,10 @@ fn physical_taylor_equations_preserve_nonlinear_coefficients_and_gradients() -> 
             [
                 (a, 1.),
                 (b, 4.),
-                (v, -1e-3),
+                (source_branch, -1e-3),
                 (bv, -1e-3),
-                (q, 2e-3),
-                (q + 1, 40e-6),
+                (charge_branch, 2e-3),
+                (charge_branch + 1, 40e-6),
             ],
         ),
         (
@@ -452,10 +465,10 @@ fn physical_taylor_equations_preserve_nonlinear_coefficients_and_gradients() -> 
             [
                 (a, 0.5),
                 (b, 2.),
-                (v, 0.),
+                (source_branch, 0.),
                 (bv, 0.),
-                (q, 0.),
-                (q + 1, 36e-6),
+                (charge_branch, 0.),
+                (charge_branch + 1, 36e-6),
             ],
         ),
     ] {
@@ -475,7 +488,7 @@ fn physical_taylor_equations_preserve_nonlinear_coefficients_and_gradients() -> 
         assert!(
             (a - b).abs() <= 2e-11 * a.abs().max(b.abs()).max(1e-9),
             "{a:e} != {b:e}"
-        )
+        );
     };
     // F_b = v(b)-v(a)^2-1000*time.
     for (degree, expected) in [1., -1., -1., -1., -0.25].into_iter().enumerate() {
@@ -483,25 +496,33 @@ fn physical_taylor_equations_preserve_nonlinear_coefficients_and_gradients() -> 
     }
     // The explicitly retained charge law and its state Jacobian.
     for (degree, expected) in [1e-6, -1e-6, 0., -16e-6, -4e-6].into_iter().enumerate() {
-        close(taylor.residual[degree].as_slice()[q], expected);
+        close(taylor.residual[degree].as_slice()[charge_branch], expected);
     }
     for (degree, expected) in [-4., -2., -1., 0., 0.].into_iter().enumerate() {
         close(taylor.conductance[degree].get(bv, a), expected);
     }
     for (degree, expected) in [-10e-6, -8e-6, -4e-6, 0., 0.].into_iter().enumerate() {
-        close(taylor.conductance[degree].get(q, b), expected);
+        close(taylor.conductance[degree].get(charge_branch, b), expected);
     }
     // Reconstruct every physical row and Jacobian at independently sampled
     // interior points. These polynomial laws have no omitted higher terms.
     for tau in [0.125_f64, 0.25, 0.5] {
-        let mut x = Vector::zeros(circuit.unknown_count());
+        let mut state_vector = Vector::zeros(circuit.unknown_count());
         for k in (0..state.len()).rev() {
-            for (value, &coefficient) in x.as_mut_slice().iter_mut().zip(state[k].as_slice()) {
+            for (value, &coefficient) in state_vector
+                .as_mut_slice()
+                .iter_mut()
+                .zip(state[k].as_slice())
+            {
                 *value = value.mul_add(tau, coefficient);
             }
         }
-        let actual = dae.evaluate(&x, time + scale * tau, Limit::Right)?;
-        for r in 0..x.len() {
+        let actual = dae.evaluate(
+            &state_vector,
+            oracle_math::add_product(time, scale, tau),
+            Limit::Right,
+        )?;
+        for r in 0..state_vector.len() {
             let reconstruct = |jets: &[Vector]| {
                 jets.iter()
                     .rev()
@@ -509,7 +530,7 @@ fn physical_taylor_equations_preserve_nonlinear_coefficients_and_gradients() -> 
             };
             close(reconstruct(&taylor.residual), actual.residual.as_slice()[r]);
             close(reconstruct(&taylor.charge), actual.charge.as_slice()[r]);
-            for c in 0..x.len() {
+            for c in 0..state_vector.len() {
                 let reconstruct = |jets: &[SparseMatrix]| {
                     jets.iter()
                         .rev()
@@ -600,14 +621,17 @@ fn delayed_pulse_germs_agree_with_every_scheduled_corner() -> SpiceResult<()> {
     let slopes = [0., 1e-6 / rise, 0., -1e-6 / fall, 0.];
     let levels = [2., 3., 3., 2.];
     let corners = waveform
-        .breakpoints_in(0., delay + 8. * period)?
+        .breakpoints_in(0., oracle_math::add_product(delay, 8., period))?
         .take(32)
         .collect::<SpiceResult<Vec<_>>>()?;
     assert_eq!(corners.len(), 32);
     for (index, time) in corners.into_iter().enumerate() {
         let edge = index % 4;
         let cycle = f64::from(u32::try_from(index / 4).unwrap());
-        assert_eq!(time, delay + (period * cycle + offsets[edge]));
+        assert_eq!(
+            time,
+            delay + (oracle_math::product_add(period, cycle, offsets[edge]))
+        );
         for (limit, slope) in [
             (Limit::Left, slopes[edge]),
             (Limit::Right, slopes[edge + 1]),
@@ -616,8 +640,7 @@ fn delayed_pulse_germs_agree_with_every_scheduled_corner() -> SpiceResult<()> {
             assert_eq!(actual[0], levels[edge], "{index} {limit:?}");
             assert!(
                 (actual[1] - slope).abs() < 1e-15,
-                "{index} {limit:?}: {:?}",
-                actual
+                "{index} {limit:?}: {actual:?}"
             );
             assert_eq!(actual[2], 0.);
         }
@@ -643,7 +666,7 @@ fn delayed_repeating_pwl_germs_follow_exact_iterator_coordinates() -> SpiceResul
         Some(first),
     )?);
     let corners = waveform
-        .breakpoints_in(0., delay + last + 8. * (last - first))?
+        .breakpoints_in(0., oracle_math::add_product(delay + last, 8., last - first))?
         .take(20)
         .collect::<SpiceResult<Vec<_>>>()?;
     for (index, time) in corners.into_iter().enumerate() {
@@ -691,7 +714,7 @@ fn truncated_pulse_retains_correct_left_limit_at_period_and_count_cut() -> Spice
         assert!((left[1] - 0.2).abs() < 1e-15);
         assert!((right[1] - 0.2).abs() < 1e-15);
     }
-    let cut = 17e-6 + 2.5 * 7e-6;
+    let cut = oracle_math::add_product(17e-6, 2.5, 7e-6);
     let left = waveform.taylor_at(cut, 1e-6, 1, Limit::Left)?;
     let right = waveform.taylor_at(cut, 1e-6, 1, Limit::Right)?;
     assert!((left[0] - 2.7).abs() < 1e-14);

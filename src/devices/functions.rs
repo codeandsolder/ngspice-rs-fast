@@ -1299,15 +1299,17 @@ mod tests {
         // Delay, damping and phase.
         let spec = sine([Some(10.), Some(0.1), Some(2.), Some(30.)]);
         let s = spec.resolve(&timing()).unwrap();
-        let before = 0.5 + 2. * (30f64.to_radians()).sin();
+        let initial_signal = 2. * (30f64.to_radians()).sin();
+        let before = 0.5 + initial_signal;
         assert!(close(spec.time_zero().unwrap(), before));
         for t in [0., 0.05, 0.1] {
             assert!(close(s.value_at(t, L).unwrap(), before));
             assert!(close(s.value_at(t, R).unwrap(), before));
         }
         let t = 0.1 + 0.0125;
-        let want = 0.5
-            + 2. * (2. * PI * 10. * 0.0125 + 30f64.to_radians()).sin() * (-2.0_f64 * 0.0125).exp();
+        let advance = 2. * PI * 10. * 0.0125;
+        let signal = 2. * (advance + 30f64.to_radians()).sin() * (-2.0_f64 * 0.0125).exp();
+        let want = 0.5 + signal;
         assert!(close(s.value_at(t, R).unwrap(), want));
         assert_eq!(s.corners(), [0.1]);
     }
@@ -1459,13 +1461,16 @@ mod tests {
         let f = spec.resolve(&timing()).unwrap();
         assert_eq!(f.value_at(0.1, R).unwrap(), 0.);
         assert_eq!(f.value_at(0.2, L).unwrap(), 0.);
-        let right = 1. + 2. * (30f64.to_radians() + 2. * (90f64.to_radians()).sin()).sin();
+        let modulation = 2. * (90f64.to_radians()).sin();
+        let signal = 2. * (30f64.to_radians() + modulation).sin();
+        let right = 1. + signal;
         assert!(close(f.value_at(0.2, R).unwrap(), right));
         let s: Real = 0.0123;
-        let want = 1.
-            + 2. * ((2. * PI * 100. * s + 30f64.to_radians())
-                + 2. * (2. * PI * 10. * s + 90f64.to_radians()).sin())
-            .sin();
+        let carrier_advance = 2. * PI * 100. * s;
+        let modulation_advance = 2. * PI * 10. * s;
+        let modulation = 2. * (modulation_advance + 90f64.to_radians()).sin();
+        let signal = 2. * ((carrier_advance + 30f64.to_radians()) + modulation).sin();
+        let want = 1. + signal;
         assert!(close(f.value_at(0.2 + s, L).unwrap(), want));
         assert_eq!(f.corners(), [0.2]);
     }
@@ -1509,14 +1514,15 @@ mod tests {
         let a = spec.resolve(&timing()).unwrap();
         assert_eq!(a.value_at(0.1, L).unwrap(), 0.);
         let s: Real = 0.0031;
-        let want = 0.1
-            + (1. + 0.5 * (2. * PI * 10. * s + 45f64.to_radians()).sin())
-                * (2. * PI * 1000. * s + 60f64.to_radians()).sin();
+        let modulation_advance = 2. * PI * 10. * s;
+        let carrier_advance = 2. * PI * 1000. * s;
+        let modulation = 0.5 * (modulation_advance + 45f64.to_radians()).sin();
+        let signal = (1. + modulation) * (carrier_advance + 60f64.to_radians()).sin();
+        let want = 0.1 + signal;
         assert!(close(a.value_at(0.1 + s, R).unwrap(), want));
-        assert!(close(
-            a.value_at(0.1, R).unwrap(),
-            0.1 + (1. + 0.5 * 45f64.to_radians().sin()) * 60f64.to_radians().sin()
-        ));
+        let initial_modulation = 0.5 * 45f64.to_radians().sin();
+        let initial_signal = (1. + initial_modulation) * 60f64.to_radians().sin();
+        assert!(close(a.value_at(0.1, R).unwrap(), 0.1 + initial_signal));
     }
 
     #[test]
@@ -1588,7 +1594,7 @@ mod tests {
         // vsrcload.c evaluates one value whatever the limit: the end of the
         // first pass is not folded (`time > end_time` is strict), later exact
         // boundaries fold to the restart value.
-        let p = PwlSource::new(knots.clone(), 0.5, Some(1.)).unwrap();
+        let p = PwlSource::new(knots, 0.5, Some(1.)).unwrap();
         assert_eq!(p.repeat(), Some(1));
         assert_eq!(p.value_at(2.5, L).unwrap(), 0.5);
         assert_eq!(p.value_at(2.5, R).unwrap(), 0.5);
@@ -1630,27 +1636,28 @@ mod tests {
                 (t * t * 0.01, if i % 2 == 0 { t * 0.001 } else { -t * 1e12 })
             })
             .collect();
-        let p = PwlSource::new(knots.clone(), 0., None).unwrap();
+        let source = PwlSource::new(knots.clone(), 0., None).unwrap();
         for pair in knots.windows(2) {
             let (t0, t1) = (pair[0].0, pair[1].0);
             for t in [t0, t0.midpoint(t1), t1, t1.next_down(), t1.next_up()] {
                 let expected = knots
                     .windows(2)
                     .find_map(|w| {
-                        let ((a, x), (b, y)) = (w[0], w[1]);
-                        (b >= t).then(|| {
-                            if t == a {
-                                x
-                            } else if t == b {
-                                y
+                        let ((start, first), (end, last)) = (w[0], w[1]);
+                        (end >= t).then(|| {
+                            if t.partial_cmp(&start) == Some(std::cmp::Ordering::Equal) {
+                                first
+                            } else if t.partial_cmp(&end) == Some(std::cmp::Ordering::Equal) {
+                                last
                             } else {
-                                let fraction = (t - a) / (b - a);
-                                x + fraction * (y - x)
+                                let fraction = (t - start) / (end - start);
+                                let increment = fraction * (last - first);
+                                first + increment
                             }
                         })
                     })
-                    .unwrap_or(knots.last().unwrap().1);
-                assert_eq!(p.interpolate(t).to_bits(), expected.to_bits(), "t={t}");
+                    .unwrap_or_else(|| knots.last().unwrap().1);
+                assert_eq!(source.interpolate(t).to_bits(), expected.to_bits(), "t={t}");
             }
         }
         let single = PwlSource::new(vec![(0., -0.)], 0., None).unwrap();
@@ -1756,9 +1763,9 @@ mod tests {
                     .find_map(|w| {
                         let ((t0, v0), (t1, v1)) = (w[0], w[1]);
                         (t1 >= time).then(|| {
-                            if time == t0 {
+                            if time.partial_cmp(&t0) == Some(std::cmp::Ordering::Equal) {
                                 v0
-                            } else if time == t1 {
+                            } else if time.partial_cmp(&t1) == Some(std::cmp::Ordering::Equal) {
                                 v1
                             } else {
                                 let fraction = (time - t0) / (t1 - t0);
@@ -1802,14 +1809,15 @@ mod tests {
     #[test]
     fn indexed_window_matches_original_delayed_repeat_iterator() {
         let knots = vec![(-0., 0.), (0.0012, 1.), (0.0025, 0.), (0.0031, 2.)];
-        for delay in [-0.000013, 0., 0.000013] {
+        for delay in [-0.000_013, 0., 0.000_013] {
             let source = PwlSource::new(knots.clone(), delay, Some(0.0012)).unwrap();
             let period = knots[3].0 - knots[1].0;
             let mut complete = Vec::<Real>::new();
             for cycle in 0..=100 {
                 let first = if cycle == 0 { 0 } else { 2 };
                 for &(knot, _) in &knots[first..] {
-                    let t = delay + knot + period * Real::from(cycle);
+                    let cycle_offset = period * Real::from(cycle);
+                    let t = delay + knot + cycle_offset;
                     if complete.last().is_none_or(|last| t > *last) {
                         complete.push(t);
                     }

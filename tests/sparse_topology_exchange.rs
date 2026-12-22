@@ -1,6 +1,8 @@
 //! Public real/complex solves of sparse structures requiring row/column
 //! exchanges, against independently assembled dense matrix products.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::maths::complex::ComplexMatrix;
 use ngspice_rs::maths::{SparseMatrix, Vector};
 use ngspice_rs::primitives::Complex;
@@ -30,15 +32,16 @@ fn permuted_sparse_real_and_complex_solves_match_direct_products() {
                     let secondary = (row * 11 + col * 7 + shift) % 5 == 0;
                     if main || secondary {
                         let value = if main {
-                            10. + n as f64
+                            10. + oracle_math::exact_integer(n)
+                                .expect("reference integer fits binary64")
                         } else {
-                            0.125 * f64::from(((row + col) % 3) as u8 + 1)
+                            0.125 * f64::from(u8::try_from((row + col) % 3).unwrap() + 1)
                         };
                         // Duplicate triplets must sum in their original
                         // insertion order, not change stable source handles.
                         real.add(row, col, value * 0.75).unwrap();
                         real.add(row, col, value * 0.25).unwrap();
-                        dense_cell.re += value * 0.75 + value * 0.25;
+                        dense_cell.re += oracle_math::product_add(value, 0.75, value * 0.25);
                     }
                     if main || (row + col) % 4 == 0 {
                         let value = if main { 0.05 } else { 0.007 };
@@ -48,25 +51,26 @@ fn permuted_sparse_real_and_complex_solves_match_direct_products() {
                 }
             }
             let truth: Vec<_> = (0..n)
-                .map(|i| (f64::from((i % 7) as u8) - 2.3) * 0.5)
+                .map(|i| (f64::from(u8::try_from(i % 7).unwrap()) - 2.3) * 0.5)
                 .collect();
             let mut b_real = vec![0.; n];
-            let mut bt_real = vec![0.; n];
+            let mut real_transpose_rhs = vec![0.; n];
             let mut b_complex = vec![Complex::ZERO; n];
-            let mut bt_complex = vec![Complex::ZERO; n];
+            let mut complex_transpose_rhs = vec![Complex::ZERO; n];
             for row in 0..n {
                 for col in 0..n {
                     let x = truth[col];
-                    b_real[row] += dense[row][col].re * x;
-                    bt_real[col] += dense[row][col].re * truth[row];
+                    b_real[row] += oracle_math::product(dense[row][col].re, x);
+                    real_transpose_rhs[col] += oracle_math::product(dense[row][col].re, truth[row]);
                     b_complex[row] = b_complex[row] + dense[row][col] * Complex::real(x);
-                    bt_complex[col] = bt_complex[col] + dense[row][col] * Complex::real(truth[row]);
+                    complex_transpose_rhs[col] =
+                        complex_transpose_rhs[col] + dense[row][col] * Complex::real(truth[row]);
                 }
             }
             let lu_real = real.factorize().unwrap();
             let got = lu_real.solve(&Vector::from_slice(&b_real)).unwrap();
             let transposed = lu_real
-                .solve_transposed(&Vector::from_slice(&bt_real))
+                .solve_transposed(&Vector::from_slice(&real_transpose_rhs))
                 .unwrap();
             for (i, expected) in truth.iter().copied().enumerate() {
                 assert!(
@@ -83,7 +87,7 @@ fn permuted_sparse_real_and_complex_solves_match_direct_products() {
                 .factorize()
                 .unwrap();
             let got = lu_complex.solve(&b_complex).unwrap();
-            let transposed = lu_complex.solve_transposed(&bt_complex).unwrap();
+            let transposed = lu_complex.solve_transposed(&complex_transpose_rhs).unwrap();
             for (i, expected) in truth.iter().copied().enumerate() {
                 assert!(
                     (got[i] - Complex::real(expected)).magnitude() <= ACCEPTED_SOLVER_FORWARD_ERROR,

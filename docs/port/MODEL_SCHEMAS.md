@@ -12,7 +12,11 @@ covers 153 fixtures.
 
 `parser/linear.rs` uses a scope-local declaration index, including ancestor and
 forward declarations before `.end`, excluding child/sibling/control scopes.
-It does not check model family or evaluate geometry/defaults. Examples:
+This index disambiguates bare keyword names from setters; it does not
+require a bare non-keyword reference to have a source declaration. Model
+resolution takes place against the expanded physical catalog, so generated
+colon-qualified names can be referenced and dead bodies do not force
+lookup. It does not check model family or evaluate geometry/defaults. Examples:
 
 ```spice
 r1 a 0 1k                  ; ordinary literal (unchanged)
@@ -28,8 +32,8 @@ be model references; `keyword=value` stays an assignment. An initial numeric
 literal stays a scalar even if a model has that name. Numeric-looking passive
 model references **after a scalar** remain explicit gaps: live C probing of
 `r1 a 0 1k 123` did not prove model semantics (C reported resistance 123).
-Unknown passive names, expressions/flags, malformed/trailing tokens and overflowing
-scalars never result in a partial successful AST. Model-less R/C/L still require
+Unknown bare model names remain references until elaboration; malformed
+assignments, trailing tokens and overflowing scalars remain parse errors. Model-less R/C/L still require
 an explicit scalar. No AST parameter/default is synthesized for omitted values.
 
 References: `inp2r.c`, `inp2c.c`, `inp2l.c` and ordered `INPdevSet` calls.
@@ -43,7 +47,7 @@ Public interfaces live in `devices`, not the parser or maths crates:
   state. Names are case-insensitive; the **first declaration wins**, as in
   `inpmkmod.c::INPmakeMod`. Shadowed cards stay visible in the AST.
 - `resolve(&instance)` returns `Option<ResolvedModel>` (literal devices need no
-  model), reports missing D/Q/M references and wrong families, and validates
+  model), reports missing model references and wrong families, and validates
   selectors. Model and node namespaces remain separate: `gnd`, `0` and numeric
   model names are not rewritten by lookup. C's broad ground-name preprocessing
   is a deliberate, unproven collision divergence, not a parity claim.
@@ -275,18 +279,18 @@ The port's resolver selects exactly that card. Differences are explicit:
 - C's failure cases are `SpiceError::Parse` at the instance, naming every
   candidate with its location and the reason (no binnable family, missing
   `l`/`w`, or the effective L/W outside every bin).
-- No binnable family is simulated yet. A selected BSIM/HiSIM bin reaches the
-  ordinary level selector and fails with `NotYetPorted`
-  (`m1 binned to model 'nch.2': ... selector 8 ...`), so deck-visible binning
-  is gated per family by `levels()`; nothing is silently dropped.
+- Selected bins reach the ordinary level and version selector. Supported
+  BSIM3/BSIM4 models are instantiated; unsupported selectors remain explicit
+  `NotYetPorted` failures.
 - `.options scale` is passed to the resolver and the supported native
   geometry setters. `wnflag` remains unsupported as a deck option.
   The resolver API carries both inputs.
-- Subcircuit-local models are flattened to `<path>.<name>` (C: `<path>:<name>`).
-  A body's bin set is emitted whole, in declaration order, and the `M`
-  reference becomes `<path>.<name>`. A root declaration that would join or
-  shadow such a set (`.model x1.nch.7` or `.model x1.nch`) is a parse error
-  instead of silently changing the selection.
+- Subcircuit-local models retain C's colon-separated expansion-stage
+  identity. All retained declarations enter the resolver in expanded source
+  order, so an active root declaration with the same colon-qualified name
+  competes by ordinary exact-name or bin precedence. A dotted name is
+  distinct; dormant root declarations do not enter the physical catalog.
+  See [SUBCIRCUITS.md](SUBCIRCUITS.md#models).
 - All exact-name duplicates and matching numeric-suffix bin cards of a
   retained model family undergo ordinary expression evaluation before
   physical selection (C's `inp_rem_unused_models::mark_all_binned`), even

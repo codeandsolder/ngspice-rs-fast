@@ -228,7 +228,10 @@ mod tests {
     fn derivative_matches_finite_differences() {
         let map = XspicePwl::new(&[(-1., -0.5), (0., 0.), (1., 2.), (3., 2.5)], 0.1).unwrap();
         let mut x = -2.;
-        while x < 4. {
+        for _ in 0..440 {
+            if x >= 4. {
+                break;
+            }
             let h = 1e-7;
             let numeric = (map.evaluate(x + h).0 - map.evaluate(x - h).0) / (2. * h);
             let (_, analytic) = map.evaluate(x);
@@ -238,6 +241,7 @@ mod tests {
             );
             x += 0.0137;
         }
+        assert!(x >= 4., "derivative sweep did not reach its endpoint");
     }
 
     #[test]

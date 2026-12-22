@@ -1,5 +1,7 @@
 //! Stable symbolic matrix identities and representative construction workloads.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::maths::{Pattern, SparseMatrix, Vector};
 use std::collections::BTreeMap;
 use std::hint::black_box;
@@ -24,7 +26,9 @@ fn irregular(n: usize, count: usize) -> Vec<(usize, usize)> {
     let mut state = 0x879a_eda3_7e45_a2b1_u64;
     (0..count)
         .map(|i| {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
             let col = ((state >> 32) % n as u64) as usize;
             let row = if i.is_multiple_of(3) {
                 n / 2
@@ -119,8 +123,14 @@ fn construction_samples(name: &str, n: usize, input: &[(usize, usize)], repeats:
             extension_seconds += start.elapsed().as_secs_f64();
             black_box((pattern, extended));
         }
-        setup.push(setup_seconds * 1e6 / repeats as f64);
-        extension.push(extension_seconds * 1e6 / repeats as f64);
+        setup.push(
+            setup_seconds * 1e6
+                / oracle_math::exact_integer(repeats).expect("reference integer fits binary64"),
+        );
+        extension.push(
+            extension_seconds * 1e6
+                / oracle_math::exact_integer(repeats).expect("reference integer fits binary64"),
+        );
     }
     setup.sort_by(f64::total_cmp);
     extension.sort_by(f64::total_cmp);

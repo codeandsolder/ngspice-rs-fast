@@ -55,7 +55,7 @@ pub(in crate::devices) struct Coefficients {
 impl Coefficients {
     #[expect(
         clippy::suboptimal_flops,
-        reason = "preserve C passive model arithmetic and separate rounding"
+        reason = "resistor temperature factor uses the reference Horner operation order, including cancellation near zero"
     )]
     const fn resistor(self, difference: Real) -> Real {
         ((self.quadratic * difference) + self.linear) * difference + 1.
@@ -74,7 +74,7 @@ impl Coefficients {
 
     #[expect(
         clippy::suboptimal_flops,
-        reason = "preserve C passive model arithmetic and separate rounding"
+        reason = "capacitor and inductor temperature factors retain the reference sum of separately rounded linear and quadratic terms"
     )]
     pub(in crate::devices) const fn reactive(self, difference: Real) -> Real {
         1. + self.linear * difference + self.quadratic * difference * difference
@@ -101,10 +101,6 @@ impl StoragePolynomial {
         })
     }
 
-    #[expect(
-        clippy::suboptimal_flops,
-        reason = "separately rounded products preserve physical zero crossings"
-    )]
     pub(in crate::devices) fn factor(
         &self,
         difference: Real,
@@ -116,6 +112,10 @@ impl StoragePolynomial {
         }
         // Horner evaluation avoids explicitly forming powers of delta-T, which
         // could overflow even when high-order coefficients are zero or tiny.
+        #[expect(
+            clippy::suboptimal_flops,
+            reason = "separately rounded Horner products preserve physical zero crossings"
+        )]
         let factor = self
             .coefficients
             .iter()
@@ -171,7 +171,7 @@ pub(in crate::devices) struct SheetGeometry {
 impl SheetGeometry {
     #[expect(
         clippy::suboptimal_flops,
-        reason = "preserve C passive model arithmetic and separate rounding"
+        reason = "resistor sheet geometry subtracts the rounded doubled process offsets before dividing"
     )]
     pub(in crate::devices) const fn dimensions(self) -> (Real, Real) {
         (self.length - 2. * self.short, self.width - 2. * self.narrow)
@@ -233,7 +233,7 @@ impl CapacitorGeometry {
 
     #[expect(
         clippy::suboptimal_flops,
-        reason = "preserve C passive model arithmetic and separate rounding"
+        reason = "capacitor geometry adds separately rounded area and perimeter capacitances"
     )]
     pub(in crate::devices) const fn capacitance(self, length: Real, width: Real) -> Real {
         let (length, width) = self.dimensions(length, width);

@@ -742,6 +742,8 @@ pub(super) fn run(
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::{Generators, NoiseRow, NoiseSample, Power, Representation, almost_equal_ulps};
     use crate::devices::MnaUnknowns;
     use crate::devices::noise::{BoundNoiseSource, NoiseKind, NoiseSource};
@@ -923,7 +925,7 @@ mod tests {
                 let parsed_stop = crate::primitives::parse_spice_number(&arguments[8]).unwrap();
                 let equal = almost_equal_ulps(parsed_start, parsed_stop, 3);
                 let integrated = if mode == "lin" {
-                    equal && parsed_start != parsed_stop
+                    equal && !oracle_math::equal(parsed_start, parsed_stop)
                 } else {
                     !equal
                 };
@@ -946,8 +948,16 @@ mod tests {
     #[test]
     fn ulps_comparison_matches_c() {
         assert!(almost_equal_ulps(1.0, 1.0, 3));
-        assert!(almost_equal_ulps(1.0, 1.0 + 2.0 * f64::EPSILON, 3));
-        assert!(!almost_equal_ulps(1.0, 1.0 + 8.0 * f64::EPSILON, 3));
+        assert!(almost_equal_ulps(
+            1.0,
+            oracle_math::add_product(1.0, 2.0, f64::EPSILON),
+            3
+        ));
+        assert!(!almost_equal_ulps(
+            1.0,
+            oracle_math::add_product(1.0, 8.0, f64::EPSILON),
+            3
+        ));
         assert!(!almost_equal_ulps(1.0, -1.0, 3));
     }
 

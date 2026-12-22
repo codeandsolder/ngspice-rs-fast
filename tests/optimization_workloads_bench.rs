@@ -1,5 +1,8 @@
 //! Independent repeated simulation baseline; not a continuation sweep or
 //! an optimizer implementation. See docs/port/optimization-workloads.md.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::hint::black_box;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -155,7 +158,7 @@ impl Case {
             // Include interpolation error and numerical integration error.
             Self::Transient => 2e-3,
             // Include the default junction gmin and DC convergence error.
-            Self::Diode => 1e-9 + 2e-5 * expected.magnitude(),
+            Self::Diode => oracle_math::add_product(1e-9, 2e-5, expected.magnitude()),
         };
         assert!(value.re.is_finite() && value.im.is_finite());
         assert!(

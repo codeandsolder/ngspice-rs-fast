@@ -499,7 +499,10 @@ fn token_and_ast_snapshots_exist_and_match_for_every_gate_deck() {
             );
         }
     }
-    assert!(snapshot::orphans(&root, &generated).unwrap().is_empty());
+    assert_eq!(
+        snapshot::orphans(&root, &generated).unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]

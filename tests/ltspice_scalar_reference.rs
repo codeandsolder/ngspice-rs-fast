@@ -1,4 +1,4 @@
-//! End-to-end LTspice source lowering and native solver phase qualification.
+//! End-to-end `LTspice` source lowering and native solver phase qualification.
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};

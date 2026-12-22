@@ -33,7 +33,10 @@ fn bjt_fixture_retains_three_terminals_model_and_operating_point() {
     assert_eq!(device.designator, 'q');
     assert_eq!(device.nodes, ["coll", "base", "0"]);
     assert_eq!(device.model.as_deref(), Some("qmod"));
-    assert!(device.parameters.is_empty());
+    assert_eq!(
+        device.parameters,
+        [] as [ngspice_rs::netlist::ast::ParameterAssignment; 0]
+    );
     assert_eq!(device.location.line, 5);
     assert_eq!(netlist.model("qmod").unwrap().base, "npn");
     assert_eq!(netlist.analyses[0].kind, AnalysisKind::OperatingPoint);

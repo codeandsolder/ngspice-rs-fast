@@ -4,6 +4,8 @@
 //! `xpressn.c` and are cross-checked against the C binary by the opt-in
 //! `c_param_reference` test.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::netlist::ast::{Netlist, ParameterKind, ScopedCardKind};
@@ -678,7 +680,10 @@ fn braced_values_parse_at_device_model_and_analysis_sites() {
             .collect::<Vec<_>>(),
         [(0, "tstep"), (1, "tstop")]
     );
-    assert!(n.analyses[1].expressions.is_empty());
+    assert_eq!(
+        n.analyses[1].expressions,
+        [] as [ngspice_rs::netlist::ast::ArgumentExpression; 0]
+    );
 }
 
 #[test]
@@ -688,13 +693,21 @@ fn expression_terms_do_not_confuse_terminals_or_model_names() {
     assert_eq!(n.device("r1").unwrap().nodes, ["1", "2"]);
     assert_eq!(n.device("c1").unwrap().model.as_deref(), Some("cm"));
     assert_eq!(n.device("c1").unwrap().parameters.len(), 1);
-    // A bare undeclared name is still not a parameter reference in a device
-    // card (C only substitutes braces/quotes there): it stays an explicit gap.
-    for card in [
-        "R1 a 0 rval",
-        "V1 a 0 dc vdd",
-        "D1 a 0 dm area=asize\n.model dm d",
-    ] {
+    // A bare passive name is a model reference, never an implicit parameter
+    // expression. The final model catalog is available only after expansion.
+    let n = parse("R1 a 0 rval").unwrap();
+    let resistor = n.device("r1").unwrap();
+    assert_eq!(resistor.model.as_deref(), Some("rval"));
+    assert!(
+        resistor.parameters.is_empty(),
+        "unexpected parameters: {:?}",
+        resistor.parameters
+    );
+    let error = ngspice_rs::devices::Circuit::from_netlist(&n).unwrap_err();
+    assert!(matches!(error, SpiceError::Parse { location, message }
+        if location.line == 2 && message.contains("model 'rval'") && message.contains("not defined")));
+    // Bare identifiers in numeric-only slots remain explicit gaps.
+    for card in ["V1 a 0 dc vdd", "D1 a 0 dm area=asize\n.model dm d"] {
         let error = parse(card).unwrap_err();
         assert!(error.is_not_yet_ported(), "{card}: {error}");
     }
@@ -878,12 +891,16 @@ fn flat_chains_respect_structural_depth_before_boxing() {
                 let accepted = format!("{}1", format!("1{op}").repeat(MAX_TREE_DEPTH - 1));
                 let expr = expression(&accepted).unwrap();
                 assert_eq!(expr, expr.clone());
-                assert!(!sexp(&expr.root).is_empty());
+                assert_ne!(sexp(&expr.root), "");
                 let n = parse(&format!(".param a={{{accepted}}}")).unwrap();
                 let scope = ngspice_rs::netlist::eval::ParamScope::for_netlist(&n).unwrap();
                 let expected = match op {
-                    "+" => MAX_TREE_DEPTH as f64,
-                    "-" => 2.0 - MAX_TREE_DEPTH as f64,
+                    "+" => oracle_math::exact_integer(MAX_TREE_DEPTH)
+                        .expect("reference integer fits binary64"),
+                    "-" => {
+                        2.0 - oracle_math::exact_integer(MAX_TREE_DEPTH)
+                            .expect("reference integer fits binary64")
+                    }
                     _ => 1.0,
                 };
                 assert_eq!(scope.get("a"), Some(expected));
@@ -896,7 +913,7 @@ fn flat_chains_respect_structural_depth_before_boxing() {
                     &n,
                     &ngspice_rs::netlist::dump::PathMapper::new(Path::new(".")),
                 );
-                assert!(!dumped.is_empty());
+                assert_ne!(dumped, "");
                 let excessive = format!("{}1", format!("1{op}").repeat(200_000));
                 let error = expression(&excessive).unwrap_err();
                 match error {

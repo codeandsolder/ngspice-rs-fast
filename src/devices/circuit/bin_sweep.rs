@@ -2,39 +2,13 @@
 //! Model selection and setup must use written dimensions, not a previously
 //! selected model's physical setter snapshot.
 
-use super::{CandidateNumericOverride, Circuit, ModelContext};
+use super::{BinnedDeck, CandidateNumericOverride, Circuit, GeometryEdit, ModelContext};
 use crate::devices::models::ModelResolver;
 use crate::devices::prepared_waveform::PreparedForcing;
 use crate::netlist::ast::{DeviceInstance, ModelCard, ParameterAssignment, ParameterKind};
 use crate::netlist::prepared_initialization::BoundInitializations;
 use crate::primitives::{NodeTable, Real, SpiceError, SpiceResult};
 use std::collections::BTreeMap;
-
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "crate-restricted visibility is required by the unreachable_pub lint"
-)]
-pub(crate) struct BinnedDeck {
-    devices: Vec<DeviceInstance>,
-    models: Vec<ModelCard>,
-    binned: BTreeMap<String, usize>,
-    noise_analysis: bool,
-    prepared_initialization: BoundInitializations,
-    prepared_waveforms: Vec<(String, PreparedForcing)>,
-    prepared_resistors: crate::devices::pwl_resistor::BoundResistors,
-    prepared_bsim3: crate::devices::bsim3::binding::BoundOccurrences,
-}
-
-#[derive(Clone, Copy)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "crate-restricted visibility is required by the unreachable_pub lint"
-)]
-pub(crate) struct GeometryEdit<'a> {
-    pub(crate) instance: &'a str,
-    pub(crate) parameter: &'a str,
-    pub(crate) value: Real,
-}
 
 impl BinnedDeck {
     pub(super) fn capture(

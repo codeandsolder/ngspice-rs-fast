@@ -25,7 +25,10 @@ fn defaults_are_unchanged() {
     assert_eq!(c.context(), AnalysisContext::default());
     assert_eq!(c.context().temperature, 27.0);
     assert_eq!(c.context().nominal_temperature, 27.0);
-    assert_eq!(*c.transient(), Default::default());
+    assert_eq!(
+        *c.transient(),
+        ngspice_rs::analysis::TransientSettings::default()
+    );
     assert!(c.applied().is_empty() && c.method().is_none() && c.maxord().is_none());
     let tran = AnalysisInput::with_arguments(AnalysisKind::Transient, ["1u", "1m"]);
     assert_eq!(c.plan(tran.clone()).unwrap(), tran.resolve().unwrap());
@@ -134,12 +137,8 @@ fn unknown_unimplemented_and_conflicting_options_are_errors() {
             "{options}"
         );
     }
-    for options in [
-        // srcsteps/gminsteps/gminfactor/itl1 are implemented (tests/dc_continuation.rs);
-        // itl2/itl4/itl6/gmin/xmu and the documented no-ops in tests/options_coverage.rs;
-        // noopiter in tests/convergence.rs.
-        ".options bypass=1",
-    ] {
+    {
+        let options = ".options bypass=1";
         assert!(
             config(options).unwrap_err().is_not_yet_ported(),
             "{options}"
@@ -221,7 +220,7 @@ fn method_and_maxord_reach_the_companion_driver() {
         (c.transient().trtol, c.transient().chgtol),
         (Some(3.), Some(1e-13))
     );
-    let request = c.plan(ordinary.clone()).unwrap();
+    let request = c.plan(ordinary).unwrap();
     assert_eq!(
         (
             request.transient().unwrap().trtol(),

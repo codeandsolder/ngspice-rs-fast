@@ -38,8 +38,17 @@ fn check(body: &str, small_signal: bool) {
     ] {
         let context = ModelContext::new(temperature, nominal);
         let fresh = Circuit::from_netlist_with_context(&n, &context).unwrap();
-        let run =
-            |c: &Circuit| solve_dc(c, &context, &Default::default(), &[], None, None).unwrap();
+        let run = |c: &Circuit| {
+            solve_dc(
+                c,
+                &context,
+                &ngspice_rs::analysis::newton::NewtonOptions::default(),
+                &[],
+                None,
+                None,
+            )
+            .unwrap()
+        };
         let a = run(&reused);
         let b = run(&fresh);
         let label = format!("{body} at {temperature}/{nominal} C");

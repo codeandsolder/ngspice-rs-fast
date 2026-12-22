@@ -528,13 +528,20 @@ pub(super) mod tests {
         for x in [0., 1e-180, 0.25, 1., 2., 1e100, 1e155, 1e170, 1e250] {
             let (real, quadrature) = super::nqs_relaxation(x, 1.);
             assert!(real.is_finite() && quadrature.is_finite());
-            let expected_quadrature = if x > 1e150 { 1. / x } else { x / (1. + x * x) };
+            let expected_quadrature = if x > 1e150 {
+                1. / x
+            } else {
+                // Keep the square separately rounded in the independent oracle.
+                let square = x * x;
+                x / (1. + square)
+            };
             assert!(
                 (quadrature - expected_quadrature).abs() <= expected_quadrature.abs() * 2e-15,
                 "omega*tau={x}, got {quadrature}, expected {expected_quadrature}"
             );
             if x <= 1. {
-                assert_eq!(real, 1. / (1. + x * x));
+                let square = x * x;
+                assert_eq!(real, 1. / (1. + square));
             }
         }
         let (real, imaginary) = super::nqs_relaxation(1e300, 1e20);
@@ -604,78 +611,78 @@ pub(super) mod tests {
     fn nonzero_small_signal_instance(rgate: i32, rbody: i32, trnqs: i32) -> Instance {
         let mut h = shaped(rgate, rbody, trnqs);
         h.gm = -0.3125;
-        h.gmbs = -0.015625;
+        h.gmbs = -0.015_625;
         h.gds = 0.28125;
         h.gbds = -0.0625;
-        h.gbgs = 0.234375;
-        h.gbbs = -0.109375;
+        h.gbgs = 0.234_375;
+        h.gbbs = -0.109_375;
         h.gIgsg = 0.1875;
         h.gIgcsg = -0.15625;
-        h.gIgcsd = 0.140625;
-        h.gIgss = -0.203125;
+        h.gIgcsd = 0.140_625;
+        h.gIgss = -0.203_125;
         h.gIgcss = 0.09375;
         h.gIgcsb = -0.25;
-        h.gIgdg = 0.046875;
-        h.gIgcdg = -0.296875;
+        h.gIgdg = 0.046_875;
+        h.gIgcdg = -0.296_875;
         h.gIgdd = 0.0;
-        h.gIgcdd = 0.296875;
-        h.gIgcds = -0.046875;
+        h.gIgcdd = 0.296_875;
+        h.gIgcds = -0.046_875;
         h.gIgcdb = 0.25;
         h.gIgbg = -0.09375;
-        h.gIgbd = 0.203125;
-        h.gIgbs = -0.140625;
+        h.gIgbd = 0.203_125;
+        h.gIgbs = -0.140_625;
         h.gIgbb = 0.15625;
         h.gcrg = -0.1875;
-        h.gcrgd = 0.109375;
-        h.gcrgg = -0.234375;
+        h.gcrgd = 0.109_375;
+        h.gcrgg = -0.234_375;
         h.gcrgs = 0.0625;
         h.gcrgb = -0.28125;
-        h.gstot = 0.015625;
+        h.gstot = 0.015_625;
         h.gstotd = 0.3125;
         h.gstotg = -0.03125;
-        h.gstots = 0.265625;
-        h.gstotb = -0.078125;
+        h.gstots = 0.265_625;
+        h.gstotb = -0.078_125;
         h.gdtot = 0.21875;
         h.gdtotd = -0.125;
-        h.gdtotg = 0.171875;
-        h.gdtots = -0.171875;
+        h.gdtotg = 0.171_875;
+        h.gdtots = -0.171_875;
         h.gdtotb = 0.125;
         h.drainConductance = -0.21875;
-        h.sourceConductance = 0.078125;
-        h.gbd = -0.265625;
+        h.sourceConductance = 0.078_125;
+        h.gbd = -0.265_625;
         h.gbs = 0.03125;
         h.grgeltd = -0.3125;
-        h.grbpd = -0.015625;
+        h.grbpd = -0.015_625;
         h.grbdb = 0.28125;
         h.grbpb = -0.0625;
-        h.grbps = 0.234375;
-        h.grbsb = -0.109375;
+        h.grbps = 0.234_375;
+        h.grbsb = -0.109_375;
         h.ggidld = 0.1875;
         h.ggidlg = -0.15625;
-        h.ggidlb = 0.140625;
-        h.ggislg = -0.203125;
+        h.ggidlb = 0.140_625;
+        h.ggislg = -0.203_125;
         h.ggisls = 0.09375;
         h.ggislb = -0.25;
-        h.cddb = 0.046875;
-        h.cdgb = -0.296875;
+        h.cddb = 0.046_875;
+        h.cdgb = -0.296_875;
         h.cdsb = 0.0;
-        h.cgdb = 0.296875;
-        h.cggb = -0.046875;
+        h.cgdb = 0.296_875;
+        h.cggb = -0.046_875;
         h.cgsb = 0.25;
         h.cbdb = -0.09375;
-        h.cbgb = 0.203125;
-        h.cbsb = -0.140625;
+        h.cbgb = 0.203_125;
+        h.cbsb = -0.140_625;
         h.cgdo = 0.15625;
         h.cgso = -0.1875;
-        h.capbd = 0.109375;
-        h.capbs = -0.234375;
+        h.capbd = 0.109_375;
+        h.capbs = -0.234_375;
         h.gtg = 0.0625;
         h.gtd = -0.28125;
-        h.gts = 0.015625;
+        h.gts = 0.015_625;
         h.gtb = 0.3125;
         h.cqgb = -0.03125;
-        h.cqdb = 0.265625;
-        h.cqsb = -0.078125;
+        h.cqdb = 0.265_625;
+        h.cqsb = -0.078_125;
         h.cqbb = 0.21875;
         h.gtau = -0.125;
         h.taunet = 0.03125;
@@ -694,7 +701,7 @@ pub(super) mod tests {
         use super::super::pzld::pz_load;
         use std::collections::BTreeMap;
         let p = SizeParam {
-            cgbo: 0.0078125,
+            cgbo: 0.007_812_5,
             weffCV: 1.,
             leffCV: 1.,
             ..SizeParam::default()
@@ -738,7 +745,9 @@ pub(super) mod tests {
                                         let aggregate = |stamps: &[(i32, i32, f64)], scale: f64| {
                                             let mut result = BTreeMap::new();
                                             for &(r, c, v) in stamps {
-                                                *result.entry((r, c)).or_insert(0.) += v * scale;
+                                                // Accumulate separately rounded stamps in reference order.
+                                                let scaled = v * scale;
+                                                *result.entry((r, c)).or_insert(0.) += scaled;
                                             }
                                             result
                                         };

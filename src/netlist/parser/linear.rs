@@ -4,7 +4,7 @@
 //! scalar names come from `res/res.c`, `cap/cap.c`, and `ind/ind.c`. Cuts after
 //! recognised prefixes prevent optional/repeated parsers from hiding errors.
 
-use crate::primitives::{SourceLoc, SpiceError};
+use crate::primitives::{SourceLoc, SpiceError, parse_spice_number_prefix};
 use winnow::Parser as _;
 use winnow::combinator::{alt, cut_err, opt, peek, repeat};
 use winnow::error::ErrMode;
@@ -62,7 +62,9 @@ const fn primary_name(designator: char) -> &'static str {
 
 /// INP2R/C/L set a pre-model scalar before named setters. A scalar immediately
 /// after the model is `INPdevParse`'s leading value, applied *after* named setters.
-/// No scalar is injected for a model-only/geometry instance. Declared numeric
+/// A bare non-keyword name can be a model reference before expansion has
+/// produced its declaration. No scalar is injected for a model-only/geometry
+/// instance. Declared numeric
 /// names cannot steal the first numeric slot; model semantics stay in devices.
 fn passive_parameters(
     input: &mut Input<'_>,
@@ -93,7 +95,7 @@ fn passive_parameters(
     {
         return Err(ErrMode::Cut(Failure(SpiceError::parse(
             location(input),
-            format!("expected {primary} or a declared passive model"),
+            format!("expected {primary} or a passive model reference"),
         ))));
     }
     Ok((
@@ -125,7 +127,8 @@ fn passive_model<'a>(input: &mut Input<'a>) -> Result<&'a Token> {
     }
     if assignment
         && input.input.first().is_some_and(|token| {
-            declared.contains(&token.text, false) && scalar_name(designator, &token.text).is_none()
+            declared.contains(&token.text, false)
+                && !passive_parameter_name(designator, &token.text)
         })
     {
         return Err(malformed(
@@ -134,10 +137,11 @@ fn passive_model<'a>(input: &mut Input<'a>) -> Result<&'a Token> {
         ));
     }
     any.verify(|token: &Token| {
-        token.is_name_like()
+        matches!(token.kind, TokenKind::Word)
             && !assignment
             && !token.text.eq_ignore_ascii_case(&designator.to_string())
-            && declared.contains(&token.text, false)
+            && (declared.contains(&token.text, false)
+                || !passive_parameter_name(designator, &token.text))
     })
     .parse_next(input)
 }
@@ -219,6 +223,15 @@ fn behavioural_passive_value(
 }
 
 fn passive_leading(input: &mut Input<'_>, name: &str) -> Result<ParameterAssignment> {
+    // INPevaluate consumes the numeric prefix before model lookup. A token
+    // such as 4k7 is not a complete supported Rust scalar, but must not be
+    // reinterpreted as a model in this position. In the model slot after an
+    // already consumed scalar, the same spelling can be a declared name.
+    if input.input.first().is_some_and(|token| {
+        matches!(token.kind, TokenKind::Word) && parse_spice_number_prefix(&token.text).is_some()
+    }) {
+        return Err(gap(input, "unsupported numeric-looking passive value"));
+    }
     behavioural_passive_value(input, name, false)?.map_or_else(
         || {
             leading_value
@@ -303,6 +316,20 @@ fn storage_temperature_coefficients(
     })
 }
 
+// The legacy sensitivity flags are known instance parameters even though the
+// native parser has not implemented their flag syntax. As for supported
+// setters, an exact declared bare model takes precedence; an assignment is
+// never a model reference.
+fn passive_parameter_name(designator: char, text: &str) -> bool {
+    let legacy_flag = match designator {
+        'r' => "sens_resist",
+        'c' => "sens_cap",
+        'l' => "sens_ind",
+        _ => return false,
+    };
+    text.eq_ignore_ascii_case(legacy_flag) || scalar_name(designator, text).is_some()
+}
+
 fn scalar_name(designator: char, text: &str) -> Option<String> {
     let name = text.to_ascii_lowercase();
     let canonical = match (designator, name.as_str()) {
@@ -326,7 +353,7 @@ fn invalid_passive(input: &mut Input<'_>) -> Result<ParameterAssignment> {
     peek(any).parse_next(input)?;
     Err(gap(
         input,
-        "undeclared passive model names, expressions or non-scalar parameters",
+        "unexpected passive expression, parameter or trailing token",
     ))
 }
 

@@ -1,6 +1,9 @@
 //! Physical resistor metadata and the immutable per-point override (#35).
 //! The override replaces the *supplied scalar*; the effective resistance is
 //! recomputed from the context, and no device, model recipe or AST changes.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::devices::{
     AnalysisMode, Capacitor, Circuit, IndependentSource, Inductor, LoadRequest,
     MAX_RESISTOR_OVERRIDES, ModelContext, Resistor, ResistorOrigin, Waveform,
@@ -22,7 +25,7 @@ fn deck(body: &str) -> Netlist {
 }
 fn close(got: f64, want: f64) {
     assert!(
-        (got - want).abs() <= 1e-12 * want.abs() + 1e-24,
+        (got - want).abs() <= oracle_math::product_add(1e-12, want.abs(), 1e-24),
         "{got} != {want}"
     );
 }
@@ -391,7 +394,7 @@ struct PreparationProbe {
 }
 
 impl ngspice_rs::devices::Device for PreparationProbe {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "rprobe"
     }
     fn designator(&self) -> char {
@@ -418,7 +421,7 @@ impl ngspice_rs::devices::Device for PreparationProbe {
     ) -> ngspice_rs::primitives::SpiceResult<Box<dyn ngspice_rs::devices::Device>> {
         self.preparations.set(self.preparations.get() + 1);
         Ok(Box::new(Self {
-            value: self.value * 10. + value,
+            value: oracle_math::product_add(self.value, 10., value),
             ..self.clone()
         }))
     }
@@ -457,48 +460,59 @@ impl ngspice_rs::devices::DeviceConvergence for PreparationProbe {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the ordered setters, cache reuse, loading, convergence and stale observations are verified against one prepared state"
+)]
 fn prepared_point_reuses_ordered_setters_for_load_convergence_and_observation() {
     use ngspice_rs::devices::ConvergenceRequest;
-    let mut c = Circuit::new();
+    let mut device_circuit = Circuit::new();
     let preparations = std::rc::Rc::new(std::cell::Cell::new(0));
-    let node = c.add_node("a").unwrap();
-    c.add_device(Box::new(PreparationProbe {
-        nodes: [node, NodeId::GROUND],
-        value: 1.,
-        preparations: preparations.clone(),
-    }))
-    .unwrap();
-    c.finalize().unwrap();
-    c.set_observations(&["@rprobe[value]".into()]).unwrap();
+    let node = device_circuit.add_node("a").unwrap();
+    device_circuit
+        .add_device(Box::new(PreparationProbe {
+            nodes: [node, NodeId::GROUND],
+            value: 1.,
+            preparations: preparations.clone(),
+        }))
+        .unwrap();
+    device_circuit.finalize().unwrap();
+    device_circuit
+        .set_observations(&["@rprobe[value]".into()])
+        .unwrap();
     let base = ModelContext::default();
-    let x = c.instance_override("rprobe", "x", 2., &base).unwrap();
-    let y = c.instance_override("rprobe", "y", 3., &base).unwrap();
-    let a = base
-        .with_instance_override(x)
-        .unwrap()
-        .with_instance_override(y)
+    let x_override = device_circuit
+        .instance_override("rprobe", "x", 2., &base)
         .unwrap();
-    let b = base
-        .with_instance_override(y)
-        .unwrap()
-        .with_instance_override(x)
+    let y_override = device_circuit
+        .instance_override("rprobe", "y", 3., &base)
         .unwrap();
-    let run = c.prepare_run();
-    let history = c.state_history().unwrap();
+    let first_point = base
+        .with_instance_override(x_override)
+        .unwrap()
+        .with_instance_override(y_override)
+        .unwrap();
+    let second_point = base
+        .with_instance_override(y_override)
+        .unwrap()
+        .with_instance_override(x_override)
+        .unwrap();
+    let run = device_circuit.prepare_run();
+    let history = device_circuit.state_history().unwrap();
     let before = history.accepted(1).map(<[f64]>::to_vec);
     let zero = Vector::zeros(1);
     preparations.set(0);
     for (model, value, count) in [
-        (a, 123., 2),
-        (a, 123., 2),
-        (b, 132., 4),
-        (a, 123., 6),
-        (a.with_frequency(-0.), 123., 8),
-        (a, 123., 10),
+        (first_point, 123., 2),
+        (first_point, 123., 2),
+        (second_point, 132., 4),
+        (first_point, 123., 6),
+        (first_point.with_frequency(-0.), 123., 8),
+        (first_point, 123., 10),
         (
             ModelContext {
                 temperature: 47.,
-                ..a
+                ..first_point
             },
             123.,
             12,
@@ -514,7 +528,7 @@ fn prepared_point_reuses_ordered_setters_for_load_convergence_and_observation() 
         };
         for _ in 0..8 {
             let mut trial = history.trial();
-            let mut matrix = c.new_matrix().unwrap();
+            let mut matrix = device_circuit.new_matrix().unwrap();
             run.load(&request, &mut matrix, &mut Vector::zeros(1), &mut trial)
                 .unwrap();
             assert_eq!(matrix.get(0, 0), value);
@@ -553,8 +567,8 @@ fn prepared_point_reuses_ordered_setters_for_load_convergence_and_observation() 
         assert_eq!(preparations.get(), count);
         assert_eq!(history.accepted(1).map(<[f64]>::to_vec), before);
     }
-    let mut duplicate = a;
-    duplicate.instance_overrides = [Some(x), Some(x)];
+    let mut duplicate = first_point;
+    duplicate.instance_overrides = [Some(x_override), Some(x_override)];
     assert!(
         run.observe_parameters(&duplicate)
             .unwrap_err()
@@ -563,7 +577,7 @@ fn prepared_point_reuses_ordered_setters_for_load_convergence_and_observation() 
     );
     let last = ModelContext {
         temperature: 47.,
-        ..a
+        ..first_point
     };
     let count = preparations.get();
     assert_eq!(
@@ -572,12 +586,16 @@ fn prepared_point_reuses_ordered_setters_for_load_convergence_and_observation() 
     );
     assert_eq!(preparations.get(), count);
     assert_eq!(
-        c.prepare_run().observe_parameters(&last).unwrap(),
+        device_circuit
+            .prepare_run()
+            .observe_parameters(&last)
+            .unwrap(),
         [Complex::real(123.)]
     );
     assert_eq!(preparations.get(), count + 2);
     assert_eq!(
-        c.device("rprobe")
+        device_circuit
+            .device("rprobe")
             .unwrap()
             .observation_parameter("value", &base)
             .unwrap(),
@@ -628,42 +646,44 @@ fn prepared_scope_rejects_foreign_and_stale_overrides_and_failed_transition_pres
     );
 }
 
+const CONTEXT_LOAD_CASES: [(&str, &str, &str, &str, f64); 4] = [
+    (
+        "resistor",
+        "r1 a 0 rm m=2\n.model rm r(r=1k tc1=0.01)",
+        "r1",
+        "m",
+        3.,
+    ),
+    (
+        "bjt",
+        "q1 c b 0 qm\n.model qm npn(is=1e-15 bf=100)",
+        "q1",
+        "area",
+        2.,
+    ),
+    (
+        "mos1",
+        "m1 d g 0 0 mm w=10u l=1u\n.model mm nmos level=1 vto=0.5 kp=100u",
+        "m1",
+        "w",
+        12e-6,
+    ),
+    (
+        "bsim4",
+        "m1 d g 0 0 mm w=1u l=0.1u\n.model mm nmos level=54 version=4.8.3",
+        "m1",
+        "w",
+        1.2e-6,
+    ),
+];
+
 #[test]
 #[ignore = "manual throughput benchmark; both paths execute the same physical load"]
 fn prepared_context_load_benchmark() {
     use std::hint::black_box;
     use std::time::Instant;
     const LOADS: usize = 3000;
-    for (label, body, instance, parameter, value) in [
-        (
-            "resistor",
-            "r1 a 0 rm m=2\n.model rm r(r=1k tc1=0.01)",
-            "r1",
-            "m",
-            3.,
-        ),
-        (
-            "bjt",
-            "q1 c b 0 qm\n.model qm npn(is=1e-15 bf=100)",
-            "q1",
-            "area",
-            2.,
-        ),
-        (
-            "mos1",
-            "m1 d g 0 0 mm w=10u l=1u\n.model mm nmos level=1 vto=0.5 kp=100u",
-            "m1",
-            "w",
-            12e-6,
-        ),
-        (
-            "bsim4",
-            "m1 d g 0 0 mm w=1u l=0.1u\n.model mm nmos level=54 version=4.8.3",
-            "m1",
-            "w",
-            1.2e-6,
-        ),
-    ] {
+    for (label, body, instance, parameter, value) in CONTEXT_LOAD_CASES {
         let c = Circuit::from_netlist(&deck(body)).unwrap();
         let base = ModelContext::default();
         let model = base
@@ -768,7 +788,7 @@ fn replacement_can_add_and_remove_convergence_capability() {
             .add_device(Box::new(PreparationProbe {
                 nodes: [node, NodeId::GROUND],
                 value: initial,
-                preparations: Default::default(),
+                preparations: std::rc::Rc::default(),
             }))
             .unwrap();
         circuit.finalize().unwrap();

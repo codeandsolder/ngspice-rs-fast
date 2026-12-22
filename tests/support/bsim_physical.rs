@@ -9,7 +9,11 @@ fn germ_close(actual: f64, expected: f64, absolute: f64, label: &str) {
     );
 }
 
-fn verify_bsim_germ(c: &ngspice_rs::devices::Circuit, model: &ngspice_rs::devices::ModelContext, polarity: f64) -> ngspice_rs::primitives::SpiceResult<()> {
+fn verify_bsim_germ(
+    c: &ngspice_rs::devices::Circuit,
+    model: &ngspice_rs::devices::ModelContext,
+    polarity: f64,
+) -> ngspice_rs::primitives::SpiceResult<()> {
     use ngspice_rs::devices::{Limit, TransientTiming};
     use ngspice_rs::maths::Vector;
     let prepared = c.prepare_run();
@@ -24,6 +28,16 @@ fn verify_bsim_germ(c: &ngspice_rs::devices::Circuit, model: &ngspice_rs::device
             rows.push(row);
             bound_nodes.push(node);
         }
+    }
+    let hidden = c
+        .nodes()
+        .get("m1#charge")
+        .and_then(|node| c.unknowns().node_row(node));
+    if let Some(hidden) = hidden {
+        assert!(
+            rows.contains(&hidden),
+            "NQS charge-deficit row is not sampled"
+        );
     }
     // A tied external body/source does not imply zero intrinsic body bias
     // when the source has series resistance. Exercise each side of the
@@ -49,13 +63,18 @@ fn verify_bsim_germ(c: &ngspice_rs::devices::Circuit, model: &ngspice_rs::device
                     "g" => gate + 0.001,
                     "s" => source_bias,
                     "b" => body + 0.001,
+                    "m1#charge" => 2e-6,
                     _ if name.contains("drain") => drain,
                     _ if name.contains("gate") => gate,
                     _ if name.contains("source") => 0.,
                     _ if name.contains("body") => body,
                     _ => panic!("unexpected BSIM internal node {name}"),
                 };
-                let slope = [0.002, -0.003, 0.004, -0.001][i % 4];
+                let slope = if Some(row) == hidden {
+                    1e-7
+                } else {
+                    [0.002, -0.003, 0.004, -0.001][i % 4]
+                };
                 state[0].set(row, polarity * nominal)?;
                 state[1].set(row, polarity * slope)?;
                 state[2].set(row, polarity * slope * 0.01)?;
@@ -67,13 +86,19 @@ fn verify_bsim_germ(c: &ngspice_rs::devices::Circuit, model: &ngspice_rs::device
             verify_bsim_samples(&mut dae, &taylor, &state, &rows, &label)?;
             for (f, q) in taylor.residual.iter().zip(&taylor.charge) {
                 germ_close(
-                    rows.iter().map(|&row| f.get(row).unwrap()).sum(),
+                    rows.iter()
+                        .filter(|&&row| Some(row) != hidden)
+                        .map(|&row| f.get(row).unwrap())
+                        .sum(),
                     0.,
                     1e-10,
                     "coefficient KCL",
                 );
                 germ_close(
-                    rows.iter().map(|&row| q.get(row).unwrap()).sum(),
+                    rows.iter()
+                        .filter(|&&row| Some(row) != hidden)
+                        .map(|&row| q.get(row).unwrap())
+                        .sum(),
                     0.,
                     1e-21,
                     "coefficient charge conservation",

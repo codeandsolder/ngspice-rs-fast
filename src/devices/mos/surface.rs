@@ -189,7 +189,7 @@ mod tests {
 
     #[test]
     fn gamma_retains_level_specific_product_order() {
-        for nsub in [1.23456789e14, 1.3456789e16, 9.87345e17] {
+        for nsub in [1.234_567_89e14, 1.345_678_9e16, 9.87345e17] {
             let cox = 1.234e-3;
             let card = SurfaceCard {
                 nsub: Some(nsub),

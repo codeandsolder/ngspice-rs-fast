@@ -65,11 +65,20 @@ fn divider_fixture_builds_real_devices_and_request() {
         netlist.analysis_kinds().collect::<Vec<_>>(),
         [AnalysisKind::OperatingPoint]
     );
-    assert!(netlist.analyses[0].arguments.is_empty());
+    assert_eq!(
+        netlist.analyses[0].arguments,
+        [] as [std::string::String; 0]
+    );
     assert_eq!(netlist.device("v1").unwrap().location.line, 3);
     assert_eq!(netlist.analyses[0].location.line, 6);
-    assert!(netlist.models.is_empty());
-    assert!(netlist.subcircuits.is_empty());
+    assert_eq!(
+        netlist.models,
+        [] as [ngspice_rs::netlist::ast::ModelCard; 0]
+    );
+    assert_eq!(
+        netlist.subcircuits,
+        [] as [ngspice_rs::netlist::ast::Subcircuit; 0]
+    );
 }
 
 #[test]
@@ -225,7 +234,10 @@ fn continuations_feed_the_semantic_parser() {
 fn end_stops_semantic_parsing_even_before_invalid_tokens() {
     let netlist = parse("R1 a 0 1k\n.END\nR2 broken {\n").unwrap();
     assert_eq!(netlist.top_level_device_count(), 1);
-    assert!(parse("").unwrap().devices.is_empty());
+    assert_eq!(
+        parse("").unwrap().devices,
+        [] as [ngspice_rs::netlist::ast::DeviceInstance; 0]
+    );
 }
 
 #[test]
@@ -255,9 +267,16 @@ fn malformed_supported_syntax_has_source_locations() {
 
 #[test]
 fn unsupported_semantics_never_get_silently_dropped() {
+    // A name can be supplied by an expanded model declaration. Preserve it
+    // in the source AST, but reject the unresolved reference when binding.
+    let netlist = parse("R1 a 0 modelname").unwrap();
+    assert_eq!(netlist.devices[0].model.as_deref(), Some("modelname"));
+    let error = ngspice_rs::devices::Circuit::from_netlist(&netlist).unwrap_err();
+    assert!(matches!(error, SpiceError::Parse { location, message }
+        if location.line == 2 && location.path() == Path::new("test.cir")
+            && message.contains("model 'modelname'") && message.contains("not defined")));
     for (body, reference) in [
         ("R1 a 0 \"rval\"", "inp2r.c"),
-        ("R1 a 0 modelname", "inp2r.c"),
         ("R1 a 0 4k7", "inp2r.c"),
         ("R1 a 0 1k sens_resist", "inp2r.c"),
         ("C1 a 0 1u bad=2", "inp2c.c"),

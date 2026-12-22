@@ -1,6 +1,9 @@
 //! Opt-in differential test of the BSIM3 DC core against C's `b3ask.c`
 //! operating-point values. C supplies the converged internal bias, so this
 //! isolates the load physics from solver wiring that does not exist yet.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 #[path = "support/bsim3_reference.rs"]
 mod reference;
 
@@ -40,125 +43,127 @@ struct Case {
     vds: f64,
 }
 
+const DC_BIAS_CASES: [Case; 16] = [
+    Case {
+        card: "",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 1.0,
+        vds: 1.0,
+    },
+    Case {
+        card: "",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 0.5,
+        vds: 0.05,
+    },
+    Case {
+        card: "",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 0.0,
+        vds: 0.5,
+    },
+    Case {
+        card: "",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 1.5,
+        vds: 2.0,
+    },
+    Case {
+        card: "",
+        instance: "l=0.15u w=1u",
+        temp: 27.,
+        vgs: 1.2,
+        vds: 0.8,
+    },
+    Case {
+        card: "vth0=0.4 dvt0=1.5 dvt1=0.4 dvt2=0.05 dvt0w=0.1 dvt1w=2e6 dvt2w=-0.03 nlx=1e-8",
+        instance: "l=0.18u w=0.4u",
+        temp: 27.,
+        vgs: 1.0,
+        vds: 1.0,
+    },
+    Case {
+        card: "mobmod=2 ua=1e-9 ub=1e-18 uc=1e-11",
+        instance: "l=0.5u w=5u",
+        temp: 27.,
+        vgs: 1.0,
+        vds: 1.0,
+    },
+    Case {
+        card: "mobmod=3 ua=4.9e-10 ub=1e-18 uc=-3e-11",
+        instance: "l=0.5u w=5u",
+        temp: 27.,
+        vgs: 1.0,
+        vds: 0.5,
+    },
+    Case {
+        card: "rsh=10 prwg=0.1 prwb=-0.05",
+        instance: "l=1u w=10u nrd=2 nrs=3",
+        temp: 27.,
+        vgs: 1.2,
+        vds: 0.4,
+    },
+    Case {
+        card: "k1=0.6 k2=0.05 vbx=-1",
+        instance: "l=0.35u w=2u",
+        temp: 27.,
+        vgs: 1.2,
+        vds: 0.6,
+    },
+    Case {
+        card: "",
+        instance: "l=1u w=10u",
+        temp: 100.,
+        vgs: 1.0,
+        vds: 1.0,
+    },
+    Case {
+        card: "tnom=50",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 1.0,
+        vds: 1.0,
+    },
+    Case {
+        card: "js=1e-5 jsw=1e-10 ijth=0.1",
+        instance: "l=1u w=10u ad=2p as=1p pd=4u ps=3u",
+        temp: 27.,
+        vgs: 0.8,
+        vds: 0.6,
+    },
+    Case {
+        card: "ijth=0 js=1e-5",
+        instance: "l=1u w=10u ad=2p as=1p pd=4u ps=3u",
+        temp: 27.,
+        vgs: 0.8,
+        vds: 0.3,
+    },
+    Case {
+        card: "pclm=0.2 pscbe1=4.24e8 pscbe2=1e-5 pdiblc1=0.39 pdiblc2=0.0086 pdiblcb=-0.5 pvag=0",
+        instance: "l=0.25u w=1u",
+        temp: 27.,
+        vgs: 1.4,
+        vds: 1.5,
+    },
+    Case {
+        card: "",
+        instance: "l=1u w=10u",
+        temp: 27.,
+        vgs: 0.9,
+        vds: -0.5,
+    },
+];
+
 #[test]
 #[ignore = "requires absolute NGSPICE_BIN; differential BSIM3 DC core comparison"]
 fn dc_core_matches_c_at_c_converged_bias() {
     let binary = PathBuf::from(std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN"));
     assert!(binary.is_absolute());
-    let cases = [
-        Case {
-            card: "",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 1.0,
-            vds: 1.0,
-        },
-        Case {
-            card: "",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 0.5,
-            vds: 0.05,
-        },
-        Case {
-            card: "",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 0.0,
-            vds: 0.5,
-        },
-        Case {
-            card: "",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 1.5,
-            vds: 2.0,
-        },
-        Case {
-            card: "",
-            instance: "l=0.15u w=1u",
-            temp: 27.,
-            vgs: 1.2,
-            vds: 0.8,
-        },
-        Case {
-            card: "vth0=0.4 dvt0=1.5 dvt1=0.4 dvt2=0.05 dvt0w=0.1 dvt1w=2e6 dvt2w=-0.03 nlx=1e-8",
-            instance: "l=0.18u w=0.4u",
-            temp: 27.,
-            vgs: 1.0,
-            vds: 1.0,
-        },
-        Case {
-            card: "mobmod=2 ua=1e-9 ub=1e-18 uc=1e-11",
-            instance: "l=0.5u w=5u",
-            temp: 27.,
-            vgs: 1.0,
-            vds: 1.0,
-        },
-        Case {
-            card: "mobmod=3 ua=4.9e-10 ub=1e-18 uc=-3e-11",
-            instance: "l=0.5u w=5u",
-            temp: 27.,
-            vgs: 1.0,
-            vds: 0.5,
-        },
-        Case {
-            card: "rsh=10 prwg=0.1 prwb=-0.05",
-            instance: "l=1u w=10u nrd=2 nrs=3",
-            temp: 27.,
-            vgs: 1.2,
-            vds: 0.4,
-        },
-        Case {
-            card: "k1=0.6 k2=0.05 vbx=-1",
-            instance: "l=0.35u w=2u",
-            temp: 27.,
-            vgs: 1.2,
-            vds: 0.6,
-        },
-        Case {
-            card: "",
-            instance: "l=1u w=10u",
-            temp: 100.,
-            vgs: 1.0,
-            vds: 1.0,
-        },
-        Case {
-            card: "tnom=50",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 1.0,
-            vds: 1.0,
-        },
-        Case {
-            card: "js=1e-5 jsw=1e-10 ijth=0.1",
-            instance: "l=1u w=10u ad=2p as=1p pd=4u ps=3u",
-            temp: 27.,
-            vgs: 0.8,
-            vds: 0.6,
-        },
-        Case {
-            card: "ijth=0 js=1e-5",
-            instance: "l=1u w=10u ad=2p as=1p pd=4u ps=3u",
-            temp: 27.,
-            vgs: 0.8,
-            vds: 0.3,
-        },
-        Case {
-            card: "pclm=0.2 pscbe1=4.24e8 pscbe2=1e-5 pdiblc1=0.39 pdiblc2=0.0086 pdiblcb=-0.5 pvag=0",
-            instance: "l=0.25u w=1u",
-            temp: 27.,
-            vgs: 1.4,
-            vds: 1.5,
-        },
-        Case {
-            card: "",
-            instance: "l=1u w=10u",
-            temp: 27.,
-            vgs: 0.9,
-            vds: -0.5,
-        },
-    ];
+    let cases = DC_BIAS_CASES;
     for (index, case) in cases.iter().enumerate() {
         let polarity = 1.0;
         let vgs = case.vgs * polarity;
@@ -204,8 +209,8 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
         .parse_deck(&parse_deck_text(Path::new("probe.cir"), &text))
         .unwrap();
     let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
-    let params = bsim3::model_parameters(&resolved).unwrap();
+    let model_binding = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    let params = bsim3::model_parameters(&model_binding).unwrap();
     let context = ModelContext::new(case.temp, 27.);
     let prepared = params
         .physical_model(&context)
@@ -221,7 +226,7 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
 
     let compare = |name: &str, rust: f64| {
         let c = asks[name];
-        let tolerance = 1e-9 * c.abs().max(rust.abs()) + 1e-16;
+        let tolerance = oracle_math::product_add(1e-9, c.abs().max(rust.abs()), 1e-16);
         assert!(
             (rust - c).abs() <= tolerance,
             "case {index} {family} {name}: Rust {rust:.12e} C {c:.12e} (diff {:.3e})",
@@ -243,7 +248,7 @@ fn run_case(binary: &Path, index: usize, case: &Case, vgs: f64, vds: f64, family
         bias,
     }
     .derivatives(["id"], 1e-17);
-    let bound = 2e-6 * body.abs().max(result.gmbs.abs()) + 1e-15;
+    let bound = oracle_math::product_add(2e-6, body.abs().max(result.gmbs.abs()), 1e-15);
     assert!(
         (result.gmbs - body).abs() <= bound,
         "case {index} {family}: gmbs physical {:.12e}, independent C current derivative {body:.12e}, raw C ask {:.12e}",

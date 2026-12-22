@@ -83,7 +83,7 @@ fn names_are_local_and_x_targets_are_not_resolved_or_flattened() {
     assert_eq!(n.subcircuits.len(), 2);
     assert_eq!(n.subcircuits[1].subcircuits[0].name, "same");
     assert_eq!(n.devices[0].model.as_deref(), Some("missing"));
-    assert!(n.devices[0].nodes.is_empty());
+    assert_eq!(n.devices[0].nodes, [] as [String; 0]);
 }
 
 #[test]
@@ -93,7 +93,6 @@ fn malformed_structure_and_assignments_fail_explicitly() {
         (".subckt a\n.ends b", "mismatched"),
         (".subckt a\n", "missing .ends"),
         (".subckt a\n.end", ".end before .ends"),
-        (".subckt a\n.ends\n.subckt A\n.ends", "duplicate"),
     ] {
         let e = parse(body).unwrap_err();
         assert!(matches!(e, SpiceError::Parse { .. }), "{e}");
@@ -148,4 +147,15 @@ fn nesting_budget_and_first_error_order_are_explicit() {
     let e = parse(".width 80\n.subckt a\nmalformed {\n").unwrap_err();
     assert!(e.is_not_yet_ported());
     assert!(e.to_string().contains("scopes.cir:2:1"));
+}
+
+#[test]
+fn duplicate_definition_names_preserve_source_order_and_spelling() {
+    let n = parse(".subckt a\n.ends\n.subckt A\n.ends\n.subckt parent\n.subckt child\n.ends\n.subckt CHILD\n.ends\n.ends").unwrap();
+    assert_eq!(n.subcircuits.len(), 3);
+    assert_eq!(n.subcircuits[0].name, "a");
+    assert_eq!(n.subcircuits[1].name, "a");
+    assert_eq!(n.subcircuits[2].subcircuits.len(), 2);
+    assert_eq!(n.subcircuits[2].subcircuits[0].name, "child");
+    assert_eq!(n.subcircuits[2].subcircuits[1].name, "child");
 }

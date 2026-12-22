@@ -50,7 +50,8 @@ fn point_deck(deck: &str, inner: (&str, f64), outer: (&str, f64), index: usize) 
         for (i, ((instance, keyword), value)) in axes.iter().enumerate() {
             if device.eq_ignore_ascii_case(instance) {
                 matched[i] = true;
-                output.push_str(&format!(" {keyword}={value:.17e}"));
+                std::fmt::Write::write_fmt(&mut output, format_args!(" {keyword}={value:.17e}"))
+                    .expect("writing to a String succeeds");
             }
         }
         output.push('\n');
@@ -60,9 +61,13 @@ fn point_deck(deck: &str, inner: (&str, f64), outer: (&str, f64), index: usize) 
         matched.into_iter().all(|found| found),
         "swept device not found in circuit"
     );
-    output.push_str(&format!(
-        ".op\n.control\nset filetype=ascii\nrun\nwrite point-{index}.raw\nquit\n.endc\n.end\n"
-    ));
+    std::fmt::Write::write_fmt(
+        &mut output,
+        format_args!(
+            ".op\n.control\nset filetype=ascii\nrun\nwrite point-{index}.raw\nquit\n.endc\n.end\n"
+        ),
+    )
+    .expect("writing to a String succeeds");
     output
 }
 

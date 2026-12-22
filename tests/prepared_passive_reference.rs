@@ -1,6 +1,9 @@
 //! Independently measured source-prepared passive initialization witnesses.
 //! Electrical fixtures and CSV values are pinned to the producer revision
 //! recorded in fixtures/passive-ic/README.md. No circuit is hand rewritten.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::{fs, path::Path};
 
 use ngspice_rs::{
@@ -119,7 +122,7 @@ fn bind_source_sweep(bundle: &PreparedBundle, arguments: &[String]) -> SpiceResu
         ));
     }
     let mut bound = arguments.to_vec();
-    for axis in bound.chunks_exact_mut(4) {
+    for axis in bound.as_chunks_mut::<4>().0 {
         let target = &axis[0];
         let mut matches = bundle.device_identities.iter().filter(|identity| {
             identity.scope.is_empty() && identity.displayed.eq_ignore_ascii_case(target)
@@ -198,7 +201,7 @@ fn at(plot: &Plot, name: &str, time: f64) -> f64 {
         .partition_point(|value| value.re < time)
         .min(times.len() - 1);
     let lower = upper.saturating_sub(1);
-    if upper == lower || times[upper].re == time {
+    if upper == lower || oracle_math::equal(times[upper].re, time) {
         return column[upper].re;
     }
     let fraction = (time - times[lower].re) / (times[upper].re - times[lower].re);
@@ -206,6 +209,10 @@ fn at(plot: &Plot, name: &str, time: f64) -> f64 {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "each reference case requires both source preparation and independent result or diagnostic verification"
+)]
 fn source_prepared_passive_reference_matrix() {
     let root = Path::new("tests/fixtures/passive-ic");
     let mut paths = fs::read_dir(root)
@@ -396,7 +403,8 @@ XC p n CELL
             let values = plot.column(name).unwrap();
             for point in 0..plot.point_count() {
                 let voltage = values[point].re - reference[point].re;
-                let expected = physical_charge(start) + times[point].re * 1e6;
+                let expected =
+                    oracle_math::add_product(physical_charge(start), times[point].re, 1e6);
                 let error = (physical_charge(voltage) - expected).abs();
                 max_error = max_error.max(error);
             }
@@ -514,7 +522,9 @@ C1 p 0 1m IC={IF(ANALYSIS=2,3,5)} BRANCH={IF(ANALYSIS=2,1,0)}
     let ac = run(1);
     let h = ac.value("v(p)", 0).unwrap();
     let omega_rc = std::f64::consts::TAU * 10. * 0.01;
-    let expected = (1. + omega_rc * omega_rc).sqrt().recip();
+    let expected = (oracle_math::add_product(1., omega_rc, omega_rc))
+        .sqrt()
+        .recip();
     assert!((h.re.hypot(h.im) - expected).abs() < 1e-10);
     let ordinary = run(2);
     assert!((ordinary.value("v(p)", 0).unwrap().re - 3.).abs() < 1e-10);
@@ -522,7 +532,7 @@ C1 p 0 1m IC={IF(ANALYSIS=2,3,5)} BRANCH={IF(ANALYSIS=2,1,0)}
     for plot in [&ordinary, &uic] {
         for point in 0..plot.point_count() {
             let time = plot.value("time", point).unwrap().re;
-            let expected = 10. - 7. * (-time / 0.01).exp();
+            let expected = oracle_math::sub_product(10., 7., (-time / 0.01).exp());
             assert!((plot.value("v(p)", point).unwrap().re - expected).abs() < 3e-6);
         }
     }

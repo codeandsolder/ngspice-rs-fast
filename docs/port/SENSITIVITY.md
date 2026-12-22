@@ -164,7 +164,17 @@ conductance from the current records.
   output. Subcircuit instances keep C's flattened names (`r.x1.r2:rsh`).
 * **Filters**: words between the output and `ac`/`dc` are `Sens_filter`
   patterns (`*`, `?`, `scan()` of `cktsens.c`). A filtered-out parameter is
-  skipped entirely: neither perturbed nor restored.
+  skipped entirely: neither perturbed nor restored. The Rust list grows normally;
+  the pinned C sensitivity parser in inp2dot.c allocates seven pointers,
+  including the terminator, but advances its capacity counter on every
+  insertion instead of only when reallocating. Seven or more filter
+  strings can write beyond the allocation; eight or more were observed
+  to omit parameters. The geometry reference witness uses six wildcard
+  patterns selecting the original ten coordinates in order, and a
+  separate Rust regression verifies unrestricted explicit selection. This is not a device-parameter restriction.
+  In particular, both diode m coordinates (model grading and instance
+  multiplier) and model qpscale are present in the pinned reference's
+  DIOmPTable/DIOpTable and ask functions.
 * **Plot**: `Sensitivity Analysis` (`sens<n>` in a batch, run after `.noise`
   and before `.sp`). DC: one real point. AC: a complex plot with `frequency`.
 
